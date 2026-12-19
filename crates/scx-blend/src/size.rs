@@ -74,11 +74,16 @@ use core::f64::consts::PI;
 use core::fmt;
 use std::sync::Arc;
 
+use scx_brep::op::LawUnmapped;
 use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_curve::Curve;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::units::Length;
-use scx_surface::blend::{LAW_VALUES, Law, LawError, LawRound, Measure, Section, Size as DefSize};
+use scx_surface::blend::{
+    ArcLengthMap, LAW_RUN_ON, LAW_VALUES, Law, LawError, LawRound, Measure, Section,
+    Size as DefSize, Unmapped,
+};
 
 /// The size an ask names (module docs).
 ///
@@ -125,7 +130,29 @@ pub struct EdgeLaw {
     /// Where the pieces meet, `0` and `1` included: one more than the pieces.
     breaks: Box<[f64]>,
     from: VertexId,
-    place: Vec<(EdgeId, [f64; 2])>,
+    place: Vec<Place>,
+}
+
+/// Where a law is placed on one edge ([`EdgeLaw::placed`]): the edge parameters at which the
+/// edge's curve, carried on linearly, would be at fractions `0` and `1` of the law, and the
+/// arc-length map the edge reads them through.
+#[derive(Debug, Clone, PartialEq)]
+struct Place {
+    edge: EdgeId,
+    at: [f64; 2],
+    along: Along,
+}
+
+/// The arc-length map a placed edge reads its law through (row `PF5833`).
+#[derive(Debug, Clone, PartialEq)]
+enum Along {
+    /// The edge's own, made from its curve over its own interval when the law is read
+    /// ([`EdgeLaw::on`]).
+    Own,
+    /// The map of the original edge this one was cut from (or `None`, the original
+    /// edge's parameter already running with its length): kept across cuts, so a piece
+    /// reads its parent's map and is never normalised afresh.
+    Kept(Option<Arc<ArcLengthMap>>),
 }
 
 impl EdgeLaw {
@@ -423,7 +450,7 @@ impl EdgeLaw {
     ) -> Option<Self> {
         self.from = from;
         for slot in &mut self.place {
-            slot.0 = edge(slot.0)?;
+            slot.edge = edge(slot.edge)?;
         }
         Some(self)
     }
@@ -449,12 +476,91 @@ impl EdgeLaw {
     /// breaks (each piece on the same curve). Once placed, the law is on its placed edges
     /// only. Placing an edge again replaces its place.
     #[must_use]
-    pub fn placed(mut self, edge: EdgeId, place: [f64; 2]) -> Self {
-        match self.place.iter_mut().find(|(e, _)| *e == edge) {
-            Some(slot) => slot.1 = place,
-            None => self.place.push((edge, place)),
+    pub fn placed(self, edge: EdgeId, place: [f64; 2]) -> Self {
+        self.placed_on(edge, place, Along::Own)
+    }
+
+    /// [`EdgeLaw::placed`], the edge reading the law through `map` (its original edge's
+    /// arc-length map, kept across cuts; `None` where that edge's parameter runs with its
+    /// length, the law does not read the length ([`EdgeLaw::reads_length`]) or no map is made).
+    #[must_use]
+    pub(crate) fn placed_along(
+        self,
+        edge: EdgeId,
+        place: [f64; 2],
+        map: Option<Arc<ArcLengthMap>>,
+    ) -> Self {
+        self.placed_on(edge, place, Along::Kept(map))
+    }
+
+    fn placed_on(mut self, edge: EdgeId, at: [f64; 2], along: Along) -> Self {
+        match self.place.iter_mut().find(|p| p.edge == edge) {
+            Some(slot) => {
+                slot.at = at;
+                slot.along = along;
+            }
+            None => self.place.push(Place { edge, at, along }),
         }
         self
+    }
+
+    /// Whether the law runs along the arc length of an original edge that takes its share
+    /// `share` (either order), before any cut (row `PF5833`, the pin's `set_law_arc_length`
+    /// and `FilletLaw::along_arc_length`, each on the edge's own part of the law): every part
+    /// but a constant one (which reads the same everywhere) and one with a corner inside it
+    /// (which keeps that edge's parameter, as the pin's law with corners does: its pieces carry
+    /// each side's law on past the corner). A corner at the share's end, on the vertex between
+    /// two edges, is inside neither.
+    #[must_use]
+    pub fn reads_length(&self, share: [f64; 2]) -> bool {
+        let (lo, hi) = (share[0].min(share[1]), share[0].max(share[1]));
+        let meets = |j: usize| match (self.breaks.get(j), self.breaks.get(j + 1)) {
+            (Some(&a), Some(&b)) => a < hi - BREAK_SLACK && b > lo + BREAK_SLACK,
+            _ => false,
+        };
+        let mut values = (0..self.pieces())
+            .filter(|&j| meets(j))
+            .flat_map(|j| self.values(j).iter());
+        let first = values.next();
+        let varies = values.any(|v| Some(v) != first);
+        let turns = (1..self.pieces()).any(|j| {
+            self.corner(j)
+                && self
+                    .breaks
+                    .get(j)
+                    .is_some_and(|&b| b > lo + BREAK_SLACK && b < hi - BREAK_SLACK)
+        });
+        varies && !turns
+    }
+
+    /// The arc-length map of the original edge `edge`, of `curve` over `interval`, which takes
+    /// the law's share `share`: where the law reads the length there
+    /// ([`EdgeLaw::reads_length`]) and the curve's parameter does not run with it. `pay` is
+    /// called for each step of the map's refinement.
+    ///
+    /// # Errors
+    ///
+    /// What `pay` returns; within, [`SizeError::LawLength`] for an interval or a length no law
+    /// can be placed on.
+    pub(crate) fn length_map<E>(
+        &self,
+        edge: EdgeId,
+        curve: &Curve,
+        interval: [f64; 2],
+        share: [f64; 2],
+        pay: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Result<Lengthwise, SizeError>, E> {
+        if !self.reads_length(share) {
+            return Ok(Ok(Lengthwise::Own));
+        }
+        let made = ArcLengthMap::for_edge_paid(curve, interval, LAW_RUN_ON, pay)?;
+        Ok(match made {
+            Ok(map) => Ok(Lengthwise::Mapped(Arc::new(map))),
+            Err(Unmapped::ConstantSpeed) => Ok(Lengthwise::Own),
+            Err(Unmapped::NoSpeed) => Ok(Lengthwise::NotMade(LawUnmapped::NoSpeed)),
+            Err(Unmapped::NotRefined) => Ok(Lengthwise::NotMade(LawUnmapped::NotRefined)),
+            Err(cause) => Err(SizeError::LawLength { edge, cause }),
+        })
     }
 
     /// The definition's law on `edge`, whose parameter runs over `interval` from its vertex
@@ -472,6 +578,7 @@ impl EdgeLaw {
     pub fn on(
         &self,
         edge: EdgeId,
+        curve: &Curve,
         interval: [f64; 2],
         ends: [VertexId; 2],
     ) -> Result<Law, SizeError> {
@@ -480,16 +587,31 @@ impl EdgeLaw {
             edge,
             from: self.from,
         };
-        let placed = self.place.iter().find(|(e, _)| *e == edge);
+        let placed = self.place.iter().find(|p| p.edge == edge);
         let [tf, to] = match (placed, ends) {
-            (Some(&(_, place)), _) => place,
+            (Some(p), _) => p.at,
             (None, _) if !self.place.is_empty() => return Err(not_on),
             (None, [a, _]) if a == self.from => [ta, tb],
             (None, [_, b]) if b == self.from => [tb, ta],
             (None, _) => return Err(not_on),
         };
+        // the placement read through the edge's arc length (row PF5833): a cut piece reads
+        // the map its original edge kept, an edge never cut its own; the edge's ends are
+        // placed in the law by it, so a piece cut at a break's length lies in its piece
+        let map = match placed.map(|p| &p.along) {
+            Some(Along::Kept(map)) => map.clone(),
+            Some(Along::Own) | None => {
+                let share = [(ta - tf) / (to - tf), (tb - tf) / (to - tf)];
+                let mut free = || Ok::<(), core::convert::Infallible>(());
+                match self.length_map(edge, curve, interval, share, &mut free) {
+                    Ok(made) => made?.map(),
+                    Err(never) => match never {},
+                }
+            }
+        };
+        let u = |t: f64| map.as_ref().map_or(t, |m| m.map(t));
         let length = to - tf;
-        let frac = |t: f64| (t - tf) / length;
+        let frac = |t: f64| (u(t) - tf) / length;
         let (fa, fb) = (frac(ta), frac(tb));
         let (lo, hi) = (fa.min(fb), fa.max(fb));
         let mid = 0.5 * (lo + hi);
@@ -504,14 +626,45 @@ impl EdgeLaw {
             return Err(SizeError::LawBreaks { edge });
         };
         // the edge lies inside its piece, within a rounding of the break
-        let slack = 1e-9;
+        let slack = BREAK_SLACK;
         if (j > 0 && lo < b0 - slack) || (j + 1 < self.pieces() && hi > b1 + slack) {
             return Err(SizeError::LawBreaks { edge });
         }
         let origin = tf + b0 * length;
         let scale = 1.0 / ((b1 - b0) * length);
-        Law::new(self.measure, self.round, self.values(j), origin, scale)
-            .map_err(|cause| SizeError::Law { cause })
+        let law = Law::new(self.measure, self.round, self.values(j), origin, scale)
+            .map_err(|cause| SizeError::Law { cause })?;
+        Ok(match map {
+            Some(map) => law.along(map),
+            None => law,
+        })
+    }
+}
+
+/// How near a break of a law, in fractions of the law, an edge's end reads as that break: the
+/// rounding of a chain's shares.
+pub(crate) const BREAK_SLACK: f64 = 1e-9;
+
+/// How a law runs along an original edge ([`EdgeLaw::length_map`]).
+#[derive(Debug, Clone)]
+pub(crate) enum Lengthwise {
+    /// In the edge's own parameter, as it should: that runs with the length, or the law does
+    /// not read the length there ([`EdgeLaw::reads_length`]).
+    Own,
+    /// Along the edge's length, through this map.
+    Mapped(Arc<ArcLengthMap>),
+    /// In the edge's own parameter because no map could be made: the round is built, not as
+    /// asked, and its caller warns of it.
+    NotMade(LawUnmapped),
+}
+
+impl Lengthwise {
+    /// The map the law is read through, if any.
+    pub(crate) fn map(self) -> Option<Arc<ArcLengthMap>> {
+        match self {
+            Self::Mapped(map) => Some(map),
+            Self::Own | Self::NotMade(_) => None,
+        }
     }
 }
 
@@ -906,7 +1059,7 @@ fn chord_setback(w: Length, wedge: f64) -> Result<f64, SizeError> {
 ///
 /// [`SizeError::NoWedge`] for a wedge not inside `(0, π]`, [`SizeError::LawNotPositive`] for
 /// a value at `t` not above zero.
-pub fn law_at_wedge(law: Law, edge: EdgeId, t: f64, wedge: f64) -> Result<AtWedge, SizeError> {
+pub fn law_at_wedge(law: &Law, edge: EdgeId, t: f64, wedge: f64) -> Result<AtWedge, SizeError> {
     if !(wedge.is_finite() && wedge > 0.0 && wedge <= PI) {
         return Err(SizeError::NoWedge { edge, wedge });
     }
@@ -920,7 +1073,7 @@ pub fn law_at_wedge(law: Law, edge: EdgeId, t: f64, wedge: f64) -> Result<AtWedg
         Measure::ChordWidth => v / (2.0 * fmath::sin(0.5 * wedge)) * half_tan,
     };
     Ok(AtWedge {
-        size: DefSize::Law(law),
+        size: DefSize::Law(law.clone()),
         offsets: [r; 2],
         setbacks: [r / half_tan; 2],
     })
@@ -929,7 +1082,7 @@ pub fn law_at_wedge(law: Law, edge: EdgeId, t: f64, wedge: f64) -> Result<AtWedg
 /// An ask's size at one edge (module docs): the definition's size, how far its centre
 /// stands off each support, and how far back from the edge its feet lie along each, in
 /// the trace's support order.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AtWedge {
     /// The definition's size.
     pub size: DefSize,
@@ -1007,6 +1160,13 @@ pub enum SizeError {
     OffsetsNeedChord {
         /// The section asked.
         section: Section,
+    },
+    /// A law cannot be placed along the edge's length: its interval or its length is none.
+    LawLength {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: Unmapped,
     },
     /// A law's values do not make a [`Law`].
     Law {
@@ -1175,6 +1335,7 @@ impl SizeError {
             Self::LawKnots { .. } => "size_law_knots",
             Self::LawValues { .. } => "size_law_values",
             Self::LawBreaks { .. } => "size_law_breaks",
+            Self::LawLength { .. } => "size_law_length",
             Self::LawChain { .. } => "size_law_chain",
             Self::ChamferThroughFace { .. } => "size_chamfer_through_face",
             Self::AngleNotHeld { .. } => "size_angle_not_held",
@@ -1273,6 +1434,9 @@ impl fmt::Display for SizeError {
                 f,
                 "a B-spline law of {values} control values has more than {LAW_VALUES_MAX}"
             ),
+            Self::LawLength { .. } => {
+                write!(f, "the edge has no length a size law can run along")
+            }
             Self::LawBreaks { .. } => {
                 write!(f, "the edge runs across a break of its size law")
             }
@@ -1336,6 +1500,7 @@ impl scx_brep::Located for SizeError {
             | Self::LawNotPositive { edge, .. }
             | Self::LawEndsApart { edge, .. }
             | Self::LawBreaks { edge }
+            | Self::LawLength { edge, .. }
             | Self::LawChain { edge }
             | Self::AngleNotHeld { edge }
             | Self::ConicNotStraight { edge }

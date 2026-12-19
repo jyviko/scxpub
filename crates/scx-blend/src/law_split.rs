@@ -33,7 +33,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, LawUnmapped};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, SplitError, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -48,6 +48,7 @@ use crate::error::{PlanError, TraceError};
 use crate::geom::{BlendFace, FaceEnd, FaceRail};
 use crate::plan::{CornerKind, EndKind, Plan};
 use crate::runout::{leaving, outward};
+use crate::size::{BREAK_SLACK, Lengthwise};
 use crate::tight::faces_of;
 use crate::{BlendAsk, InsertError, Size, SizeError};
 
@@ -61,9 +62,17 @@ pub(crate) struct Cut {
     pub asks: Vec<BlendAsk>,
     /// Each piece of a cut edge to the asked edge it is part of.
     pub back: BTreeMap<EdgeId, EdgeId>,
+    /// Whether a law runs along an edge through its sampled arc-length map (row `PF5833`):
+    /// the blend built owes [`scx_num::cert::Owed::LawArcLength`].
+    pub mapped: bool,
+    /// The asked edges a law runs on in their own parameter because no map of their length
+    /// could be made, with why.
+    pub not_mapped: Vec<(EdgeId, LawUnmapped)>,
 }
 
-/// [`Cut`] of `body` for `asks`; `None` where no ask's law has more than one piece or edge.
+/// [`Cut`] of `body` for `asks`; `None` where no ask's law has more than one piece or edge, nor
+/// varies on an edge that is no line or circle (its arc-length map is then made here, once, and
+/// placed; row `PF5833`).
 ///
 /// # Errors
 ///
@@ -77,8 +86,17 @@ pub(crate) fn cut(
     asks: &[BlendAsk],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Cut>, InsertError> {
-    let placed =
-        |a: &BlendAsk| matches!(&a.size, Size::Law(l) if l.pieces() > 1 || a.edges.len() > 1);
+    let curved = |e: &EdgeId| {
+        body.edge(*e).is_some_and(|g| {
+            matches!(g.shape(), EdgeShape::Curve { curve, .. }
+                if !matches!(curve, Curve::Line(_) | Curve::Circle(_)))
+        })
+    };
+    let placed = |a: &BlendAsk| {
+        matches!(&a.size, Size::Law(l) if l.pieces() > 1
+            || a.edges.len() > 1
+            || (l.constant().is_none() && a.edges.iter().any(curved)))
+    };
     if !asks.iter().any(placed) {
         return Ok(None);
     }
@@ -91,6 +109,9 @@ pub(crate) fn cut(
     let mut draft = body.clone().into_draft();
     let mut out = asks.to_vec();
     let mut back = BTreeMap::new();
+    let (mut mapped, mut not_mapped) = (false, Vec::new());
+    let mut budget = cx.budget();
+    let stop = cx.stop;
     for (i, ask) in out.iter_mut().enumerate() {
         let Size::Law(law) = &ask.size else {
             continue;
@@ -119,17 +140,43 @@ pub(crate) fn cut(
             let Some((tf, length)) = place(link.ends, s0, s1) else {
                 return Err(refuse(i, e, SizeError::LawChain { edge: e }));
             };
+            // the original edge's arc-length map (row PF5833), made once on its whole
+            // interval: its breaks are cut where the law's parameter `tf + b length`, read as
+            // a fraction of the edge's length, falls (the map's inverse), and every piece
+            // keeps the map, so the law reads on across a smooth break as on the uncut edge
+            let [lo, hi] = [
+                link.ends[0].min(link.ends[1]),
+                link.ends[0].max(link.ends[1]),
+            ];
+            // decided on this edge's share of the whole law, before any cut
+            let made = law.length_map(e, &link.curve, [lo, hi], [s0, s1], &mut || {
+                stop.check()?;
+                budget.charge(1)?;
+                Ok::<(), InsertError>(())
+            })?;
+            let made = made.map_err(|c| refuse(i, e, c))?;
+            if let Lengthwise::NotMade(why) = made {
+                not_mapped.push((e, why));
+            }
+            let map = made.map();
+            mapped |= map.is_some();
             // cut from the top of the parameter down: `e` keeps the bottom each time; a break
             // within a rounding of a chain vertex is that vertex
-            let slack = 1e-9;
+            let slack = BREAK_SLACK;
             let mut at: Vec<f64> = law
                 .breaks()
                 .iter()
                 .skip(1)
                 .take(law.pieces().saturating_sub(1))
                 .filter(|&&b| b > s0 + slack && b < s1 - slack)
-                .map(|b| tf + b * length)
+                .map(|b| {
+                    let u = tf + b * length;
+                    map.as_ref().map_or(u, |m| m.inverse(u))
+                })
                 .collect();
+            if at.iter().any(|t| !(t.is_finite() && *t > lo && *t < hi)) {
+                return Err(refuse(i, e, SizeError::LawBreaks { edge: e }));
+            }
             at.sort_by(|a, b| b.total_cmp(a));
             let mut cut = vec![e];
             for t in at {
@@ -141,13 +188,14 @@ pub(crate) fn cut(
                 cut.push(new);
             }
             for &piece in &cut {
-                placed_law = placed_law.placed(piece, [tf, tf + length]);
+                placed_law = placed_law.placed_along(piece, [tf, tf + length], map.clone());
             }
             pieces.extend(cut);
         }
         ask.size = Size::law(placed_law);
         ask.edges = pieces;
     }
+    cx.scratch.note_charged(budget.used());
     let (body, changes) = draft
         .finish(cx.doc)
         .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
@@ -156,6 +204,8 @@ pub(crate) fn cut(
         changes,
         asks: out,
         back,
+        mapped,
+        not_mapped,
     }))
 }
 
@@ -191,10 +241,10 @@ pub(crate) fn ends_apart(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertErr
             if ends[0] != ends[1] {
                 continue;
             }
-            let Ok((_, [ta, tb])) = crate::chain::curve_of(body, e) else {
+            let Ok((curve, [ta, tb])) = crate::chain::curve_of(body, e) else {
                 continue;
             };
-            let Ok(on) = law.on(e, [ta, tb], ends) else {
+            let Ok(on) = law.on(e, curve, [ta, tb], ends) else {
                 continue;
             };
             let (start, end) = (on.at(ta), on.at(tb));
@@ -882,6 +932,8 @@ fn not_positive(ask: usize, edge: EdgeId) -> InsertError {
 /// One edge of a law's chain.
 struct Link {
     edge: EdgeId,
+    /// The edge's curve.
+    curve: Curve,
     /// The edge's parameters at its end toward the law's `from` and at its other end.
     ends: [f64; 2],
     /// Its share of the chain (module docs).
@@ -935,7 +987,12 @@ fn chain(body: &Brep, edges: &[EdgeId], from: VertexId) -> Result<Vec<Link>, (Ed
             [a, _] => ([hi, lo], [Approach::Below, Approach::Above], a),
         };
         let speed = |t: f64, s: Approach| curve.jet::<1>(t, s).d[0].length();
-        let (entry, leave) = (speed(ends[0], side[0]), speed(ends[1], side[1]));
+        // an edge alone is the whole chain, whatever its speed
+        let (entry, leave) = if edges.len() == 1 {
+            (1.0, 1.0)
+        } else {
+            (speed(ends[0], side[0]), speed(ends[1], side[1]))
+        };
         if !(entry.is_finite() && leave.is_finite() && entry > 0.0 && leave > 0.0) {
             return Err((e, SizeError::LawChain { edge: e }));
         }
@@ -949,6 +1006,7 @@ fn chain(body: &Brep, edges: &[EdgeId], from: VertexId) -> Result<Vec<Link>, (Ed
         }
         links.push(Link {
             edge: e,
+            curve: curve.clone(),
             ends,
             share,
         });

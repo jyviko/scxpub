@@ -1210,6 +1210,14 @@ impl Trace for NoTrace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum WarningKind {
+    /// The changing radius asked along the entity, an edge of the body the operation was given,
+    /// ran in the edge's own parameter and not evenly along its length (row `PF5833`): the
+    /// length could not be measured there. The round is built with the radii asked at its
+    /// ends; between them it is not the one asked.
+    LawByParameter {
+        /// Why the length could not be measured.
+        why: LawUnmapped,
+    },
     /// The chamfer of a closing groove's two rims ran on round the part and closed on
     /// itself (row `PF6109`, ruling D95): where the two rims' bevels never meet past the
     /// groove's tips, each runs on along its own rim's circle, on its side of the walls'
@@ -2256,6 +2264,17 @@ fn noted_marked(warnings: Vec<Warning>, body: &mut Brep) -> Vec<Warning> {
         }
     }
     out
+}
+
+/// Why a changing radius does not run along its edge's length
+/// ([`WarningKind::LawByParameter`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum LawUnmapped {
+    /// The edge's curve stands still at a point of the edge.
+    NoSpeed,
+    /// The table of its length did not settle within the refinement allowed.
+    NotRefined,
 }
 
 impl<C> Outcome for Done<C> {

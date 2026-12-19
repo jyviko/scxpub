@@ -10394,7 +10394,8 @@ impl Ctx<'_> {
     /// cross to first order (row PF5537, [`Owed::TraceAlongKnot`]), traced sampled because the caller samples (row PF3742,
     /// [`Owed::SampledTrace`]), up to a closing piece on a net support (row PF840,
     /// [`Self::vanishes_on_a_net`], [`Owed::VanishingNet`]), or a chamfer held along a face's
-    /// sections ([`Self::held_along`], [`Owed::ChamferAlong`]). Each is read from the run and
+    /// sections ([`Self::held_along`], [`Owed::ChamferAlong`]), or a law read along its edge's
+    /// arc length by the sampled map (row PF5833, [`Owed::LawArcLength`]). Each is read from the run and
     /// its supports, before any net is built.
     fn sampled_net(&self) -> Option<Owed> {
         // each kind spelled out, so the sampled ledger finds its site
@@ -10405,6 +10406,7 @@ impl Ctx<'_> {
             Some(owed) if owed.site().is_some() => Some(owed),
             Some(_) => Some(Owed::TraceAtSeam),
             None if self.held_along() => Some(Owed::ChamferAlong),
+            None if self.blend.law_along() => Some(Owed::LawArcLength),
             None => self.vanishes_on_a_net().then_some(Owed::VanishingNet),
         }
     }

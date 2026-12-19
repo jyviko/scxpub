@@ -303,10 +303,10 @@ impl MadeBlend {
 
     /// The size.
     #[must_use]
-    pub const fn size(&self) -> scx_surface::blend::Size {
+    pub fn size(&self) -> scx_surface::blend::Size {
         match self {
-            Self::Rolled(b) => b.size(),
-            Self::OnEdge(e) => e.size,
+            Self::Rolled(b) => b.size().clone(),
+            Self::OnEdge(e) => e.size.clone(),
         }
     }
 }
@@ -353,8 +353,8 @@ impl EdgeRoll {
 
     /// The ball's size.
     #[must_use]
-    pub const fn size(&self) -> scx_surface::blend::Size {
-        self.size
+    pub fn size(&self) -> scx_surface::blend::Size {
+        self.size.clone()
     }
 
     /// The section (the ball's circle).
@@ -4294,7 +4294,7 @@ fn blend_lawful(
         return blend_uncut(body, asks, opts, cx);
     };
     let Blended {
-        done,
+        mut done,
         mut made,
         fills,
     } = blend_uncut(&cut.body, &cut.asks, opts, cx)?;
@@ -4302,6 +4302,20 @@ fn blend_lawful(
         if let Some(&e) = cut.back.get(&m.edge) {
             m.edge = e;
         }
+    }
+    // a law run along an edge's length reads the sampled map of it (row PF5833): the body owes
+    // its proof beside whatever its trace owes, one record holding only one kind
+    if cut.mapped {
+        let mark = cx.scratch.owed_mark();
+        cx.scratch.rest_on(Owed::LawArcLength);
+        // (a note of the whole body, so none of its warnings is left unplaced)
+        let _ = scx_brep::op::note_owed(&mut done.body, cx.scratch, mark);
+    }
+    for &(edge, why) in &cut.not_mapped {
+        cx.scratch.note_warning(Warning {
+            entity: Entity::Edge(edge),
+            kind: WarningKind::LawByParameter { why },
+        });
     }
     let changes = cut.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, done.report.work);
@@ -12924,7 +12938,7 @@ impl WallBand {
                 into,
                 length,
                 back,
-                law,
+                ref law,
                 ..
             } => {
                 if !straight {
@@ -12934,7 +12948,7 @@ impl WallBand {
                 // lies along (the band of that value holds the law's over the span)
                 let back = match law {
                     Some((width, from, dir)) => {
-                        let s = |x: Point3| (x - from).dot(dir).clamp(0.0, length);
+                        let s = |x: Point3| (x - *from).dot(*dir).clamp(0.0, length);
                         let (a, b) = (s(p), s(q));
                         width.greatest([a.min(b), a.max(b)]).unwrap_or(back)
                     }
