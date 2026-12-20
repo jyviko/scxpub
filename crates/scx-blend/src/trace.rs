@@ -683,23 +683,45 @@ impl Run {
         }
     }
 
-    /// The plane of the run's section at the spine parameter `t`: through both rails' points
-    /// there, square to the edge's direction `frame.z()` but for the chord between them.
-    fn section_at(&self, t: f64, frame: Frame) -> Option<Frame> {
-        let mut p = [Point3::ORIGIN; 2];
-        for (j, slot) in p.iter_mut().enumerate() {
-            let s = self.blend.supports().get(j)?;
-            *slot = s.surface().point(s.rail().point(t));
-        }
-        let chord = p[1] - p[0];
+    /// The plane that holds the run's section at the spine parameter `t`, its normal on
+    /// `frame.z()`'s side: through both rails' points there and the ball's centre. A chord
+    /// lies in every plane through those points: the one squarest to `frame.z()`.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::Station`] where the ball there is not found, and
+    /// [`TraceError::JoinUncrossed`] where the points give no plane.
+    fn section_at(&self, t: f64, frame: Frame, vertex: VertexId) -> Result<Frame, TraceError> {
+        let uncrossed = TraceError::JoinUncrossed {
+            edge: self.edge,
+            vertex,
+        };
+        let [s0, s1] = self.blend.supports();
+        let (uv0, uv1) = (s0.rail().point(t), s1.rail().point(t));
+        let (p0, p1) = (s0.surface().point(uv0), s1.surface().point(uv1));
+        let chord = p1 - p0;
         let len = chord.length();
-        if len <= 0.0 {
-            return None;
+        if len.is_nan() || len <= 0.0 {
+            return Err(uncrossed);
         }
         let c = chord * (1.0 / len);
         let z0 = Vec3::from(frame.z());
-        let z = z0 - c * z0.dot(c);
-        Frame::new(p[0], z, c)
+        let z = match self.blend.section() {
+            Section::Chord => z0 - c * z0.dot(c),
+            _ => {
+                let centre = self
+                    .blend
+                    .feet_from(t, [uv0, uv1])
+                    .map_err(|cause| TraceError::Station {
+                        edge: self.edge,
+                        cause,
+                    })?
+                    .centre;
+                let n = (p0 - centre).cross(p1 - centre);
+                if n.dot(z0) < 0.0 { -n } else { n }
+            }
+        };
+        Frame::new(p0, z, c).ok_or(uncrossed)
     }
 
     /// Ends the rail of end `end` that runs on to the Join at the spine parameter `t`, where
@@ -726,7 +748,7 @@ impl Run {
     }
 
     /// The two vertices the run's end at the Join `vertex` across a sharp side edge ends on,
-    /// per rail of this run, and whether it is the first link there, whose section both share
+    /// per rail of this run, and whether it owns the section both share there
     /// (row PF4403, the pin's `make_join_topology`: both blends' rails end on the one shared
     /// section's two vertices, `SM_FV_RAIL_X_EDGEUSE` on the side edge and `SM_FV_MATE` on
     /// the face both roll on, [`section_feet`]). The rails' own ends stand a foot gap from
@@ -1591,22 +1613,48 @@ fn trace_links(
         crossings: Some(&crossings),
         stop,
     };
-    // per link, its end on the section of the link before across a sharp side edge by the
-    // first-order bound (row `PF1613`): the second link's end at such a joint
-    // ([`Chain::behind_at`]), which runs on past the vertex
-    let across_of = |k: usize, link: &crate::chain::Link, joins: [Option<VertexId>; 2]| {
-        let second = usize::from(!link.is_forward());
+    // whether the side edge at joint `v` between links `from` and `to` leans toward `to`
+    // ([`leans_toward`]): `to`'s rail meets it before the joint, and the ball there, the one
+    // ball both links hold, is `to`'s
+    let leans_to = |v: VertexId, from: EdgeId, to: EdgeId| {
+        side_between(body, from, to, v)
+            .is_some_and(|x| leans_toward(body, x, to, v, size_of(to).scale().mm()))
+    };
+    // per link, its ends that run on past the vertex to the other link's section across a
+    // sharp side edge by the first-order bound (row `PF1613`, [`Chain::behind_at`]): the end
+    // of the link the side edge does not lean toward. A side edge square to the chain or
+    // leaning toward the link before leaves the section that link's (row PF4403)
+    let across_of = |k: usize,
+                     link: &crate::chain::Link,
+                     joins: [Option<VertexId>; 2],
+                     beside: [Option<EdgeId>; 2]| {
+        let (before, after) = (
+            usize::from(!link.is_forward()),
+            usize::from(link.is_forward()),
+        );
         let mut ends = [false; 2];
         if (k > 0 || chain.is_closed())
-            && let (Some(slot), Some(Some(v))) = (ends.get_mut(second), joins.get(second))
+            && let (Some(slot), Some(Some(v)), Some(Some(prev))) =
+                (ends.get_mut(before), joins.get(before), beside.get(before))
         {
-            *slot = chain.behind_at(*v);
+            *slot = chain.behind_at(*v) && !leans_to(*v, *prev, link.edge());
+        }
+        if (k + 1 < n || chain.is_closed())
+            && let (Some(slot), Some(Some(v)), Some(Some(next))) =
+                (ends.get_mut(after), joins.get(after), beside.get(after))
+        {
+            *slot = chain.behind_at(*v) && leans_to(*v, link.edge(), *next);
         }
         ends
     };
     let across_of_edge =
-        |e: EdgeId, joins: [Option<VertexId>; 2]| match links.iter().position(|l| l.edge() == e) {
-            Some(k) => links.get(k).map_or([false; 2], |l| across_of(k, l, joins)),
+        |e: EdgeId, joins: [Option<VertexId>; 2], beside: [Option<EdgeId>; 2]| match links
+            .iter()
+            .position(|l| l.edge() == e)
+        {
+            Some(k) => links
+                .get(k)
+                .map_or([false; 2], |l| across_of(k, l, joins, beside)),
             None => [false; 2],
         };
     // per link, its run and how it was asked, in chain order once every link is traced
@@ -1655,7 +1703,13 @@ fn trace_links(
                 joins.map(|j| j.is_some_and(|v| chain.plain_at(v))),
                 traced,
             )?,
-            ..ask_of(link.edge(), m, joins, beside, across_of(k, link, joins))
+            ..ask_of(
+                link.edge(),
+                m,
+                joins,
+                beside,
+                across_of(k, link, joins, beside),
+            )
         };
         let begun = match started::<Whole, _>(&ask, n, tv, same, budget) {
             Ok(b) => b,
@@ -1923,7 +1977,7 @@ fn trace_links(
                             *m,
                             *joins,
                             *beside,
-                            across_of_edge(to.edge(), *joins),
+                            across_of_edge(to.edge(), *joins, *beside),
                         )
                     };
                     Some(ask.run_from::<Whole>(*first, true, *on, budget)?)
@@ -1979,7 +2033,7 @@ fn trace_links(
         .zip(crossed)
     {
         if let Some(on) = on {
-            let across = across_of_edge(r.edge(), joins);
+            let across = across_of_edge(r.edge(), joins, beside);
             // the route its first trace chose stands (row PF3165): the moved ends were read
             // on that run's spine
             let ask = LinkAsk {
@@ -2028,47 +2082,57 @@ fn trace_links(
             }
             continue;
         }
-        let frame = join_plane(body, runs.get(first), fe, v)?;
+        // the link the side edge leans toward owns the section (`across_of` ran the other on)
+        let second_owns = chain.behind_at(v)
+            && match (links.get(first), links.get(second)) {
+                (Some(a), Some(b)) => leans_to(v, a.edge(), b.edge()),
+                _ => false,
+            };
+        let (own, oe, other, xe) = if second_owns {
+            (second, se, first, fe)
+        } else {
+            (first, fe, second, se)
+        };
+        let frame = join_plane(body, runs.get(own), oe, v)?;
         // the pin's `make_join_topology`: on the side with the side edge between the links,
-        // the Join section ends where the first link's rail crosses that edge
-        // (`SM_FV_RAIL_X_EDGEUSE`, `calc_rail_int_edgeuse`), its other end the same ball's
-        // foot (`SM_FV_MATE`). Where the side edge stands off the plane through the vertex
-        // (row PF4403: a ridge of NURBS faces, the side edge oblique to the first edge), that
-        // rail left its face across the side edge short of the plane, and the section is the
-        // first link's at that crossing: the first link's other rail ends there too, and the
-        // second link's rails end where they cross that section's plane
+        // the Join section ends where the rail of the link the side edge leans toward crosses
+        // that edge (`SM_FV_RAIL_X_EDGEUSE`, `calc_rail_int_edgeuse`), its other end the same
+        // ball's foot (`SM_FV_MATE`). Where the side edge stands off the plane through the
+        // vertex (row PF4403), that rail left its face across the side edge short of the
+        // plane, and the section is that link's at that crossing: its other rail ends there
+        // too, and the other link's rails end where they cross that section's plane
         // row PF4916: a rail that crossed the side edge at the plane itself ends on the Join
-        if let Some(a) = runs.get_mut(first) {
-            a.join_tie(fe, frame, v);
+        if let Some(a) = runs.get_mut(own) {
+            a.join_tie(oe, frame, v);
         }
-        let frame = match runs.get(first).and_then(|a| a.side_crossing(fe, frame)) {
+        let frame = match runs.get(own).and_then(|a| a.side_crossing(oe, frame)) {
             Some(t) => {
-                let at = runs
-                    .get(first)
-                    .and_then(|a| a.section_at(t, frame))
-                    .unwrap_or(frame);
-                if let Some(a) = runs.get_mut(first) {
-                    a.end_join_rail_at(fe, t);
+                let at = match runs.get(own) {
+                    Some(a) => a.section_at(t, frame, v)?,
+                    None => frame,
+                };
+                if let Some(a) = runs.get_mut(own) {
+                    a.end_join_rail_at(oe, t);
                 }
                 at
             }
             None => frame,
         };
         // both links end on the one section's two vertices (row PF4403, the pin's
-        // `make_join_topology`): the first link's foot on the face they share
+        // `make_join_topology`): the owning link's foot on the face they share
         // (`SM_FV_MATE`), and its other rail's crossing of the side edge
         // (`SM_FV_RAIL_X_EDGEUSE`)
-        let feet = match (runs.get(first), runs.get(second)) {
-            (Some(a), Some(b)) => section_feet(body, (a, fe), b, v, budget, stop)?,
+        let feet = match (runs.get(own), runs.get(other)) {
+            (Some(a), Some(b)) => section_feet(body, (a, oe), b, v, budget, stop)?,
             _ => None,
         };
-        if let Some(r) = runs.get_mut(second) {
-            r.cut_at(se, frame, v)?;
+        if let Some(r) = runs.get_mut(other) {
+            r.cut_at(xe, frame, v)?;
         }
         if let Some((fa, fb)) = feet {
-            for (k, end, at) in [(first, fe, fa), (second, se, fb)] {
+            for (k, end, at) in [(own, oe, fa), (other, xe, fb)] {
                 if let Some(slot) = runs.get_mut(k).and_then(|r| r.feet.get_mut(end)) {
-                    *slot = Some((v, at, k == first));
+                    *slot = Some((v, at, k == own));
                 }
             }
         }
@@ -2153,6 +2217,34 @@ fn rolls_onto(
             })
         })
     })
+}
+
+/// The one edge at `v` between the other faces of edges `a` and `b`, which share one face:
+/// the side edge of a Join across it. `None` where they share no one face or no one edge at
+/// `v` parts their other faces.
+fn side_between(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> Option<EdgeId> {
+    let faces_of = |x: EdgeId| -> Vec<FaceId> {
+        body.edge(x)
+            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
+    };
+    let (fa, fb) = (faces_of(a), faces_of(b));
+    let other = |own: &[FaceId], theirs: &[FaceId]| {
+        let mut off = own.iter().copied().filter(|f| !theirs.contains(f));
+        match (off.next(), off.next()) {
+            (Some(f), None) => Some(f),
+            _ => None,
+        }
+    };
+    let (oa, ob) = (other(&fa, &fb)?, other(&fb, &fa)?);
+    let vertex = body.vertex(v)?;
+    let mut side = vertex.edges().filter(|e| {
+        let fs: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        fs.len() == 2 && fs.contains(&oa) && fs.contains(&ob)
+    });
+    match (side.next(), side.next()) {
+        (Some(e), None) => Some(e.id()),
+        _ => None,
+    }
 }
 
 /// Whether seam `x` leaves joint `v` leaning toward link `b` across it, by more than the
@@ -2311,11 +2403,11 @@ fn cones_ends(
     Ok(out)
 }
 
-/// Row PF4403: a Join section's two vertices, per rail of the first link and of the second
+/// Row PF4403: a Join section's two vertices, per rail of the owning link and of the other
 /// ([`section_feet`]).
 type SectionFeet = ([Point3; 2], [Point3; 2]);
 
-/// Row PF4403: the two vertices links `a` (the first, ending at its end `ea`) and `b` joined
+/// Row PF4403: the two vertices links `a` (the owner, ending at its end `ea`) and `b` joined
 /// at `v` across a sharp side edge both end on, per rail of each, the pin's
 /// `make_join_topology`: one shared section, `a`'s. Its end on the face both links roll on is
 /// `a`'s foot there (`SM_FV_MATE`); its other end is where `a`'s other rail crosses the side
@@ -2653,9 +2745,9 @@ struct LinkAsk<'a, 'b> {
     /// Where the march past each open end stops when nothing else runs it on
     /// ([`traced_past_to`]).
     to: [Option<f64>; 2],
-    /// Per end, whether the link ends there on the section of the link before across a
-    /// sharp side edge by the first-order bound (row `PF1613`, [`Chain::behind_at`]): its
-    /// march runs on past the vertex as past an open end, to cross that section's plane.
+    /// Per end, whether the link ends there on the other link's section across a sharp side
+    /// edge by the first-order bound (row `PF1613`, [`Chain::behind_at`]): its march runs on
+    /// past the vertex as past an open end, to cross that section's plane.
     across: [bool; 2],
     /// Per end, whether it is a plain Join of the chain, not one across a sharp side edge
     /// ([`Chain::plain_at`]): the plan read the side edge there smooth (row `PF2876`).
@@ -5418,7 +5510,7 @@ fn run<R: Reach>(
     // a spine with no speed at an end (row `PF1246`) is not run on past it: its pieces'
     // continuation turns back along itself there
     let still = |t: f64| tracer.blend.lead_at(t).is_some_and(|l| l.t0() == t);
-    // a link that ends on the section of the link before across a sharp side edge by the
+    // a link that ends on the other link's section across a sharp side edge by the
     // first-order bound (row `PF1613`) runs on past its vertex as past an open end: that
     // section may stand past its end, and the pin solves that end's ball on the section's
     // plane on its supports, extended by the same reach (WR-609); the run is cut back where

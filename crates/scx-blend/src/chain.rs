@@ -323,9 +323,9 @@ impl Chain {
     }
 
     /// Whether the joint at `v` is joined across a sharp side edge by the first-order bound
-    /// ([`crate::join_gap::Across::Behind`]): the first link's section may stand past the
-    /// second link's end, by at most the body's intersection tolerance, so the second link's
-    /// march runs on past the vertex to cross that section's plane.
+    /// ([`crate::join_gap::Across::Behind`]): the owning link's section (the link the side
+    /// edge leans toward) may stand past the other link's end, by at most the body's
+    /// intersection tolerance, so the other link's march runs on past the vertex to its plane.
     pub(crate) fn behind_at(&self, v: VertexId) -> bool {
         self.behind.contains(&v)
     }
@@ -338,8 +338,8 @@ impl Chain {
     }
 
     /// Whether the joint at `v` is joined across a sharp side edge ([`Chain::joined_across`]):
-    /// the pin's Join section there is the first link's, in the plane through `v` square to
-    /// its edge, and the second link's rails end where they cross that plane
+    /// the pin's Join section there is one link's (the first, or the link the side edge leans
+    /// toward), and the other link's rails end where they cross its plane
     /// (`FilletBrep::calc_join_section`).
     pub(crate) fn across_at(&self, v: VertexId) -> bool {
         self.across.contains(&v)
@@ -2351,5 +2351,16 @@ mod tests {
         assert!(gap.is_some_and(|g| g > 0.04), "{gap:?}");
         assert!(!smooth_at(&body, edge, t, &mut budget, &stop).unwrap());
         assert!(!smooth_seam(&body, edge, &mut budget, &stop).unwrap());
+    }
+
+    /// A crease folded past the bound a round's reach allows is not read unseen.
+    #[test]
+    fn a_crease_folded_past_the_bound_is_not_read_unseen() {
+        let reach = 1.0 + std::f64::consts::SQRT_2;
+        let bound = crate::join_gap::behind(reach, 1.0e-5, TANGENCY_TOL);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (body, _, wall, _) = two_creases_at_one_vertex(1.2 * bound);
+        let at = along(&body, wall).unwrap();
+        assert!(!unseen_at(&body, wall, &at, reach, 1.0, &mut budget, &stop).unwrap());
     }
 }
