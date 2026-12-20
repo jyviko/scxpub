@@ -148,6 +148,52 @@ pub(super) fn read(
     })
 }
 
+// A corner can have many transverse seams but no possible rail
+// opposite a pole. Count the candidates before proving tangency,
+// and stop once either side has lost its last candidate.
+#[derive(Default)]
+struct Candidates {
+    edges: Vec<(EdgeId, [bool; 2])>,
+    remaining: [usize; 2],
+}
+
+impl Candidates {
+    fn push(&mut self, edge: EdgeId, near: [bool; 2]) {
+        if near != [false, false] {
+            for (left, possible) in self.remaining.iter_mut().zip(near) {
+                *left += usize::from(possible);
+            }
+            self.edges.push((edge, near));
+        }
+    }
+
+    fn rails(
+        mut self,
+        mut tangent: impl FnMut(EdgeId) -> Result<bool, LocalError>,
+    ) -> Result<Option<[Vec<EdgeId>; 2]>, LocalError> {
+        if self.remaining.contains(&0) {
+            return Ok(None);
+        }
+        let mut found = [Vec::new(), Vec::new()];
+        // Preserve the outer loop order. A candidate within reach
+        // of both sides still needs only one proof.
+        for (e, near) in self.edges {
+            let smooth = tangent(e)?;
+            for ((side, left), possible) in found.iter_mut().zip(&mut self.remaining).zip(near) {
+                if possible {
+                    *left -= 1;
+                    if smooth {
+                        side.push(e);
+                    } else if *left == 0 && side.is_empty() {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        Ok(Some(found))
+    }
+}
+
 struct Reading<'a, 'b> {
     body: &'a Brep,
     f: FaceId,
@@ -208,7 +254,7 @@ impl Reading<'_, '_> {
         let Some(outer) = face.loops().next() else {
             return Ok(None);
         };
-        let mut found: [Vec<EdgeId>; 2] = [Vec::new(), Vec::new()];
+        let mut candidates = Candidates::default();
         let reach = RAIL_REACH * self.zone;
         for u in outer.uses() {
             let e = u.record().edge;
@@ -220,19 +266,15 @@ impl Reading<'_, '_> {
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
                 continue;
             };
-            if !(self.tangent)(e, self.budget)? {
-                continue;
-            }
             let mid = curve.point(interval.mid());
-            for (side, r) in found.iter_mut().zip(&rails) {
-                if self.gap(r, mid)? < reach {
-                    side.push(e);
-                }
-            }
+            candidates.push(
+                e,
+                [self.gap(low, mid)? < reach, self.gap(high, mid)? < reach],
+            );
         }
-        if found.iter().any(Vec::is_empty) {
+        let Some(found) = candidates.rails(|e| (self.tangent)(e, self.budget))? else {
             return Ok(None);
-        }
+        };
         let (shape, radius) = match self.ribs(rail)? {
             Some((shape, radius)) => (Some(shape), radius),
             None => (None, None),
@@ -743,6 +785,46 @@ pub(super) fn supports(body: &Brep, f: FaceId, rails: &[Vec<EdgeId>; 2]) -> BTre
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn only_a_possible_pair_needs_tangent_proofs() {
+        let [a, b, c, d] = [1, 2, 3, 4].map(EdgeId::from_raw);
+        let mut one = Candidates::default();
+        one.push(a, [true, false]);
+        one.push(b, [false, false]);
+        assert!(one.rails(|_| Err(LocalError::Stopped)).unwrap().is_none());
+
+        let mut split = Candidates::default();
+        split.push(a, [false, true]);
+        split.push(b, [true, false]);
+        split.push(c, [true, false]);
+        let mut called = Vec::new();
+        assert!(
+            split
+                .rails(|e| {
+                    called.push(e);
+                    Ok(false)
+                })
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(called, [a]);
+
+        let mut both = Candidates::default();
+        both.push(a, [true, false]);
+        both.push(b, [true, true]);
+        both.push(c, [false, false]);
+        both.push(d, [false, true]);
+        let mut called = Vec::new();
+        let rails = both
+            .rails(|e| {
+                called.push(e);
+                Ok(e != a)
+            })
+            .unwrap();
+        assert_eq!(called, [a, b, d]);
+        assert_eq!(rails, Some([vec![b], vec![b, d]]));
+    }
 
     /// A quarter circle's end points and tangents are on one circle, of its radius.
     #[test]
