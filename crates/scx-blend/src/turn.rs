@@ -52,7 +52,7 @@ use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::SsiError;
-use scx_ssi::analytic::{self, Contact, Intersection};
+use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::OnSurface;
 use scx_surface::blend::{Blend, ExactRound, NetError, Section, Size};
 use scx_surface::{
@@ -2115,24 +2115,8 @@ struct Nets<'a> {
     edges: [EdgeId; 2],
 }
 
-/// A branch of the intersector's section of two nets, taken where its certificate is wider
-/// than `tol` ([`traced_mitre`]): its curve over `over`, its pcurves on surfaces `s`, how
-/// the surfaces meet along it and the spans its certificate proved against the walls.
-#[derive(Debug, Clone, Copy)]
-struct MitreAsk<'a> {
-    s: [&'a Surface; 2],
-    on: &'a [Curve2; 2],
-    curve: &'a NurbsCurve<3>,
-    contact: Contact,
-    walls: &'a [([Point3; 2], f64)],
-    over: Extent1d,
-    tol: f64,
-    /// The zone tolerance the piece's cut snaps by ([`sampled::mitre_trace`]), in mm.
-    zone: f64,
-}
-
-/// A branch's piece re-traced by the pin's sampled spans ([`sampled::mitre_trace`]): its curve,
-/// its pcurves and the samples' largest deviation, in mm.
+/// A mitre's rib traced between its ends ([`sampled::mitre_between`]): its curve, its pcurves
+/// and the samples' largest deviation, in mm.
 type Retraced = (NurbsCurve<3>, [Curve2; 2], f64);
 
 /// A solved mitre: the rib, its pcurves on the two nets, each face's trims (shared rail,
@@ -2204,6 +2188,8 @@ fn traced_mitre(
         else {
             continue;
         };
+        // the rails' crossing: the branch's point on A's shared row, which both shared rails
+        // pass within `reach` of. The one point both rails end at and the rib's end there
         let c = curve.point(tc);
         let Some(mut over) = Extent1d::new(tc.min(tx), tc.max(tx)).filter(|o| o.length() > 0.0)
         else {
@@ -2212,7 +2198,7 @@ fn traced_mitre(
         let cert = &branch.certificate;
         let mut sampled = None;
         let mut retraced = None;
-        let (mut ta, mut tb, mut side) = (ta, tb, side);
+        let mut side = side;
         if !(cert.curve.to_surfaces() <= within)
             || cert
                 .on_surface
@@ -2220,36 +2206,25 @@ fn traced_mitre(
                 .any(|o| matches!(o, OnSurface::Within(w) if !(*w <= within)))
         {
             // a branch not certified to the tolerance (row PF3747): refused as before under
-            // Prove and Defer (the march then tried, RD48); under Sample its piece over the rib
-            // is re-traced by the pin's sampled spans (row PF4442), as the pin's intersector
-            // traces with "Certify geometry" off
-            let ask = MitreAsk {
-                s: n.s,
-                on: &branch.pcurves,
-                curve: &branch.curve,
-                contact: branch.contact(),
-                walls: cert.walls.as_deref().unwrap_or(&[]),
-                over,
-                tol: within.mm(),
-                zone: res.zone().mm(),
-            };
+            // Prove and Defer (the march then tried, RD48); under Sample the rib is traced
+            // between the side point and the rails' crossing `c` as the pin's intersector
+            // traces with "Certify geometry" off (row PF4442), both ends kept as given: the rib
+            // ends at the middle of `c`'s feet on the two nets, a gap to the rails' ends not
+            // bounded against the merge reach (a miss is a `Rib` refusal, never a bad body)
             let mut decided = None;
             let got = n
                 .proofs
                 .fork_decision(
                     DecisionSite::MitreTrace,
                     budget,
-                    ask,
+                    [side, c],
                     |_, _| Ok::<_, core::convert::Infallible>(Ok(None)),
-                    |budget, lic, ask| sampled::mitre_trace(lic, &ask, budget, stop),
+                    |budget, lic, ends| {
+                        sampled::mitre_between(lic, n, ends, within.mm(), budget, stop)
+                    },
                 )
                 .unwrap_or_else(|never| match never {})
-                .settle_with(|mark| decided = Some(mark.site().basis()))
-                .map_err(|cause| match cause {
-                    SsiError::Budget(x) => CornerError::Exhausted(x),
-                    SsiError::Stopped => CornerError::Stopped,
-                    cause => CornerError::Trace(cause),
-                })?;
+                .settle_with(|mark| decided = Some(mark.site().basis()))?;
             let (Some((rib, on, gap)), Some(basis)) = (got, decided) else {
                 return Err(CornerError::Trace(SsiError::Uncertified { at: c }));
             };
@@ -2258,16 +2233,9 @@ fn traced_mitre(
                     .ok_or(CornerError::Shape)?,
                 basis,
             }));
-            // the rails' crossing and the side point on the re-traced rib: its ends are the
-            // branch's points there solved onto both nets
-            // (the re-traced rib runs over `over` snapped to the branch's knots, the rib's
-            // interval from here)
             over = rib.domain();
             let rib = Curve::Nurbs(Arc::new(rib));
-            let (tc, tx) = (over.clamp_value(tc), over.clamp_value(tx));
-            ta = rail_foot(n.rails[0][0], rib.point(tc), budget, stop)?.0;
-            tb = rail_foot(n.rails[1][0], rib.point(tc), budget, stop)?.0;
-            side = rib.point(tx);
+            side = rib.point(over.min());
             retraced = Some((rib, on));
         }
         let (sa_t, _) = rail_foot(n.rails[0][1], side, budget, stop)?;
