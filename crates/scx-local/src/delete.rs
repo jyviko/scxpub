@@ -1560,7 +1560,7 @@ fn plan(
                 (&carriers, every, &on_gap),
                 &gaps,
                 &zones,
-                added.fine.then_some(reached.as_slice()),
+                split.then_some(reached.as_slice()),
                 added.band.as_ref(),
             )? {
                 let f = *nth(rest, at)?;
@@ -1580,7 +1580,13 @@ fn plan(
             }
             let face = body.face(f).ok_or_else(|| absent(f.into()))?;
             let surface = face.surface();
+            // Where its box overlaps them, the face's surface keeps out ([`keeps_out`]).
+            let apart = split
+                && held
+                    .face(face, zone)
+                    .is_some_and(|b| keeps_out(&b, surface, held, &reached, work.tol));
             if misses_boxes(surface, held, &reached, work.tol)
+                || apart
                 || added.band.is_some_and(|b| b.clears(face, work.tol))
             {
                 clear.insert(f);
@@ -1899,8 +1905,8 @@ fn carriers(
 /// on both sides of a carrier, or one on it and inside the hull (not on the gap's loop), mean the face meets the
 /// patch; a face whose box lies strictly on the material side of a carrier, with every
 /// vertex there, is swallowed. A face with no certificate is left to the box test. Where the
-/// reach is a ring's pieces (`pieces`, [`ring_pieces`]), a face whose surface keeps out of
-/// every piece is not named as met, wherever its vertices lie. Over one coarse box the
+/// reach is in pieces (`pieces`: the gate's zones), a face that keeps out of every piece
+/// ([`keeps_out`]) is not named as met, wherever its vertices lie. Over one coarse box the
 /// exclusion is not drawn here: a face it clears there is still left to the box test, which
 /// cannot clear what such a box crosses (the sleeve over a groove,
 /// `issue_3218_defeature_limits.rs`, would go from a refusal to unsupported).
@@ -1942,7 +1948,7 @@ fn patch_meets(
             // patch, however its vertices fall about a carrier (PF1129: a ball crossing the
             // floor's plane far outside the round between the floor and a boss on it).
             if (on_in_hull || (wide && both) || ball_meets(body, f, c, (held, gaps), tol)?)
-                && !pieces.is_some_and(|p| misses_boxes(face.surface(), held, p, tol))
+                && !pieces.is_some_and(|p| keeps_out(&b, face.surface(), held, p, tol))
                 && !band.is_some_and(|b| b.clears(face, tol))
             {
                 return Ok(Some((at, DeleteRefusal::PatchIntersectsFace { face: f })));
@@ -2227,6 +2233,18 @@ fn in_cone(
         big > 0.0 && (big - rho - radius) * cos > tol
     };
     clear(t0) && clear(t1)
+}
+
+/// Whether a face on `surface` within `own` (its box) keeps out of every box in `boxes`: where
+/// the two boxes overlap at all, its surface keeps out of the overlap ([`misses_boxes`]). The
+/// face lies in its box and on its surface, so what of it lies in a box lies on the surface in
+/// the overlap (a box's outer upright round, whose box holds the corner of its floor round's
+/// ring and whose cylinder passes the ring's straight runs, keeps out of each).
+fn keeps_out(own: &Extent3d, surface: &Surface, held: Held, boxes: &[Extent3d], tol: f64) -> bool {
+    boxes.iter().all(|g| {
+        own.intersect(*g)
+            .is_none_or(|x| misses_boxes(surface, held, &[x], tol))
+    })
 }
 
 /// Whether `surface` keeps strictly out of every box in `boxes`: a plane with each box's
@@ -2667,6 +2685,54 @@ impl Reach {
             parts: vec![b],
             split: false,
             fine: false,
+            core: None,
+            pieces: Vec::new(),
+            band: None,
+        }
+    }
+
+    /// A reach in `parts`, each read with the deleted faces' boxes it meets; one box over them
+    /// all where a neighbour is not `ruled`.
+    fn pieces(parts: Vec<Extent3d>, ruled: bool) -> Self {
+        if !ruled {
+            return Self::whole_of(parts);
+        }
+        Self {
+            parts,
+            split: true,
+            fine: false,
+            core: None,
+            pieces: Vec::new(),
+            band: None,
+        }
+    }
+
+    /// One box over `parts`.
+    fn whole_of(parts: Vec<Extent3d>) -> Self {
+        let hull = parts.iter().copied().reduce(Extent3d::union);
+        match hull {
+            Some(b) => Self::whole(b),
+            None => Self {
+                parts,
+                split: false,
+                fine: false,
+                core: None,
+                pieces: Vec::new(),
+                band: None,
+            },
+        }
+    }
+
+    /// A reach in `parts` that hold the deleted faces too, each read alone; one box over them
+    /// all where a neighbour is not `ruled`.
+    fn fine(parts: Vec<Extent3d>, ruled: bool) -> Self {
+        if !ruled {
+            return Self::whole_of(parts);
+        }
+        Self {
+            parts,
+            split: true,
+            fine: true,
             core: None,
             pieces: Vec::new(),
             band: None,
@@ -3187,14 +3253,7 @@ fn close(
     cx: &mut Cx<'_>,
 ) -> Result<Reach, LocalError> {
     let body = work.body;
-    let whole = |c: &[Bound]| -> bool {
-        let Some(b) = c.first() else { return false };
-        let len = body
-            .face(b.face)
-            .and_then(|f| f.record().loops.get(b.lp).map(|l| l.uses.len()));
-        c.iter().all(|x| x.face == b.face && x.lp == b.lp) && len == Some(c.len())
-    };
-    if cycles.iter().all(|c| whole(c)) {
+    if cycles.iter().all(|c| whole_loop(body, c)) {
         let mut patch: Option<Extent3d> = None;
         for (i, c) in cycles.iter().enumerate() {
             let b = *nth(c, 0)?;
@@ -3209,9 +3268,20 @@ fn close(
                 Some(true) => {
                     // Every cycle an outer loop (each a plane's, [`rebuild`]): new loops for all.
                     if i == 0
-                        && let Some(cover) = rebuild::close(work, faces, cycles, plan)?
+                        && let Some(reach) = rebuild::close(work, faces, cycles, plan)?
                     {
-                        return Ok(Reach::whole(cover));
+                        return Ok(reach);
+                    }
+                    // The whole outer loops of several faces that meet nowhere across the gap
+                    // (discs a ball's face holds apart, off a cube's corners and edges): their
+                    // surfaces extended and cut by each other close it ([`extended`]).
+                    if i == 0
+                        && cycles.len() > 1
+                        && distinct_faces(cycles)
+                        && let Some(reach) =
+                            extended::close(work, faces, &cycles.concat(), plan, cx)?
+                    {
+                        return Ok(reach);
                     }
                     // The whole outer loop of one plane: the pin's patch for it is that plane
                     // grown less the face, open off the loop (PF1566,
@@ -3288,9 +3358,9 @@ fn close(
     }
     // Neighbours joined round a cycle by kept edges, every round between two of them ([`rebuild`]).
     if cycles.len() > 1
-        && let Some(cover) = rebuild::close(work, faces, cycles, plan)?
+        && let Some(reach) = rebuild::close(work, faces, cycles, plan)?
     {
-        return Ok(Reach::whole(cover));
+        return Ok(reach);
     }
     let [c] = cycles else {
         let mixed = DeleteUnsupported::MixedLoops {
@@ -3414,7 +3484,7 @@ fn close(
             Some(reach) => Ok(reach),
             None => Err(DeleteUnsupported::TangentMeet { edge }.into()),
         },
-        r => r.map(Reach::whole),
+        r => r,
     }
 }
 
@@ -4974,6 +5044,25 @@ struct Run {
     junction: VertexId,
 }
 
+/// Whether `bounds` are every use of one loop of their face.
+fn whole_loop(body: &Brep, bounds: &[Bound]) -> bool {
+    let Some(b) = bounds.first() else {
+        return false;
+    };
+    let uses = body
+        .face(b.face)
+        .and_then(|f| f.record().loops.get(b.lp).map(|l| l.uses.len()));
+    bounds.iter().all(|x| x.face == b.face && x.lp == b.lp) && uses == Some(bounds.len())
+}
+
+/// Whether each of `cycles` lies on a face of its own.
+fn distinct_faces(cycles: &[Vec<Bound>]) -> bool {
+    let mut seen = BTreeSet::new();
+    cycles
+        .iter()
+        .all(|c| c.first().is_some_and(|b| seen.insert(b.face)))
+}
+
 /// The cycle `c` in runs, from a run's first bound; `None` when it lies on one face.
 fn runs_of(c: &[Bound]) -> Option<Vec<Run>> {
     let n = c.len();
@@ -5030,7 +5119,7 @@ fn collapse(
     c: &[Bound],
     given: (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
-) -> Result<Extent3d, LocalError> {
+) -> Result<Reach, LocalError> {
     let Some(runs) = runs_of(c) else {
         return Err(DeleteUnsupported::NeighbourCount {
             faces: faces.to_vec(),
@@ -5044,12 +5133,12 @@ fn collapse(
     if k == 2
         && let Some(patch) = tips::close(work, faces, &runs, plan)?
     {
-        return Ok(patch);
+        return Ok(Reach::whole(patch));
     }
     if k == 2
         && let Some(patch) = lens::close(work, faces, &runs, given, plan)?
     {
-        return Ok(patch);
+        return Ok(Reach::whole(patch));
     }
     // A stack of faces each met twice round the cycle, between two caps (a shaft's flat
     // whose wall is split across it, PF3200): read from the faces alone ([`stack_at`]). Its
@@ -5111,7 +5200,7 @@ fn collapse_runs(
     (runs, stack): (Vec<Run>, bool),
     given: (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
-) -> Result<Extent3d, LocalError> {
+) -> Result<Reach, LocalError> {
     let body = work.body;
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let k = runs.len();
@@ -5224,7 +5313,7 @@ fn collapse_runs(
         return Err(junction_at(&carried, c.vertex));
     }
     if kept == k && k == 3 {
-        return corner(work, faces, &runs, given.0, plan);
+        return corner(work, faces, &runs, given.0, plan).map(Reach::whole);
     }
     // One kept junction of three, its two runs' faces already meeting there, and nothing
     // else on the gap but two spokes: the kept corner ([`kept_corner`]).
@@ -5325,11 +5414,13 @@ fn collapse_runs(
     let cand = match found.len() {
         0 => {
             let near = (&spokes[..], &carried[..], &corners);
-            return fuse_pair(work, faces, &runs, near, given.0, plan)?.ok_or_else(|| {
-                carried
-                    .first()
-                    .map_or_else(refuse, |c| junction_at(&carried, c.vertex))
-            });
+            return fuse_pair(work, faces, &runs, near, given.0, plan)?
+                .map(Reach::whole)
+                .ok_or_else(|| {
+                    carried
+                        .first()
+                        .map_or_else(refuse, |c| junction_at(&carried, c.vertex))
+                });
         }
         1 => found.remove(0),
         2 if k == 4 && !stack && !wraps && kept == 0 && riders.is_empty() && carried.is_empty() => {
@@ -5351,11 +5442,14 @@ fn collapse_runs(
         }
     };
 
-    // Into the plan.
-    let mut patch = work
-        .held
-        .hull(cand.places.values().copied())
-        .ok_or(LocalDefect::NoBox)?;
+    // Into the plan. The reach in pieces: the junctions' places, each spoke's added parts and
+    // each new edge, each read with the deleted faces' boxes it meets (a spoke grown at both
+    // ends by two pieces' corners reaches each end alone, not the run between).
+    let mut parts = vec![
+        work.held
+            .hull(cand.places.values().copied())
+            .ok_or(LocalDefect::NoBox)?,
+    ];
     for (j, s) in &cand.survivor {
         if j != s {
             plan.merges.insert(*j, *s);
@@ -5412,7 +5506,7 @@ fn collapse_runs(
             None => ivl,
         };
         for (lo, hi, part) in growth(work, &curve, near, *old)? {
-            patch = patch.union(part);
+            parts.push(part);
             grown.push((e, curve.clone(), lo, hi));
         }
         plan.spokes.insert(e, (curve, ivl));
@@ -5441,9 +5535,13 @@ fn collapse_runs(
         }
     }
     for new in &cand.edges {
-        patch = patch.union(new.write(work.held, &runs, plan)?);
+        parts.push(new.write(work.held, &runs, plan)?);
     }
-    Ok(patch)
+    let ruled = runs.iter().all(|r| {
+        work.surface_of(r.face)
+            .is_ok_and(|s| ruled(s.exact().as_ref()))
+    });
+    Ok(Reach::pieces(parts, ruled))
 }
 
 /// A collapse's growth against the reach given its neighbours (`PT39`): each run face with a

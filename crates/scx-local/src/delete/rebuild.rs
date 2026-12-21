@@ -58,8 +58,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::{
-    Bound, DeleteRefusal, DeleteUnsupported, Ins, NewLoop, NoClosure, Plan, arc, edge_middle,
-    gap_face, nth, span_of,
+    Bound, DeleteRefusal, DeleteUnsupported, Ins, NewLoop, NoClosure, Plan, Reach, arc,
+    edge_middle, gap_face, nth, span_of,
 };
 use crate::error::{LocalDefect, LocalError};
 use crate::replace::{NewCurve, Work, absent, is_analytic};
@@ -98,17 +98,26 @@ fn triple(a: FaceId, b: FaceId, c: FaceId) -> Triple {
     t
 }
 
-/// Plans the rebuild of a piece (module docs); `None` where its shape does not fit.
+/// Plans the rebuild of a piece (module docs); `None` where its shape does not fit. The reach is
+/// in pieces, each run's deleted faces with its new edge, each spoke's run on: what a ruled
+/// neighbour (plane, cylinder, cone) gains for a run lies between its rail, on the run's deleted
+/// face, and its new edge, so in the box of the two (the gate's zones), not over the whole
+/// piece (a floor round's ring inside a shelled box, whose one box holds the box's outer upright
+/// rounds). With any other neighbour, one box over them all.
 pub(super) fn close(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     cycles: &[Vec<Bound>],
     plan: &mut Plan,
-) -> Result<Option<Extent3d>, LocalError> {
+) -> Result<Option<Reach>, LocalError> {
     let Some(shape) = shape(work, faces, cycles, plan)? else {
         return Ok(None);
     };
-    build(work, faces, cycles, &shape, plan).map(Some)
+    let ruled = shape.rings.iter().flat_map(|(_, runs)| runs).all(|r| {
+        work.surface_of(r.n)
+            .is_ok_and(|s| super::ruled(s.exact().as_ref()))
+    });
+    build(work, faces, cycles, &shape, plan).map(|parts| Some(Reach::fine(parts, ruled)))
 }
 
 /// What the shape test reads: each cycle's runs and whether it is a whole loop, the planes,
@@ -339,7 +348,7 @@ fn build(
     cycles: &[Vec<Bound>],
     shape: &Shape,
     plan: &mut Plan,
-) -> Result<Extent3d, LocalError> {
+) -> Result<Vec<Extent3d>, LocalError> {
     let body = work.body;
     let tol = work.tol;
     let refuse = |why| -> LocalError {
@@ -452,7 +461,19 @@ fn build(
     let mut edges: BTreeMap<EdgeKey, Seen> = BTreeMap::new();
     let mut made: Vec<(Curve, Extent1d, [VertexId; 2], Point3, Point3)> = Vec::new();
     let mut fresh: BTreeMap<Key, (Point3, Vec<(usize, usize)>)> = BTreeMap::new();
-    let mut cover: Vec<Extent3d> = Vec::new();
+    // Each new edge's box, by its index in `made`.
+    let mut edge_box: Vec<Extent3d> = Vec::new();
+    // The reach in pieces: each run's deleted faces with its new edge, each spoke's run on,
+    // and each deleted face that carries no run (a ball corner).
+    let mut parts: Vec<Extent3d> = Vec::new();
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let (zone, held) = (work.res.zone().mm(), work.held);
+    let face_box = |g: FaceId| -> Result<Extent3d, LocalError> {
+        let face = body.face(g).ok_or_else(|| absent(g.into()))?;
+        held.face(face, zone)
+            .ok_or_else(|| LocalDefect::NoBox.into())
+    };
+    let mut carried: BTreeSet<FaceId> = BTreeSet::new();
     let mut uses: Vec<Vec<(usize, Sense)>> = Vec::new();
     for ((_, runs), ks) in shape.rings.iter().zip(&keys) {
         let k = runs.len();
@@ -485,7 +506,6 @@ fn build(
                         let near = edge_middle(body, r.edge)?;
                         let (c, ivl) = arc(work, &c, p0, p1, near)?
                             .ok_or_else(|| refuse(NoClosure::NoMeet))?;
-                        cover.push(work.held.curve(&c, ivl.min(), ivl.max())?);
                         (c, ivl)
                     };
                     let mut ends = [first, first];
@@ -503,6 +523,7 @@ fn build(
                                 .push((base + idx, slot)),
                         }
                     }
+                    edge_box.push(work.held.curve(&curve, ivl.min(), ivl.max())?);
                     made.push((curve, ivl, ends, p0, p1));
                     edges.insert(key, (idx, t0, t1));
                     Sense::Forward
@@ -520,6 +541,13 @@ fn build(
                 }
             };
             let idx = edges.get(&key).map(|e| e.0).ok_or(LocalDefect::Boundary)?;
+            let mut part = *nth(&edge_box, idx)?;
+            for &pos in &r.pos {
+                let g = across(body, &gone, r, pos)?;
+                carried.insert(g);
+                part = part.union(face_box(g)?);
+            }
+            parts.push(part);
             ring.push((base + idx, sense));
         }
         uses.push(ring);
@@ -536,6 +564,11 @@ fn build(
             face: *nth(faces, 0)?,
         }
         .into());
+    }
+    for &g in faces {
+        if !carried.contains(&g) {
+            parts.push(face_box(g)?);
+        }
     }
     // Each spoke run on to its moved ends.
     let mut spoked: BTreeSet<EdgeId> = BTreeSet::new();
@@ -554,14 +587,9 @@ fn build(
         // Only the extension can encounter a new face. The old span
         // can reach a remote shelf well outside the healed region.
         if let Some(extra) = super::spoke_growth(body, work.held, s, curve, ivl, None)? {
-            cover.push(extra);
+            parts.push(extra);
         }
         plan.spokes.insert(s, (curve.clone(), ivl));
-    }
-    let points = fresh.values().map(|v| v.0).chain(moved.values().copied());
-    let mut patch = work.held.hull(points).ok_or(LocalDefect::Boundary)?;
-    for c in cover {
-        patch = patch.union(c);
     }
     for (curve, ivl, ends, ..) in made {
         plan.edges.push((curve, ivl, ends));
@@ -603,7 +631,28 @@ fn build(
             ed.new.entry(at).or_default().push((Ins::New(u.0), u.1));
         }
     }
-    Ok(patch)
+    Ok(parts)
+}
+
+/// The deleted face across the use at `pos` of `run`'s loop.
+fn across(
+    body: &scx_brep::Brep,
+    gone: &BTreeSet<FaceId>,
+    run: &Run,
+    pos: usize,
+) -> Result<FaceId, LocalError> {
+    let face = body.face(run.n).ok_or_else(|| absent(run.n.into()))?;
+    let u = face
+        .record()
+        .loops
+        .get(run.lp)
+        .and_then(|l| l.uses.get(pos))
+        .ok_or(LocalDefect::Boundary)?;
+    let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+    edge.fins()
+        .map(|f| f.face)
+        .find(|f| gone.contains(f))
+        .ok_or_else(|| LocalDefect::Boundary.into())
 }
 
 /// Where the meet of `run`'s two faces crosses the surface of `third`: the piece of the

@@ -11,7 +11,9 @@
 //! decided from the topology and the surfaces' kinds alone, before any geometry is built
 //! ([`super::close`] takes it where no exact closure takes the cycle by shape: for two, where
 //! no lens does); what then does not close is refused. Any other cycle is `None`, and the
-//! caller keeps its cause.
+//! caller keeps its cause. Several cycles, each the whole outer loop of a face of its own (discs
+//! a ball's face holds apart), are read as one, a run per face: each face's loop is replaced by
+//! its kept piece's closed boundary off the gap.
 //!
 //! **The route**, as the pin's:
 //! 1. **Rings.** Each neighbour's plane over the face's box grown by `ext` on every side (the
@@ -635,7 +637,14 @@ pub(super) fn close(
         let open = open_of.get_mut(ri).ok_or(LocalDefect::Boundary)?;
         let first = nth(&r.bounds, 0)?;
         let last = r.bounds.last().ok_or(LocalDefect::Boundary)?;
-        let (a, b) = (point(first.from)?, point(last.to)?);
+        // A run over its face's whole loop (a disc's rim) keeps no end: the loop is replaced by
+        // its kept piece's closed boundary off the gap, walked round from any side of it.
+        let (a, b) = if super::whole_loop(body, &r.bounds) {
+            let s = open.first().ok_or(LocalDefect::Boundary)?;
+            (s.from, s.from)
+        } else {
+            (point(first.from)?, point(last.to)?)
+        };
         let mut chain: Vec<Step> = Vec::with_capacity(open.len());
         let mut at = a;
         loop {
