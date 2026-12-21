@@ -141315,3 +141315,23 @@ A saved-model check proves that a face of one body lies on a face of another who
 - Open: the NURBS twin with promotion on refuses `RibNeedsGeneral` in the rolled passes at 45 +- 1e-3 (it builds at
   45); row asked.
 - sampled: none new. retries: none. slow-downs: one walk per pair edge over its far vertices' edges (topology only).
+
+## PF6331 as built (12-21, area-sphere-box-wd-1): an oblong box's seam inside the setback
+
+- Case: Brett's case-lab report a5f7a74a ("This should pass"), `sphere_box` a 13 x 10 box, rise 5, sink 2, turned 45
+  degrees, every edge rounded 3 (`edges all`), Sample. Not square, so at 45 degrees the sphere's seam misses the
+  corner and crosses a side's junction edge 1.5 from it, inside the upright round's setback (3): the short seam link
+  of PF6274, wider. Main (before PF6274) refused `blend_corner_solve` (a defect, node 3); the pin refuses
+  `BlendFailed`.
+- Cause and fix: PF6274's (`corner::saddle::rolled` reading each pair edge on through seam-only vertices). No code
+  change: the PF6274 tip builds it under both proofs. This slice adds the point and the test on that tip.
+- Truth 4875.831431947879: the closing of the sphere and the opened box, the junction band's parametric integral
+  (the 10 mm box's derivation, docs/12 `pin-sphere-box-mixed-corner-not-rolled`, with half-widths 6.5 and 5;
+  Gauss-Legendre 24, 48, 64 points agree to 1e-12; the same script gives the 10 mm box's 4675.087043517724).
+  scx: Sample 4875.831434440 (+2.5e-6), Prove 4875.831434192 (+2.2e-6), 27 faces, 58 edges, 32 vertices,
+  Full-clean.
+- Tests: `scx-blend/tests/sphere_box_every_edge.rs`
+  `an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth` (Prove and Sample, within 1e-9 of the truth, the
+  counts); the test box gains its depth `d`. Lab point `edges_all_seam_in_setback_wd` (`expect truth`, allowance
+  5e-6).
+- sampled: none new. retries: none. slow-downs: none (no code change).

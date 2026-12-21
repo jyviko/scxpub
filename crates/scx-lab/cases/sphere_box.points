@@ -1231,3 +1231,22 @@ point edges_all_seam_short_link_nurbs
   twin scx PF6099 verdict right=analytic
   twin pin pin-sphere-box-mixed-corner-not-rolled verdict right=undecided
   equivalence required the solid is the same whatever the faces are made of: the truth (4302.054064896564) both ways; the pin refuses the analytic input (TooLarge) and builds its notched seam corner on the NURBS images (4302.304985); scx builds the truth on the analytic input and, promotion disabled, refuses the NURBS images (blend_unrolled, PF6099)
+
+point edges_all_seam_in_setback_wd
+  note Brett's report a5f7a74a (PF6331): 13 x 10 box turned 45, every edge rounded 3; the seam crosses a junction edge 1.5 from the corner, inside the upright round's setback. scx rolls it (PF6274): truth 4875.831431947879, the junction band's parametric integral (GL 24/48/64 agree to 1e-12); allowance 1e-9 of it. The pin refuses BlendFailed.
+  row PF6331
+  mode sample
+  param angle 45.0
+  param blend round
+  param d 10.0
+  param edges all
+  param fillet 3.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 13.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect truth 4875.831431947879 tol 0.000005 bug pin-sphere-box-mixed-corner-not-rolled

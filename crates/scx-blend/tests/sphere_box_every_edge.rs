@@ -70,10 +70,12 @@ fn with_cx_on<T>(proofs: Proofs, promotes: bool, f: impl FnOnce(&mut Cx<'_>) -> 
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
-/// The case lab's box: `w` square, its bottom `sink` below the junction's lowest point, its
-/// top `rise` above the sphere's, turned by `turn` radians about z.
+/// The case lab's box: `w` along its own x and `d` along its own y, its bottom `sink` below
+/// the junction's lowest point, its top `rise` above the sphere's, turned by `turn` radians
+/// about z.
 struct Placed {
     w: f64,
+    d: f64,
     rise: f64,
     sink: f64,
     turn: f64,
@@ -83,18 +85,18 @@ struct Placed {
 fn joined(b: &Placed, proofs: Proofs) -> Brep {
     with_cx(proofs, |cx| {
         let ball = sphere(&Frame::WORLD, mm(R), cx).unwrap().body;
-        let hd = fmath::hypot(b.w, b.w) / 2.0;
+        let hd = fmath::hypot(b.w, b.d) / 2.0;
         let bottom = (R * R - hd * hd).sqrt() - b.sink;
         let top = R + b.rise;
         let (s, c) = fmath::sin_cos(b.turn);
-        // the box's own corner (-w/2, -w/2), turned
+        // the box's own corner (-w/2, -d/2), turned
         let at = Point3::new(
-            -0.5 * b.w * c + 0.5 * b.w * s,
-            -0.5 * b.w * s - 0.5 * b.w * c,
+            -0.5 * b.w * c + 0.5 * b.d * s,
+            -0.5 * b.w * s - 0.5 * b.d * c,
             bottom,
         );
         let f = Frame::new(at, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
-        let block = block(&f, [mm(b.w), mm(b.w), mm(top - bottom)], cx)
+        let block = block(&f, [mm(b.w), mm(b.d), mm(top - bottom)], cx)
             .unwrap()
             .body;
         boolean(&ball, &block, BooleanOp::Union, cx).unwrap().body
@@ -160,7 +162,7 @@ fn rounded_on(b: &Placed, fillet: f64, top: bool, proofs: Proofs, net: bool) -> 
         size: Size::Radius(mm(fillet)),
         section: Section::Circle,
     }];
-    let what = format!("w {} turned {} net {net}", b.w, b.turn);
+    let what = format!("w {} d {} turned {} net {net}", b.w, b.d, b.turn);
     blended(&body, &asks, proofs, &what)
 }
 
@@ -205,6 +207,7 @@ fn every_edge_of_a_box_on_a_sphere_rounds_to_the_rolling_ball() {
     for turn in [0.0, std::f64::consts::FRAC_PI_4] {
         let b = Placed {
             w: 6.0,
+            d: 6.0,
             rise: 3.0,
             sink: 1.0,
             turn,
@@ -237,6 +240,7 @@ fn every_edge_of_a_box_on_a_sphere_rounds_to_the_rolling_ball() {
 fn a_box_on_a_sphere_with_its_junction_and_upright_edges_rounded_3() {
     let b = Placed {
         w: 10.0,
+        d: 10.0,
         rise: 5.0,
         sink: 2.0,
         turn: 0.0,
@@ -261,6 +265,7 @@ fn the_seam_corner_s_junction_rolls_at_its_radius() {
     use scx_surface::Surface;
     let b = Placed {
         w: 6.0,
+        d: 6.0,
         rise: 3.0,
         sink: 1.0,
         turn: std::f64::consts::FRAC_PI_4,
@@ -356,6 +361,7 @@ fn the_seam_corner_s_junction_rolls_at_its_radius() {
 fn a_junction_of_two_radii_answers_alike_in_either_order() {
     let b = Placed {
         w: 6.0,
+        d: 6.0,
         rise: 3.0,
         sink: 1.0,
         turn: 0.0,
@@ -421,6 +427,7 @@ fn a_junction_of_two_radii_answers_alike_in_either_order() {
 fn a_short_seam_link_inside_the_setback_rolls_as_at_the_turn() {
     let placed = |turn: f64| Placed {
         w: 6.0,
+        d: 6.0,
         rise: 3.0,
         sink: 1.0,
         turn,
@@ -448,6 +455,45 @@ fn a_short_seam_link_inside_the_setback_rolls_as_at_the_turn() {
     }
 }
 
+/// Row `PF6331` (Brett's case-lab report a5f7a74a, `sphere_box` point
+/// `edges_all_seam_in_setback_wd`): a 13 x 10 box, rise 5, sink 2, turned 45 degrees, every
+/// edge rounded 3. The box is not square, so at 45 degrees the seam misses the corner: it
+/// crosses the -d side's junction edge 1.5 from the corner, inside the upright round's setback
+/// (3), leaving a short link there. The corner rolls as `PF6274`'s does a hair off the turn.
+/// Truth 4875.831431947879: the closing of the sphere and the opened box (the 10 mm box's
+/// derivation with the sides' half-widths 6.5 and 5, Gauss-Legendre 24, 48 and 64 points
+/// agreeing to 1e-12). Before `PF6274` scx refused (`blend_corner_solve`); the pin refuses
+/// (`BlendFailed`, bug:pin-sphere-box-mixed-corner-not-rolled). 27 faces, 58 edges and 32
+/// vertices: the 26 smooth faces with the sphere's face parted by the seam's own vertex on the
+/// rail, as off the turn at the 6 mm box.
+#[test]
+fn an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth() {
+    const TRUTH: f64 = 4_875.831_431_947_879;
+    let b = Placed {
+        w: 13.0,
+        d: 10.0,
+        rise: 5.0,
+        sink: 2.0,
+        turn: std::f64::consts::FRAC_PI_4,
+    };
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let out = rounded(&b, 3.0, true, proofs);
+        let v = vol(&out);
+        let what = format!("{proofs:?}");
+        same_solid(v, TRUTH, 300.0);
+        near(v, TRUTH, ANALYTIC, &what);
+        assert_eq!(
+            (
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count()
+            ),
+            (27, 58, 32),
+            "{what}"
+        );
+    }
+}
+
 /// Brett's point's NURBS twin rounded with geometry promotion disabled (row `PF6194`): no
 /// NURBS edge reads as a line nor NURBS face as a plane, so the corners stay on the one pass.
 /// The one pass is not the truth on the twin (row `PF6099`, open): at turn 0 it builds
@@ -458,6 +504,7 @@ fn the_twin_with_promotion_disabled_keeps_the_one_pass() {
     for turn in [0.0, std::f64::consts::FRAC_PI_4] {
         let b = Placed {
             w: 6.0,
+            d: 6.0,
             rise: 3.0,
             sink: 1.0,
             turn,
