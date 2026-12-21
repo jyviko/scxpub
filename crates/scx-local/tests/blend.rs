@@ -449,10 +449,10 @@ fn a_lone_nurbs_round_has_no_rails() {
         sheet.faces,
         &mut PlainCx::with_budget(0).cx(&doc()),
     );
-    assert!(
-        matches!(short, Err(scx_local::LocalError::Unsupported(
-        scx_local::LocalCause::RailProjectionExhausted(face)
-    )) if face==sheet.faces),
-        "{short:?}"
+    let err = short.unwrap_err();
+    assert_eq!(
+        err,
+        scx_local::LocalError::RailProjectionExhausted(sheet.faces)
     );
+    assert_eq!(err.kind(), scx_num::error::ErrorKind::Exhausted);
 }

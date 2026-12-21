@@ -287,7 +287,7 @@ type Seen = (
 /// - Refused: [`LocalRefusal::OtherDocument`], [`LocalRefusal::NoFace`].
 /// - [`LocalError::Stopped`] when the stop flag is set; a tangency proof that runs out of
 ///   budget is [`NotAFillet::TangencyUndecided`], not an error.
-/// - [`crate::LocalCause::RailProjectionExhausted`] if a NURBS scan runs out of work,
+/// - [`crate::LocalError::RailProjectionExhausted`] if a NURBS scan runs out of work,
 ///   including at a transverse neighbour. No partial chain is returned.
 /// - [`LocalDefect::Tangency`] when a proof refuses an edge of a valid body.
 pub fn identify(

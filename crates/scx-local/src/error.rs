@@ -43,6 +43,8 @@ pub enum LocalError {
     Unsupported(LocalCause),
     /// A stage of the operation failed its own exact postcondition: a bug.
     Defect(LocalDefect),
+    /// A NURBS fillet scan ran out of work while projecting a point onto a candidate rail.
+    RailProjectionExhausted(FaceId),
     /// The caller's stop flag was set.
     Stopped,
     /// A Boolean the operation runs did not finish, its own cause as it is (a cancelled one
@@ -114,8 +116,6 @@ pub enum LocalRefusal {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum LocalCause {
-    /// A NURBS fillet scan ran out of work while projecting a point onto a candidate rail.
-    RailProjectionExhausted(FaceId),
     /// The body has a wire edge or a lone vertex, which a sheet made of the remaining faces
     /// would have to keep in a shell of its own.
     WireOrVertex,
@@ -194,14 +194,15 @@ pub enum LocalDefect {
 }
 
 impl LocalError {
-    /// The kind: [`ErrorKind::Refused`], [`ErrorKind::Unsupported`], [`ErrorKind::Defect`]
-    /// or [`ErrorKind::Cancelled`]; a Boolean's own kind for [`LocalError::Boolean`].
+    /// The kind: [`ErrorKind::Refused`], [`ErrorKind::Unsupported`], [`ErrorKind::Defect`],
+    /// [`ErrorKind::Exhausted`] or [`ErrorKind::Cancelled`]. Wrapped failures retain their kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(_) => ErrorKind::Defect,
+            Self::RailProjectionExhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Boolean(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
@@ -391,7 +392,7 @@ impl fmt::Display for LocalError {
                     "{face}: the holes named change nothing and no outer boundary was asked for"
                 )
             }
-            Self::Unsupported(LocalCause::RailProjectionExhausted(face)) => write!(
+            Self::RailProjectionExhausted(face) => write!(
                 f,
                 "{face}: the budget ran out while identifying the fillet rails"
             ),
@@ -984,7 +985,7 @@ impl scx_brep::Located for LocalCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Boundary(c0) => c0.loci(),
-            Self::NoUvBox(c0) | Self::RailProjectionExhausted(c0) => c0.loci(),
+            Self::NoUvBox(c0) => c0.loci(),
             Self::SharedBoundary { face, edge } => [face.loci(), edge.loci()].concat(),
             Self::Dome(c0) => c0.loci(),
             Self::Replace(c0) => c0.loci(),
@@ -1030,6 +1031,7 @@ impl scx_brep::Located for LocalError {
             Self::Defect(c0) => c0.loci(),
             Self::Boolean(c0) => c0.loci(),
             Self::Stitch(c0) => c0.loci(),
+            Self::RailProjectionExhausted(face) => face.loci(),
             Self::Stopped => Vec::new(),
         }
     }

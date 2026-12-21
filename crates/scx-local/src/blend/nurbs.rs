@@ -47,7 +47,7 @@ use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::{Aim, seam_angle};
 use scx_surface::{Surface, SurfaceError};
 
-use crate::error::{LocalCause, LocalError};
+use crate::error::LocalError;
 use crate::replace::absent;
 
 /// The pin's `SM_EFF_ZERO` (`math.rs`).
@@ -233,9 +233,7 @@ impl Reading<'_, '_> {
         // or let an offset proceed as though this face had no rails.
         match c.invert_within(p, None, self.budget, self.stop) {
             Ok(hit) => Ok(hit.foot().distance),
-            Err(CurveError::Exhausted(_)) => {
-                Err(LocalCause::RailProjectionExhausted(self.f).into())
-            }
+            Err(CurveError::Exhausted(_)) => Err(LocalError::RailProjectionExhausted(self.f)),
             Err(e) => Err(e.into()),
         }
     }
