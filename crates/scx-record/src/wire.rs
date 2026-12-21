@@ -89,7 +89,12 @@ use crate::tag::{SlotKind, Tag};
 /// - 23: a `blend_across` face's `t` range may lie within the section's feet on a side (row
 ///   PF6214: a face trimmed across its section, its net restricted to its part). Earlier
 ///   versions wrote only ranges past both feet, so their layout and meaning are the same.
-pub const FORMAT_VERSION: u16 = 23;
+/// - 24: records every lead of a support (row PF6336: a link led past both its ends,
+///   `Support::leads`, row PF6113), behind the side tags 4 and 5 (`front_leads`,
+///   `back_leads`): after the rail, the list of the faces rolled off. Versions 21 to 23 wrote
+///   only the first, behind tags 2 and 3, which still read as that one lead; no writer
+///   writes them now.
+pub const FORMAT_VERSION: u16 = 24;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters
 /// and digits, so the text encoding writes them as a word.

@@ -285,3 +285,44 @@ fn a_rim_chamfer_past_the_rounds_tangent_line_is_split_at_its_joints() {
         assert!((vol(&made) - vol(&back)).abs() < 1e-6, "hx {hx} d {d}");
     }
 }
+
+/// Row `PF6336`: the rim chamfer of the test above at hx 12, d 4, written and read back as a
+/// record. The round's link is run on past both its joints, so its top support is led over
+/// the top past each by its own half of the seam: two leads (row `PF6113`). The record wrote
+/// only the first, silently, so the link read back led past one joint alone, another
+/// definition. Now every lead reads back, in order, and the body read is the body built: its
+/// faces, edges and volume the same, Full clean, written again to the same bytes.
+#[test]
+fn a_rim_chamfer_led_past_both_joints_reads_back_with_both_leads() {
+    use crate::toilet_rim_chamfer::held_nets;
+    let (hx, d) = (12.0, 4.0);
+    let made = built_at(hx, d, 22_827.407_640);
+    let bytes = scx_record::encode(&made).unwrap();
+    let back =
+        scx_record::decode(&bytes, &Document::default(), scx_record::Limits::default()).unwrap();
+    assert_eq!(scx_record::encode(&back).unwrap(), bytes);
+    let (nets, read) = (held_nets(&made), held_nets(&back));
+    assert_eq!(nets.len(), read.len());
+    assert!(
+        nets.iter()
+            .any(|n| n.blend().supports().iter().any(|s| s.leads().len() == 2)),
+        "no support led past both joints"
+    );
+    for (net, read) in nets.iter().zip(&read) {
+        for (s, r) in net.blend().supports().iter().zip(read.blend().supports()) {
+            assert_eq!(s.leads(), r.leads());
+        }
+        assert_eq!(net.blend().supports(), read.blend().supports());
+    }
+    assert_eq!(made.faces().count(), back.faces().count());
+    assert_eq!(made.edges().count(), back.edges().count());
+    assert_eq!(made.vertices().count(), back.vertices().count());
+    let (v, w) = (vol(&made), vol(&back));
+    assert!((v - w).abs() <= 1e-9 * v, "{v} -> {w}");
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&back, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(report.is_clean(), "{report:?}");
+}

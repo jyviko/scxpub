@@ -223,6 +223,13 @@ impl Support {
         self.leads.as_deref().and_then(|l| l.first())
     }
 
+    /// Every face rolled off ([`Support::led_by`]), in the order they were added: none on a
+    /// support not led, one per end a link's spine runs on past (row `PF6113`).
+    #[must_use]
+    pub fn leads(&self) -> &[RolledOff] {
+        self.leads.as_deref().map_or(&[], Vec::as_slice)
+    }
+
     /// The face rolled off at spine parameter `t` ([`RolledOff::holds`]).
     #[must_use]
     pub fn lead_at(&self, t: f64) -> Option<&RolledOff> {

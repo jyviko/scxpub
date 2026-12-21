@@ -425,6 +425,98 @@ fn a_held_chamfers_lead_round_trips_and_the_plain_one_stays_certified() {
     }
 }
 
+/// [`held`]'s chamfer with its first support led past both its ends, as a round's link of a
+/// rim run on past both its joints (row `PF6113`): rolled off below spine parameter 1 over
+/// one tilted plane and past 5 over another, each its own seam's span.
+fn held_past_both_ends() -> Blend {
+    let plain = held(None);
+    let [a, b] = plain.supports().clone();
+    let off = |normal: Vec3, span: [f64; 2], seed: Point2, past: (f64, bool)| RolledOff {
+        surface: Arc::new(plane(Point3::ORIGIN, normal)),
+        seam: x_line(Point3::ORIGIN),
+        span,
+        seed,
+        past: Some(past),
+    };
+    Blend::new(
+        [
+            a.led_by(off(
+                Vec3::new(0.0, 1.0, 1.0),
+                [-2.0, 1.5],
+                Point2::new(0.25, -0.5),
+                (1.0, false),
+            ))
+            .led_by(off(
+                Vec3::new(0.0, 1.0, 2.0),
+                [4.5, 12.0],
+                Point2::new(6.0, -0.25),
+                (5.0, true),
+            )),
+            b,
+        ],
+        plain.spine().clone(),
+        plain.size(),
+        plain.section(),
+    )
+    .unwrap()
+}
+
+/// Row `PF6336`: a support led past both its ends ([`Support::leads`], row `PF6113`) keeps
+/// both leads, in order, through a record (format version 24), in both encodings, so the
+/// blend read is the blend built. Before, only the first lead was written, silently: the
+/// support read back led past its start alone, another definition (past 5 its stations
+/// were the plain chamfer's).
+#[test]
+fn a_support_led_past_both_ends_keeps_both_leads() {
+    let led = held_past_both_ends();
+    assert_eq!(led.supports()[0].leads().len(), 2);
+    round_trip(&led);
+    for back in [
+        from_bin::<Blend>(&bin(&led)).unwrap(),
+        from_txt::<Blend>(&txt(&led)).unwrap(),
+    ] {
+        assert_eq!(back.supports()[0].leads(), led.supports()[0].leads());
+        assert!(back.supports()[1].leads().is_empty());
+        for t in [0.0, 3.0, 6.0] {
+            assert_eq!(back.supports()[0].lead_at(t), led.supports()[0].lead_at(t), "{t}");
+        }
+        assert!(same(&back, &led));
+    }
+}
+
+/// Row `PF6336`: format versions 21 to 23 wrote a led support's one lead behind the side tags
+/// `front_led` and `back_led`, with no count. Such a record still reads, as that one lead;
+/// the writer now spells it as a list of one (`front_leads`), and a list of none is no
+/// writer's spelling and is refused.
+#[test]
+fn a_support_with_one_lead_of_version_23_still_reads() {
+    for past in [false, true] {
+        let led = held(Some(past));
+        let support = &led.supports()[0];
+        assert_eq!(support.leads().len(), 1);
+        let now = txt(support);
+        let rail = txt(support.rail());
+        let (new_form, old_form) = (
+            format!("front_leads {rail} 1 "),
+            format!("front_led {rail} "),
+        );
+        assert_eq!(now.matches(&new_form).count(), 1, "{now}");
+        let old = now.replacen(&new_form, &old_form, 1);
+        let back: Support = from_txt(&old).unwrap();
+        assert_eq!(&back, support);
+        assert_eq!(back.leads(), support.leads());
+        // read once, written in the list form
+        assert_eq!(txt(&back), now);
+        let cut = now.find(&new_form).unwrap();
+        let none = format!("{}front_leads {rail} 0", &now[..cut]);
+        let e = from_txt::<Support>(&none).unwrap_err();
+        assert!(
+            matches!(e.cause, ReadCause::NonCanonical { record: "blend_side" }),
+            "{e:?}"
+        );
+    }
+}
+
 /// Row `PF5550`: format version 20 wrote a held chamfer (`Size::Chords`, size tag 6) with no
 /// support's lead, so its bytes do not tell a led support from a plain one, nor the
 /// definition its net was built from. Its blend and its face are refused, the net sampled or

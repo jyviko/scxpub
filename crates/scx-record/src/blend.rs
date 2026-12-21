@@ -7,9 +7,9 @@
 //! the face kind that holds it (`blend_spined`, format version 14, [`put_pieces`]), and a
 //! joined blend alone has no record.
 //! A support is its surface, its side and its rail, then, where a chamfer held from the edge
-//! rolled on past a seam ([`Support::lead`], format version 21), the face it rolled off
-//! ([`RolledOff`]): an input of its stations, so a support read without it would be another
-//! definition (row `PF5550`). Nothing derived is stored: the exact
+//! rolled on past a seam ([`Support::leads`], format version 21), the faces it rolled off
+//! ([`RolledOff`]; every one since format version 24, row `PF6336`): inputs of its stations,
+//! so a support read without one would be another definition (row `PF5550`). Nothing derived is stored: the exact
 //! class ([`Blend::exact`]), the offset and the stations are all computed from the
 //! definition, so none can disagree with it.
 //!
@@ -51,13 +51,21 @@ use crate::tags;
 use crate::wire::{Sink, Source};
 
 tags! {
-    /// A [`Side`] on the wire, and whether the support is led ([`Support::lead`]): a led
-    /// support's face rolled off follows its rail (tags 2 and 3, format version 21).
+    /// A [`Side`] on the wire, and whether the support is led ([`Support::leads`]): a led
+    /// support's faces rolled off follow its rail.
     pub(crate) enum SideTag: "blend_side" {
         Front = 0, "front";
         Back = 1, "back";
+        /// Format versions 21 to 23: one face rolled off, the first only where the support
+        /// had several (row `PF6336`). Read as the one lead; no longer written.
         FrontLed = 2, "front_led";
+        /// [`SideTag::FrontLed`] on the back.
         BackLed = 3, "back_led";
+        /// Since format version 24: a list of the faces rolled off, at least one, in the
+        /// order [`Support::led_by`] added them (row `PF6336`).
+        FrontLeads = 4, "front_leads";
+        /// [`SideTag::FrontLeads`] on the back.
+        BackLeads = 5, "back_leads";
     }
 }
 
@@ -117,37 +125,66 @@ fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
     WriteError::new(w.at(), crate::error::WriteCause::NoRecord { record })
 }
 
-/// The surface, the side's tag, then the rail; on a led support ([`SideTag::FrontLed`],
-/// [`SideTag::BackLed`]) the face rolled off after it ([`put_lead`]). A lead whose surface
-/// or seam has no record refuses with [`crate::error::WriteCause::NoRecord`], so a cache
-/// replays the operation rather than store a support without it (row `PF5550`).
+/// The surface, the side's tag, then the rail; on a led support ([`SideTag::FrontLeads`],
+/// [`SideTag::BackLeads`]) the list of every face rolled off after it ([`put_lead`]), in
+/// order (row `PF6336`: before, only the first was written, and a link led past both its
+/// ends read back led past one). A lead whose surface or seam has no record refuses with
+/// [`crate::error::WriteCause::NoRecord`], so a cache replays the operation rather than store
+/// a support without it (row `PF5550`). Format versions 21 to 23's one lead
+/// ([`SideTag::FrontLed`], [`SideTag::BackLed`]) still reads; an empty list is no writer's
+/// spelling and is refused ([`ReadCause::NonCanonical`]).
 impl Record for Support {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         self.surface().put(w)?;
-        w.tag(match (self.side(), self.lead().is_some()) {
-            (Side::Front, false) => SideTag::Front,
-            (Side::Back, false) => SideTag::Back,
-            (Side::Front, true) => SideTag::FrontLed,
-            (Side::Back, true) => SideTag::BackLed,
+        let leads = self.leads();
+        w.tag(match (self.side(), leads.is_empty()) {
+            (Side::Front, true) => SideTag::Front,
+            (Side::Back, true) => SideTag::Back,
+            (Side::Front, false) => SideTag::FrontLeads,
+            (Side::Back, false) => SideTag::BackLeads,
         });
         self.rail().put(w)?;
-        self.lead().map_or(Ok(()), |lead| put_lead(w, lead))
+        if leads.is_empty() {
+            Ok(())
+        } else {
+            w.list(leads, |w, lead| put_lead(w, lead))
+        }
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
+        /// How many faces rolled off follow the rail.
+        enum Led {
+            None,
+            One,
+            List,
+        }
         let surface = Surface::take(r)?;
         let (side, led) = match r.tag()? {
-            SideTag::Front => (Side::Front, false),
-            SideTag::Back => (Side::Back, false),
-            SideTag::FrontLed => (Side::Front, true),
-            SideTag::BackLed => (Side::Back, true),
+            SideTag::Front => (Side::Front, Led::None),
+            SideTag::Back => (Side::Back, Led::None),
+            SideTag::FrontLed => (Side::Front, Led::One),
+            SideTag::BackLed => (Side::Back, Led::One),
+            SideTag::FrontLeads => (Side::Front, Led::List),
+            SideTag::BackLeads => (Side::Back, Led::List),
         };
         let rail = Curve2::take(r)?;
         let support = Self::new(Arc::new(surface), side, rail);
-        Ok(if led {
-            support.led_by(take_lead(r)?)
-        } else {
-            support
+        Ok(match led {
+            Led::None => support,
+            Led::One => support.led_by(take_lead(r)?),
+            Led::List => {
+                let at = r.at();
+                let leads = r.list(take_lead)?;
+                if leads.is_empty() {
+                    return Err(ReadError::new(
+                        at,
+                        ReadCause::NonCanonical {
+                            record: SideTag::RECORD,
+                        },
+                    ));
+                }
+                leads.into_iter().fold(support, Self::led_by)
+            }
         })
     }
 }
