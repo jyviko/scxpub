@@ -42,7 +42,7 @@ use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 
 use super::{away, ball_round, plane_round, size_of};
 use crate::flat::Halt;
@@ -75,7 +75,7 @@ const ROOM: f64 = 10.0;
 const CURVED: f64 = 1e-3;
 
 /// One saddle corner (module docs).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SaddleCorner {
     /// The corner's vertex.
     pub(crate) vertex: VertexId,
@@ -83,6 +83,10 @@ pub(crate) struct SaddleCorner {
     pub(crate) odd: EdgeId,
     /// The pair's edges, built with the first pass's arc in the second.
     pub(crate) pair: [EdgeId; 2],
+    /// Each pair edge run on through the vertices where it meets only seams (row `PF6274`),
+    /// itself first: what the first pass leaves of the run is the pair's piece. A pair edge
+    /// alone where no seam ends on it.
+    pub(crate) runs: [Vec<EdgeId>; 2],
     /// The pair's radius `r`.
     pub(crate) radius: f64,
 }
@@ -117,8 +121,11 @@ pub(crate) struct Saddle {
 /// setback `R cot(phi / 2)` (`phi` the sides' wedge, read from the pair edges' far ends off
 /// the convex edge's line); each pair edge must reach past every such line on it (the corners
 /// at both its ends) by ten tolerances, so the first pass leaves it a piece ending on the arc.
-/// A pair edge that does not (a short link the round swallows whole, as the seam's piece next
-/// to the corner a hair off its turn) leaves the plan on the pin's one pass.
+/// A pair edge is read with the edges it runs on into through vertices where it meets only
+/// seams (row `PF6274`: the sphere's seam ending on the junction a hair off the seam corner's
+/// turn leaves a short link inside the setback, which is no feature of the solid), its span to
+/// the run's far end; the second pass rounds what the first left of the whole run. A run that
+/// does not reach past the setbacks leaves the plan on the pin's one pass.
 ///
 /// Taken only where every Mixed corner of the plan is one, so each pass's corners are of one
 /// convexity; the first pass is every convex asked edge. A corner whose style is the
@@ -232,21 +239,56 @@ pub(crate) fn rolled(
         let Ok((dir, _)) = away(body, odd, v) else {
             return Ok(None);
         };
-        let end_of = |e: EdgeId| {
-            let [s, t] = body.edge(e)?.ends();
-            let o = if s == v { t } else { s };
-            if o == v {
-                return None;
+        // each pair edge run on through the vertices where it meets only seams, to the
+        // run's far end (row PF6274)
+        let run = |first: EdgeId| -> Option<(Vec<EdgeId>, Point3)> {
+            let mut faces = faces_of(first);
+            faces.sort_unstable();
+            let mut run = vec![first];
+            let (mut from, mut cur) = (v, first);
+            loop {
+                let [s, t] = body.edge(cur)?.ends();
+                let o = if s == from { t } else { s };
+                if o == from || o == v {
+                    return None;
+                }
+                let mut next = None;
+                for x in body.vertex(o)?.edges() {
+                    let id = x.id();
+                    if id == cur || seam(id) || matches!(x.shape(), scx_brep::EdgeShape::Collapsed)
+                    {
+                        continue;
+                    }
+                    if next.replace(id).is_some() {
+                        next = None;
+                        break;
+                    }
+                }
+                let on = next.filter(|&n| {
+                    let mut f = faces_of(n);
+                    f.sort_unstable();
+                    f == faces
+                        && !run.contains(&n)
+                        && ball_round(plan, asks, n)
+                        && size(n).is_some_and(|x| same(x, r))
+                });
+                match on {
+                    Some(n) => {
+                        run.push(n);
+                        (from, cur) = (o, n);
+                    }
+                    None => return Some((run, body.vertex(o)?.point())),
+                }
             }
-            body.vertex(o).map(scx_brep::Vertex::point)
         };
-        let off = |e: EdgeId| -> Option<Vec3> {
-            let w = end_of(e)? - at;
-            Some(w - dir * w.dot(dir))
-        };
-        let (Some(ua), Some(ub)) = (off(a), off(b)) else {
+        let (Some((run_a, end_a)), Some((run_b, end_b))) = (run(a), run(b)) else {
             return Ok(None);
         };
+        let off = |end: Point3| -> Vec3 {
+            let w = end - at;
+            w - dir * w.dot(dir)
+        };
+        let (ua, ub) = (off(end_a), off(end_b));
         // each side a plane over its whole face, read from its geometry: a plane, or a NURBS
         // surface proved within the resolution of one (`flat::proved_plane`), so the convex
         // round leaves it along a line at the setback off the convex edge's line
@@ -293,6 +335,7 @@ pub(crate) fn rolled(
                 vertex: v,
                 odd,
                 pair: [a, b],
+                runs: [run_a, run_b],
                 radius: r,
             },
             setback,
@@ -302,12 +345,12 @@ pub(crate) fn rolled(
     if found.is_empty() {
         return Ok(None);
     }
-    // room along each pair edge for every corner's setback on it, summed
+    // room along each pair edge's run for every corner's setback on it, summed
     for (c, _, spans) in &found {
-        for (e, span) in c.pair.iter().zip(spans) {
+        for (run, span) in c.runs.iter().zip(spans) {
             let reach: f64 = found
                 .iter()
-                .filter(|(x, _, _)| x.pair.contains(e))
+                .filter(|(x, _, _)| x.runs.iter().any(|y| y.iter().any(|e| run.contains(e))))
                 .map(|(_, setback, _)| setback)
                 .sum();
             if !(reach + ROOM * tol < *span) {
@@ -331,7 +374,7 @@ pub(crate) fn rolled(
 /// ([`scx_surface::Surface::principal_curvatures`]); `None` where it has no normal there.
 fn bends(
     surface: &scx_surface::Surface,
-    p: scx_num::vector3d::Point3,
+    p: Point3,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[f64; 2]>, InsertError> {
@@ -686,6 +729,7 @@ fn candidate(
             vertex: v,
             odd: *edges.get(odd)?,
             pair: [ea, eb],
+            runs: [vec![ea], vec![eb]],
             radius: r,
         },
         setback,

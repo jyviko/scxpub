@@ -141287,3 +141287,31 @@ A saved-model check proves that a face of one body lies on a face of another who
 - sampled: none. retries: none. slow-downs: `polar` runs only where the reading was undecided (the general method
   before): at most two `spans` calls per halving, about 130 per pair; the union at `d` 1e-3 went from 5e6 units
   spent and refused (10.8 s) to 2.4 ms.
+
+## PF6274 as built (12-21, area-sphere-box-45-1): the seam's short link inside the setback rolls as at the turn
+
+- Case: Brett's design a hair off 45 degrees (case-lab `sphere_box`, point `edges_all_seam_short_link`, turn
+  45 - 1e-3 rad, every edge of the 6 mm box rounded 1). The sphere's seam crosses a side's junction edge 6e-3 from the
+  corner, inside the upright round's setback (1), leaving a short link there. `corner::saddle::rolled` (PF6218) read
+  that link's own far end (the seam's vertex) as the pair edge's span, found no room, and left the plan on the one
+  pass, which refused under both proofs (BL16, the overflow chain of more than one edge).
+- Pin (3be001b3ab, Sample): refuses `TooLarge` on the analytic faces; builds 4302.304984652603 (28 faces, the notch
+  of docs/12 `pin-sphere-box-mixed-corner-not-rolled`) on their NURBS images. Truth 4302.054064896564: the solid does
+  not depend on the turn (the seam is the sphere's parameterisation).
+- scx: `rolled` reads each pair edge on through the vertices where it meets only seams (one other edge there, asked
+  as a ball round of the pair's radius, between the same two faces): the pair's run, its span to the run's far end,
+  and the room summed over every corner whose run shares an edge with it. `SaddleCorner::runs` carries the runs;
+  `insert::saddle_first` takes the second pass's pair pieces from what the first pass left of the whole run, and a
+  link the first pass took whole while its run keeps a piece is rounded with the run and the arc, not carried as an
+  edge taken whole (no `TakenByRound`, no carried single round). The pin's own saddle corners (`saddle::saddle`)
+  keep one-edge runs. Not a pin port (the pin's route refuses here): beyond the pin, as PF6218.
+- Result: 4302.054064896549 (Prove), 4302.054065108951 (Sample), 27 faces, Full-clean, at 45 - 1e-3 and 45 + 1e-3
+  rad; the same faces as at 45, one more edge and vertex (the seam's foot parts a rail off the turn).
+- Tests: `sphere_box_every_edge.rs` `a_short_seam_link_inside_the_setback_rolls_as_at_the_turn` (replaces
+  `a_short_seam_link_inside_the_setback_answers_alike`, which recorded the refusal): both offsets, both proofs,
+  within 1e-9 of the truth and the physical ceiling, faces and edges less vertices as at the turn. Lab point
+  `edges_all_seam_short_link` (expect ahead) and its twin (known, PF6099: promotion disabled, the one pass refuses
+  `blend_unrolled`).
+- Open: the NURBS twin with promotion on refuses `RibNeedsGeneral` in the rolled passes at 45 +- 1e-3 (it builds at
+  45); row asked.
+- sampled: none new. retries: none. slow-downs: one walk per pair edge over its far vertices' edges (topology only).

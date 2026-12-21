@@ -27,7 +27,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, RollWhy, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -406,50 +406,46 @@ fn a_junction_of_two_radii_answers_alike_in_either_order() {
     }
 }
 
-/// A hair off the seam corner's turn the seam crosses a side's junction edge inside the
-/// upright round's setback, leaving a short link there the round would swallow whole: the
-/// rolled passes are not taken; the blend answers the same under either proof.
+/// A hair off the seam corner's turn (row `PF6274`, Brett's design a hair off 45 degrees) the
+/// seam crosses a side's junction edge inside the upright round's setback, leaving a short
+/// link there (6e-3 mm) that the round swallows whole. The seam's vertex is no feature of the
+/// solid: the pair edge is read on through it to the next corner, so the rolled passes are
+/// taken and the solid is the seam corner's own (the truth does not depend on the turn),
+/// either side of the turn, under both proofs: the same faces as at the turn, and the same
+/// edges less vertices (at the turn the seam's foot is a vertex the rounds have anyway; off
+/// it, a vertex of its own parting one rail, an edge and a vertex more). The pin refuses it
+/// (`TooLarge`, bug:pin-sphere-box-mixed-corner-not-rolled). The NURBS twin is not yet built
+/// there (the second pass's rib on the rational sphere, `RibNeedsGeneral`; promotion disabled,
+/// the one pass, row `PF6099`).
 #[test]
-fn a_short_seam_link_inside_the_setback_answers_alike() {
-    let b = Placed {
+fn a_short_seam_link_inside_the_setback_rolls_as_at_the_turn() {
+    let placed = |turn: f64| Placed {
         w: 6.0,
         rise: 3.0,
         sink: 1.0,
-        turn: std::f64::consts::FRAC_PI_4 - 1e-3,
+        turn,
     };
-    let answer = |proofs: Proofs| {
-        let body = joined(&b, proofs);
-        let asks = [BlendAsk {
-            edges: edges(&body, &b, true),
-            size: Size::Radius(mm(1.0)),
-            section: Section::Circle,
-        }];
-        with_cx(proofs, |cx| {
-            blend_with(&body, &asks, &BlendOptions::default(), cx).map(|o| vol(&o.done.body))
-        })
+    let at_turn = rounded(
+        &placed(std::f64::consts::FRAC_PI_4),
+        1.0,
+        true,
+        Proofs::Sample,
+    );
+    let count = |b: &Brep| {
+        let (f, e, v) = (b.faces().count(), b.edges().count(), b.vertices().count());
+        (f, e.checked_sub(v))
     };
-    let (p, s) = (answer(Proofs::Prove), answer(Proofs::Sample));
-    // both refuse, alike, and as a refusal of the geometry asked (the one pass's overflow
-    // of a chain of more than one edge, row BL16), never scx's own defect
-    let (
-        Err(
-            pe @ InsertError::Unrolled {
-                why: RollWhy::Chain,
-                ..
-            },
-        ),
-        Err(
-            se @ InsertError::Unrolled {
-                why: RollWhy::Chain,
-                ..
-            },
-        ),
-    ) = (&p, &s)
-    else {
-        panic!("not both the chain's refusal: {p:?} / {s:?}");
-    };
-    assert_eq!(format!("{pe:?}"), format!("{se:?}"));
-    assert_ne!(pe.kind(), ErrorKind::Defect, "{pe:?}");
+    for off in [-1e-3, 1e-3] {
+        let b = placed(std::f64::consts::FRAC_PI_4 + off);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let out = rounded(&b, 1.0, true, proofs);
+            let v = vol(&out);
+            let what = format!("off {off} {proofs:?}");
+            same_solid(v, TRUTH_6, 80.0);
+            near(v, TRUTH_6, ANALYTIC, &what);
+            assert_eq!(count(&out), count(&at_turn), "{what}");
+        }
+    }
 }
 
 /// Brett's point's NURBS twin rounded with geometry promotion disabled (row `PF6194`): no

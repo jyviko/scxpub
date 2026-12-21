@@ -1189,3 +1189,45 @@ point edges_all_seam_corner_nurbs
   twin scx PF6099 verdict right=analytic
   twin pin pin-sphere-box-mixed-corner-not-rolled shape right=undecided
   equivalence required the solid is the same whatever the faces are made of: the truth (4302.054064896564) both ways; the pin builds its notched seam corner both ways, 2.3e-4 mm apart; scx builds the truth on the analytic input and, promotion disabled, refuses the NURBS images (blend_overflow, PF6099)
+
+point edges_all_seam_short_link
+  note Brett's design a hair off 45 (turn 45 - 1e-3 rad): the seam crosses a side's junction edge 6e-3 from the corner, inside the upright round's setback. scx reads the pair edge on through the seam's vertex and rolls the corner as at 45, the truth 4302.054064896564 (the solid does not depend on the turn); the pin refuses TooLarge (bug:pin-sphere-box-mixed-corner-not-rolled).
+  row PF6274
+  mode sample
+  param angle 44.94270422048692
+  param blend round
+  param d 6.0
+  param edges all
+  param fillet 1.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point edges_all_seam_short_link_nurbs
+  note NURBS twin of edges_all_seam_short_link: Brett's design a hair off 45 (turn 45 - 1e-3 rad): the seam crosses a side's junction edge 6e-3 from the corner, inside the upright round's setback. scx reads the pair edge on through the seam's vertex and rolls the corner as at 45, the truth 4302.054064896564 (the solid does not depend on the turn); the pin refuses TooLarge (bug:pin-sphere-box-mixed-cor...
+  row PF6099
+  mode sample
+  param angle 44.94270422048692
+  param blend round
+  param d 6.0
+  param edges all
+  param fillet 1.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 3.0
+  param sink 1.0
+  param top_fillet 0.5
+  param w 6.0
+  pin {"area":1321.823768442735,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4302.304984652603}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":3,"outcome":"blend_unrolled","rank":0,"volume":null}
+  twin scx PF6099 verdict right=analytic
+  twin pin pin-sphere-box-mixed-corner-not-rolled verdict right=undecided
+  equivalence required the solid is the same whatever the faces are made of: the truth (4302.054064896564) both ways; the pin refuses the analytic input (TooLarge) and builds its notched seam corner on the NURBS images (4302.304985); scx builds the truth on the analytic input and, promotion disabled, refuses the NURBS images (blend_unrolled, PF6099)

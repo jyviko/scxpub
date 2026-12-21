@@ -9719,7 +9719,18 @@ fn saddle_first(
                 // row PF3186: the edge the odd rounds made along it, where its face keeps one
                 pieces = along_of(body, &first, e, a);
             }
-            if pieces.is_empty() {
+            // a link of a saddle corner's pair run the first pass took whole while the run
+            // keeps a piece (row PF6274: the seam's short link inside the setback) is rounded
+            // with the run and the arc, not taken whole
+            let in_kept_run = || {
+                saddle.corners.iter().flat_map(|c| &c.runs).any(|run| {
+                    run.contains(&e)
+                        && run
+                            .iter()
+                            .any(|&x| x != e && !left_of(&first.done, x).is_empty())
+                })
+            };
+            if pieces.is_empty() && !in_kept_run() {
                 swallowed.push((i, e));
             }
             turns.extend(
@@ -9750,7 +9761,11 @@ fn saddle_first(
         let at = &first.done.body;
         let made_faces: Vec<FaceId> = first.made.iter().map(MadeFace::face).collect();
         for c in &saddle.corners {
-            let pieces = c.pair.map(|e| left_of(&first.done, e));
+            let pieces = c.runs.clone().map(|run| {
+                run.iter()
+                    .flat_map(|&e| left_of(&first.done, e))
+                    .collect::<Vec<_>>()
+            });
             let arcs = saddle_arc(at, &made_faces, &pieces);
             // Neither can happen once the first pass built (the pin's `NoRoom` here is never
             // reached by geometry): the odd edge is a line square to the shared plane, so its
@@ -9761,9 +9776,9 @@ fn saddle_first(
             // on a concave chain (`corner::saddle::rolled`, row PF6218) is a line between two
             // faces each proved a plane over the whole face (`flat::proved_plane`, a plane or a
             // NURBS image within the resolution), its round leaving each side along a line at
-            // R cot(phi / 2) off it, and was taken only where each pair edge's far end lies past
-            // every such line on it by ten tolerances (a short link the round swallows whole
-            // leaves the plan on the one pass), so each keeps a piece ending on the arc on the
+            // R cot(phi / 2) off it, and was taken only where each pair edge's run (on through
+            // vertices where it meets only seams, row PF6274) has its far end past every such
+            // line on it by ten tolerances, so each run keeps a piece ending on the arc on the
             // curved floor as well.
             // A miss is scx's own defect, hence `Full`, not a room refusal.
             let Some(ask) = second
