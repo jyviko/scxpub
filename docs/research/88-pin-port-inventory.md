@@ -141287,3 +141287,34 @@ A saved-model check proves that a face of one body lies on a face of another who
 - sampled: none. retries: none. slow-downs: `polar` runs only where the reading was undecided (the general method
   before): at most two `spans` calls per halving, about 130 per pair; the union at `d` 1e-3 went from 5e6 units
   spent and refused (10.8 s) to 2.4 ms.
+
+## PF6336 (record-leads-1) as built (12-21): every lead of a support in its record
+
+Since PF6113 (80d0a2d6ab) `Support::led_by` adds a lead rather than replacing it: the round's
+link of a hole's rim over a round's tangent line, run on past both its joints, is led over the
+top past each by its own half of the seam. scx-record wrote only `Support::lead` (the first),
+so the record dropped the second silently and the support read back led past one joint alone,
+another definition (past the other joint its stations were the unled ones). Writing the same
+bytes again after the read did not show it: the loss was stable.
+
+- Format version 24: a led support writes the side tag 4 or 5 (`front_leads`, `back_leads`)
+  and, after its rail, the list of its faces rolled off in the order `led_by` added them, each
+  as before (`put_lead`). One writer form: a support with one lead is a list of one.
+- Versions 21 to 23's tags 2 and 3 (`front_led`, `back_led`, one lead, no count) still read,
+  as that one lead; no writer writes them now. A list of none is no writer's spelling and is
+  refused (`ReadCause::NonCanonical { record: "blend_side" }`).
+- `Support::leads` (scx-surface) gives every lead; `Support::lead` (the first) is unchanged.
+- Old v23 records written by a PF6113 build may hold a two-lead support spelled as one; their
+  bytes cannot tell. Only caches hold such records, and every cache key carries the results
+  epoch, which this change moves, so they replay rather than read.
+- Tests: scx-record `a_support_led_past_both_ends_keeps_both_leads` (two leads, in order, back
+  to the bit in both encodings, `lead_at` the same either side of both joints),
+  `a_support_with_one_lead_of_version_23_still_reads` (the old spelling reads as the one lead
+  and writes back as a list of one; an empty list refused); scx-blend
+  `a_rim_chamfer_led_past_both_joints_reads_back_with_both_leads` (hx 12, d 4: a support with
+  two leads, `encode`/`decode`, the same supports leads included, the same bytes again, faces,
+  edges and vertices the same, volume within 1e-9 relative, Full clean).
+- Other serialisers of `Support`: none. Every record of a blend (`Blend`, `BlendSurface`, the
+  body) goes through this one `Record for Support`; SolidCraft's model cache stores
+  `scx_record::encode` under `scx_epoch::KEY` (format and epoch), so it follows; no lab or
+  wasm bridge writes a support.
