@@ -1014,6 +1014,11 @@ pub(crate) fn folds(n: Vec3, m: Vec3) -> bool {
 /// `13 eps M L`.
 const ON_LINE: f64 = 80.0 * f64::EPSILON;
 
+/// How far apart, as a share of the boundary's extent on an axis, two boundary points of one
+/// mesh index may read in `uv` and be one point ([`Points::weld`]): 32 units of roundoff, the
+/// pcurves' end readings' rounding, as [`paired_rims`] reads two rims' pcurves at the seam.
+const WELD_NOISE: f64 = 32.0 * f64::EPSILON;
+
 /// The most times [`refine`] mends a face's folds before it gives up.
 const UNFOLDS: usize = 16;
 
@@ -1805,32 +1810,70 @@ impl Points {
     }
 
     /// Makes each boundary point repeated at another place of the loops (the same mesh index at
-    /// the same `uv`: two loops touching at a vertex they share, or a slit a loop runs out along
-    /// and back) one point, which the segments and loops name in each place: the triangulation
-    /// takes two points at one place as one (the pin's `closed_boundary` welding, which joins
-    /// nodes at one `(u, v)`). A seam's two uses, a period apart in `uv`, and a pole's copies
-    /// along its line stay apart. Only points of one mesh index are compared, so a repeat
-    /// costs one sort of the boundary.
+    /// the same `uv`: two loops touching at a vertex they share, a loop passing a vertex twice,
+    /// or a slit a loop runs out along and back) one point, which the segments and loops name in
+    /// each place: the triangulation takes two points at one place as one (the pin's
+    /// `closed_boundary` welding, which joins nodes at one `(u, v)`). The same place is read up
+    /// to the rounding of the pcurves that give it, [`WELD_NOISE`] of the boundary's extent on
+    /// each axis: a loop passing a vertex twice on the same side of the face's seam reads it
+    /// off two pcurves, whose ends can differ in their last bits (row PF6325: the lower
+    /// cylinder of two with tangent walls, its loop round the round's foot leaving and meeting
+    /// its seam at the tangent point; read apart, the loop crossed itself and the face was not
+    /// drawn). A seam's two uses, a period apart in `uv`, and a pole's copies along its line
+    /// stay apart. Only points of one mesh index are compared, so a repeat costs one sort of
+    /// the boundary.
     fn weld(&mut self) -> Option<()> {
         let key = |q: &Point2| [(q.x + 0.0).to_bits(), (q.y + 0.0).to_bits()];
         self.keys.clear();
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
         for ((k, m), q) in (0u32..).zip(&self.mesh).zip(&self.uv) {
             if let Some(m) = m {
                 self.keys.push((*m, key(q), k));
+                lo = [lo[0].min(q.x), lo[1].min(q.y)];
+                hi = [hi[0].max(q.x), hi[1].max(q.y)];
             }
         }
+        let noise = [0, 1].map(|j| {
+            let (a, b) = (
+                lo.get(j).copied().unwrap_or(0.0),
+                hi.get(j).copied().unwrap_or(0.0),
+            );
+            WELD_NOISE * (b - a).max(a.abs()).max(b.abs())
+        });
         self.keys.sort_unstable();
         let mut alias: Option<Vec<u32>> = None;
-        for w in self.keys.windows(2) {
-            if let [(ma, qa, ka), (mb, qb, kb)] = *w
-                && ma == mb
-                && qa == qb
-            {
-                let a = alias.get_or_insert_with(|| (0..).take(self.uv.len()).collect());
-                // The first of a run of repeats is kept, every later one named by it.
-                let first = *a.get(ka as usize)?;
-                *a.get_mut(kb as usize)? = first;
+        let mut run = 0;
+        while run < self.keys.len() {
+            let m = self.keys.get(run)?.0;
+            let end = run
+                + self
+                    .keys
+                    .get(run..)?
+                    .iter()
+                    .take_while(|(mk, _, _)| *mk == m)
+                    .count();
+            // Each point of the run is named by the first earlier one at its place.
+            for b in run + 1..end {
+                let kb = self.keys.get(b)?.2;
+                if self.pole.get(kb as usize).copied().unwrap_or(false) {
+                    continue;
+                }
+                let qb = *self.uv.get(kb as usize)?;
+                for a in run..b {
+                    let ka = self.keys.get(a)?.2;
+                    let qa = *self.uv.get(ka as usize)?;
+                    let at_once = self.keys.get(a)?.1 == self.keys.get(b)?.1;
+                    let near = (qa.x - qb.x).abs() <= noise[0] && (qa.y - qb.y).abs() <= noise[1];
+                    if at_once || (near && !self.pole.get(ka as usize).copied().unwrap_or(false)) {
+                        let al = alias.get_or_insert_with(|| (0..).take(self.uv.len()).collect());
+                        let first = *al.get(ka as usize)?;
+                        *al.get_mut(kb as usize)? = first;
+                        break;
+                    }
+                }
             }
+            run = end;
         }
         let Some(alias) = alias else {
             return Some(());
@@ -6486,6 +6529,60 @@ mod tests {
             "the triangles follow both holes through their shared vertex"
         );
         assert!((area - 14.0).abs() < 1e-12, "area {area}");
+    }
+
+    /// Row PF6325: one loop passing a vertex twice on the same side of the seam (the lower
+    /// cylinder of two with tangent walls: down its seam to the tangent point, round the round's
+    /// foot and back to it, on down the seam), the second reading off another pcurve and a few
+    /// units of roundoff off the first. Read apart, the foot's last side crosses the seam's next
+    /// one; welded, the triangles follow the loop through its pinch and cover the face.
+    #[test]
+    fn a_loop_passing_a_vertex_twice_read_apart_by_roundoff_is_one_point() {
+        // The square [0, 4] x [0, 4], its left side the seam; the foot a triangle standing on
+        // the seam's point (0, 2), out to (2, 1) and (2, 3).
+        let pinch = [0.0, 2.0];
+        let again = [5.551_115_123_125_783e-16, 2.0 - 4.0 * f64::EPSILON];
+        let lp = vec![
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [0.0, 4.0],
+            again,
+            [2.0, 3.0],
+            [2.0, 1.0],
+            pinch,
+        ];
+        let mut s = gathered(&[lp]);
+        // both readings are the one vertex
+        s.mesh[4] = s.mesh[7];
+        assert_eq!(
+            triangulate(&s.uv, &s.segments, &mut Budget::unlimited()),
+            Err(CdtError::Crossing)
+        );
+        s.weld().unwrap();
+        assert_eq!(s.uv.len(), 7);
+        let tris = triangulate(&s.uv, &s.segments, &mut Budget::unlimited()).unwrap();
+        let (ok, area) = closed(&s, &tris);
+        assert!(ok, "the triangles follow the loop through its pinch");
+        // the square less the foot (base 2 on x = 2, apex on the seam)
+        assert!((area - 14.0).abs() < 1e-12, "area {area}");
+    }
+
+    /// Two readings of one vertex a resolution apart (1e-9 of a 4-wide boundary, far past the
+    /// pcurves' rounding) are two places, as a seam's two uses are: not welded.
+    #[test]
+    fn readings_of_one_vertex_apart_past_roundoff_stay_apart() {
+        let mut s = gathered(&[vec![
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [0.0, 4.0],
+            [1e-9, 2e-9],
+        ]]);
+        s.mesh[4] = s.mesh[0];
+        let before = (s.uv.clone(), s.segments.clone());
+        s.weld().unwrap();
+        assert_eq!((s.uv.clone(), s.segments.clone()), before);
     }
 
     /// The pin's `a_slit_in_a_trimmed_face_has_the_face_on_both_sides`: a loop runs up a slit
