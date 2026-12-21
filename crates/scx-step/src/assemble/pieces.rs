@@ -77,13 +77,25 @@ impl Assembler<'_> {
     /// so the file's one shell is read as the sheets it is made of (the pin and SolidCraft read
     /// the same faces as one sheet body).
     pub(super) fn pieces(&mut self) {
+        // Each plan shell's faces in file order, gathered once: a pass over every face for each
+        // shell would be quadratic where the shells are many (a body exploded into a sheet per
+        // face). Shell `k` below is the next of these, moved on by the splits before it.
+        let mut by_shell: Vec<Vec<usize>> = vec![Vec::new(); self.shells.len()];
+        for (fi, f) in self.faces.iter().enumerate() {
+            if let Some(list) = by_shell.get_mut(f.shell) {
+                list.push(fi);
+            }
+        }
         let mut k = 0;
-        while let Some(&plan) = self.shells.get(k) {
+        for faces in by_shell {
+            let Some(&plan) = self.shells.get(k) else {
+                break;
+            };
             let sheet = plan.role == ShellRole::Sheet;
             let parts = if plan.role == ShellRole::Void {
                 Vec::new()
             } else {
-                self.parts_of(k)
+                self.parts_of(faces)
             };
             if parts.len() < 2 || !(sheet || self.parts_touch(&parts, None)) {
                 k += 1;
@@ -123,14 +135,12 @@ impl Assembler<'_> {
         }
     }
 
-    /// The faces of plan shell `k` in pieces joined at shared vertices (the finish's rule),
-    /// each piece's faces in file order, the pieces in the order of their first faces.
-    fn parts_of(&self, k: usize) -> Vec<Vec<usize>> {
+    /// The `faces` of a plan shell (in file order) in pieces joined at shared vertices (the
+    /// finish's rule), each piece's faces in file order, the pieces in the order of their first
+    /// faces.
+    fn parts_of(&self, faces: Vec<usize>) -> Vec<Vec<usize>> {
         // perf: every solid and sheet shell built pays this pass (a union-find over its faces'
         // vertices); measured in 88 "PF2514 as built".
-        let faces: Vec<usize> = (0..self.faces.len())
-            .filter(|&fi| self.faces.get(fi).is_some_and(|f| f.shell == k))
-            .collect();
         let mut parent: Vec<usize> = (0..faces.len()).collect();
         // The first face (its place in `faces`) seen at each vertex, by the vertex's index.
         let mut first_at: Vec<usize> = Vec::new();

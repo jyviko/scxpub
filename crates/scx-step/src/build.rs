@@ -292,24 +292,41 @@ fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
 }
 
 /// `body`'s faces that `keep` takes, each in a shell of its own, as a sheet: the faces do not
-/// meet yet, and a shell is connected.
+/// meet yet, and a shell is connected. Only the faces taken are copied, never the body's
+/// other shells (a face built alone is asked of every face of a refused body).
 fn exploded(body: &ImportedBody, mut keep: impl FnMut(&FacePlan) -> bool) -> ImportedBody {
-    ImportedBody {
-        kind: SolidOrSheet::Sheet,
-        shells: body
-            .shells
+    sheet_of(
+        body,
+        body.shells
             .iter()
             .flat_map(|s| s.faces.iter().map(move |f| (s, f)))
             .filter(|(_, f)| keep(f))
-            .map(|(s, f)| ShellPlan {
-                entity: s.entity,
-                role: s.role,
-                closed: s.closed,
-                reversed: s.reversed,
-                faces: vec![f.clone()],
-            })
+            .map(|(s, f)| alone_in(s, f))
             .collect(),
-        ..body.clone()
+    )
+}
+
+/// `body` as a sheet of `shells`.
+fn sheet_of(body: &ImportedBody, shells: Vec<ShellPlan>) -> ImportedBody {
+    ImportedBody {
+        entity: body.entity,
+        name: body.name.clone(),
+        kind: SolidOrSheet::Sheet,
+        representation: body.representation,
+        context: body.context,
+        proved_to: body.proved_to,
+        shells,
+    }
+}
+
+/// Face `f` of shell `s` in a shell of its own.
+fn alone_in(s: &ShellPlan, f: &FacePlan) -> ShellPlan {
+    ShellPlan {
+        entity: s.entity,
+        role: s.role,
+        closed: s.closed,
+        reversed: s.reversed,
+        faces: vec![f.clone()],
     }
 }
 
@@ -382,14 +399,17 @@ fn as_surfaces(
     } else {
         corners(ex, body, join, work, cx.stop)
     };
-    for plan in body.shells.iter().flat_map(|s| &s.faces) {
+    // Each face where the body first lists it, built from that place: a search of the body
+    // for it would make the alone builds quadratic in the faces.
+    for (shell, plan) in body
+        .shells
+        .iter()
+        .flat_map(|s| s.faces.iter().map(move |f| (s, f)))
+    {
         if !seen.insert(plan.entity) || faces_made {
             continue;
         }
-        let mut first = true;
-        let alone = exploded(body, |f| {
-            f.entity == plan.entity && core::mem::take(&mut first)
-        });
+        let alone = sheet_of(body, vec![alone_in(shell, plan)]);
         if let Err(why) = run(ex, &alone, cx, Some(join), outer, work) {
             left_out.push(Unbuilt {
                 entity: plan.entity,

@@ -80,6 +80,7 @@ use scx_surface::{
 use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
 use crate::{GapKind, ProvedTo, Raise, ShellRole, SolidOrSheet, Uncertainty};
 mod extend;
+mod ids;
 mod onto_seam;
 mod passes;
 mod pieces;
@@ -387,9 +388,9 @@ pub struct Assembler<'a> {
     reoriented: std::collections::BTreeSet<usize>,
     shells: Vec<ShellSpec>,
     draft: Draft,
-    vertices: Vec<(u64, VertexId, Point3)>,
+    vertices: ids::Vertices,
     vertex_at: BTreeMap<u64, (VertexId, Point3)>,
-    edges: Vec<EdgeIn>,
+    edges: ids::Edges,
     edge_at: BTreeMap<u64, (EdgeId, bool)>,
     /// Each edge key read as a copy of an earlier one ([`add_edge`](Self::add_edge)), with
     /// the key it copies.
@@ -498,9 +499,9 @@ impl<'a> Assembler<'a> {
             reoriented: std::collections::BTreeSet::new(),
             shells,
             draft: Draft::new(),
-            vertices: Vec::new(),
+            vertices: ids::Vertices::default(),
             vertex_at: BTreeMap::new(),
-            edges: Vec::new(),
+            edges: ids::Edges::default(),
             edge_at: BTreeMap::new(),
             copies: Vec::new(),
             by_ends: BTreeMap::new(),
@@ -629,7 +630,7 @@ impl<'a> Assembler<'a> {
 
     /// Points of the edge: its curve's middle, then its ends.
     pub fn edge_points(&self, edge: EdgeId) -> Vec<Point3> {
-        let Some(e) = self.edges.iter().find(|e| e.id == edge) else {
+        let Some(e) = self.edges.by_id(edge) else {
             return Vec::new();
         };
         let mut points = vec![e.curve.point(e.interval.mid())];
@@ -650,18 +651,12 @@ impl<'a> Assembler<'a> {
     /// interval ([`Curve::enclose_over`]). `None` for an edge it does not hold or a box that
     /// is not finite.
     pub fn edge_box(&self, edge: EdgeId) -> Option<Extent3d> {
-        self.edges
-            .iter()
-            .find(|e| e.id == edge)
-            .and_then(edge_in_box)
+        self.edges.by_id(edge).and_then(edge_in_box)
     }
 
     /// Where the vertex is.
     pub fn vertex_point(&self, vertex: VertexId) -> Option<Point3> {
-        self.vertices
-            .iter()
-            .find(|&&(_, id, _)| id == vertex)
-            .map(|&(_, _, p)| p)
+        self.vertices.point_of(vertex)
     }
 
     /// The vertex's foot on its edge's curve: the analytic kinds' closed forms, a NURBS curve's
@@ -1624,7 +1619,7 @@ impl<'a> Assembler<'a> {
                 if found.iter().any(|m| m.edge == e && m.sphere == f.surface) {
                     continue;
                 }
-                let Some(edge) = self.edges.iter().find(|x| x.id == e) else {
+                let Some(edge) = self.edges.by_id(e) else {
                     continue;
                 };
                 if !matches!(edge.curve, Curve::Circle(_))
@@ -1722,7 +1717,11 @@ impl<'a> Assembler<'a> {
     /// it is: the finish names it.
     fn collapse_within_accuracy(&mut self, recorded: &[(EdgeId, f64)]) {
         for &(id, acc) in recorded {
-            let Some(k) = self.edges.iter().position(|e| e.id == id && e.file) else {
+            let Some(k) = self
+                .edges
+                .slot_of(id)
+                .filter(|&k| self.edges.get(k).is_some_and(|e| e.file))
+            else {
                 continue;
             };
             let Some(e) = self.edges.get(k) else {
@@ -1776,8 +1775,8 @@ impl<'a> Assembler<'a> {
                     *p = keep;
                 }
             }
-            for other in &mut self.edges {
-                for end in other.ends.iter_mut().filter(|v| **v == gone) {
+            for ends in self.edges.ends_mut() {
+                for end in ends.iter_mut().filter(|v| **v == gone) {
                     *end = keep;
                 }
             }
@@ -1790,7 +1789,7 @@ impl<'a> Assembler<'a> {
                 }
             }
             self.draft.merge_vertex(gone, keep);
-            self.vertices.retain(|x| x.1 != gone);
+            self.vertices.remove(gone);
             for slot in self.vertex_at.values_mut().filter(|s| s.0 == gone) {
                 *slot = (keep, pk);
             }
@@ -2521,7 +2520,11 @@ impl<'a> Assembler<'a> {
             if at.len() <= 2 {
                 continue;
             }
-            let Some(k) = self.edges.iter().position(|x| x.id == e && x.file) else {
+            let Some(k) = self
+                .edges
+                .slot_of(e)
+                .filter(|&k| self.edges.get(k).is_some_and(|x| x.file))
+            else {
                 continue;
             };
             let Some(edge) = self.edges.get(k) else {

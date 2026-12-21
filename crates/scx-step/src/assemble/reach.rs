@@ -127,7 +127,7 @@ impl Assembler<'_> {
     /// rotation taking `n1` to `n2`. Infinite with no such pair.
     fn narrowest_strip(&self) -> f64 {
         let circle = |id: super::EdgeId| {
-            let e = self.edges.iter().find(|e| e.id == id)?;
+            let e = self.edges.by_id(id)?;
             match &e.curve {
                 Curve::Circle(c) if e.ends[0] != e.ends[1] => Some((e, c)),
                 _ => None,

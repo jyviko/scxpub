@@ -566,7 +566,7 @@ fn nurbs_seam(n: &NurbsSurface<3>, p0: Point2, p1: Point2) -> Option<(Curve, Ext
 
 impl Assembler<'_> {
     fn edge_in(&self, id: EdgeId) -> Option<&EdgeIn> {
-        self.edges.iter().find(|e| e.id == id)
+        self.edges.by_id(id)
     }
 
     fn start_of(&self, (e, s): (EdgeId, Sense)) -> Option<VertexId> {
@@ -720,7 +720,7 @@ impl Assembler<'_> {
 
     /// Gives edge `id` the `interval` of its curve, its vertices kept.
     fn re_end(&mut self, id: EdgeId, interval: Extent1d) {
-        let Some(edge) = self.edges.iter_mut().find(|e| e.id == id) else {
+        let Some(edge) = self.edges.by_id_mut(id) else {
             return;
         };
         edge.interval = interval;
@@ -742,7 +742,7 @@ impl Assembler<'_> {
         at: f64,
         onto: Option<Point3>,
     ) -> Result<Option<(VertexId, [EdgeId; 2])>> {
-        let Some(k) = self.edges.iter().position(|e| e.id == id) else {
+        let Some(k) = self.edges.slot_of(id) else {
             return Ok(None);
         };
         let Some(old) = self.edges.get(k) else {
@@ -791,9 +791,7 @@ impl Assembler<'_> {
             file,
             owed,
         };
-        if let Some(slot) = self.edges.get_mut(k) {
-            *slot = made(p0, i0, [a, v]);
-        }
+        self.edges.set(k, made(p0, i0, [a, v]));
         self.edges.push(made(p1, i1, [v, z]));
         for f in &mut self.faces {
             for l in &mut f.loops {
@@ -1828,7 +1826,7 @@ impl Assembler<'_> {
         let zone = self.doc.resolution().zone().mm();
         let mut near = Vec::new();
         for &(e, _) in loops.iter().flatten() {
-            let Some(edge) = self.edges.iter().find(|x| x.id == e) else {
+            let Some(edge) = self.edges.by_id(e) else {
                 continue;
             };
             // perf: each edge's gap to the torus proved here and again by the gap pass,

@@ -159,7 +159,7 @@ impl Assembler<'_> {
         let mut plan = Vec::new();
         for (bound, l) in face.loops.iter().enumerate() {
             for (place, &(e, sense)) in l.iter().enumerate() {
-                let edge = self.edges.iter().find(|x| x.id == e)?;
+                let edge = self.edges.by_id(e)?;
                 let Some(heights @ [[_, lo], [_, hi]]) =
                     height_extrema(&edge.curve, edge.interval, o, n)
                 else {
@@ -213,14 +213,14 @@ impl Assembler<'_> {
         // parts.
         let planned_ends: Vec<VertexId> = plan
             .iter()
-            .filter_map(|p| self.edges.iter().find(|x| x.id == p.edge))
+            .filter_map(|p| self.edges.by_id(p.edge))
             .flat_map(|x| x.ends)
             .collect();
         for &(e, _) in face.loops.iter().flatten() {
             if plan.iter().any(|p| p.edge == e) {
                 continue;
             }
-            let edge = self.edges.iter().find(|x| x.id == e)?;
+            let edge = self.edges.by_id(e)?;
             for v in edge.ends {
                 if planned_ends.contains(&v) && self.moves(v, o, n).is_some() {
                     return None;
@@ -259,7 +259,7 @@ impl Assembler<'_> {
         let mut copies: BTreeMap<VertexId, VertexId> = BTreeMap::new();
         let mut rises: BTreeMap<VertexId, EdgeId> = BTreeMap::new();
         for p in plan {
-            let Some(edge) = self.edges.iter().find(|x| x.id == p.edge) else {
+            let Some(edge) = self.edges.by_id(p.edge) else {
                 continue;
             };
             let (key, interval, [v0, v1]) = (edge.entity, edge.interval, edge.ends);
