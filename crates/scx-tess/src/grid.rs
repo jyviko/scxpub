@@ -2633,7 +2633,12 @@ impl Grid {
     /// one (`m`, `turn`) and the axes' (`q`, `r`), as [`Grid::bound`] reads them; with `k = 1`
     /// and the axes' bounds no less, the even triangle's side as before.
     fn side(&self, bend: Bend) -> f64 {
-        let room = self.chord - 2.0 * self.delta;
+        // A chord past the surface's least radius `1 / m` (the scaled `uv` is about isometric)
+        // bounds nothing more: held to that radius, as an edge's chord is (`edge.rs`'s
+        // `chord_side`), a triangle turns a bounded angle whatever the chord, so a face that
+        // turns far (a coil's wall) starts with rows enough to triangulate, and refinement only
+        // finishes it toward the bound.
+        let room = (self.chord - 2.0 * self.delta).min(1.0 / bend.m);
         let k = self.aspect;
         let rk = sqrt(k);
         let (dx, dy) = (0.5 * rk, ROW / rk);

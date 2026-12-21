@@ -9,6 +9,7 @@ mod block;
 mod circle_seam;
 mod closed_form;
 mod closed_solids;
+mod coarse_coil;
 mod coons_bicubic;
 mod cut_across_net_seam;
 mod direct_calls;
