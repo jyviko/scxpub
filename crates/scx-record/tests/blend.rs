@@ -478,7 +478,11 @@ fn a_support_led_past_both_ends_keeps_both_leads() {
         assert_eq!(back.supports()[0].leads(), led.supports()[0].leads());
         assert!(back.supports()[1].leads().is_empty());
         for t in [0.0, 3.0, 6.0] {
-            assert_eq!(back.supports()[0].lead_at(t), led.supports()[0].lead_at(t), "{t}");
+            assert_eq!(
+                back.supports()[0].lead_at(t),
+                led.supports()[0].lead_at(t),
+                "{t}"
+            );
         }
         assert!(same(&back, &led));
     }
@@ -495,7 +499,8 @@ fn a_support_with_one_lead_of_version_23_still_reads() {
         let support = &led.supports()[0];
         assert_eq!(support.leads().len(), 1);
         let now = txt(support);
-        let rail = txt(support.rail());
+        // the rail alone, its record ended by a new line
+        let rail = txt(support.rail()).trim_end().to_owned();
         let (new_form, old_form) = (
             format!("front_leads {rail} 1 "),
             format!("front_led {rail} "),
@@ -511,7 +516,12 @@ fn a_support_with_one_lead_of_version_23_still_reads() {
         let none = format!("{}front_leads {rail} 0", &now[..cut]);
         let e = from_txt::<Support>(&none).unwrap_err();
         assert!(
-            matches!(e.cause, ReadCause::NonCanonical { record: "blend_side" }),
+            matches!(
+                e.cause,
+                ReadCause::NonCanonical {
+                    record: "blend_side"
+                }
+            ),
             "{e:?}"
         );
     }
