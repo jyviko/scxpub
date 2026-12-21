@@ -442,4 +442,22 @@ fn a_lone_nurbs_round_has_no_rails() {
     )
     .unwrap();
     assert_eq!(why(&sheet.body, sheet.faces), NotAFillet::NoRails);
+    // A projection can run out of work before either tangency test.
+    // The sheet still has no pair of rails, even on a short budget.
+    for limit in [0, 1, 2, 4, 8] {
+        let result = identify(
+            &sheet.body,
+            sheet.faces,
+            &mut PlainCx::with_budget(limit).cx(&doc()),
+        );
+        assert!(
+            matches!(
+                result,
+                Ok(Recognised::NotRecognised {
+                    why: NotAFillet::NoRails
+                })
+            ),
+            "limit {limit}: {result:?}"
+        );
+    }
 }

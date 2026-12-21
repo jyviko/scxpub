@@ -47,7 +47,7 @@ use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::{Aim, seam_angle};
 use scx_surface::{Surface, SurfaceError};
 
-use crate::error::LocalError;
+use crate::error::{LocalDefect, LocalError};
 use crate::replace::absent;
 
 /// The pin's `SM_EFF_ZERO` (`math.rs`).
@@ -128,8 +128,17 @@ pub(super) fn read(
         budget,
         stop,
     };
-    let u = cx.one_way(ParamAxis::U)?;
-    let v = cx.one_way(ParamAxis::V)?;
+    // A curve projection can exhaust the shared budget during either
+    // scan, including the candidate filter. Without both readings we
+    // cannot choose the rail direction. Keep cancellation and genuine
+    // defects visible to the caller.
+    let directions = cx
+        .one_way(ParamAxis::U)
+        .and_then(|u| cx.one_way(ParamAxis::V).map(|v| (u, v)));
+    let (u, v) = match directions {
+        Err(LocalError::Defect(LocalDefect::Curve(CurveError::Exhausted(_)))) => return Ok(None),
+        result => result?,
+    };
     Ok(match (u, v) {
         (None, None) => None,
         (Some(u), None) => Some(u),
