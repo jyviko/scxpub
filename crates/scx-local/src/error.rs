@@ -114,6 +114,8 @@ pub enum LocalRefusal {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum LocalCause {
+    /// A NURBS fillet scan ran out of work while projecting a point onto a candidate rail.
+    RailProjectionExhausted(FaceId),
     /// The body has a wire edge or a lone vertex, which a sheet made of the remaining faces
     /// would have to keep in a shell of its own.
     WireOrVertex,
@@ -389,6 +391,10 @@ impl fmt::Display for LocalError {
                     "{face}: the holes named change nothing and no outer boundary was asked for"
                 )
             }
+            Self::Unsupported(LocalCause::RailProjectionExhausted(face)) => write!(
+                f,
+                "{face}: the budget ran out while identifying the fillet rails"
+            ),
             Self::Unsupported(LocalCause::WireOrVertex) => {
                 f.write_str("the body has a wire edge or a lone vertex")
             }
@@ -978,7 +984,7 @@ impl scx_brep::Located for LocalCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Boundary(c0) => c0.loci(),
-            Self::NoUvBox(c0) => c0.loci(),
+            Self::NoUvBox(c0) | Self::RailProjectionExhausted(c0) => c0.loci(),
             Self::SharedBoundary { face, edge } => [face.loci(), edge.loci()].concat(),
             Self::Dome(c0) => c0.loci(),
             Self::Replace(c0) => c0.loci(),

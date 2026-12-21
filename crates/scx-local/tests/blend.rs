@@ -442,22 +442,17 @@ fn a_lone_nurbs_round_has_no_rails() {
     )
     .unwrap();
     assert_eq!(why(&sheet.body, sheet.faces), NotAFillet::NoRails);
-    // A projection can run out of work before either tangency test.
-    // The sheet still has no pair of rails, even on a short budget.
-    for limit in [0, 1, 2, 4, 8] {
-        let result = identify(
-            &sheet.body,
-            sheet.faces,
-            &mut PlainCx::with_budget(limit).cx(&doc()),
-        );
-        assert!(
-            matches!(
-                result,
-                Ok(Recognised::NotRecognised {
-                    why: NotAFillet::NoRails
-                })
-            ),
-            "limit {limit}: {result:?}"
-        );
-    }
+    // An incomplete reading is distinct from the completed negative
+    // above. A caller must not use it to decide where a chain ends.
+    let short = identify(
+        &sheet.body,
+        sheet.faces,
+        &mut PlainCx::with_budget(0).cx(&doc()),
+    );
+    assert!(
+        matches!(short, Err(scx_local::LocalError::Unsupported(
+        scx_local::LocalCause::RailProjectionExhausted(face)
+    )) if face==sheet.faces),
+        "{short:?}"
+    );
 }

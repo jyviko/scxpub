@@ -47,7 +47,7 @@ use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::{Aim, seam_angle};
 use scx_surface::{Surface, SurfaceError};
 
-use crate::error::{LocalDefect, LocalError};
+use crate::error::{LocalCause, LocalError};
 use crate::replace::absent;
 
 /// The pin's `SM_EFF_ZERO` (`math.rs`).
@@ -128,17 +128,8 @@ pub(super) fn read(
         budget,
         stop,
     };
-    // A curve projection can exhaust the shared budget during either
-    // scan, including the candidate filter. Without both readings we
-    // cannot choose the rail direction. Keep cancellation and genuine
-    // defects visible to the caller.
-    let directions = cx
-        .one_way(ParamAxis::U)
-        .and_then(|u| cx.one_way(ParamAxis::V).map(|v| (u, v)));
-    let (u, v) = match directions {
-        Err(LocalError::Defect(LocalDefect::Curve(CurveError::Exhausted(_)))) => return Ok(None),
-        result => result?,
-    };
+    let u = cx.one_way(ParamAxis::U)?;
+    let v = cx.one_way(ParamAxis::V)?;
     Ok(match (u, v) {
         (None, None) => None,
         (Some(u), None) => Some(u),
@@ -238,9 +229,15 @@ impl Reading<'_, '_> {
     /// The distance from `p` to its foot on `c`.
     fn gap(&mut self, c: &Arc<NurbsCurve<3>>, p: Point3) -> Result<f64, LocalError> {
         let c = Curve::Nurbs(Arc::clone(c));
-        Ok(c.invert_within(p, None, self.budget, self.stop)?
-            .foot()
-            .distance)
+        // A partial scan must not truncate the chain at a neighbour
+        // or let an offset proceed as though this face had no rails.
+        match c.invert_within(p, None, self.budget, self.stop) {
+            Ok(hit) => Ok(hit.foot().distance),
+            Err(CurveError::Exhausted(_)) => {
+                Err(LocalCause::RailProjectionExhausted(self.f).into())
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// The face read with its rails along `rail` (`identify_fillet_u_or_v`).
