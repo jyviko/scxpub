@@ -4,9 +4,11 @@
 //!
 //! [`sew`] stitches a body's own open edges by [`stitch`](crate::stitch)'s rules. It cuts
 //! the body into *pieces*, the connected sets of faces that already share edges (an edge
-//! with two or more fins joins its faces), and stitches the pieces as sheets. Each piece
-//! keeps the body's ids, so operand `i` of the result's lineage names the body's own
-//! entities, the faces of `pieces[i]`. The edges the body already shares, the edges of
+//! with two or more fins joins its faces), and stitches the pieces as sheets. Piece 0 keeps
+//! the body's ids (it is edited in place, so what it keeps keeps its id); every other piece
+//! numbers its entities densely, in the order of the body's ids, and the result's lineage
+//! and report are mapped back through it, so operand `i` names the body's own entities, the
+//! faces of `pieces[i]`. A piece so costs its own size, not the body's. The edges the body already shares, the edges of
 //! three or more faces it came with among them, stay as they are: only open edges are
 //! proved, joined or cut.
 
@@ -15,15 +17,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{
-    Brep, Changes, Draft, EdgeId, EdgeShape, Entity, EntityKind, FaceId, RegionId, ShellId,
-    ShellRecord, VertexId,
+    Brep, Changes, Draft, EdgeId, EdgeShape, Entity, EntityKind, FaceId, Fin, Operand, Origin,
+    Origins, RegionId, ShellId, ShellRecord, VertexId,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
 
 use crate::error::{StitchDefect, StitchError, StitchUnsupported, too_large};
-use crate::report::{NoItems, StitchReport, Want};
-use crate::stitch::{gathered, same_document, stitched};
+use crate::report::{NoItems, StitchReport, Stitched, Want};
+use crate::stitch::{EdgeNames, gathered, same_document, stitched};
 
 /// Work charged per entity read or copied.
 const UNIT: u64 = 1;
@@ -66,7 +68,8 @@ pub fn gather(bodies: &[&Brep], cx: &mut Cx<'_>) -> Result<Done<NoItems>, Stitch
 #[non_exhaustive]
 pub struct Sewn {
     /// The sewn body and its [`Changes`](scx_brep::Changes). Piece `i` is operand `i`;
-    /// the pieces keep the input body's ids, so the lineage names the input's entities.
+    /// its lineage names the input body's entities (the pieces after the first are numbered
+    /// densely and mapped back, see the module).
     pub done: Done<NoItems>,
     /// What the stitch joined, cut and left.
     pub report: StitchReport,
@@ -193,12 +196,18 @@ fn sewn(body: &Brep, want: Want, gap: Option<f64>, cx: &mut Cx<'_>) -> Result<Se
     }
     let pieces = pieces(body, &mut budget, cx.stop)?;
     let mut sheets = Vec::with_capacity(pieces.len());
+    let mut held = Vec::with_capacity(pieces.len());
     for (k, faces) in pieces.iter().enumerate() {
         budget.charge(UNIT)?;
-        sheets.push(piece(body, faces, !solid, k == 0, cx)?);
+        let (sheet, ids) = piece(body, faces, !solid, k == 0, cx)?;
+        sheets.push(sheet);
+        held.push(ids);
     }
     let refs: Vec<&Brep> = sheets.iter().collect();
-    let (stitched, names) = stitched(&refs, want, gap, cx)?;
+    let (mut stitched, mut names) = stitched(&refs, want, gap, cx)?;
+    drop(refs);
+    drop(sheets);
+    named_back(&mut stitched, &mut names, &held);
     let open = open_edges(&stitched.done.body);
     let inputs = names
         .into_iter()
@@ -258,6 +267,103 @@ fn pieces(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Vec<FaceI
     Ok(sets.into_values().collect())
 }
 
+/// The body's ids of a densely numbered piece: entry `i` of each list is the body's id of the
+/// piece's entity `i` (region 0 is the outside in both).
+#[derive(Default)]
+struct Held {
+    regions: Vec<RegionId>,
+    shells: Vec<ShellId>,
+    faces: Vec<FaceId>,
+    edges: Vec<EdgeId>,
+    vertices: Vec<VertexId>,
+}
+
+impl Held {
+    /// The body's entity of the piece's `e`; `e` itself where the piece holds none such.
+    fn back(&self, e: Entity) -> Entity {
+        fn at<I: Copy>(list: &[I], i: usize) -> Option<I> {
+            list.get(i).copied()
+        }
+        match e {
+            Entity::Region(r) => at(&self.regions, r.index()).map_or(e, Entity::Region),
+            Entity::Shell(s) => at(&self.shells, s.index()).map_or(e, Entity::Shell),
+            Entity::Face(f) => at(&self.faces, f.index()).map_or(e, Entity::Face),
+            Entity::Edge(x) => at(&self.edges, x.index()).map_or(e, Entity::Edge),
+            Entity::Vertex(v) => at(&self.vertices, v.index()).map_or(e, Entity::Vertex),
+        }
+    }
+}
+
+/// The body's entity that operand `op`'s `e` is, through the pieces' [`Held`] ids (piece 0
+/// keeps the body's).
+fn named(held: &[Option<Held>], op: Operand, e: Entity) -> Entity {
+    usize::try_from(op.raw())
+        .ok()
+        .and_then(|k| held.get(k))
+        .and_then(Option::as_ref)
+        .map_or(e, |h| h.back(e))
+}
+
+/// The stitch of the pieces with every name of a piece's entity (its lineage's origins,
+/// coincidences and merges, the report's members, cuts and removals, and the edge names)
+/// put in the body's ids. The pieces number in the body's order, so every sorted list stays
+/// sorted.
+fn named_back(stitched: &mut Stitched, names: &mut EdgeNames, held: &[Option<Held>]) {
+    let origin = |o: Origin| match o {
+        Origin::Operand(op, e) => Origin::Operand(op, named(held, op, e)),
+        other => other,
+    };
+    let c = &mut stitched.done.changes;
+    fn kind<I: Copy>(
+        ch: &mut scx_brep::EntityChanges<I>,
+        origin: &impl Fn(Origin) -> Origin,
+        id: impl Fn(Operand, I) -> I,
+    ) {
+        for (_, o) in &mut ch.created {
+            *o = Origins::new(o.iter().map(|&x| origin(x)).collect());
+        }
+        for m in &mut ch.merged {
+            for t in &mut m.taken {
+                *t = origin(*t);
+            }
+        }
+        for co in &mut ch.coincident {
+            co.entity = id(co.operand, co.entity);
+        }
+    }
+    let face = |op, f| match named(held, op, Entity::Face(f)) {
+        Entity::Face(x) => x,
+        _ => f,
+    };
+    let edge = |op, e| match named(held, op, Entity::Edge(e)) {
+        Entity::Edge(x) => x,
+        _ => e,
+    };
+    let vertex = |op, v| match named(held, op, Entity::Vertex(v)) {
+        Entity::Vertex(x) => x,
+        _ => v,
+    };
+    kind(&mut c.faces, &origin, face);
+    kind(&mut c.edges, &origin, edge);
+    kind(&mut c.vertices, &origin, vertex);
+    let r = &mut stitched.report;
+    for i in &mut r.identified {
+        for (op, v) in &mut i.members {
+            *v = vertex(*op, *v);
+        }
+        i.kept.1 = vertex(i.kept.0, i.kept.1);
+    }
+    for sp in &mut r.split {
+        sp.from.1 = edge(sp.from.0, sp.from.1);
+    }
+    for (op, f) in &mut r.removed {
+        *f = face(*op, *f);
+    }
+    for (op, e) in names.values_mut() {
+        *e = edge(*op, *e);
+    }
+}
+
 /// How far a table has been filled, to keep ids.
 struct Slot(u32);
 
@@ -273,8 +379,9 @@ impl Slot {
 }
 
 /// The sheet of `faces` of `body`: those faces, the edges and vertices they use and the
-/// shells and regions they lie in, each keeping its id in the body (the ids between are
-/// left unused), with the body's radial order on each edge.
+/// shells and regions they lie in, with the body's radial order on each edge. The first
+/// piece (`first`) keeps the body's ids ([`kept_ids`]); any other is numbered densely in the
+/// order of the body's ids, and its [`Held`] gives the body's id of each of its entities.
 ///
 /// Where `sheet` (a body with no solid region), the faces lie in one shell of the outside on
 /// both sides, the piece's least: a closed shell that came in with its void sides apart (a
@@ -283,15 +390,15 @@ impl Slot {
 /// `fill_closed_shell`, `solidcore-ops/src/stitch.rs`, which sets such a body's void flags
 /// by nesting).
 ///
-/// The first piece (`first`) carries the features `body` left out, so the stitch's result
-/// answers for them once (PF2821).
+/// The first piece carries the features `body` left out, so the stitch's result answers for
+/// them once (PF2821).
 fn piece(
     body: &Brep,
     faces: &[FaceId],
     sheet: bool,
     first: bool,
     cx: &Cx<'_>,
-) -> Result<Brep, StitchError> {
+) -> Result<(Brep, Option<Held>), StitchError> {
     let defect = || StitchError::Defect(StitchDefect::Draft);
     let mut shells: BTreeSet<ShellId> = BTreeSet::new();
     let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
@@ -318,18 +425,113 @@ fn piece(
         }
     }
     regions.remove(&RegionId::OUTSIDE);
-    let mut d = Draft::new();
     if first {
-        d.carry(body);
+        return kept_ids(body, faces, one, (&regions, &shells, &vertices, &edges), cx)
+            .map(|sheet| (sheet, None));
     }
-    let mut at = Slot(1);
+    let mut d = Draft::new();
+    // Each set is in the body's id order, so the piece's ids rise with the body's.
+    let mut held = Held {
+        regions: vec![RegionId::OUTSIDE],
+        ..Held::default()
+    };
+    let mut region_at: BTreeMap<RegionId, RegionId> =
+        BTreeMap::from([(RegionId::OUTSIDE, RegionId::OUTSIDE)]);
     for &r in &regions {
+        let solid = body.region(r).ok_or_else(defect)?.is_solid();
+        region_at.insert(r, d.add_region(solid).map_err(too_large)?);
+        held.regions.push(r);
+    }
+    let mut shell_at: BTreeMap<ShellId, ShellId> = BTreeMap::new();
+    for &sh in &shells {
+        let region = match one {
+            Some(_) => RegionId::OUTSIDE,
+            None => body.shell(sh).ok_or_else(defect)?.record().region,
+        };
+        let region = *region_at.get(&region).ok_or_else(defect)?;
+        shell_at.insert(
+            sh,
+            d.add_shell(ShellRecord::new(region)).map_err(too_large)?,
+        );
+        held.shells.push(sh);
+    }
+    let mut vertex_at: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+    for &v in &vertices {
+        let rec = body.vertex(v).ok_or_else(defect)?.record().clone();
+        vertex_at.insert(v, d.add_vertex(rec).map_err(too_large)?);
+        held.vertices.push(v);
+    }
+    let mut edge_at: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+    for &e in &edges {
+        let mut geom = body.edge(e).ok_or_else(defect)?.geometry().clone();
+        for end in &mut geom.ends {
+            *end = *vertex_at.get(end).ok_or_else(defect)?;
+        }
+        edge_at.insert(e, d.add_edge(geom).map_err(too_large)?);
+        held.edges.push(e);
+    }
+    let mut face_at: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    for &f in faces {
+        let mut rec = body.face(f).ok_or_else(defect)?.record().clone();
+        if let Some(s) = one {
+            rec.sides = [s, s];
+        }
+        for side in &mut rec.sides {
+            *side = *shell_at.get(side).ok_or_else(defect)?;
+        }
+        for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            u.edge = *edge_at.get(&u.edge).ok_or_else(defect)?;
+        }
+        face_at.insert(f, d.add_face(rec).map_err(too_large)?);
+        held.faces.push(f);
+    }
+    for &e in &edges {
+        let fins = body
+            .edge(e)
+            .ok_or_else(defect)?
+            .fins()
+            .map(|fin| {
+                face_at
+                    .get(&fin.face)
+                    .map(|&face| Fin::new(face, fin.sense))
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(defect)?;
+        let at = *edge_at.get(&e).ok_or_else(defect)?;
+        d.adjacency_mut(at).ok_or_else(defect)?.fins = fins;
+    }
+    d.finish(cx.doc)
+        .map(|(sheet, _)| (sheet, Some(held)))
+        .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))
+}
+
+/// The first piece, `faces` of `body` with the `regions`, `shells`, `vertices` and `edges`
+/// they use, each keeping its id in the body (the ids between are left unused): the stitch
+/// edits it in place, so an entity it keeps keeps the body's id. It carries the features
+/// `body` left out, so the stitch's result answers for them once (PF2821).
+fn kept_ids(
+    body: &Brep,
+    faces: &[FaceId],
+    one: Option<ShellId>,
+    (regions, shells, vertices, edges): (
+        &BTreeSet<RegionId>,
+        &BTreeSet<ShellId>,
+        &BTreeSet<VertexId>,
+        &BTreeSet<EdgeId>,
+    ),
+    cx: &Cx<'_>,
+) -> Result<Brep, StitchError> {
+    let defect = || StitchError::Defect(StitchDefect::Draft);
+    let mut d = Draft::new();
+    d.carry(body);
+    let mut at = Slot(1);
+    for &r in regions {
         at.take(&mut d, EntityKind::Region, r.raw())?;
         let solid = body.region(r).ok_or_else(defect)?.is_solid();
         d.add_region(solid).map_err(too_large)?;
     }
     let mut at = Slot(0);
-    for &s in &shells {
+    for &s in shells {
         at.take(&mut d, EntityKind::Shell, s.raw())?;
         let region = match one {
             Some(_) => RegionId::OUTSIDE,
@@ -338,13 +540,13 @@ fn piece(
         d.add_shell(ShellRecord::new(region)).map_err(too_large)?;
     }
     let mut at = Slot(0);
-    for &v in &vertices {
+    for &v in vertices {
         at.take(&mut d, EntityKind::Vertex, v.raw())?;
         let rec = body.vertex(v).ok_or_else(defect)?.record().clone();
         d.add_vertex(rec).map_err(too_large)?;
     }
     let mut at = Slot(0);
-    for &e in &edges {
+    for &e in edges {
         at.take(&mut d, EntityKind::Edge, e.raw())?;
         let geom = body.edge(e).ok_or_else(defect)?.geometry().clone();
         d.add_edge(geom).map_err(too_large)?;
@@ -358,7 +560,7 @@ fn piece(
         }
         d.add_face(rec).map_err(too_large)?;
     }
-    for &e in &edges {
+    for &e in edges {
         let fins: Vec<_> = body.edge(e).ok_or_else(defect)?.fins().collect();
         d.adjacency_mut(e).ok_or_else(defect)?.fins = fins;
     }

@@ -1260,3 +1260,66 @@ fn a_squeezed_arc_grows_the_vertex_to_its_farthest_point() {
         "{found:?}"
     );
 }
+
+/// A body of loose sheets, one piece a face and each piece's ids above the last's, sewn: every
+/// name the lineage, the report and `inputs` give of a piece's entity is the input body's
+/// entity of that piece.
+#[test]
+fn a_sewn_pieces_names_are_the_input_bodys_entities_of_that_piece() {
+    for (kind, n) in [(Kind::Torus, 3), (Kind::Holed, 2), (Kind::Cylinder, 3)] {
+        let what = format!("{kind:?} {n}");
+        let body = solid(kind, 0, n);
+        let order: Vec<usize> = (0..body.faces().count()).collect();
+        let g = loose(&body, &order);
+        let sewn =
+            with_cx(|cx| sew(&g, Want::Solid, cx)).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert!(sewn.pieces.len() > 2, "{what}");
+        // Each piece's faces, edges and vertices in the input body.
+        let of = |op: Operand| {
+            let faces = &sewn.pieces[usize::try_from(op.raw()).unwrap()];
+            let edges: Vec<EdgeId> = faces
+                .iter()
+                .flat_map(|&f| g.face(f).unwrap().uses().map(|u| u.record().edge))
+                .collect();
+            let vertices: Vec<_> = edges
+                .iter()
+                .flat_map(|&e| g.edge(e).unwrap().geometry().ends)
+                .collect();
+            (faces.clone(), edges, vertices)
+        };
+        let holds = |op: Operand, e: Entity| {
+            let (faces, edges, vertices) = of(op);
+            match e {
+                Entity::Face(f) => faces.contains(&f),
+                Entity::Edge(x) => edges.contains(&x),
+                Entity::Vertex(v) => vertices.contains(&v),
+                Entity::Shell(_) | Entity::Region(_) => true,
+            }
+        };
+        let c = &sewn.done.changes;
+        let origins = c
+            .faces
+            .created
+            .iter()
+            .map(|(_, o)| o)
+            .chain(c.edges.created.iter().map(|(_, o)| o))
+            .chain(c.vertices.created.iter().map(|(_, o)| o))
+            .flat_map(|o| o.iter().copied());
+        let mut named = 0;
+        for o in origins {
+            if let Origin::Operand(op, e) = o {
+                assert!(holds(op, e), "{what}: {op:?} {e:?}");
+                named += 1;
+            }
+        }
+        assert!(named > 0, "{what}");
+        for i in &sewn.report.identified {
+            for &(op, v) in &i.members {
+                assert!(holds(op, Entity::Vertex(v)), "{what}: member {op:?} {v:?}");
+            }
+        }
+        for (_, &e) in &sewn.inputs {
+            assert!(g.edge(e).is_some(), "{what}: input {e:?}");
+        }
+    }
+}
