@@ -9,7 +9,9 @@
 //! A support is its surface, its side and its rail, then, where a chamfer held from the edge
 //! rolled on past a seam ([`Support::leads`], format version 21), the faces it rolled off
 //! ([`RolledOff`]; every one since format version 24, row `PF6336`): inputs of its stations,
-//! so a support read without one would be another definition (row `PF5550`). Nothing derived is stored: the exact
+//! so a support read without one would be another definition (row `PF5550`); and, where its
+//! surface stands for an analytic one ([`Support::standing_for`], format version 25, row
+//! `PF6347`), that surface, an input of the exact class. Nothing derived is stored: the exact
 //! class ([`Blend::exact`]), the offset and the stations are all computed from the
 //! definition, so none can disagree with it.
 //!
@@ -66,6 +68,16 @@ tags! {
         FrontLeads = 4, "front_leads";
         /// [`SideTag::FrontLeads`] on the back.
         BackLeads = 5, "back_leads";
+        /// Since format version 25: [`SideTag::Front`] on a support standing for an
+        /// analytic surface ([`Support::standing_for`], row `PF6347`), which follows the rail.
+        FrontStanding = 6, "front_standing";
+        /// [`SideTag::FrontStanding`] on the back.
+        BackStanding = 7, "back_standing";
+        /// Since format version 25: [`SideTag::FrontLeads`] on a support standing for an
+        /// analytic surface, which follows the rail, before the list (row `PF6347`).
+        FrontLeadsStanding = 8, "front_leads_standing";
+        /// [`SideTag::FrontLeadsStanding`] on the back.
+        BackLeadsStanding = 9, "back_leads_standing";
     }
 }
 
@@ -125,25 +137,42 @@ fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
     WriteError::new(w.at(), crate::error::WriteCause::NoRecord { record })
 }
 
-/// The surface, the side's tag, then the rail; on a led support ([`SideTag::FrontLeads`],
-/// [`SideTag::BackLeads`]) the list of every face rolled off after it ([`put_lead`]), in
-/// order (row `PF6336`: before, only the first was written, and a link led past both its
-/// ends read back led past one). A lead whose surface or seam has no record refuses with
+/// The surface, the side's tag, then the rail; on a support standing for an analytic surface
+/// ([`Support::standing_for`], tags 6 to 9, format version 25, row `PF6347`) that surface;
+/// on a led support ([`SideTag::FrontLeads`], [`SideTag::BackLeads`] and their standing
+/// tags) the list of every face rolled off after it ([`put_lead`]), in order (row `PF6336`:
+/// before, only the first was written, and a link led past both its ends read back led past
+/// one). A lead whose surface or seam has no record refuses with
 /// [`crate::error::WriteCause::NoRecord`], so a cache replays the operation rather than store
 /// a support without it (row `PF5550`). Format versions 21 to 23's one lead
 /// ([`SideTag::FrontLed`], [`SideTag::BackLed`]) still reads; an empty list is no writer's
 /// spelling and is refused ([`ReadCause::NonCanonical`]).
+///
+/// The analytic surface is an input of [`Blend::exact`]'s class, as the plan proved it
+/// (`scx_blend::stand_in`, within the body's approximation tolerance), and reads as written:
+/// the tolerance it was proved to is the body's, not the support's, so a read could not prove
+/// it again to the same claim. Before format version 25 it was not written, and a support
+/// standing for a quadric read back as its surface alone, classed (or not) on the NURBS or
+/// offset surface; such a record reads as it was written, with none.
 impl Record for Support {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         self.surface().put(w)?;
         let leads = self.leads();
-        w.tag(match (self.side(), leads.is_empty()) {
-            (Side::Front, true) => SideTag::Front,
-            (Side::Back, true) => SideTag::Back,
-            (Side::Front, false) => SideTag::FrontLeads,
-            (Side::Back, false) => SideTag::BackLeads,
+        let analytic = self.analytic();
+        w.tag(match (self.side(), leads.is_empty(), analytic.is_some()) {
+            (Side::Front, true, false) => SideTag::Front,
+            (Side::Back, true, false) => SideTag::Back,
+            (Side::Front, false, false) => SideTag::FrontLeads,
+            (Side::Back, false, false) => SideTag::BackLeads,
+            (Side::Front, true, true) => SideTag::FrontStanding,
+            (Side::Back, true, true) => SideTag::BackStanding,
+            (Side::Front, false, true) => SideTag::FrontLeadsStanding,
+            (Side::Back, false, true) => SideTag::BackLeadsStanding,
         });
         self.rail().put(w)?;
+        if let Some(a) = analytic {
+            a.put(w)?;
+        }
         if leads.is_empty() {
             Ok(())
         } else {
@@ -159,16 +188,26 @@ impl Record for Support {
             List,
         }
         let surface = Surface::take(r)?;
-        let (side, led) = match r.tag()? {
-            SideTag::Front => (Side::Front, Led::None),
-            SideTag::Back => (Side::Back, Led::None),
-            SideTag::FrontLed => (Side::Front, Led::One),
-            SideTag::BackLed => (Side::Back, Led::One),
-            SideTag::FrontLeads => (Side::Front, Led::List),
-            SideTag::BackLeads => (Side::Back, Led::List),
+        let (side, led, standing) = match r.tag()? {
+            SideTag::Front => (Side::Front, Led::None, false),
+            SideTag::Back => (Side::Back, Led::None, false),
+            SideTag::FrontLed => (Side::Front, Led::One, false),
+            SideTag::BackLed => (Side::Back, Led::One, false),
+            SideTag::FrontLeads => (Side::Front, Led::List, false),
+            SideTag::BackLeads => (Side::Back, Led::List, false),
+            SideTag::FrontStanding => (Side::Front, Led::None, true),
+            SideTag::BackStanding => (Side::Back, Led::None, true),
+            SideTag::FrontLeadsStanding => (Side::Front, Led::List, true),
+            SideTag::BackLeadsStanding => (Side::Back, Led::List, true),
         };
         let rail = Curve2::take(r)?;
-        let support = Self::new(Arc::new(surface), side, rail);
+        let surface = Arc::new(surface);
+        let support = if standing {
+            let analytic = Surface::take(r)?;
+            Self::standing_for(surface, side, rail, Arc::new(analytic))
+        } else {
+            Self::new(surface, side, rail)
+        };
         Ok(match led {
             Led::None => support,
             Led::One => support.led_by(take_lead(r)?),

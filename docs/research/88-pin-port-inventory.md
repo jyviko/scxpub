@@ -141318,3 +141318,31 @@ bytes again after the read did not show it: the loss was stable.
   body) goes through this one `Record for Support`; SolidCraft's model cache stores
   `scx_record::encode` under `scx_epoch::KEY` (format and epoch), so it follows; no lab or
   wasm bridge writes a support.
+
+## PF6347 (record-leads-2) as built (12-21): a support's analytic stand-in in its record
+
+`Support::standing_for` (a NURBS or offset face the plan proved a quadric, `scx_blend::stand_in`,
+the pin's `BlendQuadric::from_surface`) carries the quadric `Blend::exact` classes on. The
+record wrote the support's surface, side, rail and leads but not that quadric, and read every
+support through `Support::new`: a standing support read back as its NURBS surface alone, a
+different definition (`PartialEq` differs), and `Blend::exact` gave no class where it had given
+one (found by PF6336's audit).
+
+- Format version 25: a standing support writes the side tag 6 or 7 (`front_standing`,
+  `back_standing`), or 8 or 9 when led (`front_leads_standing`, `back_leads_standing`), and
+  after its rail the analytic surface (a `Surface` record), then the leads' list where led.
+  Supports that stand for nothing keep tags 0, 1, 4 and 5 and their bytes, so every record
+  written before reads as it was written, standing for nothing.
+- Read as written, not proved again: the stand-in was proved within the body's approximation
+  tolerance, which the support's record does not hold, so a read could not re-prove it to the
+  same claim; it is a definition input like the rail and the leads, which read as written too.
+  (The pin keeps no stand-in: it calls `from_surface` at each class decision; scx proves it once
+  in the plan and stores it with the definition.)
+- Tests: scx-record `a_support_standing_for_a_quadric_keeps_it_and_its_exact_class` (a plane's
+  rim on the NURBS image of a bore, a sphere and a cone, each standing for its quadric: the torus
+  class before and after, both encodings, to the bit; the same rims on plain NURBS no class),
+  `a_led_support_standing_for_a_quadric_keeps_both` (tags 8 and 9: analytic and both leads);
+  scx-blend `a_conic_round_beside_a_nurbs_cylinder_reads_back_standing_for_it` (the
+  quadric_stand_in part, its top arc edge rounded 1 with a conic section rho 0.5: a net face
+  whose support stands for the cylinder; `encode`/`decode`, same supports and exact class, same
+  bytes again, counts, volume within 1e-9 relative, Full clean).

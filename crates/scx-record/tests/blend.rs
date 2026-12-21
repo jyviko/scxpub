@@ -21,6 +21,7 @@ use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::Length;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::hash::Rng;
 use scx_num::math::Affine;
@@ -32,9 +33,9 @@ use scx_record::{
     Limits, ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer,
 };
 use scx_surface::blend::{
-    Blend, BlendNet, Fullness, Law, LawRound, Measure, NetError, NetFit, NetParts, PartsCause, Rho,
-    RolledOff, Section, Side, Size, SmoothOrder, SpanClaim, SpanProof, StationCache, Support,
-    Undecided,
+    Blend, BlendNet, ExactRound, Fullness, Law, LawRound, Measure, NetError, NetFit, NetParts,
+    PartsCause, Rho, RolledOff, Section, Side, Size, SmoothOrder, SpanClaim, SpanProof,
+    StationCache, Support, Undecided,
 };
 use scx_surface::{
     BlendSurface, Cone, Cylinder, Definition, Plane, Procedural, ProceduralError, Sphere, Surface,
@@ -1326,6 +1327,206 @@ fn a_coarse_blend_face_round_trips() {
         ] {
             face_round_trips(&face);
             assert!(txt(&face).starts_with("blend_coarse"));
+        }
+    }
+}
+
+/// `s`'s exact NURBS image over `u` x `v`, in its own uv.
+fn image(s: &Surface, u: [f64; 2], v: [f64; 2]) -> Surface {
+    let over = Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap();
+    Surface::Nurbs(Arc::new(s.to_nurbs(&over).unwrap()))
+}
+
+/// The round, radius `r`, of the edge where the plane `z = h` meets `quadric`, a surface of
+/// revolution about the z axis: the ball's centre runs on the circle of radius `rho` at
+/// height `h - r`, below the plane and on the back of the quadric. The quadric's support is
+/// `wall` (its NURBS image, or itself), standing for `quadric` where `stands`. The wall's
+/// rail is the line through the foot at the spine's middle (`t = pi`), `u` turning once over
+/// the spine's period: in a turn of four quarter arcs it is on the feet's circle at each
+/// quarter, and the foot itself at the middle, where [`Blend::exact`] reads the supports.
+fn quadric_rim(quadric: &Surface, wall: Surface, stands: bool, h: f64, rho: f64, r: f64) -> Blend {
+    use std::f64::consts::PI;
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let spine = Curve::Circle(
+        Circle::new(
+            frame(Point3::new(0.0, 0.0, h - r), z),
+            mm(rho),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let centre = spine.point(PI);
+    let foot = quadric
+        .invert(centre, None, None, &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    let mid = foot.foot().at;
+    // a quarter-arc turn is over [0, 1], the arc-length one (the cylinder's) over 2 pi r
+    let turn = match quadric {
+        Surface::Cylinder(c) => 2.0 * PI * c.radius().mm(),
+        _ => 1.0,
+    };
+    let d = Vec2::new(turn / (2.0 * PI), 0.0);
+    let rail = line_rail(Point2::new(mid.x - PI * d.x, mid.y), d);
+    let wall = if stands {
+        Support::standing_for(Arc::new(wall), Side::Back, rail, Arc::new(quadric.clone()))
+    } else {
+        support(wall, Side::Back, rail)
+    };
+    Blend::new(
+        [
+            support(
+                plane(Point3::new(0.0, 0.0, h), z),
+                Side::Back,
+                circle_rail(rho),
+            ),
+            wall,
+        ],
+        spine,
+        Size::Constant(mm(r)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// The three rims (row `PF6347`): each quadric with the NURBS image that stands for it, the
+/// plane `z = h` and the centres' circle `rho` of a round of radius 1.
+/// - A bore of radius 5 about the z axis (the cylinder reversed) under the top `z = 10`, as
+///   [`bore_rim`]: the ball in the material, `rho = 6`, on the back of both.
+/// - A sphere of radius 10 about the origin cut by `z = 6`: the ball's centre is `9` from
+///   the origin at height 5, `rho = sqrt(56)`.
+/// - A cone of radius 10 at `z = 0` narrowing at slope `1/2` (`rho = 10 - z/2`), cut by
+///   `z = 6`: the centre `1` inside the cone's line at height 5, `rho = 7.5 - sqrt(5)/2`.
+fn quadric_rims(stands: bool) -> Vec<(&'static str, Blend)> {
+    use std::f64::consts::PI;
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let o = Point3::ORIGIN;
+    let bore = Surface::Cylinder(Cylinder::new(frame(o, z), mm(5.0), Sense::Reversed).unwrap());
+    let sphere = Surface::Sphere(Sphere::new(frame(o, z), mm(10.0), Sense::Forward).unwrap());
+    let cone = Surface::Cone(
+        Cone::new(
+            frame(o, z),
+            mm(10.0),
+            scx_num::fmath::atan(-0.5),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    vec![
+        (
+            "cylinder",
+            quadric_rim(
+                &bore,
+                image(&bore, [0.0, 10.0 * PI], [-11.0, 1.0]),
+                stands,
+                10.0,
+                6.0,
+                1.0,
+            ),
+        ),
+        (
+            "sphere",
+            quadric_rim(
+                &sphere,
+                image(&sphere, [0.0, 1.0], [0.5, 0.9]),
+                stands,
+                6.0,
+                56f64.sqrt(),
+                1.0,
+            ),
+        ),
+        (
+            "cone",
+            quadric_rim(
+                &cone,
+                image(&cone, [0.0, 1.0], [0.0, 7.0]),
+                stands,
+                6.0,
+                7.5 - 1.25f64.sqrt(),
+                1.0,
+            ),
+        ),
+    ]
+}
+
+/// Row `PF6347`: a NURBS support standing for the cylinder, sphere or cone it is the image of
+/// ([`Support::standing_for`], the plan's stand-in) keeps that analytic surface through a
+/// record (format version 25), in both encodings, so [`Blend::exact`] gives the class it
+/// gave before the save: the torus about the axis. Before, the record wrote the support's
+/// surface alone, and it read back classed on the NURBS image: no exact class (as the same
+/// rim with plain NURBS supports still is).
+#[test]
+fn a_support_standing_for_a_quadric_keeps_it_and_its_exact_class() {
+    let plain = quadric_rims(false);
+    for (what, rim) in quadric_rims(true) {
+        let wall = &rim.supports()[1];
+        assert!(wall.analytic().is_some(), "{what}");
+        let class = rim.exact();
+        assert!(
+            matches!(class, Some(ExactRound::Torus(_))),
+            "{what}: {class:?}"
+        );
+        let unstood = &plain.iter().find(|(w, _)| *w == what).unwrap().1;
+        assert_eq!(
+            unstood.exact(),
+            None,
+            "{what}: the NURBS image alone is no class"
+        );
+        round_trip(&rim);
+        round_trip(unstood);
+        for back in [
+            from_bin::<Blend>(&bin(&rim)).unwrap(),
+            from_txt::<Blend>(&txt(&rim)).unwrap(),
+        ] {
+            assert_eq!(back.supports()[1].analytic(), wall.analytic(), "{what}");
+            assert_eq!(back.supports()[0].analytic(), None, "{what}");
+            assert_eq!(back.exact(), class, "{what}");
+            assert!(same(&back, &rim), "{what}");
+        }
+        // the standing tag on the wall alone; the plane's tag unchanged
+        let t = txt(&rim);
+        assert_eq!(t.matches("back_standing ").count(), 1, "{what}: {t}");
+    }
+}
+
+/// Row `PF6347`: a led support standing for a quadric (side tags 8 and 9) keeps both its
+/// analytic surface and every lead, in order, on either side.
+#[test]
+fn a_led_support_standing_for_a_quadric_keeps_both() {
+    let led = held_past_both_ends();
+    let a = &led.supports()[0];
+    let cone = Surface::Cone(
+        Cone::new(
+            frame(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)),
+            mm(10.0),
+            -0.25,
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    for side in [Side::Front, Side::Back] {
+        let s = a.leads().iter().cloned().fold(
+            Support::standing_for(
+                a.shared().clone(),
+                side,
+                a.rail().clone(),
+                Arc::new(cone.clone()),
+            ),
+            Support::led_by,
+        );
+        let name = match side {
+            Side::Front => "front_leads_standing ",
+            Side::Back => "back_leads_standing ",
+        };
+        assert_eq!(txt(&s).matches(name).count(), 1, "{}", txt(&s));
+        for back in [
+            from_bin::<Support>(&bin(&s)).unwrap(),
+            from_txt::<Support>(&txt(&s)).unwrap(),
+        ] {
+            assert_eq!(back, s);
+            assert_eq!(format!("{back:?}"), format!("{s:?}"));
+            assert_eq!(back.leads(), a.leads());
+            assert_eq!(back.analytic(), Some(&cone));
+            assert_eq!(bin(&back), bin(&s));
         }
     }
 }
