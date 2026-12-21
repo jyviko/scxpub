@@ -86,6 +86,10 @@ use crate::op::Raise;
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::use_proof::{OnSurface, UseProof};
 
+/// The share of the zone an exact use's gap is read to, and below which a gap is no gap: a
+/// thousandth of it, as a power of two, as the Blend's insert states it (`Insert::gap_between`).
+const EXACT_SHARE: f64 = 1.0 / 1024.0;
+
 /// The width, as a share of the zone, to which the fitting writer certifies an exact
 /// projection's gap off its surface ([`FittedUse`] with no fits): its bound is the curve's
 /// gap off the surface to within this share of the zone above (row PF2932 owes closed-form
@@ -1146,6 +1150,13 @@ impl Draft {
                                         re,
                                     )?,
                                 },
+                                // On it at the samples, but proved only within the gap of
+                                // the curve's proved distance from the surface: that gap is
+                                // the use's, past rounding (the fine width [`Between::Exact`]
+                                // reads), or the faces leak through it where they are measured.
+                                Standing::Exact if bound.is_none() => proof
+                                    .filter(|g| g.mm() > zone * EXACT_SHARE)
+                                    .and_then(certified),
                                 _ => bound,
                             };
                             (pc, false, bound, proof)
@@ -1763,7 +1774,7 @@ fn seam_moved_bound(
     };
     Ok(match u.bound.as_deref() {
         Some(r) if covers(r) => u.bound.clone(),
-        None if up <= zone / 1024.0 => None,
+        None if up <= zone * EXACT_SHARE => None,
         _ => certified(Length::from_mm(up)),
     })
 }
@@ -2354,7 +2365,7 @@ fn standing_off_bracket(
         };
     }
     if !spline {
-        let gap = search(Aim::Width(zone / 1024.0))?;
+        let gap = search(Aim::Width(zone * EXACT_SHARE))?;
         return if gap.upper() <= zone || (gap.lower() <= re && gap.width() <= fine) {
             Ok(gap)
         } else {
@@ -2454,7 +2465,7 @@ fn standing_off_under(
         // at least the fine width of an exact use, a thousandth of the zone, as the Blend's
         // insert states it (`Insert::gap_between`): a use seen on its curve at every sample
         // still records a width
-        |twice| Ok(twice.max(Length::from_mm(zone / 1024.0))),
+        |twice| Ok(twice.max(Length::from_mm(zone * EXACT_SHARE))),
     );
     let Ok(est) = est;
     let (gap, stamp) = est.into_parts();
@@ -2628,7 +2639,7 @@ fn searched(
     narrow: Narrow,
 ) -> Between {
     let (zone, reach) = (zone.mm(), reach.mm());
-    let fine = zone / 1024.0;
+    let fine = zone * EXACT_SHARE;
     let judge = |upper: f64| {
         if upper <= fine {
             Some(Between::Exact)
@@ -2746,7 +2757,11 @@ fn between_bound_under(
                 between_bound(edge, surface, pc, curve, interval, zone, re).map(ExactGap::Proved),
             )
         },
-        |twice| Ok(ExactGap::Seen(twice.max(Length::from_mm(zone / 1024.0)))),
+        |twice| {
+            Ok(ExactGap::Seen(
+                twice.max(Length::from_mm(zone * EXACT_SHARE)),
+            ))
+        },
     );
     let Ok(est) = est;
     let (gap, stamp) = est.into_parts();
@@ -4505,7 +4520,7 @@ impl Draft {
     /// [`PcurveWriteError::NeedsFit`]): that one gets a B-spline pcurve fitted to D10's
     /// aim ([`spline_pcurve`]; research 77 §FT6, BR9), and its bound records the fit's
     /// certified gap, `Certified`, or `Unproven` where the search's cap ended it first,
-    /// whenever that is past the zone. Each fitted edge is returned once, in loop order,
+    /// inside the zone too (a fit is never exact). Each fitted edge is returned once, in loop order,
     /// with its raise where the gap is past D10's sum or unproven. A use with an exact
     /// pcurve does no fitting work: it is written as `exact_loops` writes it. A use
     /// `given` names (by edge and sense) takes its [`Given`] pcurve instead of a fit.
