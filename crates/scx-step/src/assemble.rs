@@ -1273,8 +1273,12 @@ impl<'a> Assembler<'a> {
         // is raised past the file's claim anyway, so it is searched to the document's width,
         // as under [`ProvedTo::Document`]: a looser bound there would only widen a raise (on
         // the slow STEP extracts, past scx's validity limit where the true gap is under it).
+        // So is a gap decided within `to` whose bound is past the accuracy the kernel keeps
+        // (`MAX_ACCURACY_RATIO` zones): the decision's bound may be as loose as `to`, and kept
+        // it would record the edge past the policy where its true gap is within it.
         let Reach { zone, to } = reach;
-        let past = |b: Bracket| b.exceeds(to) != Some(false);
+        let past =
+            |b: Bracket| b.exceeds(to) != Some(false) || b.upper() > MAX_ACCURACY_RATIO * zone;
         match run((
             Aim::Decide {
                 allowance: to,
@@ -3398,6 +3402,24 @@ mod gap_tests {
             Some(1.372e-4)
         );
         assert_eq!(ended(0.0, 0.5 * ZONE, Short::Precision).unwrap(), None);
+    }
+
+    /// Under a source's reach (0.0508 mm, CTC-01's), a gap decided within it by a bound past the
+    /// kept accuracy (0.046 mm, a thousand zones and more) is searched on and records the gap,
+    /// 0.0055 mm: the file's curve is that close to its face.
+    #[test]
+    fn a_loose_bound_past_the_kept_accuracy_is_searched_on() {
+        let reach = Reach {
+            zone: ZONE,
+            to: 0.0508,
+        };
+        let got = Assembler::gap(reach, 7, GapKind::EdgeToFace, |(_, _, carry_on)| {
+            let first = Bracket::new(0.005_423, 0.046_466).unwrap();
+            let then = carry_on(first).then(|| Bracket::new(0.005_427, 0.005_433).unwrap());
+            Ok((first, then))
+        })
+        .unwrap();
+        assert_eq!(got, Some(0.005_433));
     }
 
     /// The stop (as the budget) still ends the build: the gap is the build's refusal.
