@@ -10,6 +10,7 @@ mod ball_in_cone;
 mod ball_in_tube;
 mod band_less_debossed_sleeve;
 mod bo29_operands;
+mod bore_tangent_inside;
 mod bore_wall;
 mod boss_over_edge;
 mod boxes_a_hair_apart;

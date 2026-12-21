@@ -7293,6 +7293,19 @@ fn pairs<'o>(
             .then(p.t.min().total_cmp(&q.t.min()))
     });
     out.lying.dedup();
+    let twins = closing_twins(
+        ops,
+        &out.lying,
+        &out.opened,
+        [&found.points, added],
+        budget,
+        stop,
+    )?;
+    let mut at = 0;
+    out.lying.retain(|_| {
+        at += 1;
+        !twins.contains(&(at - 1))
+    });
     // A coincident pair read as touching along edges only (PF2984) shares a region after all
     // where an edge of either face runs inside the other: refused as before, by name.
     for t in &touching {
@@ -11439,6 +11452,142 @@ fn rim_edges(
     Ok((on, gap, owed))
 }
 
+/// The indices in `lying` of an opened mouth's closing arcs beside a lying twin: a piece inside
+/// the face (no `along`) of an edge bounding a face opened with the face it lies on, beside
+/// another piece of the same operand on that face, of an edge bounding no face opened with it,
+/// between the same two merged points and proved within their coincidence of it, the two
+/// points' balls (each its reach and gap) taken at the ends. The twin closes the mouth on that
+/// face; the arc is no cut of its own.
+// perf: a scan of the lying pieces per opened pair; nothing where no pair was opened.
+fn closing_twins(
+    ops: Operands<'_>,
+    lying: &[Lying],
+    opened: &BTreeSet<[FaceId; 2]>,
+    points: [&[Point]; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<usize>, BooleanError> {
+    let mut out = BTreeSet::new();
+    if opened.is_empty() {
+        return Ok(out);
+    }
+    let opens = |side: Side, edge: EdgeId, face: FaceId| {
+        ops.of(side).edge(edge).is_some_and(|ed| {
+            ed.fins().any(|f| {
+                let pair = if side == Side::A {
+                    [f.face, face]
+                } else {
+                    [face, f.face]
+                };
+                opened.contains(&pair)
+            })
+        })
+    };
+    let ends_of = |x: &Lying| {
+        let [a, b] = x.ends;
+        [a.min(b), a.max(b)]
+    };
+    for (i, l) in lying.iter().enumerate() {
+        if l.along.is_some() || !opens(l.side, l.edge, l.face) {
+            continue;
+        }
+        let Some(el) = ops.of(l.side).edge(l.edge) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve: cl, .. } = el.shape() else {
+            continue;
+        };
+        for m in lying {
+            if m.side != l.side
+                || m.face != l.face
+                || m.edge == l.edge
+                || m.along.is_some()
+                || ends_of(m) != ends_of(l)
+                || opens(m.side, m.edge, m.face)
+            {
+                continue;
+            }
+            let Some(em) = ops.of(m.side).edge(m.edge) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve: cm, .. } = em.shape() else {
+                continue;
+            };
+            let reach = ops.coincidence(recorded(el.accuracy()), recorded(em.accuracy()));
+            let balls: Vec<(Point3, f64)> = l
+                .ends
+                .iter()
+                .filter_map(|&j| merged(points, j))
+                .map(|q| (q.at, reach + q.gap))
+                .collect();
+            let near = cl
+                .proved_near(&l.t, cm, &m.t, reach, &balls, budget, stop)
+                .map_err(|e| curve_failed(e, l.edge, l.side))?;
+            if near {
+                out.insert(i);
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The edges of `side` other than `skip` that stage 2 proved lying on `face` (`ix.lain`) and
+/// that `p` is on, each within its coincidence by a certified foot inside a lain stretch
+/// ([`edge_foot`]): an [`On::Edge`] at the foot for each, with the farthest foot's distance,
+/// and the edges whose foot owes `NurbsEdgeFoot`, as [`rim_edges`].
+// perf: one foot per edge lying on that face, per open end.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn lain_edges(
+    ops: Operands<'_>,
+    ix: &Index,
+    (side, skip): (Side, EdgeId),
+    face: FaceId,
+    p: Point3,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<On>, f64, Vec<EdgeId>), BooleanError> {
+    let (mut on, mut gap, mut owed) = (Vec::new(), 0.0_f64, Vec::new());
+    for (&(s, edge, f), extents) in &ix.lain {
+        if s != side || f != face || edge == skip {
+            continue;
+        }
+        let Some(ed) = ops.of(side).edge(edge) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, .. } = ed.shape() else {
+            continue;
+        };
+        let reach = ops.coincidence(recorded(ed.accuracy()), acc);
+        let Some(foot) =
+            edge_foot(ed, side, p, reach, budget, stop)?.filter(|x| x.distance <= reach)
+        else {
+            continue;
+        };
+        // Stage 2 may read a closed curve's stretch a period away (`lying`).
+        let period = curve.domain().period();
+        let turns = if period.is_some() {
+            -PERIODS..=PERIODS
+        } else {
+            0..=0
+        };
+        let lain = turns.into_iter().any(|n| {
+            let t = foot.t + f64::from(n) * period.unwrap_or(0.0);
+            extents.iter().any(|x| x.contains_value(t, 0.0))
+        });
+        if !lain {
+            continue;
+        }
+        if foot.owed.is_some() {
+            owed.push(edge);
+        }
+        gap = gap.max(foot.distance);
+        on.push(On::Edge { edge, t: foot.t });
+    }
+    Ok((on, gap, owed))
+}
+
 /// A kept piece's open end `p` on a boundary edge `E` of one face, beside the merged point
 /// `q` next to its foot on `E` (PF3942): `E` crosses the other face's surface at a small
 /// angle, dipping under it by a hair, and stage 2 read its two crossings as one point `q`. The
@@ -11743,6 +11892,18 @@ fn edge_end(
                 let mut gap = foot.distance.max(at.distance);
                 if let Some(slot) = on.get_mut(k) {
                     slot.push(On::Edge { edge: e, t: foot.t });
+                    // `mine`'s edges stage 2 proved lying on the other face that pass there:
+                    // the end is on each too (a mouth's line ending on a rim that lies in the
+                    // wall the line runs on), so its lying stretch is cut at the end.
+                    let (lain, by, owed) =
+                        lain_edges(ops, ix, (side, e), other.face.id(), p, acc, budget, stop)?;
+                    gap = gap.max(by);
+                    ix.feet
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .extend(owed.into_iter().map(|oe| (side, oe)));
+                    slot.extend(lain);
+                    slot.sort_by_key(On::key);
                 }
                 if let Some(slot) = on.get_mut(1 - k) {
                     // The other face's boundary edges may pass there too: a band's ruling

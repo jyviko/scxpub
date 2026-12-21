@@ -522,15 +522,27 @@ fn crevice_roof(
             .filter_map(|&e| ends(e))
             .flatten()
             .collect();
+        // Both ends at crevice vertices.
+        let inside = |e: EdgeId| ends(e).is_some_and(|v| v.iter().all(|x| crevice.contains(x)));
+        // A mouth's closing arc is one place with its lying twin (the stage dropped the arc's
+        // piece on the other face for it, `faceface::closing_twins`): an edge between the same
+        // two crevice vertices as an edge where the operands meet is met through that twin.
+        let same_ends = |e: EdgeId, t: EdgeId| {
+            let sorted = |e: EdgeId| ends(e).map(|[a, b]| if a <= b { [a, b] } else { [b, a] });
+            sorted(e).is_some() && sorted(e) == sorted(t)
+        };
+        let met_through = |e: EdgeId| {
+            met(e)
+                || edge_faces
+                    .keys()
+                    .any(|&t| t != e && met(t) && inside(t) && same_ends(e, t))
+        };
         let mut roof: BTreeSet<FaceId> = kept
             .keys()
             .copied()
             .filter(|f| {
                 face_edges.get(f).is_some_and(|es| {
-                    !es.is_empty()
-                        && es.iter().all(|&e| {
-                            met(e) && ends(e).is_some_and(|v| v.iter().all(|x| crevice.contains(x)))
-                        })
+                    !es.is_empty() && es.iter().all(|&e| met_through(e) && inside(e))
                 })
             })
             .collect();
