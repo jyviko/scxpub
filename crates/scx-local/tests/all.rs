@@ -6,6 +6,7 @@ mod blend;
 mod common;
 mod defeature;
 mod delete;
+mod delete_cross_bore;
 mod delete_crossed_spoke;
 mod delete_gaps;
 mod delete_grown;
