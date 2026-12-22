@@ -60,8 +60,9 @@
     clippy::panic
 )]
 
-use crate::sc::b3::{chamfer_ask, cylinder, round_ask, union, vol};
+use crate::sc::b3::{chamfer_ask, cylinder, round_ask, sides_ask, vol};
 use scx_blend::{BlendAsk, BlendOptions};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_check::{Class, Scope, Undecided};
@@ -75,10 +76,17 @@ use scx_surface::Surface;
 
 /// The union of A and B at `lean` degrees, B of A's radius (the case's `rb = RA`).
 fn joint(lean: f64) -> Brep {
+    joint_cut(lean, Proofs::default())
+}
+
+/// [`joint`] with the union taken under `proofs`.
+fn joint_cut(lean: f64, proofs: Proofs) -> Brep {
     let (s, c) = (fmath::sin(lean.to_radians()), fmath::cos(lean.to_radians()));
     let a = cylinder([-3.0, 0.0, 0.0], [1.0, 0.0, 0.0], 1.0, 6.0);
     let b = cylinder([0.0, 0.0, 0.0], [c, 0.0, s], 1.0, 1.0 / s + 2.0);
-    union(&a, &b)
+    with_proofs(proofs, |cx| boolean(&a, &b, BooleanOp::Union, cx))
+        .unwrap()
+        .body
 }
 
 /// The edges between A's wall and B's wall: those whose two faces are different cylinders.
@@ -269,4 +277,40 @@ fn tangent_cylinder_walls_chamfer_holds_its_setback() {
             );
         }
     }
+}
+
+/// The joint's crease closes at both tangent vertices, where the proof that a held chamfer's
+/// wedge does not turn over along its edge (row `PF6216`) has no sign to read: whatever the lean,
+/// however the joint was cut and whichever side's distance is the longer, no chamfer is refused
+/// there, and each adds to the joint.
+#[test]
+fn a_chamfer_into_closing_tangent_ends_is_not_refused_as_leaving_its_wedge() {
+    let mut refused = Vec::new();
+    for lean in [30.0, 45.0, 60.0, 75.0, 90.0, 105.0, 120.0, 135.0, 150.0] {
+        for cut in [Proofs::Sample, Proofs::Prove] {
+            let body = joint_cut(lean, cut);
+            let edges = joint_edges(&body);
+            assert!(edges.len() >= 2, "lean {lean} cut under {cut:?}: {edges:?}");
+            let along = body.edge(edges[0]).unwrap().fins().next().unwrap().face;
+            for (d1, d2) in [(0.1, 0.1), (0.1, 0.05), (0.05, 0.1)] {
+                let ask = sides_ask(edges.clone(), d1, d2, along);
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("lean {lean} cut {cut:?}, {d1} by {d2} {proofs:?}");
+                    let got = with_proofs(proofs, |cx| {
+                        scx_blend::blend(&body, core::slice::from_ref(&ask), cx)
+                    });
+                    match got {
+                        Ok(b) => assert!(vol(&b.done.body) > vol(&body), "{what}"),
+                        Err(e) => refused.push(format!("{what}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "{} refused:\n{}",
+        refused.len(),
+        refused.join("\n")
+    );
 }
