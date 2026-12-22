@@ -152795,6 +152795,7 @@ pin-shape: none.
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
 ## PF2812 as built (12-22, area-nurbs-far-3): a curve past a side of a NURBS face is read by its distance from the face
+## PF2812 as built (12-22, area-nurbs-far-3 and -4): a curve past a side of a NURBS face is read by its distance from the face
 
 space); scx keeps its certified search and now reads the same distance.
 - What was wrong: `Search::feet` dropped a foot box past a side's uv coincidence before it read `delta`, so a curve within
