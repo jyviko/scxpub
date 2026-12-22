@@ -45,7 +45,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
-use scx_surface::blend::{NetFit, Section, Size as BlendSize};
+use scx_surface::blend::{Blend, NetFit, Section, Size as BlendSize};
 
 use scx_curve::{Curve, Line};
 use scx_num::vector3d::Point3;
@@ -720,6 +720,39 @@ fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option
     ))
 }
 
+/// Row `PF7176`: member `b` begun where member `a`, the one before it, ends at the join they
+/// share, `end` being that end of `a` on the joined spine: each was read onto the spine by its
+/// own run, so the two parameters of the one section can differ by the rounding of a moved
+/// joint's own solve, and the rails' edges would neither meet nor join there. Left as they
+/// are where the two sections' centres are further apart than the resolution.
+fn meet(blend: &Blend, [a, b]: [&mut Ready; 2], end: usize, res: Resolution) {
+    let (Some(EndAt::Join(v, t)), Some(EndAt::Join(w, u))) = (a.ends.get(end), b.ends.get(1 - end))
+    else {
+        return;
+    };
+    let (t, u) = (*t, *u);
+    let spine = blend.spine();
+    if v != w || t == u || (spine.point(t) - spine.point(u)).length() > res.zone().mm() {
+        return;
+    }
+    let to = |x: Extent1d| -> Option<Extent1d> {
+        if end == 1 {
+            (x.min() == u).then(|| x.with_min(t))?
+        } else {
+            (x.max() == u).then(|| x.with_max(t))?
+        }
+    };
+    let [o0, o1] = b.overs;
+    let (Some(along), Some(o0), Some(o1)) = (to(b.along), to(o0), to(o1)) else {
+        return;
+    };
+    b.along = along;
+    b.overs = [o0, o1];
+    if let Some(EndAt::Join(_, at)) = b.ends.get_mut(1 - end) {
+        *at = t;
+    }
+}
+
 /// The faces of the group `path` built on one net (module docs), in path order; `None` where
 /// the group's joined spine or march does not hold, or a member does not map onto it.
 #[allow(clippy::too_many_arguments)]
@@ -814,6 +847,12 @@ fn group(
             return Ok(None);
         }
         members.push((it, r, flip));
+    }
+    // two members meeting at a join meet on one section
+    for i in 1..members.len() {
+        if let Some([.., a, b]) = members.get_mut(..=i) {
+            meet(jr.run.blend(), [&mut a.1.0, &mut b.1.0], end0, res);
+        }
     }
     let Some(wide) = members
         .iter()
