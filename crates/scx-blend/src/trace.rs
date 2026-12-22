@@ -6601,7 +6601,14 @@ fn run<R: Reach>(
     // the link's ends: past them the spine is its fit's continuation, not the centre curve,
     // and its planes may fold before a knot shows it (b27's r 1.9 crept to [`MAX_SPANS`] past
     // both ends, 37 s), where the pin runs its extension on the centre curve itself.
-    let centre_start = first.is_none() && !centred && !R::SOLVED && R::first_on().is_none();
+    // Row PF5708: a chamfer held from the edge has no ball and so no centre curve. Its lengths
+    // are measured from the spine's point, which must be the edge's own, so it never starts
+    // there ([`centre::conic`] and [`centre::mitre`] take constant offsets only).
+    let centre_start = first.is_none()
+        && !centred
+        && !R::SOLVED
+        && R::first_on().is_none()
+        && !matches!(size, DefSize::Chords(_));
     let fit_open_end = matches!(curve, Curve::Nurbs(_))
         && body.edge(e).is_some_and(|x| x.accuracy().is_some())
         && law.is_none()
