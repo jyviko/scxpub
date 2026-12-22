@@ -876,7 +876,8 @@ fn a_held_chamfer_asked_past_its_wedge_tapers_on_the_face_it_touches() {
             Size::Chords([Length::from_mm(scale * th), Length::from_mm(scale * reach)]),
             Section::Chord,
         )
-        .unwrap();
+        .unwrap()
+        .narrowing_to([true; 2]);
         let sampled = b.feet_from(0.0, seed).unwrap();
         let proved = b
             .station_from(0.0, seed)
@@ -943,13 +944,8 @@ fn round_and_plane(a: f64, quarter: f64, speed: f64, seed: f64) -> Result<f64, S
     }
 }
 
-/// [`round_and_plane`]'s fraction in each arm, sampled then proved.
-fn round_and_plane_arms(
-    a: f64,
-    quarter: f64,
-    speed: f64,
-    seed: f64,
-) -> [Result<f64, super::super::StationError>; 2] {
+/// [`round_and_plane`]'s blend and seed, its faces tangent at both ends of its link.
+fn round_and_plane_blend(a: f64, quarter: f64, speed: f64, seed: f64) -> (Blend, [Point2; 2]) {
     use core::f64::consts::FRAC_PI_2;
     use scx_num::frame::Sense;
 
@@ -973,11 +969,24 @@ fn round_and_plane_arms(
         Size::Chords([Length::from_mm(quarter), Length::from_mm(reach)]),
         Section::Chord,
     )
-    .unwrap();
+    .unwrap()
+    .narrowing_to([true; 2]);
     let at = [
         Point2::new((seed - 1.0) * FRAC_PI_2, 0.0),
         Point2::new((seed - 1.0) * reach, 0.0),
     ];
+    (b, at)
+}
+
+/// [`round_and_plane`]'s fraction in each arm, sampled then proved.
+fn round_and_plane_arms(
+    a: f64,
+    quarter: f64,
+    speed: f64,
+    seed: f64,
+) -> [Result<f64, super::super::StationError>; 2] {
+    let (b, at) = round_and_plane_blend(a, quarter, speed, seed);
+    let (c, reach) = (Point3::new(1.0, 0.0, 0.0), Vec3::new(a, -1.0, 0.0).length());
     [
         b.feet_from(0.0, at).map(|n| n.feet[1]),
         b.station_from(0.0, at).map(|s| s.feet()[1]),
@@ -1036,6 +1045,37 @@ fn a_held_chamfer_tapers_to_nothing_as_its_faces_turn_tangent() {
             );
         }
     }
+}
+
+/// Row PF5703 (ruling D75's scope): only on a link its faces turn tangent at an end of is a
+/// held chamfer narrowed. The 45 deg fixture at `a = 0.99`, whose chord runs through the round
+/// at full size: named so at either end it narrows to 0.319771 of its asks, the station said
+/// to; named at none it stands its whole distances (D59, D70) and the chord is refused.
+#[test]
+fn a_held_chamfer_narrows_only_on_a_link_with_a_tangent_end() {
+    use scx_num::budget::{Budget, Stop};
+
+    let quarter = 1.570_796_013_753_845_7;
+    let (b, at) = round_and_plane_blend(0.99, quarter, 1.0, 1.0);
+    let reach = Vec3::new(0.99, -1.0, 0.0).length();
+    let read = |ends| {
+        let b = b.clone().narrowing_to(ends);
+        let near = b.feet_from(0.0, at).unwrap();
+        let uv = near.uv;
+        let crossed = b
+            .chord_crosses(0.0, uv, 1e-9, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        let length = (near.feet[1] - Point3::new(1.0, 0.0, 0.0)).length();
+        (length / reach, b.narrowed(0.0, uv, 1e-9), crossed)
+    };
+    for ends in [[true, false], [false, true], [true, true]] {
+        let (f, narrowed, crossed) = read(ends);
+        assert!((f - 0.319_771).abs() <= 1e-6, "{ends:?}: {f}");
+        assert!(narrowed && crossed.is_none(), "{ends:?}: {crossed:?}");
+    }
+    let (f, narrowed, crossed) = read([false; 2]);
+    assert!((f - 1.0).abs() <= 1e-9 && !narrowed, "{f}");
+    assert_eq!(crossed.map(|c| c.support), Some(0));
 }
 
 /// Row PF5703 (t2 1218zzGF): a taper's root is accepted only as the wedge's limit, a touch
@@ -1214,7 +1254,8 @@ fn a_leaning_joint_s_chamfer_tapers_to_its_touch_from_a_seed_past_it() {
                     Size::Chords([Length::from_mm(ask), Length::from_mm(ask)]),
                     Section::Chord,
                 )
-                .unwrap();
+                .unwrap()
+                .narrowing_to([true; 2]);
                 // seeds past the touch: at the full size's overshoot, well past it, and
                 // apart; and the joint trace's own start at this station (its `B` on the
                 // seam `hint_b` puts, its `A` from x = -3), whose first taper correction the
@@ -1330,7 +1371,8 @@ fn a_held_chamfer_after_a_long_lead_keeps_its_wedge_side_past_its_chord_s_turn()
                 Size::Chords([Length::from_mm(4.0 + th), Length::from_mm(0.5)]),
                 Section::Chord,
             )
-            .unwrap();
+            .unwrap()
+            .narrowing_to([true; 2]);
             let want = [
                 Point3::new(cos(th), sin(th), 0.0),
                 Point3::new(0.5, -4.0, 0.0),
@@ -1396,7 +1438,8 @@ fn a_held_chamfer_s_switch_to_its_taper_lies_off_its_span_s_middle() {
         Size::Chords([Length::from_mm(2.0 * th), Length::from_mm(2.0 * reach)]),
         Section::Chord,
     )
-    .unwrap();
+    .unwrap()
+    .narrowing_to([true; 2]);
     // the station at `t`, from the feet a circle of the section's radius would take
     let station = |t: f64| {
         let rho = (1.0 + t * sin(al)) / cos(al);

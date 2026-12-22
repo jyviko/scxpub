@@ -558,6 +558,7 @@ impl Rolling<'_> {
             let Ok(blend) = Blend::new(pair, own.spine().clone(), size, own.section()) else {
                 continue;
             };
+            let blend = blend.narrowing_to(own.narrows());
             budget.charge(1)?;
             let Ok(next) = blend.station_from(t, seeds) else {
                 continue;

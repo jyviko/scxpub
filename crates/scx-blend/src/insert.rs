@@ -253,6 +253,8 @@ pub struct MadeFace {
 /// really touches the body. Most rounds roll between two supports ([`MadeBlend::Rolled`]); the
 /// edge roll's ball rolls on one support and a sharp convex edge ([`MadeBlend::OnEdge`]), which
 /// is no face-face roll and is not recorded as one.
+// a list holds one per blend face made, and most are rolled: boxing them saves nothing
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum MadeBlend {

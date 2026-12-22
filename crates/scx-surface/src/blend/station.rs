@@ -513,8 +513,11 @@ fn arc_slope(s: &Surface, d: Vec3, from: Vec3, uv: Point2) -> Option<Vec3> {
 }
 
 /// Which foot's face the held chord touches where the wedge limits it (row `PF5703`, Brett's
-/// ruling D75: a held chamfer's width is its distances limited by the wedge, `min(d, widest
-/// chord clear of the faces)`, tapering to nothing where its faces turn tangent), read at the
+/// ruling D75, which is about an end where the two faces turn tangent: on a link with such an
+/// end ([`super::Blend::narrowing_to`]) a held chamfer's width is its distances limited by the
+/// wedge, `min(d, widest chord clear of the faces)`, tapering to nothing there; on any other
+/// link the distances hold and this is `None`, a chord that meets a face being refused,
+/// [`super::Blend::chord_crosses`]), read at the
 /// feet `uv` (the station's Newton iterate, or the middle of a box or a series) from the held
 /// lengths there (`held`, [`held_lengths`]): `None` where the distances hold. The law is the
 /// complementarity `min(rho_k, g_k) = 0` per foot ([`wedge_read`]: `g_k` the foot's clearance,
@@ -551,6 +554,9 @@ fn taper_bind(
     uv: [Point2; 2],
     held: [(f64, Vec3); 2],
 ) -> Option<usize> {
+    if blend.narrows() == [false; 2] {
+        return None;
+    }
     let w = wedge_read(blend, t, c, d, uv, held)?;
     if w.convex {
         return None;
@@ -994,7 +1000,9 @@ fn closes(
 }
 
 /// Whether the held chamfer's root `uv` is the wedge's law's (t2 1218zzEJ / 1218zzEU /
-/// 1218zzFG, at the station's acceptance), each in length units: both clearances not below
+/// 1218zzFG, at the station's acceptance). On a link with no end its faces turn tangent at
+/// ([`Blend::narrowing_to`]), that each length is its ask, on the wedge's side of the edge. On
+/// one with such an end, each in length units: both clearances not below
 /// `-tol`, each section's length within `[-tol, d_k + tol]` (no overrun of its ask), and
 /// either both lengths their asks within `tol` (the distances) or the chord touching a face
 /// (a clearance within `tol` of zero) with each length within `tol` of the common fraction `s
@@ -1037,6 +1045,18 @@ fn wedge_accepts(
     };
     let (d1, d2) = (d1.mm(), d2.mm());
     let tol = (1024.0 * f64::EPSILON * (c.length() + d1 + d2)).min(crate::health::NET_TOL);
+    if blend.narrows() == [false; 2] {
+        // the distances hold: each length its ask, on the wedge's side of the edge (the
+        // mirror root across it lies behind both faces). A chord that comes out of one face
+        // is the run's to refuse, by the face ([`super::Blend::chord_crosses`]).
+        let behind = wedge_read(blend, t, c, d, uv, held).is_some_and(|w| {
+            let [g1, g2] = w.gap;
+            g1 < -tol && g2 < -tol
+        });
+        return !behind
+            && lengths(blend, c, uv, held)
+                .is_some_and(|[l1, l2]| (l1 - d1).abs() <= tol && (l2 - d2).abs() <= tol);
+    }
     let Some(w) = wedge_read(blend, t, c, d, uv, held) else {
         // the zero-width end: tapered to nothing at a known tangent run-out, both held
         // lengths (leads included) gone to zero; the law holds whatever the wedge's sides
@@ -1076,6 +1096,35 @@ fn wedge_accepts(
             .any(|(g, shut)| g.abs() <= tol && shut == Some(true))
     };
     clear && within && (full || (fraction && limited()))
+}
+
+/// Each section's whole length to the foot at `uv`, its chord from the spine's point `c` and
+/// what `held` ([`held_lengths`]) adds to it; `None` where a foot has no point.
+fn lengths(
+    blend: &Blend,
+    c: Vec3,
+    [k1, k2]: [Point2; 2],
+    [(h1, _), (h2, _)]: [(f64, Vec3); 2],
+) -> Option<[f64; 2]> {
+    let [s1, s2] = blend.supports();
+    let to = |s: &super::Support, uv: Point2| {
+        let foot = s.surface().jet::<0>(uv, ABOVE).get(0, 0)?;
+        Some((foot - c).length())
+    };
+    Some([to(s1, k1)? + h1, to(s2, k2)? + h2])
+}
+
+/// Whether a held chamfer's station at `t` with its feet at `uv` stands either foot short of
+/// its distance by more than `tol` ([`Blend::narrowed`]).
+pub(super) fn short_of_asks(blend: &Blend, t: f64, uv: [Point2; 2], tol: f64) -> bool {
+    let Size::Chords(asks) = blend.size() else {
+        return false;
+    };
+    let (c, d) = heading(blend, t);
+    held_lengths(blend, t, c, d, uv)
+        .ok()
+        .and_then(|held| lengths(blend, c, uv, held))
+        .is_some_and(|l| l.iter().zip(asks).any(|(l, ask)| *l < ask.mm() - tol))
 }
 
 /// The length along the section from the spine's point `c` over the face rolled off (`lead`) to its

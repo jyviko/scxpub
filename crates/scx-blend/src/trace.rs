@@ -5752,6 +5752,18 @@ fn run<R: Reach>(
             }
         }
     }
+    // row PF5703 (Brett's ruling D75): a chamfer held from the edge narrows only into an end of
+    // its edge where the two faces turn tangent, read off the faces there before any trace
+    let narrows = if matches!(size, DefSize::Chords(_)) {
+        let within = tol / asked.scale().mm();
+        [
+            tangent_end(body, e, ta.min(tb), within, budget, stop)?,
+            tangent_end(body, e, ta.max(tb), within, budget, stop)?,
+        ]
+    } else {
+        [false; 2]
+    };
+    let seed_blend = seed_blend.narrowing_to(narrows);
     let tracer = Tracer {
         sides: Sides::default(),
         body,
@@ -6313,7 +6325,8 @@ fn run<R: Reach>(
                 }
             }
             let blend = Blend::new([s0.clone(), s1.clone()], spine, size, section)
-                .map_err(|cause| TraceError::Blend { cause })?;
+                .map_err(|cause| TraceError::Blend { cause })?
+                .narrowing_to(narrows);
             (Tracer { blend, ..tracer }, feet)
         }
         None => (tracer, seeds),
@@ -8744,7 +8757,8 @@ fn march_run<R: Reach>(
         size,
         section,
     )
-    .map_err(|cause| TraceError::Blend { cause })?;
+    .map_err(|cause| TraceError::Blend { cause })?
+    .narrowing_to(tracer.blend.narrows());
     // beside the edge itself no foot has rolled off a face ([`held_past_end`])
     let feet_on = (reading.faces, [None; 2]);
     chord_clear(&blend, feet_on, &spans, rails, tracer, budget, stop)?;
@@ -8843,19 +8857,32 @@ fn chord_clear(
         let [[.., p], [.., q]] = s.controls();
         (s.t()[1], [p, q])
     });
-    for (t, uv) in starts.chain(end) {
-        if t < lo || t > hi {
-            continue;
+    let knots: Vec<_> = starts
+        .chain(end)
+        .filter(|(t, _)| (lo..=hi).contains(t))
+        .collect();
+    let tol = tracer.tol;
+    // row PF5703 (ruling D75): a chamfer narrows only on the stretch that runs into an end its
+    // faces turn tangent at, so between two stations at full width it may not
+    let narrowed: Vec<bool> = (knots.iter())
+        .map(|&(t, uv)| blend.narrowed(t, uv, tol))
+        .collect();
+    let [from_lo, from_hi] = blend.narrows();
+    let below = narrowed.iter().take_while(|n| from_lo && **n).count();
+    let above = (narrowed.iter().rev())
+        .take_while(|n| from_hi && **n)
+        .count();
+    let into = |k: usize| k < below || k + above >= knots.len();
+    for (k, (t, uv)) in knots.iter().copied().enumerate() {
+        if narrowed.get(k) == Some(&true) && !into(k) {
+            let on = blend.touched(t, uv, tol);
+            return Err(TraceError::ChordCrosses {
+                edge: tracer.edge,
+                face: on.and_then(|k| feet_on.0.get(k).copied()),
+                t,
+            });
         }
-        chord_clear_at(
-            blend,
-            tracer.edge,
-            feet_on,
-            (t, uv),
-            tracer.tol,
-            budget,
-            stop,
-        )?;
+        chord_clear_at(blend, tracer.edge, feet_on, (t, uv), tol, budget, stop)?;
     }
     Ok(())
 }
@@ -13120,9 +13147,11 @@ impl<'a> Tracer<'a> {
                 budget.charge(2)?;
                 self.in_wedge(&span)?;
             }
-            // row PF5703 (Brett's ruling D75): a chamfer held from the edge is limited by the
-            // wedge at each station (the station's taper), so it never leaves it; only a wedge
-            // that turns over (the edge's convexity changes) is refused
+            // row PF5703 (Brett's ruling D75): into an end where its faces turn tangent a
+            // chamfer held from the edge is limited by the wedge at each station (the station's
+            // taper), so it never leaves it there; elsewhere a chord that meets a face is
+            // refused once the run is traced ([`chord_clear`]). Here only a wedge that turns
+            // over (the edge's convexity changes) is refused
             DefSize::Chords(_) => {
                 budget.charge(2)?;
                 if self.wedge_turns(&span) {
@@ -13970,7 +13999,7 @@ mod tests {
             surface: Arc::new(Surface::Nurbs(Arc::new(sheet))),
             seam: line(3.0),
             span: [-5.0, 5.0],
-            fin: scx_num::frame::Sense::Forward,
+            fin: scx_num::frame::Sense::Reversed,
             seed: Point2::new(0.5, 0.9),
             on: [None; 2],
             vertex: None,

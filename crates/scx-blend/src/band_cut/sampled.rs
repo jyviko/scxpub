@@ -402,10 +402,11 @@ pub(super) fn keeps_at(
         DefSize::Chords(o) => DefSize::Chords(o.map(times)),
         _ => return Ok(false),
     };
-    let supports = blend.supports().clone();
+    let (supports, narrows) = (blend.supports().clone(), blend.narrows());
     let Ok(blend) = Blend::new(supports, blend.spine().clone(), trial, section) else {
         return Ok(false);
     };
+    let blend = blend.narrowing_to(narrows);
     let (faces, seed) = (*faces, *seed);
     let chord = section == Section::Chord;
     let mut near = station.near;

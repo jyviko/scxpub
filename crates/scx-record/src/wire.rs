@@ -106,7 +106,10 @@ use crate::tag::{SlotKind, Tag};
 ///   station's spine parameter and whether the vertex is the seam span's end. The stretch of
 ///   the spine a lead holds on is a bound below and one above, each there or not (row PF1992:
 ///   `RolledOff::on`); version 24 wrote one bound and which side of it. Version 24's
-///   lists (tags 4 and 5) wrote no side, so they are refused (`ReadCause::UnsidedLead`).
+///   lists (tags 4 and 5) wrote no side, so they are refused (`ReadCause::UnsidedLead`). A
+///   chamfer held from the edge on a link whose faces turn tangent at an end has the size tag 8,
+///   `chords_narrowing`, its two distances followed by which ends those are (row PF5703:
+///   `Blend::narrows`); no earlier version's chamfer narrowed, so its tag 7 names none.
 pub const FORMAT_VERSION: u16 = 28;
 
 /// The four bytes that open a top-level record and say which record it is: ASCII letters

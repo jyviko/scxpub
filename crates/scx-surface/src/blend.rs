@@ -505,6 +505,9 @@ pub struct Blend {
     leads: [Option<Lead>; 2],
     size: Size,
     section: Section,
+    /// At which ends of its link, the lower then the upper along the spine, the faces turn
+    /// tangent ([`Blend::narrowing_to`]).
+    narrows: [bool; 2],
     /// Where a support was cut to one piece at a knot line ([`Blend::piece`]), the supports
     /// before the first cut and each line cut since: a cut end is no end of the surface, so a
     /// march whose step turns back across one goes on on the whole supports
@@ -610,8 +613,35 @@ impl Blend {
             spine,
             size,
             section,
+            narrows: [false; 2],
             uncut: None,
         })
+    }
+
+    /// This blend on a link whose faces turn tangent at the ends named, the lower then the
+    /// upper along the spine: a chamfer held from the edge ([`Size::Chords`]) narrows into such
+    /// an end and closes there (row `PF5703`, ruling D75). On every other link it stands its
+    /// whole distances at every station (rulings D59 and D70), and one too large for its wedge
+    /// is refused ([`Blend::chord_crosses`]), never narrowed. The caller reads the ends off
+    /// the faces before it traces anything, never off a distance that did not fit.
+    #[must_use]
+    pub const fn narrowing_to(mut self, ends: [bool; 2]) -> Self {
+        self.narrows = ends;
+        self
+    }
+
+    /// The ends [`Blend::narrowing_to`] named.
+    #[must_use]
+    pub const fn narrows(&self) -> [bool; 2] {
+        self.narrows
+    }
+
+    /// Whether the chamfer held from the edge is narrower at the station at `t`, its feet at
+    /// `uv`, than its distances by more than `tol`: limited by its wedge near an end its faces
+    /// turn tangent at ([`Blend::narrowing_to`]).
+    #[must_use]
+    pub fn narrowed(&self, t: f64, uv: [Point2; 2], tol: f64) -> bool {
+        self.narrows != [false; 2] && station::short_of_asks(self, t, uv, tol)
     }
 
     /// This blend on its whole supports where it is a piece cut at a knot line

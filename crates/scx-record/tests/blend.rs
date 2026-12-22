@@ -333,6 +333,22 @@ fn a_chamfer_of_two_held_setbacks_round_trips() {
     }
 }
 
+/// Row `PF5703`: the ends a held chamfer narrows to come back, and one that narrows to none is
+/// written as before.
+#[test]
+fn a_held_chamfer_keeps_the_ends_it_narrows_to() {
+    let plain = held(None);
+    assert_eq!(plain.narrows(), [false; 2]);
+    let was = round_trip(&plain);
+    for ends in [[true, false], [false, true], [true, true]] {
+        let b = plain.clone().narrowing_to(ends);
+        let bytes = round_trip(&b);
+        assert_ne!(bytes, was, "{ends:?}");
+        assert_eq!(from_bin::<Blend>(&bytes).unwrap().narrows(), ends);
+        assert_eq!(from_txt::<Blend>(&txt(&b)).unwrap().narrows(), ends);
+    }
+}
+
 /// The square's chamfer held from the edge (`Size::Chords`) of 1 on each face, its first
 /// support led by a face rolled off where `lead` is given: a plane through the edge, tilted, its seam the
 /// edge's line, rolled off past spine parameter 5 where `past`. A record's case: whether the

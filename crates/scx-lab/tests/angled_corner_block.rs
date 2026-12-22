@@ -34,16 +34,19 @@ fn removed(corner: f64, size: f64) -> Option<f64> {
 /// `chamfer-open-chain-one-offset`).
 #[test]
 fn the_bore_rims_chamfer_holds_its_size_at_every_station() {
-    for (corner, size, truth) in [
+    let truths = [
         (15.0, 0.25, 0.371_003),
         (15.0, 0.5, 1.521_704),
         (15.0, 1.0, 6.388_563),
         (10.0, 1.0, 8.785_122),
-    ] {
-        let got = removed(corner, size);
-        assert!(
-            got.is_some_and(|r| (r - truth).abs() < 1e-4),
-            "corner {corner}, size {size}: {got:?}, not {truth}"
-        );
-    }
+    ];
+    let off: Vec<String> = truths
+        .into_iter()
+        .map(|(corner, size, truth)| (corner, size, truth, removed(corner, size)))
+        .filter(|(_, _, truth, got)| !got.is_some_and(|r| (r - truth).abs() < 1e-4))
+        .map(|(corner, size, truth, got)| {
+            format!("corner {corner}, size {size}: {got:?}, not {truth}")
+        })
+        .collect();
+    assert!(off.is_empty(), "{off:#?}");
 }

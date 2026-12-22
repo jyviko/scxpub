@@ -88,7 +88,21 @@ tags! {
         /// leads: refused on read ([`ReadCause::UnledChords`]).
         UnledChords = 6, "chords";
         /// [`Size::Chords`] since format version 21, its supports' leads recorded.
+        /// Of a link its faces turn tangent at no end of.
         Chords = 7, "chords_led";
+        /// Since format version 28: [`Size::Chords`] of a link whose faces turn tangent at an
+        /// end, which it narrows to: after its distances which ends ([`EndsTag`], row
+        /// `PF5703`).
+        ChordsNarrowing = 8, "chords_narrowing";
+    }
+}
+
+tags! {
+    /// The ends of its link a held chamfer narrows to ([`Blend::narrows`]).
+    pub(crate) enum EndsTag: "narrows_to" {
+        Lower = 0, "lower";
+        Upper = 1, "upper";
+        Both = 2, "both";
     }
 }
 
@@ -322,82 +336,102 @@ fn take_lead<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
 }
 
 /// The size's tag and its length in millimetres (two for [`Size::Offsets`],
-/// [`Size::Setbacks`] and [`Size::Chords`]; for a
+/// [`Size::Setbacks`] and [`Size::Chords`], the last followed by the ends it narrows to where
+/// there is one, [`Blend::narrows`]; for a
 /// [`Size::Law`] its measure, origin, scale and values).
-impl Record for Size {
-    fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
-        match *self {
-            Self::Constant(l) => {
-                w.tag(SizeTag::Constant);
-                w.f64(l.mm())
-            }
-            Self::ChordWidth(l) => {
-                w.tag(SizeTag::ChordWidth);
-                w.f64(l.mm())
-            }
-            Self::Offsets([a, b]) => {
-                w.tag(SizeTag::Offsets);
-                w.f64(a.mm())?;
-                w.f64(b.mm())
-            }
-            Self::Setbacks([a, b]) => {
-                w.tag(SizeTag::Setbacks);
-                w.f64(a.mm())?;
-                w.f64(b.mm())
-            }
-            Self::Chords([a, b]) => {
-                w.tag(SizeTag::Chords);
-                w.f64(a.mm())?;
-                w.f64(b.mm())
-            }
-            Self::Law(law) => {
-                w.tag(match law.round() {
-                    LawRound::CrossSection => SizeTag::Law,
-                    LawRound::RollingBall => SizeTag::BallLaw,
-                });
-                w.tag(match law.measure() {
-                    Measure::Radius => MeasureTag::Radius,
-                    Measure::ChordWidth => MeasureTag::ChordWidth,
-                });
-                w.f64(law.origin())?;
-                w.f64(law.scale())?;
-                w.count(law.values().len())?;
-                for v in law.values() {
-                    w.f64(*v)?;
-                }
-                Ok(())
-            }
-            #[allow(unreachable_patterns)]
-            _ => Err(no_record(w, "blend_size")),
+fn put_size<S: Sink>(w: &mut S, blend: &Blend) -> Result<(), WriteError> {
+    match blend.size() {
+        Size::Constant(l) => {
+            w.tag(SizeTag::Constant);
+            w.f64(l.mm())
         }
+        Size::ChordWidth(l) => {
+            w.tag(SizeTag::ChordWidth);
+            w.f64(l.mm())
+        }
+        Size::Offsets([a, b]) => {
+            w.tag(SizeTag::Offsets);
+            w.f64(a.mm())?;
+            w.f64(b.mm())
+        }
+        Size::Setbacks([a, b]) => {
+            w.tag(SizeTag::Setbacks);
+            w.f64(a.mm())?;
+            w.f64(b.mm())
+        }
+        Size::Chords([a, b]) => {
+            let ends = match blend.narrows() {
+                [false, false] => None,
+                [true, false] => Some(EndsTag::Lower),
+                [false, true] => Some(EndsTag::Upper),
+                [true, true] => Some(EndsTag::Both),
+            };
+            w.tag(ends.map_or(SizeTag::Chords, |_| SizeTag::ChordsNarrowing));
+            w.f64(a.mm())?;
+            w.f64(b.mm())?;
+            if let Some(ends) = ends {
+                w.tag(ends);
+            }
+            Ok(())
+        }
+        Size::Law(law) => {
+            w.tag(match law.round() {
+                LawRound::CrossSection => SizeTag::Law,
+                LawRound::RollingBall => SizeTag::BallLaw,
+            });
+            w.tag(match law.measure() {
+                Measure::Radius => MeasureTag::Radius,
+                Measure::ChordWidth => MeasureTag::ChordWidth,
+            });
+            w.f64(law.origin())?;
+            w.f64(law.scale())?;
+            w.count(law.values().len())?;
+            for v in law.values() {
+                w.f64(*v)?;
+            }
+            Ok(())
+        }
+        #[allow(unreachable_patterns)]
+        _ => Err(no_record(w, "blend_size")),
     }
+}
 
-    fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
-        let at = r.at();
-        let kind: SizeTag = r.tag()?;
-        let mm = Length::from_mm;
-        Ok(match kind {
-            SizeTag::Constant => Self::Constant(mm(r.f64()?)),
-            SizeTag::ChordWidth => Self::ChordWidth(mm(r.f64()?)),
-            SizeTag::Offsets => {
-                let a = mm(r.f64()?);
-                Self::Offsets([a, mm(r.f64()?)])
+/// The size [`put_size`] wrote and the ends it narrows to.
+fn take_size<R: Source>(r: &mut R) -> Result<(Size, [bool; 2]), ReadError> {
+    let mut narrows = [false; 2];
+    let at = r.at();
+    let kind: SizeTag = r.tag()?;
+    let mm = Length::from_mm;
+    let size = match kind {
+        SizeTag::Constant => Size::Constant(mm(r.f64()?)),
+        SizeTag::ChordWidth => Size::ChordWidth(mm(r.f64()?)),
+        SizeTag::Offsets => {
+            let a = mm(r.f64()?);
+            Size::Offsets([a, mm(r.f64()?)])
+        }
+        SizeTag::Setbacks => {
+            let a = mm(r.f64()?);
+            Size::Setbacks([a, mm(r.f64()?)])
+        }
+        SizeTag::Chords | SizeTag::ChordsNarrowing => {
+            let a = mm(r.f64()?);
+            let size = Size::Chords([a, mm(r.f64()?)]);
+            if kind == SizeTag::ChordsNarrowing {
+                narrows = match r.tag()? {
+                    EndsTag::Lower => [true, false],
+                    EndsTag::Upper => [false, true],
+                    EndsTag::Both => [true; 2],
+                };
             }
-            SizeTag::Setbacks => {
-                let a = mm(r.f64()?);
-                Self::Setbacks([a, mm(r.f64()?)])
-            }
-            SizeTag::Chords => {
-                let a = mm(r.f64()?);
-                Self::Chords([a, mm(r.f64()?)])
-            }
-            // format version 20 wrote no support's lead, so its supports may stand for
-            // another definition than the one built (row PF5550): refused, not guessed
-            SizeTag::UnledChords => return Err(ReadError::new(at, ReadCause::UnledChords)),
-            SizeTag::Law => Self::Law(take_law(r, LawRound::CrossSection)?),
-            SizeTag::BallLaw => Self::Law(take_law(r, LawRound::RollingBall)?),
-        })
-    }
+            size
+        }
+        // format version 20 wrote no support's lead, so its supports may stand for
+        // another definition than the one built (row PF5550): refused, not guessed
+        SizeTag::UnledChords => return Err(ReadError::new(at, ReadCause::UnledChords)),
+        SizeTag::Law => Size::Law(take_law(r, LawRound::CrossSection)?),
+        SizeTag::BallLaw => Size::Law(take_law(r, LawRound::RollingBall)?),
+    };
+    Ok((size, narrows))
 }
 
 /// A law's measure, origin, scale and values, read back through [`Law::new`] for `round`
@@ -497,9 +531,10 @@ impl Record for Blend {
         let b = Support::take(r)?;
         let spine = Curve::take(r)?;
         let at = r.at();
-        let size = Size::take(r)?;
+        let (size, narrows) = take_size(r)?;
         let section = Section::take(r)?;
         Self::new([a, b], spine, size, section)
+            .map(|b| b.narrowing_to(narrows))
             .map_err(|e| ReadError::new(at, ReadCause::Blend(Box::new(e))))
     }
 }
@@ -510,7 +545,7 @@ fn put_fields<S: Sink>(w: &mut S, blend: &Blend) -> Result<(), WriteError> {
     a.put(w)?;
     b.put(w)?;
     blend.spine().own().put(w)?;
-    blend.size().put(w)?;
+    put_size(w, blend)?;
     blend.section().put(w)
 }
 
@@ -561,6 +596,7 @@ fn respined(blend: Blend, pieces: Option<Pieces>, at: usize) -> Result<Blend, Re
         blend.size(),
         blend.section(),
     )
+    .map(|b| b.narrowing_to(blend.narrows()))
     .map_err(refused)
 }
 

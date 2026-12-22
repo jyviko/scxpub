@@ -106,10 +106,23 @@ impl Blend {
         Ok(None)
     }
 
+    /// The support whose face the chord touches at its foot where the wedge limits the station at
+    /// `t`, its feet at `uv`, on a link that narrows ([`Blend::narrowing_to`]); `None` where it
+    /// touches neither.
+    #[must_use]
+    pub fn touched(&self, t: f64, uv: [Point2; 2], tol: f64) -> Option<usize> {
+        let (c, d) = heading(self, t);
+        self.limited_at((t, c, d), uv, tol).iter().position(|l| *l)
+    }
+
     /// Per support, whether the chord touches that support's section at the foot (within `tol`)
-    /// at the station at `t`: where the wedge limits the chamfer short of the length asked, and
+    /// at the station at `t` of a link that narrows to an end ([`Blend::narrowing_to`]; no
+    /// other's chord may touch a face at its foot): where the wedge limits the chamfer short of the length asked, and
     /// at the station the limit starts from, its length still the one asked.
     fn limited_at(&self, (t, c, d): (f64, Vec3, Vec3), uv: [Point2; 2], tol: f64) -> [bool; 2] {
+        if self.narrows() == [false; 2] {
+            return [false; 2];
+        }
         let wedge = held_lengths(self, t, c, d, uv)
             .ok()
             .and_then(|held| wedge_read(self, t, c, d, uv, held));
@@ -356,7 +369,7 @@ mod tests {
             span: [-5.0, 5.0],
             seed,
             on: [None; 2],
-            fin: scx_num::frame::Sense::Forward,
+            fin: scx_num::frame::Sense::Reversed,
             vertex: None,
             before: None,
         };
