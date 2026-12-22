@@ -772,14 +772,11 @@ impl Map {
     /// The box with no bound, to be cut across what makes its image widest for its domain.
     fn unread(self, spans: usize) -> Option<Piece> {
         let [iu, iv] = self.image;
-        let speed = |c: usize| {
-            let v = if c == 0 { self.sm.su } else { self.sm.sv };
-            length(v) * self.h[c]
-        };
+        let [hu, hv] = self.h;
         Some(Piece {
             middle: self.middle(),
             bound: f64::INFINITY,
-            adds: [speed(0), speed(1)],
+            adds: [length(self.sm.su) * hu, length(self.sm.sv) * hv],
             image: Extent2d::from_bounds(iu.lo, iv.lo, iu.hi, iv.hi)?,
             spans,
             speeds: [f64::INFINITY; 2],
