@@ -346,9 +346,39 @@ fn read_along(lead: &RolledOff, map: (f64, f64, f64)) -> RolledOff {
 /// order, the links run up the spine where `up`. The groove block's second top is reached from
 /// the groove over the second round, and from the round's link over the round alone: with the
 /// first link's leads all along, the groove's stations were measured with no leg on the groove
-/// (6e-4 long at 0.5). `None` where the leads' holds ([`RolledOff::past`], one bound each) do
-/// not say it: a link led before one that is not, but for the first.
+/// (6e-4 long at 0.5). A lead has one bound ([`RolledOff::past`]), so the links led come last
+/// ([`led_from`]) or first ([`led_until`]); `None` where the leads say neither (a link led
+/// between two that are not).
 fn led_along(own: &[RolledOff], later: &[Later<'_>], up: bool) -> Option<Vec<RolledOff>> {
+    led_from(own, later, up).or_else(|| led_until(own, later, up))
+}
+
+/// [`led_along`] where the first links are led all along and the rest nowhere: each lead holds
+/// short of the next link's joint, the first link's told first.
+fn led_until(own: &[RolledOff], later: &[Later<'_>], up: bool) -> Option<Vec<RolledOff>> {
+    let whole = |leads: &[RolledOff]| match leads {
+        [lead] if lead.past.is_none() => Some(lead.clone()),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    let mut lead = whole(own)?;
+    for ((joint, at, scale), leads) in later {
+        out.push(RolledOff {
+            past: Some((*joint, !up)),
+            ..lead
+        });
+        if leads.is_empty() {
+            let rest = later.iter().skip(out.len());
+            return rest.into_iter().all(|(_, l)| l.is_empty()).then_some(out);
+        }
+        lead = read_along(&whole(leads)?, (*joint, *at, *scale));
+    }
+    None
+}
+
+/// [`led_along`] where a link that is led is followed by links led all along: each lead holds
+/// past its link's joint, the farthest link's told first.
+fn led_from(own: &[RolledOff], later: &[Later<'_>], up: bool) -> Option<Vec<RolledOff>> {
     if own.is_empty() && later.iter().all(|(_, l)| l.is_empty()) {
         return Some(Vec::new());
     }
@@ -459,6 +489,12 @@ mod tests {
             assert_eq!(read(&one, &[(a, &[])]), Some([1.0, 0.0, 0.0]), "up {up}");
             assert_eq!(read(&[], &[(a, &two)]), Some([0.0, 2.0, 2.0]), "up {up}");
             assert_eq!(read(&[], &[(a, &[]), (b, &[])]), Some([0.0; 3]), "up {up}");
+            // led first, over more than one link
+            assert_eq!(
+                read(&one, &[(a, &two), (b, &[])]),
+                Some([1.0, 2.0, 0.0]),
+                "up {up}"
+            );
             // led in the middle alone: no one bound says it
             assert_eq!(read(&[], &[(a, &two), (b, &[])]), None, "up {up}");
             // the first link's lead past the joint gives way to the next link's own faces
