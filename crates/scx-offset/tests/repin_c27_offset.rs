@@ -9,15 +9,16 @@ use core::f64::consts::{PI, SQRT_2};
 
 use scx_brep::Brep;
 use scx_check::{Class, Scope};
+use scx_make::Turn;
 use scx_num::fmath::{acos, asin, cos, sin};
 use scx_num::vector3d::{Point3, UnitVec3};
 use scx_offset::{Join, draft_faces, offset_sheet};
-use scx_planar::{Segment, Sense};
+use scx_planar::{Region, Segment, Sense};
 use scx_surface::Plane;
 
 use crate::sc_b12::{
-    block, counts, cut, cylinder, extrude_in, faces_at, fillet, frame, mm, offset_at, p2, rel,
-    shelled, union, vol, with_cx,
+    block, counts, cut, cylinder, extrude_in, faces_at, fillet, frame, mm, offset_at, p2, polygon,
+    rel, shelled, union, vol, with_cx,
 };
 
 const FAR: [f64; 3] = [100_000.0, -200_000.0, 50_000.0];
@@ -457,9 +458,12 @@ fn a_countersinks_seat_moves_past_its_apex_and_past_the_well() {
         let b = block(plus(o, [-20.0, -15.0, -3.0]), [40.0, 30.0, 16.0]);
         let b = cut(&b, &cylinder(plus(o, [0.0, 0.0, -5.0]), up, 2.0, 20.0));
         let b = cut(&b, &cylinder(plus(o, [0.0, 0.0, -3.0]), up, 4.0, 4.5));
-        let foot = frame(plus(o, [0.0, 0.0, 1.5]), up, [1.0, 0.0, 0.0]);
+        // the seat's tool turned about its own axis, as the pin's
         let sink = with_cx(|cx| {
-            scx_make::cone(&foot, [mm(4.0), mm(2.0)], mm(2.0), cx)
+            let half = polygon(&[[0.0, 1.5], [4.0, 1.5], [2.0, 3.5], [0.0, 3.5]]);
+            let half = Region::new(half, vec![], cx.doc.resolution()).unwrap();
+            let across = frame(o, [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+            scx_make::revolve(&half, &across, Turn::Full, cx)
                 .unwrap()
                 .body
         });

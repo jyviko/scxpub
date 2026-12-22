@@ -37,6 +37,10 @@
 //! circular section), and the executive's gate on the result (no two faces passing through
 //! each other: tubes of edges far apart that collide are `TopologyChanges`).
 //!
+//! **A convex polyhedron grown** has every piece in closed form, and is written so
+//! ([`crate::convex_round`]): the steps above need the moved faces of a corner to meet in one
+//! point, which those of four or more in general do not.
+//!
 //! **A subset of faces** (§6f): only an edge between two asked faces can part; an edge
 //! between an asked face and an unasked one is closed by extending the unasked face, which
 //! the extended join already does, and a tube ends on the unasked face (the blend's end on
@@ -70,7 +74,7 @@ use crate::join::{Offset, extend, gate};
 /// The angle (radians) below which two faces across an edge are tangent and their offsets
 /// do not part. A gap left unrounded below it is at most `d (1 / cos(a / 2) - 1)`, about
 /// `1.3e-9 d`.
-const SMOOTH: f64 = 1e-4;
+pub(crate) const SMOOTH: f64 = 1e-4;
 
 /// `body` with `asks` offset and joined by [`Join::Round`](crate::Join::Round) (module docs).
 /// The work is the extended join's plus the blend's.
@@ -81,6 +85,10 @@ pub(crate) fn round(
 ) -> Result<Done<Offset>, OffsetError> {
     if let Some(face) = apex(body, asks) {
         return Err(OffsetError::Unsupported(OffsetUnsupported::Apex { face }));
+    }
+    // A convex polyhedron grown is written piece by piece, whatever its corners.
+    if let Some(plan) = crate::convex_round::convex(body, asks) {
+        return crate::convex_round::grown(body, &plan, cx);
     }
     let ext = extend(body, asks, cx)?;
     let tubes = gaps(body, asks, cx)?;
