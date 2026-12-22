@@ -7676,14 +7676,14 @@ fn pairs<'o>(
 ///   edge beside the section from there to where the two cross ([`crate::crescent::Along::side`]).
 ///
 /// The rest of the piece ([`crate::crescent::uncovered`]) goes on as the answer, each stretch by
-/// itself, but where it is past the faces, as where a wall is cut away between two such edges:
-/// there it is no section of theirs. An answer no closed form gives stays none.
+/// itself, but where it is proved past the faces ([`off_the_faces`]), as where a wall is cut away
+/// between two such edges: there it is no section of theirs. An answer no closed form gives stays none.
 ///
 /// # Errors
 ///
 /// The budget's and the stop flag's. An edge [`lying`] cannot place carries nothing.
 // perf: only for a pair read `Beside`: the lying pieces of its edges once more than the stage reads
-// them, and eight places on each face for a stretch left beside them.
+// them, and for a stretch left beside them its pieces' distances from the faces' boundaries.
 fn uncarried(
     ops: Operands<'_>,
     touched: &Touched,
@@ -7780,7 +7780,6 @@ fn uncarried_pieces(
     let [aa, ab] =
         crate::contact::pair_accuracy(ops, [(oa.face, pa), (ob.face, pb)], budget, stop)?;
     let reach = ops.coincidence(aa, ab);
-    let worst = if aa >= ab { aa } else { ab };
     // The edges' pieces in contact beside the generator: where each runs along it, and its ends.
     let mut held: Vec<([f64; 2], [usize; 2])> = Vec::new();
     for (own, other) in [(oa, ob), (ob, oa)] {
@@ -7845,27 +7844,96 @@ fn uncarried_pieces(
             let Some(span) = piece.over(run) else {
                 continue;
             };
-            let mut past = true;
-            for k in 0..8 {
-                let at = c
-                    .curve
-                    .point(span.min() + span.length() * (f64::from(k) + 0.5) / 8.0);
-                let mut off = false;
-                for o in of {
-                    off = off
-                        || matches!(
-                            place(ops, ix, *o, at, worst, Want::First, budget, stop)?,
-                            Place::Outside
-                        );
-                }
-                past &= off;
-            }
+            let past = off_the_faces(ops, of, (&c.curve, span), c.near.mm() + reach, budget, stop)?;
             if !past {
                 kept.push(IntersectionCurve { span, ..c.clone() });
             }
         }
     }
     Ok(kept)
+}
+
+/// Whether the stretch `span` of a section's `curve` is proved off the trimmed faces `of` (PF6944).
+///
+/// The stretch is halved into pieces, each proved off one of the faces: every boundary edge of the
+/// face is at least `gap` from the piece ([`Curve::proved_apart`]), the most the two may stand off
+/// the face's surface together, so the piece crosses no boundary there and all of it lies on
+/// the side its middle does, outside. A face's seams bound nothing.
+///
+/// Next to a boundary the stretch starts from no piece is so far from it. What is left there is
+/// one place with the boundary where it is at most `2 gap` long: that is where the stretch leaves
+/// the boundary at 30 degrees or more. A stretch with a longer part left, or with a piece not outside
+/// either face, is not proved off them.
+///
+/// # Errors
+///
+/// [`crate::geom::face_foot`]'s, the budget's and the stop flag's.
+fn off_the_faces(
+    ops: Operands<'_>,
+    of: &[Of<'_>; 2],
+    (curve, span): (&Curve, Extent1d),
+    gap: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let mut rims = Vec::with_capacity(2);
+    for o in of {
+        let mut rim = Vec::new();
+        for u in o.face.loops().flat_map(scx_brep::Loop::uses) {
+            let e = u.edge();
+            if seams_only(ops, *o, &[(e.id(), 0.0)]) {
+                continue;
+            }
+            match e.shape() {
+                EdgeShape::Curve { curve, interval } => rim.push((curve, *interval)),
+                // A side of no length, at a pole: its neighbours end there.
+                EdgeShape::Collapsed => {}
+            }
+        }
+        rims.push((o, rim));
+    }
+    let long = |t: Extent1d| curve.point(t.min()).distance(curve.point(t.max()));
+    // The length left unproved up to the piece in hand, without a break.
+    let mut left = 0.0;
+    let mut work = vec![span];
+    while let Some(t) = work.pop() {
+        budget.charge(1)?;
+        let (mut outside, mut inside) = (false, 0);
+        for (o, rim) in &rims {
+            let foot = face_foot(o.face, o.side, curve.point(t.mid()), budget, stop)?;
+            let mut clear = matches!(foot.side, Some(UvSide::Inside | UvSide::Outside));
+            for &(edge, over) in rim {
+                clear = clear
+                    && curve
+                        .proved_apart(t, edge, over, Length::from_mm(gap), stop)
+                        .map_err(|_| BooleanError::Cancelled)?;
+            }
+            match foot.side {
+                Some(UvSide::Outside) if clear => outside = true,
+                Some(UvSide::Inside) if clear => inside += 1,
+                _ => {}
+            }
+        }
+        if outside {
+            left = 0.0;
+        } else if inside == 2 {
+            return Ok(false);
+        } else if long(t) > 0.25 * gap {
+            let m = t.mid();
+            let (Some(first), Some(second)) =
+                (Extent1d::new(t.min(), m), Extent1d::new(m, t.max()))
+            else {
+                return Ok(false);
+            };
+            work.extend([second, first]);
+        } else {
+            left += long(t);
+            if left > 2.0 * gap {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The edges of the face `o` through the merged point `p`, each from its parameter there towards
