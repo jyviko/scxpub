@@ -4119,7 +4119,7 @@ fn a_chain_round_a_smooth_closed_path_is_cut_where_its_runs_meet() {
         quarter(c0, -x, -y),
     ];
     let at = [(0.0, -1.0), (0.0, 0.5), (0.8, 0.5)].map(|(x, y)| Point2::new(x, y));
-    let chain = scx_planar::Polycurve::new(
+    let chain = Polycurve::new(
         vec![Segment::line(at[0], at[1]), Segment::line(at[1], at[2])],
         doc().resolution(),
     )

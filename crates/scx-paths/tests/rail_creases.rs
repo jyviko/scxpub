@@ -446,7 +446,7 @@ fn a_long_edge_of_a_bar_by_two_rails_is_one_pick_and_rounds_cut_or_not() {
             let zone = doc.resolution().zone().mm();
             let faces: Vec<_> = bar.faces().map(scx_brep::Face::id).collect();
             let far = (0..=16)
-                .flat_map(|k| [-1.0, 1.0].map(|way| way * 0.5_f64.powi(k)))
+                .flat_map(|k| [-1.0, 1.0].map(|way| way * fmath::powi(0.5, k)))
                 .chain([0.0])
                 .flat_map(|d| {
                     let half = 0.5 * (1.0 + slope * d.max(0.0));
