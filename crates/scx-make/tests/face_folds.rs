@@ -21,6 +21,7 @@ use scx_brep::{Brep, Document};
 use scx_check::{Finding, Scope, Undecided};
 use scx_make::{Bound, EditableError, EditableUnsupported, editable_sheet, nurbs_sheet, sheet};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath::powi;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -163,7 +164,7 @@ fn pushed(s: f64, weights: bool, place: impl Fn([f64; 3]) -> [f64; 3]) -> NurbsS
         .collect();
     // weights a^i b^j are the same surface in other parameters
     let w = weights.then(|| {
-        let w = (0..4).flat_map(|i| (0..4).map(move |j| 1.5_f64.powi(i) * 0.75_f64.powi(j)));
+        let w = (0..4).flat_map(|i| (0..4).map(move |j| powi(1.5, i) * powi(0.75, j)));
         Net::new(4, 4, w.collect()).unwrap()
     });
     NurbsSurface::new(k(), k(), Net::new(4, 4, points).unwrap(), w).unwrap()
