@@ -575,6 +575,163 @@ fn a_cylinder_a_cone_a_ball_and_a_torus_keep_their_closed_form_volumes_and_face_
     }
 }
 
+fn ball(f: &Frame, r: f64) -> Brep {
+    scx_make::sphere(f, mm(r), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// How many `VERTEX_LOOP`, `EDGE_CURVE`, `FACE_BOUND` and `FACE_OUTER_BOUND` the file has.
+fn boundaries(ex: &Exchange) -> [usize; 4] {
+    [
+        "VERTEX_LOOP",
+        "EDGE_CURVE",
+        "FACE_BOUND",
+        "FACE_OUTER_BOUND",
+    ]
+    .map(|n| ex.instances().filter(|(_, e)| e.name() == n).count())
+}
+
+/// SolidCraft's `a_whole_sphere_is_written_bounded_by_a_vertex_at_its_pole` (#36265): a whole
+/// sphere's seam is no edge of the ball, and a reader that finds no face inside a boundary along
+/// one edge and back takes the file for empty. The face has one bound, the pole along its
+/// axis (centre + radius x axis), and reads back as the ball it was.
+#[test]
+fn a_whole_sphere_is_written_bounded_by_its_pole() {
+    for (c, z, x) in [
+        ([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+        ([300.0, -200.0, 100.0], [0.6, 0.0, 0.8], [0.0, 1.0, 0.0]),
+    ] {
+        let body = ball(&frame(c, z, x), 12.5);
+        let w = written(&body, "Ball");
+        assert_eq!(w.edges, [[[]]], "the seam has no EDGE_CURVE");
+        assert_eq!(w.vertices[0][0].len(), 1, "one pole");
+        let (ex, built) = round_trip(&body, "Ball");
+        assert_eq!(boundaries(&ex), [1, 0, 1, 0], "{z:?}");
+        let f = face(&ex, w.faces[0][0][0].1);
+        assert_eq!(f.loops.len(), 1);
+        let pole = [0, 1, 2].map(|i| c[i] + 12.5 * z[i]);
+        let off = sub(f.loops[0].1[0], pole);
+        assert!(dot(off, off).sqrt() < 1e-9, "{z:?}: {off:?}");
+        close(measure(&built).0, 4.0 / 3.0 * PI * 12.5 * 12.5 * 12.5, 1e-9);
+    }
+}
+
+/// SolidCraft's `whole_spheres_are_written_bounded_by_a_pole_and_read_back` and
+/// `spheres_with_a_hole_are_written_as_they_were` (#36265): a ball, a hollow ball and a ball
+/// void in a box have a pole for each whole sphere's bound; a sphere with a hole keeps its
+/// edges, whether the hole misses the seam (its rim is a loop of its own) or cuts it, and so
+/// does a ball on a rod. A drilled ball is a ring `h` high each way, `4/3 pi h^3`, its sphere
+/// `4 pi R h` and its wall `4 pi r h`.
+#[test]
+fn only_whole_spheres_are_bounded_by_a_pole() {
+    let o = at([0.0; 3]);
+    let op = |a: &Brep, b: &Brep, how| run(|cx| boolean(a, b, how, cx)).unwrap().body;
+    let rod = |z: V, from: f64| {
+        let x = if z[0] == 0.0 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        scx_make::cylinder(
+            &frame(z.map(|c| c * from), z, x),
+            mm(3.0),
+            mm(40.0),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body
+    };
+    let (volume, area) = (
+        |r: f64| 4.0 / 3.0 * PI * r * r * r,
+        |r: f64| 4.0 * PI * r * r,
+    );
+    let (big, r) = (10.5_f64, 3.0_f64);
+    let h = (big * big - r * r).sqrt();
+    let ring = (volume(h), 4.0 * PI * h * (big + r));
+    let (y, x) = ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    // The ball on a rod from its centre: the ball, the 40 long rod, less the rod's part inside
+    // it, a cylinder h long and the cap beyond.
+    let cap = PI * (big - h) * (big - h) * (3.0 * big - (big - h)) / 3.0;
+    let stuck = (
+        volume(big) + PI * r * r * (40.0 - h) - cap,
+        area(big) - 2.0 * PI * big * (big - h) + 2.0 * PI * r * (40.0 - h) + PI * r * r,
+    );
+    let cube = block([-20.0; 3], [40.0; 3]);
+    let sub_ = BooleanOp::Subtract;
+    let cases = [
+        ("ball", ball(&o, 12.5), (volume(12.5), area(12.5)), 1, 1),
+        (
+            "hollow ball",
+            op(&ball(&o, 12.5), &ball(&o, 10.0), sub_),
+            (volume(12.5) - volume(10.0), area(12.5) + area(10.0)),
+            2,
+            2,
+        ),
+        (
+            "void in a box",
+            op(&cube, &ball(&o, 10.0), sub_),
+            (64_000.0 - volume(10.0), 9600.0 + area(10.0)),
+            7,
+            1,
+        ),
+        (
+            "hole clear of the seam",
+            op(&ball(&o, big), &rod(y, -20.0), sub_),
+            ring,
+            2,
+            0,
+        ),
+        (
+            "hole across the seam",
+            op(&ball(&o, big), &rod(x, -20.0), sub_),
+            ring,
+            2,
+            0,
+        ),
+        (
+            "ball on a rod",
+            op(&ball(&o, big), &rod(y, 0.0), BooleanOp::Union),
+            stuck,
+            3,
+            0,
+        ),
+    ];
+    for (case, body, (volume, area), faces, poles) in cases {
+        assert_eq!(body.faces().count(), faces, "{case}");
+        // (The reader may draw its own seam on a sphere with a hole, and says so.)
+        let (ex, imp) = read_back(&written(&body, case).into_parts().0.text);
+        assert_eq!(boundaries(&ex)[0], poles, "{case}");
+        assert!(imp.unbuilt.is_empty(), "{case}: {:?}", imp.unbuilt);
+        assert_eq!(imp.built.len(), 1, "{case}");
+        let built = &imp.built[0].body;
+        assert_eq!(built.faces().count(), faces, "{case}");
+        let (v, a, _) = measure(built);
+        close(v, volume, 1e-7);
+        close(a, area, 1e-7);
+    }
+}
+
+/// SolidCraft's `a_whole_spheres_seam_that_carries_something_stays_an_edge` (#36265), its half on
+/// a seam cut in two: the vertex on it is there for a reason the sphere does not give, so both
+/// halves are written. (The other half is `pmi::pmi_on_a_whole_spheres_seam_has_it_written`.)
+#[test]
+fn a_whole_spheres_seam_cut_in_two_stays_edges() {
+    let body = ball(&at([0.0; 3]), 5.0);
+    let seam = body
+        .edges()
+        .find(|e| e.ends()[0] != e.ends()[1])
+        .unwrap()
+        .id();
+    let mut d = body.edit();
+    d.split_edge(seam, 0.5 * PI).unwrap();
+    let (split, _) = d.finish(&doc()).unwrap();
+    let w = written(&split, "Ball");
+    let ex = parse(&w.into_parts().0.text).unwrap().exchange;
+    assert_eq!(boundaries(&ex), [0, 2, 0, 1]);
+}
+
 #[test]
 fn the_context_states_the_resolution_and_a_worse_entity_is_listed_by_its_entity() {
     let b = block([0.0, 0.0, 0.0], [2.0, 2.0, 2.0]);

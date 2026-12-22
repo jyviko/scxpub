@@ -3458,3 +3458,58 @@ DATA;
         ]
     );
 }
+
+/// SolidCraft's `a_whole_spheres_name_colour_and_seam_pmi_are_kept` (#36265): a ball face's name
+/// and colour are the face's, whatever bounds it. PMI on the seam or on one of its ends has that
+/// edge or vertex to refer to, so the seam is written then; PMI on the face or on none leaves
+/// the pole.
+#[test]
+fn pmi_on_a_whole_spheres_seam_has_it_written() {
+    let body = ball(&at([0.0; 3]), 5.0);
+    let sphere = body.faces().next().unwrap().id();
+    let seam = body.edges().find(|e| e.ends()[0] != e.ends()[1]).unwrap();
+    let red = [(sphere, Colour::opaque([1.0, 0.0, 0.0]).unwrap())];
+    let (edge, end) = (seam.id(), seam.ends()[0]);
+    for (items, want) in [
+        (vec![], [1, 0]),
+        (vec![on(0, Item::Face(sphere))], [1, 0]),
+        (vec![on(0, Item::Edge(edge))], [0, 1]),
+        (vec![on(0, Item::Vertex(end))], [0, 1]),
+    ] {
+        let mut b = Body::new("Ball", &body);
+        b.faces = &red;
+        let mut pmi = Pmi::default();
+        if !items.is_empty() {
+            pmi.datums = vec![Datum {
+                letters: "A".into(),
+                items: items.clone(),
+            }];
+        }
+        let part = Part {
+            name: "Part",
+            part_number: "",
+            revision: "",
+            bodies: vec![b],
+            children: Vec::new(),
+            pmi,
+        };
+        let opts = WriteOptions::default().naming_faces([FaceName {
+            part: 0,
+            body: 0,
+            face: sphere,
+            name: "bearing".into(),
+        }]);
+        let w = run(|cx| write(&[part], 0, &opts, cx)).unwrap();
+        let text = w.into_parts().0.text;
+        let (ex, imp) = read_back(&text);
+        assert_eq!(boundaries(&ex)[..2], want, "{items:?}");
+        assert!(text.contains("ADVANCED_FACE('bearing',"), "{items:?}");
+        assert_eq!(imp.built.len(), 1, "{items:?}");
+        let look = presentation(&ex);
+        let faces = ex
+            .instances()
+            .filter(|(id, e)| e.name() == "ADVANCED_FACE" && look.styles.contains_key(id))
+            .count();
+        assert_eq!(faces, 1, "{items:?}");
+    }
+}
