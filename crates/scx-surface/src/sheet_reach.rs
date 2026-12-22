@@ -49,7 +49,7 @@ const MAX_PIECES: usize = 256;
 
 /// The most reads one piece of a net's cover may take ([`SheetCover`]): its boxes, those cut
 /// at a knot, each span of the other net's past an image's first, and the tightening's.
-const MAX_NET_READS: usize = 4096;
+const MAX_NET_READS: usize = SheetCover::MAX_READS as usize;
 
 /// The most of those [`SheetCover::tighten`] may take.
 const MAX_TIGHTENING: usize = 256;
@@ -163,6 +163,10 @@ enum Took {
 }
 
 impl<'s> SheetCover<'s> {
+    /// The most reads one cover may take ([`MAX_NET_READS`]): a caller that knows a piece asks
+    /// for more need not begin.
+    pub const MAX_READS: u16 = 4096;
+
     /// The cover of the piece of `s` in `uv`, every box proved at most `aim` from the piece of
     /// `g` that `kept` tells of (not from `g` alone: past that piece's rim, in a hole of it or
     /// on another fold, the net is no wall). `holds` tells of a box as [`sheet_reach`]'s does,

@@ -24,11 +24,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, Face, FaceId, UvSide};
+use scx_brep::{EdgeId, Face, FaceId, UseGeom, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
 use scx_surface::{CoverError, SheetCover, Surface};
 
 use crate::cells::{Labels, Rule};
@@ -281,6 +282,9 @@ pub(crate) fn apart(
     stop: &Stop,
 ) -> Result<Option<f64>, BooleanError> {
     let [a, b] = pieces;
+    if [a.0, b.0].into_iter().any(|f| !can_be_covered(f, aim)) {
+        return Ok(None);
+    }
     let ways = [(a, b, Side::B), (b, a, Side::A)];
     let mut sides = [
         (a.0.cell_sides(), b.0.cell_sides()),
@@ -335,6 +339,47 @@ pub(crate) fn apart(
     }
     Ok(Some(most))
 }
+
+/// Whether a cover's boxes can follow the rim of `f` at all. A box over the rim is evidence
+/// only where its image passes the partner's rim by no more than `aim`, and boxes are halved
+/// from the piece's own box: a rim along a side of that box asks for none more, and any other
+/// (a curved trim, a slanted one, a hole's) for a step per `aim` of its length, or of how far
+/// it stands from that side where that is less. A piece whose rim takes more steps than a
+/// cover has reads is not begun: its film stays as thick as it may be, as at the cap. The
+/// steps are an estimate, read from the partials at each pcurve's middle: they decline a proof
+/// and never stand for one.
+// perf: without this a round notch spent both covers' caps, 4G instructions, for no answer.
+fn can_be_covered(f: Piece<'_>, aim: f64) -> bool {
+    let Some(whole) = enclosure(f) else {
+        return false;
+    };
+    let mut steps = 0.0;
+    for u in f.uses() {
+        let UseGeom::Pcurve { curve, interval } = &u.record().geom else {
+            continue;
+        };
+        let Some(over) = curve.extent_over(interval.min(), interval.max(), PCURVE_EXTENT) else {
+            return false;
+        };
+        let jet = f.surface().jet::<1>(over.mid(), [Approach::Above; 2]);
+        let (Some(du), Some(dv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+            return false;
+        };
+        let (du, dv) = (du.length(), dv.length());
+        let run = (over.x_length() * du).max(over.y_length() * dv);
+        let off = [
+            (over.x_max() - whole.x_min()) * du,
+            (whole.x_max() - over.x_min()) * du,
+            (over.y_max() - whole.y_min()) * dv,
+            (whole.y_max() - over.y_min()) * dv,
+        ];
+        steps += off.into_iter().fold(run, f64::min) / aim;
+    }
+    steps <= f64::from(SheetCover::MAX_READS)
+}
+
+/// How closely a pcurve's extent is read for [`can_be_covered`].
+const PCURVE_EXTENT: f64 = 1e-12;
 
 /// A bound this small a part of the resolution is not tightened further.
 const TIGHT: f64 = 0.01;

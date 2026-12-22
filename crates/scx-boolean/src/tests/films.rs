@@ -78,12 +78,28 @@ fn a_hole_the_partner_lacks_is_no_film_and_no_match() {
     assert_eq!(rims.each_ref().map(Vec::len), [1, 2]);
 }
 
-/// The same hole in both: a film, and rims of two loops alike in shape.
+/// The same hole in both, square to the parameters or slanted: a film in truth, but a rim away
+/// from the piece's outer sides asks for more boxes than a cover has. None is claimed and no
+/// box is read.
 #[test]
-fn a_hole_both_have_is_no_bar() {
-    let holed = |z| drafted(slab(1.0, z, vec![rectangle([0.4, 0.41], [0.7, 0.71])]));
-    let got = film(&holed(1.0), &holed(1.0 + 1e-6)).unwrap().unwrap();
-    assert!((0.99e-6..=1e-5).contains(&got), "{got}");
+fn a_hole_both_have_is_declined_before_a_box_is_read() {
+    let slanted = || {
+        let p = [(0.5, 0.4), (0.6, 0.5), (0.5, 0.6), (0.4, 0.5)].map(|(x, y)| Point2::new(x, y));
+        (0..4)
+            .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+            .collect()
+    };
+    for hole in [rectangle([0.4, 0.5], [0.6, 0.7]), slanted()] {
+        let [a, b] = [1.0, 1.0 + 1e-6].map(|z| drafted(slab(1.0, z, vec![hole.clone()])));
+
+        let pieces = [&a, &b].map(|(d, f)| (d.face(*f).unwrap(), *f));
+        let mut budget = Budget::unlimited();
+        assert_eq!(
+            apart(pieces, 1e-5, &mut budget, &Stop::new()).unwrap(),
+            None
+        );
+        assert_eq!(budget.used(), 0);
+    }
 }
 
 #[test]
