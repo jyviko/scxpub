@@ -284,7 +284,12 @@ fn a_split_of_the_wall_leaves_one_band() {
         let ask = Ask::Round(r, KEEP);
         let out = blended(&b, rim(&b), ask, Proofs::Sample).unwrap();
         assert_eq!((bands(&out), out.faces().count()), (1, ONE_BAND[0]), "{r}");
-        for v in out.vertices().filter(|v| v.edges().count() == 2) {
+        // the top rail within it is a ring: it holds one vertex, where the band's seam ends
+        let ring = |v: scx_brep::Vertex<'_>| v.edges().any(|e| e.start() == e.end());
+        for v in out
+            .vertices()
+            .filter(|v| v.edges().count() == 2 && !ring(*v))
+        {
             assert!(
                 v.point().z.abs() < 1e-9,
                 "{r}: a vertex left at {:?}",
