@@ -117,11 +117,6 @@ impl Framed {
             })
     }
 
-    /// The span of the whole edge along the unit `n`, as [`Framed::along`].
-    pub(crate) fn whole_along(&self, n: Vec3) -> [f64; 2] {
-        self.along(self.over, n)
-    }
-
     /// The least value of the points of the edge that `read` counts, within `tol`; `None` where
     /// enclosures prove that none counts. Where the pieces across a boundary are smaller than
     /// `tol`, or [`PIECES`] are read, the least of what is left is told: a value too low or a

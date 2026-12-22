@@ -133,6 +133,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
 use crate::corner::BlendOptions;
+use crate::edge_reach::Found;
 use crate::flat::line_of;
 use crate::insert::{blend_with, reported};
 use crate::plan::{Bend, Character};
@@ -1959,12 +1960,24 @@ fn edges_hold_above(
         let Some(seen) = crate::edge_reach::Framed::new(body, e, frame) else {
             return Ok(Above::Untold);
         };
-        let [least, most] = seen.whole_along(Vec3::new(0.0, 0.0, 1.0));
-        if !(least.is_finite() && most.is_finite()) {
-            return Ok(Above::Untold);
-        }
-        if least < floor {
-            return Ok(Above::No);
+        // a point of it below the floor, or a stretch not told from one
+        let dips = std::cell::Cell::new(false);
+        let tol = body.resolution().zone().mm() / 16.0;
+        let low = seen.least(tol, budget, cx.stop, |_, _, piece| {
+            let [_, _, [least, most]] = piece.spans;
+            if least.is_finite() && most.is_finite() && least >= floor {
+                Found::Clear
+            } else if piece.mid.z < floor {
+                dips.set(true);
+                Found::At(least)
+            } else {
+                Found::Above(least)
+            }
+        })?;
+        match low {
+            None => {}
+            Some(_) if dips.get() => return Ok(Above::No),
+            Some(_) => return Ok(Above::Untold),
         }
     }
     Ok(Above::Yes)
