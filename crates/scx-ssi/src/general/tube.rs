@@ -95,7 +95,7 @@
 //! With parallel axes the levels' factors of `Q` read `R + r - rho = (g_t + 2 B sin^2(th/2))
 //! / (R + r + rho)` and `rho - (R - r) = (g_b + 2 B cos^2(th/2)) / (rho + R - r)`
 //! (`th = t - beta`, `g_t = (R + r)^2 - (d + r_k)^2`, `g_b = (d - r_k)^2 - (R - r)^2`). Where
-//! an extreme touches its level its gap is nothing but rounding, and with it set to zero
+//! an extreme touches its level its gap is within the bar's share, and with it set to zero
 //! the signed root is `w = sqrt(2 B) sin(th/2) sqrt(G)` at the top (`cos(th/2)` at the
 //! bottom), `G` the other factor over the denominators, smooth through the node while the
 //! other factor stays off zero. Within a quarter turn of a touched node the points come from
@@ -104,8 +104,34 @@
 //! `(r_k + |w''|) dt^2 / 8`, `|w''|` enclosed over the span in intervals (`jet_beside`). The
 //! true curve stands from the ideal one by at most `sqrt(|g| G)`, or `|g| G / (2 |w|)` off
 //! the node, for the gap as computed (the vertices) and for its bound against the
-//! surfaces' own (the rounding of `R + r`, `d + r_k` and `d`): a few tenths of a micron
-//! here, which the node's reach adds too.
+//! surfaces' own: a few tenths of a micron here, which the node's reach adds too.
+//!
+//! **The gaps are read from the exact numbers** (PF5102, [`Gaps`]). `d` carries a rounding
+//! of the axes' offset, and `d + r_k` and `R + r` one each of their sum, together as large as
+//! the gap of a pair made to touch: a swept bend and the next line, their arc through points
+//! rounded to 1e-3, truly 1.8e-14 apart, read as 1.4e-14 or 2.8e-14 by the size of the tube.
+//! With `K = z_t . z_k`, `o` the axes' offset and `N = K o - (o . z_t) z_k` (the cylinder's
+//! axis where it crosses the torus's plane, times `K`), `d^2 - S^2 = (N . N - S^2 K^2) / K^2`
+//! is one quotient of exact numbers for any sum `S` of the radii, and
+//!
+//! `(d + r_k) - (R + r) = d - (R + r - r_k)`, `g_b = (d - (r_k + R - r)) (d - (r_k - R + r))`,
+//!
+//! each keeping its relative accuracy whatever the radii.
+//!
+//! **Past the level** (t2, 12-22). Where the extreme overruns its level (`g_t` or `g_b` below
+//! zero) the cylinder has no point of the section at the angles within `t*` of the node,
+//! `B (1 - cos t*) = |g|`: the ideal curve goes on through them, and what is nearest to it
+//! there is the section's point at `t*`, as far round the cylinder as
+//! `2 r_k sin(t*/2) = sqrt(r_k |g| / d)`, however small the height. That travel grows as the
+//! axes near each other (a post of radius 10.99 a hundredth off the axis: 3.5e-4 for a gap of
+//! 5e-12), so it is charged with the height to the node and to each span within `t*` of it
+//! ([`Pair::overrun`]).
+//!
+//! **How wide a gap is a node.** The span at the node leaves the section by its chord, the
+//! vertices' reach from the ideal curve and the section's, travel included, so a gap is a node
+//! where the two reaches are within three quarters of the bar ([`Pair::is_node`]): the share is
+//! a choice that leaves the chord a quarter, not a proof, and each span's own bound is what
+//! certifies it. A wider gap is walked as the crossing or the two curves it is.
 //!
 //! # The closed form, parallel axes
 //!
@@ -197,12 +223,110 @@ struct Pair<'s> {
     /// Which closed form.
     form: Form,
     /// For parallel axes: whether `rho`'s greatest (at `t = beta`) and least (at
-    /// `beta + pi`) touch the outer and inner levels (nodes there, set from the walks), the
-    /// gaps `outer^2 - hi^2` and `lo^2 - inner^2` as computed, and how far the computed gaps
-    /// may stand from the surfaces' own (module docs, "Beside a node").
+    /// `beta + pi`) touch the outer and inner levels (nodes there, set from the walks), and
+    /// how far each stands from its level.
     touched: [bool; 2],
-    gaps: [f64; 2],
-    gap_err: [f64; 2],
+    gaps: Gaps,
+    /// What the ideal curve through each touched node misses of the section
+    /// ([`Pair::overrun`]).
+    missed: [Missed; 2],
+}
+
+/// Beside a node whose extreme overruns its level: the angle from the node within which the
+/// cylinder holds no point of the section, and how far the ideal curve there stands from the
+/// section at most (module docs, "Past the level"); zeros where it does not overrun.
+#[derive(Clone, Copy, Debug, Default)]
+struct Missed {
+    angle: f64,
+    reach: f64,
+}
+
+/// The distance `d` of two axes parallel to rounding, held as the quotient `N . N / K^2` of exact
+/// numbers (`K = z_t . z_k`, `o` the axes' offset, `N = K o - (o . z_t) z_k`), so that `d` less
+/// any sum of the radii keeps its relative accuracy where the two nearly cancel.
+struct Apart {
+    k2: Expansion,
+    n2: Expansion,
+    d: f64,
+    /// The offset's parts summed: `d` is within a few units of it.
+    far: f64,
+}
+
+impl Apart {
+    /// The axes through `at` along `along` (the torus's, the cylinder's; any lengths), `d` their
+    /// distance to a few units of the offset.
+    fn of(at: [Point3; 2], along: [Vec3; 2], d: f64) -> Self {
+        let dot = |a: &[Expansion; 3], b: &[Expansion; 3]| {
+            a[0].mul(&b[0]).add(&a[1].mul(&b[1])).add(&a[2].mul(&b[2]))
+        };
+        let [zt, zk] = along.map(|v| [v.x, v.y, v.z].map(Expansion::of));
+        let [ot, ok] = at;
+        let o = [
+            Expansion::difference(ok.x, ot.x),
+            Expansion::difference(ok.y, ot.y),
+            Expansion::difference(ok.z, ot.z),
+        ];
+        let (k, h) = (dot(&zt, &zk), dot(&o, &zt));
+        let n = [
+            o[0].mul(&k).sub(&zk[0].mul(&h)),
+            o[1].mul(&k).sub(&zk[1].mul(&h)),
+            o[2].mul(&k).sub(&zk[2].mul(&h)),
+        ];
+        Self {
+            k2: k.mul(&k),
+            n2: dot(&n, &n),
+            d,
+            far: o.iter().map(|x| x.enclosure().mag()).sum::<f64>(),
+        }
+    }
+
+    /// `d - s` and a bound on its error, `s` an exact sum of the radii: one quotient where the
+    /// two could cancel.
+    fn less(&self, s: &Expansion) -> (f64, f64) {
+        let (eps, near) = (f64::EPSILON, s.enclosure().mid());
+        if near > 0.0 {
+            let sum = self.d + near;
+            let past = self.n2.sub(&s.mul(s).mul(&self.k2)).quotient(&self.k2) / sum;
+            (past, up(8.0 * eps * past.abs() * (1.0 + self.far / sum)))
+        } else {
+            (self.d - near, up(4.0 * eps * (self.far + self.d - near)))
+        }
+    }
+}
+
+/// For parallel axes, how far `rho`'s greatest stands past the outer level (`over[0]`,
+/// `d + r_k - (R + r)`) and its least past the inner (`over[1]`, `|d - r_k| - (R - r)`), the
+/// gaps `outer^2 - hi^2` and `lo^2 - inner^2`, and a bound on each gap's error (module docs,
+/// "Beside a node"): `d` less each sum of radii is one quotient of exact numbers.
+#[derive(Clone, Copy, Debug, Default)]
+struct Gaps {
+    over: [f64; 2],
+    gap: [f64; 2],
+    err: [f64; 2],
+}
+
+impl Gaps {
+    /// The gaps of the axes `apart` and the radii `[big, small]` and `rk`.
+    fn of(apart: &Apart, [big, small, rk]: [f64; 3]) -> Self {
+        let (eps, d, far) = (f64::EPSILON, apart.d, apart.far);
+        let from = |s: &Expansion| apart.less(s);
+        let [r_big, r_small, r_k] = [big, small, rk].map(Expansion::of);
+        let (top, e_top) = from(&r_big.add(&r_small).sub(&r_k));
+        // `lo^2 - inner^2 = (d - (r_k + R - r)) (d - (r_k - R + r))`
+        let (a, e_a) = from(&r_k.add(&r_big).sub(&r_small));
+        let (b, e_b) = from(&r_k.sub(&r_big).add(&r_small));
+        let (outer, inner) = (big + small, big - small);
+        let (hi, lo) = (d + rk, (d - rk).abs());
+        let gap = [-top * (hi + outer), a * b];
+        Self {
+            over: [top, gap[1] / (lo + inner)],
+            gap,
+            err: [
+                up(e_top * (hi + outer) + (top.abs() * 4.0 * eps) * (far + hi + outer)),
+                up(e_a * (b.abs() + e_b) + a.abs() * e_b + 4.0 * eps * gap[1].abs()),
+            ],
+        }
+    }
 }
 
 /// The two pairs this module answers (module docs).
@@ -464,8 +588,8 @@ impl<'s> Pair<'s> {
                 kappa,
                 form,
                 touched: [false; 2],
-                gaps: [0.0; 2],
-                gap_err: [0.0; 2],
+                gaps: Gaps::default(),
+                missed: [Missed::default(); 2],
             });
         }
         let c = [o.dot(xt), o.dot(yt)];
@@ -473,20 +597,7 @@ impl<'s> Pair<'s> {
         let ex = [xk.dot(xt), xk.dot(yt)];
         let ey = [yk.dot(xt), yk.dot(yt)];
         let beta = fmath::atan2(c[0] * ey[0] + c[1] * ey[1], c[0] * ex[0] + c[1] * ex[1]);
-        // The touches' gaps: each difference of levels is exact where they are near
-        // (Sterbenz), its sum and product round once. Against the surfaces' own, `R + r` and
-        // `d + r_k` (or `|d - r_k|`) round once each and `d` carries the rounding of `o` and
-        // of its two dot products (`2 eps` of `|o|`'s parts) and of its root.
-        let eps = f64::EPSILON;
-        let (outer, inner) = (big + small, big - small);
-        let (hi, lo) = (d + rk, (d - rk).abs());
-        let e_d = up(3.0 * eps * (o.x.abs() + o.y.abs() + o.z.abs()) + eps * d);
-        let gap = |a: f64, b: f64| {
-            let g = (a - b) * (a + b);
-            let e = up(2.0 * eps * g.abs() + (a + b) * (0.5 * eps * (a + b) + e_d));
-            (g, e)
-        };
-        let ((gt, et), (gb, eb)) = (gap(outer, hi), gap(lo, inner));
+        let gaps = Gaps::of(&Apart::of([ot, ok], [zt, zk], d), [big, small, rk]);
         Some(Self {
             torus,
             cyl,
@@ -513,8 +624,8 @@ impl<'s> Pair<'s> {
             kappa,
             form,
             touched: [false; 2],
-            gaps: [gt, gb],
-            gap_err: [et, eb],
+            gaps,
+            missed: [Missed::default(); 2],
         })
     }
 
@@ -603,9 +714,67 @@ impl<'s> Pair<'s> {
 
     /// The gap of the node at the top (`top`) or the bottom, as computed, and its error.
     fn gap(&self, top: bool) -> (f64, f64) {
-        let [gt, gb] = self.gaps;
-        let [et, eb] = self.gap_err;
+        let ([gt, gb], [et, eb]) = (self.gaps.gap, self.gaps.err);
         if top { (gt, et) } else { (gb, eb) }
+    }
+
+    /// What the ideal curve misses beside the node `top` (module docs, "Past the level");
+    /// `None` where it cannot be bounded.
+    fn overrun(&self, top: bool) -> Option<Missed> {
+        let (gap, err) = self.gap(top);
+        let over = up(err - gap);
+        if over <= 0.0 {
+            return Some(Missed::default());
+        }
+        // `sin(t* / 2)`, and `t* <= pi sin(t* / 2)`
+        let half = up((over / (2.0 * self.b2)).sqrt() * (1.0 + 4.0 * f64::EPSILON));
+        let angle = up(PI * half);
+        if angle.partial_cmp(&0.5) != Some(core::cmp::Ordering::Less) {
+            return None;
+        }
+        let at = if top { 0.0 } else { PI };
+        let j = self.jet_beside(Ivl::new(at - angle, at + angle), top)?;
+        let round = 2.0 * self.rk * half;
+        let reach = up((round * round + over * j.g).sqrt() * (1.0 + 4.0 * f64::EPSILON));
+        Some(Missed { angle, reach })
+    }
+
+    /// How far the section stands from the touched node `top` at most: the height the gap
+    /// parts it by, or what it misses past the level; infinite where that is not bounded.
+    fn node_reach(&self, top: bool) -> f64 {
+        self.overrun(top)
+            .map_or(f64::INFINITY, |m| m.reach.max(self.node_height(top)))
+    }
+
+    /// The most the gap at the touched node `top` parts the section's height from the ideal
+    /// curve's there; infinite where that is not bounded.
+    fn node_height(&self, top: bool) -> f64 {
+        let (gap, err) = self.gap(top);
+        self.jet_beside(Ivl::from(if top { 0.0 } else { PI }), top)
+            .map_or(f64::INFINITY, |j| up(((gap.abs() + err) * j.g).sqrt()))
+    }
+
+    /// Whether the extreme `top` is a node (module docs, "How wide a gap is a node"): its
+    /// level within `tol`, and the vertices' reach and the section's within three quarters of
+    /// the `bar`.
+    fn is_node(&self, top: bool, tol: f64, bar: f64) -> bool {
+        let [outer, inner] = self.gaps.over;
+        let past = if top { outer } else { inner };
+        past.abs() <= tol && up(self.node_height(top) + self.node_reach(top)) <= 0.75 * bar
+    }
+
+    /// The most the ideal curve over the span from `a` to `b` misses of the section past a
+    /// touched node's level.
+    fn missed_over(&self, a: f64, b: f64) -> f64 {
+        [0.0, PI]
+            .iter()
+            .zip(self.missed)
+            .filter(|&(&at, m)| {
+                let [x, y] = [a, b].map(|t| wrap(t - self.beta - at, TAU));
+                m.reach > 0.0
+                    && (x.abs().min(y.abs()) <= m.angle || (x * y < 0.0 && (x - y).abs() < PI))
+            })
+            .fold(0.0, |most, (_, m)| m.reach.max(most))
     }
 
     /// For parallel axes, the touched node whose quarter turn holds the cylinder's angle `t`:
@@ -632,8 +801,8 @@ impl<'s> Pair<'s> {
         let (big, small) = (self.big, self.small);
         let th = wrap(t - self.beta, TAU);
         let (sh, ch) = fmath::sin_cos(0.5 * th);
-        let ft = self.gaps[0] + self.b2 * (2.0 * sh * sh);
-        let fb = self.gaps[1] + self.b2 * (2.0 * ch * ch);
+        let ft = self.gaps.gap[0] + self.b2 * (2.0 * sh * sh);
+        let fb = self.gaps.gap[1] + self.b2 * (2.0 * ch * ch);
         let dd = (big + small + rho) * (rho + big - small);
         let qq = ft * fb / dd;
         let w = way.sigma * qq.max(0.0).sqrt();
@@ -684,10 +853,10 @@ impl<'s> Pair<'s> {
         // `w = sqrt(2 B) k sqrt(G)`, `G = n / D`: `k` the half angle's sine at the top, its
         // cosine at the bottom, `n` the other factor
         let (n, n1, n2, k, k1, k2) = if top {
-            let n = f(self.gaps[1]) + b2 * (one + c);
+            let n = f(self.gaps.gap[1]) + b2 * (one + c);
             (n, -(b2 * s), -(b2 * c), sh, ch * f(0.5), -(sh * f(0.25)))
         } else {
-            let n = f(self.gaps[0]) + b2 * (one - c);
+            let n = f(self.gaps.gap[0]) + b2 * (one - c);
             (n, b2 * s, b2 * c, ch, -(sh * f(0.5)), -(ch * f(0.25)))
         };
         let d = (outer + rho) * (rho + inner);
@@ -1027,8 +1196,9 @@ enum Level {
 type Walks = (Vec<Vec<Seg>>, Vec<(f64, f64)>, Vec<(f64, f64)>);
 
 /// The walks of the closed form (module docs): each a closed loop of stretches, with the
-/// `delta`s of the nodes on it.
-fn walks(p: &Pair<'_>, tol: f64) -> Result<Walks, ()> {
+/// `delta`s of the nodes on it: `tol` the gap of a touch that no curve passes, `node` whether
+/// the greatest (`true`) or the least is a node ([`Pair::is_node`]).
+fn walks(p: &Pair<'_>, tol: f64, node: impl Fn(bool) -> bool) -> Result<Walks, ()> {
     let d = p.d();
     let (hi, lo) = (d + p.rk, (d - p.rk).abs());
     let (inner, outer) = (p.big - p.small, p.big + p.small);
@@ -1042,17 +1212,18 @@ fn walks(p: &Pair<'_>, tol: f64) -> Result<Walks, ()> {
     if lo >= outer - tol {
         return Ok((Vec::new(), Vec::new(), vec![(PI, (lo - outer).abs())]));
     }
-    let level = |ext: f64, l: f64, over: bool| {
-        if (ext - l).abs() <= tol {
+    let level = |past: f64, top: bool| {
+        if node(top) {
             Level::Touch
-        } else if (ext > l) == over {
+        } else if (past > 0.0) == top {
             Level::Over
         } else {
             Level::Under
         }
     };
-    let top = level(hi, outer, true);
-    let bottom = level(lo, inner, false);
+    let [past_outer, past_inner] = p.gaps.over;
+    let top = level(past_outer, true);
+    let bottom = level(past_inner, false);
     let cross = |l: f64| {
         let k = (l * l - p.a2) / p.b2;
         if k.abs() > 1.0 {
@@ -1101,10 +1272,10 @@ fn walks(p: &Pair<'_>, tol: f64) -> Result<Walks, ()> {
     };
     let mut nodes = Vec::new();
     if top == Level::Touch {
-        nodes.push((0.0, (hi - outer).abs()));
+        nodes.push((0.0, past_outer.abs()));
     }
     if bottom == Level::Touch {
-        nodes.push((PI, (lo - inner).abs()));
+        nodes.push((PI, past_inner.abs()));
     }
     Ok((loops, nodes, Vec::new()))
 }
@@ -1269,13 +1440,15 @@ impl Walk for Ctx<'_> {
             };
             let computed = reach(gap.abs());
             let truth = reach(gap.abs() + gap_err);
+            let truth = truth.max(self.p.missed_over(a.t, b.t));
             to = to.min(up(on[1] + chord + a.fe.max(b.fe) + computed + truth));
         }
         // On one stretch `rho` is monotone, so where it stays on one side of `R` the height
         // is monotone too: the curve over the span lies between the ends' heights on the
         // cylinder, within their spread of the chord's helix (module docs).
         if self.p.form == Form::Parallel && a.off * b.off > 0.0 && a.w * b.w >= 0.0 {
-            to = to.min(up(on[1] + (b.w - a.w).abs() + a.fe + b.fe));
+            let missed = self.p.missed_over(a.t, b.t);
+            to = to.min(up(on[1] + (b.w - a.w).abs() + a.fe + b.fe + missed));
         }
         Bounds { on, to }
     }
@@ -1308,8 +1481,9 @@ pub(super) fn closed(
     tol: f64,
     bar: f64,
 ) -> Result<Option<Traced>, SsiError> {
-    // A touch within this gap of its level puts the curve within a quarter of the bar of the
-    // node (`sqrt((2 r + gap) gap)`); a wider one is two curves the steps resolve.
+    // A touch within this gap of its level (a node of parallel axes: [`Pair::is_node`]) puts
+    // the curve within a quarter of the bar of the node (`sqrt((2 r + gap) gap)`); a wider one
+    // is two curves the steps resolve.
     let gap = |small: f64| tol.min(bar * bar / (32.0 * small));
     let Some(mut p) = Pair::of_within(a, b, gap) else {
         return Ok(None);
@@ -1321,7 +1495,8 @@ pub(super) fn closed(
     let gap = gap(p.small);
     let (cuts, node_specs, touch_gaps) = match p.form {
         Form::Parallel => {
-            let Ok((loops, node_gaps, touch_gaps)) = walks(&p, gap) else {
+            let Ok((loops, node_gaps, touch_gaps)) = walks(&p, gap, |top| p.is_node(top, tol, bar))
+            else {
                 return Ok(None);
             };
             let node_ds: Vec<f64> = node_gaps.iter().map(|n| n.0).collect();
@@ -1344,6 +1519,18 @@ pub(super) fn closed(
     };
     if p.form == Form::Parallel {
         p.touched = [0.0, PI].map(|e| node_specs.iter().any(|n| n.0 == p.beta + e));
+        let [top, bottom] = p.touched;
+        let missed = |touched: bool, top: bool| {
+            if touched {
+                p.overrun(top)
+            } else {
+                Some(Missed::default())
+            }
+        };
+        let (Some(top), Some(bottom)) = (missed(top, true), missed(bottom, false)) else {
+            return Ok(None);
+        };
+        p.missed = [top, bottom];
     }
     // The quadrics' own second-partial bounds, which hold at every uv (PF1723: the NURBS
     // forms' hulls gave a whole-turn cylinder 6412 where its own is about `1.11 / r_k`).
@@ -1353,7 +1540,8 @@ pub(super) fn closed(
         .iter()
         .map(|&(t, way, g)| {
             let mut q = p.at(t, way);
-            q.fe = up(q.fe + touch_reach(p.small, g));
+            let reach = p.beside(t).map_or(0.0, |top| p.node_reach(top));
+            q.fe = up(q.fe + touch_reach(p.small, g).max(reach));
             q
         })
         .collect();
@@ -1362,12 +1550,7 @@ pub(super) fn closed(
     let node_reach: Vec<f64> = node_specs
         .iter()
         .map(|&(t, _, _)| match p.beside(t) {
-            Some(top) => {
-                let (gap, gap_err) = p.gap(top);
-                let th = Ivl::from(if top { 0.0 } else { PI });
-                p.jet_beside(th, top)
-                    .map_or(f64::INFINITY, |j| up(((gap.abs() + gap_err) * j.g).sqrt()))
-            }
+            Some(top) => p.node_reach(top),
             None => 0.0,
         })
         .collect();
@@ -1556,6 +1739,6 @@ pub(super) fn tangent(a: &Surface, b: &Surface, tol: f64, bar: f64) -> Option<bo
     if p.d() <= tol {
         return None;
     }
-    let (_, nodes, touches) = walks(&p, gap).ok()?;
+    let (_, nodes, touches) = walks(&p, gap, |top| p.is_node(top, tol, bar)).ok()?;
     Some(!nodes.is_empty() || !touches.is_empty())
 }
