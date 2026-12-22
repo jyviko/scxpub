@@ -4512,7 +4512,8 @@ pub(crate) fn join_link(
     if !edge.ends().contains(&v) || !other.ends().contains(&v) {
         return Ok(None);
     }
-    let (theirs, [na, nb]) = curve_of(body, next)?;
+    let (theirs, over) = curve_of(body, next)?;
+    let [na, nb] = ends_at_knots(theirs, over, accuracy(body, other));
     let Some(over) = Extent1d::new(na, nb) else {
         return Ok(None);
     };
@@ -4567,6 +4568,30 @@ pub(crate) fn join_link(
         return Ok(None);
     };
     Ok(Some((joined, far_t)))
+}
+
+/// The interval `[ta, tb]` of an edge on `curve`, each end that stands within `within` (the
+/// edge's accuracy) of an interior knot of it read at that knot: the edge's vertex is placed no
+/// better than that. Cut at the end as it is, the curve gets a span as long as the two are
+/// apart, whose controls coincide to rounding: on a torus slit's rim ending 4e-14 past a double
+/// knot its second derivative was 4e12 for 0.06, and at 5.9e-11 the joined spine's march
+/// stalled, so one wall's rim was one net and its mirror image's three (row `PF6732`). The
+/// interval as it is where the ends would then not be two, or on another kind of curve.
+fn ends_at_knots(curve: &Curve, [ta, tb]: [f64; 2], within: f64) -> [f64; 2] {
+    let Curve::Nurbs(n) = curve else {
+        return [ta, tb];
+    };
+    let d = n.knot_vector().domain();
+    let at = |t: f64| {
+        let speed = curve.jet::<1>(t, Approach::Above).d[0].length();
+        let far = |k: f64| (k - t).abs() * speed;
+        (n.knot_vector().knots().iter().copied())
+            .filter(|&k| k > d.min() && k < d.max() && far(k) <= within)
+            .min_by(|&a, &b| far(a).total_cmp(&far(b)))
+            .unwrap_or(t)
+    };
+    let [a, b] = [at(ta), at(tb)];
+    if a < b { [a, b] } else { [ta, tb] }
 }
 
 /// The piece of NURBS curve `curve` over the edge's interval `[ta, tb]`, where an end of the
@@ -16724,5 +16749,41 @@ mod tests {
             |_, ()| Ok(7),
         );
         assert!(matches!(ok, Some(Ok((t, 7, false))) if t == 0.25));
+    }
+
+    /// Row `PF6732`: an edge's end beside a knot of its curve is read at the knot, on either
+    /// side of it, and the piece cut there has the curve's own second derivative at that end
+    /// (cut 4e-14 past the knot it is some 1e12 off); an end farther off than the edge's
+    /// accuracy stays, as does an interval both of whose ends are beside one knot.
+    #[test]
+    fn an_edge_ending_beside_a_knot_is_cut_at_the_knot() {
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 50.0, 50.0, 80.0, 80.0, 80.0, 80.0];
+        let kv = scx_nurbs::KnotVector::new(3, knots).unwrap();
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [16.0, 3.0, 1.0],
+            [33.0, 9.0, 2.0],
+            [59.0, 12.0, 5.0],
+            [70.0, 9.0, 9.0],
+            [80.0, 2.0, 12.0],
+        ];
+        let n = scx_nurbs::NurbsCurve::new(kv, points, None).unwrap();
+        let curve = Curve::Nurbs(Arc::new(n));
+        let below = |c: &Curve| c.jet::<2>(50.0, Approach::Below).d[1];
+        for off in [4e-14, -4e-14, 5.9e-11, 1.5e-8, 0.0] {
+            let over = ends_at_knots(&curve, [0.0, 50.0 + off], 1e-5);
+            assert_eq!(over, [0.0, 50.0], "{off}");
+            let cut = curve
+                .restrict(Extent1d::new(over[0], over[1]).unwrap())
+                .unwrap();
+            assert!((below(&cut) - below(&curve)).length() < 1e-12, "{off}");
+        }
+        assert_eq!(
+            ends_at_knots(&curve, [50.0 - 1e-12, 80.0], 1e-5),
+            [50.0, 80.0]
+        );
+        for kept in [[0.0, 50.001], [50.0 - 1e-9, 50.0 + 1e-9], [3.0, 80.0]] {
+            assert_eq!(ends_at_knots(&curve, kept, 1e-5), kept);
+        }
     }
 }
