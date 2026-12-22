@@ -148892,3 +148892,17 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   `thin_places` and scx-check's touch of two shells.
 - Tests: `a_mirrored_cell_meets_every_circle_on_it` (ball, torus, rod, cone, both senses), scx-bodyq `mirrored_seat`.
 - sampled: none. retries: none. slow-downs: none expected (one product a cell), not measured.
+
+
+
+## PF6936 as built (12-22): a planar face that folds away from its corners
+
+- Case: the box 2 x 3 x 1, its top a bicubic of one span, the inner control point moved by s along the top. The Jacobian is
+  negative first on the side u = 0 at v = 1/3, from s = 1.5, and 6 at every corner. `scx_check::fold` read the corners of an untrimmed net only.
+- `NurbsSurface::planar_fold` (scx-nurbs-surface `fold/planar.rs`), no pin counterpart: the forms of `certify_regular`, their
+  normal along the plane's, one scalar per Bezier patch, weights included. Halved until both orientations are proved inside the
+  trims over a disc wider than the zone (`Folds`), or one is proved nowhere that wide (`Unfolded`). It takes the trims as a question.
+- A fold that turns back by less than the zone is no fold: on the case, from s = 1.51 (1.1e-5) it is one, at 1.509 (9.0e-6) not.
+- Trimmed faces are asked too, and a fold cut away does not count. A curved face is still not asked.
+- Not settled within 20,000 pieces: `Undecided::FaceFolds`, new.
+- pin-shape: none. sampled: none. retries: none.

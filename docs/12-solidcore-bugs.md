@@ -6696,3 +6696,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: the case lab's comparison of the two bodies, which counts smooth patches (faces joined across seams). The pin lines of
   scx-lab `cases/spindles.points` hold the raw faces, 2, 8, 16 and 32 for both forms, and do not show the difference.
 - Row: PF7134. Seen: pin 6fc7c8262c.
+
+
+### `pushed-control-point-refused-before-it-folds`
+
+**solidcore refuses a flat top whose inner control point is moved in its own plane from the point where the control net leaves the face, though the surface does not fold until later.**
+- Input: the box 2 x 3 x 1, its top refitted bicubic of one span, the inner control point (2/3, 1, 1) moved to (2/3 - s, 1, 1), in the top's plane.
+- Truth: `x = 2u - s B1(u) B1(v)`, `y = 3v`, with the Jacobian `3 (2 - s B1'(u) B1(v))` least at `u = 0`, `v = 1/3`: `3 (2 - 4s/3)`. Up to s = 1.5 the top is one sheet over the same rectangle, and the solid is the box, volume 6. Past it the top turns back over x < 0, by `(s - 1.5)^2 / 9` at first: 1.1e-7 at 1.501, 1.1e-5 at 1.51.
+- solidcore (pin 4ea5c83307): builds s = 0.5, volume 6; `NotSolidBecause(Invalid)` at s = 1, 1.4, 1.49 and 1.5, as at every larger s tried.
+- scx (row PF6936): builds s up to 1.5, Full clean; the Full check reports the fold (`FaceFolds`) from s = 1.51, where the top turns back by more than the zone.
+- Row: none for the refusal (scx right). Evidence: crates/scx-make/tests/face_folds.rs `a_fold_away_from_the_corners_is_found_past_the_zone`. Seen: pin 4ea5c83307.
