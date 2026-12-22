@@ -244,6 +244,9 @@ fn a_chamfer_over_a_bite_is_one_band() {
     one_band("prove", &b, rim(&b), BEVEL, Proofs::Prove);
     let far = disc(2000.0, 0.0, &[-30.0]);
     one_band("x 2000", &far, rim(&far), BEVEL, Proofs::Sample);
+    // the wall's seam in the middle of the bite, which the Boolean refused (row PF7106)
+    let within = disc(0.0, -30.0, &[-30.0]);
+    one_band("seam -30", &within, rim(&within), BEVEL, Proofs::Sample);
 }
 
 /// Where the bite stands about the rim, and where the wall's seam does, change no count.
