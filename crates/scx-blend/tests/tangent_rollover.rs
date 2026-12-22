@@ -917,7 +917,13 @@ fn a_chamfer_past_a_slanted_strip_rolls_onto_the_rim_part_way() {
         panic!("{got:?}");
     };
     assert!(fits < 1.914_421 && 1.914_421 - fits < 1e-4, "{fits}");
-    sound(&chamfer(&rim, fits).unwrap());
+    // The size it names builds, with the same integral's volume: 17.728653346 at 1.91442, growing
+    // by 16.8859 a millimetre there.
+    let largest = chamfer(&rim, fits).unwrap();
+    sound(&largest);
+    let v = vol(&largest) - vol(&rim);
+    let added = 17.728_653_346 + 16.8859 * (fits - 1.914_42);
+    assert!((v - added).abs() < 1e-4, "at {fits}: {v}, not {added}");
 }
 
 /// `body` with its rim's round (the cylinder of radius 1) written as the NURBS image of its
