@@ -861,7 +861,10 @@ fn a_fold_flat_to_rounding_keeps_its_flag() {
         }
         assert_eq!(flaws(s, 0.02), vec![], "s {s}");
     }
-    for h in [0.0, 1e-15, 0.02] {
-        assert_eq!(flaws(1.0, h), vec![], "h {h}");
+    // at 1.5 the normal touches zero at a point; at 1.501 the sheet turns back by 1.1e-7
+    for s in [1.0, 1.49, 1.5, 1.501] {
+        for h in [0.0, 1e-15, 0.02] {
+            assert_eq!(flaws(s, h), vec![], "s {s} h {h}");
+        }
     }
 }

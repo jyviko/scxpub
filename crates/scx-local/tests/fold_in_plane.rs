@@ -53,6 +53,14 @@ fn a_box_top_that_folds_in_its_plane_is_found() {
             "s {s}: {:?}",
             found.list
         );
+        // the top is refitted, flat to rounding: the net's own flag is kept there too (`PF7028`)
+        let flagged = |f: &Finding| matches!(f, Finding::SurfaceFlaw { face, flaw: scx_surface::Flaw::Folds, .. } if *face == top);
+        assert_eq!(
+            found.list.iter().any(flagged),
+            folded,
+            "s {s}: {:?}",
+            found.list
+        );
         let open = |u: &Undecided| matches!(u, Undecided::FaceFolds { .. });
         assert!(
             !found.undecided.iter().any(open),
