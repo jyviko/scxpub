@@ -3422,8 +3422,34 @@ fn plan_body(
             body.face(f)
                 .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
         };
+        // row PF5708: a held chamfer whose foot leaves the plane over a smooth edge rolls onto the
+        // face beyond it (a strip whose rim is rounded): it is not run on past that edge on the
+        // plane continued, off the body
+        let mut runs_on = false;
+        if let Err(TraceError::StartsOutside { face, .. }) = &traced
+            && a.size.held_law(a.section)
+            && plane(*face)
+        {
+            let along: Vec<EdgeId> = chain.links().iter().map(crate::chain::Link::edge).collect();
+            for x in crate::on_edge::face_edges(body, *face) {
+                if along.contains(&x) {
+                    continue;
+                }
+                match crate::chain::smooth_seam(body, x, budget, stop) {
+                    Ok(true) => {
+                        runs_on = true;
+                        break;
+                    }
+                    Err(cause @ (TraceError::Exhausted(_) | TraceError::Stopped)) => {
+                        return Err(PlanError::trace(ask, cause));
+                    }
+                    Ok(false) | Err(_) => {}
+                }
+            }
+        }
         let off_plane = |face: FaceId| {
             bend == Bend::Concave
+                && !runs_on
                 && !neighbours
                 && same.is_none()
                 && !chain.is_closed()
