@@ -1181,26 +1181,45 @@ fn the_slope_edge_alone_is_refused_as_the_pin() {
     }
 }
 
+/// The volume of `out` and how far it may stand from the truth: what the kernel claims of the
+/// faces it made for a chamfer, whose held feet are a sampled net's, else `exact`.
+fn volume_and_claim(out: &Brep, part: &Brep, size: &Size, exact: f64) -> (f64, f64) {
+    if matches!(size, Size::Chamfer(_)) {
+        vol_within_claim(out, part, TURN)
+    } else {
+        (vol(out), exact)
+    }
+}
+
 /// Row `TG89`: the edge above the slope alone, which the pin builds with 17 faces, 40 edges
-/// and 25 vertices at every size below (pin ba1011fe0d, 12-08), to the volume it gives
-/// (scx's is within 1e-8 of it).
+/// and 25 vertices at every size below (pin ba1011fe0d, 12-08). A round's volume is the pin's
+/// within 1e-8. A chamfer's is the held distances' (rulings D59, D70 = B): the edge is straight
+/// and ends at the vertex where the wall turns into the cove, on the plane square to it, so what
+/// comes off is the section's area summed along it: both feet the distance along the faces, the
+/// wall's foot over the flat and on along the cove's section (an ellipse) for the first `d` of
+/// the edge, by quadrature apart from both kernels: 0.515786002 at 0.5 and 1.976496115 at 1, off
+/// the part's 33231.903546780. The pin's fixed offsets leave 33231.389646765 and
+/// 33229.954537688.
 #[test]
 fn the_up_edge_alone_is_the_pins_blend() {
     let part = part();
-    // the size, the pin's volume
+    // the size, the integral's volume for a chamfer and the pin's for a round
     let rows = [
-        (chamfer(0.5), 33_231.389_646_765),
-        (chamfer(1.0), 33_229.954_537_688),
+        (chamfer(0.5), 33_231.387_760_778),
+        (chamfer(1.0), 33_229.927_050_665),
         (round(0.5), 33_231.679_827_920),
         (round(1.0), 33_231.040_511_583),
     ];
-    for (size, pin) in rows {
+    for (size, truth) in rows {
         let asks = set_ask(&part, &[UP], size.clone());
         let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
         sound(&out);
         assert_eq!(counts(&out), [17, 40, 25], "{size:?}");
-        let v = vol(&out);
-        assert!((v - pin).abs() <= 1e-8, "{size:?}: {v} against {pin}");
+        let (v, off) = volume_and_claim(&out, &part, &size, 1e-8);
+        assert!(
+            (v - truth).abs() <= off,
+            "{size:?}: {v} against {truth}, {off:e}"
+        );
     }
 }
 
@@ -1273,22 +1292,27 @@ fn the_cove_edge_alone_runs_on_over_the_split_as_the_pin() {
 /// Row `TG89`, `PF2326`: the edge above the slope with the cove's, where the cove is split.
 /// The pin builds the chamfer and the round of 0.5 (pin ba1011fe0d, 12-08) as the two edges'
 /// blends apart: its counts and volume are the sums of the two alone ([`the_up_edge_alone_is_the_pins_blend`],
-/// [`the_cove_edge_alone_runs_on_over_the_split_as_the_pin`]).
+/// [`the_cove_edge_alone_runs_on_over_the_split_as_the_pin`]). The chamfer's is the sum of the
+/// up edge's held volume there and the cove's, whose faces meet at one angle, so that both laws
+/// give the pin's 0.298538846; the pin's own sum is 33231.091107918.
 #[test]
 fn the_up_and_cove_edges_are_the_pins_blend() {
     let part = part();
-    // the size, the pin's counts and volume
+    // the size, the pin's counts, the two alone's volume for the chamfer and the pin's for the round
     let rows = [
-        (chamfer(0.5), [18, 44, 28], 33_231.091_107_918),
+        (chamfer(0.5), [18, 44, 28], 33_231.089_221_932),
         (round(0.5), [18, 44, 28], 33_231.569_296_455),
     ];
-    for (size, pin_counts, pin) in rows {
+    for (size, pin_counts, truth) in rows {
         let asks = set_ask(&part, &[UP, COVE], size.clone());
         let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
         sound(&out);
         assert_eq!(counts(&out), pin_counts, "{size:?}");
-        let v = vol(&out);
-        assert!((v - pin).abs() <= 1e-7, "{size:?}: {v} against {pin}");
+        let (v, off) = volume_and_claim(&out, &part, &size, 1e-7);
+        assert!(
+            (v - truth).abs() <= off,
+            "{size:?}: {v} against {truth}, {off:e}"
+        );
     }
 }
 
@@ -1318,10 +1342,12 @@ fn meet_of_alone(part: &Brep, a: [f64; 3], b: [f64; 3], size: &Size) -> Brep {
 /// cove's. The cove's end then takes the slope's whole edge (its cut crosses the edge past
 /// its far vertex), where the up edge's blend ends: scx builds the up edge first, then the
 /// cove's on what it left (`past_ends`), whose cut runs over the up blend's end face. Truth
-/// is the meet of the two blends built alone (each the pin's, above). scx gives a sound solid
-/// of 18 faces, 44 edges and 28 vertices, its volume the meet's within 1e-7. The chamfer's is
-/// also the pin's own Boolean meet of its two alone (33228.371344786, 18/44/28, pin
-/// ba1011fe0d, 12-08) within 1e-7; the pin's blend (21/50/31, 33228.371327797) keeps a sliver
+/// is the meet of the two blends built alone (each checked above). scx gives a sound solid
+/// of 18 faces, 44 edges and 28 vertices, its volume the meet's within 1e-7. What the chamfers
+/// take together is what the two alone take (1.976496115, the held integral above, and the
+/// cove's 1.583209891) less the little both take beside the vertex. The pin's own meet of its
+/// two, by fixed offsets, has the same counts, 33228.371344786 and 1.7e-5 taken by both (pin
+/// ba1011fe0d, 12-08); the pin's blend (21/50/31, 33228.371327797) keeps a sliver
 /// of three faces round the slope edge's far vertex (docs/12 `tg89-sliver-at-far-vertex`).
 /// The pin refuses the round (`Status(1001)`), and its Boolean of the two alone fails
 /// (`LoopLeftOpen`).
@@ -1341,7 +1367,11 @@ fn the_up_and_cove_edges_by_one_are_the_meet_of_the_two_alone() {
             "{size:?}: {v} against the meet's {truth}"
         );
         if matches!(size, Size::Chamfer(_)) {
-            assert!((v - 33_228.371_344_786).abs() <= 1e-7, "{v}");
+            let both = v - 33_228.343_840_774;
+            assert!(
+                (1.5e-5..2e-5).contains(&both),
+                "{v}: {both:e} taken by both"
+            );
         }
     }
 }
