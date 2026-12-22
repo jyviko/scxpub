@@ -1853,14 +1853,17 @@ mod tests {
     }
 
     /// PF6944: what a face keeps of a crescent is thin only if the whole of it is. Turned by
-    /// 4.9e-3 the crescent parts the walls by more than the tolerance towards the cone's wide
-    /// end: a face that keeps the crossing at its narrow end alone is traced. And where the
+    /// 5e-3 the crescent parts the walls by 1.0216e-5 at the cone's wide end, more than the
+    /// tolerance: a face that keeps the crossing at its narrow end alone, where they part by
+    /// 6.6e-6, is traced. Turned by 4.9e-3 they part by 9.811e-6 at the most (both by a search of
+    /// the gap in the plane square to the ruling), and the crossing is a touch. And where the
     /// ruling is in the face and only a part of the crossing beside it, the whole crescent thin,
     /// the pair is one touch along the ruling.
     #[test]
     fn a_crescent_cut_off_by_a_side_is_read_whole() {
         for (u, w, line) in [
-            ([4.5e-3, 3.0], 4.9e-3, None),
+            ([4.5e-3, 3.0], 5e-3, None),
+            ([4.5e-3, 3.0], 4.9e-3, Some(false)),
             ([-3.0, 1e-3], 1e-3, Some(true)),
         ] {
             let [(c, ce), (b, be)] = beside_a_ruling(u, w);
