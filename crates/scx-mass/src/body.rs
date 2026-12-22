@@ -58,6 +58,19 @@ fn body_reference(body: &Brep, about: Option<Point3>) -> Result<Point3, MassErro
     }
 }
 
+/// The distance from `about` to the farthest corner of the body's box, rounded up.
+fn reach(body: &Brep, about: Point3) -> f64 {
+    body.bounding_box().map_or(f64::INFINITY, |b| {
+        let (lo, hi) = (b.min() - about, b.max() - about);
+        let far = Vec3::new(
+            lo.x.abs().max(hi.x.abs()),
+            lo.y.abs().max(hi.y.abs()),
+            lo.z.abs().max(hi.z.abs()),
+        );
+        far.length() * (1.0 + gamma(8))
+    })
+}
+
 /// The volume enclosed by the solid regions, with its error estimate: the integration's own.
 /// What the operations that made the body left out of it is [`Mass::removed`] and
 /// [`Mass::removed_owed`], or the body's own `Brep::removed` and `Brep::noted`.
@@ -293,6 +306,7 @@ pub fn mass(
             area: sum_err[0],
             area_first: Vec3::new(sum_err[1], sum_err[2], sum_err[3]),
         },
+        reach: reach(body, about),
         removed: removed_bound(body),
         removed_owed: (body.noted().iter())
             .find_map(|n| n.owed().filter(|&o| o == Owed::LensBound)),
