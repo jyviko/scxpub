@@ -186,7 +186,8 @@ pub enum KeepError {
         /// The step that failed, where one did.
         why: Option<Box<LocalError>>,
     },
-    /// Carried on below its foot, a boss's sloping sides are not proved to keep clear of each
+    /// A boss's sides are not proved to keep above the face it stands on, or, carried on below its foot,
+    /// to keep clear of each
     /// other, or the piece of the part the boss stands on is not told from the others.
     SidesNotTold {
         /// The face the boss stands on.
@@ -246,8 +247,8 @@ impl core::fmt::Display for KeepError {
             }
             Self::SidesNotTold { .. } => write!(
                 f,
-                "a boss's sloping sides, carried on below its foot, are not proved to stay clear of \
-                 each other, or to hold one piece of the part"
+                "a boss's sides are not proved to keep above the \
+                 face it stands on, to stay clear of each other, or to hold one piece of the part"
             ),
             Self::SidesDoNotClose { why: None, .. } => write!(
                 f,
@@ -1681,8 +1682,19 @@ fn feature(
         // a boss leaving its column is kept whole where its faces lie on its side of the
         // support's plane (the prism over the support then holds it, and nothing of the body
         // below the plane is read from it)
-        if !stands_above(body, &faces, &rims, &frame, budget, cx)? {
-            return Ok(None);
+        match stands_above(body, &faces, &rims, &frame, budget, cx)? {
+            Above::Yes => {}
+            // asked to stop on it, a blend must not cut under a boss that is merely not read
+            Above::Untold if own => {
+                return Err(InsertError::Kept {
+                    face: support,
+                    cause: KeepError::SidesNotTold {
+                        support,
+                        sides: walls.into_iter().collect(),
+                    },
+                });
+            }
+            Above::Untold | Above::No => return Ok(None),
         }
         let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
         let mut rect = [
@@ -1815,12 +1827,23 @@ fn sides_meet(
     ends.chain(edges).filter(|h| *h > 0.0).reduce(f64::min)
 }
 
+/// Where a boss's faces lie to the plane it stands on.
+#[derive(Clone, Copy)]
+enum Above {
+    /// Proved on its side of it.
+    Yes,
+    /// Some of them reaches past it.
+    No,
+    /// Not read.
+    Untold,
+}
+
 /// Whether every one of a boss's `faces` is proved to stand on the z side of `frame`'s plane, its
 /// support's, or below it by no more than its footprint may lie off that plane: the body's
 /// resolution and the records of the edges `rims` of the footprint. A face is read by its range
 /// along z, never by its box, which in a turned part reaches below the plane by as much as it is
 /// wide; where the range dips under a face that does not (a cylinder leaning over the support, row
-/// `PF7002`), by its edges. `false` too where a face has no finite range.
+/// `PF7002`), by its edges. [`Above::Untold`] too where a face has no finite range.
 ///
 /// # Errors
 ///
@@ -1832,7 +1855,7 @@ fn stands_above(
     frame: &Frame,
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
+) -> Result<Above, InsertError> {
     let up: Vec3 = frame.z().into();
     let foot = frame.origin().to_vec().dot(up);
     let off = rims
@@ -1841,15 +1864,16 @@ fn stands_above(
         .map(|a| a.acc.length().mm())
         .fold(0.0, f64::max)
         + body.resolution().zone().mm();
+    let mut told = Above::Yes;
     for &f in faces {
         cx.stop.check().map_err(|_| InsertError::Stopped)?;
         budget.charge(1)?;
         let Some(face) = body.face(f) else {
-            return Ok(false);
+            return Ok(Above::Untold);
         };
         let (Ok(range), Some(b)) = (scx_bodyq::face_range_along(face, up), face.bounding_box())
         else {
-            return Ok(false);
+            return Ok(Above::Untold);
         };
         // what the sums lose to rounding at these coordinates
         let far = [b.min(), b.max(), frame.origin()]
@@ -1858,13 +1882,17 @@ fn stands_above(
             .fold(1.0, f64::max);
         let floor = -off - 64.0 * f64::EPSILON * far;
         if !(range.lo.is_finite() && range.hi.is_finite() && floor.is_finite()) {
-            return Ok(false);
+            return Ok(Above::Untold);
         }
-        if range.lo - foot < floor && !edges_hold_above(body, f, rims, frame, floor, budget, cx)? {
-            return Ok(false);
+        if range.lo - foot < floor {
+            match edges_hold_above(body, f, rims, frame, floor, budget, cx)? {
+                Above::Yes => {}
+                Above::Untold => told = Above::Untold,
+                Above::No => return Ok(Above::No),
+            }
         }
     }
-    Ok(true)
+    Ok(told)
 }
 
 /// Whether face `f` of a boss is proved to keep above `floor` along `frame`'s z by its edges: those
@@ -1872,7 +1900,7 @@ fn stands_above(
 /// at a point of it where its surface is level: none on a plane or a cylinder, where the height is
 /// linear along each line, a cone's apex, a ball's or a ring torus's lowest point
 /// ([`lowest_point`]); on any other surface no such point is proved to lie below `floor`
-/// ([`level_below`]). `false` where an edge or such a point is not read.
+/// ([`level_below`]). [`Above::Untold`] where an edge or such a point is not read.
 ///
 /// # Errors
 ///
@@ -1885,9 +1913,9 @@ fn edges_hold_above(
     floor: f64,
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
+) -> Result<Above, InsertError> {
     let Some(face) = body.face(f) else {
-        return Ok(false);
+        return Ok(Above::Untold);
     };
     let up: Vec3 = frame.z().into();
     let lowest = match face.surface() {
@@ -1895,14 +1923,14 @@ fn edges_hold_above(
         Surface::Cone(c) => Some(c.pole().point),
         s @ (Surface::Sphere(_) | Surface::Torus(_)) => match lowest_point(s, up) {
             Some(p) => Some(p),
-            None => return Ok(false),
+            None => return Ok(Above::Untold),
         },
         s => {
             let Some(uv) = face.uv_box() else {
-                return Ok(false);
+                return Ok(Above::Untold);
             };
             if level_below(s, uv, frame, floor, budget, cx)? {
-                return Ok(false);
+                return Ok(Above::Untold);
             }
             None
         }
@@ -1916,7 +1944,8 @@ fn edges_hold_above(
                 Err(BodyqError::Exhausted { limit }) => {
                     return Err(InsertError::Exhausted(scx_num::budget::Exhausted { limit }));
                 }
-                Ok(true) | Err(_) => return Ok(false),
+                Ok(true) => return Ok(Above::No),
+                Err(_) => return Ok(Above::Untold),
             }
         }
     }
@@ -1928,14 +1957,17 @@ fn edges_hold_above(
         cx.stop.check().map_err(|_| InsertError::Stopped)?;
         budget.charge(1)?;
         let Some(seen) = crate::edge_reach::Framed::new(body, e, frame) else {
-            return Ok(false);
+            return Ok(Above::Untold);
         };
         let [least, most] = seen.whole_along(Vec3::new(0.0, 0.0, 1.0));
-        if !(least.is_finite() && most.is_finite() && least >= floor) {
-            return Ok(false);
+        if !(least.is_finite() && most.is_finite()) {
+            return Ok(Above::Untold);
+        }
+        if least < floor {
+            return Ok(Above::No);
         }
     }
-    Ok(true)
+    Ok(Above::Yes)
 }
 
 /// The lowest point along `up` of a sphere or a ring torus: every other point where such a surface
