@@ -7673,10 +7673,11 @@ fn pairs<'o>(
 /// - its piece there is inside the other's trimmed face, or along its boundary ([`lying`]), and in
 ///   the crescent ([`crate::crescent::within`]);
 /// - where a side of either face ends that piece and leans across the crescent, the side is the
-///   edge beside the section from there to where the two cross ([`crate::crescent::Along::side`]).
+///   edge beside the section from there to where the two cross, as far as it is shown to be in
+///   contact itself ([`sides_across`]).
 ///
-/// The rest of the piece ([`crate::crescent::uncovered`]) goes on as the answer, each stretch by
-/// itself, but where it is proved past the faces ([`off_the_faces`]), as where a wall is cut away
+/// The rest of the piece ([`crate::crescent::Along::left`]) goes on as the answer, each stretch by
+/// itself, but where it is proved past the faces ([`proved_placed`]), as where a wall is cut away
 /// between two such edges: there it is no section of theirs. An answer no closed form gives stays none.
 ///
 /// # Errors
@@ -7781,7 +7782,7 @@ fn uncarried_pieces(
         crate::contact::pair_accuracy(ops, [(oa.face, pa), (ob.face, pb)], budget, stop)?;
     let reach = ops.coincidence(aa, ab);
     // The edges' pieces in contact beside the generator: where each runs along it, and its ends.
-    let mut held: Vec<([f64; 2], [usize; 2])> = Vec::new();
+    let mut held: Vec<(&Curve, Extent1d, [usize; 2])> = Vec::new();
     for (own, other) in [(oa, ob), (ob, oa)] {
         for sp in &found.spans {
             let bounds = || {
@@ -7808,9 +7809,7 @@ fn uncarried_pieces(
             }
             for l in pieces {
                 if crate::crescent::within(line, curve, l.t, reach) {
-                    let [p, q] = [l.t.min(), l.t.max()]
-                        .map(|t| crate::crescent::place_along(line, curve.point(t)).0);
-                    held.push(([p.min(q), p.max(q)], l.ends));
+                    held.push((curve, l.t, l.ends));
                 }
             }
         }
@@ -7828,24 +7827,31 @@ fn uncarried_pieces(
             kept.push(c);
             continue;
         };
-        let mut runs: Vec<[f64; 2]> = held.iter().map(|h| h.0).collect();
-        for p in held
-            .iter()
-            .flat_map(|h| h.1)
-            .filter_map(|i| merged(points, i))
-        {
-            for o in of {
-                for (side, from, to) in sides_at(*o, p) {
-                    runs.extend(piece.side((side, from, to), (lean, reach)));
-                }
+        let gap = c.near.mm() + reach;
+        let (mut runs, mut ends) = (Vec::new(), Vec::new());
+        for &(curve, t, at) in &held {
+            if piece.beside(curve, t, reach) {
+                runs.push(run_of(line, curve, t));
+                ends.extend(at);
             }
         }
-        for run in crate::crescent::uncovered(piece.run(), &runs, reach) {
-            let Some(span) = piece.over(run) else {
-                continue;
-            };
-            let past = off_the_faces(ops, of, (&c.curve, span), c.near.mm() + reach, budget, stop)?;
-            if !past {
+        let leaves = sides_across(
+            ops,
+            (of, line),
+            &piece,
+            (points, ends),
+            (lean, reach, gap),
+            &mut runs,
+            budget,
+            stop,
+        )?;
+        let Some(left) = piece.left(&runs, reach) else {
+            kept.push(c);
+            continue;
+        };
+        for span in left {
+            let off = [(oa, UvSide::Outside), (ob, UvSide::Outside)];
+            if !proved_placed(ops, &off, (&c.curve, span), gap, &leaves, budget, stop)? {
                 kept.push(IntersectionCurve { span, ..c.clone() });
             }
         }
@@ -7853,84 +7859,222 @@ fn uncarried_pieces(
     Ok(kept)
 }
 
-/// Whether the stretch `span` of a section's `curve` is proved off the trimmed faces `of` (PF6944).
+/// Where `curve` over `t` runs along `line`, by its ends.
+fn run_of(line: &SharedGenerator, curve: &Curve, t: Extent1d) -> [f64; 2] {
+    let [p, q] = [t.min(), t.max()].map(|t| crate::crescent::place_along(line, curve.point(t)).0);
+    [p.min(q), p.max(q)]
+}
+
+/// The runs along the generator, into `runs`, that sides of the two faces show beside `piece` of
+/// the section, from the merged points `ends` of the edges in contact on; and the places where a
+/// side so shown crosses the piece, where the section leaves that side's face (PF6944).
 ///
-/// The stretch is halved into pieces, each proved off one of the faces: every boundary edge of the
-/// face is at least `gap` from the piece ([`Curve::proved_apart`]), the most the two may stand off
-/// the face's surface together, so the piece crosses no boundary there and all of it lies on
-/// the side its middle does, outside. A face's seams bound nothing.
+/// A side in the crescent lies on its own face, and so on the other wall. It is in contact where it is
+/// inside the other's trimmed face too, and stage 2 need not have a span of it. So each side is
+/// taken from its merged point to where it crosses the piece
+/// ([`crate::crescent::Along::reached_by`]), or to the first merged point before that on a
+/// boundary of the other face, where that face ends: the other's side there is asked next. It
+/// shows its run where all of this is proved:
+/// - it runs in the crescent, on the piece's side of the generator
+///   ([`crate::crescent::Along::beside`]), and along it no farther than `lean` allows;
+/// - it is inside the other face from end to end ([`proved_placed`]);
+/// - no other boundary of either face comes near enough to run between it and the piece. One
+///   through an end of it cannot either: it would cross the side, or the piece, where that is asked
+///   by itself.
 ///
-/// Next to a boundary the stretch starts from no piece is so far from it. What is left there is
-/// one place with the boundary where it is at most `2 gap` long: that is where the stretch leaves
-/// the boundary at 30 degrees or more. A stretch with a longer part left, or with a piece not outside
-/// either face, is not proved off them.
+/// What is not shown is kept.
+///
+/// # Errors
+///
+/// [`proved_placed`]'s.
+fn sides_across(
+    ops: Operands<'_>,
+    (of, line): (&[Of<'_>; 2], &SharedGenerator),
+    piece: &crate::crescent::Along<'_>,
+    (points, mut ends): ([&[Point]; 2], Vec<usize>),
+    (lean, reach, gap): (f64, f64, f64),
+    runs: &mut Vec<[f64; 2]>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, BooleanError> {
+    let [oa, ob] = *of;
+    let mut leaves = Vec::new();
+    let mut next = 0;
+    while let Some(&i) = ends.get(next) {
+        next += 1;
+        if ends.iter().take(next - 1).any(|&j| j == i) {
+            continue;
+        }
+        let Some(p) = merged(points, i) else {
+            continue;
+        };
+        for (own, other) in [(oa, ob), (ob, oa)] {
+            for (edge, curve, from, to) in sides_at(own, p) {
+                let Some((far, cross)) = piece.reached_by((curve, from, to), gap) else {
+                    continue;
+                };
+                let first = other_ends(ops, (own, other), edge, (from, far), points);
+                if first.is_none() && cross.is_none() {
+                    continue;
+                }
+                let until = first.map_or(far, |f| f.1);
+                let Some(t) = Extent1d::new(from.min(until), from.max(until)) else {
+                    continue;
+                };
+                let run = run_of(line, curve, t);
+                let most = piece.widest(lean, reach);
+                if !piece.beside(curve, t, reach) || run[1] - run[0] > most {
+                    continue;
+                }
+                let mut at = vec![p];
+                at.extend(first.and_then(|f| merged(points, f.0)));
+                // No two points between the side and the piece are farther apart than this.
+                let across = Length::from_mm(most + piece.widest(1.0, reach));
+                let mut alone = true;
+                for o in of {
+                    for (e, rim, over) in boundary(ops, *o) {
+                        let through = (o.side == own.side && e == edge)
+                            || at.iter().any(|p| passes(ops, *o, e, p).is_some());
+                        alone = alone
+                            && (through
+                                || curve
+                                    .proved_apart(t, rim, over, across, stop)
+                                    .map_err(|_| BooleanError::Cancelled)?);
+                    }
+                }
+                let at: Vec<Point3> = at.iter().map(|p| p.at).collect();
+                let inside = [(other, UvSide::Inside)];
+                if !alone || !proved_placed(ops, &inside, (curve, t), gap, &at, budget, stop)? {
+                    continue;
+                }
+                runs.push(run);
+                match first {
+                    Some((j, _)) => ends.push(j),
+                    None => leaves.extend(cross),
+                }
+            }
+        }
+    }
+    Ok(leaves)
+}
+
+/// The boundary edges of the face `o` that have a curve. A seam bounds nothing, and a side of no
+/// length, at a pole, ends its neighbours.
+fn boundary<'a>(ops: Operands<'_>, o: Of<'a>) -> Vec<(EdgeId, &'a Curve, Extent1d)> {
+    o.face
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(|u| u.edge())
+        .filter(|e| !seams_only(ops, o, &[(e.id(), 0.0)]))
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => Some((e.id(), curve, *interval)),
+            EdgeShape::Collapsed => None,
+        })
+        .collect()
+}
+
+/// The parameter at which the edge `edge` of `o`'s body passes the merged point `p`, if it does.
+fn passes(ops: Operands<'_>, o: Of<'_>, edge: EdgeId, p: &Point) -> Option<f64> {
+    let on = match o.side {
+        Side::A => &p.on[0],
+        Side::B => &p.on[1],
+    };
+    let ed = ops.of(o.side).edge(edge)?;
+    let EdgeShape::Curve { interval, .. } = ed.shape() else {
+        return None;
+    };
+    let [first, last] = ed.ends();
+    on.iter().find_map(|x| match *x {
+        On::Edge { edge: e, t } if e == edge => Some(t),
+        On::Vertex(v) if v == first => Some(interval.min()),
+        On::Vertex(v) if v == last => Some(interval.max()),
+        _ => None,
+    })
+}
+
+/// The first merged point on `own`'s edge `edge` past its parameter `from` and before `to` that
+/// is on a boundary of the face `other`, and the edge's parameter there.
+fn other_ends(
+    ops: Operands<'_>,
+    (own, other): (Of<'_>, Of<'_>),
+    edge: EdgeId,
+    (from, to): (f64, f64),
+    points: [&[Point]; 2],
+) -> Option<(usize, f64)> {
+    let rims = boundary(ops, other);
+    points
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(i, p)| Some((i, passes(ops, own, edge, p)?, p)))
+        .filter(|&(_, t, p)| {
+            t > from.min(to)
+                && t < from.max(to)
+                && rims.iter().any(|r| passes(ops, other, r.0, p).is_some())
+        })
+        .map(|(i, t, _)| (i, t))
+        .min_by(|p, q| (p.1 - from).abs().total_cmp(&(q.1 - from).abs()))
+}
+
+/// Whether `curve` over `span` is proved to lie, piece by piece, on the side named of one of the
+/// trimmed faces `of`: outside one of a pair's two, or inside one (PF6944).
+///
+/// The stretch is halved into pieces. A piece is placed by a face where every boundary edge of the
+/// face is at least `gap` from it ([`Curve::proved_apart`]), the most the two may stand off the face's
+/// surface together: it crosses no boundary there and all of it lies on the side its middle
+/// does.
+///
+/// Next to a boundary no piece is so far from it. What is left there belongs to the place where
+/// the stretch meets that boundary only as far as it is proved to: a piece no face places has to
+/// lie, all of it, within `2 gap` of one of the places `at`
+/// ([`Curve::stays_within`]), which the caller has shown to be such. That holds
+/// where the two part at 30 degrees or more. However short a piece is, with no such place it
+/// is not placed, and neither is the stretch.
 ///
 /// # Errors
 ///
 /// [`crate::geom::face_foot`]'s, the budget's and the stop flag's.
-fn off_the_faces(
+fn proved_placed(
     ops: Operands<'_>,
-    of: &[Of<'_>; 2],
+    of: &[(Of<'_>, UvSide)],
     (curve, span): (&Curve, Extent1d),
     gap: f64,
+    at: &[Point3],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    let mut rims = Vec::with_capacity(2);
-    for o in of {
-        let mut rim = Vec::new();
-        for u in o.face.loops().flat_map(scx_brep::Loop::uses) {
-            let e = u.edge();
-            if seams_only(ops, *o, &[(e.id(), 0.0)]) {
-                continue;
-            }
-            match e.shape() {
-                EdgeShape::Curve { curve, interval } => rim.push((curve, *interval)),
-                // A side of no length, at a pole: its neighbours end there.
-                EdgeShape::Collapsed => {}
-            }
-        }
-        rims.push((o, rim));
-    }
-    let long = |t: Extent1d| curve.point(t.min()).distance(curve.point(t.max()));
-    // The length left unproved up to the piece in hand, without a break.
-    let mut left = 0.0;
+    let rims: Vec<_> = of.iter().map(|&(o, _)| boundary(ops, o)).collect();
     let mut work = vec![span];
     while let Some(t) = work.pop() {
         budget.charge(1)?;
-        let (mut outside, mut inside) = (false, 0);
-        for (o, rim) in &rims {
+        let (mut placed, mut unknown) = (false, false);
+        for (&(o, want), rim) in of.iter().zip(&rims) {
             let foot = face_foot(o.face, o.side, curve.point(t.mid()), budget, stop)?;
             let mut clear = matches!(foot.side, Some(UvSide::Inside | UvSide::Outside));
-            for &(edge, over) in rim {
+            for &(_, edge, over) in rim {
                 clear = clear
                     && curve
                         .proved_apart(t, edge, over, Length::from_mm(gap), stop)
                         .map_err(|_| BooleanError::Cancelled)?;
             }
-            match foot.side {
-                Some(UvSide::Outside) if clear => outside = true,
-                Some(UvSide::Inside) if clear => inside += 1,
-                _ => {}
-            }
+            placed = placed || (clear && foot.side == Some(want));
+            unknown = unknown || !clear;
         }
-        if outside {
-            left = 0.0;
-        } else if inside == 2 {
+        if placed {
+            continue;
+        }
+        if !unknown {
             return Ok(false);
-        } else if long(t) > 0.25 * gap {
-            let m = t.mid();
-            let (Some(first), Some(second)) =
-                (Extent1d::new(t.min(), m), Extent1d::new(m, t.max()))
-            else {
-                return Ok(false);
-            };
-            work.extend([second, first]);
-        } else {
-            left += long(t);
-            if left > 2.0 * gap {
-                return Ok(false);
-            }
+        }
+        let near = |p: &Point3| curve.stays_within(t.min(), t.max(), *p, 2.0 * gap);
+        if at.iter().any(near) {
+            continue;
+        }
+        let m = t.mid();
+        let long = curve.point(t.min()).distance(curve.point(t.max())) > 0.25 * gap;
+        match (Extent1d::new(t.min(), m), Extent1d::new(m, t.max())) {
+            (Some(first), Some(second)) if long => work.extend([second, first]),
+            _ => return Ok(false),
         }
     }
     Ok(true)
@@ -7938,7 +8082,7 @@ fn off_the_faces(
 
 /// The edges of the face `o` through the merged point `p`, each from its parameter there towards
 /// each of its ends.
-fn sides_at<'a>(o: Of<'a>, p: &Point) -> Vec<(&'a Curve, f64, f64)> {
+fn sides_at<'a>(o: Of<'a>, p: &Point) -> Vec<(EdgeId, &'a Curve, f64, f64)> {
     let on = match o.side {
         Side::A => &p.on[0],
         Side::B => &p.on[1],
@@ -7953,16 +8097,16 @@ fn sides_at<'a>(o: Of<'a>, p: &Point) -> Vec<(&'a Curve, f64, f64)> {
         for x in on {
             match *x {
                 On::Edge { edge, t } if edge == e.id() => {
-                    out.extend(ends.map(|end| (curve, t, end)));
+                    out.extend(ends.map(|end| (edge, curve, t, end)));
                 }
                 On::Vertex(v) => {
                     let [first, last] = e.ends();
                     let [lo, hi] = ends;
                     if v == first {
-                        out.push((curve, lo, hi));
+                        out.push((e.id(), curve, lo, hi));
                     }
                     if v == last {
-                        out.push((curve, hi, lo));
+                        out.push((e.id(), curve, hi, lo));
                     }
                 }
                 On::Edge { .. } | On::Face { .. } => {}

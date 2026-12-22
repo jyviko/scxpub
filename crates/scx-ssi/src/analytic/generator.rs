@@ -117,6 +117,7 @@ use core::f64::consts::FRAC_PI_2;
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_num::certified::gamma;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Closed;
@@ -795,19 +796,29 @@ pub(super) fn rest_spans(
 /// 2e-10, 1.2e-8 mm at one end).
 ///
 /// The step stays at its root: over the interval twice the step to either side of `s` (cut to
-/// `[0, 1]`) the slope keeps its sign, by its value at `s` and the most the second derivative is
-/// on `[0, 1]`, and the cubic changes sign between its ends, so it holds one root exactly; and
-/// neither root found beside `s`, `beside`, is in it. Else `s` stands as it was found.
-fn sharpened([a0, a1, a2, a3]: [f64; 4], s: f64, beside: impl IntoIterator<Item = f64>) -> f64 {
-    let at = |s: f64| a0 + s * (a1 + s * (a2 + s * a3));
-    let slope = a1 + s * (2.0 * a2 + s * 3.0 * a3);
-    let next = s - at(s) / slope;
+/// `[0, 1]`) the slope's enclosure holds no zero and the cubic's values at the two ends are
+/// enclosed on opposite sides of zero, so it holds one root exactly; and neither root found
+/// beside `s`, `beside`, is in it. The cubic is nearer zero by the enclosures too. In interval
+/// arithmetic throughout: next to a root the rounded values' signs are the rounding's, and a
+/// rounded zero is no root. Else `s` stands as it was found.
+fn sharpened(q: [f64; 4], s: f64, beside: impl IntoIterator<Item = f64>) -> f64 {
+    let [a0, a1, a2, a3] = q.map(Ivl::from);
+    let at = |s: f64| {
+        let s = Ivl::from(s);
+        a0 + s * (a1 + s * (a2 + s * a3))
+    };
+    let slope = |s: Ivl| a1 + s * (Ivl::from(2.0) * a2 + s * (Ivl::from(3.0) * a3));
+    let next = s - at(s).mid() / slope(Ivl::from(s)).mid();
+    if !(0.0..=1.0).contains(&next) {
+        return s;
+    }
     let h = 2.0 * (next - s).abs();
     let (lo, hi) = ((s - h).max(0.0), (s + h).min(1.0));
-    let one = slope.abs() > h * (2.0 * a2.abs() + 6.0 * a3.abs())
-        && at(lo) * at(hi) < 0.0
+    let (first, last) = (at(lo), at(hi));
+    let one = slope(Ivl::new(lo, hi)).mig() > 0.0
+        && ((first.hi < 0.0 && last.lo > 0.0) || (first.lo > 0.0 && last.hi < 0.0))
         && !beside.into_iter().any(|r| (lo..=hi).contains(&r));
-    if one && (0.0..=1.0).contains(&next) && at(next).abs() < at(s).abs() {
+    if one && at(next).mag() < at(s).mig() {
         next
     } else {
         s
@@ -1617,6 +1628,25 @@ mod tests {
                 assert!(at.y * u[0] > 0.0, "{turn:e}: {at:?}");
             }
         }
+    }
+
+    /// Next to its root a cubic's rounded values are the rounding's: here Horner's rule in doubles
+    /// gives `+1.7e-18` and `-8.7e-19` at the ends of the step's window and zero at its middle, where
+    /// the exact cubic is `+5.348e-18` and `+2.360e-18` and falls: no root there. The place stays.
+    #[test]
+    fn a_rounded_change_of_sign_is_no_root() {
+        let q = [
+            0.004_844_129_495_607_944,
+            0.220_006_574_231_638_16,
+            -0.959_558_629_334_595_5,
+            1.0,
+        ];
+        let s = 0.476_329_059_871_621_66;
+        assert_eq!(super::sharpened(q, s, []), s);
+        // From a place off the root by far more than the rounding the step is taken, and it is
+        // nearer the root, which the exact values put past `0.476_329_059_871_621_8`.
+        let off = super::sharpened(q, s - 1e-9, []);
+        assert!((off - s).abs() <= 1e-14, "{off}");
     }
 
     /// The Newton step stays at the root it starts from: two roots `1e-7` apart, each started from

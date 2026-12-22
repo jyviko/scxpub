@@ -278,6 +278,9 @@ pub(crate) struct Along<'a> {
     t: [f64; 2],
     /// Those places.
     run: [f64; 2],
+    /// The way it stands off the generator, square to it: its end farther off's. Both walls keep
+    /// within the slack of the plane through the generator along it, over the crescent.
+    off: Vec3,
 }
 
 impl<'a> Along<'a> {
@@ -295,17 +298,15 @@ impl<'a> Along<'a> {
             return None;
         };
         let run = t.map(|t| place_along(line, curve.point(t)).0);
+        let [p, q] = t.map(|t| across(line, curve.point(t)));
+        let off = if p.length() < q.length() { q } else { p };
         Some(Self {
             line,
             curve,
             t,
             run,
+            off: *off.normalized()?,
         })
-    }
-
-    /// Where it runs along the generator, in order.
-    pub(crate) const fn run(&self) -> [f64; 2] {
-        self.run
     }
 
     /// Its parameter at the place `at` along the generator, or at the end nearest that.
@@ -342,41 +343,66 @@ impl<'a> Along<'a> {
     }
 
     /// Its parameters over the stretch `run` of the generator.
-    pub(crate) fn over(&self, run: [f64; 2]) -> Option<Extent1d> {
+    fn over(&self, run: [f64; 2]) -> Option<Extent1d> {
         let [p, q] = run.map(|at| self.param(at));
         Extent1d::new(p.min(q), p.max(q)).filter(|t| t.length() > 0.0)
     }
 
-    /// How far off the generator it stands at the place `at` along it.
-    pub(crate) fn off(&self, at: f64) -> f64 {
-        place_along(self.line, self.curve.point(self.param(at))).1
+    /// Its parameters over what no one of the runs `held` holds ([`uncovered`]), in order. `None`
+    /// where a stretch is left that no parameters of the piece hold: then none of the piece is
+    /// shown to be held.
+    pub(crate) fn left(&self, held: &[[f64; 2]], reach: f64) -> Option<Vec<Extent1d>> {
+        uncovered(self.run, held, reach)
+            .into_iter()
+            .map(|run| self.over(run))
+            .collect()
     }
 
-    /// The stretch of the generator a side of a face spans across the crescent: the edge `side`,
-    /// from its parameter `from` towards `to`, up to where it stands as far off the generator as
-    /// this piece does. A side that leans on the generator ends the edge in contact at `from` and
-    /// this piece where it crosses it, and is itself the edge beside the piece between the two.
-    /// `None` for a side that does not cross the piece, that leaves the crescent on the way, or
-    /// that runs farther along the generator than `lean` times the crescent's width and
-    /// `reach`: that one is no side across it, and only its own contact can show it.
-    pub(crate) fn side(
+    /// Its point at the place `at` along the generator.
+    fn point(&self, at: f64) -> Point3 {
+        self.curve.point(self.param(at))
+    }
+
+    /// Whether `curve` over `t` is proved to run in the crescent this piece bounds: no farther off
+    /// the generator than its widest chord ([`within`]), within `reach` of the plane the walls
+    /// touch along, and on the piece's own side of the generator wherever the two run
+    /// beside each other. A distance off the generator alone does not tell the two sides apart.
+    /// Each is a half space or a ball about a line, so the hulls show it.
+    pub(crate) fn beside(&self, curve: &Curve, t: Extent1d, reach: f64) -> bool {
+        let square = self.line.d.cross(self.off);
+        let own_side = |curve: &Curve, t: Extent1d| {
+            hull(curve, t).is_some_and(|(ps, off)| {
+                ps.iter()
+                    .map(|&p| across(self.line, p))
+                    .all(|w| w.dot(self.off) >= off - reach && w.dot(square).abs() + off <= reach)
+            })
+        };
+        let [p, q] = [t.min(), t.max()].map(|t| place_along(self.line, curve.point(t)).0);
+        within(self.line, curve, t, reach)
+            && own_side(curve, t)
+            && self
+                .over([p.min(q), p.max(q)])
+                .is_none_or(|t| own_side(self.curve, t))
+    }
+
+    /// Where a side of a face, the edge `side` from its parameter `from` towards `to`, stands as
+    /// far off the generator as this piece does: the first such of the parameters a halving apart
+    /// towards `from`. And the piece's own point there, where that is no farther than `gap` from the
+    /// side's: the two cross. The distance off the generator alone does not show it. It is the same
+    /// on the other side of the generator, and past an end of the piece.
+    pub(crate) fn reached_by(
         &self,
         (side, from, to): (&Curve, f64, f64),
-        (lean, reach): (f64, f64),
-    ) -> Option<[f64; 2]> {
-        let (start, _) = place_along(self.line, side.point(from));
+        gap: f64,
+    ) -> Option<(f64, Option<Point3>)> {
         let past = |t: f64| {
             let (at, off) = place_along(self.line, side.point(t));
-            off >= self.off(at)
+            off >= place_along(self.line, self.point(at)).1
         };
-        if past(from) {
+        if past(from) || !past(to) {
             return None;
         }
-        // The first of the parameters a halving apart towards `from` that is not past it.
         let (mut a, mut b) = (from, to);
-        if !past(b) {
-            return None;
-        }
         for _ in 0..64 {
             let m = 0.5 * (a + b);
             if m == a || m == b {
@@ -388,12 +414,22 @@ impl<'a> Along<'a> {
                 a = m;
             }
         }
-        let (end, _) = place_along(self.line, side.point(a));
-        let t = Extent1d::new(from.min(a), from.max(a))?;
-        ((end - start).abs() <= lean * self.line.wide.mm() + reach
-            && within(self.line, side, t, reach))
-        .then_some([start.min(end), start.max(end)])
+        let p = side.point(a);
+        let own = self.point(place_along(self.line, p).0);
+        Some((a, (own.distance(p) <= gap).then_some(own)))
     }
+
+    /// The most a side across the crescent may run along the generator, `lean` for each unit
+    /// across it, and `reach`.
+    pub(crate) fn widest(&self, lean: f64, reach: f64) -> f64 {
+        lean * self.line.wide.mm() + reach
+    }
+}
+
+/// How `p` stands off `line`, square to it.
+fn across(line: &SharedGenerator, p: Point3) -> Vec3 {
+    let w = p - line.apex;
+    w - line.d * w.dot(line.d)
 }
 
 /// How far along the generator a side of either wall square to its axis, or to the generator, may
@@ -408,16 +444,18 @@ pub(crate) fn lean(walls: [&Surface; 2]) -> f64 {
         .fold(1.0, f64::max)
 }
 
-/// The stretches of `run` no one of `held` holds, in order: those longer than `reach`, one place
-/// else (PF6944).
-pub(crate) fn uncovered(run: [f64; 2], held: &[[f64; 2]], reach: f64) -> Vec<[f64; 2]> {
-    let mut held = held.to_vec();
-    held.sort_by(|p, q| p[0].total_cmp(&q[0]));
+/// The stretches of `run` no one of `held` holds, in order. One no longer than `reach` that a held
+/// stretch meets is one place with that stretch's end; one that meets none is left however short
+/// it is (PF6944).
+fn uncovered(run: [f64; 2], held: &[[f64; 2]], reach: f64) -> Vec<[f64; 2]> {
+    let mut sorted = held.to_vec();
+    sorted.sort_by(|p, q| p[0].total_cmp(&q[0]));
     let [mut at, end] = run;
     let mut out = Vec::new();
-    for [lo, hi] in held.into_iter().chain([[end, end]]) {
+    for [lo, hi] in sorted.into_iter().chain([[end, end]]) {
         let lo = lo.min(end);
-        if lo - at > reach {
+        let met = || held.iter().any(|&[p, q]| p <= lo && q >= at);
+        if lo - at > reach || (lo > at && !met()) {
             out.push([at, lo]);
         }
         at = at.max(hi);
@@ -515,7 +553,72 @@ pub(crate) fn along(
 
 #[cfg(test)]
 mod tests {
-    use super::uncovered;
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_ssi::analytic::SharedGenerator;
+
+    use super::{Along, uncovered};
+
+    /// The generator along z from the origin, the crescent beside it `1.5e-3` wide.
+    fn along_z() -> SharedGenerator {
+        SharedGenerator {
+            apex: Point3::ORIGIN,
+            d: Vec3::new(0.0, 0.0, 1.0),
+            wide: Length::from_mm(1.5e-3),
+            off: [0.0; 3],
+            turn: 0.0,
+        }
+    }
+
+    fn line(from: [f64; 3], d: [f64; 3]) -> Curve {
+        let d = Vec3::new(d[0], d[1], d[2]);
+        Curve::Line(Line::new(Point3::new(from[0], from[1], from[2]), d).unwrap())
+    }
+
+    fn over(lo: f64, hi: f64) -> Extent1d {
+        Extent1d::new(lo, hi).unwrap()
+    }
+
+    /// PF6944: a side across the crescent is taken to the piece's own point, not to one as far off
+    /// the generator on its other side; and only what runs on the piece's side is beside it.
+    #[test]
+    fn a_side_on_the_other_side_of_the_generator_is_not_beside_the_piece() {
+        let gen_z = along_z();
+        let section = line([1.4e-3, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        let piece = Along::new(&gen_z, &section, over(0.0, 5.0)).unwrap();
+        // Square to the generator at z 2 through (1e-3, 0): the piece is 4e-4 off along +x, the
+        // same distance from the generator 2.4e-3 off along -x.
+        let side = line([1e-3, 0.0, 2.0], [1.0, 0.0, 0.0]);
+        let (t, at) = piece.reached_by((&side, 0.0, 1.0), 1e-5).unwrap();
+        assert!((t - 4e-4).abs() <= 1e-12, "{t}");
+        assert!(at.unwrap().distance(Point3::new(1.4e-3, 0.0, 2.0)) <= 1e-12);
+        let (t, at) = piece.reached_by((&side, 0.0, -1.0), 1e-5).unwrap();
+        assert!((t + 2.4e-3).abs() <= 1e-12 && at.is_none(), "{t} {at:?}");
+        assert!(piece.beside(&side, over(0.0, 4e-4), 1e-5));
+        assert!(!piece.beside(&side, over(-2.4e-3, 0.0), 1e-5));
+        // An edge along the generator: on the piece's side, on the other, and off the walls' plane.
+        let edge = |x: f64, y: f64| line([x, y, 0.0], [0.0, 0.0, 1.0]);
+        assert!(piece.beside(&edge(1e-3, 0.0), over(1.0, 3.0), 1e-5));
+        assert!(!piece.beside(&edge(-1e-3, 0.0), over(1.0, 3.0), 1e-5));
+        assert!(!piece.beside(&edge(0.0, 1e-3), over(1.0, 3.0), 1e-5));
+    }
+
+    /// PF6944: a stretch no parameters hold is not dropped: the piece is not read as held. A line
+    /// whose parameters start at 1e12 are 1.2e-4 apart there.
+    #[test]
+    fn a_stretch_no_parameters_hold_is_not_lost() {
+        let gen_z = along_z();
+        let far = line([1e-3, 0.0, -1e12], [0.0, 0.0, 1.0]);
+        let piece = Along::new(&gen_z, &far, over(1e12, 1e12 + 1.0)).unwrap();
+        let gap = [0.500_01, 0.500_06];
+        let held = [[-1.0, gap[0]], [gap[1], 2.0]];
+        assert_eq!(uncovered([0.0, 1.0], &held, 1e-5), [gap]);
+        assert_eq!(piece.left(&held, 1e-5), None);
+        assert_eq!(piece.left(&[[-1.0, 2.0]], 1e-5), Some(Vec::new()));
+        assert_eq!(piece.left(&[], 1e-5).map(|v| v.len()), Some(1));
+    }
 
     /// PF6944: what no edge in contact runs beside is left, and all of it: with none, with
     /// a part held at either end or in the middle, and between two that do not meet.
@@ -536,5 +639,10 @@ mod tests {
         // Ends within the coincidence are one place, and no farther.
         assert!(left(&[[5e-6, 1.2], [1.200_005, 3.0 - 5e-6]]).is_empty());
         assert_eq!(left(&[[2e-5, 3.0]]), [[0.0, 2e-5]]);
+        // A run that short is left where no edge meets it, and one place with an edge that does.
+        let short = |held: &[[f64; 2]]| uncovered([0.0, 5e-6], held, 1e-5);
+        assert_eq!(short(&[]), [[0.0, 5e-6]]);
+        assert_eq!(short(&[[-2.0, -1.0], [1.0, 2.0]]), [[0.0, 5e-6]]);
+        assert!(short(&[[-1.0, 0.0]]).is_empty() && short(&[[5e-6, 1.0]]).is_empty());
     }
 }
