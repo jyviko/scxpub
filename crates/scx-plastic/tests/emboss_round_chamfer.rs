@@ -28,7 +28,6 @@
     clippy::panic
 )]
 
-use std::cell::Cell;
 use std::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
@@ -53,14 +52,9 @@ const HEIGHT: f64 = 2.0;
 /// The chamfered pocket's volume (module doc).
 const POCKET: f64 = 0.044_416_221_719_623;
 
-thread_local! {
-    /// The documents' resolution, in mm: the default unless a test sets it.
-    static RES: Cell<f64> = const { Cell::new(1e-5) };
-}
-
-fn doc() -> Document {
-    let at = Length::from_mm(RES.with(Cell::get));
-    Document::with_resolution(Resolution::new(at).unwrap())
+/// A document at the resolution `res`, in mm.
+fn doc(res: f64) -> Document {
+    Document::with_resolution(Resolution::new(Length::from_mm(res)).unwrap())
 }
 
 fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
@@ -72,8 +66,8 @@ fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
     .unwrap()
 }
 
-fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
-    let d = doc();
+fn with_cx<T>(res: f64, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let d = doc(res);
     let settings = Settings::default();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
@@ -110,12 +104,12 @@ fn claimed_off(out: &Brep, body: &Brep) -> f64 {
 }
 
 /// The cylinder with the pocket sunk into it, its outline split at `a` and the point across.
-fn pocket(a: [f64; 2]) -> Brep {
+fn pocket(a: [f64; 2], res: f64) -> Brep {
     let base = cylinder(
         &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         Length::from_mm(R),
         Length::from_mm(HEIGHT),
-        &doc(),
+        &doc(res),
     )
     .unwrap()
     .body;
@@ -125,14 +119,14 @@ fn pocket(a: [f64; 2]) -> Brep {
         Segment::arc(c, at(1.0), at(-1.0), Sense::Forward),
         Segment::arc(c, at(-1.0), at(1.0), Sense::Forward),
     ];
-    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let region = Region::new(segs, vec![], doc(res).resolution()).unwrap();
     let e = CylinderEmboss {
         regions: &[region],
         plane: frame([0.0, R, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]),
         at: None,
         depth: -DEPTH,
     };
-    with_cx(|cx| emboss_cylinder(&base, &e, cx))
+    with_cx(res, |cx| emboss_cylinder(&base, &e, cx))
         .unwrap()
         .body
         .body()
@@ -171,8 +165,7 @@ fn uses_the_wall_up(a: [f64; 2]) {
     // the mass's own accuracy, 1e-12 of the whole cylinder
     let mass = 1e-12 * PI * R * R * HEIGHT;
     let misses = [1e-5, 5e-6, 1e-6, 2e-7].map(|res| {
-        RES.with(|r| r.set(res));
-        let miss = (removed(a) - POCKET).abs();
+        let miss = (removed(a, res) - POCKET).abs();
         assert!(miss <= res * NETS + mass, "{a:?} to {res}: off {miss:e}");
         miss
     });
@@ -182,10 +175,10 @@ fn uses_the_wall_up(a: [f64; 2]) {
     );
 }
 
-/// The volume the chamfered pocket split at `a` takes at the documents' resolution, its faces
+/// The volume the chamfered pocket split at `a` takes at the resolution `res`, its faces
 /// and the Full check held.
-fn removed(a: [f64; 2]) -> f64 {
-    let pocket = pocket(a);
+fn removed(a: [f64; 2], res: f64) -> f64 {
+    let pocket = pocket(a, res);
     let edges = floor_edges(&pocket);
     assert_eq!(edges.len(), 2, "{a:?}");
     let ask = BlendAsk {
@@ -193,12 +186,12 @@ fn removed(a: [f64; 2]) -> f64 {
         size: Size::Chamfer(Chamfer::Equal(Length::from_mm(DEPTH))),
         section: Section::Chord,
     };
-    let body = with_cx(|cx| blend(&pocket, &[ask], cx))
+    let body = with_cx(res, |cx| blend(&pocket, &[ask], cx))
         .unwrap()
         .done
         .body
         .clone();
-    let found = with_cx(|cx| check(&body, cx, Scope::Full)).unwrap();
+    let found = with_cx(res, |cx| check(&body, cx, Scope::Full)).unwrap();
     assert!(found.list.is_empty(), "{a:?}: {:?}", found.list);
     assert_eq!(body.faces().len(), 6, "{a:?}");
     PI * R * R * HEIGHT - volume(&body)
@@ -226,21 +219,20 @@ fn a_round_pocket_chamfered_as_deep_as_it_is_loses_its_wall_at_every_resolution(
     let mut failed = Vec::new();
     for a in [[0.0, 1.0], [1.0, 0.0]] {
         for res in [1e-5, 5e-6, 2e-6, 1e-6] {
-            RES.with(|r| r.set(res));
-            let pocket = pocket(a);
+            let pocket = pocket(a, res);
             let ask = BlendAsk {
                 edges: floor_edges(&pocket),
                 size: Size::Chamfer(Chamfer::Equal(Length::from_mm(DEPTH))),
                 section: Section::Chord,
             };
-            let body = match with_cx(|cx| blend(&pocket, &[ask], cx)) {
+            let body = match with_cx(res, |cx| blend(&pocket, &[ask], cx)) {
                 Ok(b) => b.done.body.clone(),
                 Err(e) => {
                     failed.push(format!("{a:?} at {res:e}: {e:?}"));
                     continue;
                 }
             };
-            let found = with_cx(|cx| check(&body, cx, Scope::Full)).unwrap();
+            let found = with_cx(res, |cx| check(&body, cx, Scope::Full)).unwrap();
             let miss = whole - volume(&body) - POCKET;
             let fit = claimed_off(&body, &pocket) + 1e-12 * whole;
             let faces = body.faces().len();

@@ -345,7 +345,7 @@ fn a_rim_chamfer_of_version_23_that_lost_a_lead_is_refused() {
         // one bound at most: the spine parameter, and whether the lead holds above it
         let past = lead.on[0]
             .map(|t| (t, true))
-            .or(lead.on[1].map(|t| (t, false)));
+            .or_else(|| lead.on[1].map(|t| (t, false)));
         w.bool(past.is_some());
         if let Some((joint, after)) = past {
             w.f64(joint)?;
