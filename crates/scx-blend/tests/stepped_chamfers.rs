@@ -361,6 +361,114 @@ fn on_cove(body: &Brep, f: FaceId) -> bool {
     }
 }
 
+/// How far (mm) the held chamfer `d` of the slope's edge opens where that edge runs on from the
+/// cove's arc to the narrow block's flat front, at `CENTRE.y`: the most its normal turns there
+/// along the section, times the section's length. Apart from the kernel: in the plane square to
+/// the edge a little before the joint and a little after it, each foot `d` along its face
+/// (across the slope, flat or the arc of [`curved_part`]; down the front and round the cove),
+/// each foot's speed from either side, and the chamfer's normal the chord against the speeds
+/// between.
+fn opens_at_the_cove(curved: bool, d: f64) -> f64 {
+    let (cx, cy) = (CENTRE.x, CENTRE.y);
+    let h = 28.0_f64.sqrt() * std::f64::consts::FRAC_1_SQRT_2;
+    let (yc, zc) = (31.0 + h, 12.0 + h);
+    let arc = |y: f64| (36.0 - (y - yc) * (y - yc)).sqrt();
+    let edge = |y: f64| {
+        let (z, dz) = if curved {
+            (zc - arc(y), (y - yc) / arc(y))
+        } else {
+            (43.0 - y, -1.0)
+        };
+        let (x, dx) = if y >= cy {
+            (cx + 5.0, 0.0)
+        } else {
+            let w = (25.0 - (y - cy) * (y - cy)).sqrt();
+            (cx + w, (cy - y) / w)
+        };
+        let t = Vec3::new(dx, 1.0, dz);
+        (Point3::new(x, y, z), t * (1.0 / t.length()))
+    };
+    let slope = |q: Point3| {
+        if curved {
+            Vec3::new(0.0, q.y - yc, q.z - zc)
+        } else {
+            Vec3::new(0.0, 1.0, 1.0)
+        }
+    };
+    let cove = |q: Point3| Vec3::new(q.x - cx, q.y - cy, 0.0);
+    // along the face of normal `n` in the plane square to `t`, toward `to`
+    let along = |t: Vec3, n: Vec3, to: Vec3| {
+        let w = t.cross(n);
+        w * (w.dot(to).signum() / w.length())
+    };
+    let walk = |mut p: Point3, l: f64, w: &dyn Fn(Point3) -> Vec3| {
+        let h = l / 400.0;
+        for _ in 0..400 {
+            let a = w(p);
+            let b = w(p + a * (0.5 * h));
+            let c = w(p + b * (0.5 * h));
+            let e = w(p + c * h);
+            p += (a + b * 2.0 + c * 2.0 + e) * (h / 6.0);
+        }
+        p
+    };
+    let feet = |y: f64| {
+        let (p, t) = edge(y);
+        let (across, down) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, -1.0));
+        let first = walk(p, d, &|q| along(t, slope(q), across));
+        // straight down the flat front to the cove, then round it
+        let w = along(t, Vec3::new(1.0, 0.0, 0.0), down);
+        let flat = if y > cy { (y - cy) / -w.y } else { 0.0 };
+        let second = walk(p + w * flat, d - flat, &|q| along(t, cove(q), down));
+        [first, second]
+    };
+    let at = feet(cy);
+    let speeds = |h: f64| {
+        let (a, b) = (feet(cy + h), feet(cy + 2.0 * h));
+        [0, 1].map(|k| ((a[k] - at[k]) * 4.0 - (b[k] - at[k])) * (0.5 / h))
+    };
+    let (below, above) = (speeds(-1e-4), speeds(1e-4));
+    let c = at[1] - at[0];
+    let turn = (0..=16)
+        .map(|k| {
+            let v = f64::from(k) / 16.0;
+            let [m, n] = [below, above].map(|s| c.cross(s[0] * (1.0 - v) + s[1] * v));
+            m.cross(n).length() / (m.length() * n.length())
+        })
+        .fold(0.0, f64::max);
+    turn * c.length()
+}
+
+/// `whole`, the faces, edges and vertices of a body whose chamfer `d` of the slope's edge is
+/// one face, as they are under row `PF6113`: where the chamfer opens at the cove's end by more
+/// than the tolerance it is built to ([`opens_at_the_cove`]), it is two faces with an edge
+/// between them, so one face, three edges (that one, and each rail cut at it) and two vertices
+/// more. Row `PF7141` is to fit the chamfer smooth there while the turn is small.
+fn cut_at_the_cove(whole: [usize; 3], curved: bool, d: f64) -> [usize; 3] {
+    let most = Document::default().resolution().approx().mm();
+    let more = usize::from(opens_at_the_cove(curved, d) > most);
+    [whole[0] + more, whole[1] + 3 * more, whole[2] + 2 * more]
+}
+
+/// How far the chamfer opens at the cove's end grows with the cube of its size: under the
+/// tolerance (5e-6 mm) at 0.1, over it from 0.25 on, on the flat slope and on the curved one.
+/// The figures are the same calculation's in another program.
+#[test]
+fn the_slopes_chamfer_turns_at_the_coves_end() {
+    for (curved, d, want) in [
+        (false, 0.1, 2.512e-6),
+        (false, 0.25, 3.957e-5),
+        (false, 0.5, 3.209e-4),
+        (true, 0.25, 2.813e-5),
+        (true, 0.5, 2.300e-4),
+    ] {
+        let got = opens_at_the_cove(curved, d);
+        assert!((got - want).abs() <= 2e-3 * want, "{curved} {d}: {got:e}");
+    }
+    assert_eq!(cut_at_the_cove([16, 38, 24], false, 0.1), [16, 38, 24]);
+    assert_eq!(cut_at_the_cove([16, 38, 24], false, 0.25), [17, 41, 26]);
+}
+
 /// Row `PF937`: the slope's edge and the one above it alone end at the step, where the cove is
 /// split in two. The blend's rail on the cove runs on over the split to the free end, and the
 /// split is trimmed back to the rail. Volumes: for a round the
@@ -423,7 +531,13 @@ fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
                     out.edges().count(),
                     out.vertices().count(),
                 ];
-                assert_eq!(counts, [16, 38, 24], "{shown}");
+                let whole = [16, 38, 24];
+                let want = if is_round {
+                    whole
+                } else {
+                    cut_at_the_cove(whole, false, d)
+                };
+                assert_eq!(counts, want, "{shown}");
                 // the round within what its faces claim (the resolution times the area the
                 // blend made, as in the test below); the chamfer within what the kernel
                 // claims of its faces and edges
@@ -547,7 +661,12 @@ fn runs_past_its_whole_cylinder(d: f64, rounded: bool, truths: &[f64], at: &[[f6
         // shared by both pieces (row PF6113, t2 1221zzNF design A), each rail split at the
         // joint's section: one face, three edges (the rib, a piece of each rail) and two
         // vertices (the rib's ends) more than the round's (its link not held, one face)
-        let want = if rounded { [16, 38, 24] } else { [17, 41, 26] };
+        let whole = [16, 38, 24];
+        let want = if rounded {
+            whole
+        } else {
+            cut_at_the_cove(whole, false, d)
+        };
         assert_eq!(counts, want, "{shown}");
         // the placement: each given point (the identity's) is a vertex of the blend, within
         // the resolution's zone
@@ -717,7 +836,7 @@ fn chamfers_on_one_cove_whose_rails_reach_the_step_apart_meet_on_a_seam_and_a_cu
                 out.edges().count(),
                 out.vertices().count(),
             ];
-            assert_eq!(counts, [17, 41, 26], "{shown}");
+            assert_eq!(counts, cut_at_the_cove([17, 41, 26], false, d), "{shown}");
             // within what the kernel claims of the faces and edges the blend made
             let (v, off) = vol_within_claim(&out, &body, map.affine.apply(TURN));
             for truth in truths {
@@ -975,7 +1094,7 @@ fn a_chamfer_cut_by_a_curved_side_face_stays_on_that_face() {
                 out.edges().count(),
                 out.vertices().count(),
             ];
-            assert_eq!(counts, [18, 43, 27], "{shown}");
+            assert_eq!(counts, cut_at_the_cove([18, 43, 27], true, d), "{shown}");
             // the seam and the cut by the slope, both marched
             let marched = out
                 .edges()
@@ -1392,17 +1511,23 @@ fn the_up_and_cove_edges_by_one_are_the_meet_of_the_two_alone() {
 fn the_slope_and_up_edges_are_the_pins_blend() {
     let part = part();
     // the size, the pin's volume and the integral where there is one
-    let rows: [(Size, &[f64]); 4] = [
-        (round(0.5), &[33_231.618_128_714_4, 33_231.618_128_734_9]),
-        (round(1.0), &[33_230.798_149_784_99]),
-        (chamfer(0.5), &[33_231.198_897_75]),
-        (chamfer(1.0), &[33_229.101_572_09]),
+    let whole = [16, 38, 24];
+    let cut = |d| cut_at_the_cove(whole, false, d);
+    let rows: [(Size, [usize; 3], &[f64]); 4] = [
+        (
+            round(0.5),
+            whole,
+            &[33_231.618_128_714_4, 33_231.618_128_734_9],
+        ),
+        (round(1.0), whole, &[33_230.798_149_784_99]),
+        (chamfer(0.5), cut(0.5), &[33_231.198_897_75]),
+        (chamfer(1.0), cut(1.0), &[33_229.101_572_09]),
     ];
-    for (size, truths) in rows {
+    for (size, want, truths) in rows {
         let asks = set_ask(&part, &[SLOPE, UP], size.clone());
         let out = with_cx(|cx| blend(&part, &asks, cx)).unwrap().done.body;
         sound(&out);
-        assert_eq!(counts(&out), [16, 38, 24], "{size:?}");
+        assert_eq!(counts(&out), want, "{size:?}");
         let (v, off) = if matches!(size, Size::Radius(_)) {
             let zone = out.resolution().zone().mm();
             (vol(&out), zone * super::roll_on::new_area(&part, &out))

@@ -429,9 +429,8 @@ fn a_roll_on_piece_rolls_on_again_across_the_next_seam_to_the_closed_form() {
 /// again fill the wall's gaps end to end with the run's rails beside them. The pin builds it
 /// (chamfer 0.5 on the five wall edges, alpha 20, phi 60): 15 faces, 35 edges, 22 vertices,
 /// volume 545.563648 from 548.598494 at its fixed offsets. The faces on one pair of supports share one net and
-/// are one face (row PF2489). The first top's chamfer is a plane along all three of its
-/// links (`Blend::exact`, row PF2540): one exact plane face, the pin's 15 faces (the pin's
-/// face there is a B-spline). The body is Full-clean, and every point of a rail on
+/// are one face (row PF2489). The first top's chamfer is a plane along its straight link
+/// (`Blend::exact`, row PF2540) and a net along the round's two, so 16 faces here. The body is Full-clean, and every point of a rail on
 /// the wall or the profile is the closed form's ([`miss_at`]).
 #[test]
 fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
@@ -453,16 +452,20 @@ fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
         .done
         .body;
     let after = vol(&out);
-    // the pin's [15, 35, 22]: its one fillet geometry per smooth sequence split by support
-    // (row PF2489: scx's faces on one pair of supports share one net and merge across their
-    // Joins); the first top's group is one exact plane (row PF2540)
-    assert_eq!(counts(&out), [15, 35, 22]);
+    // the pin's [15, 35, 22] and one face more (its one fillet geometry per smooth sequence
+    // split by support; row PF2489: scx's faces on one pair of supports share one net and
+    // merge across their Joins). At the pin's fixed offsets the first top's chamfer is one plane
+    // along its straight edge and the round's two links that reach back onto it. Held from the
+    // edge (D59), only the straight link's is a plane, 0.5 down the wall: from the round's
+    // edge, which falls away, the foot on the wall ends 0.5797 down, so those links are a face of
+    // their own beside the plane
+    assert_eq!(counts(&out), [16, 38, 24]);
     let planes = |b: &Brep| {
         b.faces()
             .filter(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
             .count()
     };
-    // the first top's group one plane face, and the second top's last run its own exact plane
+    // the first top's straight link one plane face, and the second top's last run its own exact plane
     assert_eq!(
         planes(&out),
         planes(&body) + 2,
@@ -506,10 +509,10 @@ fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
             worst = [worst[0].max(m[0]), worst[1].max(m[1])];
         }
     }
-    // two rails a face of the 5 the blend makes, the merged faces' rails joined across the
+    // two rails a face of the 6 the blend makes, the merged faces' rails joined across the
     // removed Joins (on one curve with the faces' pcurves running on, where the loops are
     // not written again; the plane face's rails are one line each)
-    assert_eq!(rails, 10, "rails");
+    assert_eq!(rails, 12, "rails");
     assert!(worst[0] < 1e-6 && worst[1] < 1e-6, "{worst:?}");
 }
 
