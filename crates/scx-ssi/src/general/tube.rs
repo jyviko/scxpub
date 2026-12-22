@@ -103,8 +103,14 @@
 //! `sqrt(Q)` loses half the digits), and a span's chord leaves this ideal curve by at most
 //! `(r_k + |w''|) dt^2 / 8`, `|w''|` enclosed over the span in intervals (`jet_beside`). The
 //! true curve stands from the ideal one by at most `sqrt(|g| G)`, or `|g| G / (2 |w|)` off
-//! the node, for the gap as computed (the vertices) and for its bound against the
-//! surfaces' own: a few tenths of a micron here, which the node's reach adds too.
+//! the node: a few tenths of a micron here, which the node's reach adds too.
+//!
+//! **The vertices beside a node are the ideal curve's**, as the node is (PF6806). The true
+//! curve parts there into two that turn aside from the node, within that height of it. Vertices
+//! on the true curve and an end on the node were a branch of both: a step from one to the
+//! other within the bound, but over the last span's length (2e-7 over 2e-6 mm on a pipe of
+//! 80), so the branch came to its node 0.1 rad off its own direction, at a radius far below
+//! the curve's. A node is a gap read as none; so is the curve through it.
 //!
 //! **The gaps are read from the exact numbers** (PF5102, [`Gaps`]). `d` carries a rounding
 //! of the axes' offset, and `d + r_k` and `R + r` one each of their sum, together as large as
@@ -127,11 +133,11 @@
 //! 5e-12), so it is charged with the height to the node and to each span within `t*` of it
 //! ([`Pair::overrun`]).
 //!
-//! **How wide a gap is a node.** The span at the node leaves the section by its chord, the
-//! vertices' reach from the ideal curve and the section's, travel included, so a gap is a node
-//! where the two reaches are within three quarters of the bar ([`Pair::is_node`]): the share is
-//! a choice that leaves the chord a quarter, not a proof, and each span's own bound is what
-//! certifies it. A wider gap is walked as the crossing or the two curves it is.
+//! **How wide a gap is a node.** The span at the node leaves the section by its chord and the
+//! section's reach from the ideal curve, travel included, so a gap is a node where that reach
+//! and the height it holds are within three quarters of the bar ([`Pair::is_node`]): the share is
+//! a choice that leaves the chord a quarter or more, not a proof, and each span's own bound is
+//! what certifies it. A wider gap is walked as the crossing or the two curves it is.
 //!
 //! # The closed form, parallel axes
 //!
@@ -755,7 +761,7 @@ impl<'s> Pair<'s> {
     }
 
     /// Whether the extreme `top` is a node (module docs, "How wide a gap is a node"): its
-    /// level within `tol`, and the vertices' reach and the section's within three quarters of
+    /// level within `tol`, and the height and the section's reach within three quarters of
     /// the `bar`.
     fn is_node(&self, top: bool, tol: f64, bar: f64) -> bool {
         let [outer, inner] = self.gaps.over;
@@ -795,14 +801,17 @@ impl<'s> Pair<'s> {
 
     /// [`Pair::at`] beside a touched node (`top` as [`Pair::beside`]), from the factored
     /// form `Q = (g_t + 2 B sin^2(th / 2)) (g_b + 2 B cos^2(th / 2)) / D` (module docs,
-    /// "Beside a node"), whose root keeps its relative accuracy where `Q` falls to zero.
+    /// "Beside a node"), whose root keeps its relative accuracy where `Q` falls to zero, the
+    /// node's own gap read as none: the ideal curve's point, `fe` its error against that curve
+    /// ([`Pair::parted`] is that curve's from the section).
     fn at_beside(&self, t: f64, way: Way, rho: f64, top: bool) -> Pt {
         let eps = f64::EPSILON;
         let (big, small) = (self.big, self.small);
         let th = wrap(t - self.beta, TAU);
         let (sh, ch) = fmath::sin_cos(0.5 * th);
-        let ft = self.gaps.gap[0] + self.b2 * (2.0 * sh * sh);
-        let fb = self.gaps.gap[1] + self.b2 * (2.0 * ch * ch);
+        let [gt, gb] = self.gaps.gap;
+        let ft = if top { 0.0 } else { gt } + self.b2 * (2.0 * sh * sh);
+        let fb = if top { gb } else { 0.0 } + self.b2 * (2.0 * ch * ch);
         let dd = (big + small + rho) * (rho + big - small);
         let qq = ft * fb / dd;
         let w = way.sigma * qq.max(0.0).sqrt();
@@ -831,6 +840,28 @@ impl<'s> Pair<'s> {
             off: rho - big,
             fe,
         }
+    }
+
+    /// How far the gap at the touched node `top` parts the section from the ideal curve where
+    /// that is `j` (module docs, "Beside a node"); what it misses past the level is
+    /// [`Pair::missed_over`]'s.
+    fn parted(&self, j: &Beside, top: bool) -> f64 {
+        let (gap, err) = self.gap(top);
+        let e = up((gap.abs() + err) * j.g);
+        let height = up(e.sqrt());
+        if j.least > 0.0 {
+            height.min(up(e / (2.0 * j.least)))
+        } else {
+            height
+        }
+    }
+
+    /// [`Pair::parted`] at the vertex `a`: none where it is not beside a touched node.
+    fn parted_at(&self, a: &Pt) -> f64 {
+        self.beside(a.t).map_or(0.0, |top| {
+            self.jet_beside(Ivl::from(wrap(a.t - self.beta, TAU)), top)
+                .map_or(f64::INFINITY, |j| self.parted(&j, top))
+        })
     }
 
     /// Over the cylinder's angles `th` from `beta`, beside the node at `th = 0` (`top`) or
@@ -1421,34 +1452,28 @@ impl Walk for Ctx<'_> {
         }
         // Parallel axes within a quarter turn of a touched node: the ideal curve's signed
         // root is smooth through it (module docs, "Beside a node"), so the chord leaves it by
-        // at most `(r_k + |w''|) dt^2 / 8`; the vertices stand within their errors and the
-        // computed gap's reach of it, and the curve within the true gap's.
+        // at most `(r_k + |w''|) dt^2 / 8`; the vertices stand within their errors of it, and
+        // the section within the gap's reach.
         if let (Some(top), Some(_)) = (self.p.beside(a.t), self.p.beside(b.t))
             && self.p.beside(a.t) == self.p.beside(b.t)
             && let Some(j) = self.beside_span(a, b, top)
         {
             let dt = wrap(b.t - a.t, TAU).abs();
             let chord = 0.125 * (self.p.rk + j.w2) * dt * dt;
-            let (gap, gap_err) = self.p.gap(top);
-            let reach = |gap: f64| {
-                let e = gap * j.g;
-                if j.least > 0.0 {
-                    e.sqrt().min(e / (2.0 * j.least))
-                } else {
-                    e.sqrt()
-                }
-            };
-            let computed = reach(gap.abs());
-            let truth = reach(gap.abs() + gap_err);
-            let truth = truth.max(self.p.missed_over(a.t, b.t));
-            to = to.min(up(on[1] + chord + a.fe.max(b.fe) + computed + truth));
+            let truth = self.p.parted(&j, top).max(self.p.missed_over(a.t, b.t));
+            to = to.min(up(on[1] + chord + a.fe.max(b.fe) + truth));
         }
         // On one stretch `rho` is monotone, so where it stays on one side of `R` the height
         // is monotone too: the curve over the span lies between the ends' heights on the
         // cylinder, within their spread of the chord's helix (module docs).
         if self.p.form == Form::Parallel && a.off * b.off > 0.0 && a.w * b.w >= 0.0 {
+            // The section's own heights are the vertices' to their errors and, beside a node,
+            // what parts it from the ideal curve there.
             let missed = self.p.missed_over(a.t, b.t);
-            to = to.min(up(on[1] + (b.w - a.w).abs() + a.fe + b.fe + missed));
+            let least = up(on[1] + (b.w - a.w).abs() + a.fe + b.fe + missed);
+            if least < to {
+                to = to.min(up(least + self.p.parted_at(a) + self.p.parted_at(b)));
+            }
         }
         Bounds { on, to }
     }

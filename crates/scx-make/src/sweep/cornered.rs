@@ -30,18 +30,23 @@
 //!   `non_coplanar_arc_corner_trims_cleanly_along_corner_axis`). Past a half turn an arc
 //!   comes back round into its lead's strip, and the cutter is kept short of the arc's far
 //!   end where the arc sweeps every point the lead holds beyond it
-//!   ([`Section::short_of_far_end`], PF3571), and every mitre's cut is kept to the joint's
-//!   half of its own arc ([`Section::joint_half`]), so a mitre takes nothing of the run's
-//!   far side. A run going on through a corner past the one it is cut at keeps each mitre's
+//!   ([`Section::short_of_far_end`], PF3571), and every mitre's cut next to an
+//!   arc turning in the corner's own plane is kept to the joint's half of that arc
+//!   ([`Section::joint_half`]), so there a mitre takes nothing of the run's far side. A run going on through a corner past the one it is cut at keeps each mitre's
 //!   cut to its own piece's side of the plane halving that joint (`kept_to`, sweep-review-1
 //!   FIX 1): the box's face on one mitre plane reaches across the next mitre into the other
 //!   piece's sweep (the sector's arc ends' mitres past its apex); a piece split by where a
 //!   closed path starts (two lines, or two arcs of one circle, `one_piece`) is one piece
 //!   here. Where a corner's mitre line misses the circle the section's nearest point sweeps
-//!   about an arc of more than a half turn, the section reaches that arc's axis, a mitre
-//!   cut leans too far across that joint's plane to be kept to its side, or a mitre cut
-//!   would reach a third piece's sweep where that piece keeps it (on its side of its own
-//!   ends' planes, by more than the zone), the mitre does not say how far it cuts: that
+//!   about an arc of more than a half turn, the section reaches that arc's axis, or a mitre
+//!   cut would reach a third piece's sweep where that piece keeps it (on its side of its own
+//!   ends' planes, by more than the zone), the mitre does not say how far it cuts. The cutter
+//!   only rules such a piece out: whether it is reached is the section's own answer against
+//!   the mitre plane ([`sweep_crosses`], PF6845: a disc on a line and a bend, mitred at the
+//!   bend's far end about an axis along the line, reaches the line from a diameter of
+//!   `sqrt 2` bend radii, not from where the box's padding does), and a piece past the cut
+//!   corner at the run's other end is asked too, where the cutter cannot be kept to that
+//!   corner's plane (PF6806: a kink of 2.3e-5 rad between the line and the bend). Then that
 //!   corner keeps its leads' parts past the plane, the swept points and its outer wedge,
 //!   decided before any sweep and named by a `CornerNotMitred` warning
 //!   ([`Section::mitre_misses_inner_circle`], PF3722). The route is decided before any run
@@ -322,6 +327,103 @@ fn within_piece(
         round += (b - *a).length();
     }
     Ok((part.len() >= 3 && area.abs() / 2.0 > zone * round).then_some(part))
+}
+
+/// A piece of the path as swept ([`sweep_crosses`]): itself, the section at its start, and the
+/// normals of the planes its sweep ends on, at its start and its end (at a joint the plane
+/// halving it, at a free end the section's own).
+struct SweptPiece<'a> {
+    piece: Piece,
+    section: Section<'a>,
+    ends: [Vec3; 2],
+}
+
+/// Whether `p`'s sweep reaches past the plane through `at` with the unit normal `n` by more than
+/// the zone (PF6845): the section itself against the plane itself, no box. A sweep that only
+/// touches the plane does not (a disc on a line along the plane at `r sqrt 2` from it).
+///
+/// Along a line each section point goes furthest at one of its two ends, where the end's plane
+/// stops it: a linear function of the point, so its greatest value is the section's reach
+/// ([`Section::reach`]). Round an arc each point's height over the plane is a sinusoid of the
+/// turn, of amplitude no more than the section's greatest distance `far` from the axis, so over
+/// a turn of `w` it exceeds the larger of its two ends' by at most `far w^2 / 8`. The turn is
+/// halved until that bound is under the zone or a height is over it; a stretch whose bound can
+/// add no more than a thousandth of the zone counts as touching. An arc's straight way on
+/// to a corner's plane is taken as a line's end; what that plane takes off the arc's inner side
+/// is not taken off here, so there the answer may be `true` for a sweep just short of the plane.
+/// A helix, whose sweep no bound here holds, is taken to reach.
+fn sweep_crosses(p: &SweptPiece<'_>, at: Point3, n: Vec3) -> bool {
+    let sec = &p.section;
+    let zone = sec.zone;
+    // the section at `e`, going on along `d` to the plane of normal `k` through `e`: the
+    // direction whose reach is the height gained
+    let stopped = |d: Vec3, k: Vec3| {
+        let dk = d.dot(k);
+        (dk.abs() > 1e-6).then(|| n - k * (d.dot(n) / dk))
+    };
+    match p.piece {
+        Piece::Line { from, to } => {
+            let Some(d) = (to - from).normalized() else {
+                return true;
+            };
+            [(from, p.ends[0]), (to, p.ends[1])]
+                .into_iter()
+                .any(|(e, k)| {
+                    stopped(d.as_vec(), k)
+                        .is_none_or(|w| (e - at).dot(n) + sec.reach(from, w) > zone)
+                })
+        }
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } => {
+            let k = axis.as_vec();
+            let back = |v: Vec3, phi: f64| {
+                let (sin, cos) = fmath::sin_cos(phi);
+                v * cos - k.cross(v) * sin + k * (k.dot(v) * (1.0 - cos))
+            };
+            let height = |phi: f64| (centre - at).dot(n) + sec.reach(centre, back(n, phi));
+            // on past each end to its plane
+            let Some((t0, t1)) = p.piece.tangents() else {
+                return true;
+            };
+            let past = |e: Point3, t: UnitVec3, end: Vec3, phi: f64| {
+                stopped(t.as_vec(), end)
+                    .is_none_or(|w| (e - at).dot(n) + sec.reach(start, back(w, phi)) > zone)
+            };
+            if past(start, t0, p.ends[0], 0.0) || past(ends(&p.piece).1, t1, p.ends[1], angle) {
+                return true;
+            }
+            let Some(e1) = (start - centre).normalized() else {
+                return true;
+            };
+            let e2 = k.cross(e1.as_vec());
+            let wide = |e: Vec3| sec.reach(centre, e).max(sec.reach(centre, -e));
+            let far = fmath::hypot(wide(e1.as_vec()), wide(e2));
+            if !far.is_finite() || !angle.is_finite() {
+                return true;
+            }
+            let mut left = vec![(0.0, height(0.0), angle, height(angle))];
+            while let Some((a, fa, b, fb)) = left.pop() {
+                let top = fa.max(fb);
+                if top > zone {
+                    return true;
+                }
+                let over = far * (b - a) * (b - a) / 8.0;
+                if top + over <= zone || over <= 1e-3 * zone {
+                    continue;
+                }
+                let mid = f64::midpoint(a, b);
+                let fm = height(mid);
+                left.push((a, fa, mid, fm));
+                left.push((mid, fm, b, fb));
+            }
+            false
+        }
+        Piece::Helix { .. } => true,
+    }
 }
 
 /// How a piece of a run cut by its mitres ends on one side ([`behind_walls`]).
@@ -2588,6 +2690,26 @@ fn swept(
                 Piece::Helix { .. } => Vec::new(),
             })
         };
+    // a given piece as it is swept, for [`sweep_crosses`]
+    let round = path.is_closed(res);
+    let before = |i: usize| i.checked_sub(1).or_else(|| round.then(|| n - 1));
+    let after = |i: usize| (i + 1 < n).then_some(i + 1).or_else(|| round.then_some(0));
+    let swept_piece = |i: usize| -> Option<SweptPiece<'_>> {
+        let piece = pieces.get(i)?.0;
+        let st = stations.get(i)?;
+        let (t0, t1) = piece.tangents()?;
+        let (t0, t1) = (t0.as_vec(), t1.as_vec());
+        let tangents = |j: Option<usize>| pieces.get(j?)?.0.tangents();
+        let half = |a: Vec3, b: Vec3| (a + b).normalized().map(UnitVec3::as_vec);
+        Some(SweptPiece {
+            piece,
+            section: section((st.at, st.turn.apply(x), st.turn.apply(y))),
+            ends: [
+                tangents(before(i)).map_or(Some(t0), |t| half(t.1.as_vec(), t0))?,
+                tangents(after(i)).map_or(Some(t1), |t| half(t1, t.0.as_vec()))?,
+            ],
+        })
+    };
     // each run's route (its leads and given pieces), frame, whether it sweeps by sides, and its
     // cutters, for every run before any is swept: a run refused for its cutters
     // ([`bent::tight`]) costs no sweep
@@ -2699,10 +2821,78 @@ fn swept(
                     } else {
                         joint_bound(&p.given, own.1, false)
                     };
-                    if let Some(plane) = neighbour {
+                    // whether the cut `part` takes any of the given piece `i`'s sweep: the
+                    // cutter only rules a piece out, the section against the mitre plane
+                    // itself decides (PF6845: the box's padding is no part of the shape)
+                    let past = if exit { m.frame()?.0 } else { -m.frame()?.0 };
+                    let crosses =
+                        |i: usize| swept_piece(i).is_none_or(|q| sweep_crosses(&q, m.at, past));
+                    let reached = |i: usize, part: &[Point2]| -> Result<bool, MakeError> {
+                        let Some((q, _)) = pieces.get(i) else {
+                            return Ok(false);
+                        };
+                        let cut = prism(&c.frame, part, c.height);
+                        // a line's band is square to it: across the corner's axis, or, where the line
+                        // runs along that axis, across the mitre plane
+                        let axis = c.frame.z().as_vec();
+                        let across = match *q {
+                            Piece::Line { from, to } => {
+                                let t = (to - from)
+                                    .normalized()
+                                    .map_or(Vec3::ZERO, UnitVec3::as_vec);
+                                let square = |v: Vec3| v - t * t.dot(v);
+                                let (u, n) = (square(axis), square(past));
+                                let most = if u.length() >= n.length() { u } else { n };
+                                most.normalized().map_or(axis, UnitVec3::as_vec)
+                            }
+                            _ => axis,
+                        };
+                        let hulls = sweep_hulls(i, q, across, by_sides)?;
+                        Ok(hulls
+                            .into_iter()
+                            .any(|h| !prisms_apart(cut.clone(), h, -zone))
+                            && crosses(i))
+                    };
+                    // the piece the run's own piece meets at its other end, in this run or past
+                    // the cut corner there (PF6806: a kink of 2.3e-5 rad where a line meets a
+                    // bend cuts the path, and hides no piece from this mitre)
+                    let (own_end, side) = if exit { (own.0, 0) } else { (own.1, 1) };
+                    let [first, last] = piece_bounds(&p.given, own_end, p.entry, p.exit);
+                    if let Some(plane) = if exit { first } else { last } {
                         match kept_to(&whole, &c, &m, exit, plane, zone)? {
-                            Some(kept) => whole = kept,
-                            None => undefined = true,
+                            // past a cut corner the run ends on that corner's mitre already
+                            Some(kept) if neighbour.is_some() => whole = kept,
+                            Some(_) => {}
+                            // the cutter cannot follow that plane: whole, unless it takes some
+                            // of what lies past it, a split piece counted whole
+                            None => {
+                                let step = |i: usize| if side == 0 { before(i) } else { after(i) };
+                                let own_at = |k: usize| p.run.pieces.get(k).copied();
+                                let mut at = own_at(own_end).and_then(step);
+                                for _ in 0..n {
+                                    let Some(i) = at else { break };
+                                    if (own.0..=own.1).any(|k| own_at(k) == Some(i)) {
+                                        break;
+                                    }
+                                    let helix =
+                                        matches!(pieces.get(i), Some((Piece::Helix { .. }, _)));
+                                    if helix || reached(i, &whole)? {
+                                        undefined = true;
+                                        break;
+                                    }
+                                    let on = step(i);
+                                    let (a, b) = if side == 0 {
+                                        (on, Some(i))
+                                    } else {
+                                        (Some(i), on)
+                                    };
+                                    let piece = |j: Option<usize>| pieces.get(j?).map(|q| q.0);
+                                    at = match (piece(a), piece(b)) {
+                                        (Some(a), Some(b)) if one_piece(&a, &b, zone) => on,
+                                        _ => None,
+                                    };
+                                }
+                            }
                         }
                     }
                     // and it may meet no other piece's sweep of the run where that piece
@@ -2729,12 +2919,7 @@ fn swept(
                             else {
                                 continue;
                             };
-                            let cut = prism(&c.frame, &part, c.height);
-                            let i = p.run.pieces.get(k).copied().unwrap_or(s);
-                            if sweep_hulls(i, other, c.frame.z().as_vec(), by_sides)?
-                                .into_iter()
-                                .any(|h| !prisms_apart(cut.clone(), h, -zone))
-                            {
+                            if reached(p.run.pieces.get(k).copied().unwrap_or(s), &part)? {
                                 undefined = true;
                                 break;
                             }

@@ -7064,3 +7064,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF7282): 9812.236741061 on the analytic body under Sample, and right on the NURBS form; under Prove the analytic body is refused by name.
 - Evidence: `crates/scx-blend/tests/torus_hole_corner.rs`.
 - Row: none (scx right). Seen: pin 0711cd35e3.
+
+### `mitre-box-gouges-the-line-before-the-bend`
+
+**solidcore's mitre at a sharp corner after a bend cuts into the straight pipe before the bend, and stops where its cutter's box happens to end.**
+- Input: a disc of diameter 80 swept from the origin to (100, 0, 0), round the arc through (135.355, 0, 14.645) to (150, 0, 50), to (150, 80, 50) and round the arc through (150, 95.355, 64.645) to (150, 130, 100) (SolidCraft's `sweep_pipe_3d_corner_after_arc_builds_at_every_diameter`, #30355, case 2).
+- Truth: the corner's mitre plane `y + z = 50` cuts the straight pipe along its whole length, so the mitre does not say where it stops; every swept point is kept (PF3722's rule of 12-13): 1,654,498, integrated on a grid without a kernel, to about 2. (90, 26, 27) in the line's pipe and (110, 26, 27) in the bend's are both swept.
+- solidcore (pin 54472e42f5): 1,647,739.854, 14 faces, a flat gouge in the line's pipe that ends at x = 73.34, where the box's padding does; neither point is in the body. No warning. With exact arcs 1,687,057.371 of 1,693,818.6.
+- scx (PF6806): every swept point, the corner named (`CornerNotMitred`). Below `d` = 70.71, where the plane misses the line, both mitre and agree.
+- Evidence: scx-make `tests/mitre_reach.rs`, `tests/sc_b16_loft.rs`.
+- Row: PF6806 (scx's own ledge, fixed). Seen: pin 54472e42f5.

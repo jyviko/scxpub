@@ -151274,7 +151274,6 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
 
 
 
-
 ## PF7133 as built (12-23, area-lab-chamfer-runon-1): a chamfer goes on down past its edge's foot as a round does
 
 - The part is PF6353's: a 20 mm cube, its top front edge rounded 9, a 10 x 10 column at the front corner from z 10 to 30, the
@@ -152108,3 +152107,89 @@ A pipe's corner is refused no more where its end circle touches the next bend be
 - **Counted**, the loops of the case lab's plane faces against their body's other planes, two counts that are not one: 4757 questions on 124 bodies,
   0 `Undecided`; and, apart from it, 704 questions on all 11 points of `wedge_dimple_notch/curves_round`, which had two before, 0 `Undecided`. The difftest corpus and users' sketches were not counted.
 - Tests: `crates/scx-surface/tests/path_plane.rs`, `path_plane/law/tests.rs`.
+
+## PF6854 measured (12-22): nothing built
+
+Two answers of `general::tube` were suspected of claiming less than they miss. Measured on main:
+
+- **Nodes of a square pair of slightly unequal radii: no fault shown.** 68 branches with a claim (offsets 97.5, 50 and 0 in 100, radii
+  1e-12 and 1e-13 apart): none claims less than the true reach, the least 3.5 times it.
+- **A touch that is a loop: real and narrow.** A cylinder in the torus's hole, or wholly outside it, that passes the equator beside
+  it by up to about `bar^2 / 32 r` is answered as one touch, where the common points are a loop up to 4.4e-4 wide (a post of
+  11.01 - 2e-12 about a torus of 10 and 1, a hundredth off its axis, at 2e-5). `Touch` states no bound, but its doc says a loop no
+  larger than the coincidence. The pin answers the same posts with one or two touching points. The overlap is about 1e-11 deep, by the
+  geometry; no body was run.
+
+## PF5102 case 2 as built (12-22): a bend's tube and the next line's, nodes at every radius
+
+SolidCraft's pipe round a corner (`sweep_pipe_3d_corner_after_arc_builds_at_every_diameter`, #30355, case 2) was refused at 6
+of its 15 diameters (56 to 64 and 80), `SsiPair` with `Unresolved`, between the first bend's torus and the next line's cylinder.
+
+- **The geometry.** Two tubes of one radius `r` whose centre lines meet at `C` both touch the sphere of radius `r` about `C`,
+  so they touch each other at `C +- r n`, `n` the lines' common normal: two nodes, where two curves cross at a wide angle. The
+  points' rounding to 1e-3 turns `n` by 2.3e-5 rad; it does not part the tubes. Their axes are parallel (the bend's axis and
+  the next line), so the pair is `general::tube`'s closed form (80 BL15s).
+- **Why the size decided it.** The arc through the points makes the axes stand 1.8e-14 further apart than the bend's radius.
+  The closed form took a level as touched within `bar^2 / 32 r` (2.79e-14 at `r` = 28), and read the gap as
+  `(d + r) - (R + r)` in doubles, 1.42e-14 or 2.84e-14 by how `r` rounds. 54 (allowed 2.89e-14) and 56.1 (read as 1.42e-14)
+  passed, 55 to 64 and 80 did not and went to the general method, whose field is all rounding for 4e-5 about the node.
+- **The fix.** `d` less each sum of the radii is one quotient of exact numbers (`tube::Gaps`), as PF2817 reads the touching form, so a
+  gap keeps its relative accuracy whatever the radii. A gap is a node where the section's reach from the node, twice, fits three
+  quarters of the bar (`Pair::is_node`): a choice that leaves the span's chord a quarter, not a proof; each span's own bound is what
+  certifies it.
+- **Past the level** (t2 1222fL). Where the cylinder passes the torus's level by `g`, no angle within the overrun holds a common
+  point, so the section parts from the ideal curve by the travel round the cylinder, `sqrt(r_k (h^2 - L^2) / d)`, not by the gap's
+  height: 3.5e-4 for a post of 10.99 a hundredth off the axis and `g` = 5e-12, where 1.2e-5 was claimed. It is charged to the node
+  and to each span beside it (`Pair::overrun`).
+  An older touch misses the same travel: PF6854.
+- **One curve through the node.** The node is the gap read as none, but the vertices beside it were the true curve's, which turns
+  aside there by up to `sqrt(|g| G)` (0.6e-6 at 80). A branch went from the one to the other over its last span, 2e-6 long at 80 with
+  only the first bend rounded: it came to its node 0.1 rad off its direction, at a radius the full check refuses (`CurveShape`, edge
+  35 at 155.748). The vertices are the ideal curve's now, and what parts that from the section is charged to each span once
+  (`Pair::parted`). The walk leaves no short span over at a stretch's end (`closed_walk`): the last there is 8e-3 long.
+- **Checked against the pin** (54472e42f5): it builds all fifteen sizes; scx's volumes agree with its to 5e-11 of them at every
+  size but 80, which is PF6806's (below).
+- **Left.** (1) Where the nodes' reach is past that share and the two branches are still nearer than the resolution, the
+  general method is asked, as before: the same pair at diameter 98 (a hole of 2 mm in the torus), turned in space so that
+  its rounded axes stand 3.9e-14 off, is refused. (2) The pair's NURBS twins (either side or both) are refused at every size by
+  the general method; those of an exact quarter bend are traced. (3) Diameter 55.9, not one of SolidCraft's, is refused by
+  another cause: `Nurbs AfterFoot`, a piece of the first operand's edge at the second's. (4) The full check does not decide
+  the tangent corners, and at 80 two more pairs.
+- Tests: `scx-ssi` `tube.rs` `a_bend_s_tube_meets_the_next_line_s_in_two_nodes_at_every_radius` (the pair by value, 20
+  diameters up to 90, still and turned in space, either order); `scx-make` `sc_b16_loft.rs`
+  `a_pipe_round_a_corner_of_rounded_points_builds` (58: the volume, the undecided entries by reason and by face) and
+  `..._builds_at_every_diameter` (all fifteen; slow, ignored). The travel: `scx-ssi` `tube.rs`
+  `a_post_past_the_equator_claims_no_curve_where_there_is_none`.
+- sampled: none. retries: none. slow-downs: a torus and a cylinder on parallel axes pay three exact quotients; the whole sweep at 40 of this
+  path, which built before, 10.94 to 10.96 G instructions (costs below).
+
+## PF6806 and PF6845 as built (12-22): a mitre reaches a third piece by the section, not by the cutter's box
+
+A disc swept along a line, round a bend of radius 50, past a sharp corner about an axis along that line, and on. The corner's mitre
+plane runs along the line, `50 / sqrt 2` from it, so it reaches the line's pipe from `d` = 70.71.
+
+- **PF6845.** With exact arcs scx stopped mitring between 60 and 62: `kept_to` asked whether the cutter's padded box reaches past the
+  joint of line and bend. Now the box only rules a piece out; where it reaches one, `sweep_crosses` asks the section itself against
+  the plane itself: along a line the section's reach at its two ends, exact; round an arc a bound of the second order in the turn,
+  halved until it decides within a thousandth of the zone. A sweep that touches the plane or passes it by no more than the zone
+  does not cross: at `50 sqrt 2` the mitre stays.
+- **PF6806.** Through points rounded to 1e-3 the line meets the bend at 2.3e-5 rad, a corner by the frames' rule (1e-8), so the bend is
+  a run of its own and nobody asked about the line: at 80 the bend was cut back to a ledge of 117 mm2 where the line ends, with no
+  warning (1,650,865). The run now asks the piece past the cut corner at its other end too, a split piece counted whole, where the
+  cutter cannot be kept to that corner's plane. The corner then keeps every swept point under `CornerNotMitred`, as PF3722 rules.
+- **Numbers** (integrals made without the kernel; `d`, exact, first bend rounded): 62 1,016,939.272, 1,016,937.823; 70 1,295,630.699,
+  1,295,628.949; `50 sqrt 2` 1,321,977.315, 1,321,975.560; all swept points: 71 1,334,283.7, 1,334,281.8; 80 1,693,818.6, 1,693,816.2. SolidCraft's own points
+  at 80: 1,654,498.
+- **The jump.** Where the mitre stops the volume steps up by about 1,500 (0.11 %), the bend's and corner's swept points past the plane that the mitre took.
+  A smooth passage would need another end shape there; Brett's to choose if it is wanted.
+- **The pin** gouges the line up to where its cutter's box ends, 27 mm before the bend (docs/12
+  `mitre-box-gouges-the-line-before-the-bend`).
+- Tests: `scx-make` `mitre_reach.rs` (60 to 70 mitred, `50 sqrt 2`, 71 and 80 unmitred with the corner's number and two points of the
+  sweep, reversed, the line in two), `sc_b16_loft.rs` `a_pipe_round_a_square_corner_between_arcs_...` against the integrals at every size.
+- sampled: none. retries: none. slow-downs: the section's test runs only where the box reaches a piece.
+- **Cost**, one sweep, G instructions on one core, main 772d6177dd / with PF7004, PF5102 and this / solidcore (pin 6fc7c8262c). SolidCraft's path: `d` 40
+  10.94 / 10.96 / 12.98; 62 refused after 18.03 / 11.47 / 13.89; 80 refused after 31.02 / 14.70 / 13.56. Exact arcs: 62 6.46 (not mitred) /
+  2.26 (mitred) / 6.30; 80 7.91 / 7.95 / 5.79. solidcore's two bodies at 80 are the gouged ones.
+- **Not from this, seen on the way**: `scx_tess::tessellate` refuses some of these bodies at some chords. SolidCraft's path at 40, 56, 62, 70 and 80, a plane
+  face at the mitre or at the corner's end, `Defect(Crossing)` at one to three of seven chords from 0.5 to 0.005; at 40 main's body is refused at chord 0.05 alike.
+  Exact arcs at 80, the last bend's torus, `Defect(Refinement)` at 0.02 and finer (not run on main).

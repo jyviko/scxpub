@@ -24,7 +24,7 @@ use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_ssi::general::{CurveBound, End, Ends, NodeKind, Traced};
+use scx_ssi::general::{Branch, CurveBound, End, Ends, NodeKind, Traced};
 use scx_ssi::{Answer, intersect};
 
 const TOL: f64 = 1e-6;
@@ -309,6 +309,37 @@ fn bend_and_line([cx, cz, big]: [f64; 3], r: f64, place: impl Fn(Vec3) -> Vec3) 
     ]
 }
 
+/// The most any leg of `b`'s control polygon within 0.01 of a node it ends at turns from the
+/// first of them: the curves there turn by less than their curvature, under `2 / r`, over that
+/// length, 1e-3 rad for a radius of 20 and more (PF6806: 0.1 and more in the last 2e-6).
+fn turn_beside_its_nodes(b: &Branch) -> f64 {
+    let Ends::Open { start, end } = b.ends else {
+        return 0.0;
+    };
+    let mut pts: Vec<Point3> = b
+        .curve
+        .points()
+        .iter()
+        .map(|q| p(q[0], q[1], q[2]))
+        .collect();
+    let mut most = 0.0_f64;
+    for e in [start, end] {
+        if let (End::Node(_), Some(&n)) = (e, pts.first()) {
+            let legs: Vec<Vec3> = pts
+                .windows(2)
+                .take_while(|w| (w[1] - n).length() <= 0.01)
+                .map(|w| w[1] - w[0])
+                .collect();
+            for w in &legs {
+                let cross = w.cross(legs[0]).length() / (w.length() * legs[0].length());
+                most = most.max(cross);
+            }
+        }
+        pts.reverse();
+    }
+    most
+}
+
 /// Two tubes of one radius whose centre lines meet touch at the two points `r` from there
 /// along the lines' common normal, whatever the radius: SolidCraft's fifteen pipe sizes and
 /// others about where a node was lost to the rounding of `d + r` (55 to 64 and 80 refused,
@@ -376,6 +407,10 @@ fn a_bend_s_tube_meets_the_next_line_s_in_two_nodes_at_every_radius() {
                     if n.kind == NodeKind::Crossing {
                         assert_eq!(*ends, 4, "{what}: {n:?}");
                     }
+                }
+                for b in &t.branches {
+                    let turn = turn_beside_its_nodes(b);
+                    assert!(turn <= 1e-3, "{what}: {turn} rad beside a node");
                 }
                 let axis = place(v(0.0, 1.0, 0.0));
                 let from = |x: f64, z: f64| Point3::ORIGIN + place(v(x, 0.0, z));
