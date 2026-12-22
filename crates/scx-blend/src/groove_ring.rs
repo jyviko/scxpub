@@ -70,6 +70,8 @@ use crate::groove_net::{Flat, OnRim, OnRing, RimNet, Rolling};
 use crate::groove_rim::Groove;
 use crate::{BlendAsk, InsertError, Plan, RollWhy, TraceError};
 
+mod used_up;
+
 /// The surfaces' normals read from above in both directions.
 const ABOVE: [scx_nurbs::Approach; 2] = [scx_nurbs::Approach::Above, scx_nurbs::Approach::Above];
 
@@ -555,7 +557,36 @@ fn write_chains(
             return Err(concave(&bad));
         }
         let (limit, corner) = groove.limit(body, &flats, tol).ok_or_else(|| bad.clone())?;
-        let named = limit - crate::plan::FIT_MARGIN * tol;
+        let mut named = limit - crate::plan::FIT_MARGIN * tol;
+        // near the corners and past them: where the strip of wall left at every one is within a
+        // point's width the round ends on the rim or past it; else some wall stands
+        let mut used_up = None;
+        if r > named && past != PastWall::RimGivesWay {
+            let mut w = Work {
+                draft: &mut draft,
+                tol,
+                one,
+                budget,
+                cx,
+                bad: &bad,
+            };
+            if let Some(rim) = w.rim(body, &groove, &flats, &edges)? {
+                let widest = used_up::widest(&groove);
+                let m = middle(body, first).and_then(|p| Meridian::of(&groove, r, p));
+                match w.wall_left(&groove, &rim, m.as_ref())? {
+                    used_up::Left::None => {
+                        let mut most = widest;
+                        if past == PastWall::Keep {
+                            most = w.kept_to(&groove, &rim)?.unwrap_or(f64::INFINITY);
+                        }
+                        named = most - crate::plan::FIT_MARGIN * tol;
+                        used_up = Some(rim);
+                    }
+                    used_up::Left::All => named = r,
+                    used_up::Left::Some => {}
+                }
+            }
+        }
         if r > named {
             let site = crate::insert::FitSite {
                 face: groove.face,
@@ -600,7 +631,13 @@ fn write_chains(
         }
         // where the contacts only meet, nothing is rolled on: the round is whole, and the wall
         // in one face between each two of the points ([`Work::clip`])
-        let faces = if past == PastWall::RimGivesWay && rounded {
+        let faces = if let Some(rim) = &used_up {
+            if past == PastWall::Keep {
+                w.keep_all(body, &groove, rim, &edges, r)?
+            } else {
+                vec![(w.past_all(body, &groove, rim, &edges, r)?, None)]
+            }
+        } else if past == PastWall::RimGivesWay && rounded {
             w.merge(body, &groove, &flats, &edges, r)?
         } else if rounded || (past == PastWall::Keep && reached(false)) {
             w.keep(body, &groove, &flats, &edges, r)?
@@ -698,14 +735,17 @@ impl Work<'_, '_, '_> {
             g,
             first,
         )?;
-        let id = self.ring(g, &m, x, r, [&wall, &ball], &creases, &sides_from, first)?;
+        let a = wall.arcs.first().ok_or_else(bad)?;
+        let sides = self.sides(&torus, &sides_from, a, first)?;
+        let own = (m.wall, sides);
+        let id = self.ring(g, &m, x, r, [&wall, &ball], &creases, own, first)?;
         self.clear(edges.iter().chain(&wall.dropped).chain(&ball.dropped))?;
         Ok(id)
     }
 
     /// The round's face, one band of its torus all the way round the axis, its seam at the
     /// frame's `x`: the wall's circle where the wall stands and `creases` between, and the
-    /// sphere's circle.
+    /// sphere's circle. `top` is the seam's end off the sphere, `sides` the face's.
     #[allow(clippy::too_many_arguments)]
     fn ring(
         &mut self,
@@ -715,7 +755,7 @@ impl Work<'_, '_, '_> {
         r: f64,
         [wall, ball]: [&Clipped; 2],
         creases: &[(Arc1, EdgeUse)],
-        sides_from: &FaceRecord,
+        (top, sides): ([f64; 2], [ShellId; 2]),
         first: EdgeId,
     ) -> Result<FaceId, InsertError> {
         let refused = self.bad;
@@ -723,7 +763,7 @@ impl Work<'_, '_, '_> {
         let c = m.centre;
         let base = Frame::new(g.centre, g.axis, x).ok_or_else(bad)?;
         let torus = Surface::Torus(m.torus(g, x, r).ok_or_else(bad)?);
-        let [v_wall, v_ball] = [m.wall, m.ball].map(|p| m.tube(p));
+        let [v_wall, v_ball] = [top, m.ball].map(|p| m.tube(p));
         let vs = Extent1d::new(v_wall.min(v_ball), v_wall.max(v_ball)).ok_or_else(bad)?;
         // the round's loop: the wall's circle and the creases counterclockwise, the seam, the
         // sphere's circle back, the seam back
@@ -787,8 +827,6 @@ impl Work<'_, '_, '_> {
             return Err(bad());
         }
         crate::insert::turn_outer(&mut uses, &torus, g.face)?;
-        let a = wall.arcs.first().ok_or_else(bad)?;
-        let sides = self.sides(&torus, sides_from, a, first)?;
         let id = self
             .draft
             .add_face(FaceRecord::new(torus, sides, vec![LoopRecord::new(uses)]))?;
@@ -1108,7 +1146,10 @@ impl Work<'_, '_, '_> {
             };
             faces.push((id, Some(On::Ring(Box::new(at)))));
         }
-        let id = self.ring(g, &m, x, r, [&wall, &ball], &creases, &wall_from, first)?;
+        let a = wall.arcs.first().ok_or_else(bad)?;
+        let sides = self.sides(&torus, &wall_from, a, first)?;
+        let own = (m.wall, sides);
+        let id = self.ring(g, &m, x, r, [&wall, &ball], &creases, own, first)?;
         faces.insert(0, (id, None));
         let old = edges.iter().chain(&wall.dropped).chain(&ball.dropped);
         self.clear(old.chain(&gone))?;
@@ -1776,6 +1817,10 @@ impl Work<'_, '_, '_> {
         let mut arcs = Vec::new();
         for k in knots.windows(2) {
             let &[(a, va), (b, vb)] = k else { continue };
+            // the vertex two rails share, marked by both
+            if va == vb && (b - a) * at.radius <= self.one {
+                continue;
+            }
             let m = 0.5 * (a + b);
             let past = rails.iter().any(|r| r.holds(m))
                 || off.iter().any(|&[c, p, q]| {
@@ -2236,10 +2281,12 @@ impl Work<'_, '_, '_> {
             let reach = 8.0 * res.zone().mm() + stated.bound.mm();
             let fits =
                 |x: Point3, y: Point3| (x - s).length() <= reach && (y - e).length() <= reach;
-            let forward = if fits(p, q) {
-                true
+            let (over, forward) = if fits(p, q) {
+                (over, true)
             } else if fits(q, p) {
-                false
+                (over, false)
+            } else if let Some(part) = self.part(&curve, over, [p, q], reach)? {
+                part
             } else {
                 continue;
             };
@@ -2348,6 +2395,42 @@ fn leaves_sharp(g: &Groove, surface: &Surface, u: &EdgeUse, start: bool) -> Opti
     Some(wall.cross(n).length() > crate::touching_faces::TANGENT)
 }
 
+impl Work<'_, '_, '_> {
+    /// The part of `curve` between the points `ends`, each within `reach` of it, and whether it
+    /// runs from the first to the second; `None` where one is not on it.
+    fn part(
+        &mut self,
+        curve: &Curve,
+        over: Extent1d,
+        ends: [Point3; 2],
+        reach: f64,
+    ) -> Result<Option<(Extent1d, bool)>, InsertError> {
+        let mut at = [0.0; 2];
+        for (t, p) in at.iter_mut().zip(ends) {
+            let near = |t: f64| (curve.point(t) - p).length() <= reach;
+            if let Some(end) = [over.min(), over.max()].into_iter().find(|t| near(*t)) {
+                *t = end;
+                continue;
+            }
+            let found = curve
+                .invert_within(p, Some(&over), self.budget, self.cx.stop)
+                .map_err(|e| match e {
+                    CurveError::Exhausted(x) => InsertError::Exhausted(x),
+                    CurveError::Stopped => InsertError::Stopped,
+                    _ => self.bad.clone(),
+                })?;
+            match found {
+                scx_curve::Inversion::Inside(f) if near(f.at) => *t = f.at,
+                _ => return Ok(None),
+            }
+        }
+        let [a, b] = at;
+        Ok(Extent1d::new(a.min(b), a.max(b))
+            .filter(|_| a != b)
+            .map(|o| (o, a < b)))
+    }
+}
+
 /// The use of `a` on a net along one of its sides, exact: at `at` plus `way` times the edge's
 /// own parameter.
 fn line(a: &Arc1, sense: Sense, at: Point2, way: Vec2) -> Option<EdgeUse> {
@@ -2397,6 +2480,24 @@ fn past_the_rim(surface: &Surface, fbox: Extent2d, torus: &Surface) -> (Surface,
     }
 }
 
+/// What `own` is read as where it is another surface's NURBS form. With geometry promotion
+/// disabled (PF6194) nothing is, nor is a face whose reading fails.
+fn read_as(
+    own: &Surface,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Surface>, InsertError> {
+    if !cx.promotes() {
+        return Ok(None);
+    }
+    match analytic_reading(own, cx.doc.resolution(), budget, cx.stop) {
+        Ok(r) => Ok(r),
+        Err(BooleanError::Exhausted { limit }) => Err(Exhausted { limit }.into()),
+        Err(BooleanError::Cancelled) => Err(InsertError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The flat faces along `g`'s axis across its wall's edges, a NURBS one read as its plane where
 /// the operation promotes geometry, and the rounds of the rims there ([`rounded`]), each by its
 /// face across the wall's edge.
@@ -2422,18 +2523,7 @@ fn flats(
         let Some(own) = body.face(f).map(scx_brep::Face::surface) else {
             return Ok(None);
         };
-        // With geometry promotion disabled (PF6194) only a face stored as a plane is flat.
-        let read = if cx.promotes() {
-            match analytic_reading(own, cx.doc.resolution(), budget, cx.stop) {
-                Ok(r) => r,
-                Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
-                Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
-                // not read as a plane: no flat, so not rolled on
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
+        let read = read_as(own, budget, cx)?;
         let Surface::Plane(p) = read.as_ref().unwrap_or(own) else {
             return Ok(None);
         };

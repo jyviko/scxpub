@@ -27,7 +27,10 @@
 //     reaches the rim at the face middles at r = 35/34 = 1.0294118 and its corners at 25/14. Between
 //     them scx keeps the rim by default, the ball rolling on it where the wall has run out (+11.730145
 //     at 1.1, +22.969413 at 1.5), or rolls past it, the cube cutting the torus (+11.742318, +24.179879);
-//     past 25/14 it refuses naming that; the pin refuses past 35/34 (PF6362, D98);
+//     past 25/14 no wall is left (PF7062): kept, the ball rolls on the whole rim and turns about its
+//     corners (+35.349636 at 1.85, +40.421627 at 2), to 25/2, where it reaches the wall across the
+//     groove; rolled past, the cube and the cylinder cut the torus (+40.039123, +48.412129), to 7/2,
+//     the widest ball between sphere and tube. The pin refuses past 35/34 (PF6362, D98);
 //   after the upper rim's round 1, whose torus contact at the face middle is at tube angle 120 deg:
 //     the junction round's is there at r = 0.5 exactly (0.5 builds pinched, PF6363); past it the ball
 //     rolls on over the rim's round, to 29/22 (6548.500836 at r 1; PF6364). The pin refuses;
@@ -119,7 +122,7 @@ if jblend != "none" {
 sweep("grid", #{ rc: [10.5, 11.0, 11.5, 13.0], s: [0.5, 1.0, 1.5], blend: ["chamfer", "round"] });
 // the sphere's junction thresholds, each side of its derived value
 sweep("junction_round", #{ rs: [10.0], blend: ["none"], jblend: ["round"], rj: [0.5, 1.0, 1.02, 1.0294, 1.03, 1.1, 1.5] });
-sweep("junction_overflow", #{ rs: [10.0], blend: ["none"], jblend: ["round"], rj: [1.1, 1.5], overflow: ["keep_edges", "roll_past"] });
+sweep("junction_overflow", #{ rs: [10.0], blend: ["none"], jblend: ["round"], rj: [1.1, 1.5, 1.8, 1.85, 2.0], overflow: ["keep_edges", "roll_past"] });
 sweep("after_rim_round", #{ rs: [10.0], blend: ["round"], rim_side: ["upper"], jblend: ["round"], rj: [0.25, 0.499, 0.5, 0.501] });
 sweep("with_rim_round", #{ rs: [10.0], blend: ["round"], rim_side: ["upper"], jblend: ["round"], order: ["with"], rj: [0.6, 0.6687, 0.669] });
 sweep("after_rim_chamfer", #{ rs: [10.0], blend: ["chamfer"], rim_side: ["lower"], jblend: ["round"], junction: ["lower"], rj: [0.05, 0.1, 0.25] });

@@ -474,6 +474,300 @@ point junction_round_1_5_roll_past_nurbs
   expect ahead
   equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
+point junction_round_1_8_keep_edges
+  note The junction round 1.8 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6579.194083 (quadrature of the exact region, PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow keep_edges
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.8
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point junction_round_1_8_keep_edges_nurbs
+  note NURBS twin of junction_round_1_8_keep_edges: The junction round 1.8 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6579.194083 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow keep_edges
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.8
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+  twin scx PF6827 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
+
+point junction_round_1_85_keep_edges
+  note The junction round 1.85 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6581.027460 (quadrature of the exact region, PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow keep_edges
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.85
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point junction_round_1_85_keep_edges_nurbs
+  note NURBS twin of junction_round_1_85_keep_edges: The junction round 1.85 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6581.027460 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow keep_edges
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.85
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+  twin scx PF6827 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
+
+point junction_round_2_keep_edges
+  note The junction round 2 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6586.099451 (quadrature of the exact region, PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow keep_edges
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 2.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point junction_round_2_keep_edges_nurbs
+  note NURBS twin of junction_round_2_keep_edges: The junction round 2 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6586.099451 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow keep_edges
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 2.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+  twin scx PF6827 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
+
+point junction_round_1_8_roll_past
+  note The junction round 1.8 rolled past the whole rim: the torus kept, the cube's faces and the cylinder cut it. Truth 6583.134877 (quadrature of the exact region, PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow roll_past
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.8
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point junction_round_1_8_roll_past_nurbs
+  note NURBS twin of junction_round_1_8_roll_past: The junction round 1.8 rolled past the whole rim: the torus kept, the cube's faces and the cylinder cut it. Truth 6583.134877 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow roll_past
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.8
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+  twin scx PF6827 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
+
+point junction_round_1_85_roll_past
+  note The junction round 1.85 rolled past the whole rim: the torus kept, the cube's faces and the cylinder cut it. Truth 6585.716947 (quadrature of the exact region, PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow roll_past
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.85
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point junction_round_1_85_roll_past_nurbs
+  note NURBS twin of junction_round_1_85_roll_past: The junction round 1.85 rolled past the whole rim: the torus kept, the cube's faces and the cylinder cut it. Truth 6585.716947 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow roll_past
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.85
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+  twin scx PF6827 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
+
+point junction_round_2_roll_past
+  note The junction round 2 rolled past the whole rim: the torus kept, the cube's faces and the cylinder cut it. Truth 6594.089953 (quadrature of the exact region, PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow roll_past
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 2.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point junction_round_2_roll_past_nurbs
+  note NURBS twin of junction_round_2_roll_past: The junction round 2 rolled past the whole rim: the torus kept, the cube's faces and the cylinder cut it. Truth 6594.089953 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow roll_past
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 2.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+  twin scx PF6827 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
+
+point junction_round_1_85_seam_80
+  note Brett's report 6bc3fbfd: The junction round 1.85 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6581.027460 (quadrature of the exact region, PF7062). The pin refuses.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.85
+  param rs 10.0
+  param s 1.0
+  param seam 80.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point junction_round_1_85_seam_80_nurbs
+  note NURBS twin of junction_round_1_85_seam_80: Brett's report 6bc3fbfd: The junction round 1.85 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6581.027460 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  row PF7062
+  mode sample
+  param blend none
+  param jblend round
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side both
+  param rims both
+  param rj 1.85
+  param rs 10.0
+  param s 1.0
+  param seam 80.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+  twin scx PF6827 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
+
 point after_rim_round_0_5
   note The upper rim rounded 1, then the junction 0.5, the derived limit exactly: both contacts at tube angle 120 deg at the cube-face middles, the band pinched to points there. The band is four faces there, as tests/groove_sphere.rs holds; the pin keeps one pinched face (docs/12 band-pinched-to-points-kept-as-one-face).
   row PF6363
