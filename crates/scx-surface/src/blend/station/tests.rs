@@ -2058,8 +2058,9 @@ fn the_length_to_a_foot_on_the_seam_is_none_of_the_round() {
         let len = super::section_arc(&round, foot, Vec3::Z * 10.0, from, uv).unwrap();
         assert!(len <= 1.1e-14, "{by}: {len}");
     }
-    // and just past it the arc of the circle
+    // and just past it the arc, its chord's length to the chord's cube over 24 radii squared
     let from = round.point(Point2::new(0.3 - 1e-6, 2.5)) - Point3::ORIGIN;
     let len = super::section_arc(&round, foot, Vec3::Z * 10.0, from, uv).unwrap();
-    assert!((len - 2e-6).abs() < 1e-14, "{len}");
+    let chord = (foot - from).length();
+    assert!(chord > 1e-7 && (len - chord).abs() < 1e-14, "{len} {chord}");
 }
