@@ -96,3 +96,29 @@ fn a_side_that_is_not_a_pole_or_a_zero_direction_is_refused_by_name() {
     let zero = cone.pole_param_toward(Boundary::UMin, [0.0; 3], 0.0, 0.0);
     assert_eq!(zero.unwrap_err().name(), "pole_toward_invalid");
 }
+
+/// The quarter turn of a sphere leaves its pole level, its meridians turning one way: every
+/// normal is along z and none is zero. A cone's normals turn with its meridians, square to each:
+/// at the angle `t`, along `(cos t, sin t, -1)`.
+#[test]
+fn a_poles_normals_are_the_closed_forms() {
+    let sphere = turned(&[([1.0, 0.0], 1.0), ([1.0, 1.0], MID), ([0.0, 1.0], 1.0)]);
+    let level = sphere.pole_normals(Boundary::UMax).unwrap();
+    assert_eq!(level.len(), 1);
+    for n in &level {
+        assert!(n.x.f.max_abs_coefficient() <= n.x.err, "{n:?}");
+        assert!(n.y.f.max_abs_coefficient() <= n.y.err, "{n:?}");
+        assert!(n.z.f.min_coefficient() > 0.5 && n.z.err < 1e-10, "{n:?}");
+    }
+    let cone = turned(&[([0.0, 0.0], 1.0), ([1.0, 1.0], 1.0)]);
+    let turning = cone.pole_normals(Boundary::UMin).unwrap();
+    for s in [0.0, 0.3, 1.0] {
+        let t = angle(&cone, 0.5, s);
+        let n = turning[0].map(|c| c.f.eval(s, 0.0));
+        let (x, y) = (-n.x / n.z, -n.y / n.z);
+        assert!(close(x, scx_num::fmath::cos(t), 1e-12), "{s}: {n:?}");
+        assert!(close(y, scx_num::fmath::sin(t), 1e-12), "{s}: {n:?}");
+    }
+    let rim = cone.pole_normals(Boundary::UMax);
+    assert_eq!(rim.unwrap_err().name(), "pole_side_not_a_pole");
+}

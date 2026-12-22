@@ -230,7 +230,8 @@ pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2)
 }
 
 /// The section [`section_arc`] measures, read at each of `nodes` in turn, the first nearest the
-/// foot: `see` takes its point `P(tau)` and `dP/dtau`. `None` as [`section_arc`].
+/// foot: `see` takes its point `P(tau)` and `dP/dtau`. The parameters of the last node's point;
+/// `None` as [`section_arc`].
 fn walk_section(
     s: &Surface,
     (c, d): (Vec3, Vec3),
@@ -238,7 +239,7 @@ fn walk_section(
     uv: Point2,
     nodes: impl IntoIterator<Item = f64>,
     mut see: impl FnMut(Vec3, Vec3),
-) -> Option<()> {
+) -> Option<Point2> {
     let jet = |uv: Point2| {
         let j = s.jet::<1>(uv, ABOVE);
         Some((j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?))
@@ -279,7 +280,7 @@ fn walk_section(
         let (_, inv, p, su, sv) = at(x, tau)?;
         see(p, su * (inv[1] * ee) + sv * (inv[3] * ee));
     }
-    Some(())
+    Some(x)
 }
 
 /// `size` read at the feet `uv` at spine parameter `t` (row `PF5145`, Brett's ruling D59): a

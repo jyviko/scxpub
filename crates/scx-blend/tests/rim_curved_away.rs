@@ -26,6 +26,7 @@ use scx_check::{Class, Findings, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -137,7 +138,7 @@ fn holed(outline: Vec<Segment>) -> (Brep, Vec<EdgeId>) {
             };
             (0..=4).all(|k| {
                 let q = curve.point(interval.min() + interval.length() * f64::from(k) / 4.0);
-                (scx_num::fmath::hypot(q.x - 0.5, q.y + 35.0) - 2.0).abs() < 1e-6 && q.z > -5.0
+                (fmath::hypot(q.x - 0.5, q.y + 35.0) - 2.0).abs() < 1e-6 && q.z > -5.0
             })
         })
         .map(scx_brep::Edge::id)
@@ -152,10 +153,18 @@ fn chamfered(
     d: f64,
     proofs: Proofs,
 ) -> Result<(Brep, Findings), InsertError> {
+    chamfered_under(body, rim, d, &Settings::new().with_proofs(proofs))
+}
+
+fn chamfered_under(
+    body: &Brep,
+    rim: &[EdgeId],
+    d: f64,
+    settings: &Settings,
+) -> Result<(Brep, Findings), InsertError> {
     let doc = Document::default();
-    let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
     let ask = BlendAsk {
         edges: rim.to_vec(),
         size: Size::Chamfer(Chamfer::Equal(mm(d))),
@@ -247,6 +256,83 @@ fn a_foot_turned_past_the_wall_is_no_way_round_the_refusal() {
                 ),
                 "{d} {proofs:?}: {got:?}"
             );
+        }
+    }
+}
+
+/// Row `PF6850`: a plate with half a ball of radius 10 cut out of it, or standing on it, whose rim
+/// runs through both poles of the ball's own frame, chamfered by 1, on its own faces and on their
+/// NURBS image, whose net has no partials at a pole to walk the section by; with nets promoted to
+/// closed forms and with them kept.
+///
+/// Truth: the foot on the ball is an arc of 1 from the rim, at the angle 0.1; the foot on the plate
+/// at the radius 11. All is of revolution about the plate's normal, so the wedge is the frustum of
+/// radii 11 and `10 cos 0.1` and height `h = 10 sin 0.1` less the ball's slice of that height: taken
+/// from the plate round the pocket, added to it round the dome.
+#[test]
+fn a_rim_through_a_poles_net_is_chamfered_at_its_sections_volume() {
+    let doc = Document::default();
+    let at = |o: Point3| Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+    let ball = scx_make::sphere(&at(Point3::ORIGIN), mm(10.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let plate = scx_make::block(
+        &at(Point3::new(-20.0, 0.0, -20.0)),
+        [mm(40.0), mm(20.0), mm(40.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let pi = std::f64::consts::PI;
+    let (h, r) = (10.0 * fmath::sin(0.1), 10.0 * fmath::cos(0.1));
+    let slice = pi * (100.0 * h - h * h * h / 3.0);
+    let wedge = pi * h / 3.0 * (121.0 + 11.0 * r + r * r) - slice;
+    let half = 2000.0 * pi / 3.0;
+    for (op, want) in [
+        (BooleanOp::Subtract, 32_000.0 - half - wedge),
+        (BooleanOp::Union, 32_000.0 + half + wedge),
+    ] {
+        let own = boolean(&plate, &ball, op, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let twin = scx_bodyq::nurbs_twin(&own, &[]).unwrap().body;
+        for (body, name) in [(&own, "own"), (&twin, "nurbs")] {
+            let rim: Vec<EdgeId> = body
+                .edges()
+                .filter(|e| {
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return false;
+                    };
+                    (0..=4).all(|k| {
+                        let q =
+                            curve.point(interval.min() + interval.length() * f64::from(k) / 4.0);
+                        q.y.abs() < 1e-9 && (fmath::hypot(q.x, q.z) - 10.0).abs() < 1e-6
+                    })
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            for (proofs, kept) in [
+                (Proofs::Sample, false),
+                (Proofs::Prove, false),
+                (Proofs::Sample, true),
+                (Proofs::Prove, true),
+            ] {
+                let what = format!("{op:?} {name} {proofs:?} kept {kept} {rim:?}");
+                let settings = Settings::new()
+                    .with_proofs(proofs)
+                    .with_geometry_promotion_disabled(kept);
+                let (made, report) = chamfered_under(body, &rim, 1.0, &settings)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_eq!(report.class, Class::Solid, "{what} {report:?}");
+                assert!(report.is_clean(), "{what} {report:?}");
+                let v = vol(&made);
+                // a regression allowance, not a bound: on nets the chamfer's face is fitted, and is
+                // allowed the resolution's fit accuracy (5e-6) times the cone's area, 4.77e-4
+                let cone = pi * (11.0 + r) * fmath::hypot(11.0 - r, h);
+                let fitted = doc.resolution().approx().mm() * cone;
+                let allowed = if name == "own" { 1e-5 } else { fitted };
+                assert!((v - want).abs() < allowed, "{what}: {v} {want} {allowed}");
+            }
         }
     }
 }

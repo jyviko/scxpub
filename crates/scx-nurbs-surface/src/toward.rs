@@ -15,6 +15,10 @@
 //! of the span ends, those roots and the caller's guess, ties (within rounding) going to the
 //! one nearest the guess.
 //!
+//! The same `E` gives the normals the pole is approached by: along the iso-line at `s`,
+//! `S_s x S_t` tends to the direction of `E' x E`, so the pole has one tangent plane where
+//! `E x E'` keeps one direction and is nowhere zero ([`NurbsSurface::pole_normals`]).
+//!
 //! | solidcore at the pin (`surface/surface/p7.rs`) | here |
 //! |---|---|
 //! | `find_degen_param_for_direction`, `degen_param_search`: ten samples, a near-best tie-break, Newton (`SmFindSingularParamWithGivenTangentDirEFO`) from the best and from upstream's starts, brackets between samples | [`NurbsSurface::pole_param_toward`]: every stationary point of the alignment on every span, from its polynomial; no sample |
@@ -22,7 +26,8 @@
 //! | `dir_from_pole` (negates the direction toward the pole) | the caller negates `d` |
 //! | `NoTangentTowardDirection` (every sampled tangent points away) | [`CollapseCause::NoTangentToward`] |
 
-use scx_algo::bernstein::{Bernstein2, RootLimits, bernstein_roots};
+use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, RootLimits, bernstein_roots};
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_nurbs::Approach;
 
@@ -162,6 +167,77 @@ impl NurbsSurface<3> {
         }
     }
 
+    /// The normals the pole side `side` is approached by: `E x E'` on each span of the side in
+    /// turn, `E(s)` the direction its iso-line at `s` leaves the pole along (module docs), as a
+    /// form in the span's local parameter with a bound on its rounding. Its direction is the
+    /// limit of the surface's normal along the iso-line up to one sign for the side, its length
+    /// has no meaning; zero where the iso-lines stand still or turn back, as at a pole of higher
+    /// order. The side must be one point to rounding; `E` is read against its first point.
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsSurfaceError::Collapse`] over [`CollapseCause::NotAPole`] or
+    /// [`CollapseCause::PoleSearch`] (a product past the forms' degree); those of
+    /// [`Self::boundary_collapsed`] and [`Self::bernstein_over`].
+    pub fn pole_normals(&self, side: Boundary) -> Result<Vec<Bounded3>> {
+        if !self.boundary_collapsed(side, 0.0)? {
+            return Err(fail(CollapseCause::NotAPole { side }));
+        }
+        let [ex, ey, ez] = self.leaving_error(side)?;
+        let spans = self.side_spans(side)?.into_iter();
+        spans
+            .map(|Span { e: [x, y, z], .. }| {
+                let within = |f, err| Bounded { f, err };
+                let e = Bounded3::new(within(x, ex), within(y, ey), within(z, ez));
+                e.cross_wide(&e.deriv_u())
+                    .map_err(|_| fail(CollapseCause::PoleSearch { side }))
+            })
+            .collect()
+    }
+
+    /// A bound on the rounding of each component's coefficients in [`Self::side_spans`]. With
+    /// `M` the net's largest homogeneous coefficient of the component and `w` its weights, a
+    /// piece's coefficients are convex combinations of the net's, within `gamma(16 (p + q)) M`
+    /// (as [`Self::certify_no_fold`] takes them); `E`'s are `n` times a difference of two of them,
+    /// `n` the degree across, for the component and for the weight times `P0`. `P0` itself is a
+    /// combination over a weight, its error the same over the least weight.
+    fn leaving_error(&self, side: Boundary) -> Result<[f64; 3]> {
+        let (p, q) = (self.degree(ParamAxis::U), self.degree(ParamAxis::V));
+        let n = match side.along() {
+            ParamAxis::U => q,
+            ParamAxis::V => p,
+        };
+        let n = u32::try_from(n).map_or(f64::INFINITY, f64::from);
+        let (least, most) = self.weights().map_or((1.0, 1.0), |w| {
+            w.points()
+                .iter()
+                .fold((f64::INFINITY, 0.0_f64), |(lo, hi), &w| {
+                    (lo.min(w), hi.max(w))
+                })
+        });
+        let net = self.weighted_points().unwrap_or_else(|| self.points());
+        let largest = net.points().iter().fold([0.0_f64; 3], |[x, y, z], c| {
+            let [a, b, c] = c.map(f64::abs);
+            [x.max(a), y.max(b), z.max(c)]
+        });
+        // `64 (p + q + 1)` for `16 (p + q)`: the few operations past the piece's, and these
+        let unit = 2.0 * n * gamma(64 * (p + q + 1)) * (1.0 + most / least);
+        let [x, y, z] = largest;
+        let [a, b, c] = self.first_point(side)?.map(f64::abs);
+        Ok([x + a * most, y + b * most, z + c * most].map(|m| unit * m))
+    }
+
+    /// The surface's point at the start of `side`.
+    fn first_point(&self, side: Boundary) -> Result<[f64; 3]> {
+        let (lo, hi) = (self.domain().min(), self.domain().max());
+        let at = match side {
+            Boundary::UMin | Boundary::VMin => [lo.x, lo.y],
+            Boundary::UMax => [hi.x, lo.y],
+            Boundary::VMax => [lo.x, hi.y],
+        };
+        self.point(at, [Approach::Above; 2])
+    }
+
     /// `f = (E' . d)(E . E) - (E . d)(E . E')` on a span.
     fn stationary(e: &[Bernstein2; 3], d: [f64; 3]) -> Option<Bernstein2> {
         let de = e.each_ref().map(Bernstein2::deriv_u);
@@ -200,11 +276,7 @@ impl NurbsSurface<3> {
         } else {
             (t_inner.last().copied().unwrap_or(t_lo), t_hi)
         };
-        let side_t = if at_min { t_lo } else { t_hi };
-        let pole = match along {
-            ParamAxis::U => self.point([s_lo, side_t], [Approach::Above; 2])?,
-            ParamAxis::V => self.point([side_t, s_lo], [Approach::Above; 2])?,
-        };
+        let pole = self.first_point(side)?;
         let mut cuts = vec![s_lo];
         cuts.extend(inner(s_lo, s_hi, along));
         cuts.push(s_hi);

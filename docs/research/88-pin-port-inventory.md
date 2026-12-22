@@ -148943,3 +148943,34 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   not proving it only keeps a flag. A loft's leave (`loft/leave.rs`) and slab (`loft/slab.rs`) refuse on it, so they ask the stored
   surface, as before, and `planar_fold` too where it is planar: at half the zone the near-cusp lofts of PF6128 were refused.
   `Offset`'s regularity through `certify_offset_regular`.
+
+
+
+## PF6850 as built (12-22): a held chamfer's section starts along the plane's trace on its face's tangent plane
+
+- Five NURBS twins of a plate with half a ball in it or on it, chamfered along the ball's rim (`pt-4d1a0f10f49402bb`,
+  `pt-8c2a5c742f6370f4`, `pt-b7da6e164bf8172e`, `pt-c16b839f6def4a19`, `pt-f1c24ab49fa6a5dc`, all `#0`) were refused with
+  `trace_station` since PF6641. Its check that the chord stays under the faces reads the section at one place more than the
+  section's length does: the edge itself, by a last step of the walk in the face's parameters. The rim runs through the ball's
+  pole. At the pole the net has no partials to step by, and beside it (0.005 mm from it in these cases) the parameters turn
+  too fast for the step to arrive.
+- `Leg::leaving` (scx-surface `blend/station/chord.rs`) takes the start's slope from the surface's normal instead: the section
+  leaves along `n x d`, `d` the plane's normal, scaled as the walk scales it. The normal is there at every start: the
+  surface's own, its limit at a pole of the net (`NurbsSurface::pole_normal`), its limit at a side the net stands still
+  across (`Surface::stalled_normal`). One rule for every leg, the cubic to the first node as before; no start is told apart
+  by how far a step goes. A start with no normal, or not found on the face to the zone, is refused (`NoSection`). So is a
+  pole whose iso-lines leave it in more than one plane: which of its normals the section leaves by is not read.
+- That is proved on the whole side (`one_plane`), not sampled. Leaving the pole `P0` along `E(s) = X_t - P0 W_t`, the
+  iso-lines have the normal `E x E'` there, a polynomial on each span, taken with a bound on its rounding
+  (`NurbsSurface::pole_normals`). Its slope in the station's plane must stay so near the one used that the start moves by at
+  most the zone over the run to the first node: two linear forms of `E x E'` above zero, which also keeps the slope's divisor
+  off zero. A pole of higher order has no such field and is refused. Asking each control point beside the pole to lie near
+  the plane is not enough: a repeated row passes with zero vectors, and a net long in one direction with long vectors that
+  cancel in the section (t2, 1222pN; both are tests).
+- tests: `a_section_starts_at_and_beside_a_pole_as_everywhere` (ball and its nets, 0 to 0.5 from the pole, closed form),
+  `a_start_the_net_stands_still_at_is_read_by_its_limit_normal`, `a_dip_before_the_first_node_is_read_by_the_starts_slope`,
+  `a_rim_through_a_poles_net_is_chamfered_at_its_sections_volume` (own faces and twin, Sample and Prove, promotion on and
+  off, closed form), `a_section_from_a_sharp_pole_is_refused` (as it was, with a repeated row, stretched by 2^27, and shallow),
+  `a_poles_normals_are_the_closed_forms`,
+  `a_form_is_read_above_zero_past_its_rounding`.
+- sampled: none new (`Owed::ChamferAlong`). retries: none.
