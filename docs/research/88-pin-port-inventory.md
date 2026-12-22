@@ -148904,5 +148904,7 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   trims over a disc wider than the zone (`Folds`), or one is proved nowhere that wide (`Unfolded`). It takes the trims as a question.
 - A fold that turns back by less than the zone is no fold: on the case, from s = 1.51 (1.1e-5) it is one, at 1.509 (9.0e-6) not.
 - Trimmed faces are asked too, and a fold cut away does not count. A curved face is still not asked.
-- Not settled within 20,000 pieces: `Undecided::FaceFolds`, new.
+- Not settled within 20,000 pieces: `Undecided::FaceFolds`, new; seen only for a fold within a few hundredths of the zone deep.
+- `nurbs_health`'s `Folds` misses it on the box: the refitted top is flat to 1e-15, so `certify_unfolded` proves its normal, all rounding
+  where the Jacobian is zero, not zero, and clears the flag.
 - pin-shape: none. sampled: none. retries: none.
