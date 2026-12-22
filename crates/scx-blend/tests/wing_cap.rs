@@ -459,7 +459,7 @@ fn a_rail_past_its_side_edge_is_refused() {
 /// other rail would end past its wall: refused on both forms by that face.
 #[test]
 fn past_ten_degrees_the_squarer_end_face_closes_the_round() {
-    for (deg, r) in [([-16.0, -15.0], 1.0), ([-15.0, -16.0], 2.0)] {
+    for (deg, r) in [([-20.0, -19.0], 1.0), ([-19.0, -20.0], 2.0)] {
         let [ta, tb] = deg.map(|d: f64| fmath::tan(d.to_radians()));
         let g = if ta.abs() < tb.abs() {
             Vec3::new(ta, 0.0, 0.0)
