@@ -18,7 +18,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
-use scx_ssi::analytic::{Contact, SharedGenerator};
+use scx_ssi::analytic::{Contact, SharedCrescent, SharedGenerator};
 use scx_surface::{Contact as HitContact, CurveSurfaceHit, Surface};
 
 use crate::contact::{Touched, pair_accuracy};
@@ -34,17 +34,25 @@ pub(crate) fn cone_cylinder(a: &Surface, b: &Surface) -> bool {
     )
 }
 
-/// The generator `a`'s face and `b`'s share where the closed form reads them as one touch
-/// along it at the coincidence `reach`.
-pub(crate) fn read([a, b]: [Face<'_>; 2], reach: f64) -> Option<SharedGenerator> {
+/// How `a`'s face and `b`'s touch where the closed form reads them as one touch over the
+/// crescent beside the generator they share, at the coincidence `reach`.
+pub(crate) fn touch([a, b]: [Face<'_>; 2], reach: f64) -> Option<SharedCrescent> {
     if !cone_cylinder(a.surface(), b.surface()) {
         return None;
     }
-    scx_ssi::analytic::crescent_generator(
+    scx_ssi::analytic::shared_crescent(
         (a.surface(), &a.uv_box()?),
         (b.surface(), &b.uv_box()?),
         Length::from_mm(reach),
     )
+}
+
+/// The generator of [`touch`], where the faces touch along it.
+pub(crate) fn read(faces: [Face<'_>; 2], reach: f64) -> Option<SharedGenerator> {
+    match touch(faces, reach)? {
+        SharedCrescent::Along(line) => Some(line),
+        SharedCrescent::Beside => None,
+    }
 }
 
 /// Where the circle edge `ed` of `side`, touching the face `other` at `t`, meets the

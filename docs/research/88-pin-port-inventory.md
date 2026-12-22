@@ -148971,3 +148971,17 @@ holds one edge, as before: no result changes. `edge()` is gone, so that each rea
 crossed. Left for the slice that joins links across a support's seam: every `sole()`, and the readers that take
 the end, station or side of the edge `covers` found (`insert`'s test of two rounds leaving across each other,
 `Trace`'s one restarted link, a valley's lune), which need the piece and not only the link.
+
+
+
+
+
+## PF6944 as built (12-22, area-cone-reach-1): a face that leaves out the ruling a cone and a rod share
+
+Row PF6944 (tier S). A cone and a rod turned a hair about a shared ruling cross on it and once more beside it, with a crescent under the tolerance between. Where a face ended between the two, the closed form still named the ruling for the touch, clipped it away and answered `Empty`, which the full check reads as "these faces do not meet". Section at radius 2.5, turn 1e-3: the walls' distance changes sign 1.47e-3 off the ruling.
+
+- **The answer** (`scx_ssi::analytic::generator`): with no run of the ruling in the extents the touch is the kept piece's own cubic, `Tangent`, with its distance from the section proved as a far piece's is.
+- **The proof**: near pieces alone no longer decide. They must run beside the ruling all along it (`covered`), or, where a side cuts them, the crescent with both walls whole round must (`thin`). Otherwise the pair is traced.
+- **Root ends**: one Newton step on each end of a rest's piece. The finder stops short on roots near zero (1.2e-8 mm along the ruling at a turn of 2e-10).
+- **The operation** (`crescent::touch`, `SharedCrescent::Beside`): a face that keeps the piece and not the ruling ends inside the crescent, so its edge lies on the other wall all along the piece and carries the touch. The piece is no section beside it. The union of the cut cone and the rod builds as before, one edge of four fins.
+- Full reads the piece as a contact. No finding is waived for it, and the two folded four-fin tests are unchanged.

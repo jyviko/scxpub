@@ -449,17 +449,44 @@ pub struct SharedGenerator {
     pub turn: f64,
 }
 
+/// How a cone and a cylinder touch over the crescent beside the generator they share
+/// ([`shared_crescent`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SharedCrescent {
+    /// Along the generator.
+    Along(SharedGenerator),
+    /// Neither extent's walls reach each other on the generator: a side of one runs between it
+    /// and the rest of the pair's section, and `intersect` answers the pieces of the rest,
+    /// `Tangent` (row PF6944). A face that holds such a piece and not the generator ends between
+    /// the two, so an edge of it lies on the other wall, within the tolerance, all along the
+    /// piece.
+    Beside,
+}
+
+/// The generator of [`shared_crescent`]'s [`SharedCrescent::Along`], `None` for every other pair.
+#[must_use]
+pub fn crescent_generator(
+    a: (&Surface, &Extent2d),
+    b: (&Surface, &Extent2d),
+    tol: Length,
+) -> Option<SharedGenerator> {
+    match shared_crescent(a, b, tol)? {
+        SharedCrescent::Along(line) => Some(line),
+        SharedCrescent::Beside => None,
+    }
+}
+
 /// The generator a cone and a cylinder share where `intersect` reads them as one touch along
 /// it with the rest of their quartic inside both extents beside it, under the band reading
 /// (PF3410, [`generator`]). An edge of either wall touching the other over the crescent
 /// between them touches it where the edge meets the generator, the place the answer's line
 /// ends. `None` for every other pair.
 #[must_use]
-pub fn crescent_generator(
+pub fn shared_crescent(
     (a, ae): (&Surface, &Extent2d),
     (b, be): (&Surface, &Extent2d),
     tol: Length,
-) -> Option<SharedGenerator> {
+) -> Option<SharedCrescent> {
     let (ra, rb) = (
         coaxial::Revolution::of(a, ae)?,
         coaxial::Revolution::of(b, be)?,

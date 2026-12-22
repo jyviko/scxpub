@@ -125,7 +125,7 @@ use super::Contact::{self, Tangent, Transversal};
 use super::clip::Clip;
 use super::coaxial::{Form, Revolution};
 use super::section::{self, Found};
-use super::{Intersection, SharedGenerator};
+use super::{Intersection, SharedCrescent, SharedGenerator};
 
 mod far;
 
@@ -216,14 +216,14 @@ pub(super) fn shared(
 /// inside both extents where that is past the slack (the crescent's widest chord), else
 /// zero. A piece of the rest apart from the crescent (PF3990) is no part of that: an edge
 /// that crosses it meets the other wall there, not at the generator. The pair's edge-level reading, as `band::holds` is a band's: an edge of either wall
-/// meets the other wall over the crescent at no determined place but the generator. `None`
-/// for every other pair, one whose extents hold no run of the generator among them: its touch
-/// is along the rest's own pieces (PF6944).
+/// meets the other wall over the crescent at no determined place but the generator.
+/// [`SharedCrescent::Beside`] where the extents hold no run of the generator: the touch is along
+/// the rest's own pieces (PF6944). `None` for every other pair.
 pub(super) fn crescent_line(
     [ra, rb]: [&Revolution; 2],
     clip: &Clip<'_>,
     tol: f64,
-) -> Option<SharedGenerator> {
+) -> Option<SharedCrescent> {
     let (cone, cyl) = match (ra.form, rb.form) {
         (Form::Cone { .. }, Form::Cylinder { .. }) => (ra, rb),
         (Form::Cylinder { .. }, Form::Cone { .. }) => (rb, ra),
@@ -233,16 +233,17 @@ pub(super) fn crescent_line(
     let spans = g.rest_spans(clip)?;
     let wide = match g.reading(&spans, clip) {
         Reach::Near(wide) | Reach::Parted { wide, .. } => wide,
-        Reach::Missed | Reach::Beside(_) | Reach::Off => return None,
+        Reach::Beside(_) => return Some(SharedCrescent::Beside),
+        Reach::Missed | Reach::Off => return None,
     };
     let (off, turn) = rounding(cone, cyl)?;
-    Some(SharedGenerator {
+    Some(SharedCrescent::Along(SharedGenerator {
         apex: g.apex,
         d: g.d,
         wide: Length::from_mm(wide),
         off,
         turn,
-    })
+    }))
 }
 
 /// How far the evaluated generator stands from the exact one of the surfaces' stored numbers
@@ -1557,8 +1558,8 @@ mod tests {
         ] {
             let [(c, ce), (b, be)] = beside_a_ruling(u, turn);
             assert_eq!(
-                super::super::crescent_generator((&c, &ce), (&b, &be), Length::from_mm(1e-5)),
-                None,
+                super::super::shared_crescent((&c, &ce), (&b, &be), Length::from_mm(1e-5)),
+                meets.then_some(super::super::SharedCrescent::Beside),
                 "{turn:e} {u:?}"
             );
             for (one, two) in [((&c, &ce), (&b, &be)), ((&b, &be), (&c, &ce))] {

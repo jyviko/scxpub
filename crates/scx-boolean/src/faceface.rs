@@ -66,7 +66,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
-use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
+use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap, SharedCrescent};
 use scx_ssi::general::{
     self, Certificate, CurveBound, Definitions, End, Ends, NodeKind, OnSurface, SharedRegion,
     Taken, Traced, refit_keeping,
@@ -6966,7 +6966,8 @@ fn pairs<'o>(
             out.crossed.insert([fa, fb]);
         }
         // perf: the pair's class once more, only for a cone and a cylinder.
-        if let Some(line) = crate::crescent::read([face_a, face_b], reach) {
+        let crescent = crate::crescent::touch([face_a, face_b], reach);
+        if let Some(SharedCrescent::Along(line)) = crescent {
             out.crescents.insert([fa, fb], (line, reach));
         }
         // The decision site CoincideBudget (PF4645): two nets certified one surface within the
@@ -6982,6 +6983,13 @@ fn pairs<'o>(
                 lens,
             )?
             .settle_with(|m| out.decided.push(([fa, fb], m.site().basis())));
+        // The touch of two faces that leave their shared generator out (PF6944): the edge that
+        // ends one of them inside the crescent lies on the other all along it, and stage 2 found
+        // that contact. The pieces of the section beside it, within the same crescent, are the
+        // same touch: a second section there would leave a sliver of both walls between them.
+        if crescent == Some(SharedCrescent::Beside) {
+            closed = Closed::Solved(Intersection::Empty);
+        }
         // A wall the selection pinches at the pair's tangent contact: its mouth instead
         // (PF2786, [`crate::mouth`]).
         let mut welded = false;

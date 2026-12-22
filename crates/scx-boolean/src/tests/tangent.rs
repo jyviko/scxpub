@@ -856,10 +856,12 @@ fn a_cut_where_the_walls_turn_through_each_other_folds_each_part() {
 }
 
 #[test]
-fn a_cone_cut_short_of_a_rods_ruling_still_meets_the_rod() {
+fn a_cone_cut_short_of_a_rods_ruling_is_joined_to_the_rod_along_its_edge() {
     // PF6944: the cone is cut 1e-3 beside the ruling a rod turned by 1e-3 lies on, and keeps the
-    // side the walls' other crossing runs on, 1.47e-3 off the ruling at radius 2.5. The two
-    // share no edge.
+    // side the walls' other crossing runs on, 1.47e-3 off the ruling at radius 2.5. The walls part
+    // by under 1e-6 from the cone's new edge to that crossing: one touch, which the edge carries.
+    // The union is the two solids joined there by one edge of four fins, their volumes added, and
+    // Full is clean, in either order.
     let doc = Document::default();
     let cone = cylinder_on_a_cone_ruling(doc).0;
     for (from, len) in ROD_PLACES {
@@ -868,23 +870,20 @@ fn a_cone_cut_short_of_a_rods_ruling_still_meets_the_rod() {
             let bx = cuboid([x0, -10.0, -10.0], [x0 + 20.0, 20.0, 20.0], doc);
             let part = super::whole::op(&cone, &bx, SUBTRACT, doc).unwrap().body;
             let rod = rod_turned_on_a_cone_ruling(from, len, w, doc);
-            let whole = volume(&part) + volume(&rod);
+            let want = volume(&part) + volume(&rod);
             for (a, b) in [(&part, &rod), (&rod, &part)] {
-                match super::whole::op(a, b, UNION, doc) {
-                    Ok(done) => {
-                        let found = full_check(&done.body, doc);
-                        println!(
-                            "TRIM {from} {w:e} v {:e} fours {} {found:?}",
-                            volume(&done.body) - whole,
-                            done.body.edges().filter(|e| e.fins().len() == 4).count()
-                        );
-                    }
-                    Err(e) => println!("TRIM {from} {w:e} {e:?}"),
-                }
+                let tag = format!("{from} {w:e}");
+                let body = super::whole::op(a, b, UNION, doc)
+                    .unwrap_or_else(|e| panic!("{tag}: {e:?}"))
+                    .body;
+                let got = volume(&body);
+                assert!((got - want).abs() <= 1e-9 * want, "{tag}: {got} {want}");
+                let fours = body.edges().filter(|e| e.fins().len() == 4).count();
+                assert_eq!(fours, 1, "{tag}");
+                clean_but_for(&body, 0, &tag, doc);
             }
         }
     }
-    panic!("printed");
 }
 
 /// The mode the folds of `WallsOrder` are made under.
