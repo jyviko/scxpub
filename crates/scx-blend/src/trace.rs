@@ -7801,7 +7801,7 @@ fn feet_off(
 ///
 /// Known ([`parallel`]) where the rail and one far edge are lines, or circles on one axis, and
 /// the rail's feet at the run's ends and its first station lie within the tracer's tolerance of
-/// that edge. Elsewhere by samples ([`FarEdge::Sampled`], [`Owed::ExitSamples`] on the run): a
+/// that edge. Elsewhere by samples ([`FarEdge::Sampled`], [`Owed::ChamferAlong`] on the run): a
 /// foot at each break of the face's other edges and at three stations between each two, each
 /// within the tolerance of such an edge, so that a wall that widens or narrows within one of its
 /// edges' pieces is met by the feet in it. A station that does not solve leaves the rail to the
@@ -8569,11 +8569,12 @@ fn march_run<R: Reach>(
         joints,
         closes: [bwd.close, fwd.close],
         past: tracer.past,
-        sampled: tracer.sampled,
-        // row PF1992: a rail read along its face's far edge by samples owes the same proof
-        exits: tracer.exits.or_else(|| {
-            (tracer.far_edge.contains(&Some(FarEdge::Sampled))).then_some(Owed::ExitSamples)
+        // row PF1992: a held chamfer's rail read along its face's far edge by samples has no
+        // certified twin, for want of the same enclosure
+        sampled: tracer.sampled.or_else(|| {
+            (tracer.far_edge.contains(&Some(FarEdge::Sampled))).then_some(Owed::ChamferAlong)
         }),
+        exits: tracer.exits,
         exit_past_end: tracer
             .exit_past_end
             .filter(|_| bwd.exit_past_end || fwd.exit_past_end),

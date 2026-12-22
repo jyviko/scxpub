@@ -15,7 +15,12 @@ the asked distances with the chord on that tangent plane, tapering to nothing wh
 turn tangent. Which of the two systems holds is read at the same `f64` iterate as the length,
 and only on a bending face (between planes the chord always stays clear), so it is part of this
 kind's sampled run.
+A held chamfer as deep as its wall has its rail along the wall's far edge; where the kinds of the
+two do not give their distance, it is read at the breaks of the wall's other edges and three
+stations between each two (`scx_blend` trace's `along_far_edge`, row `PF1992`), and the run owes
+this kind.
 Arms: pending (Prove runs the sampled arm too, with the sampled warning).
 Owed: an enclosure of the section's length over a box of feet and spine parameters (the
 section's arc as a certified integral, or a closed form per surface class), and of the sign of
-`min(d - L, g_1, g_2)` that picks the wedge's limit over it, tier L.
+`min(d - L, g_1, g_2)` that picks the wedge's limit over it;
+with it, the rail's distance from a far edge bounded over each span, tier L.
