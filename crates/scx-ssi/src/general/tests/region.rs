@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Resolution};
@@ -17,7 +17,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
 use super::super::rims::Cut;
-use super::super::{SharedRegion, Traced, intersect_sampled, same_place};
+use super::super::{SharedRegion, Traced, intersect_crossing_under, intersect_sampled, same_place};
 use super::{acc, frame, mm};
 use crate::SsiError;
 
@@ -517,22 +517,42 @@ fn a_refit_past_the_sheets_side_shares_a_region_beside_each_of_its_three_stretch
 
 /// PF4990: the refit tips `1e-8` over the sheet from one side to the other, all along, so the
 /// sheet's own side `v = 1`, which closes the region, passes through it at one point: the
-/// film's sign there, not a curve. One region, no curve and no refusal, in both orders, for a
-/// piece wide or narrow beside the sheet.
+/// film's sign there, not a curve. One region, no curve and no refusal, in both orders and
+/// modes, for a piece wide or narrow beside the sheet. (Under `Sample` the sides are met from
+/// seeds, which give that point alone and not the side's run along the refit.)
 #[test]
 fn a_refit_tipped_over_the_sheets_side_shares_a_region_and_no_curve() {
     let ae = Extent2d::from_bounds(0.0, 1.0, 1.0, 5.0).unwrap();
     for width in [0.05, 1e-3] {
         let be = Extent2d::from_bounds(0.9, 0.999, 0.9 + width, 4.5).unwrap();
         #[allow(clippy::cast_precision_loss)]
-        let pair = refitted_whole(ae, be, |[i, _], [rows, _]| {
+        let [a, b] = &refitted_whole(ae, be, |[i, _], [rows, _]| {
             1e-8 * (1.0 - 2.1 * i as f64 / (rows - 1) as f64)
         });
-        for (k, got) in both_orders(&pair).into_iter().enumerate() {
-            let (t, owed) = got.unwrap_or_else(|e| panic!("{width} {k}: {e:?}"));
-            assert_eq!(owed, Some(Owed::CoincidentPatches));
-            assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
-            assert_eq!(t.coincident.len(), 1, "{t:?}");
+        for (k, [p, q]) in [[a, b], [b, a]].into_iter().enumerate() {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let got = intersect_crossing_under(
+                    &p.0,
+                    &p.1,
+                    &q.0,
+                    &q.1,
+                    [Accuracy::new(mm(TOL)).unwrap(); 2],
+                    [mm(0.0); 2],
+                    &[],
+                    Resolution::new(mm(TOL)).unwrap(),
+                    mm(1e-3),
+                    true,
+                    proofs,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                let (t, owed) = got
+                    .unwrap_or_else(|e| panic!("{width} {k} {proofs:?}: {e:?}"))
+                    .settle_with(|_| {});
+                assert_eq!(owed, Some(Owed::CoincidentPatches));
+                assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
+                assert_eq!(t.coincident.len(), 1, "{t:?}");
+            }
         }
     }
 }
