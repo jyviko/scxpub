@@ -149370,7 +149370,7 @@ chords cross a hundredth or two from an end, and a cut there (the pin's `untangl
 
 - Fault: `parabola_form`, `hyperbola_form` and their planar twin (`Curve2::nurbs_over`) found the middle control point by intersecting the two end
   tangents through their dot products. The tangents of a nearly straight arc are nearly parallel, so the point was off along the arc, or the form was
-  refused as `Degenerate(Extent)`. Main e278afb188, over 1080 arcs in space: off by up to 116 mm at the origin (hyperbola 300 by 40, a chord of about 200).
+  refused as `Degenerate(Extent)`. Main e278afb188, over 2160 arcs in space: off by up to 116 mm at the origin (hyperbola 300 by 40, a chord of about 200).
 - Now `Parabola::corner` and `Hyperbola::corner` (and the planar ones, one macro) give it from the parameters: `F (t0 t1, t0 + t1)`, and the mean of the ends
   over `cosh^2 h` for a hyperbola, with the weight `cosh h`. The error is bounded where they are defined: `gamma(14 + 2 h)` of the terms. The ellipse and the
   circle never intersected tangents. The pin has the same construction by a cross product (docs/12 `pin-open-conic-corner-from-tangents`).
@@ -149387,7 +149387,7 @@ chords cross a hundredth or two from an end, and a cut there (the pin's `untangl
   | 0.002 | refused | 3.3e-14 | 9.8e-5 |
 
   The sheet's edge stayed on the conic (3e-8 at 65 places); its rulings left it at the wrong places, so at d 0.1 the sheet stood up to 0.010 off the right one.
-  The structural check passed it. The same edge was not read into a sketch plane at d 0.01 and 0.002.
+  The structural check passed it. At d 0.01 and 0.002 the edge could not be read into a sketch plane before, and can now.
 - STEP: ten halves of that frustum (five d, both sides) written and read back give the same faces, edges, pcurves and volumes before and after.
 - Callers that take a refused form as an answer: `pieces_of` and its two neighbours in scx-step's seams (the whole turn), its `meridian` (no), scx-planar
   `has_parallel_projection` (not parallel), scx-blend's corner piece (the side is left out), scx-make's slid edge (refused). None changed here.
