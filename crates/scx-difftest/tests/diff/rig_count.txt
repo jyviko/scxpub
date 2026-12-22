@@ -1328,7 +1328,7 @@ fillets/926-chamfer-top-edge-ending-on-boss-wall-above-it built truth rig=pass
 fillets/926-chamfer-top-edge-ending-on-boss-wall-above-it#3 blend_dropping built pin=built
 fillets/926-fillet-top-edge-ending-on-boss-wall-above-it built truth rig=pass
 fillets/926-fillet-top-edge-ending-on-boss-wall-above-it#3 blend_dropping built pin=built
-fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits built truth rig=pass
+fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits built truth PF1992 rig=pass
 fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#0 extrude built pin=built
 fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#2 extrude built pin=built
 fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#9 boolean built pin=built
@@ -1336,7 +1336,7 @@ fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#13 blend_droppin
 fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#14 extrude built pin=built
 fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#21 boolean built pin=built
 fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25 blend_dropping built pin=built
-fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-4 built truth rig=pass
+fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-4 built truth PF1992 rig=pass
 fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-4#0 extrude built pin=built
 fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-4#2 extrude built pin=built
 fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-4#9 boolean built pin=built

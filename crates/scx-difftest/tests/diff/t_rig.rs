@@ -739,6 +739,18 @@ struct ResultTruth {
 /// `chamfer-section-chord-setback`). Each case's own method with the arc's turn `d / R`
 /// (t_fillets `TRUTHS`, with each derivation). Each case has one result, made by its last
 /// call (the chamfer).
+///
+/// The slot's back wall across a rounded groove (row `PF1992`): the case's figure takes the
+/// contacts of a ball rolled between the wall and the top, whose feet on the round and the
+/// groove are off the distance asked. Held along each face's section instead, by the case's own
+/// closed-form top `z = y + 20 + sqrt2 f(x)`: at each point of the edge the section is taken in
+/// the plane square to it, the wall's foot `d` straight below, the top's foot at arc length `d`
+/// along the section (Newton on Gauss-Legendre pieces split where it crosses the joints), and
+/// the area between wall, chord and section is swept along the edge with the factor
+/// `1 - k a` of its bend, cut at the slot's side `x = 1.3`. Removed 0.109083067 at 0.4 and
+/// 0.027214626 at 0.2 (the case's: 0.119385080, 0.029516173), the same to 1e-9 from 100 to 200
+/// chords a section and 20 to 80 panels a stretch. The traced net has under 0.8 mm^2, so at
+/// 1e-5 it owes at most 8e-6 mm^3, 1e-9 of the volume.
 const RESULT_TRUTHS: &[ResultTruth] = &[
     ResultTruth {
         case: "fillets/11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line",
@@ -793,6 +805,18 @@ const RESULT_TRUTHS: &[ResultTruth] = &[
         volume: 68_733.535_027_141,
         rel: 1e-8,
         row: "PF5783",
+    },
+    ResultTruth {
+        case: "fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-4",
+        volume: 7_931.837_121_417,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits",
+        volume: 7_931.918_989_859,
+        rel: 1e-9,
+        row: "PF1992",
     },
 ];
 
