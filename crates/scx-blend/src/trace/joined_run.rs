@@ -323,6 +323,9 @@ fn march_joined(
     Ok(Some(out))
 }
 
+/// A later link's map onto the joined spine ([`JoinedRun`]) and its support's leads.
+type Later<'a> = ((f64, f64, f64), &'a [RolledOff]);
+
 /// `lead` read on the joined spine, whose parameter at the link's own `u` is
 /// `joint + (u - at) / scale`.
 fn read_along(lead: &RolledOff, map: (f64, f64, f64)) -> RolledOff {
@@ -345,11 +348,7 @@ fn read_along(lead: &RolledOff, map: (f64, f64, f64)) -> RolledOff {
 /// first link's leads all along, the groove's stations were measured with no leg on the groove
 /// (6e-4 long at 0.5). `None` where the leads' holds ([`RolledOff::past`], one bound each) do
 /// not say it: a link led before one that is not, but for the first.
-fn led_along(
-    own: &[RolledOff],
-    later: &[((f64, f64, f64), &[RolledOff])],
-    up: bool,
-) -> Option<Vec<RolledOff>> {
+fn led_along(own: &[RolledOff], later: &[Later<'_>], up: bool) -> Option<Vec<RolledOff>> {
     if own.is_empty() && later.iter().all(|(_, l)| l.is_empty()) {
         return Some(Vec::new());
     }
@@ -452,7 +451,7 @@ mod tests {
         let (one, two, three) = ([lead(1.0, None)], [lead(2.0, None)], [lead(3.0, None)]);
         for (up, dir) in [(true, 1.0), (false, -1.0)] {
             let (a, b) = ((5.0 * dir, 0.0, 1.0), (9.0 * dir, 4.0, -2.0));
-            let read = |own: &[RolledOff], later: &[((f64, f64, f64), &[RolledOff])]| {
+            let read = |own: &[RolledOff], later: &[Later<'_>]| {
                 led_along(own, later, up).map(|l| [2.0, 7.0, 11.0].map(|t| at(&l, t * dir)))
             };
             let all = read(&one, &[(a, &two), (b, &three)]);
