@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! A frustum cut by a plane beside its axis, written to STEP and read back. The reader places a
-//! cone's seam and turns its faces from the edges' NURBS forms (PF7103: the form of the cut's
-//! edge, a hyperbola far out on its branch, was wrong or missing). Judged by the body the file
-//! was written from.
+//! A frustum cut by a plane beside its axis, written to STEP and read back, judged by the body
+//! the file was written from. The reader takes edges' NURBS forms to place seams and turn faces;
+//! these bodies read back right before PF7103 mended the form of such an edge too, so this keeps
+//! the import and does not show that fault (scx-make `cone_slit_edge` does).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use scx_boolean::{BooleanOp, boolean};
