@@ -1719,7 +1719,7 @@ fn a_rod_turned_about_a_cone_ruling_its_seam_lies_on_builds_as_with_any_seam() {
     ] {
         for w in turns {
             // The slender cone's volumes are those of its unturned rod (PF3431's test).
-            if w.abs() < 1e-4 && !placed {
+            if !placed {
                 let (cone, rod) = OnRuling {
                     w,
                     seams,
@@ -1835,6 +1835,26 @@ fn far_results(on: OnRuling, doc: Document) -> [Brep; 4] {
         result(&cone, &rod, INTERSECT, doc),
         result(&rod, &cone, SUBTRACT, doc),
     ]
+}
+
+#[test]
+fn a_slender_cone_and_a_rod_turned_further_about_their_ruling_build_every_operation() {
+    // PF3990: the walls bend one way beside the ruling and part by the difference of their bends,
+    // far under the resolution, where the sum of their sagittas passes it. The volumes are the
+    // unturned rod's, as at the smaller turns.
+    let doc = Document::default();
+    let want = [
+        built(2.732_880_500_167, 0),
+        built(2.025_139_131_720, 0),
+        built(0.590_236_752_394, 0),
+        built(0.117_504_616_054, 1),
+    ];
+    for turn in [2e-4, 3e-4, 6e-4, 1.2e-3] {
+        for w in [turn, -turn] {
+            let (cone, rod) = OnRuling { w, ..SLENDER }.bodies(doc);
+            case(&format!("slender {w:e}"), &cone, &rod, want, doc);
+        }
+    }
 }
 
 #[test]

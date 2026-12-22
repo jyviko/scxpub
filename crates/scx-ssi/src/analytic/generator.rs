@@ -75,15 +75,23 @@
 //!   `a^2 cos 2 alpha + a s sin 2 alpha + b^2 cos^2 alpha = 0` (`a` along the cone's normal,
 //!   `b` across, `s` the foot's distance from the apex, `alpha` the half angle) has its vertex
 //!   at the foot, on its major axis where it is an ellipse, so its curvature nowhere passes the
-//!   cone's there, `cos alpha / rho`, `rho` the foot's radius. A convex arc whose curvature
-//!   is at most `kappa` parts from its chord `c` by at most the circle's sagitta `(1 - sqrt(1 -
-//!   (kappa c / 2)^2)) / kappa`, so the crescent there is at most the sum of the two sagittas,
-//!   and it is no thicker square to the walls than across this plane. Over a span, the most
-//!   chord (above) and the least radius bound every plane's: the cone's extent's least, less
-//!   the chord and the tolerance its sides are read to, each times `max(tan alpha, 1)` (a
-//!   point of the plane that far off the foot lies up to that much times `sin alpha` past the
-//!   extent's heights, where the radius falls by `tan alpha` per unit, and up to that much
-//!   nearer the axis across it);
+//!   cone's there, `kappa_0 = cos alpha / rho`, `rho` the foot's radius, and `b` across from it is
+//!   `kappa_0 (1 + (e b kappa_0)^2)^(-3/2)`, `e = tan alpha` its eccentricity. A convex arc whose
+//!   curvature is at most `kappa` parts from its chord `c` by at most the circle's sagitta `(1 -
+//!   sqrt(1 - (kappa c / 2)^2)) / kappa`, and nowhere passes that circle's arc over the chord; one
+//!   whose curvature is at least `kappa` nowhere falls under it. So where the walls bend to
+//!   either side of the chord (a rod on the cone's outer side) the crescent there is at most the
+//!   sum of the two sagittas, and where both bend to one (on its inner side) the difference of
+//!   the more bent one's and the less bent one's (PF3990), and it is no thicker square to the
+//!   walls than across this plane. The foot's run along the generator is `r (mu_0 + mu_1 t)
+//!   (c^2 - zeta^2 / (1 + t^2)) / (c zeta)`, which bounds its radius over a span of directions;
+//!   so does the cone's extent, less the chord and the tolerance its sides are read to, each
+//!   times `max(tan alpha, 1)` (a point of the plane that far off the foot lies up to that much
+//!   times `sin alpha` past the extent's heights, where the radius falls by `tan alpha` per
+//!   unit, and up to that much nearer the axis across it). A span is halved until each piece's
+//!   bound holds, or one plane alone is seen to hold more ([`Generator::thin`]): a slender
+//!   cone's radius changes tenfold along one crescent, and where a rod's bending is the cone's
+//!   the chord is wide and the walls still one;
 //! - further still, beside a piece that is near by one of those two rules, and apart from it
 //!   ([`far`], PF3990): the near piece is one place with the generator, a `Tangent` line, and
 //!   the far one a crossing of its own, answered with its exact cubic. A rod past both ends of
@@ -332,10 +340,10 @@ struct Generator {
     slack: f64,
     /// The tolerance the rest's spans are read inside the extents to.
     tol: f64,
-    /// The cone's `cos alpha` (its half angle's) and its least radius over its extent's
-    /// heights (`0` where the apex lies in them): its curvature across the generators at a
-    /// radius `rho` is `cos alpha / rho` (module docs, PF3410).
-    cone: [f64; 2],
+    /// The cone's `cos alpha` (its half angle's) and its least and most radius over its
+    /// extent's heights (the least `0` where the apex lies in them): its curvature across the
+    /// generators at a radius `rho` is `cos alpha / rho` (module docs, PF3410).
+    cone: [f64; 3],
 }
 
 /// The shared generator and the rest, when moving the cylinder onto the class stays within
@@ -415,7 +423,7 @@ fn class(cone: &Revolution, cyl: &Revolution, tol: f64) -> Option<Generator> {
         chord,
         slack,
         tol,
-        cone: [c, least],
+        cone: [c, least, rho0.abs().max(rho1.abs())],
     })
 }
 
@@ -469,21 +477,7 @@ impl Generator {
     /// The most the rest stands off the generator over `spans` ([`Self::rest_spans`]): the
     /// moved cylinder's chord, at most `2 r` (as [`Self::reach`], the apex not excluded).
     fn widest(&self, spans: &[Span]) -> f64 {
-        let [r, mu0, mu1] = self.chord;
-        let off = |[c, s]: [f64; 2]| (mu0 * c + mu1 * s) / fmath::hypot(c, s);
-        let cross = |[a, b]: [f64; 2], [c, d]: [f64; 2]| a * d - b * c;
-        let mut wide = 0.0_f64;
-        for &[p, q] in spans {
-            let (fp, fq) = (off(p), off(q));
-            let peak = |psi: [f64; 2]| cross(p, psi) >= 0.0 && cross(psi, q) >= 0.0;
-            let most = if peak([mu0, mu1]) || peak([-mu0, -mu1]) {
-                2.0 * r
-            } else {
-                2.0 * r * fp.abs().max(fq.abs())
-            };
-            wide = wide.max(most);
-        }
-        wide
+        spans.iter().map(|&s| self.most(s)).fold(0.0, f64::max)
     }
 
     /// Where the rest's pieces inside both extents, `spans` ([`Self::rest_spans`]), lie
@@ -583,38 +577,29 @@ impl Generator {
     /// The spans sorted into near and far ones ([`Self::reach`]); `None` where one passes the
     /// apex.
     fn sort(&self, spans: &[Span]) -> Option<Sorted> {
-        let [r, mu0, mu1] = self.chord;
-        let off = |[c, s]: [f64; 2]| (mu0 * c + mu1 * s) / fmath::hypot(c, s);
-        let cross = |[a, b]: [f64; 2], [c, d]: [f64; 2]| a * d - b * c;
         let (mut wide, mut nearest) = (0.0_f64, f64::INFINITY);
         // The near spans' most, and the far ones.
         let (mut near, mut far): (Option<f64>, Vec<Span>) = (None, Vec::new());
         let mut beside: Vec<Span> = Vec::new();
-        for &[p, q] in spans {
-            let (fp, fq) = (off(p), off(q));
+        for &span in spans {
+            let [fp, fq] = span.map(|at| self.off(at));
             if fp * fq <= 0.0 {
                 return None;
             }
-            let psi = if fp > 0.0 { [mu0, mu1] } else { [-mu0, -mu1] };
-            let most = if cross(p, psi) >= 0.0 && cross(psi, q) >= 0.0 {
-                2.0 * r
-            } else {
-                2.0 * r * fp.abs().max(fq.abs())
-            };
+            let most = self.most(span);
             if most.is_nan() {
                 return None;
             }
             if most > self.slack {
-                if !crescent(most, r, self.cone, self.tol).is_some_and(|thick| thick <= self.slack)
-                {
-                    nearest = nearest.min(2.0 * r * fp.abs().min(fq.abs()));
-                    far.push([p, q]);
+                if !self.slim(span) {
+                    nearest = nearest.min(fp.abs().min(fq.abs()));
+                    far.push(span);
                     continue;
                 }
                 wide = wide.max(most);
             }
             near = Some(near.unwrap_or(0.0).max(most));
-            beside.push([p, q]);
+            beside.push(span);
         }
         Some(Sorted {
             wide,
@@ -667,7 +652,7 @@ impl Generator {
     /// may reach ([`Self::covered`]).
     fn runs_of(&self, beside: &[Span], wide: f64) -> (Vec<[f64; 2]>, f64) {
         let [r, mu0, mu1] = self.chord;
-        let [cos, _] = self.cone;
+        let cos = self.cone[0];
         let square = cos * cos;
         let sine = (1.0 - square).max(0.0).sqrt();
         // The rest's run along the generator, `(P - apex) . d`.
@@ -684,6 +669,117 @@ impl Generator {
         let slip = 2.0 * (wide * (sine / cos).max(1.0) + self.tol);
         (spans, slip)
     }
+
+    /// How far the rest stands off the generator at the direction `(c, s)`, signed (module docs).
+    fn off(&self, [c, s]: [f64; 2]) -> f64 {
+        let [r, mu0, mu1] = self.chord;
+        2.0 * r * (mu0 * c + mu1 * s) / fmath::hypot(c, s)
+    }
+
+    /// The most the rest stands off the generator over `span`: at an end, or `2 r` where the
+    /// chord is a diameter inside it.
+    fn most(&self, [p, q]: Span) -> f64 {
+        let [r, mu0, mu1] = self.chord;
+        let cross = |[a, b]: [f64; 2], [c, d]: [f64; 2]| a * d - b * c;
+        let peak = |psi: [f64; 2]| cross(p, psi) >= 0.0 && cross(psi, q) >= 0.0;
+        if peak([mu0, mu1]) || peak([-mu0, -mu1]) {
+            2.0 * r
+        } else {
+            self.off(p).abs().max(self.off(q).abs())
+        }
+    }
+
+    /// Whether the crescent between the generator and the rest over `span` is proved to part the
+    /// walls by no more than the slack (module docs, PF3410, PF3990): over the whole span, or
+    /// over the pieces it is halved into. A piece whose middle plane alone holds more ends it.
+    ///
+    /// perf: a few dozen operations a piece, at most [`PIECES`] of them; a far span mostly ends
+    /// at its first middle.
+    fn slim(&self, span: Span) -> bool {
+        let mut left = vec![span];
+        for _ in 0..PIECES {
+            let Some(piece) = left.pop() else {
+                return true;
+            };
+            if self
+                .parting(piece)
+                .is_some_and(|[_, most]| most <= self.slack)
+            {
+                continue;
+            }
+            let [p, q] = piece.map(|[c, s]| {
+                let l = fmath::hypot(c, s);
+                [c / l, s / l]
+            });
+            let m = [p[0] + q[0], p[1] + q[1]];
+            if self
+                .parting([m, m])
+                .is_none_or(|[least, _]| least > self.slack)
+            {
+                return false;
+            }
+            left.push([p, m]);
+            left.push([m, q]);
+        }
+        left.is_empty()
+    }
+
+    /// Bounds on the most the walls part across the crescent in the planes of `piece`'s
+    /// directions (module docs); the lower holds at one direction (both ends the same).
+    /// `None` where a wall's arc is not bounded.
+    fn parting(&self, piece: Span) -> Option<[f64; 2]> {
+        let [r, mu0, mu1] = self.chord;
+        let [cos, least, most] = self.cone;
+        let sin = (1.0 - cos * cos).max(0.0).sqrt();
+        let tan = sin / cos;
+        // Up by the rounding of `mu_0`, `mu_1` and the direction, absolute where they cancel.
+        let chord = self.most(piece) + 2.0 * r * gamma(16);
+        // The foot's radius by its run along the generator, `sin alpha` times `r (mu_0 + mu_1 t)
+        // (c^2 - zeta^2 / (1 + t^2)) / (c zeta)`, `t` between the ends' and `zeta = sin alpha`: the
+        // first factor's bounds, each out by its terms' rounding, times the second's.
+        let first = piece.map(|[c, s]| {
+            let term = if mu1 == 0.0 { 0.0 } else { mu1 * s / c };
+            let by = gamma(16) * (1.0 + term.abs());
+            [mu0 + term - by, mu0 + term + by]
+        });
+        let a = first[0][0].min(first[1][0]);
+        let b = first[0][1].max(first[1][1]);
+        let square = |[c, s]: [f64; 2]| c * c / (c * c + s * s);
+        let [f, g] = piece.map(square);
+        let high = if piece[0][1] * piece[1][1] <= 0.0 {
+            1.0
+        } else {
+            f.max(g)
+        };
+        let part = |x: f64| r * (cos * cos - sin * sin * x) / cos;
+        let ends = [part(high), part(f.min(g))];
+        let runs = [a * ends[0], a * ends[1], b * ends[0], b * ends[1]];
+        let lo = runs.iter().fold(f64::INFINITY, |m, x| m.min(*x));
+        let hi = runs.iter().fold(f64::NEG_INFINITY, |m, x| m.max(*x));
+        // And by the extent's of the rest's point.
+        let reach = (chord + self.tol) * tan.max(1.0) * (1.0 + gamma(8));
+        let small = if lo > 0.0 || hi < 0.0 {
+            lo.abs().min(hi.abs()) * (1.0 - gamma(64))
+        } else {
+            0.0
+        };
+        let small = small.max(least - reach);
+        let large = (lo.abs().max(hi.abs()) * (1.0 + gamma(64))).min(most + reach);
+        if !(small > 0.0 && large >= small && r > 0.0) {
+            return None;
+        }
+        // Both walls bend towards one side of the chord where their centres stand on it: the
+        // cylinder's along `m`, the cone's along `m'` times the run's sign.
+        let side = |[c, s]: [f64; 2]| (mu1 * c - mu0 * s) * -s * if hi < 0.0 { -1.0 } else { 1.0 };
+        let turned = piece[0][1] * piece[1][1] <= 0.0;
+        let together = !turned && (lo > 0.0 || hi < 0.0) && piece.iter().all(|&at| side(at) > 0.0);
+        crescent(
+            chord,
+            1.0 / r,
+            bends([cos, tan], [small, large], chord),
+            together,
+        )
+    }
 }
 
 /// The rest's spans sorted by [`Generator::sort`].
@@ -698,6 +794,9 @@ struct Sorted {
     nearest: f64,
     far: Vec<Span>,
 }
+
+/// The most pieces [`Generator::slim`] reads a span in: past it the span is not proved thin.
+const PIECES: usize = 64;
 
 /// The degree of a rational curve's [`rest_spans`] polynomials: a cubic's, or a conic's
 /// (its coefficients of `t^3` zero), read as one so the reversed form has no zero at `1 / t
@@ -840,25 +939,35 @@ fn sharpened(q: [f64; 4], s: f64, beside: impl IntoIterator<Item = f64>) -> f64 
     }
 }
 
-/// The most the walls part across the crescent between the generator and the rest, over a
-/// span whose chord is at most `chord` (module docs, PF3410): the cylinder's sagitta over the
-/// chord plus the cone's, its curvature at most `cos alpha / rho` with `rho` the cone's least
-/// radius `least` less the chord and the tolerance `tol` its extent's sides are read to, each
-/// times `max(tan alpha, 1)` (module docs), rounded up. `None` where a sagitta has no bound
-/// (the chord past the bending's diameter or no radius left): the crescent is not thin.
-fn crescent(chord: f64, r: f64, [cos, least]: [f64; 2], tol: f64) -> Option<f64> {
+/// The least and the most the cone bends in a plane square to its generator over a chord of at
+/// most `chord` from it, its foot's radius between `small` and `large` (module docs, PF3990):
+/// `kappa_0 = cos alpha / rho` at the foot, and `kappa_0 (1 + (tan alpha b kappa_0)^2)^(-3/2)` at
+/// `b` across.
+fn bends([cos, tan]: [f64; 2], [small, large]: [f64; 2], chord: f64) -> [f64; 2] {
+    let (hi, lo) = (cos / small, cos / large);
+    let x = tan * chord * hi;
+    let fall = 1.0 + x * x;
+    [lo / (fall * fall.sqrt()), hi]
+}
+
+/// Bounds on the most two walls part between their two shared points `chord` apart, one bent
+/// `kappa` and the other between `lo` and `hi` (module docs): the sagittas' sum where they bend
+/// to either side of the chord, their difference where both bend to one (`together`), out by the
+/// rounding of both sagittas and not of what is left of them. `None` where a sagitta has no bound (the chord past the bending's
+/// diameter): the crescent is not thin.
+fn crescent(chord: f64, kappa: f64, [lo, hi]: [f64; 2], together: bool) -> Option<[f64; 2]> {
     let sagitta = |kappa: f64| {
         let x = 0.5 * kappa * chord;
         (x < 1.0).then(|| chord * chord * kappa / (4.0 * (1.0 + (1.0 - x * x).sqrt())))
     };
-    // `tan alpha` from the stored `cos alpha`, rounded up with the shift.
-    let tan = (1.0 - cos * cos).max(0.0).sqrt() / cos.abs();
-    let rho = least - (chord + tol) * tan.max(1.0) * (1.0 + gamma(8));
-    if !(rho > 0.0 && r > 0.0) {
-        return None;
-    }
-    let thick = sagitta(1.0 / r)? + sagitta(cos / rho)?;
-    Some(thick * (1.0 + gamma(16)))
+    let (a, least, most) = (sagitta(kappa)?, sagitta(lo)?, sagitta(hi)?);
+    let slip = (a + most) * gamma(64);
+    let [low, high] = if together {
+        [(a - most).max(least - a), (most - a).max(a - least)]
+    } else {
+        [a + least, a + most]
+    };
+    Some([low - slip, high + slip])
 }
 
 /// The Bernstein coefficients on `[0, 1]` of the cubic with power coefficients `a`, lowest
@@ -1074,29 +1183,65 @@ mod tests {
         }
     }
 
-    /// PF3410: the crescent bound is the two sagittas over the chord, the cone's curvature
-    /// read at its least radius less the chord and the tolerance, each times `max(tan alpha,
-    /// 1)`; `None` where a sagitta has no bound. The cylinder of radius 1 over the chord 1e-3
-    /// parts by 1.25e-7 (to 1e-12), a cone of `cos alpha` 1 and least radius 1 (the chord and
-    /// tolerance off) by about as much again.
+    /// PF3410, PF3990: the walls part by the two sagittas over the chord where they bend apart,
+    /// by their difference where they bend together; `None` where a sagitta has no bound. The
+    /// sagitta of a bend `k` over the chord `c` is `k c^2 / 8 (1 + q / 16 + q^2 / 128)`, `q = (k
+    /// c)^2`, to a part in 1e17 here: the bounds hold it, and stand off it by no more than 1e-12.
     #[test]
-    fn the_crescent_is_the_two_sagittas() {
-        let thick = crescent(1e-3, 1.0, [1.0, 1.0 + 1e-3 + 1e-9], 1e-9).unwrap();
-        assert!((thick - 2.5e-7).abs() <= 1e-12, "{thick:e}");
-        // The cylinder's sagitta alone: a cone too wide to bend the chord.
-        let flat = crescent(1e-3, 1.0, [1.0, 1e12], 1e-9).unwrap();
-        assert!((flat - 1.25e-7).abs() <= 1e-12, "{flat:e}");
-        // A steep cone (`tan alpha` 3): the chord and tolerance come off the least radius
-        // three times, so a least radius of 3 (chord 1e-3) leaves 2.997, not 2.999.
-        let cos = 1.0 / 10.0_f64.sqrt();
-        let steep = crescent(1e-3, 1.0, [cos, 3.0], 1e-9).unwrap();
-        let want = 1.25e-7 + 1e-6 * (cos / (3.0 - 3.0 * (1e-3 + 1e-9))) / 8.0;
-        assert!((steep - want).abs() <= 1e-12, "{steep:e} {want:e}");
-        // The chord's whole radius gone at `tan alpha` 3.
-        assert_eq!(crescent(1e-3, 1.0, [cos, 3e-3], 1e-9), None);
-        // A chord past the rod's diameter, and a cone with no radius left.
-        assert_eq!(crescent(2.5, 1.0, [1.0, 10.0], 1e-9), None);
-        assert_eq!(crescent(1e-3, 1.0, [1.0, 1e-3], 1e-9), None);
+    fn the_crescent_is_the_two_sagittas_or_their_difference() {
+        let near = |got: [f64; 2], want: [f64; 2]| {
+            assert!(got[0] <= want[0] && want[1] <= got[1], "{got:?} {want:?}");
+            let by = |i: usize| (got[i] - want[i]).abs() <= 1e-12;
+            assert!(by(0) && by(1), "{got:?} {want:?}");
+        };
+        let of = |bend, bends, together| crescent(1e-3, bend, bends, together).unwrap();
+        let s = |bend: f64| {
+            let q = bend * bend * 1e-6;
+            bend * 1.25e-7 * (1.0 + q / 16.0 + q * q / 128.0)
+        };
+        near(of(1.0, [1.0, 1.0], false), [2.0 * s(1.0); 2]);
+        near(
+            of(1.0, [0.5, 2.0], false),
+            [s(1.0) + s(0.5), s(1.0) + s(2.0)],
+        );
+        near(of(1.0, [1.0, 1.0], true), [0.0, 0.0]);
+        near(
+            of(1.0, [2.0, 4.0], true),
+            [s(2.0) - s(1.0), s(4.0) - s(1.0)],
+        );
+        near(
+            of(4.0, [1.0, 2.0], true),
+            [s(4.0) - s(2.0), s(4.0) - s(1.0)],
+        );
+        // A chord past the rod's diameter, and past the cone's.
+        assert_eq!(crescent(2.5, 1.0, [0.1, 0.1], false), None);
+        assert_eq!(crescent(1e-3, 1.0, [1.0, 2e3], true), None);
+    }
+
+    /// PF3990: the cone's section square to a generator bends at the foot by `cos alpha / rho`
+    /// and less off it, by the conic's own curvature: read against three points of the section
+    /// close together (the cone `hypot(R + a / s, b) = R - k^2 a / s`, `s = sqrt(1 + k^2)`).
+    #[test]
+    fn a_cones_section_square_to_its_generator_bends_less_off_the_foot() {
+        for (k, big) in [(0.05_f64, 0.5), (0.3, 2.0), (3.0, 1.0)] {
+            let s = fmath::hypot(1.0, k);
+            let a = |b: f64| {
+                let half = big * (1.0 + k * k);
+                -s * b * b / (half + (half * half - (1.0 - k * k * k * k) * b * b).sqrt())
+            };
+            for b in [0.0, 0.1 * big, 0.4 * big] {
+                let h = 1e-3 * big;
+                let first = (a(b + h) - a(b - h)) / (2.0 * h);
+                let second = (a(b + h) - 2.0 * a(b) + a(b - h)) / (h * h);
+                let bend = second.abs() / {
+                    let square = 1.0 + first * first;
+                    square * square.sqrt()
+                };
+                let [lo, hi] = super::bends([1.0 / s, k], [big, big], b);
+                assert!((lo - bend).abs() <= 1e-4 * bend, "{k} {b}: {lo} {bend}");
+                assert!((hi - 1.0 / (s * big)).abs() <= 1e-12 * hi, "{k} {b}");
+            }
+        }
     }
 
     /// `(t - 1/2)^3` and `t^3 - t`: the Bernstein form agrees with the power form at sample
@@ -1433,16 +1578,29 @@ mod tests {
         }
     }
 
-    /// PF3990: a piece that runs into the ruling, or on from the crescent, is not cut from it:
-    /// the slender cone's rod past both its ends (their curvatures across the ruling are one
-    /// inside the cone's height) is traced whole, and so is a far crossing with no crescent
-    /// beside the ruling (the cone of radius 840 to 360 and a rod of radius 400 on its inner
-    /// side).
+    /// PF3990: a piece that runs on from the crescent is not cut from it: the slender cone's rod
+    /// past both its ends (their curvatures across the ruling are one inside the cone's height)
+    /// is one touch while the walls part by less than the tolerance along all of it, however
+    /// wide, and past that is traced whole; so is a far crossing with no crescent beside the
+    /// ruling (the cone of radius 840 to 360 and a rod of radius 400 on its inner side).
     #[test]
     fn a_far_piece_not_apart_from_a_near_one_is_traced_whole() {
+        let slender = |w: f64, wide: [f64; 2]| {
+            let [(c, ce), (b, be)] =
+                rod_past_both_ends([0.5, -0.05, 9.0, 0.5], [-0.9, 9.9], w, [0.0; 2]);
+            let got = super::super::crescent_generator((&c, &ce), (&b, &be), Length::from_mm(1e-5))
+                .unwrap_or_else(|| panic!("{w:e}"));
+            assert!(
+                (wide[0]..=wide[1]).contains(&got.wide.mm()),
+                "{w:e}: {got:?}"
+            );
+        };
+        // The widest by an independent search in planes square to the ruling: 0.0543, 0.196.
+        slender(3e-6, [0.054, 0.06]);
+        slender(-3e-5, [0.195, 0.21]);
         for (pair, at, w) in [
-            ([0.5, -0.05, 9.0, 0.5], [-0.9, 9.9], 3e-6),
-            ([0.5, -0.05, 9.0, 0.5], [-0.9, 9.9], -3e-5),
+            ([0.5, -0.05, 9.0, 0.5], [-0.9, 9.9], 3e-4),
+            ([0.5, -0.05, 9.0, 0.5], [-0.9, 9.9], -3e-4),
             ([840.0, -0.2, 2400.0, 400.0], [200.0, 2300.0], 5e-5),
         ] {
             let [(c, ce), (b, be)] = rod_past_both_ends(pair, at, w, [0.0; 2]);
@@ -1799,5 +1957,113 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// PF3990: the bound on how far a crescent parts the walls is never under it, over the
+    /// row's grid: five cones, the rod inside and outside, turned by up to 1e-4 either way, at
+    /// every crossing with its foot between the cone's radii. The crescent is found apart, in the
+    /// plane square to the ruling at the radius `R` (slope `k`, `s = sqrt(1 + k^2)`, `a` along the
+    /// cone's outward normal, `b` across): the cone is `2 R s a + (1 - k^2) a^2 + b^2 = 0`, the rod
+    /// `a^2 + b^2 = 2 q (a cos w + b sin w)`, `q` its radius, negative inside; the line through the
+    /// ruling at `(sin v, cos v)` meets the rod at `2 q sin(v + w)`, and the cone there where `R =
+    /// -q sin(v + w) (1 - k^2 sin^2 v) / (s sin v)`. The parting is read square to that chord at
+    /// 63 places. A piece between two planes holds both its ends' the same way.
+    #[test]
+    fn the_crescents_bound_is_never_under_a_search_of_it() {
+        let cones = [
+            [840.0, -0.2, 2400.0, 400.0],
+            [0.5, -0.05, 9.0, 0.5],
+            [1.0, 0.3, 5.0, 1.0],
+            [4.0, -0.5, 6.0, 1.0],
+            [4.0, -0.1, 6.0, 3.0],
+        ];
+        // The root nearest zero of `x h^2 + 2 y h + z`.
+        let root = |x: f64, y: f64, z: f64| -z / (y + y.signum() * (y * y - x * z).sqrt());
+        let mut read = 0;
+        for [r0, k, h, r] in cones {
+            for out in [-1.0, 1.0] {
+                for turn in [1e-6, 3e-6, 4.714e-6, 3e-5, 1e-4] {
+                    for w in [turn, -turn] {
+                        // The rod's axis on the cone's outer side is its inner one a diameter on.
+                        let shift = if out > 0.0 { 2.0 * r } else { 0.0 };
+                        let [(c, ce), (b, be)] =
+                            rod_past_both_ends([r0, k, h, r], [-0.1 * h, 1.1 * h], w, [0.0; 2]);
+                        let (b, be) = if out > 0.0 {
+                            moved_out(&b, &be, shift)
+                        } else {
+                            (b, be)
+                        };
+                        let of = |s: &Surface, e: &Extent2d| Revolution::of(s, e).unwrap();
+                        let g = class(&of(&c, &ce), &of(&b, &be), 1e-5).unwrap();
+                        let (s, q) = (fmath::hypot(1.0, k), out * r);
+                        let (sw, cw) = fmath::sin_cos(w);
+                        let ends = [r0, r0 + k * h];
+                        let mut before: Option<([f64; 2], f64)> = None;
+                        for i in -400..=400 {
+                            // From 1e-9 to 1.4 either way.
+                            let v = f64::from(i).signum()
+                                * 1e-9
+                                * fmath::exp(f64::from(i).abs() / 400.0 * 21.06);
+                            if i == 0 {
+                                before = None;
+                                continue;
+                            }
+                            let (sv, cv) = fmath::sin_cos(v);
+                            let sum = fmath::sin(v + w);
+                            let big = -q * sum * (1.0 - k * k * sv * sv) / (s * sv);
+                            let chord = 2.0 * q * sum;
+                            if !(ends[0].min(ends[1])..=ends[0].max(ends[1])).contains(&big) {
+                                before = None;
+                                continue;
+                            }
+                            // Along the chord by `x`, square to it by `h` along `(cv, -sv)`.
+                            let mut most = 0.0_f64;
+                            for j in 1..64 {
+                                let x = chord * f64::from(j) / 64.0;
+                                let (a, y) = (x * sv, x * cv);
+                                let cone = root(
+                                    1.0 - k * k * cv * cv,
+                                    big * s * cv + (1.0 - k * k) * a * cv - y * sv,
+                                    2.0 * big * s * a + (1.0 - k * k) * a * a + y * y,
+                                );
+                                let rod = root(
+                                    1.0,
+                                    -q * (cw * cv - sw * sv),
+                                    x * x - 2.0 * q * (a * cw + y * sw),
+                                );
+                                most = most.max((cone - rod).abs());
+                            }
+                            let at = [sv, cv];
+                            let tag = format!("{r0} {k} {out} {w:e} {v:e}: {most:e}");
+                            let dust = 1e-15 * r * (1.0 + chord.abs());
+                            if let Some([low, high]) = g.parting([at, at]) {
+                                read += 1;
+                                assert!(most <= high + dust, "{tag} over {high:e}");
+                                assert!(low <= most + dust + 0.01 * most, "{tag} under {low:e}");
+                            }
+                            if let Some((last, other)) = before
+                                && let Some([_, high]) = g.parting([last, at])
+                            {
+                                assert!(most.max(other) <= high + dust, "{tag}: {high:e}");
+                            }
+                            before = Some((at, most));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(read > 5000, "{read}");
+    }
+
+    /// The rod `b` with its axis carried `by` along its frame's x.
+    fn moved_out(b: &Surface, be: &Extent2d, by: f64) -> (Surface, Extent2d) {
+        let Surface::Cylinder(rod) = b else {
+            unreachable!()
+        };
+        let f = rod.frame();
+        let (x, z) = (f.x().as_vec(), f.z().as_vec());
+        let f = Frame::new(f.origin() + x * by, z, x).unwrap();
+        let rod = Cylinder::new(f, rod.radius(), Sense::Forward).unwrap();
+        (Surface::Cylinder(rod), *be)
     }
 }
