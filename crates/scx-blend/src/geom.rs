@@ -9885,8 +9885,8 @@ impl Ctx<'_> {
             }
             Some(Owed::TraceContraction) => Some(Owed::TraceContraction),
             Some(Owed::TraceAlongKnot) => Some(Owed::TraceAlongKnot),
+            Some(Owed::ChamferAlong) => Some(Owed::ChamferAlong),
             Some(_) => Some(Owed::TraceAtSeam),
-            None if self.held_along() => Some(Owed::ChamferAlong),
             None => self.vanishes_on_a_net().then_some(Owed::VanishingNet),
         }
     }
