@@ -2305,6 +2305,48 @@ fn a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises() {
     }
 }
 
+/// The flat rectangle `[0, 0.051] x [0, 0.01]` as a quadratic patch whose middle row across its
+/// long way is at `x = 0.0005`: `x = 0.001 u + 0.05 u^2`, so past `u = 0` the patch slows down;
+/// or at 0.0255, where it runs evenly. The same in `v` where `swap`.
+fn slowing(even: bool, swap: bool) -> (Surface, Extent2d) {
+    let xs = [0.0, if even { 0.0255 } else { 0.0005 }, 0.051];
+    let ys = [0.0, 0.005, 0.01];
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = (0..9)
+        .map(|n| (n / 3, n % 3))
+        .map(|(a, b)| if swap { (b, a) } else { (a, b) })
+        .map(|(i, j)| [xs[i], ys[j], 0.0])
+        .collect();
+    let s = NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap();
+    (s.into(), Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap())
+}
+
+/// A line along the side `x = 0` of a flat patch, `off` tolerances past it: on the patch over
+/// its whole length to one tolerance, and not at all past that, however the patch's own
+/// parameter runs on past the side (row PF2812, a reviewer's pair). `x = 0.001 u + 0.05 u^2` has
+/// its foot 0.98 tolerances out at `u = -0.0010334`, where the reach read from the partials
+/// nearer the side was 0.0010010: the line was dropped with no proof.
+#[test]
+fn a_line_past_a_side_the_patch_slows_down_past_is_read_by_its_distance() {
+    for (even, swap) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (s, se) = slowing(even, swap);
+        for off in [0.5, 0.9, 0.98, 0.999, 1.001, 1.02, 1.1, 1.5, 3.0] {
+            let (c, ce) = straight([-off * TOL, 0.004_999, 0.0], [-off * TOL, 0.005_001, 0.0]);
+            let got = hits(&c, &ce, &s, &se);
+            let got = got.unwrap_or_else(|e| panic!("{even} {swap} {off}: {e:?}"));
+            if off < 1.0 {
+                assert_eq!(
+                    stretches(&got),
+                    [[0.0, 1.0]],
+                    "{even} {swap} {off}: {got:?}"
+                );
+            } else {
+                assert!(got.is_empty(), "{even} {swap} {off}: {got:?}");
+            }
+        }
+    }
+}
+
 /// The distance from `p` to the flat face `0 <= x <= xm`, `0 <= y <= ym`, `z = 0`.
 fn to_rect(p: Point3, xm: f64, ym: f64) -> f64 {
     let dx = (p.x - xm).max(-p.x).max(0.0);

@@ -904,6 +904,19 @@ fn heights(su: V3, sv: V3) -> (f64, f64) {
     (over(sv), over(su))
 }
 
+/// The least heights of the parallelogram of a `S_u` and a `S_v`, each as its enclosure holds,
+/// in the tangent plane of any foot whose partials they hold too: over `S_v`, then over `S_u`.
+/// 0 where the normals turn too far for one.
+fn flat_heights(su: V3, sv: V3) -> [f64; 2] {
+    let n = cross(su, sv);
+    let area = dot(n, n) / Vec3::new(n[0], n[1], n[2]).norm();
+    let over = |[x, y, z]: V3| {
+        let h = (area / Vec3::new(x, y, z).norm()).lo;
+        if h.is_finite() { h.max(0.0) } else { 0.0 }
+    };
+    [over(sv), over(su)]
+}
+
 /// `k`, a box about the feet of a piece of a curve, narrowed by how far each lies from the
 /// foot `km` at its middle. The feet are `F = C - delta n`, so `F - F_m` is `step` (`C'` times
 /// the time from the middle) less `delta n`, plus `dm n` for the middle's `delta`; it is also
@@ -1389,6 +1402,11 @@ struct Edge {
     narrow: bool,
 }
 
+/// How many boxes [`Search::covered`] reads for one that holds its own reach: each is a
+/// quarter wider than the one before asks, so a few settle a side whose partials change by a
+/// part of themselves over the reach; one that needs more has none.
+const COVERS: usize = 5;
+
 /// The part of `tol` the feet's reach past a side of the extent is read to, and of the floor a
 /// piece there is cut to, before what it leaves open is unsure ([`Search::feet`]).
 const EDGE_PARTS: f64 = 64.0;
@@ -1514,6 +1532,17 @@ impl Patches {
     }
 }
 
+/// How far past the sides of a patch's clip its feet are read, per direction
+/// ([`Search::band`]).
+#[derive(Clone, Copy)]
+struct Band {
+    /// The coincidence: a foot that far past a side is within `tol` of it.
+    on: [f64; 2],
+    /// The reach: a foot farther past a side is more than `tol` from it. Both endless where it
+    /// is not had.
+    near: [f64; 2],
+}
+
 struct Search<'a> {
     c: &'a Curve,
     ce: Extent1d,
@@ -1568,7 +1597,7 @@ struct Search<'a> {
     /// The coincidence in the uv over each job's clip, `[u, v]` ([`Search::band`]): a foot
     /// within it of a side of the extent is on that side ([`Search::on_clip`]). Taken when
     /// first asked.
-    slack: Vec<OnceLock<[[f64; 2]; 2]>>,
+    slack: Vec<OnceLock<Band>>,
     /// [`Search::curve`]'s enclosures, by `t` and `o` (row PF4169).
     curves: Memo<5, (V3, V3)>,
     /// [`Search::foot_image`]'s images, by the job, `y` and `ts` (row PF4169).
@@ -2482,8 +2511,8 @@ impl<'a> Search<'a> {
                     // (row `PT45d`: marking `y` proved there skipped that box, and a curve
                     // grazing the surface within `tol` lost its touch). Feet past a side of
                     // the extent the curve may still be within `tol` of are read here
-                    // (`near_clip`, PF2008, PF2812): no other box holds them.
-                    if meets(&k, &[u, v]) || meets(&k, &self.near_clip(job, [u, v])) {
+                    // (`clear_of_side`, PF2008, PF2812): no other box holds them.
+                    if meets(&k, &[u, v]) || !self.clear_of_side(job, [u, v], y, k) {
                         self.pending.push(Pending {
                             job: *job,
                             y,
@@ -3033,14 +3062,12 @@ impl<'a> Search<'a> {
             // A foot box past the clip is another patch's where it lies past a side inside the
             // extent, or past a seam side. Past another side of the extent it is dropped unread
             // only where no point of the extent is within `tol` of its feet
-            // ([`Self::near_clip`]); nearer, `delta` and the reach past the side are read first
+            // ([`Self::clear_of_near`]); nearer, `delta` and the reach past the side are read first
             // (row PF2812: it was dropped wherever it reached past the uv coincidence, though
             // the curve passed within `tol` of a corner).
             let beyond = !meets(&k, &job.clip) && !within(&k, &self.on_clip(job, job.clip));
             let out = beyond && self.past_side(&k, &self.on_clip(job, self.clip));
-            let at = |x: Ivl, c: Ivl| Ivl::new(x.lo.clamp(c.lo, c.hi), x.hi.clamp(c.lo, c.hi));
-            let ([ku, kv], [cu, cv]) = (k, job.clip);
-            if beyond && !(out && meets(&k, &self.near_clip(job, [at(ku, cu), at(kv, cv)]))) {
+            if beyond && (!out || self.clear_of_near(job, k)) {
                 if out {
                     self.exits.push(t);
                 }
@@ -3112,7 +3139,7 @@ impl<'a> Search<'a> {
             // patch's bottom edge to its corner was an overlap on one patch and a touch on its
             // mirror image, by the last bit of the net's points, and the Boolean refused).
             let feet = if within(&k, &self.clip) {
-                if self.beside(job, k) {
+                if self.beside_extent(job, k) {
                     Feet::OnSide
                 } else {
                     Feet::Inside
@@ -3324,20 +3351,20 @@ impl<'a> Search<'a> {
     /// past the side (row PF2008: an arc at order 2 to a wall along its bottom edge, its feet
     /// at `v = -1e-17`). The sides inside the clip, between patches, stay as they are.
     fn on_clip(&self, job: &Job, c: [Ivl; 2]) -> [Ivl; 2] {
-        self.past_clip(c, self.bands(job)[0])
+        self.past_clip(c, self.bands(job).on)
     }
 
     /// Whether the feet `k` lie wholly within the coincidence ([`Self::band`]) of the line of a
     /// side of the extent that is no seam, inside it or past it.
     // perf: the job's bands (two enclosures of its first partials, once) also where its feet
     // stay inside, on a patch at a side of the extent only.
-    fn beside(&self, job: &Job, k: [Ivl; 2]) -> bool {
+    fn beside_extent(&self, job: &Job, k: [Ivl; 2]) -> bool {
         if self.past_clip(job.clip, [1.0; 2]) == job.clip {
             return false;
         }
         let d = self.n.domain();
         let ends = [d.x_interval(), d.y_interval()];
-        let [on, _] = self.bands(job);
+        let on = self.bands(job).on;
         (0..2).any(|a| {
             let (Some(x), Some(c), Some(e), Some(&r)) =
                 (k.get(a), self.clip.get(a), ends.get(a), on.get(a))
@@ -3350,38 +3377,111 @@ impl<'a> Search<'a> {
         })
     }
 
-    /// `c`, a part of the clip, with each side that lies on a side of the clip moved out as far
-    /// as a foot may lie past it with `c` still within `tol`: `tol` over the least height of the
-    /// partials' parallelogram across the side (to first order past it): a foot box past this is
-    /// farther than `tol` from `c`. A sheared patch's height is less than its speed, so this is
-    /// past the coincidence (row PF2812). Read over the whole clip once ([`Self::bands`]), else,
-    /// where a patch turns so far that no height is had over all of it, over `c`; endless where
-    /// none is had there either.
+    /// `c`, a part of the clip, with each side that lies on a side of the clip moved out so far
+    /// that a curve's point within `tol` of `c` has a foot in it: `tol` over the least height
+    /// of the partials' parallelogram across the side ([`Self::reach_over`]), read over a box
+    /// that reaches twice that far in both directions ([`Self::covered`]). From a point of `c`
+    /// within `tol` to that box's sides is `2 tol` at least, so the nearest point of the box is
+    /// inside it: a foot, and one no farther than that reach from `c`. A sheared patch's height
+    /// is less than its speed, so this is past the coincidence (row PF2812). Read over the whole
+    /// clip once ([`Self::bands`]), else, where a patch turns so far that no height is had over
+    /// all of it, over `c`; endless where none is had there either.
     fn near_clip(&self, job: &Job, c: [Ivl; 2]) -> [Ivl; 2] {
-        let endless = |r: [f64; 2]| !(r[0].is_finite() && r[1].is_finite());
         if self.past_clip(c, [1.0; 2]) == c {
             return c;
         }
-        let [on, near] = self.bands(job);
-        if !endless(near) {
-            return self.past_clip(c, near);
+        let Band { on, near } = self.bands(job);
+        // perf: up to `COVERS` enclosures of the first partials per box at a side of a patch
+        // with no height over its whole clip.
+        let r = if near[0].is_finite() {
+            near
+        } else {
+            self.covered(job, c, on).unwrap_or(near)
+        };
+        self.past_clip(c, r)
+    }
+
+    /// Whether no point of `c`, a part of the clip, is within `tol` of a piece of the curve
+    /// whose feet, the only ones in `y`, lie in `k`, clear of `c`; `false` where that is not
+    /// proved. `k` past a side of `c` inside the clip is the box's beside it.
+    // perf: one more enclosure of the first partials per foot box past a side that neither
+    // the band nor `y` settles.
+    fn clear_of_side(&self, job: &Job, c: [Ivl; 2], y: [Ivl; 2], k: [Ivl; 2]) -> bool {
+        if !meets(&k, &self.past_clip(c, [f64::INFINITY; 2])) {
+            return true;
         }
-        // perf: up to two enclosures of the first partials per box at a side of such a patch.
-        let mut r = on;
-        for _ in 0..2 {
-            let grown = self.past_clip(c, [2.0 * r[0], 2.0 * r[1]]);
-            let far = self
-                .surface::<1>(job, grown, [0.0; 3])
-                .and_then(|j| Some(heights(j.get(1, 0)?, j.get(0, 1)?)))
-                .map_or([f64::INFINITY; 2], |(hu, hv)| {
-                    [self.past(hu, on[0]), self.past(hv, on[1])]
-                });
-            if endless(far) || (far[0] <= 2.0 * r[0] && far[1] <= 2.0 * r[1]) {
-                return self.past_clip(c, far);
+        let near = self.near_clip(job, c);
+        if finite(&near) {
+            if meets(&k, &near) {
+                return false;
             }
-            r = far;
+            // a point of `c` within `tol` has a foot in `near`, so in `y`: it is no other
+            if within(&near, &y) {
+                return true;
+            }
         }
-        self.past_clip(c, [f64::INFINITY; 2])
+        let ([cu, cv], [ku, kv]) = (c, k);
+        let r = self.reach_over(job, [cu.hull(ku), cv.hull(kv)]);
+        !meets(&k, &self.past_clip(c, r))
+    }
+
+    /// [`Self::clear_of_side`] for feet `k` past a side of `job`'s clip and the points of the
+    /// clip near them: those as far along it as a point within `tol` may lie, by the partials
+    /// over the box that holds them and `k`. A sheet that comes back from outside that box is
+    /// another search box's.
+    // perf: one enclosure of the first partials per such foot box.
+    fn clear_of_near(&self, job: &Job, k: [Ivl; 2]) -> bool {
+        let at = |x: Ivl, c: Ivl| Ivl::new(x.lo.clamp(c.lo, c.hi), x.hi.clamp(c.lo, c.hi));
+        let ([ku, kv], [cu, cv]) = (k, job.clip);
+        let c = [at(ku, cu), at(kv, cv)];
+        if !meets(&k, &self.past_clip(c, [f64::INFINITY; 2])) {
+            return true;
+        }
+        let Band { on, near } = self.bands(job);
+        if near[0].is_finite() && meets(&k, &self.past_clip(c, near)) {
+            return false;
+        }
+        let pad = |a: usize| 2.0 * if near[a].is_finite() { near[a] } else { on[a] };
+        let [pu, pv] = [pad(0), pad(1)];
+        let about = |x: Ivl, k: Ivl, r: f64| Ivl::new(x.lo - r, x.hi + r).hull(k);
+        let r = self.reach_over(job, [about(c[0], ku, pu), about(c[1], kv, pv)]);
+        r[0] <= pu && r[1] <= pv && !meets(&k, &self.past_clip(c, r))
+    }
+
+    /// How far apart in each parameter, at most, a foot and a point within `tol` of the curve's
+    /// point there lie, both in `over`; endless where no bound is had. `C - P` is the step
+    /// `F - P` less a part along the normal `n` at the foot, so it is no shorter than the step's
+    /// part square to `n`, and that is `du` times the height of the partials' parallelogram in
+    /// the tangent plane: `n . (S_u x S_v) / |S_v|`, each somewhere in `over`.
+    fn reach_over(&self, job: &Job, over: [Ivl; 2]) -> [f64; 2] {
+        let heights = || {
+            let j = self.surface::<1>(job, over, [0.0; 3])?;
+            Some(flat_heights(j.get(1, 0)?, j.get(0, 1)?))
+        };
+        let [hu, hv] = heights().unwrap_or([0.0; 2]);
+        [self.past(hu, 0.0), self.past(hv, 0.0)]
+    }
+
+    /// The reach past the sides of `c`, per direction, from `first` on: [`Self::reach_over`] of
+    /// `c` grown by twice the reach it gives, so the partials are bounded wherever it is used
+    /// (row PF2812: read over the coincidence alone, a side the patch slows down past had its
+    /// curve at `0.98 tol` dropped). `None` where [`COVERS`] boxes do not hold their own reach.
+    fn covered(&self, job: &Job, c: [Ivl; 2], first: [f64; 2]) -> Option<[f64; 2]> {
+        let mut r = first;
+        for _ in 0..COVERS {
+            let [cu, cv] = c;
+            let wide = |x: Ivl, r: f64| Ivl::new(x.lo - 2.0 * r, x.hi + 2.0 * r);
+            let far = self.reach_over(job, [wide(cu, r[0]), wide(cv, r[1])]);
+            if !(far[0].is_finite() && far[1].is_finite()) {
+                return None;
+            }
+            if far[0] <= r[0] && far[1] <= r[1] {
+                return Some(r);
+            }
+            // the next box is read past what this one asks: its partials change over it
+            r = [0, 1].map(|a: usize| r[a].max(1.25 * far[a]));
+        }
+        None
     }
 
     /// How far past a side, in its parameter, a foot may lie within `tol` of it where a unit
@@ -3397,7 +3497,7 @@ impl<'a> Search<'a> {
     }
 
     /// [`Self::band`] of `job`, taken once.
-    fn bands(&self, job: &Job) -> [[f64; 2]; 2] {
+    fn bands(&self, job: &Job) -> Band {
         let band = || self.band(job);
         self.slack
             .get(job.index)
@@ -3429,23 +3529,28 @@ impl<'a> Search<'a> {
     /// `[0, 0]` where a bound is not had.
     ///
     /// Then the farthest a foot may lie past each side with the face still within `tol`
-    /// ([`Self::near_clip`]), over the same box; endless where no height is had.
+    /// ([`Self::near_clip`]), over the clip grown by twice that ([`Self::covered`]); endless
+    /// where that is not had.
     ///
-    /// perf: two enclosures of the patch's first partials per job, taken only where a foot's
-    /// box passes a side of its job's clip (one before PF2739).
-    fn band(&self, job: &Job) -> [[f64; 2]; 2] {
+    /// perf: up to two and [`COVERS`] enclosures of the patch's first partials per job, taken
+    /// only where a foot's box passes a side of its job's clip (one before PF2739).
+    fn band(&self, job: &Job) -> Band {
+        let none = Band {
+            on: [0.0; 2],
+            near: [f64::INFINITY; 2],
+        };
         let [ju, jv] = job.clip;
         let Some(e) = Extent2d::from_bounds(ju.lo, jv.lo, ju.hi, jv.hi) else {
-            return [[0.0; 2], [f64::INFINITY; 2]];
+            return none;
         };
         let [r0u, r0v] = no_width::slack_uv(self.n, &e, self.tol);
         let wide = |x: Ivl, r: f64| Ivl::new(x.lo - r, x.hi + r);
         let grown = [wide(ju, r0u), wide(jv, r0v)];
         let Some(j) = self.surface::<1>(job, grown, [0.0; 3]) else {
-            return [[0.0; 2], [f64::INFINITY; 2]];
+            return none;
         };
         let (Some(du), Some(dv)) = (j.get(1, 0), j.get(0, 1)) else {
-            return [[0.0; 2], [f64::INFINITY; 2]];
+            return none;
         };
         let norm = |[x, y, z]: V3| Vec3::new(x, y, z).norm().hi;
         let (su, sv) = (norm(du), norm(dv));
@@ -3457,8 +3562,8 @@ impl<'a> Search<'a> {
             }
         };
         let on = [r(r0u, su), r(r0v, sv)];
-        let (hu, hv) = heights(du, dv);
-        [on, [self.past(hu, on[0]), self.past(hv, on[1])]]
+        let near = self.covered(job, job.clip, on).unwrap_or(none.near);
+        Band { on, near }
     }
 
     /// Whether the curve over a piece whose feet lie in `k`, with `delta` enclosed, is within
@@ -3562,7 +3667,7 @@ impl<'a> Search<'a> {
                 most,
             ))
         };
-        let [on, near] = self.bands(job);
+        let Band { on, near } = self.bands(job);
         let pad = |a: f64, b: f64| if a.is_finite() { 2.5 * a } else { 2.5 * b };
         let first = [pad(near[0], on[0]), pad(near[1], on[1])];
         let short = |most: [f64; 2], pad: [f64; 2]| most[0] > pad[0] || most[1] > pad[1];
@@ -3612,13 +3717,33 @@ impl<'a> Search<'a> {
         let (Some(suu), Some(suv), Some(svv)) = (j.get(2, 0), j.get(1, 1), j.get(0, 2)) else {
             return (None, k);
         };
-        let size = |[x, y, z]: V3| Vec3::new(x, y, z).norm();
-        let (suu, suv, svv) = (size(suu), size(suv), size(svv));
+        // The partials at the feet alone: a step from there is they times it, less half the
+        // second partials times its squares. On a side the patch slows down past, the partials
+        // over the whole step leave its length too loose to place the curve (row PF2812).
+        // perf: one more enclosure of the first partials per box past a side.
+        let Some((fu, fv)) = self
+            .surface::<1>(job, k, o)
+            .and_then(|j| Some((j.get(1, 0)?, j.get(0, 1)?)))
+        else {
+            return (None, k);
+        };
+        let half = Ivl::from(0.5);
+        let from_foot = |a: Ivl, b: Ivl| -> V3 {
+            core::array::from_fn(|i| {
+                fu[i] * a + fv[i] * b
+                    - half
+                        * (suu[i] * square(a)
+                            + Ivl::from(2.0) * suv[i] * a * b
+                            + svv[i] * square(b))
+            })
+        };
         // `|n . (F - P)|` for a step of at most `a` and `b`
+        let (nuu, nuv, nvv) = (dot(n, suu).mag(), dot(n, suv).mag(), dot(n, svv).mag());
         let bend = |a: f64, b: f64| {
             let (a, b) = (Ivl::from(a), Ivl::from(b));
             let two = Ivl::from(2.0);
-            ((suu * a * a + two * suv * a * b + svv * b * b) / two).hi
+            ((Ivl::from(nuu) * a * a + two * Ivl::from(nuv) * a * b + Ivl::from(nvv) * b * b) / two)
+                .hi
         };
         let (g11, g12, g22) = (dot(su, su), dot(su, sv), dot(sv, sv));
         let (lu, lv) = (Ivl::from(du.lo), Ivl::from(dv.lo));
@@ -3630,6 +3755,34 @@ impl<'a> Search<'a> {
             if (lean * lu + g22 * lv).lo >= 0.0 && (lean * lv + g11 * lu).lo >= 0.0 {
                 let two = Ivl::from(2.0);
                 least = least.max((g11 * lu * lu + two * lean * lu * lv + g22 * lv * lv).lo);
+            }
+        }
+        // Past one side, along the direction `e` in the sheet square to the other partial: the
+        // step to a point of the side, however far along it `most` lets it lie, and no point
+        // farther in is nearer where `e` rises with the parameter all over the box.
+        if let Some([mu, mv]) = most {
+            let across = |s: V3, other: V3, sign: f64, step: V3| {
+                let e = cross(
+                    n.map(|x| Ivl::from(x.mid())),
+                    other.map(|x| Ivl::from(x.mid())),
+                );
+                let g = Ivl::from(if dot(e, s).mid() < 0.0 { -sign } else { sign });
+                let rises = (dot(e, s) * g * Ivl::from(sign)).lo > 0.0;
+                let by = (dot(e, step) * g / dot(e, e).sqrt()).lo;
+                if rises && by > 0.0 {
+                    square(Ivl::from(by)).lo
+                } else {
+                    0.0
+                }
+            };
+            let any = |m: f64| Ivl::new(-m, m);
+            if du.lo > 0.0 {
+                let step = from_foot(du * Ivl::from(gu), any(mv));
+                least = least.max(across(su, fv, gu, step));
+            }
+            if dv.lo > 0.0 {
+                let step = from_foot(any(mu), dv * Ivl::from(gv));
+                least = least.max(across(sv, fu, gv, step));
             }
         }
         // The step from a foot to the `P` measured: along the side to its nearest point, where
@@ -3650,7 +3803,8 @@ impl<'a> Search<'a> {
         };
         let back = sv.map(|c| Ivl::from(0.0) - c * b);
         let step = sub(su.map(|c| c * a), back);
-        let out = dot(step, step).sqrt().hi;
+        let tight = from_foot(a, b);
+        let out = dot(step, step).sqrt().hi.min(dot(tight, tight).sqrt().hi);
         let tol2 = self.tol_squared();
         // `x` with `x^2 + 2 x b = tol^2 - at^2`: from below with `b`, from above with `-b`
         let up_to = |at: Ivl, b: f64| (tol2 - at + square(Ivl::from(b))).sqrt();
