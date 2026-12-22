@@ -528,13 +528,12 @@ fn a_held_chamfer_that_rolls_part_way_is_measured_from_its_edge() {
         Segment::line(p(8.0, -5.0), p(8.0, 0.0)),
         Segment::line(p(8.0, 0.0), p(0.0, 0.0)),
         // the parabola as a cubic
-        Segment::bezier(&[
-            p(0.0, 0.0),
-            p(4.0 / 3.0, 10.0 / 3.0),
-            p(4.0 / 3.0, 20.0 / 3.0),
-            p(0.0, 10.0),
-        ])
-        .unwrap(),
+        Segment::Cubic {
+            start: p(0.0, 0.0),
+            c1: p(4.0 / 3.0, 10.0 / 3.0),
+            c2: p(4.0 / 3.0, 20.0 / 3.0),
+            end: p(0.0, 10.0),
+        },
         Segment::line(p(0.0, 10.0), p(-10.0, 10.0)),
         Segment::line(p(-10.0, 10.0), p(-10.0, -5.0)),
     ];
