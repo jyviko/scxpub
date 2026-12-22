@@ -39,7 +39,7 @@ fn slab(width: f64, z: f64, holes: Vec<Vec<Segment>>) -> (Brep, FaceId) {
         .faces()
         .find(|f| {
             f.loops()
-                .flat_map(|l| l.uses())
+                .flat_map(scx_brep::Loop::uses)
                 .all(|u| u.start().point().z == z)
         })
         .unwrap()

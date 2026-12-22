@@ -2371,10 +2371,12 @@ fn lost_sliver(
         let read = face_b
             .bounding_box()
             .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x, None))
-            .or(net.map(|bound| FilmBound {
-                bound,
-                rounding: 0.0,
-            }));
+            .or_else(|| {
+                net.map(|bound| FilmBound {
+                    bound,
+                    rounding: 0.0,
+                })
+            });
         // Two copies within their feet's rounding over the whole pair (the bound less its own
         // rounding, PF2924) stand apart nowhere: no film, nothing dropped (as the rounding
         // below passes one at the point asked).

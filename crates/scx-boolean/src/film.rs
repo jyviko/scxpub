@@ -376,8 +376,8 @@ mod tests {
         let body = scx_testkit::bodies::made::block(at, [one; 3], &doc)
             .unwrap()
             .body;
-        let ids: Vec<FaceId> = body.faces().map(|f| f.id()).collect();
-        let edges: Vec<EdgeId> = body.edges().map(|e| e.id()).collect();
+        let ids: Vec<FaceId> = body.faces().map(Face::id).collect();
+        let edges: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
         let &[fa, fb, pa, pb, other, ..] = ids.as_slice() else {
             panic!("a block's faces")
         };
