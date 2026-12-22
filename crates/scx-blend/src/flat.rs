@@ -672,7 +672,8 @@ fn cliff_refused(route: &CornerRoute) -> bool {
 }
 
 /// The NURBS faces, each with its plane, at the corners of `plan` that `routes` send to the
-/// setback as `NotPlanar` or refuse as a turn ([`flattens`]) where every round at the corner is a line edge between planes once
+/// setback as `NotPlanar` or refuse as a turn ([`flattens`]), or turn on two nets
+/// ([`crate::corner::turns_on_nets`]), where every round at the corner is a line edge between planes once
 /// its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
 /// ([`Flats::plane`]). A corner with a face or edge that is not so proved adds nothing, so
 /// its refusal stands; a corner with no NURBS face adds nothing (it is refused for another
@@ -688,6 +689,7 @@ fn cliff_refused(route: &CornerRoute) -> bool {
 pub(crate) fn corner_flats<R>(
     body: &Brep,
     plan: &Plan,
+    asks: &[crate::BlendAsk],
     routes: &[(R, CornerRoute)],
     budget: &mut Budget,
     cx: &Cx<'_>,
@@ -697,7 +699,7 @@ pub(crate) fn corner_flats<R>(
     let mut with: BTreeMap<FaceId, Plane> = BTreeMap::new();
     let mut edges = BTreeSet::new();
     for (corner, (_, route)) in plan.corners().iter().zip(routes) {
-        if !flattens(route) {
+        if !flattens(route) && !crate::corner::turns_on_nets(body, plan, asks, corner, route) {
             continue;
         }
         if cliff_refused(route) {

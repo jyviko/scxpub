@@ -34,17 +34,19 @@
 //! it tangent where that does not show. The torus is built where each round is a cylinder (a
 //! line between planes) or a torus (an arc on the shared plane against a cylinder wall about
 //! its own axis, a D boss's base: blend-corners3 slice 1), whose section through the vertex
-//! is the meridian half-plane there, or a net round against a wall extruded along the side
-//! edge (an ellipse's or a spline's extrusion: blend-corners5 slice 1), whose ball at the
-//! section through the vertex touches the wall at the pole and the plane at the vertex
-//! moved `r` along the wall's normal, in closed form ([`net_section`]); its rails are
-//! trimmed at their feet of those contacts and its end section's pcurve is fitted on its
-//! net. A round of any other wall (one not proved an extrusion along the side edge) is
-//! refused as not square, where the pin's test asks only for the square side edge and its
-//! build then fails where the feet miss: here the route is decided before the build. Under
-//! the default (`Auto`) a turn whose two rounds are both net rounds (a window rim's joins
-//! between extruded walls) is mitred as before; only an asked swept turn sweeps it
-//! (deferred for its cost, docs/13).
+//! is the meridian half-plane there, or a net round (a support stored as a net, an ellipse's
+//! or a spline's extrusion). There the ball touches the wall at the pole itself: the side
+//! edge is a line of the wall square to the shared plane, so the ball standing `r` off the
+//! wall's normal at the pole is `r` off both supports whatever the wall does elsewhere, and
+//! its section holds both contacts ([`net_section`]). Its rails are trimmed at their feet of
+//! those contacts and its end section's pcurve is fitted on its net. So a net wall sweeps as
+//! the plane or the cylinder beside it does (row `PF7014`: a turn between a net's round and a
+//! plane's was mitred under the default, the blend's other corners swept), and so do two net
+//! rounds under the default (docs/13 has their cost). The shared face may be a net where it
+//! is proved a plane ([`crate::flat::proved_plane`]); it is read, not replaced. An analytic
+//! round of any other wall is refused as not square, where the pin's test asks only for the
+//! square side edge and its build then fails where the feet miss: here the route is decided
+//! before the build.
 
 use core::fmt;
 
@@ -221,21 +223,56 @@ fn outward_at(body: &Brep, side: EdgeId, face: FaceId, v: scx_brep::VertexId) ->
     })
 }
 
+/// The unit normal of `face` out of the material on the straight edge `side`, `up` from its
+/// end `v` (its far end where it is shorter), read from `side`'s pcurve on the face.
+fn outward_up(
+    body: &Brep,
+    side: EdgeId,
+    face: FaceId,
+    v: scx_brep::VertexId,
+    up: f64,
+) -> Option<Vec3> {
+    let edge = body.edge(side)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let (from, to) = if edge.start().id() == v {
+        (edge.start().point(), edge.end().point())
+    } else {
+        (edge.end().point(), edge.start().point())
+    };
+    let want = from + (to - from).normalized()?.as_vec() * up;
+    let inversion = curve
+        .invert_within(want, Some(interval), &mut Budget::unlimited(), &Stop::new())
+        .ok()?;
+    let at = curve.foot_within(interval, want, inversion).at;
+    let approach = if at < interval.max() {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    let u = edge.uses().find(|u| u.face().id() == face)?;
+    let UseGeom::Pcurve { curve, .. } = u.geom() else {
+        return None;
+    };
+    let f = u.face();
+    let n = Vec3::from(f.surface().normal(curve.point(at), [approach; 2])?);
+    Some(if f.shell(FaceSide::Front).region().is_solid() {
+        -n
+    } else {
+        n
+    })
+}
+
 /// Whether the pin's swept turn builds `corner`, a turn of two rounds of `plan` (planned
 /// from `asks` on `body`): `Ok` where it does, else why not, in the pin's order.
-///
-/// `auto` is the default's choice ([`crate::TurnChoice::Auto`]): there a turn whose two
-/// rounds are both net rounds (a join between two extruded walls, such as a window rim's)
-/// is mitred, as before the net rounds were swept; only an asked swept turn sweeps it
-/// (deferred: the swept turn of two nets costs several times the mitre, docs/13).
 pub(crate) fn classify(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
-    auto: bool,
 ) -> Result<(), SweptRefusal> {
-    let (common, radius) = turn(body, plan, asks, corner, auto)?;
+    let (common, normal, radius) = turn(body, plan, asks, corner)?;
     let v = corner.vertex();
     let tol = body.resolution().approx().mm();
     for &e in corner.blended() {
@@ -248,7 +285,7 @@ pub(crate) fn classify(
         // the far corner's mitre on the shared face reaching back past this turn's section
         // (a notch's side edge 0.0564 long ending on a pin's rim, whose round's rail on the
         // top runs 0.06 back along it at r 0.05: PF3030)
-        if let Some(length) = mitred_past(body, plan, asks, e, v, common, auto) {
+        if let Some(length) = mitred_past(body, plan, asks, e, v, (common, normal)) {
             return Err(SweptRefusal::ShortRound {
                 edge: e,
                 length: Length::from_mm(length),
@@ -259,14 +296,13 @@ pub(crate) fn classify(
 }
 
 /// [`classify`] up to its rounds' far ends: the turn's own refusals, in the pin's order, and
-/// where it passes them its shared face and radius.
+/// where it passes them its shared face, that plane's normal, and the radius.
 fn turn(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
-    auto: bool,
-) -> Result<(FaceId, Length), SweptRefusal> {
+) -> Result<(FaceId, Vec3, Length), SweptRefusal> {
     let v = corner.vertex();
     let &[e1, e2] = corner.blended() else {
         return Err(SweptRefusal::OneRound);
@@ -334,29 +370,29 @@ fn turn(
     }
     // square: the side edge a line, square to both rounded edges within tol / r, on a plane
     let sin_tol = tol / radius.mm();
-    let line = body.edge(side).and_then(|x| match x.shape() {
-        EdgeShape::Curve {
-            curve: Curve::Line(l),
-            ..
-        } => Some(l.direction()),
-        _ => None,
-    });
+    let (line, length) = body
+        .edge(side)
+        .and_then(|x| match x.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let (_, d) = crate::flat::line_of(curve, *interval, tol)?;
+                Some((d, (x.end().point() - x.start().point()).length()))
+            }
+            EdgeShape::Collapsed => None,
+        })
+        .ok_or(SweptRefusal::NotSquare)?;
     let t1 = crate::runout::leaving(body, e1, v);
-    let plane = body
-        .face(common)
-        .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)));
-    let square = match (line.and_then(Vec3::normalized), t1) {
-        (Some(d), Some(t1)) => {
-            let d = d.as_vec();
-            d.dot(t1).abs() <= sin_tol && d.dot(t2).abs() <= sin_tol
-        }
-        _ => false,
-    };
-    let (Some(net1), Some(net2)) = (swept_round(body, e1, common), swept_round(body, e2, common))
-    else {
+    let square =
+        t1.is_some_and(|t1| line.dot(t1).abs() <= sin_tol && line.dot(t2).abs() <= sin_tol);
+    if !square {
         return Err(SweptRefusal::NotSquare);
+    }
+    let normal = plane_normal(body, common).ok_or(SweptRefusal::NotSquare)?;
+    // a net round of any other wall touches it at the pole, where the side edge reaches it
+    let swept = |e: EdgeId| {
+        swept_round(body, e, common, normal)
+            || (length >= radius.mm() && crate::turn::is_net(plan, e))
     };
-    if !(square && plane) || (auto && net1 && net2) {
+    if !(swept(e1) && swept(e2)) {
         return Err(SweptRefusal::NotSquare);
     }
     // the torus's arc across the turn, its two meridians' distance on the shared face: within
@@ -368,17 +404,17 @@ fn turn(
             arc: Length::from_mm(arc),
         });
     }
-    Ok((common, radius))
+    Ok((common, normal, radius))
 }
 
 /// Whether the corner of `plan` at `v` is a swept turn ([`turn`] and [`short_round`] pass
 /// it), read without its own far ends' mitres (which would read this corner again).
-fn sweeps(body: &Brep, plan: &Plan, asks: &[BlendAsk], v: scx_brep::VertexId, auto: bool) -> bool {
+fn sweeps(body: &Brep, plan: &Plan, asks: &[BlendAsk], v: scx_brep::VertexId) -> bool {
     let Some(corner) = plan.corners().iter().find(|c| c.vertex() == v) else {
         return false;
     };
     let tol = body.resolution().approx().mm();
-    turn(body, plan, asks, corner, auto).is_ok_and(|(_, radius)| {
+    turn(body, plan, asks, corner).is_ok_and(|(_, _, radius)| {
         corner
             .blended()
             .iter()
@@ -416,14 +452,9 @@ fn mitred_past(
     asks: &[BlendAsk],
     e: EdgeId,
     v: scx_brep::VertexId,
-    common: FaceId,
-    auto: bool,
+    (common, n): (FaceId, Vec3),
 ) -> Option<f64> {
     let tol = body.resolution().approx().mm();
-    let Surface::Plane(plane) = body.face(common)?.surface() else {
-        return None;
-    };
-    let n = plane.frame().z().as_vec();
     let [s, t] = body.edge(e)?.ends();
     let far = if s == v { t } else { s };
     let (a, z) = (body.vertex(v)?.point(), body.vertex(far)?.point());
@@ -438,8 +469,8 @@ fn mitred_past(
     if others.next().is_some()
         || !faces_of(body, o).contains(&common)
         || bend_of(plan, o) != bend_of(plan, e)
-        || swept_round(body, o, common).is_none()
-        || sweeps(body, plan, asks, far, auto)
+        || !swept_round(body, o, common, n)
+        || sweeps(body, plan, asks, far)
     {
         return None;
     }
@@ -545,11 +576,8 @@ pub(crate) fn out_of_reach(
         return false;
     };
     let Some(line) = body.edge(side).and_then(|x| match x.shape() {
-        EdgeShape::Curve {
-            curve: Curve::Line(l),
-            ..
-        } => Some(*l),
-        _ => None,
+        EdgeShape::Curve { curve, .. } => curve.as_line(),
+        EdgeShape::Collapsed => None,
     }) else {
         return false;
     };
@@ -637,58 +665,64 @@ fn section(
     ))
 }
 
-/// Whether the round of `e` is one a swept turn's section cuts in closed form: a line
-/// between two planes (a cylinder, [`plane_round`]), a circle on the plane `common`
-/// between it and a cylinder about the circle's own axis (a torus about that axis), or a
-/// round between the plane `common` and a wall extruded along the plane's normal
-/// ([`extruded_along`]: an ellipse's or a spline's extrusion, a net round), whose section
-/// through the vertex is the ball whose wall contact is the side edge's point `r` off the
-/// plane ([`net_section`]). `Some(true)` for such a net round, `Some(false)` for an
-/// analytic one, `None` where the round is none of these.
-fn swept_round(body: &Brep, e: EdgeId, common: FaceId) -> Option<bool> {
+/// The unit normal of `face`'s plane: a plane's own, or a net's where it is proved within
+/// the approximation tolerance of a plane over the face ([`crate::flat::proved_plane`]).
+/// Only the turn's contact is read from it; the face keeps its net, so this is no promotion.
+// perf: a net's plane is proved again at each reading of its corners' routes
+fn plane_normal(body: &Brep, face: FaceId) -> Option<Vec3> {
+    let acc = scx_num::units::Accuracy::new(body.resolution().approx())?;
+    crate::flat::proved_plane(body, face, acc, &mut Budget::unlimited(), &Stop::new())
+        .ok()?
+        .map(|p| p.frame().z().as_vec())
+}
+
+/// Whether the round of `e` beside the plane face `common` (its unit normal `n`) has one
+/// section all along: a line between two planes (a cylinder, [`plane_round`], or nets that
+/// are planes), a circle against a cylinder about the circle's own axis (a torus about that
+/// axis), or a round against a wall extruded along `n` ([`extruded_along`]: an ellipse's or a
+/// spline's extrusion, a net round).
+fn swept_round(body: &Brep, e: EdgeId, common: FaceId, n: Vec3) -> bool {
     if plane_round(body, e) {
-        return Some(false);
+        return true;
     }
-    let edge = body.edge(e)?;
-    if let (Some(Surface::Plane(p)), Some(wall)) = (
-        body.face(common).map(scx_brep::Face::surface),
-        edge.fins()
-            .map(|f| f.face)
-            .find(|f| *f != common)
-            .and_then(|f| body.face(f)),
-    ) && !matches!(wall.surface(), Surface::Plane(_) | Surface::Cylinder(_))
-        && extruded_along(
-            wall.surface(),
-            p.frame().z().as_vec(),
-            body.resolution().zone().mm(),
-        )
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return false;
+    };
+    if let Some(wall) = edge
+        .fins()
+        .map(|f| f.face)
+        .find(|f| *f != common)
+        .and_then(|f| body.face(f))
+        && !matches!(wall.surface(), Surface::Plane(_) | Surface::Cylinder(_))
+        && extruded_along(wall.surface(), n, body.resolution().zone().mm())
     {
-        return Some(true);
+        return true;
     }
-    let EdgeShape::Curve {
-        curve: Curve::Circle(c),
-        ..
-    } = edge.shape()
-    else {
-        return None;
+    if crate::flat::line_of(curve, *interval, body.resolution().approx().mm()).is_some()
+        && edge.fins().all(|f| plane_normal(body, f.face).is_some())
+    {
+        return true;
+    }
+    let Curve::Circle(c) = curve else {
+        return false;
     };
     let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
     let tol = body.resolution().zone().mm();
     let mut fins = edge.fins().map(|f| f.face);
     let (Some(f0), Some(f1), None) = (fins.next(), fins.next(), fins.next()) else {
-        return None;
+        return false;
     };
     let wall = if f0 == common {
         f1
     } else if f1 == common {
         f0
     } else {
-        return None;
+        return false;
     };
-    let on_plane = body.face(common).is_some_and(|f| match f.surface() {
-        Surface::Plane(p) => p.frame().z().as_vec().cross(z).length() <= tol / c.radius().mm(),
-        _ => false,
-    });
+    let on_plane = n.cross(z).length() <= tol / c.radius().mm();
     let coaxial = body.face(wall).is_some_and(|f| match f.surface() {
         Surface::Cylinder(cy) => {
             let (a, d) = (cy.frame().origin(), cy.frame().z().as_vec());
@@ -696,7 +730,7 @@ fn swept_round(body: &Brep, e: EdgeId, common: FaceId) -> Option<bool> {
         }
         _ => false,
     });
-    (on_plane && coaxial).then_some(false)
+    on_plane && coaxial
 }
 
 /// Whether `surface` is an extrusion along the unit `d`, its rulings parallel to `d` within
@@ -741,27 +775,35 @@ fn extruded_along(surface: &Surface, d: Vec3, tol: f64) -> bool {
 }
 
 /// The ball of net round face `f` at its section through `v` (at `vertex`), toward its end
-/// `k`, where its wall is extruded along the side edge, square to the plane `common`
-/// ([`swept_round`]): its wall's contact is the pole, the side edge's point `r` off the
-/// plane, and its plane's the vertex moved `r` along the wall's normal, so the centre is
-/// the vertex moved `r` along both normals, toward the side each rail lies on. Gives the
-/// centre, the section plane's unit normal pointing past end `k`, the radius, and the
-/// two contacts by rail.
+/// `k`, its wall holding the line `side` square to the plane face `common`: its wall's
+/// contact is the pole, the side edge's point `r` off the plane, and its plane's the vertex
+/// moved `r` along the wall's normal at the pole, so the centre is the vertex moved `r` along
+/// both normals, toward the side each rail lies on. The wall's normal is read at the pole,
+/// not at the vertex: a wall that is no extrusion turns along the side edge. Gives the
+/// centre, the section plane's unit normal pointing past end `k`, the radius, and the two
+/// contacts by rail.
+#[allow(clippy::too_many_arguments)]
 fn net_section(
     body: &Brep,
     f: &BlendFace,
     k: usize,
     v: scx_brep::VertexId,
     vertex: Point3,
+    (side, common): (EdgeId, FaceId),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Point3, Vec3, f64, [Point3; 2]), CornerError> {
     let bad = CornerError::NotNet { edge: f.lead() };
     let r = crate::turn::circle_radius(f).ok_or(bad)?;
-    // each rail's support's normal out of the material at the vertex, from the rounded edge
+    // the plane's normal out of the material at the vertex, the wall's at the pole
     let mut normals = [Vec3::new(0.0, 0.0, 0.0); 2];
     for (n, rail) in normals.iter_mut().zip(&f.rails) {
-        *n = outward_at(body, f.sole(), rail.face, v).ok_or(bad)?;
+        *n = if rail.face == common {
+            outward_at(body, f.sole(), rail.face, v)
+        } else {
+            outward_up(body, side, rail.face, v, r)
+        }
+        .ok_or(bad)?;
     }
     // the side of each support's normal the ball lies on: the other rail's foot of the vertex
     let mut toward = [Vec3::new(0.0, 0.0, 0.0); 2];
@@ -825,6 +867,26 @@ pub(crate) fn swept_turn(
         return Err(CornerError::Faces);
     };
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
+    // the shared face, and the sharp edge between the two walls
+    let (common, side) = {
+        let mut read = |x: At| -> Result<(EdgeId, [FaceId; 2]), CornerError> {
+            let f = face_at(all, x)?;
+            Ok((f.edge, [f.rails[0].face, f.rails[1].face]))
+        };
+        let ((ea, fa), (eb, fb)) = (read(a)?, read(b)?);
+        let common = fa
+            .into_iter()
+            .find(|g| fb.contains(g))
+            .ok_or(CornerError::Faces)?;
+        let side = body
+            .vertex(v)
+            .ok_or(CornerError::Faces)?
+            .edges()
+            .map(scx_brep::Edge::id)
+            .find(|e| *e != ea && *e != eb)
+            .ok_or(CornerError::Faces)?;
+        (common, side)
+    };
     let mut balls = Vec::with_capacity(2);
     let mut ends: Vec<Ends> = Vec::with_capacity(2);
     for x in [a, b] {
@@ -832,7 +894,8 @@ pub(crate) fn swept_turn(
         if f.exact.is_none() {
             // a net round beside an extruded wall: its ball's contacts in closed form, each
             // rail at its own foot of its contact
-            let (centre, u, radius, contacts) = net_section(body, f, x.2, v, vertex, budget, stop)?;
+            let (centre, u, radius, contacts) =
+                net_section(body, f, x.2, v, vertex, (side, common), budget, stop)?;
             let edge = f.sole();
             let mut ended = [Point3::ORIGIN; 2];
             for ((rail, slot), want) in f.rails.iter_mut().zip(&mut ended).zip(contacts) {
@@ -889,12 +952,7 @@ pub(crate) fn swept_turn(
             gap: (r - rb).abs(),
         });
     }
-    // the shared face, and each rail's end on it and on its wall
-    let common = ea
-        .iter()
-        .map(|(g, _)| *g)
-        .find(|g| eb.iter().any(|(h, _)| h == g))
-        .ok_or(CornerError::Faces)?;
+    // each rail's end on the shared face and on its wall
     let split = |e: Ends| -> Result<(Point3, Point3), CornerError> {
         let on = e
             .iter()

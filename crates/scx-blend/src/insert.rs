@@ -9264,11 +9264,12 @@ fn is_beyond(plan: &Plan, o: &Overflow) -> bool {
 /// The blend of `asks` on `body` with the faces of `with` on their planes ([`crate::flat`]),
 /// asked for by the corner `vertex`; `None` where `with` is empty or that pass cannot finish
 /// (a refusal, or a corner of the flat body that does not close), so the caller answers as it
-/// did without it. A spent budget or a stop is answered as it is.
+/// did without it. A spent budget or a stop is answered as it is, and so is the flat body's
+/// refusal where `builds`, the corner having a route on its nets: that is not tried after it.
 fn flattened(
     body: &Brep,
     asks: &[BlendAsk],
-    vertex: VertexId,
+    (vertex, builds): (VertexId, bool),
     with: &[(FaceId, Surface)],
     opts: &BlendOptions,
     budget: &Budget,
@@ -9290,8 +9291,9 @@ fn flattened(
     match on_edited(&flat, first, asks, opts, cx, budget) {
         Ok(made) => Ok(Some(made)),
         Err(e)
-            if e.kind() == ErrorKind::Unsupported
-                || matches!(e, InsertError::CornerSolve { .. }) =>
+            if !builds
+                && (e.kind() == ErrorKind::Unsupported
+                    || matches!(e, InsertError::CornerSolve { .. })) =>
         {
             Ok(None)
         }
@@ -9643,12 +9645,12 @@ fn blend_metered(
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put
     // on their planes; the faces
     // stay NURBS planes no more, so the second call finds none
-    let with = crate::flat::corner_flats(body, &plan, &routes, budget, cx)?;
-    let first_flat = plan
-        .corners()
-        .iter()
-        .zip(&routes)
-        .find_map(|(c, (_, r))| crate::flat::flattens(r).then(|| c.vertex()));
+    let with = crate::flat::corner_flats(body, &plan, asks, &routes, budget, cx)?;
+    let on_nets =
+        |c: &crate::Corner, r: &CornerRoute| corner::turns_on_nets(body, &plan, asks, c, r);
+    let first_flat = plan.corners().iter().zip(&routes).find_map(|(c, (_, r))| {
+        (crate::flat::flattens(r) || on_nets(c, r)).then(|| (c.vertex(), !crate::flat::flattens(r)))
+    });
     if let Some(vertex) = first_flat
         && let Some(done) = flattened(body, asks, vertex, &with, opts, budget, cx)?
     {
@@ -12032,7 +12034,8 @@ fn passes(
                 } = &e
                     && let Some((vertex, with)) =
                         crate::flat::run_out_flats(body, *edge, *face, budget, cx)?
-                    && let Some(done) = flattened(body, asks, vertex, &with, opts, budget, cx)?
+                    && let Some(done) =
+                        flattened(body, asks, (vertex, false), &with, opts, budget, cx)?
                 {
                     return Ok(settled(done, cx, mark));
                 }

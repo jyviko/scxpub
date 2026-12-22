@@ -858,12 +858,12 @@ fn asked_turn(
         TurnChoice::Auto => !honoured(),
         _ => true,
     };
-    let swept = swept.then(|| swept::classify(body, plan, asks, corner, turn == TurnChoice::Auto));
+    let swept = swept.then(|| swept::classify(body, plan, asks, corner));
     (turn, swept)
 }
 
-/// Whether every edge of `blended` is a line by [`crate::flat::line_of`]: a corner BL60
-/// puts on its planes first (`flat::corner_flats`), not on its nets.
+/// Whether every edge of `blended` is a line by [`crate::flat::line_of`]: a corner whose
+/// nets BL60 puts on their planes where they are planes (`flat::corner_flats`).
 pub(crate) fn all_lines(body: &Brep, blended: &[EdgeId]) -> bool {
     let tol = body.resolution().approx().mm();
     blended.iter().all(|&e| {
@@ -874,6 +874,34 @@ pub(crate) fn all_lines(body: &Brep, blended: &[EdgeId]) -> bool {
             EdgeShape::Collapsed => false,
         })
     })
+}
+
+/// Whether `corner`, routed `route`, is a turn of two net ball rounds along lines (or that
+/// turn set back by the corner style): one [`crate::flat::corner_flats`] puts on its planes
+/// where both rounds' nets are planes, so it is built in closed form (row `BL60`), and leaves
+/// to `route`, on the nets, where one is not proved a plane or promotion is off (rows
+/// `PF7009`, `PF7014`).
+pub(crate) fn turns_on_nets(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    route: &CornerRoute,
+) -> bool {
+    matches!(
+        route,
+        CornerRoute::Built(CornerEvent::Turn(_))
+            | CornerRoute::ViaSetback {
+                event: CornerEvent::Turn(_),
+                why: SetbackWhy::SetbackStyle,
+                ..
+            }
+    ) && corner.kind() == CornerKind::Turn
+        && all_lines(body, corner.blended())
+        && corner
+            .blended()
+            .iter()
+            .all(|&e| ball_round(plan, asks, e) && crate::turn::is_net(plan, e))
 }
 
 /// Routes `corner` of `plan` (planned from `asks` on `body`) to the builder that takes it.
@@ -1163,14 +1191,13 @@ fn auto_route(
     };
     // plane rounds; at a turn, also a cylinder and a torus on one plane support (row `BL54d`)
     // a turn of two net rounds whose side rails leave at one point (row BL61): the pin's
-    // two-fillet mitre, the nets' intersection ([`crate::turn::net_mitre`]); not where every
-    // blended edge is a line, which BL60 puts on its planes first (`flat::corner_flats`)
+    // two-fillet mitre, the nets' intersection ([`crate::turn::net_mitre`]); BL60 puts those
+    // of straight edges on their planes first where they have them (`flat::corner_flats`)
     // a turn of two cylinder rounds whose side rails leave apart (row BL64a): the pin's
     // side-face turn ([`side_turn`])
     // a turn of two analytic rounds on one curved support (row NP1): the pin's two-fillet
     // mitre, marched, its side rails leaving at one point or a cylinder cut by the other's
     // plane side face ([`crate::turn::exact_turn`])
-    let lines = || all_lines(body, blended);
     // a ball of three rounds beside planes, cylinders, cones and spheres (row PF898): the
     // pin's `classify_ball` ([`quadric_ball`])
     let planar = |event: CornerEvent, sharp: usize| {
@@ -1179,7 +1206,7 @@ fn auto_route(
             || (matches!(event, CornerEvent::Turn(_))
                 && sharp == 1
                 && (crate::turn::plane_turn(body, plan, corner)
-                    || (!lines() && crate::turn::closes(body, plan, corner))
+                    || crate::turn::closes(body, plan, corner)
                     || crate::turn::side_face_turn(body, plan, corner)
                     // two nets on one plane support, their side rails leaving apart (row
                     // `PF4342`, the pin's bevel-gap patch)
