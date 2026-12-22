@@ -58,7 +58,8 @@ pub(crate) struct Convex {
 pub(crate) fn convex(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Convex> {
     let res = body.resolution();
     let d = asks.first()?.1.mm();
-    if !(d > 0.0)
+    if d.is_nan()
+        || d <= 0.0
         || !scx_blend::radius_supported(d, res.zone().mm())
         || asks.len() != body.faces().len()
         || asks.iter().any(|(_, a)| a.mm().to_bits() != d.to_bits())
@@ -96,7 +97,7 @@ pub(crate) fn convex(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Convex> {
             };
             // The corner stands on the plane as far as the body's geometry is told apart.
             let off = (u.start().point() - p.frame().origin()).dot(out);
-            if !(off.abs() <= res.approx().mm()) {
+            if off.is_nan() || off.abs() > res.approx().mm() {
                 return None;
             }
             edges.entry(u.edge().id()).or_default().push(face.id());
@@ -188,7 +189,11 @@ pub(crate) fn grown(
     let d = plan.d;
     let radius = Length::from_mm(d);
     let mut draft = body.edit();
-    let point = |v: VertexId| body.vertex(v).map(|x| x.point()).ok_or_else(geometry);
+    let point = |v: VertexId| {
+        body.vertex(v)
+            .map(scx_brep::Vertex::point)
+            .ok_or_else(geometry)
+    };
     // Each corner of each face, moved with it.
     let mut feet: BTreeMap<(FaceId, VertexId), (VertexId, Point3)> = BTreeMap::new();
     for (&f, side) in &plan.sides {
