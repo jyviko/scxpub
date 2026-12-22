@@ -1,0 +1,230 @@
+// Written for solidcorex. Apache-2.0.
+//! The Bezier patches of a surface, each about a point of its own, with the rounding of the
+//! extraction counted ([`NurbsSurface::local_patches`], row `PF6936`).
+//!
+//! The patch on a span is a function of its `(p + 1)(q + 1)` active control points alone, so it
+//! is formed from those: moved by the middle of their box first, `w (P - c)` (two roundings of
+//! the moved point), then blossomed at the span's ends, along V and then along U. Each of the
+//! `p` (`q`) levels of a blossom is a convex combination `a x + (1 - a) y`, `a` in `[0, 1]`,
+//! that grows no magnitude, and `a = (t - t_i) / (t_k - t_i)` is within three roundings of its
+//! own value, so a level adds at most six roundings of the largest moved input. The bound is
+//! `gamma(8 (p + q))` of that input: of the largest coefficient that goes **in**, never of what
+//! comes out, which is far smaller where signed coordinates cancel. A level at one of its own knots
+//! copies, so a net that is its own Bezier net comes out exact.
+//!
+//! About its own point a patch's rounding follows its size and not the net's: a panel `1e-5`
+//! wide beside one `1e9` wide is read as closely as if it stood alone.
+
+use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Poly3};
+use scx_num::certified::gamma;
+use scx_num::extent2d::Extent2d;
+use scx_num::vector3d::Point3;
+
+use crate::{NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
+
+/// A Bezier patch about `base`.
+#[derive(Clone)]
+pub(super) struct LocalPatch {
+    /// The span's box.
+    pub(super) uv: Extent2d,
+    /// The number of the span along each direction.
+    pub(super) span: [usize; 2],
+    /// The point the numerators are taken about, exact.
+    pub(super) base: Point3,
+    /// `w (S - base)`, over the unit square.
+    pub(super) p: Bounded3,
+    /// `w`, for a rational surface.
+    pub(super) w: Option<Bounded>,
+}
+
+const FORM: NurbsSurfaceError = NurbsSurfaceError::Defect {
+    why: "a span has no active control points",
+};
+
+/// The Bezier net of the span from `knots[at]` to `knots[at + 1]` of a line of degree `p`, from
+/// its `p + 1` active values, and whether every combination was a copy.
+fn blossomed(knots: &[f64], p: usize, at: usize, active: &[f64]) -> Option<(Vec<f64>, bool)> {
+    let first = at.checked_sub(p)?;
+    let (lo, hi) = (*knots.get(at)?, *knots.get(at + 1)?);
+    let mut exact = true;
+    let mut out = Vec::with_capacity(p + 1);
+    for highs in 0..=p {
+        let mut d = active.to_vec();
+        for level in 1..=p {
+            let t = if level <= highs { hi } else { lo };
+            for k in (level..=p).rev() {
+                let (a, b) = (
+                    *knots.get(first + k)?,
+                    *knots.get(first + k + p + 1 - level)?,
+                );
+                let (x, y) = (*d.get(k)?, *d.get(k - 1)?);
+                *d.get_mut(k)? = if t == b {
+                    x
+                } else if t == a {
+                    y
+                } else {
+                    exact = false;
+                    let share = (t - a) / (b - a);
+                    share * x + (1.0 - share) * y
+                };
+            }
+        }
+        out.push(*d.get(p)?);
+    }
+    Some((out, exact))
+}
+
+impl NurbsSurface<3> {
+    /// The patches, U-major as [`Self::bernstein_patches`] orders them (module docs).
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsSurfaceError::Defect`] for a net that does not fit its knots.
+    pub(super) fn local_patches(&self) -> Result<Vec<LocalPatch>> {
+        let spans = |axis: ParamAxis| -> Vec<(usize, f64, f64)> {
+            let p = self.degree(axis);
+            let knots = self.knots(axis);
+            (p..knots.len().saturating_sub(p + 1))
+                .filter_map(|i| match (knots.get(i), knots.get(i + 1)) {
+                    (Some(&a), Some(&b)) if a < b => Some((i, a, b)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let (us, vs) = (spans(ParamAxis::U), spans(ParamAxis::V));
+        let mut out = Vec::with_capacity(us.len() * vs.len());
+        for (iu, &(ku, u0, u1)) in us.iter().enumerate() {
+            for (iv, &(kv, v0, v1)) in vs.iter().enumerate() {
+                let uv = Extent2d::from_bounds(u0, v0, u1, v1).ok_or(FORM)?;
+                out.push(self.local_patch(uv, [iu, iv], [ku, kv]).ok_or(FORM)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The patch on the span from the knots numbered `at`.
+    fn local_patch(&self, uv: Extent2d, span: [usize; 2], at: [usize; 2]) -> Option<LocalPatch> {
+        let (p, q) = (self.degree(ParamAxis::U), self.degree(ParamAxis::V));
+        let [ku, kv] = at;
+        let (i0, j0) = (ku.checked_sub(p)?, kv.checked_sub(q)?);
+        let mut points = Vec::with_capacity((p + 1) * (q + 1));
+        for i in i0..=ku {
+            for j in j0..=kv {
+                let w = match self.weights() {
+                    None => 1.0,
+                    Some(w) => *w.get(i, j)?,
+                };
+                points.push((*self.points().get(i, j)?, w));
+            }
+        }
+        let middle = |k: usize| {
+            let of = |x: &([f64; 3], f64)| x.0.get(k).copied().unwrap_or(f64::NAN);
+            let lo = points.iter().map(of).fold(f64::INFINITY, f64::min);
+            let hi = points.iter().map(of).fold(f64::NEG_INFINITY, f64::max);
+            0.5 * lo + 0.5 * hi
+        };
+        let base = Point3::new(middle(0), middle(1), middle(2));
+        // `roundings` those of the values going in
+        let form = |values: Vec<f64>, roundings: usize| -> Option<Bounded> {
+            let size = values.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+            let mut exact = true;
+            let mut along_v = Vec::with_capacity(values.len());
+            for row in values.chunks(q + 1) {
+                let (b, copied) = blossomed(self.knots(ParamAxis::V), q, kv, row)?;
+                exact &= copied;
+                along_v.extend(b);
+            }
+            let mut out = vec![0.0; values.len()];
+            for j in 0..=q {
+                let column: Vec<f64> = along_v.iter().skip(j).step_by(q + 1).copied().collect();
+                let (b, copied) = blossomed(self.knots(ParamAxis::U), p, ku, &column)?;
+                exact &= copied;
+                for (i, x) in b.into_iter().enumerate() {
+                    *out.get_mut(i * (q + 1) + j)? = x;
+                }
+            }
+            let n = roundings + if exact { 0 } else { 8 * (p + q) };
+            Some(Bounded {
+                f: Bernstein2::new(p, q, out).ok()?,
+                err: if n == 0 {
+                    0.0
+                } else {
+                    gamma(n) * size * (1.0 + gamma(4)) + f64::MIN_POSITIVE
+                },
+            })
+        };
+        let coordinate = |k: usize, c: f64| {
+            let moved = points
+                .iter()
+                .map(|(x, w)| x.get(k).map(|x| (x - c) * w))
+                .collect::<Option<Vec<_>>>()?;
+            form(moved, 2)
+        };
+        Some(LocalPatch {
+            uv,
+            span,
+            base,
+            p: Poly3::new(
+                coordinate(0, base.x)?,
+                coordinate(1, base.y)?,
+                coordinate(2, base.z)?,
+            ),
+            w: match self.weights() {
+                None => None,
+                Some(_) => Some(form(points.iter().map(|x| x.1).collect(), 0)?),
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_nurbs::{Approach, KnotVector};
+
+    use super::*;
+    use crate::Net;
+
+    /// A rational net with single, double and full knots, each patch against the surface's own
+    /// points: `(base w + p) / w` at the patch's corners and inside.
+    #[test]
+    fn each_patch_is_the_surface_over_its_span() {
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.3, 0.6, 0.6, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(3, vec![2.0, 2.0, 2.0, 2.0, 2.1, 2.7, 3.0, 3.0, 3.0, 3.0]).unwrap();
+        let at = |i: usize, j: usize| {
+            let (i, j) = (
+                f64::from(u32::try_from(i).unwrap()),
+                f64::from(u32::try_from(j).unwrap()),
+            );
+            (
+                [i + 0.1 * j * j, 2.0 * j - 0.3 * i * i, i * j],
+                1.0 + 0.1 * i + 0.05 * j,
+            )
+        };
+        let all: Vec<_> = (0..6).flat_map(|i| (0..6).map(move |j| at(i, j))).collect();
+        let s = NurbsSurface::new(
+            u,
+            v,
+            Net::new(6, 6, all.iter().map(|x| x.0).collect()).unwrap(),
+            Some(Net::new(6, 6, all.iter().map(|x| x.1).collect()).unwrap()),
+        )
+        .unwrap();
+        let patches = s.local_patches().unwrap();
+        assert_eq!(patches.len(), 9);
+        for (patch, (uv, _)) in patches.iter().zip(s.bernstein_patches().unwrap()) {
+            assert_eq!(patch.uv, uv);
+            for (a, b) in [(0.0, 0.0), (0.25, 0.5), (0.5, 0.875), (1.0, 1.0)] {
+                let at = [
+                    uv.x_min() + a * (uv.x_max() - uv.x_min()),
+                    uv.y_min() + b * (uv.y_max() - uv.y_min()),
+                ];
+                let want = Point3::from_array(s.point(at, [Approach::Below; 2]).unwrap());
+                let w = patch.w.as_ref().unwrap().f.eval(a, b);
+                let got = patch.base + patch.p.clone().unbounded().eval(a, b) / w;
+                assert!(
+                    (got - want).length() < 1e-13,
+                    "{uv:?} {a} {b}: {got:?} {want:?}"
+                );
+            }
+        }
+    }
+}

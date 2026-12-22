@@ -16,7 +16,8 @@
 //! points closer than the zone are one point. A face the search cannot settle is
 //! [`Undecided::FaceFolds`].
 //!
-//! The work charged is each net's size, and the pieces the search examines.
+//! The work charged is each net's size, and the search's own as it goes: one that would pass the
+//! check's budget ends there.
 //!
 //! [`NurbsSurface::planar_fold`]: scx_nurbs_surface::NurbsSurface::planar_fold
 
@@ -55,15 +56,11 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Folds
             Some(UvSide::Near) | None => TrimSide::Near,
         };
         let face = face.id();
-        match net.planar_fold(zone, &mut side, stop) {
-            Ok((fold, pieces)) => {
-                budget.charge(pieces as u64).map_err(exhausted)?;
-                match fold {
-                    PlanarFold::NotPlanar | PlanarFold::Unfolded => {}
-                    PlanarFold::Folds(at) => out.list.push(Finding::FaceFolds { face, at }),
-                    PlanarFold::Undecided => out.undecided.push(Undecided::FaceFolds { face }),
-                }
-            }
+        match net.planar_fold(zone, &mut side, stop, budget) {
+            Ok(PlanarFold::NotPlanar | PlanarFold::Unfolded) => {}
+            Ok(PlanarFold::Folds(at)) => out.list.push(Finding::FaceFolds { face, at }),
+            Ok(PlanarFold::Undecided) => out.undecided.push(Undecided::FaceFolds { face }),
+            Err(NurbsSurfaceError::Exhausted(e)) => return Err(exhausted(e)),
             Err(NurbsSurfaceError::Stopped(_)) => return Err(CheckError::Cancelled),
             Err(_) => out.undecided.push(Undecided::FaceFolds { face }),
         }

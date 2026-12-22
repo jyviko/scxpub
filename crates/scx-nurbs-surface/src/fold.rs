@@ -528,6 +528,7 @@ impl NurbsSurface<3> {
     }
 }
 
+mod local;
 mod planar;
 mod regular;
 pub use planar::{PlanarFold, TrimSide};

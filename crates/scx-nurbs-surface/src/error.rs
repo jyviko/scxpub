@@ -31,7 +31,7 @@
 
 use core::fmt;
 
-use scx_num::budget::Stopped;
+use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
 use scx_nurbs::NurbsError;
@@ -158,6 +158,9 @@ pub enum NurbsSurfaceError {
     /// The caller's stop was set while a long search ran
     /// ([`NurbsSurface::certify_regular`](crate::NurbsSurface::certify_regular)).
     Stopped(Stopped),
+    /// The caller's budget ran out while a long search ran
+    /// ([`NurbsSurface::planar_fold`](crate::NurbsSurface::planar_fold)).
+    Exhausted(Exhausted),
     /// A step failed through the crate's own fault: values that the edited surface's
     /// invariants guarantee were refused or missing. A bug.
     Defect {
@@ -841,6 +844,7 @@ impl NurbsSurfaceError {
             Self::Enclosure(c) => c.kind(),
             Self::Defect { .. } => ErrorKind::Defect,
             Self::Stopped(s) => s.kind(),
+            Self::Exhausted(e) => e.kind(),
         }
     }
 
@@ -869,6 +873,7 @@ impl NurbsSurfaceError {
             Self::NoSurfaces => "no_surfaces",
             Self::Defect { .. } => "defect",
             Self::Stopped(s) => s.name(),
+            Self::Exhausted(e) => e.name(),
         }
     }
 }
@@ -943,6 +948,7 @@ impl fmt::Display for NurbsSurfaceError {
             Self::NoSurfaces => f.write_str("no surfaces to make compatible"),
             Self::Defect { why } => write!(f, "internal defect: {why}"),
             Self::Stopped(s) => s.fmt(f),
+            Self::Exhausted(e) => e.fmt(f),
         }
     }
 }
@@ -1017,6 +1023,7 @@ impl std::error::Error for NurbsSurfaceError {
             | Self::Collapse(_)
             | Self::NoSurfaces
             | Self::Stopped(_)
+            | Self::Exhausted(_)
             | Self::Defect { .. }
             | Self::NotClosed { .. }
             | Self::SeamCrease { .. } => None,
