@@ -2734,7 +2734,8 @@ fn a_curve_past_a_side_of_a_round_wall_is_hit_where_it_is_near_it() {
                 (r + b * TOL) * fmath::cos(0.4),
                 (r + b * TOL) * fmath::sin(0.4),
             );
-            let c = straight([x, y, 0.6], [x, y, 1.4]);
+            // leaning a little off the ruling, along the wall
+            let c = straight([x, y, 0.6], [x + 1e-4 * y, y - 1e-4 * x, 1.4]);
             hit_as_near(&c, &face, &to, &format!("r {r} up and out, {b}"));
         }
     }
