@@ -291,7 +291,7 @@ point junction_round_1_03
   expect ahead
 
 point junction_round_1_03_nurbs
-  note NURBS twin of junction_round_1_03: The junction round just past 35/34 = 1.0294118, the default: the groove's rim is kept and the ball rolls on it where the wall has run out (PF6362, D98). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  note NURBS twin of junction_round_1_03: The junction round just past 35/34 = 1.0294118, the default: the groove's rim is kept and the ball rolls on it where the wall has run out (PF6362, D98). A twin runs with geometry promotion disabled: its flat sides are not read as planes, and the ball turns about the rim edges' stored curves (PF6827). The pin refuses.
   row PF6362
   mode sample
   param blend none
@@ -308,8 +308,7 @@ point junction_round_1_03_nurbs
   param s 1.0
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
-  twin scx PF6827 verdict right=analytic
+  expect ahead
   equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point junction_round_1_1_keep_edges
@@ -333,7 +332,7 @@ point junction_round_1_1_keep_edges
   expect ahead
 
 point junction_round_1_1_keep_edges_nurbs
-  note NURBS twin of junction_round_1_1_keep_edges: The junction round 1.1, past 35/34, the groove's rim kept: the ball rolls on it where the wall has run out. Truth 6557.407969 (two quadratures of the exact region, PF6362, D98). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  note NURBS twin of junction_round_1_1_keep_edges: The junction round 1.1, past 35/34, the groove's rim kept: the ball rolls on it where the wall has run out. Truth 6557.407969 (two quadratures of the exact region, PF6362, D98). A twin runs with geometry promotion disabled: its flat sides are not read as planes, and the ball turns about the rim edges' stored curves (PF6827). The pin refuses.
   row PF6362
   mode sample
   param blend none
@@ -350,8 +349,7 @@ point junction_round_1_1_keep_edges_nurbs
   param s 1.0
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
-  twin scx PF6827 verdict right=analytic
+  expect ahead
   equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point junction_round_1_5_keep_edges
@@ -375,7 +373,7 @@ point junction_round_1_5_keep_edges
   expect ahead
 
 point junction_round_1_5_keep_edges_nurbs
-  note NURBS twin of junction_round_1_5_keep_edges: The junction round 1.5, the groove's rim kept: truth 6568.647237 (two quadratures of the exact region, PF6362, D98). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  note NURBS twin of junction_round_1_5_keep_edges: The junction round 1.5, the groove's rim kept: truth 6568.647237 (two quadratures of the exact region, PF6362, D98). A twin runs with geometry promotion disabled: its flat sides are not read as planes, and the ball turns about the rim edges' stored curves (PF6827). The pin refuses.
   row PF6362
   mode sample
   param blend none
@@ -392,8 +390,7 @@ point junction_round_1_5_keep_edges_nurbs
   param s 1.0
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
-  twin scx PF6827 verdict right=analytic
+  expect ahead
   equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point junction_round_1_1_roll_past

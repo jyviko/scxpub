@@ -26,6 +26,13 @@
 //! groove: `C = (d - l) n + t m + z a`, `(z - c1)^2 = (l + r)^2 - (rho - c0)^2`. Its feet are
 //! `C + l n` on the flat face and `C` moved `l` towards the circle on the torus ([`OnRing`]).
 //!
+//! **On a rim held as its curve** (row `PF6827`, [`OnCurve`]): where the outer face is not read as
+//! a flat one (geometry promotion disabled, a face stored as a NURBS surface), the ball turns
+//! about the rim edge's own stored curve `K`. The formulas are the first ones with `q = K(u)`
+//! and `K'` the tangent: they ask for no surface but the sphere, and no side is read as a plane.
+//! The ball lies between the wall's normal and the outer face's, the latter enclosed over the
+//! face ([`Surface::normal_over`]).
+//!
 //! **Net.** `u` is `t`, `v` the arc's own rational quadratic from `F` (`v = 0`) to `q`
 //! (`v = 1`). Along `u` each homogeneous control point `Q_j = (w_j P_j, w_j)` is its cubic
 //! Hermite interpolant between the span ends, as [`scx_surface::blend`]'s nets are.
@@ -34,16 +41,21 @@
 //! Taylor coefficient over a span, so the interpolant's gap (`h^4 / 16 |q_4|`), the end data's
 //! rounding, that the ball stays on its branch and between the two normals, and that the round
 //! does not fold (the centre line's radius of curvature above `r`), hold at every `t`. A span
-//! over the allowance, or with one of these undecided, is halved.
+//! over the allowance, or with one of these undecided, is halved. Two spans share one section;
+//! where the curve turned about bends or steps between them, the exact round has two, and the
+//! later span's gap counts the way from its own ([`Span::follow`]): a bend the allowance does not
+//! hold is refused.
 
 use std::sync::Arc;
 
 use scx_brep::FaceId;
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::series::{GnScalar, Ser, Trunc, VSer};
+use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -153,8 +165,44 @@ pub(crate) struct Span {
     a: f64,
     b: f64,
     rows: Bezier,
-    gap: f64,
+    /// How far the homogeneous points stand off the exact round's: their vectors and weights.
+    far: f64,
+    off: f64,
+    /// The least weight, and the farthest point of either from the tube circle's centre.
+    least: f64,
+    reach: f64,
     speed: f64,
+}
+
+impl Span {
+    /// How far a point of the span is at most from the exact round's of the same parameters.
+    fn gap(&self) -> f64 {
+        (self.far + self.reach * self.off) / self.least * (1.0 + 16.0 * f64::EPSILON)
+    }
+
+    /// Starts the span on the section `last` ends in, which the net has once for both. What that
+    /// moves the span's own first section by is added to its gap (a Bezier row moves no point by
+    /// more than it moves itself): nothing within one piece of the curve turned about; where two
+    /// pieces meet in different tangents, or a hair apart, the two sections of the ball there.
+    fn follow(&mut self, last: &Self) {
+        let (mut far, mut off) = (0.0_f64, 0.0_f64);
+        for ([own, ..], [.., shared]) in self.rows.iter_mut().zip(&last.rows) {
+            let [x, y, z, w] = *shared;
+            let [dx, dy, dz, dw] = {
+                let [p, q, r, v] = *own;
+                [(p, x), (q, y), (r, z), (v, w)].map(|(a, b)| (Ivl::from(a) - Ivl::from(b)).mag())
+            };
+            far = far.max(scx_num::interval::norm3_upper([dx, dy, dz]));
+            off = off.max(dw);
+            self.least = self.least.min(w);
+            self.reach = self.reach.max((x * x + y * y + z * z).sqrt() / w);
+            *own = *shared;
+        }
+        if far > 0.0 || off > 0.0 {
+            self.far = (self.far + far).next_up();
+            self.off = (self.off + off).next_up();
+        }
+    }
 }
 
 fn scalar<T: GnScalar>(x: f64) -> Ser<T> {
@@ -221,13 +269,12 @@ impl OnRim {
 }
 
 impl Rolling for OnRim {
-    fn station<T: GnScalar>(&self, t: T) -> Option<Station<T>> {
+    fn station<T: GnScalar + Trig>(&self, t: T) -> Option<Station<T>> {
         let (long, tr) = (Trunc::new(5, 0).ok()?, Trunc::new(4, 0).ok()?);
         let (r, off, lead) = (T::of(self.r), T::of(self.flat.off), T::of(self.flat.lead));
         let (sh, big) = (T::of(self.sphere.0), T::of(self.sphere.1));
-        let (one, half) = (T::of(1.0), T::of(0.5));
-        // from the ball's centre to the curve it turns about, and the wall's radius there
-        let (arm, minor) = (r + lead, T::of(self.minor) + lead);
+        // the wall's radius at the curve the ball turns about
+        let minor = T::of(self.minor) + lead;
         let mut x = Ser::constant(t);
         x.set(1, 0, T::of(1.0));
         // the point of the rim, or of its round's centre line
@@ -243,58 +290,239 @@ impl Rolling for OnRim {
                 &vector(self.axis).times(&z.scale(T::of(self.up), long), long),
                 long,
             );
-        let [qx, qy, qz] = &q.a;
-        let dq = VSer {
-            a: [rate(qx, tr), rate(qy, tr), rate(qz, tr)],
-        };
-        // the ball's direction from it, square to the rim
-        let along = dq.times(&dq.dot(&dq, tr).inv_sqrt(tr).ok()?, tr);
         let s = vector(self.axis).times(&exact(sh), tr);
-        let w = q.sub(&s, tr);
-        let k = exact((big + r) * (big + r) - arm * arm)
-            .sub(&w.dot(&w, tr), tr)
-            .scale(half / arm, tr);
-        let across = w.sub(&along.times(&w.dot(&along, tr), tr), tr);
-        let il = across.dot(&across, tr).inv_sqrt(tr).ok()?;
-        let e1 = across.times(&il, tr);
-        let e2 = along.cross(&e1, tr);
-        let cos = k.mul(&il, tr);
-        let (sin, _) = root(&exact(one).sub(&cos.mul(&cos, tr), tr), tr)?;
-        let u = e1
-            .times(&cos, tr)
-            .add(&e2.times(&sin.scale(T::of(self.branch), tr), tr), tr);
-        let c = q.add(&u.times(&exact(arm), tr), tr);
-        let touch = q.add(&u.times(&exact(lead), tr), tr);
-        // its foot on the sphere, and the arc between
-        let from = c.sub(&s, tr);
-        let foot = s.add(&from.times(&exact(big / (big + r)), tr), tr);
-        let to_foot = from.times(&exact(T::of(-1.0) / (big + r)), tr);
-        let to_rim = u.times(&scalar(-1.0), tr);
-        let (mid, weight) = arc_middle(&c, [&to_foot, &to_rim], r, tr)?;
-        Some(Station {
-            points: [foot, mid, touch],
-            weight,
-            centre: c,
-            to_ball: u,
-            tangent: along,
-        })
+        turning(&q, (&s, big), (r, lead), self.branch, tr)
+    }
+
+    fn piece(&self, _: f64) -> Self {
+        *self
     }
 
     /// Between the two normals: the ball never turns past the face's.
     fn clear(&self, over: &Station<Ivl>, middle: &Station<Ivl>) -> bool {
-        let n = self.flat.out.map(Ivl::from);
-        let turned = |s: &Station<Ivl>| {
-            coefficient(&s.to_ball, 0)
-                .cross(n)
-                .dot(coefficient(&s.tangent, 0))
-        };
-        let (now, at_middle) = (turned(over), turned(middle));
-        (now.is_positive() && at_middle.is_positive())
-            || ((Ivl::from(0.0) - now).is_positive() && (Ivl::from(0.0) - at_middle).is_positive())
+        short_of(self.flat.out.map(Ivl::from), over, middle)
     }
 
     fn radius(&self) -> f64 {
         self.r
+    }
+}
+
+/// Whether the ball's direction stays on one side of `n`, the outer face's normals or a positive
+/// multiple of each: over a span and at its middle.
+fn short_of(n: Vec3<Ivl>, over: &Station<Ivl>, middle: &Station<Ivl>) -> bool {
+    let turned = |s: &Station<Ivl>| {
+        coefficient(&s.to_ball, 0)
+            .cross(n)
+            .dot(coefficient(&s.tangent, 0))
+    };
+    let (now, at_middle) = (turned(over), turned(middle));
+    (now.is_positive() && at_middle.is_positive())
+        || ((Ivl::from(0.0) - now).is_positive() && (Ivl::from(0.0) - at_middle).is_positive())
+}
+
+/// The station of the ball of radius `r` whose centre lies `r + lead` from `q`, a point of the
+/// curve it turns about as a series one order past `tr`, square to the curve, and which touches
+/// the sphere of centre `s` and radius `big` (module docs).
+fn turning<T: GnScalar>(
+    q: &VSer<T>,
+    (s, big): (&VSer<T>, T),
+    (r, lead): (T, T),
+    branch: f64,
+    tr: Trunc,
+) -> Option<Station<T>> {
+    let (one, half) = (T::of(1.0), T::of(0.5));
+    // from the ball's centre to the curve it turns about
+    let arm = r + lead;
+    let [qx, qy, qz] = &q.a;
+    let dq = VSer {
+        a: [rate(qx, tr), rate(qy, tr), rate(qz, tr)],
+    };
+    // the ball's direction from it, square to the rim
+    let along = dq.times(&dq.dot(&dq, tr).inv_sqrt(tr).ok()?, tr);
+    let w = q.sub(s, tr);
+    let k = exact((big + r) * (big + r) - arm * arm)
+        .sub(&w.dot(&w, tr), tr)
+        .scale(half / arm, tr);
+    let across = w.sub(&along.times(&w.dot(&along, tr), tr), tr);
+    let il = across.dot(&across, tr).inv_sqrt(tr).ok()?;
+    let e1 = across.times(&il, tr);
+    let e2 = along.cross(&e1, tr);
+    let cos = k.mul(&il, tr);
+    let (sin, _) = root(&exact(one).sub(&cos.mul(&cos, tr), tr), tr)?;
+    let u = e1
+        .times(&cos, tr)
+        .add(&e2.times(&sin.scale(T::of(branch), tr), tr), tr);
+    let c = q.add(&u.times(&exact(arm), tr), tr);
+    let touch = q.add(&u.times(&exact(lead), tr), tr);
+    // its foot on the sphere, and the arc between
+    let from = c.sub(s, tr);
+    let foot = s.add(&from.times(&exact(big / (big + r)), tr), tr);
+    let to_foot = from.times(&exact(T::of(-1.0) / (big + r)), tr);
+    let to_rim = u.times(&scalar(-1.0), tr);
+    let (mid, weight) = arc_middle(&c, [&to_foot, &to_rim], r, tr)?;
+    Some(Station {
+        points: [foot, mid, touch],
+        weight,
+        centre: c,
+        to_ball: u,
+        tangent: along,
+    })
+}
+
+/// The Taylor series to order 5 of `curve`, one Bezier piece, about `t`.
+///
+/// A polynomial piece of degree at most 5 is the series about the middle of `t`, moved: exact,
+/// and over a range far narrower than the derivatives' own enclosure there, which the net would
+/// halve its spans for.
+fn taylor<T: GnScalar + Trig>(curve: &Curve, t: T) -> VSer<T> {
+    const ORDER: usize = 5;
+    let (lo, hi) = t.ends();
+    let moved =
+        lo < hi && matches!(curve, Curve::Nurbs(n) if n.weights().is_none() && n.degree() <= ORDER);
+    let at = if moved { T::of(0.5 * (lo + hi)) } else { t };
+    let jet = curve.jet_over::<T, ORDER>(at, scx_nurbs::Approach::Above);
+    let p = jet.point;
+    let mut c = [Vec3::new(p.x, p.y, p.z); ORDER + 1];
+    let mut share = 1.0;
+    for ((out, d), k) in c.iter_mut().skip(1).zip(&jet.d).zip(1_u32..) {
+        share *= f64::from(k);
+        *out = d.map(|x| x / T::of(share));
+    }
+    if moved {
+        // Horner's rule repeated: each pass leaves one coefficient of the series about `t`
+        let by = t - at;
+        for first in 0..ORDER {
+            for k in (first..ORDER).rev() {
+                if let Some([low, high]) = c
+                    .get_mut(k..k + 2)
+                    .and_then(|x| <&mut [_; 2]>::try_from(x).ok())
+                {
+                    *low = Vec3::new(
+                        low.x + high.x * by,
+                        low.y + high.y * by,
+                        low.z + high.z * by,
+                    );
+                }
+            }
+        }
+    }
+    let [first, rest @ ..] = c;
+    let mut q = VSer::constant(first);
+    for (k, v) in rest.into_iter().enumerate() {
+        let [x, y, z] = &mut q.a;
+        x.set(k + 1, 0, v.x);
+        y.set(k + 1, 0, v.y);
+        z.set(k + 1, 0, v.z);
+    }
+    q
+}
+
+/// One Bezier piece of the rim's stored curves, over its own span of the run.
+#[derive(Clone, Debug)]
+pub(crate) struct RimSpan {
+    pub(crate) curve: Curve,
+    pub(crate) over: Extent1d,
+    /// The outer face's normals, or a positive multiple of each, out of the material.
+    pub(crate) out: Vec3<Ivl>,
+}
+
+/// The rolling ball on the rim's own stored curve (module docs).
+#[derive(Clone, Debug)]
+pub(crate) struct OnCurve {
+    /// Ascending, each from where the last ends.
+    spans: Arc<[RimSpan]>,
+    /// The span the formulas are read on.
+    now: usize,
+    /// The tube circle's centre, about which the net's points are held.
+    centre: Point3,
+    axis: Vec3,
+    /// The sphere's centre along the axis from it, and its radius.
+    sphere: (f64, f64),
+    r: f64,
+    branch: f64,
+}
+
+impl OnCurve {
+    /// The formulas for the ball of radius `r` on the rim `spans` of `g`; `None` where not
+    /// exactly one of the two balls lies between the wall's normal and the outer face's at the
+    /// run's middle.
+    pub(crate) fn new(g: &Groove, spans: Vec<RimSpan>, r: f64) -> Option<Self> {
+        let t = 0.5 * (spans.first()?.over.min() + spans.last()?.over.max());
+        let mut out = None;
+        let spans: Arc<[RimSpan]> = spans.into();
+        for branch in [1.0, -1.0] {
+            let c = Self {
+                spans: Arc::clone(&spans),
+                now: 0,
+                centre: g.centre,
+                axis: g.axis,
+                sphere: ((g.ball.0 - g.centre).dot(g.axis), g.ball.1),
+                r,
+                branch,
+            }
+            .piece(t);
+            let s = c.station::<f64>(t)?;
+            let (u, q) = (value(&s.to_ball, 0), value(s.points.last()?, 0));
+            let radial = crate::crease::unit(q - g.axis * q.dot(g.axis))?;
+            let wall = crate::crease::unit(radial * g.major - q)?;
+            let n = crate::crease::unit(c.spans.get(c.now)?.out.map(Ivl::mid))?;
+            if crate::on_edge::in_fan(u, wall, n, BETWEEN) && out.replace(c).is_some() {
+                return None;
+            }
+        }
+        out
+    }
+
+    /// The ball's foot on the sphere at offset `t`, from the tube circle's centre.
+    #[cfg(test)]
+    pub(crate) fn foot(&self, t: f64) -> Option<Point3> {
+        let s = self.piece(t).station::<f64>(t)?;
+        Some(self.centre + value(s.points.first()?, 0))
+    }
+
+    /// The run the spans take.
+    pub(crate) fn run(&self) -> Option<Extent1d> {
+        Extent1d::new(
+            self.spans.first()?.over.min(),
+            self.spans.last()?.over.max(),
+        )
+    }
+}
+
+impl Rolling for OnCurve {
+    fn station<T: GnScalar + Trig>(&self, t: T) -> Option<Station<T>> {
+        let (long, tr) = (Trunc::new(5, 0).ok()?, Trunc::new(4, 0).ok()?);
+        let q = taylor(&self.spans.get(self.now)?.curve, t);
+        let c = self.centre;
+        let q = q.sub(&vector(Vec3::new(c.x, c.y, c.z)), long);
+        let (sh, big) = self.sphere;
+        let s = vector(self.axis).times(&exact(T::of(sh)), tr);
+        let sizes = (T::of(self.r), T::of(0.0));
+        turning(&q, (&s, T::of(big)), sizes, self.branch, tr)
+    }
+
+    fn clear(&self, over: &Station<Ivl>, middle: &Station<Ivl>) -> bool {
+        self.spans
+            .get(self.now)
+            .is_some_and(|s| short_of(s.out, over, middle))
+    }
+
+    fn radius(&self) -> f64 {
+        self.r
+    }
+
+    fn piece(&self, t: f64) -> Self {
+        let last = self.spans.len().saturating_sub(1);
+        let now = self.spans.iter().position(|s| t < s.over.max());
+        Self {
+            now: now.unwrap_or(last),
+            ..self.clone()
+        }
+    }
+
+    fn breaks(&self) -> Vec<f64> {
+        self.spans.iter().skip(1).map(|s| s.over.min()).collect()
     }
 }
 
@@ -335,7 +563,7 @@ pub(crate) struct OnRing {
 }
 
 impl Rolling for OnRing {
-    fn station<T: GnScalar>(&self, t: T) -> Option<Station<T>> {
+    fn station<T: GnScalar + Trig>(&self, t: T) -> Option<Station<T>> {
         let (long, tr) = (Trunc::new(5, 0).ok()?, Trunc::new(4, 0).ok()?);
         let (l, off) = (T::of(self.flat.lead), T::of(self.flat.off));
         let reach = l + T::of(self.r);
@@ -385,12 +613,16 @@ impl Rolling for OnRing {
     fn radius(&self) -> f64 {
         self.flat.lead
     }
+
+    fn piece(&self, _: f64) -> Self {
+        *self
+    }
 }
 
 /// A ball rolling over offsets along a flat face, and the net its arcs sweep.
-pub(crate) trait Rolling {
+pub(crate) trait Rolling: Sized {
     /// The station at offset `t`: exact to rounding in `f64`, an enclosure over `t` in [`Ivl`].
-    fn station<T: GnScalar>(&self, t: T) -> Option<Station<T>>;
+    fn station<T: GnScalar + Trig>(&self, t: T) -> Option<Station<T>>;
 
     /// Whether the ball touches where it is meant to all over a span, by the station over it
     /// and the one at its middle.
@@ -399,24 +631,34 @@ pub(crate) trait Rolling {
     /// The ball's radius.
     fn radius(&self) -> f64;
 
+    /// The formulas over the span about `t`, where the curve turned about is held in pieces.
+    fn piece(&self, t: f64) -> Self;
+
+    /// The offsets within the run at which one of those pieces ends and the next begins: no span
+    /// of the net holds one.
+    fn breaks(&self) -> Vec<f64> {
+        Vec::new()
+    }
+
     /// The span `[a, b]`; `None` where a condition is not proved over it.
     fn span(&self, a: f64, b: f64) -> Option<Span> {
-        let over = self.station::<Ivl>(Ivl::checked(a, b))?;
-        let middle = self.station::<Ivl>(Ivl::from(0.5 * (a + b)))?;
+        let this = self.piece(0.5 * (a + b));
+        let over = this.station::<Ivl>(Ivl::checked(a, b))?;
+        let middle = this.station::<Ivl>(Ivl::from(0.5 * (a + b)))?;
         // no fold: |C''| r < |C'|^2
         let (c1, c2) = (coefficient(&over.centre, 1), coefficient(&over.centre, 2));
-        let r = Ivl::from(self.radius());
+        let r = Ivl::from(this.radius());
         let bend = c2.dot(c2) * Ivl::from(4.0) * r * r;
         let run = c1.dot(c1);
-        if !self.clear(&over, &middle) || !(run * run - bend).is_positive() {
+        if !this.clear(&over, &middle) || !(run * run - bend).is_positive() {
             return None;
         }
         let h = Ivl::from(b) - Ivl::from(a);
         let h4 = (h * h * h * h * Ivl::from(1.0 / 16.0)).mag();
         let third = h / Ivl::from(3.0);
         let ends = [
-            self.station::<Ivl>(Ivl::from(a))?,
-            self.station::<Ivl>(Ivl::from(b))?,
+            this.station::<Ivl>(Ivl::from(a))?,
+            this.station::<Ivl>(Ivl::from(b))?,
         ];
         let one = Ser::constant(Ivl::from(1.0));
         let pick = |s: &Station<Ivl>, j: usize, k: usize| -> Option<[Ivl; 4]> {
@@ -462,17 +704,20 @@ pub(crate) trait Rolling {
         // the exact round's points lie within the ball's reach of its centre
         let c = coefficient(&over.centre, 0);
         let reach = reach
-            .max(scx_num::interval::norm3_upper([c.x.mag(), c.y.mag(), c.z.mag()]) + self.radius());
-        let gap = (far + reach * off) / least * (1.0 + 16.0 * f64::EPSILON);
+            .max(scx_num::interval::norm3_upper([c.x.mag(), c.y.mag(), c.z.mag()]) + this.radius());
         let q1 = coefficient(over.points.last()?, 1);
         let speed = scx_num::interval::norm3_upper([q1.x.mag(), q1.y.mag(), q1.z.mag()]);
-        (least > 0.0 && gap.is_finite() && speed.is_finite()).then_some(Span {
+        let span = Span {
             a,
             b,
             rows,
-            gap,
+            far,
+            off,
+            least,
+            reach,
             speed,
-        })
+        };
+        (least > 0.0 && span.gap().is_finite() && speed.is_finite()).then_some(span)
     }
 
     /// The net over offsets `run` about `origin` (the tube circle's centre), within `within` of
@@ -497,13 +742,26 @@ pub(crate) trait Rolling {
         }
         let narrowest = (run.max() - run.min()) * NARROWEST;
         let mut spans: Vec<Span> = Vec::new();
-        let mut left = vec![[run.min(), run.max()]];
+        let mut knots = vec![run.min()];
+        knots.extend(self.breaks());
+        knots.push(run.max());
+        let mut left: Vec<[f64; 2]> = knots
+            .windows(2)
+            .filter_map(|k| <[f64; 2]>::try_from(k).ok())
+            .collect();
+        left.reverse();
         while let Some([a, b]) = left.pop() {
             if stop.is_set() {
                 return Err(InsertError::Stopped);
             }
             budget.charge(1)?;
-            if let Some(s) = self.span(a, b).filter(|s| s.gap <= share) {
+            let span = self.span(a, b).map(|mut s| {
+                if let Some(last) = spans.last() {
+                    s.follow(last);
+                }
+                s
+            });
+            if let Some(s) = span.filter(|s| s.gap() <= share) {
                 spans.push(s);
             } else {
                 // a very short run far from 0 is halved down to adjacent numbers first
@@ -537,7 +795,8 @@ fn moved(origin: Point3) -> f64 {
     4.0 * f64::EPSILON * size
 }
 
-/// The spans' net, about `origin`.
+/// The spans' net, about `origin`: each span's first section is the last one's end
+/// ([`Span::follow`]).
 fn assembled(spans: &[Span], origin: Point3) -> Option<RimNet> {
     let (first, last) = (spans.first()?, spans.last()?);
     let mut knots = vec![first.a; 4];
@@ -585,7 +844,7 @@ fn assembled(spans: &[Span], origin: Point3) -> Option<RimNet> {
         rail: Arc::new(rail),
         crest: Arc::new(crest),
         ends,
-        gap: spans.iter().fold(0.0_f64, |m, s| m.max(s.gap)) + moved(origin),
+        gap: spans.iter().fold(0.0_f64, |m, s| m.max(s.gap())) + moved(origin),
         speed: spans.iter().fold(0.0_f64, |m, s| m.max(s.speed)),
     })
 }
