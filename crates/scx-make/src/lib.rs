@@ -158,7 +158,14 @@ pub use sweep::skin::{
 };
 pub use sweep::{
     Beside, CornerFaces, HelixSpan, LawFault, MAX_HELIX_SKIN_STATIONS, MAX_SKIN_STATIONS,
-    MIN_SKIN_STATIONS, NearLine, Needed, Orientation, PathFrame, Placement, Rail, RailFault, RailFit, RailGuide, Rails, RailsAt, SectionMotion, Sections, Shape, Spread, Straightened, Stretches, SweepFaces, carry_back, chain_extent_along, chain_reach, collapsed_wall, comes_back_turned, cover_helices, facing_on, facing_on_chain, fractions, frame_spin, has_region_walls, has_walls, helix_step, helix_steps, law_lean, leans_under_laws, merged_straight, placement_at, placement_at_corner, placements, profile_extent_along, profile_reach, re_origin, re_origin_chain, square_chain, stored_joins, sweep, sweep_joined, sweep_open, sweep_open_joined, sweep_path, sweep_path_reaching, tilted_by_laws,
+    MIN_SKIN_STATIONS, NearLine, Needed, Orientation, PathFrame, Placement, Rail, RailFault,
+    RailFit, RailGuide, Rails, RailsAt, SectionMotion, Sections, Shape, Spread, Straightened,
+    Stretches, SweepFaces, carry_back, chain_extent_along, chain_reach, collapsed_wall,
+    comes_back_turned, cover_helices, facing_on, facing_on_chain, fractions, frame_spin,
+    has_region_walls, has_walls, helix_step, helix_steps, law_lean, leans_under_laws,
+    merged_straight, placement_at, placement_at_corner, placements, profile_extent_along,
+    profile_reach, re_origin, re_origin_chain, square_chain, sweep, sweep_joined, sweep_open,
+    sweep_open_joined, sweep_path, sweep_path_reaching, tilted_by_laws,
 };
 pub use sweep_general::{Steady, sweep_solid_pieces};
 pub use sweep_selected::{Selection, sweep_selected};
