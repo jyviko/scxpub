@@ -144606,6 +144606,29 @@ chosen from the input kinds before any conversion, the same in either order and 
   part-way across the face; a run between the reach less the reading's bound and the reach; a line, circle or
   ellipse edge on such a face. Each keeps its point hit, and the cut goes on to build or to refuse by name.
 
+## PF6815 and PF4990 slice 2 as built (2026-12-22)
+
+A spline wall read twice (a sheet folded, a notch fitted to it) is two nets a film apart. The pin reads such faces as one by sampling
+(`base_coincidence_check`); scx proves how thick the film is before the selection drops a side of it.
+
+- **The film between two nets** (`scx-boolean` `film.rs`, `scx_surface::SheetCover`). Pieces of the two faces are matched where each was read
+  on the other and their loops use the same draft edges in one cyclic order and sense. Every point of either piece is then proved within the
+  resolution of the other piece, its trim included, both ways; the larger is the film. A pair has a film only where every piece read on the
+  partner is matched and proved, and a film answers for its own pieces, edges and points alone.
+- **Where no film is begun.** A cover's boxes follow a rim along the sides of the piece's own box. A curved or slanted trim, or a hole,
+  asks for a step per resolution of its length; past the cover's reads (4096) none is begun (`can_be_covered`, an estimate that only
+  declines). The wall is then refused or read as before.
+- **A side closing a shared region** (`Region::reaches`). Where the film changes sign along a patch's own side, the side meets the other
+  patch at a point that starts no curve. Met from seeds (`Sample`), that point came alone and the pair was refused. It is dropped only where
+  the two patches are proved one place over a piece that holds it and a known point of the region (`same_place::one_place`), in every mode;
+  not proved, it stays a start.
+- **One distance for one place.** The one-place proof was asked at half the resolution, and a side's pcurve on the other patch held to
+  half of it with the film counted in, so films from 5e-6 to 1e-5 were neither a region nor searched and the cut was refused. The proof is
+  asked at the zone; along a side where the patches coincide the pcurve is held to the film and the approximation, at most the
+  coincidence. A curve of its own is held to the approximation as before.
+- sampled: nothing new. `Region`'s walk over the lattice and `is_shared` stay sampled in every mode, owing `CoincidentPatches`.
+- docs/12: `spline-skin-past-the-resolution-taken`.
+
 ## PF6628 as built (2026-12-22)
 
 A sheet whose spline wall has a seam over a notch with a refitted top was refused (`NonManifold`, `ThinnerThanResolution`) or gave no
