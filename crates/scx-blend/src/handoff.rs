@@ -178,7 +178,7 @@ impl Proof<'_> {
             let knot = |t: f64, k: usize, side: Approach| -> Option<RailKnot> {
                 let seed = [*c0.get(k)?, *c1.get(k)?];
                 let st = blend.station_from(t, seed).ok()?;
-                blend.rail_knot(&st, side).ok()
+                blend.rail_knot_at_end(&st, side).ok()
             };
             let (Some(ka), Some(kb)) = (knot(a, 0, Approach::Above), knot(b, 3, Approach::Below))
             else {

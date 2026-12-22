@@ -2444,6 +2444,21 @@ impl Blend {
         self.knot_sampled(KnotAt::Proved(*s), side)
     }
 
+    /// [`Blend::rail_knot`] at the end `s` of a run's piece, which lies on `side` of it: a held
+    /// chamfer's rate is read on that side alone ([`Blend::rail_knot_sampled_at_end`], row
+    /// `PF1992`).
+    ///
+    /// # Errors
+    ///
+    /// As those.
+    pub fn rail_knot_at_end(&self, s: &Station, side: Approach) -> Result<RailKnot, RailError> {
+        if self.held_along() {
+            self.rail_knot_sampled_at_end(s, side)
+        } else {
+            self.rail_knot(s, side)
+        }
+    }
+
     /// [`Blend::rail_knot_sampled`] at the end of a run's piece, which lies on `side` of `s`: the
     /// derivative is read on that side alone ([`Blend::side_dx`]), as the piece's stations end at
     /// `s`. On its other side they are another piece's, of other supports, where these may have

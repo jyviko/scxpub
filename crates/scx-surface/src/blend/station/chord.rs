@@ -106,16 +106,14 @@ impl Blend {
         Ok(None)
     }
 
-    /// Per support, whether the station at `t` is one its wedge limits, the chord touching that
-    /// support's section at the foot (within `tol`) with a length short of the one asked.
+    /// Per support, whether the chord touches that support's section at the foot (within `tol`)
+    /// at the station at `t`: where the wedge limits the chamfer short of the length asked, and
+    /// at the station the limit starts from, its length still the one asked.
     fn limited_at(&self, (t, c, d): (f64, Vec3, Vec3), uv: [Point2; 2], tol: f64) -> [bool; 2] {
         let wedge = held_lengths(self, t, c, d, uv)
             .ok()
             .and_then(|held| wedge_read(self, t, c, d, uv, held));
-        wedge.map_or([false; 2], |w| {
-            let short = w.len.iter().zip(w.ask).any(|(l, ask)| *l < ask - tol);
-            w.gap.map(|g| short && g.abs() <= tol)
-        })
+        wedge.map_or([false; 2], |w| w.gap.map(|g| g.abs() <= tol))
     }
 
     /// The section of support `k` to its foot at `uv`; `None` where it does not read.

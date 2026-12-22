@@ -10861,6 +10861,16 @@ impl<'a> Tracer<'a> {
         }
     }
 
+    /// [`Self::rail_knot`] at the end `s` of the piece on `side` of it: a held chamfer's sampled
+    /// rate is read on that side alone ([`Blend::rail_knot_sampled_at_end`], row `PF1992`).
+    fn end_knot(&self, s: &Station, side: Approach) -> Result<RailKnot, RailError> {
+        if self.blend.held_along() {
+            self.blend.rail_knot_sampled_at_end(s, side)
+        } else {
+            self.rail_knot(s, side)
+        }
+    }
+
     /// The proved station of the knot `k` ([`Blend::knot_station`]): its own, or, for a knot
     /// of the trace the caller samples (solved by Newton alone, row PF3872), the station
     /// proved from the same seed where an exit reads one.
@@ -12462,12 +12472,13 @@ impl<'a> Tracer<'a> {
                         }
                     }
                 }
-                let kout =
-                    here.rail_knot(&st, arriving(dir))
-                        .map_err(|cause| TraceError::Rail {
-                            edge: here.edge,
-                            cause,
-                        })?;
+                // the exit may be where the piece's stations end (row PF1992)
+                let kout = here
+                    .end_knot(&st, arriving(dir))
+                    .map_err(|cause| TraceError::Rail {
+                        edge: here.edge,
+                        cause,
+                    })?;
                 if here.folds(&kout) {
                     return Err(TraceError::Folds {
                         edge: here.edge,

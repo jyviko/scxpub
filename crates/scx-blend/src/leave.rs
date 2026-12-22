@@ -466,6 +466,8 @@ struct Leaver<'a, 'l> {
     face: FaceId,
     /// The rail's support's surface (of the piece read).
     surface: &'a Surface,
+    /// The side of a station at the end read that the run lies on.
+    inward: Approach,
     /// The licence of the decision site `LeaveCross`'s Sample arm, where the crossings are
     /// narrowed as it narrows them ([`sampled`]): at the rail's feet in `f64`, no proof.
     licence: Option<&'a Licence<'l>>,
@@ -687,6 +689,11 @@ fn leave_read(
         j,
         face: face_id,
         surface: support.surface(),
+        inward: if end == 0 {
+            Approach::Above
+        } else {
+            Approach::Below
+        },
         licence,
     };
     let mut best: Option<Best> = None;
@@ -1876,7 +1883,9 @@ impl<'l> Leaver<'_, 'l> {
             })
     }
 
-    /// The rail's knot at `s`, an end of a window read on `side` of it.
+    /// The rail's knot at `s`, an end of a window read on `side` of it. A held chamfer's sampled
+    /// rate is read from the run's side of `s`, but at a knot of the spine: a rail that leaves
+    /// where its foot rolled over the seam has no station past it (row `PF1992`).
     fn knot(
         &self,
         s: &Station,
@@ -1884,12 +1893,16 @@ impl<'l> Leaver<'_, 'l> {
         budget: &mut Budget,
     ) -> Result<RailKnot, TraceError> {
         budget.charge(1)?;
-        self.blend()
-            .rail_knot(s, side)
-            .map_err(|cause| TraceError::Rail {
-                edge: self.run.edge(),
-                cause,
-            })
+        let blend = self.blend();
+        let knot = if blend.held_along() && !blend.at_spine_knot(s.t()) {
+            blend.rail_knot_sampled_at_end(s, self.inward)
+        } else {
+            blend.rail_knot(s, side)
+        };
+        knot.map_err(|cause| TraceError::Rail {
+            edge: self.run.edge(),
+            cause,
+        })
     }
 
     /// The rail's foot over the parameters `u x v`, enclosed: the hull over every piece of the
