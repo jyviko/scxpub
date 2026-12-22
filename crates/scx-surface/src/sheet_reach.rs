@@ -29,8 +29,8 @@
 //! as above. Over knots the mean value bound alone holds: along the mapped segment `g` is
 //! continuous and piecewise smooth, so `D` changes by the sum of its pieces' changes, each
 //! within the hull of the spans' partials ([`Patch::jet1_over_pieces`], both one-sided
-//! derivatives at a knot). A knot that breaks `g` in two (multiplicity past the degree) inside
-//! the image leaves no such segment: that box is not proved, only cut.
+//! derivatives at a knot). A net is one piece: its construction refuses a knot repeated past
+//! the degree.
 
 use crate::Surface;
 use crate::patch::{Jet1, Patch};
@@ -40,6 +40,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 
 /// The most boxes the piece is cut into: past it the largest bound found is returned as it
@@ -361,24 +362,39 @@ fn knot_in(s: &Surface, b: Extent2d) -> Option<(ParamAxis, f64)> {
     near(ParamAxis::U, b.x_min(), b.x_max()).or_else(|| near(ParamAxis::V, b.y_min(), b.y_max()))
 }
 
-/// How many spans of the net `g` the box `u x v` meets inside, and whether `g` is in one
-/// piece over it (no knot strictly inside of multiplicity past the degree).
-fn spans_met(g: &Surface, u: Ivl, v: Ivl) -> (usize, bool) {
+/// How many spans of the net `g` the box `u x v` meets inside (1 for another kind).
+fn spans_met(g: &Surface, u: Ivl, v: Ivl) -> usize {
     let Surface::Nurbs(n) = g else {
-        return (1, true);
+        return 1;
     };
     let along = |axis: ParamAxis, x: Ivl| {
-        let kv = n.knot_vector(axis);
-        kv.breakpoints_from(x.lo)
+        n.knot_vector(axis)
+            .breakpoints_from(x.lo)
             .take_while(|&(k, _)| k < x.hi)
             .filter(|&(k, _)| x.lo < k)
-            .fold((1, true), |(count, whole), (_, m)| {
-                (count + 1, whole && m <= kv.degree())
-            })
+            .count()
+            + 1
     };
-    let ((nu, whole_u), (nv, whole_v)) = (along(ParamAxis::U, u), along(ParamAxis::V, v));
-    (nu * nv, whole_u && whole_v)
+    along(ParamAxis::U, u) * along(ParamAxis::V, v)
 }
+
+/// The spans' sides a step from `w` on `g` may leave by: above only, and below too along a
+/// direction where `w` is on a knot of a net's (a crease is a foot from one side of it and a
+/// slope from the other).
+fn sides_at(g: &Surface, w: Point2) -> Vec<[Approach; 2]> {
+    let on = |axis: ParamAxis, x: f64| match g {
+        Surface::Nurbs(n) => n.knot_vector(axis).multiplicity(x) > 0,
+        _ => false,
+    };
+    let along = |on: bool| if on { &BOTH[..] } else { &BOTH[..1] };
+    let (us, vs) = (along(on(ParamAxis::U, w.x)), along(on(ParamAxis::V, w.y)));
+    us.iter()
+        .flat_map(|&u| vs.iter().map(move |&v| [u, v]))
+        .collect()
+}
+
+/// The two sides of a knot.
+const BOTH: [Approach; 2] = [Approach::Above, Approach::Below];
 
 /// The foot of `s(m)` on `g` by up to `steps` Gauss-Newton steps from `w`, kept in a net `g`'s
 /// domain. Plain floating point (any point of `g`'s gives a bound). `None` where a fit is
@@ -398,19 +414,27 @@ fn foot_from(
     let p = s.point(m);
     let mut w = keep(w);
     for _ in 0..steps {
-        budget.charge(1)?;
-        let at = |x: f64| Ivl::from(x);
-        let Some(gw) = Patch::at(g, w).and_then(|q| q.jet1(at(w.x), at(w.y))) else {
+        let sides = sides_at(g, w);
+        budget.charge(sides.len() as u64)?;
+        let from = |side: [Approach; 2]| {
+            let at = |x: f64| Ivl::from(x);
+            let gw = Patch::at_from(g, w, side)?.jet1(at(w.x), at(w.y))?;
+            let r = [p.x - gw.p.x.mid(), p.y - gw.p.y.mid(), p.z - gw.p.z.mid()];
+            let [[x, y]] = least_squares(&gw, [r])?;
+            let next = keep(Point2::new(w.x + x, w.y + y));
+            (next.x.is_finite() && next.y.is_finite()).then_some(next)
+        };
+        // On a knot, the side whose step comes nearest.
+        let far = |q: &Point2| g.point(*q).distance(p);
+        let next = if let [one] = sides.as_slice() {
+            from(*one)
+        } else {
+            let steps = sides.iter().filter_map(|&side| from(side));
+            steps.min_by(|a, b| far(a).total_cmp(&far(b)))
+        };
+        let Some(next) = next else {
             return Ok(None);
         };
-        let r = [p.x - gw.p.x.mid(), p.y - gw.p.y.mid(), p.z - gw.p.z.mid()];
-        let Some([[x, y]]) = least_squares(&gw, [r]) else {
-            return Ok(None);
-        };
-        let next = keep(Point2::new(w.x + x, w.y + y));
-        if !(next.x.is_finite() && next.y.is_finite()) {
-            return Ok(None);
-        }
         if next == w {
             break;
         }
@@ -451,14 +475,14 @@ impl Piece {
         let Some(map) = Map::of(s, b, g, w) else {
             return Ok(None);
         };
-        let (spans, whole) = spans_met(g, map.image[0], map.image[1]);
-        if map.narrow && whole && spans > 1 {
+        let spans = spans_met(g, map.image[0], map.image[1]);
+        if map.narrow && spans > 1 {
             budget.charge(1)?;
             let [iu, iv] = map.image;
             let over = Patch::jet1_over_pieces(g, iu, iv, budget)?;
             return Ok(over.and_then(|gb| Self::over_knots(s, map, &gb, spans)));
         }
-        if !(map.narrow && whole) {
+        if !map.narrow {
             return Ok(map.unread(spans));
         }
         Ok(Self::in_one_span(s, g, map))
@@ -897,7 +921,7 @@ mod tests {
     }
 
     /// The ruled net over `y` in `[0, 1]` through the profile `(x, z)`, straight between its
-    /// points, `x` its parameter; a repeated `x` breaks it in two there.
+    /// points, `x` its parameter.
     fn ribbon(profile: &[(f64, f64)]) -> Surface {
         use scx_nurbs::KnotVector;
         use scx_nurbs_surface::{Net, NurbsSurface};
@@ -968,18 +992,6 @@ mod tests {
         let b = ribbon(&[(0.0, 0.0), (0.5, 0.5), (0.7, 0.3), (1.0, 0.0)]);
         assert!(whole(&a, &b, 1e-9).unwrap().bound() <= 1e-9);
         assert!(whole(&b, &a, 1e-9).unwrap().bound() <= 1e-9);
-    }
-
-    /// A net broken in two at `x = 0.5`, its far half 1 up, against the unbroken floor: no
-    /// image across the break is read as one surface, and the raised half is 1 away.
-    #[test]
-    fn a_broken_net_is_not_read_across_its_break() {
-        let floor = ribbon(&[(0.0, 0.0), (1.0, 0.0)]);
-        let broken = ribbon(&[(0.0, 0.0), (0.5, 0.0), (0.5, 1.0), (1.0, 1.0)]);
-        assert!(whole(&floor, &broken, 1e-5).is_none());
-        assert!(whole(&broken, &floor, 1e-5).is_none());
-        let (span, one) = spans_met(&broken, Ivl::new(0.4, 0.6), Ivl::new(0.2, 0.3));
-        assert_eq!((span, one), (2, false));
     }
 
     /// A spike 1e-4 high on a base 1e-6 wide: every point of the floor is within 1e-5 of the
@@ -1101,11 +1113,7 @@ mod tests {
         .unwrap();
         // The largest height between them: `3 t (1 - t) (1 - 2 t) 1e-8`, at most
         // `1e-8 / (2 * 3^(1/2))` = 2.89e-9, less by the slope's cosine (over 0.7).
-        assert!(
-            c.bound() <= before && c.bound() < 1e-7,
-            "{} {before}",
-            c.bound()
-        );
+        assert!(c.bound() < 0.25 * before, "{} {before}", c.bound());
         assert!(c.bound() >= 0.7 * 2.88e-9, "{}", c.bound());
     }
 }
