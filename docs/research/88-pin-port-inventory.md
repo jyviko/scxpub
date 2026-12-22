@@ -152796,3 +152796,33 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+
+
+
+## PF6801 as built (12-22): walls are cut where they crease, whatever carries the section
+
+- At a joint the section is one on both sides and only its rate jumps. `V(p) = o' + x' p_x + y' p_y`, linear in the drawn
+  point, holds every law: the path's curvature, twist, end scale, an upright frame's spin, the closing turn, the turn back
+  after a corner, a ramp onto a mitre, guide rails (`RailGuide::motions`). With `d` the section's tangent the wall turns by
+  the angle of tangent `|d| |d . (V x V')| / (N . N')`, `N = d x V`. These are polynomials on each rational span of the
+  outline, bounded by Bernstein coefficients with their rounding charged (module `crease`). It replaces PF6371's bound, which
+  took each term by size: the disc of PF6371 is now cut from a lean of 1.159 degrees, the wall's own half degree, not 0.81.
+- Read at the path's joints, at the start of a path that closes smoothly, and at a guide rail's own corners, where a station
+  is added. A turn that is not told from the limit is cut; that proves no crease.
+- The rounding of the rates themselves (the path's curvature, a rail's crossing and heading, the quotients they go through) is
+  carried into the bound: a turn hidden in it is cut. How many cuts were not told is on the result (`PathSwept::untold`).
+- A ramp's end that is no joint gets a station and is read, under a law or a rail. Cuts are read again after stations are added.
+- A joint across which the section moves on as it came, to a few roundings, is not cut (PF6369), also where it turns back.
+- slow-downs: laid again where a station is added (`// perf:`). Sweep alone, instructions, Sample, before / after / pin: the
+  S-curve's square twisted 90 degrees 0.620 / 0.622 / 1.404 G; a disc leaning 70 by a rail 0.114 / 0.165 / 1.960 G; a rail with
+  a corner 0.039 / 0.083 / 0.217 G; 36 short bends, a disc leaning 30, 3.26 / 3.51 / 1.29 G. PF6916's stadium of 16 walls for 4:
+  1.727 / 2.594 / 0.763 G.
+
+## PF6917 as built (12-22): a leaning sweep that folds is refused
+
+- A leaning profile kept upright, however little it leans, or any carried by rails, is read at every station, a mitre on each
+  run's own side: where a point of it moves back through its plane by more than the rounding, taken about its own anchor, it is refused (`LawFault::Crossing`). A tie is not refused.
+- sampled: `Owed::LeanFold` (82, pending) for what lies between stations. Upright along a path without corners the bound with
+  the proved curvatures is read first (`Walk::upright_clear`), by rails along one straight line the rails' own control points
+  (`RailGuide::crosses_one_way`); where they hold there is no tag. A station whose rates are not told is owed too.
+- Pin: builds the folded body, clean by its own check (docs/12 `leaning-sweep-folds-unread`).

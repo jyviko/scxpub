@@ -26,6 +26,7 @@
 
 use core::f64::consts::TAU;
 
+use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -233,6 +234,40 @@ impl SpaceBezier {
         let t = p1.normalized()?.as_vec();
         let k = (p2 - t * p2.dot(t)) * (1.0 / speed2);
         k.is_finite().then_some(k)
+    }
+
+    /// The curvature vector at `x` with its rounding: each homogeneous derivative's is within a few
+    /// operations a control point of the largest of them, and goes through the quotients of
+    /// [`curvature`](Self::curvature) with the derivatives read there.
+    fn bend(&self, x: f64) -> Option<Bend> {
+        let c = self.ctrl();
+        let k = self.curvature(x)?;
+        let (d1, k1) = h_hodograph(c);
+        let d1 = d1.get(..k1).unwrap_or(&[]);
+        let (d2, k2) = h_hodograph(d1);
+        let d2 = d2.get(..k2).unwrap_or(&[]);
+        let (h, h1) = (h_point(c, x), h_point(d1, x));
+        let h2 = if d2.is_empty() {
+            [0.0; 4]
+        } else {
+            h_point(d2, x)
+        };
+        let w = h[3];
+        let (w1, w2) = (h1[3] / w, h2[3] / w);
+        let p = xyz(h) * (1.0 / w);
+        let p1 = xyz(h1) * (1.0 / w) - p * w1;
+        let p2 = xyz(h2) * (1.0 / w) - p1 * (2.0 * w1) - p * w2;
+        let n = c.len() as f64;
+        let most = c.iter().map(|&q| xyz(q).length()).fold(0.0, f64::max) / w.abs();
+        let steep = 1.0 + w1.abs() + w2.abs();
+        let first = gamma(64) * 2.0 * n * most * steep;
+        let second = gamma(64) * 4.0 * n * n * most * steep + 2.0 * w1.abs() * first;
+        let speed = p1.length();
+        let along_off = 2.0 * first / speed;
+        // k = (p2 - t (t . p2)) / |p1|^2
+        let off = (second + 2.0 * p2.length() * along_off) / (speed * speed)
+            + 2.0 * k.length() * along_off;
+        (off.is_finite() && along_off.is_finite()).then_some(Bend { k, off, along_off })
     }
 
     /// The span the other way round.
@@ -615,6 +650,27 @@ fn helix_tangent(k: Vec3, radial: Vec3, rise: f64, angle: f64) -> Option<Vec3> {
     )
 }
 
+/// How a path bends at a point: its curvature vector, and how far rounding may put that and the
+/// unit tangent there off (PF6801).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Bend {
+    pub(crate) k: Vec3,
+    pub(crate) off: f64,
+    pub(crate) along_off: f64,
+}
+
+impl Bend {
+    /// A curvature read from a radius between two points `world` from the origin.
+    fn of_vectors(k: Vec3, world: f64) -> Self {
+        let kappa = k.length();
+        Self {
+            k,
+            off: gamma(64) * kappa * (1.0 + kappa * world),
+            along_off: gamma(64) * (1.0 + kappa * world),
+        }
+    }
+}
+
 impl PathSeg {
     /// Where the segment starts.
     #[must_use]
@@ -730,6 +786,47 @@ impl PathSeg {
                 (k.0.is_finite() && k.1.is_finite()).then_some(k)
             }
             Self::Bezier(b) => Some((b.curvature(0.0)?, b.curvature(1.0)?)),
+        }
+    }
+
+    /// How the segment bends at a fraction `f` of the way along by arc length, as
+    /// [`along_in`](Self::along_in) reads the point (`table` a span's own).
+    pub(crate) fn bend_in(&self, table: Option<&ArcTable>, f: f64) -> Option<Bend> {
+        match *self {
+            Self::Bezier(b) => match table {
+                Some(table) => b.bend(b.param_along_in(table, f)?),
+                None => b.bend(b.param_along(f)?),
+            },
+            Self::Line { .. } => Some(Bend::of_vectors(Vec3::ZERO, 0.0)),
+            Self::Arc { centre, .. } => {
+                let v = centre - self.along(f)?.0;
+                let k = v * (1.0 / v.dot(v));
+                k.is_finite()
+                    .then(|| Bend::of_vectors(k, centre.to_vec().length()))
+            }
+            Self::Helix {
+                a,
+                centre,
+                axis,
+                angle,
+                rise,
+            } => {
+                let k = axis.normalized()?.as_vec();
+                let (_, r) = helix_point(a, centre, k, rise, angle * f.clamp(0.0, 1.0));
+                let k = r * (-1.0 / (r.dot(r) + rise * rise));
+                k.is_finite()
+                    .then(|| Bend::of_vectors(k, centre.to_vec().length()))
+            }
+        }
+    }
+
+    /// [`bend_in`](Self::bend_in) at the segment's two ends, exactly there.
+    pub(crate) fn bends(&self) -> Option<[Bend; 2]> {
+        match *self {
+            Self::Bezier(b) => Some([b.bend(0.0)?, b.bend(1.0)?]),
+            Self::Line { .. } | Self::Arc { .. } | Self::Helix { .. } => {
+                Some([self.bend_in(None, 0.0)?, self.bend_in(None, 1.0)?])
+            }
         }
     }
 

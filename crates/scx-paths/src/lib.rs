@@ -15,6 +15,7 @@
 mod arc_fit;
 mod bend;
 mod chord_step;
+mod crease;
 mod error;
 mod fold;
 mod helix;

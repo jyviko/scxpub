@@ -1,0 +1,496 @@
+// Written for solidcorex. Apache-2.0.
+//! Sweeps by guide rails, sized or stretched, by one rail or two: cut where their walls crease
+//! (PF6801), refused where a leaning section folds (PF6917), and what a caller does next with the
+//! body, an edge pick and a round along it.
+//!
+//! Volumes are closed forms. On a straight path the rails size the section by `s(u)`; a profile
+//! of area `A` centred on the path in a plane leaning by `a` off square moves with Jacobian
+//! `A cos a s^2 (1 - (s' / s) w)`, `w` a point's place along the path from the centre, whose
+//! mean is 0: so the volume is `A cos a` times the integral of `s^2` (`s` where it is only
+//! stretched one way), however it leans.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use core::f64::consts::PI;
+use std::sync::Arc;
+
+use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+use scx_bodyq::{ChainAngles, closest_to_point, tangent_edge_chain};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_make::{
+    LawFault, MakeError, Orientation, PathFrame, Rail, RailFit, Rails, Refusal, Shape,
+    Stop as Along,
+};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_paths::{
+    Caused, PathPiece, PathSeg, PathSweepCause, PathSwept, PointPath, SpaceBezier, sweep_point_path,
+};
+use scx_planar::{Region, Segment};
+use scx_surface::blend::Section;
+
+const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+
+fn p3(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn region(segments: Vec<Segment>) -> Region {
+    Region::new(segments, Vec::new(), Document::default().resolution()).unwrap()
+}
+
+fn disc(r: f64) -> Region {
+    region(vec![Segment::circle(
+        Point2::new(0.0, 0.0),
+        r,
+        Sense::Forward,
+    )])
+}
+
+fn square(h: f64) -> Region {
+    let q = [(-h, -h), (h, -h), (h, h), (-h, h)].map(|(x, y)| Point2::new(x, y));
+    region(
+        (0..4)
+            .map(|i| Segment::line(q[i], q[(i + 1) % 4]))
+            .collect(),
+    )
+}
+
+/// The plane at the origin leaning `degrees` off square to `+x`, about z.
+fn leaning(degrees: f64) -> Frame {
+    let (s, c) = fmath::sin_cos(degrees.to_radians());
+    Frame::new(Point3::ORIGIN, Vec3::new(c, s, 0.0), Vec3::Z).unwrap()
+}
+
+fn path(spans: &[[Point3; 4]]) -> PointPath {
+    let segs = spans
+        .iter()
+        .map(|&c| PathSeg::Bezier(SpaceBezier::cubic(c).unwrap()))
+        .collect();
+    PointPath {
+        pieces: vec![PathPiece::Segs(segs)],
+    }
+}
+
+/// One straight cubic span along x.
+fn straight(length: f64) -> PointPath {
+    path(&[[0.0, 1.0, 2.0, 3.0].map(|k| p3(k * length / 3.0, 0.0, 0.0))])
+}
+
+/// A line of 3 into a cubic quarter of radius 5, flat on z = 0.
+fn line_into_quarter() -> [[Point3; 4]; 2] {
+    let rho = 5.0_f64;
+    let h = 4.0 / 3.0 * fmath::tan(PI / 8.0) * rho;
+    [
+        [0.0, 1.0, 2.0, 3.0].map(|x| p3(x, 0.0, 0.0)),
+        [
+            p3(3.0, 0.0, 0.0),
+            p3(3.0 + h, 0.0, 0.0),
+            p3(3.0 + rho, rho - h, 0.0),
+            p3(3.0 + rho, rho, 0.0),
+        ],
+    ]
+}
+
+/// The length of a cubic by a fine polyline.
+fn length(c: &[Point3; 4]) -> f64 {
+    let at = |i: u32| {
+        SpaceBezier::cubic(*c)
+            .unwrap()
+            .point(f64::from(i) / 1e5)
+            .unwrap()
+    };
+    (0..100_000).map(|i| at(i).distance(at(i + 1))).sum()
+}
+
+fn nurbs(degree: usize, knots: Vec<f64>, points: &[Point3]) -> Rail {
+    let points = points.iter().map(|q| [q.x, q.y, q.z]).collect();
+    let curve = NurbsCurve::new(KnotVector::new(degree, knots).unwrap(), points, None);
+    Rail::Nurbs(Arc::new(curve.unwrap()))
+}
+
+/// Rails 3 either side of a straight path of 8 in z, with a corner half way from where they run
+/// apart by `slope` of that per unit; one of them, or both.
+fn bent(slope: f64, two: bool) -> Rails {
+    let rail = |z: f64| {
+        let end = z * (1.0 + 4.0 * slope);
+        let at = [p3(0.0, 0.0, z), p3(4.0, 0.0, z), p3(8.0, 0.0, end)];
+        nurbs(1, vec![0.0, 0.0, 1.0, 2.0, 2.0], &at)
+    };
+    if two {
+        Rails::Two(rail(3.0), rail(-3.0))
+    } else {
+        Rails::One(rail(3.0))
+    }
+}
+
+fn railed(rails: Rails, fit: RailFit) -> PathFrame {
+    PathFrame::Railed { rails, fit }
+}
+
+fn sweep(
+    region: &Region,
+    plane: &Frame,
+    path: &PointPath,
+    frame: &PathFrame,
+    proofs: Proofs,
+) -> Result<(Brep, PathSwept, Vec<Owed>), PathSweepCause> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mark = scratch.owed_mark();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = sweep_point_path(
+        region,
+        plane,
+        path,
+        frame,
+        &mut cx,
+        &mut Budget::unlimited(),
+    )?;
+    let owed = scratch.take_owed(mark).iter().map(|n| n.owed).collect();
+    Ok((made.body, made.faces, owed))
+}
+
+fn full(body: &Brep, what: &str) {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let report = scx_check::check(body, &mut plain.cx(&doc), scx_check::Scope::Full).unwrap();
+    assert!(
+        report.list.is_empty() && report.undecided.is_empty(),
+        "{what}: {:?} {:?}",
+        report.list,
+        report.undecided
+    );
+    assert_eq!(report.class, scx_check::Class::Solid, "{what}");
+}
+
+fn vol(body: &Brep) -> f64 {
+    volume(
+        body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn near(got: f64, want: f64, rel: f64, what: &str) {
+    assert!(
+        (got - want).abs() <= rel * want.abs(),
+        "{what}: got {got}, want {want}"
+    );
+}
+
+/// PF6801: a corner of the rails creases the walls of a straight sweep, by one rail or two, sized
+/// evenly or stretched, square to the path or leaning 30 degrees: one wall a side of the profile
+/// each side of it. The section runs at 1 for 4 and then to 2.
+#[test]
+fn walls_are_cut_at_a_corner_of_one_rail_or_two_sized_or_stretched() {
+    // a stretched circle is held as two halves
+    for (region, area, curves, halves) in [(square(0.5), 1.0, 4, 4), (disc(0.5), 0.25 * PI, 1, 2)] {
+        for (fit, integral, sides) in [
+            (RailFit::Scale, 4.0 + 4.0 * 7.0 / 3.0, curves),
+            (RailFit::Stretch, 4.0 + 6.0, halves),
+        ] {
+            for (two, lean) in [(false, 0.0_f64), (true, 0.0), (false, 30.0), (true, 30.0)] {
+                // a leaning circle sized by rails is an ellipse, not held as one (as before)
+                if curves == 1 && lean > 0.0 && fit == RailFit::Scale {
+                    continue;
+                }
+                for proofs in BOTH {
+                    let what = format!("{curves} curves, {fit:?}, two {two}, {lean}, {proofs:?}");
+                    let frame = railed(bent(0.25, two), fit);
+                    let (b, made, _) =
+                        sweep(&region, &leaning(lean), &straight(8.0), &frame, proofs)
+                            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_eq!(
+                        (b.faces().count(), made.untold),
+                        (2 * sides + 2, 0),
+                        "{what}"
+                    );
+                    full(&b, &what);
+                    let want = area * fmath::cos(lean.to_radians()) * integral;
+                    near(vol(&b), want, 1e-8, &what);
+                }
+            }
+        }
+    }
+}
+
+/// PF6801: rails that run beside the path all along leave the section as it is, so a disc leaning
+/// 70 degrees creases where the line meets the quarter and is `pi r^2 L cos 70`, by two rails and
+/// by one or two stretched.
+#[test]
+fn walls_are_cut_at_the_path_s_joint_by_two_rails_and_stretched() {
+    let spans = line_into_quarter();
+    let beside = |z: f64| {
+        let at: Vec<Point3> = spans[0]
+            .iter()
+            .chain(&spans[1][1..])
+            .map(|&q| q + Vec3::Z * z)
+            .collect();
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+        nurbs(3, knots, &at)
+    };
+    let along: f64 = spans.iter().map(length).sum();
+    let want = PI * 1.54 * 1.54 * along * fmath::cos(70.0_f64.to_radians());
+    for (two, fit, sides) in [
+        (true, RailFit::Scale, 1),
+        (false, RailFit::Stretch, 2),
+        (true, RailFit::Stretch, 2),
+    ] {
+        let what = format!("two {two}, {fit:?}");
+        let rails = if two {
+            Rails::Two(beside(3.0), beside(-3.0))
+        } else {
+            Rails::One(beside(3.0))
+        };
+        let (b, made, _) = sweep(
+            &disc(1.54),
+            &leaning(70.0),
+            &path(&spans),
+            &railed(rails, fit),
+            Proofs::Prove,
+        )
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(
+            (b.faces().count(), made.untold),
+            (2 * sides + 2, 0),
+            "{what}"
+        );
+        full(&b, &what);
+        near(vol(&b), want, 3e-7, &what);
+    }
+}
+
+/// PF6917: a square of half width 1.2 leaning 70 degrees, sized by a rail at `1 + g u`. The point
+/// `w` behind its centre along the path moves on at `1 - g w` of the path's speed at the start,
+/// `w` up to `1.2 sin 70 = 1.128`: at `g = 1` a side runs back through its own section, refused;
+/// at 0.8 none does, and the body is its closed form. Stretched across only, no point moves along
+/// the path, and `g = 1` builds. Two rails as one.
+///
+/// What lies between the stations is owed ([`Owed::LeanFold`]) where the rails' control points do
+/// not prove the walls clear, and not where the profile is square to the straight path. A fold by
+/// four thousandths of the path's speed is one wherever the body lies.
+#[test]
+fn a_leaning_section_by_rails_is_refused_where_it_folds_and_owes_what_lies_between() {
+    let rails = |g: f64, two: bool| {
+        let rail = |z: f64| Rail::Line {
+            from: p3(0.0, 0.0, z),
+            to: p3(2.0, 0.0, z * (1.0 + 2.0 * g)),
+        };
+        if two {
+            Rails::Two(rail(3.0), rail(-3.0))
+        } else {
+            Rails::One(rail(3.0))
+        }
+    };
+    let go = |lean: f64, g: f64, two: bool, fit: RailFit, proofs: Proofs| {
+        let frame = railed(rails(g, two), fit);
+        sweep(&square(1.2), &leaning(lean), &straight(2.0), &frame, proofs)
+    };
+    let slab = 5.76 * fmath::cos(70.0_f64.to_radians());
+    for two in [false, true] {
+        for proofs in BOTH {
+            let what = format!("two {two}, {proofs:?}");
+            let e = go(70.0, 1.0, two, RailFit::Scale, proofs).unwrap_err();
+            assert_eq!(e.name(), "sweep_law", "{what}: {e:?}");
+            for (fit, g, integral) in [
+                (RailFit::Scale, 0.8, (2.6_f64 * 2.6 * 2.6 - 1.0) / 2.4),
+                (RailFit::Stretch, 1.0, 4.0),
+            ] {
+                let (b, _, owed) = go(70.0, g, two, fit, proofs).unwrap();
+                assert!(owed.contains(&Owed::LeanFold), "{what}: {owed:?}");
+                full(&b, &what);
+                near(vol(&b), slab * integral, 1e-8, &what);
+            }
+            for far in [0.0, 1e4] {
+                let by = Vec3::new(far, -far, far);
+                let rail = |z: f64| Rail::Line {
+                    from: p3(0.0, 0.0, z) + by,
+                    to: p3(2.0, 0.0, z * (1.0 + 2.0 * 0.89)) + by,
+                };
+                let rails = if two {
+                    Rails::Two(rail(3.0), rail(-3.0))
+                } else {
+                    Rails::One(rail(3.0))
+                };
+                let at = leaning(70.0);
+                let plane = Frame::new(Point3::ORIGIN + by, at.z().as_vec(), Vec3::Z).unwrap();
+                let line = [0.0, 1.0, 2.0, 3.0].map(|k| p3(k * 2.0 / 3.0, 0.0, 0.0) + by);
+                let frame = railed(rails, RailFit::Scale);
+                let e = sweep(&square(1.2), &plane, &path(&[line]), &frame, proofs).unwrap_err();
+                assert_eq!(e.name(), "sweep_law", "{what}, {far} off: {e:?}");
+            }
+            let (_, _, owed) = go(0.0, 0.8, two, RailFit::Scale, proofs).unwrap();
+            assert!(!owed.contains(&Owed::LeanFold), "{what}: {owed:?}");
+        }
+    }
+}
+
+/// PF6917, PF5873: how little a profile leans does not say it cannot fold. A rail falling from 1
+/// to 0.001 over a path of 0.1 shrinks a square leaning by 9e-9 at up to 9990 times its size per
+/// unit: at a half width of 30000 the end's section runs back through itself (`1 - 9990 * 2.7e-4 <
+/// 0`), refused there. At 100 it does not, though the bound cannot tell, which is owed; at 1 the
+/// bound holds and nothing is.
+#[test]
+fn a_wide_profile_a_hair_off_square_is_refused_where_a_rail_folds_it() {
+    let rail = Rail::Line {
+        from: p3(0.0, 0.0, 1.0),
+        to: p3(0.1, 0.0, 0.001),
+    };
+    let frame = railed(Rails::One(rail), RailFit::Scale);
+    let n = Vec3::new(1.0, 9e-9, 0.0);
+    let plane = Frame::new(Point3::ORIGIN, n, Vec3::Z).unwrap();
+    let go = |h: f64| sweep(&square(h), &plane, &straight(0.1), &frame, Proofs::Prove);
+    let e = go(30_000.0).unwrap_err();
+    let PathSweepCause::Make(MakeError::Refused(Refusal::Law(LawFault::Crossing { stop }))) = e
+    else {
+        panic!("{e:?}");
+    };
+    assert_eq!(stop, Along::At(1.0));
+    for (h, owes) in [(100.0, true), (1.0, false)] {
+        let (b, _, owed) = go(h).unwrap();
+        assert_eq!(owed.contains(&Owed::LeanFold), owes, "{h}: {owed:?}");
+        let integral = 0.1 * (1.0 + 0.001 + 1e-6) / 3.0;
+        near(vol(&b), 4.0 * h * h * integral, 1e-7, "shrunk");
+    }
+}
+
+/// PF6917: a leaning profile kept upright owes what lies between its stations only where the
+/// bound with the path's greatest curvature does not hold: leaning 10 degrees round a radius of
+/// 5 it does, leaning 65 it does not, though nothing folds.
+#[test]
+fn a_leaning_profile_kept_upright_owes_nothing_where_the_bound_holds() {
+    let along = Vec3::new(0.0, 1.0, 1.0).normalized().unwrap();
+    let frame = PathFrame::Shaped(Shape {
+        orientation: Orientation::Direction {
+            along,
+            least_sine: 1e-6,
+        },
+        ..Shape::PLAIN
+    });
+    for (lean, owes) in [(10.0, false), (65.0, true)] {
+        let (_, _, owed) = sweep(
+            &square(1.2),
+            &leaning(lean),
+            &path(&line_into_quarter()),
+            &frame,
+            Proofs::Prove,
+        )
+        .unwrap();
+        assert_eq!(owed.contains(&Owed::LeanFold), owes, "{lean}: {owed:?}");
+    }
+}
+
+/// The edge of `body` that passes `at`.
+fn edge_at(body: &Brep, at: Point3) -> EdgeId {
+    let passes = |e: &scx_brep::Edge<'_>| {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return false;
+        };
+        let (a, b) = (interval.min(), interval.max());
+        (0..=4096).any(|i| {
+            curve
+                .point(a + (b - a) * f64::from(i) / 4096.0)
+                .distance(at)
+                < 2e-3
+        })
+    };
+    body.edges().find(passes).unwrap().id()
+}
+
+/// PF6801, what a cut costs the next command: a square bar by two rails that turn by a little
+/// half way, its walls by the angle of tangent `0.5 slope`. Under half a degree there is no cut
+/// and a long edge is one; past it the bar has the walls it was drawn with, and the edge's two
+/// parts are one pick. Each cut's turn is told ([`PathSwept::untold`]), to a five hundredth of
+/// the limit. Rounded along the pick at 0.1, the bar loses the round's `(1 - pi / 4) r^2` along
+/// the edge either way.
+#[test]
+fn a_long_edge_of_a_bar_by_two_rails_is_one_pick_and_rounds_cut_or_not() {
+    let doc = Document::default();
+    for proofs in BOTH {
+        for turn in [0.1_f64, 0.3, 0.499, 0.501, 0.7] {
+            let what = format!("{turn} degrees, {proofs:?}");
+            let slope = 2.0 * fmath::tan(turn.to_radians());
+            let (bar, made, _) = sweep(
+                &square(0.5),
+                &leaning(0.0),
+                &straight(8.0),
+                &railed(bent(slope, true), RailFit::Scale),
+                proofs,
+            )
+            .unwrap();
+            let parts = if turn < 0.5 { 1 } else { 2 };
+            assert_eq!(made.untold, 0, "{what}");
+            assert_eq!(bar.faces().count(), 4 * parts + 2, "{what}");
+            let end = 1.0 + 4.0 * slope;
+            let want = 4.0 + 4.0 * (1.0 + end + end * end) / 3.0;
+            // an uncut step is rounded off within the zone, read beside the joint on a wall and
+            // on the edge between two; over the walls' area that is what the volume may miss
+            let zone = doc.resolution().zone().mm();
+            let faces: Vec<_> = bar.faces().map(scx_brep::Face::id).collect();
+            let far = (0..=16)
+                .flat_map(|k| [-1.0, 1.0].map(|way| way * 0.5_f64.powi(k)))
+                .chain([0.0])
+                .flat_map(|d| {
+                    let half = 0.5 * (1.0 + slope * d.max(0.0));
+                    [p3(4.0 + d, 0.0, half), p3(4.0 + d, half, half)]
+                })
+                .map(|p| {
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let near = closest_to_point(&bar, &faces, &[], p, &mut budget, &stop);
+                    near.unwrap().unwrap().distance.mm()
+                })
+                .fold(0.0, f64::max);
+            let rounded = if parts == 1 { zone } else { 1e-9 };
+            assert!(far <= rounded, "{what}: {far:e}");
+            let off = (vol(&bar) - want).abs();
+            assert!(off <= rounded * 4.0 * end * 8.0, "{what}: {off:e}");
+            let pick = tangent_edge_chain(
+                &bar,
+                &[edge_at(&bar, p3(2.0, 0.5, 0.5))],
+                &[],
+                ChainAngles::one(5.0_f64.to_radians()),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(pick.edges.len(), parts, "{what}");
+            let asks = [BlendAsk {
+                edges: pick.edges,
+                size: Size::Radius(Length::from_mm(0.1)),
+                section: Section::Circle,
+            }];
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let round = blend_with(&bar, &asks, &BlendOptions::default(), &mut cx)
+                .unwrap_or_else(|e| panic!("{what}: {e}"))
+                .done
+                .body;
+            full(&round, &what);
+            near(
+                vol(&bar) - vol(&round),
+                (1.0 - PI / 4.0) * 0.01 * 8.0,
+                2e-3,
+                &what,
+            );
+        }
+    }
+}

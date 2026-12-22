@@ -605,6 +605,165 @@ pub(crate) struct Walked {
     pub(crate) back: bool,
 }
 
+/// The direction the span runs in at `s` in `[0, 1]` (the last two points of de Casteljau's
+/// triangle: along the tangent, of no length in particular), and how far its rounding may put
+/// it off; `None` where it has none.
+fn heading_at(hom: &[[f64; 4]], s: f64) -> Option<(Vec3, f64)> {
+    let most = hom
+        .iter()
+        .map(|&[x, y, z, w]| Vec3::new(x / w, y / w, z / w).length())
+        .fold(0.0, f64::max);
+    let mut work = hom.to_vec();
+    while work.len() > 2 {
+        work = work
+            .windows(2)
+            .filter_map(|w| match *w {
+                [[ax, ay, az, aw], [bx, by, bz, bw]] => Some([
+                    ax + (bx - ax) * s,
+                    ay + (by - ay) * s,
+                    az + (bz - az) * s,
+                    aw + (bw - aw) * s,
+                ]),
+                _ => None,
+            })
+            .collect();
+    }
+    let [[ax, ay, az, aw], [bx, by, bz, bw]] = *work.as_slice() else {
+        return None;
+    };
+    let d = Vec3::new(bx / bw - ax / aw, by / bw - ay / aw, bz / bw - az / aw);
+    let off = gamma(32) * most / d.length();
+    let along = d.normalized()?.as_vec();
+    off.is_finite().then_some((along, off))
+}
+
+/// The unit tangents of `rail` just before and just on from where a walk stands on it
+/// (`walked`, its crossing with the plane through `p` square to the unit `t`), either way
+/// round: one but at a knot within twice `tiny` of the plane, where the span the walk comes
+/// by has the first and the span it goes on by the second (PF6801: a wall creases at a joint
+/// where the rail turns too). Each with its rounding ([`heading_at`]).
+pub(crate) fn headings(
+    rail: &Rail,
+    walked: Walked,
+    (p, t): (Point3, UnitVec3),
+    tiny: f64,
+) -> Option<[(Vec3, f64); 2]> {
+    let spans = rail.spans().ok()?;
+    let near = |k: usize, s: f64| {
+        spans
+            .get(k)
+            .and_then(|x| point_at(&x.hom, s))
+            .is_some_and(|q| (q - p).dot(*t).abs() <= 2.0 * tiny)
+    };
+    let k = spans
+        .iter()
+        .position(|s| s.lo <= walked.at && walked.at <= s.hi)?;
+    // the knot it stands at, by the spans before and after it in the rail's own order
+    let sides = if k > 0 && near(k, 0.0) {
+        Some((k - 1, k))
+    } else if k + 1 < spans.len() && near(k, 1.0) {
+        Some((k, k + 1))
+    } else {
+        None
+    };
+    if let Some((a, b)) = sides {
+        let two = [
+            heading_at(&spans.get(a)?.hom, 1.0)?,
+            heading_at(&spans.get(b)?.hom, 0.0)?,
+        ];
+        return Some(if walked.back { [two[1], two[0]] } else { two });
+    }
+    let span = spans.get(k)?;
+    let width = span.hi - span.lo;
+    let s = if width > 0.0 {
+        (walked.at - span.lo) / width
+    } else {
+        0.0
+    };
+    let one = heading_at(&span.hom, s)?;
+    Some([one, one])
+}
+
+/// The knots past one place of a walk along `rail`, up to the next and with it, where the speed
+/// its crossing moves on at may jump: its unit tangents `T` on the two sides give the rates `T /
+/// (T . t)`, and these are apart by more than [`EVEN_RATES`] of the path's speed (or are not
+/// told) for `t` either station's tangent `along`. A small corner of a rail that crosses the
+/// planes nearly along them jumps far.
+pub(crate) fn corners_between(
+    rail: &Rail,
+    from: Walked,
+    to: Walked,
+    along: [UnitVec3; 2],
+) -> Vec<Point3> {
+    let Ok(spans) = rail.spans() else {
+        return Vec::new();
+    };
+    let even = |a: &Span, b: &Span| -> Option<bool> {
+        let ((ta, ea), (tb, eb)) = (heading_at(&a.hom, 1.0)?, heading_at(&b.hom, 0.0)?);
+        Some(along.iter().all(|t| {
+            let (na, nb) = (ta.dot(**t), tb.dot(**t));
+            let least = na.abs().min(nb.abs()) - 2.0 * ea.max(eb);
+            // T/(T.t) - T'/(T'.t), each tangent's own rounding left out: that of one curve's
+            // two sides is no corner where the rates it gives are even
+            least > 0.0
+                && na * nb > 0.0
+                && (ta * (1.0 / na) - tb * (1.0 / nb)).length() <= EVEN_RATES
+        }))
+    };
+    spans
+        .windows(2)
+        .filter_map(|w| {
+            let [a, b] = w else { return None };
+            let knot = a.hi;
+            let passed = if from.back {
+                to.at <= knot && knot < from.at
+            } else {
+                from.at < knot && knot <= to.at
+            };
+            (passed && even(a, b) != Some(true))
+                .then(|| point_at(&a.hom, 1.0))
+                .flatten()
+        })
+        .collect()
+}
+
+/// The jump of a crossing's speed, over the path's, below which a rail's knot is no corner: the
+/// tangents of a path run on smoothly within the same (`G1_TANGENTS`).
+const EVEN_RATES: f64 = 1e-8;
+
+/// How a rail lies along a straight line through `start` along the unit `t`: the offsets of its
+/// control points square to the line, and the most its tangent leans off it (its tangent of the
+/// angle, bounded by the control polygon's legs, whose cone holds every tangent). `None` where
+/// some leg does not run along the line, or all do not one way.
+pub(crate) fn beside_line(rail: &Rail, start: Point3, t: UnitVec3) -> Option<(Vec<Vec3>, f64)> {
+    let spans = rail.spans().ok()?;
+    let mut offsets = Vec::new();
+    let (mut lean, mut way) = (0.0_f64, 0.0_f64);
+    for span in &spans {
+        let mut last: Option<Point3> = None;
+        for &[x, y, z, w] in &span.hom {
+            if w.is_nan() || w <= 0.0 {
+                return None;
+            }
+            let q = Point3::new(x / w, y / w, z / w);
+            if let Some(p) = last {
+                let leg = q - p;
+                let slack = gamma(16) * (p.to_vec().length() + q.to_vec().length());
+                let on = leg.dot(*t);
+                if on.abs() <= slack || on * way < 0.0 {
+                    return None;
+                }
+                way = on;
+                lean = lean.max(((leg - *t * on).length() + slack) / (on.abs() - slack));
+            }
+            let from = q - start;
+            offsets.push(from - *t * from.dot(*t));
+            last = Some(q);
+        }
+    }
+    Some((offsets, lean))
+}
+
 /// Where a walk along the path first meets `rail`, at the start's plane through `p` square to
 /// the unit `t`, and the way it walks on (decided here, once, from the geometry): from the
 /// rail's start towards its end where the rail heads along `t` there (its signed distance
@@ -982,6 +1141,24 @@ mod tests {
         knots.push((n - 1) as f64);
         let c = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points.to_vec(), None);
         Rail::Nurbs(Arc::new(c.unwrap()))
+    }
+
+    /// PF6801: a knot is read as a corner by how far the crossing's speed jumps there, not by the
+    /// rail's own turn: one of 2e-15 on a rail at 1e-13 to the planes jumps by 0.02 of the
+    /// path's speed, where the same turn of a rail along the path is none.
+    #[test]
+    fn a_small_corner_of_a_rail_along_the_planes_is_one() {
+        let walk = |at: f64| Walked { at, back: false };
+        let corners = |points: &[[f64; 3]]| {
+            let rail = polyline(points);
+            corners_between(&rail, walk(0.5), walk(1.5), [UnitVec3::Z; 2]).len()
+        };
+        let flat = [[0.0, 0.0, 0.0], [1.0, 0.0, 1e-13], [2.0, 2e-15, 2e-13]];
+        assert_eq!(corners(&flat), 1);
+        let up = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [2e-15, 0.0, 2.0]];
+        assert_eq!(corners(&up), 0);
+        let bent = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1e-3, 0.0, 2.0]];
+        assert_eq!(corners(&bent), 1);
     }
 
     fn meets(rail: &Rail, x: f64) -> Result<Meeting, RailFault> {

@@ -187,8 +187,8 @@ use scx_make::loft::{
 };
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
-    PathFrame, Placement, Rail, RailFit, RailGuide, Rails, Refusal, Shape, Station, Stop,
-    Unsupported, chain_extent_along, chain_reach, corner_turn, halves_chain, is_smooth_joint,
+    PathFrame, Placement, Rail, RailFit, RailGuide, Rails, Refusal, SectionMotion, Shape, Station,
+    Stop, Unsupported, chain_extent_along, chain_reach, corner_turn, halves_chain, is_smooth_joint,
     placement_at, placement_at_corner, profile_extent_along, profile_reach, sheet_joined,
 };
 use scx_num::budget::Budget;
@@ -208,9 +208,10 @@ use scx_planar::{PlanarError, Polycurve, Region, Segment};
 use scx_stitch::{StitchError, Want, stitch};
 use scx_surface::frames::{CurveStation, frame_rotation, reflect, spread_closing};
 
+use crate::crease::{JointTurn, Outline, Rate, wall_turn};
 use crate::error::Caused;
 use crate::point_path::{PathCause, PointPath};
-use crate::space_path::{ArcTable, PathSeg};
+use crate::space_path::{ArcTable, Bend, PathSeg};
 
 /// The most segments a swept path has (the pin's).
 pub const MAX_PATH_SEGMENTS: usize = 1000;
@@ -347,6 +348,10 @@ pub struct PathSwept {
     /// `crate::pin_stations`) made a run's polyline again at ten times the tolerance, past
     /// the pin's `MAXPTS` (its own loop in `srf_adv::p6::sweep_scale`); `None` otherwise.
     pub retried: Option<Owed>,
+    /// How many of the cuts across the walls were made where their turn at a joint could not be
+    /// told from the angle under which walls run on (module `crease`): cut as a crease is, with
+    /// none shown there.
+    pub untold: usize,
     /// What the exact sweep said of its result ([`scx_make::SweepFaces::warnings`]: each
     /// feature it left out as thinner than the resolution, each corner built as its runs'
     /// union), carried on so it reaches the caller ([`scx_make::Record`], row PF3350); empty
@@ -731,6 +736,7 @@ fn swept(
                 middle: 0.5,
                 folds: Vec::new(),
                 retried: None,
+                untold: 0,
                 warnings: made.faces.warnings,
             },
         });
@@ -1007,7 +1013,32 @@ fn swept(
     // the pin's stations are its sampled decision of the tube's shape (PF3626): the site
     // `PathStations`, whose Sample arm takes the pin's station rule and whose Prove arm the
     // turn rule's; the mark is the whole body's, every face being lofted through them
-    let stations = |pin_rule| walk.stations(plane, &laws, (zone, pin_rule), reach, &loops);
+    // a profile kept upright that is not exactly square with no law to hold it to the bound, or
+    // any by guide rails, whose rates no bound above reads: its walls are held to its plane at
+    // the stations (PF6917), and what lies between them is owed but where a bound proves them
+    // clear all along. A lean is one past its rounding, however small: a wide profile, or a
+    // rail that shrinks it to little, folds at any (PF5873).
+    let extent = |d: Vec2| profile.extent_along(d);
+    let normal = plane.z().as_vec();
+    let leaning = match frame {
+        PathFrame::Shaped(shape) => {
+            normal.cross(start.1.as_vec()).length() > gamma(16)
+                && matches!(shape.orientation, scx_make::Orientation::Direction { .. })
+                && !scx_make::leans_under_laws(normal, start.1.as_vec(), shape)
+                && !walk.upright_clear(plane, start, shape, reach, &curvature)?
+        }
+        PathFrame::Railed { .. } => {
+            let straight = walk.corners.is_empty() && walk.straight();
+            let far = reach + plane.origin().distance(start.0);
+            !(straight
+                && matches!(&laws, Laws::Railed { guides, .. }
+                    if guides.iter().all(|g| g.crosses_one_way(normal, far))))
+        }
+    };
+    let held = leaning.then_some(&extent as &Extent<'_>);
+    let open = matches!(profile, Carried::Chain(_));
+    let stations =
+        |pin_rule| walk.stations(plane, &laws, (zone, pin_rule), reach, &loops, (held, open));
     let decided = cx.fork_decision_when(
         DecisionSite::PathStations,
         (),
@@ -1016,11 +1047,21 @@ fn swept(
         |_, ()| stations(false),
         |_, lic, ()| sampled::pin_stations(lic, stations),
     )?;
-    let (mut runs, placed, middle, mut creases, retried) = cx.settle(decided, None);
+    let Stations {
+        mut runs,
+        placed,
+        middle,
+        mut creases,
+        retried,
+        untold,
+    } = cx.settle(decided, None);
     if retried.is_some() {
         // RD90: the pin's MAXPTS loop ran (its own retry), recorded on the result as the
         // operation settles its notes
         cx.scratch.owe(Owed::PinRetry, None);
+    }
+    if leaning {
+        cx.scratch.owe(Owed::LeanFold, None);
     }
     // an oblique profile keeps clear of itself where the path comes back near itself
     // (PF2805, `scx_make::Stretches`), read through the stations' own frames
@@ -1108,6 +1149,7 @@ fn swept(
             middle,
             folds,
             retried,
+            untold,
             warnings: Vec::new(),
         },
     })
@@ -1799,14 +1841,6 @@ struct Walk<'a> {
     closed: bool,
 }
 
-/// An upper bound of the sine of the angle a wall turns by at a joint, less than a quarter
-/// turn, from `step >= |d x E|` and `across <= |n . V'|` (derived at [`Walk::creased`], for any
-/// law); `None` where they do not bound it so.
-fn wall_turn(step: f64, across: f64) -> Option<f64> {
-    let sine = step / across * (1.0 + gamma(4));
-    (across > 0.0 && step >= 0.0 && sine < 1.0).then_some(sine)
-}
-
 impl<'a> Walk<'a> {
     /// The walk of `segs`, its joints read for a section reaching at most `reach`
     /// (`scx_make::is_smooth_joint`, the exact sweep's rule).
@@ -2005,6 +2039,61 @@ impl<'a> Walk<'a> {
         let spin = self.spin(shape, Some(kappas))?;
         scx_make::law_lean(n, t, shape, r, self.total, (spin, 1.0, 1.0))?;
         Ok(())
+    }
+
+    /// Whether a leaning profile kept upright to a direction, under no twist and no end scale,
+    /// is proved to cross its plane one way all along the path (PF6917): [`scx_make::law_lean`]'s
+    /// bound with the frame's spin ([`Walk::spin`]) and the spans' proved greatest curvatures
+    /// `kappas`. A bound that does not hold says nothing.
+    fn upright_clear(
+        &self,
+        plane: &Frame,
+        (p0, t0): (Point3, UnitVec3),
+        shape: &Shape,
+        reach: f64,
+        kappas: &[f64],
+    ) -> Result<bool, PathSweepCause> {
+        if kappas.len() != self.segs.len() || !self.corners.is_empty() {
+            return Ok(false);
+        }
+        let r = reach + plane.origin().distance(p0);
+        let spin = self.spin(shape, Some(kappas))?;
+        let (n, t) = (plane.z().as_vec(), t0.as_vec());
+        let kappa = kappas.iter().copied().fold(0.0, f64::max);
+        Ok(
+            scx_make::law_lean(n, t, shape, r, self.total, (spin, 1.0, 1.0))
+                .is_ok_and(|lean| kappa * r * lean * (1.0 + gamma(64)) < 1.0),
+        )
+    }
+
+    /// Whether the path is one straight line, its spans' control points in order along it to their
+    /// rounding.
+    fn straight(&self) -> bool {
+        let Some((from, t)) = self
+            .segs
+            .first()
+            .and_then(|s| Some((s.start(), s.tangents()?.0.normalized()?)))
+        else {
+            return false;
+        };
+        let on = |a: Point3, b: Point3| {
+            let leg = b - a;
+            let slack = gamma(64) * (a.to_vec().length() + b.to_vec().length());
+            let off = |p: Point3| (p - from).cross(*t).length();
+            leg.dot(*t) > 0.0 && off(a).max(off(b)) <= slack
+        };
+        self.segs.iter().all(|s| match s {
+            PathSeg::Line { a, b } => on(*a, *b),
+            PathSeg::Bezier(b) => {
+                let q: Vec<Point3> = b
+                    .ctrl()
+                    .iter()
+                    .map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w))
+                    .collect();
+                q.windows(2).all(|w| matches!(w, [a, b] if on(*a, *b)))
+            }
+            PathSeg::Arc { .. } | PathSeg::Helix { .. } => false,
+        })
     }
 
     /// How fast `shape`'s frame spins about the tangent past the rotation-minimising one
@@ -2450,93 +2539,136 @@ impl<'a> Walk<'a> {
             .sum()
     }
 
-    /// The joints (fractions, of [`Walk::joints`]) where an oblique profile's walls crease
-    /// (PF2847, [`creases`]), and the stations that hold one skin across the others (PF6371).
+    /// The path's unit tangent and curvature vector just before and just on from the fraction
+    /// `u`: a joint's are its two segments' own, elsewhere they are one.
+    fn sides_at(&self, u: f64, joints: &[f64]) -> Result<[(Vec3, Bend); 2], PathSweepCause> {
+        let unit = |t: Vec3| t.normalized().map(UnitVec3::as_vec);
+        let sides = || -> Option<[(Vec3, Bend); 2]> {
+            if let Some(j) = joints.iter().position(|&x| x == u) {
+                let (a, b) = (self.segs.get(j)?, self.segs.get(j + 1)?);
+                let before = (unit(a.tangents()?.1)?, a.bends()?[1]);
+                let after = (unit(b.tangents()?.0)?, b.bends()?[0]);
+                return Some([before, after]);
+            }
+            let (i, x, _) = self.span_of(u, u).ok()?;
+            let table = self.tables.get(i).and_then(Option::as_ref);
+            let seg = self.segs.get(i)?;
+            let one = (seg.along_in(table, x)?.1, seg.bend_in(table, x)?);
+            Some([one, one])
+        };
+        sides().ok_or_else(|| PathCause::Interval.into())
+    }
+
+    /// The fractions among `joints` (the path's own, the start of a path that closes smoothly
+    /// as 0, and the rails' corners) where the walls crease (PF2847, [`creases`]), and the
+    /// stations that hold one skin across the others (PF6371).
     ///
-    /// **The turn of a wall at a joint, under any law** ([`wall_turn`]). At the point `w` of the
-    /// outline, off the path's, the section's unit tangent is `d`, square to the section's
-    /// normal `n`, and the point moves at `V`: the wall's normal is along `N = d x V`. Across
-    /// the joint `d` and `n` stay (the sections are continuous) and `V` steps to `V'`. Write
-    /// `V' = a V + E` with `a > 0`, whatever part of the step runs along `V`: it turns nothing.
-    /// Then `N' = a N + d x E`, so `N'` lies within `|d x E|` of the line of `N`, and the sine
-    /// of the turn is at most `|d x E| / |N'|`. As `d` is square to `n`, `|d x V'| >= |n . V'|`.
-    /// So the sine is at most `|d x E| / |n . V'|`. The speed `|V'|` is no such bound: where a
-    /// side of the profile runs nearly along the tangent, `|d x V'|` is far below it. A law
-    /// that turns or scales the section adds its own velocity to `V`, its step to `E`.
-    ///
-    /// **Carried rigidly** by the rotation-minimising frame, `V = t + (t x k) x w = t (1 - k .
-    /// w) + k (t . w)`, `k` the path's curvature vector, and `t . w` and `n . t` keep their
-    /// values all along the path. With `|w| <= reach`, the plane's origin within `offset` of
-    /// the path: `|t . w| <= side = reach |n x t0| + offset`, and
-    ///
-    /// - `n . V = n . t + w . (n x (t x k))`, so `|n . V| >= |n . t0| - |k| reach`
-    ///   ([`Walk::lean`]'s fold bound keeps it above 0);
-    /// - where the curvature steps by `dk`, `V' - V = dk (t . w) - t (dk . w)`, and `t = (V - k
-    ///   (t . w)) / (1 - k . w)`: so `a = (1 - k' . w) / (1 - k . w) > 0` and `E = (t . w) (dk +
-    ///   k (dk . w) / (1 - k . w))`, `|d x E| <= |E| <= |dk| side (1 + |k| reach / (1 - |k|
-    ///   reach))`.
+    /// The section is one on both sides of a joint; what turns the wall is the jump of the
+    /// rate it is carried at ([`Laid::rates`]: the path's curvature, a frame kept upright, a
+    /// rail's own direction, a ramp onto a mitre beginning or ending there), read whole for
+    /// any law by [`wall_turn`] (module `crease`; PF6801).
     ///
     /// - A turn that may reach the angle under which two faces run on smoothly
-    ///   ([`PARALLEL_ANGLE_RAD`]) is an edge of the body: the skin is cut there.
+    ///   ([`PARALLEL_ANGLE_RAD`]) is an edge of the body: the skin is cut there. The skins on
+    ///   its two sides take one section, already placed: nothing the laws or the frame carry
+    ///   starts again.
     /// - Under it the walls have no edge there. One cubic skin across the joint rounds the
     ///   step off by about [`KINK_ROUNDED`] of the step times the stations' spacing beside
-    ///   it (sampled, part of what [`Owed::PathSkin`] owes); where that may pass the zone, stations are added either side, the nearest close
-    ///   enough and each next twice as far, up to the spacing there was. A drawn helix's fit
-    ///   spline steps so at every fit point (0.06 degrees, its frame 1.8 degrees off the
-    ///   profile), where the jump alone cut its walls into a face a span.
+    ///   it (sampled, part of what [`Owed::PathSkin`] owes); where that may pass the zone,
+    ///   stations are added either side, the nearest close enough and each next twice as far,
+    ///   up to the spacing there was. A drawn helix's fit spline steps so at every fit point
+    ///   (0.06 degrees, its frame 1.8 degrees off the profile), where the jump alone cut its
+    ///   walls into a face a span.
     fn creased(
         &self,
+        laid: &Laid,
         joints: &[f64],
         at: &[f64],
-        (reach, side, across): (f64, f64, f64),
+        outline: Option<&Outline>,
         zone: f64,
-    ) -> Result<(Vec<f64>, Vec<f64>), PathSweepCause> {
-        let smooth = fmath::sin(PARALLEL_ANGLE_RAD);
-        let (mut cut, mut added) = (Vec::new(), Vec::new());
-        for (j, &u) in joints.iter().enumerate() {
-            let (Some(a), Some(b)) = (self.segs.get(j), self.segs.get(j + 1)) else {
-                return Err(PathCause::Interval.into());
+    ) -> Result<Creased, PathSweepCause> {
+        let smooth = fmath::tan(PARALLEL_ANGLE_RAD);
+        let (mut cut, mut added, mut untold) = (Vec::new(), Vec::new(), 0);
+        let read = |u: f64| laid.rates.iter().find(|r| r.u == u);
+        for &u in joints {
+            let here = read(u).ok_or(PathSweepCause::Station)?;
+            let before = if u == 0.0 {
+                read(1.0).and_then(|end| end.carried_onto(&here.section))
+            } else {
+                here.sides[0]
             };
-            let (Some((_, ka)), Some((kb, _))) = (a.curvatures(), b.curvatures()) else {
-                return Err(PathCause::Interval.into());
-            };
-            // no jump but rounding: nothing creases, also where a section turns back (PF6369)
-            // and nothing below bounds its turn
-            let most = ka.length().max(kb.length());
-            if (kb - ka).length() <= gamma(64) * most {
+            let rates = before.zip(here.sides[1]);
+            // no jump but rounding: nothing creases, also where a section turns back (PF6369), whose
+            // walls run along the outline somewhere and tell no turn there
+            if rates.is_some_and(|(before, after)| before.runs_on(&after)) {
                 continue;
             }
-            let bend = most * reach * (1.0 + gamma(8));
-            let jump = (kb - ka).length() + gamma(64) * most;
-            let step = jump * side * (1.0 + bend / (1.0 - bend)) * (1.0 + gamma(16));
-            // also where the fold bound leaves nothing to tell the turn by
-            if wall_turn(step, across - bend - gamma(8)).is_none_or(|sine| sine >= smooth) {
+            let turn =
+                rates
+                    .zip(outline)
+                    .map_or(JointTurn::Untold, |((before, after), outline)| {
+                        let axes = (here.section.x, here.section.y);
+                        wall_turn(outline, axes, [&before, &after], smooth)
+                    });
+            // also where the turn is not told: a cut there is no proof of a crease
+            let JointTurn::Under(turn) = turn else {
+                untold += usize::from(turn == JointTurn::Untold);
+                cut.push(u);
+                continue;
+            };
+            // the stations beside the joint, which is one of them
+            let k = at.partition_point(|&x| x < u);
+            let (before, end) = match k.checked_sub(1) {
+                Some(i) => (at.get(i), u),
+                None => (at.len().checked_sub(2).and_then(|i| at.get(i)), 1.0),
+            };
+            let near = zone / (KINK_ROUNDED * turn.step * self.total);
+            if near.is_nan() || near * self.total < zone {
+                // no station closer than the zone rounds such a step off
+                untold += 1;
                 cut.push(u);
                 continue;
             }
-            // the stations beside the joint, which is one of them
-            let k = at.partition_point(|&x| x < u);
-            let before = k.checked_sub(1).and_then(|i| at.get(i)).map(|&x| u - x);
-            let after = at.get(k + 1).map(|&x| x - u);
-            let near = zone / (KINK_ROUNDED * step * self.total);
-            for (gap, way) in [(before, -1.0), (after, 1.0)] {
+            let gaps = [
+                (before.map(|&x| end - x), end, -1.0),
+                (at.get(k + 1).map(|&x| x - u), u, 1.0),
+            ];
+            for (gap, from, way) in gaps {
                 let Some(gap) = gap else { continue };
                 // perf: a few more sections beside such a joint, once a halving of the gap
                 // (none where the step is within the rounding: `near` is then past the gap)
                 if gap > near {
                     let mut d = near;
                     while 2.0 * d <= gap {
-                        added.push(u + way * d);
+                        added.push(from + way * d);
                         d *= 2.0;
                     }
                     if d == near {
                         // less than twice too far apart: halved
-                        added.push(u + way * 0.5 * gap);
+                        added.push(from + way * 0.5 * gap);
                     }
                 }
             }
         }
-        Ok((cut, added))
+        Ok(Creased { cut, added, untold })
+    }
+
+    /// Where the path between the fractions `a < b` has `q` in the plane square to it, `q`
+    /// ahead of the plane at `a` and behind it at `b` (a guide rail's corner between two
+    /// stations): halved to the last place.
+    fn abreast(&self, q: Point3, (mut a, mut b): (f64, f64)) -> Result<f64, PathSweepCause> {
+        loop {
+            let mid = 0.5 * (a + b);
+            if mid <= a || mid >= b {
+                return Ok(mid);
+            }
+            let (x, t) = self.at(mid)?;
+            if (q - x).dot(t) > 0.0 {
+                a = mid;
+            } else {
+                b = mid;
+            }
+        }
     }
 
     /// Whether the pin's station rule places the stations (PF3626): a path with a free-form
@@ -2571,6 +2703,7 @@ impl<'a> Walk<'a> {
         (zone, pin_rule): (f64, bool),
         reach: f64,
         loops: &[&[Segment]],
+        (folds, open): (Option<&Extent<'_>>, bool),
     ) -> Result<Stations, PathSweepCause> {
         let (p0, t0v) = self.at(0.0)?;
         let t0 = t0v.normalized().ok_or(PathCause::Interval)?;
@@ -2678,48 +2811,205 @@ impl<'a> Walk<'a> {
         at = scx_make::cover_helices(at, &self.helices(), zone)
             .map_err(|r| PathSweepCause::Make(MakeError::Refused(r)))?;
         at.dedup();
-        // An oblique profile's walls crease at a joint where the path's curvature jumps
-        // (PF2847, [`creases`]), where its skin is cut: each piece between the cuts then needs
-        // sections enough for the skin's degree across them on its own, `ROUND_DEGREE + 1`,
-        // but one too short to hold them clear of its joints
-        let creased = if oblique {
-            let (n, t) = (plane.z().as_vec(), t0.as_vec());
-            let side = reach * n.cross(t).length() + offset + gamma(8) * reach;
-            let sizes = (reach + offset, side, n.dot(t).abs());
-            let (cut, added) = self.creased(&joints, &at, sizes, zone)?;
-            at.extend(added);
-            at.sort_by(f64::total_cmp);
-            cut
-        } else {
-            Vec::new()
+        // The walls crease where the rate the section is carried at jumps (PF2847, PF6801,
+        // [`Walk::creased`]): at the path's joints, where a path closes smoothly, and at the
+        // rails' own corners. A profile kept parallel moves on along the path's tangent,
+        // which does not jump, and so does each point of a plain one square to an open path.
+        let plain = matches!(laws, Laws::Shaped(shape) if **shape == Shape::PLAIN);
+        let mut read: Vec<f64> = Vec::new();
+        if square && (oblique || !plain || self.closed) {
+            if self.closed && !self.closes_on_corner() {
+                read.push(0.0);
+            }
+            read.extend(
+                joints
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| !self.corners.contains(j))
+                    .map(|(_, &u)| u),
+            );
+        }
+        let lay = |at: &[f64], read: &[f64]| {
+            let carried = (oblique || lawful_tilt, zone, reach);
+            self.lay(plane, laws, at, carried, loops, (read, folds))
         };
-        if !creased.is_empty() {
-            let ends: Vec<f64> = core::iter::once(0.0)
-                .chain(creased.iter().copied())
-                .chain(core::iter::once(1.0))
-                .collect();
-            for w in ends.windows(2) {
-                let [a, b] = *w else { continue };
-                let inside = at.iter().filter(|&&u| u > a && u < b).count();
-                if inside + 1 < ROUND_DEGREE {
-                    at.retain(|&u| !(u > a && u < b));
-                    at.extend(
-                        (1..ROUND_DEGREE)
-                            .map(|k| a + (b - a) * (k as f64 / ROUND_DEGREE as f64))
-                            .filter(|&u| !near_joint(u)),
-                    );
+        let mut laid = lay(&at, &read)?;
+        if !laid.corners.is_empty() || !(plain || laid.ramps.is_empty()) {
+            // perf: laid again with a station at each corner of a guide rail, and where a ramp
+            // onto a mitre ends: the sections stop sliding along the path there, a jump along
+            // the walls' own velocity but where a law or a rail moves them off the path
+            let mut met: Vec<f64> = if plain {
+                Vec::new()
+            } else {
+                laid.ramps.clone()
+            };
+            met.retain(|&u| !near_joint(u));
+            for &(q, over) in &laid.corners {
+                let u = self.abreast(q, over)?;
+                if !near_joint(u) && u * self.total > zone && (1.0 - u) * self.total > zone {
+                    met.push(u);
                 }
             }
+            met.sort_by(f64::total_cmp);
+            met.dedup_by(|b, a| (*b - *a) * self.total <= zone);
+            at.retain(|&x| {
+                joints.contains(&x) || met.iter().all(|&u| (x - u).abs() * self.total > zone)
+            });
+            at.extend(&met);
+            at.sort_by(f64::total_cmp);
+            read.extend(&met);
+            read.sort_by(f64::total_cmp);
+            laid = lay(&at, &read)?;
         }
-        at.sort_by(f64::total_cmp);
-        at.dedup();
+        let (creased, untold) = if read.is_empty() {
+            (Vec::new(), 0)
+        } else {
+            let outline = Outline::of(loops, open);
+            let Creased {
+                mut cut,
+                added,
+                mut untold,
+            } = self.creased(&laid, &read, &at, outline.as_ref(), zone)?;
+            let had = at.clone();
+            at.extend(added);
+            at.sort_by(f64::total_cmp);
+            // each piece between the cuts needs sections enough for the skin's degree across
+            // them on its own, `ROUND_DEGREE + 1`, but one too short to hold them clear of
+            // its joints; round a smooth close with no cut there the last runs on into the
+            // first
+            let round = self.closed && !self.closes_on_corner() && !cut.contains(&0.0);
+            let ends: Vec<f64> = core::iter::once(0.0)
+                .chain(cut.iter().copied().filter(|&u| u > 0.0))
+                .chain(self.corners.iter().filter_map(|&j| joints.get(j).copied()))
+                .chain(core::iter::once(1.0))
+                .collect();
+            let mut ends = ends;
+            ends.sort_by(f64::total_cmp);
+            if !cut.is_empty() {
+                for w in ends.windows(2) {
+                    let [a, b] = *w else { continue };
+                    if round && (a == 0.0 || b == 1.0) {
+                        continue;
+                    }
+                    let inside = at.iter().filter(|&&u| u > a && u < b).count();
+                    if inside + 1 < ROUND_DEGREE {
+                        at.retain(|&u| !(u > a && u < b));
+                        at.extend(
+                            (1..ROUND_DEGREE)
+                                .map(|k| a + (b - a) * (k as f64 / ROUND_DEGREE as f64))
+                                .filter(|&u| !near_joint(u)),
+                        );
+                    }
+                }
+            }
+            at.sort_by(f64::total_cmp);
+            at.dedup();
+            if at != had {
+                // perf: laid again with the stations beside a joint the skin runs across, or
+                // in a piece between two cuts; the cuts stay as read
+                laid = lay(&at, &read)?;
+                // read again on the sections the skin is lofted through: the frame and the
+                // rails' crossings are walked through the stations
+                let again = self.creased(&laid, &read, &at, outline.as_ref(), zone)?;
+                cut.extend(again.cut);
+                cut.sort_by(f64::total_cmp);
+                cut.dedup();
+                untold = untold.max(again.untold);
+            }
+            (cut, untold)
+        };
+        let Laid {
+            mut runs,
+            placed,
+            middle,
+            ..
+        } = laid;
+        cut_at_start |= creased.contains(&0.0);
+        // each run's skin is cut at its creases and, under the pin's stations, where one of
+        // the pin's runs meets the next: the pin skins its straight and curved runs each on
+        // its own (`sweep_scale`), and one skin through its stations across such a joint (a few
+        // long chords beside many short ones) strays from the profile's sweep there (PF3665: a
+        // line run on into a quarter arc, -1.2e-5 of the volume)
+        let round = self.closed && !self.closes_on_corner() && !cut_at_start;
+        let mut cut: Vec<f64> = run_cuts;
+        cut.extend(creased);
+        cut.sort_by(f64::total_cmp);
+        cut.dedup();
+        let mut creases: Vec<Vec<usize>> = runs
+            .iter()
+            .map(|run| {
+                if cut.is_empty() {
+                    Vec::new()
+                } else {
+                    creases(run, &cut, round && runs.len() == 1)
+                }
+            })
+            .collect();
+        // a closed path's one run closing on its corner comes back onto its first section, where
+        // a skin is not cut: there the run is split at its cuts into runs that meet on them,
+        // stitched as at a corner
+        if self.closes_on_corner()
+            && let ([run], [cut]) = (runs.as_slice(), creases.as_slice())
+            && !cut.is_empty()
+        {
+            let mut parts = Vec::with_capacity(cut.len() + 1);
+            let mut from = 0;
+            for &k in cut.iter().chain(core::iter::once(&(run.len() - 1))) {
+                parts.push(run.get(from..=k).ok_or(PathSweepCause::Station)?.to_vec());
+                from = k;
+            }
+            creases = vec![Vec::new(); parts.len()];
+            runs = parts;
+            return Ok(Stations {
+                runs,
+                placed,
+                middle,
+                creases,
+                retried,
+                untold,
+            });
+        }
+        // round a smooth closed path the start is a joint like the others, its cut the run's
+        // first section ([`split_round`])
+        if self.closed
+            && !self.closes_on_corner()
+            && cut_at_start
+            && let [cut] = creases.as_mut_slice()
+        {
+            cut.insert(0, 0);
+        }
+        Ok(Stations {
+            runs,
+            placed,
+            middle,
+            creases,
+            retried,
+            untold,
+        })
+    }
 
+    /// The sections at the fractions `at`, in runs between the corners, and how each moves on
+    /// at the fractions `read` ([`Laid::rates`]); `leans` whether the profile is carried
+    /// tilted from where it lies. With `folds` (a profile that leans and is not proved clear
+    /// of folding) every section's walls are read against its plane ([`Walk::folds_at`]).
+    fn lay(
+        &self,
+        plane: &Frame,
+        laws: &Laws<'_>,
+        at: &[f64],
+        (leans, zone, reach): (bool, f64, f64),
+        loops: &[&[Segment]],
+        (read, folds): (&[f64], Option<&Extent<'_>>),
+    ) -> Result<Laid, PathSweepCause> {
+        let (p0, t0v) = self.at(0.0)?;
+        let t0 = t0v.normalized().ok_or(PathCause::Interval)?;
+        let joints = self.joints();
         // The frame chain: the reference axis r carried by double reflection, turned at a
         // corner by the corner's rotation (the arriving and the leaving station both kept),
         // and round a closed path its closing turn spread over the path (module docs).
         // the reference axis at the start, square to the tangent: the plane's own x axis, or
         // for an oblique profile its x (else y) axis taken square to the tangent
-        let r0 = if oblique || lawful_tilt {
+        let r0 = if leans {
             let square_to = |v: Vec3| (v - t0v * v.dot(t0v)).normalized();
             square_to(plane.x().as_vec())
                 .or_else(|| square_to(plane.y().as_vec()))
@@ -2734,7 +3024,7 @@ impl<'a> Walk<'a> {
         let mut chain = Vec::with_capacity(at.len() + self.corners.len());
         let mut mitres = Vec::with_capacity(self.corners.len());
         let unit = |v: Vec3| v.normalized().ok_or(PathSweepCause::Station);
-        for &u in &at {
+        for &u in at {
             let corner = self
                 .corners
                 .iter()
@@ -2804,7 +3094,14 @@ impl<'a> Walk<'a> {
             mitres.push((chain.len() - 1, corner, half, whole));
             chain.push(station);
         }
+        // the closing turn round a closed path, per unit of its length, on every section but
+        // one kept upright (which reads no frame)
+        let mut closing = 0.0;
         if self.closed {
+            if let (Some(a), Some(b)) = (chain.first(), chain.last()) {
+                let (n0, n1) = (a.normal.as_vec(), b.normal.as_vec());
+                closing = fmath::atan2(n1.cross(n0).dot(*b.tangent), n1.dot(n0)) / self.total;
+            }
             spread_closing(&mut chain);
         }
         let place = |c: &CurveStation, tangent: UnitVec3, normal: Vec3| {
@@ -2822,6 +3119,8 @@ impl<'a> Walk<'a> {
         // each station carried by its run's rails, walked in order along the run from its start
         // (the pin's `rail_crossing` walk: each crossing at or after the station before's)
         let mut carried: Vec<Placement> = Vec::new();
+        let mut hits = Vec::new();
+        let mut corners = Vec::new();
         if let Laws::Railed { guides, .. } = laws {
             carried.reserve(chain.len());
             let mut walk = None;
@@ -2833,6 +3132,19 @@ impl<'a> Walk<'a> {
                     _ => guide.start(),
                 };
                 let (placed, at) = guide.place((c.at, c.tangent), Stop::At(c.param), from)?;
+                if let (Some((run, _)), Some(before)) =
+                    (walk, i.checked_sub(1).and_then(|i| chain.get(i)))
+                    && run == k
+                {
+                    let over = (before.param, c.param);
+                    corners.extend(
+                        guide
+                            .corners_between(from, at, [before.tangent, c.tangent])
+                            .into_iter()
+                            .map(|q| (q, over)),
+                    );
+                }
+                hits.push(at);
                 walk = Some((k, at));
                 carried.push(placed);
             }
@@ -2911,6 +3223,61 @@ impl<'a> Walk<'a> {
             let c = chain.get(i).ok_or(PathSweepCause::Station)?;
             Ok(Placed::of(&law(i)?, plane, c.param, c.tangent.as_vec()))
         };
+        // how the laws or the rails move the section on the two sides of station `i`
+        let motions = |i: usize| -> Result<[Option<SectionMotion>; 2], PathSweepCause> {
+            let c = chain.get(i).ok_or(PathSweepCause::Station)?;
+            let sides = self.sides_at(c.param, &joints)?;
+            let shape = match laws {
+                Laws::Railed { guides, .. } => {
+                    let guide = guides.get(run_of(i)).ok_or(PathSweepCause::Station)?;
+                    let here = *hits.get(i).ok_or(PathSweepCause::Station)?;
+                    let sides = sides.map(|(t, b)| [(t, b.along_off), (b.k, b.off)]);
+                    return Ok(guide.motions((c.at, c.tangent), sides, here));
+                }
+                Laws::Shaped(shape) => shape,
+            };
+            let back = run_of(i).checked_sub(1).and_then(|k| offsets.get(k));
+            let back = match back {
+                Some(&(turn, u0, u1)) if u1 > u0 => -turn / ((u1 - u0) * self.total),
+                _ => 0.0,
+            };
+            let growth = shape.end_scale - 1.0;
+            let grow = growth / self.total / (1.0 + growth * c.param);
+            Ok(sides.map(|(t, bend)| {
+                let k = bend.k;
+                // past the rotation-minimising frame, which turns at `t x k`: a frame kept
+                // upright to `a` spins at `-(a . t) (k . b) / |b|^2`, `b = t x a`
+                let kappa = k.length();
+                let (spin, spin_off) = match shape.orientation {
+                    scx_make::Orientation::Direction { along, .. } => {
+                        let a = along.as_vec();
+                        let b = t.cross(a);
+                        let sine = b.length();
+                        let off = bend.off + kappa * (bend.along_off + gamma(16)) / sine;
+                        (back - a.dot(t) * k.dot(b) / b.dot(b), 4.0 * off / sine)
+                    }
+                    _ => (closing, 0.0),
+                };
+                let spin = shape.twist / self.total + spin;
+                let rates = kappa + spin.abs() + grow.abs();
+                let unsure = [
+                    bend.along_off,
+                    bend.off + spin_off + rates * (2.0 * bend.along_off + gamma(16)),
+                ];
+                unsure
+                    .iter()
+                    .all(|x| x.is_finite())
+                    .then_some(SectionMotion {
+                        at: c.at,
+                        velocity: t,
+                        tangent: t,
+                        turn: t.cross(k) + t * spin,
+                        grow,
+                        stretch: None,
+                        unsure,
+                    })
+            }))
+        };
         // the profile's placements at the start, the station nearest half way and the end
         // (three more of the laws' closed forms, not one a station)
         let half = chain
@@ -2923,6 +3290,9 @@ impl<'a> Walk<'a> {
         let placed = [law(0)?, law(h)?, law(chain.len() - 1)?];
         let middle = half.param;
         let mut runs = vec![Vec::new()];
+        // the sections whose moves may be read: a mitre once by each of its runs, on that run's
+        // side of it
+        let mut from: Vec<Read> = Vec::new();
         let mut slides: Vec<[Option<Slide>; 2]> = vec![[None, None]];
         let mut skip = false;
         for (i, c) in chain.iter().enumerate() {
@@ -2930,9 +3300,15 @@ impl<'a> Walk<'a> {
                 continue;
             }
             let Some((_, corner, half, _)) = mitres.iter().find(|(m, ..)| *m == i) else {
-                runs.last_mut()
-                    .ok_or(PathSweepCause::Station)?
-                    .push(square(i)?);
+                let r = runs.len() - 1;
+                let run = runs.last_mut().ok_or(PathSweepCause::Station)?;
+                from.push(Read {
+                    run: r,
+                    at: run.len(),
+                    station: i,
+                    side: None,
+                });
+                run.push(square(i)?);
                 continue;
             };
             // the leaving station is the mitre's too
@@ -2959,7 +3335,21 @@ impl<'a> Walk<'a> {
             let mitre = Placed::of(&placed, plane, c.param, bisector.as_vec());
             let arriving = Slide::onto(&square(i)?, &mitre, reach);
             let left = Slide::onto(&square(i + 1)?, &mitre, reach);
-            runs.last_mut().ok_or(PathSweepCause::Station)?.push(mitre);
+            let r = runs.len();
+            let last = runs.last_mut().ok_or(PathSweepCause::Station)?;
+            from.push(Read {
+                run: r - 1,
+                at: last.len(),
+                station: i,
+                side: Some(0),
+            });
+            from.push(Read {
+                run: r,
+                at: 0,
+                station: i + 1,
+                side: Some(1),
+            });
+            last.push(mitre);
             if let Some(ends) = slides.last_mut() {
                 ends[1] = Some(arriving);
             }
@@ -2997,59 +3387,100 @@ impl<'a> Walk<'a> {
                 ends[0] = left;
             }
         }
+        let mut ramps = Vec::with_capacity(runs.len());
         for (run, ends) in runs.iter_mut().zip(slides) {
-            self.ramp(run, ends)?;
+            ramps.push(self.ramp(run, ends)?);
         }
-        // each run's skin is cut at an oblique profile's creases (one run only) and, under the
-        // pin's stations, where one of the pin's runs meets the next: the pin skins its straight
-        // and curved runs each on its own (`sweep_scale`), and one skin through its stations
-        // across such a joint (a few long chords beside many short ones) strays from the
-        // profile's sweep there (PF3665: a line run on into a quarter arc, -1.2e-5 of the
-        // volume)
-        let one = runs.len() == 1;
-        let creases: Vec<Vec<usize>> = runs
-            .iter()
-            .map(|run| {
-                let mut cut: Vec<f64> = run_cuts.clone();
-                if one {
-                    cut.extend(creased.iter().copied());
-                }
-                cut.sort_by(f64::total_cmp);
-                cut.dedup();
-                if cut.is_empty() {
-                    Vec::new()
-                } else {
-                    creases(run, &cut)
-                }
-            })
-            .collect();
-        // a closed path's one run closing on its corner comes back onto its first section, where
-        // a skin is not cut: there the run is split at its cuts into runs that meet on them,
-        // stitched as at a corner
-        if self.closes_on_corner()
-            && let ([run], [cut]) = (runs.as_slice(), creases.as_slice())
-            && !cut.is_empty()
+        let mut rates = Vec::new();
+        for Read {
+            run: r,
+            at: k,
+            station: i,
+            side,
+        } in from
         {
-            let mut parts = Vec::with_capacity(cut.len() + 1);
-            let mut from = 0;
-            for &k in cut.iter().chain(core::iter::once(&(run.len() - 1))) {
-                parts.push(run.get(from..=k).ok_or(PathSweepCause::Station)?.to_vec());
-                from = k;
+            if r == runs.len() {
+                // the closing mitre as the first run leaves it: read as that run's first section
+                continue;
             }
-            let none = vec![Vec::new(); parts.len()];
-            return Ok((parts, placed, middle, none, retried));
+            let u = chain.get(i).ok_or(PathSweepCause::Station)?.param;
+            let wanted = side.is_none() && (read.contains(&u) || (u == 1.0 && read.contains(&0.0)));
+            if !wanted && folds.is_none() {
+                continue;
+            }
+            let (Some(section), Some(ramp)) = (runs.get(r).and_then(|x| x.get(k)), ramps.get(r))
+            else {
+                return Err(PathSweepCause::Station);
+            };
+            let square = square(i)?;
+            let sides = self.sides_at(u, &joints)?;
+            let one = |which: usize, m: Option<SectionMotion>| {
+                let after = which == 1;
+                Some(ramp.moved(&square, &m?, sides.get(which)?, after))
+            };
+            let [before, after] = motions(i)?;
+            let rated = Rated {
+                u,
+                section: *section,
+                sides: [one(0, before), one(1, after)],
+            };
+            if let Some(extent) = folds {
+                Self::folds_at(&rated, side, plane.z().dot(*t0), extent)?;
+            }
+            if wanted {
+                rates.push(rated);
+            }
         }
-        // round a smooth closed path the start is a joint like the others, its cut the run's
-        // first section ([`split_round`])
-        let mut creases = creases;
-        if self.closed
-            && !self.closes_on_corner()
-            && cut_at_start
-            && let [cut] = creases.as_mut_slice()
-        {
-            cut.insert(0, 0);
+        Ok(Laid {
+            runs,
+            placed,
+            middle,
+            rates,
+            corners,
+            ramps: ramps.iter().flat_map(Ramp::inner_ends).collect(),
+        })
+    }
+
+    /// Refuses a section whose walls run back through it (PF6917): some point of the profile
+    /// moves against the plane's normal, taken to the side the path starts on (`facing` its
+    /// part along the start's tangent), by more than the rounding. A tie is no refusal, and
+    /// nothing is said of the sections between the stations ([`Owed::LeanFold`]).
+    ///
+    /// The velocity is linear in the drawn point ([`Rate`]), so its least part along the
+    /// normal is at the profile's extent, a point of it. `side` where the section is a mitre: the
+    /// one of its sides its run has. The rounding is that of the terms before they cancel, about
+    /// the section's own anchor, and the rates' own ([`Rate::unsure`]).
+    /// Where a rate is not told nothing is refused: the station is left to [`Owed::LeanFold`].
+    fn folds_at(
+        here: &Rated,
+        side: Option<usize>,
+        facing: f64,
+        extent: &Extent<'_>,
+    ) -> Result<(), PathSweepCause> {
+        let normal = here.section.x.cross(here.section.y);
+        let n = if facing < 0.0 { -normal } else { normal };
+        for (i, rate) in here.sides.iter().enumerate() {
+            if side.is_some_and(|s| s != i) {
+                continue;
+            }
+            let Some(r) = rate else { continue };
+            let d = Vec2::new(n.dot(r.x), n.dot(r.y));
+            let (least, most) = extent(d);
+            let far = |d: Vec2| {
+                let (a, b) = extent(d);
+                a.abs().max(b.abs())
+            };
+            let far = far(Vec2::new(1.0, 0.0)) + far(Vec2::new(0.0, 1.0));
+            let size = r.origin.length() + r.x.length().max(r.y.length()) * far;
+            let slack = n.length() * (gamma(256) * size + r.off(far))
+                + gamma(64) * (least.abs() + most.abs());
+            if n.dot(r.origin) + least < -slack {
+                let stop = Stop::At(here.u);
+                let fault = Refusal::Law(scx_make::LawFault::Crossing { stop });
+                return Err(MakeError::Refused(fault).into());
+            }
         }
-        Ok((runs, placed, middle, creases, retried))
+        Ok(())
     }
 
     /// Slides the square stations of `run` near its mitres onto them (module docs): a station
@@ -3057,7 +3488,7 @@ impl<'a> Walk<'a> {
     /// slid `1 - d / z` of the way. Refused (`Refusal::MitresMeet`, the run's first segment
     /// as the piece) where the slides of its two ends reach across the run, whose walls
     /// would fold; the ramps are shortened to fit a shorter run.
-    fn ramp(&self, run: &mut [Placed], [a, b]: [Option<Slide>; 2]) -> Result<(), PathSweepCause> {
+    fn ramp(&self, run: &mut [Placed], [a, b]: [Option<Slide>; 2]) -> Result<Ramp, PathSweepCause> {
         let (Some(first), Some(last)) = (run.first().copied(), run.last().copied()) else {
             return Err(PathSweepCause::Station);
         };
@@ -3073,33 +3504,205 @@ impl<'a> Walk<'a> {
         } else {
             RAMP
         };
+        let ramp = Ramp {
+            ends: [first.u, last.u],
+            total: self.total,
+            slides: [a, b].map(|s| s.map(|s| (s, ramp * s.most)).filter(|(_, z)| *z > 0.0)),
+        };
         let n = run.len();
         for p in run.iter_mut().take(n.saturating_sub(1)).skip(1) {
-            let from_ends = [(p.u - first.u) * self.total, (last.u - p.u) * self.total];
-            for (slide, d) in [a, b].into_iter().zip(from_ends) {
-                let Some(slide) = slide else { continue };
-                let z = ramp * slide.most;
-                if d < z {
-                    *p = p.slid(&slide, 1.0 - d / z);
+            for (slide, (by, _)) in ramp.slides.iter().zip(ramp.at(p.u, false)) {
+                if let (Some((slide, _)), true) = (slide, by > 0.0) {
+                    *p = p.slid(slide, by);
                 }
             }
         }
-        Ok(())
+        Ok(ramp)
     }
 }
 
-/// The sections in runs between the corners, and the profile's placements at the start, the
-/// station nearest half way (its fraction) and the end ([`PathSwept::placed`]).
-/// The runs of sections, the profile's placements at the start, half way and the end, the
-/// fraction of the half way one, and the sections of the one run the skin is cut at
-/// ([`creases`]).
-type Stations = (
-    Vec<Vec<Placed>>,
-    [Placement; 3],
-    f64,
-    Vec<Vec<usize>>,
-    Option<Owed>,
-);
+/// A profile's least and most `d . q` over its points `q`.
+type Extent<'a> = dyn Fn(Vec2) -> (f64, f64) + 'a;
+
+/// The sections [`Walk::lay`] places.
+struct Laid {
+    runs: Vec<Vec<Placed>>,
+    /// The profile's placements at the start, the station nearest half way and the end.
+    placed: [Placement; 3],
+    /// The fraction of the half way one.
+    middle: f64,
+    /// How the sections asked for move on.
+    rates: Vec<Rated>,
+    /// The guide rails' own corners, each with the fractions of the stations it lies between.
+    corners: Vec<(Point3, (f64, f64))>,
+    /// Where the ramps onto the mitres end, by fractions of the path.
+    ramps: Vec<f64>,
+}
+
+/// A section [`Walk::lay`] may read the moves of: its place in the runs, its station in the frame
+/// chain, and for a mitre the side of it its run has.
+struct Read {
+    run: usize,
+    at: usize,
+    station: usize,
+    side: Option<usize>,
+}
+
+/// A section and how it moves just before it and just on from it (`None` where that is not told:
+/// a rail runs along its plane, or nearly).
+struct Rated {
+    u: f64,
+    section: Placed,
+    sides: [Option<Rate>; 2],
+}
+
+impl Rated {
+    /// How this last section round a closed path moves on, read as the first section `onto`
+    /// it comes back to, whichever of the profile's points lands where: the two lie in one
+    /// plane, so each vector of the one is read by the axes of the other.
+    fn carried_onto(&self, onto: &Placed) -> Option<Rate> {
+        let (before, end) = (self.sides[0].as_ref()?, &self.section);
+        let (xx, xy, yy) = (end.x.dot(end.x), end.x.dot(end.y), end.y.dot(end.y));
+        let area = xx * yy - xy * xy;
+        let rate = |v: Vec3| {
+            let (a, b) = (v.dot(end.x), v.dot(end.y));
+            before.x * ((a * yy - b * xy) / area) + before.y * ((b * xx - a * xy) / area)
+        };
+        // the axes' inverse is off by this share of what it gives, the more the nearer they
+        // are to one line
+        let off = gamma(32) * xx * yy / area;
+        let size = |v: Vec3| (before.x.length() + before.y.length()) * v.length();
+        let least = (area / xx.max(yy)).sqrt();
+        let away = onto.origin - end.origin;
+        let carried = |v: Vec3| (before.unsure[1] * v.length() * 2.0 + size(v) * off) / least;
+        (area > 0.0 && off < 1e-3).then(|| Rate {
+            origin: before.origin + rate(away),
+            x: rate(onto.x),
+            y: rate(onto.y),
+            unsure: [
+                before.unsure[0] + carried(away),
+                carried(onto.x).max(carried(onto.y)),
+            ],
+        })
+    }
+}
+
+/// How the sections of a run are slid onto the mitres at its two ends ([`Walk::ramp`]).
+struct Ramp {
+    /// The fractions of the path at the run's ends.
+    ends: [f64; 2],
+    total: f64,
+    /// Each end's slide and the length it is spread over.
+    slides: [Option<(Slide, f64)>; 2],
+}
+
+impl Ramp {
+    /// The fractions of the path the ramps end at, those inside the run.
+    fn inner_ends(&self) -> impl Iterator<Item = f64> + '_ {
+        let [first, last] = self.ends;
+        let end = |k: usize, from: f64, way: f64| {
+            self.slides
+                .get(k)
+                .and_then(Option::as_ref)
+                .map(|(_, z)| from + way * z / self.total)
+        };
+        [end(0, first, 1.0), end(1, last, -1.0)]
+            .into_iter()
+            .flatten()
+            .filter(move |&u| u > first && u < last)
+    }
+
+    /// How far of each end's slide the section at the fraction `u` is slid, and the rate of
+    /// that per unit of the path, just on from it (`after`) or just before it: a ramp that
+    /// ends at the section, within the rounding, has a rate on one side only.
+    fn at(&self, u: f64, after: bool) -> [(f64, f64); 2] {
+        let [first, last] = self.ends;
+        let edge = gamma(64) * self.total;
+        let one = |slide: Option<(Slide, f64)>, d: f64, leaving: bool, way: f64| {
+            let Some((_, z)) = slide else {
+                return (0.0, 0.0);
+            };
+            let share = if d < z { 1.0 - d / z } else { 0.0 };
+            // on the side the ramp leaves its mitre by, its end is out of it
+            let rated = if leaving { d < z - edge } else { d <= z + edge };
+            (share, if rated { way / z } else { 0.0 })
+        };
+        let (from, to) = ((u - first) * self.total, (last - u) * self.total);
+        [
+            one(self.slides[0], from, after, -1.0),
+            one(self.slides[1], to, !after, 1.0),
+        ]
+    }
+
+    /// How the section `square`, moving by `motion`, moves once slid: a point slid by `l m`
+    /// along the tangent `t` also moves at `(l' t + l k) m`, `k` the path's curvature.
+    fn moved(
+        &self,
+        square: &Placed,
+        motion: &SectionMotion,
+        (t, bend): &(Vec3, Bend),
+        after: bool,
+    ) -> Rate {
+        let (t, k) = (*t, bend.k);
+        let [off, rate_off] = motion.unsure;
+        let turning = motion
+            .vector(square.x)
+            .length()
+            .max(motion.vector(square.y).length());
+        let away = square.origin - motion.at;
+        let world = square.origin.to_vec().length();
+        let mut unsure = [
+            off + rate_off * away.length()
+                + gamma(8) * (turning * world + motion.velocity.length()),
+            rate_off * square.x.length().max(square.y.length()) + gamma(8) * turning,
+        ];
+        let mut rate = Rate {
+            origin: motion.point(square.origin),
+            x: motion.vector(square.x),
+            y: motion.vector(square.y),
+            unsure,
+        };
+        let at = square.u;
+        for (slide, (by, way)) in self.slides.iter().zip(self.at(at, after)) {
+            let Some((slide, _)) = slide else { continue };
+            let slack = bend.off * by
+                + way.abs() * bend.along_off
+                + gamma(64) * (way.abs() + k.length() * by);
+            unsure[0] += slack * slide.off.abs();
+            unsure[1] += slack * slide.sx.abs().max(slide.sy.abs());
+            let moves = t * way + k * by;
+            rate.origin += moves * slide.off;
+            rate.x += moves * slide.sx;
+            rate.y += moves * slide.sy;
+        }
+        rate.unsure = unsure;
+        rate
+    }
+}
+
+/// What [`Walk::creased`] reads: the fractions the skin is cut at, the stations it needs beside
+/// the joints it runs across, and how many of the cuts are where the turn is not told.
+struct Creased {
+    cut: Vec<f64>,
+    added: Vec<f64>,
+    untold: usize,
+}
+
+/// The sections a skin is lofted through ([`Walk::stations`]).
+struct Stations {
+    /// The sections in runs between the corners.
+    runs: Vec<Vec<Placed>>,
+    /// The profile's placements at the start, the station nearest half way and the end
+    /// ([`PathSwept::placed`]).
+    placed: [Placement; 3],
+    /// The fraction of the half way one.
+    middle: f64,
+    /// The sections of each run its skin is cut at ([`creases`]).
+    creases: Vec<Vec<usize>>,
+    retried: Option<Owed>,
+    /// [`PathSwept::untold`].
+    untold: usize,
+}
 
 /// How far a mitre moves the profile along the path from the square section at its corner:
 /// the profile's point `q` by `off + sx q.x + sy q.y` (affine in `q`), at most `most`.
@@ -3200,7 +3803,11 @@ impl Placed {
 /// does (`bug:oblique-skin-rounds-joint-crease`). A joint with a piece beside it of fewer
 /// than `ROUND_DEGREE + 1` sections, which the loft cannot cut, is left whole (a segment
 /// shorter than three zones; the stations give every longer one that many).
-fn creases(run: &[Placed], joints: &[f64]) -> Vec<usize> {
+///
+/// Round a path that closes smoothly with no cut at its start (`round`) the piece after the
+/// last cut runs on into the one before the first ([`split_round`]), and only their sections
+/// together are counted: a start a hair from a cut does not lose it.
+fn creases(run: &[Placed], joints: &[f64], round: bool) -> Vec<usize> {
     let piece = ROUND_DEGREE + 1;
     let at: Vec<usize> = run
         .iter()
@@ -3213,7 +3820,19 @@ fn creases(run: &[Placed], joints: &[f64]) -> Vec<usize> {
     let mut from = 0;
     for (n, &k) in at.iter().enumerate() {
         let next = at.get(n + 1).copied().unwrap_or(last);
-        if k + 1 >= from + piece && next + 1 >= k + piece && k + piece <= run.len() {
+        let (first, last) = (n == 0, n + 1 == at.len());
+        let held = if round {
+            let (a, z) = (
+                at.first().copied().unwrap_or(0),
+                at.last().copied().unwrap_or(0),
+            );
+            let across = a + (run.len() - z) >= piece;
+            (if first { across } else { k + 1 >= from + piece })
+                && (if last { across } else { next + 1 >= k + piece })
+        } else {
+            k + 1 >= from + piece && next + 1 >= k + piece && k + piece <= run.len()
+        };
+        if held {
             out.push(k);
             from = k;
         }
