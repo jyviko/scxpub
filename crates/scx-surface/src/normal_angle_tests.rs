@@ -429,3 +429,90 @@ fn a_side_is_told_without_the_fine_cut() {
     assert_eq!(few.used(), 1);
     assert!(many.used() > 16, "{}", many.used());
 }
+
+/// Each round kind's interval over a box is its normals' own range, to rounding: a grid of the
+/// surface's normals lies inside it (the range is outward), and each end is within `1e-6` of a
+/// normal's angle on the grid refined at that end (the range is tight), where the pieces'
+/// cones alone reached some `FINE_ANGLE` past. Both senses, directions along, across and at a
+/// slant to the axis, boxes inside a quarter arc, across its breaks and over most of a turn.
+#[test]
+fn a_round_kind_s_interval_is_its_own_normals_range() {
+    let mm = Length::from_mm;
+    let frame = Frame::new(
+        scx_num::vector3d::Point3::new(3.0, -2.0, 5.0),
+        Vec3::new(0.36, 0.48, 0.8),
+        Vec3::new(0.8, -0.6, 0.0),
+    )
+    .unwrap();
+    let axis = frame.z().as_vec();
+    let side = frame.x().as_vec();
+    let slant = Vec3::new(0.3, -0.7, 0.5);
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let turn = 2.0 * PI * 4.0;
+        let kinds = [
+            (
+                Surface::Cylinder(Cylinder::new(frame, mm(4.0), sense).unwrap()),
+                turn,
+                [0.0, 3.0],
+            ),
+            (
+                Surface::Cone(crate::Cone::new(frame, mm(4.0), 0.4, sense).unwrap()),
+                1.0,
+                [-2.0, 3.0],
+            ),
+            (
+                Surface::Sphere(Sphere::new(frame, mm(4.0), sense).unwrap()),
+                1.0,
+                [0.2, 0.7],
+            ),
+            (
+                Surface::Torus(crate::Torus::new(frame, mm(9.0), mm(2.0), sense).unwrap()),
+                1.0,
+                [0.55, 0.95],
+            ),
+        ];
+        for (s, turn, [v0, v1]) in &kinds {
+            for [a, b] in [[0.02, 0.2], [0.1, 0.4], [0.05, 0.9]] {
+                let (u0, u1) = (a * turn, b * turn);
+                for d in [axis, -axis, side, slant] {
+                    let [lo, hi] = at(s, uv(u0, *v0, u1, *v1), d).unwrap();
+                    let angle = |x: f64, y: f64| {
+                        let p = Point2::new(u0 + (u1 - u0) * x, v0 + (v1 - v0) * y);
+                        let n = s
+                            .normal(p, [scx_nurbs::Approach::Above; 2])
+                            .unwrap()
+                            .as_vec();
+                        fmath::atan2(n.cross(d).length(), n.dot(d))
+                    };
+                    for (end, sign) in [(lo, 1.0), (hi, -1.0)] {
+                        // the grid's extreme, then finer grids about it
+                        let (mut c, mut half) = ([0.5, 0.5], 0.5);
+                        let mut best = f64::INFINITY;
+                        while half > 1e-9 {
+                            let about = c;
+                            for i in 0..=20 {
+                                for j in 0..=20 {
+                                    let to = |m: f64, k: i32| {
+                                        (m + half * (f64::from(k) / 10.0 - 1.0)).clamp(0.0, 1.0)
+                                    };
+                                    let q = [to(about[0], i), to(about[1], j)];
+                                    let t = sign * angle(q[0], q[1]);
+                                    if t < best {
+                                        (best, c) = (t, q);
+                                    }
+                                }
+                            }
+                            half *= 0.25;
+                        }
+                        let over = best - sign * end;
+                        assert!(
+                            (-1e-14..1e-6).contains(&over),
+                            "{s:?} [{a}, {b}] {d:?}: {end} against {}",
+                            sign * best
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
