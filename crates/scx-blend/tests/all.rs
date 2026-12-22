@@ -488,6 +488,7 @@ mod sphere_box_every_edge;
 mod sphere_box_foot_chamfer;
 mod sphere_box_one_round;
 mod sphere_box_seam_corner;
+mod sphere_box_seam_exit;
 mod sphere_box_upright_chamfer;
 mod sphere_cliff;
 mod sphere_corner_volume;
