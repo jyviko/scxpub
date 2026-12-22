@@ -6734,3 +6734,23 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 784a872481, Prove and Sample, `scx-lab-pin run`): builds the valid solid, volume 136137.166941154, area 18542.477453442; on the plane faces 18542.477796077.
 - scx (PF6447): the same solid, Full clean, area 18542.477796068 under Prove and 18542.477796206 under Sample.
 - Row: none (scx right). Seen: pin 784a872481.
+
+### `pin-open-conic-corner-from-tangents`
+
+**The pin's NURBS twin of a nearly straight hyperbola or parabola arc has its middle control point off, because it is found by intersecting the arc's two end tangents.**
+- Input (`Hyperbola::make_nurb`, `Parabola::make_nurb`, kernel `curve/hyperbola.rs`, `curve/parabola.rs`): arcs whose end tangents are nearly parallel, in a frame off the world's axes.
+- Truth (closed form): the corner is `(a cosh m, b sinh m) / cosh h` for the parameters `m - h..m + h`, and the parabola's is `F (t0 t1, t0 + t1)`.
+- Pin (6fc7c8262c, run), the corner's error in mm:
+
+| arc | chord | at the origin | 1e6 away |
+|---|---|---|---|
+| hyperbola a 2, b 1.5, t 6 +- 0.2 | 200 | 5.7e-9 | 3.2e-6 |
+| hyperbola a 2, b 1.5, t 6 +- 0.0002 | 0.2 | 1.0e-5 | 2.2e-3 |
+| hyperbola a 0.001, b 5, t 6 +- 0.2 | 410 | 8.6e-6 | 0.14 |
+| hyperbola a 0.01, b 0.01, t 10.2 +- 0.35 | 140 | 2.5e-5 | 0.059 |
+| parabola F 2.5, t 0.3 +- 2e-6 | 2.1e-5 | 8.8e-11 | 4.2e-5, past the arc's end |
+
+- The twin still runs nearly along the arc; its point at a parameter is what is off. The pin's own STEP reader builds the same splines from the closed forms (`hyperbola_spline`, `parabola_spline`, `solidcore-step/src/topology/swept.rs`).
+- scx (PF7103): `Hyperbola::corner`, `Parabola::corner` are the closed forms, right to rounding at any distance. Before, scx intersected the tangents by their dot products, which squares the loss: up to 116 mm off at the origin.
+- Evidence: scx-curve `tests/nurbs_form.rs` `an_open_conic_s_form_is_the_conic_over_the_whole_arc`.
+- Row: none (scx right). Seen: pin 6fc7c8262c.

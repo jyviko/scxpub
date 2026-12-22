@@ -149365,3 +149365,33 @@ chords cross a hundredth or two from an end, and a cut there (the pin's `untangl
 - Open: SolidCraft's path at d 33.8, chords 0.005 and 0.004, is refused `Defect(Crack)` on edge 30, on main too. Beside the shared ends
   the two edges take each other's nodes, and a sliver there is wound the other way round.
 - sampled: none. retries: none new. slow-downs: none measured.
+
+## PF7103 as built (2026-12-23): an open conic's NURBS form from its parameters
+
+- Fault: `parabola_form`, `hyperbola_form` and their planar twin (`Curve2::nurbs_over`) found the middle control point by intersecting the two end
+  tangents through their dot products. The tangents of a nearly straight arc are nearly parallel, so the point was off along the arc, or the form was
+  refused as `Degenerate(Extent)`. Main e278afb188, over 1080 arcs in space: off by up to 116 mm at the origin (hyperbola 300 by 40, a chord of about 200).
+- Now `Parabola::corner` and `Hyperbola::corner` (and the planar ones, one macro) give it from the parameters: `F (t0 t1, t0 + t1)`, and the mean of the ends
+  over `cosh^2 h` for a hyperbola, with the weight `cosh h`. The error is bounded where they are defined: `gamma(14 + 2 h)` of the terms. The ellipse and the
+  circle never intersected tangents. The pin has the same construction by a cross product (docs/12 `pin-open-conic-corner-from-tangents`).
+- On a body: a frustum of radius 200 to 100 cut by the plane `y = d`, and a sheet ruled from the cut's edge to a line. The sheet's edge at its halfway parameter,
+  against the exact conic, outside the kernel, in mm (worse of the two edges):
+
+  | d | before | after | pin (edge at x > 0) |
+  |---|---|---|---|
+  | 20 | 1.4e-10 | 4.9e-14 | 1.4e-12 |
+  | 1 | 1.0e-5 | 4.7e-14 | 1.3e-9 |
+  | 0.1 | 0.21 | 1.0e-13 | 9.8e-8 |
+  | 0.03 | 1.1e-6 | 1.0e-13 | 2.6e-7 |
+  | 0.01 | refused | 1.1e-13 | 2.7e-6 |
+  | 0.002 | refused | 3.3e-14 | 9.8e-5 |
+
+  The sheet's edge stayed on the conic (3e-8 at 65 places); its rulings left it at the wrong places, so at d 0.1 the sheet stood up to 0.010 off the right one.
+  The structural check passed it. The same edge was not read into a sketch plane at d 0.01 and 0.002.
+- STEP: ten halves of that frustum (five d, both sides) written and read back give the same faces, edges, pcurves and volumes before and after.
+- Callers that take a refused form as an answer: `pieces_of` and its two neighbours in scx-step's seams (the whole turn), its `meridian` (no), scx-planar
+  `has_parallel_projection` (not parallel), scx-blend's corner piece (the side is left out), scx-make's slid edge (refused). None changed here.
+- A saved body holds its sheet's net as it was built, so it opens as it was, a wrong one too.
+- Tests: scx-curve `an_open_conic_s_form_is_the_conic_over_the_whole_arc` (an enclosure over the arc, no samples), scx-make `cone_slit_edge`, scx-step
+  `cone_slit_step` (passes before the change too).
+- sampled: none. retries: none. slow-downs: a hyperbola's form takes one more `sinh_cosh` at each end; not measured.
