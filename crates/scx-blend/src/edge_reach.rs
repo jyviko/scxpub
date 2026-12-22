@@ -92,6 +92,11 @@ impl Framed {
         let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
             return None;
         };
+        Self::of(curve, *interval, frame)
+    }
+
+    /// `curve` over `interval` seen in `frame`; `None` where it is not finite there.
+    pub(crate) fn of(curve: &Curve, interval: Extent1d, frame: &Frame) -> Option<Self> {
         // a rigid map: every kind keeps its parameter
         let (curve, _) = curve.transformed(&frame.to_affine().inverse()?).ok()?;
         Some(Self {

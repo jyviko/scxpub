@@ -123,6 +123,7 @@ use scx_curve::Curve;
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, extrude};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -133,7 +134,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
 use crate::corner::BlendOptions;
-use crate::edge_reach::Found;
+use crate::edge_reach::{Found, Framed, Piece};
 use crate::flat::line_of;
 use crate::insert::{blend_with, reported};
 use crate::plan::{Bend, Character};
@@ -557,20 +558,26 @@ pub(crate) fn ahead(
                         }
                         _ => None,
                     };
-                    let mut astride = false;
-                    let foot = match normal {
-                        Some(normal) => footprint(l, band, normal, zone)
-                            .or_else(|| {
-                                let wide = astride_band.as_ref()?;
-                                astride = true;
-                                footprint(l, wide, normal, zone)
-                            })
-                            .map(|(frame, segs, footbox)| (Some((normal, frame, segs)), footbox)),
-                        None => curved_footprint(l, band, zone).map(|footbox| (None, footbox)),
-                    };
-                    let Some(foot) = foot else {
+                    let whole = in_band(l, band, zone, &mut budget, cx)?;
+                    let astride = !whole
+                        && match &astride_band {
+                            Some(wide) => in_band(l, wide, zone, &mut budget, cx)?,
+                            None => false,
+                        };
+                    let Some(footbox) = loop_box(l).filter(|_| whole || astride) else {
                         continue;
                     };
+                    let planar = match normal {
+                        Some(normal) => {
+                            let (at, x_dir) = band.frame_at();
+                            let Some(frame) = Frame::new(at, normal, x_dir) else {
+                                continue;
+                            };
+                            Some((normal, frame, footprint(l, &frame, normal, zone)))
+                        }
+                        None => None,
+                    };
+                    let foot = (planar, footbox);
                     let Some(feature) = feature(
                         body,
                         support,
@@ -1193,19 +1200,41 @@ impl Band {
 }
 
 /// `reach` grown by the edge `curve` over `interval`, used from `p` to `q`, in `band`'s
-/// measures: exact for a line, a whole circle or ellipse (an arc by its whole curve's), a
-/// NURBS of positive weights by its control polygon (which holds it); `None` for another
-/// curve.
-fn reaches(band: &Band, curve: &Curve, (p, q): (Point3, Point3), reach: &mut Reach) -> Option<()> {
+/// measures: exact for a line, a whole circle or ellipse, and across a strip for an arc of one;
+/// otherwise found by enclosures of the curve's pieces ([`crate::edge_reach`]), never too small
+/// and too large by no more than a sixteenth of `zone` where that search is not cut short. An arc
+/// is never read as its whole curve, which may run past the band where the arc does not (a boss
+/// of two crossing cylinders, row `PF7036`). `None` for another curve and a NURBS whose weights
+/// are not all positive.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn reaches(
+    band: &Band,
+    (curve, interval): (&Curve, Extent1d),
+    (p, q): (Point3, Point3),
+    zone: f64,
+    reach: &mut Reach,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<()>, InsertError> {
+    let closed = (p - q).length() <= zone;
     match curve {
-        Curve::Line(_) => band.line(p, q, reach),
-        Curve::Circle(c) => band.disc(
-            c.frame().origin(),
-            c.frame().z().into(),
-            c.radius().mm(),
-            reach,
-        ),
-        Curve::Ellipse(el) => {
+        Curve::Line(_) => {
+            band.line(p, q, reach);
+            return Ok(Some(()));
+        }
+        Curve::Circle(c) if closed => {
+            band.disc(
+                c.frame().origin(),
+                c.frame().z().into(),
+                c.radius().mm(),
+                reach,
+            );
+            return Ok(Some(()));
+        }
+        Curve::Ellipse(el) if closed => {
             let f = el.frame();
             band.ellipse(
                 f.origin(),
@@ -1213,80 +1242,124 @@ fn reaches(band: &Band, curve: &Curve, (p, q): (Point3, Point3), reach: &mut Rea
                 (f.y().into(), el.semi_y().mm()),
                 reach,
             );
+            return Ok(Some(()));
         }
-        Curve::Nurbs(n) => {
-            if n.weights()
-                .is_some_and(|w| w.iter().any(|x| x.is_nan() || *x <= 0.0))
-            {
-                return None;
-            }
-            let pts: Vec<Point3> = n
-                .points()
-                .iter()
-                .map(|c| Point3::new(c[0], c[1], c[2]))
-                .collect();
-            for (&c0, &c1) in pts.iter().zip(pts.iter().skip(1)) {
-                band.line(c0, c1, reach);
-            }
-        }
-        _ => return None,
+        Curve::Circle(_) | Curve::Ellipse(_) => {}
+        Curve::Nurbs(n)
+            if !n
+                .weights()
+                .is_some_and(|w| w.iter().any(|x| x.is_nan() || *x <= 0.0)) => {}
+        _ => return Ok(None),
     }
-    Some(())
+    let (at, x_dir) = band.frame_at();
+    let axis = match band {
+        Band::Slabs { .. } => match x_dir.normalized() {
+            Some(x) => x.any_perp().into(),
+            None => return Ok(None),
+        },
+        Band::Ring { axis, .. } => *axis,
+    };
+    let Some(frame) = Frame::new(at, axis, x_dir) else {
+        return Ok(None);
+    };
+    let Some(seen) = Framed::of(curve, interval, &frame) else {
+        return Ok(None);
+    };
+    let tol = zone / 16.0;
+    // the least of a value over the curve, by its range over a piece
+    let mut least = |of: &dyn Fn(&Framed, [f64; 2], &Piece) -> [f64; 2]| {
+        seen.least(tol, budget, cx.stop, |c, over, piece| {
+            let [lo, hi] = of(c, over, piece);
+            if hi - lo <= tol {
+                Found::At(lo)
+            } else {
+                Found::Above(lo)
+            }
+        })
+        .map(|v| v.unwrap_or(f64::NEG_INFINITY))
+    };
+    match band {
+        Band::Slabs { slabs, .. } => {
+            for ((n, _), span) in slabs.iter().zip(reach.0.iter_mut()) {
+                let n = Vec3::new(
+                    n.dot(frame.x().into()),
+                    n.dot(frame.y().into()),
+                    n.dot(frame.z().into()),
+                );
+                let lo = least(&|c, over, _| c.along(over, n))?;
+                let hi = -least(&|c, over, _| c.along(over, -n))?;
+                grow(span, lo, hi);
+            }
+        }
+        Band::Ring { .. } => {
+            let off = |piece: &Piece| {
+                let [x, y, _] = piece.spans;
+                let [nx, ny] = [x, y].map(|s| s[0].max(-s[1]).max(0.0));
+                let [fx, fy] = [x, y].map(|s| s[1].max(-s[0]));
+                [fmath::hypot(nx, ny), fmath::hypot(fx, fy)]
+            };
+            let lo = least(&|_, _, piece| off(piece))?;
+            let hi = -least(&|_, _, piece| {
+                let [a, b] = off(piece);
+                [-b, -a]
+            })?;
+            if let Some(span) = reach.0.first_mut() {
+                grow(span, lo, hi);
+            }
+        }
+    }
+    Ok(Some(()))
 }
 
-/// Whether the footprint loop `l` on a curved support lies whole in `band`, by [`reaches`]
-/// (a cut's: no segments are read, a cut is kept by the Boolean alone), and its box.
-fn curved_footprint(l: scx_brep::Loop<'_>, band: &Band, zone: f64) -> Option<Extent3d> {
-    let mut reach = Reach::of(band);
-    let mut boxed = scx_num::extent3d::Hull3d::EMPTY;
-    for u in l.uses() {
-        let edge = u.edge();
-        let EdgeShape::Curve { curve, .. } = edge.shape() else {
-            return None;
-        };
-        boxed.add_extent(edge.bounding_box()?);
-        reaches(
-            band,
-            curve,
-            (u.start().point(), u.end().point()),
-            &mut reach,
-        )?;
-    }
-    band.holds(&reach, zone).then(|| boxed.finish()).flatten()
-}
-
-/// The footprint loop `l` of a support of normal `normal`, where it lies in the support's
-/// plane and whole in `band` (`None` otherwise), with its segments in a frame on the support
-/// (x along the band's edge, z along `normal`) where every use is a line, a circle, an
-/// ellipse (exact, or a Boolean's rational quadratic NURBS, [`elliptic_spans`]) or a
-/// polynomial NURBS of degree 3 or less (its Bezier spans, [`scx_local::nurbs_spans`]); the
-/// segments are `None` for a footprint with another NURBS (a cut needs none). A whole ellipse
-/// is two arcs (a [`Segment::Ellipse`] stands for an arc), split at its parameter's middle. A
-/// NURBS's reach is its control polygon's (which holds it): a footprint near the band's side
-/// may be read as past it, and then takes the blend as it is.
-fn footprint(
+/// Whether the loop `l` lies whole in `band`, by [`reaches`].
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn in_band(
     l: scx_brep::Loop<'_>,
     band: &Band,
+    zone: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let mut reach = Reach::of(band);
+    for u in l.uses() {
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(false);
+        };
+        let ends = (u.start().point(), u.end().point());
+        if reaches(band, (curve, *interval), ends, zone, &mut reach, budget, cx)?.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(band.holds(&reach, zone))
+}
+
+/// The footprint loop `l`, of a support of normal `normal`, as segments in `frame` (on the
+/// support, x along the band's edge, z along `normal`), where it lies in the support's plane and
+/// every use is a line, a circle, an ellipse (exact, or a Boolean's rational quadratic NURBS,
+/// [`elliptic_spans`]) or a polynomial NURBS of degree 3 or less (its Bezier spans,
+/// [`scx_local::nurbs_spans`]); `None` for any other (a cut, and a boss carried on along its own
+/// sides, need none). A whole ellipse is two arcs (a [`Segment::Ellipse`] stands for an arc),
+/// split at its parameter's middle.
+fn footprint(
+    l: scx_brep::Loop<'_>,
+    frame: &Frame,
     normal: Vec3,
     zone: f64,
-) -> Option<(Frame, Option<Vec<Segment>>, Extent3d)> {
-    let (at, x_dir) = band.frame_at();
-    let frame = Frame::new(at, normal, x_dir)?;
+) -> Option<Vec<Segment>> {
+    let at = frame.origin();
     let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
     let local = |p: Point3| Point2::new((p - at).dot(x), (p - at).dot(y));
-    let mut reach = Reach::of(band);
     let mut segs = Vec::new();
-    // every use read as segments (a boss's column needs them; a cut does not)
-    let mut whole = true;
-    let mut boxed = scx_num::extent3d::Hull3d::EMPTY;
     for u in l.uses() {
         let edge = u.edge();
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return None;
         };
         let (p, q) = (u.start().point(), u.end().point());
-        boxed.add_extent(edge.bounding_box()?);
-        reaches(band, curve, (p, q), &mut reach)?;
         match curve {
             Curve::Line(_) => {
                 segs.push(Segment::line(local(p), local(q)));
@@ -1382,19 +1455,14 @@ fn footprint(
                     })
                 } else {
                     // a polynomial NURBS: its Bezier spans, in the use's sense
-                    scx_local::nurbs_spans(n, *interval, u.sense(), &frame)
+                    scx_local::nurbs_spans(n, *interval, u.sense(), frame)
                 };
-                match spans {
-                    Some(spans) => segs.extend(spans),
-                    None => whole = false,
-                }
+                segs.extend(spans?);
             }
             _ => return None,
         }
     }
-    band.holds(&reach, zone)
-        .then(|| boxed.finish().map(|b| (frame, whole.then_some(segs), b)))
-        .flatten()
+    Some(segs)
 }
 
 /// The rational quadratic NURBS `n` (a Boolean's ellipse) over its whole domain `interval`, in
@@ -1647,9 +1715,13 @@ fn feature(
         }));
     }
     // a boss: only on a plane, its walls continued along the plane's normal (module docs)
-    let Some((normal, frame, Some(segs))) = planar else {
+    let Some((normal, frame, segs)) = planar else {
         return Ok(None);
     };
+    // its column is made of segments; sides carried on are not
+    if segs.is_none() && !own {
+        return Ok(None);
+    }
     // towards it from the support
     let o = frame.origin();
     let side = faces
@@ -1674,12 +1746,15 @@ fn feature(
         .into_iter()
         .map(|c| (c - o).dot(up).abs())
         .fold(footbox.max_length(), f64::max);
-    let over = if faces
+    let leaning = own
+        && (segs.is_none()
+            || !walls
+                .iter()
+                .all(|&w| upright(body, w, up, zone / reach.max(zone))));
+    let within = faces
         .iter()
-        .all(|&f| inside_column(body, f, &walls, up, &frame, reach, zone))
-    {
-        None
-    } else {
+        .all(|&f| inside_column(body, f, &walls, up, &frame, reach, zone));
+    if !within {
         // a boss leaving its column is kept whole where its faces lie on its side of the
         // support's plane (the prism over the support then holds it, and nothing of the body
         // below the plane is read from it)
@@ -1697,6 +1772,10 @@ fn feature(
             }
             Above::Untold | Above::No => return Ok(None),
         }
+    }
+    let over = if within || leaning {
+        None
+    } else {
         let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
         let mut rect = [
             f64::INFINITY,
@@ -1731,16 +1810,13 @@ fn feature(
         ])
     };
     // the footprint seen from the boss side: x kept, y turned with z
+    let segs = segs.unwrap_or_default();
     let segs = if side > 0.0 {
         segs
     } else {
         segs.into_iter().map(mirror_y).collect()
     };
-    let slopes = (own
-        && !walls
-            .iter()
-            .all(|&w| upright(body, w, up, zone / reach.max(zone))))
-    .then(|| Slopes {
+    let slopes = leaning.then(|| Slopes {
         meet: sides_meet(body, &walls, &rims, &frame),
         walls: walls.iter().copied().collect(),
         rim: rim.to_vec(),
@@ -2690,6 +2766,13 @@ fn carried_boss(
         .iter()
         .flat_map(|&w| moved.changes.faces.kept(w))
         .collect();
+    let zone = moved.body.resolution().zone().mm();
+    let mut budget = cx.budget();
+    for face in walls.iter().filter_map(|&w| moved.body.face(w)) {
+        if !crate::side_strip::clear_of_itself(&face, frame, depth, zone, &mut budget, cx)? {
+            return Err(unsure());
+        }
+    }
     match sides_clear(&moved.body, &walls, cx)? {
         Clear::Yes => Ok((moved.body, cap)),
         Clear::Meet => Err(refuse(None)),
