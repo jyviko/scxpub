@@ -145,10 +145,7 @@ pub(super) fn split_seam(
         .seams
         .iter()
         .find(|&&i| read.edges.get(i).is_some_and(|e| e.id == first.id))?;
-    let mut grown = FaceRead {
-        surface: read.surface.clone(),
-        edges: read.edges.clone(),
-    };
+    let mut grown = read.clone();
     let curve = curve.clone();
     if let Some(e) = grown.edges.get_mut(keep_index) {
         e.shape = EdgeShape::Curve { curve, interval };

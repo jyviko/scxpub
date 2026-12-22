@@ -5,8 +5,8 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_bodyq::face_normal_angle;
-use scx_brep::{Brep, EntityKind};
-use scx_curve::{Curve, Line};
+use scx_brep::{Brep, EntityKind, UseGeom};
+use scx_curve::{Curve, Curve2, Line};
 use scx_make::{Span, extrude_joined, nurbs_sheet};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -339,7 +339,6 @@ fn a_spot_on_an_extruded_spline_face_builds_its_marks_pin_and_ball() {
 /// The dished pin of `a_spot_on_an_extruded_spline_face_builds_every_look`: a pin whose top a
 /// ball dishes 0.3 of the sheet deep, down to the rim the bump cuts.
 #[test]
-#[ignore = "PF6563: the Full check gives one TrimShape Sharp finding at the rim's end"]
 fn a_pin_under_an_extruded_spline_face_is_dished_by_a_ball() {
     let on = OnBump::new();
     let r = D / 2.0;
@@ -350,6 +349,20 @@ fn a_pin_under_an_extruded_spline_face_is_dished_by_a_ball() {
     sound("dished pin", &pin);
     let taken = past(radius, |a| radius - deep - on.height(0.0, a));
     near("dished pin", vol(&pin), full - taken, 1e-6);
+    // the rim ends a hair past a knot of its section; no trim keeps the piece between (PF6563)
+    for u in pin
+        .faces()
+        .flat_map(scx_brep::Face::loops)
+        .flat_map(scx_brep::Loop::uses)
+    {
+        if let UseGeom::Pcurve { curve, .. } = u.geom()
+            && let Curve2::Nurbs(n) = curve
+        {
+            let steps = n.knots().windows(2).map(|k| k[1] - k[0]);
+            let least = steps.filter(|&d| d > 0.0).fold(f64::MAX, f64::min);
+            assert!(least > 1e-6, "a trim with a span {least:e} long");
+        }
+    }
 }
 
 /// `a_face_curling_over_within_the_footprint_is_not_single_valued`: one B-spline face that runs

@@ -866,8 +866,8 @@ pub(crate) enum Across {
     /// rails cross within their run (the gap is of second order, [`overlap_gap`]).
     Over,
     /// Within #16627's first-order angle ([`behind`]): the shared section may stand behind
-    /// the second blend's end, by at most the body's intersection tolerance, so the second
-    /// blend runs on past its vertex to reach it (the pin solves its ball on the section's
+    /// the other blend's end, by at most the body's intersection tolerance, so the blend that
+    /// does not own it (`crate::trace`: the one the side edge does not lean toward) runs on past its vertex to reach it (the pin solves its ball on the section's
     /// plane on its supports continued).
     Behind,
 }

@@ -27,7 +27,11 @@
 //! as `a` and `b`), each input coordinate's error is multiplied by at most `A = |a| + |b|`, and
 //! the level adds the rounding of `alpha`, of `1 - alpha` and of the combination,
 //! `gamma_12 (A + 1)` of the level's largest input coordinate, the bound itself rounded up by
-//! `gamma_4` a level. The bound is in the coordinates as stored (homogeneous on a rational
+//! `gamma_4` a level. A product under the normal range rounds by up to half the least subnormal
+//! `eta` whatever its size, which no relative term holds (it underflows with it): two in the
+//! combination and three in the bound's own arithmetic, so each level adds `4 eta`
+//! ([`UNDERFLOW`]). Without it a net of weights all `eta` gave a point 1/4 off with the bound 0.
+//! A bound that is not a number (a factor past the largest double) is infinite. The bound is in the coordinates as stored (homogeneous on a rational
 //! curve, its weights counted as coordinates).
 //!
 //! At the pin, the Natural mode of `Surface::extended_by_distance` (`surface/extend.rs`) keeps
@@ -78,6 +82,37 @@ impl<'a> Continuation<'a> {
             .chain(core::iter::repeat_n(self.end, p + 1))
             .collect();
         KnotVector::new(p, knots)
+    }
+
+    /// `U[..=span]`, then `end` `p + 1` times: the last span lengthened, with no joint.
+    fn lengthened_knots(&self) -> Result<KnotVector> {
+        let p = self.degree;
+        let kept = self.knots.get(..=self.span).ok_or(SHORT)?;
+        let knots = kept
+            .iter()
+            .copied()
+            .chain(core::iter::repeat_n(self.end, p + 1))
+            .collect();
+        KnotVector::new(p, knots)
+    }
+
+    /// The control points on [`Self::lengthened_knots`]: those whose window lies in `U[..=span]`
+    /// kept bit for bit, the last `p` the blossom of the last span's polynomial at their new
+    /// window.
+    fn lengthened<P: Control>(&self, old: &[P]) -> Option<Vec<P>> {
+        let (p, k) = (self.degree, self.span);
+        let base = old.get(k.checked_sub(p)?..=k)?;
+        let mut out = Vec::with_capacity(k + 1);
+        out.extend_from_slice(old.get(..=k - p)?);
+        let mut args = Vec::with_capacity(p);
+        let mut scratch = Vec::with_capacity(p + 1);
+        for i in k - p + 1..=k {
+            args.clear();
+            args.extend_from_slice(self.knots.get(i + 1..=k)?);
+            args.extend(core::iter::repeat_n(self.end, i + p - k));
+            out.push(self.blossom(base, &args, 0.0, &mut scratch)?.0);
+        }
+        Some(out)
     }
 
     /// The continued polygon (`span + 1 + p` points) and a bound on how far each of its
@@ -144,11 +179,19 @@ impl<'a> Continuation<'a> {
                 *d.get_mut(j)? = P::affine(alpha, 1.0 - alpha, a, b);
             }
             let grown = gain * (1.0 + gamma(4));
-            e = (grown * e + gamma(12) * (grown + 1.0) * size) * (1.0 + gamma(4));
+            let level = grown * e + gamma(12) * (grown + 1.0) * size + UNDERFLOW;
+            e = level * (1.0 + gamma(4));
+            if e.is_nan() {
+                e = f64::INFINITY;
+            }
         }
         Some((*d.get(p)?, e))
     }
 }
+
+/// What a level of the blossom and of its bound lose to underflow, at most (module docs):
+/// four of the least subnormals.
+const UNDERFLOW: f64 = f64::from_bits(4);
 
 /// An index the knot vector's invariants rule out was missing.
 const SHORT: NurbsError = NurbsError::Defect {
@@ -202,6 +245,46 @@ impl<const D: usize> NurbsCurve<D> {
             curve = curve.reversed().continued(e)?.reversed();
         }
         Ok(curve)
+    }
+
+    /// [`NurbsCurve::extended`] with no joint: the end span an end of `to` lies past is
+    /// lengthened to it, its own polynomial over the longer span, so the curve has as many
+    /// spans as before and `p + 1` end knots at `to`'s end. The same curve as `extended`'s, to
+    /// rounding; the control points whose knots reach the end move.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`NurbsCurve::extended`].
+    pub fn lengthened(&self, to: Extent1d) -> Result<Self> {
+        let (high, low) = ends(self.domain(), to);
+        let mut curve = match high {
+            Some(e) => self.lengthened_to(e)?,
+            None => self.clone(),
+        };
+        if let Some(e) = low {
+            curve = curve.reversed().lengthened_to(e)?.reversed();
+        }
+        Ok(curve)
+    }
+
+    /// The curve's last span lengthened to `end`, past its high end.
+    fn lengthened_to(&self, end: f64) -> Result<Self> {
+        let plan = Continuation::new(self.knot_vector(), end);
+        let knots = plan.lengthened_knots()?;
+        match self.weights().zip(self.weighted_points()) {
+            None => Self::new(knots, plan.lengthened(self.points()).ok_or(SHORT)?, None),
+            Some((w, wp)) => {
+                let h: Vec<Weighted<D>> = wp
+                    .iter()
+                    .zip(w)
+                    .map(|(&point, &weight)| Weighted { point, weight })
+                    .collect();
+                let points = plan.lengthened(&h).ok_or(SHORT)?;
+                check_positive(&points, points.len())?;
+                let (weighted, weights) = split_weights(points);
+                Self::from_homogeneous(knots, weighted, weights)
+            }
+        }
     }
 
     /// The curve continued past its high end to `end`.
@@ -390,6 +473,28 @@ mod tests {
         }
     }
 
+    /// Lengthened at both ends, clamped or not: the same curve on its domain and past it, with
+    /// the spans it had and no joint.
+    #[test]
+    fn a_lengthened_curve_is_the_same_curve_with_no_joint() {
+        for (clamped, rational) in [(true, false), (true, true), (false, false), (false, true)] {
+            let c = cubic(clamped, rational);
+            let e = c.lengthened(ext(-1.5, 3.75)).unwrap();
+            assert_eq!(
+                e.knots(),
+                &[
+                    -1.5, -1.5, -1.5, -1.5, 0.25, 0.25, 1.5, 3.75, 3.75, 3.75, 3.75
+                ]
+            );
+            for i in 0..=105 {
+                let t = -1.5 + f64::from(i) / 20.0;
+                let far = close(at(&e, t), at(&c, t), 1e-12);
+                assert!(far, "{clamped} {rational} at {t}");
+            }
+            assert_eq!(c.lengthened(ext(0.0, 1.0)).unwrap(), c);
+        }
+    }
+
     /// A cubic polynomial written as a Bezier curve: the new points are its blossom
     /// `f(x, y, z) = a0 + a1 (x + y + z) / 3 + a2 (xy + yz + zx) / 3 + a3 xyz` at
     /// `(1, 1, e)`, `(1, e, e)`, `(e, e, e)`, by coefficient identity.
@@ -528,6 +633,44 @@ mod tests {
         assert!(from >= 1e-9 && from > bound);
         let (_, none) = curves.extended_bounded(ext(0.0, 0.3), 1e-9).unwrap();
         assert_eq!(none, 1e-9);
+    }
+
+    /// The line `x = u` over `[0, 1]` with equal weights `w`, continued to 5/4: the new weight is
+    /// `w` and the new `w x` is `5 w / 4`, exactly, and the bound holds what rounding took from
+    /// it, down to weights where that is `w / 4` and no relative term is left.
+    #[test]
+    fn the_bound_holds_what_underflow_takes() {
+        let eta = f64::from_bits(1);
+        for k in [0, 1, 2, 10, 40, 52, 60, 1074] {
+            let w = eta
+                * scx_num::fmath::powi(2.0, k.min(1000))
+                * scx_num::fmath::powi(2.0, k - k.min(1000));
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+            let c = NurbsCurve::new(knots, points, Some(vec![w, w])).unwrap();
+            let one = CompatibleCurves::from_curves(core::slice::from_ref(&c)).unwrap();
+            let (x, bound) = one.extended_bounded(ext(0.0, 1.25), 0.0).unwrap();
+            let last = x.curve(0).unwrap().weighted_points().unwrap()[2][0];
+            // in units of `w`, exact: `last - 5 w / 4`
+            let off = (4.0 * (last / w) - 5.0).abs() / 4.0;
+            assert!(off <= bound / w, "2^{k} eta: {off} over {}", bound / w);
+            assert!(
+                bound > 0.0 && (k < 60 || bound / w < 1e-13),
+                "2^{k} eta: {bound}"
+            );
+        }
+    }
+
+    /// A blossom's factors past half the largest double sum to infinity: the bound is infinite,
+    /// not 0 (it was not a number, which `max` passes over).
+    #[test]
+    fn a_factor_near_the_largest_double_has_no_finite_bound() {
+        let h = 1e-308;
+        let knots = KnotVector::new(1, vec![0.0, 0.0, h, h]).unwrap();
+        let c = NurbsCurve::new(knots, vec![[0.0; 3], [h, 0.0, 0.0]], None).unwrap();
+        let one = CompatibleCurves::from_curves(core::slice::from_ref(&c)).unwrap();
+        let (_, bound) = one.extended_bounded(ext(0.0, 1.0), 0.0).unwrap();
+        assert_eq!(bound, f64::INFINITY);
     }
 
     /// An exact fraction (`i128` over a positive `i128`), for the continuation's blossom in

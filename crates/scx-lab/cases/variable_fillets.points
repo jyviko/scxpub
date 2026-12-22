@@ -9,6 +9,7 @@ point edge_two_stations
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 3.0
@@ -32,6 +33,7 @@ point edge_two_stations_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 3.0
@@ -55,6 +57,7 @@ point edge_t25_linear
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -78,6 +81,7 @@ point edge_t25_linear_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -103,6 +107,7 @@ point edge_t25_smooth
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -126,6 +131,7 @@ point edge_t25_smooth_nurbs
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -151,6 +157,7 @@ point edge_t50_linear
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -174,6 +181,7 @@ point edge_t50_linear_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -199,6 +207,7 @@ point edge_t50_smooth
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -222,6 +231,7 @@ point edge_t50_smooth_nurbs
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -247,6 +257,7 @@ point edge_t70_linear
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -270,6 +281,7 @@ point edge_t70_linear_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -295,6 +307,7 @@ point edge_t70_smooth
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -318,6 +331,7 @@ point edge_t70_smooth_nurbs
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -343,6 +357,7 @@ point edge_four_t25_linear
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -366,6 +381,7 @@ point edge_four_t25_linear_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -391,6 +407,7 @@ point edge_four_t25_smooth
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -414,6 +431,7 @@ point edge_four_t25_smooth_nurbs
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -439,6 +457,7 @@ point edge_four_t50_linear
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -462,6 +481,7 @@ point edge_four_t50_linear_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -488,6 +508,7 @@ point edge_four_t50_smooth
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -511,6 +532,7 @@ point edge_four_t50_smooth_nurbs
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -536,6 +558,7 @@ point edge_four_t70_linear
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -559,6 +582,7 @@ point edge_four_t70_linear_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -584,6 +608,7 @@ point edge_four_t70_smooth
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -607,6 +632,7 @@ point edge_four_t70_smooth_nurbs
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -632,6 +658,7 @@ point arc_split_two
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 3.0
@@ -655,6 +682,7 @@ point arc_split_two_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 3.0
@@ -680,6 +708,7 @@ point arc_split_linear
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -703,6 +732,7 @@ point arc_split_linear_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -728,6 +758,7 @@ point arc_split_smooth
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -751,6 +782,7 @@ point arc_split_smooth_nurbs
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -776,6 +808,7 @@ point arc_whole_two
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 3.0
@@ -799,6 +832,7 @@ point arc_whole_two_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 3.0
@@ -824,6 +858,7 @@ point arc_whole_linear
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -848,6 +883,7 @@ point arc_whole_linear_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -874,6 +910,7 @@ point arc_whole_smooth
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -898,6 +935,7 @@ point arc_whole_smooth_nurbs
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -925,6 +963,7 @@ point chain_a_two
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 3.0
@@ -949,6 +988,7 @@ point chain_a_two_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 3.0
@@ -973,6 +1013,7 @@ point chain_b_two
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 3.0
@@ -997,6 +1038,7 @@ point chain_b_two_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 3.0
@@ -1021,6 +1063,7 @@ point chain_a_linear
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -1045,6 +1088,7 @@ point chain_a_linear_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -1069,6 +1113,7 @@ point chain_b_linear
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -1093,6 +1138,7 @@ point chain_b_linear_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -1117,6 +1163,7 @@ point chain_a_smooth
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -1141,6 +1188,7 @@ point chain_a_smooth_nurbs
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -1165,6 +1213,7 @@ point chain_b_smooth
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -1189,6 +1238,7 @@ point chain_b_smooth_nurbs
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -1212,6 +1262,7 @@ point loop_out_linear
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 4.0
   param r1 4.0
@@ -1235,6 +1286,7 @@ point loop_out_linear_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 4.0
   param r1 4.0
@@ -1260,6 +1312,7 @@ point loop_out_smooth
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 4.0
   param r1 4.0
@@ -1283,6 +1336,7 @@ point loop_out_smooth_nurbs
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 4.0
   param r1 4.0
@@ -1309,6 +1363,7 @@ point loop_out_rounded_linear
   param corner_radii equal
   param corners rounded
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 4.0
   param r1 4.0
@@ -1333,6 +1388,7 @@ point loop_out_rounded_linear_nurbs
   param corner_radii equal
   param corners rounded
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 4.0
   param r1 4.0
@@ -1357,6 +1413,7 @@ point loop_out_rounded_smooth
   param corner_radii equal
   param corners rounded
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 4.0
   param r1 4.0
@@ -1381,6 +1438,7 @@ point loop_out_rounded_smooth_nurbs
   param corner_radii equal
   param corners rounded
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 4.0
   param r1 4.0
@@ -1404,6 +1462,7 @@ point loop_in_linear
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 4.0
   param r1 4.0
@@ -1427,6 +1486,7 @@ point loop_in_linear_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 4.0
   param r1 4.0
@@ -1452,6 +1512,7 @@ point loop_in_smooth
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 4.0
   param r1 4.0
@@ -1475,6 +1536,7 @@ point loop_in_smooth_nurbs
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 4.0
   param r1 4.0
@@ -1501,6 +1563,7 @@ point loop_in_rounded_linear
   param corner_radii equal
   param corners rounded
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 4.0
   param r1 4.0
@@ -1525,6 +1588,7 @@ point loop_in_rounded_linear_nurbs
   param corner_radii equal
   param corners rounded
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 4.0
   param r1 4.0
@@ -1549,6 +1613,7 @@ point loop_in_rounded_smooth
   param corner_radii equal
   param corners rounded
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 4.0
   param r1 4.0
@@ -1573,6 +1638,7 @@ point loop_in_rounded_smooth_nurbs
   param corner_radii equal
   param corners rounded
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 4.0
   param r1 4.0
@@ -1597,6 +1663,7 @@ point loop_in_four_to_six
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 4.0
   param r1 6.0
@@ -1621,6 +1688,7 @@ point loop_in_four_to_six_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 4.0
   param r1 6.0
@@ -1647,6 +1715,7 @@ point chain_runs_on_two
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 3.0
@@ -1671,6 +1740,7 @@ point chain_runs_on_two_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 3.0
@@ -1695,6 +1765,7 @@ point chain_runs_on_linear
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -1719,6 +1790,7 @@ point chain_runs_on_linear_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -1743,6 +1815,7 @@ point chain_runs_on_smooth
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -1767,6 +1840,7 @@ point chain_runs_on_smooth_nurbs
   param corner_radii equal
   param corners sharp
   param law smooth
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -1790,6 +1864,7 @@ point corner3_equal_convex
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -1813,6 +1888,7 @@ point corner3_equal_convex_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -1839,6 +1915,7 @@ point corner3_unequal_convex
   param corner_radii unequal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -1862,6 +1939,7 @@ point corner3_unequal_convex_nurbs
   param corner_radii unequal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -1888,6 +1966,7 @@ point corner3_equal_concave
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -1911,6 +1990,7 @@ point corner3_equal_concave_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -1937,6 +2017,7 @@ point corner3_unequal_concave
   param corner_radii unequal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -1960,6 +2041,7 @@ point corner3_unequal_concave_nurbs
   param corner_radii unequal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -1986,6 +2068,7 @@ point ratio_edge_1
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 1.0
   param r1 1.0
@@ -2009,6 +2092,7 @@ point ratio_edge_1_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 1.0
   param r1 1.0
@@ -2032,6 +2116,7 @@ point ratio_edge_2
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 1.0
   param r1 2.0
@@ -2055,6 +2140,7 @@ point ratio_edge_2_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 1.0
   param r1 2.0
@@ -2078,6 +2164,7 @@ point ratio_edge_5
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 1.0
   param r1 5.0
@@ -2101,6 +2188,7 @@ point ratio_edge_5_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 1.0
   param r1 5.0
@@ -2126,6 +2214,7 @@ point ratio_edge_20
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 1.0
   param r1 20.0
@@ -2149,6 +2238,7 @@ point ratio_edge_20_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 1.0
   param r1 20.0
@@ -2175,6 +2265,7 @@ point ratio_edge_closed
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 0.0
@@ -2198,6 +2289,7 @@ point ratio_edge_closed_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 0.0
@@ -2223,6 +2315,7 @@ point ratio_step_1
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 1.0
   param r1 1.0
@@ -2246,6 +2339,7 @@ point ratio_step_1_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 1.0
   param r1 1.0
@@ -2269,6 +2363,7 @@ point ratio_step_2
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 1.0
   param r1 2.0
@@ -2292,6 +2387,7 @@ point ratio_step_2_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 1.0
   param r1 2.0
@@ -2317,6 +2413,7 @@ point ratio_step_5
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 1.0
   param r1 5.0
@@ -2340,6 +2437,7 @@ point ratio_step_5_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 1.0
   param r1 5.0
@@ -2365,6 +2463,7 @@ point ratio_step_20
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 1.0
   param r1 20.0
@@ -2388,6 +2487,7 @@ point ratio_step_20_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 1.0
   param r1 20.0
@@ -2411,6 +2511,7 @@ point ratio_step_closed
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 0.0
@@ -2434,6 +2535,7 @@ point ratio_step_closed_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 0.0
@@ -2459,6 +2561,7 @@ point ratio_arc_1
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 1.0
   param r1 1.0
@@ -2482,6 +2585,7 @@ point ratio_arc_1_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 1.0
   param r1 1.0
@@ -2507,6 +2611,7 @@ point ratio_arc_2
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 1.0
   param r1 2.0
@@ -2530,6 +2635,7 @@ point ratio_arc_2_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 1.0
   param r1 2.0
@@ -2555,6 +2661,7 @@ point ratio_arc_5
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 1.0
   param r1 5.0
@@ -2578,6 +2685,7 @@ point ratio_arc_5_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 1.0
   param r1 5.0
@@ -2603,6 +2711,7 @@ point ratio_arc_20
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 1.0
   param r1 20.0
@@ -2626,6 +2735,7 @@ point ratio_arc_20_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 1.0
   param r1 20.0
@@ -2649,6 +2759,7 @@ point ratio_arc_closed
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 0.0
@@ -2672,6 +2783,7 @@ point ratio_arc_closed_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 0.0
@@ -2697,6 +2809,7 @@ point angle_convex_60
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -2720,6 +2833,7 @@ point angle_convex_60_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -2743,6 +2857,7 @@ point angle_convex_120
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -2766,6 +2881,7 @@ point angle_convex_120_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -2789,6 +2905,7 @@ point angle_concave_60
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -2812,6 +2929,7 @@ point angle_concave_60_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -2837,6 +2955,7 @@ point angle_concave_90
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -2860,6 +2979,7 @@ point angle_concave_90_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -2885,6 +3005,7 @@ point angle_concave_120
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs off
   param r0 2.0
   param r1 2.0
@@ -2908,6 +3029,7 @@ point angle_concave_120_nurbs
   param corner_radii equal
   param corners sharp
   param law linear
+  param loop_law per_edge
   param nurbs on
   param r0 2.0
   param r1 2.0
@@ -2923,4 +3045,300 @@ point angle_concave_120_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
   expect ahead
   twin pin law-round-on-nurbs-faces-refused verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
+
+point loop_in_whole_smooth
+  note As loop_in_whole_linear, smooth. Clean and pin comparison only.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law smooth
+  param loop_law whole
+  param nurbs off
+  param r0 4.0
+  param r1 4.0
+  param r_mid 6.0
+  param r_mid2 2.5
+  param shape loop_in
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
+  expect match
+
+point loop_in_whole_smooth_nurbs
+  note NURBS twin of loop_in_whole_smooth: As loop_in_whole_linear, smooth. Clean and pin comparison only.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law smooth
+  param loop_law whole
+  param nurbs on
+  param r0 4.0
+  param r1 4.0
+  param r_mid 6.0
+  param r_mid2 2.5
+  param shape loop_in
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
+  expect match
+
+point loop_out_whole_smooth
+  note As loop_out_whole_linear, smooth. Clean and pin comparison only.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law smooth
+  param loop_law whole
+  param nurbs off
+  param r0 4.0
+  param r1 4.0
+  param r_mid 6.0
+  param r_mid2 2.5
+  param shape loop_out
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
+  expect match
+
+point loop_out_whole_smooth_nurbs
+  note NURBS twin of loop_out_whole_smooth: As loop_out_whole_linear, smooth. Clean and pin comparison only.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law smooth
+  param loop_law whole
+  param nurbs on
+  param r0 4.0
+  param r1 4.0
+  param r_mid 6.0
+  param r_mid2 2.5
+  param shape loop_out
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
+  expect match
+
+point loop_in_whole_four_to_six
+  note Case 40's R40e as SolidCraft asks it now (its decision 103): one law 4 -> 6 once round the pocket floor's 200 mm loop, anticlockwise from (25, 25), so 6 meets 4 at the start only. Truth 78439.5634 to 2e-4, SolidCraft's integral with no kernel (rolling ball, the higher round at each floor point); 78439.563369 by a second one, tests/variable_fillets.rs.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs off
+  param r0 4.0
+  param r1 6.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape loop_in
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
+  expect ahead
+
+point loop_in_whole_four_to_six_nurbs
+  note NURBS twin of loop_in_whole_four_to_six: Case 40's R40e as SolidCraft asks it now (its decision 103): one law 4 -> 6 once round the pocket floor's 200 mm loop, anticlockwise from (25, 25), so 6 meets 4 at the start only. Truth 78439.5634 to 2e-4, SolidCraft's integral with no kernel (rolling ball, the higher round at each floor point); 78439.563369 by a second one, tests/variable_fillets.rs.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs on
+  param r0 4.0
+  param r1 6.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape loop_in
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF6017 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
+
+point loop_in_whole_linear
+  note Case 40 as SolidCraft asks it now (its decision 103): one law 4 -> 6 -> 4 once round the pocket floor's loop, linear, 6 at the far corner. Truth 78436.5919, SolidCraft's integral with no kernel; 78436.591805 by a second one, tests/variable_fillets.rs.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs off
+  param r0 4.0
+  param r1 4.0
+  param r_mid 6.0
+  param r_mid2 2.5
+  param shape loop_in
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
+  expect ahead
+
+point loop_in_whole_linear_nurbs
+  note NURBS twin of loop_in_whole_linear: Case 40 as SolidCraft asks it now (its decision 103): one law 4 -> 6 -> 4 once round the pocket floor's loop, linear, 6 at the far corner. Truth 78436.5919, SolidCraft's integral with no kernel; 78436.591805 by a second one, tests/variable_fillets.rs.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs on
+  param r0 4.0
+  param r1 4.0
+  param r_mid 6.0
+  param r_mid2 2.5
+  param shape loop_in
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":3,"outcome":"Unsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF6017 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
+
+point loop_out_whole_four_to_six
+  note The box's top loop, one law 4 -> 6 once round its 320 mm. Truth 100708.018840 by an integral with no kernel, tests/variable_fillets.rs.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs off
+  param r0 4.0
+  param r1 6.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape loop_out
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
+  expect ahead
+
+point loop_out_whole_four_to_six_nurbs
+  note NURBS twin of loop_out_whole_four_to_six: The box's top loop, one law 4 -> 6 once round its 320 mm. Truth 100708.018840 by an integral with no kernel, tests/variable_fillets.rs.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs on
+  param r0 4.0
+  param r1 6.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape loop_out
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF6017 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
+
+point loop_out_whole_linear
+  note The box's top loop, one law 4 -> 6 -> 4 once round it, linear. Truth 100711.053310 by an integral with no kernel, tests/variable_fillets.rs.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs off
+  param r0 4.0
+  param r1 4.0
+  param r_mid 6.0
+  param r_mid2 2.5
+  param shape loop_out
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
+  expect ahead
+
+point loop_out_whole_linear_nurbs
+  note NURBS twin of loop_out_whole_linear: The box's top loop, one law 4 -> 6 -> 4 once round it, linear. Truth 100711.053310 by an integral with no kernel, tests/variable_fillets.rs.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs on
+  param r0 4.0
+  param r1 4.0
+  param r_mid 6.0
+  param r_mid2 2.5
+  param shape loop_out
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF6017 verdict right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both

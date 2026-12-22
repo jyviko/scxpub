@@ -59,14 +59,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
 
+use super::proofs::{Counts, counts};
 use super::{boundaries, sampled};
 
 const BLESS: &str = "SCX_BLESS_BLEND_REPLAY";
-const COUNT: &str = include_str!("blend_replay_count.txt");
-const COUNT_FILE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/diff/blend_replay_count.txt"
-);
+const COUNTS: Counts = counts!("blend_replay");
 /// The work one scx blend may spend: deterministic and far above what a built case spends.
 const BUDGET: u64 = 1_000_000_000;
 /// The relative accuracy the volumes are asked for.
@@ -3505,8 +3502,15 @@ fn round_lobe(bulge: f64, removed: Option<(f64, f64)>) -> Out {
 
 fn lobed_discs(cs: &mut Vec<Case>) {
     let r = 0.5;
+    // mm3 off the closed form: 1e-7 for the sampled rail of a Sample run (at most 3.3e-8 off, at
+    // bulge 49.5), 1e-8 for the certified one. The pin's own test allows 1e-6
+    let tol = if matches!(crate::proofs::proofs(), scx_brep::op::Proofs::Sample) {
+        1e-7
+    } else {
+        1e-8
+    };
     let built =
-        move |bulge: f64| Some((capped_round(r) + 2.0 * run_on_past_vertex(bulge, r).0, 1e-8));
+        move |bulge: f64| Some((capped_round(r) + 2.0 * run_on_past_vertex(bulge, r).0, tol));
     let f = "blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex";
     for bulge in [47.0, 49.0] {
         case(cs, format!("{f}#bulge{bulge}"), move || {
@@ -4111,10 +4115,12 @@ fn blend_replay_progress() {
         return;
     }
     if std::env::var(BLESS).is_ok() {
-        super::bless::write(COUNT_FILE, &text);
+        COUNTS.bless(&text, "");
         return;
     }
-    let was: BTreeMap<String, (u8, &str)> = COUNT
+    bad.extend(COUNTS.moved_gaps(&text));
+    let expected = COUNTS.expected();
+    let was: BTreeMap<String, (u8, &str)> = expected
         .lines()
         .filter_map(|l| {
             let (id, rank) = parse_rank(l)?;

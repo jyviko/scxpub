@@ -211,6 +211,11 @@ pub enum MeshRefusal {
         /// The mesh's triangle count.
         triangles: usize,
     },
+    /// A mesh so large that its volume, area or moments pass an `f64`'s range.
+    MassOverflow,
+    /// A mesh so small, or so thin for its length, that its moments are less than the least number
+    /// held in full.
+    MassUnderflow,
 }
 
 impl MeshError {
@@ -253,6 +258,8 @@ impl MeshError {
             Self::Refused(MeshRefusal::TooManyTriangles { .. }) => "too_many_triangles",
             Self::Refused(MeshRefusal::IndexOutOfRange { .. }) => "index_out_of_range",
             Self::Refused(MeshRefusal::RepeatedNormals { .. }) => "repeated_normals",
+            Self::Refused(MeshRefusal::MassOverflow) => "mass_overflow",
+            Self::Refused(MeshRefusal::MassUnderflow) => "mass_underflow",
             Self::Unsupported(MeshCause::FlatTriangle { .. }) => "flat_triangle",
             Self::Unsupported(MeshCause::FoldedFace { .. }) => "folded_face",
             Self::Defect(MeshDefect::FitExceeded { .. }) => "fit_exceeded",
@@ -351,6 +358,12 @@ impl fmt::Display for MeshError {
             }
             Self::Refused(MeshRefusal::IndexOutOfRange { at }) => {
                 write!(f, "{at}: the vertex index is past the positions")
+            }
+            Self::Refused(MeshRefusal::MassUnderflow) => f.write_str(
+                "the mesh is too small or too thin for its mass properties to be numbers",
+            ),
+            Self::Refused(MeshRefusal::MassOverflow) => {
+                f.write_str("the mesh's mass properties pass the range of a number")
             }
             Self::Refused(MeshRefusal::TooManyTriangles { triangles }) => {
                 write!(f, "{triangles} triangles: more than reconstruction takes")

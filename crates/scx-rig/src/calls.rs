@@ -182,6 +182,10 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", corner: Auto"),
     ("opts", ", corner_at: []"),
     ("opts", ", wall_foot: Stop"),
+    (
+        "spec",
+        ", faces: FaceModes { planar: Shaped, curved: Shaped }",
+    ),
 ];
 
 /// How a case's replay landed.

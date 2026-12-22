@@ -188,20 +188,22 @@ impl Mass {
             return None;
         }
         let (f, s, v) = (self.first, self.second, self.volume);
+        // Divided first: the square of a first moment goes with the eighth power of the size, and
+        // is no number for a body whose own moments are.
         let c = Sym3 {
-            xx: s.xx - f.x * f.x / v,
-            yy: s.yy - f.y * f.y / v,
-            zz: s.zz - f.z * f.z / v,
-            yz: s.yz - f.y * f.z / v,
-            zx: s.zx - f.z * f.x / v,
-            xy: s.xy - f.x * f.y / v,
+            xx: s.xx - f.x * (f.x / v),
+            yy: s.yy - f.y * (f.y / v),
+            zz: s.zz - f.z * (f.z / v),
+            yz: s.yz - f.y * (f.z / v),
+            zx: s.zx - f.z * (f.x / v),
+            xy: s.xy - f.x * (f.y / v),
         };
-        let tr = c.xx + c.yy + c.zz;
         let d = self.density;
+        // Summed, not taken from the trace: about its length, a needle's is lost beside that.
         Some(Sym3 {
-            xx: d * (tr - c.xx),
-            yy: d * (tr - c.yy),
-            zz: d * (tr - c.zz),
+            xx: d * (c.yy + c.zz),
+            yy: d * (c.zz + c.xx),
+            zz: d * (c.xx + c.yy),
             yz: -d * c.yz,
             zx: -d * c.zx,
             xy: -d * c.xy,

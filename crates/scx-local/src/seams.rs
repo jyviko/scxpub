@@ -20,8 +20,8 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::seam::{
-    Hull, Region, SeamRoom, Turned, seam_frame, seam_room, seam_room_clear_of, turn_back,
-    turn_seam, turn_seam_fitting,
+    Hull, Region, SeamRoom, Turned, cut_frame, seam_frame, seam_room, seam_room_clear_of,
+    turn_back, turn_seam, turn_seam_fitting,
 };
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId};
 use scx_num::cert::Owed;
@@ -254,7 +254,7 @@ fn lens(
     cx: &Cx<'_>,
 ) -> Option<Hull> {
     let face = body.face(g)?;
-    let frame = seam_frame(face.surface(), g).ok()?;
+    let (frame, spread) = cut_frame(body, g).ok()?;
     let res = body.resolution();
     let zone = res.zone().mm();
     let corners = body.bounding_box()?.corners();
@@ -320,7 +320,7 @@ fn lens(
                 // it as the axis where it stands behind.
                 let p = edge.start().point();
                 if behind(p, &mut budget)? {
-                    hull.add_points(&frame, &[p], zone);
+                    hull.add_points(&frame, &[p], zone + spread.mm());
                 }
                 continue;
             };
@@ -337,7 +337,7 @@ fn lens(
             let mut from = interval.min();
             for to in cuts.into_iter().chain([interval.max()]) {
                 if to > from && behind(curve.point(0.5 * (from + to)), &mut budget)? {
-                    hull.add_curve(&frame, curve, Extent1d::new(from, to)?, zone);
+                    hull.add_curve(&frame, curve, Extent1d::new(from, to)?, zone + spread.mm());
                 }
                 from = to;
             }

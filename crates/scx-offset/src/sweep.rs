@@ -14,14 +14,25 @@
 //! - the images lie apart along the line of the cells' middles, or along its part square to
 //!   the cells' normals; or
 //! - `P`'s derivative over the box round both, interval by interval, is regular
-//!   ([`scx_algo::krawczyk::contraction`] below 1): the difference of two images is a matrix
-//!   of that box times the difference of the two arguments.
+//!   ([`scx_algo::krawczyk::contraction`] below 1, or [`dominant`]): the difference of two
+//!   images is a matrix of that box times the difference of the two arguments.
 //!
 //! Otherwise both cells are halved. In a closed direction the box round both may also run
 //! across the seam. The derivative is regular up to the least radius of curvature, so a sheet
 //! is refused there and not at a fraction of it. A cell whose middle is past it, the
-//! derivative's determinant of the other sign, ends the search. So does a second point found
-//! with the image of one over the sheet's middle or a side's, asked first.
+//! derivative's determinant of the other sign, ends the search. So does a second point proved
+//! to have the image of one over the sheet's middle or a side's, asked first.
+//!
+//! **A meeting** ([`Sweep::hits`]) is two points of the swept material with one image. The
+//! first is given; Newton's method only proposes the second. It is proved by Krawczyk's test
+//! ([`scx_algo::krawczyk::krawczyk`]) against an enclosure of the first one's image: a box
+//! that holds a point with that image, apart from the first (across a seam too), between the
+//! heights. Both must lie inside a face the caller keeps: the box swept may run over holes
+//! and past the faces' rims, where a crossing is no fault of the solid.
+//!
+//! **Three answers** ([`Sweeps`], row PF6570): one to one, met, or not decided. A search that
+//! ends at its bounds ([`HALVINGS`], [`PAIRS`]) or at a cell it cannot read has found nothing
+//! wrong with the sheet, so it is never read as a sheet that meets itself.
 //!
 //! **A cell's frame** (the tangents, normal and its turns that the derivative is built from)
 //! is the box's own jet's, met with a model from its middle's jet, and met with the frame read
@@ -35,7 +46,7 @@
 //! The solid's own faces are within the resolution's approximation tolerance of that
 //! boundary (`crate::spline_rim`), not on it.
 
-use scx_algo::krawczyk::{contraction, inverse3};
+use scx_algo::krawczyk::{contraction, inverse3, krawczyk};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -58,13 +69,28 @@ use aligned::Aligned;
 const HALVINGS: u32 = 20;
 const PAIRS: u32 = 1 << 15;
 
-/// A second point with the same image ([`Sweep::meets`]), in parts of the box: the last step
-/// to it, how far inside it is, and how far from the first. The step's square, the error left,
-/// and the rounding are far below the other two.
+/// The search for a second point with the same image ([`Sweep::hits`]), in parts of the box:
+/// the Newton step short enough to ask the proof, and how far inside a side the points over
+/// the sides' middles are taken (a point on a face's rim is not inside it). Neither decides
+/// anything: the proof does.
 const SETTLED: f64 = 1e-6;
 const INSIDE: f64 = 1e-6;
-const AWAY: f64 = 1e-2;
+/// The most Newton steps to one second point, and the most steps and pairs one search for
+/// them takes ([`Sweep::unproved`]), an eighth of the pairs the proof itself may ask.
 const NEWTON: u32 = 8;
+const SEEK: u32 = 1 << 12;
+
+/// What [`one_to_one`] found of a sheet swept over its heights (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sweeps {
+    /// Proved one to one.
+    OneToOne,
+    /// It folds (its derivative turned inside out at a point), or two points of it inside the
+    /// faces are proved to have one image.
+    Meets,
+    /// Neither: the search ran to its bounds, or a part of the sheet could not be read.
+    Undecided,
+}
 
 /// What a proof is made of (module docs).
 struct Sweep<'s> {
@@ -75,6 +101,8 @@ struct Sweep<'s> {
     heights: Ivl,
     knots: [Vec<f64>; 2],
     cells: Vec<Cell>,
+    /// Whether the whole of a uv box is proved inside one of the faces swept.
+    kept: &'s dyn Fn(Extent2d) -> bool,
 }
 
 /// A part of the uv box.
@@ -93,6 +121,9 @@ struct Cell {
     /// The unit normal at the middle; `None` where it is not known to be.
     up: Option<Vec3<Ivl>>,
 }
+
+/// A point of the sheet: its uv, itself and its frame.
+type Foot = ([f64; 2], Vec3<Ivl>, Frame);
 
 /// The sheet's derivatives over a box: `S_u`, `S_v`, the unit normal and its derivatives.
 #[derive(Clone, Copy)]
@@ -138,6 +169,39 @@ fn hull3(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
 
 fn apart(a: Ivl, b: Ivl) -> bool {
     a.hi < b.lo || b.hi < a.lo
+}
+
+/// Whether every matrix `I - C` of the box `c` is regular by weighed diagonal dominance: with
+/// `m_i` the least of the `i`th diagonal entry and `r_ij` the greatest size of the others,
+/// some weights `w > 0` have `m_i w_i > sum_j r_ij w_j` in every row (an H-matrix). The
+/// contraction also holds each diagonal entry within 1 of its middle's, which near a sheet's
+/// least radius a box may miss though its matrices only grow away from singular (row PF6570).
+fn dominant(c: &[[Ivl; 3]; 3]) -> bool {
+    let [[a, ab, ad], [ba, b, bd], [da, db, d]] = *c;
+    let own = |x: Ivl| (Ivl::from(1.0) - x).lo;
+    let other = |x: Ivl| -x.mag();
+    let rows = [
+        Vec3::new(own(a), other(ab), other(ad)),
+        Vec3::new(other(ba), own(b), other(bd)),
+        Vec3::new(other(da), other(db), own(d)),
+    ];
+    let [x, y, z] = rows;
+    let columns = [
+        Vec3::new(x.x, y.x, z.x),
+        Vec3::new(x.y, y.y, z.y),
+        Vec3::new(x.z, y.z, z.z),
+    ];
+    // the weights are only proposed in floating point: the rows below are what proves
+    let Some([p, q, r]) = inverse3(columns).map(|m| m.map(|[x, y, z]| x + y + z)) else {
+        return false;
+    };
+    [p, q, r].iter().all(|w| w.is_finite() && *w > 0.0)
+        && rows.iter().all(|m| {
+            let sum = Ivl::from(m.x).times_point(p)
+                + Ivl::from(m.y).times_point(q)
+                + Ivl::from(m.z).times_point(r);
+            sum.lo > 0.0
+        })
 }
 
 impl Frame {
@@ -302,7 +366,8 @@ impl Frame {
             scaled.map(|c| c.y),
             scaled.map(|c| c.z),
         ];
-        contraction(&y, &rows).1 < 1.0
+        let (c, q) = contraction(&y, &rows);
+        q < 1.0 || dominant(&c)
     }
 
     /// No less than the least determinant of `P`'s derivative at an end of `heights`, over
@@ -565,114 +630,265 @@ impl Sweep<'_> {
                         let [tu, tv] = f.turns;
                         meet(boxed, along(d, n) + along(d, tu) * u + along(d, tv) * v)
                     });
-                    along(d, c.at) + along(d, p) * u + along(d, q) * v + leans * self.heights
+                    let wide =
+                        along(d, c.at) + along(d, p) * u + along(d, q) * v + leans * self.heights;
+                    // The reach at one height is linear in it, so its ends hold it over them
+                    // all, and there the tangents and the turns are summed before the cell's
+                    // size multiplies them: near the least radius a cell's image is far
+                    // narrower than the cell, and their separate products do not see it (row
+                    // PF6570).
+                    let Some(n) = c.up else { return wide };
+                    let [tu, tv] = f.turns;
+                    let at = |s: f64| {
+                        along(d, c.at)
+                            + along(d, n).times_point(s)
+                            + (along(d, p) + along(d, tu).times_point(s)) * u
+                            + (along(d, q) + along(d, tv).times_point(s)) * v
+                    };
+                    meet(wide, at(self.heights.lo).hull(at(self.heights.hi)))
                 };
                 apart(reach(a, &f), reach(b, &g))
             })
     }
 
     /// The sheet's derivatives at a uv and its point.
-    fn at(&self, uv: [f64; 2]) -> Option<(Vec3, Frame)> {
+    fn at(&self, uv: [f64; 2]) -> Option<(Vec3<Ivl>, Frame)> {
         let within = |x: f64, d: Ivl| d.lo <= x && x <= d.hi;
         if !(within(uv[0], self.domain[0]) && within(uv[1], self.domain[1])) {
             return None;
         }
         let j = self.box_over(uv.map(Ivl::from))?;
-        Some((mid(j.p), Frame::of(&j)?))
+        Some((j.p, Frame::of(&j)?))
     }
 
-    /// Whether the ends of the heights over the middle of the sheet or of one of its sides are
-    /// also the image of another point, found by Newton's method from each of the other four:
-    /// a sheet open by too little, or passing through itself.
-    fn meets(&self) -> bool {
+    /// Whether the ends of the heights over the middle of the sheet or of one of its sides
+    /// (just inside it, [`INSIDE`]) are also the image of another point, sought from each of
+    /// the other four ([`Sweep::hits`]): a sheet open by too little, or passing through itself.
+    fn meets(&self, budget: &mut Budget, stop: &Stop) -> Result<bool, OffsetError> {
         let [u, v] = self.domain;
         let (a, b) = (u.mid(), v.mid());
-        let from = [[u.lo, b], [u.hi, b], [a, v.lo], [a, v.hi], [a, b]]
+        let sides = |d: Ivl| {
+            let edge = INSIDE * (d.hi - d.lo);
+            [d.lo + edge, d.hi - edge]
+        };
+        let ([u0, u1], [v0, v1]) = (sides(u), sides(v));
+        let from = [[u0, b], [u1, b], [a, v0], [a, v1], [a, b]]
             .map(|uv| self.at(uv).map(|(p, f)| (uv, p, f)));
-        from.iter().enumerate().any(|(i, x)| {
-            let Some((uv, p, f)) = x else { return false };
-            [self.heights.lo, self.heights.hi].into_iter().any(|s| {
-                let to = *p + mid(f.normal) * s;
-                let mut others = from.iter().enumerate().filter(|(j, _)| *j != i);
-                s != 0.0
-                    && others.any(|(_, y)| y.as_ref().is_some_and(|y| self.hits(to, *uv, y, s)))
-            })
-        })
+        let mut seek = SEEK;
+        for (i, x) in from.iter().enumerate() {
+            let Some(own) = x else { continue };
+            for s in [self.heights.lo, self.heights.hi] {
+                if s == 0.0 {
+                    continue;
+                }
+                for (j, y) in from.iter().enumerate() {
+                    let Some(y) = y.as_ref().filter(|_| i != j) else {
+                        continue;
+                    };
+                    if self.hits(own, s, y, &mut seek, budget, stop)? {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 
-    /// Whether `P` takes a point well inside the box, and not the one over `own`, to `to`:
-    /// Newton's method from the height `s` over a uv.
-    fn hits(&self, to: Vec3, own: [f64; 2], from: &([f64; 2], Vec3, Frame), mut s: f64) -> bool {
+    /// Whether another point of the swept material is proved to have the image of `own` at the
+    /// height `s` (module docs, **a meeting**): sought by Newton's method from the same height
+    /// over `from`, and proved ([`Sweep::proved_meeting`]) where a step is short enough to ask.
+    /// Each step is one of `seek`, the most the caller's search takes, and one of the budget.
+    fn hits(
+        &self,
+        own: &Foot,
+        s: f64,
+        from: &Foot,
+        seek: &mut u32,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        let to = own.1 + times(own.2.normal, Ivl::from(s));
+        let aim = mid(to);
         let (mut uv, mut p, mut f) = *from;
-        let [w, h] = self.domain.map(|d| d.hi - d.lo);
+        let mut h = s;
+        let [wide, long] = self.domain.map(|d| d.hi - d.lo);
         let tall = self.heights.hi - self.heights.lo;
         for _ in 0..NEWTON {
-            let [a, b, n] = f.columns(Ivl::from(s)).map(mid);
-            let miss = to - (p + n * s);
+            let Some(left) = seek.checked_sub(1) else {
+                return Ok(false);
+            };
+            *seek = left;
+            step(budget, stop)?;
+            let [a, b, n] = f.columns(Ivl::from(h)).map(mid);
+            let miss = aim - (mid(p) + n * h);
             let det = a.cross(b).dot(n);
-            let step = [
+            let [du, dv, dh] = [
                 miss.cross(b).dot(n) / det,
                 a.cross(miss).dot(n) / det,
                 a.cross(b).dot(miss) / det,
             ];
-            uv = [uv[0] + step[0], uv[1] + step[1]];
-            s += step[2];
+            uv = [uv[0] + du, uv[1] + dv];
+            h += dh;
             let Some((q, g)) = self.at(uv) else {
-                return false;
+                return Ok(false);
             };
             (p, f) = (q, g);
-            if step[0].abs() <= SETTLED * w
-                && step[1].abs() <= SETTLED * h
-                && step[2].abs() <= SETTLED * tall
-            {
-                let inside = |x: f64, d: Ivl| {
-                    let edge = INSIDE * (d.hi - d.lo);
-                    d.lo + edge < x && x < d.hi - edge
-                };
-                // a closed parameter's ends are one point
-                let away = |k: usize, x: f64, own: f64, len: f64| {
-                    let d = (x - own).abs();
-                    let d = if self.closed.get(k) == Some(&true) {
-                        d.min(len - d)
-                    } else {
-                        d
-                    };
-                    d > AWAY * len
-                };
-                return inside(uv[0], self.domain[0])
-                    && inside(uv[1], self.domain[1])
-                    && inside(s, self.heights)
-                    && (away(0, uv[0], own[0], w) || away(1, uv[1], own[1], h));
+            // A short step may still miss by far (over a narrow, steep knot span): then the
+            // proof fails, and the steps go on.
+            let short = du.abs() <= SETTLED * wide
+                && dv.abs() <= SETTLED * long
+                && dh.abs() <= SETTLED * tall;
+            if short && self.proved_meeting(to, own.0, (uv, h), &f, budget, stop)? {
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 
-    /// Whether `P` is proved one to one (module docs).
-    fn proved(&mut self, budget: &mut Budget, stop: &Stop) -> Result<bool, OffsetError> {
-        let Some(root) = self.cell(self.domain, 0) else {
+    /// Whether a point near `near` (a uv and its height, `f` the frame there) is proved to
+    /// have an image in `to`, whichever point of `to` is asked, apart from the point over
+    /// `own` and, as `own`, inside the faces swept: Krawczyk's test on `P(u, v, s) - to`, its
+    /// box strictly between the heights. Not asked across a knot line where the surface is
+    /// only continuous, whose normal jumps, nor on a surface read from its definition, whose
+    /// joints are not known here.
+    fn proved_meeting(
+        &self,
+        to: Vec3<Ivl>,
+        own: [f64; 2],
+        (uv, h): ([f64; 2], f64),
+        f: &Frame,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        let Some(inverse) = inverse3(f.columns(Ivl::from(h)).map(mid)) else {
             return Ok(false);
         };
-        if self.cells.get(root).is_some_and(|c| c.room >= 0.0) && self.meets() {
+        let over = |[u, v, s]: [Ivl; 3]| {
+            let within = |x: Ivl, d: Ivl| d.lo <= x.lo && x.hi <= d.hi;
+            let [du, dv] = self.domain;
+            if !(within(u, du) && within(v, dv) && within(s, self.heights) && self.smooth([u, v])) {
+                return None;
+            }
+            let j = self.box_over([u, v])?;
+            let f = Frame::of(&j)?;
+            let off = j.p + times(f.normal, s) - to;
+            Some((off, f.columns(s)))
+        };
+        let parts = |v: Vec3<Ivl>| [v.x, v.y, v.z];
+        step(budget, stop)?;
+        let found = krawczyk(
+            [uv[0], uv[1], h],
+            inverse,
+            |x| Ok(over(x).map(|(off, _)| parts(off))),
+            |x| step(budget, stop).map(|()| over(x).map(|(_, c)| c.map(parts))),
+        )?;
+        let Some([u, v, s]) = found else {
             return Ok(false);
+        };
+        // a closed parameter's ends are one point
+        let away = |x: Ivl, own: f64, d: Ivl, closed: bool| {
+            let clear = |x: Ivl| x.lo > 0.0 || x.hi < 0.0;
+            let x = x - Ivl::from(own);
+            let turn = Ivl::from(d.hi) - Ivl::from(d.lo);
+            clear(x) && (!closed || (clear(x - turn) && clear(x + turn)))
+        };
+        let kept = |[u, v]: [Ivl; 2]| {
+            Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi).is_some_and(|b| (self.kept)(b))
+        };
+        Ok(self.heights.lo < s.lo
+            && s.hi < self.heights.hi
+            && (away(u, own[0], self.domain[0], self.closed[0])
+                || away(v, own[1], self.domain[1], self.closed[1]))
+            && kept(own.map(Ivl::from))
+            && kept([u, v]))
+    }
+
+    /// Whether the sheet's tangents are known to be continuous over a uv box: a net's, across
+    /// no knot as many times repeated as its degree.
+    fn smooth(&self, uv: [Ivl; 2]) -> bool {
+        let Surface::Nurbs(net) = self.surface else {
+            return false;
+        };
+        let across = |axis: ParamAxis, x: Ivl| {
+            let knots = net.knots(axis);
+            let least = knots.partition_point(|k| *k < x.lo);
+            let last = knots.partition_point(|k| *k <= x.hi);
+            knots
+                .get(least..last)
+                .unwrap_or_default()
+                .chunk_by(|a, b| a == b)
+                .all(|same| same.len() < net.degree(axis))
+        };
+        across(ParamAxis::U, uv[0]) && across(ParamAxis::V, uv[1])
+    }
+
+    /// The answer of a search that ended at its bounds with the pairs of cells `left`: met
+    /// where a point over the middle of one cell of a pair is proved to be met again from the
+    /// other's ([`Sweep::hits`]), else undecided. The last pairs left are asked first: a sheet
+    /// that passes through itself keeps the pairs about the passing to the last. No more than
+    /// [`SEEK`] pairs and steps are taken, each one of the budget.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`]: a search cut short by its
+    /// caller has no answer, not an undecided one.
+    fn unproved(
+        &self,
+        left: &[(usize, usize)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Sweeps, OffsetError> {
+        let middle = |i: usize| {
+            let uv = self.cells.get(i)?.uv.map(Ivl::mid);
+            self.at(uv).map(|(p, f)| (uv, p, f))
+        };
+        let mut seek = SEEK;
+        for &(i, j) in left.iter().rev() {
+            let Some(rest) = seek.checked_sub(1) else {
+                break;
+            };
+            seek = rest;
+            step(budget, stop)?;
+            if i == j {
+                continue;
+            }
+            let (Some(own), Some(from)) = (middle(i), middle(j)) else {
+                continue;
+            };
+            for s in [self.heights.lo, self.heights.mid(), self.heights.hi] {
+                if self.hits(&own, s, &from, &mut seek, budget, stop)? {
+                    return Ok(Sweeps::Meets);
+                }
+            }
         }
-        // Every cell with itself first: a sheet that folds is refused before a pair is asked,
+        Ok(Sweeps::Undecided)
+    }
+
+    /// Whether `P` is one to one (module docs).
+    fn proved(&mut self, budget: &mut Budget, stop: &Stop) -> Result<Sweeps, OffsetError> {
+        let Some(root) = self.cell(self.domain, 0) else {
+            return Ok(Sweeps::Undecided);
+        };
+        if self.cells.get(root).is_some_and(|c| c.room >= 0.0) && self.meets(budget, stop)? {
+            return Ok(Sweeps::Meets);
+        }
+        // Every cell with itself first: a sheet that folds is found before a pair is asked,
         // and the half with the less room first, so a fold is come upon soon.
         let mut alone = vec![root];
         let mut left = Vec::new();
         while let Some(i) = alone.pop() {
             step(budget, stop)?;
             let Some(cell) = self.cells.get(i) else {
-                return Ok(false);
+                return Ok(Sweeps::Undecided);
             };
             if cell.room < 0.0 {
-                return Ok(false);
+                return Ok(Sweeps::Meets);
             }
             if cell.over.is_some_and(|f| f.is_regular(self.heights)) {
                 continue;
             }
             let Some([p, q]) = self.halves(i) else {
-                return Ok(false);
+                return Ok(Sweeps::Undecided);
             };
             let room = |i: usize| self.cells.get(i).map(|c| c.room);
             alone.extend(if room(p) <= room(q) { [q, p] } else { [p, q] });
@@ -682,21 +898,22 @@ impl Sweep<'_> {
         while let Some((i, j)) = left.pop() {
             asked += 1;
             if asked > PAIRS {
-                return Ok(false);
+                left.push((i, j));
+                return self.unproved(&left, budget, stop);
             }
             step(budget, stop)?;
             let (Some(a), Some(b)) = (self.cells.get(i), self.cells.get(j)) else {
-                return Ok(false);
+                return Ok(Sweeps::Undecided);
             };
             if self.parted(a, b) || self.joined(a, b) {
                 continue;
             }
             let (Some(p), Some(q)) = (self.halves(i), self.halves(j)) else {
-                return Ok(false);
+                return self.unproved(&[(i, j)], budget, stop);
             };
             left.extend(p.into_iter().flat_map(|x| q.map(|y| (x, y))));
         }
-        Ok(true)
+        Ok(Sweeps::OneToOne)
     }
 }
 
@@ -711,12 +928,14 @@ fn distinct(x: &[Ivl; 2]) -> &[Ivl] {
     if a == b { core::slice::from_ref(a) } else { x }
 }
 
-/// Whether the sheet on `surface` over the box `d`, closed in the parameters `closed`, is
-/// proved not to meet itself thickened over `heights` along its natural normal (module docs).
+/// Whether the sheet on `surface` over the box `d`, closed in the parameters `closed`,
+/// meets itself thickened over `heights` along its natural normal (module docs).
 /// A net is read over its whole domain, its knots the cells' first cuts; a procedural surface
 /// with no exact net is read from its definition over `d` (its jets,
 /// [`scx_surface::Procedural::defining_jet_over`]), the proof then the definition's own.
-/// `false` where it does and where the proof is not found.
+/// Where neither is found the answer is [`Sweeps::Undecided`], not that it does. `kept` says
+/// whether the whole of a uv box is proved inside one of the faces swept: a sweep is said to
+/// meet itself only at points there.
 ///
 /// # Errors
 ///
@@ -726,9 +945,10 @@ pub(crate) fn one_to_one(
     d: Extent2d,
     closed: [bool; 2],
     heights: [f64; 2],
+    kept: &dyn Fn(Extent2d) -> bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, OffsetError> {
+) -> Result<Sweeps, OffsetError> {
     let knots = match surface {
         Surface::Nurbs(net) => [ParamAxis::U, ParamAxis::V].map(|a| net.knots(a).to_vec()),
         _ => [Vec::new(), Vec::new()],
@@ -743,6 +963,7 @@ pub(crate) fn one_to_one(
         heights: Ivl::new(heights[0], heights[1]),
         knots,
         cells: Vec::new(),
+        kept,
     }
     .proved(budget, stop)
 }
@@ -930,6 +1151,7 @@ mod tests {
             heights: Ivl::new(heights[0], heights[1]),
             knots: [vec![0.0, 1.0], vec![0.0, 1.0]],
             cells: Vec::new(),
+            kept: &|_| true,
         }
     }
 
@@ -997,6 +1219,142 @@ mod tests {
         let proved = sweep
             .proved(&mut Budget::unlimited(), &Stop::new())
             .unwrap();
-        assert!(proved);
+        assert_eq!(proved, Sweeps::OneToOne);
+    }
+
+    /// The sheet of a net of `rows` over `v` in `[0, 1]`, 10 long in y, of degree `p` by 1 on
+    /// `knots`.
+    fn drawn(p: usize, knots: Vec<f64>, rows: &[[f64; 2]]) -> Surface {
+        let pts = rows
+            .iter()
+            .flat_map(|&[x, z]| [[x, 0.0, z], [x, 10.0, z]])
+            .collect();
+        let s = NurbsSurface::new(
+            KnotVector::new(p, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(rows.len(), 2, pts).unwrap(),
+            None,
+        )
+        .unwrap();
+        Surface::Nurbs(std::sync::Arc::new(s))
+    }
+
+    /// A loop open by 2 between its ends, whose inner normals lean together and meet at a
+    /// height of 91.4 / 60 = 1.52: swept 1.55 inwards its ends pass through each other.
+    fn open_loop() -> Surface {
+        let knots = [[0.0; 4], [1.0; 4]].concat();
+        let rows = [[-1.0, 0.0], [-24.0, 20.0], [24.0, 20.0], [1.0, 0.0]];
+        drawn(3, knots, &rows)
+    }
+
+    /// Row PF6570: a sheet whose parameter runs through its middle at 3e6 a unit (knot spans
+    /// from 1e-7 there, each 4.5 times the one before), hooked round so that its end's layer
+    /// stands 0.3 clear of the middle's. Newton's step from the middle to the end's image is
+    /// 5e-7 of the parameter, and leaves the span it was read on: the sheet has turned down
+    /// and is nowhere near. Taking so short a step for a meeting refused this sheet.
+    #[test]
+    fn a_short_step_over_a_steep_span_is_no_meeting() {
+        let mut spans = vec![0.5];
+        let mut size = 1.0;
+        for _ in 0..10 {
+            size *= 4.5;
+            spans.push(spans.last().unwrap() + size);
+        }
+        let scale = 0.5 / spans.last().unwrap();
+        let steps = || spans.iter().take(10).map(|x| x * scale);
+        let mut knots = vec![0.0; 3];
+        knots.extend(steps().rev().map(|x| 0.5 - x));
+        knots.extend(steps().map(|x| 0.5 + x));
+        knots.extend([1.0; 3]);
+        let mut rows: Vec<[f64; 2]> = (0..12).map(|i| [f64::from(i) - 11.0, 0.0]).collect();
+        rows.extend([
+            [1.0, 0.0],
+            [1.6, -0.8],
+            [2.0, -3.0],
+            [2.8, -7.0],
+            [7.0, -12.0],
+            [14.0, -14.0],
+            [21.0, -13.0],
+            [25.0, -8.0],
+            [25.0, -2.0],
+            [18.0, 1.0],
+            [1.6, 1.0],
+        ]);
+        let s = drawn(2, knots.clone(), &rows);
+        let mut sweep = sweep_of(&s, [0.0, 0.5]);
+        sweep.knots[0] = knots;
+        // the step itself, from the middle to the image of the end's height 0.5
+        let (end, middle) = (sweep.at([1.0, 0.5]).unwrap(), sweep.at([0.5, 0.5]).unwrap());
+        let to = mid(end.0) + mid(end.1.normal) * 0.5;
+        let miss = to - mid(middle.0) - mid(middle.1.normal) * 0.5;
+        let across = mid(middle.1.tangents[0]);
+        assert!(miss.length() > 1.0);
+        assert!((miss - across * (miss.dot(across) / across.dot(across))).length() < 1e-9);
+        assert!(miss.dot(across) / across.dot(across) < SETTLED);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        assert!(!sweep.meets(&mut budget, &stop).unwrap());
+        assert_eq!(
+            sweep.proved(&mut budget, &stop).unwrap(),
+            Sweeps::OneToOne,
+            "{} asked",
+            budget.used()
+        );
+    }
+
+    /// Row PF6570: the loop swept to 1.55 meets itself where both its ends are inside the
+    /// faces; with either end trimmed away nothing meets, and the search, which reads the
+    /// whole box, is left undecided.
+    #[test]
+    fn a_crossing_trimmed_away_is_no_meeting() {
+        let s = open_loop();
+        let stop = Stop::new();
+        let asked = |heights, kept: &dyn Fn(Extent2d) -> bool| {
+            Sweep {
+                kept,
+                ..sweep_of(&s, heights)
+            }
+            .proved(&mut Budget::unlimited(), &stop)
+            .unwrap()
+        };
+        let past = [-1.55, 0.0];
+        assert_eq!(asked(past, &|_| true), Sweeps::Meets);
+        assert_eq!(asked(past, &|b| b.max().x < 0.9), Sweeps::Undecided);
+        assert_eq!(asked(past, &|b| b.min().x > 0.1), Sweeps::Undecided);
+        assert_eq!(asked([-1.5, 0.0], &|_| true), Sweeps::OneToOne);
+    }
+
+    /// Row PF6570: the search over the pairs a proof leaves is charged and polled. The two
+    /// ends of the loop at 1.55 are met from each other; a budget of one step short is
+    /// [`OffsetError::Exhausted`] and a stop [`OffsetError::Stopped`], never undecided.
+    #[test]
+    fn the_search_of_the_pairs_left_is_charged_and_stopped() {
+        let s = open_loop();
+        let mut sweep = sweep_of(&s, [-1.55, 0.0]);
+        let v = Ivl::new(0.4, 0.6);
+        let ends = [Ivl::new(0.0, 1e-4), Ivl::new(1.0 - 1e-4, 1.0)];
+        let [i, j] = ends.map(|u| sweep.cell([u, v], 1).unwrap());
+        let left = vec![(i, j); 3];
+        let mut whole = Budget::unlimited();
+        let met = sweep.unproved(&left, &mut whole, &Stop::new()).unwrap();
+        assert_eq!(met, Sweeps::Meets);
+        for short in 0..whole.used() {
+            let cut = sweep.unproved(&left, &mut Budget::new(short), &Stop::new());
+            assert!(matches!(cut, Err(OffsetError::Exhausted)), "{short}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let cut = sweep.unproved(&left, &mut Budget::unlimited(), &stop);
+        assert!(matches!(cut, Err(OffsetError::Stopped)));
+        // with no point kept nothing is met, and no more than its bound is asked
+        let none = Sweep {
+            kept: &|_| false,
+            ..sweep
+        };
+        let mut budget = Budget::unlimited();
+        let many = vec![(i, j); 2 * SEEK as usize];
+        let end = none.unproved(&many, &mut budget, &Stop::new()).unwrap();
+        assert_eq!(end, Sweeps::Undecided);
+        // each step that is short enough asks one proof of at most 30 boxes
+        assert!(budget.used() <= 31 * u64::from(SEEK), "{}", budget.used());
     }
 }

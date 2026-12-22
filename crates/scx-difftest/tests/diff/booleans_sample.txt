@@ -1,0 +1,6 @@
+fillets/report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback#6 built sampled owed=TraceMargin pin=built
+ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 built sampled owed=InteriorStart pin=built
+sweeps/2891-twisted-sweep-cut-through-a-tube#6 built sampled owed=TraceMargin pin=built
+sweeps/4280-circular-pattern-of-sweep-cut-groove-on-hub#6 built sampled owed=TraceMargin pin=built
+sweeps/561-extrude-the-start-face-of-a-coil#6 built sampled owed=TraceMargin pin=built
+sweeps/793-coil-split-by-a-plane-across-its-axis#13 built pin pin=built

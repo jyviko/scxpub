@@ -1139,6 +1139,223 @@ fn parts(n: &BlendNet) -> NetParts {
     }
 }
 
+/// Inward rounds of radius `r` on two equal rims of radius 4.7 that meet square. The offsets
+/// of the rims meet in an ellipse; the spine is that ellipse with its long and short axes
+/// scaled by `stretch`.
+fn mitred(r: f64, stretch: [f64; 2]) -> Blend {
+    mitred_leaning(r, stretch, 0.)
+}
+
+/// [`mitred`] with the spine's axes turned by `lean` in its own plane.
+fn mitred_leaning(r: f64, stretch: [f64; 2], lean: f64) -> Blend {
+    use core::f64::consts::{PI, SQRT_2};
+    use scx_curve::{AngleWave2, Ellipse};
+
+    let o = Point3::new(4.7, 4.7, 15.3);
+    let f = Sense::Forward;
+    let gap = 4.7 - r;
+    let rail = |base, axis, x, mean, a| {
+        let c = Cylinder::new(Frame::new(base, axis, x).unwrap(), mm(4.7), f).unwrap();
+        let w = AngleWave2::new(c.arcs(), PI, f, mean, a, 0.).unwrap();
+        Support::new(
+            Arc::new(Surface::Cylinder(c)),
+            Side::Back,
+            Curve2::AngleWave(w),
+        )
+    };
+    let (s, c) = fmath::sin_cos(lean);
+    let long = (-Vec3::X - Vec3::Y) * c - Vec3::Z * (SQRT_2 * s);
+    let plane = Frame::new(o, Vec3::X - Vec3::Y, long).unwrap();
+    let [long, short] = stretch;
+    let spine = Ellipse::new(plane, mm(SQRT_2 * gap * long), mm(gap * short), f).unwrap();
+    Blend::new(
+        [
+            rail(o + Vec3::Y * 15.3, -Vec3::Y, Vec3::X, 15.3, gap),
+            rail(o - Vec3::X * 4.7, Vec3::X, Vec3::Y, 4.7, -gap),
+        ],
+        Curve::Ellipse(spine),
+        Size::Constant(mm(r)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// The point at `v` of the section of [`mitred`] at `t`, from the rims' normal angle in the
+/// station's plane, solved on its own.
+fn mitred_truth(r: f64, [long, short]: [f64; 2], t: f64, v: f64) -> Point3 {
+    let (s, c) = fmath::sin_cos(t);
+    let mut angle = t;
+    for _ in 0..40 {
+        let (sn, cs) = fmath::sin_cos(angle);
+        let off = (sn - short * s) * short * c - 2. * long * (cs - long * c) * s;
+        angle -= off / (short * cs * c + 2. * long * sn * s);
+    }
+    let (sn, cs) = fmath::sin_cos(angle);
+    let centre = Point3::new(4.7, 4.7, 15.3) - Vec3::new(cs, cs, sn) * (4.7 - r);
+    let (a, b) = (Vec3::new(-cs, 0., -sn), Vec3::new(0., -cs, -sn));
+    let w = ((1. + sn * sn) * 0.5).sqrt();
+    let u = 1. - v;
+    centre
+        + (a * (u * u + u * v / w) + b * (v * v + u * v / w))
+            * (r / (u * u + 2. * u * v * w + v * v))
+}
+
+/// A spine near the offsets' intersection but not on it is certified on every span, whichever
+/// side of the angle chart's limit it is on. At 1.15 the station's angle is within the
+/// chart's box and Newton's image of the box is not; from 1.2 up the angle itself is outside.
+#[test]
+fn a_stretched_mitre_is_certified_on_every_span() {
+    let long = [0.8, 0.9, 1., 1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.4, 1.5].map(|s| [s, 1.]);
+    let short = [0.8, 0.95, 1.05, 1.2].map(|s| [1., s]);
+    for stretch in long.into_iter().chain(short) {
+        let n = net(&mitred(2., stretch), run(-0.5, -0.49), 5e-6);
+        for span in n.spans() {
+            let SpanProof::Certified { bound } = span.proof() else {
+                panic!("{stretch:?}: {:?}", span.proof());
+            };
+            assert!(bound <= 5e-6);
+            let along = span.along();
+            for k in 0..=8 {
+                let t = along.min() + (along.max() - along.min()) * f64::from(k) / 8.;
+                for j in 0..=8 {
+                    let v = f64::from(j) / 8.;
+                    let [x, y, z] = n.net().point([t, v], ABOVE).unwrap();
+                    let error = Point3::new(x, y, z).distance(mitred_truth(2., stretch, t, v));
+                    assert!(error <= bound + 1e-12, "{stretch:?} {t} {v}: {error:e}");
+                }
+            }
+        }
+        assert_eq!(stored(&n).as_ref(), Ok(&n), "{stretch:?}");
+    }
+}
+
+/// The angle chart is taken from the geometry alone, and where it is taken it holds the
+/// station at every parameter, up to the poles and at the very edge of the neighbourhood.
+#[test]
+fn the_mitre_chart_holds_every_station_of_a_spine_it_takes() {
+    use super::{How, SectionMemo, knot_with, mitre};
+    let takes = |b: &Blend| mitre::frame(b, b.layout()).is_some();
+    for r in [0.5, 2., 3.9, 4.69, 4.6999] {
+        for stretch in [[1., 1.], [1.0001, 1.], [1.05, 1.], [0.95, 1.], [1., 1.05]] {
+            assert!(takes(&mitred(r, stretch)), "{r} {stretch:?}");
+        }
+        for stretch in [[1.1, 1.], [1.15, 1.], [0.8, 1.], [1.5, 1.], [1., 1.3]] {
+            assert!(!takes(&mitred(r, stretch)), "{r} {stretch:?}");
+        }
+        assert!(!takes(&mitred_leaning(r, [1., 1.], 1e-6)), "{r}");
+        for way in [[0.2, 0.], [-0.2, 0.], [0., 0.2], [0., -0.2]] {
+            let at = |k: f64| mitred(r, [1. + k * way[0], 1. + k * way[1]]);
+            // the last stretch this way that the chart takes
+            let (mut lo, mut hi) = (0., 1.);
+            assert!(takes(&at(lo)) && !takes(&at(hi)));
+            for _ in 0..40 {
+                let mid = 0.5 * (lo + hi);
+                *(if takes(&at(mid)) { &mut lo } else { &mut hi }) = mid;
+            }
+            let b = at(lo);
+            let layout = b.layout();
+            let frame = mitre::frame(&b, layout).unwrap();
+            let mut memo = SectionMemo::new();
+            for t in [0.01, 0.1, 0.3, 0.6, 0.9, 1., 1.05, 1.1, 1.3, 1.5, 1.56] {
+                for t in [-t, t] {
+                    let k = knot_with(&b, layout, t, &mut memo, How::Certified, Some(&frame));
+                    assert!(k.unwrap().after.exact.is_some(), "{r} {way:?} {lo} {t}");
+                }
+            }
+        }
+    }
+}
+
+/// Neither proof that a stored mitre may be read by takes a net off its blend: with one
+/// interior control point moved by ten allowances the net is refused, in the span that
+/// holds the point.
+#[test]
+fn a_stored_mitre_with_a_control_point_moved_is_refused() {
+    for stretch in [1., 1.05, 1.2] {
+        let n = net(&mitred(2., [stretch, 1.]), run(-0.5, -0.49), 5e-6);
+        let s = n.hermite();
+        let (rows, cols) = (s.points().nrows(), s.points().ncols());
+        for row in (1..rows - 1).filter(|r| r % 3 != 0) {
+            for col in 1..cols - 1 {
+                let mut pts = s.points().clone().into_points();
+                pts[row * cols + col][2] += 5e-5;
+                let [ku, kv] = [ParamAxis::U, ParamAxis::V].map(|a| s.knot_vector(a).clone());
+                let net = Net::new(rows, cols, pts).unwrap();
+                let moved = NurbsSurface::new(ku, kv, net, s.weights().cloned()).unwrap();
+                let got = BlendNet::from_parts(NetParts {
+                    net: moved,
+                    ..parts(&n)
+                });
+                let Err(NetError::NotProved { t: [a, _], .. }) = got else {
+                    panic!("{stretch} {row} {col}: {got:?}");
+                };
+                assert_eq!(n.spans()[row / 3].along().min(), a);
+            }
+        }
+    }
+}
+
+// Records from the four-foot writer have no certificate tag. In
+// particular the slack for knot removal must survive a round trip.
+#[test]
+fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
+    use super::{Cert, How, Laid, SectionMemo, build, certify_with, knot_with};
+
+    let b = mitred(2., [1., 1.]);
+    let layout = b.layout();
+    let tol = 5e-6;
+    let mut memo = SectionMemo::new();
+    let mut spans = Vec::new();
+    let mut lo = knot_with(&b, layout, -0.08, &mut memo, How::Certified, None).unwrap();
+    for i in 1..=32 {
+        let t = 0.0025 * f64::from(i - 32);
+        let hi = knot_with(&b, layout, t, &mut memo, How::Certified, None).unwrap();
+        let rows = super::coefs(&lo, &hi);
+        let Cert::Within(bound) = certify_with(&b, layout, [&lo, &hi], &rows, tol, &mut memo, None)
+        else {
+            panic!("the stored span needs a four-foot certificate");
+        };
+        spans.push(Laid::of(&lo, &hi, SpanProof::Certified { bound }));
+        lo = hi;
+    }
+    let old = build(
+        &b,
+        run(-0.08, 0.),
+        tol,
+        NetFit::Exact,
+        layout,
+        &spans,
+        Vec::new(),
+        How::Certified,
+    )
+    .unwrap();
+    // A new writer can extend either end of a stored net. Each kept
+    // span must retain the very rows its certificate covered, even at
+    // a join with a span made with a different section construction.
+    for along in [run(-0.1, 0.), run(-0.08, 0.02), run(-0.1, 0.02)] {
+        let longer = old
+            .edited(along, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        let kept: Vec<_> = longer
+            .laid()
+            .filter(|s| s.t[0] >= -0.08 && s.t[1] <= 0.)
+            .collect();
+        assert_eq!(kept.len(), spans.len());
+        for (before, after) in spans.iter().zip(kept) {
+            assert_eq!(before.rows, after.rows);
+        }
+        let read = stored(&longer).unwrap();
+        assert_eq!(read.spans(), longer.spans());
+        assert_eq!(read.net(), longer.net());
+    }
+    for reserve in [0., 2.5e-6, 4.9e-6] {
+        let written = old.coarsened(reserve);
+        let read = stored(&written).unwrap();
+        assert_eq!(read.spans(), written.spans());
+        assert_eq!(read.net(), written.net());
+    }
+}
+
 /// `n` as it reads back from a record.
 pub(in crate::blend) fn stored(n: &BlendNet) -> Result<BlendNet, NetError> {
     BlendNet::from_parts(parts(n))

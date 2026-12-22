@@ -27,13 +27,12 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, blend, blend_with};
 use scx_bodyq::PointClass;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, RegionId};
 use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -46,8 +45,12 @@ fn mm(x: f64) -> Length {
 }
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    with_settings(Settings::new(), f)
+}
+
+fn with_settings<T>(settings: Settings, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
@@ -135,12 +138,16 @@ fn edge_at(b: &Brep, p: [f64; 3]) -> EdgeId {
 }
 
 fn round(b: &Brep, edges: &[EdgeId], r: f64) -> Result<Brep, InsertError> {
+    round_with(Settings::new(), b, edges, r)
+}
+
+fn round_with(settings: Settings, b: &Brep, edges: &[EdgeId], r: f64) -> Result<Brep, InsertError> {
     let ask = BlendAsk {
         edges: edges.to_vec(),
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     };
-    with_cx(|cx| blend(b, &[ask], cx)).map(|m| m.done.body)
+    with_settings(settings, |cx| blend(b, &[ask], cx)).map(|m| m.done.body)
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -477,3 +484,80 @@ fn a_wide_round_s_far_vertex_is_on_the_nose_s_own_tangent_plane() {
     }
     assert!(off.is_empty(), "off the ledge: {off:#?}");
 }
+
+/// Row PF6272 (the lab's `f2_10_nurbs`, `f2_12_nurbs`, `f2_20_nurbs`): the full nose as its exact
+/// NURBS twin, every face its NURBS image, rounded with geometry promotion disabled so no face is
+/// read as a plane or a cylinder. The twin is the same solid, so the round ends on the same ledge:
+/// the nose's tangent plane is read from the NURBS surface itself (its normal along the top line
+/// and its bend across it), not from a recognized cylinder.
+#[test]
+fn the_nurbs_nose_ends_on_the_same_ledge() {
+    let nose = scx_bodyq::nurbs_twin(&lip(10.0, 20.0, 10.0), &[])
+        .unwrap()
+        .body;
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    for r2 in [3.0, 10.0, 12.0, 20.0] {
+        let e = edge_at(&nose, [100.0, 10.0, 30.0]);
+        let out = round_with(settings, &nose, &[e], r2).unwrap_or_else(|e| panic!("r2 {r2}: {e}"));
+        assert_solid(
+            &out,
+            ledge(10.0, 20.0, 10.0, r2),
+            NURBS_REL,
+            &format!("nurbs r2 {r2}"),
+        );
+    }
+}
+
+/// Row PF6272, the controls' NURBS twins (the lab's `ledge_9_99_nurbs`, `f1_5_f2_30_nurbs`,
+/// `front_used_t15_h20_nurbs`, `none_f2_30_nurbs`): where the round ends on a strip of the
+/// lip's top or front, that strip is a plane's exact NURBS image and the plan has no cap on it,
+/// so the class is read over the whole face, which lies in the cap's plane to the resolution:
+/// no ledge, the cut by the strip as on the analytic lip. A lip rounded 9.99 keeps a 0.02 strip
+/// of its top. Sizes short of the end cap's width (r2 30 on the twin is row PF6166).
+#[test]
+fn the_nurbs_controls_end_on_the_lip_s_top_plane() {
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    for (t, h, r1, r2) in [
+        (10.0, 20.0, 9.99, 9.0),
+        (10.0, 20.0, 5.0, 20.0),
+        (15.0, 20.0, 10.0, 9.0),
+        (10.0, 20.0, 0.0, 20.0),
+    ] {
+        let nose = scx_bodyq::nurbs_twin(&lip(t, h, r1), &[]).unwrap().body;
+        let what = format!("nurbs t {t} h {h} r1 {r1} r2 {r2}");
+        let e = edge_at(&nose, [100.0, t, 0.5 * (h + 40.0)]);
+        let out = round_with(settings, &nose, &[e], r2).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_solid(&out, ledge(t, h, r1, r2), NURBS_REL, &what);
+    }
+}
+
+/// Row PF6340 (Brett's lab report on `cylinder_out_of_nowhere`, the lab's `f2_8_nurbs`; the
+/// design's `design_nurbs` at 9): the same NURBS nose and end round under both proof modes, at
+/// the sizes below the nose radius where main 34cefa5645 refused `blend_finish` (the round ended
+/// on the NURBS face itself, since the ledge class matched only a stored cylinder). Each builds
+/// the analytic nose's ledge, `V0 - 200 k r1^2 - 20 k r2^2`.
+#[test]
+fn the_nurbs_nose_ends_on_the_ledge_in_both_modes() {
+    let nose = scx_bodyq::nurbs_twin(&lip(10.0, 20.0, 10.0), &[])
+        .unwrap()
+        .body;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new()
+            .with_geometry_promotion_disabled(true)
+            .with_proofs(proofs);
+        for r2 in [8.0, 9.0] {
+            let e = edge_at(&nose, [100.0, 10.0, 30.0]);
+            let what = format!("nurbs {proofs:?} r2 {r2}");
+            let out =
+                round_with(settings, &nose, &[e], r2).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_solid(&out, ledge(10.0, 20.0, 10.0, r2), NURBS_REL, &what);
+        }
+    }
+    // the closed forms at 8 and 9 (the lab's f2_8 truth, t2 1220zzLT's design value)
+    assert!((ledge(10.0, 20.0, 10.0, 8.0) - 135_433.272_917_098).abs() < 1e-6);
+    assert!((ledge(10.0, 20.0, 10.0, 9.0) - 135_360.308_292_653).abs() < 1e-6);
+}
+
+/// The NURBS twin's relative volume tolerance: its faces are the exact rational images, and
+/// its volume integral converges to the same value within this.
+const NURBS_REL: f64 = 1e-9;

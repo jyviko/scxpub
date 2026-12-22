@@ -281,6 +281,40 @@ fn two_offsets_refuse_a_round_section() {
     }
 }
 
+/// A conic's signed offsets stand off both supports by more than a millionth of the larger, on
+/// either side of them and in either order (row `PF4358`).
+#[test]
+fn a_conics_offsets_stand_off_both_supports_on_either_side() {
+    let w = WEDGES[0].blend(Size::Constant(mm(1.0)));
+    let built = |o: [f64; 2]| {
+        Blend::new(
+            w.supports().clone(),
+            w.spine().clone(),
+            Size::Offsets(o.map(mm)),
+            Section::Conic(Rho::new(0.5).unwrap()),
+        )
+        .is_ok()
+    };
+    let edge = 1e-6_f64;
+    for (small, holds) in [
+        (0.0, false),
+        (5e-7, false),
+        (edge.next_down(), false),
+        (edge, false),
+        (edge.next_up(), true),
+        (0.5, true),
+    ] {
+        for s in [small, -small] {
+            for o in [[1.0, s], [s, 1.0]] {
+                assert_eq!(built(o), holds, "{o:?}");
+            }
+        }
+    }
+    for o in [[-1.0, -0.5], [f64::NAN, 1.0], [1.0, f64::INFINITY]] {
+        assert!(!built(o), "{o:?}");
+    }
+}
+
 /// A chord of signed offsets (row PF1864, the pin's #25564): across the acute wedge
 /// `cos a = 3/5` a point on a support or past it is still the point of the feet at the
 /// setbacks `d1 = (r2 + r1 cos a) / sin a` and `d2 = (r1 + r2 cos a) / sin a`, both positive,

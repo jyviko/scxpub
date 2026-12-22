@@ -6,14 +6,22 @@
 //! where it meets another wall's sheet, its boundary edge there stands where the wall's faces
 //! end, not on the line the two halfway planes meet in. Moving the edge onto that line, and
 //! meeting the edges beside it again, extends the sheet at an inside corner (an L bracket) and
-//! trims it where it runs past the other wall (a T junction).
+//! trims it where it runs past the other wall (a T junction). The same move ends a sheet on the
+//! plane of a face that closes its wall at a slant (a bevelled top, a cut end): an edge's target
+//! is a line, whatever the angle the walls meet at (#32890). Which edges lie along a wall's edge
+//! seen on the halfway plane is [`polygon_sides_along`]; which already lie on a line is
+//! [`polygon_sides_on_line`]; what a move did, or why it was not made, is [`Moved`]. An edge that drifts from the line past
+//! coincidence is moved only for a caller that says by how much ([`move_edge_onto_line_within`]).
 //!
 //! A sheet is a polygon of straight edges in one plane, as a list of 3-D corners in order.
 //!
 //! | pin (`surface::mid_joint`) | here |
 //! |---|---|
 //! | planes parallel within the kernel's half degree | parallel when the planes stay within coincidence over the [`Near`]'s reach |
-//! | edge and neighbours "parallel" within the same angle | each over its own edge's length, with the caller's coincidence |
+//! | edge and neighbours "parallel" within the same angle | each over its own edge's length, with the caller's coincidence; the edge moved also within a drift the caller allows, its corners then going no farther than the travel the caller allows ([`MoveLimits`]), where the pin has no such limit |
+//! | `sides_along`: a side parallel to the line within the half degree, both its ends within the slack | both ends within the slack, and the side's drift from the line over its own length too; named [`polygon_sides_along`] ([`sides_along`](crate::sides_along) reads a wall's curve) |
+//! | `EdgeMove::NotParallel` for the edge or one beside it | [`Moved::EdgeNotParallel`], [`Moved::NeighbourParallel`] |
+//! | `planes_angle`'s `parallel`: the angle effectively zero, not a kink inside the half degree that places no line | parallel over the reach, exactly when [`planes_meeting`] says so: a slight kink meets in a line here |
 //! | the line's point nearest the origin, from offsets `a.point . ua` | from the first plane's own point: the same line, with no loss at a far origin |
 //! | `Option` for every way of not meeting, `MAX_CORNERS` 100,000 | [`Meeting`] and [`Moved`] name each; no cap |
 //! | skew lines `Err(InvalidInput)` past the zone | [`OffPlane`](BodyqRefusal::OffPlane) past coincidence |
@@ -111,6 +119,69 @@ pub enum Moved {
         /// The neighbouring edge.
         edge: usize,
     },
+    /// Moving the edge would turn an edge round, folding the polygon over itself: one beside it
+    /// (its corner slid past that edge's far corner), or the edge itself (the edges beside it
+    /// cross before the line). Not moved. An edge that shrinks to nothing is no fold.
+    Folds {
+        /// The edge that would turn round.
+        edge: usize,
+    },
+    /// The edge, or one beside it, has no length (an earlier move closed it up), so where the
+    /// corner between them would slide is not known. Not moved.
+    Collapsed {
+        /// The edge with no length.
+        edge: usize,
+    },
+    /// Moved, the edge or one beside it would cross an edge that is not beside it (the line runs
+    /// through a notch in the outline). Not moved.
+    Crosses {
+        /// The edge that would be crossed.
+        edge: usize,
+    },
+    /// The move would leave a simple outline, but takes a corner farther (by more than
+    /// coincidence) than the caller's [`MoveLimits::travel`]. Not moved. Never the answer without such a limit.
+    TooFar,
+}
+
+/// What a caller allows a move onto a line, past an edge along the line within coincidence.
+/// Both are distances for this one move: a caller that reads "parallel" as an angle gives the
+/// edge's length times the angle's sine as its `drift`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoveLimits {
+    /// How far the edge may drift from the line's direction over its own length (transversely)
+    /// and still be moved. One within the coincidence is always along the line.
+    pub drift: Length,
+    /// How far either corner may slide along the edge beside it, however small the drift: a
+    /// neighbour at a shallow angle to the line carries a corner far for a short way across. It
+    /// counts against every move, one whose edge is exactly parallel to the line too, so it
+    /// must cover the extension or trim the caller means to make.
+    pub travel: Length,
+}
+
+/// A move onto a line under a caller's limits ([`move_edge_onto_line_within`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoveWithin {
+    /// The polygon moved, or why it was not.
+    pub moved: Moved,
+    /// How far the edge's first and second corner each slide to the line (moved, or not made
+    /// for where they would come to lie); none when a corner's place on the line was not found.
+    pub travel: Option<[Length; 2]>,
+    /// The corner (its index) that keeps the move from being made: the edge's corner that slides
+    /// along the edge named, or, where that is the moved edge itself or the travel is too far,
+    /// the one that slides farther (the first when they slide alike). None for a move made and
+    /// for an edge that does not run along the line, or that has no length, where no one corner
+    /// is at fault.
+    pub limiting: Option<usize>,
+}
+
+/// What [`polygon_sides_along`] looks for a polygon's sides along.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SideLine {
+    /// A segment between two points: a side lies along it when it lies on its line and within
+    /// its ends.
+    Segment([Point3; 2]),
+    /// A whole line: a side lies along it when it lies on it, anywhere.
+    Line(Line3),
 }
 
 /// The index after `i` among `n`, going round.
@@ -123,7 +194,257 @@ const fn before(i: usize, n: usize) -> usize {
     if i == 0 { n.saturating_sub(1) } else { i - 1 }
 }
 
-/// Where the line through `p` and `a` meets `target`, in their plane.
+/// The sides of `polygon` (each by its first corner's index, in order) that lie along `along`:
+/// both ends within `slack` of the line, the side's drift from the line's direction over its own
+/// length within `slack`, and for a [`SideLine::Segment`] both ends within the segment's, `slack`
+/// past them allowed. A side or a segment no longer than `slack` has no direction to compare and
+/// lies along nothing (a wall's edge square to the halfway plane is seen there as a point).
+///
+/// # Errors
+///
+/// Refused for fewer than three corners ([`Corners`](BodyqRefusal::Corners)), a corner, point,
+/// direction or slack that is not finite, a segment whose ends are too far apart to measure
+/// ([`NotFinite`](BodyqRefusal::NotFinite)), a negative slack
+/// ([`NotPositive`](BodyqRefusal::NotPositive)), or a line of no direction
+/// ([`NoDirection`](BodyqRefusal::NoDirection)).
+pub fn polygon_sides_along(
+    polygon: &[Point3],
+    along: &SideLine,
+    slack: Length,
+) -> Result<Vec<usize>, BodyqError> {
+    if polygon.len() < 3 {
+        return Err(BodyqError::Refused(BodyqRefusal::Corners));
+    }
+    for c in polygon {
+        finite_point(*c)?;
+    }
+    let slack = finite(slack.mm())?;
+    if slack < 0.0 {
+        return Err(BodyqError::Refused(BodyqRefusal::NotPositive));
+    }
+    // The line, and the stretch of it a side must lie within (none for a whole line).
+    let (origin, unit, extent) = match along {
+        SideLine::Segment([s0, s1]) => {
+            finite_point(*s0)?;
+            finite_point(*s1)?;
+            let d = *s1 - *s0;
+            let length = finite(d.length())?;
+            // One no longer than the slack is an edge seen (nearly) end on: a side near it could
+            // as well be a side across the wall from it.
+            if length <= slack {
+                return Ok(Vec::new());
+            }
+            (*s0, unit3(d)?, Some(length))
+        }
+        SideLine::Line(line) => (finite_point(line.point)?, unit3(line.direction)?, None),
+    };
+    // Read from the line's own point: a foot placed back among the coordinates is rounded there,
+    // and far from the origin that hides a gap wider than the slack.
+    let on = |p: Point3| {
+        let r = p - origin;
+        let t = r.dot(unit);
+        (r - unit * t).length() <= slack
+            && extent.is_none_or(|length| t >= -slack && t <= length + slack)
+    };
+    let ends = polygon.iter().zip(polygon.iter().cycle().skip(1));
+    Ok(ends
+        .enumerate()
+        .filter(|(_, (a, b))| {
+            let side = **b - **a;
+            side.length() > slack && side.cross(unit).length() <= slack && on(**a) && on(**b)
+        })
+        .map(|(k, _)| k)
+        .collect())
+}
+
+/// The sides of `polygon` (each by its first corner's index, in order) that already lie on
+/// `line`: [`polygon_sides_along`] the whole line within `coincidence`. Such a side needs no
+/// move, and keeps its corners as they are (a move would only round them again).
+///
+/// # Errors
+///
+/// As [`polygon_sides_along`].
+pub fn polygon_sides_on_line(
+    polygon: &[Point3],
+    line: &Line3,
+    coincidence: Length,
+) -> Result<Vec<usize>, BodyqError> {
+    polygon_sides_along(polygon, &SideLine::Line(*line), coincidence)
+}
+
+/// The first of the edges `changed` that crosses an edge of `polygon` (planar, `normal` its plane's
+/// unit normal) other than those beside it, and the edge it crosses. Only a proper crossing counts:
+/// each edge's ends lie more than `coin` either side of the other's line, so an edge touching
+/// another, or one of no length, crosses nothing. Refused where two corners are farther apart than a
+/// number can hold.
+// perf: every edge against the three a move changed, once per move (the pin's own scan). Each
+// corner is read once per changed edge, and an edge is measured only where its ends part.
+fn crossed(
+    polygon: &[Point3],
+    changed: [usize; 3],
+    normal: Vec3,
+    coin: f64,
+) -> Result<Option<(usize, usize)>, BodyqError> {
+    let n = polygon.len();
+    let corner = |i: usize| {
+        let p = polygon.get(i).copied();
+        p.ok_or(BodyqError::Refused(BodyqRefusal::Corners))
+    };
+    let part = |x: Ordering, y: Ordering| x != Ordering::Equal && y == x.reverse();
+    for c in changed {
+        let (a, b) = (corner(c)?, corner(next(c, n))?);
+        let Some(mine) = PlaneLine::through(a, b, normal, coin)? else {
+            continue;
+        };
+        let mut from = corner(0)?;
+        let mut from_side = mine.side(from)?;
+        for j in 0..n {
+            let to = corner(next(j, n))?;
+            let to_side = mine.side(to)?;
+            if part(from_side, to_side)
+                && j != c
+                && j != before(c, n)
+                && j != next(c, n)
+                && let Some(other) = PlaneLine::through(from, to, normal, coin)?
+                && part(other.side(a)?, other.side(b)?)
+            {
+                return Ok(Some((c, j)));
+            }
+            (from, from_side) = (to, to_side);
+        }
+    }
+    Ok(None)
+}
+
+/// A line in a polygon's plane, to ask which side of it a corner lies on: more than a coincidence
+/// to its left or right about the plane's normal, or on it.
+///
+/// A corner is measured from the line's own point, never from a common origin: there the corners of
+/// a small notch in a sheet 1e17 long round to one place. The distance is an `f64` with a bound on
+/// its rounding, and is asked again exactly where the bound does not settle it, so a side is right
+/// for the corners as stored, however large the sheet.
+struct PlaneLine {
+    at: Point3,
+    run: Run,
+    normal: Vec3,
+    coin: f64,
+    /// The normal times the run, the run taken to between 1/8 and 1/4: a corner's distance times
+    /// `size` is its offset's product with it.
+    across: Vec3,
+    /// The sizes of the terms of `across`, for the rounding.
+    terms: Vec3,
+    /// The coincidence, times `size`.
+    limit: f64,
+}
+
+/// How a line runs.
+#[derive(Clone, Copy)]
+enum Run {
+    To(Point3),
+    Along(Vec3),
+}
+
+impl PlaneLine {
+    /// The line through `a` and `b`: none where they are within `coin`.
+    fn through(a: Point3, b: Point3, normal: Vec3, coin: f64) -> Result<Option<Self>, BodyqError> {
+        let run = b - a;
+        if long(run)? <= coin {
+            return Ok(None);
+        }
+        Ok(Some(Self::new(a, Run::To(b), run, normal, coin)))
+    }
+
+    /// The line through `at` along `way`, a vector of any length above 0.
+    fn along(at: Point3, way: Vec3, normal: Vec3, coin: f64) -> Self {
+        Self::new(at, Run::Along(way), way, normal, coin)
+    }
+
+    fn new(at: Point3, run: Run, way: Vec3, normal: Vec3, coin: f64) -> Self {
+        let largest = way.max_dimension();
+        // A power of two: exact, and no product with a difference that is a number overflows.
+        let binade = f64::from_bits(largest.to_bits() & f64::INFINITY.to_bits());
+        let binade = binade.max(f64::MIN_POSITIVE);
+        let way = way * (0.125 / binade);
+        let n = normal;
+        let terms = Vec3::new(
+            (n.y * way.z).abs() + (n.z * way.y).abs(),
+            (n.z * way.x).abs() + (n.x * way.z).abs(),
+            (n.x * way.y).abs() + (n.y * way.x).abs(),
+        );
+        // What two products too small to hold lose, once multiplied by the rounding below.
+        let least = Vec3::new(1.0, 1.0, 1.0) * f64::MIN_POSITIVE;
+        Self {
+            at,
+            run,
+            normal,
+            coin,
+            across: normal.cross(way),
+            terms: terms + least,
+            limit: coin * way.length() * normal.length(),
+        }
+    }
+
+    /// The side `p` lies on: `Greater` to the left, `Equal` within the coincidence.
+    fn side(&self, p: Point3) -> Result<Ordering, BodyqError> {
+        // Seven roundings of half an epsilon at most lead to a term of `off`, three to the limit;
+        // eight whole ones cover the rounding of the bound itself too.
+        const ROUNDING: f64 = 8.0 * f64::EPSILON;
+        let r = p - self.at;
+        if !r.is_finite() {
+            return Err(BodyqError::Refused(BodyqRefusal::NotFinite));
+        }
+        let off = r.dot(self.across);
+        // The last part is for three products too small to hold.
+        let slack = r.map(f64::abs).dot(self.terms) * ROUNDING + f64::MIN_POSITIVE;
+        if off.abs() - slack > self.limit * (1.0 + ROUNDING) {
+            return Ok(off.total_cmp(&0.0));
+        }
+        if off.abs() + slack < self.limit * (1.0 - ROUNDING) {
+            return Ok(Ordering::Equal);
+        }
+        Ok(self.exact_side(p))
+    }
+
+    /// [`Self::side`] in exact arithmetic: `(n . (d x r))^2` against `coin^2 |d|^2 |n|^2`.
+    // perf: reached only within rounding of the coincidence.
+    #[cold]
+    fn exact_side(&self, p: Point3) -> Ordering {
+        let from = |q: Point3| {
+            let (q, o) = (q.to_array(), self.at.to_array());
+            [0, 1, 2].map(|i: usize| match (q.get(i), o.get(i)) {
+                (Some(q), Some(o)) => Expansion::difference(*q, *o),
+                _ => Expansion::default(),
+            })
+        };
+        let d = match self.run {
+            Run::To(b) => from(b),
+            Run::Along(way) => way.to_array().map(Expansion::of),
+        };
+        let r = from(p);
+        let n = self.normal.to_array().map(Expansion::of);
+        let ([dx, dy, dz], [rx, ry, rz], [nx, ny, nz]) = (&d, &r, &n);
+        let turn =
+            |a: &Expansion, b: &Expansion, c: &Expansion, e: &Expansion| a.mul(b).sub(&c.mul(e));
+        let off = turn(dy, rz, dz, ry)
+            .mul(nx)
+            .add(&turn(dz, rx, dx, rz).mul(ny))
+            .add(&turn(dx, ry, dy, rx).mul(nz));
+        let square = |v: &[Expansion; 3]| {
+            v.iter()
+                .fold(Expansion::default(), |sum, x| sum.add(&x.mul(x)))
+        };
+        let coin = Expansion::of(self.coin);
+        let limit = coin.mul(&coin).mul(&square(&d)).mul(&square(&n));
+        if off.mul(&off).sub(&limit).sign() > 0 {
+            off.sign().cmp(&0)
+        } else {
+            Ordering::Equal
+        }
+    }
+}
+
+/// Where the line through `p` and `a` meets `target`, in their plane. Refused where that place
+/// is past what a coordinate can hold: a comparison with it would say nothing.
 fn cross(
     (p, a): (Point3, Point3),
     target: (Point3, Vec3),
@@ -131,46 +452,121 @@ fn cross(
     edge: usize,
 ) -> Result<Result<Point3, Moved>, BodyqError> {
     let d = unit3(a - p)?;
-    let len = p.distance(a);
+    let len = long(a - p)?;
     let (q, e) = target;
-    let n = d.cross(e);
-    let n2 = n.length_squared();
-    if n.length() * len <= coin || n2 == 0.0 {
+    // The sine between them and the plane's normal, taken to scale: a square of the sine is lost
+    // where a very long edge still drifts far from the line.
+    let Some((sine, normal)) = d.cross(e).length_and_unit() else {
+        return Ok(Err(Moved::NeighbourParallel { edge }));
+    };
+    if sine * len <= coin {
         return Ok(Err(Moved::NeighbourParallel { edge }));
     }
-    let r = q - p;
-    let (t, s) = (r.cross(e).dot(n) / n2, r.cross(d).dot(n) / n2);
-    let (on_first, on_second) = (p + d * t, q + e * s);
+    // From the corner that slides, not from the far one: a short slide on a long edge keeps its digits.
+    let r = q - a;
+    let normal = normal.as_vec();
+    let (t, s) = (r.cross(e).dot(normal) / sine, r.cross(d).dot(normal) / sine);
+    let (on_first, on_second) = (a + d * t, q + e * s);
+    finite_point(on_first)?;
+    finite_point(on_second)?;
     // Lines meant to cross in a plane do; skew ones are not this polygon's plane.
-    if (on_first - on_second).length() > coin {
+    if long(on_first - on_second)? > coin {
         return Err(BodyqError::Refused(BodyqRefusal::OffPlane));
     }
     Ok(Ok(on_first))
 }
 
+/// How long `v` is, refused past what a number can hold. Its squares are taken to scale, so a
+/// length that can be held is not lost to them, however long or short.
+fn long(v: Vec3) -> Result<f64, BodyqError> {
+    if v.to_array() == [0.0; 3] {
+        return Ok(0.0);
+    }
+    match v.length_and_unit() {
+        Some((length, _)) => finite(length),
+        None => Err(BodyqError::Refused(BodyqRefusal::NotFinite)),
+    }
+}
+
 /// Moves edge `edge` of `polygon` (from corner `edge` to the corner after it) onto `line`, and
 /// meets the edges beside it again there. `coincidence` is the distance within which two
 /// places are one: it decides which edges are parallel (over their own length) and how far
-/// the line may stand off the polygon's plane.
+/// the line may stand off the polygon's plane, and past it an edge turns round, has a length or
+/// crosses another. A move that would leave no simple outline is not made ([`Moved`] says why).
+/// An edge already on the line is moved too, its corners met again there
+/// ([`polygon_sides_on_line`] says whether it needs to be).
 ///
 /// # Errors
 ///
 /// Refused for fewer than three corners or an edge past them
-/// ([`Corners`](BodyqRefusal::Corners)), a corner or line that is not finite, two corners at
-/// one place where an edge's direction is needed, or a line not in the polygon's plane
-/// ([`OffPlane`](BodyqRefusal::OffPlane): it does not meet a neighbouring edge within
-/// coincidence).
+/// ([`Corners`](BodyqRefusal::Corners)), a corner, line or coincidence that is not finite, a
+/// corner that would come to lie, or slide, farther than a number can hold
+/// ([`NotFinite`](BodyqRefusal::NotFinite)), a negative coincidence
+/// ([`NotPositive`](BodyqRefusal::NotPositive)), a line of no direction, or a line not in the
+/// polygon's plane ([`OffPlane`](BodyqRefusal::OffPlane): it does not meet a neighbouring edge
+/// within coincidence), or a corner whose place, as rounded, is off the line or the edge beside it
+/// by more than the coincidence ([`Unplaced`](BodyqRefusal::Unplaced): the coordinates are too large
+/// for it).
 pub fn move_edge_onto_line(
     polygon: &[Point3],
     edge: usize,
     line: &Line3,
     coincidence: Length,
 ) -> Result<Moved, BodyqError> {
+    move_edge(polygon, edge, line, coincidence, None).map(|m| m.moved)
+}
+
+/// [`move_edge_onto_line`] for an edge the caller lets drift from the line, and no farther than
+/// the caller lets its corners go: how far each corner slides, and which one keeps a move from
+/// being made. The coincidence still decides everything else, the plane the line lies in and
+/// whether an edge beside it reaches the line among them. A move that fails for more than one
+/// reason is said to fold or to cross before it is said to go too far.
+///
+/// # Errors
+///
+/// As [`move_edge_onto_line`], and for a limit that is not finite
+/// ([`NotFinite`](BodyqRefusal::NotFinite)) or is negative
+/// ([`NotPositive`](BodyqRefusal::NotPositive)).
+pub fn move_edge_onto_line_within(
+    polygon: &[Point3],
+    edge: usize,
+    line: &Line3,
+    coincidence: Length,
+    limits: &MoveLimits,
+) -> Result<MoveWithin, BodyqError> {
+    for limit in [limits.drift, limits.travel] {
+        if finite(limit.mm())? < 0.0 {
+            return Err(BodyqError::Refused(BodyqRefusal::NotPositive));
+        }
+    }
+    move_edge(polygon, edge, line, coincidence, Some(limits))
+}
+
+/// The one move of [`move_edge_onto_line`] (no `limits`: the edge along the line within
+/// coincidence, its corners going as far as the line is) and [`move_edge_onto_line_within`].
+fn move_edge(
+    polygon: &[Point3],
+    edge: usize,
+    line: &Line3,
+    coincidence: Length,
+    limits: Option<&MoveLimits>,
+) -> Result<MoveWithin, BodyqError> {
+    // Not made before both corners' places on the line are known.
+    let not_made = |moved: Moved, limiting: Option<usize>| {
+        Ok(MoveWithin {
+            moved,
+            travel: None,
+            limiting,
+        })
+    };
     let n = polygon.len();
     if n < 3 || edge >= n {
         return Err(BodyqError::Refused(BodyqRefusal::Corners));
     }
     let coin = finite(coincidence.mm())?;
+    if coin < 0.0 {
+        return Err(BodyqError::Refused(BodyqRefusal::NotPositive));
+    }
     for c in polygon {
         finite_point(*c)?;
     }
@@ -184,35 +580,92 @@ pub fn move_edge_onto_line(
     };
     let (k, k1) = (edge, next(edge, n));
     let (a, b) = (corner(k)?, corner(k1)?);
-    if unit3(b - a)?.cross(along).length() * a.distance(b) > coin {
-        return Ok(Moved::EdgeNotParallel);
+    let length = long(b - a)?;
+    if length <= coin {
+        return not_made(Moved::Collapsed { edge: k }, None);
+    }
+    let drift = limits.map_or(coin, |l| l.drift.mm().max(coin));
+    if finite(long(unit3(b - a)?.cross(along))? * length)? > drift {
+        return not_made(Moved::EdgeNotParallel, None);
     }
     let (kp, kq) = (before(k, n), next(k1, n));
     let (p, q) = (corner(kp)?, corner(kq)?);
+    for (from, to, edge, slides) in [(p, a, kp, k), (b, q, k1, k1)] {
+        if long(to - from)? <= coin {
+            return not_made(Moved::Collapsed { edge }, Some(slides));
+        }
+    }
     let target = (line.point, along);
     let new_a = match cross((p, a), target, coin, kp)? {
         Ok(x) => x,
-        Err(m) => return Ok(m),
+        Err(m) => return not_made(m, Some(k)),
     };
     let new_b = match cross((q, b), target, coin, k1)? {
         Ok(x) => x,
-        Err(m) => return Ok(m),
+        Err(m) => return not_made(m, Some(k1)),
     };
-    Ok(Moved::Polygon(
-        polygon
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                if i == k {
-                    new_a
-                } else if i == k1 {
-                    new_b
-                } else {
-                    *c
-                }
-            })
-            .collect(),
-    ))
+    // Each on its own: the larger of the two would pass over one that is not a number.
+    let (slid_a, slid_b) = (long(new_a - a)?, long(new_b - b)?);
+    let farther = if slid_b > slid_a { k1 } else { k };
+    // The answer once both places are known; `on` is the changed edge at fault.
+    let answer = |moved: Moved, on: Option<usize>| {
+        Ok(MoveWithin {
+            moved,
+            travel: Some([slid_a, slid_b].map(Length::from_mm)),
+            limiting: on.map(|on| match on {
+                on if on == kp => k,
+                on if on == k1 => k1,
+                _ => farther,
+            }),
+        })
+    };
+    // A corner slid back past the far corner of its edge turns that edge round, and one slid
+    // past the other moved corner turns the moved edge round; one slid onto it (an edge that
+    // shrinks to nothing) does not.
+    let before_a = unit3(a - p)?;
+    for (kept, way, edge) in [
+        (new_a - p, before_a, kp),
+        (q - new_b, unit3(q - b)?, k1),
+        (new_b - new_a, unit3(b - a)?, k),
+    ] {
+        if finite(kept.dot(way))? < -coin {
+            return answer(Moved::Folds { edge }, Some(edge));
+        }
+    }
+    let moved: Vec<Point3> = polygon
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            if i == k {
+                new_a
+            } else if i == k1 {
+                new_b
+            } else {
+                *c
+            }
+        })
+        .collect();
+    // The polygon's plane holds the line and the edge before the moved one, which cross.
+    let normal = unit3(before_a.cross(along))?;
+    // On a sheet so large that its coordinates step by more than the coincidence, a corner may round
+    // off its lines: which edges the moved ones cross would then say nothing of the move asked for.
+    let target = PlaneLine::along(line.point, line.direction, normal, coin);
+    for (new, old, far) in [(new_a, a, p), (new_b, b, q)] {
+        let beside = PlaneLine::through(far, old, normal, coin)?;
+        for its in [Some(&target), beside.as_ref()].into_iter().flatten() {
+            if its.side(new)? != Ordering::Equal {
+                return Err(BodyqError::Refused(BodyqRefusal::Unplaced));
+            }
+        }
+    }
+    if let Some((on, edge)) = crossed(&moved, [kp, k, k1], normal, coin)? {
+        return answer(Moved::Crosses { edge }, Some(on));
+    }
+    // Two distances within coincidence are one: a travel given as the distance moved is enough.
+    if limits.is_some_and(|l| slid_a.max(slid_b) > l.travel.mm() + coin) {
+        return answer(Moved::TooFar, Some(k));
+    }
+    answer(Moved::Polygon(moved), None)
 }
 
 /// The angle between two planes ([`planes_angle`]).
@@ -226,6 +679,10 @@ pub struct PlanesAngle {
     /// planes is square, parallel ones too: give the reach of the sheets compared (their size)
     /// before reading this as a unique orientation.
     pub square: bool,
+    /// Whether they are parallel over the reach ([`Meeting::Parallel`]): the sine of the angle
+    /// between their normals, held over the reach, within coincidence. A slight kink that shows
+    /// over the reach is not.
+    pub parallel: bool,
 }
 
 /// The angle between planes `a` and `b`, from 0 (parallel) to a right angle, and whether they
@@ -246,6 +703,7 @@ pub fn planes_angle(
     Ok(PlanesAngle {
         angle: fmath::atan2(sine, cosine),
         square: near.within(cosine * near.reach().mm()),
+        parallel: near.one_line(ua, ub),
     })
 }
 

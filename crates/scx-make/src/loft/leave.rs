@@ -34,6 +34,10 @@
 //! one and meets the same conditions); with every leave the default the loft never takes this
 //! path, so it is today's bit for bit. A conditioned skin whose normal is not proved to vanish
 //! nowhere ([`NurbsSurface::certify_regular`]) is refused ([`LoftRefusal::LeaveFolds`]).
+//!
+//! A corner's turned derivative is `1 / sin(θ/2)` long in the section's plane, `θ` the corner's
+//! angle, and the pin's skin follows it as far out as it goes. So does the loft, unless it is asked
+//! to limit its walls' swell ([`Swell::Limited`]; [`near`] draws them back).
 
 use scx_num::budget::Stop;
 use scx_num::fmath;
@@ -45,6 +49,8 @@ use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis, Regularity};
 use scx_surface::partials_flat;
+
+mod near;
 
 use super::build::LoftEnd;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
@@ -119,6 +125,39 @@ impl Leave {
     }
 }
 
+/// How far a loft's [`Leave`]s may swell its walls between the sections. At the end sections
+/// themselves the walls leave with the same directions and speeds either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Swell {
+    /// As far as the leaving derivatives carry a cubic (the pin's loft): beside a corner that
+    /// closes to a cusp, without bound.
+    #[default]
+    AsAsked,
+    /// Kept near the free loft (the pin has no such rule). Every point of the walls is proved to
+    /// lie within one distance of the free loft's point at the same parameters: a third of the
+    /// longest way a control point of the free loft goes from the first section to the last,
+    /// times the larger strength (at least 1). A loft the proof already finds that near is the
+    /// [`AsAsked`](Self::AsAsked) one, bit for bit. Any other is drawn back towards the free
+    /// loft, by one amount for the whole wall: one very narrow corner flattens the ordinary
+    /// corners beside it too, soon after the section they leave. It bounds the distance from the
+    /// free loft, not how far the walls reach from the sections, and does not say that they clear
+    /// each other. The proof is a bound from
+    /// above, so a loft a little nearer than the distance may be drawn back as well. The points
+    /// of every section are kept ([module](self)).
+    Limited,
+}
+
+/// What [`Swell::Limited`] did to a loft.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LimitedSwell {
+    /// The distance (mm) every point of the walls is proved to be within of the free loft's
+    /// point at the same parameters.
+    pub within: f64,
+    /// Whether the walls were drawn back to keep to it; not, the loft is the
+    /// [`Swell::AsAsked`] one.
+    pub drawn_back: bool,
+}
+
 /// The leaves `ends` ask for, when any is not the default (a free end then leaves as the
 /// default); `None` when the skin is not conditioned. Each leave is checked.
 ///
@@ -162,21 +201,23 @@ pub(super) fn plain_only(ends: [LoftEnd; 2]) -> Result<(), LoftError> {
 }
 
 /// The skin through `wires` at `v` that leaves the first and reaches the last as `leaves` say,
-/// measured against `today`, the skin through them at `v` with no end condition; proved
-/// regular.
+/// measured against `free`, the skin through them at `v` with no end condition, and kept as near
+/// it as `swell` says; proved regular. With the limit it was held to, where `swell` sets one.
 ///
 /// # Errors
 ///
 /// [`LoftRefusal::LeaveOffPlane`], [`LoftRefusal::LeaveTurnedFlat`] for an angle the section
 /// cannot take, [`LoftRefusal::LeaveAlongSide`] for one that turns a corner along a side,
-/// [`LoftRefusal::LeaveFolds`] for a skin not proved regular; those of the skin.
+/// [`LoftRefusal::LeaveFolds`] for a skin not proved regular (or not proved near); those of
+/// the skin.
 pub(super) fn left(
     wires: &CompatibleCurves<3>,
     v: &[f64],
-    today: &NurbsSurface<3>,
+    free: &Skinned<3>,
     leaves: [Leave; 2],
+    swell: Swell,
     stop: &Stop,
-) -> Result<Skinned<3>, LoftError> {
+) -> Result<(Skinned<3>, Option<LimitedSwell>), LoftError> {
     let defect = || LoftError::Defect(LoftDefect::Matching);
     let count = wires.count();
     let last = count
@@ -187,7 +228,7 @@ pub(super) fn left(
     let [start, end] = [(End::Start, 0, leaves[0]), (End::End, last, leaves[1])].map(
         |(which, row, leave)| -> Result<Edge<3>, LoftError> {
             let section = wires.curve(row).ok_or_else(defect)?;
-            let field = across(today, which).ok_or_else(defect)?;
+            let field = across(&free.surface, which).ok_or_else(defect)?;
             if field.len() != section.knot_vector().point_count() {
                 return Err(defect());
             }
@@ -211,12 +252,20 @@ pub(super) fn left(
         },
     );
     let (start, end) = (start?, end?);
-    let made = skin(wires, v, DEGREE, &Skin::Open { start, end })?;
-    if made.surface.certify_regular(stop)? == Regularity::Regular {
-        return Ok(made);
-    }
     let [first, last] = leaves.map(|l| !l.is_default());
-    Err(LoftError::Refused(LoftRefusal::LeaveFolds { first, last }))
+    let folds = LoftError::Refused(LoftRefusal::LeaveFolds { first, last });
+    let mut made = skin(wires, v, DEGREE, &Skin::Open { start, end })?;
+    let mut limited = None;
+    if swell == Swell::Limited {
+        let (near, limit) = near::near_free(made, free, leaves, stop)
+            .map_err(LoftError::Stopped)?
+            .ok_or(folds)?;
+        (made, limited) = (near, Some(limit));
+    }
+    if made.surface.certify_regular(stop)? == Regularity::Regular {
+        return Ok((made, limited));
+    }
+    Err(folds)
 }
 
 /// A homogeneous derivative across a section at one control point: `(w P)'` and `w'` (0 on a
@@ -602,13 +651,13 @@ mod tests {
     const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
 
     /// The skin through `curves` at `v` with no end condition, of degree `count − 1` up to 3.
-    fn free(wires: &CompatibleCurves<3>, v: &[f64]) -> NurbsSurface<3> {
+    fn free(wires: &CompatibleCurves<3>, v: &[f64]) -> Skinned<3> {
         let degree = (wires.count() - 1).min(DEGREE);
         let open = Skin::Open {
             start: Edge::Point,
             end: Edge::Point,
         };
-        skin(wires, v, degree, &open).unwrap().surface
+        skin(wires, v, degree, &open).unwrap()
     }
 
     /// `S_v` at `(u, v)`, from the spans `side` picks.
@@ -676,8 +725,9 @@ mod tests {
             angle: -20f64.to_radians(),
             strength: 1.2,
         };
-        let s = left(&wires, &v, &today, [l; 2], &Stop::new())
+        let s = left(&wires, &v, &today, [l; 2], Swell::AsAsked, &Stop::new())
             .unwrap()
+            .0
             .surface;
         let crease = |at: f64| {
             let n = |side| {
@@ -716,16 +766,24 @@ mod tests {
                 .map(|&(z, _)| z / all[count - 1].0)
                 .collect();
             let today = free(&wires, &v);
-            let s = left(&wires, &v, &today, [Leave::default(); 2], &Stop::new())
-                .unwrap()
-                .surface;
+            let s = left(
+                &wires,
+                &v,
+                &today,
+                [Leave::default(); 2],
+                Swell::AsAsked,
+                &Stop::new(),
+            )
+            .unwrap()
+            .0
+            .surface;
             assert_eq!(s.degree(ParamAxis::V), 3);
             for i in 0..=10 {
                 for j in 0..=10 {
                     let uv = [f64::from(i) / 10.0, f64::from(j) / 10.0];
                     let side = [Approach::Above; 2];
                     let p = Vec3::from_array(s.point(uv, side).unwrap());
-                    let q = Vec3::from_array(today.point(uv, side).unwrap());
+                    let q = Vec3::from_array(today.surface.point(uv, side).unwrap());
                     assert!((p - q).length() < 1e-9, "{count} sections at {uv:?}");
                 }
             }
@@ -750,15 +808,16 @@ mod tests {
             },
             Leave::default(),
         ];
-        let s = left(&wires, &v, &today, leaves, &Stop::new())
+        let s = left(&wires, &v, &today, leaves, Swell::AsAsked, &Stop::new())
             .unwrap()
+            .0
             .surface;
         let tilt = |d: Vec3, out: Vec3| fmath::atan2(d.dot(out), d.dot(UP));
         let (east, north) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
         let above = [Approach::Above; 2];
         let (now, was) = (
             across(&s, 0.125, 0.0, above),
-            across(&today, 0.125, 0.0, above),
+            across(&today.surface, 0.125, 0.0, above),
         );
         assert!(
             (tilt(now, east) - tilt(was, east) - turn).abs() < 1e-9,
@@ -767,7 +826,7 @@ mod tests {
         let below = [Approach::Below, Approach::Above];
         let (l, r) = (across(&s, 0.25, 0.0, below), across(&s, 0.25, 0.0, above));
         assert!((l - r).length() < 1e-9 * l.length(), "{l:?} {r:?}");
-        let was = across(&today, 0.25, 0.0, below);
+        let was = across(&today.surface, 0.25, 0.0, below);
         for out in [east, north] {
             assert!(
                 (tilt(l, out) - tilt(was, out) - turn).abs() < 1e-9,
@@ -794,12 +853,13 @@ mod tests {
                 strength: 1.5,
             },
         ];
-        let s = left(&wires, &v, &today, leaves, &Stop::new())
+        let s = left(&wires, &v, &today, leaves, Swell::AsAsked, &Stop::new())
             .unwrap()
+            .0
             .surface;
         let side = [Approach::Above, Approach::Below];
         let into = |surface: &NurbsSurface<3>| -across(surface, 0.125, 1.0, side);
-        let (now, was) = (into(&s), into(&today));
+        let (now, was) = (into(&s), into(&today.surface));
         let (down, east) = (-UP, Vec3::new(1.0, 0.0, 0.0));
         let tilt = |d: Vec3| fmath::atan2(d.dot(east), d.dot(down));
         assert!(

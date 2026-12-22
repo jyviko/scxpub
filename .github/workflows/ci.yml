@@ -354,13 +354,15 @@ jobs:
           SCX_FORM_TWIN_SHARD: ${{ matrix.shard }}
         run: cargo nextest run -p scx-difftest --no-capture -E 'test(=${{ matrix.pass }})'
 
-  # Fast mode's dual-mode gate (row PF2484, research 99): the corpus progress tests, rig's
-  # included, with their operations under `Proofs::Defer` (`SCX_DIFFTEST_PROOFS=defer`,
-  # tests/diff/proofs.rs) against the count files blessed under Prove. A pass means the same
-  # outcomes, topology, verdicts and refusals, each value within its closed form's tolerance;
-  # any difference is a named row. Apart from the main gate: it runs on main, to show drift,
-  # and on fast-mode branches (`fast-mode` in the name), which it gates. It mounts `difftest`'s
-  # build disk and never writes it; its wall time is about the rig job's.
+  # The Sample run, in the job `fast` below (rows PF2484 and PF6399): the corpus progress tests,
+  # rig's included, with their operations under `Proofs::Sample`, SolidCraft's default call
+  # (`SCX_DIFFTEST_PROOFS=sample`, tests/diff/proofs.rs), against the count files with the lines of
+  # `*_sample.txt` over them. A call that Prove builds and Sample does not is a named gap with its
+  # row (`SAMPLE_KNOWN`); the job fails when another call is lost and when a named one is mended.
+  # What it is held to as a whole is `*_sample_approved.txt`, which `difftest` checks on every full
+  # run. It runs on main, on every merge gate and on branches with `fast-mode` in the name: ask for
+  # one before landing a change to a count file, a Sample file or how they are compared. It mounts
+  # `difftest`'s build disk and never writes it; it ends before `tests` does.
   # The case lab (PF5698, crates/scx-lab, its own workspace): clippy and its tests, the gate
   # points among them. It runs on main, on every merge gate, and on any branch or pull request whose
   # changed paths reach it, as `gate`'s lane step decides (ci_lane.py); a branch that touches only
@@ -492,7 +494,7 @@ jobs:
 
   fast:
     needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.light != 'true' && (github.ref == 'refs/heads/main' || contains(github.ref, 'fast-mode')) }}
+    if: ${{ !cancelled() && needs.gate.outputs.light != 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci/gate-') || contains(github.ref, 'fast-mode')) }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -515,19 +517,19 @@ jobs:
       - name: Mark what changed since the disk's tree
         if: vars.CI_RUNNER == ''
         run: cargo xtask warm-target prepare --target target
-      - name: Run the progress tests under Proofs::Defer
+      - name: Run the progress tests under Proofs::Sample
         env:
-          SCX_DIFFTEST_PROOFS: defer
+          SCX_DIFFTEST_PROOFS: sample
         run: cargo nextest run -p scx-difftest -E 'test(/_progress$/)'
 
-  # The Sample census of the fillet corpora (row PF4740): the three fillet progress tests with
-  # their operations under `Proofs::Sample` (SolidCraft's default call), blessing the count files
-  # so every case's Sample landing is written, then the difference from the count files blessed
-  # under Prove, printed to the log and the step summary (each line keeps the pin's landing,
-  # `pin=`). Opt-in: it runs only on branches with `sample-census` in the name, so the default
-  # run's time is unchanged. It never blocks the run (`continue-on-error`); it fails, and so its
-  # log reaches the branch record, when any case lands otherwise under Sample. It mounts
-  # `difftest`'s build disk and never writes it.
+  # The Sample census (rows PF4740 and PF6399): the tests of `fast` blessing the `*_sample.txt`
+  # files, then what changed in them, printed to the log and the step summary with both sides'
+  # volumes above it: what to read, and to commit, when a change moves a Sample landing. The
+  # `*_sample_approved.txt` files are written after them, so the difference also shows the calls
+  # that moved under both modes. Opt-in:
+  # only on branches with `sample-census` in the name. It never blocks the run
+  # (`continue-on-error`); it fails when a file changed. It mounts `difftest`'s build disk and
+  # never writes it.
   sample-census:
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.light != 'true' && contains(github.ref, 'sample-census') }}
@@ -554,22 +556,24 @@ jobs:
       - name: Mark what changed since the disk's tree
         if: vars.CI_RUNNER == ''
         run: cargo xtask warm-target prepare --target target
-      - name: Land the fillet corpora under Proofs::Sample
-        continue-on-error: true # the bless run still fails on a case off its truth; the census below reads the files
+      - name: Bless the Sample files
+        continue-on-error: true # the bless run still fails on a lost build; the census below reads the files
         env:
           SCX_DIFFTEST_PROOFS: sample
           SCX_BLESS_FILLETS: "1"
-        run: cargo nextest run -p scx-difftest --no-fail-fast -E 'test(=t_fillets::fillets_corpus_progress) | test(=t_fillets::pin_tests_fillets_progress) | test(=t_fillets::bt_fillets_progress)'
-      - name: The census, Sample against the count files blessed under Prove
+          SCX_BLESS_BOOLEANS: "1"
+          SCX_BLESS_BLEND_REPLAY: "1"
+          SCX_BLESS_RIG: "1"
+        run: cargo nextest run -p scx-difftest --no-fail-fast --success-output final -E 'test(/_progress$/)'
+      - name: Write what the Sample run is then held to
+        env:
+          SCX_APPROVE_SAMPLE: "1"
+        run: cargo nextest run -p scx-difftest --success-output final -E 'test(=proofs::the_sample_expectations_are_the_approved_ones)'
+      - name: The census, what the Sample files change to
         run: |
-          files=$(ls crates/scx-difftest/tests/diff/fillets*_count.txt)
-          git diff --no-color --unified=0 -- $files | grep -E '^[-+][^-+]' > census.diff || true
-          for f in $files; do
-            n=$(git diff --numstat -- "$f" | awk '{print $1}')
-            echo "census: $(basename "$f") $(wc -l < "$f") cases, ${n:-0} land otherwise under Sample"
-          done | tee census.txt
-          { echo '### Sample census (PF4740)'; echo '```'; cat census.txt; echo; cat census.diff; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          echo "census: - is the Prove count line, + the Sample one"
+          git diff --no-color --unified=0 -- 'crates/scx-difftest/tests/diff/*_sample.txt' 'crates/scx-difftest/tests/diff/*_sample_approved.txt' > census.diff
+          { echo '### Sample census (PF6399)'; echo '```'; head -c 900000 census.diff; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "census: - is the committed Sample line, + this run's"
           cat census.diff
           test ! -s census.diff
 

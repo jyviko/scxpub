@@ -56,6 +56,7 @@ mod carry;
 mod corner;
 mod error;
 mod foot;
+mod joint_run;
 mod joints;
 mod onward;
 mod room;
@@ -71,10 +72,11 @@ pub use beads::{
 };
 pub use corner::{CornerWhy, OutsideCorner};
 pub use error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported, JointFailure};
+pub use joint_run::{Beside, JointRun, RunPart};
 pub use joints::{
     CutShort, FaceJoint, FoundJoint, JointError, JointRead, JointStretches, MeetRead,
-    between_angle, gap_probe, inside_corners, joints_between, joints_found_between, meet_angle,
-    meet_read, pair_angle, stretches,
+    between_angle, inside_corners, joints_between, joints_found_between, meet_angle, meet_read,
+    pair_angle, stretches,
 };
 pub use run::{BeadEnd, BeadRun, BeadSpan};
 pub use section::{Crown, Legs, Section};

@@ -83,7 +83,7 @@ use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
     Cap, Cells, Flat, Grid, Points, cap_face, finish_solid, met_columns, snapped_met,
 };
-use super::leave::{self, Leave};
+use super::leave::{self, Leave, LimitedSwell, Swell};
 use super::nurbs;
 use super::rails::Crossing;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
@@ -188,6 +188,9 @@ impl LoftEnd {
 pub struct Loft {
     /// How it leaves the first section and the last.
     pub ends: [LoftEnd; 2],
+    /// Whether its walls may swell as far as its leaves carry them (the default) or are kept
+    /// near the free loft ([`Loft::with_limited_swell`]).
+    pub swell: Swell,
     /// The points its walls must join ([`Loft::with_connectors`]).
     pub connectors: Vec<Vec<SectionPoint>>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
@@ -200,6 +203,7 @@ impl Loft {
     pub const fn new() -> Self {
         Self {
             ends: [LoftEnd::Free, LoftEnd::Free],
+            swell: Swell::AsAsked,
             connectors: Vec::new(),
             corners: Vec::new(),
         }
@@ -210,6 +214,19 @@ impl Loft {
     pub fn with_ends(self, start: LoftEnd, end: LoftEnd) -> Self {
         Self {
             ends: [start, end],
+            ..self
+        }
+    }
+
+    /// With the walls' swell limited ([`Swell::Limited`]): for a loft whose [`Leave`]s throw a
+    /// narrow corner of a section far out. A loft with no active leave (no [`Leave`], or only
+    /// ones that ask what a free loft does, angle 0 and strength 1) has nothing to limit and is
+    /// the same with it or without. What the limit was and whether it changed the walls is in
+    /// the result ([`LoftCertificate::limited`]).
+    #[must_use]
+    pub fn with_limited_swell(self) -> Self {
+        Self {
+            swell: Swell::Limited,
             ..self
         }
     }
@@ -318,6 +335,9 @@ pub struct LoftCertificate {
     /// meets the section (a guided loft's; none for a plain one): the move the loft made to
     /// the rail's crossing, within the loft's tolerance, reported as a repair is.
     pub held: Vec<RailHeld>,
+    /// The limit its walls' swell was held to; only for a loft that asked for one and has an
+    /// active leave ([`Loft::with_limited_swell`]).
+    pub limited: Option<LimitedSwell>,
 }
 
 /// A rail held through a section's point: where it met the section farther than the
@@ -455,8 +475,7 @@ fn uncapped_within(
     let mut plan = Plan::build(sections, how.ends, to, *cx.doc, budget, cx.stop)?;
     plan.owe(cx);
     if let Some(leaves) = leave::leaves_of(plan.ends)? {
-        cx.stop.check()?;
-        plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves, cx.stop)?;
+        plan.turn(leaves, how.swell, cx.stop)?;
     }
     made(&plan, cx)
 }
@@ -486,8 +505,7 @@ fn loft_within(
         let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
         plan.owe(cx);
         if let Some(leaves) = leave::leaves_of(plan.ends)? {
-            stop.check()?;
-            plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves, stop)?;
+            plan.turn(leaves, how.swell, stop)?;
         }
         Ok(plan)
     };
@@ -580,7 +598,7 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
     } else {
         Flat::Solid(zone)
     };
-    let (body, faces) = plan.body(*cx.doc, &plan.plain.surface, flat)?;
+    let (body, faces) = plan.body(cx, &plan.plain.surface, flat)?;
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }
@@ -597,6 +615,7 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
                 wires: plan.v.len(),
                 spans: Vec::new(),
                 held: Vec::new(),
+                limited: plan.limited,
             },
         },
     })
@@ -631,6 +650,8 @@ pub(super) struct Plan {
     pub(super) v: Vec<f64>,
     /// The skin through the sections at them.
     pub(super) plain: Skinned<3>,
+    /// The limit `plain`'s swell was held to ([`LoftCertificate::limited`]).
+    limited: Option<LimitedSwell>,
     pub(super) ends: [LoftEnd; 2],
     /// Each drafted end's section as given, for its rider ([`DraftEnd`]).
     drafts: [Option<DraftEnd>; 2],
@@ -698,6 +719,14 @@ impl Plan {
         for &owed in &self.owed {
             cx.scratch.owe(owed, None);
         }
+    }
+
+    /// Its skin turned at its ends as `leaves` say, its swell as `swell` does.
+    fn turn(&mut self, leaves: [Leave; 2], swell: Swell, stop: &Stop) -> Result<(), MakeError> {
+        stop.check()?;
+        (self.plain, self.limited) =
+            leave::left(&self.curves, &self.v, &self.plain, leaves, swell, stop)?;
+        Ok(())
     }
 
     pub(super) fn new(
@@ -838,6 +867,7 @@ impl Plan {
             curves,
             v,
             plain,
+            limited: None,
             ends,
             drafts,
             apex,
@@ -888,7 +918,7 @@ impl Plan {
     /// sheet.
     pub(super) fn body(
         &self,
-        doc: Document,
+        cx: &mut Cx<'_>,
         skin: &NurbsSurface<3>,
         flat: Flat,
     ) -> Result<(Brep, Written), MakeError> {
@@ -900,9 +930,9 @@ impl Plan {
         let refined = refined_across(skin, &cuts.us)?;
         let skin = refined.as_ref().unwrap_or(skin);
         let mut asm = if self.uncapped {
-            Assembly::one_sheet(&doc)?
+            Assembly::one_sheet(cx.doc)?
         } else {
-            Assembly::new(&doc)?
+            Assembly::new(cx.doc)?
         };
         let vs = self.bands(dom.y_min(), dom.y_max());
         // The corners and sides the sections share within the zone are shared exactly (PF3059).
@@ -951,7 +981,7 @@ impl Plan {
             flat,
             own_length: &own_length,
         }
-        .write(&mut asm)?;
+        .write(&mut asm, cx)?;
         // A collapsed wall has no face, and is left out of the sources too; its pick carries to
         // the edge in its place, where the caps leave one.
         let collapsed = gone
@@ -1002,14 +1032,14 @@ impl Plan {
     /// are the sheet's boundary (the pin's skin primitive without `cap`).
     pub(super) fn sheet(
         &self,
-        doc: Document,
+        cx: &mut Cx<'_>,
         skin: &NurbsSurface<3>,
     ) -> Result<(Brep, Vec<FaceId>, Cuts), MakeError> {
         let dom = skin.domain();
         let cuts = self.cuts(skin);
         let refined = refined_across(skin, &cuts.us)?;
         let skin = refined.as_ref().unwrap_or(skin);
-        let mut asm = Assembly::one_sheet(&doc)?;
+        let mut asm = Assembly::one_sheet(cx.doc)?;
         let vs = self.bands(dom.y_min(), dom.y_max());
         let Cells { faces: walls, .. } = Grid {
             skin,
@@ -1026,7 +1056,7 @@ impl Plan {
             flat: Flat::Skin,
             own_length: &[],
         }
-        .write(&mut asm)?;
+        .write(&mut asm, cx)?;
         Ok((asm.finish()?, walls, cuts))
     }
 

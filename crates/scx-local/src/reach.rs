@@ -26,6 +26,12 @@
 //!   bound's far end. Equal slopes on different surfaces never meet:
 //!   [`NoClosure::NoMeet`](crate::NoClosure::NoMeet).
 //!
+//! **The pierced hole.** The wall of a hole that runs through the deleted faces is one surface
+//! on either side of them, and its two mouths are the rims: the gap is the longest run of a
+//! ruling between them, split as above. That run is an upper bound rounded outward, and is
+//! compared as it is, not as two heights along the axis, which a far origin would round; a
+//! shortfall within the intersection tolerance is none, as for every reach measured by a bound.
+//!
 //! **The collapse** (`PT39`, blend-removal 9). Each neighbour of a collapse grows over its
 //! spokes' added parts and the new edge between its runs; its reach bounds the distance of
 //! every point of them from the gap edges it had (a branch and bound on their parameters, each
@@ -38,12 +44,24 @@
 //! does a ring whose supports are not coaxial cylinders or cones meeting inside the gap (a rim
 //! round's plane and cylinder: the pin's annular closure takes only the coaxial pair, and
 //! extends any other ring's supports by the reach, `ext_surface_rebuild`), each support from
-//! its rails to the new closed edge. A loop drop grows nothing and meets any reach; so does a
+//! its rails to the new closed edge. A rebuild's neighbours (a block's sides past its rounds) and
+//! an extended closure's (six flats past the ball that cut them off, a ball past its flat to the
+//! pole) are measured over the new edges and the spokes' added parts too (PF6441). A loop drop grows nothing and meets any reach; so does a
 //! cap rim, whose face grows over a footprint inside its own outer loop (the pin extends no
 //! surface there).
 //!
+//! **The whole of what a face gains.** The edges are not always the farthest of it (a pocket's
+//! middle, past a narrow mouth). So once the body is built, each neighbour a closure measured is
+//! bounded over all it gained ([`crate::delete`]'s `spread`, PF6441), and the refusal comes then: the
+//! reach it names is enough for the pieces it names. The coaxial ring needs no more than its
+//! meridians: every point between the rims is as far along one as its height says.
+//!
 //! **Cost.** Nothing when no reach is given; else, per ring with a reach, a few exact signs
-//! and interval operations.
+//! and interval operations, and for any other closure the body is built before a reach is refused
+//! (`// perf:` a refusal costs what the delete does), then the search over each face with a reach.
+//! Measured in instructions: one cut edge of a cube 0.75 M without a reach, 5.6 M held to just what
+//! it needs or refused, 1.0 M held to three times that; the worst seen, a ball run on to its pole,
+//! 1.8 M, 140 M (208 M refused) and 5.3 M.
 
 use std::collections::BTreeMap;
 
@@ -150,20 +168,10 @@ pub(crate) fn ring(
     }
     let [lo_scale, hi_scale] = [hypot(lo.slope, 1.0), hypot(hi.slope, 1.0)];
     let sufficient = if shared {
-        let missing = gap - (lo.available / lo_scale + hi.available / hi_scale);
-        if missing <= 0.0 {
+        let each = [(lo.available, lo_scale), (hi.available, hi_scale)];
+        let Some([a, b]) = split(gap, each, 0.0) else {
             return Ok(true);
-        }
-        // The pin's split: each keeps its reach and takes half the shortfall.
-        let a = lo.available + (0.5 * missing) * lo_scale;
-        let mut b = hi.available + (0.5 * missing) * hi_scale;
-        let axial = a / lo_scale;
-        if axial + b / hi_scale < gap {
-            // The upper bound of the remainder is representable, so `b / hi_scale` rounds
-            // to at least it, and adding `axial` rounds to at least `gap`.
-            let remaining = Ivl::from(gap).sub_ulp(Ivl::from(axial)).hi;
-            b = Ivl::from(remaining).mul_ulp(Ivl::from(hi_scale)).hi;
-        }
+        };
         if !a.is_finite() || !b.is_finite() {
             // One side unbounded and the other short cannot be: the sum would cover.
             return Ok(false);
@@ -191,21 +199,80 @@ pub(crate) fn ring(
         }
         need
     };
-    let report = |s: &Side, need: f64| SupportReach {
-        face: s.face,
-        available: s
-            .available
-            .is_finite()
-            .then(|| Length::from_mm(s.available)),
-        sufficient: Length::from_mm(need),
-    };
-    let mut rims = [report(&lo, sufficient[0]), report(&hi, sufficient[1])];
-    rims.sort_by_key(|r| r.face);
-    Err(DeleteRefusal::InsufficientReach {
-        faces: faces.to_vec(),
-        supports: rims.to_vec(),
+    let [need_lo, need_hi] = sufficient;
+    Err(short(
+        faces,
+        [
+            (lo.face, lo.available, need_lo),
+            (hi.face, hi.available, need_hi),
+        ],
+    ))
+}
+
+/// Checks the two faces of one wall, whose mouths stand at most `gap` apart along a ruling,
+/// against `reach`: `Ok(true)` where the two reaches cover `gap` to within `tol`, `Ok(false)`
+/// where `gap` is no number.
+///
+/// # Errors
+///
+/// [`DeleteRefusal::InsufficientReach`] with the reach that is enough.
+pub(crate) fn wall(
+    supports: [FaceId; 2],
+    gap: f64,
+    faces: &[FaceId],
+    reach: &BTreeMap<FaceId, Length>,
+    tol: f64,
+) -> Result<bool, LocalError> {
+    if !gap.is_finite() {
+        return Ok(false);
     }
-    .into())
+    let [(f, a), (g, b)] = supports.map(|f| (f, reach.get(&f).map_or(f64::INFINITY, |l| l.mm())));
+    match split(gap, [(a, 1.0), (b, 1.0)], tol) {
+        None => Ok(true),
+        Some([need_a, need_b]) => Err(short(faces, [(f, a, need_a), (g, b, need_b)])),
+    }
+}
+
+/// The reaches that cover `gap` along one surface, from the two given, each with the length of
+/// its meridian for one along the axis; `None` where those given cover it to within `tol`.
+fn split(
+    gap: f64,
+    [(lo, lo_scale), (hi, hi_scale)]: [(f64, f64); 2],
+    tol: f64,
+) -> Option<[f64; 2]> {
+    let missing = gap - (lo / lo_scale + hi / hi_scale);
+    if missing <= tol {
+        return None;
+    }
+    // The pin's split: each keeps its reach and takes half the shortfall.
+    let a = lo + (0.5 * missing) * lo_scale;
+    let mut b = hi + (0.5 * missing) * hi_scale;
+    let axial = a / lo_scale;
+    if axial + b / hi_scale < gap {
+        // The upper bound of the remainder is representable, so `b / hi_scale` rounds
+        // to at least it, and adding `axial` rounds to at least `gap`.
+        let remaining = Ivl::from(gap).sub_ulp(Ivl::from(axial)).hi;
+        b = Ivl::from(remaining).mul_ulp(Ivl::from(hi_scale)).hi;
+    }
+    Some([a, b])
+}
+
+/// The refusal naming two supports, each with its reach (infinite where none was given) and one
+/// that is enough.
+fn short(faces: &[FaceId], supports: [(FaceId, f64, f64); 2]) -> LocalError {
+    let mut supports = supports
+        .map(|(face, available, sufficient)| SupportReach {
+            face,
+            available: available.is_finite().then(|| Length::from_mm(available)),
+            sufficient: Length::from_mm(sufficient),
+        })
+        .to_vec();
+    supports.sort_by_key(|r| r.face);
+    DeleteRefusal::InsufficientReach {
+        faces: faces.to_vec(),
+        supports,
+    }
+    .into()
 }
 
 impl scx_brep::Located for SupportReach {

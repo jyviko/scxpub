@@ -982,54 +982,163 @@ fn plane_dimensions_are_written_on_their_faces_edges_and_vertices() {
     );
 }
 
+/// The representation `rep`'s context, which must have its lengths in millimetres.
+fn millimetres(ex: &Exchange, rep: u64) -> u64 {
+    let ctx = rid(&get(ex, rep).params()[2]);
+    let units = &get(ex, ctx).record("GLOBAL_UNIT_ASSIGNED_CONTEXT").unwrap()[0];
+    let length = units
+        .as_list()
+        .unwrap()
+        .iter()
+        .map(|u| get(ex, rid(u)))
+        .find(|u| u.has("LENGTH_UNIT"))
+        .unwrap();
+    let si = length.record("SI_UNIT").unwrap();
+    assert_eq!(
+        (si[0].as_enum(), si[1].as_enum()),
+        (Some("MILLI"), Some("METRE"))
+    );
+    ctx
+}
+
 /// gdt `step_export_with_pmi_writes_a_distance_from_a_hole_s_centre_on_its_axis`: a distance
 /// from a hole's centre to a side face ends on the hole's centre: a centre of symmetry derived
-/// from its cylinder face, with no geometry of its own (ruling Q3; SolidCraft also writes the
-/// axis as supplemental geometry).
+/// from its cylinder face and identified with the hole's axis, an `AXIS1_PLACEMENT` in
+/// constructive geometry of the shape that holds the face (RP 4.1 §5.1.4). The plate stands
+/// square at the origin, then off it with its z along (0.48, 0.6, 0.64): each time the axis is
+/// the line through the plate's own (40, 15) along its z, in the file's millimetres, and the one
+/// dimension reads back as written, on the file and on the imported body.
 #[test]
-fn a_distance_from_a_holes_centre_ends_on_its_derived_centre() {
-    let plate = block([0.0; 3], [80.0, 40.0, 30.0]);
-    let hole = scx_make::cylinder(
-        &at([40.0, 15.0, -1.0]),
-        mm(6.0),
-        mm(32.0),
-        &mut PlainCx::new().cx(&doc()),
-    )
-    .unwrap()
-    .body;
-    let b = run(|cx| boolean(&plate, &hole, BooleanOp::Subtract, cx))
-        .unwrap()
-        .body;
-    let pmi = Pmi {
-        dimensions: vec![dim(
-            Measured::Distance {
-                location: Location::Linear,
-                from: vec![on(0, Item::Centre(cylinders(&b)[0].1))],
-                to: vec![on(0, Item::Face(plane(&b, 0, 0.0)))],
+fn a_distance_from_a_holes_centre_ends_on_the_axis_its_centre_is_identified_with() {
+    let square = at([0.0; 3]);
+    let turned = frame([100.0, -20.0, 7.0], [0.48, 0.6, 0.64], [0.8, 0.0, -0.6]);
+    for place in [square, turned] {
+        let cx = || PlainCx::new();
+        let size = [80.0, 40.0, 30.0].map(mm);
+        let plate = scx_make::block(&place, size, &mut cx().cx(&doc())).unwrap();
+        let base = place.to_world(Point3::new(40.0, 15.0, -1.0));
+        let foot = Frame::new(base, *place.z(), *place.x()).unwrap();
+        let hole = scx_make::cylinder(&foot, mm(6.0), mm(32.0), &mut cx().cx(&doc())).unwrap();
+        let b = run(|cx| boolean(&plate.body, &hole.body, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        // The side face the distance ends on: the plate's x = 0.
+        let side = b
+            .faces()
+            .find(|f| match f.surface() {
+                Surface::Plane(p) => {
+                    let o = place.to_local(p.frame().origin());
+                    let n = place.dir_to_local(*p.frame().z());
+                    o.x.abs() < 1e-9 && (n.x.abs() - 1.0).abs() < 1e-12
+                }
+                _ => false,
+            })
+            .unwrap()
+            .id();
+        let pmi = Pmi {
+            dimensions: vec![dim(
+                Measured::Distance {
+                    location: Location::Linear,
+                    from: vec![on(0, Item::Centre(cylinders(&b)[0].1))],
+                    to: vec![on(0, Item::Face(side))],
+                },
+                40.0,
+                None,
+                None,
+                None,
+            )],
+            ..Pmi::default()
+        };
+        let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
+        let file = w.clone().into_parts().0;
+        let ex = &file.exchange;
+        let (_, loc) = named(ex, "DIMENSIONAL_LOCATION")[0];
+        let centre = rid(&loc.params()[2]);
+        assert_eq!(kind(ex, centre), "CENTRE_OF_SYMMETRY");
+        let [(_, derive)] = named(ex, "SHAPE_ASPECT_DERIVING_RELATIONSHIP")[..] else {
+            panic!("one derivation");
+        };
+        assert_eq!(rid(&derive.params()[2]), centre);
+        let source = used(ex, rid(&derive.params()[3]));
+        let [face] = source[..] else {
+            panic!("one face: {source:?}");
+        };
+        let surface = get(ex, rid(&get(ex, face).params()[2]));
+        assert_eq!(surface.name(), "CYLINDRICAL_SURFACE");
+
+        // The centre's own usage: the axis, an item of the constructive geometry, which the
+        // representation holding the face's solid is related to, in one context.
+        let [(axis, placed)] = named(ex, "AXIS1_PLACEMENT")[..] else {
+            panic!("one axis");
+        };
+        assert_eq!(used(ex, centre), [axis]);
+        let [(rep, held)] = named(ex, "CONSTRUCTIVE_GEOMETRY_REPRESENTATION")[..] else {
+            panic!("one constructive representation");
+        };
+        let items = |e: &Instance| -> Vec<u64> {
+            e.params()[1].as_list().unwrap().iter().map(rid).collect()
+        };
+        assert_eq!(items(held), [axis]);
+        let by = named(ex, "GEOMETRIC_ITEM_SPECIFIC_USAGE");
+        let usage = by.iter().find(|u| rid(&u.1.params()[2]) == centre);
+        assert_eq!(rid(&usage.unwrap().1.params()[3]), rep);
+        let [(_, tie)] = named(ex, "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP")[..] else {
+            panic!("one relationship");
+        };
+        let shape = rid(&tie.params()[2]);
+        assert_eq!(rid(&tie.params()[3]), rep);
+        assert_eq!(kind(ex, shape), "ADVANCED_BREP_SHAPE_REPRESENTATION");
+        let [(solid, _)] = named(ex, "MANIFOLD_SOLID_BREP")[..] else {
+            panic!("one solid");
+        };
+        assert!(items(get(ex, shape)).contains(&solid));
+        assert_eq!(millimetres(ex, rep), millimetres(ex, shape));
+
+        // The line: through the plate's (40, 15), along its z.
+        let point = reals(&get(ex, rid(&placed.params()[1])).params()[1]);
+        let along = reals(&get(ex, rid(&placed.params()[2])).params()[1]);
+        let local = place.to_local(Point3::new(point[0], point[1], point[2]));
+        let dir = place.dir_to_local(Vec3::new(along[0], along[1], along[2]));
+        assert!((local.x - 40.0).abs() < 1e-9, "{local:?}");
+        assert!((local.y - 15.0).abs() < 1e-9, "{local:?}");
+        assert!(
+            dir.x.abs() < 1e-12 && dir.y.abs() < 1e-12 && (dir.z.abs() - 1.0).abs() < 1e-12,
+            "{dir:?}"
+        );
+
+        // Read back: the one dimension, on the file's entities and on the imported body, where
+        // the centre's face has the same axis.
+        let got = read_pmi(ex);
+        assert_eq!(got.skipped, vec![]);
+        assert_eq!(got.parts.len(), 1);
+        assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
+        let (_, back) = read_back(&file.text);
+        let (carried, left) = on_bodies(&got.parts[0].pmi, &back.built);
+        assert_eq!(left, vec![]);
+        let [d] = &carried.dimensions[..] else {
+            panic!("one dimension");
+        };
+        let Measured::Distance { from, .. } = &d.measured else {
+            panic!("a distance");
+        };
+        let [
+            On {
+                body: 0,
+                item: Item::Centre(f),
             },
-            40.0,
-            None,
-            None,
-            None,
-        )],
-        ..Pmi::default()
-    };
-    let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
-    let ex = &w.clone().into_parts().0.exchange;
-    let (_, loc) = named(ex, "DIMENSIONAL_LOCATION")[0];
-    let centre = rid(&loc.params()[2]);
-    assert_eq!(kind(ex, centre), "CENTRE_OF_SYMMETRY");
-    let (_, derive) = named(ex, "SHAPE_ASPECT_DERIVING_RELATIONSHIP")[0];
-    assert_eq!(rid(&derive.params()[2]), centre);
-    let source = used(ex, rid(&derive.params()[3]));
-    assert_eq!(
-        kind(ex, rid(&get(ex, source[0]).params()[2])),
-        "CYLINDRICAL_SURFACE"
-    );
-    assert!(used(ex, centre).is_empty());
-    assert!(named(ex, "AXIS1_PLACEMENT").is_empty());
-    assert!(named(ex, "CONSTRUCTIVE_GEOMETRY_REPRESENTATION").is_empty());
-    assert_eq!(read_pmi(ex).parts[0].pmi, on_file(&w, &pmi));
+        ] = from[..]
+        else {
+            panic!("one centre: {from:?}");
+        };
+        let Surface::Cylinder(c) = back.built[0].body.face(f).unwrap().surface() else {
+            panic!("a cylinder");
+        };
+        let o = place.to_local(c.frame().origin());
+        assert!(
+            (o.x - 40.0).abs() < 1e-9 && (o.y - 15.0).abs() < 1e-9,
+            "{o:?}"
+        );
+    }
 }
 
 /// gdt `step_export_with_pmi_writes_a_counted_diameter_on_a_pattern_of_like_holes`: a `2X Ø8`

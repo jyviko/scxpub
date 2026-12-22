@@ -24,8 +24,8 @@ use core::f64::consts::PI;
 use std::sync::Arc;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, InsertError, Overflow, RollWhy, Size,
-    TurnChoice, blend, blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, InsertError, Size, TurnChoice, blend,
+    blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -505,9 +505,11 @@ fn two_rounds_on_a_narrow_flat_round_the_corner_as_one() {
 }
 
 #[test]
-fn a_concave_rail_leaving_partway_is_refused_as_concave() {
+fn a_concave_rail_leaving_partway_is_refused_naming_the_size_that_stays() {
     // the same narrowing floor, 2 high, against a wall 5 high along y = 0: the inside edge
-    // rounded at 2 adds material, which the crease trim does not take
+    // rounded at 2 adds material, which the crease trim does not take: refused naming the
+    // largest whose rail stays on the floor, 1 at its narrow end, less the fit margin (the
+    // pin's fit of a concave overflow, row PF6362)
     let doc = Document::default();
     let floor = prism(&[[0.0, 0.0], [10.0, 0.0], [10.0, 1.0], [0.0, 4.0]], 2.0);
     let frame = Frame::new(
@@ -526,14 +528,11 @@ fn a_concave_rail_leaving_partway_is_refused_as_concave() {
         .body;
     let e = edge_at(&body, p(5.0, 0.0, 2.0));
     let err = run(&body, e, 2.0).unwrap_err();
-    let InsertError::Unrolled { overflow, why } = &err else {
+    let InsertError::TooLarge { fits, .. } = err else {
         panic!("{err:?}");
     };
-    assert!(
-        matches!(**overflow, Overflow::Leaves { .. }),
-        "{overflow:?}"
-    );
-    assert_eq!(*why, RollWhy::Concave);
+    assert!((fits - 0.99).abs() < 1e-6, "{fits}");
+    assert!(run(&body, e, fits).is_ok());
 }
 
 #[test]

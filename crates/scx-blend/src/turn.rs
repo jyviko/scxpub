@@ -4503,8 +4503,8 @@ pub(crate) fn between_rails(f: &BlendFace, p: Point3, within: f64) -> bool {
 }
 
 /// The cut of the round `deep` by the shallower one's side face `plane`, beside `at`: a
-/// cylinder's circle or ellipse, a cone's ellipse or circle ([`crate::law_turn::cone_cut`],
-/// row `PF712`), or a torus's meridian circle where the plane holds its axis
+/// cylinder's circle or ellipse, a cone's conic ([`crate::law_turn::cone_cut`], rows `PF712`,
+/// `PF6449`), or a torus's meridian circle where the plane holds its axis
 /// (within `tol` over the tube, as [`scx_ssi::analytic`] reads it). `None` for any other
 /// plane: a torus's cut there has no closed form.
 pub(crate) fn side_cut(deep: &ExactRound, plane: &Plane, at: Point3, tol: f64) -> Option<Curve> {
@@ -4781,12 +4781,12 @@ fn line_foot(rail: &FaceRail, p: Point3) -> Option<(f64, f64)> {
 
 /// The parameter where the shallower round's side rail `rail` first meets the deeper round
 /// `fd` from its end `k`, where it left its support: on a cylinder by
-/// [`rail_on_cylinder`]; on a cone by [`crate::law_turn::rail_on_cone`] (row `PF712`); on
-/// a torus where the rail, a line of the plane the torus is cut by,
-/// meets the cut circle; on a torus cut off its axis, where the rail meets the torus
-/// ([`first_meeting`], every meeting isolated). With it, whether that is proved and not read
-/// at samples: the torus's line has both its meetings in closed form, and the meetings with
-/// the torus are isolated.
+/// [`rail_on_cylinder`]; on a cone by [`crate::law_turn::rail_on_cone`] for a line (row
+/// `PF712`), by [`nearest_meeting`] to `vertex` for any other rail (row `PF6449`); on a torus where the rail,
+/// a line of the plane the torus is cut by, meets the cut circle; on a torus cut off its axis,
+/// where the rail meets the torus ([`first_meeting`], every meeting isolated). With it, whether
+/// that is proved and not read at samples: the torus's line has both its meetings in closed
+/// form, and the meetings with the torus and the cone are isolated.
 #[allow(clippy::too_many_arguments)]
 fn rail_stops(
     rail: &FaceRail,
@@ -4794,6 +4794,7 @@ fn rail_stops(
     fd: &BlendFace,
     deep: &ExactRound,
     cut: &Cut,
+    vertex: Point3,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
@@ -4813,7 +4814,22 @@ fn rail_stops(
         // a chamfer's plane (row `BL22b`): where the rail crosses it
         (ExactRound::Plane(p), _) => rail_on_plane(rail, k, p).map(|t| (t, true)),
         // a linear rolling-ball law's cone (row PF712): the line's roots on the quadric
-        (ExactRound::Cone(c), _) => crate::law_turn::rail_on_cone(rail, k, c).map(|t| (t, true)),
+        (ExactRound::Cone(c), _) if matches!(rail.curve, Curve::Line(_)) => {
+            crate::law_turn::rail_on_cone(rail, k, c).map(|t| (t, true))
+        }
+        // a chamfer's cone (row PF6449): any curved side rail (a circle beside a chamfered
+        // circle, two faces of a cube a ball cuts) meets the cone in no closed form. Every
+        // meeting over its run is isolated, and the one nearest the vertex in space is where
+        // it stops, as the pin's `rail_crossing_nearest` ranks them: a long arc may meet the
+        // cone again near the vertex at its far end, the first along the rail being another
+        (ExactRound::Cone(_), _) => {
+            let Some(domain) = face_box(fd) else {
+                return Ok(None);
+            };
+            let cone = (&fd.surface, domain);
+            nearest_meeting(&rail.curve, rail.over, vertex, cone, res, budget, stop)?
+                .map(|n| (n.t, n.rivals.is_empty()))
+        }
         (ExactRound::Torus(torus), Cut::Marched) => {
             let Some(domain) = face_box(fd) else {
                 return Ok(None);
@@ -4914,7 +4930,7 @@ fn runs_on(
         },
         _ => Cut::Marched,
     };
-    let Some((ts, once)) = rail_stops(s1, k, fd, round, &cut, res, budget, stop)? else {
+    let Some((ts, once)) = rail_stops(s1, k, fd, round, &cut, vertex, res, budget, stop)? else {
         return Ok(None);
     };
     let fv = s1.curve.point(ts);
@@ -6610,7 +6626,7 @@ mod nearest_meeting_tests {
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_surface::{Plane, Surface};
+    use scx_surface::{Cone, Plane, Surface};
 
     use super::{crossing, crossing_on_rails, first_meeting, kept_branch, nearest_meeting};
     use crate::FaceRail;
@@ -6817,6 +6833,52 @@ mod nearest_meeting_tests {
                 .unwrap()
                 .unwrap();
             assert!(near(first, at(60.0)) && !once, "{first:?}");
+        }
+    }
+
+    /// A 45 degree cone about x with its apex at `(-2, 0, 8)` (row `PF6449`, review 1222aO):
+    /// the circle of radius 10 meets it at `(8, 6, 0)` and `(8, -6, 0)`, both 10 along its
+    /// axis. From the rail's end at -20 degrees the first is 56.87 degrees along it and 9.523
+    /// away, the second 343.13 along and 2.934 away: the second is kept, either way round. From
+    /// `(10, 0, 0)` they are as near as each other: refused.
+    #[test]
+    fn a_circle_stops_on_a_cone_where_it_is_nearest() {
+        let frame = Frame::new(Point3::new(-2.0, 0.0, 8.0), Vec3::X, Vec3::Z).unwrap();
+        let quarter = core::f64::consts::FRAC_PI_4;
+        let cone = Cone::new(frame, Length::from_mm(0.0), quarter, Sense::Forward).unwrap();
+        let cone = Surface::Cone(cone);
+        let bounds = Extent2d::from_bounds(0.0, 1.0, 1.0, 30.0).unwrap();
+        let start = at(-20.0);
+        let ways = [
+            (rail(Vec3::Z), Extent1d::new(deg(-20.0), deg(330.0))),
+            (rail(-Vec3::Z), Extent1d::new(deg(-330.0), deg(20.0))),
+        ];
+        let (one, other) = (Point3::new(8.0, 6.0, 0.0), Point3::new(8.0, -6.0, 0.0));
+        for (i, (curve, over)) in ways.into_iter().enumerate() {
+            let over = over.unwrap();
+            let from = if i == 0 { over.min() } else { over.max() };
+            assert!(near(curve.point(from), start));
+            let (res, stop) = (Resolution::DEFAULT, Stop::new());
+            let (cut, mut budget) = ((&cone, bounds), Budget::unlimited());
+            let n = nearest_meeting(&curve, over, start, cut, res, &mut budget, &stop)
+                .unwrap()
+                .unwrap();
+            assert!(near(n.point, other), "{:?}", n.point);
+            assert!(((n.point - start).length() - 2.9337).abs() <= 1e-4);
+            assert!(
+                n.rivals.len() == 1 && near(n.rivals[0], one),
+                "{:?}",
+                n.rivals
+            );
+            let (_, first, once) = first_meeting(&curve, over, from, cut, res, &mut budget, &stop)
+                .unwrap()
+                .unwrap();
+            assert!(near(first, one) && !once, "{first:?}");
+            let tie = nearest_meeting(&curve, over, at(0.0), cut, res, &mut budget, &stop);
+            assert!(
+                matches!(tie, Err(CornerError::Contenders { .. })),
+                "{tie:?}"
+            );
         }
     }
 

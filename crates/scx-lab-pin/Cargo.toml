@@ -27,6 +27,8 @@ scx-brep = { path = "../scx-brep" }
 # The stop scx's check polls (`scx_lab::run::run_mode_check`), and in the tests a
 # comparison's work budget, to show the standing reads what was proved, not the verdict.
 scx-num = { path = "../scx-num" }
+# The sweep's path segments (PF6366, src/swept.rs), the same segments the lab's scx build sweeps along.
+scx-paths = { path = "../scx-paths" }
 # The pin's body read into scx: its SCBREP05 file through scx's reader.
 scx-import-sc = { path = "../scx-import-sc" }
 # scx's Full check of the pin's body read into scx, beside the pin's own (PF5920).

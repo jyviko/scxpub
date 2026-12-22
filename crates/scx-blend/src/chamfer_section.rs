@@ -1030,6 +1030,34 @@ pub(crate) fn measured<'s>(
     }
 }
 
+/// The cosine between the faces' normals at the feet of the setbacks `distances` along the
+/// faces of the reading `r` of edge `e` (in its face order), each foot its distance of arc from
+/// the edge (ruling D59), on the faces' own curves in the section square to the edge; `None`
+/// where the setbacks fold there ([`Section::NoChamfer`]). A conic tangent to both faces at
+/// those feet has its middle weight from it ([`crate::two_distance_conic`], row `PF6515`).
+///
+/// # Errors
+///
+/// As [`bends_at`].
+pub(crate) fn normals_at_feet(
+    body: &Brep,
+    e: EdgeId,
+    r: &Reading,
+    distances: [f64; 2],
+) -> Result<Option<f64>, TraceError> {
+    let Some((_, bends)) = bends_at(body, e, r)? else {
+        return Ok(None);
+    };
+    let [b0, b1] = r.into;
+    let wedge = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
+    let Section::Fits { .. } = offsets(wedge, bends, Asked::Distances(distances)) else {
+        return Ok(None);
+    };
+    let [a, b] = supports(wedge, bends);
+    let [da, db] = distances;
+    Ok(Some(a.inward(da).dot(b.inward(db)).clamp(-1.0, 1.0)))
+}
+
 /// Each face's tangent towards the other face and how far it bends towards it ([`bends_at`]).
 type Bends = ([Vec3; 2], [f64; 2]);
 
@@ -1230,7 +1258,9 @@ fn swap_first(v: [f64; 2], first: usize) -> [f64; 2] {
 ///
 /// Returns the warnings on the links whose faces bend on an exact section but are read on the
 /// straight section, built at other sizes than asked ([`Exact::note`], row `PF4823`), in link
-/// order.
+/// order. A conic's link on an exact section that bends is never read on the straight one: it is
+/// refused [`SizeError::ConicFolds`] (row `PF6515`, the pin's #33476), since the conic of those
+/// offsets is another round than the one asked.
 pub(crate) fn on_chain(
     body: &Brep,
     edges: &[EdgeId],
@@ -1270,6 +1300,15 @@ pub(crate) fn on_chain(
             });
         }
         m.curved = if whole { taken.curved() } else { None };
+        if matches!((section, taken), (Profile::Conic(_), Measure::Exact { .. }))
+            && m.curved
+                .is_none_or(|c| !scx_surface::blend::conic_offsets_hold(c.offsets))
+        {
+            return Err(TraceError::Size {
+                edge: e,
+                cause: SizeError::ConicFolds { edge: e },
+            });
+        }
         // perf: one pair of offset circles met per link on an exact section read straight
         // (row PF4823), a few dozen flops
         if let (None, Measure::Exact { exact, .. }) = (m.curved, taken)

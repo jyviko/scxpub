@@ -17,6 +17,7 @@ use scx_bodyq::{
 };
 use scx_brep::{Brep, Document, Entity};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::sin_cos;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -159,6 +160,62 @@ fn an_edge_resting_on_a_face_meets_it() {
     let w = c.closest.witness.unwrap();
     assert!((w.a.point.z - 1.0).abs() <= 1e-9, "{c:?}");
     assert_eq!(c.interiors, Interiors::Disjoint, "{c:?}");
+}
+
+/// A cube tilted about its low edge, that edge `gap` over a plate: each of the two faces along
+/// the edge is `gap` from the plate's top, whichever way the pair is asked (row PF6604: the
+/// face leaning the other way than its plane's origin was proved 0.17 off a plate it lay on).
+#[test]
+fn a_tilted_cubes_faces_are_their_edges_height_over_a_plate() {
+    let plate = block(&at(-5.0, -5.0, -1.0), [mm(10.0), mm(10.0), mm(1.0)], &doc())
+        .unwrap()
+        .body;
+    let top = plate
+        .faces()
+        .find(|f| f.uses().all(|u| u.edge().start().point().z.abs() < 1e-12))
+        .unwrap()
+        .id();
+    for degrees in [10.0_f64, 45.0, 70.0] {
+        let (s, c) = sin_cos(degrees.to_radians());
+        for gap in [0.0, 0.25] {
+            let f = Frame::new(
+                Point3::new(0.0, 0.0, gap),
+                Vec3::new(-s, 0.0, c),
+                Vec3::new(c, 0.0, s),
+            )
+            .unwrap();
+            let cube = block(&f, [mm(1.0); 3], &doc()).unwrap().body;
+            let mut low = 0;
+            for face in cube.faces() {
+                // the faces with both ends of the low edge
+                let on = |e: scx_brep::Edge<'_>| {
+                    [e.start(), e.end()]
+                        .iter()
+                        .all(|v| (v.point().z - gap).abs() < 1e-12)
+                };
+                if !face.uses().any(|u| on(u.edge())) {
+                    continue;
+                }
+                low += 1;
+                for turned in [false, true] {
+                    let (a, fa, b, fb) = if turned {
+                        (&cube, face.id(), &plate, top)
+                    } else {
+                        (&plate, top, &cube, face.id())
+                    };
+                    let aim = Aim::Width(1e-9);
+                    let got = faces_contact(a, &[fa], b, &[fb], aim, &mut budget(), &Stop::new())
+                        .unwrap()
+                        .gap;
+                    assert!(
+                        got.lower() <= gap && gap <= got.upper() && got.upper() - gap < 1e-8,
+                        "{degrees} {gap} {turned}: {got:?}"
+                    );
+                }
+            }
+            assert_eq!(low, 2, "{degrees} {gap}");
+        }
+    }
 }
 
 #[test]

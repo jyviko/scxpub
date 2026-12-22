@@ -381,6 +381,48 @@ fn half_disc_round_has_corner_cones() {
     assert_eq!(f.corners.len(), 2);
 }
 
+/// The pin's #32786 (`a_tapered_face_with_a_hole_and_arc_line_corners_is_the_outline_less_the_hole`):
+/// a half disc of radius 10 round a 4 x 4 hole, its walls leaning out by 4 degrees up to 10. The
+/// hole's walls are planes apart from the outer ones, so the solid is the half disc's less the
+/// hole's frustum, under each corner rule. With `d = z tan 4` and `r = 10 + d` the outer section is
+/// the half disc of radius `r` and, below its diameter, a strip `d` deep: cut by the circle
+/// (Extend), `2 r` wide (Tangent), or 20 wide between two quarter discs of radius `d` (Round).
+#[test]
+fn a_half_disc_with_a_square_hole_is_its_outline_less_the_hole() {
+    /// The strip's area from `r` and `d`.
+    type Strip = fn(f64, f64) -> f64;
+    let outer = vec![
+        Segment::line(p(-10.0, 0.0), p(10.0, 0.0)),
+        Segment::arc(p(0.0, 0.0), p(10.0, 0.0), p(-10.0, 0.0), Sense::Forward),
+    ];
+    let hole = polygon(&[p(-2.0, 3.0), p(-2.0, 7.0), p(2.0, 7.0), p(2.0, 3.0)]);
+    let r = region(outer, vec![hole]);
+    let (h, k) = (10.0, fmath::tan(4.0_f64.to_radians()));
+    let side = 4.0 - 2.0 * h * k;
+    let frustum = h / 3.0 * (16.0 + side * side + 4.0 * side);
+    let below: [(Corner, usize, Strip); 3] = [
+        (Corner::Extend, 8, |r, d| {
+            let half = (r * r - d * d).sqrt();
+            d * half + r * r * fmath::atan2(d, half)
+        }),
+        (Corner::Tangent, 10, |r, d| 2.0 * r * d),
+        (Corner::Round, 10, |_, d| 20.0 * d + PI * d * d / 2.0),
+    ];
+    for (corner, faces, strip) in below {
+        let (b, _) = built(&r, &plain(), [0.0, h], -4.0, corner);
+        assert_eq!(b.faces().len(), faces, "{corner:?}");
+        let outline = integral(h, |z| {
+            let (r, d) = (10.0 + k * z, k * z);
+            PI * r * r / 2.0 + strip(r, d)
+        });
+        close(
+            volume(&b, Point3::new(0.0, 5.0, 5.0)),
+            outline - frustum,
+            1e-9,
+        );
+    }
+}
+
 #[test]
 fn a_quarter_disc_closes_to_its_apex() {
     let r = region(

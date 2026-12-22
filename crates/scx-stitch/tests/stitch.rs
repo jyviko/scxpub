@@ -485,6 +485,7 @@ fn a_join_no_share_decides_is_left_undecided() {
             Ok(out) => {
                 if out.report.undecided() > 0 {
                     assert!(out.report.joined.is_empty());
+                    assert!(out.report.spent().is_some(), "{limit}");
                     assert!(matches!(
                         out.report.left[0],
                         Left::Undecided {

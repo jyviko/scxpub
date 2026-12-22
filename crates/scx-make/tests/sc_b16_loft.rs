@@ -1157,6 +1157,34 @@ fn the_corner_after_a_3d_arc_builds_at_diameter_1_from_both_planes() {
     }
 }
 
+/// PF5102: case 1 at diameters 3 and 4 builds from both planes at `pi r^2 L`, each run's wall
+/// and the mitre's pieces the same count of faces. The arc's end rim crosses the line run's end
+/// ellipse at about 1.4e-5 rad near the middle of the stretch between the two points where they
+/// touch; read on the line's cylinder by that middle alone, the whole rim was put on it though
+/// it stands 1.39e-5 (d 3) and 2.51e-5 (turned d 4) off it, and the corner was refused
+/// (`Nurbs`, `AfterFoot`). The full check finds nothing wrong; what it leaves undecided is
+/// PF3093's.
+#[test]
+fn the_corner_after_a_3d_arc_builds_where_its_rims_cross_midway() {
+    let (path1, len, planes) = arc_then_line();
+    for (tag, plane) in planes {
+        for d in [3.0, 4.0] {
+            let r = 0.5 * d;
+            let what = format!("[{tag}] d = {d}");
+            let b = swept(&disc(r), &plane, &path1).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let (mut undecided, mut failed) = (Vec::new(), Vec::new());
+            sound(&what, &b, &mut undecided, &mut failed);
+            assert!(failed.is_empty(), "{failed:#?}");
+            assert_eq!(b.faces().count(), 6, "{what}");
+            let (v, want) = (volume(&b), PI * r * r * len);
+            assert!(
+                (v - want).abs() <= 1e-8 * want,
+                "{what}: volume {v}, want {want}"
+            );
+        }
+    }
+}
+
 /// The second case of SolidCraft's `sweep_pipe_3d_corner_after_arc_builds_at_every_diameter`
 /// (#30355): a line, a quarter arc of radius 50, a square corner, a line and a quarter arc,
 /// swept by discs of diameter 40 to 80: valid, the volume growing with the diameter.

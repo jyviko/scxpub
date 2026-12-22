@@ -44,6 +44,14 @@
 //! `Local::natural` bounds its own de Casteljau continuation in each row's local frame; scx's
 //! one continuation is bounded in the part's frame).
 //!
+//! The bounds are relative to the terms they round, which holds only while no product leaves
+//! the normal range (row PF6721: weights of the least subnormal gave ends 1/4 mm off with the
+//! bound 0). A rational net is the same surface at any scale of its homogeneous points, so the
+//! constructions but Natural are made on the points times a power of two that puts the largest
+//! weight in `[1, 2)` ([`Local::scale`]), and the points are scaled back. Where that is not
+//! exact, or the least weight is less than [`LEAST_WEIGHT_RATIO`] of the largest, nothing is
+//! certified: [`Growth::Unproved`].
+//!
 //! | solidcore at the pin (`surface/extend.rs`) | here |
 //! |---|---|
 //! | `Continuity` | [`ExactContinuity`] |
@@ -84,6 +92,11 @@ pub const MAX_MIRROR_STEPS: usize = 4096;
 /// The pin's `LEAST_STEP_TRIES`: growth steps of [`SideRows::least_step`] (each closes the
 /// rounding shortfall; two do).
 const LEAST_STEP_TRIES: usize = 8;
+
+/// The least ratio of a net's weights the bounds are made for: the constructions multiply at
+/// most four homogeneous coordinates (the mirror's `n . D`), which stay far inside the normal
+/// range, so what they lose to underflow is under any of their relative terms.
+const LEAST_WEIGHT_RATIO: f64 = f64::from_bits((1023 - 200) << 52);
 
 /// The pin's `EXACT_PRODUCT_FLOOR`: the smallest product magnitude whose fused remainder
 /// ([`exact_leg`]) is a normal number.
@@ -128,10 +141,12 @@ pub struct SideExtension {
 pub enum Growth {
     /// The surface grown.
     Grown(Box<SideExtension>),
-    /// A weight of the result is not positive: its denominator may vanish past the side.
+    /// A weight of the result is not positive by more than its rounding: its denominator may
+    /// vanish past the side.
     WeightNotPositive,
-    /// The result's net overflowed, or its knots would not survive the knot fixup at the
-    /// pin's merge scale (a span that rounds away): no extension to measure.
+    /// The result's net overflowed, its knots would not survive the knot fixup at the pin's
+    /// merge scale (a span that rounds away), or its rounding has no finite bound: no extension to
+    /// measure.
     Unproved,
 }
 
@@ -174,8 +189,14 @@ impl SideRows {
         let rows = (0..nv)
             .map(|j| (0..nu).map(|i| h(i, j)).collect::<Result<Vec<H>>>())
             .collect::<Result<Vec<_>>>()?;
+        let (rows, scale) = if high.is_rational() {
+            unit_scaled(rows)
+        } else {
+            (rows, Some(1.0))
+        };
         let local = Local {
             rows,
+            scale,
             knots: u.knots().to_vec(),
             p: u.degree(),
             rational: high.is_rational(),
@@ -318,7 +339,7 @@ impl SideRows {
     }
 
     /// Natural: [`NurbsSurface::extended_bounded`] to the side's end moved by `e`, its
-    /// homogeneous bound made a 3D one ([`homogeneous_bound`]).
+    /// homogeneous bound made a 3D one ([`NurbsSurface::moved_by`]).
     fn natural(&self, e: f64) -> Result<Growth> {
         let d = self.surface.domain();
         let (mut u, mut v) = (d.x_interval(), d.y_interval());
@@ -348,19 +369,27 @@ impl SideRows {
         let kept = [ParamAxis::U, ParamAxis::V]
             .iter()
             .all(|&a| knot_fixup_preserves(surface.knot_vector(a).knots()));
-        Ok(if kept {
-            let extension = homogeneous_bound(&surface, err);
-            // a period along the side goes on, as [`Self::finish`]'s: each row is continued
-            // on its own points alone, so rows that close still close
-            let surface = surface.with_periods_of(self.along_periods());
-            Growth::Grown(Box::new(SideExtension {
-                surface,
-                extension,
-                source: 0.0,
-            }))
-        } else {
-            Growth::Unproved
-        })
+        let least = surface.weights().map_or(f64::INFINITY, |w| {
+            w.points().iter().fold(f64::INFINITY, |m, &x| m.min(x))
+        });
+        if err.is_finite() && least <= err {
+            // positive as computed, but not by more than its rounding
+            return Ok(Growth::WeightNotPositive);
+        }
+        Ok(
+            if let (true, Some(extension)) = (kept, surface.moved_by(err)) {
+                // a period along the side goes on, as [`Self::finish`]'s: each row is continued
+                // on its own points alone, so rows that close still close
+                let surface = surface.with_periods_of(self.along_periods());
+                Growth::Grown(Box::new(SideExtension {
+                    surface,
+                    extension,
+                    source: 0.0,
+                }))
+            } else {
+                Growth::Unproved
+            },
+        )
     }
 
     /// The rows grown, as a surface: refused weights, then an overflowed net or knots the
@@ -373,6 +402,13 @@ impl SideRows {
             return Ok(Growth::Unproved);
         }
         let extension = grown.bound();
+        // a polynomial net's weights carry no error
+        if grown.rational && grown.err_w.is_finite() && grown.least_weight() <= grown.err_w {
+            return Ok(Growth::WeightNotPositive);
+        }
+        let (true, Some(grown)) = (extension.is_finite(), grown.unscaled()) else {
+            return Ok(Growth::Unproved);
+        };
         if !knot_fixup_preserves(&grown.knots) || !knot_fixup_preserves(&grown.across) {
             return Ok(Growth::Unproved);
         }
@@ -487,6 +523,48 @@ fn largest(x: &H) -> f64 {
     x.iter().fold(0.0_f64, |m, c| m.max(c.abs()))
 }
 
+/// The larger of two bounds, infinite where the new one is not a number (`f64::max` passes
+/// over it, and the bound is then the old one).
+const fn larger(old: f64, new: f64) -> f64 {
+    if new.is_nan() {
+        f64::INFINITY
+    } else {
+        old.max(new)
+    }
+}
+
+/// `rows` times the power of two that puts their largest weight in `[1, 2)` (as near as
+/// `2^1000` brings it), and that power; or as they are and `None`, where a product is not exact
+/// or the weights' ratio is past [`LEAST_WEIGHT_RATIO`].
+fn unit_scaled(rows: Vec<Vec<H>>) -> (Vec<Vec<H>>, Option<f64>) {
+    let (least, most) = rows
+        .iter()
+        .flatten()
+        .fold((f64::INFINITY, 0.0_f64), |(a, b), x| {
+            (a.min(x[3]), b.max(x[3]))
+        });
+    // the exponent of a normal double, from its bits; a subnormal is first made normal
+    let exponent = |x: f64| i32::try_from((x.to_bits() >> 52) & 0x7ff).map_or(0, |e| e - 1023);
+    let of_most = if most < f64::MIN_POSITIVE {
+        exponent(most * fmath::powi(2.0, 60)) - 60
+    } else {
+        exponent(most)
+    };
+    let s = fmath::powi(2.0, -of_most.clamp(-1000, 1000));
+    let mut exact = least * s >= LEAST_WEIGHT_RATIO * (most * s);
+    let mut scaled = rows.clone();
+    for x in scaled.iter_mut().flatten().flatten() {
+        let t = *x * s;
+        exact &= t / s == *x;
+        *x = t;
+    }
+    if exact {
+        (scaled, Some(s))
+    } else {
+        (rows, None)
+    }
+}
+
 /// Whether [`lin`]`(a, x, -1, y)`'s coordinate `fl(fl(a x) - y)` is `a x - y` exactly: the
 /// product exact (its fused remainder 0, the product past [`EXACT_PRODUCT_FLOOR`] or `a` or `x`
 /// zero) and the difference exact, by Sterbenz's lemma (`y / 2 <= a x <= 2 y`, of one sign) or
@@ -509,8 +587,13 @@ fn exact_leg(a: f64, x: f64, y: f64) -> bool {
 /// The rows at the high end of u (the pin's `Local`).
 #[derive(Debug, Clone)]
 struct Local {
-    /// One row per column of the net (v index), of homogeneous points along u.
+    /// One row per column of the net (v index), of homogeneous points along u, times
+    /// [`Self::scale`].
     rows: Vec<Vec<H>>,
+    /// The power of two the net's homogeneous points are multiplied by in [`Self::rows`] (1 on
+    /// a polynomial net); `None` where the bounds do not hold for its weights (module docs), the
+    /// rows then the net's own.
+    scale: Option<f64>,
     knots: Vec<f64>,
     p: usize,
     rational: bool,
@@ -710,8 +793,8 @@ impl Local {
     /// A bound on the 3D distance of the surface of these rows from the exact construction's,
     /// from the homogeneous bounds [`Self::err`] and [`Self::err_w`]: `S = sum N H / sum N
     /// w`, so a change of at most `err` in each point coordinate and `err_w` in each weight
-    /// moves it at most `(sqrt 3 err + |S| err_w) / w_min` (a polynomial net's weights are
-    /// exactly 1: `sqrt 3 err`).
+    /// moves it at most `(sqrt 3 err + |S| err_w) / (w_min - err_w)`, the exact weights no less
+    /// than that (a polynomial net's are exactly 1: `sqrt 3 err`).
     fn bound(&self) -> f64 {
         if let Some(b) = self.frame {
             return b;
@@ -727,7 +810,7 @@ impl Local {
         }
         let err_w = if self.rational { self.err_w } else { 0.0 };
         // the rounding of this bound itself, a few ulps
-        (2.0 * self.err + pmax * err_w) / wmin * (1.0 + gamma(8))
+        (2.0 * self.err + pmax * err_w) / (wmin - err_w) * (1.0 + gamma(8))
     }
 
     /// The rounding of the Ruled product form ([`Self::ruled_product`]), relative to the
@@ -740,6 +823,30 @@ impl Local {
             .map(|&(_, mult)| self.q.saturating_sub(mult))
             .sum();
         Ok(2.0 * gamma(6 * inserted) + gamma(self.q + 6))
+    }
+
+    /// The rows at the net's own scale ([`Self::scale`]), `None` where they are not that
+    /// exactly.
+    fn unscaled(&self) -> Option<Self> {
+        let s = self.scale?;
+        let mut out = self.clone();
+        for x in out.rows.iter_mut().flatten().flatten() {
+            let own = *x / s;
+            if own * s != *x {
+                return None;
+            }
+            *x = own;
+        }
+        out.scale = Some(1.0);
+        Some(out)
+    }
+
+    /// The least weight, scaled as the rows are.
+    fn least_weight(&self) -> f64 {
+        self.rows
+            .iter()
+            .flatten()
+            .fold(f64::INFINITY, |m, x| m.min(x[3]))
     }
 
     /// Whether every weight is positive.
@@ -1001,11 +1108,11 @@ impl Local {
                 gamma(6) * (pj.abs() + c * pf * leg_size)
             };
             let coordinates = || pn.iter().zip(pn1.iter()).zip(leg.iter());
-            err = coordinates().fold(err, |m, x| m.max(coordinate(x)));
+            err = coordinates().fold(err, |m, x| larger(m, coordinate(x)));
             // the weight coordinate the same way, of the weights alone
             err_w = coordinates()
                 .next_back()
-                .map_or(err_w, |x| err_w.max(coordinate(x)));
+                .map_or(err_w, |x| larger(err_w, coordinate(x)));
             ext.push(q);
         }
         let knots = vec![b + e; p + 1];
@@ -1106,6 +1213,8 @@ impl Local {
             knots: self.knots.clone(),
             p,
             rational: true,
+            // products of two of the rows' coordinates
+            scale: self.scale.map(|s| s * s).filter(|s| s.is_normal()),
             err: 0.0,
             err_w: 0.0,
             q: 2 * q,
@@ -1157,10 +1266,10 @@ impl Local {
                 let m = largest(x);
                 if i == 0 {
                     q.push(lin(2.0, pn, -1.0, *x));
-                    err = err.max(piece_src.err + gamma(2) * (2.0 * largest(&pn) + m));
+                    err = larger(err, piece_src.err + gamma(2) * (2.0 * largest(&pn) + m));
                 } else {
                     q.push(map(*x));
-                    err = err.max(amp * piece_src.err + round * m);
+                    err = larger(err, amp * piece_src.err + round * m);
                 }
             }
             ext.push(q);
@@ -1197,7 +1306,7 @@ impl Local {
                     .iter()
                     .fold(0.0_f64, |m, x| m.max(largest(x)));
                 let gain = 1.0 + g2 * (2.0 * g1 / h1 * (1.0 / h1 + 1.0 / h2) + 2.0 / g1);
-                err = err.max(gain * (mirrored + self.err) + gamma(12) * gain * m);
+                err = larger(err, gain * (mirrored + self.err) + gamma(12) * gain * m);
             }
         }
         let mut out = self.joined(ext, &knots)?;
@@ -1205,28 +1314,6 @@ impl Local {
         // the mirror's map mixes the weight into the points: its weights bounded by `err`
         out.err_w = if self.rational { out.err } else { 0.0 };
         Ok(out)
-    }
-}
-
-/// The 3D bound of a surface whose homogeneous control coordinates are each within `err` of
-/// the exact construction's, the weights too (as [`Local::bound`]): `S = sum N H / sum N w`
-/// moves at most `(sqrt 3 err + |S| err) / w_min`, `|S|` at most the largest l1 size of a
-/// control point; a polynomial surface's weights are exactly 1.
-fn homogeneous_bound(s: &NurbsSurface<3>, err: f64) -> f64 {
-    if err == 0.0 {
-        return 0.0;
-    }
-    let pmax = s
-        .points()
-        .points()
-        .iter()
-        .fold(0.0_f64, |m, p| m.max(p[0].abs() + p[1].abs() + p[2].abs()));
-    match s.weights() {
-        None => 2.0 * err * (1.0 + gamma(8)),
-        Some(w) => {
-            let wmin = w.points().iter().fold(f64::INFINITY, |m, &x| m.min(x));
-            (2.0 * err + pmax * err) / wmin * (1.0 + gamma(8))
-        }
     }
 }
 
@@ -1247,9 +1334,9 @@ fn origin_diameter(origins: &[[f64; 3]], q: usize) -> f64 {
 /// an error of at most `err` in each local point coordinate and `err_w` in each weight moves
 /// it at most `sqrt 3 err + |S - O_j| err_w`, with `|S - O_j| <= reach` for every row `j` at
 /// the point; the way back's rounding `gamma_2 back` in each coordinate moves it at most
-/// `sqrt 3` of that; all over the least weight `wmin`.
+/// `sqrt 3` of that; all over the exact weights, no less than `wmin - err_w`.
 fn frame_bound(err: f64, err_w: f64, reach: f64, back: f64, wmin: f64) -> f64 {
-    ((2.0 * err + reach * err_w) * (1.0 + gamma(4)) + 2.0 * gamma(2) * back) / wmin
+    ((2.0 * err + reach * err_w) * (1.0 + gamma(4)) + 2.0 * gamma(2) * back) / (wmin - err_w)
         * (1.0 + gamma(8))
 }
 
@@ -1282,7 +1369,10 @@ fn mirror(pn: H, pn1: H) -> (impl Fn(H) -> H, f64, f64) {
     // how much L can grow an error (`1 + 2 |D| |n|_1 / nd` in the largest coordinate), and
     // its rounding per unit of the point's largest coordinate: the map's own (a 4-term dot,
     // a division, a product and a difference) and that of n and nd, gamma_12 of the gain
-    let (amp, round) = if reflect {
+    let (amp, round) = if tangent && !(nd > 0.0 && nd.is_finite()) {
+        // `n . D` out of the range of a double: the map is not `L`
+        (f64::INFINITY, f64::INFINITY)
+    } else if reflect {
         let n1: f64 = n.iter().map(|c| c.abs()).sum();
         let gain = 1.0 + 2.0 * largest(&d) * n1 / nd;
         (gain, gamma(12) * gain)

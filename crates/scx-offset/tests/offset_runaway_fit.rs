@@ -19,10 +19,16 @@ use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-use scx_offset::{Join, Thicken, certified_offset_net, offset_sheets, thicken};
+use scx_offset::{
+    Join, OffsetError, OffsetFacesError, OffsetSurfaceError, Part, Thicken, certified_offset_net,
+    offset_sheets, thicken,
+};
 use scx_surface::{Definition, Offset, OffsetProof, Procedural, Surface, WholeBox};
+
+use crate::thicken_spline::{layer_truth, vol};
 
 /// (station, half width, half height, rise)
 const STATIONS: [(f64, f64, f64, f64); 5] = [
@@ -447,7 +453,7 @@ fn an_imported_degree_12_loft_joined_c1_offsets_by_its_certified_net() {
             let p = o.net().point(uv, [Approach::Above; 2]).unwrap();
             let foot = base
                 .invert(
-                    scx_num::vector3d::Point3::new(p[0], p[1], p[2]),
+                    Point3::new(p[0], p[1], p[2]),
                     Some(Point2::new(uv[0], uv[1])),
                     None,
                     &mut Budget::unlimited(),
@@ -673,4 +679,95 @@ fn a_joined_offset_face_fitted_again_reports_its_raised_accuracy() {
         "{owed:?} {:?}",
         made.report.warnings
     );
+}
+
+/// Row PF6570: the loft thickened towards its axis to 200 and to 250, just short of its least
+/// radius of curvature there (250.616338581874, at its end section's crown, `u` 0.5 and `v` 0:
+/// read from the surface's own second form, 0.25 % past the wall). Nothing folds and nothing
+/// meets, so every mode builds it, the volume the integral of `t - t^2 H + t^3 K / 3` over the
+/// loft (189122157.753 at 250 by an independent quadrature) within each skin's accuracy times
+/// the loft's area. Prove proves the sweep to 200 and owes nothing; to 250 its search ends at
+/// its bounds undecided, and the body owes the proof ([`Owed::ThickenSweep`]) as Sample's
+/// does. Before, Prove read a search ended so as a sheet that meets itself and refused both
+/// (`TopologyChanges`).
+#[test]
+fn a_loft_thickens_to_just_short_of_its_least_radius() {
+    let base = loft();
+    let doc = Document::default();
+    let sheet = scx_make::nurbs_sheet(base.clone(), None, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let axis = Point3::new(500.0, 0.0, 0.0);
+    // settled on these cells: twice as many in `u` moves it by 2e-6 at 250, half as many in
+    // `v` by 1e-2
+    let truth = |t: f64| layer_truth(&base, t, axis, [48, 48]);
+    let at_250 = truth(250.0);
+    assert!((at_250 - 189_122_157.753).abs() < 1e-3, "{at_250}");
+    let area = truth(1e-6) / 1e-6;
+    let aim = sheet.resolution().approx().mm();
+    for (t, truth, proofs, proved) in [
+        (200.0, truth(200.0), Proofs::Prove, true),
+        (250.0, at_250, Proofs::Prove, false),
+        (250.0, at_250, Proofs::Sample, false),
+    ] {
+        let made = thickened_as(&sheet, Thicken::Out(Length::from_mm(t)), proofs, doc);
+        let off = made
+            .report
+            .raised
+            .iter()
+            .map(|r| r.after.length().mm())
+            .fold(aim, f64::max);
+        let got = vol(&made.body);
+        assert!(
+            (got - truth).abs() <= 2.0 * off * area,
+            "{t} {proofs:?}: {got} for {truth}, skins within {off}"
+        );
+        let owed = scx_brep::op::deferred(&made.body);
+        let sampled = scx_brep::op::sampled_warnings(&made.body);
+        if proved {
+            assert!(
+                owed.is_empty() && sampled.is_empty(),
+                "{t}: {owed:?} {sampled:?}"
+            );
+        } else {
+            assert!(
+                owed.iter().any(|(_, o)| *o == Owed::ThickenSweep),
+                "{t} {proofs:?}: {owed:?}"
+            );
+        }
+    }
+}
+
+/// Row PF6570: thickened to 251, past its least radius of curvature (250.616338581874), the
+/// loft does fold, and both modes refuse it, the largest wall named at that radius.
+#[test]
+fn a_loft_past_its_least_radius_is_refused_in_every_mode() {
+    let doc = Document::default();
+    let sheet = scx_make::nurbs_sheet(loft(), None, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(proofs),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let how = Thicken::Out(Length::from_mm(251.0));
+        match thicken(&sheet, how, Join::Extend, &mut cx) {
+            Err(OffsetError::Faces(OffsetFacesError::Face {
+                cause:
+                    OffsetSurfaceError::Collapses {
+                        part: Part::Fold { .. },
+                        at,
+                        ..
+                    },
+                ..
+            })) => assert!(
+                (at.abs() - 250.616_338_581_874).abs() < 1e-2,
+                "{proofs:?}: {at}"
+            ),
+            r => panic!("{proofs:?}: {:?}", r.map(|_| ())),
+        }
+    }
 }

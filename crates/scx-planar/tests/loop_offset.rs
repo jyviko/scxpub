@@ -11,6 +11,7 @@
 )]
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
@@ -187,6 +188,27 @@ fn a_lens_s_moved_arcs_meet_where_their_circles_cross() {
     };
     near(*start, p(-x, 0.0), 1e-9);
     near(*end, p(x, 0.0), 1e-9);
+}
+
+/// A lens of two arcs of radius near 8192 whose centres are 1/16 apart, moved out by 1: its corners stay
+/// halfway between the centres, at `(1/32, ±sqrt((r + 1)^2 - 1/1024))`.
+#[test]
+fn a_nearly_round_lens_keeps_its_corners_halfway_between_its_centres() {
+    let (l, h) = (1.0 / 16.0, 8192.0_f64);
+    let (low, high) = (p(l / 2.0, -h), p(l / 2.0, h));
+    let lens = vec![
+        Segment::arc(p(0.0, 0.0), low, high, Sense::Forward),
+        Segment::arc(p(l, 0.0), high, low, Sense::Forward),
+    ];
+    let out = run(&lens, 1.0).unwrap();
+    closed(&out);
+    let [Segment::Arc { start, end, .. }] = out[0].as_slice() else {
+        panic!("{:?}", out[0]);
+    };
+    let r = fmath::hypot(h, l / 2.0) + 1.0;
+    let y = (r * r - l * l / 4.0).sqrt();
+    near(*start, p(l / 2.0, -y), 4e-12);
+    near(*end, p(l / 2.0, y), 4e-12);
 }
 
 /// The refusals: a half disc's arc meets its diameter at sharp corners; a strip moved inward

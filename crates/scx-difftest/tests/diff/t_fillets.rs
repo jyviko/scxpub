@@ -62,6 +62,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value as Json;
 
 use super::pin_record::tree;
+use super::proofs::{Counts, counts};
 use super::t_booleans::{bucket, rel, scx_area};
 use super::{boundaries, sampled};
 use scx_blend::{BlendAsk, BlendOptions, InsertError, OpenError};
@@ -93,8 +94,7 @@ mod rollover;
 mod wing;
 
 const BLESS: &str = "SCX_BLESS_FILLETS";
-const COUNT: &str = include_str!("fillets_count.txt");
-const COUNT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/fillets_count.txt");
+const COUNTS: Counts = counts!("fillets");
 /// The rig's relative volume tolerance where a case names none.
 const DEFAULT_REL: f64 = 1e-3;
 /// The relative accuracy both sides' volumes are asked for.
@@ -1029,6 +1029,20 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
     }
 }
 
+/// The calls with no truth that the pin refuses and scx builds proved: `(case, call, volume)`,
+/// scx's volume under Prove with nothing Sampled. A Sampled build of one is judged by it, in the
+/// place of the pin's. That is a comparison with Prove only: no truth and no pin volume stands
+/// behind it, so `sampled` on such a line says that the two modes agree, not that either is right.
+const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
+    // the pin: too large, it builds at a radius of 3.7148749999989743. Compared with Prove only:
+    // Sample's 29812.248313 is 0.000498 mm3 off, 1.67e-8 of it
+    (
+        "17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6",
+        5,
+        29_812.247_815,
+    ),
+];
+
 /// The verdict on scx's landing beside the pin's: a Sampled build lands `sampled` where it
 /// meets its truth or, with no truth, the pin's volume ([`sampled::passes`]), and `MISSED`
 /// otherwise, so the gate fails it as a built body missing its truth.
@@ -1074,7 +1088,10 @@ fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
     }
     let pin_volume = match pin {
         Land::Built { volume: Ok(p), .. } => Some(*p),
-        _ => None,
+        _ => PROVED_VOLUMES
+            .iter()
+            .find(|(case, call, _)| *case == c.case && *call == c.index)
+            .map(|&(.., v)| v),
     };
     let met = c.truth.as_ref().map(|_| v == Verdict::Met);
     if sampled::passes(met, volume.as_ref().ok().copied(), pin_volume) {
@@ -1933,9 +1950,8 @@ struct Side {
     /// The recorder's name for it, and the record's.
     name: &'static str,
     pin_record: &'static str,
-    /// The count file, its path (for the bless) and its blessed text.
-    count_file: &'static str,
-    count: &'static str,
+    /// The count file, and its Sample file.
+    counts: Counts,
     /// The outcome table's name, in the test's temporary directory.
     outcomes: &'static str,
     calls: fn() -> Vec<Call>,
@@ -1947,11 +1963,7 @@ struct Side {
 const PT: Side = Side {
     name: "fillets_pin_tests",
     pin_record: "fillets_pin_tests_pin.txt",
-    count_file: concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/diff/fillets_pin_tests_count.txt"
-    ),
-    count: include_str!("fillets_pin_tests_count.txt"),
+    counts: counts!("fillets_pin_tests"),
     outcomes: "fillets_pin_tests_outcomes.txt",
     calls: pt_calls,
 };
@@ -1960,11 +1972,7 @@ const PT: Side = Side {
 const BT: Side = Side {
     name: "fillets_bt",
     pin_record: "fillets_bt_pin.txt",
-    count_file: concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/diff/fillets_bt_count.txt"
-    ),
-    count: include_str!("fillets_bt_count.txt"),
+    counts: counts!("fillets_bt"),
     outcomes: "fillets_bt_outcomes.txt",
     calls: bt_calls,
 };
@@ -2651,11 +2659,13 @@ fn fillets_corpus_progress() {
     eprintln!("fillets: {} calls; scx {by:?}; pin {pin_by:?}", rows.len());
     fails.extend(boundaries::settle("fillets"));
     if std::env::var_os(BLESS).is_some() {
-        super::bless::write(COUNT_FILE, &count);
+        COUNTS.bless(&count, &table);
         assert!(fails.is_empty(), "{}", fails.join("\n"));
         return;
     }
-    let blessed: BTreeMap<&str, (&str, &str, bool, &str)> = COUNT
+    fails.extend(COUNTS.moved_gaps(&count));
+    let (at, expected) = (COUNTS.at(), COUNTS.expected());
+    let blessed: BTreeMap<&str, (&str, &str, bool, &str)> = expected
         .lines()
         .filter_map(|l| {
             let (key, rest) = l.split_once(' ')?;
@@ -2670,28 +2680,14 @@ fn fillets_corpus_progress() {
         let was = blessed
             .get(r.key.as_str())
             .map(|(c, v, ..)| rank(c, verdict_of(v)));
-        // Under Proofs::Defer, a case listed in `proofs::DEFER_KNOWN` may land worse (its row
-        // is open), and one that no longer does must come off the list, as the side corpora
-        // read it (PF2484, PF5058).
-        let known = super::proofs::known_worse(&r.key);
         if let Some(was) = was
             && now < was
-            && known.is_none()
         {
             fails.push(format!(
-                "{}: lands worse than {COUNT_FILE:?} records: {} {}",
+                "{}: lands worse than {at:?} records: {} {}",
                 r.key,
                 r.scx.category(),
                 r.scx.why()
-            ));
-        }
-        if let Some(row) = known
-            && was.is_none_or(|was| now >= was)
-        {
-            fails.push(format!(
-                "{}: listed in proofs::DEFER_KNOWN ({row}) but no longer lands worse under \
-                 Defer: take it off the list",
-                r.key
             ));
         }
         if let Some(was) = was
@@ -2699,7 +2695,7 @@ fn fillets_corpus_progress() {
             && super::bless::moved_at_equal_rank(line, &count_line(r), was, now)
         {
             fails.push(format!(
-                "{}: lands `{}` where {COUNT_FILE:?} records another at the same rank: judge \
+                "{}: lands `{}` where {at:?} records another at the same rank: judge \
                  the change, then bless",
                 r.key,
                 count_line(r)
@@ -2711,7 +2707,7 @@ fn fillets_corpus_progress() {
                 .is_some_and(|(_, _, off, _)| !off)
         {
             fails.push(format!(
-                "{}: scx's volume {s:.9} is not the pin's {p:.9}, and {COUNT_FILE:?} records no \
+                "{}: scx's volume {s:.9} is not the pin's {p:.9}, and {at:?} records no \
                  difference: run the pin and judge it before blessing",
                 r.key
             ));
@@ -2953,11 +2949,12 @@ fn side_progress(side: &Side) {
     eprintln!("{}: {} calls", side.name, rows.len());
     let checks = super::checks::settle(side.name);
     if std::env::var_os(BLESS).is_some() {
-        super::bless::write(side.count_file, &count);
+        side.counts.bless(&count, &table);
         return;
     }
-    let blessed: BTreeMap<&str, (&str, &str, &str)> = side
-        .count
+    let gaps = side.counts.moved_gaps(&count);
+    let (at, expected) = (side.counts.at(), side.counts.expected());
+    let blessed: BTreeMap<&str, (&str, &str, &str)> = expected
         .lines()
         .filter_map(|l| {
             let (key, rest) = l.split_once(' ')?;
@@ -2973,47 +2970,27 @@ fn side_progress(side: &Side) {
                 .is_some_and(|(c, v, _)| rank(r.scx.category(), r.verdict) < rank(c, verdict_of(v)))
         })
         .collect();
-    // Under Proofs::Defer, a case listed in `proofs::DEFER_KNOWN` may land worse (its row is
-    // open), and one that no longer does must come off the list (PF2484).
-    let fails = worse
-        .iter()
-        .filter(|r| super::proofs::known_worse(&r.key).is_none())
-        .map(|r| {
-            format!(
-                "{}: lands worse than {:?} records: {}",
-                r.key,
-                side.count_file,
-                r.scx.why()
-            )
-        });
+    let fails = worse.iter().map(|r| {
+        format!(
+            "{}: lands worse than {at:?} records: {}",
+            r.key,
+            r.scx.why()
+        )
+    });
     // The same rank, another line: a cause moved inside its class (TG81).
     let moved = rows.iter().filter_map(|r| {
         let (c, v, line) = blessed.get(r.key.as_str())?;
         let (now, was) = (rank(r.scx.category(), r.verdict), rank(c, verdict_of(v)));
         super::bless::moved_at_equal_rank(line, &count_line(r), was, now).then(|| {
             format!(
-                "{}: lands `{}` where {:?} records another at the same rank: judge the \
+                "{}: lands `{}` where {at:?} records another at the same rank: judge the \
                  change, then bless",
                 r.key,
-                count_line(r),
-                side.count_file
+                count_line(r)
             )
         })
     });
-    let stale = rows
-        .iter()
-        .filter(|r| {
-            super::proofs::known_worse(&r.key).is_some() && !worse.iter().any(|w| w.key == r.key)
-        })
-        .map(|r| {
-            format!(
-                "{}: listed in proofs::DEFER_KNOWN ({}) but no longer lands worse under Defer: \
-                 take it off the list",
-                r.key,
-                super::proofs::known_worse(&r.key).unwrap_or_default()
-            )
-        });
-    let fails: Vec<String> = fails.chain(moved).chain(stale).chain(checks).collect();
+    let fails: Vec<String> = fails.chain(moved).chain(gaps).chain(checks).collect();
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 

@@ -561,10 +561,32 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 | `tests` | `cargo xtask tests` on one 32 vCPU Blacksmith runner: every library and test kit, xtask's tests and the doctests, exactly what `cargo xtask fast` tests |
 | `xplat` | the golden hash tests (`fmath_pin`, `xplat_pin`) and `scx-num`'s unit tests on `wasm32-wasip1` under wasmtime and on aarch64 (a native arm64 Blacksmith runner). Both legs are hard checks |
 | `difftest` | on one 32 vCPU Blacksmith runner, `cargo nextest run -p scx-difftest`, the full pin comparison, then the ignored nurbs and SSI-truth sweeps (`--run-ignored only`) |
-| `fast` | on main and on branches with `fast-mode` in the name, on one 32 vCPU Blacksmith runner with `difftest`'s build disk mounted read-only: fast mode's dual-mode gate (row PF2484, research 99). The corpus progress tests (`test(/_progress$/)`, rig's included) with their operations under `Proofs::Defer` (`SCX_DIFFTEST_PROOFS=defer`, `tests/diff/proofs.rs`; `sample` runs them under `Proofs::Sample`, which until row PF3301 adds sampled decisions is Defer to the bit, row PF3300), against the count files blessed under Prove: the same outcomes, topology, verdicts and refusals, each value within its closed form's tolerance. A difference is a named row. Apart from the main gate; its wall time is about the `rig` job's |
-| `sample-census` | only on branches with `sample-census` in the name (opt-in: a CI request named so), on one 32 vCPU Blacksmith runner with `difftest`'s build disk mounted read-only: the Sample census of the fillet corpora (row PF4740). The three fillet progress tests (`fillets_corpus_progress`, `pin_tests_fillets_progress`, `bt_fillets_progress`) under `Proofs::Sample` with `SCX_BLESS_FILLETS=1`, so each case's Sample landing is written to its count file; the job prints the difference from the Prove-blessed files (`-` Prove, `+` Sample, each line with the pin's landing) to its log and step summary. It never blocks the run (`continue-on-error`) and fails, so its log reaches the branch record, when any case lands otherwise under Sample |
+| `fast` | on main, on every merge gate (`ci/gate-*`) and on branches with `fast-mode` in the name, on one 32 vCPU Blacksmith runner with `difftest`'s build disk mounted read-only: the Sample run (rows PF2484 and PF6399). The corpus progress tests (`test(/_progress$/)`, rig's included) with their operations under `Proofs::Sample`, SolidCraft's default call (`SCX_DIFFTEST_PROOFS=sample`, `tests/diff/proofs.rs`), against the count files with the lines of `<suite>_sample.txt` over them: only the calls that land another way under Sample. A call Prove builds and Sample loses is never a line there: it is named with its row and its exact landing in `proofs::SAMPLE_KNOWN`. So the job goes red when a Sample landing changes, when another call is lost, and when a named one is mended. About 6 minutes, inside `tests`' time. "The Sample expectations" below says how they are approved and when to ask for a `fast-mode` run |
+| `sample-census` | only on branches with `sample-census` in the name (opt-in: a CI request named so), on one 32 vCPU Blacksmith runner with `difftest`'s build disk mounted read-only: the tests of `fast` with every suite's bless variable set, so the `<suite>_sample.txt` files are written from the run (rows PF4740 and PF6399), and then the `<suite>_sample_approved.txt` files from them. It prints the blessed calls' volumes on both sides, where the suite has them, and then the files' difference from the committed ones (`-` committed, `+` this run): judge each line, then commit it. It never blocks the run (`continue-on-error`) and fails when a file changed |
 | `bench-compile` | on main only, on one 32 vCPU Blacksmith runner: with the pin checked out, clippy `-D warnings` on every target of `scx-bench` and `scx-pin-record` (their own workspaces, by `--manifest-path`) and the bench crate's lib tests (section 8.1), then that the copied test inputs still match the pin |
 
+
+**The Sample expectations.** Three files a suite, in `crates/scx-difftest/tests/diff`:
+`<suite>_count.txt`, blessed under Prove; `<suite>_sample.txt`, only the calls that land another way
+under Sample; `<suite>_sample_approved.txt`, every call on the line the Sample run must land it on.
+The third is what the first two and `proofs::SAMPLE_KNOWN` give, and is there because a Prove bless
+also moves each call Sample has no line for: a call that built under both modes and is refused under
+both, or one whose line was removed, would otherwise change the Sample run's expectation unseen.
+`proofs::the_sample_expectations_are_the_approved_ones`, in `difftest` on every full run, names each
+call that changed, went or came.
+
+- No bless writes the approved files. Read what the test names, then run that one test with
+  `SCX_APPROVE_SAMPLE=1`, commit the files, and name the moved calls in the hand-back. Approve them
+  apart from the bless: a call marked `GETS LESS FAR` needs its reason.
+- The approval reads files and runs no operation. Whether Sample lands there is shown by `fast`,
+  which most branches do not run: queue the change once under a name holding `fast-mode` before
+  landing a change to a count file, a Sample file, `SAMPLE_KNOWN` or `proofs.rs`' comparison. When
+  Sample landings did move, a `sample-census` run prints all the files' new lines.
+- A slice that mends a `SAMPLE_KNOWN` call removes its entry and approves the call's new line.
+- `t_fillets::PROVED_VOLUMES` is a comparison with Prove only. Its one call, `17224-...-r6#5`, has no
+  truth and the pin refuses it: Sample's 29812.248313 is 0.000498 mm3 (1.67e-8 of it) off Prove's.
+- Not covered: a build with records of `Basis::Deferred` and none Sampled lands on a proved build's
+  line, so neither these files nor `fast` tell a build that only defers from a proved one.
 
 **Case-lab test points.** Each published case's `cases/NAME.points` (format in
 `crates/scx-lab/src/points.rs`) names whole points of its parameter space with the pin's recorded

@@ -829,6 +829,61 @@ fn closest_params_find_the_nearest_point_of_each_kind() {
     assert_eq!(line.closest_param(p(f64::NAN, 0.0)), None);
 }
 
+/// A quarter turn and more of an ellipse is solved in pieces, and a point nearest to it at their
+/// joint may be a hair outside both (PF6689): the middle of this arc, 0.018 long and 2.1e-5 high,
+/// was answered with an end, 0.009 away. Both ways round, moved and scaled, and on arcs of two to
+/// four pieces at every joint.
+#[test]
+fn a_point_nearest_at_the_joint_of_two_pieces_is_found() {
+    let ends = [
+        p(0.027_960_534_223_557_92, 0.003_830_746_241_978_099_3),
+        p(0.01, 0.005),
+    ];
+    for (ends, sense) in [
+        (ends, Sense::Reversed),
+        ([ends[1], ends[0]], Sense::Forward),
+    ] {
+        let arc = Segment::ellipse(
+            p(0.018_980_951_889_946_935, 0.004_425_891_780_122_788),
+            Vec2::new(0.010_369_519_268_760_652, -0.000_675_068_971_944_925_9),
+            0.002_028_765_049_007_978,
+            ends,
+            sense,
+        );
+        let middle = arc.points().point(0.5);
+        let s = arc.closest_param(middle).unwrap();
+        assert!((s - 0.5).abs() < 1e-9, "{s}");
+        assert!(arc.distance_to(middle).unwrap() < 1e-15);
+    }
+    // The joints of `n` pieces are the points at `k / n`. The distance to one of them is 0 there,
+    // and nowhere else on the arc.
+    let mut worst: f64 = 0.0;
+    for n in 2..=4_i32 {
+        for step in 0..200 {
+            let at = f64::from(step);
+            let (from, ratio) = (0.1 + 0.031 * at, 0.9 / (1.0 + 0.05 * at));
+            let sweep = core::f64::consts::FRAC_PI_2 * (f64::from(n) - 0.03 - 0.004 * at);
+            let major = Vec2::new(3.0 * fmath::cos(at), 3.0 * fmath::sin(at));
+            let centre = p(0.7 * at, -1.3);
+            let point = |phi: f64| {
+                let v = major * fmath::cos(phi) + major.perp() * (ratio * fmath::sin(phi));
+                p(centre.x + v.x, centre.y + v.y)
+            };
+            for (ends, sense) in [
+                ([point(from), point(from + sweep)], Sense::Forward),
+                ([point(from + sweep), point(from)], Sense::Reversed),
+            ] {
+                let arc = Segment::ellipse(centre, major, ratio, ends, sense);
+                for k in 1..n {
+                    let q = arc.points().point(f64::from(k) / f64::from(n));
+                    worst = worst.max(arc.distance_to(q).unwrap());
+                }
+            }
+        }
+    }
+    assert!(worst < 1e-12, "{worst}");
+}
+
 /// PF19-a2: a joint is smooth for walls moved by `moved` when its unit tangents differ by
 /// at most the zone over `moved` (the moved ends within the zone), just inside that and
 /// not just past it, whichever side it turns; past `smooth_joint`'s `1e-9` but inside the

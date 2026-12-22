@@ -612,6 +612,31 @@ fn least_setback_at_an_acute_cylinder_corner_reaches_along_the_arc() {
     }
 }
 
+/// Row `PF6519`: the ball's foot more than 67 degrees round the top arc, where Newton from the
+/// corner leaves the arc, and more than 90, where it runs away from the foot. The disc of
+/// radius 10 less `x > cut`, rounds of `r` on the corner's three edges: the ball touching the
+/// top, the flat and the cylinder has its centre at `(cut - r, y, 10 - r)`,
+/// `y^2 + (cut - r)^2 = (10 - r)^2`, and its foot lies `10` times the angle from the corner to
+/// `(cut - r, y)` along the arc, the largest of the three leasts. Before the row the whole arc
+/// or nothing was read at 79 and 90 degrees (the pin's `curved_least` clamps the same step).
+#[test]
+fn a_ball_far_round_its_arc_is_measured_there() {
+    for (cut, r) in [(-1.0_f64, 4.49_f64), (1.0, 5.49)] {
+        let (x, y) = (cut - r, ((10.0 - cut) * (10.0 + cut - 2.0 * r)).sqrt());
+        let run = (100.0 - cut * cut).sqrt();
+        let want = 10.0 * (fmath::atan2(y, x) - fmath::atan2(run, cut));
+        assert!(
+            want > 13.0 && want > run - y,
+            "cut {cut}: the arc's is the largest"
+        );
+        let got = least_at(&cut_disc(cut), p(cut, run, 10.0), r);
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "cut {cut}: {got} != {want}"
+        );
+    }
+}
+
 /// `body`'s NURBS twin ([`scx_bodyq::nurbs_twin`]), each image then degree-elevated once in
 /// `u` where `refine`: the same surfaces in other nets, so a route that read a net's control
 /// points rather than its geometry would answer differently. (A knot inserted as well, or the
@@ -831,10 +856,10 @@ fn d_prism_setbacks_on_its_nurbs_twins_are_the_quadrics() {
 }
 
 /// The disc of radius 10, 10 high, less the half-space past the plane through `(4, 0, 0)`
-/// leaning 20 degrees off upright (`x = 4 - z tan 20°`), and its corner where the top, the
+/// leaning `deg` degrees off upright (`x = 4 - z tan deg`), and its corner where the top, the
 /// slanted flat and the cylinder meet.
-fn slanted() -> (Brep, Point3) {
-    let (sin, cos) = fmath::sin_cos(20_f64.to_radians());
+fn slanted(deg: f64) -> (Brep, Point3) {
+    let (sin, cos) = fmath::sin_cos(deg.to_radians());
     let along = Vec3::new(cos, 0.0, sin);
     let lean = Vec3::new(-sin, 0.0, cos);
     let disc = with_cx(|cx| scx_make::cylinder(&up(p(0.0, 0.0, 0.0)), mm(10.0), mm(10.0), cx))
@@ -858,36 +883,71 @@ fn slanted() -> (Brep, Point3) {
     (body, top)
 }
 
-/// Row `PF6266` (slice 2, t2 review zzPR): an oblique end, refused. The disc of radius 10, 10
-/// high, less the half-space past the plane through `(4, 0, 0)` leaning 20 degrees off upright
-/// (`x = 4 - z tan 20°`): at the top corner, where the top, the slanted flat and the cylinder
-/// meet, the slanted edge (an arc of an ellipse) and the top's arc are rounded 1 and the top's
-/// chord is left sharp, so the corner is solved on its faces ([`setbacks`]' general route,
-/// beside quadrics with an edge left sharp). Along the ellipse the flat's normal has a part
-/// about the cylinder's axis, so the ball's foot on the cylinder is turned off the edge's
-/// point about the axis and its path (square to both feet's normals) leaves the edge's tangent:
-/// its contact circle at the setback is not in the plane square to the edge, which this route
-/// does not build (`CrossingMiss::Oblique`, naming the ellipse), rather than an end section
-/// read in the wrong plane.
-#[test]
-fn a_slanted_flat_s_round_ends_oblique_and_is_refused() {
-    let (body, top) = slanted();
-    let v = vertex_at(&body, top);
-    // the edges at the corner: the ellipse runs down to the foot, the top's arc leaves the
-    // flat's line `x = 4 - 10 tan 20°`, the top's chord (left sharp) stays on it
-    let (mut ellipse, mut arc) = (None, None);
+/// The three edges at `top` of [`slanted`]'s body: the ellipse down the cylinder, the top's arc
+/// and the top's chord (on the flat's line at the top).
+fn slanted_edges(body: &Brep, top: Point3) -> [EdgeId; 3] {
+    let v = vertex_at(body, top);
+    let mut found = [None; 3];
     for e in body.edges().filter(|e| e.ends().contains(&v)) {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             continue;
         };
         let mid = curve.point(0.5 * (interval.min() + interval.max()));
-        if mid.z < 10.0 - 1e-6 {
-            ellipse = Some(e.id());
+        let which = if mid.z < 10.0 - 1e-6 {
+            0
         } else if (mid.x - top.x).abs() > 1e-6 {
-            arc = Some(e.id());
-        }
+            1
+        } else {
+            2
+        };
+        found[which] = Some(e.id());
     }
-    let (ellipse, arc) = (ellipse.unwrap(), arc.unwrap());
+    found.map(Option::unwrap)
+}
+
+/// The feet, on the flat and on the cylinder, of the ball of radius 1 rolling along the ellipse
+/// of [`slanted`]'s body, its centre in the plane square to the ellipse `d` along it from the
+/// top: read apart from the kernel. The centre lies 1 inside the flat and 9 from the axis, at
+/// the height where that plane holds it (bisection), and the ellipse's length is Simpson's.
+fn ellipse_feet(deg: f64, d: f64) -> [Point3; 2] {
+    let (sin, cos) = fmath::sin_cos(deg.to_radians());
+    let t = sin / cos;
+    let on = |z: f64| {
+        let x = 4.0 - z * t;
+        let y = (100.0 - x * x).sqrt();
+        (p(x, y, z), Vec3::new(t, -x * t / y, -1.0))
+    };
+    let half = |f: &dyn Fn(f64) -> bool, (mut lo, mut hi): (f64, f64)| {
+        for _ in 0..80 {
+            let m = 0.5 * (lo + hi);
+            if f(m) { lo = m } else { hi = m }
+        }
+        0.5 * (lo + hi)
+    };
+    let length = |z: f64| {
+        let h = (10.0 - z) / 400.0;
+        let at = |i: i32| on(z + h * f64::from(i)).1.length();
+        let inner = |from: i32| (from..400).step_by(2).map(at).sum::<f64>();
+        h / 3.0 * (at(0) + at(400) + 4.0 * inner(1) + 2.0 * inner(2))
+    };
+    let (e, down) = on(half(&|z| length(z) > d, (0.0, 10.0)));
+    let centre = |z: f64| {
+        let x = 4.0 - z * t - 1.0 / cos;
+        p(x, (81.0 - x * x).sqrt(), z)
+    };
+    let c = centre(half(&|z| (centre(z) - e).dot(down) > 0.0, (0.0, 10.0)));
+    [c + Vec3::new(cos, 0.0, sin), p(c.x / 0.9, c.y / 0.9, c.z)]
+}
+
+/// Row `PF6529` (it was refused, `CrossingMiss::Oblique`, t2 review zzPR): along the ellipse the
+/// flat's normal has a part about the cylinder's axis, so the path of the ball at the setback
+/// leans off the edge's tangent. Its feet are still the ball's whose centre the plane square to
+/// the edge holds ([`ellipse_feet`]), read here with the top's chord left sharp, on the faces
+/// themselves.
+#[test]
+fn a_slanted_flat_s_round_ends_at_its_ball_s_feet() {
+    let (body, top) = slanted(20.0);
+    let [ellipse, arc, _] = slanted_edges(&body, top);
     let asks = [ask(ellipse, 1.0), ask(arc, 1.0)];
     let plan = plan(
         &body,
@@ -898,7 +958,7 @@ fn a_slanted_flat_s_round_ends_oblique_and_is_refused() {
     )
     .unwrap();
     let corner = corner_at(&plan, &body, vertex_at(&body, top));
-    match setbacks(
+    let sets = setbacks(
         &body,
         &plan,
         &asks,
@@ -906,12 +966,94 @@ fn a_slanted_flat_s_round_ends_oblique_and_is_refused() {
         &BlendOptions::default(),
         &mut Budget::unlimited(),
         &Stop::new(),
-    ) {
-        Err(SetbackError::NoSection {
-            edge,
-            why: CrossingMiss::Oblique,
-        }) => assert_eq!(edge, ellipse),
-        other => panic!("the slanted corner gave {other:?}"),
+    )
+    .unwrap();
+    let set = sets.iter().find(|s| s.edge == ellipse).unwrap();
+    for want in ellipse_feet(20.0, set.chosen.mm()) {
+        let off = set.section.map(|q| (q - want).length());
+        assert!(off[0].min(off[1]) <= 1e-7, "{want:?}: {:?}", set.section);
+    }
+}
+
+/// Row `PF6529`: the three edges at the slanted disc's top corner rounded 1 with a setback of 3
+/// asked there, over the flat's lean, where every lean but none was refused. At each the hole's
+/// section on the ellipse is the ball's circle of contact ([`ellipse_feet`]'s feet, in the plane
+/// square to the ball's path), the fill is tangent all round, and the solid checks clean. The
+/// filled corner has no outside truth: its volume is held to the pin's (784a872481) where the
+/// pin was run, and to the upright's as the lean goes to nothing.
+#[test]
+fn a_slanted_corner_set_back_is_filled_at_every_lean() {
+    let run = |deg: f64| {
+        let (body, top) = slanted(deg);
+        let edges = slanted_edges(&body, top);
+        let v = vertex_at(&body, top);
+        let asks = edges.map(|e| ask(e, 1.0));
+        let opts = BlendOptions {
+            setbacks: edges
+                .iter()
+                .map(|&edge| SetBack {
+                    edge,
+                    vertex: Some(v),
+                    distance: mm(3.0),
+                })
+                .collect(),
+            ..BlendOptions::default()
+        };
+        let plan = plan(
+            &body,
+            &asks,
+            Document::default().resolution().approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let fill = setback_fill(
+            &body,
+            &plan,
+            &asks,
+            corner_at(&plan, &body, v),
+            &opts,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("lean {deg}: {e:?}"));
+        assert!(fill.is_g1(), "lean {deg}");
+        let section = fill.hole.sections.iter().find(|s| s.edge == edges[0]);
+        let section = section.unwrap();
+        let (centre, square) = section.plane();
+        for want in ellipse_feet(deg, 3.0) {
+            let off = section.ends.map(|q| (q - want).length());
+            assert!(off[0].min(off[1]) <= 1e-7, "lean {deg}: {want:?}");
+            assert!((want - centre).dot(square).abs() <= 1e-7, "lean {deg}");
+        }
+        with_cx(|cx| {
+            let out = scx_blend::blend_with(&body, &asks, &opts, cx)
+                .unwrap_or_else(|e| panic!("lean {deg}: {e:?}"))
+                .done
+                .body;
+            let report = scx_check::check(&out, cx, Scope::Full).unwrap();
+            assert_eq!(report.class, Class::Solid, "lean {deg}: {report:?}");
+            scx_check::contract(&out, cx, Contacts::Refused).unwrap();
+            volume(
+                &out,
+                RelAccuracy::new(1e-11).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        })
+    };
+    for (deg, pin) in [
+        (30.0, 1_780.439_654_906),
+        (20.0, 1_990.325_413_424),
+        (5.0, 2_254.996_823_216),
+        (0.01, 2_335.239_956_317),
+        (0.0, 2_335.398_225_097),
+    ] {
+        let v = run(deg);
+        assert!((v - pin).abs() <= 1e-6, "lean {deg}: {v}, the pin {pin}");
     }
 }
 
@@ -1028,7 +1170,7 @@ fn a_far_contact_in_a_hole_where_the_least_is_taken_is_refused() {
 #[test]
 fn a_rail_past_the_end_of_a_sharp_edge_is_refused() {
     let tol = Document::default().resolution().approx().mm();
-    let (whole, top) = slanted();
+    let (whole, top) = slanted(20.0);
     let least = |body: &Brep, r: f64| beside_a_sharp_edge(body, r, top).0.unwrap().length.mm();
     let (sin, cos) = fmath::sin_cos(20_f64.to_radians());
     let closed = |r: f64| {

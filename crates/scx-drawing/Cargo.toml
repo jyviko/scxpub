@@ -1,7 +1,7 @@
 # Written for solidcorex.
 [package]
 name = "scx-drawing"
-description = "Drawing features: hatch line families clipped to a region and paper strokes cut around crossings (research 89)"
+description = "Drawing features: hatch line families, paper strokes cut around crossings, broken views, dimensions and their snaps (research 89, 107)"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 # The validated regions a line family is clipped to.
 scx-planar = { path = "../scx-planar" }
+# The loose strokes a dimension is laid over and the loose segments of a drawn stroke.
+scx-profile = { path = "../scx-profile" }
 scx-num = { path = "../scx-num" }
 
 [lints]

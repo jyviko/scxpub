@@ -3214,11 +3214,11 @@ fn ready(
                 *plane = cap
                     .as_ref()
                     .and_then(|c| Some((c.on?, c.spokes.map(|s| s.t))));
-                // a ledge on a tangent plane the rails cross off the vertex's section
-                // (row PF6378), no face's plane
+                // a cap on a plane the rails cross off the vertex's section and no face's: a
+                // ledge's tangent plane (row PF6378), or the side edges' (row PF6385)
                 let at_v = tv.get(end).copied();
                 if let Some(cap) = &cap
-                    && crate::free_cap::ledge_plane(body, plan, v, e).is_some()
+                    && cap.tilted
                     && let Surface::Plane(p) = &cap.plane
                     && cap.spokes.iter().any(|s| Some(s.t) != at_v)
                 {

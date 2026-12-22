@@ -141,6 +141,7 @@ use crate::nurbs_invert;
 use crate::surface::{Surface, nurbs_normal};
 use crate::trim_image::KNOT_RANGE_SLACK;
 
+mod exact_gap;
 mod extruded;
 mod flat;
 mod rim;
@@ -1332,6 +1333,10 @@ struct Stretch {
     /// [`Search::jobs`] and a box holding the one foot of every `t` in it, for
     /// [`Search::leaves_from_end`].
     foot: Option<(usize, [Ivl; 2])>,
+    /// For a stretch of a monotone piece: the boxes proved about the feet of the piece's low
+    /// and high ends, on the branch of the surface the piece's feet lie on
+    /// ([`Search::foot_at`]), for [`Search::end_hit`].
+    ends: Option<[[Ivl; 2]; 2]>,
 }
 
 /// Where a stretch's feet reach against the surface's extent.
@@ -2581,6 +2586,7 @@ impl<'a> Search<'a> {
             feet: Feet::Inside,
             crease: false,
             foot: None,
+            ends: None,
         });
         true
     }
@@ -2731,6 +2737,7 @@ impl<'a> Search<'a> {
             feet: Feet::Inside,
             crease: false,
             foot: None,
+            ends: None,
         });
         true
     }
@@ -2817,6 +2824,7 @@ impl<'a> Search<'a> {
             feet: Feet::Inside,
             crease: false,
             foot: None,
+            ends: None,
         });
         true
     }
@@ -2872,6 +2880,7 @@ impl<'a> Search<'a> {
             feet: Feet::Inside,
             crease,
             foot: None,
+            ends: None,
         });
     }
 
@@ -3024,6 +3033,7 @@ impl<'a> Search<'a> {
                     feet,
                     crease,
                     foot: (feet != Feet::Inside).then_some((job.index, k)),
+                    ends: None,
                 });
                 continue;
             }
@@ -3332,10 +3342,10 @@ impl<'a> Search<'a> {
         let hint = k.map(Ivl::mid);
         let end = |s: &Self, at: f64| {
             s.foot_at(job, y, at, hint)
-                .and_then(|kk| s.delta_at(job, kk, at))
+                .and_then(|kk| Some((kk, s.delta_at(job, kk, at)?)))
                 .ok_or(Halt::Undecided(at))
         };
-        let (dlo, dhi) = (end(self, t.lo)?, end(self, t.hi)?);
+        let ((klo, dlo), (khi, dhi)) = (end(self, t.lo)?, end(self, t.hi)?);
         // Monotone, so `delta` lies between its ends' values over the piece.
         let span = dlo.hull(dhi);
         let (m, big) = (slope.mig(), slope.mag());
@@ -3388,6 +3398,7 @@ impl<'a> Search<'a> {
             feet,
             crease,
             foot: (feet != Feet::Inside).then_some((job.index, k)),
+            ends: Some([klo, khi]),
         });
         Ok(())
     }
@@ -3652,11 +3663,11 @@ impl<'a> Search<'a> {
                 let open_end = !self.closed && (reaches(run, true) || reaches(run, false));
                 let edge = run.iter().any(Stretch::edge);
                 if open_end && !edge {
-                    let t = if reaches(run, true) { lo_end } else { hi_end };
-                    if let Some(r) = run.first() {
-                        roots.push(Root { t, uv: r.uv });
-                        absorbed.push(false);
-                    }
+                    let at_lo = reaches(run, true);
+                    let t = if at_lo { lo_end } else { hi_end };
+                    let uv = self.end_hit(run, t, at_lo).ok_or(Halt::Undecided(t))?;
+                    roots.push(Root { t, uv });
+                    absorbed.push(false);
                 } else if !edge {
                     return Err(Halt::Undecided(0.5 * (lo + hi)));
                 }
@@ -3738,24 +3749,63 @@ impl<'a> Search<'a> {
         let (j, y) = s.foot?;
         let job = self.patches.jobs.get(j)?;
         let own = self.foot_at(job, y, t, y.map(Ivl::mid));
-        let c = self.c.point_over(Ivl::from(t));
-        let [cu, cv] = self.clip;
-        own.into_iter().chain([y]).find_map(|[ku, kv]| {
-            let uv = [ku.mid().clamp(cu.lo, cu.hi), kv.mid().clamp(cv.lo, cv.hi)];
-            let q = self.n.point_over(uv.map(Ivl::from), [Approach::Above; 2]);
-            self.within_tol(q, [c.x, c.y, c.z])
-                .then(|| Point2::new(uv[0], uv[1]))
+        own.into_iter().chain([y]).find_map(|k| {
+            let (uv, gap) = self.gap_at(k, t);
+            (gap.hi <= self.tol_squared().lo).then_some(uv)
         })
+    }
+
+    /// The uv of the foot of the curve's low (`at_lo`) or high end `t` for a run that ends
+    /// there within `tol` of the surface and does not cross it: the middle of a box proved
+    /// about the foot of that end ([`Stretch::ends`]), so on the branch the run's feet lie on,
+    /// moved onto the extent and taken only where the surface at that very uv is proved within
+    /// `tol` of the curve's end, a distance of exactly `tol` included: by the two enclosures
+    /// ([`Self::gap_at`]), or, where they hold distances on both sides of `tol`, by the two
+    /// points in exact arithmetic ([`exact_gap::is_within`]). `None` where no stretch of the
+    /// run that holds the end gives such a uv: the hit is not proved. A stretch's own `uv` is
+    /// no stand-in: it is only near the feet of the piece it was cut from, which may run far
+    /// along the curve past the coincidence (PF6533: an edge ending `1e-9` off a wall had its
+    /// hit's `uv` `0.0325` along the wall from the edge's end).
+    fn end_hit(&self, run: &[Stretch], t: f64, at_lo: bool) -> Option<Point2> {
+        let touch = TOUCH_REL * (t.abs() + 1.0);
+        let end = |s: &Stretch| {
+            let [lo, hi] = s.ends?;
+            let (at, k) = if at_lo { (s.lo, lo) } else { (s.hi, hi) };
+            ((at - t).abs() <= touch).then_some(k)
+        };
+        let tol2 = self.tol_squared();
+        run.iter().filter_map(end).find_map(|k| {
+            let (uv, gap) = self.gap_at(k, t);
+            let near = gap.hi <= tol2.lo
+                || (gap.lo <= tol2.hi
+                    && exact_gap::is_within(self.c, t, self.n, uv, self.tol) == Some(true));
+            near.then_some(uv)
+        })
+    }
+
+    /// The middle of the foot box `k` moved onto the extent, with the enclosure of the square
+    /// of the distance from the surface there to the curve's point at `t`.
+    fn gap_at(&self, [ku, kv]: [Ivl; 2], t: f64) -> (Point2, Ivl) {
+        let [cu, cv] = self.clip;
+        let uv = [ku.mid().clamp(cu.lo, cu.hi), kv.mid().clamp(cv.lo, cv.hi)];
+        let q = self.n.point_over(uv.map(Ivl::from), [Approach::Above; 2]);
+        let c = self.c.point_over(Ivl::from(t));
+        (
+            Point2::new(uv[0], uv[1]),
+            distance_squared(q, [c.x, c.y, c.z]),
+        )
+    }
+
+    /// `tol` squared, rounded outward.
+    fn tol_squared(&self) -> Ivl {
+        let tol = Ivl::from(self.tol);
+        tol * tol
     }
 
     /// Whether every point of the box `a` lies within `tol` of every point of the box `b`:
     /// the square of their difference's enclosure at most `tol` squared, rounded outward.
     fn within_tol(&self, a: [Ivl; 3], b: [Ivl; 3]) -> bool {
-        let [ax, ay, az] = a;
-        let [bx, by, bz] = b;
-        let (x, y, z) = (ax - bx, ay - by, az - bz);
-        let tol = Ivl::from(self.tol);
-        (x * x + y * y + z * z).hi <= (tol * tol).lo
+        distance_squared(a, b).hi <= self.tol_squared().lo
     }
 
     /// Whether the feet `k` lie wholly past a side of `grown` (the extent with its sides'
@@ -4104,6 +4154,14 @@ impl<'a> Search<'a> {
     }
 }
 
+/// The enclosure of the square of the distance between a point of the box `a` and one of `b`.
+fn distance_squared(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    let (x, y, z) = (ax - bx, ay - by, az - bz);
+    x * x + y * y + z * z
+}
+
 /// For `u` then `v`, the domain's width where the net closes on itself across that direction:
 /// its knots clamped at both ends and its first and last rows (columns for `v`) of control
 /// points and weights the same numbers, so the surface along the domain's first side is the
@@ -4378,6 +4436,170 @@ mod tests {
             .unwrap()
             .with_period(ParamAxis::U)
             .unwrap()
+    }
+
+    /// A run that ends at the curve's end without a crossing is hit there only at a foot proved
+    /// about that end and measured near it (PF6533). The line stands `1e-9` off the patch
+    /// `z = 0` at its end and leaves it at `45` degrees. Its stretch is given by hand, whichever
+    /// end it is: with the end's own foot box the hit is that foot, never the stretch's `uv`,
+    /// which lies `0.25` along the patch; with no box, or one whose middle is farther than
+    /// `tol` from the end (another branch's, or a stalled search's), the search is undecided
+    /// at that end.
+    #[test]
+    fn an_end_with_no_proved_foot_near_it_is_undecided() {
+        use scx_curve::Line;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let n = NurbsSurface::new(k(), k(), Net::new(2, 2, net).unwrap(), None).unwrap();
+        let hulls = Hulls::of_net(&n, 0.0).unwrap();
+        let clip = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let (tol, stop) = (Resolution::default().zone().mm(), Stop::new());
+        let ce = Extent1d::new(0.0, 0.25).unwrap();
+        let end = Point3::new(0.5, 0.5, 1e-9);
+        let d = Vec3::new(1.0, 0.0, 1.0);
+        let from_end = Curve::Line(Line::new(end, d).unwrap());
+        let to_end = Curve::Line(Line::new(end + d * 0.25, -d).unwrap());
+        let about = |u: f64| [Ivl::new(u - 1e-12, u + 1e-12), Ivl::new(0.5, 0.5)];
+        for (c, at, at_lo) in [(&from_end, 0.0, true), (&to_end, 0.25, false)] {
+            let read = |foot: Option<f64>| {
+                let mut s = Search::new(c, &ce, &n, &hulls, clip, tol, &stop).unwrap();
+                let (lo, hi) = if at_lo {
+                    (0.0, 1e-5)
+                } else {
+                    (0.25 - 1e-5, 0.25)
+                };
+                s.stretches.push(Stretch {
+                    lo,
+                    hi,
+                    turning: false,
+                    near: 1e-9,
+                    at: 0.5 * (lo + hi),
+                    uv: Point2::new(0.75, 0.5),
+                    feet: Feet::Inside,
+                    crease: false,
+                    foot: None,
+                    // The other end's box is right: it must not stand in for this one's.
+                    ends: foot.map(|u| {
+                        let (this, other) = (about(u), about(0.5));
+                        if at_lo { [this, other] } else { [other, this] }
+                    }),
+                });
+                s.answer(&mut Budget::unlimited())
+            };
+            let hits = read(Some(0.5)).unwrap_or_else(|_| panic!("end {at}: undecided"));
+            let [CurveSurfaceHit::Point { t, uv, .. }] = hits.as_slice() else {
+                panic!("end {at}: {hits:?}");
+            };
+            assert_eq!(*t, at);
+            assert!((*uv - Point2::new(0.5, 0.5)).length() <= 1e-12, "{hits:?}");
+            // 2 tol along the patch is too far; no box at all is no proof
+            for foot in [Some(0.75), Some(0.5 + 2.0 * tol), None] {
+                let got = read(foot);
+                assert!(
+                    matches!(got, Err(Halt::Undecided(t)) if t == at),
+                    "end {at}, foot {foot:?}: not undecided there"
+                );
+            }
+        }
+    }
+
+    /// An end is hit where it is proved within the tolerance of the surface at the hit's own
+    /// uv, exactly the tolerance included, and never where it is farther (PF6533): the plane
+    /// patch `z = h` over the unit square moved by `(h, h)`, and a line whose low or high end
+    /// stands over its middle, one tolerance up, then one ulp of its height more. The uv is
+    /// the foot itself each time. Moved by 1024 the enclosures of the two points are wider
+    /// than the ulp: they leave both heights open, so only the exact comparison tells them
+    /// apart.
+    #[test]
+    fn an_end_is_hit_one_tolerance_off_and_not_an_ulp_more() {
+        use scx_curve::Line;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let short = fmath::powi(2.0, -20);
+        for (h, tol) in [
+            (0.0, Resolution::default().zone().mm()),
+            (0.0, short),
+            (1024.0, short),
+        ] {
+            let net = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
+                .map(|[x, y]| [h + x, h + y, h])
+                .to_vec();
+            let n = NurbsSurface::new(k(), k(), Net::new(2, 2, net).unwrap(), None).unwrap();
+            let hulls = Hulls::of_net(&n, 0.0).unwrap();
+            let clip = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            let ce = Extent1d::new(0.0, 0.25).unwrap();
+            let stop = Stop::new();
+            let up = h + tol;
+            assert_eq!(up - h, tol);
+            for (z, open, hit) in [
+                (up, h > 0.0, true),
+                (up.next_up(), h > 0.0, false),
+                (h + 2.0 * tol, false, false),
+            ] {
+                for at_lo in [true, false] {
+                    // The end's height is exactly `z`: the line starts at it and goes down
+                    // through the patch, or rises to it from the patch at four times the gap
+                    // over a quarter (a line clear of the patch has no search at all).
+                    let (o, d, at) = if at_lo {
+                        (z, -1.0, 0.0)
+                    } else {
+                        (h, 4.0 * (z - h), 0.25)
+                    };
+                    let foot = h + 0.5;
+                    let c = Curve::Line(
+                        Line::new(Point3::new(foot, foot, o), Vec3::new(0.0, 0.0, d)).unwrap(),
+                    );
+                    let about = [Ivl::new(0.5, 0.5); 2];
+                    let mut s = Search::new(&c, &ce, &n, &hulls, clip, tol, &stop).unwrap();
+                    let (_, gap) = s.gap_at(about, at);
+                    let tol2 = s.tol_squared();
+                    let is_open = gap.hi > tol2.lo && gap.lo <= tol2.hi;
+                    assert!(is_open || !open, "{h} {z:e} {at_lo}: {gap:?} {tol2:?}");
+                    let (lo, hi) = if at_lo {
+                        (0.0, 1e-5)
+                    } else {
+                        (0.25 - 1e-5, 0.25)
+                    };
+                    s.stretches.push(Stretch {
+                        lo,
+                        hi,
+                        turning: false,
+                        near: tol,
+                        at: 0.5 * (lo + hi),
+                        uv: Point2::new(0.5, 0.5),
+                        feet: Feet::Inside,
+                        crease: false,
+                        foot: None,
+                        ends: Some([about; 2]),
+                    });
+                    let got = s.answer(&mut Budget::unlimited());
+                    if hit {
+                        let hits = got.unwrap_or_else(|_| panic!("{h} {z:e} {at_lo}: undecided"));
+                        assert!(
+                            matches!(
+                                hits.as_slice(),
+                                [CurveSurfaceHit::Point { t, uv, .. }]
+                                    if *t == at && *uv == Point2::new(0.5, 0.5)
+                            ),
+                            "{h} {z:e} {at_lo}: {hits:?}"
+                        );
+                    } else {
+                        assert!(
+                            matches!(got, Err(Halt::Undecided(t)) if t == at),
+                            "{h} {z:e} {at_lo}: a hit past the tolerance"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// A box across a closed net's cut is read on both sides of it (PF3595): a line crossing

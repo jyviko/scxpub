@@ -457,8 +457,8 @@
 //! whole joint, the faces' boxes within the allowance of each other there (rig 566's offset
 //! shell: 100k to 255k units a pair, most of its gate's work). So where a shared edge is a smooth
 //! joint, each face that is a plane, or a NURBS face whose surface `recognize_kinds` proves
-//! within the face's recorded accuracy of a plane over its uv box (the zone where none is
-//! recorded; nothing owed), is asked of the closed forms as that plane, over the box
+//! within the face's recorded accuracy of a plane over its uv box (at least the zone;
+//! nothing owed), is asked of the closed forms as that plane, over the box
 //! enclosing its points' projections on the plane (`plane_box`). Where they answer that the
 //! two are one plane, the pair is read by the coincident rule above (boundaries scored
 //! against the other face's `sd`, a piece of no width a touch), on the faces' own
@@ -473,8 +473,8 @@
 //! *A net on its partner's cylinder* (row `PF2992`). The same reading for a cylinder face and
 //! a NURBS face continuing it across a smooth joint (a sheared prism's wall on a body's own
 //! cylinder, joined to that body's wall along an ellipse): the net is read as the cylinder
-//! `recognize_kinds` proves within its recorded accuracy over its uv box (the zone where
-//! none is recorded; nothing owed), charted on that cylinder by the box holding its net's
+//! `recognize_kinds` proves within its recorded accuracy over its uv box (at least the
+//! zone; nothing owed), charted on that cylinder by the box holding its net's
 //! control points over one period of its box (`Cylinder::box_holding`, the box the boolean
 //! reads such a net on), and the cylinder face as itself over its own box. Where the closed
 //! forms answer that the two cylinders are one, the pair goes to the coincident rule on the
@@ -552,7 +552,8 @@
 //! allowance so that its threshold is the allowance; the edge distance and the short-cut in uv
 //! bound scores from above by zero at best and are not asked. A pair of faces of one shell is
 //! not asked. Separate shells without a shared vertex retain the complete rim in the
-//! general intersector. At a shared vertex the corner strips still bound the pinch
+//! general intersector, unless their cells prove the two faces apart (module `parted`). At a
+//! shared vertex the corner strips still bound the pinch
 //! (row PF2470) and the remaining intersection is scored against the vertex reach.
 //!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
@@ -608,6 +609,7 @@ mod corner;
 mod cusp;
 mod fan;
 mod narrow;
+mod parted;
 mod ruling;
 mod side;
 mod wedge;
@@ -1039,8 +1041,8 @@ fn inside_box(face: Face<'_>) -> Option<Extent2d> {
 
 /// The surface of kind `kind` `face` lies on (module doc, "Flat faces as their planes" and "A
 /// net on its partner's cylinder"): its own surface where that is of the kind; for a NURBS
-/// face, the one `recognize_kinds` proves within the face's recorded accuracy (the zone where
-/// none is recorded) of every point of its surface over its uv box, with nothing owed; else
+/// face, the one `recognize_kinds` proves within the face's recorded accuracy (at least the
+/// zone) of every point of its surface over its uv box, with nothing owed; else
 /// `None` (none proved: the face is asked as itself, as before). The recognition's work is
 /// charged to `budget`.
 fn read_as(
@@ -1079,13 +1081,12 @@ fn read_as(
     }
 }
 
-/// The bound a NURBS face is read within at a smooth joint: its recorded accuracy, the zone
-/// where none is recorded (module doc, "Flat faces as their planes").
+/// The bound a NURBS face is read within at a smooth joint: the zone, or its recorded accuracy
+/// where that is wider (module doc, "Flat faces as their planes"). A record inside the zone does
+/// not narrow it: a face with no record is read within the zone, and one that states a gap of its
+/// trims far inside the zone (an import's) is no other.
 fn read_bound(face: Face<'_>, zone: f64) -> f64 {
-    face.accuracy()
-        .map(|a| a.length().mm())
-        .filter(|&a| a > 0.0)
-        .unwrap_or(zone)
+    face.accuracy().map_or(zone, |a| a.length().mm().max(zone))
 }
 
 /// Whether `face` lies within its [`read_bound`] of `partner`, the surface the other face of a
@@ -2029,6 +2030,17 @@ fn pair<'n, 'b: 'n>(
         // the edge and corner witnesses needed for shell contact.
         // At an existing point joint, keep the corner strips chosen
         // above. A tangency there belongs to the recorded vertex.
+        // Faces proved apart hold no witness of either kind, and are not asked: an ask over a
+        // whole rim can end on the rim's own curve, where the branch only touches the ask's
+        // side and the intersector refuses it (row PF6567). A witness lies within the
+        // allowance of each face, and each face's rim within it of the rim's edges.
+        if check_contact && at_corners.is_empty() {
+            match parted::parted([a, b], [ea, eb], 4.0 * allowed, parted::PAIRS, budget, stop) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(h) => return halt(h, open, out),
+            }
+        }
         let (ia_box, ib_box) = if check_contact && at_corners.is_empty() {
             (ea, eb)
         } else {
@@ -9327,6 +9339,57 @@ mod tests {
                 on,
                 "radius off by {off} zones"
             );
+        }
+    }
+
+    /// A smooth joint reads a net alike whether its face states no accuracy or one far inside the
+    /// zone. The flat sheet's face `b` has its net lifted half the zone off its edges: it is on
+    /// `a`'s plane and the pair is one plane, and it is not on a plane one and a half zones off,
+    /// but is where its face records two.
+    #[test]
+    fn a_record_inside_the_zone_does_not_narrow_a_smooth_joints_reading() {
+        let (body, [a, b]) = flat_sheet();
+        let zone = body.resolution().zone().mm();
+        let doc = Document::with_resolution(body.resolution());
+        let reach = [Accuracy::new(Length::from_mm(2.0 * zone)).unwrap(); 2];
+        let uv = body.face(b).unwrap().uv_box().unwrap();
+        let plane_at = |z: f64| {
+            let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            Surface::Plane(scx_surface::Plane::new(at))
+        };
+        let net = plane_at(0.5 * zone).to_nurbs(&uv).unwrap();
+        for (record, past) in [(None, false), (Some(1e-9), false), (Some(2.0 * zone), true)] {
+            let mut d = body.clone().into_draft();
+            let face = d.face_mut(b).unwrap();
+            face.surface = Surface::Nurbs(Arc::new(net.clone()));
+            // A face's accuracy is its uses' widest.
+            face.loops[0].uses[0].bound = record.map(|r| {
+                Arc::new(scx_num::cert::Recorded {
+                    acc: Accuracy::new(Length::from_mm(r)).unwrap(),
+                    basis: scx_num::cert::Basis::Measured,
+                })
+            });
+            let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let (fa, fb) = (body.face(a).unwrap(), body.face(b).unwrap());
+            assert_eq!(fb.accuracy().map(|r| r.length().mm()), record);
+            let (stop, mut budget) = (Stop::new(), Budget::new(1 << 20));
+            let got = flat_coincident(
+                [(fa, fa.uv_box().unwrap()), (fb, fb.uv_box().unwrap())],
+                zone,
+                reach,
+                body.resolution(),
+                &mut BTreeMap::new(),
+                &stop,
+                &mut budget,
+            );
+            assert!(got.is_some(), "recorded {record:?}");
+            for (z, on) in [(0.0, true), (-zone, past)] {
+                assert_eq!(
+                    on_partner(fb, &plane_at(z), zone, &stop, &mut budget),
+                    on,
+                    "recorded {record:?}, the plane at {z:e}"
+                );
+            }
         }
     }
 

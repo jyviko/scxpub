@@ -22,6 +22,7 @@
 //! | `Direction::UV` (both directions at once) | none: one call per direction |
 //! | `Surface::extended_by_distance`, Natural mode (`surface/extend.rs`) | [`NurbsSurface::extended`], to a parameter box (no distance solve) |
 
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
@@ -185,6 +186,39 @@ impl<const D: usize> NurbsSurface<D> {
         Ok((s, bound))
     }
 
+    /// How far this surface is, at most, from one on its knots each of whose control coordinates
+    /// (homogeneous on a rational surface, the weights counted) is within `b` of its own:
+    /// [`Self::extended_bounded`]'s bound carried to the points. `None` where `b` is no less
+    /// than the least weight, or the distance is past the largest double.
+    ///
+    /// **The bound.** The numerators are within `sqrt(D) b` of the other's and the weights
+    /// within `b`, so with `S` the other surface and `R` the largest control point here (the sum
+    /// of its coordinates' sizes), `|S - S'| <= (sqrt(D) b + R b) / (wmin - b)`, as the other's
+    /// weights are no less than `wmin - b`. Each step adds what its products lose to underflow,
+    /// before the division, which magnifies it by up to the inverse of the least weight.
+    #[must_use]
+    pub fn moved_by(&self, b: f64) -> Option<f64> {
+        const UNDERFLOW: f64 = f64::from_bits(4);
+        if b == 0.0 {
+            return Some(0.0);
+        }
+        #[allow(clippy::cast_precision_loss)] // D is a small dimension
+        let mut moved = (D as f64).sqrt() * b + UNDERFLOW;
+        if let Some(w) = self.weights() {
+            let least = w.points().iter().fold(f64::INFINITY, |m, &x| m.min(x));
+            let reach = self.points().points().iter().fold(0.0_f64, |m, p| {
+                m.max(p.iter().fold(0.0, |s, x| s + x.abs()))
+            });
+            if !scx_num::certified::above(least, b) {
+                return None;
+            }
+            moved = (moved + reach * b + UNDERFLOW) / (least - b);
+        }
+        #[allow(clippy::arithmetic_side_effects)] // D is a small dimension
+        let moved = moved * (1.0 + gamma(D + 8)) + UNDERFLOW;
+        moved.is_finite().then_some(moved)
+    }
+
     /// [`Self::extended_bounded`] keeping a ruled direction ruled (row PF1999): along a
     /// direction of degree 1 with two lines across ([`Self::ruling_pairs`], an extrusion's
     /// sweep), each ruling is continued as itself, the one segment of its two control points
@@ -300,8 +334,9 @@ impl<const D: usize> NurbsSurface<D> {
         }
         let grown = Self::new(u, v, points, weights)?.with_periods_of(periods);
         // each new coordinate is a combination of two old ones with factors summing in size
-        // to `reach`, rounded in the factors, the products, the sum and the division
-        let rounding = 16.0 * f64::EPSILON * reach * largest;
+        // to `reach`, rounded in the factors, the products, the sum and the division, and by
+        // half the least subnormal in each product under the normal range
+        let rounding = 16.0 * f64::EPSILON * reach * largest + f64::from_bits(8);
         Ok((grown, reach * bound + rounding))
     }
 
@@ -1386,5 +1421,71 @@ mod tests {
         let inside = Extent2d::from_bounds(-0.3, 0.2, 1.25, 0.6).unwrap();
         let (kept, _) = n.extended_ruled_bounded(inside).unwrap();
         assert_eq!(kept.knot_vector(ParamAxis::V), n.knot_vector(ParamAxis::V));
+    }
+
+    /// The unit square `(u, v, 0)` with four equal weights `w` is the same surface at any `w`.
+    /// Continued past `u = 1`, its last points are at the new end exactly; what is certified of
+    /// the continuation holds that, down to weights of the least subnormal, where the point is
+    /// 1/4 off (a bound of 0 before, in every continuity): there nothing is.
+    #[test]
+    fn equal_weights_of_any_size_are_never_certified_wrongly() {
+        use crate::extend_exact::{ExactContinuity, Growth, SideRows};
+        let square = |w: f64| {
+            let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ];
+            let weights = Net::new(2, 2, vec![w; 4]).unwrap();
+            let net = Net::new(2, 2, points).unwrap();
+            NurbsSurface::<3>::new(knots(), knots(), net, Some(weights)).unwrap()
+        };
+        let off = |s: &NurbsSurface<3>, end: f64| {
+            let n = s.points().nrows() - 1;
+            (0..2).fold(0.0_f64, |m, j| {
+                m.max((s.points().get(n, j).unwrap()[0] - end).abs())
+            })
+        };
+        for k in [0, 1, 2, 3, 5, 10, 20, 40, 60, 1000] {
+            let s = square(f64::from_bits(1) * fmath::powi(2.0, k));
+            for end in [1.25, 1.75] {
+                let to = Extent2d::from_bounds(0.0, 0.0, end, 1.0).unwrap();
+                let (wide, b) = s.extended_bounded(to).unwrap();
+                let by = wide.moved_by(b);
+                assert!(
+                    by.is_none_or(|by| off(&wide, end) <= by),
+                    "2^{k} to {end}: {by:?}"
+                );
+                assert_eq!(by.is_none(), k < 3, "2^{k} to {end}: {by:?}");
+                assert!(k < 60 || by.is_some_and(|by| by < 1e-13), "2^{k}: {by:?}");
+                let rows = SideRows::of(&s, Boundary::UMax).unwrap();
+                match rows.grown(ExactContinuity::Natural, end - 1.0).unwrap() {
+                    Growth::Grown(x) => assert_eq!(Some(x.extension), by, "2^{k} to {end}"),
+                    other => assert!(
+                        by.is_none() && other == Growth::WeightNotPositive,
+                        "{other:?}"
+                    ),
+                }
+                // the straight continuations: the same ends, `5 w / 4` and `7 w / 4` exact
+                // from four least subnormals up
+                for how in [
+                    ExactContinuity::Tangent,
+                    ExactContinuity::Curvature,
+                    ExactContinuity::Ruled,
+                ] {
+                    match rows.grown(how, end - 1.0).unwrap() {
+                        Growth::Grown(x) => {
+                            let off = off(&x.surface, end);
+                            assert!(off <= x.extension, "2^{k} {how:?}: {off}");
+                            assert!(x.extension > 0.0 && x.extension < 1e-13, "2^{k} {how:?}");
+                            assert!(k >= 2, "2^{k} {how:?}");
+                        }
+                        other => assert!(k < 2 && other == Growth::Unproved, "{k} {other:?}"),
+                    }
+                }
+            }
+        }
     }
 }

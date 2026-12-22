@@ -14,6 +14,10 @@
 //!   along the run-out direction `t` (the edge's tangent at `v`, away from it) by `d > tol`,
 //!   and its foot in `v`'s section plane lies on the section's leg from the edge to the foot
 //!   on `G`, within `tol` of it and short of the foot.
+//! - `E` faces out along `t`. A wall facing the chain, which the edge runs into (a window's side
+//!   under its ceiling), is no end of the part: the material goes on beside it, and a blend run
+//!   on past it would notch that material (row `PF6539`). There the pin's cut on `E`'s plane
+//!   stands, whatever the size.
 //! - The face `F` beyond `E` at `v'` (the one face there that is neither `E` nor `G`) must be
 //!   a plane standing square to `G` or leaning back over it. A face that bevels `G`'s edge
 //!   there is another blend ending on `E` (a chamfer of `G`'s next edge, built before): the
@@ -72,6 +76,11 @@ pub(crate) struct EndSection {
 pub(crate) fn run_out(body: &Brep, sec: &EndSection, end: FaceId, tol: f64) -> Option<RunOut> {
     let (v, pv) = sec.vertex;
     let t = sec.out;
+    // a wall the edge runs into (its concave side edge under a convex blend) is no narrow end:
+    // the body goes on past it, and the blend is cut on its plane carried on (row PF6539)
+    if outward(body, end).is_some_and(|n| n.dot(t) <= 0.0) {
+        return None;
+    }
     let square = |w: Vec3| w - t * w.dot(t);
     let [(f0, _), (f1, _)] = sec.feet;
     let s = (f0 - f1).length().max(f0.length()).max(f1.length());

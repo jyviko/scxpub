@@ -422,6 +422,7 @@ impl Own {
                     lower,
                     upper,
                     allowance,
+                    spent,
                 } => {
                     if let (Some(e), Some(with)) = (edge(*e).filter(|&e| open(e)), entity(*with)) {
                         left.push(Left::Undecided {
@@ -430,6 +431,7 @@ impl Own {
                             lower: *lower,
                             upper: *upper,
                             allowance: *allowance,
+                            spent: *spent,
                         });
                     }
                 }

@@ -26,6 +26,7 @@ use scx_brep::{Brep, Face, FaceId, Finished};
 use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::NurbsSurface;
@@ -346,6 +347,33 @@ impl Held {
             }
         }
         out
+    }
+
+    /// [`Held::corners`] as intervals: each holds every world point whose image in the frame,
+    /// as [`Held::point`] rounds it, is that corner. In world coordinates the corner itself;
+    /// turned, with the rounding of a turn there and back (each at most a few units in the last
+    /// place of the largest coordinate, and as much again for a rotation whose axes are square and
+    /// of length 1 to rounding only).
+    pub(crate) fn corners_over(&self, b: &Extent3d) -> Vec<Vec3<Ivl>> {
+        let turned = self.into.is_some();
+        self.corners(b)
+            .into_iter()
+            .map(|p| {
+                let by = if turned {
+                    32.0 * f64::EPSILON * (p.x.abs() + p.y.abs() + p.z.abs())
+                } else {
+                    0.0
+                };
+                let around = |x: f64| {
+                    if by > 0.0 {
+                        Ivl::checked(x - by, x + by)
+                    } else {
+                        Ivl::from(x)
+                    }
+                };
+                Vec3::new(around(p.x), around(p.y), around(p.z))
+            })
+            .collect()
     }
 
     /// Whether the world point `p` lies in `b`, a box of the frame, within `by`.

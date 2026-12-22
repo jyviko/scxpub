@@ -309,3 +309,42 @@ point halves_fillet1
   param split none
   pin {"area":3905.7387240461326,"edges":27,"faces":13,"outcome":"valid","rank":4,"vertices":16,"volume":13320.657255463677}
   expect match
+
+point round_split_cones
+  note Each boss's cone cut at its seam and at +-90 deg before the round: the cone is left cut open off its surface's u = 0 (PF6373). The solid and its rolled volume are point round's.
+  mode sample
+  param blend round
+  param cones through
+  param construction merged
+  param discs whole
+  param draft 5.0
+  param fillet1 none
+  param nurbs off
+  param offset 0.0
+  param rise 10.0
+  param side right
+  param size 1.0
+  param split cones
+  pin {"area":3896.8645611036795,"edges":42,"faces":19,"outcome":"valid","rank":4,"vertices":25,"volume":13356.633237920101}
+  expect match
+
+point round_split_cones_nurbs
+  note NURBS twin of round_split_cones: Each boss's cone cut at its seam and at +-90 deg before the round: the cone is left cut open off its surface's u = 0 (PF6373). The solid and its rolled volume are point round's.
+  mode sample
+  param blend round
+  param cones through
+  param construction merged
+  param discs whole
+  param draft 5.0
+  param fillet1 none
+  param nurbs on
+  param offset 0.0
+  param rise 10.0
+  param side right
+  param size 1.0
+  param split cones
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect match
+  twin scx PF6029 verdict right=analytic
+  twin pin PF6029 verdict right=analytic
+  equivalence required the net bodies are the same solid as the analytic ones

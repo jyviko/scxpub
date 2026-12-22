@@ -21,6 +21,8 @@
 //!   of the box they were proved in, crosses where `C_x(u) = x0` (PF1936);
 //! - a curve leaving a flat patch from its side close to its plane touches it at its end;
 //!   from a few tolerances inside the side it overlaps it, its feet on the patch (PF2712);
+//! - a line ending a rounding short of a patch meets it at its end, the hit's `uv` the end's
+//!   own foot, whichever end it is and however steeply it leaves (PF6533);
 //! - the budget and the stop end the search with their errors; a search that finishes gives
 //!   the same bits under any budget (a NURBS curve: `nurbs_curve_hits.rs`).
 
@@ -2326,6 +2328,92 @@ fn a_curve_within_tol_past_the_side_but_not_proved_on_it_is_never_none() {
             let (c, ce) = along(0.9, 0.9);
             let got = hits(&c, &ce, &s, &se).unwrap_or_else(|e| panic!("{fast} {len}: {e:?}"));
             assert!(got.is_empty(), "{fast} {len}: {got:?}");
+        }
+    }
+}
+
+/// A line whose end stands `1e-9` off the bilinear patch `z = x y / 10` over the unit square
+/// and which leaves it at the slope `rise` meets it there and nowhere else: its height over the
+/// patch is `1e-9 + rise s` a distance `s` along `x` from the end, never zero. The hit's `uv`
+/// must be the end's foot, not a foot further along the line (PF6533: `0.0325` along the wall,
+/// recorded as the accuracy of the vertex there), or where the line carried on past its end
+/// crosses the patch, a rounding away: at `s = -1e-9 / rise`, `1e-9 |d| / rise` from the end
+/// (`1.45e-9` at `rise = 1`), farther than the foot.
+#[test]
+fn a_line_ending_a_rounding_off_a_patch_meets_it_at_the_foot_of_its_end() {
+    let clamped = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.1],
+    ];
+    let n = NurbsSurface::new(clamped(), clamped(), Net::new(2, 2, net).unwrap(), None).unwrap();
+    let s = Surface::Nurbs(std::sync::Arc::new(n));
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ce = Extent1d::new(0.0, 0.25).unwrap();
+    for rise in [1e-2, 1.0] {
+        // On the patch the line would run along `y = 1/2`, where `z = x / 20`.
+        let end = Point3::new(0.5, 0.5, 0.025 + 1e-9);
+        let d = Vec3::new(1.0, 0.0, 0.05 + rise);
+        let from_end = Curve::Line(Line::new(end, d).unwrap());
+        let to_end = Curve::Line(Line::new(end + d * 0.25, -d).unwrap());
+        for (c, at) in [(from_end, 0.0), (to_end, 0.25)] {
+            let got = hits(&c, &ce, &s, &se).unwrap();
+            let [CurveSurfaceHit::Point { t, uv, .. }] = got.as_slice() else {
+                panic!("rise {rise}, end {at}: {got:?}");
+            };
+            assert!((t - at).abs() <= 1e-15, "rise {rise}, end {at}: {got:?}");
+            let gap = (s.point(*uv) - end).length();
+            assert!(
+                gap <= 1.001e-9 * d.length() / rise,
+                "rise {rise}, end {at}: {gap:e} off, {got:?}"
+            );
+        }
+    }
+}
+
+/// The foot of a line's end where the patch's `u` runs at almost no speed, or none: the flat
+/// patch `z = 0` over `[-1, 1] x [0, 1]` with `x(u)` the cubic of control values
+/// `-1, 1 - k, k - 1, 1`, whose speed at `u = 1/2` (`x = 0`) is `3 k / 2`. A foot step there is
+/// short or overshoots (`k = 1e-3`), or its matrix is singular (`k = 0`). A line ending `1e-9`
+/// over `x = 0`, whichever end that is, meets the patch there within the tolerance or the
+/// search is undecided: never at another place (PF6533).
+#[test]
+fn a_line_ending_where_a_patch_stalls_is_met_at_its_end_or_undecided() {
+    for k in [1e-1, 1e-3, 0.0] {
+        let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = [-1.0, 1.0 - k, k - 1.0, 1.0]
+            .iter()
+            .flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])
+            .collect();
+        let n = NurbsSurface::new(u, v, Net::new(4, 2, net).unwrap(), None).unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(n));
+        let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let ce = Extent1d::new(0.0, 0.25).unwrap();
+        for rise in [1e-2, 1.0] {
+            let end = Point3::new(0.0, 0.5, 1e-9);
+            let d = Vec3::new(1.0, 0.0, rise);
+            let from_end = Curve::Line(Line::new(end, d).unwrap());
+            let to_end = Curve::Line(Line::new(end + d * 0.25, -d).unwrap());
+            for (c, at) in [(from_end, 0.0), (to_end, 0.25)] {
+                match hits(&c, &ce, &s, &se) {
+                    Ok(got) => {
+                        let [CurveSurfaceHit::Point { t, uv, .. }] = got.as_slice() else {
+                            panic!("k {k}, rise {rise}, end {at}: {got:?}");
+                        };
+                        assert!((t - at).abs() <= 1e-15, "k {k}, rise {rise}: {got:?}");
+                        let gap = (s.point(*uv) - end).length();
+                        assert!(gap <= 1e-5, "k {k}, rise {rise}, end {at}: {gap:e} off");
+                    }
+                    // at a regular foot the end must be met
+                    Err(e) => assert!(
+                        k < 1e-1 && matches!(e, SurfaceError::Undecided { .. }),
+                        "k {k}, rise {rise}, end {at}: {e:?}"
+                    ),
+                }
+            }
         }
     }
 }

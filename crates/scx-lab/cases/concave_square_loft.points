@@ -10,6 +10,7 @@ point loft_unsplit
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 2.0
   param sag_odd -1.0
@@ -28,6 +29,7 @@ point loft_unsplit_nurbs
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 2.0
   param sag_odd -1.0
@@ -47,6 +49,7 @@ point near_cusp
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 4.0
   param sag_odd -1.0
@@ -65,6 +68,7 @@ point near_cusp_nurbs
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 4.0
   param sag_odd -1.0
@@ -84,6 +88,7 @@ point near_cusp_seams
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 4.0
   param sag_odd -1.0
@@ -102,6 +107,7 @@ point near_cusp_seams_nurbs
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 4.0
   param sag_odd -1.0
@@ -121,6 +127,7 @@ point seams_top
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 2.0
   param sag_odd -1.0
@@ -139,6 +146,7 @@ point seams_top_nurbs
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 2.0
   param sag_odd -1.0
@@ -157,6 +165,7 @@ point rims
   param bot 1.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 2.0
   param sag_odd -1.0
@@ -175,6 +184,7 @@ point rims_nurbs
   param bot 1.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 2.0
   param sag_odd -1.0
@@ -194,6 +204,7 @@ point loft
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 2.0
   param sag_odd -1.0
@@ -214,6 +225,7 @@ point loft_nurbs
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 2.0
   param sag_odd -1.0
@@ -234,6 +246,7 @@ point design
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 2.0
   param sag_odd -1.0
@@ -254,6 +267,7 @@ point design_nurbs
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 2.0
   param sag_odd -1.0
@@ -274,6 +288,7 @@ point seams_unsplit
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 2.0
   param sag_odd -1.0
@@ -294,6 +309,7 @@ point seams_unsplit_nurbs
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 2.0
   param sag_odd -1.0
@@ -314,6 +330,7 @@ point seams_from_x
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 2.0
   param sag_odd -1.0
@@ -334,6 +351,7 @@ point seams_from_x_nurbs
   param bot 0.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 2.0
   param sag_odd -1.0
@@ -354,6 +372,7 @@ point seams_from_x_cw
   param bot 0.0
   param cw yes
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 2.0
   param sag_odd -1.0
@@ -374,6 +393,7 @@ point seams_from_x_cw_nurbs
   param bot 0.0
   param cw yes
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 2.0
   param sag_odd -1.0
@@ -394,6 +414,7 @@ point seams_from_y_cw
   param bot 0.0
   param cw yes
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 2.0
   param sag_odd -1.0
@@ -414,6 +435,7 @@ point seams_from_y_cw_nurbs
   param bot 0.0
   param cw yes
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 2.0
   param sag_odd -1.0
@@ -434,6 +456,7 @@ point seams_from_mx
   param bot 0.0
   param cw yes
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 2.0
   param sag_odd -1.0
@@ -454,6 +477,7 @@ point seams_from_mx_nurbs
   param bot 0.0
   param cw yes
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 2.0
   param sag_odd -1.0
@@ -474,6 +498,7 @@ point leave_first
   param bot 0.0
   param cw no
   param leave first
+  param limit_swell off
   param nurbs off
   param sag 2.0
   param sag_odd -1.0
@@ -494,6 +519,7 @@ point leave_first_nurbs
   param bot 0.0
   param cw no
   param leave first
+  param limit_swell off
   param nurbs on
   param sag 2.0
   param sag_odd -1.0
@@ -514,6 +540,7 @@ point seams_base
   param bot 1.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 2.0
   param sag_odd -1.0
@@ -534,6 +561,7 @@ point seams_base_nurbs
   param bot 1.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 2.0
   param sag_odd -1.0
@@ -546,7 +574,7 @@ point seams_base_nurbs
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 
 point design_base
-  note The design with the base outline r1: scx refuses (trace_join_uncrossed), the pin builds 5022.586729.
+  note The design with the base outline r1: scx refuses (trace_rail), the pin builds 5022.586729.
   row PF6129
   mode sample
   param a0 15.0
@@ -554,6 +582,7 @@ point design_base
   param bot 1.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs off
   param sag 2.0
   param sag_odd -1.0
@@ -563,10 +592,10 @@ point design_base
   param top 0.0
   pin {"area":1616.7372669475312,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.586728852248}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_join_uncrossed","node":2,"outcome":"trace_join_uncrossed","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 
 point design_base_nurbs
-  note NURBS twin of design_base: The design with the base outline r1: scx refuses (trace_join_uncrossed), the pin builds 5022.586729.
+  note NURBS twin of design_base: The design with the base outline r1: scx refuses (trace_rail), the pin builds 5022.586729.
   row PF6129
   mode sample
   param a0 15.0
@@ -574,6 +603,7 @@ point design_base_nurbs
   param bot 1.0
   param cw no
   param leave both
+  param limit_swell off
   param nurbs on
   param sag 2.0
   param sag_odd -1.0
@@ -583,4 +613,82 @@ point design_base_nurbs
   param top 0.0
   pin {"area":1616.7372083476664,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.586728852249}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_join_uncrossed","node":2,"outcome":"trace_join_uncrossed","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
+
+point limited_sag2
+  note The swell limited at sag 2: the limit asks nothing, so the loft is the default one, 5278.116014 on both kernels (PF6128).
+  row PF6128
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param limit_swell on
+  param nurbs off
+  param sag 2.0
+  param sag_odd -1.0
+  param side 0.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":1783.4561506627178,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5278.116014024603}
+  expect match
+
+point limited_sag2_nurbs
+  note NURBS twin of limited_sag2: The swell limited at sag 2: the limit asks nothing, so the loft is the default one, 5278.116014 on both kernels (PF6128).
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param limit_swell on
+  param nurbs on
+  param sag 2.0
+  param sag_odd -1.0
+  param side 0.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":1783.4561506627178,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":5278.116014024603}
+  expect match
+
+point limited_near_cusp
+  note The swell limited at sag 4: the seams reach 14.17 where as asked (and on the pin, which has no limit) they reach 30.61. V: the two cubic skins from the sections' own control points and the corner mitre, blended at the least K of the bound (17.429595), 16-point Gauss on graded cells, apart from both kernels.
+  row PF6128
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param limit_swell on
+  param nurbs off
+  param sag 4.0
+  param sag_odd -1.0
+  param side 0.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":5603.612502513578,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":21135.135311333932}
+  expect truth 5279.921829 tol 0.001 bug loft-swells-at-a-narrow-corner
+
+point limited_near_cusp_nurbs
+  note NURBS twin of limited_near_cusp: The swell limited at sag 4: the seams reach 14.17 where as asked (and on the pin, which has no limit) they reach 30.61. V: the two cubic skins from the sections' own control points and the corner mitre, blended at the least K of the bound (17.429595), 16-point Gauss on graded cells, apart from both kernels.
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param leave both
+  param limit_swell on
+  param nurbs on
+  param sag 4.0
+  param sag_odd -1.0
+  param side 0.0
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":5603.612502513578,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":21135.135311333932}
+  expect truth 5279.921829 tol 0.001 bug loft-swells-at-a-narrow-corner

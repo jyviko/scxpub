@@ -11,7 +11,8 @@
 //! projection's pcurve, and its bound records the certified gap that leaves. And an edge
 //! that records its own accuracy (a traced section's distance from the true intersection,
 //! `QK3c`): its exact form is the chart's of a curve that far off, so the use records that
-//! distance through [`chart_gap`], on the edge's basis. A form that stands off the surface,
+//! distance through [`chart_gap`], on the edge's basis, or its own gap where the form is not
+//! the curve's image through the surface's chart and stands farther off ([`covering`]). A form that stands off the surface,
 //! inside its edge's reach, records its certified distance ([`standing_off`]), and one not proved
 //! within it is refused, [`PcurveWriteError::PastReach`]; `None` is only for one exact up to
 //! rounding (01 §2.1). What is accepted is within the body's resolution: `pcurve_of`'s
@@ -72,9 +73,10 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
     PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
-    flat_projection, pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under,
-    pcurve_of_projection, pcurve_seen_gap, pcurve_standing, ruling_past_apex, spline_off_plane,
-    spline_pcurve, standing_of,
+    flat_projection, is_chart_image, pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route,
+    pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing,
+    rounding_covers_radius, ruling_past_apex, samples_bound_a_turn, spline_off_plane,
+    spline_pcurve, standing_of, standing_rounding,
 };
 
 use crate::check::{dog_legs, jumps};
@@ -85,6 +87,20 @@ use crate::id::{EdgeId, FaceId};
 use crate::op::Raise;
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::use_proof::{OnSurface, UseProof};
+
+/// The share of the zone an exact use's gap is read to, and below which a gap is no gap: a
+/// thousandth of it, as a power of two, as the Blend's insert states it (`Insert::gap_between`).
+const EXACT_SHARE: f64 = 1.0 / 1024.0;
+
+/// How many times its samples' rounding ([`standing_rounding`]) a proof of a form exact to rounding
+/// may leave: the certified searches leave up to four, and the image's own is added to that.
+/// A wider one is a gap, and is recorded.
+const ROUNDINGS: f64 = 8.0;
+
+/// The least share of the zone a use's gap is searched to where its edge is recorded closer
+/// than that: about a millionth, as a power of two. A choice of work, not a tolerance: the
+/// bound holds at any width.
+const LEAST_SHARE: f64 = 1.0 / 1_048_576.0;
 
 /// The width, as a share of the zone, to which the fitting writer certifies an exact
 /// projection's gap off its surface ([`FittedUse`] with no fits): its bound is the curve's
@@ -1093,17 +1109,21 @@ impl Draft {
                         // An exact form of a curve recorded off the true intersection: its gap
                         // is the chart's of the curve's distance from the surface (QK3c).
                         (Ok((pc, standing)), mode) => {
-                            let bound =
-                                off_surfaces(view.accuracy()).and_then(|r| on_chart_of(surface, r));
+                            let bound = off_surfaces(view.accuracy()).and_then(|r| {
+                                covering(r, (surface, &pc, curve, interval), standing, zone, re)
+                            });
                             // A curve proved near the surface: its exact form's gap is the
-                            // chart's of that distance. A recorded edge's use has its bound.
+                            // chart's of that distance where the form is the chart's image of
+                            // the curve, else its own. A recorded edge's use has its bound.
                             let proof = bound
                                 .is_none()
                                 .then(|| mode.near())
                                 .into_iter()
                                 .flatten()
                                 .find_map(|n| n.bound_for(curve, &interval, surface))
-                                .and_then(|off| chart_gap(surface, off));
+                                .and_then(|off| {
+                                    exact_gap((surface, &pc, curve, interval), standing, off, zone)
+                                });
                             // The same pcurve given with a certified record keeps it where
                             // the gap would be searched: a procedural offset's rail is fitted
                             // to the image of exactly this pcurve by the surface's definition
@@ -1146,6 +1166,15 @@ impl Draft {
                                         re,
                                     )?,
                                 },
+                                // On it at the samples, but proved only within that gap: it
+                                // is the use's, past rounding, or the faces leak through it
+                                // where they are measured.
+                                Standing::Exact if bound.is_none() => proof
+                                    .filter(|g| {
+                                        let left = standing_rounding(curve, surface, interval);
+                                        g.mm() > (left * ROUNDINGS).min(zone * EXACT_SHARE)
+                                    })
+                                    .and_then(certified),
                                 _ => bound,
                             };
                             (pc, false, bound, proof)
@@ -1653,7 +1682,7 @@ impl Seams {
     fn kept(&self, mut m: [f64; 2], ends: &[Point2]) -> [f64; 2] {
         for (d, (m, s)) in m.iter_mut().zip(self.ends).enumerate() {
             let Some((a, b)) = s else { continue };
-            let slack = 1e-12 * (b - a);
+            let slack = seam_slack(a, b);
             let on = |e: &Point2| {
                 let x = if d == 0 { e.x } else { e.y };
                 a - slack <= x && x <= b + slack
@@ -1673,7 +1702,7 @@ impl Seams {
                 ends.iter().any(|e| {
                     [e.x, e.y].into_iter().zip(self.ends).any(|(x, s)| {
                         s.is_some_and(|(a, b)| {
-                            let slack = 1e-12 * (b - a);
+                            let slack = seam_slack(a, b);
                             x < a - slack || b + slack < x
                         })
                     })
@@ -1763,7 +1792,7 @@ fn seam_moved_bound(
     };
     Ok(match u.bound.as_deref() {
         Some(r) if covers(r) => u.bound.clone(),
-        None if up <= zone / 1024.0 => None,
+        None if up <= zone * EXACT_SHARE => None,
         _ => certified(Length::from_mm(up)),
     })
 }
@@ -1843,8 +1872,8 @@ fn common_ends(
             (false, true) => *end,
             (false, false) => continue,
         };
-        let a2 = end_move(surface, a, *ia, sense, true, *end, to);
-        let b2 = end_move(surface, b, *ib, nsense, false, *start, to);
+        let a2 = end_move(surface, a, *ia, sense, true, *end, to, zone);
+        let b2 = end_move(surface, b, *ib, nsense, false, *start, to, zone);
         // A move `end_moved` cannot write or `lifted` cannot bound (it found no enclosure)
         // leaves both as they are: the joint holds within its budget as before.
         let (Some(a2), Some(b2)) = (a2, b2) else {
@@ -1873,7 +1902,9 @@ fn common_ends(
 
 /// The use of `pc` over `over` in `sense` with its last (or first) end moved from `from` to
 /// `to`: its geometry, its ends and how far its image moved ([`lifted`]). `Some(None)` where
-/// there is nothing to move; `None` where the move cannot be written or bounded.
+/// there is nothing to move; `None` where the move cannot be written or bounded. A stub of a
+/// span at that end goes first ([`without_end_stub`], within the `zone`), where that changes the
+/// curve by no more than the move does.
 #[allow(clippy::option_option)]
 fn end_move(
     surface: &Surface,
@@ -1883,12 +1914,20 @@ fn end_move(
     last: bool,
     from: Point2,
     to: Point2,
+    zone: f64,
 ) -> Option<Option<(UseGeom, [Point2; 2], f64)>> {
     if from == to {
         return Some(None);
     }
-    let pc2 = end_moved(pc, over, sense, last, to)?;
-    let by = lifted(surface, pc, &pc2, over, to - from)?;
+    let t = end_param(over, sense, last);
+    let (whole, off) = without_end_stub(surface, pc, over, t, zone, (to - from).length())?;
+    let pc2 = end_moved(whole.as_ref().unwrap_or(pc), over, sense, last, to)?;
+    // The curve without its stub stands within `off` of `pc`, and its end moves by at most `off`
+    // more than `pc`'s would.
+    let off = Ivl::from(off).add_ulp(Ivl::from(off));
+    let grown = |d: f64| off.add_ulp(Ivl::from(d.abs())).hi;
+    let d = to - from;
+    let by = lifted(surface, pc, &pc2, over, Vec2::new(grown(d.x), grown(d.y)))?;
     let ends = use_ends(&pc2, over, sense);
     Some(Some((
         UseGeom::Pcurve {
@@ -1940,6 +1979,66 @@ fn cut_at(n: &NurbsCurve<2>, t: f64, below: bool) -> Option<NurbsCurve<2>> {
         Extent1d::new(t, d.max())
     }?;
     n.trimmed(range).ok()
+}
+
+/// A NURBS `pc` cut at `t`, an end of its use's interval `over`, with no stub of a span there,
+/// and a certified bound (in uv) on how far it is from `pc` at any one parameter, at most `by`;
+/// `None` for the curve where there is no stub, and for both where it cannot be written or
+/// bounded.
+///
+/// `by` is how far the end is about to move (uv). A stub is what is left between `t` and a knot
+/// beside it: a boolean puts a vertex a hair past a knot of its section, and the piece cut there
+/// keeps the knot. Moving the end of a span `h` long by `by` gives it a second derivative of the
+/// order `by / h^2`, a turn that is not the curve's (row PF6563: a trim ending 7.4e-10 past a
+/// knot turned at a mapped radius of 3e-5, the check's `TrimShape` `Sharp`). The span before the
+/// stub is run on to `t` instead ([`NurbsCurve::lengthened`]), as nodes within the zone are one
+/// node on a rail (row PF2940); `t` stays the end, since the edge's interval does.
+///
+/// Only where the curve run on is within `by` of `pc`: at a knot where the second derivative
+/// steps by `J` it is `J h^2 / 2` off, so that is where the move would turn the span by as much
+/// as its own shape does. A span whose shape is more than the move (a longer one, or one past a
+/// corner) stays. The `zone` only ends the search: knots whose image is farther from the end's
+/// are not asked.
+fn without_end_stub(
+    surface: &Surface,
+    pc: &Curve2,
+    over: Extent1d,
+    t: f64,
+    zone: f64,
+    by: f64,
+) -> Option<(Option<Curve2>, f64)> {
+    let Curve2::Nurbs(n) = pc else {
+        return Some((None, 0.0));
+    };
+    let below = t == over.max();
+    // perf: two surface points a moved NURBS end, and for each knot within the zone one more cut
+    // and a bound over the whole curve.
+    let end = surface.point(pc.point(t));
+    let hair = |k: &f64| {
+        over.min() < *k && *k < over.max() && surface.point(pc.point(*k)).distance(end) <= zone
+    };
+    let kv = n.knot_vector();
+    let beside: Vec<f64> = if below {
+        let inward = kv.breakpoints_down_from(t).map(|(k, _)| k);
+        inward.filter(|&k| k < t).take_while(hair).collect()
+    } else {
+        let inward = kv.breakpoints_from(t).map(|(k, _)| k);
+        inward.filter(|&k| k > t).take_while(hair).collect()
+    };
+    if beside.is_empty() {
+        return Some((None, 0.0));
+    }
+    let whole = cut_at(n, t, below)?;
+    let mut kept = (None, 0.0);
+    for k in beside {
+        let run_on = cut_at(n, k, below)?.lengthened(whole.domain()).ok()?;
+        let off = scx_nurbs::deviation::distance(&whole, &run_on).ok()?;
+        if off > by {
+            break;
+        }
+        kept = (Some(Curve2::Nurbs(Arc::new(run_on))), off);
+    }
+    Some(kept)
 }
 
 /// The index of the control point a NURBS curve ends at, where `t` is an end of its domain
@@ -2354,7 +2453,7 @@ fn standing_off_bracket(
         };
     }
     if !spline {
-        let gap = search(Aim::Width(zone / 1024.0))?;
+        let gap = search(Aim::Width(zone * EXACT_SHARE))?;
         return if gap.upper() <= zone || (gap.lower() <= re && gap.width() <= fine) {
             Ok(gap)
         } else {
@@ -2454,7 +2553,7 @@ fn standing_off_under(
         // at least the fine width of an exact use, a thousandth of the zone, as the Blend's
         // insert states it (`Insert::gap_between`): a use seen on its curve at every sample
         // still records a width
-        |twice| Ok(twice.max(Length::from_mm(zone / 1024.0))),
+        |twice| Ok(twice.max(Length::from_mm(zone * EXACT_SHARE))),
     );
     let Ok(est) = est;
     let (gap, stamp) = est.into_parts();
@@ -2490,8 +2589,9 @@ fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Between {
     /// Within a thousandth of the zone of it everywhere, the width a line or conic's own gap
-    /// is searched to.
-    Exact,
+    /// is searched to: proved within this distance. It is a gap all the same where it is past
+    /// rounding, and the use records it (01 §2.1).
+    Exact(Length),
     /// Proved within this distance of it.
     Within(Length),
     /// Proved farther from it than the reach at some point.
@@ -2632,10 +2732,10 @@ fn searched(
     narrow: Narrow,
 ) -> Between {
     let (zone, reach) = (zone.mm(), reach.mm());
-    let fine = zone / 1024.0;
+    let fine = zone * EXACT_SHARE;
     let judge = |upper: f64| {
         if upper <= fine {
-            Some(Between::Exact)
+            Some(Between::Exact(Length::from_mm(upper)))
         } else if upper <= reach {
             Some(Between::Within(Length::from_mm(upper)))
         } else {
@@ -2699,7 +2799,7 @@ fn between_bound(
     let [zone, reach] = [zone, re].map(Length::from_mm);
     match between_samples(surface, pc, curve, interval, zone, reach) {
         // a line or conic's form is bounded where it was made
-        Between::Exact | Between::NotHere => Ok(None),
+        Between::Exact(_) | Between::NotHere => Ok(None),
         Between::Within(gap) => Ok(certified(gap)),
         Between::Off(gap) => Err(PcurveWriteError::PastReach { edge, gap }),
         Between::Undecided => Ok(undecided(reach)),
@@ -2750,7 +2850,11 @@ fn between_bound_under(
                 between_bound(edge, surface, pc, curve, interval, zone, re).map(ExactGap::Proved),
             )
         },
-        |twice| Ok(ExactGap::Seen(twice.max(Length::from_mm(zone / 1024.0)))),
+        |twice| {
+            Ok(ExactGap::Seen(
+                twice.max(Length::from_mm(zone * EXACT_SHARE)),
+            ))
+        },
     );
     let Ok(est) = est;
     let (gap, stamp) = est.into_parts();
@@ -2841,12 +2945,16 @@ fn given_bound(
     }
 }
 
-/// The largest gap `|S(p(t)) - C(t)|` that [`pcurve_of`]'s pcurve leaves on `surface` for a
-/// curve standing at most `off` from it (`QK3c`), or `None` for a surface with no such rule.
-/// Its forms are the surface's nearest-point projection (a plane's orthogonal one, a
-/// cylinder's, sphere's or torus's radial one), whose gap is the curve's distance from the
-/// surface, except a cone's, whose ruling and chart keep the height and so miss along the
-/// parallel, `off / cos` of the half-angle (`pcurve_of_projection` gives the same account).
+/// The largest gap `|S(p(t)) - C(t)|` that a curve's image through `surface`'s own chart
+/// leaves for a curve standing at most `off` from it (`QK3c`), or `None` for a surface with no
+/// such rule. That image is the surface's nearest-point projection (a plane's orthogonal one,
+/// a cylinder's, sphere's or torus's radial one), whose gap is the curve's distance from the
+/// surface, except a cone's, which keeps the height and so misses along the parallel, `off /
+/// cos` of the half-angle (`pcurve_of_projection` gives the same account).
+///
+/// It is for such an image only ([`is_chart_image`]). [`pcurve_of`]'s other forms (a ruling, a
+/// parallel, a tube circle) may also stand off the curve along the surface, which `off` does
+/// not see: [`exact_gap`] bounds those by themselves.
 #[must_use]
 pub fn chart_gap(surface: &Surface, off: Length) -> Option<Length> {
     let factor = match surface {
@@ -2882,6 +2990,150 @@ fn on_chart_of(surface: &Surface, edge: &Recorded) -> Option<Arc<Recorded>> {
         acc: Accuracy::new(bound)?,
         basis,
     }))
+}
+
+/// A use's surface, pcurve, edge curve and interval.
+type Image<'a> = (&'a Surface, &'a Curve2, &'a Curve, Extent1d);
+
+/// The certified gap `|S(p(t)) - C(t)|` of an exact form's pcurve for a curve proved within
+/// `off` of the surface: [`chart_gap`]'s where the pcurve is the curve's image through the
+/// surface's chart ([`is_chart_image`]), with the rounding that image is held to; the rounding
+/// alone where the form is exact by construction ([`exact_throughout`]); else [`lift_gap`]'s.
+/// `None` on a surface with no chart, or where no bound is finite.
+fn exact_gap(image: Image<'_>, standing: Standing, off: Length, zone: f64) -> Option<Length> {
+    let (surface, pc, curve, _) = image;
+    let chart = chart_gap(surface, off)?;
+    let gap = if is_chart_image(curve, pc, surface) {
+        round_up(chart.mm() + standing_rounding(curve, surface, image.3))
+    } else if let Some(rounding) = exact_throughout(image, standing, zone) {
+        rounding
+    } else {
+        return lift_gap(image, zone * EXACT_SHARE);
+    };
+    gap.is_finite().then(|| Length::from_mm(gap))
+}
+
+/// How far, at most, the image of an exact form read on its curve at the samples
+/// ([`Standing::Exact`]) stands from it anywhere on the use, where the form's construction says
+/// so: rounding, and no search is needed. `None` for a form that does not, and where the
+/// samples' rounding is itself past a gap ([`EXACT_SHARE`]; coordinates of a kilometre and
+/// more), under which a true gap could hide, or is not all the rounding there is
+/// ([`rounding_covers_radius`]: a cone all but flat, a thick ring's inside).
+///
+/// `pc` is the form [`pcurve_standing`] gives `curve` on `surface`. A line's ruling is affine in
+/// `t` as the line is, so the miss between them is `P + A t`, longest at an end, and the ends are
+/// samples. A conic's own conic on a plane is at the angle `t` or `-t` in its frame, and a
+/// circle's parallel or tube circle at `start + t` or `start - t` round the surface, through the
+/// arc parameter and back, which undo each other; the other coordinate is fixed. Both go round as
+/// fast as the circle, so the miss is `P + A cos t + B sin t`, nowhere twice its longest sample
+/// where [`samples_bound_a_turn`] says so. Elsewhere (more than a turn and a third, or parameters
+/// so far out that the samples fall together) the form is searched.
+///
+/// The samples are read to [`standing_rounding`] and hold the miss to as much again, so twice
+/// their longest is four roundings. The angle `start + t` adds its own: the sum, the arc's middle
+/// and its parameter are rounded to that angle's size, under 8 units of rounding of it in all, an
+/// eighth of one [`standing_rounding`] (`gamma_64` of at least the radius) a radian. It is counted
+/// apart, and a form whose angle passes 16 is searched: the bound is at most [`ROUNDINGS`].
+fn exact_throughout(image: Image<'_>, standing: Standing, zone: f64) -> Option<f64> {
+    let (surface, pc, curve, over) = image;
+    // The largest angle the form is read at with a phase of its own.
+    let angle = match (curve, pc, surface) {
+        (Curve::Line(_), Curve2::Line(l), Surface::Cylinder(_) | Surface::Cone(_))
+            if l.direction().x == 0.0 =>
+        {
+            0.0
+        }
+        (Curve::Circle(_), Curve2::Circle(_), Surface::Plane(_))
+        | (Curve::Ellipse(_), Curve2::Ellipse(_), Surface::Plane(_))
+            if samples_bound_a_turn(over) =>
+        {
+            0.0
+        }
+        (
+            Curve::Circle(_),
+            Curve2::AngleLine(l),
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_),
+        ) if l.rate() == 0.0 && samples_bound_a_turn(over) => {
+            l.angle(over.min()).abs().max(l.angle(over.max()).abs())
+        }
+        _ => return None,
+    };
+    if !matches!(standing, Standing::Exact) || angle > 16.0 {
+        return None;
+    }
+    let rounding = standing_rounding(curve, surface, over);
+    (rounding <= zone * EXACT_SHARE && rounding_covers_radius(surface, rounding))
+        .then(|| round_up((4.0 + angle / 4.0) * rounding))
+}
+
+/// The certified largest distance of a pcurve's image from its edge's curve over the whole
+/// use: at most `width` past the distance itself, or where the search ends sooner (its work, or
+/// rounding) the least bound it reached.
+///
+/// perf: one search per line's or conic's use whose form is neither the chart's image nor exact
+/// by construction ([`exact_throughout`]), where the curve is proved near the surface (an import) or its edge
+/// records an accuracy.
+fn lift_gap((surface, pc, curve, over): Image<'_>, width: f64) -> Option<Length> {
+    let (mut budget, stop) = (Budget::new(gap_work(pc, curve)), Stop::new());
+    let gap = match pcurve_edge_gap(
+        surface,
+        pc,
+        curve,
+        &over,
+        Aim::Width(width),
+        &mut budget,
+        &stop,
+    ) {
+        Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => gap.upper(),
+        Err(_) => return None,
+    };
+    gap.is_finite().then(|| Length::from_mm(gap))
+}
+
+/// The record of an exact form's pcurve of an edge recorded as `edge`: the edge's accuracy
+/// through the chart, on the edge's basis ([`on_chart_of`]), where that covers the form's own gap
+/// from the curve. For the curve's image through the surface's chart ([`is_chart_image`]) and for a
+/// form exact by construction ([`exact_throughout`]) it does by identity, and nothing is searched.
+/// Any other form's gap is searched ([`lift_gap`]): a wider one is recorded in its place,
+/// [`certified`], and one with no bound owes it ([`undecided`]).
+///
+/// The record is the edge's own claim, and carries no more rounding than the edge's does: a
+/// record is held up to rounding (01 §2.1), which its readers pay (`coincidence_reach_3d` adds
+/// it, a use's reach is at least the zone). [`exact_gap`] makes a new certificate of a distance
+/// just measured, and states the rounding in it.
+///
+/// The bound is never less than a gap proved, on any basis: a record of no distance is no
+/// licence to keep one. The edge's mark stays on the edge.
+fn covering(
+    edge: &Recorded,
+    image: Image<'_>,
+    standing: Standing,
+    zone: f64,
+    re: f64,
+) -> Option<Arc<Recorded>> {
+    let (surface, pc, curve, _) = image;
+    let record = on_chart_of(surface, edge)?;
+    if is_chart_image(curve, pc, surface) || exact_throughout(image, standing, zone).is_some() {
+        return Some(record);
+    }
+    let covered = match record.basis {
+        // What is proved, which the record's accuracy may be wider than.
+        Basis::Certified(c) | Basis::Unproven(c) => c.bound.mm(),
+        Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. } => record.acc.length().mm(),
+    };
+    // A sixteenth of it, so that a form well inside is seen to be.
+    // perf: no finer than a millionth of the zone: searched to the samples' rounding, a circle's
+    // parallel took 490 units on average, and 8 here, for the same bound.
+    let width = (covered / 16.0).clamp(zone * LEAST_SHARE, zone * EXACT_SHARE);
+    match lift_gap(image, width) {
+        Some(gap) if gap.mm() <= covered => Some(record),
+        Some(gap) => certified(gap),
+        None => undecided(Length::from_mm(re)),
+    }
 }
 
 /// A use's edge, the edge's curve, the use's geometry and its certified bound, as a face
@@ -3028,12 +3280,13 @@ fn iso_at(pc: &Curve2, d: usize) -> Option<f64> {
 }
 
 /// Where `pc` is constant across `d` as [`Seams`] reads a seam use on a domain running from `a`
-/// to `b` across `d`: an iso line ([`iso_at`]), or a NURBS pcurve (a fitted one) whose first
-/// control point stands at `c` across `d` and whose every control point is within one
-/// rounding of it at the domain's scale (a unit in the last place of the larger of `|a|` and
-/// `|b|`: a point the fit put on that line, its coordinate rounded once among the domain's
-/// values). The control polygon bounds the curve, so the whole use is on the line to that
-/// rounding.
+/// to `b` across `d`: an iso line ([`iso_at`]), or a NURBS pcurve (a fitted one) whose every
+/// control point stands on one end of the domain, that end. "On" is what [`Seams::off`] and
+/// [`Seams::kept`] hold a placed use's ends to: a fit's points carry the roundings of the
+/// inversions and solves that made them, not one (row PF6531: a moved bore's seam, three
+/// roundings off `-pi`). The control polygon bounds the curve, so the whole use is on the line
+/// to that. It says only which line the use runs along: a use then moved across the seam is
+/// proved against its edge over its whole interval ([`seam_moved_bound`]).
 fn seam_iso_at(pc: &Curve2, d: usize, a: f64, b: f64) -> Option<f64> {
     if let Some(c) = iso_at(pc, d) {
         return Some(c);
@@ -3041,12 +3294,18 @@ fn seam_iso_at(pc: &Curve2, d: usize, a: f64, b: f64) -> Option<f64> {
     let Curve2::Nurbs(n) = pc else {
         return None;
     };
-    let scale = a.abs().max(b.abs());
-    let slack = scale.next_up() - scale;
-    let points = n.points();
-    let c = *points.first()?.get(d)?;
-    let on = |p: &[f64; 2]| p.get(d).is_some_and(|x| (x - c).abs() <= slack);
-    (c.is_finite() && slack.is_finite() && points.iter().all(on)).then_some(c)
+    let slack = seam_slack(a, b);
+    let at = |end: f64| {
+        let on = |p: &[f64; 2]| p.get(d).is_some_and(|x| (x - end).abs() <= slack);
+        n.points().iter().all(on)
+    };
+    [a, b].into_iter().find(|&end| at(end))
+}
+
+/// How far across a seam a use may stand off the end of the domain `[a, b]` and be on it: the
+/// roundings of the moves and fits that placed it.
+fn seam_slack(a: f64, b: f64) -> f64 {
+    1e-12 * (b - a)
 }
 
 /// The iso line `pc` ([`iso_at`] in `d`) put at `to` across `d`, the rest of it as it was.
@@ -4509,7 +4768,7 @@ impl Draft {
     /// [`PcurveWriteError::NeedsFit`]): that one gets a B-spline pcurve fitted to D10's
     /// aim ([`spline_pcurve`]; research 77 §FT6, BR9), and its bound records the fit's
     /// certified gap, `Certified`, or `Unproven` where the search's cap ended it first,
-    /// whenever that is past the zone. Each fitted edge is returned once, in loop order,
+    /// inside the zone too (a fit is never exact). Each fitted edge is returned once, in loop order,
     /// with its raise where the gap is past D10's sum or unproven. A use with an exact
     /// pcurve does no fitting work: it is written as `exact_loops` writes it. A use
     /// `given` names (by edge and sense) takes its [`Given`] pcurve instead of a fit.

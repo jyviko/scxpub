@@ -409,6 +409,10 @@ pub(crate) struct FaceFace {
     /// opened pair meets only along its mouth's, which stage 5 reads the same way (PF4183,
     /// `Build::crevice_walls`).
     pub(crate) crossed: BTreeSet<[FaceId; 2]>,
+    /// The cones and cylinders answered as one touch along the generator they share, a
+    /// crescent under the resolution beside it ([`crate::crescent::read`], PF3410), with
+    /// the coincidence each was read at.
+    pub(crate) crescents: BTreeMap<[FaceId; 2], (analytic::SharedGenerator, f64)>,
     /// The slivers thinner than the resolution a traced section along a face's side stands in
     /// for, with the face pair it was traced on (PF3006, [`general::Strip`]): the build
     /// records each it leaves out as removed.
@@ -6718,6 +6722,10 @@ fn pairs<'o>(
         if lens == analytic::ThinLens::Cross && crate::removed::leaning(sa, sb) {
             out.crossed.insert([fa, fb]);
         }
+        // perf: the pair's class once more, only for a cone and a cylinder.
+        if let Some(line) = crate::crescent::read([face_a, face_b], reach) {
+            out.crescents.insert([fa, fb], (line, reach));
+        }
         // The decision site CoincideBudget (PF4645): two nets certified one surface within the
         // pin's budget of exact work under Sample; its mark is recorded on what the pair builds.
         let mut closed = ops
@@ -8714,6 +8722,7 @@ fn sections(
                         (side, e),
                         [i, j],
                         (mid, welded),
+                        None,
                         acc,
                         budget,
                         stop,
@@ -8726,20 +8735,6 @@ fn sections(
                     continue;
                 };
                 let mid = curve.point(t.mid());
-                let stretched: Vec<Span> = stretch(
-                    ops,
-                    ix,
-                    of,
-                    spans,
-                    (side, e),
-                    [i, j],
-                    (mid, welded),
-                    acc,
-                    budget,
-                    stop,
-                )?
-                .into_iter()
-                .collect();
                 // Put to the crease test ([`beside_its_edge`], which refuses it) only where it
                 // would stand beside the edge as stage 4 keeps a section between two merged
                 // points as it is (PF2911's placement): no tangent end to cut short of
@@ -8749,19 +8744,37 @@ fn sections(
                     .into_iter()
                     .any(|k| merged(points, k).is_some_and(|q| q.tangent));
                 let pole = beside_pole(of, &curve, &t, ops.a.resolution().zone().mm() + reach);
-                let face = of.iter().find(|o| o.side != side).map(|o| o.face.id());
-                match face {
-                    Some(face) if !tangent && !pole => off.push(OffEdge {
+                let crease = of
+                    .iter()
+                    .find(|o| o.side != side)
+                    .map(|o| o.face.id())
+                    .filter(|_| !tangent && !pole);
+                // PF5102: read along the edge though proved off it, the piece gives the edge
+                // its stretch only where that is not proved to leave the face.
+                let stretched = stretch(
+                    ops,
+                    ix,
+                    of,
+                    spans,
+                    (side, e),
+                    [i, j],
+                    (mid, welded),
+                    crease.is_none().then_some(points),
+                    acc,
+                    budget,
+                    stop,
+                )?;
+                if let Some(face) = crease {
+                    off.push(OffEdge {
                         side,
                         edge: e,
                         face,
                         faces,
-                        spans: stretched,
-                    }),
-                    _ => {
-                        ix.owe_run(side, e);
-                        beside.extend(stretched);
-                    }
+                        spans: stretched.into_iter().collect(),
+                    });
+                } else {
+                    ix.owe_run(side, e);
+                    beside.extend(stretched);
                 }
             }
             Verdict::Keep => {
@@ -9128,6 +9141,13 @@ fn local_definitions(
 /// another point falls in that while (a screw's seam, its axis 4e-4 off its hole's: #24064),
 /// the section ends there and the crossing is a second point: without the stretch between
 /// them the cut is left open.
+///
+/// The piece's middle alone puts the edge on the face. Where the piece is proved off the edge
+/// (`off`: the merged points), a stretch proved to leave the face's surface
+/// ([`window_leaves`]) is none. A section that crosses the edge at a small angle by its middle
+/// is near it there and off it on either side: a pipe's corner after an arc (PF5102), the rim
+/// of the arc's end 1.4e-5 to 2.5e-5 off the next run's cylinder, was put on that cylinder
+/// whole and its pcurve there refused.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn stretch(
     ops: Operands<'_>,
@@ -9137,6 +9157,7 @@ fn stretch(
     (side, e): (Side, EdgeId),
     ends: [usize; 2],
     (mid, weld): (Point3, bool),
+    off: Option<[&[Point]; 2]>,
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -9181,12 +9202,8 @@ fn stretch(
         return Ok(None);
     }
     cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
-    let t = cuts.windows(2).find_map(|w| match *w {
-        [(a, i), (b, j)] if (a..=b).contains(&foot.t) && ([i, j] == ends || [j, i] == ends) => {
-            Extent1d::new(a, b)
-        }
-        _ => None,
-    });
+    let found = stretch_window(&cuts, foot.t, ends);
+    let t = found.map(|(w, _)| w);
     // Between two crossings the edge is proved to make with the other surface, the edge is
     // inside it, not along it: the piece is dropped with no stretch (PF2234). Not for a
     // weld's half (PF4075): the dip between them is the weld's lens, under the resolution.
@@ -9194,6 +9211,20 @@ fn stretch(
         && !weld
         && (inside_between_crossings(line, w, other.face.surface(), reach)
             || net_inside_between_crossings(*other, line, *interval, w, reach, budget, stop)?)
+    {
+        return Ok(None);
+    }
+    if let (Some(points), Some(window)) = (off, found)
+        && window_leaves(
+            ops,
+            points,
+            line,
+            window,
+            other.face.surface(),
+            reach,
+            budget,
+            stop,
+        )?
     {
         return Ok(None);
     }
@@ -9207,6 +9238,53 @@ fn stretch(
         read: reach,
         bridged: None,
     }))
+}
+
+/// The window of an edge between two of its `cuts` (its points, in parameter order) next to
+/// each other that are the points `ends`, either way round, and hold the parameter `foot`;
+/// with the points at the window's low and high end.
+fn stretch_window(
+    cuts: &[(f64, usize)],
+    foot: f64,
+    ends: [usize; 2],
+) -> Option<(Extent1d, [usize; 2])> {
+    cuts.windows(2).find_map(|w| match *w {
+        [(a, i), (b, j)] if (a..=b).contains(&foot) && ([i, j] == ends || [j, i] == ends) => {
+            Extent1d::new(a, b).map(|t| (t, [i, j]))
+        }
+        _ => None,
+    })
+}
+
+/// Whether the edge curve `line` over a window ([`stretch_window`], the merged points at its
+/// low and high end) is proved to leave `surface` past `reach`, each end's held gap given
+/// only to the part next to it ([`window_within`]). `false` where the search leaves the gap
+/// undecided: the stretch then stands, owed as before.
+// perf: a curve-surface gap search (up to four, `window_within`), only for the stretch of a
+// piece proved off its edge with a tangent end or a pole beside it.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn window_leaves(
+    ops: Operands<'_>,
+    points: [&[Point]; 2],
+    line: &Curve,
+    (over, [low, high]): (Extent1d, [usize; 2]),
+    surface: &Surface,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(p), Some(q)) = (merged(points, low), merged(points, high)) else {
+        return Ok(false);
+    };
+    let gaps = [held_gap(ops, p), held_gap(ops, q)];
+    match window_within(line, over, gaps, surface, reach, budget, stop) {
+        Ok(within) => Ok(!within),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(BooleanError::Cancelled),
+        Err(_) => Ok(false),
+    }
 }
 
 /// The stretches beside a small-angle crossing (`PF1074`): where a merged point `near` lists
@@ -13639,6 +13717,66 @@ mod speck_tests {
         assert!(with_end(&long, true, [f64::NAN, 0.0, 0.0]).is_none());
         let moved = with_end(&long, false, [0.0, 1e-7, 0.0]).unwrap();
         assert_eq!(moved.points(), &[[0.0, 1e-7, 0.0], [1.0, 0.0, 0.0]]);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod window_tests {
+    use scx_brep::Document;
+    use scx_curve::{Curve, Line};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::block;
+
+    use super::{stretch_window, window_leaves};
+    use crate::geom::Operands;
+    use crate::points::Point;
+
+    /// An edge falling onto the unit block's top from 1.2e-5 over it at its low end, past the
+    /// reach of 1e-5 for its first 2e-4 mm only. The held gap of the point at the low end
+    /// answers for that part, whichever way the section runs between the two points and though
+    /// the point at the high end is the nearer to the edge's low end (t2 1221zzZY); the same
+    /// gap held at the high end does not.
+    #[test]
+    fn each_ends_gap_is_given_to_its_own_end_of_the_window() {
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let made = block(&frame, [Length::from_mm(1.0); 3], &Document::default()).unwrap();
+        let (body, top) = (&made.body, made.body.face(made.faces.top).unwrap());
+        let ops = Operands { a: body, b: body };
+        let start = Point3::new(0.2, 0.5, 1.0 + 1.2e-5);
+        let line = Curve::Line(Line::new(start, Vec3::new(1.2e-3, 0.0, -1.2e-5)).unwrap());
+        let point = |x: f64, gap: f64| Point {
+            at: Point3::new(x, 0.5, 1.0),
+            anchor: None,
+            gap,
+            on: [Vec::new(), Vec::new()],
+            tangent: true,
+            banded: false,
+            crossed: 0.0,
+        };
+        let cuts = [(0.0, 0), (1.0, 1)];
+        for (gaps, leaves) in [([1e-3, 0.0], false), ([0.0, 1e-3], true)] {
+            // the low end's point farther from the edge's low end than the high end's
+            let points = [point(0.2009, gaps[0]), point(0.2001, gaps[1])];
+            for ends in [[0, 1], [1, 0]] {
+                let window = stretch_window(&cuts, 0.5, ends).unwrap();
+                assert_eq!(window.1, [0, 1], "{ends:?}");
+                let got = window_leaves(
+                    ops,
+                    [&points, &[]],
+                    &line,
+                    window,
+                    top.surface(),
+                    1e-5,
+                    &mut Budget::new(1_000_000),
+                    &Stop::new(),
+                );
+                assert_eq!(got.unwrap(), leaves, "{gaps:?} {ends:?}");
+            }
+        }
     }
 }
 

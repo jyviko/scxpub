@@ -149,7 +149,7 @@ fn full_rails_only_where_every_ball_fits() {
 }
 
 /// The case's own gate on a law of four stations that fits: met as asked, and not when the
-/// second mid station it is held to is another radius.
+/// angle it is held to is 90.1 degrees, so that every rail is expected 0.17 % nearer the edge.
 #[test]
 fn a_wrong_rail_on_a_law_that_fits_fails() {
     let mut case = load(
@@ -210,6 +210,46 @@ fn a_ball_past_the_wall_leaves_the_cones_volume() {
             .is_some_and(|(v, _)| (v - want).abs() < 1e-4),
         "want {want}: {m:?}"
     );
+}
+
+/// One law round a sharp-cornered loop (user case 40 under SolidCraft's decision 103): the
+/// pocket's floor loop and the box's top loop, 4 -> 6 (R40e, 15 faces) and 4 -> 6 -> 4, and the
+/// constant 4. Each edge's ball sweeps a cone there, so the volume follows apart from both
+/// kernels: over each point near the loop the round fills (or takes) the larger of its two
+/// edges' heights, `h = r + k^2 d - sqrt(2 (1 + k^2) r d - (1 - k^4) d^2)` at `d` from the
+/// edge's face, `k` the radius' slope, carried on in a straight line past the edge's ends. The
+/// corner overlaps by the midpoint rule with 400, 800 and 1600 divisions each way,
+/// extrapolated (each step a quarter of the one before). SolidCraft's side integrated the
+/// pocket's two apart from this: 78439.5634 to 2e-4 and 78436.5919. The constant's is its
+/// closed form, the mitred round.
+#[test]
+fn one_law_round_a_loop_fills_the_cones_volume() {
+    for (shape, stations, r1, want, faces) in [
+        ("loop_in", "two", 6.0, 78_439.563_369, Some(15)),
+        ("loop_in", "three", 4.0, 78_436.591_805, None),
+        ("loop_in", "two", 4.0, 78_062.183_070, None),
+        ("loop_out", "two", 6.0, 100_708.018_840, None),
+        ("loop_out", "three", 4.0, 100_711.053_310, None),
+    ] {
+        let m = sample(&[
+            ("shape", text(shape)),
+            ("loop_law", text("whole")),
+            ("stations", text(stations)),
+            ("r0", Value::Num(4.0)),
+            ("r_mid", Value::Num(6.0)),
+            ("r1", Value::Num(r1)),
+        ]);
+        assert!(clean(m.as_ref()), "{shape} {stations} {r1}: {m:?}");
+        let got = m.as_ref();
+        assert!(
+            got.and_then(|m| m.volume)
+                .is_some_and(|(v, _)| (v - want).abs() < 1e-5),
+            "{shape} {stations} {r1}: want {want}: {m:?}"
+        );
+        if let Some(n) = faces {
+            assert_eq!(got.and_then(|m| m.counts).map(|c| c[0]), Some(n));
+        }
+    }
 }
 
 /// Simpson's rule on `[a, b]` in 400 steps.

@@ -831,6 +831,12 @@ fn a_conic_that_is_not_an_ellipse_or_not_resolved_is_declined() {
         [p(0.0, -2.0), p(4.0, 0.0), p(0.0, -2.0)],
         [p(0.0, -2.0), p(0.0, -2.0), p(0.0, 2.0)],
         [p(0.0, -2.0), p(0.0, 2.0), p(0.0, 2.0)],
+        // In line on a slant: the axis across them is rounding only.
+        [
+            p(279.605_342_235_579_2, 38.307_462_419_780_99),
+            p(100.0, 50.0),
+            p(100.0, 50.0),
+        ],
         [p(f64::MAX, 0.0), p(f64::MAX, f64::MAX), p(0.0, f64::MAX)],
         [p(f64::MAX, 0.0), p(f64::MAX, 1.0), p(f64::MAX, 2.0)],
         // A real but very small ellipse is outside the extraction guard: a conservative miss.

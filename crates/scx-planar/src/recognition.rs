@@ -18,6 +18,7 @@
 //! | `certified_round_wall_turn` (a producer's helper) | not ported: nothing in arc conversion reads it |
 //! | the double-double `EllipseScalar` and its outward radius | the same, crate-private, for DX3's representability test |
 
+use scx_num::predicates::orient2d;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::{eft, fmath};
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
@@ -81,7 +82,7 @@ struct RawArc {
 }
 
 /// Recognize the ellipse supporting a rational quadratic with endpoint weights 1.
-/// Weights close to 1, degenerate/non-finite extractions, and local displacements lost
+/// Weights close to 1, control points in line, non-finite extractions, and local displacements lost
 /// beyond their arithmetic rounding bound return `None`; callers can retain the original
 /// rational curve. The axis ratio is never clamped into range.
 #[must_use]
@@ -98,6 +99,10 @@ pub fn conic_ellipse(a: Point2, apex: Point2, b: Point2, w: f64) -> Option<Direc
 
 fn conic_raw(a: Vec2, apex: Vec2, b: Vec2, w: f64) -> Option<RawArc> {
     if !(a.is_finite() && apex.is_finite() && b.is_finite() && w > 1e-9 && w < 1.0 - 1e-6) {
+        return None;
+    }
+    // Three control points in line are no ellipse: the axis across them would be rounding only.
+    if orient2d(a.to_point(), apex.to_point(), b.to_point()).is_eq() {
         return None;
     }
     let factor = w * w / (1.0 - w * w);

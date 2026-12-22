@@ -1212,6 +1212,18 @@ fn march_piece(
         own.section(),
     )
     .map_err(|cause| TraceError::Blend { cause })?;
+    // the leg before the seam is on the face the run's rail left ([`RolledOff`])
+    let left = *pick(&run.faces(), swap);
+    let rolled = [0, 1].map(|k| (k == swap).then_some(left));
+    super::chord_clear(
+        &blend,
+        (faces, rolled),
+        &spans,
+        rails,
+        &tracer,
+        budget,
+        stop,
+    )?;
     let exact = blend.exact();
     Ok(Some(Marched {
         run: Run {

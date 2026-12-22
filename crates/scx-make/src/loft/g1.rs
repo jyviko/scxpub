@@ -148,7 +148,7 @@ fn planar_g1(
         flat: Flat::Sheet(res),
         own_length: &[],
     }
-    .write(&mut asm)?;
+    .write(&mut asm, cx)?;
     let body = finish_solid(asm)?;
     let faces = cells
         .faces

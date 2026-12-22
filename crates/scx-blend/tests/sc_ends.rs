@@ -16,13 +16,14 @@
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, SQRT_2};
 
 use crate::sc::b3::{
-    block, chain, chamfer, close, cut, cylinder, edges_at, extrude_on, faces, fillet, full_clean,
-    has_vertex, p2, p3, plane_xy, polygon, round_or_chamfer, shells, union, vol, with_cx,
+    block, chain, chamfer, close, cut, cylinder, edges_at, extrude_on, faces, fillet, frame,
+    full_clean, has_vertex, mm, p2, p3, plane_xy, polygon, round_or_chamfer, shells, union, vol,
+    with_cx,
 };
 use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 
 fn blend_edges(b: &Brep, edges: Vec<EdgeId>, size: f64, round: bool) -> Brep {
@@ -101,6 +102,46 @@ fn a_blend_runs_into_a_cylinder_at_its_end() {
         };
         assert!(solid(8.001), "round {round}: past the cap");
         assert!(!solid(7.999), "round {round}: short of the cap");
+    }
+}
+
+/// The same end (solidcraft#556 as recorded): the boss's seam turned to 35 degrees off the
+/// side, as the recorded body has it, and a boss of radius 60. The boss's face is a whole turn
+/// above the box, large beside a round of 0.5, and its tangency to `y = 8` is read over the
+/// round's reach whatever the turn's size and wherever its seam lies: the same cap, the
+/// section times the 8 exactly.
+#[test]
+fn a_blend_ends_on_a_boss_of_any_seam_and_radius() {
+    // the seam's direction and the radius; the box's side is long enough to hold the boss
+    for (seam, r) in [
+        ([0.817_868_193_157_977, 0.575_405_612_260_174_4], 12.0),
+        ([0.817_868_193_157_977, 0.575_405_612_260_174_4], 60.0),
+        ([1.0, 0.0], 60.0),
+    ] {
+        let plate = block([0.0, 0.0, 0.0], [40.0, 16.0 + 2.0 * r, 20.0]);
+        let axis = frame(
+            p3(40.0, 8.0 + r, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(seam[0], seam[1], 0.0),
+        );
+        let boss = with_cx(|cx| scx_make::cylinder(&axis, mm(r), mm(40.0), cx))
+            .unwrap()
+            .body;
+        let body = union(&plate, &boss);
+        let v0 = vol(&body);
+        for (round, area) in [(true, (1.0 - FRAC_PI_4) * 0.25), (false, 0.125)] {
+            let what = format!("seam {seam:?} radius {r} round {round}");
+            let out = round_or_chamfer(&body, &[p3(40.0, 4.0, 0.0)], 0.5, round).unwrap();
+            full_clean(&out, &what);
+            let removed = v0 - vol(&out);
+            // the run on under the wall would add at least 9e-6 (the round, radius 60)
+            assert!(
+                (removed - area * 8.0).abs() < 1e-6,
+                "{what}: {removed} against {}",
+                area * 8.0
+            );
+            assert_eq!(faces(&out), faces(&body) + 2, "{what}");
+        }
     }
 }
 

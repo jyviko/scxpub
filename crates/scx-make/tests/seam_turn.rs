@@ -531,6 +531,363 @@ fn a_seam_on_a_dip_is_not_moved_onto_another_notch() {
     assert!(d.finish_checking_all(&doc()).unwrap().1.is_empty());
 }
 
+/// `b` with closed face `f`'s surface started `degrees` from where it was: the face still cut
+/// open along the same edge, off its surface's `u = 0`.
+fn started_at(b: &Brep, f: scx_brep::FaceId, degrees: f64) -> Brep {
+    use scx_num::frame::Frame;
+    use scx_surface::{Cylinder, Surface};
+    let Surface::Cylinder(c) = b.face(f).unwrap().surface() else {
+        panic!("not a cylinder")
+    };
+    let (g, (sin, cos)) = (c.frame(), scx_num::fmath::sincosd(degrees));
+    let x = g.x().as_vec() * cos + g.y().as_vec() * sin;
+    let on = Frame::new(g.origin(), g.z().as_vec(), x).unwrap();
+    let moved = Surface::Cylinder(Cylinder::new(on, c.radius(), c.sense()).unwrap());
+    let mut d = b.edit();
+    d.edit_face(f, |r| r.surface = moved).unwrap();
+    d.write_pcurves(f, &doc()).unwrap();
+    d.finish_checking_all(&doc()).unwrap().0
+}
+
+/// `b` with the wall `f` recorded the other way over: its surface reversed, its two sides
+/// swapped and its loops run the other way. The same solid.
+fn turned_over(b: &Brep, f: scx_brep::FaceId) -> Brep {
+    use scx_num::frame::Sense;
+    let mut d = b.edit();
+    d.edit_face(f, |r| {
+        r.surface = r.surface.reversed(scx_nurbs_surface::ParamAxis::V).0;
+        r.sides.swap(0, 1);
+        for l in &mut r.loops {
+            l.uses.reverse();
+            for u in &mut l.uses {
+                u.sense = match u.sense {
+                    Sense::Forward => Sense::Reversed,
+                    Sense::Reversed => Sense::Forward,
+                };
+            }
+        }
+    })
+    .unwrap();
+    d.write_pcurves(f, &doc()).unwrap();
+    d.finish_checking_all(&doc()).unwrap().0
+}
+
+/// A hole's wall, material on its surface's front, and the same wall recorded with a reversed
+/// surface, cut open off its surface's `u = 0` (row `PF6373`): the room beside a footprint at the seam and the turned seam are those of the wall
+/// that starts at its cut, the measures hold, and the turn back restores every record.
+#[test]
+fn a_hole_s_seam_is_turned_from_where_the_wall_is_cut() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    use scx_surface::Surface;
+    let mm = Length::from_mm;
+    let d = doc();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let block = scx_make::block(&Frame::WORLD, [mm(20.0), mm(20.0), mm(10.0)], &mut cx)
+        .unwrap()
+        .body;
+    let axis = Frame::new(
+        Point3::new(10.0, 10.0, -5.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let tool = scx_make::cylinder(&axis, mm(4.0), mm(20.0), &mut cx)
+        .unwrap()
+        .body;
+    let b = boolean(&block, &tool, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let f = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let sense = |b: &Brep| match b.face(f).unwrap().surface() {
+        Surface::Cylinder(c) => c.sense(),
+        s => panic!("{s:?}"),
+    };
+    let over = turned_over(&b, f);
+    assert_eq!((sense(&b), sense(&over)), (Sense::Forward, Sense::Reversed));
+    let before = measure(&b).unwrap();
+    let near = [(12.0, 9.0), (16.0, 9.0), (12.0, 11.0), (16.0, 11.0)]
+        .map(|(x, y)| Point3::new(x, y, 5.0))
+        .to_vec();
+    for (from, degrees) in [&b, &over]
+        .into_iter()
+        .flat_map(|b| [37.0, 90.0, 270.0].map(|d| (b, d)))
+    {
+        let what = format!("{:?} {degrees}", sense(from));
+        let off = started_at(from, f, degrees);
+        assert_eq!(sense(&off), sense(from));
+        let room = seam_room(&off, f, &Region::Footprint(near.clone())).unwrap();
+        let mut d = off.edit();
+        let t = turn_seam(&mut d, f, &room, &doc()).unwrap();
+        assert_eq!(t.by(), 0.5, "{what}");
+        assert_eq!(t.was(), off.face(f).unwrap().surface(), "{what}");
+        // the seam on the far side of the axis from the footprint
+        let far = t.edges().iter().find_map(|(_, _, to)| match to {
+            scx_brep::EdgeShape::Curve {
+                curve: c @ scx_curve::Curve::Line(_),
+                interval,
+            } => Some(c.point(interval.mid())),
+            _ => None,
+        });
+        let far = far.unwrap();
+        assert!(
+            (far - Point3::new(6.0, 10.0, far.z)).length() < 1e-9,
+            "{what}: {far:?}"
+        );
+        let mut back = d.clone();
+        assert_eq!(turn_back(&mut back, &[t], &doc()).unwrap().back, vec![f]);
+        let (round, changes) = back.finish_checking_all(&doc()).unwrap();
+        assert!(changes.is_empty(), "{what}: {changes:?}");
+        for g in off.faces() {
+            assert_eq!(g.record(), round.face(g.id()).unwrap().record(), "{what}");
+        }
+        let turned = d.finish_checking_all(&doc()).unwrap().0;
+        valid(&turned).unwrap_or_else(|e| panic!("{what}: {e}"));
+        agree(&before, &measure(&turned).unwrap(), 0.0, true)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+}
+
+/// A post of radius 10 with a window cut in its wall, whose sides there are the rulings at
+/// `y = 6` and `y = 8`; its wall and the wall's seam.
+fn a_post_with_a_window() -> (Brep, scx_brep::FaceId, scx_brep::EdgeId) {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    let mm = Length::from_mm;
+    let d = doc();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let post = scx_make::cylinder(&Frame::WORLD, mm(10.0), mm(50.0), &mut cx)
+        .unwrap()
+        .body;
+    let corner = Frame::new(
+        Point3::new(5.0, 6.0, 20.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let tool = scx_make::block(&corner, [mm(10.0), mm(2.0), mm(1.0)], &mut cx)
+        .unwrap()
+        .body;
+    let b = boolean(&post, &tool, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap();
+    let f = wall.id();
+    let uses: Vec<_> = wall.record().loops.iter().flat_map(|l| &l.uses).collect();
+    let seam = uses
+        .iter()
+        .find(|u| uses.iter().filter(|x| x.edge == u.edge).count() == 2)
+        .unwrap()
+        .edge;
+    (b, f, seam)
+}
+
+/// `seam` of `d` on `curve`, kept within 1e-3.
+fn seam_on(d: &mut scx_brep::Draft, seam: scx_brep::EdgeId, shape: scx_brep::EdgeShape) {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::{Accuracy, Length};
+    let g = d.edge_mut(seam).unwrap();
+    g.shape = shape;
+    g.accuracy = Some(std::sync::Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+        basis: Basis::Measured,
+    }));
+}
+
+/// A seam recorded within 1e-3 that stands 8e-4 round from its surface's `u = 0`, and a window
+/// in the wall whose near side is a ruling 4e-4 past where a turn takes `u = 0`: turned, the
+/// seam's own curve would stand 4e-4 inside the window, so the turn is refused, though the
+/// window's edges are recorded within the resolution. The same turn of the seam on `u = 0`
+/// stops short of the window and is made.
+#[test]
+fn a_seam_off_its_angle_is_not_turned_into_a_window() {
+    use scx_brep::EdgeShape;
+    use scx_brep::seam::Gap;
+    use scx_num::vector3d::Vec3;
+    let (b, f, seam) = a_post_with_a_window();
+    let window = scx_num::fmath::atan2(6.0, 8.0);
+    let room = SeamRoom::Turn {
+        by: (window - 4e-5) / core::f64::consts::TAU,
+        gap: Gap::WHOLE,
+    };
+    for off in [0.0, 8e-4] {
+        let mut d = b.edit();
+        let Some(EdgeShape::Curve { curve, interval }) = d.edge(seam).unwrap().shape().cloned()
+        else {
+            panic!("collapsed")
+        };
+        let (s, c) = scx_num::fmath::sin_cos(off / 10.0);
+        let turn = scx_num::math::Affine::from_axes(
+            Vec3::new(c, s, 0.0),
+            Vec3::new(-s, c, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Point3::ORIGIN,
+        );
+        let (curve, shift) = curve.transformed(&turn).unwrap();
+        let interval = shift.extent(interval).unwrap();
+        seam_on(&mut d, seam, EdgeShape::Curve { curve, interval });
+        let turned = turn_seam(&mut d, f, &room, &doc()).map(|t| t.by());
+        if off == 0.0 {
+            assert!(turned.is_ok(), "{turned:?}");
+        } else {
+            assert!(
+                matches!(
+                    turned,
+                    Err(SeamError::Crossing { .. } | SeamError::CutShape { .. })
+                ),
+                "{turned:?}"
+            );
+        }
+    }
+}
+
+/// A seam that bends 8e-4 off its ruling at its middle and back, as a curve recorded within
+/// 1e-3 may, lies on no one half-plane exactly. The room it is given is narrower than the
+/// straight seam's by the angle of 8e-4 on the post at each side, and a turn that would take
+/// its bend into the window is refused where the straight seam's is made.
+#[test]
+fn a_bent_seam_is_kept_its_bend_clear_of_a_window() {
+    use scx_brep::EdgeShape;
+    use scx_brep::seam::{Gap, seam_room_in_draft};
+    use scx_num::extent1d::Extent1d;
+    let (b, f, seam) = a_post_with_a_window();
+    let window = scx_num::fmath::atan2(6.0, 8.0);
+    let room = SeamRoom::Turn {
+        by: (window - 4e-5) / core::f64::consts::TAU,
+        gap: Gap::WHOLE,
+    };
+    let mut widths = Vec::new();
+    for bend in [0.0, 8e-4] {
+        let mut d = b.edit();
+        let Some(EdgeShape::Curve { curve, interval }) = d.edge(seam).unwrap().shape().cloned()
+        else {
+            panic!("collapsed")
+        };
+        let mut points = [interval.min(), interval.mid(), interval.max()].map(|t| {
+            let p = curve.point(t);
+            [p.x, p.y, p.z]
+        });
+        points[1][1] += bend;
+        let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        let bent = scx_nurbs::NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+        let shape = EdgeShape::Curve {
+            curve: bent.into(),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        seam_on(&mut d, seam, shape);
+        let (SeamRoom::Clear { gap } | SeamRoom::Turn { gap, .. }) =
+            seam_room_in_draft(&d, f, &doc()).unwrap();
+        widths.push(gap.width());
+        let turned = turn_seam(&mut d, f, &room, &doc()).map(|t| t.by());
+        assert_eq!(
+            matches!(turned, Err(SeamError::Crossing { .. })),
+            bend > 0.0,
+            "{turned:?}"
+        );
+    }
+    let lost = (widths[0] - widths[1]) * core::f64::consts::TAU;
+    // each hull piece is widened by the angle at its least radius, 1 % under the post's
+    assert!((1.6e-4..1.65e-4).contains(&lost), "{lost}");
+}
+
+/// #24728's frustum standing half over a plate's edge: its foot circle is in three arcs, two
+/// that meet at the seam's foot and one over the plate, whose ends each hold the plate's edges
+/// too. The seam comes off the dip at its head and slides along the two arcs at its foot (row
+/// `PF6373`), and never onto the third: its ends keep every edge they had, and the seam is
+/// placed clear of it.
+#[test]
+fn a_seam_lifted_off_a_dip_leaves_the_far_arc_s_branches() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    let mm = Length::from_mm;
+    let d = doc();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    // the plate's top at the frustum's foot, its edge along x = -12.5: the arc 120 to 240 deg
+    let corner = Frame::new(
+        Point3::new(-60.0, -40.0, -10.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let plate = scx_make::block(&corner, [mm(47.5), mm(80.0), mm(10.0)], &mut cx)
+        .unwrap()
+        .body;
+    let b = boolean(
+        &notched_frustum(&[0.0]).0,
+        &plate,
+        BooleanOp::Union,
+        &mut cx,
+    )
+    .unwrap()
+    .body;
+    let side = b
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cone(_)))
+        .unwrap()
+        .id();
+    // The edges at each end of the third arc.
+    let ends = |b: &Brep| {
+        [1.0, -1.0].map(|s: f64| {
+            let at = Point3::new(-12.5, s * 25.0 * scx_num::fmath::sincosd(120.0).0, 0.0);
+            let v = b
+                .vertices()
+                .find(|v| (v.point() - at).length() < 1e-6)
+                .unwrap()
+                .id();
+            let mut held: Vec<_> = b
+                .edges()
+                .filter(|e| e.ends().contains(&v))
+                .map(scx_brep::Edge::id)
+                .collect();
+            held.sort_unstable();
+            (v, held)
+        })
+    };
+    let branches = ends(&b);
+    assert!(
+        branches.iter().all(|(_, held)| held.len() == 4),
+        "{branches:?}"
+    );
+    let room = seam_room(&b, side, &Region::Features).unwrap();
+    let mut d = b.edit();
+    let t = turn_seam(&mut d, side, &room, &doc()).unwrap();
+    assert!(t.lifted() && t.slid());
+    // clear of the third arc, a third of a turn on either side of its middle
+    assert!((t.by() - 0.5).abs() > 1.0 / 6.0, "{}", t.by());
+    let turned = d
+        .finish_checking_all(&doc())
+        .unwrap_or_else(|u| panic!("{}", u.cause))
+        .0;
+    valid(&turned).unwrap();
+    let before = measure(&b).unwrap();
+    agree(&before, &measure(&turned).unwrap(), 0.0, false).unwrap();
+    assert_eq!(ends(&turned), branches);
+    let mut d = turned.edit();
+    assert_eq!(turn_back(&mut d, &[t], &doc()).unwrap().back, vec![side]);
+    let back = d.finish_checking_all(&doc()).unwrap().0;
+    valid(&back).unwrap();
+    assert_eq!(ends(&back), branches);
+}
+
 /// A cylinder r 5 x 4 about +Z on a closed B-spline wall: the exact rational quadratic circle
 /// (nine points, `u` over `[0, 4]`, a quarter turn a span) moved along z, its rims that
 /// wall's iso lines at `v = 0` and `v = 1`, its seam the iso line at `u = 0`, planar caps;

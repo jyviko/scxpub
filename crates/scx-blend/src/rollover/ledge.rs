@@ -23,7 +23,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Surface, plane_bound};
 
-use super::cusp::RollOver;
+use super::cusp::{RollKind, RollOver};
 use crate::corner::{MixedRing, PIN_TANGENCY_SIN};
 use crate::plan::{Character, character};
 use crate::retried::Retried;
@@ -50,6 +50,8 @@ pub(crate) fn ledges(
         };
         if ledge(body, &ring, corner.vertex(), tol, budget, stop)?.owing(&mut retried) {
             found.push(RollOver {
+                vertex: corner.vertex(),
+                kind: RollKind::Ledge,
                 convex: ring.convex,
                 concave: ring.concave,
             });

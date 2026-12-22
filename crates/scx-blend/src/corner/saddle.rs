@@ -95,6 +95,24 @@ pub(crate) struct SaddleCorner {
     pub(crate) runs: [Vec<EdgeId>; 2],
     /// The pair's radius `r`.
     pub(crate) radius: f64,
+    /// What the first pass leaves at the corner for the second to round with the pair.
+    pub(crate) along: Along,
+}
+
+/// What a first pass leaves at a corner for the second pass to round with the corner's
+/// remaining edges (the pin's `Along`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Along {
+    /// The tangent arc the odd round leaves on the pair's shared face.
+    Arc,
+    /// The mitre of two rounds of the rim of `plane` over a wall edge, which is both edges of
+    /// the corner's pair (row `PF6517`, [`super::curved_rim`]).
+    Mitre {
+        /// The rim's plane face, on the body asked.
+        plane: FaceId,
+        /// The two edges of the rim at the corner, whose rounds the mitre is between.
+        rim: [EdgeId; 2],
+    },
 }
 
 /// The saddle passes of a blend (module docs): the odd edges, first, and their corners.
@@ -307,6 +325,7 @@ pub(crate) fn rolled(
                 pair: [a, b],
                 runs: [run_a, run_b],
                 radius: r,
+                along: Along::Arc,
             },
             setback,
             [la, lb],
@@ -766,6 +785,7 @@ fn candidate(
             pair: [ea, eb],
             runs: [vec![ea], vec![eb]],
             radius: r,
+            along: Along::Arc,
         },
         setback,
         overflows,

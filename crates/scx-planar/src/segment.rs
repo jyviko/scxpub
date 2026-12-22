@@ -10,6 +10,7 @@ pub const MAX_DERIVATIVE_ORDER: usize = 4;
 
 use scx_curve::Curve;
 use scx_num::frame::Sense;
+use scx_num::predicates::orient2d;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{KnotVector, NurbsCurve};
@@ -98,7 +99,9 @@ pub enum Segment {
     /// weight above [`MIN_CONIC_WEIGHT`] but 1. Above 1 a hyperbola's arc, always held so.
     /// Below 1 an ellipse's arc: [`Segment::conic`] holds it so only where it cannot certify
     /// the ellipse's axes ([`crate::conic_ellipse`] refuses: the weight within its margin of
-    /// 1, or the construction's rounding not bounded), and [`Segment::rational`] (parts and
+    /// 1, the control points in line, or the construction's rounding not bounded) or
+    /// where the ellipse is too thin for its ends to place the arc on it, and
+    /// [`Segment::rational`] (parts and
     /// trims of a held conic) keeps it so; elsewhere an ellipse arc is a
     /// [`Segment::Ellipse`], but nothing stops a caller of [`Segment::rational`] holding a
     /// certifiable one this way (PF1614). A parabola (weight 1) is a [`Segment::Cubic`]. Its
@@ -316,8 +319,12 @@ impl Segment {
     /// The parabola arc from `start` through the control point `apex` to `end` (a rational
     /// quadratic of weights 1, 1, 1, so the polynomial quadratic of those control points),
     /// raised exactly to its [`Segment::Cubic`]: one form per curve.
+    ///
+    /// It keeps the conic's own parameter wherever `apex` lies, on the chord too, where
+    /// [`Segment::conic`] gives the line: what a part of a curve, or a piece taken as it was given,
+    /// is built by.
     #[must_use]
-    pub(crate) fn parabola(start: Point2, apex: Point2, end: Point2) -> Self {
+    pub fn parabola(start: Point2, apex: Point2, end: Point2) -> Self {
         let third = |p: Point2, q: Point2| p + (q - p) * (2.0 / 3.0);
         Self::cubic(start, third(start, apex), third(end, apex), end)
     }
@@ -326,8 +333,15 @@ impl Segment {
     /// `weight` (end weights 1: the pin's `Seg2::Conic`), as the one segment kind that holds
     /// it: below 1 the arc of the ellipse it is ([`crate::conic_ellipse`]'s exact construction,
     /// which certifies its own rounding) where that certifies, else the [`Segment::Conic`]
-    /// (an ellipse too near a parabola, or whose axes' rounding is not bounded); exactly 1
+    /// (an ellipse too near a parabola, or whose axes' rounding is not bounded, or so thin that
+    /// the arc read back from its two ends would not end at them); exactly 1
     /// the parabola raised to its [`Segment::Cubic`]; above 1 the [`Segment::Conic`].
+    ///
+    /// Where `apex` lies on the chord, between the ends or at one, the conic is the straight run
+    /// between them at any weight: a [`Segment::Line`]. On the chord's line past an end the conic
+    /// goes out and back along it, and is held. The line's parameter is its length's, not the
+    /// conic's: a caller that carries fractions of the conic over keeps its form
+    /// ([`Segment::rational`], [`Segment::parabola`]).
     ///
     /// `None` for a weight not finite or not above [`MIN_CONIC_WEIGHT`], or a point not
     /// finite.
@@ -346,6 +360,9 @@ impl Segment {
         if !(weight.is_finite() && weight > MIN_CONIC_WEIGHT) {
             return None;
         }
+        if on_chord([a, apex, b]) {
+            return Some(Self::line(start, end));
+        }
         if weight > 1.0 {
             // past 1 the conic is a hyperbola's arc, carried as its rational form exactly
             return Self::rational(start, apex, end, weight);
@@ -358,25 +375,17 @@ impl Segment {
                 .all(|p| p.x.is_finite() && p.y.is_finite());
             return finite.then(|| Self::parabola(start, apex, end));
         }
-        let Some(arc) = crate::conic_ellipse(a, apex, b, weight) else {
+        let ellipse = crate::conic_ellipse(a, apex, b, weight)
+            .and_then(|arc| ellipse_of(&arc, [a, b], [start, end]));
+        let Some(ellipse) = ellipse else {
             // below 1 an ellipse's arc whose axes are not certified (the weight within
-            // `conic_ellipse`'s margin of 1, or its rounding unbounded): held as the rational
-            // form it is, exactly, as the pin keeps its `Seg2::Conic` (PF1614). Chosen by
-            // what the certificate decides, not a retry: nothing is attempted again.
+            // `conic_ellipse`'s margin of 1, or its rounding unbounded), or one so thin that its
+            // ends do not say closely enough where on it they are: held as the rational form it
+            // is, exactly, as the pin keeps its `Seg2::Conic` (PF1614). Chosen by what the
+            // certificates decide, not a retry: nothing is attempted again.
             return Self::rational(start, apex, end, weight);
         };
-        let sense = if arc.end > arc.start {
-            Sense::Forward
-        } else {
-            Sense::Reversed
-        };
-        Some(Self::ellipse(
-            arc.centre,
-            arc.major,
-            arc.ratio,
-            [start, end],
-            sense,
-        ))
+        Some(ellipse)
     }
 
     /// The conic arc from `start` through the control point `apex` to `end` of middle weight
@@ -982,4 +991,118 @@ fn controls_line(controls: &[Point2], [zone, bound]: [f64; 2]) -> Option<()> {
     Curve::Nurbs(Arc::new(nurbs))
         .line_within(over, bound)
         .map(|_| ())
+}
+/// Whether the conic of the control points `[a, apex, b]` is the straight run from `a` to `b`:
+/// `apex` exactly on the chord, its ends counted, and the two ends apart.
+fn on_chord([a, apex, b]: [Point2; 3]) -> bool {
+    let between = |p: f64, q: f64, r: f64| p.min(r) <= q && q <= p.max(r);
+    [a, apex, b].iter().all(|p| p.is_finite())
+        && a != b
+        && between(a.x, apex.x, b.x)
+        && between(a.y, apex.y, b.y)
+        && orient2d(a, apex, b).is_eq()
+}
+
+/// The arc `arc`, worked out from a conic with its ends at `controls`, as the [`Segment::Ellipse`]
+/// between `ends`, those ends or where they were moved to; `None` where the ellipse is not known to
+/// end there.
+///
+/// A [`Segment::Ellipse`] keeps its two ends and reads their angles back from them. On a thin ellipse
+/// a last bit across it turns an angle by far more than its share along it, so the arc may stop short
+/// of its end or run past it. Each end is bounded on its own, everything rounded outward:
+///
+/// - the point the arc has there, at the angle read (the second end's the first's and the sweep's
+///   together), is at its end;
+/// - from the angle meant to the angle read, `d` apart, whole turns out of both ends alike, the
+///   ellipse moves by no more than `|E'| d + major d^2 / 2`, `E'` its derivative at the angle read
+///   and `major` the most its second one comes to. Near a tip, where `|E'|` is little, the second
+///   term is how far the arc may go round the tip and past its end.
+///
+/// Both must come within a limit. It is the sum of two parts:
+///
+/// - 16 roundings of the ellipse's largest coordinate. That is a selection limit: it says which
+///   ellipses are kept, not how large the rounding can get. The bounds above are what is proved; an
+///   arc whose bounds go past the limit is held as its rational form, which is exact;
+/// - twice the distance the caller moved this end, 0 where it did not. That is a cap which the two
+///   tests enforce. It does not follow from how the angle of a point off an ellipse is read, and an
+///   end that reads further along than that is declined.
+///
+/// A bound or a limit that is not finite is declined.
+fn ellipse_of(
+    arc: &crate::DirectedEllipseArc,
+    controls: [Point2; 2],
+    ends: [Point2; 2],
+) -> Option<Segment> {
+    use crate::cert::{IP, Iv};
+    use crate::general::Param;
+    use scx_num::interval::Ivl;
+    use scx_num::trig::Trig;
+    let sense = if arc.end > arc.start {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let held = Segment::ellipse(arc.centre, arc.major, arc.ratio, ends, sense);
+    let param = Param::of(&held);
+    let Param::Conic { phi0, sweep, .. } = param else {
+        return None;
+    };
+    let reach = arc.major.length() + arc.centre.x.abs().max(arc.centre.y.abs());
+    let selection = 16.0 * f64::EPSILON * reach;
+    let major = IP::exact(arc.major.to_point()).norm2().sqrt();
+    let turn = core::f64::consts::TAU;
+    let turns = ((phi0.hi() - arc.start) / turn).round();
+    // 2 pi is `TAU` and 2.449e-16.
+    let whole = Iv::exact(turns * turn) + Iv::exact(turns) * Iv(Ivl::new(2.4e-16, 2.5e-16));
+    let placed = |i: usize, s: f64, read: Iv, meant: f64| {
+        let (Some(&control), Some(&end)) = (controls.get(i), ends.get(i)) else {
+            return false;
+        };
+        let displacement = 2.0 * control.distance(end);
+        let limit = selection + displacement;
+        let off = param.point(Iv::exact(s)).sub(IP::exact(end)).norm2().sqrt();
+        let d = Iv::exact((read - Iv::exact(meant) - whole).0.mag());
+        let (sin, cos) = Trig::sin_cos(read.0);
+        let speed = major * (Iv(sin).sq() + (Iv(cos) * Iv::exact(arc.ratio)).sq()).sqrt();
+        let moved = speed * d + major * d.sq() * Iv::exact(0.5);
+        limit.is_finite() && off.hi() <= limit && moved.hi() <= limit
+    };
+    (placed(0, 0.0, phi0, arc.start) && placed(1, 1.0, phi0 + sweep, arc.end)).then_some(held)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The quarter ellipse, 2 by 1 times `size`, from the end of its long axis.
+    fn quarter(size: f64) -> (crate::DirectedEllipseArc, [Point2; 2]) {
+        let arc = crate::DirectedEllipseArc {
+            centre: Point2::ORIGIN,
+            major: Vec2::new(2.0 * size, 0.0),
+            ratio: 0.5,
+            start: 0.0,
+            end: core::f64::consts::FRAC_PI_2,
+        };
+        (arc, [Point2::new(2.0 * size, 0.0), Point2::new(0.0, size)])
+    }
+
+    /// An ellipse is kept on finite bounds only: an infinite one is not within an infinite limit.
+    #[test]
+    fn an_ellipse_whose_bounds_are_not_finite_is_declined() {
+        let (arc, ends) = quarter(1.0);
+        assert!(ellipse_of(&arc, ends, ends).is_some());
+        // Its squares overflow, and with them the bounds.
+        let (huge, huge_ends) = quarter(1e200);
+        assert_eq!(ellipse_of(&huge, huge_ends, huge_ends), None);
+        // And an end moved by more than an f64 holds: the limit overflows as well.
+        let (widest, [a, b]) = quarter(0.75e308);
+        let far = [Point2::new(-a.x, 0.0), b];
+        assert_eq!(far[0].distance(a), f64::INFINITY);
+        assert_eq!(ellipse_of(&widest, far, [a, b]), None);
+        for bad in [f64::NAN, f64::INFINITY] {
+            let moved = [Point2::new(bad, 0.0), ends[1]];
+            assert_eq!(ellipse_of(&arc, ends, moved), None, "{bad}");
+            assert_eq!(ellipse_of(&arc, moved, ends), None, "{bad}");
+        }
+    }
 }

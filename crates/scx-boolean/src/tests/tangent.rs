@@ -1051,6 +1051,766 @@ fn a_rod_osculating_a_slender_cone_turned_about_its_ruling_builds_as_the_pin() {
     }
 }
 
+/// A cone and a rod sharing a ruling (row PF3990): the cone from `radii[0]` to `radii[1]` over
+/// `h` about z and a rod of radius `r` along its ruling through `(radii[0], 0, 0)` between the
+/// heights `at`, outside the cone (`out` 1) or inside (`-1`), its axis turned about the ruling
+/// by `w` towards y. Each seam lies on the ruling, turned off it by `seams` (cone, rod).
+#[derive(Clone, Copy)]
+struct OnRuling {
+    radii: [f64; 2],
+    h: f64,
+    r: f64,
+    out: f64,
+    at: [f64; 2],
+    w: f64,
+    seams: [f64; 2],
+    /// The whole turned about an axis off the frame's own and moved far off.
+    placed: bool,
+}
+
+/// The cones and rods of the row's grid: the slender cone's rod, and those of cones 1 and 3.
+const SLENDER: OnRuling = OnRuling {
+    radii: [0.5, 0.05],
+    h: 9.0,
+    r: 0.5,
+    out: -1.0,
+    at: [0.45, 1.35],
+    w: 0.0,
+    seams: [0.0; 2],
+    placed: false,
+};
+const WIDENING: OnRuling = OnRuling {
+    radii: [1.0, 2.5],
+    h: 5.0,
+    r: 1.0,
+    out: -1.0,
+    at: [0.25, 0.75],
+    w: 0.0,
+    seams: [0.0; 2],
+    placed: false,
+};
+const NARROWING: OnRuling = OnRuling {
+    radii: [4.0, 3.4],
+    h: 6.0,
+    r: 3.0,
+    out: -1.0,
+    at: [0.3, 0.9],
+    w: 0.0,
+    seams: [0.0; 2],
+    placed: false,
+};
+
+impl OnRuling {
+    fn slope(self) -> f64 {
+        (self.radii[1] - self.radii[0]) / self.h
+    }
+
+    /// The length of the ruling over a unit of height.
+    fn slant(self) -> f64 {
+        scx_num::fmath::hypot(self.slope(), 1.0)
+    }
+
+    /// The ruling's unit direction, and the cone's outward normal along it.
+    fn axes(self) -> [[f64; 3]; 2] {
+        let (k, s) = (self.slope(), self.slant());
+        [[k / s, 0.0, 1.0 / s], [1.0 / s, 0.0, -k / s]]
+    }
+
+    /// The direction `v` where the fixture stands.
+    fn turned(self, v: [f64; 3]) -> [f64; 3] {
+        if !self.placed {
+            return v;
+        }
+        // About (2, 3, 6) / 7 by the angle of cosine 3 / 5.
+        let (n, c, s) = ([2.0 / 7.0, 3.0 / 7.0, 6.0 / 7.0], 0.6, 0.8);
+        let dot = n[0] * v[0] + n[1] * v[1] + n[2] * v[2];
+        let cross = [
+            n[1] * v[2] - n[2] * v[1],
+            n[2] * v[0] - n[0] * v[2],
+            n[0] * v[1] - n[1] * v[0],
+        ];
+        [0, 1, 2].map(|i| v[i] * c + cross[i] * s + n[i] * dot * (1.0 - c))
+    }
+
+    /// The point `p` where the fixture stands.
+    fn point(self, p: [f64; 3]) -> [f64; 3] {
+        let v = self.turned(p);
+        if self.placed {
+            [v[0] + 117.0, v[1] - 61.0, v[2] + 43.0]
+        } else {
+            v
+        }
+    }
+
+    /// The rod's base centre, its axis `d`, the direction from the ruling away from the cone at `out`
+    /// 1, and `d` cross that, before the whole is placed.
+    fn rod_axes(self) -> [[f64; 3]; 4] {
+        let [d, n] = self.axes();
+        let (sw, cw) = (scx_num::fmath::sin(self.w), scx_num::fmath::cos(self.w));
+        let side = [n[0] * cw, sw, n[2] * cw];
+        // `d x side`.
+        let across = [
+            d[1] * side[2] - d[2] * side[1],
+            d[2] * side[0] - d[0] * side[2],
+            d[0] * side[1] - d[1] * side[0],
+        ];
+        let q = self.out * self.r;
+        let base = [self.radii[0] + self.slope() * self.at[0], 0.0, self.at[0]];
+        [[0, 1, 2].map(|i| base[i] + q * side[i]), d, side, across]
+    }
+
+    /// The part of the rod, its axis on the cone's inner side, between its wall from the angle
+    /// `turn[0]` to `turn[1]` about it (0 on the ruling) and the plane through that arc's ends:
+    /// its rims are split there and its wall ends on two edges along the axis.
+    fn part_of_rod(self, turn: [f64; 2], doc: Document) -> Brep {
+        use scx_num::fmath::sin_cos;
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_num::vector2d::Point2;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_planar::{Region, Segment};
+        let vec = |v: [f64; 3]| Vec3::new(v[0], v[1], v[2]);
+        let [o, d, side, _] = self.rod_axes();
+        let o = self.point(o);
+        let f = Frame::new(
+            Point3::new(o[0], o[1], o[2]),
+            vec(self.turned(d)),
+            vec(self.turned(side)),
+        )
+        .unwrap();
+        let [p, q] = turn.map(|t| {
+            let (s, c) = sin_cos(t);
+            Point2::new(self.r * c, self.r * s)
+        });
+        let region = Region::new(
+            vec![
+                Segment::arc(Point2::new(0.0, 0.0), p, q, Sense::Forward),
+                Segment::line(q, p),
+            ],
+            vec![],
+            doc.resolution(),
+        )
+        .unwrap();
+        let span = scx_testkit::bodies::made::Span {
+            start: Length::ZERO,
+            end: Length::from_mm((self.at[1] - self.at[0]) * self.slant()),
+        };
+        scx_testkit::bodies::made::extrude(&region, &f, span, &doc)
+            .unwrap()
+            .body
+    }
+
+    fn bodies(self, doc: Document) -> (Brep, Brep) {
+        use scx_num::fmath::{cos, sin};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::{Point3, Vec3};
+        let vec = |v: [f64; 3]| Vec3::new(v[0], v[1], v[2]);
+        let [a, b] = self.seams;
+        let o = self.point([0.0; 3]);
+        let f = Frame::new(
+            Point3::new(o[0], o[1], o[2]),
+            vec(self.turned(Z)),
+            vec(self.turned([cos(a), sin(a), 0.0])),
+        )
+        .unwrap();
+        let radii = self.radii.map(Length::from_mm);
+        let cone = scx_testkit::bodies::made::cone(&f, radii, Length::from_mm(self.h), &doc)
+            .unwrap()
+            .body;
+        let [o, d, side, across] = self.rod_axes();
+        let x = [0, 1, 2].map(|i| side[i] * cos(b) + across[i] * sin(b));
+        let long = (self.at[1] - self.at[0]) * self.slant();
+        let rod = cyl(
+            self.point(o),
+            self.turned(d),
+            self.turned(x),
+            self.r,
+            long,
+            doc,
+        );
+        (cone, rod)
+    }
+
+    fn cone_volume(self) -> f64 {
+        let [a, b] = self.radii;
+        PI * self.h * (a * a + a * b + b * b) / 3.0
+    }
+
+    fn rod_volume(self) -> f64 {
+        PI * self.r * self.r * (self.at[1] - self.at[0]) * self.slant()
+    }
+
+    /// The rod's volume above the cone's base plane, its first end alone reaching under it.
+    /// That end is a disc whose points stand at heights `z + m y`, `y` from `-r` to `r` along
+    /// the disc's steepest direction, the rod rising by `d_z` a unit of its length: under the
+    /// plane is the integral of `-(z + m y) / d_z` over the disc's part `y < -z / m`.
+    fn rod_volume_above_base(self) -> f64 {
+        use scx_num::fmath::{asin, cos};
+        let ([d, n], r) = (self.axes(), self.r);
+        let z = self.at[0] + self.out * r * n[2] * cos(self.w);
+        let m = n[2].abs();
+        if z >= m * r {
+            return self.rod_volume();
+        }
+        let y = -z / m;
+        let half = (r * r - y * y).sqrt();
+        let part = r * r * (PI / 2.0 + asin(y / r)) + y * half;
+        self.rod_volume() - (m * 2.0 / 3.0 * half * half * half - z * part) / d[2]
+    }
+}
+
+/// The body's Full check has no finding, and leaves at most `ties` fin orders undecided, each
+/// at a tangent tie, and nothing else.
+fn clean_but_for(body: &Brep, ties: usize, tag: &str, doc: Document) {
+    let found = full_check(body, doc);
+    assert!(found.list.is_empty(), "{tag}: {found:?}");
+    let tie = |u: &scx_check::Undecided| {
+        matches!(
+            u,
+            scx_check::Undecided::RadialOrder {
+                why: scx_check::Why::Tangent,
+                ..
+            }
+        )
+    };
+    assert!(
+        found.undecided.len() <= ties && found.undecided.iter().all(tie),
+        "{tag}: {found:?}"
+    );
+}
+
+#[test]
+fn a_rod_turned_about_a_cone_ruling_its_seam_lies_on_builds_as_with_any_seam() {
+    // PF3990: the rims' seam vertices lie on the ruling the pair touches along, so the
+    // ruling's angle came out a rounding past an end of the rim's interval, and the touch across
+    // the crescent stayed off the ruling: an arc from the seam to the crescent's middle lay on
+    // the other wall, and the cone less the rod refused `ThinnerThanResolution` (slender cone)
+    // or `NonManifold` (the turns towards the other side), the union outside `NonManifold`.
+    // Closed forms: the rod wholly inside the cone, or wholly outside it. With either seam
+    // turned away, both, and the whole turned and moved, the same.
+    let doc = Document::default();
+    let turns = [
+        -1e-4_f64, -3e-5, -4.714e-6, -3e-6, 3e-6, 4.714e-6, 3e-5, 1e-4,
+    ];
+    for (seams, placed) in [
+        ([0.0, 0.0], false),
+        ([1.0, 0.0], false),
+        ([0.0, 1.0], false),
+        ([1.0, 1.0], false),
+        ([0.0, 0.0], true),
+    ] {
+        for w in turns {
+            // The slender cone's volumes are those of its unturned rod (PF3431's test).
+            if w.abs() < 1e-4 && !placed {
+                let (cone, rod) = OnRuling {
+                    w,
+                    seams,
+                    ..SLENDER
+                }
+                .bodies(doc);
+                let want = [
+                    built(2.732_880_500_167, 0),
+                    built(2.025_139_131_720, 0),
+                    built(0.590_236_752_394, 0),
+                    built(0.117_504_616_054, 1),
+                ];
+                case(&format!("slender {w:e} {seams:?}"), &cone, &rod, want, doc);
+            }
+            let inside = OnRuling {
+                w,
+                seams,
+                placed,
+                ..WIDENING
+            };
+            let outside = OnRuling {
+                out: 1.0,
+                at: [-0.5, 5.5],
+                ..inside
+            };
+            for (on, which, v) in [
+                (inside, SUBTRACT, inside.cone_volume() - inside.rod_volume()),
+                (outside, UNION, outside.cone_volume() + outside.rod_volume()),
+            ] {
+                let tag = format!("{which:?} {w:e} {seams:?} placed {placed}");
+                let (cone, rod) = on.bodies(doc);
+                let body = result(&cone, &rod, which, doc);
+                let got = volume(&body);
+                assert!((got - v).abs() <= 1e-9 * v, "{tag}: {got} against {v}");
+                clean_but_for(&body, 1, &tag, doc);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cone_less_a_rod_on_its_ruling_holds_the_walls_in_their_order_past_the_crescent() {
+    // PF3990: Full reads one tangent tie on these results' four-fin edge (the walls bend apart
+    // too little over the edges' reach for its bound) and cannot say. Their order is proved
+    // here from the two walls' own sections. In the plane square to the ruling at a radius `R`
+    // of the cone (slope `k`, `s = sqrt(1 + k^2)`), `a` along the cone's outward normal and `b`
+    // across, both through the ruling at `a = b = 0`:
+    //   the cone  hypot(R + a / s, b) = R - k^2 a / s,
+    //   the rod   (a + r cos w)^2 + (b + r sin w)^2 = r^2.
+    // They cross at `b = 0` and once more, at the crescent's far edge, so past it the sign of
+    // the rod less the cone holds. It is read each side of the ruling at twice the crescent's
+    // widest chord, then out to half the rod's radius, at both ends of the edge and its
+    // middle: the rod's wall stands inside the cone's on both sides, so the fins stand round
+    // the edge as cone, rod on one side, then rod, cone on the other.
+    let doc = Document::default();
+    let one = |at, w| OnRuling { at, w, ..WIDENING };
+    let three = |at, w| OnRuling { at, w, ..NARROWING };
+    let (one0, one1, three0, three1) = ([0.25, 0.75], [2.0, 3.0], [0.3, 0.9], [2.4, 3.6]);
+    for on in [
+        one(one0, -3e-6),
+        one(one0, -4.714e-6),
+        one(one0, -3e-5),
+        one(one1, -4.714e-6),
+        three(three0, -1e-6),
+        three(three0, -3e-6),
+        three(three0, -4.714e-6),
+        three(three1, -4.714e-6),
+    ] {
+        for w in [on.w, -on.w] {
+            walls_in_order(OnRuling { w, ..on }, doc);
+        }
+    }
+}
+
+/// The four-fin edge of `on`'s cone less its rod holds its fins in the order its walls'
+/// sections give, each wall with the material on the side it bounds.
+fn walls_in_order(on: OnRuling, doc: Document) {
+    use scx_num::vector3d::Vec3;
+    use scx_nurbs::Approach;
+    use scx_surface::Surface;
+    let tag = format!("{:?} {:?} {:e}", on.radii, on.at, on.w);
+    let (cone, rod) = on.bodies(doc);
+    let body = result(&cone, &rod, SUBTRACT, doc);
+    let v = on.cone_volume() - on.rod_volume_above_base();
+    let got = volume(&body);
+    assert!((got - v).abs() <= 1e-9 * v, "{tag}: {got} against {v}");
+    clean_but_for(&body, 1, &tag, doc);
+
+    // The walls' sections past the crescent.
+    let (k, s, r) = (on.slope(), on.slant(), on.r);
+    let (sw, cw) = (scx_num::fmath::sin(on.w), scx_num::fmath::cos(on.w));
+    let wall = |of: &Brep| {
+        of.faces()
+            .find(|f| !matches!(f.surface(), Surface::Plane(_)))
+            .unwrap()
+            .id()
+    };
+    let faces = [
+        cone.face(wall(&cone)).unwrap(),
+        rod.face(wall(&rod)).unwrap(),
+    ];
+    let reach = crate::geom::Operands { a: &cone, b: &rod }.coincidence(None, None);
+    let wide = crate::crescent::read(faces, reach).unwrap().wide.mm();
+    for z in [on.at[0], on.at[0].midpoint(on.at[1]), on.at[1]] {
+        let big = on.radii[0] + k * z;
+        let mut b = 2.0 * wide.max(reach);
+        while b < 0.5 * r {
+            for b in [b, -b] {
+                let half = big * (1.0 + k * k);
+                let c = -s * b * b / (half + (half * half - (1.0 - k * k * k * k) * b * b).sqrt());
+                let q = -(b * b + 2.0 * r * b * sw)
+                    / (r * cw + (r * r - (b + r * sw) * (b + r * sw)).sqrt());
+                assert!(
+                    q < c - 1e-3 * b * b,
+                    "{tag}: rod {q:e} on cone {c:e} at {b:e}"
+                );
+            }
+            b *= 2.0;
+        }
+    }
+
+    // The fins, each by its wall and the side of the ruling it leaves on.
+    let fours: Vec<_> = body.edges().filter(|e| e.fins().len() == 4).collect();
+    let [edge] = fours.as_slice() else {
+        panic!("{tag}: {} edges of four fins", fours.len());
+    };
+    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+        panic!("{tag}: no curve");
+    };
+    let mid = curve.point(interval.mid());
+    let tangent = curve
+        .tangent_dir(interval.mid(), Approach::Above)
+        .unwrap()
+        .as_vec();
+    let fins: Vec<(bool, bool)> = edge
+        .fins()
+        .map(|fin| {
+            let surface = body.face(fin.face).unwrap().surface();
+            let (uv, on_cone) = match surface {
+                Surface::Cone(c) => (c.invert(mid, None).foot().at, true),
+                Surface::Cylinder(c) => (c.invert(mid, None).foot().at, false),
+                other => panic!("{tag}: {other:?}"),
+            };
+            let n = surface.normal(uv, [Approach::Above; 2]).unwrap().as_vec();
+            let into = n.cross(tangent) * fin.sense.sign();
+            assert!(into.dot(Vec3::Y).abs() > 0.9, "{tag}: {into:?}");
+            (on_cone, into.dot(Vec3::Y) > 0.0)
+        })
+        .collect();
+    // From the cone's fin on the +y side, either way round (the other way round the same order
+    // read from the other end of the edge).
+    let start = fins.iter().position(|&f| f == (true, true)).unwrap();
+    let round: Vec<_> = (0..4).map(|i| fins[(start + i) % 4]).collect();
+    let want = [(true, true), (false, true), (false, false), (true, false)];
+    let back = [want[0], want[3], want[2], want[1]];
+    assert!(round == want || round == back, "{tag}: {round:?}");
+}
+
+#[test]
+fn a_crescent_left_out_along_a_ruling_is_recorded_once_wherever_the_seams_lie() {
+    // PF3990: the rod r 3 past both ends of the cone r 4 to 3.4 over 6, on its inner side,
+    // turned about their ruling: a crescent of it under 3e-10 thick stands out of the cone.
+    // The rod less the cone leaves it out. With both seams on the ruling stage 4 keeps no
+    // section there, and the crescent went without a warning; it is named and recorded once,
+    // as with one seam elsewhere or both. The unturned rod touches the cone along the ruling
+    // and nothing is left out.
+    let doc = Document::default();
+    let opened = scx_brep::op::Removal::Opened;
+    for w in [-4.714e-6, -3e-6, 3e-6, 4.714e-6, 0.0] {
+        for seams in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
+            let (cone, rod) = OnRuling {
+                at: [-0.6, 6.6],
+                w,
+                seams,
+                ..NARROWING
+            }
+            .bodies(doc);
+            let done = super::whole::op(&rod, &cone, SUBTRACT, doc).unwrap();
+            let want = usize::from(w != 0.0);
+            let removed = done.body.removed();
+            let tag = format!("{w:e} {seams:?}");
+            assert_eq!(removed.len(), want, "{tag}: {removed:?}");
+            assert!(
+                removed.iter().all(|r| r.how == opened),
+                "{tag}: {removed:?}"
+            );
+            // Each warning names another piece of the two walls.
+            let warned: std::collections::BTreeSet<_> = done
+                .report
+                .warnings
+                .iter()
+                .filter(|x| x.kind == scx_brep::op::WarningKind::FeatureRemoved { how: opened })
+                .map(|x| format!("{:?}", x.entity))
+                .collect();
+            assert_eq!(!warned.is_empty(), want == 1, "{tag}: {warned:?}");
+            assert_eq!(done.body.faces().count(), 6, "{tag}: {warned:?}");
+            assert_eq!(done.report.warnings.len(), warned.len(), "{tag}: twice");
+        }
+    }
+}
+
+#[test]
+fn stretches_of_a_shared_ruling_are_joined_where_they_meet_and_kept_apart_where_not() {
+    // PF3990: the pieces of one generator, a tangent section or either operand's seam: two
+    // copies of one stretch are one, pieces end to end are one, and a piece past a gap wider
+    // than the coincidence is its own, whichever kind the others are.
+    use crate::crescent::joined;
+    let runs = |v: &[[f64; 2]]| {
+        joined(v.to_vec(), 1e-5)
+            .iter()
+            .map(|t| [t.min(), t.max()])
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(runs(&[[1.0, 2.0], [1.0, 2.0]]), [[1.0, 2.0]]);
+    assert_eq!(runs(&[[2.0, 3.0], [1.0, 2.0 - 1e-6]]), [[1.0, 3.0]]);
+    assert_eq!(
+        runs(&[[4.0, 5.0], [1.0, 2.0], [1.5, 1.75]]),
+        [[1.0, 2.0], [4.0, 5.0]]
+    );
+    assert_eq!(runs(&[[1.0, 2.0], [2.0 + 2e-5, 3.0]]).len(), 2);
+}
+
+#[test]
+fn a_rims_touch_goes_to_the_ruling_only_where_the_rim_reaches_it() {
+    // PF3990: the touch across a crescent, found beside the ruling, is placed where the ruling
+    // meets the rim: at the turn of its angle inside the edge's interval, whichever end of a
+    // full turn the ruling's angle comes out at; at the end of a rim split there, only where
+    // that end is a vertex of an edge on the ruling and the ruling runs through it to the
+    // rounding; nowhere where the rim is cut short of it, however little: 5e-6 rad on a circle of radius 1 (inside the 1e-5 coincidence), and
+    // 1e-9.
+    use scx_num::extent1d::Extent1d;
+    use scx_surface::Surface;
+    let (doc, tau) = (Document::default(), std::f64::consts::TAU);
+    for (w, placed, r) in [
+        (3e-5, false, 1.0),
+        (-3e-5, false, 1.0),
+        (3e-5, true, 1.0),
+        (-3e-5, true, 1.0),
+        (3e-5, false, 0.5),
+    ] {
+        let on = OnRuling {
+            r,
+            w,
+            placed,
+            ..WIDENING
+        };
+        let (cone, rod) = on.bodies(doc);
+        let wall = |of: &Brep| {
+            of.faces()
+                .find(|f| !matches!(f.surface(), Surface::Plane(_)))
+                .unwrap()
+                .id()
+        };
+        let faces = [
+            cone.face(wall(&cone)).unwrap(),
+            rod.face(wall(&rod)).unwrap(),
+        ];
+        let reach = 1e-5;
+        let line = crate::crescent::read(faces, reach).unwrap();
+        let mut rims = 0;
+        for ed in rod.edges() {
+            let scx_brep::EdgeShape::Curve { curve, .. } = ed.shape() else {
+                continue;
+            };
+            let scx_curve::Curve::Circle(c) = curve else {
+                continue;
+            };
+            rims += 1;
+            for c in [*c, c.reversed()] {
+                let ending = |lo: f64, hi: f64, ends: [bool; 2], t: f64| {
+                    let t0 = Extent1d::new(lo, hi).unwrap();
+                    crate::crescent::on_rim(&line, &c, (t0, ends), t, reach)
+                };
+                let on_rim = |lo: f64, hi: f64, t: f64| ending(lo, hi, [true; 2], t);
+                let tag = format!("{w:e} {placed} {r}");
+                // The rod's seam is on the ruling: the circle's angle there is 0.
+                for t in [2e-5, tau - 2e-5] {
+                    let at = on_rim(0.0, tau, t).unwrap_or_else(|| panic!("{tag}: none at {t}"));
+                    assert!(at.min(tau - at) < 1e-12, "{tag}: {at:e}");
+                }
+                let at = on_rim(-1.0, tau - 1.0, 2e-5).unwrap();
+                assert!(at.abs() < 1e-12, "{tag}: {at:e}");
+                // Split at the seam: either half holds it at its end.
+                let at = on_rim(0.0, 3.0, 2e-5).unwrap();
+                assert!(at.abs() < 1e-12, "{tag}: {at:e}");
+                let at = on_rim(3.0, tau, tau - 2e-5).unwrap();
+                assert!((at - tau).abs() < 1e-12, "{tag}: {at:e}");
+                for short in [5e-6, 1e-7, 1e-9] {
+                    assert_eq!(on_rim(short, 3.0, 2e-5), None, "{tag}: {short:e}");
+                    assert_eq!(
+                        on_rim(3.0, tau - short, tau - 2e-5),
+                        None,
+                        "{tag}: {short:e}"
+                    );
+                    assert_eq!(on_rim(short, tau - short, 2e-5), None, "{tag}: {short:e}");
+                    // Past the ruling, it is met inside.
+                    let at = on_rim(-short, 3.0, 2e-5).unwrap();
+                    assert!(at.abs() < 1e-12, "{tag}: {at:e}");
+                }
+                // A touch off the crescent stays where it was found.
+                assert_eq!(on_rim(0.0, tau, 1.0), None, "{tag}");
+            }
+        }
+        assert_eq!(rims, 2);
+    }
+}
+
+#[test]
+fn a_rim_short_of_the_ruling_stays_short_wherever_it_stands() {
+    // PF3990 (a review's control): a circle of radius 1 square to `z`, the ruling along `z`
+    // through its angle 0 from 10 under it, the rim cut 1e-7 short of it. A billion up `z` a
+    // coordinate there is held to 1e-7, but not the ones across, and the rim is as short as at
+    // the origin. A rim that ends on it does at both places, where an edge on the ruling ends
+    // there. Either way round the circle.
+    use scx_num::certified::gamma;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    let tau = std::f64::consts::TAU;
+    for up in [0.0, 1e9] {
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, up),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let c = scx_curve::Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let line = scx_ssi::analytic::SharedGenerator {
+            apex: Point3::new(1.0, 0.0, up - 10.0),
+            d: Vec3::new(0.0, 0.0, 1.0),
+            wide: Length::from_mm(1e-5),
+            off: [gamma(8), 0.0, gamma(8) * up],
+            turn: gamma(32),
+        };
+        for c in [c, c.reversed()] {
+            let on_rim = |lo: f64, hi: f64, ends: [bool; 2], t: f64| {
+                let t0 = Extent1d::new(lo, hi).unwrap();
+                crate::crescent::on_rim(&line, &c, (t0, ends), t, 1e-5)
+            };
+            let both = [true; 2];
+            assert_eq!(on_rim(1e-7, 3.0, both, 5e-6), None, "{up:e}");
+            let hi = tau - 1e-7;
+            assert_eq!(on_rim(3.0, hi, both, tau - 5e-6), None, "{up:e}");
+            assert_eq!(on_rim(0.0, 3.0, both, 5e-6), Some(0.0), "{up:e}");
+            // A hair past the ruling, to the rounding: the end, where its vertex is the
+            // ruling's, else none.
+            assert_eq!(
+                on_rim(1e-17, 3.0, [true, false], 5e-6),
+                Some(1e-17),
+                "{up:e}"
+            );
+            assert_eq!(on_rim(1e-17, 3.0, [false, true], 5e-6), None, "{up:e}");
+        }
+    }
+}
+
+#[test]
+fn a_rod_split_at_the_ruling_touches_there_and_one_split_short_of_it_does_not() {
+    // PF3990: a rod cut along its axis through the ruling, its rims ending on the edge that lies
+    // there: the rim's touch across the crescent goes to that end, either way round and on
+    // the side the crescent lies on (it lies on one side of the ruling, the other with the turn
+    // the other way; the part of the rod on the ruling's other side crosses the cone there and
+    // has none). Cut 1e-7 rad short (its edge inside the coincidence of the ruling, not on it)
+    // the end is not the ruling's.
+    use scx_brep::EdgeShape;
+    use scx_surface::Surface;
+    let doc = Document::default();
+    let reach = 1e-5;
+    let mut sides = Vec::new();
+    for (w, placed) in [(3e-5, false), (-3e-5, false), (3e-5, true), (-3e-5, true)] {
+        let on = OnRuling {
+            w,
+            placed,
+            ..WIDENING
+        };
+        let (cone, _) = on.bodies(doc);
+        let wall = |of: &Brep| {
+            of.faces()
+                .find(|f| !matches!(f.surface(), Surface::Plane(_)))
+                .unwrap()
+                .id()
+        };
+        let mut beside = Vec::new();
+        for (turn, held) in [
+            ([0.0, 2.0], true),
+            ([-2.0, 0.0], true),
+            ([1e-7, 2.0], false),
+            ([-2.0, -1e-7], false),
+        ] {
+            let tag = format!("{w:e} {placed} {turn:?}");
+            let rod = on.part_of_rod(turn, doc);
+            let own = rod.face(wall(&rod)).unwrap();
+            if held {
+                let body = result(&cone, &rod, SUBTRACT, doc);
+                let turned = turn[1] - turn[0];
+                let part = (turned - scx_num::fmath::sin(turned)) / (2.0 * PI);
+                let (got, v) = (volume(&body), on.cone_volume() - part * on.rod_volume());
+                assert!((got - v).abs() <= 1e-9 * v, "{tag}: {got} against {v}");
+            }
+            let line = crate::crescent::read([cone.face(wall(&cone)).unwrap(), own], reach);
+            let Some(line) = line else {
+                continue;
+            };
+            beside.push(turn[0] < 0.0);
+            let mut rims = 0;
+            for ed in rod.edges() {
+                if !ed.fins().any(|f| f.face == own.id()) {
+                    continue;
+                }
+                let EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(c),
+                    interval,
+                } = ed.shape()
+                else {
+                    continue;
+                };
+                rims += 1;
+                let ends = crate::crescent::ends_on(&line, own, ed, reach);
+                assert_eq!(ends.iter().filter(|&&e| e).count(), 1, "{tag}: {ends:?}");
+                let (end, into) = if ends[0] {
+                    (interval.min(), 2e-5)
+                } else {
+                    (interval.max(), -2e-5)
+                };
+                let at = crate::crescent::on_rim(&line, c, (*interval, ends), end + into, reach);
+                if held {
+                    let at = at.unwrap_or_else(|| panic!("{tag}: no touch"));
+                    assert!((at - end).abs() < 1e-12, "{tag}: {at} for {end}");
+                } else {
+                    assert_eq!(at, None, "{tag}");
+                }
+            }
+            assert_eq!(rims, 2, "{tag}");
+        }
+        let [one, two] = beside[..] else {
+            panic!("{w:e} {placed}: {beside:?}");
+        };
+        assert_eq!(one, two, "{w:e} {placed}");
+        sides.push((w > 0.0) == one);
+    }
+    sides.dedup();
+    assert_eq!(sides.len(), 1);
+}
+
+#[test]
+fn a_rim_recorded_wider_than_the_resolution_reads_the_ruling_as_the_pair_does() {
+    // PF3990: stage 2 reads the crescent at the accuracy stage 4 reads the pair at. One rim of
+    // the rod recorded 2e-5 (its place unchanged) leaves the cone less the rod its closed form.
+    use std::sync::Arc;
+    let doc = Document::default();
+    for w in [-3e-5, 3e-5] {
+        let on = OnRuling { w, ..WIDENING };
+        let (cone, rod) = on.bodies(doc);
+        let rim = rod
+            .edges()
+            .find(|e| {
+                matches!(e.shape(), scx_brep::EdgeShape::Curve { curve, .. }
+                    if matches!(curve, scx_curve::Curve::Circle(_)))
+            })
+            .unwrap()
+            .id();
+        let mut d = rod.edit();
+        d.edge_mut(rim).unwrap().accuracy = Some(Arc::new(scx_num::cert::Recorded {
+            acc: scx_num::units::Accuracy::new(scx_num::units::Length::from_mm(2e-5)).unwrap(),
+            basis: scx_num::cert::Basis::Measured,
+        }));
+        let rod = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let body = result(&cone, &rod, SUBTRACT, doc);
+        let (got, v) = (volume(&body), on.cone_volume() - on.rod_volume());
+        assert!((got - v).abs() <= 1e-9 * v, "{w:e}: {got} against {v}");
+    }
+}
+
+#[test]
+fn a_rod_leaving_a_long_cone_by_more_than_the_resolution_is_not_read_as_a_touch() {
+    // The review's control: the cone 840 - 0.2 z over [0, 2400], the rod r 400 along its
+    // ruling from z 200 to 2300 on the inner side, turned by 5e-5. At z 200 the rod's arc
+    // out of the cone is under the resolution, 7.6e-6; at z 2200 it stands 2.573e-5 out, 1 mm
+    // off the ruling. The pair is no touch along the ruling, and the rod less the cone never
+    // comes back without the piece that stands out: it refuses, as before.
+    let doc = Document::default();
+    let on = OnRuling {
+        radii: [840.0, 360.0],
+        h: 2400.0,
+        r: 400.0,
+        out: -1.0,
+        at: [200.0, 2300.0],
+        w: 5e-5,
+        seams: [0.0; 2],
+        placed: false,
+    };
+    let (cone, rod) = on.bodies(doc);
+    let wall = |of: &Brep| {
+        of.faces()
+            .find(|f| !matches!(f.surface(), scx_surface::Surface::Plane(_)))
+            .unwrap()
+            .id()
+    };
+    let faces = [
+        cone.face(wall(&cone)).unwrap(),
+        rod.face(wall(&rod)).unwrap(),
+    ];
+    let reach = crate::geom::Operands { a: &cone, b: &rod }.coincidence(None, None);
+    assert_eq!(crate::crescent::read(faces, reach), None);
+    assert!(super::whole::op(&rod, &cone, SUBTRACT, doc).is_err());
+}
+
 /// The cone r 2 to 2.8 over 4 about z (widening) and a rod of radius `2.04 sqrt(1.04)` along
 /// its ruling from height 0.2, `0.4 sqrt(1.04)` slant long (to height 0.6), its axis on the
 /// cone's inner side turned about the ruling by `w` towards y: the rod's curvature across the

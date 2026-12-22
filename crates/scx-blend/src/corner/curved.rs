@@ -19,8 +19,11 @@
 //! `P - s r_b n_i(P)` lie at their radii inside the rounds' other faces (Newton from the
 //! vertex on the closed-form distances, the Jacobian by central differences, at most 60
 //! steps, to `1e-13` of the corner's size). Each ball centre lies as far along its round's
-//! edge as the plane square to the edge through it ([`along_edge`], an arc length), and an
-//! edge's least is the farther of its two faces'.
+//! edge as the plane square to the edge through it ([`Round::station`], an arc length), and an
+//! edge's least is the farther of its two faces' ([`Cut`]). A centre past the edge's far end
+//! cuts the whole edge, where no setback fits ([`SetbackError::NoSetback`]), and one whose
+//! station is not found refuses ([`SetbackError::NoCrossing`]) and grants no room, at this
+//! corner or at the far one.
 //!
 //! **The setback.** The default is the pin's `max(1.5 r, least + r / 4)`, shrunk to the
 //! edge's room less a quarter radius where longer (the pin's unasked fit); an asked one is
@@ -31,17 +34,19 @@
 //!
 //! **The section.** At the setback `d` the plane square to the edge through its point there
 //! holds the ball: its centre where both distances are `-s r` in that plane (Newton, the
-//! Jacobian the normals'), its feet `X + s r n_k(X)`. The ball's circle of contact with the
-//! round lies in that plane only where the ball's path runs square to it there, along the
-//! edge: `n_0(X) x n_1(X)` along the edge's tangent, as along a line between a plane and a
-//! cylinder's ruling, or a circle about a cylinder's, cone's or sphere's axis. Elsewhere
-//! the round's end is no arc of this ball, and the corner is left to the planar setbacks. The rails' tangents at
-//! the feet follow from the path: `(I + s r H_k) g`, `g` the path's direction and `H_k` the
-//! Hessian of face `k`'s distance at the centre.
+//! Jacobian the normals'), its feet `X + s r n_k(X)`. The round ends on the ball's circle of
+//! contact, in the plane through the centre square to the ball's path `n_0(X) x n_1(X)`. That
+//! is the plane square to the edge where the path runs along the edge (a line between a plane
+//! and a cylinder's ruling, a circle about a cylinder's, cone's or sphere's axis), and leans
+//! off it elsewhere, as on the ellipse a slanted plane cuts from a cylinder (row `PF6529`): the
+//! setback is where the ball stands, and its circle the round's end (the pin's
+//! `calc_set_back_vert` places the ball so, and `gather_ends` ends the round on its own ball's
+//! section there). The rails' tangents at the feet follow from the path: `(I + s r H_k) g`, `g`
+//! the path's direction and `H_k` the Hessian of face `k`'s distance at the centre.
 //!
 //! **What is refused.** Anything outside these terms keeps the answer it had before, the
 //! planar setbacks' (a face that is not a plane, [`SetbackError::NotPlanar`], or an edge that
-//! is not a line), as where a crossing or a centre is not found.
+//! is not a line), as where a ball's centre at its setback is not found.
 
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -65,9 +70,13 @@ use super::quadric_ball::Quadric;
 pub(crate) mod certify;
 pub(crate) mod general;
 use super::{
-    BlendOptions, EdgeSetback, ROOM_MARGIN, SetbackError, ask_of, clearing, default_within,
+    BlendOptions, CrossingMiss, EdgeSetback, ROOM_MARGIN, SetbackError, ask_of, clearing,
+    default_within,
 };
 use crate::{Bend, BlendAsk, Corner, CornerKind, Plan, Size};
+
+/// The rounding of one operation, over its result.
+const UNIT: f64 = 0.5 * f64::EPSILON;
 
 /// The pin's `EFF_ZERO`: the least determinant a Newton step is taken through.
 const EFF_ZERO: f64 = 1e-12;
@@ -110,9 +119,12 @@ pub(crate) struct CurvedEnd {
     pub radius: f64,
     /// The ball's centre at the setback.
     pub centre: Point3,
-    /// The edge's unit tangent at the setback, away from the vertex: the section plane's
-    /// normal.
+    /// The edge's unit tangent at the setback, away from the vertex: the plane square to it
+    /// holds the ball's centre.
     pub along: Vec3,
+    /// The unit direction of the ball's path at the setback, away from the vertex: the round's
+    /// end section lies in the plane square to it.
+    pub path: Vec3,
     /// The unit tangents of the rails at the feet, away from the vertex, in the order of
     /// `set.faces`.
     pub rails: [Vec3; 2],
@@ -360,29 +372,305 @@ impl Round {
         }
     }
 
-    /// The parameter where the plane square to the edge holds `target`, by Newton from the
-    /// vertex, clamped to the edge's interval, at most [`STEPS`] steps, to `1e-3` of `tol`
-    /// (the pin's `along_edge`), and whether it settled there: the last step, before the
-    /// clamp, within that. `None` where a step has no slope.
-    fn foot(&self, target: Point3, tol: f64) -> Option<(f64, bool)> {
-        let (lo, hi) = (self.interval.min(), self.interval.max());
-        let mut t = self.start();
-        for _ in 0..STEPS {
-            let j = self.curve.jet::<2>(t, self.walked(t));
-            let [d1, d2] = j.d;
-            let w = target - j.point;
-            let f = w.dot(d1);
-            let df = -d1.dot(d1) + w.dot(d2);
-            if !(df.abs() > 0.0) {
-                return None;
+    /// How far a point read off the edge may lie from the edge's own, to first order: what is
+    /// charged for every point, and per unit of the point's distance from the point it is read
+    /// about. A line's `o + t d` and a conic's `c + X + Y` (`X` and `Y` along its axes, each
+    /// three roundings, `|X| + |Y|` at most `sqrt(2)` of the point's distance from `c`) lie
+    /// within `2 u |c| + 8 u |p - c|`, `u` [`UNIT`]: the centre's size counts however near the
+    /// coordinates' origin the point itself is. A spline's is [`general::ROUNDING`] of its
+    /// largest control coordinate, an estimate.
+    fn strays(&self) -> (f64, Point3, f64) {
+        let about = match &self.curve {
+            Curve::Line(k) => k.origin(),
+            Curve::Circle(k) => k.frame().origin(),
+            Curve::Ellipse(k) => k.frame().origin(),
+            Curve::Parabola(k) => k.frame().origin(),
+            Curve::Hyperbola(k) => k.frame().origin(),
+            Curve::Nurbs(n) => {
+                let coordinates = n.points().iter().flatten();
+                let reach = coordinates.fold(0.0_f64, |m, x| m.max(x.abs()));
+                return (general::ROUNDING * reach, Point3::ORIGIN, 0.0);
             }
-            let step = f / df;
-            t = (t - step).clamp(lo, hi);
-            if !(step.abs() * d1.length() > 1e-3 * tol) {
-                return Some((t, step.is_finite()));
+            _ => return (f64::INFINITY, Point3::ORIGIN, 0.0),
+        };
+        (2.0 * UNIT * about.to_vec().length(), about, 8.0 * UNIT)
+    }
+
+    /// Where along the edge from the vertex the plane square to it holds `target`: Newton from
+    /// the vertex (the pin's `along_edge`), at most [`STEPS`] steps, each held between the last
+    /// point found short of `target` and the first found past it (their middle where Newton
+    /// leaves that stretch, as it does past about 67 degrees along an arc). The pin clamps the
+    /// step to the edge and drops whether it settled, so its answer past the edge's end is the
+    /// whole edge, and past 90 degrees along an arc zero.
+    ///
+    /// The station is where the offset falls from ahead to behind, walking from the vertex: one
+    /// it rises through is where the edge is farthest from `target`, not nearest. What is held to
+    /// `tol` is the distance along the edge, not how far off the plane `target` lies. A station
+    /// is taken in one of three ways:
+    /// - **Two signs.** The offset is resolved ahead at one point and behind at another, each
+    ///   proved within `tol` of the station along the edge ([`Curve::length_bracket`]), and the
+    ///   tangent is continuous between them ([`Self::smooth`]): so the edge's plane holds
+    ///   `target` somewhere between them, on any curve. At a knot where the tangent may jump the
+    ///   stretch is cut in two, each read on its own side: signs opposite only across the jump
+    ///   are no station.
+    /// - **Nothing at an end.** The offset at the edge's end, or on one side of such a knot, is
+    ///   within its rounding, and the point the other way is resolved the way a falling offset
+    ///   has it: the station is that end's, to its rounding.
+    /// - **Just off an end.** The offset at the edge's end is resolved on the side off the edge,
+    ///   it grows going in, and both it and what it is by its rate are within `1e-3 tol`: the end
+    ///   is taken, to first order, there being no edge beyond to read.
+    ///
+    /// A target ahead at the vertex, or behind at the far end, has its station further in: it is
+    /// looked for there, whatever the rate at the end.
+    fn station(&self, target: Point3, tol: f64) -> Along {
+        let far = if self.forward {
+            self.interval.max()
+        } else {
+            self.interval.min()
+        };
+        let sign = if self.forward { 1.0 } else { -1.0 };
+        let (fixed, about, share) = self.strays();
+        let fixed = fixed
+            + match self.curve {
+                Curve::Nurbs(_) => general::ROUNDING,
+                _ => UNIT,
+            } * target.to_vec().length();
+        let read_on =
+            |t: f64, side| self.offset(target, (t, side), sign, (fixed, about, share), tol);
+        let read = |t: f64| read_on(t, self.walked(t));
+        // the reading `tol` or a little less along the edge from `at`, towards `to`: the step
+        // by the speed and the second derivative there, then proved by the length
+        let beside = |at: &Offset, to: f64| -> Option<Offset> {
+            let step = (0.8 * tol / at.speed).min((0.2 * tol / at.second).sqrt());
+            let t = if to > at.t {
+                (at.t + step).min(to)
+            } else {
+                (at.t - step).max(to)
+            };
+            let range = Extent1d::new(t.min(at.t), t.max(at.t))?;
+            let run = self.curve.length_bracket(range, 1e-3 * tol).ok()?;
+            (run.upper <= tol).then(|| read(t)).flatten()
+        };
+        let walk = |t: f64| self.walk(t, tol).map_or(Along::Unresolved, Along::At);
+        // whether the offset falls through nothing between two points, `to` the farther from the
+        // vertex, cut where the tangent may jump
+        let falls = |from: &Offset, to: &Offset| -> bool {
+            let mut from = *from;
+            for k in self.jumps(from.t, to.t) {
+                let beyond = match self.walked(k) {
+                    Approach::Above => Approach::Below,
+                    Approach::Below => Approach::Above,
+                };
+                let (Some(short), Some(next)) = (read(k), read_on(k, beyond)) else {
+                    return false;
+                };
+                if self.holds(&from, &short) {
+                    return true;
+                }
+                from = next;
+            }
+            self.holds(&from, to)
+        };
+        let Some(first) = read(self.start()) else {
+            return Along::Unresolved;
+        };
+        if first.here {
+            let Some(inside) = beside(&first, far) else {
+                return Along::Unresolved;
+            };
+            match (first.lies(), inside.lies()) {
+                (Lies::Ahead | Lies::Level, Lies::Behind) => {
+                    return if falls(&first, &inside) {
+                        Along::At(0.0)
+                    } else {
+                        Along::Unresolved
+                    };
+                }
+                (Lies::Behind, Lies::Behind) if first.just_off && inside.ahead < first.ahead => {
+                    return Along::At(0.0);
+                }
+                // the station is further on, or the target behind the vertex
+                (Lies::Ahead, Lies::Ahead) | (Lies::Behind, Lies::Behind) => {}
+                _ => return Along::Unresolved,
             }
         }
-        Some((t, false))
+        if first.ahead < 0.0 {
+            // behind the vertex, and further behind along the edge: no cut
+            return if first.falling {
+                Along::Behind
+            } else {
+                Along::Unresolved
+            };
+        }
+        let Some(last) = read(far) else {
+            return Along::Unresolved;
+        };
+        // `target` lies ahead of every point read: at the edge's end, past it, or not known
+        let past_all = || {
+            if last.here {
+                let Some(inside) = beside(&last, self.start()) else {
+                    return Along::Unresolved;
+                };
+                match (inside.lies(), last.lies()) {
+                    (Lies::Ahead, Lies::Level | Lies::Behind) if falls(&inside, &last) => {
+                        return walk(far);
+                    }
+                    (Lies::Ahead, Lies::Ahead) if last.just_off && inside.ahead > last.ahead => {
+                        return walk(far);
+                    }
+                    (Lies::Ahead, Lies::Ahead) => {}
+                    _ => return Along::Unresolved,
+                }
+            }
+            if last.ahead > 0.0 && last.falling {
+                Along::PastEnd
+            } else {
+                Along::Unresolved
+            }
+        };
+        // the last point short of `target`, and the first past it (or the edge's end)
+        let (mut short, mut past) = (self.start(), far);
+        let mut t = short;
+        for _ in 0..STEPS {
+            let Some(at) = read(t) else {
+                return Along::Unresolved;
+            };
+            let inside = |x: f64| sign * (x - short) > 0.0 && sign * (past - x) > 0.0;
+            if at.here && t != self.start() {
+                // the last step too, where it stays between the points found, checked as `t` is
+                let at = match at.newton {
+                    Some(x) if inside(x) => match read(x) {
+                        Some(next) => next,
+                        None => return Along::Unresolved,
+                    },
+                    _ => at,
+                };
+                let sides = (beside(&at, self.start()), beside(&at, far));
+                let (Some(before), Some(after)) = sides else {
+                    return Along::Unresolved;
+                };
+                match (before.lies(), after.lies()) {
+                    (Lies::Ahead, Lies::Ahead) => {
+                        if after.t == far {
+                            return past_all();
+                        }
+                        short = after.t;
+                    }
+                    // behind on both sides, or rising: the fall is nearer the vertex
+                    (Lies::Behind, Lies::Behind | Lies::Ahead) => past = before.t,
+                    // nothing is read as a station only at an end, the edge's other side off it
+                    (Lies::Ahead, Lies::Level) if after.t != far => return Along::Unresolved,
+                    (Lies::Level, Lies::Behind) if before.t != self.start() => {
+                        return Along::Unresolved;
+                    }
+                    _ if falls(&before, &after) => return walk(at.t),
+                    _ => return Along::Unresolved,
+                }
+                t = 0.5 * (short + past);
+                continue;
+            }
+            if at.ahead > 0.0 {
+                short = t;
+            } else {
+                past = t;
+            }
+            t = match at.newton {
+                Some(x) if past == far && at.ahead > 0.0 && sign * (x - far) >= 0.0 => {
+                    match past_all() {
+                        Along::Unresolved => 0.5 * (short + past),
+                        found => return found,
+                    }
+                }
+                Some(x) if sign * (x - short) > 0.0 && sign * (past - x) > 0.0 => x,
+                _ => 0.5 * (short + past),
+            };
+        }
+        Along::Unresolved
+    }
+
+    /// The knots from `from` on and short of `to`, in the order walked, where the edge's tangent
+    /// may jump: a spline's of its degree's multiplicity or more.
+    fn jumps(&self, from: f64, to: f64) -> Vec<f64> {
+        let Curve::Nurbs(n) = &self.curve else {
+            return Vec::new();
+        };
+        let (lo, hi) = (from.min(to), from.max(to));
+        let knots = n.knots();
+        let inside = knots
+            .get(knots.partition_point(|&k| k < lo)..knots.partition_point(|&k| k <= hi))
+            .unwrap_or_default();
+        let mut out: Vec<f64> = inside
+            .chunk_by(|a, b| a == b)
+            .filter(|run| run.len() >= n.degree())
+            .filter_map(|run| run.first().copied())
+            .filter(|&k| k != to && k != self.start())
+            .collect();
+        if !self.forward {
+            out.reverse();
+        }
+        out
+    }
+
+    /// Whether the offset falls through nothing from `from` to `to`, no knot of [`Self::jumps`]
+    /// between them: from ahead to behind on a continuous tangent, or nothing at one of them.
+    fn holds(&self, from: &Offset, to: &Offset) -> bool {
+        match (from.lies(), to.lies()) {
+            (Lies::Level, Lies::Behind) | (Lies::Ahead, Lies::Level) => true,
+            (Lies::Ahead, Lies::Behind) => self.smooth(from.t, to.t),
+            _ => false,
+        }
+    }
+
+    /// Whether the tangent is proved continuous between two parameters with no knot of
+    /// [`Self::jumps`] between them. A line's and a conic's is; a spline's is where its
+    /// derivative is nowhere nothing, as where a cone narrower than a half space holds it.
+    fn smooth(&self, a: f64, b: f64) -> bool {
+        match &self.curve {
+            Curve::Nurbs(_) => self.curve.tangent_cone(a.min(b), a.max(b)).is_some(),
+            _ => true,
+        }
+    }
+
+    /// How far ahead of the plane square to the edge at `t` (read on `side` of it) `target`
+    /// lies, walking by `sign` ([`Offset`]), the edge's points and `target` out by `strays`
+    /// ([`Self::strays`], the target's added). `None` where the edge has no tangent there or the
+    /// rounding passes `tol`.
+    fn offset(
+        &self,
+        target: Point3,
+        (t, side): (f64, Approach),
+        sign: f64,
+        (fixed, about, share): (f64, Point3, f64),
+        tol: f64,
+    ) -> Option<Offset> {
+        let j = self.curve.jet::<2>(t, side);
+        let [d1, d2] = j.d;
+        let square = d1.dot(d1);
+        let w = target - j.point;
+        // the points' own rounding, and the difference's, the tangent's and the product's
+        let slack = fixed + share * (j.point - about).length() + 8.0 * UNIT * w.length();
+        if !(square > 0.0 && slack <= tol) {
+            return None;
+        }
+        let f = w.dot(d1);
+        let speed = square.sqrt();
+        let ahead = sign * f / speed;
+        // the offset's fall for each unit walked: the curvature's part alone, `C''` less what
+        // of it runs along the edge, which is the parameter's speeding up and moves no plane
+        let rate = 1.0 - w.dot(d2 - d1 * (d2.dot(d1) / square)) / square;
+        // Newton on `w . C'`, whose slope has both parts
+        let slope = w.dot(d2) - square;
+        Some(Offset {
+            t,
+            ahead,
+            slack,
+            here: ahead.abs() <= 1e-3 * tol * rate.abs() + slack,
+            just_off: ahead.abs() <= 1e-3 * tol * rate.min(1.0),
+            falling: rate > 0.0 && slack <= tol * rate,
+            newton: (slope < 0.0).then(|| t - f / slope),
+            speed,
+            second: d2.length(),
+        })
     }
 
     /// The arc length from the vertex to `t` (its bracket's middle, `1e-3` of `tol` wide).
@@ -395,33 +683,106 @@ impl Round {
         let b = self.curve.length_bracket(range, 1e-3 * tol).ok()?;
         Some(0.5 * (b.lower + b.upper))
     }
+}
 
-    /// How far along the edge from the vertex the plane square to it holds `target`: the
-    /// pin's `along_edge` ([`Self::foot`]). A target past the edge's far end reads the whole
-    /// edge, as the pin's does: the closed forms' leasts and claims, which then leave the
-    /// round no room. [`Self::station`] refuses it.
-    fn along(&self, target: Point3, tol: f64) -> Option<f64> {
-        let (t, _) = self.foot(target, tol)?;
-        self.walk(t, tol)
+/// A point's offset from the plane square to a round's edge at `t` ([`Round::offset`]).
+#[derive(Debug, Clone, Copy)]
+struct Offset {
+    /// Where on the edge.
+    t: f64,
+    /// How far ahead of the plane the point lies, walking from the vertex.
+    ahead: f64,
+    /// The rounding of `ahead`.
+    slack: f64,
+    /// Whether the station may be here: the offset is `1e-3` of the tolerance by its rate, or
+    /// rounding. To be checked from either side.
+    here: bool,
+    /// Whether the offset, and what it is along the edge by its rate, falling, are within `1e-3`
+    /// of the tolerance.
+    just_off: bool,
+    /// Whether the offset falls along the edge, resolved.
+    falling: bool,
+    /// Where Newton steps to, where the offset times the speed falls.
+    newton: Option<f64>,
+    /// The curve's speed in its parameter.
+    speed: f64,
+    /// The length of its second derivative.
+    second: f64,
+}
+
+impl Offset {
+    /// Which side of the plane the point lies, past the offset's rounding.
+    fn lies(&self) -> Lies {
+        if self.ahead > self.slack {
+            Lies::Ahead
+        } else if self.ahead < -self.slack {
+            Lies::Behind
+        } else {
+            Lies::Level
+        }
+    }
+}
+
+/// Which side of the plane square to an edge a point lies, walking from the vertex
+/// ([`Offset::lies`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Lies {
+    /// Further along the edge.
+    Ahead,
+    /// On the plane, to the offset's rounding.
+    Level,
+    /// Back along it.
+    Behind,
+}
+
+/// Where along a round's edge the plane square to it holds a point ([`Round::station`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Along {
+    /// Behind the vertex: nothing of the edge is cut.
+    Behind,
+    /// This far along the edge from the vertex.
+    At(f64),
+    /// Past the edge's far end: the whole edge is cut, and no setback along it fits.
+    PastEnd,
+    /// Not found.
+    Unresolved,
+}
+
+/// How much of a round's edge the rails beside it cut from the vertex: the farther of its two
+/// faces' crossings ([`Ring::cuts`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Cut {
+    /// The rails cross this far along the edge (zero where neither crossing is ahead).
+    To(f64),
+    /// The rails cross past the edge's far end.
+    Whole,
+    /// The crossing on this face, or its station on the edge, was not found.
+    Unresolved(FaceId, CrossingMiss),
+}
+
+impl Cut {
+    /// The farther of two cuts: one not found leaves the edge's not found.
+    const fn farther(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unresolved(..), _) => self,
+            (_, Self::Unresolved(..)) => other,
+            (Self::Whole, _) | (_, Self::Whole) => Self::Whole,
+            (Self::To(a), Self::To(b)) => Self::To(a.max(b)),
+        }
     }
 
-    /// [`Self::along`] for a target that has a station on the edge: Newton settled, inside
-    /// the edge's interval or at an end of it, and `target` lies in the plane square to the
-    /// edge there, to `1e-3` of `tol` and the rounding of the points read. `None` elsewhere:
-    /// past an end, where the clamp holds the parameter and the target stays off the plane.
-    fn station(&self, target: Point3, tol: f64) -> Option<f64> {
-        let (t, settled) = self.foot(target, tol)?;
-        if !settled {
-            return None;
+    /// The least setback along `edge`.
+    ///
+    /// # Errors
+    ///
+    /// [`SetbackError::NoSetback`] where the whole edge is cut;
+    /// [`SetbackError::NoCrossing`] where the cut is not found.
+    const fn least(self, edge: EdgeId) -> Result<f64, SetbackError> {
+        match self {
+            Self::To(d) => Ok(d),
+            Self::Whole => Err(SetbackError::NoSetback { edge }),
+            Self::Unresolved(face, why) => Err(SetbackError::NoCrossing { face, why }),
         }
-        let j = self.curve.jet::<1>(t, self.walked(t));
-        let [d1] = j.d;
-        let off = (target - j.point).dot(d1.normalized()?.as_vec()).abs();
-        let slack = general::ROUNDING * (target.to_vec().length() + j.point.to_vec().length());
-        if !(off <= 1e-3 * tol + slack && slack <= tol) {
-            return None;
-        }
-        self.walk(t, tol)
     }
 }
 
@@ -628,98 +989,129 @@ impl Ring {
         (scale, size)
     }
 
-    /// How far along round `k`'s edge from the vertex the plane square to it holds `c`
-    /// (about the vertex): [`Round::along`].
-    fn along_edge(&self, k: usize, c: Vec3, tol: f64) -> Option<f64> {
-        self.rounds.get(k)?.along(self.at + c, tol)
-    }
-
-    /// The least setbacks (module docs, the pin's `curved_least`), in the order of the
-    /// rounds; `None` where a crossing is not found.
-    fn least(&self, tol: f64) -> Option<Vec<f64>> {
-        let n = self.rounds.len();
-        let mut least = vec![0.0_f64; n];
-        let s = self.s;
+    /// How much of each round's edge the rails beside it cut (module docs, **The least**; the
+    /// pin's `curved_least`), in the order of the rounds. A crossing or a station not found is
+    /// the cut's own ([`Cut::Unresolved`]), on the edges beside that face only.
+    fn cuts(&self, tol: f64) -> Vec<Cut> {
+        let mut cuts = vec![Cut::To(0.0); self.rounds.len()];
         for (i, side) in self.sides.iter().enumerate() {
-            // the two rounds beside face i, and each one's other face
-            let mut beside = self
+            let found = self.crossing(i, side);
+            for (k, round) in self
                 .rounds
                 .iter()
                 .enumerate()
-                .filter(|(_, r)| r.faces.contains(&i));
-            let (ka, ra) = beside.next()?;
-            let (kb, rb) = beside.next()?;
-            let other = |r: &Round| {
-                let [f0, f1] = r.faces;
-                self.form(if f0 == i { f1 } else { f0 })
-            };
-            let (fi, fa, fb) = (&side.form, other(ra)?, other(rb)?);
-            let (sa, sb) = (s * ra.radius, s * rb.radius);
-            let residual = |p: Vec3| -> Option<([f64; 3], Vec3, Vec3)> {
-                let normal = fi.normal(p)?;
-                let ca = p - normal * sa;
-                let cb = p - normal * sb;
-                Some((
-                    [
-                        distance(fi, p),
-                        distance(fa, ca) + sa,
-                        distance(fb, cb) + sb,
-                    ],
-                    ca,
-                    cb,
-                ))
-            };
-            let (scale, size) = Self::size(&[fi, fa, fb], &[ra.radius, rb.radius]);
-            let h = 1e-6 * scale;
-            let mut p = Vec3::new(0.0, 0.0, 0.0);
-            let mut done = None;
-            for _ in 0..STEPS {
-                let (f, ca, cb) = residual(p)?;
-                if f.iter().map(|x| x.abs()).sum::<f64>() <= 1e-13 * size {
-                    done = Some((ca, cb));
-                    break;
+                .filter(|(_, r)| r.faces.contains(&i))
+            {
+                let missed = |why| Cut::Unresolved(side.id, why);
+                let centre = found.and_then(|c| {
+                    c.iter()
+                        .find_map(|&(at, c)| (at == k).then_some(self.at + c))
+                });
+                let cut = match centre.map(|c| round.station(c, tol)) {
+                    None => missed(CrossingMiss::NotFound),
+                    Some(Along::Behind) => Cut::To(0.0),
+                    Some(Along::At(d)) => Cut::To(d),
+                    Some(Along::PastEnd) => Cut::Whole,
+                    Some(Along::Unresolved) => missed(CrossingMiss::NoStation),
+                };
+                if let Some(slot) = cuts.get_mut(k) {
+                    *slot = slot.farther(cut);
                 }
-                let mut jac = [[0.0; 3]; 3];
-                for (col, dv) in [
-                    Vec3::new(h, 0.0, 0.0),
-                    Vec3::new(0.0, h, 0.0),
-                    Vec3::new(0.0, 0.0, h),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let (fp, _, _) = residual(p + dv)?;
-                    let (fm, _, _) = residual(p - dv)?;
-                    for (row, (&a, &b)) in jac.iter_mut().zip(fp.iter().zip(&fm)) {
-                        if let Some(slot) = row.get_mut(col) {
-                            *slot = (a - b) / (2.0 * h);
-                        }
+            }
+        }
+        cuts
+    }
+
+    /// The least setback of each round ([`Self::cuts`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Cut::least`]'s.
+    fn leasts(&self, tol: f64) -> Result<Vec<f64>, SetbackError> {
+        self.rounds
+            .iter()
+            .zip(self.cuts(tol))
+            .map(|(r, c)| c.least(r.edge))
+            .collect()
+    }
+
+    /// Where the rails of the two rounds beside face `i` cross on it: each round's index and
+    /// its ball's centre there, about the vertex. `None` where Newton does not find it.
+    fn crossing(&self, i: usize, side: &Side) -> Option<[(usize, Vec3); 2]> {
+        let s = self.s;
+        // the two rounds beside face i, and each one's other face
+        let mut beside = self
+            .rounds
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.faces.contains(&i));
+        let (ka, ra) = beside.next()?;
+        let (kb, rb) = beside.next()?;
+        let other = |r: &Round| {
+            let [f0, f1] = r.faces;
+            self.form(if f0 == i { f1 } else { f0 })
+        };
+        let (fi, fa, fb) = (&side.form, other(ra)?, other(rb)?);
+        let (sa, sb) = (s * ra.radius, s * rb.radius);
+        let residual = |p: Vec3| -> Option<([f64; 3], Vec3, Vec3)> {
+            let normal = fi.normal(p)?;
+            let ca = p - normal * sa;
+            let cb = p - normal * sb;
+            Some((
+                [
+                    distance(fi, p),
+                    distance(fa, ca) + sa,
+                    distance(fb, cb) + sb,
+                ],
+                ca,
+                cb,
+            ))
+        };
+        let (scale, size) = Self::size(&[fi, fa, fb], &[ra.radius, rb.radius]);
+        let h = 1e-6 * scale;
+        let mut p = Vec3::new(0.0, 0.0, 0.0);
+        let mut done = None;
+        for _ in 0..STEPS {
+            let (f, ca, cb) = residual(p)?;
+            if f.iter().map(|x| x.abs()).sum::<f64>() <= 1e-13 * size {
+                done = Some((ca, cb));
+                break;
+            }
+            let mut jac = [[0.0; 3]; 3];
+            for (col, dv) in [
+                Vec3::new(h, 0.0, 0.0),
+                Vec3::new(0.0, h, 0.0),
+                Vec3::new(0.0, 0.0, h),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (fp, _, _) = residual(p + dv)?;
+                let (fm, _, _) = residual(p - dv)?;
+                for (row, (&a, &b)) in jac.iter_mut().zip(fp.iter().zip(&fm)) {
+                    if let Some(slot) = row.get_mut(col) {
+                        *slot = (a - b) / (2.0 * h);
                     }
                 }
-                p -= cramer(&jac, f)?;
             }
-            let (ca, cb) = done?;
-            let (da, db) = (self.along_edge(ka, ca, tol)?, self.along_edge(kb, cb, tol)?);
-            let la = least.get_mut(ka)?;
-            *la = la.max(da);
-            let lb = least.get_mut(kb)?;
-            *lb = lb.max(db);
+            p -= cramer(&jac, f)?;
         }
-        Some(least)
+        let (ca, cb) = done?;
+        Some([(ka, ca), (kb, cb)])
     }
 
     /// Round `k`'s end at the setback `d` (module docs): the ball's centre in the plane square
-    /// to the edge there, the edge's unit tangent, the ball's feet and the rails' tangents,
-    /// and the edge's parameter and point there.
-    /// `None` where the point, the centre or the rails are not found, or the ball's path does
-    /// not run along the edge there to within `tol` over the radius.
+    /// to the edge there, the edge's unit tangent and the ball path's, the ball's feet and the
+    /// rails' tangents, and the edge's parameter and point there. `None` where the point, the
+    /// centre or the rails are not found, or the ball's path runs square to the edge there (it
+    /// then points to neither end).
     #[allow(clippy::type_complexity)]
     fn end_at(
         &self,
         k: usize,
         d: f64,
         tol: f64,
-    ) -> Option<(Vec3, Vec3, [Vec3; 2], [Vec3; 2], (f64, Point3))> {
+    ) -> Option<(Vec3, [Vec3; 2], [Vec3; 2], [Vec3; 2], (f64, Point3))> {
         let round = self.rounds.get(k)?;
         let length = if round.forward { d } else { -d };
         let t = match round
@@ -772,8 +1164,7 @@ impl Ring {
         let (g0, g1) = (gradient(q0, x)?, gradient(q1, x)?);
         let path = g0.cross(g1).normalized()?.as_vec();
         let path = if path.dot(along) < 0.0 { -path } else { path };
-        // the round's end is this ball's arc only where its path runs along the edge
-        if !(round.radius * path.cross(along).length() <= tol) {
+        if !(path.dot(along) > 0.0) {
             return None;
         }
         let feet = [x + g0 * sr, x + g1 * sr];
@@ -781,13 +1172,19 @@ impl Ring {
             let turn = hessian_times(q, x, path)?;
             Some((path + turn * sr).normalized()?.as_vec())
         };
-        Some((x, along, feet, [rail(q0)?, rail(q1)?], (t, j.point)))
+        Some((x, [along, path], feet, [rail(q0)?, rail(q1)?], (t, j.point)))
     }
 }
 
 /// The far end's claim on round `e`'s edge from the vertex `v` (module docs): the setback
 /// asked at the far vertex, else the far corner's least along the edge, where its rounds'
 /// rails cut `e`'s round (zero where it has none).
+///
+/// # Errors
+///
+/// [`SetbackError::NoSetback`] where the far corner's rails cut the whole edge;
+/// [`SetbackError::NoCrossing`] where they are a ring's beside curved faces and the cut is
+/// not found (the room is then not known, and none is granted).
 fn claim(
     body: &Brep,
     plan: &Plan,
@@ -795,32 +1192,29 @@ fn claim(
     opts: &BlendOptions,
     e: EdgeId,
     far: VertexId,
-) -> Claim {
+) -> Result<Claim, SetbackError> {
     if let Some(d) = opts.asked(e, far) {
-        return Claim::Asked(d.mm());
+        return Ok(Claim::Asked(d.mm()));
     }
     let Some(c) = plan.corners().iter().find(|c| c.vertex() == far) else {
-        return Claim::Cut(0.0);
+        return Ok(Claim::Cut(0.0));
     };
     let tol = body.resolution().approx().mm();
     let least_of = |r: Ring| {
-        r.least(tol).and_then(|l| {
-            let k = r.rounds.iter().position(|x| x.edge == e)?;
-            l.get(k).copied()
-        })
+        let k = r.rounds.iter().position(|x| x.edge == e);
+        k.and_then(|k| r.cuts(tol).get(k).copied())
+            .map_or(Ok(0.0), |c| c.least(e))
     };
     let cut = match ring(body, plan, asks, c) {
-        Some(r) => least_of(r).unwrap_or(0.0),
+        Some(r) => least_of(r)?,
         None => match clearing(body, plan, asks, c.blended(), e, far) {
             Ok(c) => c.least,
             // a far corner beside a curved face with an edge left sharp (a mitre's): where
             // its rounds' rails cut this round, as the pin's rail reach (#13647)
-            Err(_) => far_ring(body, plan, asks, c)
-                .and_then(least_of)
-                .unwrap_or(0.0),
+            Err(_) => far_ring(body, plan, asks, c).map_or(Ok(0.0), least_of)?,
         },
     };
-    Claim::Cut(cut)
+    Ok(Claim::Cut(cut))
 }
 
 /// The far end's claim on a round's edge ([`claim`]).
@@ -849,29 +1243,37 @@ impl Claim {
     }
 }
 
-/// The least setbacks of the rounds at `corner` beside curved faces ([`Ring::least`], the
-/// pin's `curved_least`), in the order of the corner's rounds: `None` where [`curved_setbacks`]
-/// answers `Ok(None)` before its leasts (every face a plane, the corner not in this module's
-/// terms, or a crossing not found), the planar closed form answering then.
+/// The least setbacks of the rounds at `corner` beside curved faces ([`Ring::cuts`], the
+/// pin's `curved_least`), in the order of the corner's rounds: `None` where every face is a
+/// plane or the corner is not in this module's terms, the planar closed form answering then.
+///
+/// # Errors
+///
+/// [`Cut::least`]'s.
 pub(crate) fn curved_least(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
-) -> Option<Vec<f64>> {
-    ring(body, plan, asks, corner)?.least(body.resolution().approx().mm())
+) -> Result<Option<Vec<f64>>, SetbackError> {
+    ring(body, plan, asks, corner)
+        .map(|r| r.leasts(body.resolution().approx().mm()))
+        .transpose()
 }
 
 /// The setbacks of the rounds at `corner` beside curved faces (module docs), each with its
 /// ball and rails at the setback: `Ok(None)` where every face at the corner is a plane, or
-/// the corner is not in this module's terms, or its crossings or centres are not found (the
-/// caller's planar setbacks answer then, as before: a face that is not a plane).
+/// the corner is not in this module's terms, or a ball's centre at its setback is not found
+/// (the caller's planar setbacks answer then, as before: a face that is not a plane).
 ///
 /// # Errors
 ///
 /// [`SetbackError::TooShort`] for an asked setback under the least;
 /// [`SetbackError::TooLong`] for an asked one past its room, or where the default shrunk to
-/// the room is under the least (the pin's unasked `fits` false).
+/// the room is under the least (the pin's unasked `fits` false);
+/// [`SetbackError::NoSetback`] where rails beside an edge cross past its far end, here or from
+/// the far corner; [`SetbackError::NoCrossing`] where a crossing, or its station on its edge,
+/// is not found at either end.
 pub(crate) fn curved_setbacks(
     body: &Brep,
     plan: &Plan,
@@ -883,9 +1285,7 @@ pub(crate) fn curved_setbacks(
         return Ok(None);
     };
     let tol = body.resolution().approx().mm();
-    let Some(least) = ring.least(tol) else {
-        return Ok(None);
-    };
+    let least = ring.leasts(tol)?;
     let v = corner.vertex();
     let mut ends = Vec::with_capacity(ring.rounds.len());
     for (round, &least) in ring.rounds.iter().zip(&least) {
@@ -900,7 +1300,7 @@ pub(crate) fn curved_setbacks(
             return Ok(None);
         };
         let length = length.lower;
-        let claim = claim(body, plan, asks, opts, e, far);
+        let claim = claim(body, plan, asks, opts, e, far)?;
         let room = length - claim.mm() - ROOM_MARGIN * crate::chain::accuracy(body, edge);
         let default = (1.5 * r).max(least + 0.25 * r);
         let chosen = match opts.asked(e, v) {
@@ -927,7 +1327,8 @@ pub(crate) fn curved_setbacks(
             )?,
         };
         let k = ends.len();
-        let Some((centre, along, feet, rails, (t, point))) = ring.end_at(k, chosen, tol) else {
+        let Some((centre, [along, path], feet, rails, (t, point))) = ring.end_at(k, chosen, tol)
+        else {
             return Ok(None);
         };
         let [f0, f1] = round.faces;
@@ -947,6 +1348,7 @@ pub(crate) fn curved_setbacks(
             radius: r,
             centre: ring.at + centre,
             along,
+            path,
             rails,
             room,
             cut: claim.cut(),

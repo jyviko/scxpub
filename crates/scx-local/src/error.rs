@@ -183,6 +183,8 @@ pub enum LocalDefect {
     Dome(DomeDefect),
     /// A tangency proof failed on a valid body.
     Tangency(BodyqError),
+    /// A query of a valid body failed.
+    Query(BodyqError),
     /// An offset of an analytic surface failed in a way its distance cannot cause.
     Offset(OffsetError),
     /// A control-net edit the net refused for its own reason.
@@ -543,6 +545,7 @@ impl fmt::Display for LocalDefect {
             Self::NoBox => f.write_str("the body has no box"),
             Self::Dome(d) => write!(f, "a part of the dome failed: {d}"),
             Self::Tangency(e) => write!(f, "a tangency proof failed on a valid body: {e}"),
+            Self::Query(e) => write!(f, "a query of a valid body failed: {e}"),
             Self::Offset(e) => write!(f, "an offset of an analytic surface failed: {e}"),
             Self::NetEdit(e) => write!(f, "a control-net edit was refused: {e}"),
             Self::Editable(e) => write!(f, "the face's exact form: {e}"),
@@ -1033,7 +1036,7 @@ impl scx_brep::Located for LocalDefect {
             Self::Finish(c0) => c0.loci(),
             Self::Pcurves(c0) => c0.loci(),
             Self::Dome(c0) => c0.loci(),
-            Self::Tangency(c0) | Self::Corner(c0) => c0.loci(),
+            Self::Tangency(c0) | Self::Query(c0) | Self::Corner(c0) => c0.loci(),
             Self::Reverse(c0) => c0.loci(),
             Self::Editable(c0) => c0.loci(),
             Self::Full(..)

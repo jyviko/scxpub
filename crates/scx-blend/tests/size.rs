@@ -372,7 +372,9 @@ fn a_fold_a_wide_angle_and_a_face_off_the_edge_are_refused_by_name() {
     let top = face_on(&body, p(0.0, 0.0, 10.0), Vec3::new(0.0, 0.0, 1.0));
     // 1 along the floor and 3 up the other face fold at 60 degrees: 1 < 3 cos 60. A chord
     // needs only its feet, which the setbacks keep apart, so it cuts the triangle of its
-    // feet (row PF1864, the pin's #25564); a conic's apex is the point the offsets fold at
+    // feet (row PF1864, the pin's #25564), and a conic (here the parabola tangent at both
+    // feet, which leaves a third of that triangle outside it) builds between them too (row
+    // PF4358, the pin's #31223); it folds where the setback is exactly the other's cosine
     let fold = Size::Chamfer(Chamfer::Distances {
         first: mm(1.0),
         second: mm(3.0),
@@ -387,6 +389,21 @@ fn a_fold_a_wide_angle_and_a_face_off_the_edge_are_refused_by_name() {
     let conic = BlendAsk {
         section: Section::Conic(Rho::new(0.5).unwrap()),
         ..chamfer(vec![e], &fold)
+    };
+    let round = run(&body, &[conic]).unwrap().done.body;
+    sound(&round);
+    close(
+        vol(&round),
+        prism_volume() - 0.5 * 3.0 * fmath::sin(FRAC_PI_3) * 10.0 / 3.0,
+    );
+    let zero = Size::Chamfer(Chamfer::Distances {
+        first: mm(1.0),
+        second: mm(2.0),
+        along: floor,
+    });
+    let conic = BlendAsk {
+        section: Section::Conic(Rho::new(0.5).unwrap()),
+        ..chamfer(vec![e], &zero)
     };
     let err = run(&body, &[conic]).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Refused);

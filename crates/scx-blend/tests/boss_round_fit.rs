@@ -206,8 +206,11 @@ fn an_equal_chamfer_rolled_onto_the_boss_builds_where_the_pin_does() {
         assert!(v > last, "d {d}: {v} after {last}");
         last = v;
     }
-    assert!(matches!(
-        try_chamfer(&b, 37.5),
-        Err(InsertError::Unrolled { .. })
-    ));
+    // refused naming the size (the pin's fit of a concave overflow, row PF6362), past the
+    // last built above
+    let got = try_chamfer(&b, 37.5).map(|b| vol(&b));
+    assert!(
+        matches!(got, Err(InsertError::TooLarge { fits, .. }) if fits > 37.3 && fits < 37.5),
+        "{got:?}"
+    );
 }

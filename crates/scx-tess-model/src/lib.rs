@@ -40,7 +40,8 @@ pub use mesh::{EdgePolyline, Mesh};
 pub use plan::{FacePlan, NodeMesh, PoleNode, PoleRule, SHADER_AGREEMENT, TessPlan};
 pub use preview::PreviewBudget;
 pub use spec::{
-    MAX_ANGLE_BOUNDARY, MAX_MESH_MIN_ANGLE, MAX_RELAX, MESH_MIN_ANGLE, SizeField, TessSpec,
+    CurvedFaces, FaceModes, MAX_ANGLE_BOUNDARY, MAX_MESH_MIN_ANGLE, MAX_RELAX, MESH_MIN_ANGLE,
+    PlanarFaces, SizeField, TessSpec,
 };
 pub use stats::{
     AveragedPole, OverChord, PinchedSide, PlanStats, RefineCap, RefusedEdge, RefusedFace,

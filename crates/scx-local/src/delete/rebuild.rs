@@ -54,12 +54,13 @@ use scx_curve::Line;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::{
-    Bound, DeleteRefusal, DeleteUnsupported, Ins, NewLoop, NoClosure, Plan, arc, edge_middle,
-    gap_face, nth, span_of,
+    Bound, DeleteRefusal, DeleteUnsupported, Ins, NewLoop, NoClosure, Plan, Reach, arc,
+    edge_middle, gap_box, gap_face, nth, planned_reach, span_of,
 };
 use crate::error::{LocalDefect, LocalError};
 use crate::replace::{NewCurve, Work, absent, is_analytic};
@@ -98,17 +99,218 @@ fn triple(a: FaceId, b: FaceId, c: FaceId) -> Triple {
     t
 }
 
-/// Plans the rebuild of a piece (module docs); `None` where its shape does not fit.
+/// Plans the rebuild of a piece (module docs); `None` where its shape does not fit. The reach is
+/// in pieces where they are shown to hold all the heal adds or takes off ([`Cover::pieces`]: a
+/// floor round's ring inside a shelled box, whose one box holds the box's outer upright
+/// rounds), else one box over them all. Each neighbour grows to its new edges and over its
+/// spokes' added parts, held to `limits` ([`planned_reach`]).
 pub(super) fn close(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     cycles: &[Vec<Bound>],
+    limits: &BTreeMap<FaceId, Length>,
     plan: &mut Plan,
-) -> Result<Option<Extent3d>, LocalError> {
+) -> Result<Option<Reach>, LocalError> {
     let Some(shape) = shape(work, faces, cycles, plan)? else {
         return Ok(None);
     };
-    build(work, faces, cycles, &shape, plan).map(Some)
+    let cover = build(work, faces, cycles, &shape, limits, plan)?;
+    // perf: every face is read against each piece, where it was against one box: the cube with its
+    // twelve edges cut back deletes for 2.53 M instructions, 2.04 M over the one box; with one edge
+    // cut back, 0.75 M and 0.74 M. The one box names faces the heal never meets.
+    if let Some(parts) = cover.pieces(work, faces, cycles)? {
+        return Ok(Some(Reach::fine(parts)));
+    }
+    Ok(Some(Reach::whole(cover.whole)))
+}
+
+/// What the rebuild adds or takes off.
+struct Cover {
+    /// One box over the new edges, the new and moved vertices and the spokes' growth; the gate
+    /// takes it with the deleted faces' boxes.
+    whole: Extent3d,
+    /// Each new edge.
+    strips: Vec<Strip>,
+    /// Each junction's old vertices, with the point the junction becomes and the new edges
+    /// that end there.
+    at: BTreeMap<VertexId, (Point3, BTreeSet<usize>)>,
+    /// Whether some old vertex became two points.
+    torn: bool,
+}
+
+/// A new edge: the box of it and of the spokes' change at its ends, the deleted faces it
+/// replaces and the two neighbours it lies between.
+struct Strip {
+    cover: Extent3d,
+    over: BTreeSet<FaceId>,
+    between: [FaceId; 2],
+}
+
+impl Cover {
+    /// Boxes that together hold all the material the heal adds or takes off, each new edge's
+    /// and each corner's; `None` where that is not shown.
+    ///
+    /// **Why they hold it.** That material is bounded by the deleted faces and by the strip each
+    /// neighbour gains (or loses) between its rail and its new edges. Cut each neighbour's
+    /// strip from each junction's old vertex to its new point, and the material along each edge
+    /// two deleted faces of different pieces share, by the cone on that edge from the new point.
+    /// Each piece is then closed: a new edge with its deleted faces, its two strips and its end
+    /// cones, or a deleted face between new edges with its cones. A closed surface
+    /// holds nothing outside its convex hull, and the pieces' sum is the whole boundary, so a
+    /// point of the material lies in the box of some piece. What this needs, and checks:
+    /// - the edges two pieces share at a corner all go to one new point (else `None`), which
+    ///   both boxes take in;
+    /// - a strip lies in its piece's box. On a plane the cuts are straight, so the strip's
+    ///   boundary (rail, new edge, cuts, and at a spoke the spoke's own change, which may bow
+    ///   out) holds it. On a cylinder the cuts are no lines, so its strips are not cut: every
+    ///   piece on it goes into one box, which holds their whole boundary and so, along the
+    ///   rulings, them. On any other surface it is not shown (a cone's ruling may end at its
+    ///   apex, a net of degree one may bend at a knot).
+    fn pieces(
+        &self,
+        work: &Work<'_, '_>,
+        faces: &[FaceId],
+        cycles: &[Vec<Bound>],
+    ) -> Result<Option<Vec<Extent3d>>, LocalError> {
+        let body = work.body;
+        if self.torn {
+            return Ok(None);
+        }
+        // The pieces: the new edges, then each deleted face none of them replaces.
+        let mut boxes: Vec<Extent3d> = Vec::with_capacity(self.strips.len());
+        let mut piece_of: BTreeMap<FaceId, usize> = BTreeMap::new();
+        for (i, s) in self.strips.iter().enumerate() {
+            let mut b = s.cover;
+            for &g in &s.over {
+                b = b.union(gap_box(body, work.held, g)?);
+                if piece_of.insert(g, i).is_some_and(|j| j != i) {
+                    return Ok(None);
+                }
+            }
+            boxes.push(b);
+        }
+        for &g in faces {
+            if let std::collections::btree_map::Entry::Vacant(e) = piece_of.entry(g) {
+                e.insert(boxes.len());
+                boxes.push(gap_box(body, work.held, g)?);
+            }
+        }
+        // The edges between two pieces, each to go to one new point.
+        let mut shared: BTreeMap<EdgeId, ([usize; 2], [VertexId; 2])> = BTreeMap::new();
+        for &g in faces {
+            let face = body.face(g).ok_or_else(|| absent(g.into()))?;
+            for u in face.uses() {
+                let id = u.record().edge;
+                let edge = body.edge(id).ok_or_else(|| absent(id.into()))?;
+                let on: BTreeSet<usize> = edge
+                    .fins()
+                    .filter_map(|f| piece_of.get(&f.face).copied())
+                    .collect();
+                match on.iter().copied().collect::<Vec<_>>()[..] {
+                    [a, b] => {
+                        shared.insert(id, ([a, b], edge.ends()));
+                    }
+                    [_] => {}
+                    _ => return Ok(None),
+                }
+            }
+        }
+        let rim: BTreeSet<VertexId> = cycles.iter().flatten().map(|b| b.from).collect();
+        let mut to: BTreeMap<VertexId, Point3> = self.at.iter().map(|(v, a)| (*v, a.0)).collect();
+        // A vertex inside the gap goes where the edges at it go.
+        let mut left: Vec<_> = shared.into_values().collect();
+        while !left.is_empty() {
+            let before = left.len();
+            let mut next = Vec::with_capacity(before);
+            for (on, ends) in left {
+                // A shared edge that ends on a rail away from every junction.
+                if ends
+                    .iter()
+                    .any(|v| rim.contains(v) && !self.at.contains_key(v))
+                {
+                    return Ok(None);
+                }
+                let known = ends.map(|v| to.get(&v).copied());
+                let Some(p) = known[0].or(known[1]) else {
+                    next.push((on, ends));
+                    continue;
+                };
+                if known.iter().flatten().any(|q| q.distance(p) > work.tol) {
+                    return Ok(None);
+                }
+                for v in ends {
+                    to.insert(v, p);
+                }
+                let point = work.held.hull([p]).ok_or(LocalDefect::NoBox)?;
+                for i in on {
+                    if let Some(b) = boxes.get_mut(i) {
+                        *b = b.union(point);
+                    }
+                }
+            }
+            if next.len() == before {
+                return Ok(None);
+            }
+            left = next;
+        }
+        // Every piece on one curved neighbour in one box.
+        let mut group: Vec<usize> = (0..boxes.len()).collect();
+        let mut curved: BTreeMap<FaceId, usize> = BTreeMap::new();
+        for (i, s) in self.strips.iter().enumerate() {
+            for n in s.between {
+                match work.surface_of(n)? {
+                    Surface::Plane(_) => {}
+                    Surface::Cylinder(_) => {
+                        let (a, b) = (
+                            *nth(&group, *curved.entry(n).or_insert(i))?,
+                            *nth(&group, i)?,
+                        );
+                        for g in &mut group {
+                            if *g == b {
+                                *g = a;
+                            }
+                        }
+                    }
+                    _ => return Ok(None),
+                }
+            }
+        }
+        let mut out: BTreeMap<usize, Extent3d> = BTreeMap::new();
+        for (g, b) in group.into_iter().zip(boxes) {
+            out.entry(g).and_modify(|x| *x = x.union(b)).or_insert(b);
+        }
+        Ok(Some(out.into_values().collect()))
+    }
+}
+
+/// The box of what spoke `e` gains or loses at its end `v` as it becomes `ivl` of `curve`, read
+/// in its old interval's period; `None` where `v` keeps its place.
+fn spoke_change(
+    work: &Work<'_, '_>,
+    (e, v): (EdgeId, VertexId),
+    curve: &Curve,
+    ivl: Extent1d,
+) -> Result<Option<Extent3d>, LocalError> {
+    let edge = work.body.edge(e).ok_or_else(|| absent(e.into()))?;
+    let EdgeShape::Curve { interval: was, .. } = edge.shape() else {
+        return Err(absent(e.into()));
+    };
+    let shift = curve
+        .domain()
+        .period()
+        .map_or(0.0, |per| ((was.mid() - ivl.mid()) / per).round() * per);
+    let [v0, v1] = edge.ends();
+    let mut out: Option<Extent3d> = None;
+    for (end, a, b) in [
+        (v0, was.min(), ivl.min() + shift),
+        (v1, was.max(), ivl.max() + shift),
+    ] {
+        if end == v && a != b {
+            let part = work.held.curve(curve, a.min(b), a.max(b))?;
+            out = Some(out.map_or(part, |o| o.union(part)));
+        }
+    }
+    Ok(out)
 }
 
 /// What the shape test reads: each cycle's runs and whether it is a whole loop, the planes,
@@ -338,8 +540,9 @@ fn build(
     faces: &[FaceId],
     cycles: &[Vec<Bound>],
     shape: &Shape,
+    limits: &BTreeMap<FaceId, Length>,
     plan: &mut Plan,
-) -> Result<Extent3d, LocalError> {
+) -> Result<Cover, LocalError> {
     let body = work.body;
     let tol = work.tol;
     let refuse = |why| -> LocalError {
@@ -452,7 +655,11 @@ fn build(
     let mut edges: BTreeMap<EdgeKey, Seen> = BTreeMap::new();
     let mut made: Vec<(Curve, Extent1d, [VertexId; 2], Point3, Point3)> = Vec::new();
     let mut fresh: BTreeMap<Key, (Point3, Vec<(usize, usize)>)> = BTreeMap::new();
-    let mut cover: Vec<Extent3d> = Vec::new();
+    // Each new edge's cover, by its index in `made`, and where each junction goes ([`Cover`]).
+    let mut strips: Vec<Strip> = Vec::new();
+    let mut goes: BTreeMap<VertexId, (Point3, BTreeSet<usize>)> = BTreeMap::new();
+    let mut torn = false;
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut uses: Vec<Vec<(usize, Sense)>> = Vec::new();
     for ((_, runs), ks) in shape.rings.iter().zip(&keys) {
         let k = runs.len();
@@ -485,7 +692,6 @@ fn build(
                         let near = edge_middle(body, r.edge)?;
                         let (c, ivl) = arc(work, &c, p0, p1, near)?
                             .ok_or_else(|| refuse(NoClosure::NoMeet))?;
-                        cover.push(work.held.curve(&c, ivl.min(), ivl.max())?);
                         (c, ivl)
                     };
                     let mut ends = [first, first];
@@ -503,6 +709,11 @@ fn build(
                                 .push((base + idx, slot)),
                         }
                     }
+                    strips.push(Strip {
+                        cover: work.held.curve(&curve, ivl.min(), ivl.max())?,
+                        over: BTreeSet::new(),
+                        between: [r.n, r.m],
+                    });
                     made.push((curve, ivl, ends, p0, p1));
                     edges.insert(key, (idx, t0, t1));
                     Sense::Forward
@@ -520,6 +731,18 @@ fn build(
                 }
             };
             let idx = edges.get(&key).map(|e| e.0).ok_or(LocalDefect::Boundary)?;
+            for &pos in &r.pos {
+                let g = across(body, &gone, r, pos)?;
+                if let Some(s) = strips.get_mut(idx) {
+                    s.over.insert(g);
+                }
+            }
+            for (v, t) in [(r.from, t0), (r.to, t1)] {
+                let p = meet(t)?;
+                let (q, on) = goes.entry(v).or_insert_with(|| (p, BTreeSet::new()));
+                torn |= q.distance(p) > tol;
+                on.insert(idx);
+            }
             ring.push((base + idx, sense));
         }
         uses.push(ring);
@@ -536,6 +759,11 @@ fn build(
             face: *nth(faces, 0)?,
         }
         .into());
+    }
+    let points = fresh.values().map(|v| v.0).chain(moved.values().copied());
+    let mut whole = work.held.hull(points).ok_or(LocalDefect::Boundary)?;
+    for s in &strips {
+        whole = whole.union(s.cover);
     }
     // Each spoke run on to its moved ends.
     let mut spoked: BTreeSet<EdgeId> = BTreeSet::new();
@@ -554,18 +782,30 @@ fn build(
         // Only the extension can encounter a new face. The old span
         // can reach a remote shelf well outside the healed region.
         if let Some(extra) = super::spoke_growth(body, work.held, s, curve, ivl, None)? {
-            cover.push(extra);
+            whole = whole.union(extra);
+        }
+        for &(v, ..) in shape.spokes.values().filter(|x| x.1 == s) {
+            let (Some((_, on)), Some(b)) = (goes.get(&v), spoke_change(work, (s, v), curve, ivl)?)
+            else {
+                continue;
+            };
+            for &i in on {
+                if let Some(x) = strips.get_mut(i) {
+                    x.cover = x.cover.union(b);
+                }
+            }
         }
         plan.spokes.insert(s, (curve.clone(), ivl));
-    }
-    let points = fresh.values().map(|v| v.0).chain(moved.values().copied());
-    let mut patch = work.held.hull(points).ok_or(LocalDefect::Boundary)?;
-    for c in cover {
-        patch = patch.union(c);
     }
     for (curve, ivl, ends, ..) in made {
         plan.edges.push((curve, ivl, ends));
     }
+    // Each neighbour grows to its new edges and over its spokes' added parts.
+    let mut grown = Vec::with_capacity(2 * strips.len());
+    for (i, s) in strips.iter().enumerate() {
+        grown.extend(s.between.map(|n| (vec![n], vec![base + i])));
+    }
+    planned_reach(work, faces, (&grown, &spoked), limits, plan)?;
     for (_, (p, ends)) in fresh {
         plan.fresh.push((p, ends));
     }
@@ -599,11 +839,37 @@ fn build(
             }
             let ed = plan.edits.entry((r.n, r.lp)).or_default();
             ed.out.extend(r.pos.iter().copied());
-            let at = *nth(&r.pos, 0)?;
-            ed.new.entry(at).or_default().push((Ins::New(u.0), u.1));
+            let first = *nth(&r.pos, 0)?;
+            ed.new.entry(first).or_default().push((Ins::New(u.0), u.1));
         }
     }
-    Ok(patch)
+    Ok(Cover {
+        whole,
+        strips,
+        at: goes,
+        torn,
+    })
+}
+
+/// The deleted face across the use at `pos` of `run`'s loop.
+fn across(
+    body: &scx_brep::Brep,
+    gone: &BTreeSet<FaceId>,
+    run: &Run,
+    pos: usize,
+) -> Result<FaceId, LocalError> {
+    let face = body.face(run.n).ok_or_else(|| absent(run.n.into()))?;
+    let u = face
+        .record()
+        .loops
+        .get(run.lp)
+        .and_then(|l| l.uses.get(pos))
+        .ok_or(LocalDefect::Boundary)?;
+    let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+    edge.fins()
+        .map(|f| f.face)
+        .find(|f| gone.contains(f))
+        .ok_or_else(|| LocalDefect::Boundary.into())
 }
 
 /// Where the meet of `run`'s two faces crosses the surface of `third`: the piece of the

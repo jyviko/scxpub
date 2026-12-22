@@ -11,7 +11,9 @@
 //! decided from the topology and the surfaces' kinds alone, before any geometry is built
 //! ([`super::close`] takes it where no exact closure takes the cycle by shape: for two, where
 //! no lens does); what then does not close is refused. Any other cycle is `None`, and the
-//! caller keeps its cause.
+//! caller keeps its cause. Several cycles, each the whole outer loop of a face of its own (discs
+//! a ball's face holds apart), are read as one, a run per face: each face's loop is replaced by
+//! its kept piece's closed boundary off the gap.
 //!
 //! **The route**, as the pin's:
 //! 1. **Rings.** Each neighbour's plane over the face's box grown by `ext` on every side (the
@@ -137,7 +139,7 @@ use scx_surface::{
 
 use super::{
     Bound, DeleteRefusal, DeleteUnsupported, Ins, NoClosure, Plan, Reach, bound_curves, bound_use,
-    box_corners, nth, out_reversed, runs_of,
+    box_corners, nth, out_reversed, planned_reach, runs_of,
 };
 use crate::error::{LocalCause, LocalDefect, LocalError};
 use crate::replace::{Work, absent};
@@ -575,6 +577,7 @@ pub(super) fn close(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     c: &[Bound],
+    limits: &BTreeMap<FaceId, Length>,
     plan: &mut Plan,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Reach>, LocalError> {
@@ -627,6 +630,8 @@ pub(super) fn close(
     }
     // A run walked, or taken into another's walk (its face fused with that run's).
     let mut done = vec![false; runs.len()];
+    // The neighbours each walk joins, and the new edges they run on to.
+    let mut grown = Vec::with_capacity(runs.len());
     for (i, r) in runs.iter().enumerate() {
         if *nth(&done, i)? {
             continue;
@@ -635,7 +640,14 @@ pub(super) fn close(
         let open = open_of.get_mut(ri).ok_or(LocalDefect::Boundary)?;
         let first = nth(&r.bounds, 0)?;
         let last = r.bounds.last().ok_or(LocalDefect::Boundary)?;
-        let (a, b) = (point(first.from)?, point(last.to)?);
+        // A run over its face's whole loop (a disc's rim) keeps no end: the loop is replaced by
+        // its kept piece's closed boundary off the gap, walked round from any side of it.
+        let (a, b) = if super::whole_loop(body, &r.bounds) {
+            let s = open.first().ok_or(LocalDefect::Boundary)?;
+            (s.from, s.from)
+        } else {
+            (point(first.from)?, point(last.to)?)
+        };
         let mut chain: Vec<Step> = Vec::with_capacity(open.len());
         let mut at = a;
         loop {
@@ -676,6 +688,7 @@ pub(super) fn close(
             return Err(DeleteUnsupported::Interacting { face: r.face }.into());
         }
         let mut ins = Vec::with_capacity(chain.len());
+        let (mut together, mut pieces) = (vec![r.face], Vec::with_capacity(chain.len()));
         for step in chain {
             let s = match step {
                 Step::Side(s) => s,
@@ -687,6 +700,7 @@ pub(super) fn close(
                         plan.kept.insert(u.edge);
                     }
                     plan.fuse.push((r.face, o.face));
+                    together.push(o.face);
                     continue;
                 }
             };
@@ -724,8 +738,10 @@ pub(super) fn close(
                 let fwd = s.forward;
                 (idx, if fwd { Sense::Forward } else { Sense::Reversed })
             };
+            pieces.push(base + idx);
             ins.push((Ins::New(base + idx), sense));
         }
+        grown.push((together, pieces));
         plan.touched.insert(r.face);
         // The built region is checked for a plane (`bounds_region` reads planes only).
         match &nth(&rings, ri)?.surface {
@@ -754,6 +770,7 @@ pub(super) fn close(
             return Err(DeleteUnsupported::Interacting { face: r }.into());
         }
     }
+    planned_reach(work, faces, (&grown, &BTreeSet::new()), limits, plan)?;
     plan.fresh.extend(fresh);
     Ok(Some(Reach {
         parts,
@@ -1397,10 +1414,14 @@ fn seam_in_gap(
 /// narrows toward the gap (the pin builds the cone whole when its band reaches the apex, and
 /// refuses `NotEnclosed` short of it; scx runs it on all the same, as the sphere); the other
 /// way the band widens without end ([`lone_turn`]). `None` where the cycle is not such a one,
-/// or the gap edge is not the whole of the loop on its side of the seam.
+/// or the gap edge is not the whole of the loop on its side of the seam. The neighbour grows
+/// over the band, whose points stand as far from the rim as its meridian's at the same height,
+/// so its growth is the meridian's ([`planned_reach`]).
 pub(super) fn pole(
     work: &mut Work<'_, '_>,
+    faces: &[FaceId],
     c: &[Bound],
+    limits: &BTreeMap<FaceId, Length>,
     plan: &mut Plan,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Reach>, LocalError> {
@@ -1408,6 +1429,8 @@ pub(super) fn pole(
     let Some(run) = pole_run(work, b, plan, cx)? else {
         return Ok(None);
     };
+    let grown = [(vec![b.face], vec![run.meridian])];
+    planned_reach(work, faces, (&grown, &BTreeSet::new()), limits, plan)?;
     let ed = plan.edits.entry((b.face, b.lp)).or_default();
     ed.out.insert(b.pos);
     ed.new.entry(b.pos).or_default().extend(run.uses);
@@ -2014,8 +2037,10 @@ fn tube_meets_circle(big: f64, small: f64, c: Point2, r: f64) -> Vec<Point2> {
 
 /// The run on from a whole-turn face's rim to its pole or apex ([`pole`], [`own_pole`]): the
 /// new uses that take the rim's place (the seam's meridian to the pole, the pole, and back),
-/// and the box of the band from the rim to the pole.
+/// the meridian by its index into the plan's new edges, and the box of the band from the rim
+/// to the pole.
 struct PoleRun {
+    meridian: usize,
     uses: [(Ins, Sense); 3],
     reach: Extent3d,
 }
@@ -2124,6 +2149,7 @@ fn pole_run(
         .and_then(scx_brep::Face::bounding_box)
         .ok_or(LocalDefect::NoBox)?;
     Ok(Some(PoleRun {
+        meridian: idx,
         uses: [
             (Ins::New(idx), up),
             (Ins::Pole(pole_idx), Sense::Forward),

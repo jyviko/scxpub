@@ -4,6 +4,7 @@
 use scx_brep::op::{Done, Outcome};
 use scx_brep::{Brep, Changes};
 use scx_brep::{EdgeId, Entity, FaceId, Operand, VertexId};
+use scx_num::budget::Exhausted;
 use scx_num::cert::Mark;
 use scx_num::units::Length;
 use std::borrow::Cow;
@@ -90,6 +91,17 @@ impl StitchReport {
             .filter(|l| matches!(l, Left::Undecided { .. }))
             .count()
     }
+
+    /// The budget share that ran out on a pair or touch left undecided, where one did. A caller
+    /// that needs the sheets joined tells such a stitch as out of budget, not as a gap: with
+    /// more it may join them.
+    #[must_use]
+    pub fn spent(&self) -> Option<Exhausted> {
+        self.left.iter().find_map(|l| match l {
+            Left::Undecided { spent, .. } => *spent,
+            Left::Ambiguous { .. } => None,
+        })
+    }
 }
 
 /// An edge cut at another sheet's vertex.
@@ -150,6 +162,9 @@ pub enum Left {
         upper: Length,
         /// The coincidence it was tested against.
         allowance: Length,
+        /// The edge's budget share, where that running out ended the search: on more budget the
+        /// pair may be decided. `None` where floating point ended it.
+        spent: Option<Exhausted>,
     },
 }
 

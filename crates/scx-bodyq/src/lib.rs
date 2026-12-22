@@ -200,6 +200,9 @@ pub use cap::{
 pub use classify::{PointClass, classify_point, classify_point_sampled, ray_region_sampled};
 pub use clear_point::face_point_clear_of_edges;
 pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb};
+/// The rounds alone, for tests that compare the whole sampled search with them (row PF6542).
+#[doc(hidden)]
+pub use contact::faces_nearest_by_rounds;
 pub use contact::{
     BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, NearSeed, Reached,
     Seeds, Witness, contact, curve_contact, faces_contact, faces_nearest,
@@ -253,8 +256,10 @@ pub use measure::{
     material_sides_at,
 };
 pub use mid_joint::{
-    JointLine, Line3, Meeting, Moved, PlanesAngle, SheetOnPlane, SheetsMeeting, WallsMeet,
-    joint_lines, move_edge_onto_line, planes_angle, planes_meeting,
+    JointLine, Line3, Meeting, MoveLimits, MoveWithin, Moved, PlanesAngle, SheetOnPlane,
+    SheetsMeeting, SideLine, WallsMeet, joint_lines, move_edge_onto_line,
+    move_edge_onto_line_within, planes_angle, planes_meeting, polygon_sides_along,
+    polygon_sides_on_line,
 };
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
 pub use offset_wall::{Revolution, mid_revolution, wall_mid_revolution};

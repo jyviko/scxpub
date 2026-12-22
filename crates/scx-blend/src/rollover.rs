@@ -23,6 +23,7 @@
 
 pub(crate) mod cusp;
 pub(crate) mod ledge;
+pub(crate) mod notch;
 
 use std::collections::BTreeSet;
 

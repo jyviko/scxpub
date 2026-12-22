@@ -16,6 +16,7 @@
 use core::f64::consts::{FRAC_PI_4, PI};
 use scx_num::fmath;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use scx_boolean::BooleanOp;
 use scx_brep::{Brep, Document};
@@ -23,7 +24,11 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_tess::{MESH_MIN_ANGLE, Mesh, MeshTolerance, PlanStats, TessSpec, plan, spec_for};
+use scx_surface::Surface;
+use scx_tess::{
+    CurvedFaces, FaceModes, MESH_MIN_ANGLE, Mesh, MeshTolerance, PlanStats, PlanarFaces, TessSpec,
+    face_id, plan, spec_for,
+};
 use scx_testkit::bodies::made::{Segment, sphere};
 
 use crate::sc::{clean, cuboid, frame, mm, p, prism, rod, run, solids, try_run, volume};
@@ -577,4 +582,252 @@ fn ribs_joined_flush_to_the_lid_change_nothing_else() {
         (top - 14.1).abs() < 1e-9,
         "the ribs keep their height: {top}"
     );
+}
+
+/// The triangles of `m` on `b`'s faces on a plane, or on its curved ones.
+fn triangles_on(b: &Brep, m: &Mesh, planar: bool) -> Vec<[u32; 3]> {
+    let on_plane = |f| matches!(b.face(face_id(f)).unwrap().surface(), Surface::Plane(_));
+    m.triangles
+        .iter()
+        .zip(&m.face_of)
+        .filter(|(_, f)| on_plane(**f) == planar)
+        .map(|(t, _)| *t)
+        .collect()
+}
+
+/// The pin's `a_box_with_compact_planar_faces_is_twelve_triangles` (`solidcore-tess`
+/// `mesher/mesh_tests.rs`, #24520), and the sizes a compact face does not take: the box is 12
+/// triangles on its 8 corners with an edge length asked too, where the shaped box has more.
+#[test]
+fn a_box_with_compact_planar_faces_is_twelve_triangles_at_any_edge_length() {
+    let b = cuboid([0.0; 3], [20.0, 10.0, 5.0]);
+    for spec in [
+        export(4e-3),
+        export(4e-3).with_edge_length(mm(2.0)).unwrap(),
+    ] {
+        let (m, stats) = mesh_with(&b, &spec.clone().with_faces(PlanarFaces::Compact));
+        assert_eq!((stats.planar, stats.curved), (6, 0));
+        assert_eq!((m.triangles.len(), m.positions.len()), (12, 8));
+        assert_eq!(open_sides(&m, 1e-7), 0);
+        assert!((measure(&m).0 - 1000.0).abs() < 1e-9);
+        assert!(mesh_with(&b, &spec).0.triangles.len() > 12);
+    }
+}
+
+/// The pin's `a_compact_disc_is_its_rims_nodes_alone`: each disc of a cylinder, its rim
+/// sampled finely, has every point on its rim and two triangles fewer than it has points.
+#[test]
+fn a_compact_disc_is_its_rims_points_alone() {
+    let b = rod([0.0; 3], [0.0, 0.0, 1.0], 10.0, 5.0);
+    let (m, _) = mesh_with(&b, &export(3e-4).with_faces(PlanarFaces::Compact));
+    assert_eq!(open_sides(&m, 1e-7), 0);
+    let on = triangles_on(&b, &m, true);
+    for z in [0.0, 5.0] {
+        let disc: Vec<_> = on
+            .iter()
+            .filter(|t| corners(&m, t).iter().all(|q| (q.z - z).abs() < 1e-9))
+            .collect();
+        let points: HashSet<u32> = disc.iter().flat_map(|t| **t).collect();
+        for &i in &points {
+            let q = m.positions[i as usize];
+            assert!((fmath::hypot(q.x, q.y) - 10.0).abs() < 1e-6, "{q:?}");
+        }
+        assert!(points.len() > 16, "{}", points.len());
+        assert_eq!(disc.len() + 2, points.len(), "z = {z}");
+    }
+}
+
+/// The pin's `compact_planar_faces_beside_a_curved_one_keep_the_mesh_closed`: a ball sunk
+/// into a plate. The curved face keeps the points it is shaped with, the plate's faces take
+/// fewer triangles, and the mesh is closed.
+#[test]
+fn compact_planar_faces_beside_a_shaped_ball_keep_the_mesh_closed() {
+    let part = run(
+        &cuboid([0.0; 3], [40.0, 30.0, 10.0]),
+        &ball([20.0, 15.0, 12.0], 6.0),
+        BooleanOp::Subtract,
+    );
+    clean(&part, 1, "sunk ball");
+    let spec = export(0.01);
+    let (shaped, _) = mesh_with(&part, &spec);
+    let (compact, _) = mesh_with(&part, &spec.with_faces(PlanarFaces::Compact));
+    assert_eq!(open_sides(&compact, 1e-7), 0);
+    let on = |m: &Mesh, planar| triangles_on(&part, m, planar).len();
+    assert!(on(&compact, true) < on(&shaped, true));
+    // The ball takes no cut the plate's shaping asked for: no more triangles than before.
+    assert!(on(&compact, false) <= on(&shaped, false));
+    // The cap of height 4 the ball leaves out: pi h^2 (3 r - h) / 3.
+    let exact = 12000.0 - PI * 16.0 * 14.0 / 3.0;
+    for m in [&compact, &shaped] {
+        let (v, a) = measure(m);
+        assert!((v - exact).abs() <= a * 0.01, "{v} vs {exact}");
+    }
+}
+
+/// The pin's `curved_faces_to_the_chord_alone_take_far_fewer_triangles_within_the_chord`
+/// (#25950): a sheet 0.75 thick bent about 10 degrees at radius 600, 90 long. To the chord
+/// alone its two walls take under half the triangles they take shaped, each within the chord of
+/// its cylinder, and the mesh is closed.
+#[test]
+fn curved_faces_to_the_chord_alone_take_far_fewer_triangles_within_the_chord() {
+    let up = [0.0, 0.0, 1.0];
+    let tube = run(
+        &rod([0.0; 3], up, 600.75, 90.0),
+        &rod([0.0, 0.0, -1.0], up, 600.0, 92.0),
+        BooleanOp::Subtract,
+    );
+    let sheet = run(
+        &tube,
+        &cuboid([0.0; 3], [601.0, 104.0, 90.0]),
+        BooleanOp::Intersect,
+    );
+    clean(&sheet, 1, "sheet");
+    let chord = 0.0274;
+    let spec = export(chord);
+    let (shaped, _) = mesh_with(&sheet, &spec);
+    let (to_chord, _) = mesh_with(
+        &sheet,
+        &spec.with_faces(FaceModes {
+            planar: PlanarFaces::Shaped,
+            curved: CurvedFaces::Chord,
+        }),
+    );
+    assert_eq!(open_sides(&to_chord, 1e-7), 0);
+    let walls = |m: &Mesh| triangles_on(&sheet, m, false);
+    let (few, many) = (walls(&to_chord).len(), walls(&shaped).len());
+    assert!(2 * few <= many, "{few} to the chord against {many} shaped");
+    for t in walls(&to_chord) {
+        let c = corners(&to_chord, &t).map(|q| [q.x, q.y]);
+        let r = fmath::hypot(c[0][0], c[0][1]);
+        // The facet's point nearest the axis is on one of its sides seen along the axis.
+        for (a, b) in [(c[0], c[1]), (c[1], c[2]), (c[2], c[0])] {
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let len2 = d[0] * d[0] + d[1] * d[1];
+            let s = if len2 > 0.0 {
+                (-(a[0] * d[0] + a[1] * d[1]) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let near = fmath::hypot(a[0] + s * d[0], a[1] + s * d[1]);
+            assert!(r - near <= chord * 1.0001, "{} off the wall", r - near);
+        }
+    }
+}
+
+/// Both kinds of face unshaped, on a body with no pole, is the mesh with no smallest angle
+/// asked, triangle for triangle.
+#[test]
+fn compact_flat_faces_and_curved_faces_to_the_chord_are_the_unshaped_mesh() {
+    let part = run(
+        &cuboid([0.0; 3], [40.0, 30.0, 6.0]),
+        &rod([20.0, 15.0, -1.0], [0.0, 0.0, 1.0], 5.0, 8.0),
+        BooleanOp::Subtract,
+    );
+    let plain = TessSpec::new(mm(0.01), Resolution::DEFAULT).unwrap();
+    let modes = FaceModes {
+        planar: PlanarFaces::Compact,
+        curved: CurvedFaces::Chord,
+    };
+    assert_eq!(
+        mesh_with(&part, &export(0.01).with_faces(modes)).0,
+        mesh_with(&part, &plain).0
+    );
+}
+
+/// The pin's `a_flat_spline_face_is_shaped_in_compact_mode_as_a_curved_face` (#24520): a box
+/// whose top is the bilinear spline on its plane. Compact flat faces leave that top shaped as
+/// a curved face is: the mesh is closed, of its exact volume, and no face is left short of the
+/// angle.
+#[test]
+fn a_flat_spline_face_is_shaped_in_compact_mode_as_a_curved_face() {
+    let b = cuboid([0.0; 3], [20.0, 10.0, 5.0]);
+    let top = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(pl) if pl.frame().origin().z == 5.0))
+        .unwrap();
+    let net = top.surface().to_nurbs(&top.uv_box().unwrap()).unwrap();
+    let id = top.id();
+    let mut draft = b.into_draft();
+    draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    let b = draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    let chord = 525f64.sqrt() * 2e-4;
+    let (m, stats) = mesh_with(&b, &export(chord).with_faces(PlanarFaces::Compact));
+    assert_eq!((stats.planar, stats.curved + stats.grid), (5, 1));
+    assert!(stats.unshaped.is_empty(), "{:?}", stats.unshaped);
+    assert_eq!(open_sides(&m, 1e-7), 0);
+    assert!((measure(&m).0 - 1000.0).abs() < 1e-6);
+    // Shaped: every corner of the top's triangles is at least the angle asked.
+    for t in triangles_on(&b, &m, false) {
+        let c = corners(&m, &t);
+        for i in 0..3 {
+            let (u, v) = (c[(i + 1) % 3] - c[i], c[(i + 2) % 3] - c[i]);
+            let angle = fmath::atan2(u.cross(v).length(), u.dot(v));
+            assert!(angle >= MESH_MIN_ANGLE - 1e-9, "{angle}");
+        }
+    }
+}
+
+/// How far the origin is from the triangle `t`.
+fn from_origin(t: [Point3; 3]) -> f64 {
+    let [a, b, c] = t.map(|q| q - Point3::ORIGIN);
+    let n = (b - a).cross(c - a);
+    let inside = [(a, b), (b, c), (c, a)]
+        .iter()
+        .all(|(p, q)| p.cross(*q).dot(n) >= 0.0);
+    if inside && n.length() > 0.0 {
+        return (a.dot(n) / n.length()).abs();
+    }
+    [(a, b), (b, c), (c, a)]
+        .iter()
+        .map(|(p, q)| {
+            let d = *q - *p;
+            let len2 = d.dot(d);
+            let s = if len2 > 0.0 {
+                (-p.dot(d) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (*p + d * s).length()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The pin's `a_sphere_s_pole_rings_to_the_chord_alone_take_fewer_segments` (#30363): to the
+/// chord alone fewer triangles meet each pole of a sphere than shaped, every facet is within
+/// the chord of the sphere, and the mesh is closed.
+#[test]
+fn a_sphere_s_pole_rings_to_the_chord_alone_take_fewer_segments() {
+    let b = ball([0.0; 3], 10.0);
+    let chord = 0.05;
+    let spec = export(chord);
+    let (shaped, _) = mesh_with(&b, &spec);
+    let (to_chord, _) = mesh_with(
+        &b,
+        &spec.with_faces(FaceModes {
+            planar: PlanarFaces::Shaped,
+            curved: CurvedFaces::Chord,
+        }),
+    );
+    assert_eq!(open_sides(&to_chord, 1e-7), 0);
+    let at_poles = |m: &Mesh| {
+        m.triangles
+            .iter()
+            .filter(|t| {
+                corners(m, t)
+                    .iter()
+                    .any(|q| (q.z.abs() - 10.0).abs() < 1e-9)
+            })
+            .count()
+    };
+    let (few, many) = (at_poles(&to_chord), at_poles(&shaped));
+    assert!(few > 0 && few < many, "{few} to the chord, {many} shaped");
+    assert!(to_chord.triangles.len() <= shaped.triangles.len());
+    for t in &to_chord.triangles {
+        let off = 10.0 - from_origin(corners(&to_chord, t));
+        assert!(off <= chord * 1.0001, "a facet {off} off the sphere");
+    }
 }

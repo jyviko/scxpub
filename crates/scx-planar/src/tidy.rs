@@ -563,7 +563,8 @@ fn conic_of(piece: &Curve2) -> Option<([Point2; 3], f64)> {
 pub fn segment_of_curve(piece: &Curve2) -> Option<Segment> {
     if let Some(([a, apex, b], w)) = conic_of(piece) {
         return if w == 1.0 {
-            Segment::conic(a, apex, b, w)
+            let finite = [a, apex, b].iter().all(|p| p.is_finite());
+            finite.then(|| Segment::parabola(a, apex, b))
         } else {
             Segment::rational(a, apex, b, w)
         };
@@ -1261,5 +1262,19 @@ mod tests {
             1e-5,
         );
         assert_eq!(out[1], conic(v(1.0, 0.0), v(2.0, 1.0), v(3.0, 0.0), 0.5));
+    }
+
+    /// A piece taken as it was given keeps its parameter: a conic of weight 1 with its control at
+    /// its end is three quarters along halfway, though it is the straight run between its ends.
+    #[test]
+    fn a_straight_conic_taken_as_given_keeps_its_parameter() {
+        let (a, b) = (v(0.0, 0.0), v(1.0, 0.0));
+        for w in [0.5, 1.0, 2.0] {
+            let s = segment_of_curve(&conic(a, b, b, w)).unwrap();
+            let want = (0.5 * w + 0.25) / (0.5 * w + 0.5);
+            assert!((s.point_at(0.5).x - want).abs() < 1e-15, "{w}");
+            assert_eq!(Segment::conic(a, b, b, w), Some(Segment::line(a, b)));
+        }
+        assert_eq!(segment_of_curve(&conic(a, v(f64::NAN, 0.0), b, 1.0)), None);
     }
 }

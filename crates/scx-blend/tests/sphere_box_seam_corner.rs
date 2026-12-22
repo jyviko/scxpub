@@ -46,14 +46,16 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::Scope;
-use scx_make::{block, sphere};
+use scx_make::{Span, block, extrude, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -88,11 +90,15 @@ fn with_cx_unpromoted<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T 
 
 /// The sphere united with the `w` by `d` box, turned by `turn` radians about z.
 fn joined(w: f64, d: f64, turn: f64, proofs: Proofs) -> Brep {
+    joined_to(w, d, turn, TOP, proofs)
+}
+
+/// [`joined`], the box's top at `top`.
+fn joined_to(w: f64, d: f64, turn: f64, top: f64, proofs: Proofs) -> Brep {
     with_cx(proofs, |cx| {
         let ball = sphere(&Frame::WORLD, mm(R), cx).unwrap().body;
         let hd = fmath::hypot(w, d) / 2.0;
         let bottom = (R * R - hd * hd).sqrt() - 1.0;
-        let top = R + 3.0;
         let (s, c) = fmath::sin_cos(turn);
         // the box's own corner (-w/2, -d/2), turned
         let at = Point3::new(
@@ -152,7 +158,20 @@ fn rounded_in(
     proofs: Proofs,
     reversed: bool,
 ) -> (Brep, [usize; 3]) {
-    let body = joined(w, d, turn, proofs);
+    rounded_to(w, d, turn, TOP, fillet, proofs, reversed)
+}
+
+/// [`rounded_in`], the box's top at `top`.
+fn rounded_to(
+    w: f64,
+    d: f64,
+    turn: f64,
+    top: f64,
+    fillet: f64,
+    proofs: Proofs,
+    reversed: bool,
+) -> (Brep, [usize; 3]) {
+    let body = joined_to(w, d, turn, top, proofs);
     let mut edges = junction(&body);
     if reversed {
         edges.reverse();
@@ -486,9 +505,9 @@ fn arc_area(c2: f64, y: f64) -> f64 {
 const TOP: f64 = R + 3.0;
 
 /// The sphere united with a box of footprint `[-a, a] x [-b, b]` (any turn), by the box's
-/// columns above the sphere.
-fn union_truth(a: f64, b: f64) -> f64 {
-    let above = integral(&|x| TOP * b - arc_area(R * R - x * x, b), 0.0, a, 1e-12);
+/// columns above the sphere up to `top`.
+fn union_truth(a: f64, b: f64, top: f64) -> f64 {
+    let above = integral(&|x| top * b - arc_area(R * R - x * x, b), 0.0, a, 1e-12);
     4.0 / 3.0 * std::f64::consts::PI * R * R * R + 4.0 * above
 }
 
@@ -502,25 +521,70 @@ fn side(a: f64, r: f64) -> (impl Fn(f64) -> f64, f64) {
     (lower, (a + r) * R / (R + r))
 }
 
-/// The closed form of the sphere and box (footprint `[-a, a] x [-b, b]`) united, its foot
-/// rounded `r`, the rounds mitred at the box's upright edges (as both kernels build every
-/// corner the seam does not touch): each side's round fills the curved triangle between the
-/// side's plane, the sphere and its ball, revolved about the side's normal axis, whose columns
-/// over the plane outside the box have closed-form tops (`sqrt(lower(x)^2 - y^2)`) and bottoms
-/// (the sphere); at a corner the fill lies under both sides' tops. Taken by quadrature to
-/// 1e-11.
+/// [`capped_truth`] on a box whose top ([`TOP`]) no round reaches.
 fn mitred_truth(a: f64, b: f64, r: f64) -> f64 {
+    capped_truth(a, b, TOP, r)
+}
+
+/// `[0, end]` cut wherever one of `gs` changes sign, each change bisected between the 64
+/// points it is looked for at: the pieces an integrand with those kinks is smooth on.
+fn smooth(gs: &[&dyn Fn(f64) -> f64], end: f64) -> Vec<f64> {
+    let n = 64_u32;
+    let mut cuts = vec![0.0, end];
+    for g in gs {
+        for i in 0..n {
+            let at = |i: u32| end * f64::from(i) / f64::from(n);
+            let (mut lo, mut hi) = (at(i), at(i + 1));
+            let above = g(lo) > 0.0;
+            if above == (g(hi) > 0.0) {
+                continue;
+            }
+            for _ in 0..80 {
+                let m = (lo + hi) / 2.0;
+                if above == (g(m) > 0.0) {
+                    lo = m;
+                } else {
+                    hi = m;
+                }
+            }
+            cuts.push((lo + hi) / 2.0);
+        }
+    }
+    cuts.sort_unstable_by(f64::total_cmp);
+    cuts
+}
+
+/// The closed form of the sphere and box (footprint `[-a, a] x [-b, b]`, top at `top`)
+/// united, its foot rounded `r`, the rounds mitred at the box's upright edges (as both
+/// kernels build every corner the seam does not touch) and every round's fill kept under the
+/// top's plane: each side's round fills the curved triangle between the side's plane, the
+/// sphere and its ball, revolved about the side's normal axis, whose columns over the plane
+/// outside the box have closed-form tops (the lower of `sqrt(lower(x)^2 - y^2)` and `top`)
+/// and bottoms (the sphere); at a corner the fill lies under both sides' tops. Taken by
+/// quadrature to 1e-11, cut where a round meets the top's plane or the other round.
+fn capped_truth(a: f64, b: f64, top: f64, r: f64) -> f64 {
     let (lx, xs) = side(a, r);
     let (ly, ys) = side(b, r);
     // along a round from its side (0) to the sphere: x = a + r - r cos(t)
     let (tx, ty) = (fmath::acos((a + r - xs) / r), fmath::acos((b + r - ys) / r));
     let at = |a: f64, t: f64| a + r - r * fmath::cos(t);
-    let strip = |a: f64, b: f64, lower: &dyn Fn(f64) -> f64, t: f64| {
-        let x = at(a, t);
-        (arc_area(lower(x) * lower(x), b) - arc_area(R * R - x * x, b)) * r * fmath::sin(t)
+    let pieces = |f: &dyn Fn(f64) -> f64, cuts: &[f64], tol: f64| -> f64 {
+        cuts.windows(2).map(|w| integral(f, w[0], w[1], tol)).sum()
     };
-    let sides = 4.0 * integral(&|t| strip(a, b, &lx, t), 0.0, tx, 1e-12)
-        + 4.0 * integral(&|t| strip(b, a, &ly, t), 0.0, ty, 1e-12);
+    let strip = |a: f64, b: f64, lower: &dyn Fn(f64) -> f64, end: f64| {
+        // the circle of radius lower(x) stands over the top's plane for y under `over(x)`
+        let over2 = |x: f64| lower(x) * lower(x) - top * top;
+        let area = |t: f64| {
+            let x = at(a, t);
+            let c2 = lower(x) * lower(x);
+            let y = over2(x).max(0.0).sqrt().min(b);
+            let under = top * y + arc_area(c2, b) - arc_area(c2, y);
+            (under - arc_area(R * R - x * x, b)) * r * fmath::sin(t)
+        };
+        let cuts = smooth(&[&|t| over2(at(a, t)), &|t| over2(at(a, t)) - b * b], end);
+        4.0 * pieces(&area, &cuts, 1e-12)
+    };
+    let sides = strip(a, b, &lx, tx) + strip(b, a, &ly, ty);
     let column = |t: f64| {
         let x = at(a, t);
         let tops = |p: f64| {
@@ -533,40 +597,24 @@ fn mitred_truth(a: f64, b: f64, r: f64) -> f64 {
         };
         let inner = |p: f64| {
             let (zx, zy, y) = tops(p);
-            (zx.min(zy) - (R * R - x * x - y * y).sqrt()) * r * fmath::sin(p)
+            (zx.min(zy).min(top) - (R * R - x * x - y * y).sqrt()) * r * fmath::sin(p)
         };
-        // the column split where the two tops cross
-        let above = |p: f64| {
+        let apart = |p: f64| {
             let (zx, zy, _) = tops(p);
-            zx > zy
+            zx - zy
         };
-        let n = 64_u32;
-        let mut cuts = vec![0.0];
-        for i in 0..n {
-            let (mut lo, mut hi) = (
-                ty * f64::from(i) / f64::from(n),
-                ty * f64::from(i + 1) / f64::from(n),
-            );
-            if above(lo) != above(hi) {
-                for _ in 0..80 {
-                    let m = (lo + hi) / 2.0;
-                    if above(lo) == above(m) {
-                        lo = m;
-                    } else {
-                        hi = m;
-                    }
-                }
-                cuts.push((lo + hi) / 2.0);
-            }
-        }
-        cuts.push(ty);
-        let s: f64 = cuts
-            .windows(2)
-            .map(|w| integral(&inner, w[0], w[1], 1e-13))
-            .sum();
-        s * r * fmath::sin(t)
+        let over = |p: f64| {
+            let (zx, zy, _) = tops(p);
+            zx.min(zy) - top
+        };
+        pieces(&inner, &smooth(&[&apart, &over], ty), 1e-13) * r * fmath::sin(t)
     };
-    union_truth(a, b) + sides + 4.0 * integral(&column, 0.0, tx, 1e-12)
+    // the corner's columns reach the top's plane up to where the nearest one (y = b) does
+    let over = |t: f64| {
+        let x = at(a, t);
+        (lx(x) * lx(x) - b * b).min(ly(b) * ly(b) - x * x) - top * top
+    };
+    union_truth(a, b, top) + sides + 4.0 * pieces(&column, &smooth(&[&over], tx), 1e-12)
 }
 
 /// Row `PF5740` (b): the box through the sphere's top square to x (the seam across the
@@ -581,7 +629,7 @@ fn a_box_through_a_sphere_s_top_unites_with_its_foot_split_only_by_the_seam() {
     let b = joined(6.0, 4.0, 0.0, Proofs::Prove);
     let counts = [b.faces().len(), b.edges().len(), b.vertices().len()];
     assert_eq!(counts, [6, 15, 10]);
-    let truth = union_truth(3.0, 2.0);
+    let truth = union_truth(3.0, 2.0, TOP);
     assert!((vol(&b) - truth).abs() <= 1e-9, "{} vs {truth}", vol(&b));
 }
 
@@ -1073,6 +1121,246 @@ fn a_corner_on_the_sphere_s_seam_rounds_as_one_off_it() {
         let (on, off) = (all_rounded(0.0, proofs), all_rounded(15.0, proofs));
         for (x, y) in on.into_iter().zip(off) {
             assert!((x - y).abs() <= 1e-6 * x, "{proofs:?}: {on:?} vs {off:?}");
+        }
+    }
+}
+
+/// The `w` by `d` box standing 0.5 above the sphere's top, its foot rounded `fillet`: built
+/// Full clean ([`rounded_to`]) at the capped closed form with `counts` faces, edges and vertices,
+/// the box's top still there.
+fn capped_by_the_top(w: f64, d: f64, fillet: f64, counts: [usize; 3], proofs: Proofs) {
+    let top = R + 0.5;
+    let truth = capped_truth(w / 2.0, d / 2.0, top, fillet);
+    let (out, got) = rounded_to(w, d, 0.0, top, fillet, proofs, false);
+    let v = vol(&out);
+    assert!(
+        (v - truth).abs() <= 1e-6,
+        "{w} x {d}, {fillet}, {proofs:?}: {v} vs {truth}"
+    );
+    // the box's top and the sphere, a round per side (the long sides' parted by the seam where
+    // it crosses one), and what is left of the sides; one edge where two pieces of one circle
+    // meet, in either mode (row `PF6511`)
+    assert_eq!(got, counts, "{w} x {d}, {fillet}, {proofs:?}");
+    let top_face = out.faces().any(|f| {
+        matches!(f.surface(), Surface::Plane(p)
+            if (p.frame().origin().z - top).abs() <= 1e-9
+                && Vec3::from(p.frame().z()).cross(Vec3::Z).length() <= 1e-12)
+    });
+    assert!(top_face, "{w} x {d}, {fillet}, {proofs:?}: no top");
+}
+
+/// Row `PF6346`: a box standing only 0.5 above the sphere's top, its foot rounded so wide that
+/// each round of the box's long sides would rise past the box's top edge where the sphere
+/// rises highest under it (the round's rail on the side meets the top's plane once the round
+/// is past about 0.62 on a 2 mm wide box). The pin's crease trim
+/// (`concave_blend_walls_past`): every round's fill is kept under the top's plane continued,
+/// the top run out to the round. scx routes the plan there up front from the sections (the
+/// trace runs on the side's surface from end to end, so the plan has no overflow). The truth
+/// is [`capped_truth`]; the pin 784a872481 builds this box at 4204.2268319327.
+#[test]
+fn a_foot_round_over_a_low_box_s_top_is_capped_by_the_top() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        capped_by_the_top(2.0, 8.0, 1.0, [12, 33, 22], proofs);
+    }
+}
+
+/// Row `PF5763`: as [`a_foot_round_over_a_low_box_s_top_is_capped_by_the_top`] on a square box
+/// whose rounds pass the top at its corners too, so the corners' common fill is capped with
+/// them. The pin refuses it (`TooLarge`, docs/12 `sphere-box-capped-foot-round-refused`).
+#[test]
+fn a_foot_round_over_a_low_square_box_s_corners_is_capped_by_the_top() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        capped_by_the_top(2.0, 2.0, 1.5, [6, 22, 17], proofs);
+    }
+}
+
+/// Row `PF6346`: just under the reach (0.6 on the 2 x 8 box) no rail passes the top's edge,
+/// so the plan keeps the insert's route and its body: 10 faces, 27 edges, 18 vertices, as
+/// before the crease trim took the capped rounds. [`capped_truth`]'s cap cuts nothing there.
+#[test]
+fn a_foot_round_under_a_low_box_s_top_keeps_the_insert_s_body() {
+    let truth = capped_truth(1.0, 4.0, R + 0.5, 0.6);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (out, counts) = rounded_to(2.0, 8.0, 0.0, R + 0.5, 0.6, proofs, false);
+        assert_eq!(counts, [10, 27, 18], "{proofs:?}");
+        let v = vol(&out);
+        assert!((v - truth).abs() <= 1e-6, "{proofs:?}: {v} vs {truth}");
+    }
+}
+
+/// The sphere united with the prism `|x| < 1` whose section in the (y, z) plane is a box of
+/// `|y| < 4` under the roof `roof`, its points from y = 4 down to y = -4: the body, and it
+/// with the foot rounded 1 (built, Full clean).
+fn roofed(roof: &[[f64; 2]], proofs: Proofs) -> Result<(Brep, Brep), InsertError> {
+    roofed_from(4.0, roof, proofs)
+}
+
+/// [`roofed`] on the bottom `|y| < half`, 1 under the foot's corners at `|y|` = 4.
+fn roofed_from(half: f64, roof: &[[f64; 2]], proofs: Proofs) -> Result<(Brep, Brep), InsertError> {
+    let bottom = (R * R - 17.0_f64).sqrt() - 1.0;
+    let pts: Vec<Point2> = [[-half, bottom], [half, bottom]]
+        .iter()
+        .chain(roof)
+        .map(|p| Point2::new(p[0], p[1]))
+        .collect();
+    let body = with_cx(proofs, |cx| {
+        let segs = (0..pts.len())
+            .map(|i| Segment::line(pts[i], pts[(i + 1) % pts.len()]))
+            .collect();
+        let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
+        let f = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let prism = extrude(&region, &f, Span::new(mm(-1.0), mm(1.0)), cx)
+            .unwrap()
+            .body;
+        let ball = sphere(&Frame::WORLD, mm(R), cx).unwrap().body;
+        boolean(&ball, &prism, BooleanOp::Union, cx).unwrap().body
+    });
+    let asks = [BlendAsk {
+        edges: junction(&body),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let out = with_cx(proofs, |cx| {
+        blend_with(&body, &asks, &BlendOptions::default(), cx).map(|b| b.done.body)
+    })?;
+    let found = with_cx(proofs, |cx| {
+        scx_check::check(&out, cx, Scope::Full).unwrap()
+    });
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{roof:?}, {proofs:?}: {found:?}"
+    );
+    Ok((body, out))
+}
+
+/// t2 review 1221zzUU (PF6346, A3): only a rim the round's rail really reaches caps it. The
+/// roof is flat at 11.2 up to y = 3 and rises from there to 11.4 at y = 4, so all of it lies
+/// over the long sides' rails, whose highest point is sqrt(117) = 10.817 at y = 0. The rising
+/// strip's plane continued is at 10.6 there, under the rail, and square to the side with the
+/// foot wholly under it: read without its rim it cut the round where nothing ends it. The
+/// round adds what it adds under a flat roof high above it.
+#[test]
+fn a_roof_over_the_foot_round_s_rail_does_not_cap_it() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let added = |roof: &[[f64; 2]]| {
+            let (body, out) = roofed(roof, proofs).unwrap();
+            vol(&out) - vol(&body)
+        };
+        let high = added(&[[4.0, 12.0], [-4.0, 12.0]]);
+        let rising = added(&[[4.0, 11.4], [3.0, 11.2], [-4.0, 11.2]]);
+        assert!(
+            (rising - high).abs() <= 1e-6,
+            "{proofs:?}: {rising} under the rising roof, {high} under the high one"
+        );
+    }
+}
+
+/// As above beside a rim the rails do reach: the roof is flat at 10.5 up to y = 3 and rises
+/// from there to 10.7 at y = 4. The rail leaves the side across the flat part (at
+/// |y| = sqrt(117 - 10.5^2) = 2.598) and passes under the rising strip, so the round is
+/// capped at 10.5 alone and adds what it adds on the box 0.5 above the sphere
+/// ([`capped_truth`]).
+#[test]
+fn a_foot_round_is_capped_by_the_part_of_the_roof_its_rail_crosses() {
+    let truth = capped_truth(1.0, 4.0, R + 0.5, 1.0) - union_truth(1.0, 4.0, R + 0.5);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (body, out) = roofed(&[[4.0, 10.7], [3.0, 10.5], [-4.0, 10.5]], proofs).unwrap();
+        let added = vol(&out) - vol(&body);
+        assert!(
+            (added - truth).abs() <= 1e-6,
+            "{proofs:?}: {added} vs {truth}"
+        );
+    }
+}
+
+/// What the ridged roof `z = 10.7 - |y| / 10` takes off the 2 x 8 box's foot rounds of 1, which
+/// reach over it on the long sides only: at the distance x from the middle the round's top is
+/// the circle `y^2 + z^2 = lower(x)^2` ([`side`]), over the roof between the roots of
+/// `1.01 y^2 - 2.14 y + 10.7^2 - lower(x)^2`.
+fn over_the_ridge() -> f64 {
+    let (lower, xs) = side(1.0, 1.0);
+    let x = |t: f64| 2.0 - fmath::cos(t);
+    let c2 = |t: f64| lower(x(t)) * lower(x(t));
+    let disc = |t: f64| 2.14 * 2.14 - 4.04 * (10.7 * 10.7 - c2(t));
+    let area = |t: f64| {
+        let root = disc(t).max(0.0).sqrt();
+        let (lo, hi) = (((2.14 - root) / 2.02).max(0.0), (2.14 + root) / 2.02);
+        let under = 10.7 * (hi - lo) - 0.05 * (hi * hi - lo * lo);
+        let over = arc_area(c2(t), hi) - arc_area(c2(t), lo) - under;
+        if disc(t) > 0.0 {
+            over * fmath::sin(t)
+        } else {
+            0.0
+        }
+    };
+    let cuts = smooth(&[&disc, &|t| c2(t) - 10.7 * 10.7], fmath::acos(2.0 - xs));
+    4.0 * cuts
+        .windows(2)
+        .map(|w| integral(&area, w[0], w[1], 1e-11))
+        .sum::<f64>()
+}
+
+/// A ridged roof, 10.3 at |y| = 4 up to 10.7 at y = 0: the ridge stands under the rail, so each
+/// slope's rim ends inside the round. The roof turns down there, so each slope continued past
+/// the ridge lies over the other: the round is kept under both.
+#[test]
+fn a_foot_round_over_a_ridged_roof_is_capped_by_both_slopes() {
+    let truth = capped_truth(1.0, 4.0, TOP, 1.0) - union_truth(1.0, 4.0, TOP) - over_the_ridge();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (body, out) = roofed(&[[4.0, 10.3], [0.0, 10.7], [-4.0, 10.3]], proofs).unwrap();
+        let added = vol(&out) - vol(&body);
+        assert!(
+            (added - truth).abs() <= 1e-6,
+            "{proofs:?}: {added} vs {truth}"
+        );
+    }
+}
+
+/// A valley, 10.7 at |y| = 4 down to 10.5 at y = 0: each slope continued past the valley runs
+/// under the other, where the box's side goes on, so the two walls do not say what ends the
+/// round. It is refused, not cut by both and not built as if its rail stayed on the side.
+#[test]
+fn a_foot_round_over_a_valley_roof_is_refused() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let made = roofed(&[[4.0, 10.7], [0.0, 10.5], [-4.0, 10.7]], proofs)
+            .map(|(body, out)| vol(&out) - vol(&body));
+        assert!(made.is_err(), "{proofs:?}: added {made:?}");
+    }
+}
+
+/// The 2 x 8 box flared at 45 degrees along y (its foot's corners at |y| = 4 as before) under a
+/// roof at 10.5, and the same with the roof stepped down to 9.7 beyond y = 4.4. The long sides'
+/// rails run on past the arcs' ends, up to the leaning edges ((4.65, 9.76) on the side), where the
+/// round turns: over the step's rim, all of which lies past the end ray (y / z = 0.439). So the
+/// step's round is the flat roof's less what of it stands over the step, or refused.
+fn flared_step(proofs: Proofs) -> (Result<f64, InsertError>, Result<f64, InsertError>) {
+    let foot = (R * R - 17.0_f64).sqrt();
+    let side = |z: f64| 4.0 + z - foot;
+    let end = side(10.5);
+    let flat = roofed_from(3.0, &[[end, 10.5], [-end, 10.5]], proofs);
+    let step = [[side(9.7), 9.7], [4.4, 9.7], [4.4, 10.5], [-end, 10.5]];
+    let stepped = roofed_from(3.0, &step, proofs).map(|(body, out)| vol(&out) - vol(&body));
+    let truth = flat.map(|(body, out)| {
+        // over the step: |x| < 4, 4.4 < y < 9, 9.7 < z < 13
+        let over = |b: &Brep| {
+            with_cx(proofs, |cx| {
+                let f = Frame::new(Point3::new(-4.0, 4.4, 9.7), Vec3::Z, Vec3::X).unwrap();
+                let tool = block(&f, [mm(8.0), mm(4.6), mm(3.3)], cx).unwrap().body;
+                vol(&boolean(b, &tool, BooleanOp::Intersect, cx).unwrap().body)
+            })
+        };
+        (vol(&out) - vol(&body)) - (over(&out) - over(&body))
+    });
+    (stepped, truth)
+}
+
+#[test]
+fn a_mitred_round_past_a_flared_box_s_end_ray_is_not_built_over_a_step() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let (stepped, truth) = flared_step(proofs);
+        if let Ok(v) = stepped {
+            let truth = truth.unwrap();
+            assert!((v - truth).abs() <= 1e-6, "{proofs:?}: {v} vs {truth}");
         }
     }
 }

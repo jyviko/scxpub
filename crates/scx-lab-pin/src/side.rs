@@ -417,6 +417,11 @@ fn selected(
                 .map_err(|name| lab_refusal(i, name));
         }
         Edges::LoftSeams { of } => loft_seams(case, m, record, order, of),
+        Edges::Swept { of, part, at } => {
+            return swept_edges(case, m, record, order, of, (part, at))
+                .map_err(|e| pin_error(i, &e))?
+                .map_err(|name| lab_refusal(i, name));
+        }
         Edges::Side {
             ref of,
             point,
@@ -480,6 +485,59 @@ fn bent(
         }
     }
     Ok(Ok(out))
+}
+
+/// The record edges of `body` bounding only faces descended from one sweep of `of`'s
+/// primitives that the [`Edges::Swept`] selection `(part, at)` takes, read on the
+/// body opened in scx ([`scx_lab::swept::takes`], as on scx); `Err` (the lab's refusal) where
+/// the body does not open or an edge is not read.
+fn swept_edges(
+    case: &Case,
+    body: &Body,
+    record: &Record,
+    order: &Order,
+    of: usize,
+    (part, at): (scx_lab::swept::Part, scx_lab::swept::Where),
+) -> ops::Result<Result<Vec<usize>, &'static str>> {
+    let carried = body.carried::<Origins>(order)?;
+    let mut faces_of: Vec<Vec<usize>> = vec![Vec::new(); record.edges.len()];
+    for (f, face) in record.faces.iter().enumerate() {
+        for l in &face.loops {
+            if let Loop::Edges { edges } = l {
+                for e in edges {
+                    if let Some(list) = faces_of.get_mut(e.edge as usize) {
+                        list.push(f);
+                    }
+                }
+            }
+        }
+    }
+    let Ok(opened) = open(record.clone()) else {
+        return Ok(Err("lab_swept_unread"));
+    };
+    let mut out = BTreeSet::new();
+    for n in case.primitives(of) {
+        let Some(Node::Swept(s)) = case.nodes.get(n) else {
+            continue;
+        };
+        let set = case.picked(Pick::Shape(n));
+        for (e, faces) in faces_of.iter().enumerate() {
+            if faces.is_empty() || !faces.iter().all(|&f| picked_face(&carried, f, &set)) {
+                continue;
+            }
+            let Some(&id) = opened.index.edges.get(e) else {
+                return Ok(Err("lab_swept_unread"));
+            };
+            match scx_lab::swept::takes(s, &opened.body, id, part, at) {
+                Ok(true) => {
+                    out.insert(e);
+                }
+                Ok(false) => {}
+                Err(name) => return Ok(Err(name)),
+            }
+        }
+    }
+    Ok(Ok(out.into_iter().collect()))
 }
 
 /// The identity placement: a primitive built in world coordinates.
@@ -729,6 +787,7 @@ fn build(
         Some(Node::Tapered(t)) => primitive(i, &t.at, Names::None, || crate::taper::make(t)),
         // built in world coordinates: placed by the identity
         Some(Node::Loft(l)) => primitive(i, &IDENTITY, Names::None, || crate::loft::make(l)),
+        Some(Node::Swept(s)) => primitive(i, &IDENTITY, Names::None, || crate::swept::make(s)),
         Some(Node::Boolean {
             op: Op::Imprint,
             a,
@@ -783,7 +842,9 @@ fn build(
             let pairs = blended_pairs(&m, &record, &order, &edges).map_err(|e| pin_error(i, &e))?;
             if let Some(law) = law {
                 // SolidCraft's variable fillet on the pin (PF6354): one edge from its end
-                // nearest the start, or one law along a tangent chain from its end nearest it
+                // nearest the start, or one law along a tangent chain from its end nearest it.
+                // The pin has no call for one law round sharp corners (`along`): its chain call
+                // is asked, and answers for itself.
                 let s = law.spline();
                 match edges.as_slice() {
                     [e] => ops::fillet_variable_ordered(

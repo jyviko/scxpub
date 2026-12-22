@@ -1283,7 +1283,10 @@ impl<'a> Assembler<'a> {
             &past,
         )) {
             Ok((first, then)) => Ok(match then {
-                Some(b) => Some(b.upper().max(first.lower())),
+                // Both brackets hold the gap, and one searched afresh need not lie in the
+                // other: the closer of their upper ends, the proof's
+                // ([`OnSurface::prove_then`]).
+                Some(b) => Some(b.upper().min(first.upper()).max(first.lower())),
                 // Decided within `to`: within the zone none, else the bound reached (under
                 // Document `to` is the zone, so this is always none).
                 None => (first.upper() > zone).then_some(first.upper()),
@@ -3423,6 +3426,62 @@ mod gap_tests {
         })
         .unwrap();
         assert_eq!(got, Some(0.005_433));
+    }
+
+    /// What a gap decided within a source's reach by `first` records, `then` the search's answer
+    /// where it is carried on; and whether it was.
+    fn carried(
+        first: (f64, f64),
+        then: core::result::Result<(f64, f64), Short>,
+    ) -> (Result<Option<f64>>, bool) {
+        let reach = Reach {
+            zone: ZONE,
+            to: 0.0508,
+        };
+        let mut asked = false;
+        let got = Assembler::gap(reach, 7, GapKind::EdgeToFace, |(_, _, carry_on)| {
+            let first = Bracket::new(first.0, first.1).unwrap();
+            asked = carry_on(first);
+            if !asked {
+                return Ok((first, None));
+            }
+            match then {
+                Ok((lower, upper)) => Ok((first, Bracket::new(lower, upper))),
+                Err(why) => Err(GapError::Undecided {
+                    reached: first,
+                    why,
+                }),
+            }
+        });
+        (got, asked)
+    }
+
+    /// A bound exactly at the accuracy the kernel keeps is kept, and searched no further; one
+    /// past it that the search cannot better is recorded as it was, and a wider one from a
+    /// search started afresh does not replace it.
+    #[test]
+    fn a_bound_the_search_cannot_better_is_kept() {
+        let kept = MAX_ACCURACY_RATIO * ZONE;
+        let (got, asked) = carried((0.0, kept), Err(Short::Stopped));
+        assert_eq!((got.unwrap(), asked), (Some(kept), false));
+        for then in [(0.03, 0.046), (0.03, 0.05)] {
+            let (got, asked) = carried((0.02, 0.046), Ok(then));
+            assert_eq!((got.unwrap(), asked), (Some(0.046), true), "{then:?}");
+        }
+        let (got, _) = carried((0.02, 0.046), Err(Short::Precision));
+        assert_eq!(got.unwrap(), Some(0.046));
+    }
+
+    /// A search carried on past a loose bound that the budget or the stop ends is the build's
+    /// refusal, not the loose bound.
+    #[test]
+    fn a_carried_search_the_budget_ends_is_undecided() {
+        let spent = Budget::new(0).charge(1).unwrap_err();
+        for why in [Short::Exhausted(spent), Short::Stopped] {
+            let (got, asked) = carried((0.02, 0.046), Err(why));
+            assert!(asked);
+            assert!(matches!(got, Err(BuildError::Undecided { entity: 7, .. })));
+        }
     }
 
     /// The stop (as the budget) still ends the build: the gap is the build's refusal.

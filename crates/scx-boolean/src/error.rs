@@ -349,11 +349,10 @@ pub enum BooleanUnsupported {
         face: FaceId,
     },
     /// PF6219: a sphere's pole between two faces of the other operand, on its either side,
-    /// more than the reach apart but nearer to one of them than the reach (a ball less a
-    /// strip narrower than twice the reach across its pole): a rim crossing the sphere's seam
-    /// within the resolution of the pole and the other rim come within the reach of each
-    /// other there, which no placement of the two sides keeps apart. The pole's operand and
-    /// the pole.
+    /// more than the reach apart but nearer to one of them than half the resolution, or not
+    /// proved farther (a wall square to no axis): the rim on that face passes the pole nearer
+    /// than pcurves are written to, so it has none of its own beside it. The pole's operand
+    /// and the pole.
     PoleBetweenFaces {
         /// The operand.
         operand: Operand,
@@ -1199,7 +1198,7 @@ impl fmt::Display for BooleanError {
             ),
             Self::Unsupported(BooleanUnsupported::PoleBetweenFaces { operand, vertex }) => write!(
                 f,
-                "{operand}: {vertex}: a pole between two faces of the other operand nearer one than the reach is not built yet"
+                "{operand}: {vertex}: a pole between two faces of the other operand, not clear of both, is not built yet"
             ),
             Self::Unsupported(BooleanUnsupported::PoleEdgeAlong { operand, edge }) => write!(
                 f,

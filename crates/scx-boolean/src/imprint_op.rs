@@ -86,6 +86,18 @@ fn imprinted(
     dangling: Dangling,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
+    cx.own_budget(|budget, cx| imprinted_on(target, tool, what, dangling, budget, cx))
+}
+
+/// [`imprinted`] on `budget`.
+fn imprinted_on(
+    target: &Brep,
+    tool: &Brep,
+    what: Imprint,
+    dangling: Dangling,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
     let res = cx.doc.resolution();
     for (side, body) in Side::BOTH.into_iter().zip([target, tool]) {
         if body.resolution() != res {
@@ -94,10 +106,9 @@ fn imprinted(
             }));
         }
     }
-    let mut budget = cx.budget();
     let ops = Operands { a: target, b: tool };
-    let mut found = interfere(ops, &mut budget, cx.stop)?;
-    let mut ff = face_face(ops, &mut found, &mut budget, cx.stop)?;
+    let mut found = interfere(ops, budget, cx.stop)?;
+    let mut ff = face_face(ops, &mut found, budget, cx.stop)?;
     if what == Imprint::Edges {
         // The tool's edges inside the target's faces are the outlines of tool faces lying
         // on them; an edge along a target edge cuts no face and stays.
@@ -111,10 +122,10 @@ fn imprinted(
         *cx.doc,
         cx.settings.proofs,
         dangling,
-        &mut budget,
+        budget,
         cx.stop,
     )?;
-    finish_target(m, cx, &budget)
+    finish_target(m, cx, budget)
 }
 
 /// Leaves the target's part of the stage-5 draft: the tool's faces go, then what only they

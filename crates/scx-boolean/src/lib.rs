@@ -53,6 +53,7 @@ mod cells;
 mod classify;
 mod contact;
 mod coplanar_circles;
+mod crescent;
 pub mod curve_sweep;
 mod error;
 mod faceface;

@@ -53,6 +53,7 @@ mod lens;
 mod local;
 mod loops;
 mod march;
+pub(crate) use march::node_direction;
 mod net;
 mod patch;
 mod pieces;
@@ -1598,6 +1599,22 @@ fn settled(
         }
         plan.seeds.iter().for_each(&mut add);
     }
+    // The pin's order again: its start points on the faces' own sides
+    // (`find_boundary_start_points_under`) are traced before any pair is searched from its
+    // middles, so a short curve that crosses a side is found though no middle's solve lands on
+    // it (row PF6453: two ring rounds whose windows end at their crossing node answered no
+    // curve at all). Beside the curves found (`known`) the caller has traced the sides.
+    // perf: up to eight local solves a pair on the extents' sides, only where the survey
+    // refused and the sampled search answers (PF6453).
+    if search && rule.samples() && known.is_none() {
+        for pair in &aside {
+            budget.charge(1)?;
+            stop.check()?;
+            if !interior::passed_rims(pair, rims, tol, budget, stop)? {
+                survey.rim_starts(pair).iter().for_each(&mut add);
+            }
+        }
+    }
     nodes.extend(sampled_nodes.iter());
     let searched = !aside.is_empty() || !sampled_nodes.is_empty();
     // Under the sampled seeding every plan's pair is searched from its middles after the
@@ -1746,6 +1763,20 @@ fn settled(
         if !touches.iter().any(|t| (t.point - g.point).length() <= tol) {
             touches.push(g);
         }
+    }
+    // A start is a meeting of the two surfaces: where the sampled search landed on one and the
+    // march came back with no curve, node or touch, the answer has lost it, and is no answer
+    // without curves (row PF6719).
+    if search
+        && m.branches.is_empty()
+        && m.nodes.is_empty()
+        && touches.is_empty()
+        && let Some(s) = seeds.first()
+    {
+        return Err(SsiError::Unresolved {
+            at: s.point,
+            size: Length::from_mm(tol),
+        });
     }
     Ok((
         Traced {

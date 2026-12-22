@@ -33,8 +33,9 @@
 //! - a size of like features (`4X Ø6`) is on a `COMPOSITE_GROUP_SHAPE_ASPECT` described as
 //!   `pattern of features`, related to one shape aspect per feature (RP 4.1 §6.4.1);
 //! - a distance from a hole's centre ends on a `CENTRE_OF_SYMMETRY` derived from its cylinder
-//!   face, not product definitional, with no geometry of its own (the relationship says what
-//!   it is);
+//!   face, not product definitional, and identified with the cylinder's axis, an
+//!   `AXIS1_PLACEMENT` in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` related to the face's
+//!   representation (RP 4.1 §5.1.4). It reads back as the centre of that face;
 //! - a size whose feature is a datum feature is one `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE`
 //!   whose `applies_to` is itself (WR1).
 

@@ -292,6 +292,7 @@ dependencies = [
  "scx-cadir-model",
  "scx-check",
  "scx-curve",
+ "scx-local",
  "scx-make",
  "scx-mass",
  "scx-num",
@@ -401,6 +402,7 @@ version = "0.1.0"
 dependencies = [
  "scx-num",
  "scx-planar",
+ "scx-profile",
 ]
 
 [[package]]

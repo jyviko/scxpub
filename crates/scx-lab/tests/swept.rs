@@ -1,0 +1,458 @@
+// Written for solidcorex. Apache-2.0.
+//! The lab's sweeps (PF6366, `scx_lab::swept`) on the case `twisted_star_sweeps` (Brett's user
+//! case 19): the star section's area in closed form; the straight and arc sweeps against
+//! `V = A L (1 + s + s^2)/3` and Pappus; `sweep_edges` and its filters picking the design's 16
+//! edges along the path (4 tips, 8 roots, 4 hole corners) and 16 on each cap; and the rounds on
+//! the edges along a twisted straight path against the screw-invariant slice derivation below.
+
+#![allow(clippy::disallowed_methods)] // the closed forms are the test's own reference
+
+use scx_lab::case::{Node, Value};
+use scx_lab::run::{Mode, ModeReport, blend_targets, run};
+use scx_lab::{Point, load};
+
+const CASE: &str = include_str!("../cases/twisted_star_sweeps.rhai");
+const PI: f64 = core::f64::consts::PI;
+
+fn at(pairs: &[(&str, Value)]) -> Point {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), v.clone()))
+        .collect()
+}
+
+fn num(x: f64) -> Value {
+    Value::Num(x)
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.to_string())
+}
+
+/// `CASE` at `point` under Sample: the shown body's report.
+fn sample(point: &Point) -> ModeReport {
+    let case = load(CASE, point).unwrap_or_default();
+    let r = run(&case, &[Mode::Sample]);
+    r.modes.into_iter().next().unwrap_or_else(|| unreachable!())
+}
+
+fn volume(m: &ModeReport) -> f64 {
+    m.volume.map_or(f64::NAN, |(v, _)| v)
+}
+
+/// The design's star (t 10, w 2, rc 6): the lens arcs' radius `R` and centre offset `c`, the
+/// root `(yi, -xi)` and the hole corner `(sg, sg)`.
+struct Star {
+    t: f64,
+    rc: f64,
+    big: f64,
+    c: f64,
+    xi: f64,
+    yi: f64,
+    sg: f64,
+}
+
+fn star(t: f64, w: f64, rc: f64) -> Star {
+    let big = (t * t + w * w) / (2.0 * w);
+    let c = big - w;
+    let xi = (c * c + rc * rc - big * big) / (2.0 * c);
+    Star {
+        t,
+        rc,
+        big,
+        c,
+        xi,
+        yi: (rc * rc - xi * xi).sqrt(),
+        sg: (-c + (2.0 * big * big - c * c).sqrt()) / 2.0,
+    }
+}
+
+/// The area of the minor segment of a circle of radius `r` over a chord `chord`.
+fn segment(r: f64, chord: f64) -> f64 {
+    let th = 2.0 * (chord / (2.0 * r)).asin();
+    r * r * (th - th.sin()) / 2.0
+}
+
+/// The section's area: the disc, four spikes beyond it (the triangle tip / root / root with the
+/// two lens segments added and the disc's segment taken off), less the middle hole (a square of
+/// side 2 sg with four lens segments).
+fn section_area(s: &Star) -> f64 {
+    let (tip, up, lo) = ([s.t, 0.0], [s.yi, -s.xi], [s.yi, s.xi]);
+    let tri =
+        ((up[0] - tip[0]) * (lo[1] - tip[1]) - (lo[0] - tip[0]) * (up[1] - tip[1])).abs() / 2.0;
+    let side = (up[0] - tip[0]).hypot(up[1] - tip[1]);
+    let spike = tri + 2.0 * segment(s.big, side) - segment(s.rc, 2.0 * s.xi.abs());
+    let middle = (2.0 * s.sg).powi(2) + 4.0 * segment(s.big, 2.0 * s.sg);
+    PI * s.rc * s.rc + 4.0 * spike - middle
+}
+
+#[test]
+fn the_star_section_area_is_the_closed_form() {
+    let s = star(10.0, 2.0, 6.0);
+    let a = section_area(&s);
+    // the root lies on both the disc and the lens arc about (0, -c); the hole corner on two
+    // lens arcs; the tip on both lens arcs
+    assert!((s.yi.hypot(s.xi) - 6.0).abs() < 1e-12);
+    assert!((s.yi.hypot(-s.xi + s.c) - s.big).abs() < 1e-12);
+    assert!((s.sg.hypot(s.sg + s.c) - s.big).abs() < 1e-12);
+    assert!((10f64.hypot(s.c) - s.big).abs() < 1e-12);
+    assert!((a - 120.677_966_735).abs() < 1e-8, "{a}");
+}
+
+#[test]
+fn a_straight_sweep_is_a_l_at_any_twist_and_scaled_by_the_frustum_law() {
+    let a = section_area(&star(10.0, 2.0, 6.0));
+    for (twist, scale) in [(0.0, 2.0), (90.0, 1.0)] {
+        let m = sample(&at(&[
+            ("edges", text("none")),
+            ("twist", num(twist)),
+            ("scale", num(scale)),
+        ]));
+        let want = a * 10.0 * (1.0 + scale + scale * scale) / 3.0;
+        let v = volume(&m);
+        assert!(
+            (v - want).abs() <= 1e-6 * want,
+            "twist {twist} scale {scale}: {v} against {want} ({:?})",
+            m.not_made
+        );
+        assert_eq!(
+            m.counts.map(|c| c[0]),
+            Some(18),
+            "twist {twist} scale {scale}"
+        );
+        assert!(m.unmet.is_empty(), "{:?}", m.unmet);
+    }
+}
+
+#[test]
+fn an_arc_sweep_is_pappus() {
+    let a = section_area(&star(10.0, 2.0, 6.0));
+    for (rp, twist) in [(30.0, 0.0), (15.0, 90.0)] {
+        let m = sample(&at(&[
+            ("edges", text("none")),
+            ("path", text("arc")),
+            ("rp", num(rp)),
+            ("twist", num(twist)),
+        ]));
+        let want = a * rp * PI / 2.0;
+        let v = volume(&m);
+        assert!(
+            (v - want).abs() <= 1e-6 * want,
+            "rp {rp} twist {twist}: {v} against {want} ({:?})",
+            m.not_made
+        );
+    }
+}
+
+/// Past the bend's axis (rp 9 under tips at 10) the untwisted sweep is the swept set, the tip's
+/// far part on the axis's other side, not the plain Pappus figure (docs/12
+/// `controlled-sweep-past-arc-axis`); twisted, the walls cross and scx refuses.
+#[test]
+fn a_section_past_the_arcs_axis_is_the_swept_set_or_refused() {
+    let s = star(10.0, 2.0, 6.0);
+    let n = 2000;
+    let h = 1.0 / f64::from(n);
+    // the first moment of the tip past the axis, by Simpson
+    let f = |i: i32| {
+        let x = 9.0 + h * f64::from(i);
+        (x - 9.0) * 2.0 * ((s.big * s.big - x * x).sqrt() - s.c)
+    };
+    let m = h / 3.0
+        * (0..=n)
+            .map(|i| {
+                f(i) * if i == 0 || i == n {
+                    1.0
+                } else if i % 2 == 1 {
+                    4.0
+                } else {
+                    2.0
+                }
+            })
+            .sum::<f64>();
+    let want = section_area(&s) * 9.0 * PI / 2.0 + PI * m;
+    let arc = |twist: f64| {
+        sample(&at(&[
+            ("edges", text("none")),
+            ("path", text("arc")),
+            ("rp", num(9.0)),
+            ("twist", num(twist)),
+        ]))
+    };
+    let flat = arc(0.0);
+    let v = volume(&flat);
+    assert!((v - want).abs() <= 1e-6, "{v} against {want}");
+    assert!(flat.unmet.is_empty(), "{:?}", flat.unmet);
+    let twisted = arc(90.0);
+    let name = twisted.not_made.map(|e| e.name);
+    assert_eq!(name.as_deref(), Some("tight_arc"));
+}
+
+/// The node the case shows when it rounds: its last.
+fn blend_node(point: &Point) -> (scx_lab::Case, usize) {
+    let case = load(CASE, point).unwrap_or_default();
+    let n = case.nodes.len() - 1;
+    assert!(matches!(case.nodes.get(n), Some(Node::Blend { .. })));
+    (case, n)
+}
+
+#[test]
+fn sweep_edges_pick_the_tips_roots_hole_corners_and_caps() {
+    for (edges, count) in [
+        ("tips", 4),
+        ("roots", 8),
+        ("holes", 4),
+        ("along", 16),
+        ("cap1", 16),
+        ("caps", 32),
+        ("root_vertex", 3),
+        ("hole_vertex", 3),
+        ("all", 48),
+    ] {
+        let (case, n) = blend_node(&at(&[("edges", text(edges)), ("twist", num(90.0))]));
+        let (body, picked) =
+            blend_targets(&case, n, Mode::Sample).unwrap_or_else(|e| panic!("{edges}: {e:?}"));
+        assert_eq!(picked.len(), count, "{edges}");
+        for e in picked {
+            let mid = scx_bodyq::edge_middle(&body, e).unwrap_or_else(|| unreachable!());
+            let r = mid.x.hypot(mid.y);
+            let z = mid.z;
+            match edges {
+                // a tip at r 10, a root at rc 6, a hole corner at r 2.727 (all at mid-height)
+                "tips" => assert!((r - 10.0).abs() < 1e-6 && (z - 5.0).abs() < 1e-6, "{mid:?}"),
+                "roots" => assert!((r - 6.0).abs() < 1e-6, "{mid:?}"),
+                "holes" => assert!(
+                    (r - 2.0 * star(10.0, 2.0, 6.0).sg.abs() / 2f64.sqrt()).abs() < 1e-6,
+                    "{mid:?}"
+                ),
+                "cap1" => assert!((z - 10.0).abs() < 1e-6, "{mid:?}"),
+                _ => {}
+            }
+        }
+    }
+}
+
+// ---- the rounds along a straight twisted path (screw-invariant slices) ----
+//
+// The swept body is screw-invariant: its slice at height z is the section turned k z (k the
+// twist per mm). A round of radius r on an edge along the path is too: its spine (the ball
+// centre at distance r from both faces) is a helix, and its ball at height zeta cuts the slice
+// z = 0 in the disc of radius sqrt(r^2 - zeta^2) about the spine point turned k zeta. The round's
+// slice is the envelope of those discs: at zeta the point m + rho (cos a sgn k T + s sin a N) of
+// the disc (m the turned spine point, T, N its tangential and radial units, cos a = zeta /
+// (rho k |m|)). The area the round takes (a convex edge) or adds (concave) in the slice is that
+// bounded by the two faces' arcs from the corner to the contacts and the envelope between them;
+// every slice the same, so V = L (A - 4 dA_tip + 8 dA_root + 4 dA_hole) while the rounds run out
+// through the caps and do not meet.
+
+type P2 = [f64; 2];
+
+fn rot(p: P2, a: f64) -> P2 {
+    let (s, c) = a.sin_cos();
+    [p[0] * c - p[1] * s, p[0] * s + p[1] * c]
+}
+
+/// A circle: centre and radius.
+type Circ = (P2, f64);
+
+fn cdist(p: P2, (c, r): Circ) -> f64 {
+    ((p[0] - c[0]).hypot(p[1] - c[1]) - r).abs()
+}
+
+fn golden(f: impl Fn(f64) -> f64, mut lo: f64, mut hi: f64, it: usize) -> (f64, f64) {
+    let g = (5f64.sqrt() - 1.0) / 2.0;
+    for _ in 0..it {
+        let (a, b) = (hi - g * (hi - lo), lo + g * (hi - lo));
+        if f(a) <= f(b) {
+            hi = b;
+        } else {
+            lo = a;
+        }
+    }
+    let x = 0.5 * (lo + hi);
+    (x, f(x))
+}
+
+/// The distance from `(p, 0)` to the helicoid the circle sweeps under twist rate `k`.
+fn surf_dist(p: P2, circ: Circ, k: f64, r: f64) -> f64 {
+    if k == 0.0 {
+        return cdist(p, circ);
+    }
+    let f = |z: f64| cdist(rot(p, -k * z), circ).powi(2) + z * z;
+    let h = 3.0 * r / 300.0;
+    let z0 = (0..=300)
+        .map(|i| -1.5 * r + h * f64::from(i))
+        .min_by(|a, b| f(*a).total_cmp(&f(*b)))
+        .unwrap_or(0.0);
+    golden(f, z0 - h, z0 + h, 100).1.sqrt()
+}
+
+/// The spine point at z = 0: at distance r from both helicoids, by Newton from `guess`.
+fn spine(c1: Circ, c2: Circ, k: f64, r: f64, guess: P2) -> P2 {
+    let mut p = guess;
+    let g = |q: P2| [surf_dist(q, c1, k, r) - r, surf_dist(q, c2, k, r) - r];
+    for _ in 0..60 {
+        let f = g(p);
+        if f[0].abs().max(f[1].abs()) < 1e-14 {
+            break;
+        }
+        let h = 1e-7;
+        let fx = g([p[0] + h, p[1]]);
+        let fy = g([p[0], p[1] + h]);
+        let (a, b) = ((fx[0] - f[0]) / h, (fy[0] - f[0]) / h);
+        let (c, d) = ((fx[1] - f[1]) / h, (fy[1] - f[1]) / h);
+        let det = a * d - b * c;
+        p = [
+            p[0] - (d * f[0] - b * f[1]) / det,
+            p[1] - (-c * f[0] + a * f[1]) / det,
+        ];
+    }
+    p
+}
+
+/// The meeting of two circles nearest `near`.
+fn meet(((x1, y1), r1): ((f64, f64), f64), ((x2, y2), r2): ((f64, f64), f64), near: P2) -> P2 {
+    let d = (x2 - x1).hypot(y2 - y1);
+    let a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
+    let h = (r1 * r1 - a * a).max(0.0).sqrt();
+    let (xm, ym) = (x1 + a * (x2 - x1) / d, y1 + a * (y2 - y1) / d);
+    let p = [xm + h * (y2 - y1) / d, ym - h * (x2 - x1) / d];
+    let q = [xm - h * (y2 - y1) / d, ym + h * (x2 - x1) / d];
+    let dist = |u: P2| (u[0] - near[0]).hypot(u[1] - near[1]);
+    if dist(p) <= dist(q) { p } else { q }
+}
+
+fn foot(p: P2, ([cx, cy], r): Circ) -> P2 {
+    let d = (p[0] - cx).hypot(p[1] - cy);
+    [cx + r * (p[0] - cx) / d, cy + r * (p[1] - cy) / d]
+}
+
+/// Points along the circle from `a` to `b` the short way.
+fn arc(([cx, cy], r): Circ, a: P2, b: P2, n: usize) -> Vec<P2> {
+    let ta = (a[1] - cy).atan2(a[0] - cx);
+    let tb = (b[1] - cy).atan2(b[0] - cx);
+    let d = (tb - ta + PI).rem_euclid(2.0 * PI) - PI;
+    (0..=n)
+        .map(|i| {
+            #[allow(clippy::cast_precision_loss)]
+            let t = ta + d * i as f64 / n as f64;
+            [cx + r * t.cos(), cy + r * t.sin()]
+        })
+        .collect()
+}
+
+/// The slice area the round of radius `r` takes or adds at the corner `q` of the faces on
+/// circles `c1`, `c2` (each offset by `side * r` towards the spine), twist rate `k`.
+fn corner_area(c1: Circ, c2: Circ, q: P2, side: [f64; 2], k: f64, r: f64) -> f64 {
+    let o = |(c, rr): Circ, s: f64| ((c[0], c[1]), rr + s * r);
+    let p0 = spine(c1, c2, k, r, meet(o(c1, side[0]), o(c2, side[1]), q));
+    let s = if (q[0] - p0[0]) * p0[0] + (q[1] - p0[1]) * p0[1] > 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let n = 20_000;
+    let env: Vec<P2> = if k == 0.0 {
+        let (f1, f2) = (foot(p0, c1), foot(p0, c2));
+        arc((p0, r), f1, f2, n)
+    } else {
+        let m0 = p0[0].hypot(p0[1]);
+        let point = |z: f64| -> P2 {
+            let m = rot(p0, k * z);
+            let mm = m[0].hypot(m[1]);
+            let (nr, tt) = ([m[0] / mm, m[1] / mm], [-m[1] / mm, m[0] / mm]);
+            let rho = (r * r - z * z).max(0.0).sqrt();
+            let ca = (z / (rho * k.abs() * mm)).clamp(-1.0, 1.0);
+            let sa = (1.0 - ca * ca).sqrt();
+            let sg = k.signum();
+            [
+                m[0] + rho * (ca * sg * tt[0] + s * sa * nr[0]),
+                m[1] + rho * (ca * sg * tt[1] + s * sa * nr[1]),
+            ]
+        };
+        let zl = r * k.abs() * m0 / (1.0 + (k * m0).powi(2)).sqrt() * (1.0 - 1e-12);
+        let contact = |c: Circ| {
+            let a = golden(|z| cdist(point(z), c), -zl, 0.0, 200);
+            let b = golden(|z| cdist(point(z), c), 0.0, zl, 200);
+            if a.1 <= b.1 { a } else { b }
+        };
+        let (z1, z2) = (contact(c1), contact(c2));
+        assert!(z1.1 < 1e-9 && z2.1 < 1e-9, "{z1:?} {z2:?}");
+        (0..=n)
+            .map(|i| {
+                #[allow(clippy::cast_precision_loss)]
+                let z = z1.0 + (z2.0 - z1.0) * i as f64 / n as f64;
+                point(z)
+            })
+            .collect()
+    };
+    let (f1, f2) = (
+        foot(*env.first().unwrap_or(&p0), c1),
+        foot(*env.last().unwrap_or(&p0), c2),
+    );
+    let mut poly = env;
+    poly.extend(arc(c2, f2, q, 4000).into_iter().skip(1));
+    poly.extend(arc(c1, q, f1, 4000).into_iter().skip(1));
+    let mut area = 0.0;
+    for (a, b) in poly.iter().zip(poly.iter().cycle().skip(1)) {
+        area += a[0] * b[1] - b[0] * a[1];
+    }
+    area.abs() / 2.0
+}
+
+/// The volume of the design's body (L 10) with the edges along the path rounded at `r` under
+/// `twist` degrees: `[tips, roots, holes, all 16]` alone.
+fn along_volumes(twist: f64, r: f64) -> [f64; 4] {
+    let s = star(10.0, 2.0, 6.0);
+    let a = section_area(&s);
+    let k = twist.to_radians() / 10.0;
+    let lens_lo = ([0.0, -s.c], s.big);
+    let tip = corner_area(lens_lo, ([0.0, s.c], s.big), [s.t, 0.0], [-1.0, -1.0], k, r);
+    let root = corner_area(lens_lo, ([0.0, 0.0], s.rc), [s.yi, -s.xi], [1.0, 1.0], k, r);
+    let hole = corner_area(
+        lens_lo,
+        ([-s.c, 0.0], s.big),
+        [s.sg, s.sg],
+        [-1.0, -1.0],
+        k,
+        r,
+    );
+    [
+        10.0 * (a - 4.0 * tip),
+        10.0 * (a + 8.0 * root),
+        10.0 * (a + 4.0 * hole),
+        10.0 * (a - 4.0 * tip + 8.0 * root + 4.0 * hole),
+    ]
+}
+
+#[test]
+fn the_screw_derivation_is_the_plain_fillet_untwisted_and_gives_the_points_truths() {
+    // untwisted, the tip's slice loss is the 2D fillet's between two arcs; twisted, the
+    // figures the points file's truths quote
+    let v0 = along_volumes(0.0, 0.2);
+    assert!((v0[3] - 1_205.150_093).abs() < 2e-6, "{v0:?}");
+    let v90 = along_volumes(90.0, 0.2);
+    assert!((v90[0] - 1_198.094_726).abs() < 2e-6, "{v90:?}");
+    assert!((v90[1] - 1_207.178_085).abs() < 2e-6, "{v90:?}");
+    assert!((v90[2] - 1_207.091_343).abs() < 2e-6, "{v90:?}");
+    assert!((v90[3] - 1_198.804_820).abs() < 2e-6, "{v90:?}");
+    let v360 = along_volumes(360.0, 0.2);
+    assert!((v360[3] - 1_117.540_970).abs() < 2e-6, "{v360:?}");
+}
+
+#[test]
+fn rounds_along_a_twisted_path_meet_the_screw_derivation() {
+    for (edges, i) in [("tips", 0), ("along", 3)] {
+        let want = along_volumes(90.0, 0.2)[i];
+        let m = sample(&at(&[
+            ("edges", text(edges)),
+            ("twist", num(90.0)),
+            ("r", num(0.2)),
+        ]));
+        let v = volume(&m);
+        assert!(
+            (v - want).abs() <= 1e-4,
+            "{edges}: {v} against {want} ({:?})",
+            m.not_made
+        );
+    }
+}

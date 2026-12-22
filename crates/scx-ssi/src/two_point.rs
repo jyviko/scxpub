@@ -35,7 +35,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_RAD, EFF_ZERO_SQRT};
 
-use crate::general::PIN_SPAN_TURN;
+use crate::general::{PIN_SPAN_TURN, node_direction};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -84,6 +84,22 @@ pub trait Pair<const N: usize> {
     ///
     /// The sides'.
     fn station(&self, x: [f64; N], along: Vec3) -> Result<Option<Station<N>>, Self::Error>;
+
+    /// The station at the trace's far end `x`, reached by a span from `prev`, and whether its
+    /// tangent is the sides' own there: where it is not, the span is still to be tested.
+    /// `None` as [`station`](Pair::station)'s.
+    ///
+    /// # Errors
+    ///
+    /// The sides'.
+    #[allow(clippy::type_complexity)]
+    fn arrive(
+        &self,
+        prev: &Station<N>,
+        x: [f64; N],
+    ) -> Result<Option<(Station<N>, bool)>, Self::Error> {
+        Ok(self.station(x, prev.t)?.map(|s| (s, true)))
+    }
 
     /// The point on both sides nearest `guess` in the plane through `q` across `t` (the pin's
     /// local intersection in its trace), within `tol` of both; `None` where none is found.
@@ -228,6 +244,16 @@ fn samples<const N: usize, P: Pair<N>>(
 /// and whether the step was clipped at the far end.
 type Tried<const N: usize> = Option<(Station<N>, bool, f64, f64, bool)>;
 
+/// Whether a step has landed on the trace's far end point.
+enum Landing<const N: usize> {
+    /// It stops short of it.
+    Short,
+    /// It has passed it: the end's station.
+    On(Station<N>),
+    /// It has passed it, and the span to it does not hold.
+    Fails,
+}
+
 /// The trace from `from` (on both sides), headed toward `toward`, to its far end
 /// ([`Pair::clip`]) as the pin's two-point intersection traces it (the module docs): steps
 /// from `100 tol`, the last clipped to the far end, each point's parameter the previous one's
@@ -235,7 +261,9 @@ type Tried<const N: usize> = Option<(Station<N>, bool, f64, f64, bool)>;
 /// the merged span holds. A far end point is not clipped to: each step whose span holds is
 /// then asked whether it passed the point ([`Pair::lands`]), and ends on it if so, its span
 /// not tested again (the pin's `TraceCurve`, `surface_intersector/p4.rs`: `TestPoint` after
-/// the step's span test, the snapped point added as it is).
+/// the step's span test, the snapped point added as it is), unless the sides leave the end's
+/// tangent open ([`Pair::arrive`]): that span is tested, and the step shortened as any other
+/// where it does not hold.
 ///
 /// Each step tried (a refined point and its span's samples) charges one unit of `budget`
 /// and polls `stop`: up to 5000 points, each after up to about 70 shortenings.
@@ -289,7 +317,12 @@ pub fn trace<const N: usize, P: Pair<N>>(
         } else {
             pair.parallel(prev, x)?.unwrap_or(x)
         };
-        let Some(mut n) = pair.station(x, prev.t)? else {
+        let n = if clipped {
+            pair.arrive(prev, x)?.map(|(n, _)| n)
+        } else {
+            pair.station(x, prev.t)?
+        };
+        let Some(mut n) = n else {
             return Ok(None);
         };
         n.s = prev.s + n.p.distance(prev.p);
@@ -301,17 +334,21 @@ pub fn trace<const N: usize, P: Pair<N>>(
         budget.charge(1).map_err(TraceError::Exhausted)?;
         step_of(prev, h).map_err(TraceError::Pair)
     };
-    // the step from `prev` to `next` landed on the far end point it passed, as the end's
-    // station (its parameter the previous one's plus the chord to it)
-    let land = |prev: &Station<N>, next: &Station<N>| -> Result<_, TraceError<P::Error>> {
+    // the step from `prev` to `next` landed on the far end point it passed. The pin adds the
+    // snapped point as it is, and so is one whose tangent is the sides' own; one whose
+    // tangent the sides leave open ends the trace only where its span holds.
+    let land = |prev: &Station<N>, next: &Station<N>| -> Result<Landing<N>, TraceError<P::Error>> {
         let Some(x) = pair.lands(prev, next).map_err(TraceError::Pair)? else {
-            return Ok(None);
+            return Ok(Landing::Short);
         };
-        let Some(mut at) = pair.station(x, prev.t).map_err(TraceError::Pair)? else {
-            return Ok(None);
+        let Some((mut at, own)) = pair.arrive(prev, x).map_err(TraceError::Pair)? else {
+            return Ok(Landing::Short);
         };
         at.s = prev.s + at.p.distance(prev.p);
-        Ok(Some(at))
+        if !own && !span(pair, prev, &at, tol).map_err(TraceError::Pair)?.0 {
+            return Ok(Landing::Fails);
+        }
+        Ok(Landing::On(at))
     };
     let mut done = false;
     while !done {
@@ -334,8 +371,17 @@ pub fn trace<const N: usize, P: Pair<N>>(
         };
         // the pin's `TestPoint` on each step whose span holds: a step past the far end point
         // ends on it
-        let mut landed = if clipped { None } else { land(&prev, &next)? };
-        if landed.is_none() && !clipped && !decreased && dev < tol / 8.0 && turn < TURN / 4.0 {
+        let mut landed = if clipped {
+            Landing::Short
+        } else {
+            land(&prev, &next)?
+        };
+        if matches!(landed, Landing::Short)
+            && !clipped
+            && !decreased
+            && dev < tol / 8.0
+            && turn < TURN / 4.0
+        {
             let mut last = next.s;
             let mut good = true;
             loop {
@@ -348,8 +394,14 @@ pub fn trace<const N: usize, P: Pair<N>>(
                             break;
                         }
                         landed = land(&prev, &next)?;
-                        if landed.is_some() {
-                            break;
+                        match landed {
+                            Landing::Short => {}
+                            Landing::On(_) => break,
+                            // the step before is the longest that holds
+                            Landing::Fails => {
+                                good = false;
+                                break;
+                            }
                         }
                     }
                     _ => {
@@ -364,14 +416,24 @@ pub fn trace<const N: usize, P: Pair<N>>(
                     Some((n, true, d, _, c)) => (next, dev, clipped) = (n, d, c),
                     _ => return Err(TraceError::Miss),
                 }
-                if !clipped {
-                    landed = land(&prev, &next)?;
-                }
+                landed = if clipped {
+                    Landing::Short
+                } else {
+                    land(&prev, &next)?
+                };
             }
         }
-        if let Some(at) = landed {
-            // the landed span is not tested again (the pin adds the snapped point as it is),
-            // but what its samples read is the trace's recorded distance
+        if matches!(landed, Landing::Fails) {
+            // a landed span that does not hold is a step that does not: a shorter one is
+            // taken, and the end is landed on from nearer
+            h /= 1.5;
+            if h < 1e-13 {
+                return Err(TraceError::Miss);
+            }
+            continue;
+        }
+        if let Landing::On(at) = landed {
+            // what the landed span's samples read is the trace's recorded distance
             let (_, read) = samples(pair, &prev, &at, f64::INFINITY).map_err(TraceError::Pair)?;
             (next, dev, clipped) = (at, dev.max(read), true);
         }
@@ -458,6 +520,20 @@ fn rates(su: Vec3, sv: Vec3, t: Vec3) -> Option<[f64; 2]> {
 }
 
 impl Surfaces<'_> {
+    /// The station at `x`, where the sides have the points and [`partials`] `j`, with the
+    /// unit tangent `t`, its `s` left 0; `None` where a side has no normal.
+    fn headed(x: [f64; 4], j: [(Point3, Vec3, Vec3); 2], t: Vec3) -> Option<Station<4>> {
+        let [(pa, au, av), (pb, bu, bv)] = j;
+        let (ra, rb) = (rates(au, av, t)?, rates(bu, bv, t)?);
+        Some(Station {
+            x,
+            p: pa.midpoint(pb),
+            t,
+            rate: [ra[0], ra[1], rb[0], rb[1]],
+            s: 0.0,
+        })
+    }
+
     fn uv(x: [f64; 4]) -> [Point2; 2] {
         [Point2::new(x[0], x[1]), Point2::new(x[2], x[3])]
     }
@@ -483,46 +559,67 @@ impl Pair<4> for Surfaces<'_> {
 
     fn station(&self, x: [f64; 4], along: Vec3) -> Result<Option<Station<4>>, Self::Error> {
         let [a, b] = Self::uv(x);
-        let (Some((pa, au, av)), Some((pb, bu, bv))) =
-            (partials(self.s[0], a), partials(self.s[1], b))
-        else {
+        let (Some(ja), Some(jb)) = (partials(self.s[0], a), partials(self.s[1], b)) else {
             return Ok(None);
         };
-        let normals = au
+        let ((_, au, av), (_, bu, bv)) = (ja, jb);
+        let t = au
             .cross(av)
             .cross(bu.cross(bv))
             .normalized()
             .map(scx_num::math::UnitVec3::as_vec);
-        // at a tangent node end ([`Surfaces::node_end`]) the normals' line, where it keeps
-        // to the branch within the pin's span turn; beside the node it is rounding and turns
-        // off the branch, and the direction is the branch's own, `along` moved into the
-        // first surface's tangent plane (as `general::sampled` ends a branch at a tangent
-        // node, row PT13f)
-        let t = if self.node_end(x)
-            && normals
-                .is_none_or(|c| c.dot(along).abs() < along.length() * fmath::cos(PIN_SPAN_TURN))
-        {
-            let n = au.cross(av);
-            (along - n * (along.dot(n) / n.dot(n)))
-                .normalized()
-                .map(scx_num::math::UnitVec3::as_vec)
-        } else {
-            normals
-        };
         let Some(t) = t else {
             return Ok(None);
         };
         let t = if t.dot(along) < 0.0 { t * -1.0 } else { t };
-        let (Some(ra), Some(rb)) = (rates(au, av, t), rates(bu, bv, t)) else {
+        Ok(Self::headed(x, [ja, jb], t))
+    }
+
+    /// At a tangent node end ([`Surfaces::node_end`]) the normals' line is their rounding, or
+    /// their fits' angle, in any direction (row PF6450: up to 14 degrees off the rib on a cube
+    /// and ball's nets). The pin makes the end a tangent point and takes its curve's direction
+    /// from the two surfaces' shapes there (`compute_singularity_point`,
+    /// `adv_surface_intersector.rs`): the branch the relative second fundamental form gives
+    /// ([`node_direction`]) nearest the way the span comes in, within the pin's span turn of
+    /// the last tangent. Where the form does not settle one, the last tangent moved into the
+    /// first surface's tangent plane (as `general::sampled` ends a branch at a tangent node,
+    /// row `PT13f`), the span then to be tested.
+    fn arrive(
+        &self,
+        prev: &Station<4>,
+        x: [f64; 4],
+    ) -> Result<Option<(Station<4>, bool)>, Self::Error> {
+        if !self.node_end(x) {
+            return Ok(self.station(x, prev.t)?.map(|s| (s, true)));
+        }
+        let [a, b] = Self::uv(x);
+        let (Some(ja), Some(jb)) = (partials(self.s[0], a), partials(self.s[1], b)) else {
             return Ok(None);
         };
-        Ok(Some(Station {
-            x,
-            p: pa.midpoint(pb),
-            t,
-            rate: [ra[0], ra[1], rb[0], rb[1]],
-            s: 0.0,
-        }))
+        // the end's tangent of the circular arc from `prev` along its tangent: the last
+        // tangent mirrored in the chord. The span's ends are held to `tol`, so its chord's
+        // direction is known to twice that over its length, and the mirrored one to twice that.
+        let chord = ja.0.midpoint(jb.0) - prev.p;
+        let length = chord.length();
+        let branch = chord.normalized().and_then(|c| {
+            let c = c.as_vec();
+            let along = c * (2.0 * c.dot(prev.t)) - prev.t;
+            // each surface from the piece the span comes in over
+            let side = |k: usize| match (prev.x.get(k), x.get(k)) {
+                (Some(from), Some(to)) if from < to => Approach::Below,
+                _ => Approach::Above,
+            };
+            let sides = [[side(0), side(1)], [side(2), side(3)]];
+            node_direction(self.s, [a, b], sides, along, 4.0 * self.tol / length)
+        });
+        let least = prev.t.length() * fmath::cos(PIN_SPAN_TURN);
+        if let Some(t) = branch.filter(|t| t.dot(prev.t) >= least) {
+            return Ok(Self::headed(x, [ja, jb], t).map(|s| (s, true)));
+        }
+        let n = ja.1.cross(ja.2);
+        let t = (prev.t - n * (prev.t.dot(n) / n.dot(n))).normalized();
+        Ok(t.and_then(|t| Self::headed(x, [ja, jb], t.as_vec()))
+            .map(|s| (s, false)))
     }
 
     fn refine(
@@ -1456,6 +1553,228 @@ mod tests {
         assert!(!on(past, 0.0));
         assert!(on(past, 1e-6));
         assert!(!on(Point3::new(1.002, 0.0, 0.0), 1e-6));
+    }
+
+    /// A trace that ends on a tangent node of the two surfaces ends along the branch their
+    /// shapes give there, not along their normals' line (row PF6450, two round nets at the
+    /// corner of a cube and ball): a floor and the saddle `z = (u - 5) v / 10` cross along the
+    /// x axis and along `u = 5`, tangent at `(5, 0, 0)`; the saddle tilted by `1e-7`, a fit's
+    /// angle, about a line 10 degrees off the axis, the normals' line at the node.
+    #[test]
+    fn a_trace_into_a_tangent_node_ends_along_its_branch() {
+        let (s, c) = fmath::sin_cos(10.0_f64.to_radians());
+        let (floor, fe) = quad(|u, v| [u, v, 0.0]);
+        let (saddle, se) =
+            quad(|u, v| [u, v, (u - 5.0) * v / 10.0 + 1e-7 * (v * c - (u - 5.0) * s)]);
+        let got = Proofs::Sample
+            .fork_decision(
+                DecisionSite::MitreTwoPointTrace,
+                &mut (),
+                (),
+                |(), ()| Ok(Err(BetweenMiss::Miss)),
+                |(), lic, ()| {
+                    Ok::<_, core::convert::Infallible>(
+                        match between_points(
+                            lic,
+                            &floor,
+                            &fe,
+                            &saddle,
+                            &se,
+                            [Point2::new(1.0, 0.0); 2],
+                            [Point2::new(5.0, 0.0); 2],
+                            true,
+                            1e-6,
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        ) {
+                            Ok(u) => u.map(Ok),
+                            Err(e) => lic.unproved(Err(e)),
+                        },
+                    )
+                },
+            )
+            .unwrap_or_else(|never| match never {})
+            .settle_with(|_| ())
+            .unwrap();
+        // the branch lies within 2e-6 of the axis up to a tenth of a millimetre from the node
+        let dom = got.curve.domain();
+        for i in 0..=200 {
+            let t = dom.min() + dom.length() * f64::from(i) / 200.0;
+            let p = got.curve.point(t, Approach::Above).unwrap();
+            assert!(p[1].abs() <= 1e-5 && p[2].abs() <= 1e-6, "{p:?}");
+        }
+    }
+
+    /// `z = y^2 - f(x)` over `[-1, 1]^2`, `f = tan^2(before) x^2` for `x < 0` and
+    /// `tan^2(after) x^2` past it (angles in degrees): it meets the floor along lines at those
+    /// angles to each side of the x axis, tangent to it at the origin, on a knot line across
+    /// which only the first derivative is continuous.
+    fn creased(before: f64, after: f64) -> Surface {
+        let sq = |deg: f64| {
+            let t = fmath::tan(deg.to_radians());
+            t * t
+        };
+        let ku = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+        // the blossoms of f over the knots: at (-1, -1), (-1, 0), (0, 1) and (1, 1)
+        let f = [
+            (-1.0, sq(before)),
+            (-0.5, 0.0),
+            (0.5, 0.0),
+            (1.0, sq(after)),
+        ];
+        let g = [(-1.0, 1.0), (0.0, -1.0), (1.0, 1.0)];
+        let points = f
+            .iter()
+            .flat_map(|&(x, fx)| g.map(|(y, gy)| [x, y, gy - fx]))
+            .collect();
+        let net = Net::new(4, 3, points).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()))
+    }
+
+    /// The end at the origin of a span straight along `deg` degrees off the x axis, from a
+    /// tenth before it, between the floor and `s`, both ways round: its tangent's angle, and
+    /// whether the surfaces settled it.
+    fn arrival(s: &Surface, deg: f64) -> [(f64, bool); 2] {
+        let (floor, _) = quad(|u, v| [u, v, 0.0]);
+        let (sin, cos) = fmath::sin_cos(deg.to_radians());
+        let wide = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+        let from = [-0.1 * cos, -0.1 * sin];
+        [[&floor, s], [s, &floor]].map(|s| {
+            let pair = Surfaces {
+                s,
+                d: [&wide, &wide],
+                end: End::Point {
+                    x: [0.0; 4],
+                    p: Point3::new(0.0, 0.0, 0.0),
+                    tangent: true,
+                },
+                tol: 1e-6,
+            };
+            let prev = Station {
+                x: [from[0], from[1], from[0], from[1]],
+                p: Point3::new(from[0], from[1], 0.0),
+                t: Vec3::new(cos, sin, 0.0),
+                rate: [cos, sin, cos, sin],
+                s: 0.0,
+            };
+            let (at, own) = pair.arrive(&prev, [0.0; 4]).unwrap().unwrap();
+            assert!(at.t.z == 0.0, "{at:?}");
+            (fmath::atan2(at.t.y, at.t.x).to_degrees(), own)
+        })
+    }
+
+    /// A span into a node on a knot line takes its direction from the piece it comes in over
+    /// (row PF6450): the branches there lie 25 degrees off the axis before the knot and 10
+    /// past it, and the span comes in 20 degrees off.
+    #[test]
+    fn a_span_into_a_node_on_a_knot_line_reads_the_piece_it_crosses() {
+        for (got, own) in arrival(&creased(25.0, 10.0), 20.0) {
+            assert!(own && (got - 25.0).abs() < 1e-9, "{got} {own}");
+        }
+    }
+
+    /// A span that comes in midway between the two branches keeps its own direction, to be
+    /// tested; one a degree to a side takes the branch on that side, either way round.
+    #[test]
+    fn a_span_midway_between_two_branches_takes_neither() {
+        let s = creased(10.0, 10.0);
+        for (deg, want, settled) in [
+            (0.0, 0.0, false),
+            (1.0, 10.0, true),
+            (-1.0, -10.0, true),
+            // both branches further off than the pin's span turn
+            (45.0, 45.0, false),
+        ] {
+            for (got, own) in arrival(&s, deg) {
+                assert!(
+                    own == settled && (got - want).abs() < 1e-9,
+                    "{deg}: {got} {own}"
+                );
+            }
+        }
+    }
+
+    /// The parabola `y = x^2` from `(-1, 1)` to the origin, whose end the sides leave without
+    /// a tangent: the last span's is the station before's.
+    struct Parabola;
+
+    impl Pair<1> for Parabola {
+        type Error = core::convert::Infallible;
+
+        fn point(&self, [x]: [f64; 1]) -> Result<Point3, Self::Error> {
+            Ok(Point3::new(x, x * x, 0.0))
+        }
+
+        fn station(&self, x: [f64; 1], _: Vec3) -> Result<Option<Station<1>>, Self::Error> {
+            let w = fmath::hypot(1.0, 2.0 * x[0]);
+            Ok(Some(Station {
+                x,
+                p: self.point(x)?,
+                t: Vec3::new(1.0 / w, 2.0 * x[0] / w, 0.0),
+                rate: [1.0 / w],
+                s: 0.0,
+            }))
+        }
+
+        fn arrive(
+            &self,
+            prev: &Station<1>,
+            x: [f64; 1],
+        ) -> Result<Option<(Station<1>, bool)>, Self::Error> {
+            Ok(Some((
+                Station {
+                    x,
+                    p: self.point(x)?,
+                    ..*prev
+                },
+                false,
+            )))
+        }
+
+        fn refine(
+            &self,
+            guess: [f64; 1],
+            _: Point3,
+            _: Vec3,
+            _: f64,
+        ) -> Result<Option<[f64; 1]>, Self::Error> {
+            Ok(Some(guess))
+        }
+
+        fn gap(&self, x: [f64; 1], c: Point3) -> Result<f64, Self::Error> {
+            Ok(self.point(x)?.distance(c))
+        }
+
+        fn clip(&self, _: &Station<1>, _: f64) -> Result<Option<(f64, [f64; 1])>, Self::Error> {
+            Ok(None)
+        }
+
+        fn lands(
+            &self,
+            _: &Station<1>,
+            next: &Station<1>,
+        ) -> Result<Option<[f64; 1]>, Self::Error> {
+            Ok((next.x[0] >= 0.0).then_some([0.0]))
+        }
+    }
+
+    /// A trace whose end has no tangent of the sides' own ends there on a span that holds: one
+    /// that does not is stepped shorter, and the end landed on from nearer (row PF6450).
+    #[test]
+    fn a_landed_span_without_its_own_tangent_is_tested() {
+        let tol = 1e-4;
+        let got = trace(
+            &Parabola,
+            [-1.0],
+            Point3::new(0.0, 0.0, 0.0),
+            tol,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(got.gap <= tol, "{}", got.gap);
+        assert!(got.stations.last().unwrap().x == [0.0], "{got:?}");
     }
 
     /// A trace whose curve comes to its known point and turns back short of its end row (row

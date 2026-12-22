@@ -15,6 +15,7 @@
 
 use core::fmt;
 
+use scx_algo::geom::chain::stretch_count;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
@@ -774,35 +775,14 @@ pub fn meet_read(
 }
 
 /// How many stretches the joints `each` make and their length in all (the pin's
-/// `bead::stretches` over `cad_geom::chain::stretches`, #28970): joints whose ends meet
+/// `bead::stretches`, #28970; [`stretch_count`]): joints whose ends meet
 /// within `reach` (mm) are one stretch (a ring of arcs, or an edge split by a vertex, is
 /// one); a joint in more than one stretch stops at a gap and restarts past it.
 #[must_use]
 pub fn stretches(each: &[JointRead], reach: f64) -> JointStretches {
-    fn root(up: &[usize], mut i: usize) -> usize {
-        while let Some(&next) = up.get(i) {
-            if next == i {
-                break;
-            }
-            i = next;
-        }
-        i
-    }
-    let near = |p: Point3, q: Point3| (p - q).length_squared() <= reach * reach;
-    // each joint's stretch: the lowest joint it is joined to, end to end
-    let mut up: Vec<usize> = (0..each.len()).collect();
-    for (i, a) in each.iter().enumerate() {
-        for (j, b) in each.iter().enumerate().skip(i + 1) {
-            if a.ends.iter().any(|&p| b.ends.iter().any(|&q| near(p, q))) {
-                let (ri, rj) = (root(&up, i), root(&up, j));
-                if let Some(slot) = up.get_mut(ri.max(rj)) {
-                    *slot = ri.min(rj);
-                }
-            }
-        }
-    }
+    let ends: Vec<[Point3; 2]> = each.iter().map(|j| j.ends).collect();
     JointStretches {
-        count: (0..each.len()).filter(|&i| root(&up, i) == i).count(),
+        count: stretch_count(&ends, reach),
         length: each.iter().map(|j| j.length).sum(),
     }
 }
@@ -814,27 +794,6 @@ pub struct JointStretches {
     pub count: usize,
     /// The joints' length in all.
     pub length: f64,
-}
-
-/// Where to look into the gap between a joint ending at `ends` and one starting again at
-/// `past` (the pin's `cad_geom::chain::gap_probe`, #28970): the middle of the gap between
-/// their nearest ends, nearest by the largest of the three axis differences as the pin
-/// measures it, a quarter of the gap's length so measured off it against `normal`, and no
-/// more than `most`. A wall's side over a notch is read there: its face stops at the joint
-/// line in the gap where the joint runs on past the notch. `most` keeps the probe near the
-/// line, where a face that runs on across it is still met however narrow it is. `None`
-/// where either has no end.
-#[must_use]
-pub fn gap_probe(ends: &[Point3], past: &[Point3], normal: Vec3, most: f64) -> Option<Point3> {
-    let apart = |a: Point3, b: Point3| {
-        let d = a - b;
-        d.x.abs().max(d.y.abs()).max(d.z.abs())
-    };
-    let (a, b) = ends
-        .iter()
-        .flat_map(|&a| past.iter().map(move |&b| (a, b)))
-        .min_by(|x, y| apart(x.0, x.1).total_cmp(&apart(y.0, y.1)))?;
-    Some(a.midpoint(b) - normal * (apart(a, b) / 4.0).min(most))
 }
 
 /// The start and the end of `joint` over its interval, and its length between them along

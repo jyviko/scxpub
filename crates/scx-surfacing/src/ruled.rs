@@ -616,13 +616,18 @@ impl Edge<'_> {
             point_tangent(base, f).ok_or(StripError::Refused(StripRefusal::NoTangent(e)))?;
         let tan = unit(der).ok_or(StripError::Refused(StripRefusal::NoTangent(e)))?;
         let mut budget = cx.budget();
-        let n = face_normal_at(self.body, self.face, p, &mut budget, cx.stop)?
+        let n = face_normal_at(self.body, self.face, p, &mut budget, cx.stop);
+        cx.scratch.note_unreported(budget.used());
+        let n = n?
             .and_then(unit)
             .ok_or(StripError::Refused(StripRefusal::NoNormal(e)))?;
         // away from the face: its loop runs counter-clockwise about its surface's natural
         // normal, so the face lies left of a use running with the loop
         let fs = face_surface(self.body, self.face)?;
-        let foot = fs.closest_point(p, None, &mut budget, cx.stop)?;
+        let mut budget = cx.budget();
+        let foot = fs.closest_point(p, None, &mut budget, cx.stop);
+        cx.scratch.note_unreported(budget.used());
+        let foot = foot?;
         let natural = fs
             .normal(foot.uv)?
             .and_then(unit)
@@ -1922,7 +1927,9 @@ fn plan(
     }
     let normal = |face: FaceId, p: Point3, cx: &mut Cx<'_>| -> Result<Option<Vec3>, StripError> {
         let mut budget = cx.budget();
-        Ok(face_normal_at(body, face, p, &mut budget, cx.stop)?)
+        let n = face_normal_at(body, face, p, &mut budget, cx.stop);
+        cx.scratch.note_unreported(budget.used());
+        Ok(n?)
     };
     // carried on from a chosen neighbour across the vertex they share, to the face whose
     // normal agrees best
@@ -2329,7 +2336,13 @@ fn built(
         }
     }
     let refs: Vec<&Brep> = sheets.iter().collect();
-    let mut done = stitch(&refs, Want::Sheets, cx)?.done;
+    let sewn = stitch(&refs, Want::Sheets, cx)?;
+    if let Some(spent) = sewn.report.spent() {
+        // Two faces may meet there: the work ran out before that was known.
+        cx.scratch.note_unreported(sewn.done.report.work);
+        return Err(StripError::Stitch(spent.into()));
+    }
+    let mut done = sewn.done;
     done.settle(cx.scratch, mark);
     Ok(Ruled { done, pieces, free })
 }

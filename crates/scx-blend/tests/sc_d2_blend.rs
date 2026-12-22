@@ -40,7 +40,6 @@ fn near(case: &str, got: f64, want: f64) {
 /// it. Each builds whole and sound, takes off at most the four prisms `d^2 / 2` along the 29 of
 /// the edges (less where the rod cuts their tops), and holds the pin's volume.
 #[test]
-#[ignore = "PF5085: chamfer 0.45 of the shaft under the rod is 7321.086632, the pin's 7321.086724 (1.2e-8 rel)"]
 fn narrow_end_meeting_curved_boss_at_sharp_crease_is_not_run_out() {
     let shaft = block([-6.5, -6.75, -33.0], [13.0, 13.5, 29.0]);
     let rod = cylinder([-7.5, 0.0, 0.0], [1.0, 0.0, 0.0], 7.5, 15.0);

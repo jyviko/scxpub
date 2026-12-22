@@ -457,20 +457,7 @@ impl<'a> Side<'a> {
 
     /// The second-order jet at `uv`, from the pieces `side` names on each axis.
     fn eval_from(&self, uv: Point2, side: [Approach; 2]) -> Option<Eval> {
-        let j = self.s.jet::<2>(uv, side);
-        let e = Eval {
-            p: j.point().to_point(),
-            su: j.get(1, 0)?,
-            sv: j.get(0, 1)?,
-            suu: j.get(2, 0)?,
-            suv: j.get(1, 1)?,
-            svv: j.get(0, 2)?,
-        };
-        let ok = e.p.is_finite()
-            && [e.su, e.sv, e.suu, e.suv, e.svv]
-                .iter()
-                .all(|v| v.is_finite());
-        ok.then_some(e)
+        Eval::of(self.s, uv, side)
     }
 }
 
@@ -500,6 +487,24 @@ struct Eval {
 }
 
 impl Eval {
+    /// The second-order jet of `s` at `uv`, from the pieces `side` names on each axis.
+    fn of(s: &Surface, uv: Point2, side: [Approach; 2]) -> Option<Self> {
+        let j = s.jet::<2>(uv, side);
+        let e = Self {
+            p: j.point().to_point(),
+            su: j.get(1, 0)?,
+            sv: j.get(0, 1)?,
+            suu: j.get(2, 0)?,
+            suv: j.get(1, 1)?,
+            svv: j.get(0, 2)?,
+        };
+        let ok = e.p.is_finite()
+            && [e.su, e.sv, e.suu, e.suv, e.svv]
+                .iter()
+                .all(|v| v.is_finite());
+        ok.then_some(e)
+    }
+
     /// The uv velocity of the unit tangent `t` (least squares on `[S_u S_v]`).
     fn velocity(&self, t: Vec3) -> Option<Vec2> {
         let (a, b, c) = (
@@ -516,6 +521,13 @@ impl Eval {
     /// The second derivative along the uv direction `w`.
     fn second(&self, w: Vec2) -> Vec3 {
         self.suu * (w.x * w.x) + self.suv * (2.0 * w.x * w.y) + self.svv * (w.y * w.y)
+    }
+
+    /// The size of the terms [`Self::second`] adds along `w`, which its rounding goes by.
+    fn second_size(&self, w: Vec2) -> f64 {
+        self.suu.length() * (w.x * w.x)
+            + self.suv.length() * (2.0 * w.x * w.y).abs()
+            + self.svv.length() * (w.y * w.y)
     }
 
     fn normal(&self) -> Option<Vec3> {
@@ -1513,10 +1525,32 @@ fn longest(sides: &[Side<'_>; 2]) -> f64 {
     }
 }
 
-/// The four directions two branches leave a node along: the null directions of the
-/// difference of the surfaces' second fundamental forms (both along `n_A`) in the common
-/// tangent plane, each both ways.
+/// The two branches that cross where two surfaces are tangent ([`branches`]).
+#[derive(Clone, Copy, Debug)]
+struct Branches {
+    /// Each branch's direction, unit.
+    dirs: [Vec3; 2],
+    /// The least eigenvalue, in size, of the difference of the second fundamental forms.
+    least: f64,
+    /// How far the difference is known: the rounding of the two forms it is taken of, and
+    /// what the angle between the surfaces' normals makes of them.
+    noise: f64,
+    /// How far each direction is known at that `noise`, in radians.
+    off: f64,
+}
+
+/// The four directions two branches leave a node along ([`branches`]), each both ways, and the
+/// least eigenvalue of the form in size.
 fn null_directions(st: &State) -> Option<([Vec3; 4], f64)> {
+    let b = branches(st)?;
+    let [d1, d2] = b.dirs;
+    Some(([d1, -d1, d2, -d2], b.least))
+}
+
+/// The branches through a node: the null directions of the difference of the surfaces' second
+/// fundamental forms (both along `n_A`) in the common tangent plane; `None` where it has none
+/// (it is not indefinite as computed; [`Branches::noise`] says how far that is known).
+fn branches(st: &State) -> Option<Branches> {
     let [ja, jb] = st.j;
     let n = ja.normal()?;
     let e1 = ja.su.normalized().map(Vec3::from)?;
@@ -1525,27 +1559,85 @@ fn null_directions(st: &State) -> Option<([Vec3; 4], f64)> {
     let w = (e1 + e2) * core::f64::consts::FRAC_1_SQRT_2;
     let (a1, a2, a12) = (form(&ja, e1)?, form(&ja, e2)?, form(&ja, w)?);
     let (b1, b2, b12) = (form(&jb, e1)?, form(&jb, e2)?, form(&jb, w)?);
-    // D(x e1 + y e2) = a x^2 + 2 b x y + c y^2; D(w) = (a + 2 b + c) / 2.
+    // D(x e1 + y e2) = a x^2 + 2 b x y + c y^2; D(w) = (a + 2 b + c) / 2. Read over its
+    // largest coefficient, so that no square leaves the range of the numbers.
     let a = a1 - b1;
     let c = a2 - b2;
     let b = (a12 - b12) - 0.5 * (a + c);
+    let size = a.abs().max(b.abs()).max(c.abs());
+    if !(size > 0.0 && size.is_finite()) {
+        return None;
+    }
+    let (a, b, c) = (a / size, b / size, c / size);
     let disc = b * b - a * c;
     if disc.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
         return None;
     }
     let r = disc.sqrt();
     // The eigenvalues' product is `-disc`: the least in size is `disc` over the greatest.
-    let least = disc / (0.5 * (a + c).abs() + (0.25 * (a - c) * (a - c) + b * b).sqrt());
+    let least = size * disc / (0.5 * (a + c).abs() + (0.25 * (a - c) * (a - c) + b * b).sqrt());
+    // The roots `(x, y)` are `(q, a)` and `(c, q)`, by the stable pair: `q` is not 0 (it is at
+    // least `r` in size), so neither vanishes, whichever of `a` and `c` do. Each is turned to
+    // the side of the axis across the larger of `a` and `c`.
+    let q = -(b + b.signum() * r);
     let dir = |x: f64, y: f64| (e1 * x + e2 * y).normalized().map(Vec3::from);
-    let (d1, d2) = if a.abs() >= c.abs() {
-        // a x^2 + 2 b x + c = 0 with y = 1, by the stable pair of roots.
-        let q = -(b + b.signum() * r);
-        (dir(q / a, 1.0)?, dir(c / q, 1.0)?)
+    let dirs = if a.abs() >= c.abs() {
+        [dir(q * a.signum(), a.abs())?, dir(c * q.signum(), q.abs())?]
     } else {
-        let q = -(b + b.signum() * r);
-        (dir(1.0, q / c)?, dir(1.0, a / q)?)
+        [dir(c.abs(), q * c.signum())?, dir(q.abs(), a * q.signum())?]
     };
-    Some(([d1, -d1, d2, -d2], least))
+    if !dirs.iter().all(|d| d.is_finite()) {
+        return None;
+    }
+    // Each form is the normal part of a second derivative, tangential part and all: it is
+    // rounded at the size of the whole, and read along `n_A` where B's own normal stands off
+    // it by the sine of their angle.
+    let nb = jb.normal()?;
+    let whole = |j: &Eval, w: Vec3| -> Option<f64> { Some(j.second_size(j.velocity(w)?)) };
+    let mut forms: f64 = 0.0;
+    for j in [&ja, &jb] {
+        for t in [e1, e2, w] {
+            forms = forms.max(whole(j, t)?);
+        }
+    }
+    let noise = (64.0 * f64::EPSILON + n.cross(nb).length()) * forms;
+    // The form turns through its null direction at the rate `2 r size` per radian.
+    let off = noise / (2.0 * r * size);
+    Some(Branches {
+        dirs,
+        least,
+        noise,
+        off,
+    })
+}
+
+/// The branch nearest `along` of the two that cross where the surfaces `s` are tangent, at
+/// their parameters `uv` ([`branches`]), unit and headed as `along` is, each surface read from
+/// the pieces `sides` names; `along` is known within `within` radians. `None` where the choice
+/// is not settled: the relative form is not indefinite beyond what the two forms it is the
+/// difference of are known to, the two branches lie as near `along` as each other within what
+/// the directions are known to, or a surface has no second-order jet there.
+pub(crate) fn node_direction(
+    s: [&Surface; 2],
+    uv: [Point2; 2],
+    sides: [[Approach; 2]; 2],
+    along: Vec3,
+    within: f64,
+) -> Option<Vec3> {
+    let j = [
+        Eval::of(s[0], uv[0], sides[0])?,
+        Eval::of(s[1], uv[1], sides[1])?,
+    ];
+    let b = branches(&State::new(uv, &j))?;
+    if b.least <= b.noise {
+        return None;
+    }
+    let [d1, d2] = b.dirs.map(|d| if d.dot(along) < 0.0 { -d } else { d });
+    let angle = |d: Vec3| scx_num::fmath::atan2(d.cross(along).length(), d.dot(along));
+    let (o1, o2) = (angle(d1), angle(d2));
+    // both directions and `along` move by what they are known to
+    let clear = (o1 - o2).abs() > 2.0 * (b.off + within);
+    clear.then_some(if o1 < o2 { d1 } else { d2 })
 }
 
 /// A march both ways from one seed, as runs in one direction: `bwd` reversed, then `fwd`,
@@ -3408,6 +3500,26 @@ impl March<'_, '_> {
                         // A shallow exit short of a corner (the pin's
                         // `short_of_shallow_crossing`): the arc ends at the corner seed.
                         let Some(i) = self.shallow_seed(&next, nfr.t, k, axis, h) else {
+                            // The Sample arm's rim seeds are the pin's start points, one a
+                            // local solve lands on: a crossing none landed on has none (row
+                            // PF6719, a curve that leaves at the corner of both windows). The
+                            // pin's trace ends where it leaves the domain, and so does this
+                            // arc. Prove's survey has a seed at every crossing of a rim, so
+                            // there a walk that leaves at none has lost its curve.
+                            if self.rule.samples() {
+                                let rim = self.rim_of(&next).unwrap_or(if k == 0 {
+                                    Rim::A
+                                } else {
+                                    Rim::B
+                                });
+                                verts.push(Self::vert(&next, &nfr, sign));
+                                runs.push(Run {
+                                    verts,
+                                    start: run_start,
+                                    end: Cut::Rim(rim),
+                                });
+                                return Ok(runs);
+                            }
                             return Err(stalled(next.p, h));
                         };
                         let at = self.seeds.get(i).map(|s| s.uv);
@@ -4464,5 +4576,95 @@ mod tries_bound_tests {
         for (seeds, times) in [(0, 1), (1, 1), (50, 1), (51, 2), (100, 2), (480, 10)] {
             assert_eq!(march_tries_bound(seeds), MAX_MARCH_TRIES * times, "{seeds}");
         }
+    }
+}
+
+#[cfg(test)]
+mod node_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    use scx_nurbs_surface::Net;
+
+    const AT: [Point2; 2] = [Point2::new(0.0, 0.0); 2];
+    const ABOVE: [[Approach; 2]; 2] = [[Approach::Above; 2]; 2];
+
+    /// The graph `z = a x^2 + b x y + c y^2` over `[-1, 1]^2`, exactly.
+    fn graph(a: f64, b: f64, c: f64) -> Surface {
+        let kv = || KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+        // the blossoms of x and x^2 at the ends' and the middle's knots
+        let (one, two) = ([-1.0, 0.0, 1.0], [1.0, -1.0, 1.0]);
+        let mut points = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                let z = a * two[i] + b * one[i] * one[j] + c * two[j];
+                points.push([one[i], one[j], z]);
+            }
+        }
+        let net = Net::new(3, 3, points).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(kv(), kv(), net, None).unwrap()))
+    }
+
+    /// The unit vector `deg` degrees off the x axis in the floor.
+    fn heading(deg: f64) -> Vec3 {
+        let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+        Vec3::new(c, s, 0.0)
+    }
+
+    /// Both orders of the pair give `want` degrees (or no direction).
+    fn gives(a: &Surface, b: &Surface, along: f64, within: f64, want: Option<f64>) {
+        for s in [[a, b], [b, a]] {
+            let got = node_direction(s, AT, ABOVE, heading(along), within);
+            match (got, want) {
+                (None, None) => {}
+                (Some(d), Some(w)) => {
+                    assert!((d - heading(w)).length() < 1e-8, "{along}: {d:?}, not {w}");
+                }
+                _ => panic!("{along}: {got:?}, not {want:?}"),
+            }
+        }
+    }
+
+    /// A floor and `z = x y` cross along the two axes, on neither of which the relative form
+    /// has a square term (row PF6450): each axis is found from 10 degrees off it.
+    #[test]
+    fn a_node_whose_branches_are_the_axes_has_both() {
+        let (floor, saddle) = (graph(0.0, 0.0, 0.0), graph(0.0, 1.0, 0.0));
+        for want in [0.0, 90.0, 180.0, 270.0] {
+            for off in [-10.0, 10.0] {
+                gives(&floor, &saddle, want + off, 0.0, Some(want));
+            }
+        }
+        // the same at any size of the forms
+        for size in [1e-100, 1e100] {
+            gives(&floor, &graph(0.0, size, 0.0), 10.0, 0.0, Some(0.0));
+        }
+    }
+
+    /// `z = y^2 - tan^2(10 deg) x^2` meets the floor along two lines 10 degrees to each side
+    /// of the x axis: from along the axis neither is nearer, and from a degree to a side the
+    /// one on that side is, unless the heading is not known to a degree.
+    #[test]
+    fn a_node_is_left_open_between_two_branches_as_near() {
+        let t = scx_num::fmath::tan(10.0_f64.to_radians());
+        let (floor, saddle) = (graph(0.0, 0.0, 0.0), graph(-t * t, 0.0, 1.0));
+        gives(&floor, &saddle, 0.0, 0.0, None);
+        for side in [-1.0, 1.0] {
+            gives(&floor, &saddle, side, 1e-3, Some(10.0 * side));
+            gives(&floor, &saddle, side, 2.0_f64.to_radians(), None);
+        }
+    }
+
+    /// Two bowls whose curvatures differ by a few units in the last place: the difference of
+    /// their forms reads indefinite, and is their rounding. Bowls that differ by a millionth
+    /// have branches.
+    #[test]
+    fn a_form_within_its_rounding_has_no_branch() {
+        let bowl = graph(0.5, 0.0, 0.5);
+        let by = |e: f64| graph(0.5 * (1.0 + e), 0.0, 0.5 * (1.0 - e));
+        let near = by(4.0 * f64::EPSILON);
+        let jets = [&bowl, &near].map(|s| Eval::of(s, AT[0], ABOVE[0]).unwrap());
+        assert!(branches(&State::new(AT, &jets)).is_some());
+        gives(&bowl, &near, 40.0, 0.0, None);
+        gives(&bowl, &by(1e-6), 40.0, 0.0, Some(45.0));
     }
 }

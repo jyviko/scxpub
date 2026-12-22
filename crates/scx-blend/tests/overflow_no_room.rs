@@ -13,9 +13,7 @@
     clippy::panic
 )]
 
-use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, InsertError, NoRoomWhy, RollWhy, Size, blend_with,
-};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, NoRoomWhy, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -288,15 +286,12 @@ fn a_notched_floor_inside_chamfer_past_the_notch_is_not_cut_over_its_whole_lengt
         assert!((got - want).abs() < 1e-6, "{d}: {got}, not {want}");
     }
     for d in [5.0, 8.0] {
-        // refused as before the fill walls (row PF4458): the region's lip over the notch
+        // the region's lip over the notch: refused naming the size, as the pin (row PF6362)
         let got = chamfer_with(&body, e, d, Proofs::Prove);
         assert!(
             matches!(
                 got,
-                Err(InsertError::Unrolled {
-                    why: RollWhy::Concave,
-                    ..
-                })
+                Err(InsertError::TooLarge { fits, .. }) if (fits - 2.99).abs() < 1e-9
             ),
             "{d}: {got:?}"
         );

@@ -163,15 +163,29 @@ fn stationary(f: &scx_num::frame::Frame2, a: f64, b: f64, lo: f64, hi: f64) -> [
 
 /// The angles in `[lo, hi]` where `p cos t + q sin t` is stationary: `atan2(q, p) + k pi`
 /// (none when both are 0; the two of one turn for a range of a turn or more).
+///
+/// Of a range that starts more than a turn from 0, they are taken in the same range turned to
+/// start within half a turn of 0, where the curve's points are the same: near 2^48 an `f64` is
+/// 0.06 radians from the next, and the angle itself could be known no better.
 pub(crate) fn angles(p: f64, q: f64, lo: f64, hi: f64) -> Vec<f64> {
     let pi = core::f64::consts::PI;
     if p == 0.0 && q == 0.0 {
         return Vec::new();
     }
     let t0 = fmath::atan2(q, p);
-    if hi - lo >= 2.0 * pi {
+    let span = hi - lo;
+    if span >= 2.0 * pi {
         return vec![t0, t0 + pi];
     }
+    // perf: a range that starts within a turn of 0 is taken as it is: its angles are as good.
+    let (lo, hi) = if lo.abs() > 2.0 * pi {
+        // `fmath` reduces a finite angle against enough digits of pi, and the span is known to one rounding.
+        let (sin, cos) = fmath::sin_cos(lo);
+        let start = fmath::atan2(sin, cos);
+        (start, start + span)
+    } else {
+        (lo, hi)
+    };
     let first = ((lo - t0) / pi).ceil();
     let last = ((hi - t0) / pi).floor();
     let mut out = Vec::new();
@@ -195,7 +209,7 @@ impl Curve {
     /// stationary angle off by the rounding of `atan2` (or one taken as just outside the
     /// range, the true one being within that rounding of an end) moves the coordinate by
     /// the square of that rounding times the radius, far below the enclosures' own outward
-    /// rounding. Any other curve, or a range that is not finite and in order, takes
+    /// rounding, however far from 0 the range is. Any other curve, or a range that is not finite and in order, takes
     /// `enclose_over`.
     #[must_use]
     pub fn enclose_tight_over(&self, lo: f64, hi: f64) -> Point3<Ivl> {
@@ -614,5 +628,68 @@ mod tests {
         );
         assert!(c.ends_along(1.0, 0.0, d).is_none());
         assert!(c.ends_along(0.0, 1.0, Vec3::ZERO).is_none());
+    }
+
+    /// A circle's extremes over most of a turn that starts at up to 2^50: the box holds them,
+    /// and the points along a direction are they. An `f64` angle that far out is up to 0.1
+    /// radians off, so the point at the stationary angle itself is not the extreme.
+    #[test]
+    fn a_circle_reaches_its_extremes_however_far_from_0_its_range_is() {
+        use crate::axial::AxialRange;
+        use crate::conic::{Circle, Circle2};
+        use core::f64::consts::TAU;
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        let radius = Length::from_mm(1.0);
+        let (sin, cos) = fmath::sin_cos(0.7);
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(cos, sin, 0.0),
+        );
+        let c = Curve::Circle(Circle::new(frame.unwrap(), radius, Sense::Forward).unwrap());
+        let frame = Frame2::new(Point2::ORIGIN, Vec2::new(cos, sin)).unwrap();
+        let flat = Curve2::Circle(Circle2::new(frame, radius, Sense::Forward).unwrap());
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let is = |a: f64, b: f64| (a - b).abs() <= 8.0 * f64::EPSILON;
+        let mut both = 0;
+        for power in [0, 3, 10, 20, 28, 30, 34, 40, 45, 48, 50] {
+            // Farther out the enclosures of the range's own ends widen.
+            let loose = if power <= 20 { 1e-13 } else { 1.0 };
+            for sign in [-1.0, 1.0] {
+                for i in 0..50 {
+                    let lo = sign * (fmath::powi(2.0, power) + 0.37 * f64::from(i));
+                    let hi = lo + 6.0;
+                    // x = cos(t + 0.7): 1 at -0.7 and -1 at pi - 0.7, where the range has them.
+                    let (s, c0) = fmath::sin_cos(lo);
+                    let start = fmath::atan2(s, c0);
+                    let has = |angle: f64| (angle - start).rem_euclid(TAU) < hi - lo - 1e-9;
+                    let most = has(-0.7);
+                    let least = has(core::f64::consts::PI - 0.7);
+                    both += u32::from(most && least);
+                    let boxed = c.enclose_tight_over(lo, hi).x;
+                    let ends = c.ends_along(lo, hi, x).unwrap();
+                    let reach = flat.extent_over(lo, hi, 0.0).unwrap();
+                    let mut axial =
+                        AxialRange::new(Point3::ORIGIN, x.normalized().unwrap(), 1e-12).unwrap();
+                    axial.add(&c, Extent1d::new(lo, hi).unwrap()).unwrap();
+                    let [low, high] = axial.extent().unwrap().range;
+                    if most {
+                        assert!(boxed.hi >= 1.0 && boxed.hi < 1.0 + loose, "{lo} {boxed:?}");
+                        assert!(is(ends[1].x, 1.0) && is(reach.max().x, 1.0), "{lo}");
+                        assert!(is(high, 1.0), "{lo} {high}");
+                    }
+                    if least {
+                        assert!(
+                            boxed.lo <= -1.0 && boxed.lo > -1.0 - loose,
+                            "{lo} {boxed:?}"
+                        );
+                        assert!(is(ends[0].x, -1.0) && is(reach.min().x, -1.0), "{lo}");
+                        assert!(is(low, -1.0), "{lo} {low}");
+                    }
+                }
+            }
+        }
+        assert!(both > 800, "{both}");
     }
 }

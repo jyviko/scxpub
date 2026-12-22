@@ -2,10 +2,12 @@
 // Ported from solidcore `solidcore/crates/solidcore-kernel/src/geom/polyline.rs` (pin
 // 08ddd4cd09, #23588), which has no upstream. Changes: points are `Point3`; the segment
 // distance is [`segment_point_distance`]. Results unchanged.
-//! Simplification of a sampled 3-D polyline (a freehand stroke) within a tolerance. A 2-D
-//! chain of segments is thinned by `scx_planar::join::simplify` instead.
+//! A sampled 3-D polyline: its simplification within a tolerance (a freehand stroke; a 2-D
+//! chain of segments is thinned by `scx_planar::join::simplify` instead), and places along it by
+//! length ([`point_at`], [`nearest_part`], [`stop_between`]: SolidCraft's `cad_geom::polyline`,
+//! PF5078).
 
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 
 use super::line::segment_point_distance;
 
@@ -102,6 +104,113 @@ fn simplify_indices(points: &[Point3], tol: f64, turn: Option<usize>) -> Vec<usi
         .enumerate()
         .filter_map(|(index, keep)| (keep || index == 0 || index == n - 1).then_some(index))
         .collect()
+}
+
+/// The polyline's pieces from one point to the next, each with its length.
+fn pieces(line: &[Point3]) -> impl Iterator<Item = (Point3, Point3, f64)> + '_ {
+    line.iter()
+        .zip(line.iter().skip(1))
+        .map(|(a, b)| (*a, *b, a.distance(*b)))
+}
+
+/// The polyline's length, where it has one: above 0 and finite.
+fn length(line: &[Point3]) -> Option<f64> {
+    let total: f64 = pieces(line).map(|(_, _, l)| l).sum();
+    (total > 0.0 && total.is_finite()).then_some(total)
+}
+
+/// The point the part `t` of the way along the polyline by length: its first point at 0 or less,
+/// its last at 1 or more. `None` for a line of no length, or a number that is not finite.
+#[must_use]
+pub fn point_at(line: &[Point3], t: f64) -> Option<Point3> {
+    let total = length(line)?;
+    if !t.is_finite() {
+        return None;
+    }
+    if t <= 0.0 {
+        return line.first().copied();
+    }
+    if t >= 1.0 {
+        return line.last().copied();
+    }
+    let goal = total * t;
+    let mut before = 0.0;
+    for (a, b, l) in pieces(line) {
+        if l > 0.0 && before + l >= goal {
+            return Some(a.lerp(b, (goal - before) / l));
+        }
+        before += l;
+    }
+    line.last().copied()
+}
+
+/// How far along the polyline its point nearest `at` lies, as a part of its length from 0 to 1:
+/// the first of several as near. [`point_at`] gives that point back. `None` for a line of no
+/// length, or a number that is not finite.
+#[must_use]
+pub fn nearest_part(line: &[Point3], at: Point3) -> Option<f64> {
+    let total = length(line)?;
+    let (mut before, mut best) = (0.0, None::<(f64, f64)>);
+    for (a, b, l) in pieces(line) {
+        if l > 0.0 {
+            let (gap, part) = segment_point_distance(a, b, at);
+            if !gap.is_finite() {
+                return None;
+            }
+            if best.is_none_or(|(least, _)| gap < least) {
+                best = Some((gap, before + part * l));
+            }
+        }
+        before += l;
+    }
+    best.map(|(_, along)| (along / total).min(1.0))
+}
+
+/// Where a point stands beside a sampled path, in lengths along it ([`stop_between`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathStop {
+    /// The path's length.
+    pub total: f64,
+    /// How far along the path the sample before lies.
+    pub reached: f64,
+    /// Where the point stands, when it is between the two samples' planes.
+    pub stop: Option<f64>,
+}
+
+/// Where the point `end` stands between samples `i - 1` and `i` of a path, `line` with its
+/// direction at each sample (any length): on or past the plane square to the path at the one and
+/// short of the plane at the other, read linearly between them. A guide rail that ends there says how far
+/// short of the path's end it stops. At `i = 0` nothing is before: `reached` is 0.
+///
+/// `None` when the path is of no length, `i` is past its samples, there is not one tangent a
+/// sample, or a number is not finite. A tangent of no direction has no plane, so no stop.
+#[must_use]
+pub fn stop_between(line: &[Point3], tangents: &[Vec3], i: usize, end: Point3) -> Option<PathStop> {
+    let total = length(line)?;
+    let finite = end.is_finite() && tangents.iter().all(|t| t.is_finite());
+    if !finite || i >= line.len() || tangents.len() != line.len() {
+        return None;
+    }
+    let Some(h) = i.checked_sub(1) else {
+        return Some(PathStop {
+            total,
+            reached: 0.0,
+            stop: None,
+        });
+    };
+    let reached: f64 = pieces(line).take(h).map(|(_, _, l)| l).sum();
+    let (from, to) = (*line.get(h)?, *line.get(i)?);
+    let past =
+        |p: Point3, k: usize| Some(end.distance_along(p, *tangents.get(k)?.length_and_unit()?.1));
+    let stop = past(from, h).zip(past(to, i)).and_then(|(a, b)| {
+        let between = a >= 0.0 && b < 0.0;
+        between.then(|| reached + from.distance(to) * (a / (a - b)))
+    });
+    Some(PathStop {
+        total,
+        reached,
+        stop,
+    })
 }
 
 #[cfg(test)]
@@ -244,5 +353,125 @@ mod tests {
         let expected = [points[0], points[1], points[2], points[4]];
         assert_eq!(simplify(&points, 0.4, 0.0), expected);
         assert_eq!(simplify(&points, 0.4, 1.05), expected);
+    }
+
+    fn near(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-12, "{a} against {b}");
+    }
+
+    /// 40 long: 10 along x, then 30 along y.
+    fn bent() -> [Point3; 3] {
+        [v(0.0, 0.0, 0.0), v(10.0, 0.0, 0.0), v(10.0, 30.0, 0.0)]
+    }
+
+    /// A drawing leader on an edge's polyline: the part of its length nearest a picked point, and
+    /// the point that part of the way along it, are each other's inverse and measure by length.
+    #[test]
+    fn a_part_and_a_point_of_a_polyline_measure_by_length() {
+        let line = bent();
+        let part = nearest_part(&line, v(12.0, 10.0, 5.0)).unwrap();
+        near(part, 0.5);
+        near(
+            point_at(&line, part).unwrap().distance(v(10.0, 10.0, 0.0)),
+            0.0,
+        );
+        assert_eq!(nearest_part(&line, v(-5.0, 1.0, 0.0)), Some(0.0));
+        assert_eq!(nearest_part(&line, v(10.0, 31.0, 0.0)), Some(1.0));
+        for (t, want) in [(0.0, 0), (-3.0, 0), (0.25, 1), (1.0, 2), (2.0, 2)] {
+            assert_eq!(point_at(&line, t), Some(line[want]), "{t}");
+        }
+        // As near the first piece as the last: the first.
+        let u = [
+            v(0.0, 0.0, 0.0),
+            v(4.0, 0.0, 0.0),
+            v(4.0, 4.0, 0.0),
+            v(0.0, 4.0, 0.0),
+        ];
+        near(nearest_part(&u, v(1.0, 2.0, 0.0)).unwrap(), 1.0 / 12.0);
+        // Points that repeat add nothing.
+        let twice = [line[0], line[0], line[1], line[1], line[2], line[2]];
+        assert_eq!(nearest_part(&twice, v(12.0, 10.0, 5.0)), Some(part));
+        assert_eq!(point_at(&twice, 0.5), point_at(&line, 0.5));
+        assert_eq!(point_at(&twice, 0.0), Some(line[0]));
+    }
+
+    /// The ends come back to the bit, and every part between comes back from its point.
+    #[test]
+    fn a_polyline_s_parts_come_back_from_their_points() {
+        let line: Vec<Point3> = (0..=7)
+            .map(|i| f64::from(i) * 0.7)
+            .map(|a| {
+                let (sin, cos) = fmath::sin_cos(a);
+                v(30.0 * cos, 30.0 * sin, 7.0 * a)
+            })
+            .collect();
+        assert_eq!(point_at(&line, 1.0).as_ref(), line.last());
+        for k in 0..=50 {
+            let t = f64::from(k) / 50.0;
+            near(nearest_part(&line, point_at(&line, t).unwrap()).unwrap(), t);
+        }
+    }
+
+    #[test]
+    fn a_polyline_of_no_length_or_a_bad_number_has_no_place() {
+        let line = bent();
+        let p = v(1.0, 2.0, 3.0);
+        for none in [&[][..], &[p], &[p, p]] {
+            assert_eq!(point_at(none, 0.5), None);
+            assert_eq!(nearest_part(none, line[0]), None);
+            assert_eq!(stop_between(none, &vec![Vec3::X; none.len()], 1, p), None);
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let off = v(0.0, bad, 0.0);
+            assert_eq!(point_at(&line, bad), None);
+            assert_eq!(nearest_part(&line, off), None);
+            assert_eq!(stop_between(&line, &[Vec3::X; 3], 1, off), None);
+            // A bad point anywhere in the line, past the part asked for too.
+            for k in 0..3 {
+                let mut broken = line;
+                broken[k] = off;
+                assert_eq!(point_at(&broken, 0.0), None);
+                assert_eq!(nearest_part(&broken, line[0]), None);
+                assert_eq!(stop_between(&broken, &[Vec3::X; 3], 1, p), None);
+                let mut turned = [Vec3::X; 3];
+                turned[k] = Vec3::new(0.0, bad, 0.0);
+                assert_eq!(stop_between(&line, &turned, 1, p), None);
+            }
+        }
+    }
+
+    /// A rail that ends between two stations' planes stops between them, read linearly; before
+    /// the first plane, or past the last, it has no stop.
+    #[test]
+    fn a_point_between_two_stations_stops_between_them() {
+        let line: Vec<Point3> = (0..=10).map(|k| v(f64::from(k) * 10.0, 0.0, 0.0)).collect();
+        // Directions of any length.
+        let tangents = vec![Vec3::new(0.25, 0.0, 0.0); line.len()];
+        let at = |i, x, y| stop_between(&line, &tangents, i, v(x, y, 0.0)).unwrap();
+        let s = at(10, 99.9, 5.0);
+        near(s.total, 100.0);
+        near(s.reached, 90.0);
+        near(s.stop.unwrap(), 99.9);
+        assert_eq!(at(10, 90.0, 5.0).stop, Some(90.0), "on the first plane");
+        for (i, x) in [(10, 85.0), (10, 100.0), (10, 101.0), (0, 5.0)] {
+            assert_eq!(at(i, x, 0.0).stop, None, "{i} {x}");
+        }
+        assert_eq!(
+            (at(0, 5.0, 0.0).total, at(0, 5.0, 0.0).reached),
+            (100.0, 0.0)
+        );
+        // No such station, and a tangent short.
+        assert_eq!(stop_between(&line, &tangents, 11, line[0]), None);
+        assert_eq!(stop_between(&line, &tangents[1..], 5, line[0]), None);
+        // A tangent of no direction has no plane.
+        let mut still = tangents.clone();
+        still[10] = Vec3::ZERO;
+        let s = stop_between(&line, &still, 10, v(95.0, 0.0, 0.0)).unwrap();
+        assert_eq!(s.stop, None);
+
+        // Round a corner: planes across x at (10, 0) and across y at (10, 30). (13, 24) is 3 past
+        // the one and 6 short of the other, a third of the 30 between them.
+        let s = stop_between(&bent(), &[Vec3::X, Vec3::X, Vec3::Y], 2, v(13.0, 24.0, 0.0));
+        near(s.unwrap().stop.unwrap(), 20.0);
     }
 }

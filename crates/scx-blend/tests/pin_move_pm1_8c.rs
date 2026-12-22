@@ -1203,8 +1203,9 @@ fn a_ledge_twin_whose_roll_over_does_not_build_keeps_its_refusal() {
 /// The pin's `a_stair_whose_riser_overhangs_the_wall_still_refuses_its_corner`: the riser runs
 /// out past the slab's wall, so the edge between them is concave and no ledge's seam. The
 /// vertex has four edges, a convex and a concave round meeting there, and the pin refuses it
-/// up front (`MIXED_CORNER_OF_FOUR_EDGES`, #10876); so does scx, before either pass (row
-/// `PF2332`; before it scx refused only at the convex round's end cap).
+/// (`MIXED_CORNER_OF_FOUR_EDGES`, #10876); so does scx (row `PF2332`; before it scx refused only
+/// at the convex round's end cap). The corner is a notch (row `PF5493`), whose Roll-over does not
+/// build here, so the corner's refusal stands.
 #[test]
 fn a_stair_whose_riser_overhangs_the_wall_still_refuses_its_corner() {
     let b = op(
@@ -1217,7 +1218,7 @@ fn a_stair_whose_riser_overhangs_the_wall_still_refuses_its_corner() {
     assert!(
         matches!(
             got,
-            Err(InsertError::MixedOfFourEdges { edges, rolled: None, .. })
+            Err(InsertError::MixedOfFourEdges { edges, .. })
                 if edges == [convex, concave]
         ),
         "{got:?}"
@@ -1274,10 +1275,9 @@ fn a_ledge_chain_whose_arc_overflows_away_from_the_cliff_keeps_its_refusal() {
     assert!(
         matches!(
             got,
-            Err(InsertError::Unrolled {
-                why: scx_blend::RollWhy::Concave,
-                ..
-            })
+            // naming the size at which the rail reaches the notch's edge at (0.95, 0, 0.9),
+            // less the fit margin (row PF6362)
+            Err(InsertError::TooLarge { fits, .. }) if (fits - 0.890_657_8).abs() < 1e-6
         ),
         "{got:?}"
     );
@@ -1320,15 +1320,12 @@ fn a_pocket_floor_with_rounded_corners_is_rounded_as_before() {
         + 4.0 * strip * (20.0 - 2.0 * RC)
         + 4.0 * strip * (PI / 2.0) * (RC - centroid);
     assert!(rel(vol(&made), want) < 1e-11, "{} {want}", vol(&made));
-    // past the walls' height 6 it is refused
+    // past the walls' height 6 it is refused, naming 6 less the fit margin (row PF6362)
     let got = round(&b, floor, 7.0).map(|b| vol(&b));
     assert!(
         matches!(
             got,
-            Err(InsertError::Unrolled {
-                why: scx_blend::RollWhy::Concave,
-                ..
-            })
+            Err(InsertError::TooLarge { fits, .. }) if (fits - 5.99).abs() < 1e-9
         ),
         "{got:?}"
     );

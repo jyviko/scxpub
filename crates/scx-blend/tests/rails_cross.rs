@@ -28,7 +28,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Owed, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Owed, Proofs, Recorded};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -433,7 +433,12 @@ enum Wall {
 /// A Boolean of a torus and a cylinder tangent along an arc is refused, so the wall's faces,
 /// the bar's sides and the two planes of a cone's peg (whose rims are the same circles and
 /// lines) are stitched.
-fn turned_peg(wall: Wall, [foot, waist]: [f64; 2], [head, top]: [f64; 2]) -> Brep {
+fn turned_peg(wall: Wall, foot: [f64; 2], head: [f64; 2]) -> Brep {
+    turned_peg_from(wall, foot, head, Vec3::new(0.0, 1.0, 0.0))
+}
+
+/// [`turned_peg`] with the wall's seam on the side `seam` of the axis.
+fn turned_peg_from(wall: Wall, [foot, waist]: [f64; 2], [head, top]: [f64; 2], seam: Vec3) -> Brep {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -467,7 +472,9 @@ fn turned_peg(wall: Wall, [foot, waist]: [f64; 2], [head, top]: [f64; 2]) -> Bre
         Segment::line(q(head, top), q(0.0, top)),
         Segment::line(q(0.0, top), q(0.0, 0.0)),
     ]);
-    let post = scx_make::revolve(&half, &across(40.0), scx_make::Turn::Full, &mut cx)
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let about = Frame::from_axes(Point3::new(40.0, 8.0, 0.0), seam, seam.cross(up)).unwrap();
+    let post = scx_make::revolve(&half, &about, scx_make::Turn::Full, &mut cx)
         .unwrap()
         .body;
     let whole = region(vec![
@@ -592,6 +599,160 @@ fn the_cone_s_peg_rolls_over_at_the_cusp() {
             .into_iter()
             .any(|o| w.kind == WarningKind::Sampled { owed: o })
     }));
+}
+
+/// `body` with its one turned wall's surface started `degrees` from the wall's seam: the same
+/// face cut open along the same edge, its angle measured from elsewhere, as merging the pieces
+/// of a wall leaves it where the cut that goes last is not at the surface's `u = 0`.
+fn seam_off_the_start(body: &Brep, degrees: f64) -> Brep {
+    let doc = Document::default();
+    let wall = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Cone(_)))
+        .unwrap();
+    let on = |f: &Frame| {
+        let (s, c) = scx_num::fmath::sincosd(degrees);
+        let x = f.x().as_vec() * c + f.y().as_vec() * s;
+        Frame::new(f.origin(), f.z().as_vec(), x).unwrap()
+    };
+    let moved = match wall.surface() {
+        Surface::Cylinder(c) => Surface::Cylinder(
+            scx_surface::Cylinder::new(on(c.frame()), c.radius(), c.sense()).unwrap(),
+        ),
+        Surface::Cone(c) => Surface::Cone(
+            scx_surface::Cone::new(on(c.frame()), c.radius(), c.half_angle(), c.sense()).unwrap(),
+        ),
+        s => panic!("{s:?}"),
+    };
+    let id = wall.id();
+    let mut draft = body.edit();
+    draft.edit_face(id, |r| r.surface = moved).unwrap();
+    draft.write_pcurves(id, &doc).unwrap();
+    draft.finish_checking_all(&doc).unwrap().0
+}
+
+/// The wall's seam at the cusp and its surface's angle measured from anywhere (row `PF6373`): a
+/// tapered stadium's cone, cut at its seam and at both cusps and merged again, was left cut at
+/// one cusp a quarter turn from its `u = 0`, the turn off the cusp was read from `u = 0`, and
+/// the cusp was refused. The solid is one wherever the angle starts, so each volume is the
+/// peg's own, from neither kernel: the cone's at r 1 as in
+/// [`the_cone_s_peg_rolls_over_at_the_cusp`], the cylinder's at r 2 as in
+/// [`the_peg_s_front_edge_rounded_then_its_concave_arc_runs_on_down_the_first_round_s_end`].
+#[test]
+fn a_cusp_at_the_wall_s_seam_rolls_over_wherever_the_wall_s_angle_starts() {
+    let cone = ([[10.0, 9.0], [8.0, 20.0]], 1.0, 11_288.786_414);
+    let cylinder = ([[8.0, 8.0], [8.0, 20.0]], 2.0, 9_399.383_265_9);
+    for (([foot, head], r, want), proofs, degrees) in [
+        (cone, Proofs::Prove, 90.0),
+        (cone, Proofs::Sample, 163.0),
+        (cylinder, Proofs::Prove, 341.5),
+        (cylinder, Proofs::Sample, 270.0),
+    ] {
+        let name = format!("{proofs:?} {foot:?} r{r} {degrees}");
+        let off = seam_off_the_start(&turned_peg(Wall::Line, foot, head), degrees);
+        let out = rounded_under(&off, foot[1], r, proofs);
+        clean(&name, &out.done.body);
+        let got = measure(&out.done.body).unwrap().volume;
+        assert!((got - want).abs() < 1e-5, "{name}: {got} {want}");
+    }
+}
+
+/// `body`'s front edge and arc (the wall `w` off its axis at the bar's top) rounded `r` under
+/// `proofs`.
+fn rounded_under(body: &Brep, w: f64, r: f64, proofs: Proofs) -> Blended {
+    let ask = BlendAsk {
+        edges: vec![
+            edge_at(body, Point3::new(20.0, 8.0 - w, 10.0)),
+            edge_at(body, Point3::new(40.0 - w, 8.0, 10.0)),
+        ],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    blended_under(body, ask, proofs)
+}
+
+/// `body` with `ask` blended under `proofs`.
+fn blended_under(body: &Brep, ask: BlendAsk, proofs: Proofs) -> Blended {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(body, &[ask], &mut cx).unwrap()
+}
+
+/// The full check calls `body` a solid, and its contract holds.
+fn clean(name: &str, body: &Brep) {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(body, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{name}: {report:?}");
+    scx_check::contract(body, &mut cx, Contacts::Refused).unwrap();
+}
+
+/// The wall's seam in the middle of the concave arc parts it in two edges, one of them at the
+/// cusp and neither at another (row `PF6455`). The first pass was given the far piece, ran it on
+/// across the seam into the piece at the cusp, and so met the same cusp with the same asks,
+/// without end. The solid is the whole arc's, so each volume is the peg's own, from neither
+/// kernel ([`the_cone_s_peg_rolls_over_at_the_cusp`], and at r 2 on the cylinder
+/// [`the_peg_s_front_edge_rounded_then_its_concave_arc_runs_on_down_the_first_round_s_end`]),
+/// whichever of the arc's pieces is asked.
+#[test]
+fn a_cusp_s_arc_parted_at_the_wall_s_seam_rolls_over_whole() {
+    let cone = ([[10.0, 9.0], [8.0, 20.0]], 1.0, 11_288.786_414);
+    let cylinder = ([[8.0, 8.0], [8.0, 20.0]], 2.0, 9_399.383_265_9);
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    for ([foot, head], r, want) in [cone, cylinder] {
+        let body = turned_peg_from(Wall::Line, foot, head, Vec3::new(-1.0, 0.0, 0.0));
+        let w = foot[1];
+        let front = edge_at(&body, Point3::new(20.0, 8.0 - w, 10.0));
+        let [near, far] = [-1.0, 1.0].map(|s: f64| {
+            edge_at(
+                &body,
+                Point3::new(40.0 - w * half, 8.0 + s * w * half, 10.0),
+            )
+        });
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for arc in [vec![near, far], vec![near], vec![far]] {
+                let name = format!("{proofs:?} {foot:?} r{r} {arc:?}");
+                let ask = BlendAsk {
+                    edges: [vec![front], arc].concat(),
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                };
+                let out = blended_under(&body, ask, proofs);
+                clean(&name, &out.done.body);
+                let got = measure(&out.done.body).unwrap().volume;
+                assert!((got - want).abs() < 1e-5, "{name}: {got} {want}");
+            }
+        }
+    }
+}
+
+/// Clear of the cusp, its front edge not asked, a concave arc parted at the wall's seam is still
+/// one round (row `PF6455`): either piece asked alone makes the body the whole arc makes.
+#[test]
+fn a_parted_arc_alone_is_rounded_as_the_whole_one() {
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let arc = |body: &Brep, at: Point3| BlendAsk {
+        edges: vec![edge_at(body, at)],
+        size: Size::Radius(mm(2.0)),
+        section: Section::Circle,
+    };
+    let whole = turned_peg(Wall::Line, [8.0, 8.0], [8.0, 20.0]);
+    let ask = arc(&whole, Point3::new(32.0, 8.0, 10.0));
+    let want = measure(&blended_under(&whole, ask, Proofs::Prove).done.body)
+        .unwrap()
+        .volume;
+    let seam = Vec3::new(-1.0, 0.0, 0.0);
+    let parted = turned_peg_from(Wall::Line, [8.0, 8.0], [8.0, 20.0], seam);
+    for side in [-1.0, 1.0] {
+        let at = Point3::new(40.0 - 8.0 * half, 8.0 + side * 8.0 * half, 10.0);
+        let out = blended_under(&parted, arc(&parted, at), Proofs::Prove);
+        clean("the parted arc", &out.done.body);
+        let got = measure(&out.done.body).unwrap().volume;
+        assert!((got - want).abs() < 1e-5, "{side}: {got} {want}");
+    }
 }
 
 /// The peg with its cylinder as its NURBS image.

@@ -1500,6 +1500,7 @@ fn break_through(
         definitions: Vec::new(),
         reaches: BTreeMap::new(),
         proposed: None,
+        grown: None,
         riding: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),

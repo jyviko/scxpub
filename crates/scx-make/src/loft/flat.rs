@@ -164,6 +164,7 @@ pub(super) fn flat(plan: &Plan, cx: &mut Cx<'_>) -> Result<Option<Made<LoftFaces
                 wires: 2,
                 spans: Vec::new(),
                 held: Vec::new(),
+                limited: None,
             },
         },
     }))

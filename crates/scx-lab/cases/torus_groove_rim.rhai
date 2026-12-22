@@ -30,6 +30,10 @@
 //   rims and junction in one round: the two contacts meet at r = 0.6687369 (PF6364);
 //   chamfer, one circle, d along each face's arc (D59): +30.109640 at d 1, largest d 1.0054365; the
 //     pin measures d as a chord: +30.178212, largest 1.0037434 (docs/12 chamfer-section-chord-setback).
+//
+// One rim's chamfer 1 with the sphere (PF6575, a user's lower rim): D59 at every station removes
+// 29.65170, half of both rims' (the rims are mirror images; the feet stay on the torus band, 0.0054
+// short of the junction circle at the face middles), so 6516.026124. Neither kernel holds it (PF1992).
 
 // The default is a point both kernels build (the viewer draws and compares each published case at
 // its defaults); the design point is gated beside it.
@@ -37,7 +41,7 @@ describe("torus_groove_rim", "A torus groove round a rounded-corner block, with 
 
 let rc    = param("rc", 11.0, #{ min: 10.2, max: 14.0, unit: "mm" });
 let s     = param("s", 1.0, #{ min: 0.25, max: 1.5, unit: "mm" });
-let rims  = choice("rims", "both", ["both", "flat_faces"]);
+let rims  = choice("rims", "both", ["both", "flat_faces", "cylinder"]);
 // the rim blend: one blend of both rims or of one (rim_side), or the saved design's two
 let blend = choice("blend", "round", ["none", "chamfer", "round", "design"]);
 let rim_side = choice("rim_side", "both", ["both", "upper", "lower"]);
@@ -78,8 +82,9 @@ if rs > 0.0 {
 expect(body, #{ check: "clean" });
 show(body);
 
-// both: every rim edge (on the flats and on the cylinder); flat_faces: the arcs on the cube's faces only
-let rim = if rims == "both" { [between(ring, cube), between(ring, cyl)] } else { [between(ring, cube)] };
+// both: every rim edge (on the flats and on the cylinder); flat_faces: the arcs on the cube's faces only;
+// cylinder: the arcs on the cylinder only
+let rim = if rims == "both" { [between(ring, cube), between(ring, cyl)] } else if rims == "cylinder" { [between(ring, cyl)] } else { [between(ring, cube)] };
 let picked = if rim_side == "upper" { sided(rim, up) } else if rim_side == "lower" { sided(rim, down) } else { rim };
 
 let b = body;

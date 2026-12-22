@@ -33,7 +33,7 @@ use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, FaceId, Operand, Origin, RegionId, ShellId, UseGeom, VertexId,
 };
-use scx_num::budget::{Exhausted, Stopped};
+use scx_num::budget::{Budget, Exhausted, Stopped};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::units::{Accuracy, coincident};
@@ -574,6 +574,23 @@ pub fn stop_extension(
     body: &Brep,
     cx: &mut Cx<'_>,
 ) -> Result<Stop, Error> {
+    cx.own_budget(|budget, cx| {
+        stop_extension_on(long, original, seeds, far, along, body, budget, cx)
+    })
+}
+
+/// [`stop_extension`] on `budget`.
+#[allow(clippy::too_many_arguments)] // the public call's, and its budget
+fn stop_extension_on(
+    long: &Brep,
+    original: &Brep,
+    seeds: &[FaceId],
+    far: &[EdgeId],
+    along: Option<Vec3<f64>>,
+    body: &Brep,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Stop, Error> {
     if let Some(a) = along {
         let len = a.dot(a).sqrt();
         if !(len.is_finite() && len > 0.0) {
@@ -588,7 +605,6 @@ pub fn stop_extension(
         return Err(fail(Phase::Params, StopCause::NotOfExtension));
     }
     let mark = cx.scratch.owed_mark();
-    let mut budget = cx.budget();
     let units = u64::try_from(1 + seeds.len()).unwrap_or(u64::MAX);
     budget.charge(units).map_err(spent(Phase::Params))?;
     let first = imprint(original, body, Imprint::Edges, cx)
@@ -606,8 +622,7 @@ pub fn stop_extension(
         return Err(fail(Phase::Imprint, StopCause::CutsOriginal { body: 0 }));
     }
     cx.stop.check().map_err(halted(Phase::Imprint))?;
-    let Some(Imprinted { cur, changes, kept }) =
-        imprinted_kept(long, body, seeds, &mut budget, cx)?
+    let Some(Imprinted { cur, changes, kept }) = imprinted_kept(long, body, seeds, budget, cx)?
     else {
         return Ok(Stop::Clear {
             work: budget.used(),
@@ -654,7 +669,7 @@ pub fn stop_extension(
                 if !kept.contains(&u.face().id()) {
                     continue;
                 }
-                match side(edge, i, along, &mut budget, &mut work).map_err(spent(Phase::Select))? {
+                match side(edge, i, along, budget, &mut work).map_err(spent(Phase::Select))? {
                     Side::Behind | Side::Along => {}
                     Side::Past | Side::Mixed => {
                         return Err(fail(Phase::Select, StopCause::PartialShadow(id)));
@@ -682,7 +697,7 @@ pub fn stop_extension(
             budget.charge(1).map_err(spent(Phase::Select))?;
             let t = interval.min() + s * (interval.max() - interval.min());
             let p = curve.point(t);
-            let foot = scx_bodyq::closest_to_point(original, &faces, &[], p, &mut budget, cx.stop)
+            let foot = scx_bodyq::closest_to_point(original, &faces, &[], p, budget, cx.stop)
                 .map_err(|e| match e {
                     scx_bodyq::BodyqError::Exhausted { .. } => {
                         fail(Phase::Select, StopCause::Exhausted)
@@ -763,7 +778,7 @@ fn imprinted_kept(
     long: &Brep,
     body: &Brep,
     seeds: &[FaceId],
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Imprinted>, Error> {
     let Some((cur, changes)) = imprinted(long, body, Dangling::Dropped, budget, cx)? else {
@@ -794,7 +809,7 @@ fn imprinted(
     long: &Brep,
     body: &Brep,
     dangling: Dangling,
-    budget: &mut scx_num::budget::Budget,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<(Brep, Changes)>, Error> {
     let done = match dangling {
@@ -893,6 +908,23 @@ pub fn faces_met_first(
     body: &Brep,
     cx: &mut Cx<'_>,
 ) -> Result<MetFirsts, Error> {
+    cx.own_budget(|budget, cx| {
+        let met = faces_met_first_on(long, original, inside, body, budget, cx)?;
+        // Its answer has no report.
+        cx.scratch.note_unreported(budget.used());
+        Ok(met)
+    })
+}
+
+/// [`faces_met_first`] on `budget`.
+fn faces_met_first_on(
+    long: &Brep,
+    original: &Brep,
+    inside: &[Point3],
+    body: &Brep,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<MetFirsts, Error> {
     if inside.is_empty() {
         return Err(fail(Phase::Params, StopCause::NoStart));
     }
@@ -902,14 +934,13 @@ pub fn faces_met_first(
     {
         return Err(fail(Phase::Params, StopCause::NotOfExtension));
     }
-    let mut budget = cx.budget();
     let units = u64::try_from(1 + inside.len()).unwrap_or(u64::MAX);
     budget.charge(units).map_err(spent(Phase::Params))?;
     let none = MetFirsts {
         faces: Vec::new(),
         owed: None,
     };
-    let Some((cur, changes)) = imprinted(long, body, Dangling::Slits, &mut budget, cx)? else {
+    let Some((cur, changes)) = imprinted(long, body, Dangling::Slits, budget, cx)? else {
         return Ok(none);
     };
     let accept = |a: Option<&scx_num::cert::Recorded>| {
@@ -925,7 +956,7 @@ pub fn faces_met_first(
     let pieces: Vec<FaceId> = cur.faces().map(scx_brep::Face::id).collect();
     let mut starts: Vec<FaceId> = Vec::with_capacity(inside.len());
     for &p in inside {
-        let at = scx_bodyq::closest_to_point(&cur, &pieces, &[], p, &mut budget, cx.stop).map_err(
+        let at = scx_bodyq::closest_to_point(&cur, &pieces, &[], p, budget, cx.stop).map_err(
             |e| match e {
                 scx_bodyq::BodyqError::Exhausted { .. } => {
                     fail(Phase::Params, StopCause::Exhausted)
@@ -971,7 +1002,7 @@ pub fn faces_met_first(
             budget.charge(1).map_err(spent(Phase::Select))?;
             let t = at(s);
             let p = curve.point(t);
-            let foot = scx_bodyq::closest_to_point(original, &faces, &[], p, &mut budget, cx.stop)
+            let foot = scx_bodyq::closest_to_point(original, &faces, &[], p, budget, cx.stop)
                 .map_err(no_foot(id))?
                 .ok_or_else(|| fail(Phase::Select, StopCause::NoFoot(id)))?;
             if foot.distance.mm() <= tol {
@@ -1005,7 +1036,7 @@ pub fn faces_met_first(
         }
         // The section lies on the body's face nearest its middle (the pin's `Body::face_at`).
         let middle = curve.point(at(0.5));
-        let near = scx_bodyq::closest_to_point(body, &targets, &[], middle, &mut budget, cx.stop)
+        let near = scx_bodyq::closest_to_point(body, &targets, &[], middle, budget, cx.stop)
             .map_err(no_foot(id))?;
         let Some(near) = near.filter(|n| n.distance.mm() <= tol) else {
             continue;

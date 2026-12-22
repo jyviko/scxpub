@@ -29,10 +29,14 @@
 //             so the top rim runs on past both ends, smooth.
 //   loop_out  the four top edges of a box 80 x 80 x 16 (convex);
 //   loop_in   the four floor edges of a 50 x 50 pocket 10 deep in it (concave, case 40).
-//             The loop has sharp corners, so it is not a tangent chain: SolidCraft rounds the
-//             edges one after another, each with the whole law over the edge as the rounds
-//             before it left it, from its end nearest the corner at (+, +) (the order +y, -x,
-//             -y, +x, case 40's picks; its app row APP-5 settles which law is wanted). With
+//             The loop has sharp corners, so it is not a tangent chain. `loop_law` whole is
+//             SolidCraft's round since its decision 103: one law once round the loop by
+//             length, from the corner at (+, +) anticlockwise about +z, each edge taking its
+//             part in one blend, so both rounds at a corner have the same radius there (but
+//             at the start, where the law's end meets its start). per_edge is its round
+//             before that: the edges one after another, each with the whole law over the
+//             edge as the rounds before it left it, from its end nearest that corner (the
+//             order +y, -x, -y, +x, case 40's picks). With
 //             `corners` rounded the loop's corners are rounded 8 first, so the loop is one
 //             closed tangent chain, given the law in one round from the vertex nearest the
 //             start (SolidCraft itself gives a closed chain's picked edge alone).
@@ -55,7 +59,9 @@
 // clean check alone and its report says why (`reduced`).
 //
 // loop_out, loop_in and corner3 are clean checks and pin comparisons only. Neither proves
-// the law at a corner, nor that the rounds were taken in the order wanted.
+// the law at a corner, nor that the rounds were taken in the order wanted. The volumes of the
+// whole loop's linear laws are held to an integral apart from both kernels, but in
+// tests/variable_fillets.rs, not here.
 //
 // Every point's body is also checked clean.
 
@@ -75,6 +81,7 @@ let r1      = param("r1", 2.0, #{ min: 0.0, max: 25.0, unit: "mm" });
 let split   = choice("split", "on", ["on", "off"]);
 let start_end = choice("start_end", "a", ["a", "b"]);
 let chain_end = choice("chain_end", "cut", ["cut", "runs_on"]);
+let loop_law = choice("loop_law", "whole", ["whole", "per_edge"]);
 let corners = choice("corners", "sharp", ["sharp", "rounded"]);
 let corner_radii = choice("corner_radii", "equal", ["equal", "unequal"]);
 
@@ -215,6 +222,12 @@ if shape == "edge" {
     let out = body;
     if corners == "rounded" {
         out = round(body, in_plane(body, [0.0, 0.0, z], Z), r0, #{ law: rest, smooth: smooth, start: start });
+    } else if loop_law == "whole" {
+        let picks = [];
+        for a in sides {
+            picks.push(meeting(body, [0.0, 0.0, z], Z, [a[0] * h, a[1] * h, 0.0], a));
+        }
+        out = round(body, picks, r0, #{ law: rest, smooth: smooth, start: start, along: true });
     } else {
         for a in sides {
             out = round(out, meeting(out, [0.0, 0.0, z], Z, [a[0] * h, a[1] * h, 0.0], a), r0, #{ law: rest, smooth: smooth, start: start });
@@ -279,4 +292,6 @@ gate(#{ shape: "chain" });
 gate(#{ shape: "chain", start_end: "b" });
 gate(#{ shape: "loop_in", r0: 4.0, r_mid: 6.0, r1: 4.0 });
 gate(#{ shape: "loop_in", stations: "two", r0: 4.0, r1: 6.0 });
+gate(#{ shape: "loop_in", loop_law: "per_edge", r0: 4.0, r_mid: 6.0, r1: 4.0 });
+gate(#{ shape: "loop_in", loop_law: "per_edge", stations: "two", r0: 4.0, r1: 6.0 });
 gate(#{ shape: "corner3", corner_radii: "unequal" });

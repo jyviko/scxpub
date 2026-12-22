@@ -109,14 +109,14 @@ marks a module research 95 already mapped item by item, with the `PF1591` items 
 | `loop_corner` | 502 | 8 / 502 | 1 | math/loop_corner.rs | `scx_planar::loop_offset` (moved carriers' corner) | new at pin (#32786) |
 | `profile` | 2373 | 8 / 252 | 49 | math/profile.rs | data ops on loose `scx_profile::Seg2`; measures on checked `scx_planar::Segment/Loop/Region`; `Similarity2`/`ArcMap` in `scx_num::motion2` | 95 + B12-B22 built; left: `inradius`, `regions_apart`, `triangulate`, `PreparedRegion2`, `cubic_cleanup_chord`, `boundary_area_and_probes`, `coordinates`/`bezier` checks, far-from-origin areas (#29898) |
 | `cylinder` | 241 | 8 / 156 | 3 | math/cylinder.rs; emboss.rs privates | points on a wall: `scx_surface::cylinder`; `region_half_width`, `ring_pad`, `hull_round_axis`: `scx_plastic::emboss` | not ported |
-| `drawing_break` | 683+331 | 7 / 449 | 1 | (none: app's crates/geom/drawing_break) | `scx_drawing` (paper breaks, beside `paper_gaps`) | ledger: APP |
+| `drawing_break` | 683+331 | 7 / 449 | 1 | (none: app's crates/geom/drawing_break) | `scx_drawing::view_break` (`BreakMap`, `BrokenView`) | as built (PF5075) |
 | `vec_geom` | 611 | 6 / 208 | 101 | math/vec.rs | `scx_num::vector2d`/`vector3d` methods; `polyline_outside_rect`, `reading_way`, `end_directions`, `off_unrolled_chord`: `scx_num::polygon` / `scx_algo::geom::polyline` | 95: mapped, B1-B6 built; catch-up's four new fns not |
 | `det` (+`det/atan2`) | 724 | 6 / 235 | 774 | math/det.rs (fmath) | `scx_num::fmath`; add `asinh`, `acosh`, `atanh`, `exp_m1`, `ln_1p`, `log(x, base)` | ledger: 22 replaced, 63 APP; the six functions missing |
 | `constraint` | 1048 | 5 / 561 | 4 | sketch/wire_dual.rs | `scx_sketch::{residual, grad, operand}` | row `PF4954` (open) |
 | `placement3` | 382 | 4 / 382 | 1 | math/placement3.rs | `scx_dxf::place` (OCS, units, wireframe placement) | ledger: APP |
 | `path` | 804 | 4 / 163 | 5 | math/path.rs | `scx_paths::space_path::PathSeg` (the pin's `PathSpan`); `DashPhase`: `scx_drawing::line_family` | `SpaceBezier`/`PathSeg` exist; `PathSpan` sketch-curve span, `carried`, `DashPhase` not |
 | `lean_geom` | 150 | 4 / 150 | 1 | feature-route/lean_wall.rs | `scx_paths` (a cable path leaning on walls) | ledger: APP |
-| `chain` (+`tangent_chain`) | 257 | 3 / 92 | 3 | math/chain.rs, tangent_chain.rs; weld run maths | `scx_algo::geom::chain` (tangent runs from ends, `stretches`, `gap_probe`) | ledger: 3 ported to `scx_weld::joints` (a family crate: move down) |
+| `chain` (+`tangent_chain`) | 257 | 3 / 92 | 3 | math/chain.rs, tangent_chain.rs; weld run maths | `scx_algo::geom::chain` (tangent runs from ends, `stretches`, `gap_probe`) | as built (PF5072): `scx_algo::geom::chain` |
 | `chord_step` | 343 | 3 / 343 | 1 | math/chord_step.rs | `scx_paths` (copies along a path by a chord) | ledger: APP |
 | `loop_flatten` | 294 | 3 / 294 | 1 | math/loop_flatten.rs | `scx_algo::geom::fit` (plane fit) + new `scx_algo::geom::loop_flatten` | ledger: APP |
 | `rolling_circle` | 292 | 3 / 292 | 1 | feature-cam/rolling_circle.rs | `scx_planar::offset` (a closed path's offset and where it crosses itself) | ledger: APP |
@@ -125,23 +125,23 @@ marks a module research 95 already mapped item by item, with the `PF1591` items 
 | `emboss_patch` | 175 | 3 / 175 | 0 | (pin kernel only) | `scx_plastic::emboss` | row `PF4953` (open) |
 | `ellipse_distance` | 1003 | 3 / 1003 | 2 | math/ellipse_distance.rs | `scx_curve::invert::Ellipse` | row `PF4952` (open) |
 | `interval` (+`rounded`, `box3`) | 304+1112+64 | 3 / 354 | 8 | math/interval.rs | `scx_num::interval::Ivl`; ray `Interval`/`ray_bounds`: `scx_num::extent3d::{meets_ray, ray_entry}` | ledger: 43 replaced, 21 ported; main's 183babe244e (rounding near zero) to check |
-| `annotation` | 522 | 2 / 522 | 1 | math/annotation.rs | `scx_drawing` (text box and table lines on a paper frame) | ledger: APP |
+| `annotation` | 522 | 2 / 522 | 1 | math/annotation.rs | `scx_drawing::{text_frame, dimension}` | as built (PF5075) |
 | `forms` | 1032 | 2 / 272 | 3 | (kernel-services) | `scx_curve::nurbs_form`, `scx_surface` | ledger: 33 replaced |
-| `circle_points` | 217 | 2 / 217 | 3 | math/circle_points.rs; feature-drawing private | circle through three points: `scx_curve` (`Circle2`); radial lines and pitch circle: `scx_drawing` | ledger: APP |
+| `circle_points` | 217 | 2 / 217 | 3 | math/circle_points.rs; feature-drawing private | three points: slice S8; radial lines: `scx_drawing::dimension::{radial_through, along, moved_along}` | radial lines as built (PF5075) |
 | `placed_copy` | 211 | 2 / 211 | 2 | math/placed_copy.rs | `scx_mesh` (one mesh as another moved) | ledger: APP |
 | `simplify` (+`nearest`) | 1041+233 | 2 / 248 | 1 | geom/simplify.rs = scx already | `scx_mesh::levels` | built; main's two fixes since 12-10 to check (S2) |
-| `view_orientation` | 160 | 2 / 160 | 2 | math/view_orientation.rs; feature-drawing private | `scx_drawing` (a view's sight and paper turn) | ledger: APP |
+| `view_orientation` | 160 | 2 / 160 | 2 | math/view_orientation.rs; feature-drawing private | `scx_drawing::sight` | as built (PF5075) |
 | `symmetry`, `cage_symmetry` (+`pairing`, `settling`) | 125+176+571+127 | 2 / 125, 1 / 571 | 3+2 | feature-forms private | `scx_forms_model` (the cage is its data) | row `PF4951` (open) |
-| `dimension` | 105 | 2 / 105 | 1 | math/dimension.rs | `scx_drawing` | ledger: APP |
+| `dimension` | 105 | 2 / 105 | 1 | math/dimension.rs | `scx_drawing::dimension`; `screen_distance`, `screen_unit`, `behind` are one expression each | as built (PF5075) |
 | `plate_layout` (+tests) | 882+491 | 1 / 882 | 1 | feature-frames/plate_layout.rs | `scx_frames::gusset` | ledger: APP |
 | `numbered` | 450 | 1 / 4 | 6 | (kernel's own) | `scx_make::loft::section` | ledger: 2 ported |
 | `mass` | 208 | 1 / 67 | 1 | math/mass.rs | `scx_mesh` (closed triangle mesh volume, centre, inertia) | ledger: replaced (`scx_interchange::mesh`, `scx_mass` via a faceted body): give the mesh form one home |
 | `polyline` | 91 | 1 / 91 | 0 | (none) | `scx_algo::geom::polyline` | ledger: APP |
-| `torus_view` | 124 | 1 / 124 | 2 | math/torus_view.rs | `scx_drawing` | ledger: APP |
+| `torus_view` | 124 | 1 / 124 | 2 | math/torus_view.rs | `scx_drawing::torus_view::TorusShape` | as built (PF5075) |
 | `extrude`, `frame`, `eigen`, `hash`, `exact`, `endpoint_incidence`, `ray_frame`, `values`, `box2`, `aabb2`, `rigid`, `planar`, `ring`, `bezier` | small | 0-5 | | math/* | scx-num, scx-algo, scx-forms, scx-paths, scx-nurbs | ledger and 95: replaced or ported; check only |
 | `blend_groups` | 188 | 1 | 1 (pin kernel) | (none) | `scx_blend` (groups apart, from face boxes) | ledger: replaced/APP |
 | `surf` | 366 | 0 | 4 | (kernel-services) | `scx_surface` (a face's surface with its outward side) | ledger: APP |
-| `run` | 295 | 0 | 1 | feature-weld | `scx_weld::run` | ledger: APP |
+| `run` | 295 | 0 | 1 | feature-weld | `scx_weld::JointRun`; `joined` in `scx_algo::geom::chain` | as built (PF5072) |
 | `arc_fit` | 222 | 0 | 2 | (none) | `scx_paths` (tangent arcs and biarcs as path spans) | ledger: APP |
 | `mesh_qualification`, `retained_triangle` | 437+176 | 0 | 3+4 | (gpu crate) | `scx_mesh` | render-pipeline maths (`crates/gpu`); last (S13) |
 
@@ -232,19 +232,45 @@ lines to read. They are judgement, not measurement.
 | S5 | `interval` (+`rounded`, `box3`): check main's 183babe244e (rounding near zero) against `scx_num::interval`; ray bounds onto `Extent3d` | `scx_num` | ~500 | 8: feature-shaft-spline 7, geom `mesh.rs` |
 | S5 as built (PF5071, 12-22) | `scx_num::interval` (near-zero product, `Ivl::square`), `Vec3<Ivl>::norm_squared`, `Extent3d::can_meet_ray` | research 88 "PF5071 as built" | | |
 | S6 | `chain` + `tangent_chain` + weld `run` maths | `scx_algo::geom::chain`, `scx_weld::run` | ~550 | 3 + 1: doc `construct.rs`, feature-weld |
+| S6 as built (PF5072, 12-22) | `scx_algo::geom::chain` (`tangent_chain_order`, `Chain`, `joined`, `stretch_count`, `gap_probe`), `scx_weld::JointRun` (its own module, `joint_run`: `run` is the bead's) | research 88 "PF5072 as built" | | |
 | S7 | the vocabulary: `affine`, `vec_geom`, `vector`, `rigid`, `planar`, `aabb2`/`box2`, `values`, `det` (six functions into fmath) | `scx_num` | ~1,200 | det 774, values 222, aabb2 104, vec_geom 101, rigid 23, box2 19, vector 9, affine 4 |
 | S7 as built (PF5073, 12-22) | the six functions in `scx_num::fmath`; `Affine::{turned_about_line, eased_towards}` (`motion3`), `Similarity2::preimage`, `Rigid2::along`, `Extent2d::{centred_within, relative}`, `Extent3d::min_distance_to_point`, `Vec2::length_and_unit`, `Vec3::{any_perp, is_parallel_within, square_or_parallel_to_any}`; `scx_algo::geom::paper_line`. The rest was here under scx names (ledger). Left: `Aabb3::{may_penetrate, inflated_outward}` with PF5754 | `scx_num`, `scx_algo::geom` | ~600 | as S7 |
 | S8 | `loop_corner`, `loop_flatten`, `rolling_circle`, `cylinder`, `circle_points` (three points) | `scx_planar`, `scx_algo::geom`, `scx_surface`, `scx_curve` | ~1,300 | 1 + 1 + 1 + 3 + 3 |
+| S8 as built (PF5074, 12-22) | `scx_planar::{loop_corner, rolling_circle, circle_points}`; `scx_algo::geom::loop_flatten`; `scx_surface::{wall_point, axis_sense, wedge_about_axis}`; `region_half_width`, `ring_pad` in `scx_plastic::emboss` | research 88 "PF5074 as built" | | |
 | S9 | drawing: `drawing_break`, `annotation`, `dimension`, `view_orientation`, `torus_view`, `circle_points` (radial) | `scx_drawing` | ~2,000 | 1-2 each: doc drawing, feature-drawing, engine |
+| S9 as built (PF5075, 12-22) | `scx_drawing::{view_break, text_frame, dimension, dimension_snap, sight, torus_view}`: also the pin's newer `dimension_snap` | research 88 "PF5075 as built" | | |
 | S10 | frames: `plate_layout`, `plate_samples` | `scx_frames` | ~1,600 | 1 + 1: feature-frames |
 | S11 | `placement3` | `scx_dxf::place` | ~380 | 1: io `dxf3d.rs` |
+| S11 as built (PF5077, 12-22) | `scx_dxf::{object_frame, arc_pieces, circle_pieces, bulge_middle, WirePlacement}`; `Arc3::extent` in `scx_planar::wire3d` | research 88 "PF5077 as built" | | |
 | S12 | mesh: `mass`, `placed_copy`, `polyline` | `scx_mesh`, `scx_algo::geom::polyline` | ~500 | 1 + 2: geom `mesh.rs`, engine `file.rs`, io `design.rs` |
+| S12 as built (PF5078, 12-22) | `scx_mesh::{mesh_mass, is_placed_copy}`; `point_at`, `nearest_part`, `stop_between` in `scx_algo::geom::polyline` | research 88 "PF5078 as built" | | |
 | S13 | render: `mesh_qualification`, `retained_triangle` | `scx_mesh` | ~600 | 3 + 4: gpu wavefront |
+| S13 as built (PF5079, 12-22) | `scx_mesh::{box_front, FlatCap, triangles_apart, rectangle_clears_box, view_stays_down, stable_winding}` | research 88 "PF5079 as built" | | |
 | rows | `constraint` (`PF4954`), `ellipse_distance` (`PF4952`), `emboss_patch` + emboss `cylinder` fns (`PF4953`), `symmetry`/`cage_symmetry` (`PF4951`), `numbered`, `blend_groups`, `surf`, `forms` | as §3 | | already rows or replaced: check, then list sites |
 | P2 | the port's own app-geometry sites: 420 keys not on main (adapter `crates/kernel` 261) | scx helpers, grouped by adapter file (`build.rs` 24, `body.rs` 14, `surface_kind.rs` 11, `meshbody.rs` 11, `sew.rs` 10...) | | inventory first, as its own row |
+| P2 inventory (PF5080, 12-22) | of the adapter's 439 keys not on main, 238 are the pin's own adapter or kernel functions under the same file name, 61 the pin's newer `cad-geom` modules, 140 the port's own or matched by name only (§6.1) | `107-data/adapter-sites-f040bb59a7.tsv` | | |
+| P2 part 1 as built (PF5080, 12-22) | `buffer`, `junction`, `in_line`, `loop_lines`, `arc_plane` in `scx_planar`, `scx_profile`, `scx_sheetmetal`, `scx_drawing` | research 88 "PF5080 as built" | ~890 | 6: §6.1 |
 
 Each slice is about one to three builder sessions; S1, S3 and S7 are the largest. S2, S5 and S11
 are check-and-port slices.
+
+### 6.1 P2, measured (PF5080, 12-22)
+
+The port's `xtask/app-geometry.txt` at f040bb59a7 against main's at 54472e42f5: 1,915 keys are not on main, 439 of them in
+`crates/kernel` (§1 counted 420 and 261 at r988-integ). `107-data/adapter-sites-f040bb59a7.tsv` lists the 439, each matched
+to a pin function by name and file name. The match is by name: it was not checked that the bodies agree.
+
+| kind | keys | what it is |
+|---|---:|---|
+| `pin-adapter` | 218 | the same file and function in SolidCraft's own kernel crates (nearly all `crates/kernel-solidcore`): main's adapter code under another path, not a copy the port added |
+| `solidcore` | 20 | a solidcore function of that name and file: the ledger's row says where it went |
+| `cad-geom` | 61 | a module `cad-geom` gained since 22d4cd3e4c, or grew: the port's copy waits for its scx home |
+| `name-only` | 105 | the name occurs in the pin, in another file |
+| `port-only` | 35 | no function of that name in the pin |
+
+The `cad-geom` copies, by module: `strip` 22, `arc_fit` 9 (S4), `cage_profile` 10, `dimension_snap` 5 (S9), `junction` 5,
+`affine` 4 (S7), `mesh_radius` 2, `arc_plane`, `buffer`, `in_line`, `raster` 1 each. Left for P2 after part 1: `strip` and
+`mesh_radius`, `raster` (`scx_mesh`), `cage_profile` (`scx_forms`).
 
 ## 7. Repins after the move
 

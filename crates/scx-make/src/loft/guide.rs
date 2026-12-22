@@ -224,7 +224,7 @@ pub(super) fn guided(
     // through `create_skin_primitive`, which runs `flat_walls_as_planes`, WR-782): a side a
     // rail keeps in its plane ([`rails`](super::rails)) is that plane.
     let zone = cx.doc.resolution().zone().mm();
-    let (body, faces) = plan.body(*cx.doc, &done.skinned.surface, Flat::Solid(zone))?;
+    let (body, faces) = plan.body(cx, &done.skinned.surface, Flat::Solid(zone))?;
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }
@@ -241,6 +241,7 @@ pub(super) fn guided(
                 wires: done.wires,
                 spans: done.spans,
                 held: done.held,
+                limited: None,
             },
         },
     })

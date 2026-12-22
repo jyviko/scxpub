@@ -55,6 +55,23 @@ pub(crate) fn face_foot(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFoot, BodyqError> {
+    let (uv, point, distance) = surface_foot(face, p, budget, stop)?;
+    Ok(FaceFoot {
+        uv,
+        point,
+        distance,
+        side: face.contains_uv(uv),
+    })
+}
+
+/// [`face_foot`]'s uv, point and distance, without asking where the uv lies against the face's
+/// loops (the dear part near a loop): for a search that reads many feet and keeps few.
+pub(crate) fn surface_foot(
+    face: Face<'_>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Point2, Point3, f64), BodyqError> {
     budget.charge(1)?;
     let uv_box = face
         .uv_box()
@@ -64,12 +81,7 @@ pub(crate) fn face_foot(
         .invert(p, None, Some(&uv_box), budget, stop)
         .map_err(|e| BodyqError::of_surface(e, face.id()))?
         .into_foot();
-    Ok(FaceFoot {
-        uv: foot.at,
-        point: foot.point,
-        distance: foot.distance,
-        side: face.contains_uv(foot.at),
-    })
+    Ok((foot.at, foot.point, foot.distance))
 }
 
 /// Whether `p` lies on `face` as a whole, boundary included, each piece within its own
@@ -222,8 +234,14 @@ pub(crate) fn slab(b: &Extent3d, p: Point3, d: Vec3, len: f64) -> Option<(f64, f
 /// The distance from `q` to the segment `p + t d`, `t` in `[0, len]` (`d` unit), and the
 /// `t` of its nearest point.
 pub(crate) fn segment_distance(p: Point3, d: Vec3, len: f64, q: Point3) -> (f64, f64) {
-    let t = (q - p).dot(d).clamp(0.0, len);
-    ((p + d * t).distance(q), t)
+    offset_distance(q - p, d, len)
+}
+
+/// [`segment_distance`] of the point at `w` from the segment's start. No coordinate of the
+/// start enters, so it rounds by the size of `w`, however far out the start is.
+pub(crate) fn offset_distance(w: Vec3, d: Vec3, len: f64) -> (f64, f64) {
+    let t = w.dot(d).clamp(0.0, len);
+    ((w - d * t).length(), t)
 }
 
 /// Spans [`may_reach`] scans for one unit of work: a span's box is a few comparisons, about

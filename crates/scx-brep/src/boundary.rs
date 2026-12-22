@@ -1429,7 +1429,13 @@ fn enclosed(
     left: &mut u32,
     out: &mut Vec<(f64, f64, Extent2d)>,
 ) -> Option<()> {
-    if let Some(bx) = uv_box(curve.enclose_over(a, b)) {
+    // A NURBS curve's chart-frame hull (`enclose_over`) is not taken here yet: the face's uv box is
+    // the union of these boxes, and two readers of it fail where it is tight (the boolean's
+    // face pair windows, PF6692; the offset's net extents, PF6693). The box of the 3-D curve
+    // holds the pcurve as the hull does, so every answer the tree proves from it is proved: a
+    // looser box only leaves more to halve, or a query undecided, as it did before.
+    // perf: queries near such an edge halve further than the hull would need (PF6692, PF6693).
+    if let Some(bx) = uv_box(curve.enclose_boxed_over(a, b)) {
         out.push((a, b, bx));
         return Some(());
     }

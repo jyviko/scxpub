@@ -18,8 +18,9 @@
 //!
 //! along supports 1 and 2 (the two right triangles of the edge, the point and its feet), so
 //! `r1 = (d2 - d1 cos a) / sin a` and `r2 = (d1 - d2 cos a) / sin a`. An offset that is not
-//! positive folds a conic, whose apex is that point ([`SizeError::Folds`]); a chord needs
-//! only its feet, which positive setbacks keep apart on their supports (row `PF1864`).
+//! positive puts the point past a support; a chord needs only its feet, which positive setbacks
+//! keep apart on their supports (row `PF1864`), and a conic the tangents there too (row
+//! `PF4358`), so only a point on a support folds it ([`SizeError::Folds`]).
 //! A distance `d` along support 1 and the chamfer's angle `θ` to it set
 //! `d2 = d sin θ / sin(a + θ)` (the triangle of the edge and the two feet, by the law of
 //! sines), with `a + θ < π` ([`SizeError::AngleTooLarge`]). Equal setbacks `d` are a ball's
@@ -788,9 +789,13 @@ impl Size {
         // a chord needs only its feet: both setbacks are positive (read above), so the feet
         // lie apart, each back along its own support, and an offset at or below zero puts
         // only the point they are the feet of outside the wedge or on a support (row
-        // `PF1864`, the pin's #25564). A conic's apex is that point: it folds.
-        let chord = section == Section::Chord && offsets.iter().any(|r| *r > 0.0);
-        if !offsets.iter().all(|r| r.is_finite() && (chord || *r > 0.0)) {
+        // `PF1864`, the pin's #25564). A conic between those feet has its apex where the
+        // tangents there meet, so the point may lie past a support (the pin's #31223), but not
+        // on one, where it gives the foot no normal.
+        let apart = offsets.iter().any(|r| *r > 0.0);
+        let on_support = matches!(section, Section::Conic(_))
+            && !scx_surface::blend::conic_offsets_hold(offsets);
+        if !offsets.iter().all(|r| r.is_finite()) || !apart || on_support {
             return Err(SizeError::Folds { edge, offsets });
         }
         let [r1, r2] = offsets;
@@ -988,8 +993,10 @@ pub enum SizeError {
         /// `π` less the wedge: the angle must be below it.
         room: f64,
     },
-    /// The chamfer's distances fold at the wedge: an offset is not above zero (a setback at
-    /// most the other's times `cos a`), so the chord would leave the wedge.
+    /// The setbacks fold at the wedge: neither offset is above zero. Or a conic's is within a
+    /// millionth of the other of zero (a setback the other's times `cos a`): its point lies on
+    /// that support and gives the foot there no normal. The conic itself exists; reading the
+    /// normal from the face is owed (row `PF6626`).
     Folds {
         /// The edge.
         edge: EdgeId,
@@ -1117,10 +1124,19 @@ pub enum SizeError {
         edge: EdgeId,
     },
     /// A two-distance fillet ([`crate::two_distance_conic`], row `PF1391`) at an edge whose
-    /// faces are not both straight in the section square to it (two planes, or a plane and a
-    /// cylinder meeting in a circle): the pin's "the selected edge does not admit an exact
-    /// conic blend".
+    /// faces hold no one section all along it: not two planes, nor faces about the axis of the
+    /// circle they meet in (a plane with a cylinder or a cone, or a sphere with any of these or
+    /// another sphere): the pin's "the selected edge does not admit an exact conic blend".
     ConicNotStraight {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A two-distance fillet at an edge between faces that bend in the section
+    /// ([`Section::Conic`], row `PF6515`): its setbacks along the faces' curves fold there, so
+    /// no conic tangent to both faces at those feet fills the wedge, or the edge's tangent chain
+    /// does not hold one such section. The straight section's conic would be another round (the
+    /// pin's #33476, a bored ball's rim asked 3 along the ball and 0.1 down the bore).
+    ConicFolds {
         /// The edge.
         edge: EdgeId,
     },
@@ -1174,6 +1190,7 @@ impl SizeError {
             Self::ChamferThroughFace { .. } => "size_chamfer_through_face",
             Self::AngleNotHeld { .. } => "size_angle_not_held",
             Self::ConicNotStraight { .. } => "size_conic_not_straight",
+            Self::ConicFolds { .. } => "size_conic_folds",
             Self::ConicNoRoom { .. } => "size_conic_no_room",
         }
     }
@@ -1293,8 +1310,13 @@ impl fmt::Display for SizeError {
             ),
             Self::ConicNotStraight { .. } => write!(
                 f,
-                "the two-distance fillet's faces at the edge are not two planes or a plane and \
-                 a cylinder meeting in a circle"
+                "the two-distance fillet's faces at the edge are not two planes or two faces \
+                 about the axis of the circle they meet in"
+            ),
+            Self::ConicFolds { .. } => write!(
+                f,
+                "the two-distance fillet's setbacks at the edge fold along its curved faces: no \
+                 round of those distances is tangent to both"
             ),
             Self::ConicNoRoom { fits, .. } => write!(
                 f,
@@ -1327,7 +1349,8 @@ impl scx_brep::Located for SizeError {
             | Self::LawBreaks { edge }
             | Self::LawChain { edge }
             | Self::AngleNotHeld { edge }
-            | Self::ConicNotStraight { edge } => edge.loci(),
+            | Self::ConicNotStraight { edge }
+            | Self::ConicFolds { edge } => edge.loci(),
             Self::NotAlong { edge, face }
             | Self::ChamferThroughFace { edge, face, .. }
             | Self::ConicNoRoom { edge, face, .. } => [edge.loci(), face.loci()].concat(),

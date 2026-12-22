@@ -56,12 +56,12 @@ pub struct Chain {
     /// them in one section, the pin's Join ([`Chain::turns_at`]).
     turned: Vec<VertexId>,
     /// The turned joints whose links' other faces meet at a sharp side edge, joined across
-    /// it all the same (row `PF1613`, [`crate::join_gap`]): the second link ends on the
-    /// first's section ([`Chain::across_at`]).
+    /// it all the same (row `PF1613`, [`crate::join_gap`]): one link ends on the
+    /// other's section ([`Chain::across_at`]).
     across: Vec<VertexId>,
     /// Those of [`Chain::across`] joined by the first-order bound
-    /// ([`crate::join_gap::Across::Behind`]): the second link runs on past the vertex to the
-    /// first's section ([`Chain::behind_at`]).
+    /// ([`crate::join_gap::Across::Behind`]): the link the side edge does not lean toward
+    /// runs on past the vertex to the other's section ([`Chain::behind_at`]).
     behind: Vec<VertexId>,
     /// Every joint whose links' other faces meet at a sharp side edge, joined across it,
     /// turned or not: at any other joint the plan read the side edge there smooth (row
@@ -323,9 +323,9 @@ impl Chain {
     }
 
     /// Whether the joint at `v` is joined across a sharp side edge by the first-order bound
-    /// ([`crate::join_gap::Across::Behind`]): the first link's section may stand past the
-    /// second link's end, by at most the body's intersection tolerance, so the second link's
-    /// march runs on past the vertex to cross that section's plane.
+    /// ([`crate::join_gap::Across::Behind`]): the owning link's section (the link the side
+    /// edge leans toward) may stand past the other link's end, by at most the body's
+    /// intersection tolerance, so the other link's march runs on past the vertex to its plane.
     pub(crate) fn behind_at(&self, v: VertexId) -> bool {
         self.behind.contains(&v)
     }
@@ -338,9 +338,11 @@ impl Chain {
     }
 
     /// Whether the joint at `v` is joined across a sharp side edge ([`Chain::joined_across`]):
-    /// the pin's Join section there is the first link's, in the plane through `v` square to
-    /// its edge, and the second link's rails end where they cross that plane
-    /// (`FilletBrep::calc_join_section`).
+    /// the Join section there is one link's, and the other link's rails end where they cross
+    /// its plane. The pin always takes the first link's, in the plane through `v` square to
+    /// its edge (`FilletBrep::calc_join_section`). scx takes the first link's too, but at a
+    /// joint by the first-order bound ([`Chain::behind_at`]) whose side edge leans toward the
+    /// second link it takes the second's.
     pub(crate) fn across_at(&self, v: VertexId) -> bool {
         self.across.contains(&v)
     }
@@ -1724,14 +1726,28 @@ pub(crate) fn across_seam_vertices(
     edges: &[EdgeId],
     taken: &mut std::collections::BTreeSet<EdgeId>,
 ) -> Result<Option<Vec<EdgeId>>, TraceError> {
+    let ends = |e: EdgeId| {
+        let e = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+        Ok([e.start().id(), e.end().id()])
+    };
+    run_on(edges, taken, ends, |e, v| across_seam_vertex(body, e, v))
+}
+
+/// [`across_seam_vertices`] on any walk: `ends` gives an edge's two ends and `next` the edge
+/// that continues one across an end.
+pub(crate) fn run_on(
+    edges: &[EdgeId],
+    taken: &mut std::collections::BTreeSet<EdgeId>,
+    ends: impl Fn(EdgeId) -> Result<[VertexId; 2], TraceError>,
+    next: impl Fn(EdgeId, VertexId) -> Result<Option<EdgeId>, TraceError>,
+) -> Result<Option<Vec<EdgeId>>, TraceError> {
     let mut added = Vec::new();
     for &e in edges {
-        let ea = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
-        for start in [ea.start().id(), ea.end().id()] {
+        for start in ends(e)? {
             let (mut cur, mut at) = (e, start);
             let mut walk = Vec::new();
             for _ in 0..SEAM_STEPS {
-                let Some(n) = across_seam_vertex(body, cur, at)? else {
+                let Some(n) = next(cur, at)? else {
                     break;
                 };
                 if taken.contains(&n) || walk.contains(&n) {
@@ -1739,13 +1755,8 @@ pub(crate) fn across_seam_vertices(
                     break;
                 }
                 walk.push(n);
-                let en = body.edge(n).ok_or(TraceError::NoEdge { edge: n })?;
-                let far = if en.start().id() == at {
-                    en.end().id()
-                } else {
-                    en.start().id()
-                };
-                (cur, at) = (n, far);
+                let [a, b] = ends(n)?;
+                (cur, at) = (n, if a == at { b } else { a });
             }
             taken.extend(walk.iter().copied());
             added.append(&mut walk);
@@ -2362,5 +2373,16 @@ mod tests {
         assert!(gap.is_some_and(|g| g > 0.04), "{gap:?}");
         assert!(!smooth_at(&body, edge, t, &mut budget, &stop).unwrap());
         assert!(!smooth_seam(&body, edge, &mut budget, &stop).unwrap());
+    }
+
+    /// A crease folded past the bound a round's reach allows is not read unseen.
+    #[test]
+    fn a_crease_folded_past_the_bound_is_not_read_unseen() {
+        let reach = 1.0 + std::f64::consts::SQRT_2;
+        let bound = crate::join_gap::behind(reach, 1.0e-5, TANGENCY_TOL);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (body, _, wall, _) = two_creases_at_one_vertex(1.2 * bound);
+        let at = along(&body, wall).unwrap();
+        assert!(!unseen_at(&body, wall, &at, reach, 1.0, &mut budget, &stop).unwrap());
     }
 }

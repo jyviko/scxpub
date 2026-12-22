@@ -66,12 +66,14 @@ fn span(body: &Brep, face: FaceId, axis: usize) -> (f64, f64) {
 
 /// A round or chamfer too large for the step: refused, naming the edge of the ask that
 /// limits and the face its rail runs off, both in the blend's input (the union, node 2):
-/// one of the edges the blend took, and one of that edge's two faces.
+/// one of the edges the blend took, and one of that edge's two faces. The step's top shows 0.5
+/// round the upper block, so a round of 0.9 is too large as 3 is (row PF6362); the chamfer's
+/// refusal names no size.
 #[test]
 fn a_blend_too_large_names_an_edge_it_took_and_the_face_it_runs_off() {
     for (op, size, name) in [
         ("round", 3.0, "blend_too_large"),
-        ("round", 0.9, "blend_unrolled"),
+        ("round", 0.9, "blend_too_large"),
         ("chamfer", 0.9, "blend_unrolled"),
     ] {
         let (case, fails) = failed(&step(op, size));

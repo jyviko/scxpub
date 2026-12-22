@@ -13,8 +13,10 @@ use scx_num::vector3d::Vec3;
 use scx_offset::Thicken;
 use scx_planar::{Region, Segment, Sense};
 
-use super::{along, apart, column, dish_zone, line, moved, moving, over_disc};
-use crate::sc_b12::{common, copy_faces, cut, frame, mm, near, p2, p3, sound, thick, vol, with_cx};
+use super::{along, apart, back, column, dish_zone, line, moved, moving, over_disc};
+use crate::sc_b12::{
+    common, copy_faces, cut, frame, mm, near, p2, p3, sound, thick, union, vol, with_cx,
+};
 
 /// The radii of the zones across a centre line for a width `d`.
 fn radii(d: f64) -> [f64; 4] {
@@ -278,5 +280,85 @@ fn a_ring_projection_on_a_tube_is_a_shell_between_cylinders() {
                 }
             }
         }
+    }
+}
+
+/// The band of a ring projection on a rolled sheet, both its sides one body of two lumps, on the
+/// inside of one sheet and the outside of another: the lumps are apart, so nothing about them is
+/// undecided (row PF6567). The inner lump's wall passes through the hole of the outer lump's top
+/// and bottom, where it meets the cylinder they lie on along the wall's own rim. The tubes' seams
+/// lie square to the sheet's axis, at a rim's lowest place. Volumes as in
+/// [`a_ring_projection_on_a_tube_is_a_shell_between_cylinders`].
+#[test]
+fn a_ring_projection_s_band_of_two_lumps_on_a_tube_is_sound() {
+    let reach = 90.0;
+    // the sheet's radii, whether the ring is on its outside, the ring's widths across and
+    // inside, its place round the sheet and along it
+    for (low, high, outside, [across_it, inside], angle, z) in [
+        (40.0, 41.0, false, [4.0, 3.0], 0.6, -6.0),
+        (20.0, 22.0, true, [6.0, 2.0], 0.5, -6.0),
+    ] {
+        let case = format!("R {low} to {high}");
+        let (d, middle) = ((across_it - inside) / 2.0, (across_it + inside) / 4.0);
+        let h = 0.006 * d;
+        let r = radii(d);
+        let sheet = with_cx(|cx| {
+            let corners = [[low, -15.0], [high, -15.0], [high, 15.0], [low, 15.0]];
+            let outline = (0..4)
+                .map(|k| line(corners[k], corners[(k + 1) % 4]))
+                .collect();
+            let region = Region::new(outline, Vec::new(), cx.doc.resolution()).unwrap();
+            let f = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+            let turn = Turn::Partial { from: 0.0, to: 1.0 };
+            revolve(&region, &f, turn, cx).unwrap().body
+        });
+        let u = [fmath::cos(angle), fmath::sin(angle), 0.0];
+        let (radius, other, s) = if outside {
+            (high, low, 1.0)
+        } else {
+            (low, high, -1.0)
+        };
+        // on the sheet's other face, looking in, the tubes' seams towards `x`
+        let site = [other * u[0], other * u[1], z];
+        let (n, x) = (back(u), [u[1], -u[0], 0.0]);
+        let seat = frame(site, cross(x, n), x);
+        let p = [radius * u[0], radius * u[1], z];
+        let out = u.map(|v| s * v);
+        let face = copy_faces(&sheet, &[p]);
+        let patch = common(&face, &column(p, out, middle + r[3] + h, [-reach, reach]));
+        let how = Thicken::Toward {
+            point: p3(along(p, out, h)),
+            thickness: mm(h),
+        };
+        let slab = thick(&patch, how).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        let tool = across(r, 1)
+            .into_iter()
+            .map(|[lo, hi]| {
+                let (lo, hi) = (middle + lo, middle + hi);
+                let corners = [[lo, -reach], [hi, -reach], [hi, reach], [lo, reach]];
+                let outline = (0..4).map(|k| line(corners[k], corners[(k + 1) % 4]));
+                turned(&seat, outline.collect())
+            })
+            .reduce(|a, b| union(&a, &b))
+            .unwrap();
+        let zone = common(&slab, &tool);
+        assert_eq!(
+            zone.regions().filter(|r| r.is_solid()).count(),
+            2,
+            "{case}: lumps"
+        );
+        sound(&case, &zone);
+        let (a, b) = if outside {
+            (radius, radius + h)
+        } else {
+            (radius - h, radius)
+        };
+        let disc = |rho: f64| over_disc(rho, |y| (b * b - y * y).sqrt() - (a * a - y * y).sqrt());
+        let want: f64 = across(r, 1)
+            .into_iter()
+            .map(|[lo, hi]| disc(middle + hi) - disc(middle + lo))
+            .sum();
+        near(&case, vol(&zone), want, 1e-6);
+        assert!(apart(&zone, &sheet), "{case}: inside its sheet");
     }
 }

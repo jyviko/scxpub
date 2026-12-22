@@ -436,6 +436,7 @@ fn entity_record<'a>(
             elevation,
             thickness,
             normal,
+            open_turn,
         } => {
             let layer = match fields.text_opt(8)? {
                 Some(name) => st.layers.intern(name),
@@ -449,6 +450,7 @@ fn entity_record<'a>(
                 normal,
                 paper_space,
                 line,
+                open_turn,
             });
         }
         Outcome::Skip(reason) => {

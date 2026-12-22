@@ -172,7 +172,7 @@ fn one(hits: &[RayPicked], depths: &[f64], distance: f64) {
     assert_eq!(hits.len(), 1, "{hits:?}");
     let h = hits[0];
     assert!(
-        depths.iter().any(|d| (h.depth - d).abs() < 1e-6) && (h.distance - distance).abs() < 1e-7,
+        depths.iter().any(|d| (h.depth - d).abs() < 1e-6) && (h.distance - distance).abs() < 1e-8,
         "{h:?}, not at {depths:?}, {distance} off"
     );
 }
@@ -255,14 +255,17 @@ fn a_ray_through_the_rim_or_its_vertex_is_picked_once() {
     }
 }
 
-/// A cylinder of radius 10 cut square to (0, -1, 1) through the origin, its part above kept. A
-/// ray down (0, -1, -1.2) from 0.05 outside its wall crosses it below the cut: the rim at
-/// (0, 10, 10), nearer than the start, is the one hit. Down a ruling, the wall has no hit.
-#[test]
-fn a_ray_past_a_cylinders_cut_is_picked_at_its_rim_and_along_a_ruling_not_at_all() {
+/// A cylinder of radius 10 about z cut square to (0, -1, 1) through the origin, its part above
+/// kept, all moved `x` along x; `down` runs its axis, and with it its rim, the other way.
+fn cut_cylinder(down: bool, x: f64) -> Brep {
+    let (foot, axis) = if down {
+        (20.0, Vec3::new(0.0, 0.0, -1.0))
+    } else {
+        (-20.0, Vec3::Z)
+    };
     let bar = run(|cx| {
         scx_make::cylinder(
-            &Frame::new(Point3::new(0.0, 0.0, -20.0), Vec3::Z, Vec3::X).unwrap(),
+            &Frame::new(Point3::new(x, 0.0, foot), axis, Vec3::X).unwrap(),
             Length::from_mm(10.0),
             Length::from_mm(40.0),
             cx,
@@ -271,11 +274,24 @@ fn a_ray_past_a_cylinders_cut_is_picked_at_its_rim_and_along_a_ruling_not_at_all
     .unwrap()
     .body;
     let r2 = 2.0_f64.sqrt();
-    let below = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 1.0 / r2, -1.0 / r2), Vec3::X).unwrap();
+    let below = Frame::new(
+        Point3::new(x, 0.0, 0.0),
+        Vec3::new(0.0, 1.0 / r2, -1.0 / r2),
+        Vec3::X,
+    )
+    .unwrap();
     let tool = square_prism(&below, 40.0, 60.0);
-    let part = run(|cx| boolean(&bar, &tool, BooleanOp::Subtract, cx))
+    run(|cx| boolean(&bar, &tool, BooleanOp::Subtract, cx))
         .unwrap()
-        .body;
+        .body
+}
+
+/// A ray down (0, -1, -1.2) from 0.05 outside a cut cylinder's wall crosses it below the cut:
+/// the rim at (0, 10, 10), nearer than the start, is the one hit. Down a ruling, the wall has no
+/// hit.
+#[test]
+fn a_ray_past_a_cylinders_cut_is_picked_at_its_rim_and_along_a_ruling_not_at_all() {
+    let part = cut_cylinder(false, 0.0);
     let o = [0.0, 10.05, 10.01];
     let h = hits_on(&part, is_cylinder, o, [0.0, -1.0, -1.2], 0.1);
     // From the start the rim is (0, -0.05, -0.01).
@@ -283,4 +299,30 @@ fn a_ray_past_a_cylinders_cut_is_picked_at_its_rim_and_along_a_ruling_not_at_all
     one(&h, &[0.062 / long], 0.05 / long);
     let h = hits_on(&part, is_cylinder, [10.0, 0.0, 30.0], [0.0, 0.0, -1.0], 0.1);
     assert!(h.is_empty(), "{h:?}");
+}
+
+/// A ray 0.04 below a cylinder's slanting cut and parallel to it passes the rim's top (0, 10, 10)
+/// and its bottom (0, -10, -10) at the same distance, `0.04 / sqrt 2`: the pick is the one it
+/// comes to first, from either end and whichever way the rim runs. A ray turned until the far one
+/// is the nearer, by 14 nm or by a micron and a half, is picked there. The same a kilometre out
+/// along x, square to all of it: how far the ray is from the origin decides nothing.
+#[test]
+fn of_two_rim_places_as_near_the_first_along_the_ray_is_picked() {
+    let r2 = 2.0_f64.sqrt();
+    for (down, x) in [(false, 0.0), (true, 0.0), (false, 1e6), (true, 1e6)] {
+        let part = cut_cylinder(down, x);
+        let top = [x, 10.05, 10.01];
+        let h = hits_on(&part, is_cylinder, top, [0.0, -1.0, -1.0], 0.1);
+        one(&h, &[0.06 / r2], 0.04 / r2);
+        let bottom = [x, -10.05, -10.09];
+        let h = hits_on(&part, is_cylinder, bottom, [0.0, 1.0, 1.0], 0.1);
+        one(&h, &[0.14 / r2], 0.04 / r2);
+        for turn in [1e-9, 1e-7] {
+            // The far place is `20 turn / sqrt 2` nearer than the first one, or farther.
+            let h = hits_on(&part, is_cylinder, top, [0.0, -1.0, -1.0 + turn], 0.1);
+            one(&h, &[40.06 / r2], (0.04 - 20.05 * turn) / r2);
+            let h = hits_on(&part, is_cylinder, top, [0.0, -1.0, -1.0 - turn], 0.1);
+            one(&h, &[0.06 / r2], 0.04 / r2);
+        }
+    }
 }

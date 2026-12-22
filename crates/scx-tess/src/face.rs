@@ -39,7 +39,7 @@ use crate::ids::{edge_id, edge_index, face_id, face_index};
 use crate::mesh::{EdgePolyline, Mesh};
 use crate::parts::Parts;
 use crate::sampled::Quality;
-use crate::spec::{Ask, SpecAsk as _, TessSpec};
+use crate::spec::{Ask, PlanarFaces, SpecAsk as _, TessSpec};
 use crate::stats::{
     AveragedPole, OverChord, PinchedSide, PlanStats, RefineCap, RefusedFace, Unshaped,
 };
@@ -934,7 +934,9 @@ fn rounds<T>(
 ) -> Result<Run<T>, TessError> {
     let line_of = lines_of(body, &on.0);
     let mut points = Points::default();
-    points.shape = spec.min_angle();
+    // Read by each face as its kind is shaped ([`mesh_face`]).
+    points.shape = None;
+    points.fan = spec.pole_angle();
     points.tol = spec.chord().mm();
     points.vertices = body.vertices().len();
     points.written = uv.written.then(Vec::new);
@@ -945,7 +947,7 @@ fn rounds<T>(
     loop {
         // Unshaped and uncut, the faces are meshed onto the wireframe itself: it is the mesh's
         // first points and its polylines.
-        let first = points.shape.is_none() && cuts == 0;
+        let first = spec.min_angle().is_none() && cuts == 0;
         let mut mesh = if first {
             core::mem::take(&mut wire)
         } else {
@@ -1322,8 +1324,10 @@ fn mesh_face(
     points.structured = None;
     match work {
         Work::Plane(plane, fill) => {
+            points.shape = spec.planar_min_angle();
+            let compact = spec.faces().planar == PlanarFaces::Compact;
             let from = mesh.triangles.len();
-            if points.shape.is_some() || spec.size_field().is_some() {
+            if !compact && (points.shape.is_some() || spec.size_field().is_some()) {
                 shaped_plane_face(
                     mesh,
                     lines.line_of,
@@ -1346,7 +1350,11 @@ fn mesh_face(
                     &mut points.written,
                     &mut points.corners,
                     points.lenient,
-                    (*fill, spec.chord().mm()),
+                    // Compact, the boundary alone (the pin's `!compact` on its flat fill).
+                    (
+                        if compact { PlaneFill::Boundary } else { *fill },
+                        spec.chord().mm(),
+                    ),
                     &mut points.flat_areas,
                     &mut points.interior,
                     budget,
@@ -1355,7 +1363,8 @@ fn mesh_face(
             if !flat(mesh, from, face.id())? {
                 return Ok(());
             }
-            if points.shape.is_some() {
+            // A later round's cuts of the edges can take the flat triangle away.
+            if spec.min_angle().is_some() {
                 points.flat.push(face.id());
                 return Ok(());
             }
@@ -1363,8 +1372,12 @@ fn mesh_face(
                 face: face_index(face.id()),
             }))
         }
-        Work::Curved(rules) => curved_face(mesh, lines, face, rules, points, budget, stop),
+        Work::Curved(rules) => {
+            points.shape = spec.curved_min_angle();
+            curved_face(mesh, lines, face, rules, points, budget, stop)
+        }
         Work::Grid(grid, guides) => {
+            points.shape = spec.curved_min_angle();
             grid_face(mesh, lines, face, grid, *guides, points, budget, stop)
         }
     }

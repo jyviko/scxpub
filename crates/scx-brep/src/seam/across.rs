@@ -328,6 +328,10 @@ pub(super) fn plan(
     if mid.dot(frame.x().as_vec()) <= seam_reach || mid.dot(frame.y().as_vec()).abs() > seam_reach {
         return None;
     }
+    // The crossings are decided on that plane, so the seam must run on it.
+    if !super::spread_on(seam_curve, *interval, &frame, seam_reach).is_some_and(|s| s.on) {
+        return None;
+    }
     // The side of the forward seam use the face lies on, along `y`: the left of the use, the
     // face's normal across the seam's direction, both at the seam's middle.
     let normal = match was {

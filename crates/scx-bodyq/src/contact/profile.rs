@@ -530,12 +530,14 @@ fn face_reach(face: Face<'_>, w: Point2) -> (f64, f64) {
 
 /// The gap between the plane through `oa` with unit normal `na` and the points of the
 /// plane through `ob` with unit normal `nb` in box `bx`: `|na . (q - oa)|` for such a
-/// point `q`, which is `na . (ob - oa)` plus `(na - sigma nb) . (q - ob)`.
+/// point `q`, which is `na . (ob - oa)` plus `(na - sigma nb) . (q - ob)`, since
+/// `nb . (q - ob)` is zero: read at the box's middle, less the most the second term changes
+/// from there over the box.
 fn flat_gap(na: Vec3, oa: Point3, nb: Vec3, ob: Point3, bx: &Extent3d) -> Option<f64> {
     let sigma = sign(na.dot(nb))?;
     let tilt = (na - nb * sigma).length();
     let m = bx.mid();
-    let at = na.dot(m - oa) - (na - nb * sigma).dot(m - ob);
+    let at = na.dot(ob - oa) + (na - nb * sigma).dot(m - ob);
     let mag = oa.to_vec().max_dimension() + ob.to_vec().max_dimension() + scale(bx);
     Some(at.abs() - tilt * bx.max_distance_to_point(m) - 16.0 * ROUND * mag)
 }
@@ -674,6 +676,32 @@ mod tests {
         assert!((seg_gap(a, [(2.0, 0.0), (3.0, 0.0)]) - 1.0).abs() < 1e-15);
         assert!((seg_gap(a, [(2.0, 1.0); 2]) - 2.0_f64.sqrt()).abs() < 1e-15);
         assert!(seg_gap(a, [(1.0, 0.0), (1.0, 2.0)]).abs() < 1e-15);
+    }
+
+    /// Points of a tilted plane in a box are nowhere nearer the level plane than the bound
+    /// says, at every tilt: the bound read only at the planes' origins proved an edge lying on
+    /// a plate a sixth of a unit off it (row PF6604).
+    #[test]
+    fn a_tilted_planes_bound_is_under_every_point() {
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        for step in 0..90_u32 {
+            let t = f64::from(step).to_radians();
+            let (s, c) = (fmath::sin(t), fmath::cos(t));
+            // a unit square from the line z = lift over the x axis, up its slope, its plane's
+            // origin at the far corner
+            for lift in [0.0, 0.25] {
+                let at = |u: f64, v: f64| Point3::new(u, v * c, lift + v * s);
+                let bx = Extent3d::from_corners(at(0.0, 0.0), at(1.0, 1.0)).unwrap();
+                for n in [Vec3::new(0.0, -s, c), Vec3::new(0.0, s, -c)] {
+                    let o = Point3::new(0.0, 0.0, 0.0);
+                    let g = flat_gap(up, o, n, at(1.0, 1.0), &bx).unwrap();
+                    assert!(g <= lift, "tilt {step} lift {lift}: {g}");
+                    if step == 0 {
+                        assert!((g - lift).abs() < 1e-12, "lift {lift}: {g}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

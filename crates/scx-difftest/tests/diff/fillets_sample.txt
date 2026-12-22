@@ -1,0 +1,27 @@
+1213-round-end-circle-of-bent-tube#3 built sampled pin=built owed=PinRetry
+14755-round-between-cone-and-plane-chamfers#0 built truth pin=built -
+15858-chamfer-spline-loft-larger-end-rim#4 built - pin=built -
+15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 built - pin=built -
+15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 built - pin=built -
+15858-round-spline-loft-equal-sections-rim#4 built - pin=built -
+15858-round-spline-loft-larger-end-rim#4 built - pin=built -
+18823-chamfer-slot-wall-edge-running-on-into-a-round#3 built sampled pin=built owed=BandCutSections
+23831-chamfer-chain-folds-onto-a-step-over-a-cove#9 built truth pin=built -
+24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5 built sampled pin=built owed=TraceMargin
+25210-chamfer-ceiling-rim-of-sealed-spline-cavity#2 built truth pin=built -
+31207-fillet-closed-tangent-chain-pinching-at-a-revolve-boss#2 built - pin=built -
+31367-fillet-closed-tangent-chain-pinching-at-a-three-edge-vertex#2 built - pin=built -
+31466-fillet-round-r0-25-traced-from-where-a-torus-and-a-cone-touch#2 built truth pin=built -
+31466-fillet-round-r1-traced-from-where-a-torus-and-a-cone-touch#2 built truth pin=built -
+31466-fillet-round-r2-traced-from-where-a-torus-and-a-cone-touch#2 built truth pin=built -
+31466-fillet-round-r3-traced-from-where-a-torus-and-a-cone-touch#2 built truth pin=built -
+31466-fillet-round-traced-from-where-a-torus-and-a-cone-touch#2 built truth pin=built -
+31466-fillet-small-round-traced-from-where-a-torus-and-a-cone-touch#2 built truth pin=built -
+4143-fillet-notch-rim-on-bspline-ramp#3 built truth pin=built -
+851-chamfer-knife-edge-tip-2-box-less-cylinder#3 built sampled pin=built owed=BandCutSections
+851-chamfer-knife-edge-tip-2-sketched#3 built sampled pin=built owed=BandCutSections
+851-chamfer-knife-edge-tip-5#3 built sampled pin=built owed=BandCutSections differs=1e-5
+851-fillet-knife-edge-tip-r2#3 built sampled pin=built owed=BandCutSections
+report-peg-concave-round-r3-then-front-round-r1-5#3 built - pin=built -
+report-peg-concave-round-then-front-round-r2#3 built - pin=built -
+report-round-branch-tube-under-flange-ledge#20 built sampled pin=built owed=RailMeetings

@@ -29,6 +29,8 @@
 //!   away, so there are at most as many rounds as lines: an event update, not a retry);
 //! - an arc must meet its neighbours smoothly, unless every segment of the loop is an arc: there
 //!   the moved circles at a sharp corner are cut where they cross nearest the old corner.
+//!   The two walls there meet in a conic, so the pin's refuses it too; where the moved arc and
+//!   line meet at one height is a section, [`crate::offset`]'s (the pin's `section_loop`).
 //!
 //! | SolidCraft's kernel at the pin | here |
 //! |---|---|
@@ -51,8 +53,10 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
+use crate::loop_corner::circles_cross;
 use crate::nurbs_segments::{NurbsSegmentsError, nurbs_segments};
 use crate::segment::Segment;
+use crate::sketch_geom::Circle;
 
 /// Why [`offset_loop`] gives no offset.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -279,28 +283,9 @@ fn arc_parts(s: &Segment) -> Option<(Point2, f64, Sense)> {
     ))
 }
 
-/// Where the circles (`c1`, `r1`) and (`c2`, `r2`) cross, the crossing nearest `near`;
-/// `None` where they do not (apart, one inside the other, or concentric). The pin's
-/// `circles_cross`, its cut-offs (`1e-12` for concentric, `1e-9` of slack on touching) the
-/// pin's.
-fn circles_cross(c1: Point2, r1: f64, c2: Point2, r2: f64, near: Point2) -> Option<Point2> {
-    let d = c1.distance(c2);
-    if d < 1e-12 || d > r1 + r2 + 1e-9 || d < (r1 - r2).abs() - 1e-9 {
-        return None;
-    }
-    let u = (c2 - c1) * (1.0 / d);
-    let a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
-    let h = (r1 * r1 - a * a).max(0.0).sqrt();
-    let base = c1 + u * a;
-    let perp = Vec2::new(-u.y, u.x);
-    let (p, q) = (base + perp * h, base - perp * h);
-    let x = if p.distance(near) <= q.distance(near) {
-        p
-    } else {
-        q
-    };
-    (x.x.is_finite() && x.y.is_finite()).then_some(x)
-}
+/// How much farther apart than an outer touch, or nearer than an inner one, two moved circles
+/// still touch (the pin's).
+const TOUCH: f64 = 1e-9;
 
 /// The angle of `p` about `c`.
 fn angle(c: Point2, p: Point2) -> f64 {
@@ -363,7 +348,8 @@ fn arc_loop(segs: &[Segment], d: f64, res: Resolution) -> Result<Vec<Segment>, L
         let (Some(&(c1, r1, ..)), Some(&(c2, r2, ..))) = (arcs.get(k), arcs.get(i)) else {
             return Err(LoopOffsetError::Closes);
         };
-        let x = circles_cross(c1, r1, c2, r2, this.start())
+        let circle = |centre, radius| Circle { centre, radius };
+        let x = circles_cross(circle(c1, r1), circle(c2, r2), TOUCH, this.start())
             .ok_or(LoopOffsetError::ArcsPart { at: i })?;
         if let Some(a) = arcs.get_mut(k) {
             a.4 = x;

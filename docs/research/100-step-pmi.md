@@ -49,13 +49,13 @@ ruled (12-09) that this code may come into scx. It is ported here.
 
 | Entity | SolidCraft wrote | Rule | scx writes |
 |---|---|---|---|
-| `DATUM` | the letters as its name | WR4: name `''` | `''` |
+| `DATUM` | the letters as its name (bug:step-pmi-datum-name) | WR4: name `''` | `''` |
 | several faces of one feature | one `GISU` per face | IIRU UR2: one usage per (representation, aspect) | one `ITEM_IDENTIFIED_REPRESENTATION_USAGE` of the set |
 | `DATUM_SYSTEM` | every system named `''` | UR1: (shape, name) unique | named by its references (`A\|B(L)\|C(M)`); equal systems shared |
 | `DATUM_REFERENCE_COMPARTMENT` | description `''` | WR2: no description | `$` |
-| `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE` | `applies_to` written `*` | not derived; WR1: `applies_to :=: SELF` | a reference to itself |
+| `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE` | `applies_to` written `*` (bug:step-pmi-applies-to-star) | not derived; WR1: `applies_to :=: SELF` | a reference to itself |
 | `CENTRE_OF_SYMMETRY` | `.T.` | a derived aspect, not product-definitional | `.F.` |
-| `CENTRE_OF_SYMMETRY` | the axis as supplemental geometry (`AXIS1_PLACEMENT` in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION`, with a usage) | ruling Q3: the deriving relationship alone | the `SHAPE_ASPECT_DERIVING_RELATIONSHIP` only |
+| `CENTRE_OF_SYMMETRY` | the axis as supplemental geometry (`AXIS1_PLACEMENT` in a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION`, with a usage) | RP 4.1 §5.1.4 (ruling Q3, the relationship alone, retired 12-22) | the same, beside the `SHAPE_ASPECT_DERIVING_RELATIONSHIP` |
 | `CIRCULAR_RUNOUT_TOLERANCE` | a trailing `$` (an angle attribute) | the long form gives it no attribute of its own; NIST writes none | the inherited attributes only |
 | `TOLERANCE_VALUE` | refused only for upper < lower | WR1: upper > lower, strictly | equal limits refused (`step_pmi_deviations`) |
 | tolerance magnitude | refused at 0 | `geometric_tolerance` WR1: magnitude >= 0 | 0 written (a zero tolerance at a material condition is a real callout) |
@@ -87,7 +87,7 @@ set of items as a bare list.
 | `..._writes_a_datum_on_a_size_as_a_size_with_datum_feature` | `a_datum_on_a_size_is_one_size_with_datum_feature_that_applies_to_itself` |
 | `..._writes_an_angle_between_two_model_edges` | `an_angle_between_two_edges_is_an_angular_location_in_radians` |
 | `..._writes_plane_dimensions_on_their_faces_and_edges` | `plane_dimensions_are_written_on_their_faces_edges_and_vertices` |
-| `..._writes_a_distance_from_a_hole_s_centre_on_its_axis` | `a_distance_from_a_holes_centre_ends_on_its_derived_centre` (no axis geometry, ruling Q3; SolidCraft's test asserts an `AXIS1_PLACEMENT`, so it changes at the swap) |
+| `..._writes_a_distance_from_a_hole_s_centre_on_its_axis` | `a_distance_from_a_holes_centre_ends_on_the_axis_its_centre_is_identified_with` |
 | `..._writes_a_counted_diameter_on_a_pattern_of_like_holes` | `a_counted_diameter_is_a_size_of_a_pattern_of_its_holes` (finding the holes is SolidCraft's; its "count does not match" half stays there) |
 
 SolidCraft's test `two_edges_between_the_same_two_faces_each_come_back_on_their_own_edge` is not
@@ -326,8 +326,8 @@ ftc_10, stc_09 111, stc_10 and four `MANIFOLD_SOLID_BREP`s: 34 records skipped a
 one out and lists it with that item, as with any item that came in as nothing. The kinds taken
 are those of `SUPPLEMENTAL` (points, lines and conics, B-spline curves and surfaces, trimmed and
 composite curves, polylines, geometric sets and curve sets, planes and cylindrical surfaces,
-axis placements, solids); any other entity still skips as `NotAnItem`. Writing supplemental
-geometry is not ported: the ruling (Q3) keeps a centre's axis out of the file.
+axis placements, solids); any other entity still skips as `NotAnItem`. Of supplemental geometry
+the writer writes a centre's axis only (PF6652, below).
 
 All 34 now read: datums 102 of 102, dimensions 262 of 267 (the 4 directed locations included),
 tolerances 348 of 362; in all 712 of 731 records read (from 678). What is skipped is a centre
@@ -380,7 +380,7 @@ datum (`A1`'s `1`) and a `TargetKind`:
   optional `movable` direction (§6.6.4).
 - **Explicit** (`DATUM_TARGET`, §6.6.2): `Area` or `Curve` with the items its usages name.
   Their geometry is supplemental, so they are read only: the writer refuses them
-  (`step_pmi_target_geometry`), as it writes no supplemental geometry (ruling Q3).
+  (`step_pmi_target_geometry`), as the only supplemental geometry it writes is a centre's axis.
 
 The writer writes each placed target after the datums and sizes (it relates to its `DATUM` by a
 `SHAPE_ASPECT_RELATIONSHIP` named `datum target`), its placement and sizes in the
@@ -403,6 +403,24 @@ Tests: `datum_targets_of_every_shape_are_written_with_their_placement_and_read_b
 `explicit_and_unplaced_datum_targets_read_and_the_rest_skip_with_a_cause`, six refusal cases in
 `pmi_that_cannot_be_written_refuses_the_whole_write`, and the NIST census and counts tests
 check the targets.
+
+## PF6652 as built (12-22): a hole centre's axis
+
+A distance from a hole's centre ended on a `CENTRE_OF_SYMMETRY` that only said which face it
+derives from (ruling Q3). Q3 is retired: RP 4.1 §5.1.4 recommends that a derived item is also
+placed in constructive geometry, and a reader that does not work out a cylinder's axis has nothing
+else to measure from. The pin's route (`write_pmi`'s `centre`) is ported beside the derivation,
+which stays: the cylinder face's axis (its frame's origin and z, in the part's coordinates and
+millimetres) is an `AXIS1_PLACEMENT`, the one item of a `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` in
+the part's context; that is related to the representation holding the face's solid or sheet, and a
+`GEOMETRIC_ITEM_SPECIFIC_USAGE` identifies the centre with the axis. Each centre has its own, as in
+the pin. The reader is unchanged: a centre is its face's, whatever its own usage names.
+
+Not claimed: that every hole dimension needs an axis. A size has none.
+
+Test: `a_distance_from_a_holes_centre_ends_on_the_axis_its_centre_is_identified_with`, on a plate at
+the origin and on one turned and moved off it. Two of the pin's faults in the same writer are in the
+catalogue: bug:step-pmi-applies-to-star and bug:step-pmi-datum-name.
 
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.

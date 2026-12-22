@@ -17,7 +17,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_surface::Surface;
 
-use super::{FaceRead, Layout, Rims, Rotation, about_axis, carried};
+use super::{FaceRead, Layout, Rims, Rotation, about_axis, carried, circle_about};
 use crate::document::Document;
 use crate::draft::{Draft, EdgeJoin, Refusal};
 use crate::id::{EdgeId, FaceId, VertexId};
@@ -104,7 +104,8 @@ pub(super) struct Lift {
     seam: (usize, usize),
     /// The loop of the face that holds the seam.
     at: usize,
-    /// The seam loop's arcs about the axis (indices of the read edges).
+    /// The seam loop's arcs about the axis (indices of the read edges), those of the rim the
+    /// kept end slides on left out.
     arcs: Vec<usize>,
 }
 
@@ -163,7 +164,7 @@ where
             continue;
         }
         let moved: Vec<VertexId> = lay.moved.iter().copied().filter(|&v| v != left).collect();
-        let (mut rims, mut rest, mut arcs) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut rims, mut rest, mut arcs) = (Vec::new(), Vec::new(), Vec::<usize>::new());
         for (i, g) in read.edges.iter().enumerate() {
             if i == seam {
                 continue;
@@ -181,6 +182,26 @@ where
                 rest.push(i);
             }
         }
+        // An arc of the rim the kept end slides on is no place for the end that leaves: it is
+        // one of the rim's other edges, which the hull holds, so that the gap lies over the
+        // two arcs that meet at the kept end (row `PF6373`: a cap's circle in three arcs).
+        let slides_on = |g: &super::FaceEdge| {
+            let circle = |g: &super::FaceEdge| match &g.shape {
+                EdgeShape::Curve { curve, .. } => circle_about(curve, frame, g.reach),
+                EdgeShape::Collapsed => None,
+            };
+            circle(g).is_some_and(|(h, r)| {
+                rims.iter().filter_map(|&i| read.edges.get(i)).any(|rim| {
+                    let reach = g.reach.max(rim.reach);
+                    circle(rim)
+                        .is_some_and(|(hr, rr)| (h - hr).abs() <= reach && (r - rr).abs() <= reach)
+                })
+            })
+        };
+        let (beside, arcs): (Vec<usize>, Vec<usize>) = arcs
+            .into_iter()
+            .partition(|&i| read.edges.get(i).is_some_and(slides_on));
+        rest.extend(beside);
         let lay = Layout {
             seams: vec![seam],
             rims,
@@ -241,7 +262,7 @@ impl Lift {
             } = &a.shape
             {
                 // Row `PF4669`: an arc kept as a NURBS curve on its circle about the axis.
-                let (h, _) = super::circle_about(arc, frame, a.reach)?;
+                let (h, _) = circle_about(arc, frame, a.reach)?;
                 let s = at_height(curve, *interval, frame, h)?;
                 let p = rot.point(curve.point(s));
                 let reach = a.reach.max(e.reach);

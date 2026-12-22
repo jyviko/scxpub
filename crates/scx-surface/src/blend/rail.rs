@@ -470,6 +470,21 @@ pub struct KnotCrossing {
     pub x: [Ivl; 4],
 }
 
+/// The cubic of Bezier controls `c` over `[lo, hi]` at `t`, enclosed: the parameter normalised
+/// and de Casteljau's steps taken in outward-rounded intervals, so controls that cancel are
+/// bounded by what they lose (row `PF6410`).
+fn cubic_at(c: [Point2; 4], [lo, hi]: [f64; 2], t: f64) -> [Ivl; 2] {
+    let lo = Ivl::from(lo);
+    let s = (Ivl::from(t) - lo) / (Ivl::from(hi) - lo);
+    let r = Ivl::from(1.0) - s;
+    [c.map(|p| p.x), c.map(|p| p.y)].map(|c| {
+        let [a, b, c, d] = c.map(Ivl::from);
+        let step = |a: Ivl, b: Ivl| a * r + b * s;
+        let (ab, bc, cd) = (step(a, b), step(b, c), step(c, d));
+        step(step(ab, bc), step(bc, cd))
+    })
+}
+
 impl Blend {
     /// The rails' crossing of `line` near the station `s` ([`KnotCrossing`]): Newton's
     /// root of the pinned system from `s`, then Krawczyk's test about it.
@@ -1721,6 +1736,46 @@ impl Blend {
         } else {
             cur.ahead(t - cur.t())
         }
+    }
+
+    /// The station at `t` on the branch of stations `span` was traced along (row `PF6410`).
+    /// The span holds the traced feet's parameters at `t` in a box about its cubic
+    /// ([`RailSpan::deviation`]). Krawczyk's test at `t`, on a box about the solved station
+    /// grown to hold that one, proves one root in it, so the station's root and the traced
+    /// feet are one. `None` where `t` is outside the span, the station is not proved, or no
+    /// box of one root holds both: there another root may be the traced one, and a seed at
+    /// the cubic does not tell which was found. No stronger than the span's own bound: a span
+    /// traced by samples gives a sampled box.
+    #[must_use]
+    pub fn station_on(&self, t: f64, span: &RailSpan) -> Option<Station> {
+        let [lo, hi] = span.t;
+        if !(lo < hi && lo <= t && t <= hi) {
+            return None;
+        }
+        // the traced feet's box: the stored cubic at `t`, enclosed, and as far round it as the
+        // feet may stand
+        let [p, q] = span.controls.map(|c| cubic_at(c, [lo, hi], t));
+        let stored = [p[0], p[1], q[0], q[1]];
+        let traced: [Ivl; 4] = core::array::from_fn(|i| {
+            let d = at4(span.deviation, i);
+            at4i(stored, i) + Ivl::new(-d, d)
+        });
+        // Newton's seed, proved by nothing here
+        let seed = stored.map(Ivl::mid);
+        let st = station::solve_from(self, t, seed).ok()?;
+        let y = station_x(&st);
+        let radius: [f64; 4] = core::array::from_fn(|i| {
+            let (c, b) = (at4(y, i), at4i(traced, i));
+            sweep((b.lo - c).abs().max((b.hi - c).abs()), c)
+        });
+        let region = station::over_box(self, Ivl::from(t), y, radius, station::Held::Read)?.region;
+        let holds = |b: [Ivl; 4]| {
+            (0..4).all(|i| {
+                let (r, b) = (at4i(region, i), at4i(b, i));
+                r.lo <= b.lo && b.hi <= r.hi
+            })
+        };
+        (holds(traced) && holds(st.proved())).then_some(st)
     }
 
     /// The feet and the centre of [`Self::station_from`] without its proof (about a fifth of

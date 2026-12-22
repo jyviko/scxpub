@@ -374,6 +374,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-interchange"
+version = "0.1.0"
+dependencies = [
+ "scx-algo",
+ "scx-num",
+]
+
+[[package]]
 name = "scx-lab"
 version = "0.1.0"
 dependencies = [
@@ -388,8 +396,10 @@ dependencies = [
  "scx-mass",
  "scx-num",
  "scx-nurbs",
+ "scx-paths",
  "scx-planar",
  "scx-record",
+ "scx-ssi",
  "scx-surface",
  "scx-taper",
 ]
@@ -446,6 +456,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-mesh"
+version = "0.1.0"
+dependencies = [
+ "scx-algo",
+ "scx-boolean",
+ "scx-brep",
+ "scx-curve",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-planar",
+ "scx-surface",
+ "scx-tess",
+]
+
+[[package]]
 name = "scx-num"
 version = "0.1.0"
 
@@ -463,6 +489,26 @@ dependencies = [
  "scx-algo",
  "scx-num",
  "scx-nurbs",
+]
+
+[[package]]
+name = "scx-paths"
+version = "0.1.0"
+dependencies = [
+ "scx-bodyq",
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-make",
+ "scx-mesh",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-planar",
+ "scx-profile",
+ "scx-stitch",
+ "scx-surface",
 ]
 
 [[package]]
@@ -574,6 +620,32 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-planar",
+]
+
+[[package]]
+name = "scx-tess"
+version = "0.1.0"
+dependencies = [
+ "scx-algo",
+ "scx-brep",
+ "scx-curve",
+ "scx-interchange",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-surface",
+ "scx-tess-model",
+]
+
+[[package]]
+name = "scx-tess-model"
+version = "0.1.0"
+dependencies = [
+ "scx-interchange",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-surface",
 ]
 
 [[package]]

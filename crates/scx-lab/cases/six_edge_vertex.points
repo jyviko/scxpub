@@ -199,7 +199,7 @@ point wing_y_out
   scx {"area":null,"kind":"unsupported","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
 
 point all_in
-  note All three drafted in 5 degrees, all six rounded: the pin builds, scx refuses (blend_via_setback).
+  note All three drafted in 5 degrees, all six rounded: the pin builds, scx refuses (blend_setback_fill).
   row PF5933
   mode sample
   param H 20.0
@@ -213,10 +213,10 @@ point all_in
   param taper_wing_y 5.0
   pin {"area":1546.7543251887766,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3484.6919266654354}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":31,"outcome":"blend_via_setback","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
 
 point mixed
-  note Tower and wing y in 5 degrees, wing x out 5, all six rounded: the pin builds, scx refuses (blend_via_setback).
+  note Tower and wing y in 5 degrees, wing x out 5, all six rounded: the pin builds, scx refuses (blend_setback_fill).
   row PF5933
   mode sample
   param H 20.0
@@ -230,7 +230,7 @@ point mixed
   param taper_wing_y 5.0
   pin {"area":1681.1747555129982,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3848.9632393650336}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":31,"outcome":"blend_via_setback","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
 
 point all_in_unblended
   note All three drafted in 5 degrees, no blend: the closed form 3505.685084 mm3.

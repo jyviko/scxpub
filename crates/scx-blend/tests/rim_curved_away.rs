@@ -1,0 +1,191 @@
+// Written for solidcorex. Apache-2.0.
+//! A hole's rim chamfered where the face round it curves away and comes back (rows `PF6641`,
+//! `PF6216`): the top falls from a crest to a valley and rises past it, the hole goes down beside
+//! the crest. The chamfer is held from the edge, each foot its size along its face's own section
+//! (ruling D59). Up to 8.266 its chord stays under the top, though its foot is past the valley,
+//! and the body stands at the volume its sections give. A wider one's chord comes out of the top
+//! short of its foot, first where the hole is farthest from the crest: no such chamfer is there,
+//! and it is refused.
+//!
+//! The top is `z = -6 s^2 + 20 s^4`, `x = 14 s`, `s` in `[-1, 1]`, in two faces that meet
+//! smoothly at the crest `x = 0`; the block runs down to `z = -40` and along `y` from -70 to 0;
+//! the hole, r 2, is about the vertical axis at `(0.5, -35)`. So the rim is a closed chain of
+//! links on two faces whose wedges differ, which is held from the edge. On the hole's wall the
+//! rim bends by a radius of `14^2 / 12` = 16.3 at the crest, wider than every size here, so the
+//! feet there do not fold.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, InsertError, PlanError, Size, TraceError, blend_with,
+};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Findings, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The block with its hole, and the hole's top rim.
+fn waved() -> (Brep, Vec<EdgeId>) {
+    let doc = Document::default();
+    let p = |x: f64, z: f64| Point2::new(x, z);
+    // the top's quartic, a half each side of the crest, by its controls: over `s` in `[0, 1]`,
+    // `-6 s^2 + 20 s^4` has 0, 0, -1, -3, 14
+    let falls = [
+        (0.0, 0.0),
+        (3.5, 0.0),
+        (7.0, -1.0),
+        (10.5, -3.0),
+        (14.0, 14.0),
+    ];
+    let right: Vec<Point2> = falls.iter().rev().map(|&(x, z)| p(x, z)).collect();
+    let left: Vec<Point2> = falls.iter().map(|&(x, z)| p(-x, z)).collect();
+    let outline = vec![
+        Segment::bezier(&right).unwrap(),
+        Segment::bezier(&left).unwrap(),
+        Segment::line(p(-14.0, 14.0), p(-14.0, -40.0)),
+        Segment::line(p(-14.0, -40.0), p(14.0, -40.0)),
+        Segment::line(p(14.0, -40.0), p(14.0, 14.0)),
+    ];
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    let along = Frame::new(Point3::ORIGIN, Vec3::new(0.0, -1.0, 0.0), Vec3::X).unwrap();
+    let block = scx_make::extrude_joined(
+        &region,
+        &[vec![false; 5]],
+        &along,
+        scx_make::Span::new(mm(0.0), mm(70.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let up = Frame::new(Point3::new(0.5, -35.0, -50.0), Vec3::Z, Vec3::X).unwrap();
+    let hole = scx_make::cylinder(&up, mm(2.0), mm(100.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let holed = boolean(
+        &block,
+        &hole,
+        BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let rim = holed
+        .edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            (0..=4).all(|k| {
+                let q = curve.point(interval.min() + interval.length() * f64::from(k) / 4.0);
+                (scx_num::fmath::hypot(q.x - 0.5, q.y + 35.0) - 2.0).abs() < 1e-6 && q.z > -5.0
+            })
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    (holed, rim)
+}
+
+/// The rim of `body` chamfered by `d` under `proofs`.
+fn chamfered(
+    body: &Brep,
+    rim: &[EdgeId],
+    d: f64,
+    proofs: Proofs,
+) -> Result<(Brep, Findings), InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: rim.to_vec(),
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    let made = blend_with(body, &[ask], &BlendOptions::default(), &mut cx)?;
+    let made = made.done.body;
+    let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+    Ok((made, report))
+}
+
+/// Built, Full clean under Sample, at the volume the sections give.
+///
+/// Truth, apart from the kernel: the block less the hole,
+/// `40 x 28 x 70 + 70 int z dx - 4 pi (40 - 6 (1.25 / 14^2) + 20 (3.5625 / 14^4))` (the last
+/// bracket the top's mean over the hole's disc), less each size's wedge, by sections in the
+/// planes square to the rim, both feet traced by arc length on the faces' equations, Richardson
+/// of 100 and 200 steps, Gauss-Legendre round the rim split at the crest.
+#[test]
+fn a_rim_whose_top_falls_away_and_rises_is_chamfered_at_its_sections_volume() {
+    let (body, rim) = waved();
+    assert_eq!(rim.len(), 3, "{rim:?}");
+    let bare = {
+        // 70 times the integral of the top over `[-14, 14]`: `28 (-6 / 3 + 20 / 5)`
+        let top = 70.0 * 28.0 * 2.0;
+        let disc = -6.0 * 1.25 / 196.0 + 20.0 * 3.5625 / 38_416.0;
+        40.0 * 28.0 * 70.0 + top - 4.0 * std::f64::consts::PI * (40.0 + disc)
+    };
+    for (d, wedge) in [
+        (4.0, 165.523_005),
+        (6.0, 428.611_886),
+        (8.0, 819.689_900),
+        (8.2, 865.008_752),
+    ] {
+        let (made, report) = chamfered(&body, &rim, d, Proofs::Sample).unwrap();
+        assert_eq!(report.class, Class::Solid, "{d} {report:?}");
+        assert!(report.is_clean(), "{d} {report:?}");
+        let v = vol(&made);
+        assert!((v - (bare - wedge)).abs() < 1e-3, "{d}: {v} {bare} {wedge}");
+    }
+}
+
+/// Row `PF6641`: past 8.266 the chord crosses the top short of its foot. By the same sections,
+/// apart from the kernel, the chord leaves the foot along the top's own tangent at 8.2663 where
+/// the hole is farthest from the crest (`x = 2.5`), and comes out of the top by 0.07 at 10 and
+/// 0.26 at 12. Such a chamfer was built with its flat through the top, and at 12 and 14 Sample's
+/// Full check found nothing wrong. Refused under both proofs, on the top.
+#[test]
+fn a_chamfer_whose_chord_comes_out_of_its_own_top_is_refused() {
+    let (body, rim) = waved();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for d in [8.3, 10.0, 12.0, 14.0] {
+            let got = chamfered(&body, &rim, d, proofs).map(|(b, _)| vol(&b));
+            let Err(InsertError::Plan(PlanError::Trace { cause, .. })) = &got else {
+                panic!("{d} {proofs:?}: {got:?}");
+            };
+            let TraceError::ChordCrosses {
+                face: Some(face), ..
+            } = cause
+            else {
+                panic!("{d} {proofs:?}: {cause:?}");
+            };
+            let top = body.face(*face).unwrap().surface();
+            assert!(!matches!(top, Surface::Cylinder(_)), "{d} {proofs:?}");
+        }
+    }
+}

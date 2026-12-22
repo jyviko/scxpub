@@ -85,6 +85,9 @@ pub enum BodyqRefusal {
     OnAxis,
     /// A line that does not lie in the polygon's plane (BW11).
     OffPlane,
+    /// A moved corner whose place, as rounded, is off its lines by more than the coincidence: the
+    /// coordinates are too large for it.
+    Unplaced,
     /// An index past the corners, or a polygon with fewer than three (BW11).
     Corners,
     /// A vertex that is not an end of the edge asked about (BW11).
@@ -407,6 +410,7 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::NotPositive) => "not_positive",
             Self::Refused(BodyqRefusal::OnAxis) => "on_axis",
             Self::Refused(BodyqRefusal::OffPlane) => "off_plane",
+            Self::Refused(BodyqRefusal::Unplaced) => "unplaced",
             Self::Refused(BodyqRefusal::Corners) => "corners",
             Self::Refused(BodyqRefusal::NotAnEnd { .. }) => "not_an_end",
             Self::Refused(BodyqRefusal::Seat) => "seat",
@@ -529,6 +533,9 @@ impl fmt::Display for BodyqError {
             Self::Refused(BodyqRefusal::OnAxis) => f.write_str("the point lies on the axis"),
             Self::Refused(BodyqRefusal::OffPlane) => {
                 f.write_str("the line is not in the polygon's plane")
+            }
+            Self::Refused(BodyqRefusal::Unplaced) => {
+                f.write_str("the coordinates are too large to place a corner within coincidence")
             }
             Self::Refused(BodyqRefusal::Corners) => {
                 f.write_str("an index past the corners, or fewer than three corners")
@@ -765,6 +772,7 @@ impl scx_brep::Located for BodyqRefusal {
             | Self::NotPositive
             | Self::OnAxis
             | Self::OffPlane
+            | Self::Unplaced
             | Self::Corners
             | Self::Seat
             | Self::NotPickable { .. }

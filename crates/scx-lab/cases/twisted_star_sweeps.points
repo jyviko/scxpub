@@ -1,0 +1,652 @@
+points 1
+pin 784a872481
+
+point sweep_twisted
+  note The unrounded design: V = A L = 1206.779667 at any twist, 18 faces.
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges none
+  param hole on
+  param nurbs off
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":1201.2239473630177,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":1206.779667114643}
+  expect match
+
+point sweep_twisted_nurbs
+  note NURBS twin of sweep_twisted: The unrounded design: V = A L = 1206.779667 at any twist, 18 faces.
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges none
+  param hole on
+  param nurbs on
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":1201.2239473630177,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":1206.779667114643}
+  expect match
+
+point along_90
+  note The 16 edges along the path at r 0.2, twist 90: 1198.804820 by the screw-invariant slices (tests/swept.rs); scx is 5e-6 off, the pin 6.9e-4.
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges along
+  param hole on
+  param nurbs off
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":1103.649756028913,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1198.805513125257}
+  expect match
+
+point along_90_nurbs
+  note NURBS twin of along_90: The 16 edges along the path at r 0.2, twist 90: 1198.804820 by the screw-invariant slices (tests/swept.rs); scx is 5e-6 off, the pin 6.9e-4.
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges along
+  param hole on
+  param nurbs on
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":1103.6497560289135,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1198.8055131252577}
+  expect match
+
+point tips_90
+  note The 4 tips alone, r 0.2, twist 90: 1198.094726 by the screw-invariant slices.
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges tips
+  param hole on
+  param nurbs off
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":1110.6348699592668,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1198.0954038208256}
+  expect match
+
+point tips_90_nurbs
+  note NURBS twin of tips_90: The 4 tips alone, r 0.2, twist 90: 1198.094726 by the screw-invariant slices.
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges tips
+  param hole on
+  param nurbs on
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":1110.6348598319207,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1198.0954038208329}
+  expect match
+
+point all_untwisted
+  note All 48 edges at r 0.2 without twist: both build 98 faces.
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges all
+  param hole on
+  param nurbs off
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 0.0
+  param w 2.0
+  pin {"area":976.1604812671795,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1203.8659642228006}
+  expect match
+
+point all_untwisted_nurbs
+  note NURBS twin of all_untwisted: All 48 edges at r 0.2 without twist: both build 98 faces.
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges all
+  param hole on
+  param nurbs on
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 0.0
+  param w 2.0
+  pin {"area":976.160483828352,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1203.865964222799}
+  expect match
+
+point cap_twisted
+  note The 16 end-cap edges alone (R19c), r 0.2, twist 90: both refuse here; SolidCraft's own pin sweep (another body) rounds them to 1205.432536.
+  row PF6368
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges cap1
+  param hole on
+  param nurbs off
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+
+point cap_twisted_nurbs
+  note NURBS twin of cap_twisted: The 16 end-cap edges alone (R19c), r 0.2, twist 90: both refuse here; SolidCraft's own pin sweep (another body) rounds them to 1205.432536.
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges cap1
+  param hole on
+  param nurbs on
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect match
+
+point helix_exact
+  note Exact helix rh 20 pitch 40 half a turn, twist 90: V = A x length = 7957.283824. scx takes some 35 s to build it against the pin's 0.6 (PF6372).
+  row PF6372
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges none
+  param hole on
+  param nurbs off
+  param path helix
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":5376.884400890636,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":7957.283825412123}
+  expect match
+
+point helix_exact_nurbs
+  note NURBS twin of helix_exact: Exact helix rh 20 pitch 40 half a turn, twist 90: V = A x length = 7957.283824. scx takes some 35 s to build it against the pin's 0.6 (PF6372).
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges none
+  param hole on
+  param nurbs on
+  param path helix
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":5376.884400890636,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":7957.283825412123}
+  expect match
+
+point design
+  note The design (user case 19): the 48 edges at r 0.2, twist 90. The pin builds 98 faces; scx refuses the corners of twisted walls and caps.
+  row PF6367
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges all
+  param hole on
+  param nurbs off
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":1079.9670890865398,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1196.4520221163505}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+
+point design_nurbs
+  note NURBS twin of design: The design (user case 19): the 48 edges at r 0.2, twist 90. The pin builds 98 faces; scx refuses the corners of twisted walls and caps.
+  row PF6367
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges all
+  param hole on
+  param nurbs on
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":1079.967089129307,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1196.452022126339}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+
+point root_vertex
+  note The three edges at a cap's concave root corner (R19a), r 0.2, twist 90: scx refuses, the pin builds.
+  row PF6367
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges root_vertex
+  param hole on
+  param nurbs off
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":1197.5309988092797,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.5327974559257}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+
+point root_vertex_nurbs
+  note NURBS twin of root_vertex: The three edges at a cap's concave root corner (R19a), r 0.2, twist 90: scx refuses, the pin builds.
+  row PF6367
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges root_vertex
+  param hole on
+  param nurbs on
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":1197.530981285331,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.5327974558818}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+
+point hole_vertex
+  note The three edges at a cap's hole corner (R19b), r 0.2, twist 90: scx refuses, the pin builds.
+  row PF6367
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges hole_vertex
+  param hole on
+  param nurbs off
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":1199.7805326181665,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.7875259259356}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+
+point hole_vertex_nurbs
+  note NURBS twin of hole_vertex: The three edges at a cap's hole corner (R19b), r 0.2, twist 90: scx refuses, the pin builds.
+  row PF6367
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges hole_vertex
+  param hole on
+  param nurbs on
+  param path line
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 90.0
+  param w 2.0
+  pin {"area":1199.780507189985,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.787525925197}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
+
+point lens_on_spline
+  note One lens reaching out in the bow's plane (R19d): scx refuses the sweep, the pin builds.
+  row PF6369
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges none
+  param hole on
+  param nurbs off
+  param path spline
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section lens
+  param t 10.0
+  param turns 0.5
+  param twist 0.0
+  param w 2.0
+  pin {"area":524.6226629857997,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":538.9183680051497}
+  expect known
+  scx {"area":null,"kind":"refused","name":"sweep_law","node":0,"outcome":"sweep_law","rank":0,"volume":null}
+
+point lens_on_spline_nurbs
+  note NURBS twin of lens_on_spline: One lens reaching out in the bow's plane (R19d): scx refuses the sweep, the pin builds.
+  row PF6369
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges none
+  param hole on
+  param nurbs on
+  param path spline
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section lens
+  param t 10.0
+  param turns 0.5
+  param twist 0.0
+  param w 2.0
+  pin {"area":524.6226629857997,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":538.9183680051497}
+  expect known
+  scx {"area":null,"kind":"refused","name":"sweep_law","node":0,"outcome":"sweep_law","rank":0,"volume":null}
+
+point arc10_untwisted
+  note The tip on the bend's axis (R19e): V = A rp th = 1895.605069; scx refuses the spindle torus.
+  row PF6370
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges none
+  param hole on
+  param nurbs off
+  param path arc
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 10.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 0.0
+  param w 2.0
+  pin {"area":1455.5269113771008,"edges":47,"faces":18,"outcome":"valid","rank":4,"vertices":31,"volume":1895.6050683544483}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"spindle_torus","node":0,"outcome":"spindle_torus","rank":0,"volume":null}
+
+point arc10_untwisted_nurbs
+  note NURBS twin of arc10_untwisted: The tip on the bend's axis (R19e): V = A rp th = 1895.605069; scx refuses the spindle torus.
+  row PF6370
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges none
+  param hole on
+  param nurbs on
+  param path arc
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 10.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 0.0
+  param w 2.0
+  pin {"area":1455.5269113771008,"edges":47,"faces":18,"outcome":"valid","rank":4,"vertices":31,"volume":1895.6050683544483}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"spindle_torus","node":0,"outcome":"spindle_torus","rank":0,"volume":null}
+
+point helix_fitted
+  note The helix as a drawn 3D spline (R19f): scx cuts every wall at each of the 48 spans, 770 faces against 18.
+  row PF6371
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges none
+  param hole on
+  param nurbs off
+  param path helix_fit
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 0.0
+  param w 2.0
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":0,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect known
+  scx {"area":5336.9340902594095,"edges":1552,"faces":770,"outcome":"differs","rank":2,"vertices":784,"volume":7953.381553285034}
+
+point helix_fitted_nurbs
+  note NURBS twin of helix_fitted: The helix as a drawn 3D spline (R19f): scx cuts every wall at each of the 48 spans, 770 faces against 18.
+  row PF6371
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges none
+  param hole on
+  param nurbs on
+  param path helix_fit
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 30.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 0.0
+  param w 2.0
+  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":0,"outcome":"NotSolidBecause","rank":0,"volume":null}
+  expect known
+  scx {"area":5336.9340902594095,"edges":1552,"faces":770,"outcome":"differs","rank":2,"vertices":784,"volume":7953.381553285034}
+
+point arc9_untwisted
+  note The tip reaches 1 past the bend's axis: V = A rp th + 2 th M, M = 0.134855013 the tip's first moment past the axis (Simpson, tests/swept.rs a_section_past_the_arcs_axis): 1706.468221. The pin counts that part negative.
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges none
+  param hole on
+  param nurbs off
+  param path arc
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 9.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 0.0
+  param w 2.0
+  pin {"area":1337.4942398357507,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":1706.0445615190044}
+  expect truth 1706.468221369 tol 0.000001 bug controlled-sweep-past-arc-axis
+
+point arc9_untwisted_nurbs
+  note NURBS twin of arc9_untwisted: The tip reaches 1 past the bend's axis: V = A rp th + 2 th M, M = 0.134855013 the tip's first moment past the axis (Simpson, tests/swept.rs a_section_past_the_arcs_axis): 1706.468221. The pin counts that part negative.
+  mode sample
+  param L 10.0
+  param ang 90.0
+  param bend 1.0
+  param edges none
+  param hole on
+  param nurbs on
+  param path arc
+  param pitch 40.0
+  param r 0.2
+  param rc 6.0
+  param rh 20.0
+  param rp 9.0
+  param scale 1.0
+  param section star
+  param t 10.0
+  param turns 0.5
+  param twist 0.0
+  param w 2.0
+  pin {"area":1337.4942398357507,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":1706.0445615190044}
+  expect truth 1706.468221369 tol 0.000001 bug controlled-sweep-past-arc-axis

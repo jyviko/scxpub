@@ -45,6 +45,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_curve::Curve2;
+use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -519,6 +520,25 @@ struct Uncut {
     cuts: Vec<(KnotLine, bool)>,
 }
 
+/// How near a support, of the larger offset, the point of a conic's two offsets counts as on
+/// it: a cutoff on conditioning, not a fold. The conic's tangent at a foot is read square to
+/// the direction from that point, which is off by about 1e-15 over this ratio; at zero there is
+/// no such direction, though the feet and the conic are well defined.
+const ON_SUPPORT: f64 = 1e-6;
+
+/// Whether a conic can be built from its two signed `offsets` ([`Size::Offsets`]): both finite,
+/// one above zero, and the point they are of clear of both supports, on either side
+/// (a conic's tangents are read from it). The one test of [`Blend::new`] and of a size's
+/// reading at the wedge.
+#[must_use]
+pub fn conic_offsets_hold(offsets: [f64; 2]) -> bool {
+    let larger = offsets[0].max(offsets[1]);
+    larger > 0.0
+        && offsets
+            .iter()
+            .all(|r| r.is_finite() && r.abs() > ON_SUPPORT * larger)
+}
+
 impl Blend {
     /// The blend between `supports`, its stations in the planes square to `spine`, of
     /// `size` and `section`.
@@ -537,9 +557,17 @@ impl Blend {
         let spine = spine.into();
         // a chord's offsets may be signed (row `PF1864`, the pin's #25564): the point whose
         // feet are the rails stands outside the wedge, or on a support, while its feet stay
-        // apart on their supports; its larger offset is positive. Every other size, and a
-        // conic's offsets (whose apex is that point), stand off both supports.
-        let signed = matches!(size, Size::Offsets(_)) && section == Section::Chord;
+        // apart on their supports; its larger offset is positive. A conic's may too (the pin's
+        // #31223), its apex where the tangents at the feet meet whichever side the point lies;
+        // on a support ([`conic_offsets_hold`]) the point gives that foot no normal. Every other size
+        // stands off both supports.
+        let conic = matches!(section, Section::Conic(_));
+        let signed = matches!(size, Size::Offsets(_)) && (conic || section == Section::Chord);
+        if conic && signed && !conic_offsets_hold(size.lengths().map(Length::mm)) {
+            let [a, b] = size.lengths();
+            let nearer = if a.mm().abs() <= b.mm().abs() { a } else { b };
+            return Err(BlendError::SizeNotPositive { size: nearer });
+        }
         for l in size.lengths() {
             let ok = l.mm().is_finite() && (signed || l.mm() > 0.0);
             if !ok {
@@ -1190,3 +1218,83 @@ impl fmt::Display for StationError {
 }
 
 impl std::error::Error for StationError {}
+
+/// The section a held chamfer's chord is not clear of ([`Blend::chord_crosses`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChordCrossing {
+    /// Which support, 0 or 1.
+    pub support: usize,
+    /// How many seams before the foot it is: 0 on the support's own face, 1 on the face its foot
+    /// rolled off ([`RolledOff`]), 2 on the one rolled off before that.
+    pub rolled_off: usize,
+}
+
+/// Why [`Blend::chord_crosses`] has no answer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ChordError {
+    /// A section does not read.
+    Station(StationError),
+    /// The work budget ran out.
+    Exhausted(Exhausted),
+    /// The caller's stop flag is set.
+    Stopped,
+}
+
+impl ChordError {
+    /// The cause's kind (research 62 §10).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Station(cause) => cause.kind(),
+            Self::Exhausted(_) => ErrorKind::Exhausted,
+            Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Station(cause) => cause.name(),
+            Self::Exhausted(e) => e.name(),
+            Self::Stopped => Stopped.name(),
+        }
+    }
+}
+
+impl fmt::Display for ChordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Station(cause) => write!(f, "{cause}"),
+            Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Stopped => write!(f, "{Stopped}"),
+        }
+    }
+}
+
+impl std::error::Error for ChordError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Station(cause) => Some(cause),
+            Self::Exhausted(_) | Self::Stopped => None,
+        }
+    }
+}
+
+impl From<StationError> for ChordError {
+    fn from(cause: StationError) -> Self {
+        Self::Station(cause)
+    }
+}
+
+impl From<Exhausted> for ChordError {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+impl From<Stopped> for ChordError {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
+}

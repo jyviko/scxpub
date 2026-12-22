@@ -49,6 +49,10 @@ pub struct Law {
     pub smooth: bool,
     /// The law starts at the end of the run nearest this point.
     pub start: [f64; 3],
+    /// The law runs once along the picked edges joined end to end, sharp corners and a closed
+    /// loop included, each edge taking its part ([`Law::part`]) in one blend (SolidCraft's
+    /// decision 103). Else several edges are one tangent chain.
+    pub along: bool,
 }
 
 /// A clamped B-spline of the radius over `t` in `[0, 1]`: its degree, knots and control radii.
@@ -103,6 +107,7 @@ impl Law {
             stations,
             smooth,
             start,
+            along: false,
         })
     }
 
@@ -151,6 +156,62 @@ impl Law {
             knots,
             radii,
         }
+    }
+
+    /// The law's part over the shares `a` to `b` of the run, as a B-spline over `[0, 1]`: the
+    /// same radii there, exactly (each span's Bezier cut by its blossom), so the parts of two
+    /// edges that meet agree at their corner. A share within 1e-9 of a station is that
+    /// station. None unless `0 <= a < b <= 1`.
+    #[must_use]
+    pub fn part(&self, a: f64, b: f64) -> Option<Spline> {
+        let at = |x: f64| {
+            self.stations
+                .iter()
+                .map(|s| s[0])
+                .find(|t| (t - x).abs() <= 1e-9)
+                .unwrap_or(x)
+        };
+        let (a, b) = (at(a), at(b));
+        if !(0.0 <= a && a < b && b <= 1.0) {
+            return None;
+        }
+        let whole = self.spline();
+        let p = whole.degree;
+        let mut knots = vec![0.0; p + 1];
+        let mut radii: Vec<f64> = Vec::new();
+        for (i, w) in self.stations.windows(2).enumerate() {
+            let &[[t0, _], [t1, _]] = w else { continue };
+            let (lo, hi) = (a.max(t0), b.min(t1));
+            if hi <= lo {
+                continue;
+            }
+            let control = whole.radii.get(i * p..=i * p + p)?;
+            let (u0, u1) = ((lo - t0) / (t1 - t0), (hi - t0) / (t1 - t0));
+            // the first control radius of a later span is the last one's end
+            for j in usize::from(!radii.is_empty())..=p {
+                let mut c = control.to_vec();
+                for level in 0..p {
+                    let u = if level < p - j { u0 } else { u1 };
+                    c = c
+                        .windows(2)
+                        .map(|w| match w {
+                            [x, y] => (1.0 - u) * x + u * y,
+                            _ => f64::NAN,
+                        })
+                        .collect();
+                }
+                radii.push(*c.first()?);
+            }
+            if hi < b {
+                knots.extend(vec![(hi - a) / (b - a); p]);
+            }
+        }
+        knots.extend(vec![1.0; p + 1]);
+        Some(Spline {
+            degree: p,
+            knots,
+            radii,
+        })
     }
 
     /// The Catmull-Rom slope at station `i`: across its neighbours, one-sided at an end.
@@ -530,6 +591,52 @@ mod tests {
             );
         }
         assert!(law(&four, true).most() > 10.0, "past both its stations");
+    }
+
+    /// Parts laid end to end are the law: at each span's shares, and at the corners between.
+    #[test]
+    fn parts_are_the_law() {
+        // a spline's radius at u, by de Boor's recurrence
+        let eval = |s: &Spline, u: f64| {
+            let p = s.degree;
+            let k = (p..s.radii.len())
+                .rev()
+                .find(|&i| s.knots[i] <= u && s.knots[i] < s.knots[i + 1])
+                .unwrap_or(p);
+            let mut d: Vec<f64> = s.radii[k - p..=k].to_vec();
+            for r in 1..=p {
+                for j in (r..=p).rev() {
+                    let (lo, hi) = (s.knots[j + k - p], s.knots[j + 1 + k - r]);
+                    let w = (u - lo) / (hi - lo);
+                    d[j] = (1.0 - w) * d[j - 1] + w * d[j];
+                }
+            }
+            d[p]
+        };
+        for smooth in [false, true] {
+            let l = law(&[[0.25, 6.0], [0.7, 3.0], [1.0, 4.0]], smooth);
+            for cuts in [
+                [0.0, 0.25, 0.5, 0.75, 1.0],
+                [0.0, 0.1, 0.25 + 1e-13, 0.8, 1.0],
+            ] {
+                for w in cuts.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    let part = l.part(a, b).unwrap_or_else(|| unreachable!("{a} {b}"));
+                    assert_eq!(part.knots.len(), part.radii.len() + part.degree + 1);
+                    for k in 0..=40 {
+                        let u = f64::from(k) / 40.0;
+                        let want = l.radius(a + u * (b - a));
+                        let got = eval(&part, u);
+                        assert!(
+                            (got - want).abs() < 1e-11,
+                            "{smooth} {a} {b} {u}: {got} {want}"
+                        );
+                    }
+                }
+            }
+            assert_eq!(l.part(0.0, 1.0), Some(l.spline()), "the whole law");
+            assert!(l.part(0.5, 0.5).is_none() && l.part(0.2, 1.1).is_none());
+        }
     }
 
     #[test]

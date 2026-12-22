@@ -9,7 +9,8 @@
 //! `solidcore_ops::sweep::loft_leaving` (degree 1: two sections, capped) with each end's angle
 //! (radians) and strength, or by `solidcore_ops::sweep::loft` where both ends are free.
 //! Sections the pin cannot match are refused (SolidCraft then re-splits them evenly; the lab
-//! does not). Built in world coordinates: the caller's placement is the identity.
+//! does not). The pin has no limit on how far the walls swell ([`Loft::limited`]): it builds the
+//! loft as asked whether or not one is set. Built in world coordinates: the caller's placement is the identity.
 
 use scx_lab::loft::Loft;
 use scx_lab::taper::{Piece, Profile};

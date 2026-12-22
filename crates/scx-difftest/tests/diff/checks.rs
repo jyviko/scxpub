@@ -87,16 +87,6 @@ const KNOWN: &[Known] = &[
         row: "PF2287",
         under: Some(Proofs::Prove),
     },
-    // Under Defer only (found by PF5058): the blend-track stem-foot round's result has one
-    // use, edge 73 on face 3, whose pcurve strays 1.15e-5 to 1.40e-5 from its edge against an
-    // allowance of 1e-5; Prove's result is clean (built sampled, TraceAtSeam, as recorded).
-    // Defer refused the call (a stalled net) from 12-15 until PF4398's one-sided knots built it.
-    Known {
-        case: "fillets_bt:20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#8",
-        kinds: "PcurveOffEdge",
-        row: "PF5066",
-        under: Some(Proofs::Defer),
-    },
 ];
 
 /// The check's slow list: `<suite>:<case> <row>: <why>` per line.

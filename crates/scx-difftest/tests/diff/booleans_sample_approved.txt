@@ -1,0 +1,394 @@
+booleans/1107-join-hollow-hub-with-nine-blades#30 built truth+pin pin=built
+booleans/114-extrude-join-on-curved-body-coincident-wall#6 built sampled owed=ScxRetry pin=built
+booleans/1140-hollow-lofted-tube-cut-in-half-and-joined#6 built sampled owed=NurbsEdgeFoot pin=built
+booleans/1195-text-cut-into-plate#6 built sampled owed=NurbsEdgeFoot pin=built
+booleans/13-split-body-by-a-plane#6 built pin pin=built
+booleans/13-split-body-by-a-plane#13 built pin pin=built
+booleans/13462-rod-cut-by-two-counter-wound-channel-coils#9 built sampled owed=NurbsEdgeFoot pin=built
+booleans/13462-rod-cut-by-two-counter-wound-channel-coils#16 built sampled owed=NurbsEdgeFoot pin=built
+booleans/1355-concentric-hole-through-drilled-recess#6 built truth+pin pin=built
+booleans/1647-box-cylinder-general-intersect#6 built truth+pin pin=built
+booleans/1649-crossing-cylinders-union-far-from-origin#6 built truth+pin pin=built
+booleans/16870-sphere-joins-the-end-of-a-cylinder-along-minus-y#8 built truth+pin pin=built
+booleans/17167-cylinder-touching-a-spheres-seam#8 built truth+pin pin=built
+booleans/17167-cylinder-touching-a-torus-seam-r10#8 built sampled owed=ScxRetry pin=built
+booleans/17167-cylinder-touching-a-torus-seam-r2-5#8 built truth+pin pin=built
+booleans/1717-two-overlapping-sphere-cuts#6 built truth+pin pin=built
+booleans/1730-cut-short-of-far-face-keeps-skin#6 built truth+pin pin=built
+booleans/17422-tab-slot-laser-relieved-slot-cut#4 built unchecked pin=unsupported
+booleans/17422-tab-slot-laser-relieved-slot-cut#7 built truth pin=unsupported
+booleans/17422-tab-slot-laser-tab-union#4 built truth pin=unsupported
+booleans/17439-cylinder-cavity-along-x-touching-the-floor#8 built truth pin=built
+booleans/17439-cylinder-cavity-touching-a-wall-along-a-line#8 built truth pin=built
+booleans/17439-cylinder-cavity-touching-two-walls-along-lines#8 built truth pin=built
+booleans/1858-shallow-cuts-after-earlier-pocket#6 built truth+pin pin=built
+booleans/1865-tube-and-sector-meeting-along-cylinder-walls#6 built sampled owed=ScxRetry pin=built
+booleans/18828-slanted-foot-flush-with-joined-rounded-plate#6 built truth+pin pin=built
+booleans/1910-coaxial-cylinders-intersect#6 built truth+pin pin=built
+booleans/19326-pattern-of-ring-in-pockets#0 built truth+pin pin=built
+booleans/1984-near-coaxial-pin-overlaps-bore-wall#6 built truth+pin pin=built
+booleans/1984-rivet-with-flush-heads-a-hair-off-its-hole#6 built truth+pin pin=built
+booleans/2003-mirror-feature-join-flush-with-mirror-plane#6 built truth+pin pin=built
+booleans/2008-coaxial-cylinders-join-one-wall#6 built truth+pin pin=built
+booleans/20390-edge-notches-with-arcs-tangent-to-the-plates-side#11 built truth+pin pin=built
+booleans/2055-countersink-holes-from-several-sketch-points#7 built pin pin=built
+booleans/2076-rectangular-pattern-of-cylinder-join#75 built truth+pin pin=built
+booleans/20780-clipped-sphere-bore-opens-at-the-rim#0 built truth+pin pin=built
+booleans/21687-insert-intersect-chamfered-block-corner#7 built truth+pin pin=built
+booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets#2 unsupported operand made by revolve pin=unsupported
+booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall-tight-nets#4 unsupported operand made by boolean pin=unsupported
+booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall#2 unsupported operand made by revolve pin=unsupported
+booleans/23570-sector-groove-cut-by-screwed-disc-bottom-wall#4 unsupported operand made by boolean pin=unsupported
+booleans/23570-sector-groove-cut-by-screwed-disc-top-wall-tight-nets#2 unsupported operand made by revolve pin=unsupported
+booleans/23570-sector-groove-cut-by-screwed-disc-top-wall-tight-nets#4 unsupported operand made by boolean pin=unsupported
+booleans/23570-sector-groove-cut-by-screwed-disc-top-wall#2 unsupported operand made by revolve pin=unsupported
+booleans/23570-sector-groove-cut-by-screwed-disc-top-wall#4 unsupported operand made by boolean pin=unsupported
+booleans/24194-long-weld-1-5e-6-off-parallel#2 built truth pin=unsupported
+booleans/2464-extrude-join-leaves-hidden-body-alone#7 built pin pin=built
+booleans/2524-circular-pattern-of-bore-cut#6 built truth+pin pin=built
+booleans/2537-box-minus-tilted-cylinder-cap-on-top-face#2 built truth+pin pin=built
+booleans/2538-slant-edge-minus-tilted-notch-caps-on-faces#2 built truth+pin pin=built
+booleans/2580-clip-round-small-hole-of-long-plate#6 built truth+pin pin=built
+booleans/2755-mirror-copy-keeps-seed-targets#8 built pin pin=built
+booleans/2755-pattern-copies-keep-seed-targets#8 built pin pin=built
+booleans/2801-prism-edge-in-round-cornered-slab-end-face#6 built truth+pin pin=built
+booleans/2826-cut-up-to-face-leaves-no-skin#6 built truth+pin pin=built
+booleans/2896-join-arm-end-into-ring-wall#6 built truth+pin pin=built
+booleans/2896-join-arm-end-near-ring-wall-gap#6 built truth+pin pin=built
+booleans/2904-countersunk-hole-with-distant-body#7 built pin pin=built
+booleans/3011-revolved-dome-1e-8-off-joined-flush-to-a-cylinder#8 built sampled owed=BridgeGap pin=built
+booleans/3011-revolved-dome-1e-8-off-joined-to-its-mirror#11 built truth+pin pin=built
+booleans/3012-filleted-boxes-1e-4-apart-cut-reversed#12 built truth+pin pin=built
+booleans/3012-filleted-boxes-1e-4-apart-cut#12 built truth+pin pin=built
+booleans/3027-pin-seated-line-to-line-in-bore#6 built truth+pin pin=built
+booleans/307-tangent-hole-contacts-ring-against-grid#6 built truth+pin pin=built
+booleans/308-blind-cut-ending-inside-a-cylinder#6 built truth+pin pin=built
+booleans/3092-ring-on-perforated-plate#6 built truth+pin pin=built
+booleans/3175-cut-beside-sealed-void#6 built truth+pin pin=built
+booleans/3243-rim-and-rounded-tooth-join#6 built truth+pin pin=built
+booleans/3303-inward-cut-of-frustum-top-face#6 built truth+pin pin=built
+booleans/3327-cut-ending-flush-with-side-wall#6 built truth+pin pin=built
+booleans/3378-circular-pattern-of-join-that-merged-targets#15 built truth+pin pin=built
+booleans/3379-circular-pattern-of-thin-spoke-on-ring#15 built truth+pin pin=built
+booleans/3437-revolved-ring-and-extruded-profile#2 unsupported operand made by revolve pin=unsupported
+booleans/3455-join-of-64-separate-pegs#192 built truth+pin pin=built
+booleans/3456-deep-cut-through-drilled-taper-leaves-base#6 built truth+pin pin=built
+booleans/3460-cut-by-lid-with-coincident-walls-and-half-moon-tabs#6 built pin pin=built
+booleans/3460-cut-by-lid-with-coincident-walls-and-half-moon-tabs#13 built pin pin=built
+booleans/3485-boss-joined-on-rod-top-keeps-side-whole#6 built truth+pin pin=built
+booleans/3497-collinear-cylinders-partial-height-intersection#6 built truth+pin pin=built
+booleans/3497-pin-overlapping-bore-by-20-microns#6 built truth+pin pin=built
+booleans/3526-intersect-keeps-every-lump#6 built truth+pin pin=built
+booleans/3604-cut-with-g2-swept-tool-along-projected-edge#6 built sampled owed=NurbsEdgeFoot pin=built
+booleans/3633-sphere-intersect-pyramid-apex-at-centre#6 built truth+pin pin=built
+booleans/3652-mirror-of-a-mirror-feature#6 built truth+pin pin=built
+booleans/3665-join-extrude-column-on-floor-and-curved-walls#6 built truth pin=built
+booleans/3671-intersect-tool-in-top-face-beside-rib#6 built truth+pin pin=built
+booleans/3702-board-in-cavity-of-filleted-rim-case#7 built pin pin=built
+booleans/3703-two-face-extrudes-join-keep-the-step#6 built truth+pin pin=built
+booleans/3729-extrude-to-point-on-step-edge#6 built truth+pin pin=built
+booleans/3850-cross-cut-touching-round-side#6 built truth+pin pin=built
+booleans/3850-hole-through-wall-after-cross-cut#6 built truth+pin pin=built
+booleans/3968-hole-as-wide-as-a-cones-top#6 built sampled owed=NurbsEdgeFoot pin=built
+booleans/4008-symmetric-revolve-cut-ends-in-side-face#6 built truth+pin pin=built
+booleans/4011-mirror-of-cut-under-wall#6 built sampled owed=NurbsEdgeFoot pin=built
+booleans/4058-walls-joined-flush-round-a-floor#6 built truth+pin pin=built
+booleans/4095-slab-cut-standing-off-a-bore-r10#6 built truth+pin pin=built
+booleans/423-through-all-cut-must-not-reach-behind-sketch-plane#6 built truth+pin pin=built
+booleans/4286-split-body-and-join-pieces-back#6 built sampled owed=ScxRetry pin=built
+booleans/4294-oblique-through-all-cut-of-slotted-ring#6 built truth+pin pin=built
+booleans/4313-join-3x3-grid-of-overlapping-rings#27 built truth+pin pin=built
+booleans/4322-join-rectangle-cornered-on-slanted-edge#6 built truth+pin pin=built
+booleans/4347-slab-joined-under-tapered-pyramid-base#6 built truth+pin pin=built
+booleans/4431-tapered-text-cut-over-block-edge#6 built sampled owed=NurbsEdgeFoot pin=built
+booleans/4468-box-minus-bore-measures-exact#6 built truth+pin pin=built
+booleans/4505-join-coil-through-cylinder-wall#6 built truth+pin pin=built
+booleans/451-cut-block-crossing-hollow-sphere-tool#6 built truth+pin pin=built
+booleans/451-cut-block-inside-hollow-sphere-tool#6 built truth+pin pin=built
+booleans/4558-join-tool-grown-past-block#6 built truth+pin pin=built
+booleans/4701-join-disc-on-tapered-ring#6 built sampled owed=NurbsEdgeFoot pin=built
+booleans/4825-tapered-pocket-with-small-corner-radius#6 built sampled owed=NurbsEdgeFoot pin=built
+booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6 built sampled owed=NurbsEdgeFoot pin=built
+booleans/4877-pocket-on-tab-joined-to-chamfered-disc#6 built truth+pin pin=built
+booleans/4879-cut-through-thickened-spline-revolve#6 built pin pin=built
+booleans/4927-slot-cut-through-chamfered-tube-wall#6 built truth+pin pin=built
+booleans/500-coaxial-cylinder-cut-from-thin-disc#6 built truth+pin pin=built
+booleans/5024-drilled-hole-across-box-edge#6 built truth+pin pin=built
+booleans/5041-countersink-beside-wall-stays-below-face#6 built truth+pin pin=built
+booleans/5126-join-menger-sponge-level-3#60 built truth+pin pin=built
+booleans/5149-circular-pattern-of-40-fins-joined-to-plate#120 built truth+pin pin=built
+booleans/5291-join-pin-on-prism-face-beside-blind-bore#6 built truth+pin pin=built
+booleans/5322-cut-with-a-5000-mm-tool#6 built truth+pin pin=built
+booleans/5353-through-hole-beside-a-blind-drill-tip#6 built truth+pin pin=built
+booleans/5413-join-rib-flush-on-channel-floor#6 built truth+pin pin=built
+booleans/5462-press-pull-inner-wall-of-rectangular-opening#6 built truth+pin pin=built
+booleans/559-through-hole-into-shelled-box-rim#6 built truth+pin pin=built
+booleans/562-press-pull-floor-beside-rounds#6 built truth+pin pin=built
+booleans/cov-boundary-fill-crescent-inside-one-tool#6 built truth+pin pin=built
+booleans/cov-boundary-fill-lens-of-two-cylinders#6 built truth+pin pin=built
+booleans/cov-pattern-path-bosses-along-a-line#15 built truth+pin pin=built
+booleans/fragmented-hemisphere-cut-at-hex-corners#2 unsupported operand made by revolve pin=unsupported
+booleans/pocket-grazing-a-slanted-face#9 built truth+pin pin=built
+crashes/1219-bore-fillet-then-grooves-cut#6 built truth+pin pin=built
+crashes/140-join-pad-hanging-past-the-edge#6 built truth+pin pin=built
+crashes/1985-step-export-enclosure-screw-hole#6 built truth+pin pin=built
+crashes/2243-step-export-flanged-enclosure#6 built truth+pin pin=built
+crashes/2357-join-ring-of-90-cylinder-segments#270 built truth+pin pin=built
+crashes/2992-join-disk-and-36-twisted-loft-blades#111 built pin pin=built
+crashes/3540-cut-with-coincident-cylinder-face#6 built truth+pin pin=built
+crashes/4092-loft-ribs-rounded-pad-union-panics#6 built sampled owed=NurbsEdgeFoot pin=built
+crashes/4542-join-fluted-wall-on-revolved-base#6 built sampled owed=NurbsEdgeFoot pin=built
+fillets/15437-fillet-round-ends-at-crease-beside-drafted-side#9 built pin pin=built
+fillets/16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#8 built pin pin=built
+fillets/16654-fillet-drum-rim-under-a-box-standing-across-it-r4#8 built pin pin=built
+fillets/16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#8 built pin pin=built
+fillets/16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#8 built pin pin=built
+fillets/16654-fillet-tube-joint-across-a-chamfer-crease-r1#12 built pin pin=built
+fillets/16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#8 built pin pin=built
+fillets/17346-drafted-wall-near-miss-r5-over-r2-refused#2 built unchecked pin=unsupported
+fillets/17346-pocket-floor-round-r4-over-r2-corners#2 built unchecked pin=unsupported
+fillets/17346-pocket-floor-round-r5-over-r2-corners#2 built unchecked pin=unsupported
+fillets/20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#8 built pin pin=built
+fillets/20450-two-chamfers-that-exactly-use-up-the-face-between-them#8 built pin pin=built
+fillets/20450-two-chamfers-that-exactly-use-up-the-face-between-them#16 built pin pin=built
+fillets/20450-two-chamfers-that-exactly-use-up-the-face-between-them#24 built pin pin=built
+fillets/20450-two-chamfers-that-exactly-use-up-the-face-between-them#32 built pin pin=built
+fillets/22797-chamfer-notched-top-loop-4-by-2#4 built pin pin=built
+fillets/22797-chamfer-notched-top-loop-equal-4#4 built pin pin=built
+fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#9 built pin pin=built
+fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#21 built pin pin=built
+fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-4#9 built pin pin=built
+fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-4#21 built pin pin=built
+fillets/cov-fillet-turn-mitre-boss-base-r1#8 built pin pin=built
+fillets/cov-fillet-turn-mitre-pocket-floor-corners-r1#8 built pin pin=built
+fillets/cov-fillet-turn-swept-boss-base-r1#8 built pin pin=built
+fillets/cov-fillet-turn-swept-pocket-sharp-corner-refused-r1#8 built pin pin=built
+fillets/report-chamfer-inside-corner-ending-on-coves#9 built pin pin=built
+fillets/report-chamfer-slanted-side-front-upright-corner#13 built pin pin=built
+fillets/report-chamfer-slanted-side-into-upright-corner#13 built pin pin=built
+fillets/report-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback#6 built sampled owed=NurbsEdgeFoot pin=built
+fillets/report-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback#6 built sampled owed=TraceMargin pin=built
+fillets/report-round-branch-tube-under-flange-ledge#8 built pin pin=built
+fillets/report-round-branch-tube-under-flange-ledge#16 built pin pin=built
+fillets/report-round-inside-corner-ending-on-coves#9 built pin pin=built
+fillets/round-slot-back-wall-across-a-rounded-groove-r0-9#9 built pin pin=built
+fillets/round-slot-back-wall-across-a-rounded-groove-r0-9#21 built pin pin=built
+frames/11673-mitre-split-of-a-rounded-rect-tube#8 built pin pin=built
+frames/11673-mitre-split-of-a-rounded-rect-tube#16 built pin pin=built
+history/cov-config-activate-a-longer-row#6 built truth+pin pin=built
+history/cov-config-activate-back-to-default#6 built truth+pin pin=built
+history/cov-config-column-adds-a-height#6 built truth+pin pin=built
+history/cov-config-rule-drives-a-parameter#6 built truth+pin pin=built
+history/cov-timeline-edit-notch-depth#6 built truth+pin pin=built
+history/cov-timeline-group-keeps-the-part#6 built truth+pin pin=built
+history/cov-timeline-move-many-folder-behind-the-round#6 built truth+pin pin=built
+import/4238-step-ring-cut-widens-bore-through-boss-and-plate#6 built truth+pin pin=built
+import/4315-step-cube-with-edge-cylinder-then-split#6 built pin pin=built
+import/4315-step-cube-with-edge-cylinder-then-split#13 built pin pin=built
+ladder/02-booleans/001-coincident-face-join#6 built truth+pin pin=built
+ladder/02-booleans/002-coplanar-overlap-join#6 built truth+pin pin=built
+ladder/02-booleans/003-pocket-flush-with-top#6 built truth+pin pin=built
+ladder/02-booleans/004-edge-on-edge-no-overlap#6 built truth+pin pin=built
+ladder/02-booleans/005-vertex-on-face-no-overlap#6 built truth+pin pin=built
+ladder/02-booleans/006-tangent-along-line-no-overlap#6 built truth+pin pin=built
+ladder/02-booleans/008-near-tangent-gap-1e-6#6 built truth+pin pin=built
+ladder/02-booleans/009-near-tangent-overlap-1e-3#6 built truth+pin pin=built
+ladder/02-booleans/010-near-tangent-overlap-1e-6#6 built truth+pin pin=built
+ladder/02-booleans/011-tangent-along-circle-through-hole#6 built truth+pin pin=built
+ladder/02-booleans/012-tangent-along-circle-bowl#6 built truth+pin pin=built
+ladder/02-booleans/013-cut-across-cylinder-seam#6 built truth+pin pin=built
+ladder/02-booleans/014-cut-through-sphere-pole#6 built truth+pin pin=built
+ladder/02-booleans/015-knife-edge-wedge-cut#6 built truth+pin pin=built
+ladder/02-booleans/018-hole-tangent-to-side-face#6 built truth pin=built
+ladder/02-booleans/019-notch-flush-with-end-face#6 built truth+pin pin=built
+ladder/02-booleans/020-part-back-wall#6 built truth+pin pin=built
+ladder/02-booleans/021-holes-touching-at-a-point#6 built truth+pin pin=built
+ladder/02-booleans/022-cylinder-grazing-a-hole-edge#6 built truth+pin pin=built
+ladder/02-booleans/023-lips-1e-4-off-the-walls-joined#6 built truth+pin pin=built
+ladder/02-booleans/024-wall-halves-merged-into-a-flange#6 built truth+pin pin=built
+ladder/02-booleans/025-flush-chord-layers-joined#6 built truth+pin pin=built
+ladder/03-analytic-profiles/009-part-boss-and-slot#6 built truth+pin pin=built
+ladder/04-spline-profiles/010-part-bezier-window#6 built sampled owed=NurbsEdgeFoot pin=built
+ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6 built sampled owed=InteriorStart pin=built
+ladder/04-spline-profiles/012-loft-ribs-joined-to-a-rounded-pad#6 built sampled owed=NurbsEdgeFoot pin=built
+ladder/05-holes-and-taps/001-simple-through#6 built truth+pin pin=built
+ladder/05-holes-and-taps/002-simple-blind-flat#6 built truth+pin pin=built
+ladder/05-holes-and-taps/003-drilled-blind-118#6 built truth+pin pin=built
+ladder/05-holes-and-taps/004-counterbore#6 built truth+pin pin=built
+ladder/05-holes-and-taps/005-countersink#6 built truth+pin pin=built
+ladder/05-holes-and-taps/006-tapped-m6-through#6 built truth+pin pin=built
+ladder/05-holes-and-taps/007-tapped-m8-blind#6 built truth+pin pin=built
+ladder/05-holes-and-taps/008-tapped-m5-into-curved-face#6 built truth+pin pin=built
+ladder/05-holes-and-taps/009-hole-0.5-from-edge#6 built truth+pin pin=built
+ladder/05-holes-and-taps/010-hole-tangent-to-end-face#6 built truth pin=built
+ladder/05-holes-and-taps/011-crossing-holes-steinmetz#6 built truth+pin pin=built
+ladder/05-holes-and-taps/012-crossing-tapped-holes-offset#6 built truth+pin pin=built
+ladder/05-holes-and-taps/013-part-holes#6 built truth+pin pin=built
+ladder/05-holes-and-taps/014-tapped-1-4-20-unc-through#6 built truth+pin pin=built
+ladder/05-holes-and-taps/015-tapped-1-4-28-unf-blind#6 built truth+pin pin=built
+ladder/05-holes-and-taps/016-tapped-rc-1-2-through#6 built truth+pin pin=built
+ladder/05-holes-and-taps/017-tapped-1-4-npt-through#6 built truth+pin pin=built
+ladder/06-threads/001-external-m10-full#6 built truth+pin pin=built
+ladder/06-threads/002-external-m10x1-fine#6 built truth+pin pin=built
+ladder/06-threads/003-external-m10-partial-length#6 built truth+pin pin=built
+ladder/06-threads/004-external-m10-to-shoulder#6 built truth+pin pin=built
+ladder/06-threads/005-internal-m10-through#6 built truth+pin pin=built
+ladder/06-threads/006-external-m10-into-chamfer#6 built truth+pin pin=built
+ladder/06-threads/007-external-m10-at-filleted-shoulder#6 built truth+pin pin=built
+ladder/06-threads/008-multi-start-thread#6 built truth+pin pin=built
+ladder/06-threads/009-thread-runout-length#6 built truth+pin pin=built
+ladder/06-threads/010-part-threaded-boss#6 built truth+pin pin=built
+ladder/06-threads/011-external-tr20x4#6 built truth+pin pin=built
+ladder/06-threads/012-external-acme-3-4-6#6 built truth+pin pin=built
+ladder/06-threads/013-external-s20x4#6 built truth+pin pin=built
+ladder/06-threads/014-external-buttress-asme-1.5-8#6 built truth+pin pin=built
+ladder/06-threads/015-internal-tr20x4-nut#6 built truth+pin pin=built
+ladder/06-threads/016-external-m10-left-hand#6 built truth+pin pin=built
+ladder/06-threads/017-external-m10-chamfered-tip#6 built sampled owed=NurbsEdgeFoot pin=built
+ladder/06-threads/018-external-m10-both-hands#6 built sampled owed=NurbsEdgeFoot pin=built
+ladder/06-threads/019-external-tr40x14-p7-two-start#6 built truth+pin pin=built
+ladder/06-threads/020-external-g-1-2#6 built truth+pin pin=built
+ladder/06-threads/021-internal-rp-1-2#6 built truth+pin pin=built
+ladder/06-threads/022-external-r-1-2-taper#6 built truth+pin pin=built
+ladder/06-threads/023-external-1-2-npt#6 built sampled owed=NurbsEdgeFoot pin=built
+ladder/06-threads/024-internal-rc-1-2-taper#6 built truth+pin pin=built
+ladder/06-threads/025-external-s20x4-steep-flank-end-to-shoulder#6 built truth+pin pin=built
+ladder/06-threads/026-external-s20x4-steep-flank-start-to-shoulder#6 built truth+pin pin=built
+ladder/06-threads/027-external-m10-chamfered-start#6 built sampled owed=NurbsEdgeFoot pin=built
+ladder/06-threads/028-external-tr20x4-chamfer-30-deg-2.5-deep#6 built sampled owed=NurbsEdgeFoot pin=built
+ladder/09-shells-and-offsets/009-shell-outside-t2#6 built truth+pin pin=built
+ladder/09-shells-and-offsets/015-shelled-dome-ring-joined-back#6 built truth+pin pin=built
+ladder/10-patterns-and-mirrors/001-rect-pattern-holes#6 built truth+pin pin=built
+ladder/10-patterns-and-mirrors/002-circular-pattern-holes#6 built truth+pin pin=built
+ladder/10-patterns-and-mirrors/004-mirror-body-joined#6 built truth+pin pin=built
+ladder/10-patterns-and-mirrors/005-mirror-feature#6 built truth+pin pin=built
+ladder/10-patterns-and-mirrors/006-circular-pattern-counterbores#6 built truth+pin pin=built
+ladder/10-patterns-and-mirrors/008-part-vents#6 built truth+pin pin=built
+ladder/11-cumulative-parts/001-bracket#6 built truth+pin pin=built
+ladder/11-cumulative-parts/003-threaded-flange#6 built truth+pin pin=built
+ladder/11-cumulative-parts/004-housing#6 built truth+pin pin=built
+plastic/cov-boss-straight-with-a-hole#6 built truth+pin pin=built
+plastic/cov-boss-with-four-ribs#18 built truth+pin pin=built
+plastic/cov-groove-outside-takes-the-rules-clearance#6 built truth+pin pin=built
+plastic/cov-plastic-assign-rule-drafts-the-boss#6 built truth+pin pin=built
+plastic/cov-plastic-assign-rule-overrides-the-active-rule#6 built sampled owed=NurbsEdgeFoot pin=built
+plastic/cov-plastic-manage-rules-new-active-rule-sets-the-draft#6 built sampled owed=NurbsEdgeFoot pin=built
+plastic/cov-rest-rectangular#6 built truth+pin pin=built
+plastic/cov-rest-round-hollow-drafted#6 built sampled owed=NurbsEdgeFoot pin=built
+plastic/cov-snap-fit-base-below-the-face-is-absorbed#6 built truth+pin pin=built
+sheet-metal/955-hole-drilled-into-a-sheet-metal-rim#6 built truth+pin pin=built
+shell/1972-shell-one-half-sphere-leaves-the-other#6 built pin pin=built
+shell/391-deboss-text-on-flange-of-filleted-shelled-body#6 built sampled owed=NurbsEdgeFoot pin=built
+shell/745-offset-face-then-cut-boss-away#6 built truth+pin pin=built
+sweeps/1093-circular-pattern-of-a-lofted-join-blade#27 built truth+pin pin=built
+sweeps/1140-loft-hollow-tube-bands-halved-and-joined#6 built sampled owed=NurbsEdgeFoot pin=built
+sweeps/1391-flange-flush-on-the-end-of-a-bent-tapered-loft-20deg#6 built sampled owed=NurbsEdgeFoot pin=built
+sweeps/1411-coil-intersected-with-a-cylinder-holding-it#6 built truth+pin pin=built
+sweeps/1490-loft-joined-into-a-window-of-a-wall-that-it-overhangs#6 built truth+pin pin=built
+sweeps/1669-mirrored-window-and-loft-on-a-hollow-case#6 built truth+pin pin=built
+sweeps/1853-revolve-cut-half-a-slot-about-its-centreline#6 built truth+pin pin=built
+sweeps/1856-disk-and-36-twisted-lofted-blades-joined#108 built truth+pin pin=built
+sweeps/2005-closed-sweep-twisted-cut-inside-a-torus#6 built truth+pin pin=built
+sweeps/2056-rib-grows-along-the-sketch-normal-to-the-part#6 built truth+pin pin=built
+sweeps/2295-revolve-cut-torus-by-an-overlapping-ring#6 built truth+pin pin=built
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-square#3 unsupported operand made by revolve pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-square#4 unsupported operand made by boolean pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-10#3 unsupported operand made by revolve pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-10#4 unsupported operand made by boolean pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-9#3 unsupported operand made by revolve pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-1e-9#4 unsupported operand made by boolean pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-minus-1e-10#3 unsupported operand made by revolve pin=unsupported
+sweeps/23057-sweep-circle-round-a-bend-tighter-than-it-tilted-minus-1e-10#4 unsupported operand made by boolean pin=unsupported
+sweeps/2552-thread-groove-cut-by-a-square-coil-in-a-bore#6 built sampled owed=NurbsEdgeFoot pin=built
+sweeps/271-loft-cut-with-targets-keeps-the-bystander#7 built pin pin=built
+sweeps/2820-pipe-cut-oblique-hole-through-a-block#6 built truth+pin pin=built
+sweeps/2862-three-pipes-meeting-at-one-point#6 built truth+pin pin=built
+sweeps/2891-twisted-sweep-cut-through-a-tube#6 built sampled owed=TraceMargin pin=built
+sweeps/3006-second-sweep-from-a-plane-along-a-closed-path#6 built truth+pin pin=built
+sweeps/3088-coil-thread-joined-flush-with-a-cylinder#6 built truth+pin pin=built
+sweeps/3156-revolve-join-end-faces-flush-with-a-face#6 built truth+pin pin=built
+sweeps/3191-revolve-cut-leaves-a-cone#6 built truth+pin pin=built
+sweeps/3505-extrude-the-flat-wall-of-a-sweep-with-a-corner#6 built truth+pin pin=built
+sweeps/3528-revolved-dome-cut-by-a-ball-on-its-seam#6 built truth+pin pin=built
+sweeps/3832-coil-cut-with-negative-pitch-inside-a-cylinder#6 built truth+pin pin=built
+sweeps/3897-sweep-ring-along-a-short-arc-joined-to-a-collar#6 built truth+pin pin=built
+sweeps/3936-loft-join-circle-to-rectangle-on-a-cylinder#6 built sampled owed=NurbsEdgeFoot pin=built
+sweeps/396-loft-join-standing-on-a-box-face#6 built truth+pin pin=built
+sweeps/4008-symmetric-revolve-cut-end-faces-in-the-side-face#6 built truth+pin pin=built
+sweeps/4280-circular-pattern-of-sweep-cut-groove-on-hub#6 built sampled owed=TraceMargin pin=built
+sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6 built sampled owed=NurbsEdgeFoot pin=built
+sweeps/443-loft-intersect-cone-meets-wall-below-top#6 built truth+pin pin=built
+sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6 built pin pin=built
+sweeps/4708-revolve-cut-slot-through-shelled-cup-wall#6 built truth+pin pin=built
+sweeps/487-cut-disc-by-revolved-adjacent-profiles#7 built pin pin=built
+sweeps/5037-sweep-wall-round-rounded-rectangle-rim#6 built sampled owed=NurbsEdgeFoot pin=built
+sweeps/5195-revolve-cut-cove-replacing-a-chamfer#6 built truth+pin pin=built
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#2 built unchecked pin=unsupported
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#5 built unchecked pin=unsupported
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#7 built unchecked pin=unsupported
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#8 built unchecked pin=unsupported
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#11 built unchecked pin=unsupported
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#12 built truth pin=unsupported
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#2 built unchecked pin=unsupported
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#5 built unchecked pin=unsupported
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#7 built unchecked pin=unsupported
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#8 built unchecked pin=unsupported
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#11 built unchecked pin=unsupported
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#13 built unchecked pin=unsupported
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#14 built unchecked pin=unsupported
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#17 built unchecked pin=unsupported
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#19 built unchecked pin=unsupported
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#20 built unchecked pin=unsupported
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#23 built unchecked pin=unsupported
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#24 built truth pin=unsupported
+sweeps/5325-sweep-cut-along-quarter-arc-from-face#6 built truth+pin pin=built
+sweeps/561-extrude-the-end-face-of-a-loft#6 built truth+pin pin=built
+sweeps/561-extrude-the-end-face-of-a-sweep#6 built truth+pin pin=built
+sweeps/561-extrude-the-start-face-of-a-coil#6 built sampled owed=TraceMargin pin=built
+sweeps/793-coil-cut-by-a-box-above-a-plane#6 built truth+pin pin=built
+sweeps/793-coil-split-by-a-plane-across-its-axis#6 built pin pin=built
+sweeps/793-coil-split-by-a-plane-across-its-axis#13 built pin pin=built
+sweeps/844-join-two-overlapping-swept-arc-walls#6 built sampled owed=NurbsEdgeFoot pin=built
+sweeps/96-shallow-loft-cut-starting-in-the-top-face#6 built truth+pin pin=built
+sweeps/96-sweep-rectangle-round-a-mitred-corner#2 built unchecked pin=unsupported
+sweeps/96-sweep-rectangle-round-a-mitred-corner#5 built unchecked pin=unsupported
+sweeps/96-sweep-rectangle-round-a-mitred-corner#6 built truth pin=unsupported
+sweeps/968-loft-hollow-elbow-60deg-5sections#6 built truth+pin pin=built
+sweeps/968-loft-hollow-elbow-90deg-10sections#6 built truth+pin pin=built
+sweeps/cov-rib-in-plane-gusset-in-a-corner#6 built truth+pin pin=built
+sweeps/cov-web-normal-two-walls-reach-the-block#9 built truth+pin pin=built
+sweeps/cov-web-two-gussets-in-a-channel#9 built truth+pin pin=built
+tessellation/1263-concave-arc-knife-edge-plate#6 built truth+pin pin=built
+tessellation/1615-crossed-lofted-tubes#6 built truth+pin pin=built
+tessellation/1648-sphere-touches-box-edge-union#6 built truth+pin pin=built
+tessellation/1753-bowl-rim-cut-by-cylinder#6 built truth+pin pin=built
+tessellation/1813-sphere-lens-thinner-than-tolerance#6 built truth+pin pin=built
+tessellation/2528-stadium-joined-with-overlapping-cylinder#12 built truth+pin pin=built
+tessellation/311-ramp-cut-cylinder-blank#6 built truth+pin pin=built
+tessellation/784-stl-open-edges-filleted-and-drilled#10 built pin pin=built
+tessellation/818-blind-hole-splits-vertical-edges#6 built truth+pin pin=built
+tessellation/819-cup-pocket-splits-wall-seam#6 built truth+pin pin=built
+threads/1250-external-m10x1.5-shaft-full-length#6 built truth+pin pin=built
+threads/1395-long-external-m6-thread-24-turns#6 built truth+pin pin=built
+threads/1995-m8x1-thread-in-7mm-hole#6 built truth+pin pin=built
+threads/2038-cut-threaded-stud-from-bored-block#6 built truth+pin pin=built
+threads/2038-internal-then-external-thread-on-one-body#6 built truth+pin pin=built
+threads/2038-join-two-threaded-bodies#6 built sampled owed=NurbsEdgeFoot pin=built
+threads/20691-m1-thread-on-chamfered-1mm-boss#6 built sampled owed=NurbsEdgeFoot pin=built
+threads/2115-tapped-hole-drill-is-major-minus-pitch#6 built truth+pin pin=built
+threads/2193-modelled-m33x3.5-thread#6 built truth+pin pin=built
+threads/2209-fine-m44x1-thread-on-shaft#6 built truth+pin pin=built
+threads/2209-m44x1.5-thread-on-flange-hub#6 built truth+pin pin=built
+threads/2406-modelled-m8-thread-in-6.8mm-pilot-hole#6 built truth+pin pin=built
+threads/2526-three-modelled-threads-in-one-body#6 built truth+pin pin=built
+threads/2822-modelled-thread-in-filleted-cube#6 built truth+pin pin=built
+threads/3311-two-tapped-holes-both-modelled-threaded#6 built truth+pin pin=built
+threads/3368-faceted-prism-pocket-cut-and-boss-join#6 built truth+pin pin=built
+threads/3368-faceted-prism-with-bore-and-cross-hole#6 built truth+pin pin=built
+threads/3368-two-faceted-prisms-cut-then-joined#6 built truth+pin pin=built
+threads/3914-sketch-on-top-face-of-threaded-rounded-block#6 built truth+pin pin=built
+threads/3952-modelled-thread-in-blind-hole-of-revolved-ring#6 built truth+pin pin=built
+threads/4149-internal-thread-below-counterbore-filleted-rim#6 built truth+pin pin=built
+threads/4191-box-joined-over-modelled-thread#6 built truth+pin pin=built
+threads/4726-fine-pitch-m48x0.75-thread-25-mm#6 built truth+pin pin=built
+threads/5146-join-m23x1-threaded-shaft-onto-wider-base#6 built sampled owed=NurbsEdgeFoot pin=built

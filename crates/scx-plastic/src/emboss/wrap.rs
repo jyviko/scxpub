@@ -106,7 +106,7 @@ struct Whole {
 }
 
 /// The coaxial cylinder of a face, and whether its material is inside it (an outside wall).
-fn cylinder_of(body: &Brep, face: FaceId) -> Option<(Point3, Vec3, f64, bool)> {
+pub(super) fn cylinder_of(body: &Brep, face: FaceId) -> Option<(Point3, Vec3, f64, bool)> {
     let f = body.face(face)?;
     let Surface::Cylinder(c) = f.surface() else {
         return None;
@@ -175,7 +175,7 @@ impl Laid {
 /// The least and greatest of `p . d` over a segment: exact for lines, arcs and circles, the
 /// control polygon's for a cubic, a hyperbola arc and a Bezier, and the major circle's for an
 /// ellipse (each holds the curve).
-fn reach(seg: &Segment, d: Vec2) -> (f64, f64) {
+pub(super) fn reach(seg: &Segment, d: Vec2) -> (f64, f64) {
     let along = |p: Point2| p.x * d.x + p.y * d.y;
     let span = |pts: &[Point2]| {
         pts.iter()
@@ -234,7 +234,7 @@ fn reach(seg: &Segment, d: Vec2) -> (f64, f64) {
 }
 
 /// Every segment of every loop of a region.
-fn segments(r: &Region) -> impl Iterator<Item = &Segment> {
+pub(super) fn segments(r: &Region) -> impl Iterator<Item = &Segment> {
     r.outer()
         .segments()
         .iter()

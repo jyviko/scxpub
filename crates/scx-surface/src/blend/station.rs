@@ -5,8 +5,8 @@ use core::convert::Infallible;
 use std::sync::OnceLock;
 
 use scx_algo::krawczyk::{
-    Invert, KRAWCZYK_STEPS, Settle, contraction, krawczyk_region, newton, newton_in_systems,
-    newton_until, plus_c_times, scaled_contraction, start_minus_y,
+    Invert, KRAWCZYK_STEPS, Settle, contraction, krawczyk_region, krawczyk_region_refined, newton,
+    newton_in_systems, newton_until, plus_c_times, scaled_contraction, start_minus_y,
 };
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::CurveJet;
@@ -23,6 +23,8 @@ use super::{Blend, FeetNear, Measure, Size, Station, StationError};
 use crate::Surface;
 use crate::patch::{Jet, Patch};
 use crate::procedural::dual::D1;
+
+mod chord;
 
 /// Both directions' pieces from above: a foot on a knot line takes the piece above it, as
 /// [`Patch::at`] picks its home.
@@ -305,11 +307,35 @@ pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2)
         Some((j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?))
     };
     let (f, _, _) = jet(uv)?;
-    let e = f - from;
-    let ee = e.dot(e);
+    let ee = (f - from).dot(f - from);
     if matches!(s, Surface::Plane(_)) || ee == 0.0 {
         return Some(ee.sqrt());
     }
+    let mut len = 0.0;
+    let mut weights = GAUSS8.iter().rev().map(|&(_, w)| w);
+    let nodes = GAUSS8.iter().rev().map(|&(node, _)| node);
+    walk_section(s, (c, d), from, uv, nodes, |_, along| {
+        len += weights.next().unwrap_or(0.0) * along.length();
+    })?;
+    len.is_finite().then_some(len)
+}
+
+/// The section [`section_arc`] measures, read at each of `nodes` in turn, the first nearest the
+/// foot: `see` takes its point `P(tau)` and `dP/dtau`. `None` as [`section_arc`].
+fn walk_section(
+    s: &Surface,
+    (c, d): (Vec3, Vec3),
+    from: Vec3,
+    uv: Point2,
+    nodes: impl IntoIterator<Item = f64>,
+    mut see: impl FnMut(Vec3, Vec3),
+) -> Option<()> {
+    let jet = |uv: Point2| {
+        let j = s.jet::<1>(uv, ABOVE);
+        Some((j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?))
+    };
+    let e = jet(uv)?.0 - from;
+    let ee = e.dot(e);
     // the system at `uv` for the node `tau`: its value and its Jacobian's inverse
     let at = |uv: Point2, tau: f64| {
         let (p, su, sv) = jet(uv)?;
@@ -319,21 +345,21 @@ pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2)
         (det != 0.0 && det.is_finite()).then_some((
             g,
             [dd / det, -b / det, -cc / det, a / det],
+            p,
             su,
             sv,
         ))
     };
     let mut x = uv;
     let mut tau = 1.0;
-    let mut len = 0.0;
-    for &(node, w) in GAUSS8.iter().rev() {
+    for node in nodes {
         // predictor along the section's tangent, then Newton onto the node's point
-        let (_, inv, _, _) = at(x, tau)?;
+        let (_, inv, ..) = at(x, tau)?;
         let step = (node - tau) * ee;
         x = Point2::new(x.x + inv[1] * step, x.y + inv[3] * step);
         tau = node;
         for _ in 0..8 {
-            let (g, inv, _, _) = at(x, tau)?;
+            let (g, inv, ..) = at(x, tau)?;
             let du = inv[0] * g[0] + inv[1] * g[1];
             let dv = inv[2] * g[0] + inv[3] * g[1];
             x = Point2::new(x.x - du, x.y - dv);
@@ -341,10 +367,10 @@ pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2)
                 break;
             }
         }
-        let (_, inv, su, sv) = at(x, tau)?;
-        len += w * (su * (inv[1] * ee) + sv * (inv[3] * ee)).length();
+        let (_, inv, p, su, sv) = at(x, tau)?;
+        see(p, su * (inv[1] * ee) + sv * (inv[3] * ee));
     }
-    len.is_finite().then_some(len)
+    Some(())
 }
 
 /// `size` read at the feet `uv` at spine parameter `t` (row `PF5145`, Brett's ruling D59): a
@@ -1137,6 +1163,29 @@ fn seam_crossing(
     d: Vec3,
     uv: Point2,
 ) -> Option<Crossing> {
+    let Some((x, s_at)) = seam_met(lead, s, t, c, d, uv)? else {
+        return Some(Crossing::Own);
+    };
+    let mut budget = scx_num::budget::Budget::unlimited();
+    let stop = scx_num::budget::Stop::new();
+    let x_uv = lead
+        .surface
+        .point_near(x, lead.seed, &mut budget, &stop)
+        .ok()??;
+    Some(Crossing::At(x, x_uv, s_at))
+}
+
+/// The seam's point of [`seam_crossing`] and the seam's parameter there, its `uv` not read:
+/// `Some(None)` for [`Crossing::Own`].
+#[allow(clippy::option_option)]
+fn seam_met(
+    lead: &super::RolledOff,
+    s: &Surface,
+    t: f64,
+    c: Vec3,
+    d: Vec3,
+    uv: Point2,
+) -> Option<Option<(Point3, f64)>> {
     // t2 1218zzB5: only a straight seam crossing the plane meets it at the vertex alone; a
     // curved one may meet it again nearer the foot (where the section reaches `s`), so it
     // keeps the search below
@@ -1145,7 +1194,7 @@ fn seam_crossing(
         matches!(lead.seam, scx_curve::Curve::Line(_)) && seam_jet(lead, at).d[0].dot(d) != 0.0
     };
     if lead.vertex.is_some_and(|v| v.t == t && transverse(&v)) {
-        return Some(Crossing::Own);
+        return Some(None);
     }
     let g = |s: f64| {
         let j = seam_jet(lead, s);
@@ -1213,7 +1262,7 @@ fn seam_crossing(
     // has no section on the face rolled off: the section is the support's own from the
     // spine's point
     let Some((mut lo, mut hi, _)) = best else {
-        return (!lead.throughout()).then_some(Crossing::Own);
+        return (!lead.throughout()).then_some(None);
     };
     // the seam's parameter at the crossing, `s`: the spine's `t` stays the station's (t2
     // 1218zzBX: read as the seam's root, an earlier lead's stretch and vertex were judged at the
@@ -1240,14 +1289,7 @@ fn seam_crossing(
             break;
         }
     }
-    let x = g(s_at).2;
-    let mut budget = scx_num::budget::Budget::unlimited();
-    let stop = scx_num::budget::Stop::new();
-    let x_uv = lead
-        .surface
-        .point_near(x, lead.seed, &mut budget, &stop)
-        .ok()??;
-    Some(Crossing::At(x, x_uv, s_at))
+    Some(Some((g(s_at).2, s_at)))
 }
 
 /// The first leg of a section from the spine's point to the foot at `uv` on `s` led by
@@ -1814,6 +1856,108 @@ pub(super) fn solve_over(
     proved_from(blend, t, start, true).map(|(st, over)| (st, over.unwrap_or(Err(Miss::NoBox))))
 }
 
+// For the cylinder's rational arc let T = c Y - s X and N = T x Z.
+// Its angle increases, so the signed normal is sign N / |N|.
+// N x dN/dphi = (c² + s²) det(X,Y,Z) Z. Differentiate the unit
+// normal as ((N x N') x N) / |N|³, then collect the coefficient of
+// the rim tangent before multiplying by that tangent. This preserves
+// cancellation at a focal radius without assuming an orthonormal frame.
+fn offset_tangent(
+    cylinder: &crate::Cylinder,
+    near: f64,
+    sign: f64,
+    radius: Ivl,
+    u: Ivl,
+) -> Option<Vec3<Ivl>> {
+    let arc = cylinder.arcs();
+    let piece = arc.piece(near, Approach::Above);
+    let (c, s) = arc.cos_sin(D1::u(u), piece);
+    let speed = c.v * s.du - s.v * c.du;
+    if !speed.is_finite() || speed.lo <= 0. {
+        return None;
+    }
+    // cos_sin rotates the unit pair by one fixed rounded midpoint
+    // pair on this arc. Its squared length is constant, not exactly 1.
+    let (cm, sm) = arc.cos_sin(Ivl::from(u.mid()), piece);
+    let rho2 = cm.sqr() + sm.sqr();
+    let f = cylinder.axes();
+    let [x, y, z] = [f.x, f.y, f.z].map(|v| v.map(Ivl::from));
+    let (a, b) = (x.cross(z), y.cross(z));
+    let one = Ivl::from(1.);
+    let nn = rho2 + (a.dot(a) - one) * s.v.sqr() + (b.dot(b) - one) * c.v.sqr()
+        - Ivl::from(2.) * a.dot(b) * s.v * c.v;
+    if !nn.is_finite() || nn.lo <= 0. {
+        return None;
+    }
+    let k = Ivl::from(sign) * radius * rho2 * x.dot(b) / (nn * nn.sqrt());
+    let v = x * c.du + y * s.du;
+    let axial = x.dot(z) * c.du + y.dot(z) * s.du;
+    Some(v * (Ivl::from(cylinder.radius().mm()) + k * z.dot(z)) - z * (k * axial))
+}
+
+// A rail's step is sized from the natural interval Jacobian on a
+// short probe. It must not grow because an individual stationary
+// root can be proved more tightly. Refine only the inclusion test
+// at a point, on a box whose natural Krawczyk image protrudes.
+// A box that already certifies the station keeps exactly its image,
+// including the enclosure used to predict the next rail step.
+fn station_columns(
+    blend: &Blend,
+    ts: Ivl,
+    side: Approach,
+    lines: Lines,
+    x: [f64; 4],
+    y: [Ivl; 4],
+    columns: &mut [[Ivl; 4]; 4],
+) -> bool {
+    let supports = blend.supports().each_ref();
+    let surfaces = supports.map(super::Support::surface);
+    if ts.lo != ts.hi || !surfaces.iter().any(|s| matches!(s, Surface::Cylinder(_))) {
+        return false;
+    }
+    let SizeAt::Radii(ra, rb) = size_at(blend.size(), ts) else {
+        return false;
+    };
+    let [h1, h2] = homes_on(x, lines);
+    let (_, d) = heading_over(blend, ts, side);
+    let signs = supports.map(|s| s.side().sign());
+    let [u, _, s, _] = y;
+    let mut changed = false;
+    let [first, _, second, _] = columns;
+    let args = [
+        (surfaces[0], h1.at.x, signs[0], ra, u, first, true),
+        (surfaces[1], h2.at.x, signs[1], rb, s, second, false),
+    ];
+    for (surface, near, sign, r, u, col, leading) in args {
+        let Surface::Cylinder(c) = surface else {
+            continue;
+        };
+        if u.lo == u.hi || sign * c.sense().sign() >= 0. {
+            continue;
+        }
+        let Some(a) = offset_tangent(c, near, sign, r, u) else {
+            continue;
+        };
+        let b = if leading {
+            [a.x, a.y, a.z, a.dot(d)]
+        } else {
+            [-a.x, -a.y, -a.z, Ivl::from(0.)]
+        };
+        for (old, new) in col.iter_mut().zip(b) {
+            if new.is_finite() {
+                let lo = old.lo.max(new.lo);
+                let hi = old.hi.min(new.hi);
+                debug_assert!(lo <= hi, "offset tangent enclosures disagree");
+                if lo <= hi && (lo > old.lo || hi < old.hi) {
+                    changed = true;
+                    *old = Ivl::new(lo, hi);
+                }
+            }
+        }
+    }
+    changed
+}
+
 /// [`solve_from`]; where `read_over`, with [`solve_over`]'s answer.
 fn proved_from(
     blend: &Blend,
@@ -1881,11 +2025,25 @@ fn proved_from(
     let Some(c_inv) = point_columns(at_x.as_ref()).and_then(|j| j.inverse_of_columns()) else {
         return Err(undecided);
     };
-    let Ok(proof) = krawczyk_region(
+    let Some(Value { f, .. }) = at_x else {
+        return Err(undecided);
+    };
+    let Ok(proof) = krawczyk_region_refined(
         x,
         c_inv,
-        |y| Ok::<_, Infallible>(over(y).map(|v| v.f)),
+        |_| Ok::<_, Infallible>(Some(f)),
         |y| Ok(over(y).map(|v| v.columns)),
+        |y, columns| {
+            station_columns(
+                blend,
+                Ivl::from(t),
+                Approach::Above,
+                OFF_LINES,
+                x,
+                y,
+                columns,
+            )
+        },
     );
     let Some(proof) = proof else {
         return Err(undecided);
@@ -2057,14 +2215,16 @@ pub(super) fn over_met_on(
     lines: Lines,
 ) -> Result<Over, Miss> {
     let (value, held) = system_over_on(blend, ts, side, x, lines, Held::Read).ok_or(Miss::NoBox)?;
-    let c_inv = point_columns(value(x.map(Ivl::from))?.as_ref())
+    let at_x = value(x.map(Ivl::from))?.ok_or(Miss::NoBox)?;
+    let c_inv = point_columns(Some(&at_x))
         .and_then(|c| c.inverse_of_columns())
         .ok_or(Miss::NoBox)?;
-    let proof = krawczyk_region(
+    let proof = krawczyk_region_refined(
         x,
         c_inv,
-        |y| Ok(value(y)?.map(|v| v.f)),
+        |_| Ok(Some(at_x.f)),
         |y| Ok(value(y)?.map(|v| v.columns)),
+        |y, columns| station_columns(blend, ts, side, lines, x, y, columns),
     )?
     .ok_or(Miss::NoBox)?;
     let columns = value(proof.root)?.ok_or(Miss::NoBox)?.columns;

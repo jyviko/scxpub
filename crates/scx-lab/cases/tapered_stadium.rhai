@@ -229,6 +229,7 @@ gate(#{ rise: 0.0, blend: "round", size: 1.0 });
 gate(#{ rise: 10.0, offset: 0.00007461253125413648, fillet1: "on" });
 gate(#{ rise: 10.0, offset: 0.00007461253125413648, construction: "pieces" });
 gate(#{ rise: 10.0, split: "cones", fillet1: "on" });
+gate(#{ rise: 10.0, split: "cones", blend: "round", size: 1.0 });
 gate(#{ rise: 10.0, offset: 0.00007461253125413648, discs: "halves", fillet1: "on" });
 gate(#{ rise: 10.0, discs: "halves", fillet1: "on", side: "both" });
 gate(#{ rise: 10.0, cones: "above", discs: "halves" });

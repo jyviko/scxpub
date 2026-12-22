@@ -1,5 +1,5 @@
 points 1
-pin 784a872481
+pin 54472e42f5
 
 point unblended
   note The groove, no blend.
@@ -143,7 +143,7 @@ point junction_round_1_0294
   expect match
 
 point junction_round_1_03
-  note The junction round just past 35/34 = 1.0294118: both refuse. scx names no largest size.
+  note The junction round just past 35/34 = 1.0294118: both refuse. scx names a size it has built, 35/34 less the fit margin.
   row PF6362
   mode sample
   param blend none
@@ -161,7 +161,7 @@ point junction_round_1_03
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":7,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point junction_round_1_1_keep_edges
   note The junction round 1.1, past 35/34, the rim's edges kept: both refuse.
@@ -182,10 +182,10 @@ point junction_round_1_1_keep_edges
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":7,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point after_rim_round_0_5
-  note The upper rim rounded 1, then the junction 0.5, the derived limit exactly: both contacts at tube angle 120 deg at the cube-face middles, the band pinched to points there. Which face split is right is open (PF6363); tests/groove_sphere.rs holds scx's four band patches.
+  note The upper rim rounded 1, then the junction 0.5, the derived limit exactly: both contacts at tube angle 120 deg at the cube-face middles, the band pinched to points there. The band is four faces there, as tests/groove_sphere.rs holds; the pin keeps one pinched face (docs/12 band-pinched-to-points-kept-as-one-face).
   row PF6363
   mode sample
   param blend round
@@ -223,7 +223,7 @@ point after_rim_round_0_501
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point with_rim_round_0_6687
   note The upper rim and the junction in one round 0.6687, just inside the size 0.6687369 where their contacts meet (5.7e-5 mm of band left at the cube-face middles). The pin builds 0.668 and refuses here: docs/12 round-refused-just-before-two-rounds-meet.
@@ -288,7 +288,7 @@ point after_rim_chamfer_0_1
   scx {"area":2113.133349129431,"edges":83,"faces":31,"outcome":"warned","rank":3,"vertices":54,"volume":6517.422910154345}
 
 point after_rim_chamfer_0_25
-  note The lower rim chamfered 1, then the lower junction rounded 0.25.
+  note The lower rim chamfered 1, then the lower junction rounded 0.25: both refuse. scx names a smaller size it has built.
   row PF6364
   mode sample
   param blend chamfer
@@ -306,7 +306,7 @@ point after_rim_chamfer_0_25
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":8,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point junction_chamfer_1
   note The upper junction circle chamfered 1, each foot 1 along its face's arc (D59). truth=6575.787464 tol=1e-4: the base 6545.677824 + 30.109640 (Green's theorem in the (rho, z) half plane; the groove's 5626.283253 by shells). The pin's chord law adds 30.178212.
@@ -367,3 +367,87 @@ point junction_chamfer_1_006
   param seam 0.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
   expect match
+
+point lower_rim_chamfer
+  note The lower rim chamfered 1 with the sphere in the groove (PF6575). truth=6516.026124 tol=2e-4 (D59 held at every station, the arcs mitred; derived twice). One station per flat arc: scx 1.318 over, the pin 1.734 over: docs/12 equal-chamfer-distance-held-at-one-station.
+  row PF1992
+  mode sample
+  param blend chamfer
+  param jblend none
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side lower
+  param rims both
+  param rj 1.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2114.872702403347,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6517.7597205752545}
+  expect known
+  scx {"area":2114.6952729706577,"edges":81,"faces":30,"outcome":"warned","rank":3,"vertices":53,"volume":6517.3440918946935}
+
+point lower_rim_chamfer_nurbs
+  note NURBS twin of lower_rim_chamfer: The lower rim chamfered 1 with the sphere in the groove (PF6575). truth=6516.026124 tol=2e-4 (D59 held at every station, the arcs mitred; derived twice). One station per flat arc: scx 1.318 over, the pin 4.585 over: docs/12 equal-chamfer-distance-held-at-one-station.
+  row PF1992
+  mode sample
+  param blend chamfer
+  param jblend none
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side lower
+  param rims both
+  param rj 1.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2116.344298666489,"edges":81,"faces":30,"outcome":"valid","rank":4,"vertices":53,"volume":6520.610821093214}
+  expect known
+  scx {"area":2114.695285650308,"edges":81,"faces":30,"outcome":"warned","rank":3,"vertices":53,"volume":6517.344090977281}
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
+  equivalence required the same bounded rim and setbacks through the conversion; both pin answers miss the derived 6516.026124 (+1.733597 analytic, +4.584697 as NURBS)
+
+point lower_rim_cylinder_chamfer
+  note Only the lower rim's arcs on the cylinder chamfered 1 (PF6575), a constant wedge. truth=6528.773426 tol=1e-4 (D59): 6545.677824 less 16.904398, the meridian section turned through 2 pi - 8 acos(10/rho) (Simpson, 64 to 1024 steps within 2e-7). The pin's chord removes 0.0303 more.
+  mode sample
+  param blend chamfer
+  param jblend none
+  param junction upper
+  param nurbs off
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side lower
+  param rims cylinder
+  param rj 1.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2122.486246897539,"edges":67,"faces":25,"outcome":"valid","rank":4,"vertices":44,"volume":6528.743101923929}
+  expect truth 6528.773426 tol 0.0001 bug chamfer-section-chord-setback
+
+point lower_rim_cylinder_chamfer_nurbs
+  note NURBS twin of lower_rim_cylinder_chamfer: Only the lower rim's arcs on the cylinder chamfered 1 (PF6575), a constant wedge. truth=6528.773426 tol=1e-4 (D59): 6545.677824 less 16.904398, the meridian section turned through 2 pi - 8 acos(10/rho) (Simpson, 64 to 1024 steps within 2e-7).
+  mode sample
+  param blend chamfer
+  param jblend none
+  param junction upper
+  param nurbs on
+  param order after
+  param overflow default
+  param rc 11.0
+  param rim_side lower
+  param rims cylinder
+  param rj 1.0
+  param rs 10.0
+  param s 1.0
+  param seam 0.0
+  pin {"area":2125.472992758227,"edges":67,"faces":25,"outcome":"valid","rank":4,"vertices":44,"volume":6533.184223752971}
+  expect truth 6528.773426 tol 0.0001 bug pin-chamfer-volume-changes-over-nurbs
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
+  equivalence required the same bounded rim and setbacks through the conversion; both pin answers miss the derived 6528.773426 (-0.030324 analytic, a chord; +4.410798 as NURBS)

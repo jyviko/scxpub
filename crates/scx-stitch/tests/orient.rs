@@ -364,6 +364,48 @@ fn a_sheet_given_closed_is_filled() {
     assert_eq!(regions(&b), (2, 0));
 }
 
+/// A sheet given closed that also holds a wire, or a lone vertex, is not read as a sheet to
+/// fill, which would lose it (PF5097): [`Want::Closed`] leaves the body void with the wire or
+/// vertex in it, [`Want::Solid`] refuses the operand.
+#[test]
+fn a_sheet_given_closed_with_a_wire_or_a_lone_vertex_is_not_filled() {
+    let shut = emptied(&solid(Kind::Block, 0, 1));
+    for wire in [true, false] {
+        let mut d = shut.edit();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let (p, q) = (Point3::new(5.0, 0.0, 0.0), Point3::new(6.0, 0.0, 0.0));
+        let a = d.add_vertex(VertexRecord::new(p)).unwrap();
+        if wire {
+            let b = d.add_vertex(VertexRecord::new(q)).unwrap();
+            let e = d
+                .add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: Curve::Line(Line::new(p, q - p).unwrap()),
+                        interval: Extent1d::new(0.0, 1.0).unwrap(),
+                    },
+                    [a, b],
+                ))
+                .unwrap();
+            d.shell_mut(shell).unwrap().wires.push(e);
+        } else {
+            d.shell_mut(shell).unwrap().lone_vertices.push(a);
+        }
+        let body = finish(d);
+        let b = stitched(&[&body], Want::Closed);
+        assert_eq!(regions(&b).0, 0, "wire {wire}");
+        let held = |f: fn(&ShellRecord) -> usize| b.shells().map(|s| f(s.record())).sum::<usize>();
+        let (wires, lone) = (held(|r| r.wires.len()), held(|r| r.lone_vertices.len()));
+        assert_eq!((wires, lone), if wire { (1, 0) } else { (0, 1) });
+        assert_eq!(
+            run(&[&body]).unwrap_err(),
+            StitchError::Unsupported(StitchUnsupported::SolidOperand {
+                operand: Operand::from_raw(0)
+            }),
+            "wire {wire}"
+        );
+    }
+}
+
 #[test]
 fn sheets_keep_their_sides_without_want_solid() {
     let block = solid(Kind::Block, 0, 1);

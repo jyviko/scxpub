@@ -14,8 +14,10 @@
 //!   ([`strays`]; sampled only, no whole-span bound). The edge's spans are then halved
 //!   (`scx_nurbs::KnotVector::span_midpoints`), at most [`MAX_HALVINGS`] times.
 //! - A straight strip whose corners leave no length along its edge ([`cut_away`]).
-//! - The strip up to a target: halved while it folds, then lengthened by bisection toward the
-//!   fold until the target cuts it ([`up_to_target`], the pin's ops search).
+//! - The strip up to a target: first a little past the least length that can reach it
+//!   ([`first_length`]), doubled while the target misses it, shortened while it is too long
+//!   (it folds, or runs past what its surface carries), then lengthened by bisection toward
+//!   the shortest too long until the target cuts it ([`up_to_target`], the pin's ops search).
 //!
 //! | solidcore at the pin | here |
 //! |---|---|
@@ -28,7 +30,8 @@
 //! tolerance and comes back between two of them is not caught (the pin's known limit, kept:
 //! the rulings' ends move at a rate that needs the face's curvature, which this is not given).
 
-use scx_num::vector3d::Vec3;
+use scx_num::extent3d::Extent3d;
+use scx_num::vector3d::{Point3, Vec3};
 
 /// The largest law-extension angle (radians, either way): a right angle, where the strip stands
 /// along the surface's normal (a perpendicular extension; pin #31971). An angle past it within
@@ -165,83 +168,204 @@ pub fn cut_away(step: Vec3, direction: Vec3, eps: f64) -> bool {
     step.dot(direction) <= eps
 }
 
-/// Most halvings of a strip up to a target while it folds ([`up_to_target`]; the pin's ops
-/// `FOLD_HALVINGS`).
+/// Most halvings of a strip up to a target while it is too long ([`up_to_target`]; the pin's
+/// ops `FOLD_HALVINGS`).
 pub const FOLD_HALVINGS: usize = 60;
 
-/// Most bisections between a strip the target missed and one that folded ([`up_to_target`];
-/// the pin's ops `FOLD_BISECTIONS`).
+/// Most bisections between a strip the target missed and one that was too long
+/// ([`up_to_target`]; the pin's ops `FOLD_BISECTIONS`).
 pub const FOLD_BISECTIONS: usize = 24;
+
+/// The room an extension up to a target is first built with past the least length that can
+/// reach it ([`first_length`]; SolidCraft's `FIRST_ROOM`): a path across a curved surface runs
+/// longer than the straight distance (a quarter turn of a cylinder by pi / 2 against sqrt 2,
+/// 1.11 times), and a little more room saves a doubling.
+pub const FIRST_ROOM: f64 = 1.25;
+
+/// The shortest first length of an extension up to a target, in body sizes ([`first_length`];
+/// SolidCraft's `FIRST_REACH`): a target the edges already reach, or nearly, is not searched
+/// for from nothing.
+pub const FIRST_REACH: f64 = 0.1;
+
+/// What an extension's least length is measured to ([`reach_to`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Toward {
+    /// The plane through `origin` square to `normal` (any length but zero).
+    Plane {
+        /// A point of the plane.
+        origin: Point3,
+        /// Its normal.
+        normal: Vec3,
+    },
+    /// What lies within a box (a target's bounds).
+    Box(Extent3d),
+}
+
+/// The least length an extension from the points `from` (on the edges it grows past) runs to
+/// reach `toward` from each: the farthest of them from it, a path on a surface being never
+/// shorter than the straight distance (the pin's `farthest_from_plane`, `farthest_from_box`).
+/// 0 for no points, or points already within the box; `None` for a point that is not finite, a
+/// normal of no length or a distance past the largest double.
+#[must_use]
+pub fn reach_to(from: &[Point3], toward: Toward) -> Option<f64> {
+    let distance = |p: Point3| -> Option<f64> {
+        let d = match toward {
+            Toward::Plane { origin, normal } => {
+                (p - origin).dot(normal.normalized()?.as_vec()).abs()
+            }
+            Toward::Box(b) => Extent3d::from_point(p)?.min_distance(&b),
+        };
+        d.is_finite().then_some(d)
+    };
+    from.iter()
+        .try_fold(0.0_f64, |far, &p| Some(far.max(distance(p)?)))
+}
+
+/// The first length [`up_to_target`] tries for an extension of a body of size `size` from the
+/// points `from` (its edges' middles) up to a target at `toward`, held under `longest`
+/// (SolidCraft's `first_length`): [`FIRST_ROOM`] times the least that can reach it
+/// ([`reach_to`]), at least [`FIRST_REACH`] body sizes; `longest` with nothing to measure to.
+/// Only a saving: the search goes on from it either way, without first building an extension
+/// many times longer than the target needs, which a curved surface may not carry (round past a
+/// full turn, past a pole).
+#[must_use]
+pub fn first_length(from: &[Point3], toward: Option<Toward>, size: f64, longest: f64) -> f64 {
+    toward
+        .and_then(|t| reach_to(from, t))
+        .map_or(longest, |least| {
+            (FIRST_ROOM * least).max(FIRST_REACH * size).min(longest)
+        })
+}
+
+/// The next, longer length tried for an extension up to a target that it missed, short of any
+/// that was too long: twice `length`.
+#[must_use]
+pub const fn doubled_length(length: f64) -> f64 {
+    2.0 * length
+}
 
 /// What [`up_to_target`] found.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reach<T> {
     /// The strip cut at the target.
     Cut(T),
-    /// No strip that does not fold reaches the target, and none folds: the target is missed.
+    /// The longest strip is not too long and the target misses it.
     Missed,
-    /// The strip folds before it reaches the target (or so near the fold it can't be built).
+    /// The strip is too long (it folds) before it reaches the target, or so near it that it
+    /// can't be built.
     Folded,
+}
+
+/// How [`up_to_target`] reads an attempt's failure.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Refused {
+    /// The strip or extension is too long (it folds, runs past a pole, a turn or its surface):
+    /// a shorter one may build.
+    TooLong {
+        /// The longest length the refusal names as building, if it names one.
+        largest: Option<f64>,
+    },
+    /// Not a matter of length: the search ends with the failure, but in the bisection and at a
+    /// length a refusal named, where a strip that fails is nearly too long and is taken so.
+    Other,
+    /// The search ends with the failure wherever it is met: the work was stopped, ran out or
+    /// went wrong inside.
+    Ends,
 }
 
 /// The strip up to a target, found by building strips of several lengths (the pin's ops
 /// `ruled_strip::up_to_target`): `attempt(length)` builds the strip `length` long and cuts it
 /// at the target, `Ok(Some(cut))` where the target cuts it, `Ok(None)` where the target misses
-/// it (wholly or in part), `Err(e)` where it fails, `folds(&e)` telling a strip that folds
-/// over itself.
+/// it (wholly or in part), `Err(e)` where it fails, `classify(&e)` telling a strip too long
+/// from any other failure ([`Refused`]).
 ///
-/// The first strip is `reach` long. While it folds it is halved ([`halved_length`], at most
-/// [`FOLD_HALVINGS`] times); the first that does not fold is taken if the target cuts it. One
-/// that the target misses short of a strip that folded is lengthened again by bisection
-/// between the two ([`length_between`], at most [`FOLD_BISECTIONS`] times). So only a target
-/// the strip reaches before it folds is accepted.
+/// The first strip is `first` long ([`first_length`]), held under `longest` (the longest the
+/// caller builds). A strip the target misses, short of any that was too long, is doubled, up
+/// to `longest`: the target missed at `longest` is missed. A strip too long is shortened: to
+/// the length its refusal names, once, when that lies between the longest strip missed and it;
+/// else halved (at most [`FOLD_HALVINGS`] times) until one builds. One that the target misses
+/// short of a strip too long is lengthened again by bisection between the two (at most
+/// [`FOLD_BISECTIONS`] times). So only a target the strip reaches before it is too long is
+/// accepted. A `first` that is not positive, or past `longest`, is `longest`; a `longest` that
+/// is not a positive finite length builds nothing: the target is missed.
 ///
-/// Unlike the pin, a strip that fails in the bisection for a reason `folds` does not name is
-/// not taken as folding: its error is passed on. A caller whose strips fail to build when
-/// nearly folded (the far edge shrinking to a point) names that failure in `folds`.
+/// With `first` at `longest` this is the search from the longest strip down.
+///
+/// Unlike the pin, a caller can name a failure that ends the search in the bisection too
+/// ([`Refused::Ends`]); there the pin takes every failure as too long.
 ///
 /// # Errors
 ///
-/// The first error of `attempt` that is not a fold.
+/// The first error of `attempt` classified [`Refused::Ends`], or [`Refused::Other`] before any
+/// bisection or named length.
 pub fn up_to_target<T, E>(
-    reach: f64,
+    first: f64,
+    longest: f64,
     mut attempt: impl FnMut(f64) -> Result<Option<T>, E>,
-    folds: impl Fn(&E) -> bool,
+    classify: impl Fn(&E) -> Refused,
 ) -> Result<Reach<T>, E> {
-    let mut length = reach;
-    let mut fold_at = None;
-    let mut found = None;
-    for _ in 0..FOLD_HALVINGS {
-        match attempt(length) {
-            Ok(cut) => {
-                found = Some(cut);
-                break;
-            }
-            Err(e) if folds(&e) => {
-                fold_at = Some(length);
-                length = halved_length(length);
-            }
-            Err(e) => return Err(e),
-        }
+    if !(longest.is_finite() && longest > 0.0) {
+        return Ok(Reach::Missed);
     }
-    let Some(cut) = found else {
-        return Ok(Reach::Folded);
+    let mut length = if first > 0.0 && first < longest {
+        first
+    } else {
+        longest
     };
-    Ok(match (cut, fold_at) {
-        (Some(cut), _) => Reach::Cut(cut),
-        (None, None) => Reach::Missed,
-        (None, Some(mut hi)) => {
-            let mut lo = length;
-            for _ in 0..FOLD_BISECTIONS {
-                let mid = length_between(lo, hi);
-                match attempt(mid) {
-                    Ok(Some(cut)) => return Ok(Reach::Cut(cut)),
-                    Ok(None) => lo = mid,
-                    Err(e) if folds(&e) => hi = mid,
-                    Err(e) => return Err(e),
+    // The longest strip the target missed, and the shortest one too long.
+    let mut missed: Option<f64> = None;
+    let mut too_long: Option<f64> = None;
+    // Whether `length` is one a refusal named.
+    let mut named = false;
+    let mut halvings = 0;
+    let (mut lo, mut hi) = loop {
+        match attempt(length) {
+            Ok(Some(cut)) => return Ok(Reach::Cut(cut)),
+            Ok(None) => {
+                if let Some(hi) = too_long {
+                    break (length, hi);
+                }
+                if length >= longest {
+                    return Ok(Reach::Missed);
+                }
+                missed = Some(length);
+                length = doubled_length(length).min(longest);
+            }
+            Err(e) => {
+                let largest = match classify(&e) {
+                    Refused::TooLong { largest } => largest,
+                    // A strip that fails at the length a refusal named is nearly too long.
+                    Refused::Other if named => None,
+                    Refused::Other | Refused::Ends => return Err(e),
+                };
+                too_long = Some(length);
+                let floor = missed.unwrap_or(0.0);
+                match (largest, missed) {
+                    (Some(l), _) if !named && l > floor && l < length => {
+                        named = true;
+                        length = l;
+                    }
+                    (_, Some(lo)) => break (lo, length),
+                    (_, None) => {
+                        named = false;
+                        halvings += 1;
+                        if halvings > FOLD_HALVINGS {
+                            return Ok(Reach::Folded);
+                        }
+                        length = halved_length(length);
+                    }
                 }
             }
-            Reach::Folded
         }
-    })
+    };
+    for _ in 0..FOLD_BISECTIONS {
+        let mid = length_between(lo, hi);
+        match attempt(mid) {
+            Ok(Some(cut)) => return Ok(Reach::Cut(cut)),
+            Ok(None) => lo = mid,
+            Err(e) if classify(&e) == Refused::Ends => return Err(e),
+            Err(_) => hi = mid,
+        }
+    }
+    Ok(Reach::Folded)
 }

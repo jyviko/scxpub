@@ -17,7 +17,7 @@
 //! - [`nurbs_sheet_recharted`] (SolidCraft's `fitted_nurbs_sheet`, `fitted_nurbs_region_sheet`):
 //!   the recorded patches' sheets sew and close as the pin's do (20 faces of the raised face,
 //!   a closed 38-face cube, a thickened face from z 0 to 2), a planar patch is a plane face,
-//!   a net raised a hair keeps its net, and a pole corner takes four exact quarters.
+//!   a five-sided face is a disc of 25 faces (row PF6470), a net raised a hair keeps its net, and a pole corner takes four exact quarters.
 //!
 //! [`Owed::GuidedFit`]: scx_num::cert::Owed::GuidedFit
 
@@ -535,6 +535,81 @@ fn dissolved_cube_sheets_take_exact_pole_charts_and_close() {
     let solid = stitched(&sheets, Want::Solid);
     assert_eq!(solid.faces().len(), 38);
     flawless(&solid, Class::Solid);
+}
+
+/// SolidCraft's five-sided Form face (its `ngon_source_edge_curves_retain_original_ids_over_first_step_quad_charts`,
+/// row PF6470), under both proof modes. Its five patches meet at a middle point, and each runs
+/// smoothly through a corner of the face, where its two sides' tangents are opposite.
+///
+/// - Each patch's `00` corner and the ends of its two rim sides are the limit points of the
+///   cubic B-spline the rim is: `(a + 4b + c) / 6` at cage point `b`, and
+///   `(a + 23b + 23c + d) / 48` halfway from `b` to `c`.
+/// - Each patch is cut at its middle knots into four cells, the corner's into two pole charts:
+///   five faces, all on the patch.
+/// - Sewn, the sheet is a disc of 25 faces. The face split twice in quads has 31 vertices and 50
+///   edges, and the five cuts add 5, so 55 curves (31 - 55 + 25 = 1, Euler's formula), 20 of them on the rim with one face and 35 inside with two. The ten poles are edges too, each a
+///   point of one face (row PF6471: they are no open rim).
+#[test]
+fn a_five_sided_face_takes_pole_charts_at_its_corners_and_sews() {
+    const CAGE: [[f64; 3]; 5] = [
+        [0.0, 0.0, 0.0],
+        [3.0, 0.0, 0.2],
+        [4.0, 2.0, 0.0],
+        [1.0, 4.0, 0.5],
+        [-1.0, 2.0, -0.3],
+    ];
+    let mean = |from: usize, weights: [f64; 4], over: f64| {
+        let sum = |k: usize| -> f64 { (0..4).map(|j| weights[j] * CAGE[(from + j) % 5][k]).sum() };
+        Point3::new(sum(0) / over, sum(1) / over, sum(2) / over)
+    };
+    let (deviation, patches) = recorded("pentagon");
+    assert_eq!(patches.len(), 5);
+    for (i, s) in patches.iter().enumerate() {
+        let surface = Surface::Nurbs(std::sync::Arc::new(s.clone()));
+        let corner = mean(i + 4, [1.0, 4.0, 1.0, 0.0], 6.0);
+        let after = mean(i + 4, [1.0, 23.0, 23.0, 1.0], 48.0);
+        let before = mean(i + 3, [1.0, 23.0, 23.0, 1.0], 48.0);
+        for (uv, limit) in [
+            ([0.0, 0.0], corner),
+            ([1.0, 0.0], after),
+            ([0.0, 1.0], before),
+        ] {
+            let p = surface.point(Point2::new(uv[0], uv[1]));
+            assert!((p - limit).length() <= 1e-14, "{i} {uv:?}: {p:?} {limit:?}");
+        }
+    }
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let doc = doc();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let settings = Settings::new().with_proofs(proofs);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut sheets = Vec::new();
+        for s in &patches {
+            let made = nurbs_sheet_recharted(s.clone(), None, 0.05 - deviation, &mut cx).unwrap();
+            assert_eq!(made.faces, Chart::Exact);
+            assert_eq!([made.body.faces().len(), collapsed(&made.body)], [5, 2]);
+            on_source(s, &made.body);
+            rim_kept(s, &made.body, &domain_box(s));
+            sheets.push(made.body);
+        }
+        let refs: Vec<&Brep> = sheets.iter().collect();
+        let sewn = scx_stitch::stitch(&refs, Want::Sheets, &mut cx).unwrap();
+        assert!(sewn.report.left.is_empty(), "{:?}", sewn.report.left);
+        let sewn = sewn.done.body;
+        assert_eq!([sewn.faces().len(), sewn.vertices().len()], [25, 31]);
+        let with = |fins: usize, pole: bool| {
+            sewn.edges()
+                .filter(|e| matches!(e.shape(), EdgeShape::Collapsed) == pole)
+                .filter(|e| e.fins().len() == fins)
+                .count()
+        };
+        assert_eq!(
+            [with(1, false), with(2, false), with(1, true)],
+            [20, 35, 10]
+        );
+        assert_eq!(sewn.edges().len(), 65);
+        full_clean_under(&sewn, Class::Sheet, proofs);
+    }
 }
 
 /// The pin's `sharp_thickened_subdivision_sheet_sews_without_singular_planar_supports`: a face

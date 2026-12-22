@@ -117,6 +117,14 @@ fn causes() -> Vec<(TraceError, ErrorKind)> {
             ErrorKind::Refused,
         ),
         (
+            TraceError::ChordCrosses {
+                edge: e,
+                face: Some(f),
+                t: 0.5,
+            },
+            ErrorKind::Refused,
+        ),
+        (
             TraceError::LeavesWedge {
                 edge: e,
                 t: [0.0, 1.0],

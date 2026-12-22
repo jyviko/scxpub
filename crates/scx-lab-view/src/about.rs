@@ -337,13 +337,18 @@ pub fn node_label(case: &Case, i: usize) -> String {
             match law {
                 // a variable round: its radius at each station
                 Some(law) => format!(
-                    "{kind} {}{}",
+                    "{kind} {}{}{}",
                     law.stations
                         .iter()
                         .map(|[t, r]| format!("{} at {}", num(*r), num(*t)))
                         .collect::<Vec<_>>()
                         .join(", "),
-                    if law.cubic() { ", smooth" } else { "" }
+                    if law.cubic() { ", smooth" } else { "" },
+                    if law.along {
+                        ", once along the edges"
+                    } else {
+                        ""
+                    }
                 ),
                 None => format!("{kind} {}", num(*size)),
             }
@@ -369,7 +374,43 @@ pub fn node_label(case: &Case, i: usize) -> String {
                     num(l.strength[1])
                 )
             };
-            format!("loft {} to {}{ends}", profile_about(a), profile_about(b))
+            let swell = if l.limited { ", swell limited" } else { "" };
+            format!(
+                "loft {} to {}{ends}{swell}",
+                profile_about(a),
+                profile_about(b)
+            )
+        }
+        Some(Node::Swept(s)) => {
+            use scx_lab::swept::Path;
+            let path = match &s.path {
+                Path::Line { length } => format!("line {}", num(*length)),
+                Path::Arc { radius, angle } => {
+                    format!("arc r {}, {} deg", num(*radius), num(*angle))
+                }
+                Path::Helix {
+                    radius,
+                    pitch,
+                    turns,
+                } => format!(
+                    "helix r {}, pitch {}, {} turns",
+                    num(*radius),
+                    num(*pitch),
+                    num(*turns)
+                ),
+                Path::Spline { points } => format!("spline through {} points", points.len()),
+            };
+            let holes = match s.section.holes.len() {
+                0 => String::new(),
+                1 => " with a hole".to_string(),
+                n => format!(" with {n} holes"),
+            };
+            format!(
+                "swept {}{holes} along {path}, twist {}, scale {}",
+                profile_about(&s.section.outer),
+                num(s.twist),
+                num(s.scale)
+            )
         }
         None => "unknown".to_string(),
     };

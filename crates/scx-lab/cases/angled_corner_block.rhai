@@ -1,0 +1,88 @@
+// Written for solidcorex. Apache-2.0.
+// A 50 x 50 x 30 block with one vertical edge at the origin.
+// That edge is blended (corner), the corner is cut back by two leaning planes, the edge the two
+// planes meet in is blended (cut), and a vertical through hole is drilled at the corner; the two
+// vertical edges where it breaks out through the block's sides or their blend are blended (side),
+// then its upper rim (hole). From the SolidCraft design "Filleted Corner Block" (box, fillet,
+// split and remove twice, fillet, cylinder cut), mirrored so that its corner is the origin; the
+// defaults are that design.
+//
+// The two cut planes are walls of one tapered solid, `keep`, so one intersection makes both
+// cuts. `keep` ends at the block's height and the box stands 1 taller, so every face the hole's
+// upper rim can lie on (the cuts, their blend, the top) comes from `keep`, wherever the hole is.
+//
+// The cut: at the top the planes' lines leave the point (C, C), C = (25 + 6 sqrt 3) / 4, running
+// 3 along one side per 1 towards it, so they meet the sides 4 C = 35.392 from the corner. The
+// planes lean `cut_angle` from the vertical: t lower down each line has moved t tan(cut_angle)
+// square to itself, and the point they meet in sqrt(10) / 4 of that along x and along y. The
+// design's angle is asin(1 / sqrt 6) = 24.095 degrees (the edge between the planes then leans
+// atan(1 / 2) = 26.565 degrees).
+
+describe("angled_corner_block", "Angled corner block: a block's corner blended, cut back by two leaning planes whose shared edge is blended, with a hole through the corner");
+
+// in the order the steps run
+let corner      = choice("corner", "round", ["none", "round", "chamfer"]);
+let corner_size = param("corner_size", 15.0, #{ min: 0.5, max: 20.0, unit: "mm" });
+let cut_angle   = param("cut_angle", 24.094842552110705, #{ min: 5.0, max: 45.0, unit: "deg" });
+let cut         = choice("cut", "round", ["none", "round", "chamfer"]);
+let cut_size    = param("cut_size", 15.0, #{ min: 0.5, max: 20.0, unit: "mm" });
+let hole_d      = param("hole_d", 18.0, #{ min: 2.0, max: 30.0, unit: "mm" });
+let hole_pos    = param("hole_pos", 0.0, #{ min: 0.0, max: 25.0, unit: "mm" });  // in from both sides
+let side        = choice("side", "none", ["none", "round", "chamfer"]);
+let side_size   = param("side_size", 2.0, #{ min: 0.1, max: 5.0, unit: "mm" });
+let hole        = choice("hole", "none", ["none", "round", "chamfer"]);
+let hole_size   = param("hole_size", 1.0, #{ min: 0.1, max: 5.0, unit: "mm" });
+
+let blend = |how, body, edges, size| if how == "round" { round(body, edges, size) } else { chamfer(body, edges, size) };
+
+let up = [0.0, 0.0, 1.0];
+let height = 30.0;
+let block = box(frame([0.0, 0.0, 0.0], up), 50.0, 50.0, height + 1.0);
+let body = block;
+if corner != "none" {
+    body = blend.call(corner, body, between(face(block, "-x"), face(block, "-y")), corner_size);
+}
+
+// `keep`'s section 1 below the block: (q, q) where the cut planes meet, the rest far outside
+let c = (25.0 + 6.0 * sqrt(3.0)) / 4.0;
+let lean = sin_deg(cut_angle) / cos_deg(cut_angle);
+let q = c - (height + 1.0) * lean * sqrt(10.0) / 4.0;
+let far = 300.0;
+let keep = tapered(frame([0.0, 0.0, -1.0], up),
+    polygon([[q, q], [q + 3.0 * far, q - far], [q + 3.0 * far, q + 3.0 * far], [q - far, q + 3.0 * far]]),
+    height + 1.0, cut_angle);
+body = intersect(body, keep);
+if cut != "none" {
+    // the planes' outward normals: (-1, -3) and (-3, -1) in plan, leaning up by cut_angle
+    let on = [c, c, height];
+    let nz = sqrt(10.0) * lean;
+    body = blend.call(cut, body, meeting(keep, on, [-1.0, -3.0, nz], on, [-3.0, -1.0, nz]), cut_size);
+}
+
+let drill = cylinder(frame([hole_pos, hole_pos, -1.0], up), hole_d / 2.0, height + 2.0);
+body = subtract(body, drill);
+if side != "none" {
+    // the corner's blend descends from both sides, so its edges on the hole are in both picks
+    body = blend.call(side, body, [between(face(block, "-x"), drill), between(face(block, "-y"), drill)], side_size);
+}
+if hole != "none" {
+    body = blend.call(hole, body, between(keep, drill), hole_size);
+}
+expect(body, #{ check: "clean" });
+show(body);
+
+// corner_size 10: a corner chamfered 15 is cut back past the default hole, which then has no rim
+sweep("features", #{ corner_size: [10.0], corner: ["none", "round", "chamfer"], cut: ["none", "round", "chamfer"], hole: ["none", "round", "chamfer"], cut_size: [5.0, 15.0] });
+sweep("hole", #{ hole_d: [6.0, 18.0], hole_pos: [0.0, 5.0, 10.0, 20.0], hole: ["none", "round", "chamfer"] });
+sweep("side", #{ side: ["round", "chamfer"], side_size: [0.5, 1.0, 2.0], hole: ["none", "round", "chamfer"], corner_size: [10.0, 15.0] });
+sweep("angle", #{ cut_angle: [10.0, 24.094842552110705, 35.0, 45.0], cut: ["none", "round", "chamfer"], cut_size: [5.0, 15.0] });
+
+// The points proposed for pinning: each is pinned only once a person approves its body in
+// the viewer (`scx-lab record`).
+gate(#{});
+gate(#{ corner: "none", cut: "none" });
+gate(#{ hole: "round" });
+gate(#{ side: "round" });
+gate(#{ side: "round", hole: "round" });
+gate(#{ side: "chamfer" });
+gate(#{ hole_pos: 20.0, hole: "chamfer" });

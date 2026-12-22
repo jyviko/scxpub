@@ -136,6 +136,9 @@ pub(crate) struct Rules {
     /// chart stays isometric ([`scale`]) and its rows are a chord step apart ([`lattice`],
     /// PF4207).
     shaped: bool,
+    /// Whether the face's poles are fanned ([`TessSpec::pole_angle`]): a sphere or torus is
+    /// laid in staggered rows then, shaped after or not, as the pin seeds both alike.
+    fanned: bool,
     /// The most points a display mesh's refinement adds to the face, by the refinement cap's
     /// bound site ([`crate::grid::refine_cap`], PF4476): `None` for the proved mesh.
     cap: Option<usize>,
@@ -216,7 +219,8 @@ impl Rules {
             edge: spec.edge_length().map(Length::mm),
             ask: spec.ask(),
             most: f64::INFINITY,
-            shaped: spec.min_angle().is_some(),
+            shaped: spec.curved_min_angle().is_some(),
+            fanned: spec.pole_angle().is_some(),
             cap: None,
             cap_basis: None,
             folds: false,
@@ -1561,6 +1565,9 @@ pub(crate) struct Points {
     pub(crate) cross: [Vec<f64>; 3],
     /// The smallest angle to shape the face to ([`crate::shape`]), none to leave it.
     pub(crate) shape: Option<f64>,
+    /// The angle to fan the face's poles at ([`crate::cap`], [`TessSpec::pole_angle`]), none to
+    /// leave them.
+    pub(crate) fan: Option<f64>,
     /// The spec's chord, in mm: the shaping's narrow rule holds a sliver against it (the pin's
     /// `rules.tol`), not against the chord the face's edges reached, which is none on a face of
     /// straight edges.
@@ -3131,12 +3138,13 @@ pub(crate) fn refine(
     } else {
         0.0
     };
-    // A shaped face's poles are capped by fans its rounds keep ([`crate::cap`]): a triangle
+    // The poles of a face of a shaped mesh ([`TessSpec::pole_angle`]), itself shaped or held to
+    // the chord alone, are capped by fans its rounds keep ([`crate::cap`]): a triangle
     // of one passes as every other must. A face with a cap not made yet is not shaped this time:
     // it is meshed again once its edges are cut, and shaping toward an uncapped pole, where
     // `uv` crowds, only adds points.
     let mut shaping = s.shape;
-    if let Some(min) = s.shape
+    if let Some(min) = s.fan
         && s.fans.is_empty()
         && s.pole.contains(&true)
     {
@@ -4903,7 +4911,7 @@ fn lattice(
         // perf: PF4684, the proved mesh of a sphere cap (r 10, chord 0.0285) takes 21.6M
         // instructions (9.3M on staggered rows; the pin 123M).
         Kind::Round { centre, .. }
-            if !rules.shaped
+            if !rules.fanned
                 && !rules.ask.is_set()
                 && (rules.most.is_finite() || centre == 0.0) =>
         {

@@ -144,6 +144,7 @@ mod plan;
 mod planar_bands;
 mod planar_fill;
 mod query;
+mod rail_apart;
 mod region_writer;
 mod retried;
 mod rib_march;
@@ -164,6 +165,7 @@ mod split_back;
 mod split_support;
 mod stand_in;
 mod still_line;
+mod swath;
 mod taken_whole;
 mod tangent_roll;
 mod tangent_split;
@@ -209,7 +211,7 @@ pub use geom::{
 pub use groove_tip::GrooveTipError;
 pub use insert::{
     Blended, CornerPickWhy, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems,
-    OverOpeningWhy, SwallowedWhy, blend, blend_with,
+    OverOpeningWhy, RunOutWhy, SwallowedWhy, blend, blend_with,
 };
 pub use keep_features::KeepError;
 pub use kept::kept;

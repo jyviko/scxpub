@@ -240,3 +240,47 @@ fn a_cubic_span_turning_a_half_turn_is_halved_into_a_region() {
         "{e:?}"
     );
 }
+
+/// Two rational quadratic spans of one spline, the first straight with its control at the joint,
+/// so the spline stands still there: the line and the arc after it, in order, meeting at the
+/// joint. A place on the spline is picked on the piece it is on, further along the later it is,
+/// and a cut at it leaves two pieces that meet there.
+#[test]
+fn a_straight_span_with_its_control_at_the_joint_is_the_line_up_to_it() {
+    let pts = [[1.0, 2.0], [5.0, 4.0], [5.0, 4.0], [9.0, 6.0], [8.0, 11.0]];
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+    for (middle, back) in [(0.5, false), (0.5, true), (1.8, false), (1.8, true)] {
+        let c = curve(2, &knots, &pts, Some(&[1.0, middle, 1.0, 0.7, 1.0]));
+        let c = if back { c.reversed() } else { c };
+        // Reversed, its knots need not start at 0.
+        let low = c.domain().min();
+        let segs = nurbs_segments(&c).unwrap();
+        let [first, second] = segs[..] else {
+            panic!("{segs:?}")
+        };
+        let joint = Point2::new(5.0, 4.0);
+        assert_eq!((first.end(), second.start()), (joint, joint));
+        assert_eq!(first.start(), at(&c, low));
+        assert_eq!(second.end(), at(&c, low + 2.0));
+        let (straight, from) = if back {
+            (second, low + 1.0)
+        } else {
+            (first, low)
+        };
+        assert_eq!(straight, Segment::line(straight.start(), straight.end()));
+        let mut last = 0.0;
+        for k in 1..16 {
+            let q = at(&c, from + f64::from(k) / 16.0);
+            let s = straight.closest_param(q).unwrap();
+            assert!(straight.point_at(s).distance(q) <= 1e-14, "{k}");
+            assert!(s > last && s < 1.0, "{k}: {s} after {last}");
+            last = s;
+            let (l, r) = straight.split_at(s).unwrap();
+            assert_eq!((l.start(), r.end()), (straight.start(), straight.end()));
+            assert_eq!(l.end(), r.start());
+            assert!(l.end().distance(q) <= 1e-14);
+        }
+        assert!(straight.derivative_at(0.0).length() > 4.0);
+        assert!(straight.derivative_at(1.0).length() > 4.0);
+    }
+}

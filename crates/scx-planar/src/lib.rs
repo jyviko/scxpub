@@ -47,7 +47,10 @@
 //!   pin's fixed sketch tolerances (research 86 IN3, research 88 R10K2).
 //! - [`sketch_geom`]: what a sketch's dimensions and tools read off lines and circles: the
 //!   side of a click, the gap to a circle's near or far edge, and a loop's ends put onto an axis
-//!   (PF5069).
+//!   (PF5069);
+//! - [`loop_corner`]: where a loop's moved arcs and lines meet again at a corner, and what closes
+//!   one that opens; [`rolling_circle`]: where a circle rolled along a closed path cuts into the
+//!   curve it traces; [`circle_points`]: which points place a circle or a line best (PF5074).
 //!
 //! Every decision is exact or certified: lines by the exact orientation sign, arcs by
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
@@ -59,8 +62,10 @@ mod arc_conversion;
 mod boolean;
 mod bounds;
 pub mod bridge;
+mod buffer;
 pub mod cell_grid;
 mod cert;
+pub mod circle_points;
 mod clearance;
 mod collapse;
 mod contact;
@@ -76,6 +81,8 @@ mod fit;
 mod general;
 mod join;
 pub mod line_split;
+pub mod loop_corner;
+pub mod loop_lines;
 mod loop_offset;
 mod loose;
 mod nurbs_segments;
@@ -88,6 +95,7 @@ mod profiles;
 mod reach;
 mod recognition;
 mod region;
+pub mod rolling_circle;
 mod segment;
 mod segment_closest;
 mod segment_curve;
@@ -120,6 +128,7 @@ pub use bounds::{
     Bounds, BoundsCause, BoundsRefusal, bulged_bounds, ellipse_bounds, point_bounds,
     segment_control_box_dist2, supporting_circle,
 };
+pub use buffer::{BufferError, buffer};
 pub use clearance::{APART_BUDGET, Inradius, MAX_APART_REGIONS, regions_apart};
 pub use collapse::{is_short, without_short};
 pub use cross::{

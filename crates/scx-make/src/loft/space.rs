@@ -73,7 +73,7 @@ use scx_nurbs_surface::fit::{Edge, grid_parameters};
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{Net, ParamAxis};
 
-use scx_brep::{Document, FaceId};
+use scx_brep::FaceId;
 use scx_nurbs_surface::NurbsSurface;
 
 use super::build::LoftCertificate;
@@ -136,7 +136,7 @@ pub fn loft_rails_space(
     let made = held(sections, rails, fit, tolerance, ends, cx, &mut budget).and_then(
         |(done, shape, kept)| {
             let mut made = if let Shape::Closed(caps) = shape {
-                tube(done, caps, doc)?
+                tube(done, caps, cx)?
             } else {
                 let Made { body, faces } = sheet(done, doc)?;
                 Made {
@@ -207,13 +207,17 @@ enum Shape {
 /// the plane `caps` on its first and last rows if given (a solid, as the closed planar
 /// loft's [`Plan::body`](super::build::Plan::body)); every span is proved within the
 /// tolerance.
-fn tube(done: Rounds, caps: Option<[Cap; 2]>, doc: Document) -> Result<Made<SpaceLoft>, MakeError> {
+fn tube(
+    done: Rounds,
+    caps: Option<[Cap; 2]>,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SpaceLoft>, MakeError> {
     let skin = &done.skinned.surface;
     let dom = skin.domain();
     let us = [dom.x_min(), 0.5 * (dom.x_min() + dom.x_max()), dom.x_max()];
     let mut asm = match caps {
-        Some(_) => Assembly::new(&doc)?,
-        None => Assembly::one_sheet(&doc)?,
+        Some(_) => Assembly::new(cx.doc)?,
+        None => Assembly::one_sheet(cx.doc)?,
     };
     let Cells {
         faces: walls, rows, ..
@@ -232,7 +236,7 @@ fn tube(done: Rounds, caps: Option<[Cap; 2]>, doc: Document) -> Result<Made<Spac
         flat: Flat::Skin,
         own_length: &[],
     }
-    .write(&mut asm)?;
+    .write(&mut asm, cx)?;
     let ends = match caps {
         Some([first, last]) => Some([
             cap_face(&mut asm, first, false, &[&rows[0]])?,
@@ -254,6 +258,7 @@ fn tube(done: Rounds, caps: Option<[Cap; 2]>, doc: Document) -> Result<Made<Spac
                 wires: done.wires,
                 spans: done.spans,
                 held: done.held,
+                limited: None,
             },
         },
     })

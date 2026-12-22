@@ -21,7 +21,6 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -668,11 +667,13 @@ pub(crate) fn leaning(a: &Surface, b: &Surface) -> bool {
     }
 }
 
-/// A lens's line: a tangent section's curve over its piece, or a seam's that stands for one.
+/// A lens's line: a tangent section's curve over its piece, a seam's that stands for one, or
+/// a stretch of the generator beside a crescent.
 struct Along<'a> {
     curve: &'a Curve,
     t: Extent1d,
-    section: Option<&'a Section>,
+    /// The crescent's widest chord, for such a stretch ([`crate::crescent`]).
+    crescent: Option<f64>,
 }
 
 /// The seams lying on the other operand's face where two leaning cylinders touch along that
@@ -767,14 +768,44 @@ pub(crate) fn lenses(
         .iter()
         .filter(|s| s.contact == scx_ssi::analytic::Contact::Tangent)
         .collect();
-    let tangents = tangent.iter().map(|s| {
+    // PF3410, PF3990: a cone and a cylinder read as one touch along their shared generator, the
+    // rest of their section past the tolerance beside it: the crescent between them is the lens
+    // ([`crescent_lens`]), once for each stretch of the generator they touch along, whether
+    // stage 4 kept a section there or a seam of either lies on it ([`crate::crescent::spans`]).
+    let crescents = crate::crescent::spans(ops, ff);
+    let beside_crescent = |s: &Section| {
+        crescents.iter().any(|c| c.faces == s.faces)
+            && ff.crescents.get(&s.faces).is_some_and(|(line, reach)| {
+                crate::crescent::along(line, &s.curve, s.t, *reach).is_some()
+            })
+    };
+    let mut stretches: Vec<([FaceId; 2], Curve, Extent1d, f64)> = Vec::new();
+    for c in &crescents {
+        let line = scx_curve::Line::new(c.line.apex, c.line.d)
+            .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
+        for &t in &c.runs {
+            stretches.push((c.faces, Curve::Line(line), t, c.line.wide.mm()));
+        }
+    }
+    let stretched = stretches.iter().map(|(faces, curve, t, chord)| {
+        (
+            *faces,
+            curve.point(t.mid()),
+            Some(Along {
+                curve,
+                t: *t,
+                crescent: Some(*chord),
+            }),
+        )
+    });
+    let tangents = tangent.iter().filter(|s| !beside_crescent(s)).map(|s| {
         (
             s.faces,
             s.curve.point(s.t.mid()),
             Some(Along {
                 curve: &s.curve,
                 t: s.t,
-                section: Some(*s),
+                crescent: None,
             }),
         )
     });
@@ -786,13 +817,12 @@ pub(crate) fn lenses(
             Some(Along {
                 curve,
                 t: *t,
-                section: None,
+                crescent: None,
             }),
         )
     });
     let mut out = Vec::new();
-    for (faces, at, along) in touches.chain(tangents).chain(seams) {
-        let section = along.as_ref().and_then(|a| a.section);
+    for (faces, at, along) in touches.chain(tangents).chain(seams).chain(stretched) {
         stop.check()?;
         let [fa, fb] = faces;
         let defect = || BooleanError::Defect(BooleanDefect::Build);
@@ -843,11 +873,8 @@ pub(crate) fn lenses(
         if along.is_some() && across.is_none() {
             continue;
         }
-        // PF3410: a cone and a cylinder read as one touch along their shared generator, the
-        // rest of their section past the tolerance beside it: the crescent between them is
-        // the lens ([`crescent_lens`]), the surfaces crossing at the generator itself.
-        if let Some(sec) = section
-            && let Some(chord) = crescent_chord(ops, [face_a, face_b], sec)
+        if let Some(sec) = &along
+            && let Some(chord) = sec.crescent
         {
             if let Some((uv, how, area)) =
                 crescent_lens([face_a, face_b], sec, chord, ops, &how, budget, stop)?
@@ -962,41 +989,8 @@ pub(crate) fn lenses(
     Ok(out)
 }
 
-/// PF3410: the crescent's widest chord where `sec` is the generator the cone and the
-/// cylinder of `faces` share and stage 4 read them as one touch along it with the rest of
-/// their section past the slack inside both extents
-/// ([`scx_ssi::analytic::crescent_generator`], at the pair's coincidence): the rest stands
-/// up to that far off the generator. `None` for every other section, and where the rest
-/// lies within the slack (no crescent wider than the tolerance, PF3390).
-fn crescent_chord(ops: Operands<'_>, [a, b]: [Face<'_>; 2], sec: &Section) -> Option<f64> {
-    if !matches!(
-        (a.surface(), b.surface()),
-        (Surface::Cone(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Cone(_))
-    ) {
-        return None;
-    }
-    let Curve::Line(line) = &sec.curve else {
-        return None;
-    };
-    let reach = ops.coincidence(a.accuracy(), b.accuracy());
-    let (ae, be) = (a.uv_box()?, b.uv_box()?);
-    let (apex, d, chord) = scx_ssi::analytic::crescent_generator(
-        (a.surface(), &ae),
-        (b.surface(), &be),
-        Length::from_mm(reach),
-    )?;
-    let off = |p: Point3| {
-        let w = p - apex;
-        (w - d * w.dot(d)).length()
-    };
-    let on = [sec.t.min(), sec.t.max()]
-        .into_iter()
-        .all(|t| off(line.point(t)) <= reach);
-    (on && chord.mm() > 0.0).then_some(chord.mm())
-}
-
 /// PF3410: the crescent beside a cone and a cylinder's shared generator `sec`, read as one
-/// touch ([`crescent_chord`]), as a lens: the feet at the section's middle, how the
+/// touch, as a lens: `chord` its widest, the feet at the stretch's middle, how the
 /// selection leaves it out, and an upper bound on its area. The surfaces cross along the
 /// generator at a small angle `theta` and part again along the rest: across the line `b`
 /// stands `theta x + k x^2 / 2` off `a` along `a`'s normal, `k` the relative normal curvature
@@ -1009,7 +1003,7 @@ fn crescent_chord(ops: Operands<'_>, [a, b]: [Face<'_>; 2], sec: &Section) -> Op
 // would leave a lens out one way or the other.
 fn crescent_lens(
     [face_a, face_b]: [Face<'_>; 2],
-    sec: &Section,
+    sec: &Along<'_>,
     chord: f64,
     ops: Operands<'_>,
     how: &dyn Fn(f64, bool) -> Option<Removal>,

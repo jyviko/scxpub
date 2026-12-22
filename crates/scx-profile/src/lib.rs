@@ -34,6 +34,6 @@ pub use check::{MAX_WEIGHT, MIN_POSITIVE, check_coordinates, cubic_cleanup_chord
 
 pub use loose::{Region2, SketchPlane};
 pub use seg::{
-    Bezier, H2, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, MAX_EXTENT_PIECES, ProfileError, Seg2,
-    casteljau_part, simple_loops, sub_bezier,
+    Bezier, H2, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, MAX_EXTENT_PIECES, MAX_FACETS,
+    ProfileError, Seg2, casteljau_part, simple_loops, sub_bezier,
 };

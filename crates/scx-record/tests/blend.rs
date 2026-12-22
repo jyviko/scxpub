@@ -27,7 +27,7 @@ use scx_num::math::Affine;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_record::{
     Limits, ReadCause, ReadError, Reader, Record, Sink, Source, TextReader, TextWriter, WriteCause,
     WriteError, Writer,
@@ -1666,5 +1666,63 @@ fn a_coarse_blend_face_round_trips() {
             face_round_trips(&face);
             assert!(txt(&face).starts_with("blend_coarse"));
         }
+    }
+}
+
+/// Coarsened faces of a round along the mitre of two equal rims, written before such a spine
+/// was certified on the rims' normal angle: the first spine is the offsets' own intersection,
+/// which that certificate now takes, the second is stretched by a fifth and is not. The third
+/// number is the bound the writer gave.
+const BEFORE_THE_MITRE_CHART: [(&str, u64); 2] = [
+    (
+        include_str!("data/blend_mitre_four_foot.txt"),
+        0x3ea0_66b2_e70d_96bf,
+    ),
+    (
+        include_str!("data/blend_mitre_four_foot_stretched.txt"),
+        0x3e8b_5631_a789_582b,
+    ),
+];
+
+/// A coarsened mitre written before the normal-angle certificate reads to the bit, with the
+/// coarse net and the bound its writer had, and is refused with an interior control point of
+/// its certified net moved past the allowance.
+#[test]
+fn a_mitre_written_before_the_angle_certificate_reads_as_written() {
+    for (text, bound) in BEFORE_THE_MITRE_CHART {
+        let s: Surface = from_txt(text).unwrap();
+        assert_eq!(txt(&s), text);
+        let Surface::Procedural(p) = &s else {
+            panic!("not a procedural face");
+        };
+        let Definition::Blend(face) = p.definition() else {
+            panic!("not a blend face");
+        };
+        let net = face.base();
+        assert!(net.removed() > 0.0 && net.net() != net.hermite());
+        assert_eq!(net.bound().map(f64::to_bits), Some(bound));
+        face_round_trips(&s);
+        let h = net.hermite();
+        let (rows, cols) = (h.points().nrows(), h.points().ncols());
+        let mut pts = h.points().clone().into_points();
+        pts[cols + 1][2] += 10. * net.tolerance();
+        let moved = NurbsSurface::new(
+            h.knot_vector(ParamAxis::U).clone(),
+            h.knot_vector(ParamAxis::V).clone(),
+            Net::new(rows, cols, pts).unwrap(),
+            h.weights().cloned(),
+        )
+        .unwrap();
+        let got = BlendNet::from_parts(NetParts {
+            blend: net.blend().clone(),
+            tolerance: net.tolerance(),
+            fit: net.fit(),
+            joints: net.joints().to_vec(),
+            claims: net.spans().iter().map(|s| s.proof().into()).collect(),
+            net: moved,
+            revolved: net.revolved_run(),
+            reserve: net.reserve(),
+        });
+        assert!(matches!(got, Err(NetError::NotProved { .. })), "{got:?}");
     }
 }

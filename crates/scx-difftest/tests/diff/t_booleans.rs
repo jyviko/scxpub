@@ -56,6 +56,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value as Json;
 
 use super::pin_record::tree;
+use super::proofs::{Counts, counts};
 use super::{boundaries, sampled};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -71,8 +72,7 @@ use crate::pin_cache::Enc;
 use crate::pin_cache::{self, Dec, Pins};
 
 const BLESS: &str = "SCX_BLESS_BOOLEANS";
-const COUNT: &str = include_str!("booleans_count.txt");
-const COUNT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/booleans_count.txt");
+const COUNTS: Counts = counts!("booleans");
 /// Case files whose recorded `volume_mm3` is off: case, recorded, true. The files are copies
 /// of the pin's (`cargo xtask sync-pin-cases --check`), so they are corrected here.
 ///
@@ -1074,11 +1074,7 @@ pub fn record() {
 
 /// The record of the pin's landings on the pin tests' captured calls ([`pt_calls`]).
 const PT_PIN_RECORD: &str = "booleans_pin_tests_pin.txt";
-const PT_COUNT_FILE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/diff/booleans_pin_tests_count.txt"
-);
-const PT_COUNT: &str = include_str!("booleans_pin_tests_count.txt");
+const PT_COUNTS: Counts = counts!("booleans_pin_tests");
 
 /// Records the pin's landing on every captured pin-test call (the recorder's
 /// `booleans_pin_tests`), with the corpus's driver ([`record`]'s).
@@ -1158,24 +1154,30 @@ fn pin_tests_booleans_progress() {
     eprintln!("booleans pin tests: {} calls", rows.len());
     let checks = super::checks::settle("booleans_pin_tests");
     if std::env::var_os(BLESS).is_some() {
-        super::bless::write(PT_COUNT_FILE, &count);
+        let mut table = String::new();
+        for r in &rows {
+            let (scx, pin) = (r.scx.why(), r.pin.why());
+            let _ = writeln!(table, "{}\tscx {scx}\tpin {pin}", r.key);
+        }
+        PT_COUNTS.bless(&count, &table);
         return;
     }
-    let blessed: BTreeMap<&str, (&str, &str)> = PT_COUNT
+    let (at, expected) = (PT_COUNTS.at(), PT_COUNTS.expected());
+    let blessed: BTreeMap<&str, (&str, &str)> = expected
         .lines()
         .filter_map(|l| {
             let (key, rest) = l.split_once(' ')?;
             Some((key, (rest.split(' ').next()?, rest)))
         })
         .collect();
-    let mut fails: Vec<String> = Vec::new();
+    let mut fails = PT_COUNTS.moved_gaps(&count);
     for r in &rows {
         let Some(was) = blessed.get(r.key.as_str()) else {
             continue;
         };
         if pt_rank(r.scx.category()) < pt_rank(was.0) {
             fails.push(format!(
-                "{}: lands worse than {PT_COUNT_FILE:?} records: {}",
+                "{}: lands worse than {at:?} records: {}",
                 r.key,
                 r.scx.why()
             ));
@@ -1184,7 +1186,7 @@ fn pin_tests_booleans_progress() {
         if super::bless::moved_at_equal_rank(was.1, &now, pt_rank(was.0), pt_rank(r.scx.category()))
         {
             fails.push(format!(
-                "{}: lands `{now}` where {PT_COUNT_FILE:?} records another at the same rank: \
+                "{}: lands `{now}` where {at:?} records another at the same rank: \
                  judge the change, then bless",
                 r.key
             ));
@@ -1321,14 +1323,17 @@ fn booleans_corpus_progress() {
     eprintln!("booleans: {} calls; scx {by:?}", rows.len());
     fails.extend(boundaries::settle("booleans"));
     if std::env::var_os(BLESS).is_some() {
-        super::bless::write(COUNT_FILE, &count);
+        COUNTS.bless(&count, &table);
         assert!(fails.is_empty(), "{}", fails.join("\n"));
         return;
     }
-    let blessed: BTreeMap<&str, &str> = COUNT.lines().filter_map(|l| l.split_once(' ')).collect();
+    fails.extend(COUNTS.moved_gaps(&count));
+    let (at, expected) = (COUNTS.at(), COUNTS.expected());
+    let blessed: BTreeMap<&str, &str> =
+        expected.lines().filter_map(|l| l.split_once(' ')).collect();
     for r in &rows {
         let Some(was) = blessed.get(r.key.as_str()) else {
-            fails.push(format!("{}: not in {COUNT_FILE:?}: bless the file", r.key));
+            fails.push(format!("{}: not in {at:?}: bless the file", r.key));
             continue;
         };
         let now = format!("{} pin={}", r.line.text, r.pin.category());
@@ -1336,13 +1341,13 @@ fn booleans_corpus_progress() {
         let was = rank_of(was);
         if r.line.rank < was {
             fails.push(format!(
-                "{}: lands worse than {COUNT_FILE:?} records: {}",
+                "{}: lands worse than {at:?} records: {}",
                 r.key, r.line.text
             ));
         }
         if moved {
             fails.push(format!(
-                "{}: lands `{now}` where {COUNT_FILE:?} records another at the same rank: \
+                "{}: lands `{now}` where {at:?} records another at the same rank: \
                  judge the change, then bless",
                 r.key
             ));

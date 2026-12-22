@@ -310,6 +310,8 @@ pub enum Node {
     Tapered(crate::taper::Tapered),
     /// A loft from one profile to another ([`crate::loft`]).
     Loft(crate::loft::Loft),
+    /// A profile swept along a path, twisted and scaled ([`crate::swept`], PF6366).
+    Swept(crate::swept::Swept),
 }
 
 /// Which edges of its body a blend takes, chosen by the faces they bound.
@@ -364,6 +366,19 @@ pub enum Edges {
     LoftSeams {
         /// The shape whose lofts' seams are matched.
         of: usize,
+    },
+    /// `sweep_edges(of, part)` (PF6366): the edges of `of`'s descendants of a sweep
+    /// ([`crate::swept`]) in its start or end section, or along its path
+    /// ([`crate::swept::Swept::part`]); with `near_path(.., lo, hi)` only those whose middle lies `lo` to
+    /// `hi` from the path in the profile's units, and with `ends_at(.., point)` only those with
+    /// an end at a world point ([`crate::swept::takes`]).
+    Swept {
+        /// The shape whose sweeps' edges are matched.
+        of: usize,
+        /// Which part.
+        part: crate::swept::Part,
+        /// Only edges lying here (near the path, or ending at a point).
+        at: crate::swept::Where,
     },
     /// `on_side(sel, point, normal)` (PF6361): the edges `sel` picks whose nine readings (both
     /// ends and [`SIDE_SAMPLES`] parameters between) all lie on the side of the plane through
@@ -485,7 +500,8 @@ impl Edges {
             Self::InPlane { of, .. }
             | Self::Meeting { of, .. }
             | Self::Bent { of, .. }
-            | Self::LoftSeams { of } => {
+            | Self::LoftSeams { of }
+            | Self::Swept { of, .. } => {
                 vec![of]
             }
         }
@@ -674,7 +690,8 @@ impl Case {
                     | Node::Torus { .. }
                     | Node::Block { .. }
                     | Node::Tapered(_)
-                    | Node::Loft(_),
+                    | Node::Loft(_)
+                    | Node::Swept(_),
                 ) => {
                     out.insert(n);
                 }
@@ -752,7 +769,8 @@ impl Case {
             | Node::Torus { .. }
             | Node::Block { .. }
             | Node::Tapered(_)
-            | Node::Loft(_) => {
+            | Node::Loft(_)
+            | Node::Swept(_) => {
                 return None;
             }
         };

@@ -84,6 +84,7 @@
 pub mod loft;
 pub mod points;
 pub mod side;
+pub mod swept;
 pub mod taper;
 pub mod view;
 

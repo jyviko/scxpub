@@ -357,8 +357,9 @@ pub struct Seeds<'s> {
 /// [`Proofs::Sample`], SolidCraft's own route (`kernel-solidcore::distance::
 /// body_distance_from_mesh`, the pin's app adapter): from each of the 128 nearest seeded face
 /// pairs, the face and its edges near the seed on each side, each pair of those settled by
-/// alternating projections; the nearest settled pair whose face points lie on their faces is
-/// the witness. Its bracket is `[0, d]` with `d` the witness's distance rounded up: a true
+/// alternating projections and, where the two may lie side by side, faced from their axes and
+/// centres (row PF6542); the nearest such pair whose face points lie on their faces is the
+/// witness. Its bracket is `[0, d]` with `d` the witness's distance rounded up: a true
 /// upper bound, nothing proved below it; the decision's mark says the minimum was sampled. No
 /// pair settling gives `[0, inf]` and no witness (the caller keeps its own sampled answer, as
 /// the pin's adapter keeps the meshes').
@@ -380,12 +381,64 @@ pub fn faces_nearest(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Decision<BoundaryGap>, ContactError> {
+    let how = sampled::Search::Whole;
+    nearest_by(
+        a,
+        faces_a,
+        b,
+        faces_b,
+        seeds,
+        aim,
+        (proofs, how),
+        budget,
+        stop,
+    )
+}
+
+/// [`faces_nearest`]'s sampled arm by its projection rounds alone, without the pairs the
+/// features face each other at: the control its tests compare the whole search with, on the
+/// same input (as the pin's `Search::RoundsOnly`); under Prove, the certified search. No
+/// operation calls it.
+///
+/// # Errors
+///
+/// As [`faces_nearest`].
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn faces_nearest_by_rounds(
+    a: &Brep,
+    faces_a: &[FaceId],
+    b: &Brep,
+    faces_b: &[FaceId],
+    seeds: &Seeds<'_>,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Decision<BoundaryGap>, ContactError> {
+    let by = (proofs, sampled::Search::RoundsOnly);
+    let aim = Aim::Against(0.0);
+    nearest_by(a, faces_a, b, faces_b, seeds, aim, by, budget, stop)
+}
+
+/// The one fork of `DecisionSite::SeededNearest`; `how` is read by its sampled arm.
+#[allow(clippy::too_many_arguments)]
+fn nearest_by(
+    a: &Brep,
+    faces_a: &[FaceId],
+    b: &Brep,
+    faces_b: &[FaceId],
+    seeds: &Seeds<'_>,
+    aim: Aim,
+    (proofs, how): (Proofs, sampled::Search),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Decision<BoundaryGap>, ContactError> {
     proofs.fork_decision(
         DecisionSite::SeededNearest,
         budget,
         (a, faces_a, b, faces_b, seeds),
         |budget, (a, fa, b, fb, _)| faces_contact(a, fa, b, fb, aim, budget, stop),
-        |budget, licence, asked| sampled::nearest(licence, asked, budget, stop),
+        |budget, licence, asked| sampled::nearest(licence, asked, how, budget, stop),
     )
 }
 

@@ -319,6 +319,17 @@ fn sheet_of(body: &ImportedBody, shells: Vec<ShellPlan>) -> ImportedBody {
     }
 }
 
+/// Each face of `shells` once, with the shell that lists it first, in the order listed: a
+/// search of the body for each face would make the alone builds quadratic in the faces.
+fn first_listed(shells: &[ShellPlan]) -> Vec<(&ShellPlan, &FacePlan)> {
+    let mut seen = BTreeSet::new();
+    shells
+        .iter()
+        .flat_map(|s| s.faces.iter().map(move |f| (s, f)))
+        .filter(|(_, f)| seen.insert(f.entity))
+        .collect()
+}
+
 /// Face `f` of shell `s` in a shell of its own.
 fn alone_in(s: &ShellPlan, f: &FacePlan) -> ShellPlan {
     ShellPlan {
@@ -381,7 +392,6 @@ fn as_surfaces(
 ) -> Result<Built> {
     let mark = cx.scratch.owed_mark();
     let join = allowance_of(*cx.doc, body);
-    let mut seen = BTreeSet::new();
     let mut left_out = Vec::new();
     // A refusal of the shells or the body came after every face was made (gaps and pcurves
     // written): no face is built alone to judge it.
@@ -399,16 +409,9 @@ fn as_surfaces(
     } else {
         corners(ex, body, join, work, cx.stop)
     };
-    // Each face where the body first lists it, built from that place: a search of the body
-    // for it would make the alone builds quadratic in the faces.
-    for (shell, plan) in body
-        .shells
-        .iter()
-        .flat_map(|s| s.faces.iter().map(move |f| (s, f)))
-    {
-        if !seen.insert(plan.entity) || faces_made {
-            continue;
-        }
+    let listed = first_listed(&body.shells);
+    let seen: BTreeSet<u64> = listed.iter().map(|(_, f)| f.entity).collect();
+    for (shell, plan) in listed.into_iter().filter(|_| !faces_made) {
         let alone = sheet_of(body, vec![alone_in(shell, plan)]);
         if let Err(why) = run(ex, &alone, cx, Some(join), outer, work) {
             left_out.push(Unbuilt {
@@ -1737,6 +1740,68 @@ impl Reading<'_> {
             bounds: loops,
             points,
         })
+    }
+}
+
+#[cfg(test)]
+mod listed_tests {
+    use super::*;
+    use crate::ShellRole;
+
+    fn face(entity: u64, reversed: bool) -> FacePlan {
+        FacePlan {
+            entity,
+            surface: entity + 100,
+            surface_kind: "PLANE".into(),
+            same_sense: true,
+            bounds: 1,
+            reversed,
+        }
+    }
+
+    fn shell(entity: u64, reversed: bool, faces: Vec<FacePlan>) -> ShellPlan {
+        ShellPlan {
+            entity,
+            role: ShellRole::Sheet,
+            closed: false,
+            reversed,
+            faces,
+        }
+    }
+
+    /// A face two shells list, and one listed twice by one of them, is built once, in the shell
+    /// that lists it first and as that shell lists it, whichever shell comes first.
+    #[test]
+    fn a_face_two_shells_list_is_the_first_shells() {
+        let a = shell(
+            1,
+            false,
+            vec![face(10, false), face(11, false), face(10, true)],
+        );
+        let b = shell(2, true, vec![face(12, true), face(10, true)]);
+        let got = |shells: [&ShellPlan; 2]| {
+            let shells = shells.map(Clone::clone);
+            first_listed(&shells)
+                .into_iter()
+                .map(|(s, f)| (s.entity, s.reversed, f.entity, f.reversed))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            got([&a, &b]),
+            [
+                (1, false, 10, false),
+                (1, false, 11, false),
+                (2, true, 12, true),
+            ]
+        );
+        assert_eq!(
+            got([&b, &a]),
+            [
+                (2, true, 12, true),
+                (2, true, 10, true),
+                (1, false, 11, false),
+            ]
+        );
     }
 }
 

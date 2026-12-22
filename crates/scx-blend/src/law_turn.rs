@@ -82,11 +82,14 @@ pub(crate) fn takes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner
 /// variable fillet): the closed-form conic ([`analytic::section_by_plane`]), the ellipse or
 /// circle nearest `at` on the nappe that holds it, or, where the plane holds the cone's axis,
 /// the generator nearest `at` (a chamfer's cone cut by a side face through its axis: the
-/// groove's front face beside its top arc's chamfer, SolidCraft #12316, row `PF1297`). The
+/// groove's front face beside its top arc's chamfer, SolidCraft #12316, row `PF1297`). A side
+/// plane that leans to the axis by no more than the cone's side does (a cube's face beside the
+/// chamfer of the next face's circle, row `PF6449`) cuts it in a parabola or a branch of a
+/// hyperbola, an open curve: the caller takes the run between its two ends' feet on it. The
 /// cone is read over one turn and from its apex to three times `at`'s height above it, the
 /// plane over a square about `at` as wide as every point of that cone lies from `at`, so the
-/// section near `at` is within both. `None` where the section there is a parabola or a
-/// hyperbola (no closed short arc), or is not solved in closed form within `tol`'s zone.
+/// section near `at` is within both. `None` where the section there is not solved in closed
+/// form within `tol`'s zone.
 pub(crate) fn cone_cut(cone: &Cone, plane: &Plane, at: Point3, tol: Resolution) -> Option<Curve> {
     let apex = cone.pole();
     let rise = (at - apex.point).dot(axis(cone));
@@ -116,6 +119,8 @@ pub(crate) fn cone_cut(cone: &Cone, plane: &Plane, at: Point3, tol: Resolution) 
                 Curve::Ellipse(e) => e.invert(at, None),
                 Curve::Circle(e) => e.invert(at, None),
                 Curve::Line(l) => l.invert(at, None),
+                Curve::Parabola(p) => p.invert(at, None),
+                Curve::Hyperbola(h) => h.invert(at, None),
                 _ => return None,
             };
             Some((c.curve, foot.foot().distance))

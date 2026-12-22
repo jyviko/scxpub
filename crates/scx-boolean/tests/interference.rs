@@ -30,9 +30,12 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Bracket;
-use scx_testkit::bodies::made::{block, cone, countersink, cylinder, sphere, wire};
+use scx_testkit::bodies::made::{
+    Region, Segment, Span, block, cone, countersink, cylinder, extrude, sphere, wire,
+};
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -1202,4 +1205,76 @@ fn a_screw_off_its_hole_within_its_walls_records_is_refused_as_thinner_than_the_
             }
         }
     }
+}
+
+/// A post 1 by 1 and 5 long, extruded down and leaning about 9 degrees, its section drawn
+/// `off` along both axes of its sketch, whose lowest corner stands `up` over the origin.
+fn leaning_post(off: f64, up: f64) -> Brep {
+    let doc = Document::default();
+    let down = Vec3::new(0.14, 0.08, -1.0);
+    let sketch = |o: Point3| Frame::new(o, down, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+        .map(|(x, y)| Point2::new(off + x, off + y));
+    let sides = (0..4).map(|k| Segment::line(corners[k], corners[(k + 1) % 4]));
+    let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+    let post = |o: Point3| {
+        extrude(&region, &sketch(o), Span::new(mm(0.0), mm(5.0)), &doc)
+            .unwrap()
+            .body
+    };
+    let low = post(Point3::new(0.0, 0.0, 0.0))
+        .vertices()
+        .map(scx_brep::Vertex::point)
+        .min_by(|p, q| p.z.total_cmp(&q.z))
+        .unwrap();
+    post(Point3::new(-low.x, -low.y, up - low.z))
+}
+
+/// A leaning post over a plate 10 square is its lowest corner's height off it: apart by that
+/// height, touching where the corner stands on the plate, overlapping by the depth it is sunk
+/// (row PF6604: a face whose plane has its origin well off the plate was proved as far off it,
+/// so a post standing on the plate, or sunk in it, was apart; with the plate asked first, only
+/// where the section is drawn away from its sketch's origin).
+#[test]
+fn a_leaning_post_is_its_lowest_corners_height_off_a_plate() {
+    let plate = cuboid([-5.0, -5.0, -1.0], [5.0, 5.0, 0.0]);
+    let mut wrong = Vec::new();
+    for off in [-10.0, 0.0, 10.0] {
+        for up in [0.25, 0.0, -0.125] {
+            let post = leaning_post(off, up);
+            for (order, (a, b)) in [(&plate, &post), (&post, &plate)].into_iter().enumerate() {
+                let got = run_in(a, b, Document::default());
+                let near =
+                    |b: Bracket, want: f64| b.lower() <= want + 1e-9 && want - 1e-9 <= b.upper();
+                let right = match &got {
+                    Ok(Interference::Apart { gap }) => up > 0.0 && near(*gap, up),
+                    Ok(Interference::Touch { at }) => {
+                        up == 0.0
+                            && at.iter().all(|c| match c {
+                                Contact::Near(w) => {
+                                    dist_from_origin(w.a.point) < 1e-9
+                                        && dist_from_origin(w.b.point) < 1e-9
+                                }
+                                Contact::Flush(_) => false,
+                            })
+                    }
+                    Ok(Interference::Overlap { depth }) => up < 0.0 && near(*depth, -up),
+                    Err(_) => false,
+                };
+                if !right {
+                    wrong.push(format!("section at {off}, up {up}, order {order}: {got:?}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of 18 wrong\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+fn dist_from_origin(p: Point3) -> f64 {
+    p.to_vec().length()
 }

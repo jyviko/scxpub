@@ -95,7 +95,8 @@ impl std::error::Error for NurbsSegmentsError {}
 /// segment kind that holds it exactly:
 ///
 /// - degree 1: a [`Segment::Line`] (a rational one too: its weights only reparametrise it);
-/// - polynomial degree 2 or 3: the [`Segment::Cubic`] it is (a quadratic raised exactly);
+/// - polynomial degree 2 or 3: the [`Segment::Cubic`] it is (a quadratic raised exactly,
+///   or its line, as [`Segment::conic`] has it, where its middle control is on its chord);
 /// - polynomial degree 4 to [`MAX_BEZIER_DEGREE`]: the [`Segment::Bezier`] it is;
 /// - rational degree 2: the conic arc it is ([`Segment::conic`] of the span's middle weight
 ///   over its end weights' geometric mean, the pin's `Seg2::Conic`).

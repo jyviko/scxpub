@@ -181,6 +181,8 @@
 324-fillet-over-hole-cut-by-overlong-cylinder#3 built truth pin=built -
 324-fillet-over-hole-overlap#3 built truth pin=built -
 3276-chamfer-edge-of-1mm-protrusion-on-joined-l#3 built truth pin=built -
+3314-round-running-on-into-an-earlier-round#5 built - pin=built -
+3314-round-running-on-into-an-earlier-round#8 unsupported - pin=built BL12: blend_corner Join(Cliff)
 334-fillet-top-outline-after-concave-rounds#3 built truth pin=built -
 3369-fillet-edge-ends-on-tangent-seam#3 built truth pin=built -
 3655-chamfer-edge-order-box#3 built truth pin=built -

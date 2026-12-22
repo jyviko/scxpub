@@ -91,6 +91,24 @@ impl<'a> Cx<'a> {
         made
     }
 
+    /// Runs `f`, an operation on a budget of its own; where it fails, what it spent is noted
+    /// in the scratch ([`Scratch::unreported`]), as no report carries it.
+    ///
+    /// # Errors
+    ///
+    /// `f`'s.
+    pub fn own_budget<T, E>(
+        &mut self,
+        f: impl FnOnce(&mut Budget, &mut Cx<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut budget = self.budget();
+        let made = f(&mut budget, self);
+        if made.is_err() {
+            self.scratch.note_unreported(budget.used());
+        }
+        made
+    }
+
     /// A fresh budget of the settings' limit, for one operation.
     #[must_use]
     pub const fn budget(&self) -> Budget {
@@ -480,6 +498,8 @@ pub struct Scratch {
     bytes: usize,
     /// Work the budgeted makers charged, summed ([`Scratch::charged`]).
     charged: u64,
+    /// Work spent that no report carries, summed ([`Scratch::unreported`]).
+    unreported: u64,
     /// The proofs owed for retries taken and not yet settled on a result ([`Scratch::owe`]).
     owed: Vec<Owing>,
     /// Refinement-only proofs deferred so far ([`Scratch::note_deferred`]): a fill during
@@ -511,6 +531,7 @@ impl core::fmt::Debug for Scratch {
             .field("pass", &self.pass)
             .field("limits", &self.limits)
             .field("charged", &self.charged)
+            .field("unreported", &self.unreported)
             .field("owed", &self.owed.len())
             .field("deferrals", &self.deferrals)
             .field("decided", &self.decided.len())
@@ -761,6 +782,29 @@ impl Scratch {
         self.charged
     }
 
+    /// Adds `work` units no report carries: a failed operation's, or a read's whose answer has
+    /// no report.
+    pub fn note_unreported(&mut self, work: u64) {
+        self.unreported = self.unreported.saturating_add(work);
+    }
+
+    /// The units spent in this scratch that no report carries, by the operations that note
+    /// them (the split, the trim, the imprint, the stop at a body, the stitch and the ruled
+    /// strip): a caller that keeps one budget over several of them adds what this grew by to
+    /// the works reported.
+    #[must_use]
+    pub const fn unreported(&self) -> u64 {
+        self.unreported
+    }
+
+    /// Takes back what [`unreported`](Self::unreported) grew by since it read `since`: a caller
+    /// that puts that work in its own report, so that it is counted once.
+    pub const fn take_unreported(&mut self, since: u64) -> u64 {
+        let lost = self.unreported.saturating_sub(since);
+        self.unreported -= lost;
+        lost
+    }
+
     /// An empty memo under [`Limits::DEFAULT`].
     #[must_use]
     pub fn new() -> Self {
@@ -776,6 +820,7 @@ impl Scratch {
             pass: 0,
             bytes: 0,
             charged: 0,
+            unreported: 0,
             owed: Vec::new(),
             deferrals: 0,
             decided: Vec::new(),
@@ -796,6 +841,19 @@ impl Scratch {
             at,
             basis: Basis::Sampled { owed },
         });
+    }
+
+    /// Notes that something the operation running decided rests on evidence that owes `owed`
+    /// already (a sampled trace read by a later step, row `PF6410`): on the body, with the
+    /// basis that evidence has, [`Basis::Decided`] for a decision site's and
+    /// [`Basis::Sampled`] for any other. Not for a retry ([`Scratch::owe`]).
+    pub fn rest_on(&mut self, owed: Owed) {
+        match owed.site() {
+            Some(site) => {
+                self.note_on_run(site);
+            }
+            None => self.owe(owed, None),
+        }
     }
 
     /// Where the notes of an operation starting now begin: an operation takes this at its start

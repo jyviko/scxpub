@@ -33,8 +33,10 @@
 // class is owed on PF6111); NURBS on it refuses
 // blend_via_setback; its chamfer refuses blend_corner; the pin refuses both
 // (CornerUnsupported). Both, at off 0, s 1: scx builds the round (PF5994, volume 9915.50203;
-// NURBS on it refuses blend_via_setback) and refuses the chamfer (blend_corner); the pin refuses them (NotSolidBecause,
-// BlendFailed).
+// NURBS on it refuses blend_via_setback) and refuses the chamfer (blend_corner); the pin refuses
+// them (NotSolidBecause, BlendFailed). At off -1e-4, s 0.87 (round_both_reported) scx builds the
+// round (volume 9942.69517, warned: the join closed its near-miss crossings); the pin refuses
+// (BlendFailed).
 // Known: PF5992 (a near-miss crossing, off -2.96e-5: the blend built but the check refuses
 // InnerPoles), PF5993 (the chamfer at the crossings, inside or outside: both kernels refuse),
 // PF5994 (all 64 edges, `edges` both: the pin refuses), PF5995 (180 faces for 20 rounds).

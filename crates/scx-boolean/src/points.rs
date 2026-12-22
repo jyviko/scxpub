@@ -24,7 +24,10 @@
 //!    combines the chain into one proto vertex at the members' mean; scx keeps distinct
 //!    vertices distinct (docs/88 boolean-finish slice 2).
 //! 3. The point is `a`'s vertex if it has one, else `b`'s, else the mean of the members'
-//!    points; its gap is the largest distance from a member's own point to it.
+//!    points; its gap is the largest distance from a member's own point to it. One crossing
+//!    alone of an edge with a face read through its fitted net is placed on the edge
+//!    ([`Contact::placed_by`]): the pin's `find_position_from_pcs` places every definition on
+//!    its lower-dimensional member, scx only where the other member is an approximation.
 //! 4. A point whose contacts' places (vertex, else midpoint; tangent hits left out) spread
 //!    farther apart than twice the largest reach among them is [`BooleanRefusal::SpreadPastCoincidence`]: chained contacts are
 //!    not one place past that (clause (f) of Brett's 12-10 sub-resolution ruling, PF2789).
@@ -1070,11 +1073,11 @@ fn own_end<'b>(ops: Operands<'b>, side: Side, c: &Contact) -> Option<(scx_brep::
     let m = member(c, side);
     match m.on {
         On::Vertex(v) => Some((ops.of(side).vertex(v)?, 0.0)),
-        On::Edge { edge, .. } => {
+        On::Edge { edge, .. } if c.off_end != Some(side) => {
             let end = end_near(ops, side, edge, m.point)?;
             Some((end, m.point.distance(end.point())))
         }
-        On::Face { .. } => None,
+        On::Edge { .. } | On::Face { .. } => None,
     }
 }
 
@@ -1354,16 +1357,22 @@ pub(crate) fn merge(
             .filter(|c| !c.tangent)
             .flat_map(|c| c.members.map(|m| m.point))
             .collect();
-        drafts.push((on, tangent, banded, placed));
+        // PF6294: one crossing alone, placed by its edge ([`Contact::placed_by`]).
+        let witness = match group.as_slice() {
+            [i] => contacts
+                .get(*i)
+                .and_then(|c| Some(member(c, c.placed_by?).point)),
+            _ => None,
+        };
+        drafts.push((on, tangent, banded, placed, witness));
     }
     // The order of the points does not depend on the order contacts were found in.
     let mut points: Vec<(Point, [Vec<Member>; 2], Vec<Point3>)> = drafts
         .into_iter()
-        .map(|(on, tangent, banded, placed)| {
+        .map(|(on, tangent, banded, placed, witness)| {
             let all: Vec<Point3> = on.iter().flatten().map(|m| m.point).collect();
-            let mean = mean(&all);
             let point = Point {
-                at: mean,
+                at: witness.unwrap_or_else(|| mean(&all)),
                 anchor: None,
                 gap: 0.0,
                 on: [
@@ -1987,6 +1996,8 @@ fn joined(
         tangent: false,
         sampled: [None, None],
         banded: false,
+        off_end: None,
+        placed_by: None,
     })
 }
 

@@ -376,3 +376,113 @@ fn a_blend_faces_jets_are_its_jet_bit_for_bit() {
     }
     assert_eq!(checked, 2 * 13 * 13 * 4 * 3);
 }
+
+// The angle on the intersection of the offsets follows the plane normal
+// to the stored spine. Deliberately perturb its long axis so that using
+// the spine parameter itself would exceed the tolerance.
+#[test]
+fn a_mitred_rim_follows_the_actual_ellipse_normal_planes() {
+    use core::f64::consts::{FRAC_PI_2, PI, SQRT_2};
+    use scx_curve::{AngleWave2, Ellipse};
+    use scx_surface::blend::NetParts;
+    let f = Sense::Forward;
+    let o = Point3::new(4.7, 4.7, 15.3);
+    for (z, x) in [
+        (Vec3::Z, Vec3::X),
+        (Vec3::Z, Vec3::new(3_f64.sqrt(), 1., 0.)),
+        (Vec3::new(0., -1., fmath::sin_cos(FRAC_PI_2).1), Vec3::X),
+        (Vec3::new(2., -5., 7.), Vec3::new(3., 2., 1.)),
+    ] {
+        let frame = Frame::new(o, z, x).unwrap();
+        let turn = |v: Vec3| {
+            frame.x().as_vec() * v.x + frame.y().as_vec() * v.y + frame.z().as_vec() * v.z
+        };
+        let first = Frame::new(o + turn(Vec3::Y * 15.3), turn(-Vec3::Y), turn(Vec3::X)).unwrap();
+        let second = Frame::new(o - turn(Vec3::X * 4.7), turn(Vec3::X), turn(Vec3::Y)).unwrap();
+        let plane = Frame::new(o, turn(Vec3::X - Vec3::Y), turn(-Vec3::X - Vec3::Y)).unwrap();
+        let cases = [(2., 1.), (3.9, 1.), (4.69, 1.), (4.6999, 1.), (2., 1.0001)];
+        let near_pole = (z == Vec3::Z && x == Vec3::X).then_some((4.69999, 1.));
+        for (r, stretch) in cases.into_iter().chain(near_pole) {
+            let gap = 4.7 - r;
+            let rail = |fr, mean, a| {
+                let s = Cylinder::new(fr, mm(4.7), f).unwrap();
+                let wave = AngleWave2::new(s.arcs(), PI, f, mean, a, 0.).unwrap();
+                Support::new(
+                    Arc::new(Surface::Cylinder(s)),
+                    Side::Back,
+                    Curve2::AngleWave(wave),
+                )
+            };
+            let spine = Ellipse::new(plane, mm(SQRT_2 * gap * stretch), mm(gap), f).unwrap();
+            let b = Blend::new(
+                [rail(first, 15.3, gap), rail(second, 4.7, -gap)],
+                Curve::Ellipse(spine),
+                Size::Constant(mm(r)),
+                Section::Circle,
+            )
+            .unwrap();
+            let n = net(&b, -FRAC_PI_2 + 0.003, 0., 5e-6);
+            // Measure both the error of the actual stations against
+            // the ideal frames and the error between those stations.
+            // Near the focal radius placement roundoff moves the
+            // stations themselves, especially near a tangent end.
+            let mut stations = 0.0_f64;
+            let mut worst = 0.0_f64;
+            let read = BlendNet::from_parts(NetParts {
+                blend: n.blend().clone(),
+                tolerance: n.tolerance(),
+                fit: n.fit(),
+                joints: n.joints().to_vec(),
+                claims: n.spans().iter().map(|s| s.proof().into()).collect(),
+                net: n.hermite().clone(),
+                revolved: n.revolved_run(),
+                reserve: n.reserve(),
+            })
+            .unwrap();
+            assert_eq!(n.hermite(), read.hermite());
+            assert_eq!(n.bound(), read.bound());
+            for (span, bound) in n.spans().iter().zip(bounds(&n)) {
+                let lo = span.along().min();
+                let hi = span.along().max();
+                assert!(bound <= 5e-6);
+                for k in 0..=8 {
+                    let t = lo + (hi - lo) * f64::from(k) / 8.;
+                    let (s, c) = fmath::sin_cos(t);
+                    let mut angle = t;
+                    for _ in 0..5 {
+                        let (sn, cs) = fmath::sin_cos(angle);
+                        let distance = (sn - s) * c - 2. * stretch * (cs - stretch * c) * s;
+                        angle -= distance / (cs * c + 2. * stretch * sn * s);
+                    }
+                    let (sn, cs) = fmath::sin_cos(angle);
+                    let centre = o - Vec3::new(cs, cs, sn) * gap;
+                    let a = Vec3::new(-cs, 0., -sn);
+                    let b = Vec3::new(0., -cs, -sn);
+                    let w = ((1. + sn * sn) * 0.5).sqrt();
+                    for j in 0..=8 {
+                        let v = f64::from(j) / 8.;
+                        let u = 1. - v;
+                        let want = centre
+                            + (a * (u * u + u * v / w) + b * (v * v + u * v / w))
+                                * (r / (u * u + 2. * u * v * w + v * v));
+                        let want = o + turn(want - o);
+                        let [x, y, z] = n.net().point([t, v], ABOVE).unwrap();
+                        let error = Point3::new(x, y, z).distance(want);
+                        assert!(error <= bound + 1e-12);
+                        if k == 0 || k == 8 {
+                            stations = stations.max(error);
+                        }
+                        worst = worst.max(error);
+                    }
+                }
+            }
+            // The cubic fit can add at most its interpolation target
+            // to the measured station error on this section grid.
+            let goal = (4.7 * f64::EPSILON * 5e-6).sqrt();
+            assert!(
+                worst <= stations + goal,
+                "r {r}, stretch {stretch}, error {worst:e}, at knots {stations:e}"
+            );
+        }
+    }
+}

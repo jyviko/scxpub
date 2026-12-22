@@ -119,7 +119,7 @@ fn tangent(section: &Section, apex: Point3, cx: &mut Cx<'_>) -> Result<Made<Loft
     // Several walls are not refused: the module doc proves that they meet
     // only along the shared rulings and at the apex (PF1047).
     let wall = dome(&plan, apex)?;
-    let (body, faces) = plan.body(*cx.doc, &wall, Flat::Skin)?;
+    let (body, faces) = plan.body(cx, &wall, Flat::Skin)?;
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }
@@ -137,6 +137,7 @@ fn tangent(section: &Section, apex: Point3, cx: &mut Cx<'_>) -> Result<Made<Loft
                 wires: 1,
                 spans: Vec::new(),
                 held: Vec::new(),
+                limited: None,
             },
         },
     })

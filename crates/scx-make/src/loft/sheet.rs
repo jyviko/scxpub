@@ -33,7 +33,7 @@
 //! - **Ends.** A first or last section that is a point gives a sheet that closes on it, and so
 //!   does an open sheet's side whose curves start, or end, at one point.
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, note_owed};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::Stop;
 
@@ -51,7 +51,7 @@ use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, sp
 use super::draft::DraftEnd;
 use super::error::{DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Flat, Grid, Points, cap_face, finish_solid, mean, met_at, one_point};
-use super::leave::{Leave, leaves_of, left, plane_of};
+use super::leave::{Leave, Swell, leaves_of, left, plane_of};
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
 use super::runs::{RunSection, end, moved, strip_runs, whole};
@@ -1193,6 +1193,7 @@ fn written(
     corners: &[usize],
     cx: &mut Cx<'_>,
 ) -> Result<Written, MakeError> {
+    let mark = cx.scratch.owed_mark();
     let zone = cx.doc.resolution().zone().mm();
     // every loop's skin first: a refused one costs no assembly
     let mut skins = Vec::with_capacity(loops.len());
@@ -1219,7 +1220,7 @@ fn written(
         match how {
             Some(Condition::Leaves(leaves)) => {
                 cx.stop.check()?;
-                made = left(&wires, &v, &made.surface, leaves, cx.stop)?;
+                (made, _) = left(&wires, &v, &made, leaves, Swell::AsAsked, cx.stop)?;
             }
             // (skinned with its ends by `free_sheet`)
             Some(Condition::Square(..) | Condition::Round) | None => {}
@@ -1276,7 +1277,7 @@ fn written(
             flat: Flat::Sheet(zone),
             own_length: &[],
         }
-        .write(&mut asm)?;
+        .write(&mut asm, cx)?;
         let bands = vs.len() - 1;
         let faces = us
             .windows(2)
@@ -1296,6 +1297,7 @@ fn written(
                 wires: rows.len(),
                 spans: Vec::new(),
                 held: Vec::new(),
+                limited: None,
             },
         });
         edges.push(cells.rows);
@@ -1323,7 +1325,10 @@ fn written(
             *slot = Some(cap_face(&mut asm, cap, k != 0, &rings)?);
         }
     }
-    let body = finish_solid(asm)?;
+    let mut body = finish_solid(asm)?;
+    // what its walls owe is the body's, whether or not the caller settles its scratch: its
+    // warnings are read from the body
+    let _ = note_owed(&mut body, cx.scratch, mark);
     Ok((body, walls, ends))
 }
 

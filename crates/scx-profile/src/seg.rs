@@ -69,6 +69,14 @@ pub enum ProfileError {
     ConicWeight,
     /// An end of the curve is not finite ([`Seg2::check`]).
     Endpoint,
+    /// The sides are not finite and above 0, or the corner radius is not from 0 to half the
+    /// shorter side ([`Loop2::rounded_rectangle`]).
+    Rectangle,
+    /// The chords asked for a turn are not 3 to [`MAX_FACETS`], or the loop would take more
+    /// than [`MAX_FACETS`] in all ([`Loop2::faceted`]).
+    Facets,
+    /// A curve that is neither a line nor an arc ([`Loop2::faceted`]).
+    NotLineOrArc,
 }
 
 impl ProfileError {
@@ -94,6 +102,9 @@ impl ProfileError {
             Self::ArcSweep => "profile_arc_sweep",
             Self::ConicWeight => "profile_conic_weight",
             Self::Endpoint => "profile_endpoint",
+            Self::Rectangle => "profile_rectangle",
+            Self::Facets => "profile_facets",
+            Self::NotLineOrArc => "profile_not_line_or_arc",
         }
     }
 }
@@ -121,6 +132,15 @@ impl fmt::Display for ProfileError {
             Self::ArcSweep => f.write_str("the arc's sweep is out of range"),
             Self::ConicWeight => f.write_str("the conic's weight is out of range"),
             Self::Endpoint => f.write_str("an end of the curve is not finite"),
+            Self::Rectangle => f.write_str(
+                "a rounded rectangle needs sides above 0 and a corner radius from 0 to half \
+                 the shorter one",
+            ),
+            Self::Facets => write!(
+                f,
+                "a turn takes 3 to {MAX_FACETS} chords, and so does a loop"
+            ),
+            Self::NotLineOrArc => f.write_str("the curve is neither a line nor an arc"),
         }
     }
 }
@@ -522,6 +542,107 @@ impl Loop2 {
             segs: self.segs.iter().rev().map(Seg2::reversed).collect(),
         }
     }
+}
+
+/// The most chords [`Loop2::faceted`] gives a turn, and a whole loop.
+pub const MAX_FACETS: usize = 4096;
+
+impl Loop2 {
+    /// The rectangle `width` by `height` about the origin with its corners rounded by quarter
+    /// circles of `radius`, counter-clockwise from its bottom edge: sharp corners at 0, a
+    /// stadium at half the shorter side, one circle where both sides are twice the radius
+    /// (SolidCraft's `cad_geom::buffer::rounded_rectangle`). A radius given as a share of the
+    /// shorter side is `share * width.min(height)`.
+    ///
+    /// # Errors
+    /// [`ProfileError::Rectangle`].
+    pub fn rounded_rectangle(width: f64, height: f64, radius: f64) -> Result<Self, ProfileError> {
+        use core::f64::consts::{FRAC_PI_2, PI};
+        let (x, y) = (width * 0.5, height * 0.5);
+        let sides = width.is_finite() && height.is_finite() && x > 0.0 && y > 0.0;
+        if !(sides && (0.0..=x.min(y)).contains(&radius)) {
+            return Err(ProfileError::Rectangle);
+        }
+        let p = Point2::new;
+        if radius == 0.0 {
+            return Ok(Self::polygon(&[p(-x, -y), p(x, -y), p(x, y), p(-x, y)]));
+        }
+        let (u, v) = (x - radius, y - radius);
+        if u == 0.0 && v == 0.0 {
+            return Ok(Self::circle(p(0.0, 0.0), radius));
+        }
+        // Each corner's centre, the angle its arc starts at, and the edge that leads into it.
+        let corners = [
+            (p(u, -v), -FRAC_PI_2, [p(-u, -y), p(u, -y)]),
+            (p(u, v), 0.0, [p(x, -v), p(x, v)]),
+            (p(-u, v), FRAC_PI_2, [p(u, y), p(-u, y)]),
+            (p(-u, -v), PI, [p(-x, v), p(-x, -v)]),
+        ];
+        let mut segs = Vec::with_capacity(8);
+        for (centre, start, [a, b]) in corners {
+            if a != b {
+                segs.push(Seg2::Line { a, b });
+            }
+            segs.push(Seg2::Arc {
+                centre,
+                radius,
+                start,
+                sweep: FRAC_PI_2,
+            });
+        }
+        Ok(Self { segs })
+    }
+
+    /// The loop with each arc drawn as equal chords, `per_turn` to a whole turn and a part of
+    /// a turn's count rounded up; its lines stay as they are (SolidCraft's
+    /// `cad_geom::buffer::faceted_loop`). For a display or a mesh file that asks for that many
+    /// sides, not for modelling: the chords' ends are on the arc, their middles inside it.
+    ///
+    /// # Errors
+    /// [`ProfileError::Facets`]; [`ProfileError::NotLineOrArc`]; [`ProfileError::ArcSweep`] for
+    /// an arc of more than a turn; [`ProfileError::Endpoint`] for a point that is not finite.
+    pub fn faceted(&self, per_turn: usize) -> Result<Self, ProfileError> {
+        if !(3..=MAX_FACETS).contains(&per_turn) {
+            return Err(ProfileError::Facets);
+        }
+        let mut segs = Vec::new();
+        for seg in &self.segs {
+            let count = match *seg {
+                Seg2::Line { .. } => 1,
+                Seg2::Arc { sweep, .. } => chords_of(sweep, per_turn)?,
+                _ => return Err(ProfileError::NotLineOrArc),
+            };
+            if segs.len() + count > MAX_FACETS {
+                return Err(ProfileError::Facets);
+            }
+            #[allow(clippy::cast_precision_loss)] // at most MAX_FACETS
+            let at = |k: usize| seg.point(k as f64 / count as f64);
+            let mut a = at(0).ok_or(ProfileError::Endpoint)?;
+            for k in 1..=count {
+                let b = at(k).ok_or(ProfileError::Endpoint)?;
+                segs.push(Seg2::Line { a, b });
+                a = b;
+            }
+        }
+        Ok(Self { segs })
+    }
+}
+
+/// How many chords an arc of `sweep` takes at `per_turn` to a whole turn: at least one.
+fn chords_of(sweep: f64, per_turn: usize) -> Result<usize, ProfileError> {
+    use core::f64::consts::TAU;
+    // A whole turn worked out as a difference of angles may end a few ulps past one (the
+    // pin's 1e-12).
+    if sweep.is_nan() || sweep.abs() > TAU + 1e-12 {
+        return Err(ProfileError::ArcSweep);
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )] // from 0 to MAX_FACETS + 1
+    let count = (sweep.abs() / TAU * per_turn as f64).ceil() as usize;
+    Ok(count.max(1))
 }
 
 /// The most pieces [`Loop2::extent_along`] halves one span into before it gives up (the

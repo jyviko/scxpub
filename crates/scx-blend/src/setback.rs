@@ -73,7 +73,7 @@ pub struct HoleSection {
     pub edge: EdgeId,
     /// What the section is.
     pub form: SectionForm,
-    /// The section in the plane normal to the edge at the setback: a [`Curve::Circle`] for
+    /// The section in the plane square to [`Self::along`] at the setback: a [`Curve::Circle`] for
     /// an arc, a [`Curve::Line`] for a chord.
     pub curve: Curve,
     /// The curve's parameter interval, from `ends[0]` to `ends[1]`; an arc's shorter than
@@ -84,7 +84,8 @@ pub struct HoleSection {
     pub ends: [Point3; 2],
     /// The faces of `ends`, in the same order.
     pub faces: [FaceId; 2],
-    /// The unit direction of the edge away from the vertex: the section plane's normal.
+    /// The section plane's unit normal, away from the vertex: the edge's direction, or the
+    /// ball path's where that leans off the edge (beside a curved face, row `PF6529`).
     pub along: Vec3,
 }
 
@@ -123,7 +124,7 @@ pub enum SectionForm {
 }
 
 impl HoleSection {
-    /// The plane the section lies in, normal to the edge at the setback: a point of it and
+    /// The plane the section lies in, square to [`Self::along`]: a point of it and
     /// its unit normal.
     #[must_use]
     pub fn plane(&self) -> (Point3, Vec3) {
@@ -667,7 +668,8 @@ pub(crate) fn hole(
 }
 
 /// The hole at a corner beside curved faces ([`curved_setbacks`]): each round's section the
-/// arc of its ball at the setback in the plane square to its edge there; each spring on a
+/// arc of its ball at the setback, in the plane square to the ball's path there (to its edge
+/// too, but where the edge's path is oblique to it, row `PF6529`); each spring on a
 /// plane the parabola between its rails' tangents at their ends ([`spring`]), on a curved
 /// face the one [`spring_on`] makes, tangent to the rails at their ends.
 fn curved_hole(v: VertexId, curved: &CurvedCorner) -> Result<SetbackHole, HoleError> {
@@ -703,7 +705,7 @@ fn curved_hole(v: VertexId, curved: &CurvedCorner) -> Result<SetbackHole, HoleEr
         let (q, tq) = rail_on(ej, next_face)?;
         out.sections.push(arc(
             ei.set.edge,
-            ei.along,
+            ei.path,
             ei.centre,
             ei.radius,
             [p_prev, p],

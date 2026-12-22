@@ -194,6 +194,58 @@ fn a_slot_is_thin_across_its_width() {
     }
 }
 
+/// A bar 20 by 10 and 5 long with a V groove down its `y = 10` side, 8 wide at its mouth, whose
+/// bottom edge is `web` above `y = 0`, its profile drawn from corner `first`. The faces of
+/// `y = 0` and of the groove's two walls.
+fn grooved(web: f64, first: usize) -> (Made<ExtrudeFaces>, FaceId, [FaceId; 2]) {
+    let corners = [
+        p(0.0, 0.0),
+        p(20.0, 0.0),
+        p(20.0, 10.0),
+        p(14.0, 10.0),
+        p(10.0, web),
+        p(6.0, 10.0),
+        p(0.0, 10.0),
+    ];
+    let n = corners.len();
+    let outer = (0..n)
+        .map(|k| Segment::line(corners[(first + k) % n], corners[(first + k + 1) % n]))
+        .collect();
+    let region = Region::new(outer, vec![], doc().resolution()).unwrap();
+    let made = extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(5.0)), &doc()).unwrap();
+    // the wall of the side from corner `k`
+    let wall = |k: usize| made.faces.walls[0][(k + n - first) % n];
+    let (flat, walls) = (wall(0), [wall(3), wall(4)]);
+    (made, flat, walls)
+}
+
+/// The web under a V groove is `web` thick at the groove's bottom edge, which both its walls
+/// hold: each is a thin place against `y = 0`, wherever the profile was drawn from (row PF6604:
+/// a wall whose plane's origin is at the groove's mouth was proved 3.5 off, so its thin place
+/// was left out).
+#[test]
+fn the_web_under_a_v_groove_is_thin_at_both_its_walls() {
+    let mut wrong = Vec::new();
+    for web in [0.25, 0.75] {
+        for first in 0..7 {
+            let (g, flat, walls) = grooved(web, first);
+            let want: BTreeSet<[FaceId; 2]> = walls.iter().map(|&w| pair(w, flat)).collect();
+            let places = run(&g.body, 1.0);
+            let got: BTreeSet<[FaceId; 2]> = places.iter().map(|t| t.faces).collect();
+            if got != want {
+                wrong.push(format!("web {web} from {first}: {got:?} for {want:?}"));
+                continue;
+            }
+            for t in &places {
+                holds(t, web);
+                assert_eq!(t.under, Under::Proved, "{t:?}");
+                assert_eq!(t.across, Across::Material, "{t:?}");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
 #[test]
 fn places_come_in_face_order_and_the_same_work_each_time() {
     let s = slotted();

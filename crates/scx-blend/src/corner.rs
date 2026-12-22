@@ -56,6 +56,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 pub(crate) mod curved;
+pub(crate) mod curved_rim;
 pub(crate) mod quadric_ball;
 pub(crate) mod saddle;
 mod support_ball;
@@ -3504,6 +3505,9 @@ pub(crate) struct Cap {
     /// The plane end face the cap is on (row `PF922`); `None` for the plane square to the
     /// edge.
     pub(crate) on: Option<FaceId>,
+    /// Whether the plane is a given one that is no face's ([`CapOn::Tangent`]): the rails then
+    /// cross it off the vertex's own station.
+    pub(crate) tilted: bool,
     /// The face the cap is built into ([`crate::FaceEnd::Capped`]'s `wall`, row
     /// `PF934`): set only by [`crate::free_cap::two_caps`], on each of two rounds that end
     /// apart whose cap has a flush wall (rows `PF993`, `PF1018`). `None` for every other cap.
@@ -3546,7 +3550,9 @@ pub(crate) enum CapOn {
     End(EndPlane),
     /// The plane through the vertex with this unit normal, on the side the edge runs out: a
     /// curved end face's tangent plane, no face of the body
-    /// ([`crate::free_cap::on_tangent_plane`], row `PF6378`). A straight edge's only.
+    /// ([`crate::free_cap::on_tangent_plane`], row `PF6378`), or the plane of the two rails'
+    /// supports' side edges ([`crate::free_cap::side_line_plane`], row `PF6385`). A straight
+    /// edge's only.
     Tangent(Vec3),
 }
 
@@ -4709,6 +4715,7 @@ pub(crate) fn cap_by(
             CapOn::End(p) => Some(p.face),
             CapOn::Square | CapOn::Held | CapOn::Tangent(_) => None,
         },
+        tilted: matches!(on, CapOn::Tangent(_)),
         wall: None,
         sides,
         retried: {
@@ -5138,7 +5145,7 @@ fn join_read(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> bool {
         .zip(chain.leaves())
         .filter(|(run, _)| run.edge() == e)
         .all(|(run, read)| {
-            // row PF4846: the first link at a Join across a sharp side edge ends on its own
+            // row PF4846: the owning link at a Join across a sharp side edge ends on its own
             // section where its rail crosses that edge, read by the trace itself
             // (`Run::joined_feet`, row PF4403), not by the plan's crossings
             run.joined_feet(at).is_some()
@@ -5527,6 +5534,12 @@ pub enum SetbackError {
         /// The largest setback that fits.
         largest: Length,
     },
+    /// Beside a curved face, the rails of the rounds beside the edge cross past its far end,
+    /// at this corner or the far one: no setback along the edge fits.
+    NoSetback {
+        /// The edge.
+        edge: EdgeId,
+    },
     /// The round's size gives no rail at the corner's wedge.
     Size {
         /// The edge.
@@ -5565,7 +5578,7 @@ pub enum SetbackError {
     },
     /// At a corner solved on its faces (row `PF6266`), the end of the round along `edge` at
     /// its setback (its ball's feet in the plane square to the edge) was not found, or failed
-    /// a check: [`CrossingMiss::Oblique`] where the ball's path there is not along the edge.
+    /// a check: [`CrossingMiss::Oblique`] where the ball's path there is square to the edge.
     NoSection {
         /// The round's edge.
         edge: EdgeId,
@@ -5595,8 +5608,7 @@ pub enum CrossingMiss {
     NearerFoot,
     /// A ball's centre has no station on its round's edge.
     NoStation,
-    /// The ball's path at a round's end is not along its edge: its contact circle is not in
-    /// the plane square to the edge there (an oblique end), which the section does not take.
+    /// The ball's path at a round's end is square to its edge: it leads to neither end of it.
     Oblique,
     /// The contact normals at a round's end are the same or opposed, so the ball's path has
     /// no direction there.
@@ -5622,7 +5634,7 @@ impl CrossingMiss {
             Self::OffDomain => "a foot lies off its surface",
             Self::NearerFoot => "a face comes nearer a ball than its radius",
             Self::NoStation => "a ball has no station on its edge",
-            Self::Oblique => "the ball's path is not along the edge",
+            Self::Oblique => "the ball's path is square to the edge",
             Self::NoPath => "the ball's path has no direction",
             Self::OffFace => "a contact lies off its face",
             Self::OffEdge => "a rail passes the end of the sharp edge",
@@ -5636,9 +5648,10 @@ impl SetbackError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::TooShort { .. } | Self::TooLong { .. } | Self::NeverClears { .. } => {
-                ErrorKind::Refused
-            }
+            Self::TooShort { .. }
+            | Self::TooLong { .. }
+            | Self::NoSetback { .. }
+            | Self::NeverClears { .. } => ErrorKind::Refused,
             Self::Size { cause, .. } => cause.kind(),
             Self::Exhausted(e) => e.kind(),
             Self::Stopped => ErrorKind::Cancelled,
@@ -5667,6 +5680,10 @@ impl fmt::Display for SetbackError {
                 f,
                 "the setback asked along the edge reaches past its room: at most {} mm fits",
                 largest.mm()
+            ),
+            Self::NoSetback { .. } => write!(
+                f,
+                "no setback along the edge fits: the rounds' rails cross past its far end"
             ),
             Self::Size { cause, .. } => {
                 write!(f, "the size along the edge gives no rail: {cause}")
@@ -5941,7 +5958,7 @@ pub fn least_setback(
             owed: Some(curved::general::OWED),
         });
     }
-    if let Some(least) = curved::curved_least(body, plan, asks, corner) {
+    if let Some(least) = curved::curved_least(body, plan, asks, corner)? {
         return Ok(LeastSetback {
             length: largest(least),
             owed: None,
@@ -9250,6 +9267,7 @@ impl scx_brep::Located for SetbackError {
             | Self::NoSize { edge }
             | Self::TooShort { edge, .. }
             | Self::TooLong { edge, .. }
+            | Self::NoSetback { edge }
             | Self::NoSection { edge, .. }
             | Self::LawNotLinear { edge } => edge.loci(),
             Self::NotPlanar { face }

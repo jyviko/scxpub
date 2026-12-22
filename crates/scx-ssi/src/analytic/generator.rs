@@ -96,14 +96,15 @@ use core::f64::consts::FRAC_PI_2;
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_num::certified::gamma;
 use scx_num::fmath;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Closed;
 
 use super::Contact::{self, Tangent, Transversal};
-use super::Intersection;
 use super::clip::Clip;
 use super::coaxial::{Form, Revolution};
 use super::section::{self, Found};
+use super::{Intersection, SharedGenerator};
 
 /// A cone and a cylinder sharing a generator (module docs): the generator, clipped, where the
 /// rest misses both extents, lies there within the tolerance of the generator (PF3390) or
@@ -161,7 +162,7 @@ pub(super) fn crescent_line(
     [ra, rb]: [&Revolution; 2],
     clip: &Clip<'_>,
     tol: f64,
-) -> Option<(Point3, Vec3, f64)> {
+) -> Option<SharedGenerator> {
     let (cone, cyl) = match (ra.form, rb.form) {
         (Form::Cone { .. }, Form::Cylinder { .. }) => (ra, rb),
         (Form::Cylinder { .. }, Form::Cone { .. }) => (rb, ra),
@@ -169,11 +170,52 @@ pub(super) fn crescent_line(
     };
     let g = class(cone, cyl, tol)?;
     let spans = g.rest_spans(clip)?;
-    match g.reach(&spans) {
-        Reach::Near(wide) => Some((g.apex, g.d, wide)),
-        Reach::Off if g.one_sided(clip) => Some((g.apex, g.d, g.widest(&spans))),
-        Reach::Missed | Reach::Off => None,
+    let wide = match g.reach(&spans) {
+        Reach::Near(wide) => wide,
+        Reach::Off if g.one_sided(clip) => g.widest(&spans),
+        Reach::Missed | Reach::Off => return None,
+    };
+    let (off, turn) = rounding(cone, cyl)?;
+    Some(SharedGenerator {
+        apex: g.apex,
+        d: g.d,
+        wide: Length::from_mm(wide),
+        off,
+        turn,
+    })
+}
+
+/// How far the evaluated generator stands from the exact one of the surfaces' stored numbers
+/// and of what those round: its apex, in mm along each axis, and its unit direction (row
+/// PF3990). Forward
+/// bounds on [`class`]'s steps, `u` the unit roundoff, `c = cos alpha`, `gamma_n` as
+/// [`gamma`]:
+/// - a stored unit direction is within `gamma_4` of the one it rounds (a square root and a
+///   division), a stored point within `gamma_4` of each coordinate, the half angle within `u` of
+///   itself, which moves the direction by at most `gamma_4` and `1 / k` by `gamma_4 / c`
+///   of itself;
+/// - `t = g - z (g . z)`: two directions and five operations a component, `gamma_16`; made
+///   unit, `2 gamma_16 / |t| + gamma_4`;
+/// - `z + e k`, of length `1 / c`: `gamma_4`, `|k|` times the last, and two operations on
+///   terms of at most `1 + |k|`; made unit, twice `c` times that, and `c (1 + |k|) <= 3 / 2`;
+/// - the apex, `o - z r / k`: the origin's own, and `r / k` with its division, the product and
+///   the sum.
+///
+/// `None` where `t` vanishes (no class there).
+fn rounding(cone: &Revolution, cyl: &Revolution) -> Option<([f64; 3], f64)> {
+    let Form::Cone { r, k } = cone.form else {
+        return None;
+    };
+    let (z, zy) = (cone.axes.z, cyl.axes.z);
+    let t = (zy - z * zy.dot(z)).length();
+    if t == 0.0 {
+        return None;
     }
+    let c = 1.0 / fmath::hypot(1.0, k);
+    let turn = 4.0 * c * k.abs() * gamma(16) / t + gamma(32);
+    let o = cone.axes.o;
+    let off = [o.x, o.y, o.z].map(|o| gamma(8) * o.abs() + gamma(16) * (r / k).abs() / c);
+    Some((off, turn))
 }
 
 /// Where the rest lies inside both extents, against the generator (PF3390).
@@ -829,9 +871,10 @@ mod tests {
                     "{curves:?}"
                 );
             }
-            let (_, _, chord) =
+            let chord =
                 super::super::crescent_generator((&c, &ce), (&r, &re), Length::from_mm(1e-5))
-                    .unwrap();
+                    .unwrap()
+                    .wide;
             assert!(
                 (1.028_998_7e-4..=1.03e-4).contains(&chord.mm()),
                 "{w}: {chord:?}"
@@ -902,9 +945,10 @@ mod tests {
                     "{curves:?}"
                 );
             }
-            let (_, _, chord) =
+            let chord =
                 super::super::crescent_generator((&c, &ce), (&r, &re), Length::from_mm(1e-5))
-                    .unwrap();
+                    .unwrap()
+                    .wide;
             assert!(
                 (0.147_537_911..=0.154).contains(&chord.mm()),
                 "{w}: {chord:?}"

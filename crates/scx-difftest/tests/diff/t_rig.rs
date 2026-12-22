@@ -84,6 +84,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value as Json;
 
 use super::pin_record::tree;
+use super::proofs::{Counts, counts};
 use super::t_booleans::{bucket, records, rel, same, scx_volume, within};
 use super::t_fillets::{increase_bound, increase_met};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
@@ -100,8 +101,7 @@ const ONLY: &str = "SCX_RIG_ONLY";
 const SLOW: &str = "SCX_RIG_SLOW";
 /// The slow list: `<case> <SD row: why>` per line.
 const SLOW_LIST: &str = include_str!("rig_slow.txt");
-const COUNT: &str = include_str!("rig_count.txt");
-const COUNT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/rig_count.txt");
+const COUNTS: Counts = counts!("rig");
 /// Each call's budget, as `t_fillets` gives a blend.
 const BUDGET: u64 = 1_000_000_000;
 /// The check's slow list: `<case> <row>: <why>` per line, cases whose result check takes
@@ -1525,7 +1525,8 @@ fn rig_corpus_progress() {
         let mut out = String::new();
         for (k, _) in &all {
             if skipped(k) {
-                for l in COUNT
+                for l in COUNTS
+                    .expected()
                     .lines()
                     .filter(|l| case_of(l.split(' ').next().unwrap_or("")) == *k)
                 {
@@ -1537,20 +1538,20 @@ fn rig_corpus_progress() {
                 }
             }
         }
-        super::bless::write(COUNT_FILE, &out);
+        COUNTS.bless(&out, "");
         return;
     }
-    let blessed: BTreeMap<&str, &str> = COUNT.lines().filter_map(|l| l.split_once(' ')).collect();
-    let mut fails = Vec::new();
+    let (at, expected) = (COUNTS.at(), COUNTS.expected());
+    let blessed: BTreeMap<&str, &str> =
+        expected.lines().filter_map(|l| l.split_once(' ')).collect();
+    let mut fails = COUNTS.moved_gaps(&count);
     for (k, t) in &rows {
         let Some(was) = blessed.get(k.as_str()) else {
-            fails.push(format!(
-                "{k}: not in {COUNT_FILE:?}, lands `{t}`: bless the file"
-            ));
+            fails.push(format!("{k}: not in {at:?}, lands `{t}`: bless the file"));
             continue;
         };
         if rank(t) < rank(was) {
-            fails.push(format!("{k}: lands worse than {COUNT_FILE:?} records: {t}"));
+            fails.push(format!("{k}: lands worse than {at:?} records: {t}"));
         } else if t.contains(" record=") && !was.contains(" record=") {
             fails.push(format!("{k}: a result no longer saves: {t}"));
         }

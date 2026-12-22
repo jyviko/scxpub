@@ -38,8 +38,13 @@
 //!   through the descending targets, each merged vertex at its quadric's least point (the
 //!   pin's placement, row PF4657), each level's deviation certified by [`mesh_hausdorff`].
 //!   [`Level::smoothed`] lights a level for display: one normal per smoothing fan, creases kept.
+//! - What a renderer asks of its triangles before it relies on them (row PF5079): [`box_front`],
+//!   [`FlatCap`], [`triangles_apart`], [`rectangle_clears_box`], [`view_stays_down`],
+//!   [`stable_winding`].
 //! - [`stl`] (task ME8): STL read and write, binary and ASCII, each bad facet and a wrong
 //!   count a typed [`stl::StlError`], widening exact.
+//! - Display meshes as they are, no body made: [`mesh_mass`], the volume, centre and inertia of
+//!   a closed one, and [`is_placed_copy`], whether one is another moved.
 //! - Errors are [`MeshError`] in 01 §5.1's shape.
 //!
 //! Exact orientation in space, which the later mesh tasks decide by, is
@@ -54,10 +59,13 @@ mod error;
 mod extrusion;
 mod faceted;
 mod levels;
+mod mass;
 mod mesh;
 mod mesh_boolean;
 mod mixed;
 mod parts;
+mod placed_copy;
+mod qualify;
 mod reconstruct;
 mod reduce;
 mod repeats;
@@ -76,10 +84,18 @@ pub use error::{Corner, MeshCause, MeshDefect, MeshError, MeshRefusal};
 pub use extrusion::{AXIS_KEY, Extruded, NotExtrusion, Recognised, extrusion};
 pub use faceted::{FaceSource, Faceted, FacetedFaces, faceted};
 pub use levels::{Level, LitMesh, MAX_LEVEL_TRIANGLES, levels, levels_from_indexed_facets};
+pub use mass::{MeshMass, mesh_mass};
 pub use mesh::{TriMesh, TriangleId, VertexId};
 pub use mesh_boolean::{MeshBoolean, mesh_boolean};
 pub use mixed::{Assembly, Join, Mixed, MixedPiece, NotMixed, PieceForm, mixed};
 pub use parts::{Cut, MAX_ATTEMPTS, MAX_DEPTH, MAX_TRIANGLES, NotParts, Parted, Piece, parts};
+pub use placed_copy::{
+    DrawnMesh, PLACED_COPY_NORMAL_TOLERANCE, PLACED_COPY_TOLERANCE, is_placed_copy,
+};
+pub use qualify::{
+    CapTolerance, FlatCap, NoCap, NotABox, box_front, rectangle_clears_box, stable_winding,
+    triangles_apart, view_stays_down,
+};
 pub use reconstruct::{Form, Reconstructed, reconstruct};
 pub use reduce::{Reduced, Report, Target, reduce};
 pub use repeats::{Unrepeated, weld_without_repeats};

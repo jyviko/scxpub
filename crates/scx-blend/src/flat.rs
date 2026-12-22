@@ -428,12 +428,17 @@ impl Flats {
 /// `NotPlanar` (row `BL60`), or a turn no builder takes on its nets (row `PT8`: chamfers on
 /// NURBS planes whose side rails reach the sharp edge apart, which the plane side-face turn
 /// takes once the faces are on their planes), or a cliff join no shape takes (row `PT17`: a
-/// cliff written as a NURBS plane, which the pin's `plane_of` reads as its plane).
+/// cliff written as a NURBS plane, which the pin's `plane_of` reads as its plane), or a round's
+/// crowded end (row `PF6385`: its free cap is read on planes only).
 pub(crate) fn flattens(route: &CornerRoute) -> bool {
     matches!(
         route,
         CornerRoute::ViaSetback {
             why: SetbackWhy::NotPlanar,
+            ..
+        } | CornerRoute::ViaSetback {
+            event: crate::CornerEvent::End(crate::EndKind::OnEndFace),
+            why: SetbackWhy::Crowded,
             ..
         } | CornerRoute::Unsupported {
             event: crate::CornerEvent::Turn(_) | crate::CornerEvent::Join(crate::JoinKind::Cliff),

@@ -430,19 +430,36 @@ pub fn in_band(
     )
 }
 
+/// The generator a cone and a cylinder share, read as their one touch
+/// ([`crescent_generator`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SharedGenerator {
+    /// The cone's apex, a point of it.
+    pub apex: Point3,
+    /// Its unit direction.
+    pub d: Vec3,
+    /// The most the rest of the pair's quartic stands off it inside both extents (the
+    /// crescent's widest chord), where that is past the tolerance less the class's moves,
+    /// else zero.
+    pub wide: Length,
+    /// How far rounding may put `apex` off the exact one along each axis, in mm: a far placement
+    /// along one axis rounds nothing along the others.
+    pub off: [f64; 3],
+    /// How far rounding may put `d` off the exact one, a length per unit of run.
+    pub turn: f64,
+}
+
 /// The generator a cone and a cylinder share where `intersect` reads them as one touch along
 /// it with the rest of their quartic inside both extents beside it, under the band reading
-/// (PF3410, [`generator`]): `(a point of it, its unit direction, the crescent's widest
-/// chord)`, the chord the most the rest stands off the generator inside both extents where
-/// that is past the tolerance less the class's moves, else zero. An edge of either wall
-/// touching the other over the crescent between them touches it where the edge meets the
-/// generator, the place the answer's line ends. `None` for every other pair.
+/// (PF3410, [`generator`]). An edge of either wall touching the other over the crescent
+/// between them touches it where the edge meets the generator, the place the answer's line
+/// ends. `None` for every other pair.
 #[must_use]
 pub fn crescent_generator(
     (a, ae): (&Surface, &Extent2d),
     (b, be): (&Surface, &Extent2d),
     tol: Length,
-) -> Option<(Point3, Vec3, Length)> {
+) -> Option<SharedGenerator> {
     let (ra, rb) = (
         coaxial::Revolution::of(a, ae)?,
         coaxial::Revolution::of(b, be)?,
@@ -450,7 +467,6 @@ pub fn crescent_generator(
     let tol = tol.mm();
     let clip = clip::Clip::new(clip::Part::of(a, ae)?, clip::Part::of(b, be)?, tol);
     generator::crescent_line([&ra, &rb], &clip, tol)
-        .map(|(p, d, wide)| (p, d, Length::from_mm(wide)))
 }
 
 /// The centroid of a polygon's vertices.

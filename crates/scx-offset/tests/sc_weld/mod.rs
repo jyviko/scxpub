@@ -13,12 +13,18 @@
     clippy::indexing_slicing
 )]
 
+mod edge;
+mod fusion;
+mod plug;
 mod projection;
 mod seam;
 mod spot;
 mod spot_curved;
 mod spot_spline;
 mod stake;
+mod stud;
+mod surfacing;
+mod tab;
 mod tack;
 
 use core::f64::consts::PI;

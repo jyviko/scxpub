@@ -166,3 +166,153 @@ fn the_walls_silhouette_is_drawn_along_an_upright_left_out() {
         assert!((t - 20.0).abs() < 1e-6, "{tall:?}: {:?}", drawing.lines);
     }
 }
+
+/// `segments` extruded along z from `z[0]` to `z[1]`.
+fn prism(segments: Vec<Segment>, z: [f64; 2], doc: Document) -> Brep {
+    let region = Region::new(segments, vec![], doc.resolution()).unwrap();
+    extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::from_mm(z[0]), Length::from_mm(z[1])),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+/// The rectangle `x` by `y`.
+fn rectangle(x: [f64; 2], y: [f64; 2]) -> Vec<Segment> {
+    let at =
+        [[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]].map(|q| Point2::new(q[0], q[1]));
+    (0..4)
+        .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+        .collect()
+}
+
+/// An ellipse of semi-axes `a` and `0.15 a` in two halves: a prism on it has two NURBS walls,
+/// each an extrusion along z.
+fn ellipse(a: f64) -> Vec<Segment> {
+    let ends = [Point2::new(a, 0.0), Point2::new(-a, 0.0)];
+    [ends, [ends[1], ends[0]]]
+        .map(|ends| {
+            Segment::ellipse(
+                Point2::new(0.0, 0.0),
+                scx_num::vector2d::Vec2::new(a, 0.0),
+                0.15,
+                ends,
+                scx_num::frame::Sense::Forward,
+            )
+        })
+        .to_vec()
+}
+
+/// The flat edges (both ends at one z) of the first of `bodies`, seen along `(0, 0, down)`: each
+/// one's z and spans.
+fn rims(bodies: &[&Brep], down: f64, doc: Document) -> Vec<(f64, Vec<scx_hlr::Span>)> {
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let placed: Vec<_> = bodies.iter().map(|b| (*b, Frame::WORLD)).collect();
+    let scene = scx_hlr::prepare(&placed, &mut cx).unwrap();
+    let view = View::new(Vec3::new(0.0, 0.0, down), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let drawing = scene.hidden_lines(&view, &mut cx).unwrap();
+    assert!(drawing.unsupported.is_empty(), "{:?}", drawing.unsupported);
+    let mut out = Vec::new();
+    for line in drawing.lines.into_iter().filter(|l| l.body == 0) {
+        let Source::Edge(e) = line.source else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = bodies[0].edge(e).unwrap().shape() else {
+            continue;
+        };
+        let (p, q) = (curve.point(interval.min()), curve.point(interval.max()));
+        if (p.z - q.z).abs() < 1e-9 {
+            out.push((p.z, line.spans));
+        }
+    }
+    out
+}
+
+/// Seen along the extrusion, from above and from below, a prism's walls are edge on and the rim
+/// nearer the eye has nothing in front of it: every span of it is visible, not hidden by the
+/// wall it bounds (SolidCraft's `a_break_cuts_an_oval_outline_with_or_without_a_cached_view`:
+/// an oval plate's top view drew no solid line). The far rim, behind the plate, is never drawn
+/// visible beside it. The walls are rational, cubic, a cylinder and planes.
+#[test]
+fn the_near_rim_of_a_prism_seen_along_it_is_visible() {
+    let doc = Document::default();
+    let circle = Segment::circle(Point2::new(0.0, 0.0), 10.0, scx_num::frame::Sense::Forward);
+    let cases = [
+        ("oval", prism(ellipse(100.0), [0.0, 5.0], doc), 5.0),
+        ("stadium", stadium(doc), 20.0),
+        ("cylinder", prism(vec![circle], [0.0, 5.0], doc), 5.0),
+        (
+            "block",
+            prism(rectangle([0.0, 9.0], [0.0, 7.0]), [0.0, 5.0], doc),
+            5.0,
+        ),
+    ];
+    for (what, body, height) in &cases {
+        for (down, near) in [(-1.0, *height), (1.0, 0.0)] {
+            let mut seen_near = 0;
+            for (z, spans) in rims(&[body], down, doc) {
+                let is_near = (z - near).abs() < 1e-9;
+                seen_near += usize::from(is_near);
+                for s in &spans {
+                    let seen = s.visibility == Visibility::Visible;
+                    let drawn = s.cover == scx_hlr::Cover::Drawn;
+                    assert!(
+                        if is_near { seen } else { !(seen && drawn) },
+                        "{what} from {down}, z {z}: {spans:?}"
+                    );
+                }
+            }
+            assert!(seen_near > 0, "{what} from {down}: no near rim");
+        }
+    }
+}
+
+/// What really lies in front of a rim still hides it, from far off to a thousandth above it: a
+/// wider oval plate over the plate (its cap is in front of the rim), a second plate of the same
+/// oval (the sight runs up its walls), and the oval's own wall above a slot cut through it (the
+/// sight leaves the wall at the slot's foot and meets it again at the slot's top).
+#[test]
+fn a_wall_or_cap_in_front_of_a_free_form_rim_hides_it_however_near() {
+    let doc = Document::default();
+    let plate = prism(ellipse(100.0), [0.0, 5.0], doc);
+    for gap in [10.0, 1.0, 1e-3] {
+        for (what, a) in [("a wider plate", 120.0), ("the same oval", 100.0)] {
+            let over = prism(ellipse(a), [5.0 + gap, 9.0 + gap], doc);
+            let top: Vec<_> = rims(&[&plate, &over], -1.0, doc)
+                .into_iter()
+                .filter(|(z, _)| (z - 5.0).abs() < 1e-9)
+                .collect();
+            assert!(!top.is_empty(), "{what}, {gap} above");
+            for (_, spans) in &top {
+                let hidden =
+                    |s: &scx_hlr::Span| matches!(s.visibility, Visibility::Hidden { body: 1, .. });
+                assert!(spans.iter().all(hidden), "{what}, {gap} above: {spans:?}");
+            }
+        }
+    }
+    for gap in [1.0, 1e-3] {
+        // The slot runs through the wall at y > 0 over x from -20 to 20, its foot at z = 2.
+        let tool = prism(rectangle([-20.0, 20.0], [0.0, 30.0]), [2.0, 2.0 + gap], doc);
+        let slotted = scx_boolean::boolean(
+            &plate,
+            &tool,
+            scx_boolean::BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let foot: Vec<_> = rims(&[&slotted], -1.0, doc)
+            .into_iter()
+            .filter(|(z, _)| (z - 2.0).abs() < 1e-9)
+            .collect();
+        assert!(!foot.is_empty(), "the slot {gap} high has a foot");
+        for (_, spans) in &foot {
+            let hidden = |s: &scx_hlr::Span| matches!(s.visibility, Visibility::Hidden { .. });
+            assert!(spans.iter().all(hidden), "the slot {gap} high: {spans:?}");
+        }
+    }
+}

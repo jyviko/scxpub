@@ -17,6 +17,7 @@
 //! | `wall_angles`, `face_axial_bounds` | private `wall_angles`, `axial_bounds` |
 //! | `crate::boolean` `Intersect`, `Union`, `Cut`; `join_pieces` | [`scx_boolean::boolean`], pieces unioned one by one into a tool |
 //! | `crate::extrude` | [`scx_make::extrude`] |
+//! | the prism's reach through the ring and what of a profile lands on it (`cad_geom::cylinder::{region_half_width, ring_pad}`, `lands`) | private `ring_pad`, and `footprint`, which holds the prism's own frame, the fit read in it (PF6541) |
 //! | `Region2::centroid`, `polyline(1e-4)` | the outline sampled 64 times a segment (private `outline`) |
 //! | `nearest_projected_patch`, `patch_separates_ends`, the `whole_slab_fits` lump count | not ported: a piece in several parts is [`EmbossCause::PatchChoice`] (needs `point_closest` over faces and lump splitting, Open) |
 //! | `emboss_cylinder`, `emboss_cylinder_at`, `infer_cylinder_emboss`, `has_cylinder_emboss_wall`, `emboss_impl` and their helpers | the exact wrap, [`wrap`] ([`emboss_cylinder`]): the profiles' prisms bent round the axis and joined in one Boolean; its table names each helper |
@@ -27,12 +28,14 @@
 
 use core::f64::consts::TAU;
 
+use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_check::Contacts;
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -51,7 +54,9 @@ pub const DEPTH: core::ops::RangeInclusive<f64> = 1e-6..=1e6;
 pub const MAX_PROFILES: usize = 4096;
 /// The largest coordinate (mm) of the picked point.
 pub const MAX_COORD: f64 = 1e9;
+mod footprint;
 pub mod wrap;
+use footprint::{Placed, Unread};
 pub use wrap::{
     CylinderEmboss, MAX_WRAP_PROFILES, emboss_cylinder, has_cylinder_emboss_wall,
     infer_cylinder_emboss,
@@ -104,7 +109,8 @@ pub enum EmbossCause {
         /// The profile (from 1).
         profile: usize,
     },
-    /// No cylindrical wall the sketch plane touches clear of its seam (the exact wrap).
+    /// No cylindrical wall the sketch plane touches clear of its seam (the exact wrap), or a picked
+    /// cylinder with material on both sides or on neither.
     NoWall,
     /// Several walls touch the sketch plane and the profiles reach them; a pick names one.
     AmbiguousWall,
@@ -128,6 +134,14 @@ pub enum EmbossCause {
     Deform(scx_deform::DeformError),
     /// A tool of a profile was not made.
     Make(MakeError),
+    /// How a profile lies on the wall was not read: the work ran out or was stopped, or a query of
+    /// the body failed.
+    Fit(BodyqError),
+    /// Whether the wall is there under a profile (from 1) could not be decided.
+    Unsettled {
+        /// The profile (from 1).
+        profile: usize,
+    },
     /// The offset of the face was refused.
     Offset(OffsetError),
     /// A Boolean was refused.
@@ -139,7 +153,10 @@ pub enum EmbossCause {
 impl Caused for EmbossCause {
     fn kind(&self) -> ErrorKind {
         match self {
-            Self::PatchChoice { .. } | Self::CrossesEdge { .. } => ErrorKind::Unsupported,
+            Self::PatchChoice { .. } | Self::CrossesEdge { .. } | Self::Unsettled { .. } => {
+                ErrorKind::Unsupported
+            }
+            Self::Fit(e) => e.kind(),
             Self::Deform(e) => wrap::deform_kind(e),
             Self::Make(e) => e.kind(),
             Self::Offset(e) => e.kind(),
@@ -165,6 +182,8 @@ impl Caused for EmbossCause {
             Self::Meets { .. } => "meets",
             Self::Deform(e) => e.name(),
             Self::Make(e) => e.name(),
+            Self::Fit(e) => e.name(),
+            Self::Unsettled { .. } => "unsettled",
             Self::Offset(e) => e.name(),
             Self::Boolean(e) => e.name(),
             Self::Misses => "misses",
@@ -179,6 +198,16 @@ fn fail(stage: Stage, cause: EmbossCause) -> EmbossError {
         step: StepName::new(Feature::Emboss, stage),
         cause,
     }
+}
+
+fn unread(e: Unread, profile: usize) -> EmbossError {
+    fail(
+        Stage::Params,
+        match e {
+            Unread::Query(e) => EmbossCause::Fit(e),
+            Unread::Unsettled => EmbossCause::Unsettled { profile },
+        },
+    )
 }
 
 fn finite(p: Point3) -> bool {
@@ -265,6 +294,28 @@ fn centroid(pts: &[Point2]) -> Point2 {
     }
 }
 
+/// How deep a prism through a wall's ring reaches each side of the profile's tangent plane, so
+/// that it covers the ring under a profile that reaches `w` across it from the
+/// prism's middle. `r` is the
+/// wall's radius and `r_in` the ring's inner one; the emboss is `reach` deep with its `overlap`.
+/// It goes past the ring's inside, which falls `sag` from the tangent plane at `w`, and stops short
+/// of the ring's far side.
+fn ring_pad(r: f64, r_in: f64, w: f64, reach: f64, overlap: f64) -> f64 {
+    let inside = (r_in * r_in - w * w).max(0.0).sqrt();
+    let sag = r - inside;
+    let far = (r + inside - overlap).max(r);
+    (reach * 2.5 + 2.0 + sag).min(far)
+}
+
+/// Whether a cylindrical face is an outside wall, its material towards the axis; a bore's is away
+/// from it. Read from the side the solid is on: a bore a Boolean cut keeps the cylinder's own
+/// sense and turns the face.
+fn is_outside(body: &Brep, face: FaceId) -> Result<bool, EmbossError> {
+    wrap::cylinder_of(body, face)
+        .map(|(_, _, _, outside)| outside)
+        .ok_or_else(|| fail(Stage::Params, EmbossCause::NoWall))
+}
+
 /// The angles a wall face spans about the axis, from one of its arcs about the axis: the
 /// angles of the arc's ends about the angle of its middle, seen from `radial`.
 fn wall_angles(
@@ -279,7 +330,7 @@ fn wall_angles(
     let angle = |p: Point3| {
         let w = p - o;
         let w = w - axis * w.dot(axis);
-        scx_num::fmath::atan2(w.dot(tangent), w.dot(radial))
+        fmath::atan2(w.dot(tangent), w.dot(radial))
     };
     for u in f.uses() {
         let e = body.edge(u.record().edge)?;
@@ -379,15 +430,15 @@ pub fn emboss(
             }
             // the wall is every face of the body on this cylinder: stored as several faces
             let tol = zone.max(1e-7);
-            let on_cylinder = |f: &scx_brep::Face<'_>| match f.surface() {
-                Surface::Cylinder(g) => {
-                    let (go, ga) = (g.frame().origin(), Vec3::from(g.frame().z()));
-                    g.sense() == c.sense()
-                        && (g.radius().mm() - r).abs() <= tol
+            // with its material on the same side: a rod and a bore of one radius are two walls
+            let convex = is_outside(body, e.face)?;
+            let on_cylinder = |f: &scx_brep::Face<'_>| {
+                wrap::cylinder_of(body, f.id()).is_some_and(|(go, ga, gr, outside)| {
+                    outside == convex
+                        && (gr - r).abs() <= tol
                         && ga.dot(a).abs() > 1.0 - 1e-8
                         && ((go - o) - a * (go - o).dot(a)).length() <= tol
-                }
-                _ => false,
+                })
             };
             body.faces()
                 .filter(|f| f.id() == e.face || on_cylinder(f))
@@ -431,7 +482,12 @@ pub fn emboss(
         let tangent0 = if t.dot(reading) >= 0.0 { t } else { -t };
         let rel = plane.origin() - o;
         let (u0, z0) = (rel.dot(tangent0), rel.dot(a));
-        let pad = ((d + overlap) * 2.5 + 2.0).min(r);
+        // The ring's inner radius; `lo` and `hi` run outward from the material.
+        let convex = is_outside(body, e.face)?;
+        let r_in = if convex { r + lo } else { r - hi };
+        // How far across the wall a profile may reach: the rod or bore, or, where the depth goes
+        // towards the axis, the cap's or floor's circle.
+        let widest = if convex == (e.depth > 0.0) { r } else { r_in };
         let angles: Vec<_> = wall
             .iter()
             .map(|&f| wall_angles(body, f, o, a, radial0, tangent0))
@@ -451,39 +507,51 @@ pub fn emboss(
             })
         };
         let mut missed = Vec::new();
+        let mut budget = cx.budget();
         for (i, reg) in e.regions.iter().enumerate() {
-            let pts = outline(reg);
-            let c0 = centroid(&pts);
+            let c0 = centroid(&outline(reg));
             let (theta, height) = laid(c0);
-            let (lo2, hi2) = pts.iter().fold((c0, c0), |(l, h), p| {
-                (
-                    Point2::new(l.x.min(p.x), l.y.min(p.y)),
-                    Point2::new(h.x.max(p.x), h.y.max(p.y)),
-                )
-            });
-            let corners = [
-                lo2,
-                Point2::new(hi2.x, lo2.y),
-                hi2,
-                Point2::new(lo2.x, hi2.y),
-            ];
-            if !on_wall((theta, height)) || !corners.into_iter().all(|p| on_wall(laid(p))) {
+            let (st, ct) = fmath::sin_cos(theta);
+            // The one frame the prism is made in and the fit is read in: a sketch turned on its
+            // plane is laid square to the axis, so its own box says nothing of the fit.
+            let placed = Placed {
+                centre: c0,
+                along_axis,
+                sign: if along_axis { kx } else { ky }.signum(),
+                foot: o + a * height,
+                axis: a,
+                radial: radial0 * ct + tangent0 * st,
+                tangent: tangent0 * ct - radial0 * st,
+                radius: r,
+            };
+            let (lo2, hi2) = placed.extent(reg);
+            let w = hi2.x.max(-lo2.x);
+            let known = footprint::known_reach(reg, &placed, zone, &mut budget, cx.stop)
+                .map_err(|e| unread(e, i + 1))?;
+            // the centroid and the corners of the box, each where the prism lands it
+            let at = |s: f64, h: f64| {
+                on_wall((theta + fmath::asin((s / r).clamp(-1.0, 1.0)), height + h))
+            };
+            let whole = known <= widest + zone
+                && on_wall((theta, height))
+                && [lo2.x, hi2.x]
+                    .into_iter()
+                    .all(|s| at(s, lo2.y) && at(s, hi2.y));
+            if !whole {
                 missed.push(i + 1);
                 continue;
             }
-            let (st, ct) = scx_num::fmath::sin_cos(theta);
-            let radial = radial0 * ct + tangent0 * st;
-            let tangent = tangent0 * ct - radial0 * st;
-            let at_c = o + a * height + radial * r;
+            let at_c = placed.foot + placed.radial * placed.radius;
             let (x, y) = if along_axis {
-                (a * kx.signum(), tangent)
+                (placed.axis * placed.sign, placed.tangent)
             } else {
-                (tangent, a * ky.signum())
+                (placed.tangent, placed.axis * placed.sign)
             };
             let origin = at_c - x * c0.x - y * c0.y;
             let Some(local) = Frame::new(origin, x.cross(y), x) else {
                 continue;
             };
+            let pad = ring_pad(r, r_in, w, d + overlap, overlap);
             let made = scx_make::extrude(
                 reg,
                 &local,
@@ -578,4 +646,24 @@ pub fn emboss(
         return Err(fail(Stage::Boolean, EmbossCause::Misses));
     }
     exit_since(Feature::Emboss, body, done, cx, Contacts::Refused)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ring_pad_covers_the_sag_and_stops_short_of_the_far_side() {
+        // 20 wide at a ring from 28 to 30: the inside falls 30 - sqrt(784 - 400) away
+        let sag = 30.0 - 384.0_f64.sqrt();
+        let pad = ring_pad(30.0, 28.0, 20.0, 0.7, 0.2);
+        assert!((pad - (0.7 * 2.5 + 2.0 + sag)).abs() < 1e-12, "{pad}");
+        // past the inner circle the sag is the whole radius, cut at the far side
+        let pad = ring_pad(30.0, 28.0, 29.0, 10.0, 2.0);
+        assert!((pad - 30.0).abs() < 1e-12, "{pad}");
+        // a wide reach is cut at the far side
+        let far = 30.0 + 684.0_f64.sqrt() - 0.2;
+        let pad = ring_pad(30.0, 28.0, 10.0, 100.0, 0.2);
+        assert!((pad - far).abs() < 1e-12, "{pad}");
+    }
 }

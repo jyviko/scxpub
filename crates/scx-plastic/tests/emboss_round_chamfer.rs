@@ -246,3 +246,51 @@ fn a_round_pocket_chamfered_as_deep_as_it_is_loses_its_wall_at_every_resolution(
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// PF6410: a chamfer 5e-4 short of the pocket's depth leaves a wall all round. Held 0.1995 up
+/// the wall's ruling the strip is 5e-4 high at every point, 1.130973e-3 in area (the rim's
+/// length round the outline times that). It is lower than one span's loose bound, not than the
+/// rail's own error, so it stays, one strip to each half of the outline. The pocket's volume
+/// under it is the module doc's by another integral, the wedge's section in the plane square to
+/// the edge swept round the outline (Runge-Kutta along the floor), which gives the chamfer as
+/// deep as the pocket's own 0.0444162217197 too.
+#[test]
+fn a_chamfer_just_short_of_a_round_pockets_depth_keeps_the_wall_all_round() {
+    const SHORT: f64 = 0.1995;
+    const POCKET_SHORT: f64 = 0.044_578_961_060;
+    const STRIP: f64 = 1.130_973_355e-3;
+    let res = Resolution::default().zone().mm();
+    let pocket = pocket([1.0, 0.0], res);
+    let ask = BlendAsk {
+        edges: floor_edges(&pocket),
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(SHORT))),
+        section: Section::Chord,
+    };
+    let body = with_cx(res, |cx| blend(&pocket, &[ask], cx))
+        .unwrap()
+        .done
+        .body
+        .clone();
+    let found = with_cx(res, |cx| check(&body, cx, Scope::Full)).unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    let whole = PI * R * R * HEIGHT;
+    let miss = (whole - volume(&body) - POCKET_SHORT).abs();
+    assert!(miss <= res * NETS + 1e-12 * whole, "off {miss:e}");
+    let acc = RelAccuracy::new(1e-9).unwrap();
+    let strip: f64 = body
+        .faces()
+        .map(|f| {
+            let (mut s, mut b) = (Scratch::new(), Budget::unlimited());
+            face_area(f, acc, &mut s, &mut b, &Stop::new())
+                .unwrap()
+                .value
+        })
+        .filter(|a| *a < 0.01)
+        .sum();
+    // the rail stands within the blend's tolerance, 5e-6, of its place all along the outline
+    assert!(
+        (strip - STRIP).abs() <= 5e-6 * 2.0 * PI * RADIUS,
+        "strip {strip}"
+    );
+    assert_eq!(body.faces().len(), 8);
+}

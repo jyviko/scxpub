@@ -35,7 +35,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::lift::{Ends, at_height, meridian, move_end};
@@ -50,6 +50,9 @@ use crate::record::EdgeShape;
 
 /// The most halvings of an edge's stretch next to `to` before its clearance is given up.
 const HALVINGS: u32 = 16;
+/// The most halvings of that stretch in search of a part within the zone of `to`: as many as a
+/// double has bits.
+const ZONE_HALVINGS: u32 = 52;
 
 /// Turns cylinder or sphere face `face`'s seam about its axis so that it runs through vertex `to` of
 /// the face's loop (module docs); a closed B-spline face's seam from a pole is moved in `u`
@@ -129,7 +132,7 @@ fn through(
     if !read.edges.iter().any(|e| e.ends.contains(&to)) {
         return Err(off());
     }
-    let frame = seam_frame(&read.surface, face)?;
+    let frame = seam_frame(read.cut_surface(face)?, face)?;
     let whole = layout(&read, &frame);
     let seam = match whole.seams.as_slice() {
         [] => return Err(SeamError::NotClosed { face }),
@@ -162,6 +165,7 @@ fn through(
             face,
             by: 0.0,
             was: read.surface.clone(),
+            from: read.cut_surface(face)?.clone(),
             now: read.surface,
             edges: Vec::new(),
             vertices: Vec::new(),
@@ -250,13 +254,23 @@ fn through(
             interval: grown_iv,
         };
     }
-    // The edges ending at `to` meet the new seam there: each proved to reach its angle
-    // nowhere else, then left out of the crossing test the moves make.
+    // An edge is proved to meet the new seam only at `to` against the seam's one angle, the
+    // seam's spread about it allowed for.
+    let spread = super::cut_spread_of(&grown, &frame, &[seam], face)?;
+    if !spread.on {
+        return Err(SeamError::CutShape { face, edge: e.id });
+    }
+    // The edges ending at `to` meet the new seam there: each proved to meet it nowhere
+    // farther from `to` than `to` is held within, then left out of the crossing test the moves make.
+    let held = draft
+        .vertex(to)
+        .and_then(|v| v.accuracy().map(|a| a.acc.length().mm()))
+        .map_or(zone, |a| a.max(zone));
     let mut at_to = Vec::new();
     for &i in &lay.rest {
         let Some(g) = read.edges.get(i) else { continue };
         if g.ends.contains(&to) {
-            if !clear_but_at(g, &frame, by, to) {
+            if !clear_but_at(g, &frame, (by, spread.most), (to, target, held)) {
                 return Err(SeamError::Crossing { face, edge: g.id });
             }
             at_to.push(i);
@@ -264,7 +278,7 @@ fn through(
     }
     lay.rest.retain(|i| !at_to.contains(i));
     let (moved_edges, vertices, neighbours) = moves(draft, &grown, &frame, &lay, &rot, by, face)?;
-    let now = turned_surface(&read.surface, &frame, by, face)?;
+    let now = turned_surface(read.cut_surface(face)?, &frame, by, face)?;
     let backup = draft.clone();
     let ends = Ends {
         seam: e.id,
@@ -301,6 +315,7 @@ fn through(
     Ok(Turned {
         face,
         by,
+        from: read.cut_surface(face)?.clone(),
         was: read.surface,
         now,
         edges: moved_edges,
@@ -324,12 +339,23 @@ fn loop_of(draft: &Draft, face: FaceId, seam: crate::id::EdgeId) -> Option<usize
         .position(|l| l.uses.iter().any(|u| u.edge == seam))
 }
 
-/// Whether edge `g`, ending at `to` (and not closed there), reaches the angle `by` (turns)
-/// about `frame`'s axis only at `to`: for some halving of the stretch next to `to`, the hull
-/// of the rest of the edge is clear of `by`, and on the stretch the angle is strictly
-/// monotone (the cross term `x y' - y x'` of the enclosed point and derivative, in the
-/// frame's coordinates, keeps one sign).
-fn clear_but_at(g: &super::FaceEdge, frame: &Frame, by: f64, to: VertexId) -> bool {
+/// Whether edge `g`, ending at vertex `to` (and not closed there), whose point `target` is held
+/// within `zone`, meets a seam within `spread` of the half-plane at the angle `by` (turns)
+/// about `frame`'s axis nowhere farther than `zone` from `target`. For some halving of the
+/// stretch next to `to`:
+/// - the hull of the rest of the edge, the spread added, is clear of `by`;
+/// - on the stretch, ahead of the axis toward `by`, the angle is strictly monotone (the cross
+///   term `x y' - y x'` of the enclosed point and derivative keeps one sign);
+/// - where the edge has left the zone its angle from `by` is past any the seam reaches: the
+///   seam's nominal angle alone would let the edge meet its actual ruling farther along. The
+///   angle only grows from there, so the edge stays at least the least distance ahead of the
+///   axis times that angle's tangent to the side.
+fn clear_but_at(
+    g: &super::FaceEdge,
+    frame: &Frame,
+    (by, spread): (f64, f64),
+    (to, target, zone): (VertexId, Point3, f64),
+) -> bool {
     let EdgeShape::Curve { curve, interval } = &g.shape else {
         return false;
     };
@@ -339,36 +365,133 @@ fn clear_but_at(g: &super::FaceEdge, frame: &Frame, by: f64, to: VertexId) -> bo
     let at_hi = g.ends[1] == to;
     let (lo, hi) = (interval.min(), interval.max());
     let o = frame.origin();
-    let (fx, fy) = (frame.x().as_vec(), frame.y().as_vec());
-    let along = |p: &Point3<Ivl>, a: scx_num::vector3d::Vec3| {
-        (p.x - Ivl::from(o.x)) * Ivl::from(a.x)
-            + (p.y - Ivl::from(o.y)) * Ivl::from(a.y)
-            + (p.z - Ivl::from(o.z)) * Ivl::from(a.z)
+    // toward the angle `by`, and across it the way the angle grows
+    let ahead = Rotation::new(*frame, by).x();
+    let aside = frame.z().as_vec().cross(ahead);
+    let dot =
+        |[a, b, c]: [Ivl; 3], v: Vec3| a * Ivl::from(v.x) + b * Ivl::from(v.y) + c * Ivl::from(v.z);
+    let from = |p: &Point3<Ivl>, q: Point3| {
+        [
+            p.x - Ivl::from(q.x),
+            p.y - Ivl::from(q.y),
+            p.z - Ivl::from(q.z),
+        ]
     };
-    let turning = |a: f64, b: f64| {
+    // The stretch `step` long next to `to`, and where it ends.
+    let next_to = |step: f64| {
+        if at_hi {
+            (hi - step, hi, hi - step)
+        } else {
+            (lo, lo + step, lo + step)
+        }
+    };
+    let leaves = |step: f64| {
+        let (a, b, _) = next_to(step);
         let jet = curve.enclose_jet_over(a, b);
         let [d] = jet.d;
-        let (x, y) = (along(&jet.point, fx), along(&jet.point, fy));
-        let dot = |v: scx_num::vector3d::Vec3| {
-            d.x * Ivl::from(v.x) + d.y * Ivl::from(v.y) + d.z * Ivl::from(v.z)
-        };
-        let cross = x * dot(fy) - y * dot(fx);
-        cross.is_finite() && cross.mig() > 0.0
+        let w = from(&jet.point, o);
+        let (x, y) = (dot(w, ahead), dot(w, aside));
+        let d = [d.x, d.y, d.z];
+        let cross = x * dot(d, aside) - y * dot(d, ahead);
+        if !(cross.is_finite() && cross.mig() > 0.0 && x.is_finite() && x.lo > 0.0) {
+            return false;
+        }
+        // Which side of `by` the edge heads for, away from `to`.
+        let side = if (cross.lo > 0.0) == at_hi { -1.0 } else { 1.0 };
+        // The longest halving of the stretch proved within the zone.
+        let mut inside = step;
+        for _ in 0..ZONE_HALVINGS {
+            let (a, b, end) = next_to(inside);
+            let [u, v, w] = from(&curve.enclose_jet_over(a, b).point, target).map(Ivl::mag);
+            if fmath::hypot(fmath::hypot(u, v), w) * (1.0 + 1e-12) <= zone {
+                let w = from(&curve.enclose_jet_over(end, end).point, o);
+                let (far, off) = (dot(w, ahead).hi, dot(w, aside));
+                let off = if side > 0.0 { off.lo } else { -off.hi };
+                return x.lo * off > spread * far * (1.0 + 1e-12);
+            }
+            inside *= 0.5;
+        }
+        false
     };
     let mut step = 0.5 * (hi - lo);
     for _ in 0..HALVINGS {
-        let (near, far) = if at_hi {
-            ((hi - step, hi), Extent1d::new(lo, hi - step))
+        let (a, b, _) = next_to(step);
+        let far = if at_hi {
+            Extent1d::new(lo, a)
         } else {
-            ((lo, lo + step), Extent1d::new(lo + step, hi))
+            Extent1d::new(b, hi)
         };
         let Some(far) = far else { return false };
         let mut hull = Hull::new();
-        hull.add_curve(frame, curve, far, g.reach);
-        if !hull.holds(by) && turning(near.0, near.1) {
+        hull.add_curve(frame, curve, far, g.reach + spread);
+        if !hull.holds(by) && leaves(step) {
             return true;
         }
         step *= 0.5;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id::EdgeId;
+    use crate::seam::{FaceEdge, Spread, spread_on};
+    use scx_curve::Line;
+
+    /// An edge that leaves a vertex by less than the seam stands off its half-plane is met by
+    /// the turned seam farther along, though its angle only grows: a ruling 2^-20 to either
+    /// side of `u = 0` on a wall of radius 1 about an axis through (0, 2^26, 0), where that is
+    /// within the coordinates' rounding, turned a quarter turn to the vertex a radius along y,
+    /// and an edge leaving by 2^-10 a unit up, met 2^-10 up, 98 zones away. The exact ruling is
+    /// met at the vertex only: by that edge on the wall at the origin, and by a steeper one on
+    /// the far wall.
+    #[test]
+    fn an_edge_is_left_out_only_where_the_turned_seam_meets_it_at_the_vertex() {
+        let (to, zone) = (VertexId::from_raw(1), 1e-5);
+        let ask = |at: Vec3, seam: f64, lean: f64| {
+            let o = Point3::ORIGIN + at;
+            let frame = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            let ruling = Line::new(o + Vec3::new(1.0, seam, 0.0), Vec3::Z).unwrap();
+            let spread: Spread = spread_on(&ruling.into(), over, &frame, zone).unwrap();
+            assert!(spread.on && spread.most >= seam.abs(), "{spread:?}");
+            let target = o + Vec3::Y;
+            let line = Line::new(target, Vec3::new(lean, 0.0, 1.0)).unwrap();
+            // the turned seam is the ruling through (-seam, 1, 0)
+            if seam != 0.0 && (seam > 0.0) == (lean < 0.0) {
+                let t = seam.abs() / lean.abs();
+                let turned = o + Vec3::new(-seam, 1.0, t);
+                assert!((line.point(t) - turned).length() < 1e-12 && t > 90.0 * zone);
+            }
+            // from the vertex on, and up to it
+            let back = Line::new(line.point(1.0), Vec3::new(-lean, 0.0, -1.0)).unwrap();
+            [(line, 0), (back, 1)].map(|(line, at)| {
+                let mut ends = [VertexId::from_raw(2); 2];
+                ends[at] = to;
+                let g = FaceEdge {
+                    id: EdgeId::from_raw(0),
+                    shape: EdgeShape::Curve {
+                        curve: line.into(),
+                        interval: over,
+                    },
+                    ends,
+                    reach: zone,
+                    uses: 1,
+                };
+                clear_but_at(&g, &frame, (0.25, spread.most), (to, target, zone))
+            })
+        };
+        let far = Vec3::new(0.0, 67_108_864.0, 0.0);
+        let (off, lean) = (1.0 / 1_048_576.0, 1.0 / 1024.0);
+        for seam in [off, -off] {
+            for lean in [lean, -lean] {
+                assert_eq!(ask(far, seam, lean), [false; 2], "{seam} {lean}");
+            }
+        }
+        for side in [1.0, -1.0] {
+            assert_eq!(ask(Vec3::ZERO, 0.0, side * lean), [true; 2], "{side}");
+            assert_eq!(ask(far, 0.0, side * 0.5), [true; 2], "{side}");
+        }
+    }
 }

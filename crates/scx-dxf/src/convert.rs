@@ -9,10 +9,12 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{EllipseArc2, Segment};
 
 use crate::error::{DxfCause, DxfError, Malformed, SplineFault, Unsupported};
-use crate::model::{Geometry, Insert, Normal, Path, SkipReason, Spline, SplineSource};
+use crate::model::{Geometry, Insert, Normal, OpenTurn, Path, SkipReason, Spline, SplineSource};
+use crate::space::Turn;
 use crate::tokens::{Group, Value};
 
 /// The result of reading one entity record.
+#[allow(clippy::large_enum_variant)] // one value a record, moved once into the drawing
 pub(crate) enum Outcome {
     /// Geometry, with the plane's height and thickness (world, see [`crate::Entity`]) and the
     /// normal.
@@ -21,6 +23,7 @@ pub(crate) enum Outcome {
         elevation: f64,
         thickness: f64,
         normal: Normal,
+        open_turn: Option<OpenTurn>,
     },
     /// Returned raw.
     Skip(SkipReason),
@@ -152,6 +155,7 @@ fn entity(geometry: Geometry, z: f64, thickness: f64, normal: Normal, ocs: bool)
         elevation: plain(if ocs { normal.sign() * z } else { z }),
         thickness: plain(normal.sign() * thickness),
         normal,
+        open_turn: None,
     }
 }
 
@@ -355,22 +359,42 @@ fn arc(f: &Fields<'_, '_>) -> Result<Outcome, DxfError> {
     let (s1, c1) = fmath::sincosd(a1);
     let start = Point2::new(c.x + r * c0, c.y + r * s0);
     let end = Point2::new(c.x + r * c1, c.y + r * s1);
-    if start == end {
+    // perf: telling a whole turn and keeping the open one is 3% of reading an ARC.
+    // Two angles written as one are no arc. Some writers store a circle as an ARC from 0 to 360.
+    let Some(turn) = Turn::of([a0, a1]) else {
+        return Ok(Outcome::Skip(SkipReason::Degenerate));
+    };
+    // The angles alone make a whole turn. A longer arc whose ends round to one point, far from the
+    // origin, is kept with its open turn: whether it closes is asked at its scale in the sketch.
+    let whole = turn.is_whole();
+    if start == end && turn.sweep <= 180.0 {
         return Ok(Outcome::Skip(SkipReason::Degenerate));
     }
-    let seg = Segment::arc(c, start, end, Sense::Forward);
+    let seg = if whole {
+        Segment::circle(c, r, Sense::Forward)
+    } else {
+        Segment::arc(c, start, end, Sense::Forward)
+    };
     let seg = if normal == Normal::Down {
         mirror_segment(seg)
     } else {
         seg
     };
-    Ok(entity(
+    let mut out = entity(
         Geometry::Segment(seg),
         f.real_or(30, 0.0)?,
         f.thickness()?,
         normal,
         true,
-    ))
+    );
+    if let Outcome::Entity { open_turn, .. } = &mut out {
+        *open_turn = (!whole && turn.sweep > 180.0).then_some(OpenTurn {
+            radius: r,
+            left_out: turn.left_out,
+            towards_start: Vec2::new(normal.sign() * c0, s0),
+        });
+    }
+    Ok(out)
 }
 
 /// The vertices of a `LWPOLYLINE`: `10` starts one, `20` is its y, `42` its outgoing bulge.

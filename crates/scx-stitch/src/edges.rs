@@ -23,7 +23,7 @@ use scx_brep::{
     Operand, Origin, PcurveWriteError, RegionId, ShellId, UseGeom, VertexId,
 };
 use scx_curve::{Curve, CurveError};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{BoundSite, DecisionSite, Mark, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -109,8 +109,9 @@ pub(crate) enum Test {
     /// Within the allowance, the gap at most this.
     Within(f64),
     Beyond,
-    /// Straddling the allowance where the search ended: (lower, upper).
-    Open(f64, f64),
+    /// Straddling the allowance where the search ended: (lower, upper), and the budget share
+    /// that ran out, where that ended it.
+    Open(f64, f64, Option<Exhausted>),
 }
 
 /// The test a gap search gives against `allowance`.
@@ -124,16 +125,22 @@ pub(crate) fn test(
         Ok(b) => Ok(match b.exceeds(allowance) {
             Some(false) => Test::Within(b.upper()),
             Some(true) => Test::Beyond,
-            None => Test::Open(b.lower(), b.upper()),
+            None => Test::Open(b.lower(), b.upper(), None),
         }),
         Err(GapError::Undecided {
             why: Short::Stopped,
             ..
         }) => Err(StitchError::Cancelled),
-        Err(GapError::Undecided { reached, .. }) => Ok(match reached.exceeds(allowance) {
+        Err(GapError::Undecided { reached, why, .. }) => Ok(match reached.exceeds(allowance) {
             Some(true) => Test::Beyond,
             Some(false) => Test::Within(reached.upper()),
-            None => Test::Open(reached.lower(), reached.upper()),
+            None => {
+                let spent = match why {
+                    Short::Exhausted(e) => Some(e),
+                    _ => None,
+                };
+                Test::Open(reached.lower(), reached.upper(), spent)
+            }
         }),
         Err(_) => Err(StitchError::Defect(StitchDefect::Query { operand, at })),
     }
@@ -146,9 +153,9 @@ pub(crate) fn larger(x: Test, y: Test) -> Test {
     match (x, y) {
         (_, Test::Beyond) | (Test::Beyond, _) => Test::Beyond,
         (Test::Within(a), Test::Within(b)) => Test::Within(a.max(b)),
-        (Test::Open(a, b), Test::Open(c, d)) => Test::Open(a.max(c), b.max(d)),
-        (Test::Open(a, b), Test::Within(c)) | (Test::Within(c), Test::Open(a, b)) => {
-            Test::Open(a, b.max(c))
+        (Test::Open(a, b, s), Test::Open(c, d, t)) => Test::Open(a.max(c), b.max(d), s.or(t)),
+        (Test::Open(a, b, s), Test::Within(c)) | (Test::Within(c), Test::Open(a, b, s)) => {
+            Test::Open(a, b.max(c), s)
         }
     }
 }
@@ -691,12 +698,13 @@ impl Build<'_> {
                 })?;
                 match test(r, allowance, e.operand(), Entity::Edge(e.id))? {
                     Test::Beyond => {}
-                    Test::Open(lower, upper) => left.push(Left::Undecided {
+                    Test::Open(lower, upper, spent) => left.push(Left::Undecided {
                         edge: e.at,
                         with: Entity::Vertex(*v),
                         lower: mm(lower),
                         upper: mm(upper),
                         allowance: mm(allowance),
+                        spent,
                     }),
                     Test::Within(gap) => {
                         if e.fins == 0 {
@@ -1088,7 +1096,7 @@ impl Build<'_> {
                     heap.push(Reverse((order_key(gap), i, j, order_key(allowance))));
                 }
                 Test::Beyond | Test::Within(_) => {}
-                Test::Open(lower, upper) => {
+                Test::Open(lower, upper, spent) => {
                     let (Some(pi), Some(pj)) = (pieces.get(i), pieces.get(j)) else {
                         continue;
                     };
@@ -1098,6 +1106,7 @@ impl Build<'_> {
                         lower: mm(lower),
                         upper: mm(upper),
                         allowance: mm(allowance),
+                        spent,
                     });
                 }
             }

@@ -43,3 +43,4 @@ scx-boolean = { path = "../scx-boolean" }
 scx-make = { path = "../scx-make" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-planar = { path = "../scx-planar" }
+scx-local = { path = "../scx-local" }

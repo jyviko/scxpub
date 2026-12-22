@@ -1383,6 +1383,7 @@ fn replace_core(
         definitions: std::mem::take(&mut known.definitions),
         reaches: known.reaches.clone(),
         proposed: None,
+        grown: None,
         riding: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
@@ -2293,6 +2294,10 @@ pub(crate) struct Work<'a, 'b> {
     /// and before its spokes are checked ([`crate::emptied_rounds`], PF4915); `None` records
     /// nothing.
     pub(crate) proposed: Option<Vec<BTreeMap<VertexId, Point3>>>,
+    /// The neighbours given a reach that a deletion's closures grow, for the built body to be held
+    /// to ([`crate::delete`], PF6441); `None` where a closure's own measure over its new edges
+    /// decides (a reach that is not strict).
+    pub(crate) grown: Option<crate::delete::spread::Kept>,
     /// The vertices placed on an unchanged edge's recorded run ([`Work::vertex`]) that stand
     /// past the tolerance of a face the edge bounds, each with that edge, the face it crossed
     /// and those faces ([`Riding`]); the vertex keeps the edge's record (row PF6282).
@@ -6812,6 +6817,7 @@ mod reach_extent_tests {
             definitions: Vec::new(),
             reaches: BTreeMap::from([(f, m)]),
             proposed: None,
+            grown: None,
             riding: BTreeMap::new(),
             noded: Vec::new(),
             node_runs: Vec::new(),

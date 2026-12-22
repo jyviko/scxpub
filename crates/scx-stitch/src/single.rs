@@ -392,19 +392,36 @@ impl Slot {
 /// in common. A closed sheet inside another shares none with it. `None` for a face `body` does
 /// not hold.
 fn joined_shells(body: &Brep, faces: &[FaceId]) -> Option<BTreeMap<ShellId, ShellId>> {
+    // Each shell to one of its set, itself or a lesser one, the least of a set to itself.
     let mut least: BTreeMap<ShellId, ShellId> = BTreeMap::new();
     for &f in faces {
-        let [front, back] = body.face(f)?.record().sides;
-        let a = *least.entry(front).or_insert(front);
-        let b = *least.entry(back).or_insert(back);
-        let (keep, gone) = (a.min(b), a.max(b));
-        if keep != gone {
-            for s in least.values_mut().filter(|s| **s == gone) {
-                *s = keep;
-            }
+        let sides = body.face(f)?.record().sides;
+        for s in sides {
+            least.entry(s).or_insert(s);
         }
+        let [a, b] = sides.map(|s| least_of(&mut least, s));
+        least.insert(a.max(b), a.min(b));
+    }
+    let shells: Vec<ShellId> = least.keys().copied().collect();
+    for s in shells {
+        least_of(&mut least, s);
     }
     Some(least)
+}
+
+/// The least shell of the set `s` is in by `up` ([`joined_shells`]), each shell passed on the
+/// way put straight to the one two above it, so that a long chain is walked once.
+fn least_of(up: &mut BTreeMap<ShellId, ShellId>, mut s: ShellId) -> ShellId {
+    let start = s;
+    while let Some(&above) = up.get(&s)
+        && above != s
+    {
+        let next = up.get(&above).copied().unwrap_or(above);
+        up.insert(s, next);
+        s = next;
+    }
+    up.insert(start, s);
+    s
 }
 
 /// The sheet of `faces` of `body`: those faces, the edges and vertices they use and the

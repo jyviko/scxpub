@@ -56,7 +56,7 @@ use scx_weld::{
     HoleUnder, Joint, JointError, JointFailure, Legs, Weld, bead, beads, between_angle,
     holes_under, is_tee, joints_between, joints_found_between, meet_angle, meet_read,
 };
-use scx_weld::{JointRead, JointStretches, gap_probe, stretches};
+use scx_weld::{JointRead, JointStretches, stretches};
 
 const LEG: f64 = 6.0;
 const LENGTH: f64 = 100.0;
@@ -3740,23 +3740,4 @@ fn joints_meeting_end_to_end_are_one_stretch() {
         },
     ];
     assert_eq!(stretches(&three, 1e-6).count, 1);
-}
-
-/// Pin #28970 (`cad_geom::chain`'s `a_gap_is_probed_a_quarter_of_its_length_off_its_middle`):
-/// the joint ends at x = 10, the run-on starts at x = 18: the gap's middle x = 14, probed 2
-/// below (a quarter of the gap), no more than `most`; nothing where either side has no end.
-#[test]
-fn a_gap_is_probed_a_quarter_of_its_length_off_its_middle() {
-    let x = |v: f64| Point3::new(v, 0.0, 0.0);
-    let ends = [x(0.0), x(10.0)];
-    let past = [x(18.0), x(40.0)];
-    assert_eq!(
-        gap_probe(&ends, &past, Vec3::Z, 5.0),
-        Some(Point3::new(14.0, 0.0, -2.0))
-    );
-    assert_eq!(
-        gap_probe(&ends, &past, Vec3::Z, 0.5),
-        Some(Point3::new(14.0, 0.0, -0.5))
-    );
-    assert_eq!(gap_probe(&[], &past, Vec3::Z, 5.0), None);
 }

@@ -35,6 +35,7 @@ use crate::error::{TessError, TessRefusal};
 ///   An aim, not a bound: a corner of the boundary sharper than the angle keeps it, and a
 ///   face that rounds leave short is named in [`crate::PlanStats::unshaped`]. With it,
 ///   planar faces are triangulated with inner points too. Without it nothing is shaped.
+///   [`TessSpec::with_faces`] keeps the faces on a plane, or the curved ones, out of it.
 /// - **Size field** ([`SizeField`], the pin's `size_at`). The longest side a segment or
 ///   triangle may have at a point; where it asks for less than the edge length (or the edge
 ///   length is not set), it is the longest side there, read at the middle of each edge
@@ -51,6 +52,53 @@ pub struct TessSpec {
     edge_length: Option<Length>,
     min_angle: Option<f64>,
     size_field: Option<SizeField>,
+    faces: FaceModes,
+}
+
+/// How a mesh meshes the faces that lie on a plane (the pin's `PlanarFaces`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlanarFaces {
+    /// As every face: held to the edge length and the size field, and shaped to the smallest
+    /// angle where the spec asks one.
+    #[default]
+    Shaped,
+    /// As few triangles as the boundary allows: any triangulation of a plane's boundary is
+    /// exact, so the face takes no size, no inner points and no shaping, and an edge between
+    /// two such faces is not held to the edge length (a box is 12 triangles). A curved
+    /// neighbour still sets the points of the edges it shares, so the mesh stays closed. A
+    /// flat face that is a spline is a curved one here.
+    Compact,
+}
+
+/// How a mesh meshes the faces that do not lie on a plane (the pin's `CurvedFaces`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CurvedFaces {
+    /// Held to the chord and the sizes asked, then shaped to the smallest angle where the spec
+    /// asks one.
+    #[default]
+    Shaped,
+    /// Held to the chord and the sizes asked alone: no point is added, and no edge cut, for a
+    /// triangle only because it is sharp. Far fewer triangles on a narrow or long face.
+    Chord,
+}
+
+/// How a mesh meshes each kind of face ([`TessSpec::with_faces`], the pin's `FaceModes`). A
+/// [`PlanarFaces`] alone leaves the curved faces shaped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FaceModes {
+    /// The faces on a plane.
+    pub planar: PlanarFaces,
+    /// The others.
+    pub curved: CurvedFaces,
+}
+
+impl From<PlanarFaces> for FaceModes {
+    fn from(planar: PlanarFaces) -> Self {
+        Self {
+            planar,
+            curved: CurvedFaces::Shaped,
+        }
+    }
 }
 
 /// The smallest angle a shaped mesh aims for unless asked otherwise: 25°, in radians (the
@@ -89,6 +137,7 @@ impl TessSpec {
                 edge_length: None,
                 min_angle: None,
                 size_field: None,
+                faces: FaceModes::default(),
             })
         } else {
             Err(TessError::Refused(TessRefusal::Chord { value: chord.mm() }))
@@ -174,16 +223,62 @@ impl TessSpec {
         }
     }
 
+    /// The same, with its faces on a plane and its curved faces meshed as `faces` says.
+    #[must_use]
+    pub fn with_faces(self, faces: impl Into<FaceModes>) -> Self {
+        Self {
+            faces: faces.into(),
+            ..self
+        }
+    }
+
+    /// How each kind of face is meshed.
+    #[must_use]
+    pub const fn faces(&self) -> FaceModes {
+        self.faces
+    }
+
     /// The size field, if one is set.
     #[must_use]
     pub const fn size_field(&self) -> Option<&SizeField> {
         self.size_field.as_ref()
     }
 
-    /// The smallest angle shaped to, in radians.
+    /// The smallest angle asked, in radians: what each kind of face shaped ([`FaceModes`]) is
+    /// shaped to ([`TessSpec::planar_min_angle`], [`TessSpec::curved_min_angle`]).
     #[must_use]
     pub const fn min_angle(&self) -> Option<f64> {
         self.min_angle
+    }
+
+    /// The smallest angle a face on a plane is shaped to, in radians.
+    #[must_use]
+    pub const fn planar_min_angle(&self) -> Option<f64> {
+        match self.faces.planar {
+            PlanarFaces::Shaped => self.min_angle,
+            PlanarFaces::Compact => None,
+        }
+    }
+
+    /// The smallest angle a curved face is shaped to, in radians.
+    #[must_use]
+    pub const fn curved_min_angle(&self) -> Option<f64> {
+        match self.faces.curved {
+            CurvedFaces::Shaped => self.min_angle,
+            CurvedFaces::Chord => None,
+        }
+    }
+
+    /// The angle a curved face's poles are fanned at, in radians (the pin's `ring_angle`):
+    /// the smallest angle it is shaped to; for a face to the chord alone, which asks none, a
+    /// quarter turn, so a pole's ring starts at its fewest sides and is divided only where a
+    /// side sags past the chord. `None` where the spec asks no angle: no pole is fanned.
+    #[must_use]
+    pub fn pole_angle(&self) -> Option<f64> {
+        self.min_angle.map(|asked| match self.faces.curved {
+            CurvedFaces::Shaped => asked,
+            CurvedFaces::Chord => core::f64::consts::FRAC_PI_2,
+        })
     }
 
     /// The chord bound.

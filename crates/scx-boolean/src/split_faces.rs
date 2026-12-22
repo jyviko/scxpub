@@ -193,6 +193,17 @@ pub fn split_faces(
     tools: &[Tool<'_>],
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
+    cx.own_budget(|budget, cx| split_faces_on(body, faces, tools, budget, cx))
+}
+
+/// [`split_faces`] on `budget`.
+fn split_faces_on(
+    body: &Brep,
+    faces: &[FaceId],
+    tools: &[Tool<'_>],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
     same_document(body, Operand::from_raw(0), cx)?;
     if faces.is_empty() {
         return Err(refused(SplitRefusal::NoFaces));
@@ -211,7 +222,6 @@ pub fn split_faces(
     }
     let doc = *cx.doc;
     let held = held(body, tools, cx)?;
-    let mut budget = cx.budget();
     let coin = Operands { a: body, b: body }.coincidence(None, None);
     // 1. Each tool's sections on the asked faces, their ends merged across tools.
     let mut points: Vec<Point> = Vec::new();
@@ -233,11 +243,11 @@ pub fn split_faces(
             pairs,
             &Given::NONE,
             &mut crate::contact::Sampling::new(Proofs::Prove),
-            &mut budget,
+            budget,
             cx.stop,
         )
         .map_err(at)?;
-        let ff = face_face(ops, &mut found, &mut budget, cx.stop).map_err(at)?;
+        let ff = face_face(ops, &mut found, budget, cx.stop).map_err(at)?;
         let mut mapped: BTreeMap<usize, usize> = BTreeMap::new();
         for s in ff.sections {
             let [face, tool_face] = s.faces;
@@ -337,12 +347,12 @@ pub fn split_faces(
         }
     }
     // 2. Where two tools' sections cross on a face.
-    let (cuts, owed) = crossed(body, &held, cuts, &mut points, coin, &mut budget, cx)?;
+    let (cuts, owed) = crossed(body, &held, cuts, &mut points, coin, budget, cx)?;
     if let Some(owed) = owed {
         cx.scratch.owe(owed, None);
     }
     // 3. What cuts nothing.
-    let (cuts, short) = pruned(cuts, &points, &mut budget, cx.stop)?;
+    let (cuts, short) = pruned(cuts, &points, budget, cx.stop)?;
     if cuts.is_empty() {
         if let Some((tool, face)) = short {
             return Err(refused(SplitRefusal::ToolStopsShort { tool, face }));
@@ -397,7 +407,7 @@ pub fn split_faces(
         doc,
         cx.settings.proofs,
         Dangling::Dropped,
-        &mut budget,
+        budget,
         cx.stop,
     )?;
     // 5. Lineage: each cut's edge, and each new vertex it ends at, from its tools' faces.
@@ -422,7 +432,7 @@ pub fn split_faces(
     if !any_split && let Some((tool, face)) = short {
         return Err(refused(SplitRefusal::ToolStopsShort { tool, face }));
     }
-    finish_target(m, cx, &budget)
+    finish_target(m, cx, budget)
 }
 
 fn operand(tool: usize) -> Operand {

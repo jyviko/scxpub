@@ -12,7 +12,7 @@
 //! | `Seg2::Arc` past a whole turn by more than the resolution at its end | refused, [`Degenerate::PastTurn`] |
 //! | `Seg2::Arc`, otherwise | [`Segment::arc`] between its end points |
 //! | `Seg2::Cubic` | [`Segment::cubic`] |
-//! | `Seg2::Conic` | [`Segment::conic`]: an ellipse arc, the parabola's cubic or the rational form ([`Segment::Conic`]: a hyperbola's arc, or an ellipse's whose axes are not certified) |
+//! | `Seg2::Conic` | [`Segment::conic`]: a line where its control is on its chord, an ellipse arc, the parabola's cubic or the rational form ([`Segment::Conic`]: a hyperbola's arc, or an ellipse's whose axes are not certified) |
 //! | `Seg2::Bezier` of degree 1, 2, 3 | the line, the parabola's cubic, the cubic: one form per curve |
 //! | `Seg2::Bezier` of degree 4 to 9 | [`Segment::Bezier`] |
 //!

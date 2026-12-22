@@ -38,6 +38,7 @@ pub mod run;
 pub mod script;
 pub mod split;
 pub mod sweep;
+pub mod swept;
 pub mod taper;
 
 pub use case::{Case, Point, Value};

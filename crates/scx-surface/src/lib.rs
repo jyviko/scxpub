@@ -172,7 +172,8 @@ mod trough;
 mod volume_map;
 
 pub use about_axis::{
-    AxisSpread, Turn, points_round_axis, spread_about_axis, turn_of, turns_about,
+    AxisSpread, AxisWedge, Turn, axis_sense, points_round_axis, spread_about_axis, turn_of,
+    turns_about, wall_point, wedge_about_axis,
 };
 pub use any_curve::{AnyCurve, CurveOnSurface};
 pub use approximate::{
@@ -238,9 +239,10 @@ pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
     Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, flat_projection,
-    is_projection, near_form, pcurve_of, pcurve_of_projection, pcurve_standing, pcurve_through,
-    phased_helix, phased_row, row_on_wall, row_path, ruling_past_apex, spline_off_plane,
-    standing_of, standing_rounding, twin_pcurve,
+    is_chart_image, is_projection, near_form, pcurve_of, pcurve_of_projection, pcurve_standing,
+    pcurve_through, phased_helix, phased_row, rounding_covers_radius, row_on_wall, row_path,
+    ruling_past_apex, samples_bound_a_turn, spline_off_plane, standing_of, standing_rounding,
+    twin_pcurve,
 };
 pub use pieces::FormPiece;
 pub use plane::Plane;

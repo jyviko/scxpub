@@ -2357,8 +2357,15 @@ impl<'a> Work<'a, '_> {
         let inv = surface
             .invert(p, None, Some(uv), self.budget, self.stop)
             .map_err(|e| HlrError::surface(id, e))?;
+        // Only a point on the surface is in the face. A bounded surface (a NURBS or procedural
+        // wall) stops at its rim, and a point past it has its foot on that end, in the domain
+        // but not at the point: the ray has left the surface. `c` is how far a ray lying in the
+        // surface may be from it: the coincidence distance of the curve and the face (their
+        // recorded accuracies and the resolution, [`Self::coincidence`]) and the gap of the net
+        // read. An analytic surface goes on along the ray, so its foot is always the point.
         Ok(match inv {
             Inversion::Outside(_) => Ray::Miss,
+            Inversion::Inside(foot) if foot.distance > c => Ray::Miss,
             Inversion::Inside(foot) => match face.contains_uv(foot.at) {
                 Some(UvSide::Inside | UvSide::Near) => Ray::Hit(range[0]),
                 Some(UvSide::Outside) => Ray::Miss,

@@ -262,9 +262,9 @@ impl Free {
     }
 
     /// The segment as a [`Segment`] from `a` to `b` (its given ends); `None` only where
-    /// [`Segment::rational`], [`Segment::conic`] or [`Segment::bezier`] refuses (a point not
-    /// finite). A held conic stays one ([`Segment::rational`]), its parent's form; one whose
-    /// part's weight came out 1 is the parabola's cubic ([`Segment::conic`] at weight 1), a
+    /// [`Segment::rational`] or [`Segment::bezier`] refuses or the parabola's points are not
+    /// finite (a point not finite). A held conic stays one ([`Segment::rational`]), its parent's form; one whose
+    /// part's weight came out 1 is the parabola's cubic ([`Segment::parabola`]), a
     /// form chosen by the weight computed, as scx-planar's own parts are.
     pub(super) fn segment(&self, a: Point2, b: Point2) -> Option<Segment> {
         match *self {
@@ -288,7 +288,8 @@ impl Free {
             }
             Self::Rational { apex, w, .. } => {
                 if w == 1.0 {
-                    Segment::conic(a, apex, b, w)
+                    let finite = [a, apex, b].iter().all(|p| p.is_finite());
+                    finite.then(|| Segment::parabola(a, apex, b))
                 } else {
                     Segment::rational(a, apex, b, w)
                 }
@@ -1027,6 +1028,25 @@ mod tests {
             (f.reversed().point(0.25) - f.point(0.75)).length() < 1e-14,
             "{w}"
         );
+    }
+
+    /// A straight part whose weight came out 1 keeps its parameter, by which it is paired: with
+    /// its control at its end it is three quarters along halfway.
+    #[test]
+    fn a_straight_part_of_weight_1_keeps_its_parameter() {
+        let (a, b) = (p(0.0, 0.0), p(4.0, 2.0));
+        let part = Free::Rational {
+            a,
+            apex: b,
+            b,
+            w: 1.0,
+        };
+        let s = part.segment(a, b).unwrap();
+        for k in 0..=8 {
+            let t = f64::from(k) / 8.0;
+            assert!((s.point_at(t) - part.point(t)).length() < 1e-14, "{t}");
+        }
+        assert!((s.point_at(0.5) - p(3.0, 1.5)).length() < 1e-14);
     }
 
     /// The pin's `a_cut_carried_to_a_conic_lands_at_its_share_of_the_length` and

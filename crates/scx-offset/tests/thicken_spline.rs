@@ -45,7 +45,7 @@ fn thick(sheet: &Brep, how: Thicken) -> Result<Brep, OffsetError> {
     thicken(sheet, how, Join::Extend, &mut cx).map(|d| d.body)
 }
 
-fn vol(b: &Brep) -> f64 {
+pub(crate) fn vol(b: &Brep) -> f64 {
     volume(
         b,
         RelAccuracy::new(1e-9).unwrap(),
@@ -223,25 +223,151 @@ fn a_trough_thickens_up_to_its_radius() {
     close("-20", vol(&made), trough_volume(0.0, 20.0), 1e-6 * 440.0);
 }
 
-/// A loop open by 2 between its ends, nowhere bent tighter than 4: its ends' inner normals
-/// lean together at 60 to 91.4 and meet at a height of 91.4 / 60 = 1.52. Thickened inwards it
-/// is built below that and refused above it, though nothing folds.
+/// A cubic loop open by 2 between its ends, nowhere bent tighter than 4, 10 long in y: its
+/// ends' inner normals lean together at 60 to 91.4 and meet at a height of 91.4 / 60 = 1.52.
+fn open_loop() -> NurbsSurface<3> {
+    let row = |x: f64, z: f64| [[x, 0.0, z], [x, 10.0, z]];
+    let rows = [
+        row(-1.0, 0.0),
+        row(-24.0, 20.0),
+        row(24.0, 20.0),
+        row(1.0, 0.0),
+    ];
+    NurbsSurface::new(
+        KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(4, 2, rows.concat()).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+fn loop_sheet(trim: Option<&Bound>) -> Brep {
+    let doc = Document::default();
+    scx_make::nurbs_sheet(open_loop(), trim, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// The loop thickened inwards is built below the height its ends meet at and refused above
+/// it, though nothing folds.
 #[test]
 fn an_open_loop_is_refused_where_its_ends_meet() {
-    let row = |x: f64, z: f64| [[x, 0.0, z], [x, 10.0, z]];
-    let sheet = sheet_of(
-        3,
-        &[
-            row(-1.0, 0.0),
-            row(-24.0, 20.0),
-            row(24.0, 20.0),
-            row(1.0, 0.0),
-        ],
-        None,
-    );
+    let sheet = loop_sheet(None);
     sound(&thick(&sheet, Thicken::In(mm(1.5))).unwrap());
     assert!(changes(&thick(&sheet, Thicken::In(mm(1.55)))));
     sound(&thick(&sheet, Thicken::Out(mm(3.0))).unwrap());
+}
+
+/// `scx_check::check_feature` of a sheet's thickening under `proofs`.
+fn checked(made: &Brep, sheet: &Brep, proofs: Proofs) -> scx_check::Findings {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::check_feature(made, sheet, &[], &mut cx).unwrap()
+}
+
+/// Row PF6570: what Sample leaves owed ([`Owed::ThickenSweep`]) the feature check asks. The
+/// loop at 1.55, whose ends pass through each other, is built and owed, and the check finds
+/// faces that cross; at 1.5 it finds none. Neither is ever reported proved: the sweep stays
+/// listed as owed.
+#[test]
+fn the_feature_check_finds_the_meeting_a_sampled_thicken_owes() {
+    let sheet = loop_sheet(None);
+    for (t, meets) in [(1.5, false), (1.55, true)] {
+        let made = thick_under(&sheet, Thicken::In(mm(t)), Proofs::Sample).unwrap();
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let found = checked(&made, &sheet, proofs);
+            let crosses = found
+                .list
+                .iter()
+                .any(|f| matches!(f, scx_check::Finding::FacesCross { .. }));
+            assert_eq!(crosses, meets, "{t} {proofs:?}: {:?}", found.list);
+            assert_eq!(found.is_clean(), !meets, "{t} {proofs:?}: {found:?}");
+        }
+        let sampled = checked(&made, &sheet, Proofs::Sample);
+        assert!(!sampled.is_proved());
+        let owes = |o: Owed| sampled.unchecked.iter().any(|(_, x)| *x == o);
+        assert!(owes(Owed::ThickenSweep), "{t}: {:?}", sampled.unchecked);
+        // every pair of the new faces was asked
+        assert!(!owes(Owed::CrossPairs), "{t}: {:?}", sampled.unchecked);
+    }
+}
+
+/// Row PF6570: the loop trimmed so that its two ends stand at different `y` (each end's
+/// quarter cut away beside the other's), thickened to 1.55. The crossing of the whole loop's
+/// ends is in the box round the face and not in the solid: Prove builds it, the sweep owed
+/// since its search reads the box, and the check of the whole body finds nothing. Its volume
+/// is `t L - t^2 theta / 2` over each strip in `y`, `L` the strip's arc and `theta` its turn.
+/// Before, the box's crossing refused it.
+#[test]
+fn a_loop_whose_crossing_is_trimmed_away_thickens() {
+    let p = |u: f64, v: f64| Point2::new(u, v);
+    let corners = [
+        p(0.0, 0.0),
+        p(0.7, 0.0),
+        p(0.7, 0.6),
+        p(1.0, 0.6),
+        p(1.0, 1.0),
+        p(0.3, 1.0),
+        p(0.3, 0.4),
+        p(0.0, 0.4),
+    ];
+    let outer = (0..8)
+        .map(|i| scx_planar::Segment::line(corners[i], corners[(i + 1) % 8]))
+        .collect();
+    let region =
+        scx_planar::Region::new(outer, Vec::new(), Document::default().resolution()).unwrap();
+    let sheet = loop_sheet(Some(&Bound::Region(region)));
+    let t = 1.55;
+    let made = thick_under(&sheet, Thicken::In(mm(t)), Proofs::Prove).unwrap();
+    let owed = scx_brep::op::deferred(&made);
+    assert!(
+        owed.iter().any(|(_, o)| *o == Owed::ThickenSweep),
+        "{owed:?}"
+    );
+    let tangent = |u: f64| {
+        let (a, b, c) = (
+            3.0 * (1.0 - u) * (1.0 - u),
+            6.0 * u * (1.0 - u),
+            3.0 * u * u,
+        );
+        Vec3::new(-23.0 * a + 48.0 * b - 23.0 * c, 0.0, 20.0 * a - 20.0 * c)
+    };
+    // Simpson's rule on 200 cells: the speed is smooth, its error far below the skins'
+    let section = |a: f64, b: f64| {
+        let h = (b - a) / 200.0;
+        let arc: f64 = (0..=200)
+            .map(|i| {
+                let w = if i == 0 || i == 200 {
+                    1.0
+                } else if i % 2 == 1 {
+                    4.0
+                } else {
+                    2.0
+                };
+                w * tangent(a + h * f64::from(i)).length()
+            })
+            .sum::<f64>()
+            * h
+            / 3.0;
+        // the tangent turns one way, by less than a whole turn
+        let angle = |u: f64| {
+            let d = tangent(u);
+            scx_num::fmath::atan2(d.z, d.x)
+        };
+        let turn = (angle(a) - angle(b)).rem_euclid(2.0 * PI);
+        (t * arc - t * t * turn / 2.0, arc)
+    };
+    let strips = [(0.0, 0.7, 4.0), (0.3, 0.7, 2.0), (0.3, 1.0, 4.0)];
+    let (truth, area) = strips.iter().fold((0.0, 0.0), |(v, s), &(a, b, y)| {
+        let (cut, arc) = section(a, b);
+        (v + y * cut, s + y * arc)
+    });
+    close("trimmed", vol(&made), truth, 2.0 * 1e-6 * area);
+    let found = checked(&made, &sheet, Proofs::Prove);
+    assert!(found.is_clean(), "{found:?}");
 }
 
 /// A twisted rational rim whose end weights differ has no wall ruled at even speed along its
@@ -851,7 +977,12 @@ fn integral(surface: &Surface, cells: [u32; 2], f: impl Fn(Point2, Vec3) -> f64)
 /// The volume between `surface` and its offset by `t` along its normal, taken towards
 /// `inside`: the integral of `t - t^2 H + t^3 K / 3` over it, `H` and `K` its mean and Gauss
 /// curvatures.
-fn layer_truth(surface: &NurbsSurface<3>, t: f64, inside: Point3, cells: [u32; 2]) -> f64 {
+pub(crate) fn layer_truth(
+    surface: &NurbsSurface<3>,
+    t: f64,
+    inside: Point3,
+    cells: [u32; 2],
+) -> f64 {
     let s = Surface::Nurbs(Arc::new(surface.clone()));
     integral(&s, cells, |uv, n| {
         let n = if n.dot(inside - s.point(uv)) > 0.0 {

@@ -9,7 +9,9 @@
 //! before the pole to the one after it, spaced evenly by its turn round the pole in space so
 //! every fan triangle keeps the angle at the pole, and the rest of the face is bounded by the
 //! ring in place of the pole. The fans are kept as they are, never refined; shaping may halve a
-//! ring side ([`crate::shape`]).
+//! ring side ([`crate::shape`]). A curved face held to the chord alone in such a mesh
+//! ([`crate::CurvedFaces::Chord`]) is capped too, from a quarter turn a side
+//! ([`crate::TessSpec::pole_angle`]).
 //!
 //! A ring through boundary points farther from the pole than its chords can keep the chord
 //! ([`ring_reach`]) is not made: the sides into the pole are asked to be cut on their edges at
@@ -463,8 +465,8 @@ pub(crate) fn cap_fan(
         .collect()
 }
 
-/// Fans the pole caps of the face gathered in `s` on `surface`, under the shaping angle `min`
-/// and the face's edges' `chord`, where each cap's every triangle `holds` (the face's own
+/// Fans the pole caps of the face gathered in `s` on `surface`, at the angle `min`
+/// ([`Points::fan`]) and the face's edges' `chord`, where each cap's every triangle `holds` (the face's own
 /// bound): its ring points added, its ring in place of the run in the face's segments, its
 /// triangles in `s`'s fans, and the inner points it covers taken out. Where a cap cannot be
 /// made yet, the cuts that would let it be are asked in `s.splits`. Whether every cap was made;

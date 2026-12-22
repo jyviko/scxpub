@@ -1670,3 +1670,97 @@ fn a_stations_lines_are_all_checked_for_two_feet_before_a_pick_is_dropped() {
     let got = super::choose_picks(&cand, x0, &read).unwrap();
     assert_eq!((got.first, got.inside), (0, vec![true, true]));
 }
+
+/// A ball of radius 1/4 on the plane `z = 0` and beside the cylinder of radius 1 lying on it
+/// along `x`: it fits on either side, its centre at `y = 1` or `y = -1`, so the station's
+/// system has two roots at every `t`.
+fn beside_a_log() -> Blend {
+    let log = Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0), UP).unwrap();
+    blend(
+        [
+            plane(Point3::ORIGIN, UP, Vec3::new(1.0, 0.0, 0.0)),
+            Surface::Cylinder(Cylinder::new(log, mm(1.0), Sense::Forward).unwrap()),
+        ],
+        Curve::Line(
+            scx_curve::Line::new(Point3::new(0.0, 1.0, 0.25), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+        ),
+        0.25,
+    )
+}
+
+/// The feet's parameters at `t` with the ball at `y = side`, the log's `u` to within 1e-2: the
+/// angle of its foot, from `+z` toward `-y`, which its chart follows that closely.
+fn beside(t: f64, side: f64) -> [f64; 4] {
+    let half = scx_num::fmath::acos(-0.6);
+    let around = if side > 0.0 {
+        core::f64::consts::TAU - half
+    } else {
+        half
+    };
+    [t, side, around, t]
+}
+
+/// The span over `[0, 1]` stored at [`beside`], the feet's parameters within `deviation` of it.
+fn stored(side: f64, deviation: [f64; 4]) -> RailSpan {
+    let third = |k: f64| beside(k / 3.0, side);
+    let ks = [0.0, 1.0, 2.0, 3.0].map(third);
+    let whole = scx_num::extent2d::Extent2d::from_corners(
+        Point2::new(-10.0, -10.0),
+        Point2::new(10.0, 10.0),
+    )
+    .unwrap();
+    RailSpan {
+        t: [0.0, 1.0],
+        controls: [
+            ks.map(|x| Point2::new(x[0], x[1])),
+            ks.map(|x| Point2::new(x[2], x[3])),
+        ],
+        cells: [whole; 2],
+        deviation,
+        bound: [1.0; 2],
+    }
+}
+
+/// PF6410: a station is the traced branch's only where one root lies in a box holding both.
+/// Each side's span gives its own side's station; a span whose feet may be on either side gives
+/// none, though Newton finds a root from its cubic all the same.
+#[test]
+fn a_station_is_given_only_on_the_branch_its_span_was_traced_on() {
+    let b = beside_a_log();
+    for side in [1.0, -1.0] {
+        for t in [0.25, 0.5, 0.8] {
+            let st = b.station_on(t, &stored(side, [2e-2; 4])).unwrap();
+            // the ball at height 1/4, 5/4 from the log's axis at height 1: feet at (y, z) of
+            // (1, 0) on the plane and (4/5, 2/5) on the log, or mirrored
+            let want = [Point3::new(t, side, 0.0), Point3::new(t, 0.8 * side, 0.4)];
+            for (got, want) in st.feet().into_iter().zip(want) {
+                assert!(got.distance(want) < 1e-12, "{side} {t}: {got:?} {want:?}");
+            }
+            let either = stored(side, [2e-2, 2.1, 2.0, 2e-2]);
+            assert!(b.station_on(t, &either).is_none(), "{side} {t}");
+            let seed = beside(t, side);
+            let seed = [Point2::new(seed[0], seed[1]), Point2::new(seed[2], seed[3])];
+            assert!(b.station_from(t, seed).is_ok(), "{side} {t}");
+        }
+        assert!(b.station_on(1.5, &stored(side, [2e-2; 4])).is_none());
+    }
+}
+
+/// PF6410 (t2 1221zzYM): controls that cancel. `[-1e9, -1e9, 1e9, 1e9]` over `[0, 1]` is
+/// `1e9 (6 s^2 - 4 s^3 - 1)`, which at `s = 1/2 + h` is `1e9 (3 h - 4 h^3)`: `3e9 h` to a
+/// rounding for `h = 2^-53`. Summed in `f64` it is 3.5e-8 off; the enclosure holds it, over a
+/// shifted range too.
+#[test]
+fn a_cubic_whose_controls_cancel_is_enclosed() {
+    let c = [-1e9, -1e9, 1e9, 1e9].map(|x| Point2::new(x, -x));
+    for [lo, hi, scale] in [[0.0, 1.0, 1.0], [2.0, 4.0, 0.5]] {
+        let t = f64::midpoint(lo, hi).next_up();
+        let h = (t - f64::midpoint(lo, hi)) * scale;
+        let want = 3e9 * h;
+        let [x, y] = super::cubic_at(c, [lo, hi], t);
+        assert!(x.lo < want && want < x.hi, "{x:?} {want}");
+        assert!(y.lo < -want && -want < y.hi, "{y:?} {want}");
+        // no wider than its operations' roundings on numbers of 1e9
+        assert!(x.hi - x.lo < 1e-5, "{x:?}");
+    }
+}

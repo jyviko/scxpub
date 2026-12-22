@@ -10,13 +10,30 @@
 //!   a line: their least and greatest distance, the widest empty turn, the most a normal leans.
 //! - [`points_round_axis`]: points evenly round a line, where to probe the material round a
 //!   hole.
+//! - [`wall_point`], [`axis_sense`], [`wedge_about_axis`]: a point beside a cylinder's wall put
+//!   onto it, which way a cylinder's own axis runs along a line, and the angles and heights of a
+//!   hull about a line (PF5074, research 107 slice S8).
+//!
+//! | SolidCraft (`cad_geom::cylinder`) | here |
+//! |---|---|
+//! | `wall_point(p, axis_point, axis, radius, start, end)` | [`wall_point`]; the heights are an [`Extent1d`] |
+//! | `frame_on_axis -> Option<bool>` (`true`: against) | [`axis_sense`] ([`Sense`]) |
+//! | `hull_round_axis -> Option<[f64; 4]>` | [`wedge_about_axis`] ([`AxisWedge`]) |
+//! | `quarter_radials(axis, radius)` added to a centre | [`points_round_axis`] of 4 (from the axis's own first direction) |
+//! | `station(p, o, axis)` | [`Point3::distance_along`] |
+//! | `towards_axis(p, o, axis)` | `(o - p).project_to_plane(axis)` ([`Vec3::project_to_plane`]) |
+//! | `inward_normal(p, o, axis, n)` | `(p - o).project_to_plane(axis).dot(n) < 0` |
+//! | `generator(o, axis, r, way)` | `o + way * r`, `axis.cross(way)` |
+//! | `y_turned_back(x, y, u)` | the y of [`Frame::turned`](scx_num::frame::Frame::turned) by `-u` |
 //!
 //! The axis is a [`UnitVec3`], so the pin's "`false` or `None` for a direction of no length"
 //! does not survive.
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{atan2, sin_cos};
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
@@ -218,4 +235,106 @@ pub fn points_round_axis(
             })
             .collect(),
     )
+}
+
+/// How near a cylinder's axis (mm) a point has no way out to the wall (the pin's).
+const ON_THE_AXIS: f64 = 1e-12;
+/// How near a cylinder's axis runs along a line: one less the cosine between them, about 4.5e-5
+/// radians (the pin's).
+const ALONG: f64 = 1e-9;
+
+/// The point on the wall of the cylinder of `radius` about the line through `origin` along
+/// `axis`, between `heights` along the axis from `origin`, square across from `p`. It is kept off
+/// the rims: where `p` lies within 1% of the wall's length (at most 1e-3) of a rim or beyond it, the
+/// point is a tenth of the wall's length (of at most 1) in from that rim. `None` when `p` is on the
+/// axis or not finite, or the wall has no length.
+#[must_use]
+pub fn wall_point(
+    p: Point3,
+    origin: Point3,
+    axis: UnitVec3,
+    radius: f64,
+    heights: Extent1d,
+) -> Option<Point3> {
+    let (start, end) = (heights.min(), heights.max());
+    let v = p - origin;
+    let along = v.dot(*axis);
+    let radial = v - *axis * along;
+    let off = radial.dot(radial).sqrt();
+    if off <= ON_THE_AXIS || end <= start {
+        return None;
+    }
+    let margin = ((end - start) * 0.01).min(1e-3);
+    let inset = (end - start).min(1.0) * 0.1;
+    let along = if along > start + margin && along < end - margin {
+        along
+    } else {
+        along.clamp(start + inset, end - inset)
+    };
+    let on = origin + *axis * along + radial * (radius / off);
+    on.is_finite().then_some(on)
+}
+
+/// Which way the z axis of `frame` (a cylinder's own axis) runs along the line through `point`
+/// along `axis`, where it lies on that line. `None` when it is turned off the line's way (by more
+/// than about 4.5e-5 radians) or the frame's origin lies farther than `off` from the line.
+///
+/// [`turns_about`] asks the same of a surface over a stated reach, and does not say which way.
+#[must_use]
+pub fn axis_sense(frame: &Frame, point: Point3, axis: UnitVec3, off: f64) -> Option<Sense> {
+    let along = frame.z().dot(*axis);
+    let across = (frame.origin() - point).project_to_plane(*axis);
+    let on = along.abs() >= 1.0 - ALONG && across.length_squared() <= off * off;
+    on.then_some(if along < 0.0 {
+        Sense::Reversed
+    } else {
+        Sense::Forward
+    })
+}
+
+/// The angles and heights about an axis that hold a hull ([`wedge_about_axis`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisWedge {
+    /// The angles (radians), less than half a turn from least to greatest.
+    pub angles: Extent1d,
+    /// The heights along the axis from its origin.
+    pub heights: Extent1d,
+}
+
+/// The wedge round every curve in the convex hull of `points` (a Bézier curve's control points
+/// with positive weights, a polyline's points), about the line through `origin`: angles from
+/// `radial` towards `tangent`, on the turn about the angle `near`, and heights along `axis`. The
+/// three directions are square to one another, of either hand.
+///
+/// The hull lies between the points' least and greatest angles once those are less than half a
+/// turn apart (a wedge that narrow is convex), and between their heights. `None` when they are
+/// half a turn apart or more on that turn (also for a narrow hull opposite `near`, which the
+/// turn's ends would split), a point is on the axis (it has no angle), or a number is not finite.
+///
+/// [`Cylinder::box_holding`](crate::Cylinder::box_holding) boxes a net in a cylinder's own uv,
+/// on whichever turn the net lies.
+#[must_use]
+pub fn wedge_about_axis(
+    points: &[Point3],
+    origin: Point3,
+    [radial, tangent, axis]: [UnitVec3; 3],
+    near: f64,
+) -> Option<AxisWedge> {
+    let polar = points
+        .iter()
+        .map(|&p| {
+            let v = p - origin;
+            let height = v.dot(*axis);
+            let off = v - *axis * height;
+            let len = off.dot(off).sqrt();
+            if !(len > 0.0 && len.is_finite() && height.is_finite()) {
+                return None;
+            }
+            let angle = atan2(off.dot(*tangent), off.dot(*radial)) - near;
+            Some((near + (angle - TAU * (angle / TAU).round()), height))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let angles = Extent1d::hull(polar.iter().map(|&(angle, _)| angle))?;
+    let heights = Extent1d::hull(polar.iter().map(|&(_, height)| height))?;
+    (angles.max() - angles.min() < PI).then_some(AxisWedge { angles, heights })
 }

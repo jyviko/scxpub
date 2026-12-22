@@ -123,6 +123,17 @@ pub(crate) fn stitched(
     gap: Option<f64>,
     cx: &mut Cx<'_>,
 ) -> Result<(Stitched, EdgeNames), StitchError> {
+    cx.own_budget(|budget, cx| stitched_on(sheets, want, gap, budget, cx))
+}
+
+/// [`stitched`] on `budget`.
+fn stitched_on(
+    sheets: &[&Brep],
+    want: Want,
+    gap: Option<f64>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(Stitched, EdgeNames), StitchError> {
     let res = cx.doc.resolution();
     let n = same_document(sheets, cx)?;
     // Whether every sheet is a sheet: only then can the result be oriented. A sheet that came
@@ -151,7 +162,6 @@ pub(crate) fn stitched(
             sheets_only &= !solid;
         }
     }
-    let mut budget = cx.budget();
     // The notes this stitch makes (the sampled side of a closed sheet, PF3500) go on its result.
     let mark = cx.scratch.owed_mark();
     let zone = res.zone().mm();
@@ -162,7 +172,7 @@ pub(crate) fn stitched(
     let mut first_changes = None;
     for (i, s) in (0..n).zip(sheets) {
         let operand = Operand::from_raw(i);
-        let found = slivers(s, operand, zone, &mut budget, cx.stop)?;
+        let found = slivers(s, operand, zone, budget, cx.stop)?;
         if found.is_empty() {
             cleaned.push(None);
             continue;
@@ -226,7 +236,7 @@ pub(crate) fn stitched(
         (items, start)
     };
     let (mut items, mut start) = gather(sheets);
-    let mut found = pairs(&items, &mut budget, cx.stop)?;
+    let mut found = pairs(&items, budget, cx.stop)?;
     // Each sheet with a pair of its own is sewn by its own pass first (the 12-06 PF1467
     // ruling): sheet 0's pass is composed into the result's changes like its slivers. The
     // pairs are found once; only a sheet's own pass makes them be found again.
@@ -249,7 +259,7 @@ pub(crate) fn stitched(
             zone,
             *cx.doc,
             cx.settings.proofs,
-            &mut budget,
+            budget,
             cx.stop,
         )?;
         if i == 0
@@ -275,7 +285,7 @@ pub(crate) fn stitched(
         .ok_or(StitchError::Defect(StitchDefect::Draft))?;
     if !own_sheets.is_empty() {
         (items, start) = gather(sheets);
-        found = pairs(&items, &mut budget, cx.stop)?;
+        found = pairs(&items, budget, cx.stop)?;
     }
     let groups = identify_pairs(&items, &found, cx.stop)?;
     let ix = Index {
@@ -299,16 +309,9 @@ pub(crate) fn stitched(
         marks: Vec::new(),
     };
     b.vertices()?;
-    let (mut warnings, mut raised, identified) = b.accuracy(zone, &mut budget, cx.stop)?;
-    b.copy(&mut budget, cx.stop)?;
-    let edges = b.edges(
-        zone,
-        *cx.doc,
-        &mut budget,
-        cx.stop,
-        &mut warnings,
-        &mut raised,
-    )?;
+    let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, cx.stop)?;
+    b.copy(budget, cx.stop)?;
+    let edges = b.edges(zone, *cx.doc, budget, cx.stop, &mut warnings, &mut raised)?;
     let mut identified = identified;
     let mut joined = edges.joined;
     let mut left = edges.left;
@@ -354,7 +357,7 @@ pub(crate) fn stitched(
         _ => false,
     };
     let (mut body, changes) = if orient {
-        b.solid(&edges.left, cx, &mut budget)?
+        b.solid(&edges.left, cx, budget)?
     } else {
         b.face_one_way(*cx.doc)?;
         std::mem::replace(&mut b.draft, Draft::new())

@@ -65,7 +65,7 @@ use crate::curved::Rules;
 use crate::error::{CurveSampleError, GuideFault, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{self, Cells, Grid, Grids, Step};
 use crate::ids::{edge_index, face_index};
-use crate::spec::{Ask, SpecAsk as _, TessSpec};
+use crate::spec::{Ask, PlanarFaces, SpecAsk as _, TessSpec};
 
 /// The most segments one edge may have: what a mesh's `u32` indices leave room for, with
 /// the rest of the body beside it.
@@ -482,6 +482,12 @@ pub(crate) fn sample_edge_for(
         }
     }
     let [start, end] = edge.ends();
+    // An edge between compact faces on a plane takes no size (the pin's `flat_kept`).
+    let whole = spec.faces().planar == PlanarFaces::Compact
+        && edge.uses().next().is_some()
+        && edge
+            .uses()
+            .all(|u| matches!(u.face().surface(), Surface::Plane(_)));
     breaks.sort_unstable_by(f64::total_cmp);
     breaks.dedup();
     let need = Need {
@@ -490,7 +496,7 @@ pub(crate) fn sample_edge_for(
         chord: spec.chord().mm(),
         angle: spec.angle(),
         floor: spec.angle_floor().map_or(0.0, Length::mm),
-        edge_length: spec.edge_length().map(Length::mm),
+        edge_length: spec.edge_length().filter(|_| !whole).map(Length::mm),
         slope: 0.0,
         face_len,
         bend_len,

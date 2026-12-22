@@ -1,0 +1,440 @@
+file	function	kind	pin file
+crates/kernel/services/src/form_fit.rs	star_tangents	name-only	
+crates/kernel/services/src/mesh_levels.rs	Level::smoothed	name-only	
+crates/kernel/services/src/mesh_levels.rs	cross	name-only	
+crates/kernel/services/src/mesh_levels.rs	dot	name-only	
+crates/kernel/src/arc_fit.rs	Track::bound	cad-geom	solidcore/crates/cad-geom/src/arc_fit.rs
+crates/kernel/src/arc_fit.rs	Track::cell	cad-geom	solidcore/crates/cad-geom/src/arc_fit.rs
+crates/kernel/src/arc_fit.rs	Track::of	cad-geom	solidcore/crates/cad-geom/src/arc_fit.rs
+crates/kernel/src/arc_fit.rs	arc_leaving	cad-geom	solidcore/crates/cad-geom/src/arc_fit.rs
+crates/kernel/src/arc_fit.rs	arriving	cad-geom	solidcore/crates/cad-geom/src/arc_fit.rs
+crates/kernel/src/arc_fit.rs	biarc	cad-geom	solidcore/crates/cad-geom/src/arc_fit.rs
+crates/kernel/src/arc_fit.rs	crossing	cad-geom	solidcore/crates/cad-geom/src/arc_fit.rs
+crates/kernel/src/arc_fit.rs	follows	cad-geom	solidcore/crates/cad-geom/src/arc_fit.rs
+crates/kernel/src/arc_fit.rs	leaving	cad-geom	solidcore/crates/cad-geom/src/arc_fit.rs
+crates/kernel/src/arc_plane.rs	arc_sense_in_plane	cad-geom	solidcore/crates/cad-geom/src/arc_plane.rs
+crates/kernel/src/bead.rs	joint_points	solidcore	solidcore/crates/solidcore-ops/src/bead.rs
+crates/kernel/src/blend.rs	Faces::direction_into_face	pin-adapter	crates/kernel-solidcore/src/blend.rs
+crates/kernel/src/blend.rs	Faces::normal_at	pin-adapter	crates/kernel-solidcore/src/blend.rs
+crates/kernel/src/blend.rs	chain_of	pin-adapter	crates/kernel-solidcore/src/blend.rs
+crates/kernel/src/blend.rs	closes_at	pin-adapter	crates/kernel-solidcore/src/blend.rs
+crates/kernel/src/blend.rs	curve_tangent	pin-adapter	crates/kernel-solidcore/src/blend.rs
+crates/kernel/src/blend.rs	first_face_normal	pin-adapter	crates/kernel-solidcore/src/blend.rs
+crates/kernel/src/blend.rs	leaving	pin-adapter	crates/kernel-solidcore/src/blend.rs
+crates/kernel/src/blend.rs	setback_minimum	port-only	
+crates/kernel/src/blend/keep_edge.rs	classify_end	port-only	
+crates/kernel/src/blend/keep_edge.rs	unit	name-only	
+crates/kernel/src/blend/keep_edge.rs	with_wall	port-only	
+crates/kernel/src/blend_variable.rs	EdgeSetup::end_room	pin-adapter	crates/kernel-solidcore/src/blend_variable.rs
+crates/kernel/src/blend_variable.rs	EdgeSetup::new	pin-adapter	crates/kernel-solidcore/src/blend_variable.rs
+crates/kernel/src/blend_variable.rs	edge_frame	pin-adapter	crates/kernel-solidcore/src/blend_variable.rs
+crates/kernel/src/blend_variable.rs	extension_fits	pin-adapter	crates/kernel-solidcore/src/blend_variable.rs
+crates/kernel/src/body.rs	Body::bare	pin-adapter	crates/kernel-solidcore/src/body.rs
+crates/kernel/src/body.rs	Body::classify_point	pin-adapter	crates/kernel-solidcore/src/body.rs
+crates/kernel/src/body.rs	Body::crossed_faces	pin-adapter	crates/kernel-solidcore/src/body.rs
+crates/kernel/src/body.rs	Body::face_line_hit	pin-adapter	crates/kernel-solidcore/src/body.rs
+crates/kernel/src/body.rs	Body::face_picks	name-only	
+crates/kernel/src/body.rs	Body::faces	pin-adapter	crates/kernel-solidcore/src/body.rs
+crates/kernel/src/body.rs	Body::fire_one	port-only	
+crates/kernel/src/body.rs	Body::material_sides_at	pin-adapter	crates/kernel-solidcore/src/body.rs
+crates/kernel/src/body.rs	Body::point_inside_face	pin-adapter	crates/kernel-solidcore/src/body.rs
+crates/kernel/src/body.rs	Body::ray_bounds_entry	pin-adapter	crates/kernel-solidcore/src/body.rs
+crates/kernel/src/body.rs	Body::ray_meeting	pin-adapter	crates/kernel-solidcore/src/body.rs
+crates/kernel/src/body.rs	Body::refined_face_pick	port-only	
+crates/kernel/src/body.rs	Body::retained_bytes	pin-adapter	crates/kernel-solidcore/src/body.rs
+crates/kernel/src/body.rs	Body::transformed_sources	pin-adapter	crates/kernel-solidcore/src/body.rs
+crates/kernel/src/body.rs	Body::transformed_split_lines	pin-adapter	crates/kernel-solidcore/src/body.rs
+crates/kernel/src/body.rs	placed_mesh	pin-adapter	crates/kernel-solidcore/src/body.rs
+crates/kernel/src/boundary.rs	check_input	pin-adapter	crates/kernel-solidcore/src/boundary.rs
+crates/kernel/src/bridge.rs	ChainLine::nearest_with_distance	pin-adapter	crates/kernel-solidcore/src/bridge.rs
+crates/kernel/src/bridge.rs	Support::station	pin-adapter	crates/kernel-solidcore/src/bridge.rs
+crates/kernel/src/bridge.rs	blend_between	pin-adapter	crates/kernel-solidcore/src/bridge.rs
+crates/kernel/src/bridge.rs	bridge	pin-adapter	crates/kernel-solidcore/src/bridge.rs
+crates/kernel/src/bridge.rs	frames_across	pin-adapter	crates/kernel-solidcore/src/bridge.rs
+crates/kernel/src/bridge.rs	frames_on	pin-adapter	crates/kernel-solidcore/src/bridge.rs
+crates/kernel/src/bridge.rs	pair_with	pin-adapter	crates/kernel-solidcore/src/bridge.rs
+crates/kernel/src/bridge.rs	shape	pin-adapter	crates/kernel-solidcore/src/bridge.rs
+crates/kernel/src/bridge.rs	support_faces	pin-adapter	crates/kernel-solidcore/src/bridge.rs
+crates/kernel/src/bridge.rs	third_derivative	pin-adapter	crates/kernel-solidcore/src/bridge.rs
+crates/kernel/src/buffer.rs	segment	cad-geom	solidcore/crates/cad-geom/src/buffer.rs
+crates/kernel/src/build.rs	Level::extremes	name-only	
+crates/kernel/src/build.rs	Level::of	name-only	
+crates/kernel/src/build.rs	PathSeg::along	name-only	
+crates/kernel/src/build.rs	PathSeg::end	name-only	
+crates/kernel/src/build.rs	PathSeg::flat	name-only	
+crates/kernel/src/build.rs	PathSeg::points_after_start	name-only	
+crates/kernel/src/build.rs	PathSeg::tangents	name-only	
+crates/kernel/src/build.rs	arc_corners	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/build.rs	canonical_revolve_axis	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/build.rs	continues_straight	name-only	
+crates/kernel/src/build.rs	frame_ok	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/build.rs	half_planes_about	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/build.rs	level_on_plane	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/build.rs	loft_reversed	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/build.rs	meet	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/build.rs	meeting	name-only	
+crates/kernel/src/build.rs	mitre	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/build.rs	offset_curve	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/build.rs	offset_polygon	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/build.rs	offset_segments	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/build.rs	pair_holes	port-only	
+crates/kernel/src/build.rs	plane_raised	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/build.rs	revolved	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/build.rs	rotate_about	name-only	
+crates/kernel/src/build.rs	true_offset	pin-adapter	crates/kernel-solidcore/src/build.rs
+crates/kernel/src/cage_profile.rs	Sampled::along	cad-geom	solidcore/crates/cad-geom/src/cage_profile.rs
+crates/kernel/src/cage_profile.rs	Sampled::is_short	cad-geom	solidcore/crates/cad-geom/src/cage_profile.rs
+crates/kernel/src/cage_profile.rs	divided	cad-geom	solidcore/crates/cad-geom/src/cage_profile.rs
+crates/kernel/src/cage_profile.rs	flat	cad-geom	solidcore/crates/cad-geom/src/cage_profile.rs
+crates/kernel/src/cage_profile.rs	halved	cad-geom	solidcore/crates/cad-geom/src/cage_profile.rs
+crates/kernel/src/cage_profile.rs	meets_itself	cad-geom	solidcore/crates/cad-geom/src/cage_profile.rs
+crates/kernel/src/cage_profile.rs	segment_distance	name-only	
+crates/kernel/src/cage_profile.rs	shares	cad-geom	solidcore/crates/cad-geom/src/cage_profile.rs
+crates/kernel/src/cage_profile.rs	split_middle	port-only	
+crates/kernel/src/cage_profile.rs	turn	cad-geom	solidcore/crates/cad-geom/src/cage_profile.rs
+crates/kernel/src/cage_profile/cap.rs	convex	cad-geom	solidcore/crates/cad-geom/src/cage_profile/cap.rs
+crates/kernel/src/cage_profile/cap.rs	turn	cad-geom	solidcore/crates/cad-geom/src/cage_profile/cap.rs
+crates/kernel/src/cylinder_clear.rs	Body::face_clear	pin-adapter	crates/kernel-solidcore/src/cylinder_clear.rs
+crates/kernel/src/cylinder_clear.rs	Body::faces_clear_above_plane_in_box	pin-adapter	crates/kernel-solidcore/src/cylinder_clear.rs
+crates/kernel/src/cylinder_clear.rs	Body::faces_clear_of_cylinder	pin-adapter	crates/kernel-solidcore/src/cylinder_clear.rs
+crates/kernel/src/cylinder_clear.rs	aabb_clear_of_run_on	pin-adapter	crates/kernel-solidcore/src/cylinder_clear.rs
+crates/kernel/src/cylinder_clear.rs	along	pin-adapter	crates/kernel-solidcore/src/cylinder_clear.rs
+crates/kernel/src/cylinder_clear.rs	cross	pin-adapter	crates/kernel-solidcore/src/cylinder_clear.rs
+crates/kernel/src/cylinder_clear.rs	dot	pin-adapter	crates/kernel-solidcore/src/cylinder_clear.rs
+crates/kernel/src/cylinder_clear.rs	edge_beyond	pin-adapter	crates/kernel-solidcore/src/cylinder_clear.rs
+crates/kernel/src/cylinder_clear.rs	face_clear_of_run_on	pin-adapter	crates/kernel-solidcore/src/cylinder_clear.rs
+crates/kernel/src/cylinder_clear.rs	len	pin-adapter	crates/kernel-solidcore/src/cylinder_clear.rs
+crates/kernel/src/cylinder_clear.rs	plane_clear_of_run_on	pin-adapter	crates/kernel-solidcore/src/cylinder_clear.rs
+crates/kernel/src/cylinder_clear.rs	sub	pin-adapter	crates/kernel-solidcore/src/cylinder_clear.rs
+crates/kernel/src/datum.rs	analytic	pin-adapter	crates/kernel-solidcore/src/backend/datum.rs
+crates/kernel/src/dimension_snap.rs	line_moved_by	cad-geom	solidcore/crates/cad-geom/src/dimension_snap.rs
+crates/kernel/src/dimension_snap.rs	outline_reach	cad-geom	solidcore/crates/cad-geom/src/dimension_snap.rs
+crates/kernel/src/dimension_snap.rs	side	cad-geom	solidcore/crates/cad-geom/src/dimension_snap.rs
+crates/kernel/src/dimension_snap.rs	snapped	cad-geom	solidcore/crates/cad-geom/src/dimension_snap.rs
+crates/kernel/src/dimension_snap.rs	snaps_working	cad-geom	solidcore/crates/cad-geom/src/dimension_snap.rs
+crates/kernel/src/distance.rs	clip_segment_to_box	pin-adapter	crates/kernel-solidcore/src/distance.rs
+crates/kernel/src/distance.rs	interior_candidates	pin-adapter	crates/kernel-solidcore/src/distance.rs
+crates/kernel/src/distance.rs	polished	port-only	
+crates/kernel/src/distance.rs	segment_closest	pin-adapter	crates/kernel-solidcore/src/distance.rs
+crates/kernel/src/draft_corners.rs	carrier	pin-adapter	crates/kernel-solidcore/src/draft_corners.rs
+crates/kernel/src/draft_corners.rs	continued	pin-adapter	crates/kernel-solidcore/src/draft_corners.rs
+crates/kernel/src/draft_corners.rs	draft_corners	pin-adapter	crates/kernel-solidcore/src/draft_corners.rs
+crates/kernel/src/draft_corners.rs	right	pin-adapter	crates/kernel-solidcore/src/draft_corners.rs
+crates/kernel/src/draft_corners.rs	run	pin-adapter	crates/kernel-solidcore/src/draft_corners.rs
+crates/kernel/src/draft_corners.rs	tangent	pin-adapter	crates/kernel-solidcore/src/draft_corners.rs
+crates/kernel/src/eval_geometry.rs	face_parameter_span	pin-adapter	crates/kernel-solidcore/src/eval_geometry.rs
+crates/kernel/src/eval_geometry.rs	outward	name-only	
+crates/kernel/src/face_boundary.rs	Body::planar_boundary_openings	name-only	
+crates/kernel/src/fair.rs	Interior::limit	pin-adapter	crates/kernel-solidcore/src/fair.rs
+crates/kernel/src/fair.rs	Net::energy_gradient	pin-adapter	crates/kernel-solidcore/src/fair.rs
+crates/kernel/src/fair.rs	Net::fair	pin-adapter	crates/kernel-solidcore/src/fair.rs
+crates/kernel/src/fair.rs	Net::system	pin-adapter	crates/kernel-solidcore/src/fair.rs
+crates/kernel/src/fair.rs	dist	pin-adapter	crates/kernel-solidcore/src/fair.rs
+crates/kernel/src/fuzz.rs	Shape::random	name-only	
+crates/kernel/src/helix.rs	apex_above	pin-adapter	crates/kernel-solidcore/src/helix.rs
+crates/kernel/src/helix.rs	check_turns_clear	pin-adapter	crates/kernel-solidcore/src/helix.rs
+crates/kernel/src/helix.rs	helix_profile	pin-adapter	crates/kernel-solidcore/src/helix.rs
+crates/kernel/src/helix.rs	rot	pin-adapter	crates/kernel-solidcore/src/helix.rs
+crates/kernel/src/helix.rs	screw_speed_range	name-only	
+crates/kernel/src/helix.rs	sweep_helix_mesh	pin-adapter	crates/kernel-solidcore/src/helix.rs
+crates/kernel/src/iges_in.rs	Tr::arc	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	Tr::closed	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	Tr::curve_parts	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	Tr::dir_entity	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	Tr::revolved_arc	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	Tr::surface_new	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	Xf::curve_normal	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	Xf::det	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	Xf::dir	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	Xf::point	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	add	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	dot	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	norm	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	perp	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/iges_in.rs	sub	pin-adapter	crates/kernel-solidcore/src/iges_in.rs
+crates/kernel/src/in_line.rs	along_line	cad-geom	solidcore/crates/cad-geom/src/in_line.rs
+crates/kernel/src/joint_chain.rs	chain	name-only	
+crates/kernel/src/joint_chain.rs	chain_place	name-only	
+crates/kernel/src/joint_chain.rs	distance	name-only	
+crates/kernel/src/joint_chain.rs	lerp	name-only	
+crates/kernel/src/junction.rs	flange_reach	cad-geom	solidcore/crates/cad-geom/src/junction.rs
+crates/kernel/src/junction.rs	junction_axis	cad-geom	solidcore/crates/cad-geom/src/junction.rs
+crates/kernel/src/junction.rs	junction_line	cad-geom	solidcore/crates/cad-geom/src/junction.rs
+crates/kernel/src/junction.rs	room_behind	cad-geom	solidcore/crates/cad-geom/src/junction.rs
+crates/kernel/src/junction.rs	slit_strip	cad-geom	solidcore/crates/cad-geom/src/junction.rs
+crates/kernel/src/loft_blend.rs	Blend::new	name-only	
+crates/kernel/src/loft_blend.rs	Blend::shape	name-only	
+crates/kernel/src/loft_blend.rs	section_frames	pin-adapter	crates/kernel-solidcore/src/loft_blend.rs
+crates/kernel/src/loft_blend.rs	section_positions	pin-adapter	crates/kernel-solidcore/src/loft_blend.rs
+crates/kernel/src/loft_blend.rs	third_derivative	name-only	
+crates/kernel/src/loft_centerline.rs	piece	pin-adapter	crates/kernel-solidcore/src/loft_centerline.rs
+crates/kernel/src/loft_rails.rs	arc_nurbs	solidcore	solidcore/crates/solidcore-sweep/src/sweep/loft_rails.rs
+crates/kernel/src/loft_rails.rs	path_seg_nurbs	pin-adapter	crates/kernel-solidcore/src/loft_rails.rs
+crates/kernel/src/loft_shape.rs	frame_of	name-only	
+crates/kernel/src/loft_shape.rs	rail_curve	name-only	
+crates/kernel/src/loft_shape.rs	sections_size	port-only	
+crates/kernel/src/loft_shape.rs	segment_of	port-only	
+crates/kernel/src/matchsurf.rs	Patch::normal_near	pin-adapter	crates/kernel-solidcore/src/matchsurf.rs
+crates/kernel/src/matchsurf.rs	Patch::seam_shape	pin-adapter	crates/kernel-solidcore/src/matchsurf.rs
+crates/kernel/src/matchsurf.rs	angle_deg	pin-adapter	crates/kernel-solidcore/src/matchsurf.rs
+crates/kernel/src/matchsurf.rs	chain_distance	pin-adapter	crates/kernel-solidcore/src/matchsurf.rs
+crates/kernel/src/matchsurf.rs	deviation	pin-adapter	crates/kernel-solidcore/src/matchsurf.rs
+crates/kernel/src/matchsurf.rs	match_surface	pin-adapter	crates/kernel-solidcore/src/matchsurf.rs
+crates/kernel/src/matchsurf.rs	seam_continuity	pin-adapter	crates/kernel-solidcore/src/matchsurf.rs
+crates/kernel/src/matchsurf.rs	shape	pin-adapter	crates/kernel-solidcore/src/matchsurf.rs
+crates/kernel/src/matchsurf.rs	support_faces	pin-adapter	crates/kernel-solidcore/src/matchsurf.rs
+crates/kernel/src/mesh_cache.rs	convert	name-only	
+crates/kernel/src/mesh_cache.rs	mesh_of_plan	port-only	
+crates/kernel/src/mesh_cache.rs	of_held_mesh	port-only	
+crates/kernel/src/mesh_cache.rs	of_scx_mesh	port-only	
+crates/kernel/src/mesh_distance.rs	MeshDistance::measure	name-only	
+crates/kernel/src/mesh_distance.rs	MeshDistance::new	pin-adapter	crates/geom/src/mesh_distance.rs
+crates/kernel/src/mesh_distance.rs	closest_on_triangle	name-only	
+crates/kernel/src/mesh_radius.rs	face_min_radius	cad-geom	solidcore/crates/cad-geom/src/mesh_radius.rs
+crates/kernel/src/mesh_radius.rs	mesh_minimum_radii	cad-geom	solidcore/crates/cad-geom/src/mesh_radius.rs
+crates/kernel/src/meshbody.rs	Body::from_packed_flat_mesh_indexed	pin-adapter	crates/kernel-solidcore/src/meshbody.rs
+crates/kernel/src/meshbody.rs	Body::mesh_transformed	pin-adapter	crates/kernel-solidcore/src/meshbody.rs
+crates/kernel/src/meshbody.rs	Body::triangle_mesh	pin-adapter	crates/kernel-solidcore/src/meshbody.rs
+crates/kernel/src/meshbody.rs	TriMesh::edge_count	pin-adapter	crates/kernel-solidcore/src/meshbody.rs
+crates/kernel/src/meshbody.rs	TriMesh::face_count	pin-adapter	crates/kernel-solidcore/src/meshbody.rs
+crates/kernel/src/meshbody.rs	TriMesh::to_mesh	pin-adapter	crates/kernel-solidcore/src/meshbody.rs
+crates/kernel/src/meshbody.rs	TriMesh::volume6	pin-adapter	crates/kernel-solidcore/src/meshbody.rs
+crates/kernel/src/meshbody.rs	finish_mesh	pin-adapter	crates/kernel-solidcore/src/meshbody.rs
+crates/kernel/src/meshbody.rs	mesh_ray	pin-adapter	crates/kernel-solidcore/src/meshbody.rs
+crates/kernel/src/meshbody.rs	unify_winding	port-only	
+crates/kernel/src/meshbody.rs	weld_mesh	pin-adapter	crates/kernel-solidcore/src/meshbody.rs
+crates/kernel/src/midsurface_ops.rs	Frame::x	name-only	
+crates/kernel/src/midsurface_ops.rs	WallOn::holds	name-only	
+crates/kernel/src/midsurface_ops.rs	crossed	name-only	
+crates/kernel/src/midsurface_ops.rs	joint_lines	name-only	
+crates/kernel/src/midsurface_ops.rs	move_edge_onto_line	name-only	
+crates/kernel/src/midsurface_ops.rs	piece	name-only	
+crates/kernel/src/midsurface_ops.rs	planes_angle	name-only	
+crates/kernel/src/midsurface_ops.rs	read_sheet	name-only	
+crates/kernel/src/midsurface_ops.rs	sides_along	name-only	
+crates/kernel/src/midsurface_ops.rs	wall_steps	name-only	
+crates/kernel/src/native/preview.rs	native_preview_mesh	pin-adapter	crates/kernel-solidcore/src/native/preview.rs
+crates/kernel/src/offset.rs	Surf::same	name-only	
+crates/kernel/src/offset.rs	surf_from	name-only	
+crates/kernel/src/offset_backend.rs	draft_of	name-only	
+crates/kernel/src/offset_backend.rs	transform_face	pin-adapter	crates/kernel-solidcore/src/offset_backend.rs
+crates/kernel/src/ops.rs	chamfer_end	pin-adapter	crates/smlib/src/ops.rs
+crates/kernel/src/ops.rs	mirror_symmetric	pin-adapter	crates/kernel-solidcore/src/ops.rs
+crates/kernel/src/ops.rs	transform	pin-adapter	crates/kernel-solidcore/src/ops.rs
+crates/kernel/src/ops.rs	transform_matrix	pin-adapter	crates/kernel-solidcore/src/ops.rs
+crates/kernel/src/placement.rs	Rigid::direction	pin-adapter	crates/kernel-solidcore/src/placement.rs
+crates/kernel/src/placement.rs	Rigid::of_matrix	pin-adapter	crates/kernel-solidcore/src/placement.rs
+crates/kernel/src/placement.rs	Rigid::point	pin-adapter	crates/kernel-solidcore/src/placement.rs
+crates/kernel/src/placement.rs	within_coordinate_ceiling	pin-adapter	crates/kernel-solidcore/src/placement.rs
+crates/kernel/src/planar_openings.rs	inside	name-only	
+crates/kernel/src/planar_sources.rs	PlaneIndex::near	pin-adapter	crates/kernel-solidcore/src/planar_sources.rs
+crates/kernel/src/planar_sources.rs	PlaneIndex::new	pin-adapter	crates/kernel-solidcore/src/planar_sources.rs
+crates/kernel/src/planar_sources.rs	actual_planes	pin-adapter	crates/kernel-solidcore/src/planar_sources.rs
+crates/kernel/src/planar_sources.rs	same_support	pin-adapter	crates/kernel-solidcore/src/planar_sources.rs
+crates/kernel/src/plane_fit.rs	loop_area	pin-adapter	crates/kernel-solidcore/src/plane_fit.rs
+crates/kernel/src/point_path.rs	SpaceBezier::along	name-only	
+crates/kernel/src/point_path.rs	SpaceBezier::derivative	name-only	
+crates/kernel/src/point_path.rs	SpaceBezier::polyline	name-only	
+crates/kernel/src/point_path.rs	directions_parallel	name-only	
+crates/kernel/src/point_path.rs	edge_line	pin-adapter	crates/kernel-solidcore/src/point_path.rs
+crates/kernel/src/point_path.rs	polyline_fraction_at	name-only	
+crates/kernel/src/point_path.rs	polyline_point_at	name-only	
+crates/kernel/src/point_path.rs	project_onto_face	pin-adapter	crates/kernel-solidcore/src/point_path.rs
+crates/kernel/src/point_path.rs	sketch_record_curve	name-only	
+crates/kernel/src/polybool.rs	coplanar_groups	pin-adapter	crates/kernel-solidcore/src/polybool.rs
+crates/kernel/src/polybool.rs	faceted_boolean_untimed	pin-adapter	crates/kernel-solidcore/src/polybool.rs
+crates/kernel/src/polybool.rs	group_faces	pin-adapter	crates/kernel-solidcore/src/polybool.rs
+crates/kernel/src/polybool.rs	welded	pin-adapter	crates/kernel-solidcore/src/polybool.rs
+crates/kernel/src/polyhedron.rs	combinatorics	pin-adapter	crates/kernel-solidcore/src/polyhedron.rs
+crates/kernel/src/polyhedron.rs	det3	pin-adapter	crates/kernel-solidcore/src/polyhedron.rs
+crates/kernel/src/prism.rs	loose::angle	solidcore	solidcore/crates/solidcore-sweep/src/prism/recognition.rs
+crates/kernel/src/prism.rs	parallel_faces	pin-adapter	crates/kernel-solidcore/src/prism.rs
+crates/kernel/src/prism.rs	region_reach_lower	pin-adapter	crates/kernel-solidcore/src/prism.rs
+crates/kernel/src/prism_measure.rs	certified_prism_section	pin-adapter	crates/kernel-solidcore/src/prism_measure.rs
+crates/kernel/src/provenance.rs	closest_on_tri	pin-adapter	crates/kernel-solidcore/src/provenance.rs
+crates/kernel/src/provenance.rs	extrude_origins	pin-adapter	crates/kernel-solidcore/src/provenance.rs
+crates/kernel/src/provenance.rs	face_samples	pin-adapter	crates/kernel-solidcore/src/provenance.rs
+crates/kernel/src/provenance.rs	face_tris	pin-adapter	crates/kernel-solidcore/src/provenance.rs
+crates/kernel/src/provenance.rs	on_face	pin-adapter	crates/kernel-solidcore/src/provenance.rs
+crates/kernel/src/provenance.rs	revolve_origins	pin-adapter	crates/kernel-solidcore/src/provenance.rs
+crates/kernel/src/provenance.rs	swept_origins	pin-adapter	crates/kernel-solidcore/src/provenance.rs
+crates/kernel/src/provenance.rs	trace	pin-adapter	crates/kernel-solidcore/src/provenance.rs
+crates/kernel/src/raster.rs	cover_triangle	cad-geom	solidcore/crates/cad-geom/src/raster.rs
+crates/kernel/src/repair.rs	hole	pin-adapter	crates/kernel-solidcore/src/repair.rs
+crates/kernel/src/repair.rs	pair_up	pin-adapter	crates/kernel-solidcore/src/repair.rs
+crates/kernel/src/repair.rs	plane_through	pin-adapter	crates/kernel-solidcore/src/repair.rs
+crates/kernel/src/revolve_plane/geom.rs	Vec3::add	solidcore	solidcore/crates/solidcore-kernel/src/geom/expansion.rs
+crates/kernel/src/revolve_plane/geom.rs	Vec3::cross	solidcore	solidcore/crates/solidcore-kernel/src/geom/expansion.rs
+crates/kernel/src/revolve_plane/geom.rs	Vec3::dot	solidcore	solidcore/crates/goldens/src/ssi/geom.rs
+crates/kernel/src/revolve_plane/geom.rs	Vec3::length	solidcore	solidcore/crates/solidcore-kernel/src/geom/axial_section.rs
+crates/kernel/src/revolve_plane/geom.rs	Vec3::sub	solidcore	solidcore/crates/goldens/src/ssi/geom.rs
+crates/kernel/src/revolve_plane/geom.rs	World::height	solidcore	solidcore/crates/solidcore-kernel/src/geom/revolve_plane.rs
+crates/kernel/src/revolve_plane/geom.rs	World::prepare	solidcore	solidcore/crates/solidcore-kernel/src/geom/revolve_plane.rs
+crates/kernel/src/revolve_plane/geom.rs	World::radial	solidcore	solidcore/crates/solidcore-kernel/src/geom/revolve_plane.rs
+crates/kernel/src/revolve_plane/geom.rs	extremum_result	solidcore	solidcore/crates/solidcore-kernel/src/geom/revolve_plane.rs
+crates/kernel/src/revolve_plane/geom.rs	through_axis	solidcore	solidcore/crates/solidcore-kernel/src/geom/revolve_plane.rs
+crates/kernel/src/route/affine.rs	compose_turn	pin-adapter	crates/kernel-solidcore/src/backend/affine.rs
+crates/kernel/src/route/affine.rs	counterclockwise_sweep	pin-adapter	crates/kernel-solidcore/src/backend/affine.rs
+crates/kernel/src/route/affine.rs	plane_onto_line	cad-geom	solidcore/crates/cad-geom/src/affine.rs
+crates/kernel/src/route/affine.rs	points_along_segment	pin-adapter	crates/kernel-solidcore/src/backend/affine.rs
+crates/kernel/src/route/affine.rs	quat_dot	cad-geom	solidcore/crates/cad-geom/src/affine.rs
+crates/kernel/src/route/affine.rs	quat_slerp	cad-geom	solidcore/crates/cad-geom/src/affine.rs
+crates/kernel/src/route/affine.rs	region_extent_along	pin-adapter	crates/kernel-solidcore/src/backend/affine.rs
+crates/kernel/src/route/affine.rs	turn_between	pin-adapter	crates/kernel-solidcore/src/backend/affine.rs
+crates/kernel/src/route/affine.rs	turn_of	cad-geom	solidcore/crates/cad-geom/src/affine.rs
+crates/kernel/src/route/axes.rs	lines_meet	name-only	
+crates/kernel/src/route/curves.rs	CrossPart::piece_param	port-only	
+crates/kernel/src/route/curves.rs	arc_end	name-only	
+crates/kernel/src/route/curves.rs	arc_through	pin-adapter	crates/kernel-solidcore/src/backend/curves.rs
+crates/kernel/src/route/curves.rs	arcs_of_one_circle	port-only	
+crates/kernel/src/route/curves.rs	crossings	pin-adapter	crates/kernel-solidcore/src/backend/curves.rs
+crates/kernel/src/route/curves.rs	in_plane	name-only	
+crates/kernel/src/route/curves.rs	natural_spans	pin-adapter	crates/kernel-solidcore/src/backend/curves.rs
+crates/kernel/src/route/curves.rs	normal	name-only	
+crates/kernel/src/route/curves.rs	piece_plane_crossings	pin-adapter	crates/kernel-solidcore/src/backend/curves.rs
+crates/kernel/src/route/curves.rs	planar_meets	port-only	
+crates/kernel/src/route/curves.rs	planar_segment	port-only	
+crates/kernel/src/route/curves.rs	seg_curve	pin-adapter	crates/kernel-solidcore/src/backend/curves.rs
+crates/kernel/src/route/planar.rs	distance	pin-adapter	crates/kernel-solidcore/src/backend/planar.rs
+crates/kernel/src/route/planar.rs	frame	name-only	
+crates/kernel/src/route/planar.rs	left_side_along_line	pin-adapter	crates/kernel-solidcore/src/backend/planar.rs
+crates/kernel/src/route/planar.rs	on_line	pin-adapter	crates/kernel-solidcore/src/backend/planar.rs
+crates/kernel/src/route/planar.rs	seg2_of	port-only	
+crates/kernel/src/route/points.rs	flush_contact_points	pin-adapter	crates/kernel-solidcore/src/backend/points.rs
+crates/kernel/src/route/points.rs	line_plane_point	pin-adapter	crates/kernel-solidcore/src/backend/points.rs
+crates/kernel/src/route/points.rs	point_displacement	pin-adapter	crates/kernel-solidcore/src/backend/points.rs
+crates/kernel/src/route/points.rs	same_direction	pin-adapter	crates/kernel/src/points.rs
+crates/kernel/src/route/profiles.rs	extrude_curves	pin-adapter	crates/kernel-solidcore/src/backend/profiles.rs
+crates/kernel/src/route/profiles.rs	revolve_curves	pin-adapter	crates/kernel-solidcore/src/backend/profiles.rs
+crates/kernel/src/route/projection.rs	frame	name-only	
+crates/kernel/src/route/projection.rs	plane_silhouettes	port-only	
+crates/kernel/src/route/query.rs	Query::cylinder_axial_extent	solidcore	solidcore/crates/solidcore-kernel/src/eval/query.rs
+crates/kernel/src/route/query.rs	Query::point_near_edges	solidcore	solidcore/crates/solidcore-kernel/src/eval/query.rs
+crates/kernel/src/scx/history.rs	same_region	name-only	
+crates/kernel/src/scx/mod.rs	ScxKernel::primitive	name-only	
+crates/kernel/src/scx/ops/blend/held.rs	nearest_vertex	name-only	
+crates/kernel/src/scx/ops/blend/imp.rs	dist	name-only	
+crates/kernel/src/scx/ops/offset.rs	centre	name-only	
+crates/kernel/src/scx/ops/offset.rs	draft	solidcore	solidcore/crates/solidcore-ops/src/offset.rs
+crates/kernel/src/scx/ops/offset.rs	thicken	solidcore	solidcore/crates/solidcore-ops/src/offset.rs
+crates/kernel/src/scx/ops/offset.rs	transform_face	solidcore	solidcore/crates/solidcore-ops/src/offset.rs
+crates/kernel/src/scx/ops/profile.rs	extrude_region	name-only	
+crates/kernel/src/scx/ops/profile.rs	extrude_tapered	name-only	
+crates/kernel/src/scx/ops/profile.rs	frame_ok	name-only	
+crates/kernel/src/scx/ops/profile.rs	revolve	name-only	
+crates/kernel/src/scx/ops/profile.rs	revolve_region	port-only	
+crates/kernel/src/scx/ops/profile/convert.rs	Map2::at	name-only	
+crates/kernel/src/scx/ops/profile/convert.rs	Map2::flips	name-only	
+crates/kernel/src/scx/ops/profile/convert.rs	segment	name-only	
+crates/kernel/src/scx/ops/split.rs	curve_surface	name-only	
+crates/kernel/src/scx/ops/split.rs	sweep_of	name-only	
+crates/kernel/src/scx/ops/sweep.rs	carried_back	port-only	
+crates/kernel/src/scx/ops/sweep.rs	exact_pieces	name-only	
+crates/kernel/src/scx/ops/sweep.rs	path_frame	name-only	
+crates/kernel/src/scx/ops/sweep.rs	stops_at	port-only	
+crates/kernel/src/scx/ops/sweep.rs	sweep_joined	port-only	
+crates/kernel/src/scx/ops/sweep/section.rs	Into2::new	solidcore	solidcore/crates/solidcore-kernel/src/blend/fillet_section/section.rs
+crates/kernel/src/scx/ops/sweep/section.rs	Into2::p	name-only	
+crates/kernel/src/scx/ops/sweep/section.rs	Into2::segment	name-only	
+crates/kernel/src/scx/ops/sweep/section.rs	frame_on	name-only	
+crates/kernel/src/scx/ops/sweep/section.rs	normal	name-only	
+crates/kernel/src/scx/ops/sweep/section.rs	world	name-only	
+crates/kernel/src/scx/ops/sweeps.rs	frame_of	name-only	
+crates/kernel/src/scx/ops/sweeps.rs	path_curve	name-only	
+crates/kernel/src/scx/ops/sweeps.rs	segment	solidcore	solidcore/crates/solidcore-kernel/src/primitive/primitive_creation/p3/sweeps.rs
+crates/kernel/src/scx/queries.rs	ScxCurve::kind	name-only	
+crates/kernel/src/scx/queries.rs	face_surface	name-only	
+crates/kernel/src/scx/queries.rs	moved	name-only	
+crates/kernel/src/scx/queries.rs	tessellate	name-only	
+crates/kernel/src/services.rs	constraint::rigid_anchors	name-only	
+crates/kernel/src/services.rs	constraint::target_progress	name-only	
+crates/kernel/src/sew.rs	Builder::surface	pin-adapter	crates/kernel-solidcore/src/sew.rs
+crates/kernel/src/sew.rs	EdgeSpec::start_dir	pin-adapter	crates/kernel-solidcore/src/sew.rs
+crates/kernel/src/sew.rs	arc_curve	pin-adapter	crates/kernel-solidcore/src/sew.rs
+crates/kernel/src/sew.rs	circumcentre	pin-adapter	crates/kernel-solidcore/src/sew.rs
+crates/kernel/src/sew.rs	edge_sheets	pin-adapter	crates/kernel-solidcore/src/sew.rs
+crates/kernel/src/sew.rs	leaving	pin-adapter	crates/kernel-solidcore/src/sew.rs
+crates/kernel/src/sew.rs	outward	pin-adapter	crates/kernel-solidcore/src/sew.rs
+crates/kernel/src/sew.rs	plane_normal	pin-adapter	crates/kernel-solidcore/src/sew.rs
+crates/kernel/src/sew.rs	plane_of	pin-adapter	crates/kernel-solidcore/src/sew.rs
+crates/kernel/src/sew.rs	revolved	pin-adapter	crates/kernel-solidcore/src/sew.rs
+crates/kernel/src/shell_groups.rs	meshes_meet	port-only	
+crates/kernel/src/shell_groups.rs	triangles_meet	port-only	
+crates/kernel/src/shell_groups.rs	unit	pin-adapter	crates/kernel-solidcore/src/shell_groups.rs
+crates/kernel/src/smooth_edges.rs	whole_joins	pin-adapter	crates/kernel-solidcore/src/smooth_edges.rs
+crates/kernel/src/splitface.rs	Measured::near	pin-adapter	crates/kernel-solidcore/src/splitface.rs
+crates/kernel/src/splitface.rs	has_sweep_end_cap_at	pin-adapter	crates/kernel-solidcore/src/splitface.rs
+crates/kernel/src/splitface.rs	seg_piece	name-only	
+crates/kernel/src/splitface.rs	sweep_of	pin-adapter	crates/kernel-solidcore/src/splitface.rs
+crates/kernel/src/splitface.rs	swept_patches	port-only	
+crates/kernel/src/step_in/mod.rs	Reading::new	pin-adapter	crates/kernel-solidcore/src/step_in/mod.rs
+crates/kernel/src/step_in/mod.rs	linear_det	pin-adapter	crates/kernel-solidcore/src/step_in/mod.rs
+crates/kernel/src/step_in/mod.rs	placement_inverse	pin-adapter	crates/kernel-solidcore/src/step_in/mod.rs
+crates/kernel/src/step_in/records.rs	body_paint	pin-adapter	crates/kernel-solidcore/src/step_in/records.rs
+crates/kernel/src/step_in/records.rs	mesh_part	pin-adapter	crates/kernel-solidcore/src/step_in/records.rs
+crates/kernel/src/strip.rs	Side::length	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	Strip::new	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	Strip::outward	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	Strip::quarter	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	Strip::raw	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	Strip::round	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	Strip::to_tip	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	Way::fit	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	along	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	beyond	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	bowed	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	ends	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	foot	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	loops	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	mark	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	normal	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	patch	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	ring_strip	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	runs_smoothly	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	side_by_side	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	strips	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/strip.rs	turns	cad-geom	solidcore/crates/cad-geom/src/strip.rs
+crates/kernel/src/surface_extend.rs	one_way	name-only	
+crates/kernel/src/surface_kind.rs	FaceSurface::nearest	name-only	
+crates/kernel/src/surface_kind.rs	analytic_of	name-only	
+crates/kernel/src/surface_kind.rs	circle_through	pin-adapter	crates/kernel-solidcore/src/surface_kind.rs
+crates/kernel/src/surface_kind.rs	faces_about_axis	pin-adapter	crates/kernel-solidcore/src/surface_kind.rs
+crates/kernel/src/surface_kind.rs	find_torus	pin-adapter	crates/kernel-solidcore/src/surface_kind.rs
+crates/kernel/src/surface_kind.rs	held_surface	name-only	
+crates/kernel/src/surface_kind.rs	of_held	name-only	
+crates/kernel/src/surface_kind.rs	plane_cuts	port-only	
+crates/kernel/src/surface_kind.rs	plane_face_section	port-only	
+crates/kernel/src/surface_kind.rs	point_within	pin-adapter	crates/kernel-solidcore/src/surface_kind.rs
+crates/kernel/src/surface_kind.rs	points_round_axis	pin-adapter	crates/kernel-solidcore/src/surface_kind.rs
+crates/kernel/src/surface_kind.rs	revolved_face_section	pin-adapter	crates/kernel-solidcore/src/surface_kind.rs
+crates/kernel/src/surface_kind.rs	rim_circle	pin-adapter	crates/kernel-solidcore/src/surface_kind.rs
+crates/kernel/src/surface_kind.rs	turns_about	pin-adapter	crates/kernel-solidcore/src/surface_kind.rs
+crates/kernel/src/surface_trim.rs	extrude_to_next	pin-adapter	crates/kernel-solidcore/src/surface_trim.rs
+crates/kernel/src/surface_trim.rs	stop_at_bodies	pin-adapter	crates/kernel-solidcore/src/surface_trim.rs
+crates/kernel/src/surface_trim.rs	stop_extension_along	port-only	
+crates/kernel/src/surface_untrim.rs	face_point	pin-adapter	crates/kernel-solidcore/src/surface_untrim.rs
+crates/kernel/src/surfaces.rs	faced	port-only	
+crates/kernel/src/surfaces.rs	legacy_loft_sides	port-only	
+crates/kernel/src/surfaces.rs	legacy_revolve_sides	port-only	
+crates/kernel/src/surfaces.rs	morph_surface	pin-adapter	crates/kernel-solidcore/src/surfaces.rs
+crates/kernel/src/surfaces.rs	rails_space	port-only	
+crates/kernel/src/surfaces.rs	revolved_sheet	pin-adapter	crates/kernel-solidcore/src/surfaces.rs
+crates/kernel/src/surfaces.rs	sides_of	name-only	
+crates/kernel/src/surfaces.rs	straight	name-only	
+crates/kernel/src/surfaces.rs	swept_sheet	pin-adapter	crates/kernel-solidcore/src/surfaces.rs
+crates/kernel/src/sweeps.rs	extrude_sources	name-only	
+crates/kernel/src/sweeps.rs	revolve	pin-adapter	crates/smlib/src/sweeps.rs
+crates/kernel/src/sweeps.rs	seg_at	name-only	
+crates/kernel/src/topo.rs	CylinderFace::off	name-only	
+crates/kernel/src/topo.rs	Faces::normal_line	name-only	
+crates/kernel/src/topo.rs	cylinder_between_rims	pin-adapter	crates/kernel-solidcore/src/topo.rs
+crates/kernel/src/topo.rs	cylinder_end_at	pin-adapter	crates/kernel-solidcore/src/topo.rs
+crates/kernel/src/topo.rs	cylinder_extent	pin-adapter	crates/kernel-solidcore/src/topo.rs
+crates/kernel/src/topo.rs	cylinder_of	pin-adapter	crates/kernel-solidcore/src/topo.rs
+crates/kernel/src/topo.rs	frame_on_axis	name-only	
+crates/kernel/src/topo.rs	polygon_area	pin-adapter	crates/kernel-solidcore/src/topo.rs
+crates/kernel/src/topo.rs	runs_on	pin-adapter	crates/kernel-solidcore/src/topo.rs
+crates/kernel/src/topo.rs	touches_only_at	port-only	
+crates/kernel/src/torus_reach.rs	tangents_along	name-only	
+crates/kernel/src/tspline.rs	collapsed	name-only	
+crates/kernel/src/tspline.rs	on_plane	name-only	

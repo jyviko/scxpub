@@ -48,6 +48,18 @@
 //! (on 2903 the tangent row's `H_neg` is one unit of rounding, so the reach is ~1e-8 of
 //! the allowance), and it is decided before anything is asked.
 //!
+//! **Closed directions** (row `PF6160`). A face on a net closed in one direction may have its
+//! pcurves whole periods along from the domain (a wall whose loop was drawn past the cut), so
+//! an edge beside the strip is looked for at every whole-period move of its pcurve
+//! ([`Strip::meets`]). Read where they are stored, no pcurve met the strip, and an edge
+//! further than the room from the rim was passed over: a wall through a plane was called
+//! clean. Across the closed direction itself the domain's side is a cut and no boundary. There
+//! the height is bounded on the strip's own chart: walking away from the cut the net clears the
+//! plane, so a dip is at most the strip's width times the net's speed. That the dip is then a
+//! contact and no crossing is not proved: a net closes to a tolerance, so its last row may
+//! clear the plane where its first does not, and a small dip alone does not bound how far the
+//! crossing lies from a real edge. Open (row `PF6762`).
+//!
 //! **Two adjacent rims.** For a tangent side and one end column, let the two near
 //! rows in each other column j be at least `-d_j` and its far rows at least `m_j > 0`.
 //! When the two near entries of the end column are nonnegative and its far rows
@@ -594,11 +606,16 @@ pub(super) fn boundary_within(
     room: f64,
     budget: &mut Budget,
 ) -> bool {
+    let d = face.surface().domain();
+    let strip = Strip {
+        at: strip,
+        periods: [d.u.period(), d.v.period()],
+    };
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
         let acc = u.bound().map_or(acc, |r| acc.max(r.acc.length().mm()));
         let (pcurve, on) = match u.geom() {
             UseGeom::Point(at) => {
-                if strip.contains_point(*at, 0.0) && acc > room {
+                if strip.meets(Ivl::from(at.x), Ivl::from(at.y)) && acc > room {
                     return false;
                 }
                 continue;
@@ -615,11 +632,7 @@ pub(super) fn boundary_within(
         {
             return false;
         }
-        let meets = p.x.lo <= strip.x_max()
-            && p.x.hi >= strip.x_min()
-            && p.y.lo <= strip.y_max()
-            && p.y.hi >= strip.y_min();
-        if !meets || acc <= room {
+        if !strip.meets(p.x, p.y) || acc <= room {
             continue;
         }
         let edge = u.edge();
@@ -655,7 +668,7 @@ const PIECES: usize = 64;
 /// The hull of the pieces of `pcurve` over `[t0, t1]` (cut in [`PIECES`]) whose enclosures
 /// meet `strip`: every parameter where the pcurve lies in the strip is inside it. `None`
 /// where no piece meets it.
-fn stretch_in(pcurve: &Curve2, (t0, t1): (f64, f64), strip: Extent2d) -> Option<(f64, f64)> {
+fn stretch_in(pcurve: &Curve2, (t0, t1): (f64, f64), strip: Strip) -> Option<(f64, f64)> {
     let at = |k: usize| {
         if k >= PIECES {
             t1
@@ -667,15 +680,44 @@ fn stretch_in(pcurve: &Curve2, (t0, t1): (f64, f64), strip: Extent2d) -> Option<
     for k in 0..PIECES {
         let (a, b) = (at(k), at(k + 1));
         let p = pcurve.enclose_over(a, b);
-        let meets = p.x.lo <= strip.x_max()
-            && p.x.hi >= strip.x_min()
-            && p.y.lo <= strip.y_max()
-            && p.y.hi >= strip.y_min();
-        if meets {
+        if strip.meets(p.x, p.y) {
             out = Some(out.map_or((a, b), |(lo, _)| (lo, b)));
         }
     }
     out
+}
+
+/// A strip of a net's domain and the surface's periods: a pcurve of a face past the cut of a
+/// closed direction lies whole periods from the strip it runs in (module doc, "Closed
+/// directions").
+#[derive(Clone, Copy)]
+struct Strip {
+    at: Extent2d,
+    periods: [Option<f64>; 2],
+}
+
+impl Strip {
+    /// Whether the box `x` by `y`, moved by some whole periods, meets the strip; true where a
+    /// move is not finite.
+    fn meets(&self, x: Ivl, y: Ivl) -> bool {
+        let spans = [self.at.x_interval(), self.at.y_interval()];
+        [x, y]
+            .into_iter()
+            .zip(spans)
+            .zip(self.periods)
+            .all(|((x, on), period)| {
+                if x.lo <= on.max() && x.hi >= on.min() {
+                    return true;
+                }
+                let Some(p) = period else { return false };
+                // The moves that may bring `x` there, `k` from the first that takes its high
+                // end to the strip's low one: outward, so a rounding never loses one.
+                let p = Ivl::from(p);
+                let first = ((Ivl::from(on.min()) - Ivl::from(x.hi)) / p).lo;
+                let last = ((Ivl::from(on.max()) - Ivl::from(x.lo)) / p).hi;
+                !(first.is_finite() && last.is_finite()) || first.ceil() <= last.floor()
+            })
+    }
 }
 
 /// One side of a net: the sign `way` its rows from the side are read with, the parameter

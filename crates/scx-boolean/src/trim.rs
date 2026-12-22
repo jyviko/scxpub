@@ -131,6 +131,17 @@ pub fn trim_by(
     keep: &[Point3],
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
+    cx.own_budget(|budget, cx| trim_by_on(target, tool, keep, budget, cx))
+}
+
+/// [`trim_by`] on `budget`.
+fn trim_by_on(
+    target: &Brep,
+    tool: Tool<'_>,
+    keep: &[Point3],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
     same_document(target, Operand::from_raw(0), cx)?;
     if !sheet(target) {
         return Err(refused(TrimRefusal::NotSheet(Operand::from_raw(0))));
@@ -147,10 +158,10 @@ pub fn trim_by(
     if let Some(i) = keep.iter().position(|p| !p.is_finite()) {
         return Err(refused(TrimRefusal::NotFinite(i)));
     }
-    let (cut, region, mut budget) = cut_regions(target, tool, cx)?;
+    let (cut, region) = cut_regions(target, tool, budget, cx)?;
     let body = &cut.body;
     // 3. Picks.
-    let kept = picked_regions(body, &region, keep, &mut budget, cx)?;
+    let kept = picked_regions(body, &region, keep, budget, cx)?;
     // 4. Kept.
     let removed: BTreeSet<FaceId> = region
         .iter()
@@ -191,6 +202,16 @@ pub fn split_sheet(
     tool: &Brep,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Done<NoItems>>, BooleanError> {
+    cx.own_budget(|budget, cx| split_sheet_on(target, tool, budget, cx))
+}
+
+/// [`split_sheet`] on `budget`.
+fn split_sheet_on(
+    target: &Brep,
+    tool: &Brep,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Done<NoItems>>, BooleanError> {
     same_document(target, Operand::from_raw(0), cx)?;
     same_document(tool, Operand::from_raw(1), cx)?;
     if target.faces().len() == 0 {
@@ -200,12 +221,13 @@ pub fn split_sheet(
         return Err(refused(TrimRefusal::NotSheet(Operand::from_raw(1))));
     }
     let facing = tool.faces().next().ok_or_else(defect)?.id();
-    let (cut, region, budget) = cut_regions(
+    let (cut, region) = cut_regions(
         target,
         Tool::Sheet {
             sheet: tool,
             facing,
         },
+        budget,
         cx,
     )?;
     let roots: BTreeSet<usize> = region.values().copied().collect();
@@ -224,13 +246,18 @@ pub fn split_sheet(
     Ok(pieces)
 }
 
-/// The cut target, each face's region and the budget the cut charged ([`cut_regions`]).
-type CutRegions = (Done<NoItems>, BTreeMap<FaceId, usize>, Budget);
+/// The cut target and each face's region ([`cut_regions`]).
+type CutRegions = (Done<NoItems>, BTreeMap<FaceId, usize>);
 
 /// Steps 1 and 2 of [`trim`] and [`split_sheet`]: `target` cut where `tool` crosses it, and
-/// each face's region of the cut (numbered by its lowest face's place in id order), with the
-/// budget the cut charged.
-fn cut_regions(target: &Brep, tool: Tool<'_>, cx: &mut Cx<'_>) -> Result<CutRegions, BooleanError> {
+/// each face's region of the cut (numbered by its lowest face's place in id order), the cut
+/// charged to `budget`.
+fn cut_regions(
+    target: &Brep,
+    tool: Tool<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<CutRegions, BooleanError> {
     let faces: Vec<FaceId> = target.faces().map(scx_brep::Face::id).collect();
     // 1. The cut.
     let cut = split_faces(target, &faces, &[tool], cx).map_err(|e| match e {
@@ -239,7 +266,6 @@ fn cut_regions(target: &Brep, tool: Tool<'_>, cx: &mut Cx<'_>) -> Result<CutRegi
         }
         e => e,
     })?;
-    let mut budget = cx.budget();
     budget.charge(cut.report.work)?;
     let body = &cut.body;
     let lines = cut_lines(body, &cut.changes);
@@ -256,7 +282,7 @@ fn cut_regions(target: &Brep, tool: Tool<'_>, cx: &mut Cx<'_>) -> Result<CutRegi
     if !separates {
         return Err(refused(TrimRefusal::DoesNotCut));
     }
-    Ok((cut, region, budget))
+    Ok((cut, region))
 }
 
 /// The regions (by number) the points in `keep` pick: each point the region of the face nearest

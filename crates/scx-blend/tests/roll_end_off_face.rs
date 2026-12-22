@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, InsertError, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -325,7 +325,7 @@ fn a_notch_round_past_a_low_floor_round_reaching_into_its_face_is_refused_floor_
     // spanning y 44..60 against the end's window 52..67.87 at depth 80, a crossing with no
     // vertex at the edge's end: the end guard (`on_end_faces`, row PF3524) sends it to the
     // routed path, which refuses as the pin does
-    // (`TooLarge` 0.99999). Without the guard it built 51989.090767 / 69389.090767, 10
+    // (`TooLarge` 0.99999; scx names 9.99, which it builds). Without the guard it built 51989.090767 / 69389.090767, 10
     // faces, Full clean, short of the notch-first body. Notch first builds the pin's
     // (53476.778016 / 71531.273461, 9 faces, valid)
     for (d, pin) in [(60.0, 53476.778016), (80.0, 71531.273461)] {
@@ -333,10 +333,10 @@ fn a_notch_round_past_a_low_floor_round_reaching_into_its_face_is_refused_floor_
         let (front, inner) = (FLOOR_FRONT, [10.0, 0.5 * d, 7.0]);
         let floor = round(&n, front, 8.0);
         let refused = try_round(&floor, inner, 13.1);
-        let Err(InsertError::Unrolled { why, .. }) = &refused else {
+        let Err(InsertError::TooLarge { fits, .. }) = refused else {
             panic!("depth {d}: {:?}", refused.map(|b| vol(&b)));
         };
-        assert!(matches!(why, RollWhy::Concave), "depth {d}: {why:?}");
+        assert!((fits - 9.99).abs() < 1e-6, "depth {d}: {fits}");
         let b = round(&round(&n, inner, 13.1), front, 8.0);
         full_clean(&b);
         assert_eq!(b.faces().count(), 9, "depth {d}");

@@ -21,3 +21,5 @@ cylinder_out_of_nowhere
 slit_in_block
 ramp_pinched_round
 variable_fillets
+twisted_star_sweeps
+angled_corner_block

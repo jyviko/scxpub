@@ -244,9 +244,8 @@ fn a_creased_edge_read_for_rounding_it_shows_its_sides() {
 }
 
 /// A fold just past what the chamfer resolves, `ABOVE` (the bound at 0.3 is
-/// `2 atan(1e-5 / 0.6)`, 3.33e-5): the side edges stay sharp, and the chamfer gives the
-/// answer it gave before side edges were read to the round's size (checked by hand with the
-/// reading turned off: the same refusal at the same corner).
+/// `2 atan(1e-5 / 0.6)`, 3.33e-5): the side edges stay sharp, the Joins across them join,
+/// and the chamfer stops at a rib that ends at no rail's end.
 #[test]
 fn a_crease_just_past_the_chamfer_s_resolution_stays_sharp() {
     const ABOVE: f64 = 4e-5;
@@ -256,20 +255,10 @@ fn a_crease_just_past_the_chamfer_s_resolution_stays_sharp() {
         size: Size::Chamfer(Chamfer::Equal(Length::from_mm(0.3))),
         section: Section::Chord,
     }];
-    // today's answer, the same with side edges read to rounding: the Join across the sharp
-    // side edge is refused as the groove's was, for its own row; this test holds that the fold
-    // past the bound is not read smooth
+    // at two of the four Joins the side edge leans toward the second link, which owns the
+    // section
     let err = with_cx(|cx| blend(&part, &asks, cx)).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            InsertError::Plan(PlanError::Trace {
-                cause: TraceError::JoinUncrossed { .. },
-                ..
-            })
-        ),
-        "{err:?}"
-    );
+    assert!(matches!(err, InsertError::Rib { .. }), "{err:?}");
 }
 
 /// The chamfer round the creased island builds, Full-clean, and adds what it adds round the

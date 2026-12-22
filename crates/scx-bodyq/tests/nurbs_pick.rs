@@ -14,10 +14,15 @@
 use crate::common;
 
 use scx_bodyq::{BodyqError, BodyqUnsupported, RayPicked, pick};
-use scx_brep::{Brep, Entity, EntityKind};
+use scx_brep::{Brep, Document, Entity, EntityKind};
+use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_testkit::bodies::made::wire;
 
 /// The NURBS image is exact within the rounding of its control data.
 const EPS: f64 = 1e-7;
@@ -282,4 +287,85 @@ fn a_ray_up_a_nurbs_corner_meets_every_face_there() {
             "{o:?}: {x:?}"
         );
     }
+}
+
+/// The edges `pick` finds of a body of the one edge `curve`, all of it, a ray up from the origin.
+fn wire_picked(curve: NurbsCurve<3>, aperture: f64) -> Result<Vec<RayPicked>, BodyqError> {
+    let over = curve.domain();
+    let body = wire(&Curve::Nurbs(curve.into()), over, &Document::default()).unwrap();
+    pick(
+        &body,
+        Point3::ORIGIN,
+        Vec3::Z,
+        EntityKind::Edge,
+        Length::from_mm(aperture),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+}
+
+/// A polyline edge 0.125 from the ray at depths 2.75 and 1, the first of them its end: the one hit
+/// is at depth 1, whichever way the edge runs.
+#[test]
+fn an_edge_as_near_at_two_places_is_picked_at_the_first_along_the_ray() {
+    let at = [
+        [0.0, 0.125, 2.75],
+        [0.125, 0.5, 2.0],
+        [0.25, 0.125, 1.0],
+        [0.5, 0.5, 0.75],
+        [1.0, 0.75, 0.5],
+    ];
+    for reversed in [false, true] {
+        let mut at = at;
+        if reversed {
+            at.reverse();
+            at = at.map(|[t, x, z]| [1.0 - t, x, z]);
+        }
+        let mut knots = vec![0.0];
+        knots.extend(at.iter().map(|a| a[0]));
+        knots.push(1.0);
+        let points = at.iter().map(|&[_, x, z]| [x, 0.0, z]).collect();
+        let knots = KnotVector::new(1, knots).unwrap();
+        let curve = NurbsCurve::new(knots, points, None).unwrap();
+        let hits = wire_picked(curve, 1.0).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!((hits[0].depth, hits[0].distance), (1.0, 0.125));
+    }
+}
+
+/// The NURBS form of the arc of radius `r` about z at height 2, over three radians.
+fn arc(r: f64) -> NurbsCurve<3> {
+    let frame = Frame::new(Point3::new(0.0, 0.0, 2.0), Vec3::Z, Vec3::X).unwrap();
+    let circle = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+    let over = Extent1d::new(0.0, 3.0).unwrap();
+    let form = Curve::Circle(circle).nurbs_form(over).unwrap();
+    (*form.curve).clone()
+}
+
+/// An arc about the ray is as near all along: one hit, at its start.
+#[test]
+fn an_arc_about_the_ray_is_picked_once() {
+    for r in [1.0, 1000.0] {
+        let hits = wire_picked(arc(r), r + 1.0).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        let h = hits[0];
+        assert!((h.distance / r - 1.0).abs() < 1e-12 && (h.at.x / r - 1.0).abs() < 1e-12);
+        assert_eq!(h.depth, 2.0);
+    }
+}
+
+/// The same arc of a kilometre-and-more radius: its boxes are too loose to say it is as near all
+/// along to the zone in the pieces a pick looks into. Undecided, naming the edge.
+#[test]
+fn an_edge_whose_nearest_place_is_not_settled_is_named() {
+    let got = wire_picked(arc(1e9), 1e9 + 1.0);
+    assert!(
+        matches!(
+            got,
+            Err(BodyqError::Unsupported(BodyqUnsupported::RayUndecided {
+                at: Entity::Edge(_)
+            }))
+        ),
+        "{got:?}"
+    );
 }

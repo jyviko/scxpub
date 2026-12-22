@@ -57,6 +57,7 @@
 //!   the part, bent with its bends; [`cut_holes`] which holes go through the solid.
 //! - [`overlap_across`], [`shared_edge_ways`], [`zones_cross`] and [`zone_middle`] are how a
 //!   flange laid out in a hole meets the pieces round it.
+//! - [`JunctionLine`] is where two bends of a split edge meet: its slit and its relief notch.
 //!
 //! [`certify_flat`] is the certified class of a development (the pin's `develop/flat.rs`): a
 //! B-spline surface proved to lie flat on its knot cells, its Gaussian curvature's numerator
@@ -93,6 +94,7 @@ mod folded;
 pub mod hermite;
 mod holes;
 mod joint;
+mod junction;
 mod laid;
 mod meet;
 mod outline;
@@ -148,6 +150,7 @@ pub use joint::{
     Anchor, Bend, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointKind, LAP_ALONG_TOL, Lap,
     Relief, Rip, Tail, ZoneEnds,
 };
+pub use junction::{JunctionLine, NotchEnd, NotchRefusal, flange_reach, slit_strip};
 pub use laid::{AxisSide, Laid, TangentRefusal, tangent_cylinder, tangent_plane};
 pub use meet::{
     MeetRefusal, Overrun, SharedEdges, overlap_across, shared_edge_ways, zone_middle, zones_cross,

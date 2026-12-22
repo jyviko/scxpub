@@ -56,12 +56,12 @@
 use core::fmt;
 use std::sync::Arc;
 
-use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, PI, TAU};
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, BoostLine2, Boosts, Chart, Circle, Circle2, Curve, Curve2,
-    Ellipse, Ellipse2, Hyperbola2, Line2, OnChart, Parabola2,
+    Ellipse, Ellipse2, Hyperbola2, Line2, OnChart, Parabola2, ParamShift,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -898,12 +898,89 @@ pub fn pcurve_standing(
             return Err(worst_miss(surface, &ts, &points, i, t, miss));
         }
     }
-    let pc = match closed_form(curve, surface, &points, over)? {
+    // A circle beside a sphere's meridian and not proved within the tolerance of it (cut
+    // 9.9e-6 beside the pole of a ball of radius 10, within `NEAR` of the meridian's centre)
+    // is not that meridian: it goes past the pole, and its form is the chart's (PF6288).
+    let form = if beside_meridian(curve, surface, &ts, tol) {
+        None
+    } else {
+        closed_form(curve, surface, &points, over)?
+    };
+    let pc = match form {
         Some(pc) => pc,
         None => on_chart(curve, surface, over, tol)?.ok_or(no_form)?,
     };
     let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
     Ok((pc, fit))
+}
+
+/// Whether `curve` is a circle [`closed_form`] would take for a meridian of the sphere
+/// `surface` ([`sphere_meridian`], within `NEAR`) but which is not proved within `tol` of
+/// that meridian all along the interval of the parameters `ts` (increasing, its ends
+/// included).
+///
+/// The circle less the meridian is `f(t) = e + a cos t + b sin t`: `e` the centres' offset,
+/// `a` and `b` what the tilt and the radii leave, each taken as a difference near the
+/// sphere's centre, never of points far from it. Between two parameters `h` apart, `f` is
+/// within `h^2 / 8 sup |f''|` of its chord, `|f''| <= |(a, b)|`, and the chord is no longer
+/// than its longer end; so `|f|` is at most its largest value at `ts` plus that, with the
+/// widest `h`. Every step is rounded, the meridian is written at rounded angles, and
+/// [`sphere_meridian`] may move it by [`pole_rounding`] to end on a pole: all of that is
+/// added. A circle about the sphere's own centre with its radius, its plane through the axis to
+/// the rounding of the two frames, is a meridian by what it is, wherever the sphere stands: a
+/// sphere's own seam, where the coordinates round by more than `tol`.
+/// The gap a use records is certified apart from this
+/// ([`pcurve_edge_gap`](crate::pcurve_edge_gap)); here only the form is chosen.
+fn beside_meridian(curve: &Curve, surface: &Surface, ts: &[f64; SAMPLES], tol: f64) -> bool {
+    let (Curve::Circle(c), Surface::Sphere(s)) = (curve, surface) else {
+        return false;
+    };
+    let axes = Axes::new(s.frame(), s.sense());
+    let (rho, r) = (c.radius().mm(), s.radius().mm());
+    let Some(d) = meridian_plane(c, &axes, NEAR) else {
+        return false;
+    };
+    let unit = gamma(32);
+    let same_ball = c.frame().origin() == axes.o && c.radius() == s.radius();
+    if same_ball && c.frame().z().dot(axes.z).abs() <= unit {
+        return false;
+    }
+    // The meridian's point at `t` is `o + r (cos(alpha + s t) d + sin(alpha + s t) z)`.
+    let (alpha, turn) = in_plane(c, d, axes.z);
+    let (sin, cos) = fmath::sin_cos(alpha);
+    let (x, y) = (*c.frame().x(), c.frame().y().as_vec() * c.sense().sign());
+    let e = c.frame().origin() - axes.o;
+    let a = x * rho - (d * cos + axes.z * sin) * r;
+    let b = y * rho - (axes.z * cos - d * sin) * (r * turn.sign());
+    let (mut at, mut h, mut far) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (i, &t) in ts.iter().enumerate() {
+        let (sin, cos) = fmath::sin_cos(t);
+        at = at.max((e + a * cos + b * sin).length());
+        far = far.max(t.abs());
+        if let Some(&next) = ts.get(i + 1) {
+            h = h.max(next - t);
+        }
+    }
+    // Under 32 roundings in any one value: `a` and `b` carry theirs over the radii, the
+    // written angles over the parameter and a turn, the sum over itself.
+    let ab = unit * (rho + r);
+    let bend = fmath::hypot(a.length() + ab, b.length() + ab);
+    let written = r * (unit * (far + TAU)) + r * pole_rounding(c);
+    let most = (at + 2.0 * ab + h * h / 8.0 * bend) * (1.0 + unit) + written;
+    // NaN proves nothing: the chart's.
+    most.is_nan() || most > tol
+}
+
+/// The direction, square to the axis, of the plane through the axis that circle `c` lies in
+/// to within `near`: `None` where its plane leans off the axis, or its centre stands off the
+/// sphere's, by more (as an angle, and over its radius).
+fn meridian_plane(c: &Circle, axes: &Axes, near: f64) -> Option<Vec3> {
+    let fz = *c.frame().z();
+    let off_centre = (c.frame().origin() - axes.o).length();
+    if fz.dot(axes.z).abs() > near || off_centre > near * c.radius().mm() {
+        return None;
+    }
+    axes.z.cross(fz).normalized().map(|d| *d)
 }
 
 /// The lifting check of `pc` against `curve`'s `points` at `ts`: [`PcurveError::Inexact`] at
@@ -935,6 +1012,32 @@ fn lifted(
 #[must_use]
 pub fn is_projection(curve: &Curve, pc: &Curve2, plane: &Plane) -> bool {
     on_plane(curve, plane).as_ref() == Some(pc)
+}
+
+/// Whether `pc` sends each of `curve`'s points to its place in `surface`'s own chart, by its
+/// construction and not by a look at samples: a plane's orthogonal projection of a line or a
+/// spline (its affine uv, [`is_projection`]), or a curve through an analytic surface's chart
+/// ([`OnChart`]). Its image is then the curve's nearest point on a plane, cylinder, sphere or
+/// torus, and on a cone the point at its azimuth and height.
+///
+/// `false` for every other form [`pcurve_of`] gives, though its image meets the curve at the
+/// samples to rounding: a ruling is at one azimuth and a parallel at one height, whatever the
+/// line's or the circle's, and a conic's image on a plane keeps its size where its plane leans.
+/// Far from the origin that rounding is wide, and the curve's distance from the surface says
+/// nothing of a move along it.
+#[must_use]
+pub fn is_chart_image(curve: &Curve, pc: &Curve2, surface: &Surface) -> bool {
+    match (surface, pc) {
+        (Surface::Plane(p), Curve2::Line(_) | Curve2::Nurbs(_)) => {
+            matches!(curve, Curve::Line(_) | Curve::Nurbs(_)) && is_projection(curve, pc, p)
+        }
+        (_, Curve2::OnChart(o)) => {
+            o.shift() == ParamShift::NONE
+                && o.curve() == curve
+                && surface.chart().is_some_and(|c| c == *o.chart())
+        }
+        _ => false,
+    }
 }
 
 /// How far a spline `curve` stands from `pc`'s image on `plane` over `over`, at most, where
@@ -993,6 +1096,61 @@ pub fn standing_of(pc: &Curve2, curve: &Curve, surface: &Surface, over: Extent1d
 pub fn standing_rounding(curve: &Curve, surface: &Surface, over: Extent1d) -> f64 {
     let ts = samples(over);
     lift_rounding(curve, surface, &ts.map(|t| curve.point(t)))
+}
+
+/// Whether [`pcurve_standing`]'s samples over `over` lie so that a vector `P + A cos t + B sin t`
+/// is nowhere on it longer than twice its longest at a sample.
+///
+/// They do where each gap between neighbours is above zero, at most `pi / 3`, and within a factor
+/// of two of the next. Take a cell and its neighbour (the last cell with the one before it, read
+/// backwards) as the parameters `0`, `h` and `h + k`. The vector is the sum of its values there
+/// times the weights that interpolate `1`, `cos` and `sin`. On `[0, h]` the first two weights are
+/// not negative, all three sum to one, and the last is
+///
+/// `sin(t/2) sin((t - h)/2) / (sin((h + k)/2) sin(k/2))`,
+///
+/// not positive. Its size is at most `sin^2(h/4)` (at `t = h/2`) over that denominator, which
+/// grows with `k` and so is least at `k = h/2`: at most `sin(h/4) / sin(3h/4) = 1 / (3 - 4
+/// sin^2(h/4))`, under 0.367 for `h <= pi/3`. The sizes of the three then sum to under 1.74. What
+/// that leaves of two is far more than the rounding of the gaps, which are taken between the
+/// parameters the samples were read at.
+///
+/// `false` proves nothing: samples `pi` apart miss all of a `sin t`, and far from zero they fall
+/// together.
+#[must_use]
+pub fn samples_bound_a_turn(over: Extent1d) -> bool {
+    let near = |a: f64, b: f64| a <= 2.0 * b && b <= 2.0 * a;
+    let mut last = None;
+    samples(over).windows(2).all(|w| {
+        let &[a, b] = w else {
+            return false;
+        };
+        let gap = b - a;
+        gap > 0.0 && gap <= FRAC_PI_3 && last.replace(gap).is_none_or(|l| near(l, gap))
+    })
+}
+
+/// Whether `rounding`, a [`standing_rounding`] on `surface`, covers the sum that makes the
+/// surface's radius at a point: that rounding is of the points and their distances from the frames'
+/// origins, and a cone's `r + k v` or a torus's `R + r cos v` may be a small difference of numbers
+/// far larger than those.
+///
+/// With `S` the largest number it is of and `u` a unit of rounding, a cone's sum is rounded by
+/// `u |k v| + u S`, and the height of a ruling, `v0 + t dv`, by `2 u S`, which the slope carries
+/// into the radius. `|v|` is at most `S`, so for `|k| <= 2` that is 7 `u S` in all. A torus's sum
+/// and height are rounded as the cosine and sine of its tube are, under 10 `u r`, so 20 `u S` for
+/// `r <= 2 S` (a tube circle's own radius is `r`; a parallel round the inside of a thick ring may
+/// be far shorter). Either fits with an evaluation and a difference in the 64 of `gamma_64`: what
+/// the frames' construction and the pcurve's put the image off by is no rounding of the reading,
+/// which sees it. The other surfaces' radii are stored, and are distances of their points.
+#[must_use]
+pub fn rounding_covers_radius(surface: &Surface, rounding: f64) -> bool {
+    match surface {
+        Surface::Cone(c) => c.slope().abs() <= 2.0,
+        Surface::Torus(t) => gamma(64) * t.minor().mm() <= 2.0 * rounding,
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_) => true,
+        Surface::Nurbs(_) | Surface::Procedural(_) => false,
+    }
 }
 
 /// The rounding of a lifted point less the curve's: `gamma_64` of the largest number either
@@ -3058,13 +3216,7 @@ fn sphere_meridian(
     near: f64,
     slack: f64,
 ) -> Result<Option<Curve2>, PcurveError> {
-    let rho = c.radius().mm();
-    let fz = *c.frame().z();
-    let off_centre = (c.frame().origin() - axes.o).length();
-    if fz.dot(axes.z).abs() > near || off_centre > near * rho {
-        return Ok(None);
-    }
-    let Some(d) = axes.z.cross(fz).normalized() else {
+    let Some(d) = meridian_plane(c, axes, near) else {
         return Ok(None);
     };
     let (t0, t1) = (over.min(), over.max());
@@ -3087,7 +3239,7 @@ fn sphere_meridian(
             fits,
         }
     };
-    let halves = [half(*d), half(-*d)];
+    let halves = [half(d), half(-d)];
     if let Some(h) = halves.iter().find(|h| h.fits) {
         let other = azimuth(axes, h.d, ua, u);
         // Past a pole by more than `POLE_SLACK` (only under a `slack` beyond it): moved
@@ -3306,6 +3458,77 @@ mod tests {
             .unwrap_or_else(|e| panic!("{curve:?} on {surface:?}: {e}"));
         lifts(curve, surface, &pc, over, size);
         pc
+    }
+
+    /// The grids whose samples bound `P + A cos t + B sin t`: up to a turn and a third, wherever
+    /// it starts, and not one whose samples are `pi` apart, or fall together far from zero.
+    /// Where they do, no such miss read at 1000 parameters passes twice its largest sample.
+    #[test]
+    fn samples_bound_a_conics_miss_on_close_and_even_grids_only() {
+        let far = fmath::powi(2.0, 52);
+        for (lo, hi) in [
+            (0.0, 8.0 * PI),
+            (0.0, 4.0 * PI),
+            (0.0, 2.7 * PI),
+            (far, far + 1.0),
+            (far, far + 4.0),
+        ] {
+            assert!(!samples_bound_a_turn(span(lo, hi)), "[{lo}, {hi}]");
+        }
+        for (lo, hi) in [
+            (0.0, 0.01),
+            (0.0, 1.0),
+            (-1.0, 2.0 * PI - 1.0),
+            (100.0, 100.0 + 2.0 * PI),
+            (0.0, 2.6 * PI),
+        ] {
+            let over = span(lo, hi);
+            assert!(samples_bound_a_turn(over), "[{lo}, {hi}]");
+            let ts = samples(over);
+            // A miss that peaks midway between two neighbours and is zero either side of it, at
+            // the two themselves (the worst there is) or nearer or farther.
+            for (w, k) in ts.windows(2).flat_map(|w| (5..=15).map(move |k| (w, k))) {
+                let (m, half) = (0.5 * (w[0] + w[1]), 0.5 * (w[1] - w[0]));
+                let zero = fmath::cos(half * f64::from(k) / 10.0);
+                let miss = |t: f64| (fmath::cos(t - m) - zero).abs();
+                let seen = ts.into_iter().map(miss).fold(0.0, f64::max);
+                for j in 0..=1000 {
+                    let t = lo + (hi - lo) * f64::from(j) / 1000.0;
+                    assert!(miss(t) <= 2.0 * seen + 1e-15, "[{lo}, {hi}] at {t}");
+                }
+            }
+        }
+    }
+
+    /// The cones and tori whose radius is summed from numbers their points' rounding is of: a
+    /// drill's tip and a round's rings, not a cone all but flat or a thick ring's inside.
+    #[test]
+    fn a_radius_that_cancels_is_not_covered_by_its_points_rounding() {
+        let circle = |r: f64, z: f64| {
+            let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            Curve::Circle(Circle::new(at, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let covers = |s: &Surface, c: &Curve| {
+            rounding_covers_radius(s, standing_rounding(c, s, span(0.0, 1.0)))
+        };
+        for (degrees, want) in [
+            (45.0_f64, true),
+            (-59.0, true),
+            (64.0, false),
+            (-89.9, false),
+        ] {
+            let half = degrees.to_radians();
+            let cone = Cone::new(Frame::WORLD, Length::from_mm(10.0), half, Sense::Forward);
+            let cone = Surface::Cone(cone.unwrap());
+            assert_eq!(covers(&cone, &circle(10.0, 0.0)), want, "{degrees}");
+        }
+        for (big, small, want) in [(8.0, 2.0, true), (8.0, 7.0, false)] {
+            let (major, minor) = (Length::from_mm(big), Length::from_mm(small));
+            let torus = Torus::new(Frame::WORLD, major, minor, Sense::Forward).unwrap();
+            let torus = Surface::Torus(torus);
+            assert_eq!(covers(&torus, &circle(big - small, 0.0)), want, "{small}");
+            assert!(covers(&torus, &circle(big, small)), "{small}");
+        }
     }
 
     /// A circle on the iso curve of a NURBS patch that is one conic arc of a non-quarter
@@ -4241,6 +4464,160 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// PF6288: on a sphere of radius 10, a circle whose plane passes the poles 9.9e-6 to one
+    /// side is within `NEAR` of the meridian there, and leaves it by that all along. Past the
+    /// tolerance (`5e-6`) it takes the chart's form, chosen before any is built, whichever way
+    /// the circle is off: beside the centre, or leaning past it. Within the tolerance it is
+    /// the meridian: refused where it crosses a pole, and taken from pole to pole. A true
+    /// meridian is one as before.
+    #[test]
+    fn a_circle_beside_a_meridian_takes_the_chart_past_the_tolerance() {
+        let (r, zone) = (10.0, 1e-5);
+        let sphere = Surface::Sphere(Sphere::new(Frame::WORLD, mm(r), Sense::Forward).unwrap());
+        let section = |off: f64, lean: f64| {
+            let n = Vec3::new(fmath::cos(lean), 0.0, fmath::sin(lean));
+            let at = Frame::new(Point3::ORIGIN + n * off, n, Vec3::Y).unwrap();
+            let rho = (r * r - off * off).sqrt();
+            Curve::Circle(Circle::new(at, mm(rho), Sense::Forward).unwrap())
+        };
+        // Parameter 0 is at `y = r`, on the equator: the poles stand a quarter turn each side.
+        let whole = span(-0.3, TAU - 0.3);
+        let half = span(FRAC_PI_2, 3.0 * FRAC_PI_2);
+        let tol = res(0.5 * zone);
+        for (off, lean) in [
+            (0.51 * zone, 0.0),
+            (0.99 * zone, 0.0),
+            (-0.99 * zone, 0.0),
+            (zone, 0.0),
+            (0.0, 0.99 * zone / r),
+            (0.7 * zone, 0.1 * zone / r),
+            (0.0, 0.52 * zone / r),
+            (0.0, -0.52 * zone / r),
+        ] {
+            let c = section(off, lean);
+            let pc =
+                pcurve_of(&c, &sphere, whole, tol).unwrap_or_else(|e| panic!("{off} {lean}: {e}"));
+            assert!(matches!(pc, Curve2::OnChart(_)), "{off} {lean}: {pc:?}");
+            lifts(&c, &sphere, &pc, whole, r);
+        }
+        for (off, lean) in [
+            (0.0, 0.0),
+            (1e-12, 0.0),
+            (0.3 * zone, 0.0),
+            (0.49 * zone, 0.0),
+            (0.0, 0.46 * zone / r),
+            (0.0, -0.46 * zone / r),
+            (0.3 * zone, 0.1 * zone / r),
+        ] {
+            let c = section(off, lean);
+            let e = pcurve_of(&c, &sphere, whole, tol).unwrap_err();
+            assert!(
+                matches!(e, PcurveError::CrossesPole { .. }),
+                "{off} {lean}: {e}"
+            );
+            let (pc, _) = pcurve_standing(&c, &sphere, half, tol).unwrap();
+            assert!(matches!(pc, Curve2::AngleLine(_)), "{off} {lean}: {pc:?}");
+        }
+        // Beside the pole by more than the tolerance and ending there: neither the meridian
+        // nor, its angle having no value at the pole, the chart's.
+        let e = pcurve_of(&section(0.51 * zone, 0.0), &sphere, half, tol);
+        assert!(!matches!(e, Ok(Curve2::AngleLine(_))), "{e:?}");
+    }
+
+    /// PF6288: what [`beside_meridian`] bounds. A great circle leaning by `lean` leaves the
+    /// meridian by `r lean |sin t|`, most at the poles; sampled from an eighth of a half turn,
+    /// the poles stand midway between samples, each of which reads only `cos(pi / 8)` of it.
+    /// At 0.52 of the zone every sample is within half the zone and the circle is not; at 0.46
+    /// the whole of it is. The same beside the centre, both ways, and all of it with the
+    /// sphere far from the origin.
+    #[test]
+    fn a_circle_off_a_meridian_between_its_samples_is_not_taken_for_it() {
+        let (r, zone) = (10.0, 1e-5);
+        for o in [Point3::ORIGIN, Point3::new(3e5, -2e5, 1e5)] {
+            let at = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+            let sphere = Surface::Sphere(Sphere::new(at, mm(r), Sense::Forward).unwrap());
+            let beside = |off: f64, lean: f64, sense: Sense, tol: f64| {
+                let n = Vec3::new(fmath::cos(lean), 0.0, fmath::sin(lean));
+                let at = Frame::new(o + n * off, n, Vec3::Y).unwrap();
+                let c = Circle::new(at, mm((r * r - off * off).sqrt()), sense).unwrap();
+                let ts = samples(span(FRAC_PI_4 / 2.0, FRAC_PI_4 / 2.0 + TAU));
+                beside_meridian(&Curve::Circle(c), &sphere, &ts, tol)
+            };
+            for sense in [Sense::Forward, Sense::Reversed] {
+                for way in [1.0, -1.0] {
+                    let lean = |k: f64| way * k * zone / r;
+                    let half = 0.5 * zone;
+                    // The samples alone would pass this one.
+                    assert!(0.52 * zone * fmath::cos(FRAC_PI_4 / 2.0) < half);
+                    assert!(beside(0.0, lean(0.52), sense, half), "{o:?} {way}");
+                    assert!(!beside(0.0, lean(0.46), sense, half), "{o:?} {way}");
+                    assert!(beside(way * 0.501 * zone, 0.0, sense, half), "{o:?} {way}");
+                    assert!(!beside(way * 0.499 * zone, 0.0, sense, half), "{o:?} {way}");
+                }
+                // A true meridian is one down to the rounding, never below it.
+                assert!(!beside(0.0, 0.0, sense, 1e-8), "{o:?}");
+                assert!(!beside(0.0, 0.0, sense, 0.0), "{o:?}");
+            }
+        }
+        // A sphere whose coordinates round by more than the tolerance: its own seam is still
+        // its meridian (`scx-lab`'s spheres at 2^511).
+        for d in [1e10, 1e12, fmath::powi(2.0, 511)] {
+            let o = Point3::new(d, 0.0, 0.0);
+            let sphere = Sphere::new(
+                Frame::new(o, Vec3::Z, Vec3::Y).unwrap(),
+                mm(r),
+                Sense::Forward,
+            );
+            let c = Circle::new(
+                Frame::new(o, Vec3::X, -Vec3::Z).unwrap(),
+                mm(r),
+                Sense::Forward,
+            );
+            let beside = beside_meridian(
+                &Curve::Circle(c.unwrap()),
+                &Surface::Sphere(sphere.unwrap()),
+                &samples(span(0.0, PI)),
+                0.5 * zone,
+            );
+            assert!(!beside, "{d:e}");
+        }
+    }
+
+    /// The same far from the origin, where the coordinates round by more than the tolerance
+    /// along the axis and not at all across it: a whole turn 6e-6 beside the axis is no
+    /// meridian under 5e-6, and takes the chart's form; nor is a circle leaning by 0.52 of
+    /// the zone, which only its samples would pass.
+    #[test]
+    fn far_along_the_axis_a_circle_beside_it_is_still_no_meridian() {
+        let (r, off, tol) = (10.0_f64, 6e-6, 5e-6);
+        let o = Point3::new(0.0, 0.0, 1e10);
+        let sphere = Surface::Sphere(
+            Sphere::new(
+                Frame::new(o, Vec3::Z, Vec3::X).unwrap(),
+                mm(r),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let circle = |at: Point3, n: Vec3, radius: f64| {
+            let at = Frame::new(at, n, Vec3::Y).unwrap();
+            Curve::Circle(Circle::new(at, mm(radius), Sense::Forward).unwrap())
+        };
+        let over = span(-0.3, TAU - 0.3);
+        let c = circle(
+            Point3::new(off, 0.0, 1e10),
+            Vec3::X,
+            (r * r - off * off).sqrt(),
+        );
+        assert!(beside_meridian(&c, &sphere, &samples(over), tol));
+        let pc = pcurve_of(&c, &sphere, over, res(tol)).unwrap();
+        assert!(matches!(pc, Curve2::OnChart(_)), "{pc:?}");
+        let lean = 0.52 * 2.0 * tol / r;
+        let c = circle(o, Vec3::new(fmath::cos(lean), 0.0, fmath::sin(lean)), r);
+        let ts = samples(span(FRAC_PI_4 / 2.0, FRAC_PI_4 / 2.0 + TAU));
+        assert!(beside_meridian(&c, &sphere, &ts, tol));
     }
 
     /// A circle that stays off the pole by less than rounding can resolve: the walk gives

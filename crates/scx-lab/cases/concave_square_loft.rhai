@@ -21,12 +21,20 @@
 //          (cw: the pieces in reverse order, starting with the end of the side before `start`):
 //          the same solid, another parameterisation of the loft (PF6126: some orders refuse the
 //          seam rounds on scx).
+//   limit_swell  on: the walls are kept near the free loft (scx only; PF6128, Brett 12-22: an
+//          option); off, the default: they swell as far as the angles carry them, solidcore's
+//          loft. The narrower the corners, the farther their seams run out: at sag 4 to 30.6 off
+//          and 14.2 on, at 4.125 to 193.6 and 14.7, from a section that reaches 10. One narrow
+//          corner draws the whole wall in. At sag 2 the limit asks nothing. solidcore has no such
+//          option and builds the same loft either way.
 //   leave  which ends take their angle: both, first (a0 only), last (a1 only), none.
 //
 // Truth: the loft has no closed form; the two kernels agree on it (exactly with split off, to
 // 6.5e-6 of it with split on at sag 2). The four seam rounds are far apart and independent (one
 // removes a quarter of what all four do). The sag of a square's side is at most
-// 10 (sqrt 2 - 1) = 4.1421: past it neighbouring arcs cross at their corner (refused by `arcs`).
+// 10 (sqrt 2 - 1) = 4.1421: past it neighbouring arcs cross at their corner (refused by `arcs`);
+// from about 4.13 a corner's leave runs along its sides and scx refuses the loft, limited or
+// not. solidcore refuses it from 4.125.
 //
 // Counts (derived, gated on the loft and on the seam rounds alone): n pieces (4, or 8 split)
 // make n walls and two caps, n + 2 faces; the base outline's n edges, the top circle cut into n
@@ -36,12 +44,13 @@
 
 describe("concave_square_loft", "Loft from a square of concave arcs to a circle, leaving at an angle at both ends; corner-seam, top-rim and base-outline rounds");
 
-let sag     = param("sag", 2.0, #{ min: 0.0, max: 4.1, unit: "mm" });
+let sag     = param("sag", 2.0, #{ min: 0.0, max: 4.14, unit: "mm" });
 let sag_odd = param("sag_odd", -1.0, #{ min: -1.0, max: 4.1, unit: "mm" });   // -1: the same as sag
 let split   = choice("split", "on", ["on", "off"]);
 let start   = param("start", 0.0, #{ min: 0.0, max: 3.0 });
 let cw      = choice("cw", "no", ["no", "yes"]);
 let leave   = choice("leave", "both", ["both", "first", "last", "none"]);
+let limit_swell = choice("limit_swell", "off", ["off", "on"]);
 let a0      = param("a0", 15.0, #{ min: -85.0, max: 85.0, unit: "deg" });
 let a1      = param("a1", 30.0, #{ min: -85.0, max: 85.0, unit: "deg" });
 let side    = param("side", 0.0, #{ min: 0.0, max: 3.0, unit: "mm" });
@@ -61,7 +70,7 @@ let ends = if leave == "both" { [a0, a1] } else if leave == "first" { [a0, ()] }
            else if leave == "last" { [(), a1] } else { [(), ()] };
 let body = loft(frame([0.0, 0.0, 0.0], up, [1.0, 0.0, 0.0]), sq,
                 frame([0.0, 0.0, Z], up, [1.0, 0.0, 0.0]), disc([0.0, 0.0], RC),
-                #{ leave: ends, strength: [1.0, 1.0] });
+                #{ leave: ends, strength: [1.0, 1.0], limit_swell: limit_swell == "on" });
 let n = if split == "on" { 8 } else { 4 };
 expect(body, #{ check: "clean", faces: n + 2, edges: 3 * n });
 show(body);
@@ -88,6 +97,7 @@ show(out);
 sweep("sag", #{ sag: [0.5, 1.0, 2.0, 3.0, 4.0], split: ["on", "off"], side: [0.0, 2.0] });
 sweep("odd", #{ sag_odd: [0.0, 4.0], split: ["on", "off"], side: [0.0, 2.0] });
 sweep("leave", #{ leave: ["both", "first", "last", "none"], split: ["on", "off"], side: [0.0, 2.0] });
+sweep("swell", #{ sag: [2.0, 3.5, 4.0, 4.1, 4.125], limit_swell: ["off", "on"], split: ["on", "off"] });
 sweep("order", #{ start: [0.0, 1.0, 2.0, 3.0], cw: ["no", "yes"], split: ["off"] });
 sweep("rims", #{ top: [0.0, 0.5, 1.0, 2.0], bot: [0.0, 0.5, 1.0, 2.0], side: [0.0, 2.0] });
 
@@ -99,3 +109,5 @@ gate(#{ split: "off", side: 2.0, start: 1.0 });       // the same from +x (PF612
 gate(#{ top: 1.0, bot: 1.0 });                        // top and base rounds, no seams
 gate(#{ side: 2.0, bot: 1.0 });                       // seams and base (PF6129)
 gate(#{ sag: 4.0 });                                  // the near-cusp corners (PF6128)
+gate(#{ sag: 4.0, split: "off", limit_swell: "on" });  // the same corners, the swell limited
+gate(#{ sag: 4.125, split: "off", limit_swell: "on" });

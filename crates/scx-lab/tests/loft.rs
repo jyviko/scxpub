@@ -193,3 +193,34 @@ fn loft_seams_round_the_four_corner_seams_only() {
     assert!(on.not_made.is_none(), "{on:?}");
     assert_eq!(on.counts.map(|c| c[0]), Some(14), "{on:?}");
 }
+
+/// PF6128 (Brett 12-22, D99): the case's `limit_swell`, off by default. At sag 4 the loft as asked
+/// is the pin's, 21135.135311; limited it is the closed form's 5279.921829 (scx-make
+/// `loft_leave::a_limited_swell_keeps_a_near_cusp_loft_near_its_sections`, integrated apart from
+/// both kernels). At sag 2 the limit asks nothing.
+#[test]
+fn a_limited_swell_is_an_option_of_the_loft() {
+    let off = |sag: f64| {
+        at(&[
+            ("split", Value::Text("off".to_string())),
+            ("sag", Value::Num(sag)),
+        ])
+    };
+    let on = |sag: f64| {
+        let mut p = off(sag);
+        p.insert("limit_swell".to_string(), Value::Text("on".to_string()));
+        p
+    };
+    for (point, want) in [
+        (off(4.0), 21_135.135_311),
+        (on(4.0), 5_279.921_829),
+        (off(2.0), 5_278.116_014),
+        (on(2.0), 5_278.116_014),
+    ] {
+        let m = sample(CASE, &point);
+        assert!(m.not_made.is_none(), "{m:?}");
+        assert!((volume(&m) - want).abs() <= 1e-9 * want, "{m:?}");
+    }
+    let bad = CASE.replace("limit_swell == \"on\" }", "\"on\" }");
+    assert!(load(&bad, &off(2.0)).is_err());
+}

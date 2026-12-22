@@ -774,8 +774,9 @@ pub(crate) fn ball_through(
         return Ok(None);
     }
     // its last foot its offset from the centre: the distance, not along the normal, which
-    // at a domain end is no distance (row PF5557)
-    let touches = (centre.distance(f) - rho * ratio_j).abs() <= ball.zone;
+    // at a domain end is no distance (row PF5557); a negative offset's centre lies past the
+    // other face, as far from its foot (a conic in an acute wedge, row PF4358)
+    let touches = (centre.distance(f) - rho * ratio_j.abs()).abs() <= ball.zone;
     Ok(Some(if touches {
         Touch::Ball(Through {
             rho,

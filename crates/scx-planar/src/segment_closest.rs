@@ -145,6 +145,13 @@ fn polynomial_stationary(controls: &[Point2], p: Point2) -> Option<Vec<f64>> {
 /// `(1 + u^2)^2 (P - p) . dP/dtheta` the quartic
 /// `(B + E) + 2 (C - A) u - 6 E u^2 - 2 (A + C) u^3 + (E - B) u^4`, with `M'`, `N'` the axes
 /// turned to `phi_a`, `A = d . M'`, `B = d . N'`, `C = N'.N' - M'.M'` and `E = M'.N'`.
+///
+/// Every joint of two pieces belongs to one of them. A piece's end coefficients are its values at
+/// its ends, and [`bernstein_roots`] reports an end whose value is 0 and an odd number of places
+/// strictly inside a piece whose ends differ in sign. The two pieces that meet at a joint round the
+/// one value there each its own way, so a zero within that rounding of the joint may lie outside
+/// both. The two values then differ in sign, and the joint itself is the place.
+/// Only that lost sign change is recovered: equal signs do not rule out a close pair of roots.
 fn ellipse_stationary(d: Vec2, major: Vec2, ratio: f64, from: f64, sweep: f64) -> Option<Vec<f64>> {
     if sweep == 0.0 || !sweep.is_finite() {
         return None;
@@ -155,6 +162,7 @@ fn ellipse_stationary(d: Vec2, major: Vec2, ratio: f64, from: f64, sweep: f64) -
     let (sh, ch) = scx_num::fmath::sin_cos(delta / 2.0);
     let reach = sh / ch;
     let mut out = Vec::new();
+    let mut before = 0.0;
     let mut k = 0.0;
     while k < pieces {
         let (sa, ca) = scx_num::fmath::sin_cos(from + k * delta);
@@ -177,7 +185,15 @@ fn ellipse_stationary(d: Vec2, major: Vec2, ratio: f64, from: f64, sweep: f64) -
                     .sum()
             })
             .collect();
-        for v in zeros(&bern)? {
+        let places = zeros(&bern)?;
+        // 0 before the first piece, and at a zero one of the two pieces reports itself.
+        if before * bern.first().map_or(0.0, |f| f.signum()) < 0.0 {
+            out.push(k / pieces);
+        }
+        before = bern
+            .last()
+            .map_or(0.0, |&l| if l == 0.0 { 0.0 } else { l.signum() });
+        for v in places {
             let theta = 2.0 * scx_num::fmath::atan2(reach * v, 1.0);
             out.push((k * delta + theta) / sweep);
         }

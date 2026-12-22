@@ -136,7 +136,8 @@ fn chamfer(d: f64) -> Result<scx_blend::Blended, scx_blend::InsertError> {
 /// slot over `|y| < 2` above the floor (distance `r = hypot(y, z + 0.2) > 10` from the
 /// floor's axis), less the chamfers. At a point of the slot, the chamfer d leaves
 /// `|x| <= 1 - d + (r - 10)`. By Simpson's rule, in z inside y, the inner integral split
-/// where the chamfer ends (`r = 10 + d`).
+/// where the chamfer ends (`r = 10 + d`), the outer where that passes the top (`z = 10`), so
+/// a chamfer deeper than the wall is capped by the top.
 fn piece_volume(d: f64) -> f64 {
     fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
         if b <= a {
@@ -154,7 +155,8 @@ fn piece_volume(d: f64) -> f64 {
         let width = |z: f64| 2.0 * (1.0 - d + (fmath::hypot(y, z + 0.2) - 10.0)).min(1.0);
         simpson(width, z0, zb.min(10.0), 400) + 2.0 * (10.0 - zb).max(0.0)
     };
-    2.0 * simpson(section, 0.0, 2.0, 400)
+    let past = ((10.0 + d) * (10.0 + d) - 10.2 * 10.2).max(0.0).sqrt();
+    2.0 * (simpson(section, 0.0, past, 400) + simpson(section, past, 2.0, 400))
 }
 
 #[test]
@@ -180,16 +182,7 @@ fn a_chamfer_whose_rail_touches_the_rim_splits_the_wall_there() {
 fn a_box_on_the_rim_cut_by_the_chamfered_slot_keeps_the_slot_between() {
     for d in [0.2, 0.2 - 1e-12] {
         let b = chamfered(d);
-        let piece = with_cx(|cx| {
-            boolean(
-                &boxed([-2.0, -2.0, 9.5], [4.0, 4.0, 0.5]),
-                &b,
-                BooleanOp::Subtract,
-                cx,
-            )
-        })
-        .unwrap()
-        .body;
+        let piece = cut_piece(&b);
         // the top, two ends, the floor, two chamfers, and four wall pieces
         assert_eq!(counts(&piece), [10, 22, 14], "d {d}");
         let (got, want) = (vol(&piece), piece_volume(d));
@@ -214,22 +207,40 @@ fn a_chamfer_short_of_the_rim_leaves_each_wall_whole() {
     }
 }
 
-/// Row PF4241: a chamfer deeper than the wall where it is lowest. Its rail rises past the rim
-/// over `|y| < sqrt((10 + d)^2 - 10.2^2)` and crosses the rim twice; past each crossing it is
-/// off the wall. Neither crossing is a touch: the wall split at both left each crossing a
-/// vertex of two pieces (`VertexNotManifold`) and a box cut by the block refused. The pin
-/// refuses these sizes as too large (`RailLeavesFace`), naming 0.19: the wall's 0.2 less its
-/// fit margin of a thousand accuracies (1e-5 each).
+/// The block's top over the slot's middle, `|x| < 2, |y| < 2, 9.5 < z < 10`, cut by `b`.
+fn cut_piece(b: &Brep) -> Brep {
+    with_cx(|cx| {
+        boolean(
+            &boxed([-2.0, -2.0, 9.5], [4.0, 4.0, 0.5]),
+            b,
+            BooleanOp::Subtract,
+            cx,
+        )
+    })
+    .unwrap()
+    .body
+}
+
+/// Rows PF4241, PF4255, PF6346: a chamfer deeper than the wall where it is lowest. Its rail rises past
+/// the rim over `|y| < sqrt((10 + d)^2 - 10.2^2)` and crosses the rim twice. The fill is kept
+/// under the block's top continued, as a round's is (the foot rounds of a low box on a
+/// sphere, `sphere_box_seam_corner`): each wall is two faces, the top runs out to the chamfer
+/// between them, and the volume runs on from the touch at `d = 0.2`. The pin builds it so at
+/// 0.201 and from 0.205 up (row PF4255: 14 faces, 36 edges, 24 vertices) and refuses some
+/// sizes between, 0.2001 among them, as too large.
 #[test]
-fn a_chamfer_whose_rail_crosses_the_rim_is_too_large() {
-    for d in [0.2001, 0.201] {
-        match chamfer(d) {
-            Err(scx_blend::InsertError::TooLarge { fits, site, .. }) => {
-                assert!((fits - 0.19).abs() < 1e-6, "d {d}: fits {fits}");
-                assert!(site.is_some(), "d {d}");
-            }
-            other => panic!("d {d}: {other:?}"),
-        }
+fn a_chamfer_whose_rail_crosses_the_rim_is_capped_by_the_top() {
+    for d in [0.2001, 0.201, 0.25] {
+        let b = chamfered(d);
+        assert_eq!(counts(&b), [14, 36, 24], "d {d}");
+        clean(&b);
+        let piece = cut_piece(&b);
+        let (got, want) = (vol(&piece), piece_volume(d));
+        assert!(
+            (got - want).abs() < 1e-9 * want,
+            "d {d}: volume {got}, want {want}"
+        );
+        clean(&piece);
     }
 }
 

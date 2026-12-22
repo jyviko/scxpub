@@ -121,6 +121,7 @@ use crate::Surface;
 
 mod coarse;
 mod definition;
+mod mitre;
 mod revolve;
 mod ser;
 mod smooth;
@@ -1869,6 +1870,22 @@ fn knot(
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<Knot, NetError> {
+    let frame = if how.samples() {
+        None
+    } else {
+        mitre::frame(blend, layout)
+    };
+    knot_with(blend, layout, t, memo, how, frame.as_ref())
+}
+
+fn knot_with(
+    blend: &Blend,
+    layout: Layout,
+    t: f64,
+    memo: &mut SectionMemo,
+    how: How,
+    frame: Option<&mitre::Mitre>,
+) -> Result<Knot, NetError> {
     let at_spine = breaks::at_spine_knot(blend.spine(), t);
     let proved = !how.samples();
     let (near, x, origin) = if proved {
@@ -1905,7 +1922,20 @@ fn knot(
     {
         return sampled_knot(blend, layout, t, &near, x, memo, how);
     }
-    let mut side = |a| series_side(blend, layout, t, x, origin, a, lines(a), proved, memo);
+    let mut side = |a| {
+        series_side(
+            blend,
+            layout,
+            t,
+            x,
+            origin,
+            a,
+            lines(a),
+            proved,
+            frame,
+            memo,
+        )
+    };
     if let Some((q, after)) = side(Approach::Above) {
         if !at_spine {
             return Ok(Knot {
@@ -1948,6 +1978,7 @@ fn series_side(
     approach: Approach,
     lines: Lines,
     proved: bool,
+    frame: Option<&mitre::Mitre>,
     memo: &mut SectionMemo,
 ) -> Option<(Vec<Hom<f64>>, Side)> {
     let ts = Ivl::from(t);
@@ -1956,16 +1987,15 @@ fn series_side(
     } else {
         point_over(blend, t, approach, x, lines)?
     };
-    let sol = station_solved_on(blend, ts, approach, x, lines, &ov, KNOT_ORDER)?;
-    let c = exact_controls(blend, layout, &sol, origin, memo).ok()?;
-    if c.len() != layout.controls() {
-        return None;
-    }
-    let world = |h: &Hom<Ivl>| -> Hom<f64> {
-        let [x, y, z, w] = h.map(Ivl::mid);
-        [x + w * origin.x, y + w * origin.y, z + w * origin.z, w]
+    // The foot box identifies the branch. Do not differentiate the
+    // near-singular four-foot system to obtain an angle on that branch.
+    let c = if let Some(frame) = frame {
+        frame.over(layout, [(ov.root, x, t); 2], ts, origin)?
+    } else {
+        let sol = station_solved_on(blend, ts, approach, x, lines, &ov, KNOT_ORDER)?;
+        exact_controls(blend, layout, &sol, origin, memo).ok()?
     };
-    let e = Enclosed {
+    let enclose = |c: &[Hom<Ser>]| Enclosed {
         origin,
         root: ov.root,
         q: c.iter().map(|h| h.map(|s| s.at(0))).collect(),
@@ -1975,6 +2005,14 @@ fn series_side(
             .map(|h| core::array::from_fn(|j| h.map(|s| s.at(FOURTH + j))))
             .collect(),
     };
+    if c.len() != layout.controls() {
+        return None;
+    }
+    let world = |h: &Hom<Ivl>| -> Hom<f64> {
+        let [x, y, z, w] = h.map(Ivl::mid);
+        [x + w * origin.x, y + w * origin.y, z + w * origin.z, w]
+    };
+    let e = enclose(&c);
     let q = e.q.iter().map(world).collect();
     let dq = e.dq.iter().map(world).collect();
     Some((
@@ -2409,6 +2447,11 @@ fn coefs_valid(c: &[Vec<Hom<f64>>]) -> bool {
 /// What one span's certificate came to.
 enum Cert {
     Within(f64),
+    /// Already certified. A finer fit can reduce accumulated volume error.
+    Refine {
+        bound: f64,
+        ratio: f64,
+    },
     /// Over the allowance: the bound where one was reached (else infinite).
     Over(f64),
     Failed(Undecided),
@@ -2579,6 +2622,19 @@ fn certify(
     allow: f64,
     memo: &mut SectionMemo,
 ) -> Cert {
+    let frame = mitre::frame(blend, layout);
+    certify_with(blend, layout, [a, b], stored, allow, memo, frame.as_ref())
+}
+
+fn certify_with(
+    blend: &Blend,
+    layout: Layout,
+    [a, b]: [&Knot; 2],
+    stored: &[Vec<Hom<f64>>],
+    allow: f64,
+    memo: &mut SectionMemo,
+    frame: Option<&mitre::Mitre>,
+) -> Cert {
     if matches!(layout, Layout::Smooth(_)) && !smooth::has_series(blend) {
         return Cert::Failed(Undecided::NoSeries);
     }
@@ -2602,7 +2658,12 @@ fn certify(
     let x = station_x(&sm);
     let o = sm.centre() - Point3::ORIGIN;
     let ts = Ivl::new(a.t, b.t);
-    let exact = if let Some(c) = closed_controls(blend, layout, [a, b], &sm, ts, allow) {
+    let exact = if let Some(frame) = frame {
+        let Some(c) = frame.over(layout, [(ea.root, a.x, a.t), (eb.root, b.x, b.t)], ts, o) else {
+            return Cert::Over(f64::INFINITY);
+        };
+        c
+    } else if let Some(c) = closed_controls(blend, layout, [a, b], &sm, ts, allow) {
         c
     } else {
         let sol = match span_solved(blend, [a, b], [ea, eb], x, ts) {
@@ -2649,6 +2710,7 @@ fn certify(
         Ivl::from(0.0),
         f64::INFINITY,
     );
+    let (mut interp_x, mut interp_w) = (0.0_f64, 0.0_f64);
     for (j, q) in exact.iter().enumerate() {
         let [x, y, z, w] = q.map(|s| s.at(0));
         if !(w.lo > 0.0) {
@@ -2668,6 +2730,8 @@ fn certify(
         let [x4, y4, z4, w4] = fourth_over(q, &a4.map(sa), &b4.map(sb), half);
         let e4x = Ivl::from(mag3([x4, y4, z4]).hi) * Ivl::from(h4);
         let e4w = Ivl::from(w4.mag()) * Ivl::from(h4);
+        interp_x = interp_x.max(e4x.hi);
+        interp_w = interp_w.max(e4w.hi);
         let hermite = [sa(pa), sa(add(pa, pda, h3)), sb(add(pb, pdb, -h3)), sb(pb)];
         for (s, e) in stored.iter().zip(hermite) {
             let Some(&n) = s.get(j) else {
@@ -2688,6 +2752,21 @@ fn certify(
     let bound = ((Ivl::from(dx.hi) + Ivl::from(reach.hi) * Ivl::from(dw.hi)) / Ivl::from(least)).hi;
     if !bound.is_finite() {
         return Cert::Over(f64::INFINITY);
+    }
+    // A small certified enclosure can still leave a systematic
+    // volume error along a lens. Size new spans by the Hermite
+    // remainder, keeping the proved bound itself for the record.
+    // A reader checks the installed net at its stated allowance.
+    if let Some(frame) = frame {
+        let target = frame.fit_target(allow);
+        let interpolation = (interp_x + reach.hi * interp_w) / least;
+        if target > 0. && interpolation > target {
+            let ratio = interpolation / target;
+            if bound <= allow {
+                return Cert::Refine { bound, ratio };
+            }
+            return Cert::Over(bound.max(allow * ratio));
+        }
     }
     if bound <= allow {
         Cert::Within(bound)
@@ -4192,6 +4271,26 @@ fn decide(
         };
         let proof = match cert {
             Cert::Within(bound) => SpanProof::Certified { bound },
+            Cert::Refine { bound, ratio } => {
+                // Extra subdivision is optional. At the floor, or without
+                // an interior station, the proved span is still valid.
+                if p.depth < MAX_DEPTH
+                    && divide(
+                        blend,
+                        layout,
+                        &p.lo,
+                        &p.hi,
+                        parts_for(ratio, p.depth),
+                        p.depth,
+                        &mut stack,
+                        memo,
+                    )
+                    .is_some()
+                {
+                    continue;
+                }
+                SpanProof::Certified { bound }
+            }
             Cert::Over(bound) => if p.depth < MAX_DEPTH {
                 None
             } else {
@@ -4945,11 +5044,13 @@ fn span_ends(ku: &[f64], degree: usize) -> Option<Vec<f64>> {
 impl BlendNet {
     /// The net of `parts`, for a record's reader: the same net, to the bit, as the one the
     /// parts were read from. Its form is checked in full, and every span claimed certified is
-    /// proved against the blend by the certificate that proved it when it was built, with the
-    /// same allowance; its bound is that proof's. A span claimed sampled or closing carries
+    /// proved against the blend with the original allowance. A mitre stored before the
+    /// normal-angle certificate can also be verified by the four-foot certificate. No
+    /// control point or knot changes on read. Older readers which only know the latter
+    /// proof may refuse a newer net. A span claimed sampled or closing carries
     /// no proof of the net and stays what it was.
     ///
-    /// Only a bound beside a rail joint may differ from the one built: the joint's box is
+    /// Bounds can differ across certificate versions and beside a rail joint: the joint's box is
     /// proved again from its middle and the bound covers both boxes. The allowance limits a
     /// span's own bound, before its joints' share is added, here as in the build, so that
     /// growth never refuses a net; and the joints stay as stored, so it does not add up.
@@ -5147,15 +5248,13 @@ impl BlendNet {
         let mut memo = SectionMemo::new();
         // the region and the upper end of the span before, whose knot is the next one's lower
         let mut last: Option<(usize, Knot)> = None;
+        let mut previous = None;
         for (slot, span) in out.iter_mut().zip(self.laid()) {
             if !claimed(span.proof) {
                 continue;
             }
             let [a, b] = span.t;
             let over = |bound: f64| NetError::NotProved { t: [a, b], bound };
-            let at_knot = |blend: &Blend, t: f64, memo: &mut SectionMemo| {
-                knot(blend, self.layout, t, memo, How::Certified).map_err(|_| over(f64::INFINITY))
-            };
             let k = regions
                 .iter()
                 .position(|(_, run)| run.min() <= a && b <= run.max())
@@ -5163,20 +5262,55 @@ impl BlendNet {
             let Some((blend, run)) = regions.get(k) else {
                 return Err(NetError::Parts(PartsCause::Joint));
             };
-            let lo = match last.take() {
-                Some((r, n)) if r == k && n.t == a => n,
-                _ => at_knot(blend, a, &mut memo)?,
-            };
-            let hi = at_knot(blend, b, &mut memo)?;
+            let frame = mitre::frame(blend, self.layout);
             let allow = self.fit.allowance(self.tolerance, *run, a, b);
-            let bound = match certify(blend, self.layout, &lo, &hi, &span.rows, allow, &mut memo) {
-                Cert::Within(bound) => bound,
-                Cert::Over(bound) => return Err(over(bound)),
-                Cert::Failed(_) => return Err(over(f64::INFINITY)),
+            // The record stores the homogeneous rows, not a version of
+            // their certificate. Different proved bounds can change the
+            // slack available to coarsening. Match the original rows per
+            // span, since an edit can keep spans from an earlier writer.
+            // Compatibility read only. The existing record format has
+            // no method tag. A mixed edit may no longer match either
+            // generated row set. In that case the current proof, or the
+            // four-foot proof for an older record, must verify the actual
+            // rows. New construction never switches proof methods.
+            let mut verify = |method: Option<&mitre::Mitre>, cache: &mut Option<(usize, Knot)>| {
+                let mut at_knot = |t| {
+                    knot_with(blend, self.layout, t, &mut memo, How::Certified, method)
+                        .map_err(|_| over(f64::INFINITY))
+                };
+                let lo = match cache.take() {
+                    Some((r, n)) if r == k && n.t == a => n,
+                    _ => at_knot(a)?,
+                };
+                let hi = at_knot(b)?;
+                let same = frame.is_none() || span.rows == coefs(&lo, &hi);
+                let proof = certify_with(
+                    blend,
+                    self.layout,
+                    [&lo, &hi],
+                    &span.rows,
+                    allow,
+                    &mut memo,
+                    method,
+                );
+                *cache = Some((k, hi));
+                match proof {
+                    Cert::Within(bound) | Cert::Refine { bound, .. } => Ok((bound, same)),
+                    Cert::Over(bound) => Err(over(bound)),
+                    Cert::Failed(_) => Err(over(f64::INFINITY)),
+                }
+            };
+            let current = verify(frame.as_ref(), &mut last);
+            let bound = match current {
+                Ok((bound, true)) => bound,
+                _ if frame.is_some() => match verify(None, &mut previous) {
+                    Ok((bound, true)) => bound,
+                    old => current.or(old)?.0,
+                },
+                other => other?.0,
             };
             let beside = at.into_iter().flat_map(|j| j.beside(k));
             *slot = Some(with_owed(bound, span.t, beside, &owed));
-            last = Some((k, hi));
         }
         Ok(out)
     }
@@ -5369,7 +5503,7 @@ impl BlendNet {
     }
 
     /// The spans in order as stored, read from the net's rows.
-    fn laid(&self) -> impl Iterator<Item = Laid> + '_ {
+    fn laid(&self) -> impl DoubleEndedIterator<Item = Laid> + '_ {
         let cols = self.layout.controls();
         let degree = self.degree();
         // every net is built from its homogeneous points
@@ -5819,10 +5953,28 @@ impl BlendNet {
         // new spans below the old run, cut at the spine's knots
         let fresh = |lo: f64, hi: f64, pieces: &mut Vec<Piece>, memo: &mut SectionMemo| {
             let ext = Extent1d::new(lo, hi).ok_or(NetError::Refused)?;
-            let ks = cuts(blend.spine(), ext)
+            let mut ks = cuts(blend.spine(), ext)
                 .into_iter()
                 .map(|t| knot(blend, self.layout, t, memo, self.how))
                 .collect::<Result<Vec<_>, _>>()?;
+            // A join has one stored row. A newly evaluated knot can
+            // differ from that row (for instance after a change of
+            // section construction). Fit and certify the extension
+            // against the row the retained side already uses.
+            if hi == first
+                && first < t1
+                && let (Some(end), Some(span)) = (ks.last_mut(), self.laid().next())
+                && let Some(row) = span.rows.first()
+            {
+                end.q.clone_from(row);
+            }
+            if lo == last
+                && last > t0
+                && let (Some(start), Some(span)) = (ks.first_mut(), self.laid().next_back())
+                && let Some(row) = span.rows.last()
+            {
+                start.q.clone_from(row);
+            }
             pieces.extend(Open::between(&ks));
             Ok::<(), NetError>(())
         };

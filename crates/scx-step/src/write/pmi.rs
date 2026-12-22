@@ -16,7 +16,7 @@ use scx_p21::exchange::{Instance, Param, Record as P21Record};
 use scx_surface::Surface;
 
 use super::error::PmiCause;
-use super::{WriteError, r, refs, s};
+use super::{WriteError, geometry, p42, r, refs, s};
 use crate::pmi::{
     Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Qualifier,
     Record, Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
@@ -307,8 +307,10 @@ impl Out<'_, '_, '_> {
         Ok(aspect)
     }
 
-    /// A cylinder face's centre of symmetry: derived from a shape aspect of the face, with no
-    /// geometry of its own (ruling Q3: the relationship alone says what it is).
+    /// A cylinder face's centre of symmetry: derived from a shape aspect of the face, and
+    /// identified with the cylinder's axis, an `AXIS1_PLACEMENT` in a
+    /// `CONSTRUCTIVE_GEOMETRY_REPRESENTATION` related to the face's representation (RP 4.1
+    /// §5.1.4; the pin's `write_pmi`).
     fn centre(&mut self, rec: Record, body: usize, face: FaceId) -> R<u64> {
         let on = On {
             body,
@@ -319,15 +321,36 @@ impl Out<'_, '_, '_> {
             .bodies
             .get(body)
             .ok_or(E::Pmi((rec, PmiCause::NotWritten { item: on })))?;
-        let Some(Surface::Cylinder(_)) = b.brep.face(face).map(scx_brep::Face::surface) else {
+        let Some(Surface::Cylinder(c)) = b.brep.face(face).map(scx_brep::Face::surface) else {
             return Err(E::Pmi((rec, PmiCause::NotACylinder { item: on })));
         };
+        let axis = *c.frame();
+        let shape = self
+            .entities(on)
+            .ok()
+            .and_then(|e| e.first().map(|x| x.0))
+            .ok_or(E::Pmi((rec, PmiCause::NotWritten { item: on })))?;
         let source = self.aspect(rec, &[on])?;
         let p = self.four("", false);
         let centre = self.add("CENTRE_OF_SYMMETRY", p)?;
         self.add(
             "SHAPE_ASPECT_DERIVING_RELATIONSHIP",
             vec![s(""), Param::Unset, r(centre), r(source)],
+        )?;
+        let point = p42::point(self.w, geometry::pt(axis.origin()))?;
+        let along = p42::direction(self.w, geometry::arr(*axis.z()))?;
+        let line = self.add("AXIS1_PLACEMENT", vec![s("axis"), r(point), r(along)])?;
+        let supplemental = self.add(
+            "CONSTRUCTIVE_GEOMETRY_REPRESENTATION",
+            vec![s("supplemental geometry"), refs(&[line]), r(self.at.ctx)],
+        )?;
+        self.add(
+            "CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP",
+            vec![s("supplemental geometry"), s(""), r(shape), r(supplemental)],
+        )?;
+        self.add(
+            "GEOMETRIC_ITEM_SPECIFIC_USAGE",
+            vec![s(""), Param::Unset, r(centre), r(supplemental), r(line)],
         )?;
         Ok(centre)
     }
