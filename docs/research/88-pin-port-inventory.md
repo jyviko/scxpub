@@ -148967,10 +148967,17 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   off zero. A pole of higher order has no such field and is refused. Asking each control point beside the pole to lie near
   the plane is not enough: a repeated row passes with zero vectors, and a net long in one direction with long vectors that
   cancel in the section (t2, 1222pN; both are tests).
+- The field is the limit of the normals only where the side does not move at all. Where it is a pole to rounding alone, its own
+  partial along itself is all of the normal at the side: `(s t, t, 1 + 2^-52 s)` has `E x E' = (0, 0, -1)` and level normals
+  there (t2, 1222qZ). So the side must be one control point as numbers (`NurbsSurface::one_control_point`), else `NoSection`.
+  The surface read is the one the points and weights give; the products `w P` it is stored by round, which the field's bound
+  counts. `one_point_exactly`, on those products, would refuse the pole of a ball of radius 10.
+- Each span of the side is worked out as it is read, charged by the net's size, the stop polled; so is each halving.
 - tests: `a_section_starts_at_and_beside_a_pole_as_everywhere` (ball and its nets, 0 to 0.5 from the pole, closed form),
   `a_start_the_net_stands_still_at_is_read_by_its_limit_normal`, `a_dip_before_the_first_node_is_read_by_the_starts_slope`,
   `a_rim_through_a_poles_net_is_chamfered_at_its_sections_volume` (own faces and twin, Sample and Prove, promotion on and
   off, closed form), `a_section_from_a_sharp_pole_is_refused` (as it was, with a repeated row, stretched by 2^27, and shallow),
-  `a_poles_normals_are_the_closed_forms`,
+  `a_poles_normals_are_the_closed_forms`, `a_poles_normals_need_the_side_to_be_one_control_point`,
+  `a_side_that_is_a_pole_to_rounding_alone_is_not_read`, `a_poles_read_is_charged_by_its_spans_and_polls_the_stop`,
   `a_form_is_read_above_zero_past_its_rounding`.
 - sampled: none new (`Owed::ChamferAlong`). retries: none.

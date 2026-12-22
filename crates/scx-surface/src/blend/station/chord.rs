@@ -241,7 +241,7 @@ impl Leg<'_> {
     ///
     /// # Errors
     ///
-    /// The budget's and the stop's, from the inversion of the start.
+    /// The budget's and the stop's, from the inversion of the start and from [`one_plane`].
     fn leaving(
         &self,
         d: Vec3,
@@ -254,12 +254,14 @@ impl Leg<'_> {
         let normal = if let Some((net, side, at, into)) = self.pole(last, tol) {
             let pole = net.pole_normal(at.to_array(), into, 0.0);
             // a pole of higher order leaves by no field of first partials
-            let normal = pole.ok().filter(|n| n.order == 1);
-            let normal = normal.map(|n| Vec3::from_array(n.normal));
+            let Some(normal) = pole.ok().filter(|n| n.order == 1) else {
+                return Ok(None);
+            };
+            let normal = Vec3::from_array(normal.normal);
             // the start then moves the section by at most `tol` over its run to the first node
             let [(first, _), ..] = GAUSS8;
             let lean = tol / (first * e.length());
-            normal.filter(|&n| one_plane(net, side, n, (d, e), lean))
+            one_plane(net, side, normal, (d, e), lean, budget, stop)?.then_some(normal)
         } else {
             let start = Point3::ORIGIN + self.from;
             let at = match self.surface.point_near(start, last, budget, stop) {
@@ -321,51 +323,91 @@ impl Leg<'_> {
 /// their sum, the divisor times `2 lean`, keeps `N . f` and `N` off zero. [`NurbsSurface::pole_normals`]
 /// are polynomials, so both are proved for every iso-line of the side, their rounding counted. A
 /// control point alone tells nothing of it: beside the pole it may stand on it, or lean far while
-/// the net is long the other way.
+/// the net is long the other way. A side that is one point to rounding alone has no such normals and
+/// is not read.
+///
+/// # Errors
+///
+/// The budget's and the stop's: each span is charged by the size of the net it is cut from, each
+/// halving one unit.
 fn one_plane(
     net: &NurbsSurface<3>,
     side: Boundary,
     n: Vec3,
     (d, e): (Vec3, Vec3),
     lean: f64,
-) -> bool {
-    let Ok(normals) = net.pole_normals(side) else {
-        return false;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, ChordError> {
+    let Ok(mut normals) = net.pole_normals(side) else {
+        return Ok(false);
     };
     let f = d.cross(e);
     let e = e - d * e.dot(d);
     let slope = -n.dot(e) / n.dot(f);
-    let (over, under) = (e + f * (slope + lean), -(e + f * (slope - lean)));
+    let bounds = [e + f * (slope + lean), -(e + f * (slope - lean))];
     let along = |normal: &Bounded3, a: Vec3| {
         let sum = normal.x.scale(a.x).plus_scaled(&normal.y, a.y).ok()?;
         sum.plus_scaled(&normal.z, a.z).ok()
     };
-    let above = |a: Vec3| {
-        let mut forms = normals.iter().map(|normal| along(normal, a));
-        forms.all(|form| form.is_some_and(|form| above_zero(&form, HALVED)))
-    };
-    // the side's normals may all point the other way
-    (above(over) && above(under)) || (above(-over) && above(-under))
+    let work = 1 + net.points().points().len() as u64 / 16;
+    // the side's normals may all point the other way: one sign, the first value's
+    let mut sign = None;
+    loop {
+        budget.charge(work)?;
+        stop.check()?;
+        let normal = match normals.next() {
+            Some(Ok(normal)) => normal,
+            Some(Err(_)) => return Ok(false),
+            None => return Ok(sign.is_some()),
+        };
+        for a in bounds {
+            let Some(form) = along(&normal, a) else {
+                return Ok(false);
+            };
+            let sign = *sign.get_or_insert_with(|| {
+                let first = form.f.coefficients().first();
+                first.map_or(1.0, |&c| 1.0_f64.copysign(c))
+            });
+            if !above_zero(&form.scale(sign), HALVED, budget, stop)? {
+                return Ok(false);
+            }
+        }
+    }
 }
 
 /// Whether the polynomial `form` is above zero over its whole range, its rounding counted, by its
 /// coefficients and `halved` halvings at most.
-fn above_zero(form: &Bounded, halved: usize) -> bool {
+///
+/// # Errors
+///
+/// The budget's and the stop's, by the halving.
+fn above_zero(
+    form: &Bounded,
+    halved: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, ChordError> {
     if !form.is_finite() {
-        return false;
+        return Ok(false);
     }
     if form.f.min_coefficient() > form.err {
-        return true;
+        return Ok(true);
     }
     // the end coefficients are values
     let c = form.f.coefficients();
     let ends = [c.first(), c.last()];
     if halved == 0 || ends.iter().any(|v| v.is_none_or(|&v| v <= form.err)) {
-        return false;
+        return Ok(false);
     }
-    form.halves_u()
-        .iter()
-        .all(|half| above_zero(half, halved - 1))
+    budget.charge(1)?;
+    stop.check()?;
+    for half in &form.halves_u() {
+        if !above_zero(half, halved - 1, budget, stop)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether a section stays clear of the chord's line by `read`, its distance from the line and
@@ -667,6 +709,75 @@ mod tests {
         }
     }
 
+    /// The fan `(s t, t, 1 + rise s)` over `spans` spans of `s`, its side `t = 0` a pole at
+    /// `(0, 0, 1)` for `rise` zero, and what the leg up its middle from there reads in the plane
+    /// square to `(1, 0, 1)`.
+    fn fan(
+        rise: f64,
+        spans: u32,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec3>, ChordError> {
+        let knots = |n: u32| {
+            let inner = (0..=n).map(|k| f64::from(k) / f64::from(n));
+            let all = core::iter::once(0.0).chain(inner).chain([1.0]).collect();
+            KnotVector::new(1, all).unwrap()
+        };
+        let row = (0..=spans).map(|k| f64::from(k) / f64::from(spans));
+        let net = row.flat_map(|s| [0.0, 1.0].map(|t| [s * t, t, 1.0 + rise * s]));
+        let rows = usize::try_from(spans).unwrap() + 1;
+        let net = Net::new(rows, 2, net.collect()).unwrap();
+        let net = NurbsSurface::new(knots(spans), knots(1), net, None).unwrap();
+        assert!(net.boundary_collapsed(Boundary::VMin, 0.0).unwrap());
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let leg = Leg {
+            off: false,
+            surface: &Surface::Nurbs(Arc::new(net)),
+            from: Vec3::new(0.0, 0.0, 1.0),
+            uv: Point2::new(0.0, 1.0),
+        };
+        let (d, e) = (Vec3::new(half, 0.0, half), Vec3::new(0.0, 1.0, 0.0));
+        leg.leaving(d, e, Point2::new(0.5, 0.02), 1e-6, budget, stop)
+    }
+
+    /// The fan is the plane `z = 1` and leaves its pole along `y`. With its side drawn out by one
+    /// unit in the last place, a pole to rounding still, its normals at the side are level and not
+    /// the ones it is approached by (t2, 1222qZ): that side is not read.
+    #[test]
+    fn a_side_that_is_a_pole_to_rounding_alone_is_not_read() {
+        let free = &mut Budget::unlimited();
+        let stop = Stop::new();
+        for spans in [1, 7] {
+            let slope = fan(0.0, spans, free, &stop).unwrap().unwrap();
+            let along = Vec3::new(0.0, 1.0, 0.0);
+            assert!((slope - along).length() < 1e-12, "{spans}: {slope:?}");
+            assert_eq!(fan(f64::EPSILON, spans, free, &stop), Ok(None), "{spans}");
+        }
+    }
+
+    /// The read of a pole pays for each span of its side by the size of the net, ends where the
+    /// budget does and polls the stop.
+    #[test]
+    fn a_poles_read_is_charged_by_its_spans_and_polls_the_stop() {
+        let free = Stop::new();
+        let mut whole = Budget::unlimited();
+        assert!(fan(0.0, 320, &mut whole, &free).unwrap().is_some());
+        // 642 points: 41 units for each of the 320 spans and for the end
+        assert!(whole.used() >= 321 * 41, "{}", whole.used());
+        let mut short = Budget::new(whole.used() - 1);
+        let got = fan(0.0, 320, &mut short, &free);
+        assert!(matches!(got, Err(ChordError::Exhausted(_))), "{got:?}");
+        // out at the third span, not after the side
+        let mut few = Budget::new(100);
+        let got = fan(0.0, 320, &mut few, &free);
+        assert!(matches!(got, Err(ChordError::Exhausted(e)) if e.limit == 100));
+        assert!(few.used() < 200, "{}", few.used());
+        let set = Stop::new();
+        set.set();
+        let got = fan(0.0, 320, &mut Budget::unlimited(), &set);
+        assert_eq!(got, Err(ChordError::Stopped));
+    }
+
     /// A ball of 10 whose edge runs through the pole of its frame, on itself and on its nets over
     /// half a turn and a whole one: from an edge at any angle from the pole, at it and on both
     /// sides, the section square to the edge starts along `y`, and the chord to a point 1 out along
@@ -794,6 +905,9 @@ mod tests {
     /// no number is above zero.
     #[test]
     fn a_form_is_read_above_zero_past_its_rounding() {
+        let above_zero = |form: &Bounded, halved| {
+            above_zero(form, halved, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
         let form = |c: [f64; 3], err| Bounded {
             f: Bernstein2::new(2, 0, c.to_vec()).unwrap(),
             err,

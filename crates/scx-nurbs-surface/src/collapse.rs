@@ -458,28 +458,9 @@ impl<const D: usize> NurbsSurface<D> {
     /// product leaves the range its error is exact in.
     #[must_use]
     pub fn one_point_exactly(&self, axis: ParamAxis, at: f64) -> bool {
-        let across = self.knot_vector(other(axis));
-        let (p, n) = (across.degree(), across.point_count());
-        let k = across.knots();
-        // the row whose basis function is one at `at`, every other zero, on each nonempty span
-        // of the domain that ends there: `at` fills the row's inner knots, the span's own among them
-        #[allow(clippy::float_cmp)] // a row of the net is met at the knot itself
-        let row_of = |span: usize| -> Option<Option<usize>> {
-            let (lo, hi) = (*k.get(span)?, *k.get(span + 1)?);
-            if !(lo < hi && (lo == at || hi == at)) {
-                return None;
-            }
-            let row = if lo == at { span - p } else { span };
-            let inner = k.get(row + 1..=row + p)?;
-            Some((!inner.is_empty() && inner.iter().all(|&x| x == at)).then_some(row))
-        };
-        let mut rows = (p..n).filter_map(row_of);
-        let Some(Some(row)) = rows.next() else {
+        let Some(row) = self.net_row(axis, at) else {
             return false;
         };
-        if rows.any(|r| r != Some(row)) {
-            return false;
-        }
         let homogeneous = |j: usize| -> Option<([f64; D], f64)> {
             let (i, j) = match axis {
                 ParamAxis::U => (j, row),
@@ -500,6 +481,51 @@ impl<const D: usize> NurbsSurface<D> {
                     .all(|(&x, x0)| same_product([x, w0], [x0, w]))
             })
         })
+    }
+
+    /// The one control point `P` of the iso-line along `axis` at `at`, where the line is a row of
+    /// the net itself (as [`Self::one_point_exactly`] has it) and its points are equal as numbers;
+    /// `None` for any other line.
+    ///
+    /// Then the line is one point exactly on the surface the points and the weights give, whatever
+    /// the weights are. The products `w P` the surface is evaluated by are within a rounding of it:
+    /// `10 w` is seldom a number of the format, so [`Self::one_point_exactly`] answers `false` at
+    /// the pole of a ball of radius 10. Every line it answers `true` for has one control point too:
+    /// equal quotients round alike.
+    #[must_use]
+    pub fn one_control_point(&self, axis: ParamAxis, at: f64) -> Option<[f64; D]> {
+        let row = self.net_row(axis, at)?;
+        let point = |j: usize| match axis {
+            ParamAxis::U => self.points().get(j, row),
+            ParamAxis::V => self.points().get(row, j),
+        };
+        let first = *point(0)?;
+        #[allow(clippy::float_cmp)] // one point as numbers
+        let one = (1..self.knot_vector(axis).point_count()).all(|j| point(j) == Some(&first));
+        one.then_some(first)
+    }
+
+    /// The net's own row the iso-line along `axis` at `at` is drawn from
+    /// ([`Self::one_point_exactly`]); `None` where it is none.
+    fn net_row(&self, axis: ParamAxis, at: f64) -> Option<usize> {
+        let across = self.knot_vector(other(axis));
+        let (p, n) = (across.degree(), across.point_count());
+        let k = across.knots();
+        // the row whose basis function is one at `at`, every other zero, on each nonempty span
+        // of the domain that ends there: `at` fills the row's inner knots, the span's own among them
+        #[allow(clippy::float_cmp)] // a row of the net is met at the knot itself
+        let row_of = |span: usize| -> Option<Option<usize>> {
+            let (lo, hi) = (*k.get(span)?, *k.get(span + 1)?);
+            if !(lo < hi && (lo == at || hi == at)) {
+                return None;
+            }
+            let row = if lo == at { span - p } else { span };
+            let inner = k.get(row + 1..=row + p)?;
+            Some((!inner.is_empty() && inner.iter().all(|&x| x == at)).then_some(row))
+        };
+        let mut rows = (p..n).filter_map(row_of);
+        let row = rows.next()??;
+        rows.all(|r| r == Some(row)).then_some(row)
     }
 
     /// [`Self::boundary_collapsed`], worked out.
