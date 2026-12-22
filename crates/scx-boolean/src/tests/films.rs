@@ -78,6 +78,14 @@ fn a_hole_the_partner_lacks_is_no_film_and_no_match() {
     assert_eq!(rims.each_ref().map(Vec::len), [1, 2]);
 }
 
+/// The same hole in both: a film, and rims of two loops alike in shape.
+#[test]
+fn a_hole_both_have_is_no_bar() {
+    let holed = |z| drafted(slab(1.0, z, vec![rectangle([0.4, 0.41], [0.7, 0.71])]));
+    let got = film(&holed(1.0), &holed(1.0 + 1e-6)).unwrap().unwrap();
+    assert!((0.99e-6..=1e-5).contains(&got), "{got}");
+}
+
 #[test]
 fn an_overhang_on_the_same_plane_is_no_film() {
     let short = drafted(slab(1.0, 1.0, vec![]));

@@ -175,40 +175,44 @@ fn pair_films(
     let of_a = rims(read(Side::A, fa, fb), false);
     let of_b = rims(read(Side::B, fb, fa), !c.same);
     let zone = ops.a.resolution().zone().mm();
-    let before = out.films.len();
+    // Every piece read on the partner is matched, or the pair has no film at all: what is
+    // proved of one place says nothing of the wall at another.
+    let mut mates = Vec::with_capacity(of_a.len());
     for (pa, ra) in &of_a {
-        let Some(ra) = ra else {
-            continue;
+        let alike = |x: &&(FaceId, Option<Rim>)| ra.is_some() && x.1 == *ra;
+        let mut found = of_b.iter().filter(alike);
+        let (Some(&(pb, _)), None, 1) = (
+            found.next(),
+            found.next(),
+            of_a.iter().filter(alike).count(),
+        ) else {
+            return Ok(());
         };
-        let same = |x: &&(FaceId, Option<Rim>)| x.1.as_ref() == Some(ra);
-        let mut mates = of_b.iter().filter(same);
-        let (Some(&(pb, _)), None, 1) =
-            (mates.next(), mates.next(), of_a.iter().filter(same).count())
-        else {
-            continue;
-        };
+        mates.push([*pa, pb]);
+    }
+    if mates.is_empty() || mates.len() != of_b.len() {
+        return Ok(());
+    }
+    let mut found = Vec::with_capacity(mates.len());
+    for pieces in mates {
         stop.check()?;
-        let (Some(a), Some(b)) = (m.draft.face(*pa), m.draft.face(pb)) else {
-            continue;
+        let [Some(a), Some(b)] = pieces.map(|p| m.draft.face(p)) else {
+            return Ok(());
         };
         let Some(bound) = apart([(a, fa), (b, fb)], zone, budget, stop)? else {
-            continue;
+            return Ok(());
         };
         let points = crate::guard::coincident_at(c, false)
             .into_iter()
             .filter(|&uv| a.contains_uv(uv) == Some(UvSide::Inside))
             .map(|uv| a.surface().point(uv))
             .collect();
-        out.films.push(NetFilm {
+        found.push(NetFilm {
             faces: c.faces,
-            pieces: [*pa, pb],
+            pieces,
             points,
             bound,
         });
-    }
-    let found = out.films.get(before..).unwrap_or_default();
-    if found.is_empty() {
-        return Ok(());
     }
     // An edge both faces have an unmatched piece on: the pair may stand apart beside it by
     // more than was read.
@@ -233,6 +237,7 @@ fn pair_films(
         .filter(|e| !(bare_a.contains(e) && bare_b.contains(e)))
         .collect();
     out.edges.insert(c.faces, proved);
+    out.films.extend(found);
     Ok(())
 }
 
@@ -352,5 +357,51 @@ fn cover_error(e: CoverError) -> BooleanError {
     match e {
         CoverError::Exhausted(x) => x.into(),
         CoverError::Stopped(x) => x.into(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A film proved at one place of a pair answers for its own pieces, edges and points: not
+    /// for another piece of the same two faces, another edge between them or another point.
+    #[test]
+    fn a_film_does_not_answer_for_another_place_of_its_pair() {
+        let doc = scx_brep::Document::default();
+        let mm = scx_num::units::Length::from_mm;
+        let one = mm(1.0);
+        let at = &scx_num::frame::Frame::WORLD;
+        let body = scx_testkit::bodies::made::block(at, [one; 3], &doc)
+            .unwrap()
+            .body;
+        let ids: Vec<FaceId> = body.faces().map(|f| f.id()).collect();
+        let edges: Vec<EdgeId> = body.edges().map(|e| e.id()).collect();
+        let &[fa, fb, pa, pb, other, ..] = ids.as_slice() else {
+            panic!("a block's faces")
+        };
+        let here = Point3::new(0.5, 0.0, 0.0);
+        let faces = [fa, fb];
+        let films = NetFilms {
+            films: vec![NetFilm {
+                faces,
+                pieces: [pa, pb],
+                points: vec![here],
+                bound: 1e-7,
+            }],
+            edges: BTreeMap::from([(faces, BTreeSet::from([edges[0]]))]),
+            lying: vec![Some(edges[0]), Some(edges[1]), None],
+        };
+        assert_eq!(
+            [0, 1, 2, 3].map(|i| films.at_lying(faces, i)),
+            [Some(1e-7), None, None, None]
+        );
+        assert_eq!(films.at_point(faces, here), Some(1e-7));
+        assert_eq!(films.at_point(faces, Point3::ORIGIN), None);
+        assert_eq!(films.of_piece(Side::A, pa, fb), Some(1e-7));
+        assert_eq!(films.of_piece(Side::B, pb, fa), Some(1e-7));
+        assert_eq!(films.of_piece(Side::A, other, fb), None);
+        assert_eq!(films.of_piece(Side::A, pa, other), None);
     }
 }

@@ -1053,6 +1053,46 @@ mod tests {
         assert!(far.unwrap().is_none());
     }
 
+    /// A strip that turns back over itself 1e-6 up, the partner its upper leaf alone: a floor
+    /// under both is as near the lower leaf, which is no evidence for it, and the bound is that
+    /// of the upper; started on the lower leaf the proof is withheld.
+    #[test]
+    fn a_fold_of_the_same_net_gives_no_nearer_foot() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let points = [[0.0, 0.0], [1.0, 0.0], [1.0, 1e-6], [0.0, 1e-6]]
+            .iter()
+            .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+            .collect();
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let fold = Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(ku, kv, Net::new(4, 2, points).unwrap(), None).unwrap(),
+        ));
+        let floor = ribbon(&[(0.25, 0.0), (0.75, 0.0)]);
+        let uv = Extent2d::from_bounds(0.25, 0.0, 0.75, 1.0).unwrap();
+        let from = |near: f64| {
+            SheetCover::prove(
+                &floor,
+                (uv, Point2::new(near, 0.5)),
+                &fold,
+                1e-5,
+                &mut |_| Some(true),
+                &mut |b| match (b.x_min() >= 2.0, b.x_max() <= 2.0) {
+                    (true, _) => Some(true),
+                    (_, true) => Some(false),
+                    _ => None,
+                },
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .map(|c| c.bound())
+        };
+        assert!(from(2.5).is_some_and(|b| (1e-6..1.01e-6).contains(&b)));
+        assert_eq!(from(0.5), None);
+    }
+
     /// The work is the operation's: its budget's end and its stop are errors, not refusals.
     #[test]
     fn a_spent_budget_and_a_stop_are_passed_on() {
