@@ -637,9 +637,9 @@ fn draft_made(
     let (replaced, touched) = match replace_open(body, &with, known, cx) {
         // The sides may meet and consume a face: the roof route (`roof` module docs).
         Err(
-            e @ LocalError::Refused(LocalRefusal::Replace(
-                ReplaceRefusal::GapDoesNotClose { .. } | ReplaceRefusal::LoopCrossesItself { .. },
-            )),
+            e @ LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
+                ..
+            })),
         ) => {
             return match roof_draft(body, &with, neutral, pull, cx)? {
                 Some(roof) => Ok(roof),
@@ -689,7 +689,16 @@ fn draft_made(
     let checked = break_through(body, &replaced.body, &moves, angle, &caps, cx)?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
-    loops_hold_read(&replaced.body, &touched, &found.read)?;
+    match loops_hold_read(&replaced.body, &touched, &found.read) {
+        // A top whose corners are one point at the resolution, but not to the last bit, is
+        // built with edges that touch: the roof route has it end there (`roof` module docs).
+        Err(
+            e @ LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::LoopCrossesItself {
+                ..
+            })),
+        ) => return roof_draft(body, &with, neutral, pull, cx)?.ok_or(e),
+        held => held?,
+    }
     Ok(Done::new(
         replaced.body,
         replaced.changes,
