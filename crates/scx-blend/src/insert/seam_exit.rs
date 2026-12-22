@@ -6,15 +6,15 @@
 //! own two links, or one further along (a sphere's seam meeting the junction loop of a box
 //! just short of the box's rounded upright edge leaves across that corner's rail).
 //!
-//! Every rail of the chain on the seam's face is read, on the one certified finder
-//! ([`SeamPiece::meets`]), before anything is written. The seam is not moved: its one
+//! Every rail of the chain on the seam's face is read, on the one reading of a seam
+//! ([`scx_brep::seam::SeamPiece::meets`]), before anything is written. The seam is not moved: its one
 //! transversal crossing from the strip into the kept face is where it ends from then on.
 
 use super::{
     CornerKind, EdgeId, FaceId, FaceRail, Insert, InsertError, JoinKind, Point3, VertexId, spend,
 };
 use crate::geom::BlendFace;
-use scx_brep::seam::{SeamEdge, Stand, seam_edges};
+use scx_brep::seam::{Bound, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges};
 use scx_num::budget::Budget;
 use scx_num::frame::Sense;
 
@@ -40,6 +40,8 @@ pub(super) struct SeamExit {
     pub(super) leaves: (EdgeId, VertexId),
     /// The pieces wholly inside the strip, each with its far vertex: they go.
     pub(super) gone: Vec<(EdgeId, VertexId)>,
+    /// Whether every rail read to find it stands to its pcurve within a proved bound.
+    pub(super) proved: bool,
 }
 
 /// What [`Insert::seam_exits`] read before anything is written.
@@ -48,12 +50,19 @@ pub(super) struct SeamExits {
     /// Each seam read, by its edge and vertex on the chain: no other search looks for it.
     read: Vec<(EdgeId, VertexId)>,
     exits: Vec<SeamExit>,
+    /// Each seam found to leave across no rail, on rails not all proved.
+    unproved: Vec<(EdgeId, VertexId)>,
 }
 
 impl SeamExits {
     /// Whether the seam `x` ending at `v` was read here.
     pub(super) fn holds(&self, x: EdgeId, v: VertexId) -> bool {
         self.read.contains(&(x, v))
+    }
+
+    /// Whether a seam ending at `v` was found to cross no rail, and that is not proved.
+    pub(super) fn unproved_at(&self, v: VertexId) -> bool {
+        self.unproved.iter().any(|&(_, w)| w == v)
     }
 
     /// The exits across one rail.
@@ -90,9 +99,7 @@ struct Passage {
 }
 
 impl Insert<'_> {
-    /// Each seam's exit from its chain's strip, over every chain of `all`. A seam with no
-    /// proved plane is left to the searches at its own corner ([`Insert::crossings`]), which
-    /// is decided by the seam alone.
+    /// Each seam's exit from its chain's strip, over every chain of `all`.
     ///
     /// # Errors
     ///
@@ -141,8 +148,12 @@ impl Insert<'_> {
                     };
                     spend(budget, self.stop)?;
                     out.read.push((x, v));
-                    out.exits
-                        .extend(self.seam_exit((chain, got), (x, v), face, &run, budget)?);
+                    let (exit, proved) =
+                        self.seam_exit((chain, got), (x, v), face, &run, budget)?;
+                    if exit.is_none() && !proved {
+                        out.unproved.push((x, v));
+                    }
+                    out.exits.extend(exit);
                 }
             }
         }
@@ -150,7 +161,7 @@ impl Insert<'_> {
     }
 
     /// The seam from edge `x` at its end `v`, on into the pieces a vertex of the seam alone
-    /// splits it in, and its face. `None` where `x` is no seam, or a piece has no proved plane.
+    /// splits it in, and its face. `None` where `x` is no seam.
     fn seam_run(&self, x: EdgeId, v: VertexId) -> Option<(FaceId, Vec<SeamEdge>)> {
         let e = self.draft.edge(x)?;
         let mut fins = e.fins().map(|f| f.face);
@@ -163,7 +174,7 @@ impl Insert<'_> {
         let (mut at, mut next) = (v, x);
         loop {
             let s = pieces.iter().find(|s| s.edge == next)?;
-            if s.slit || s.piece.normal().is_none() {
+            if s.slit {
                 return None;
             }
             let far = if s.ends[0] == at {
@@ -213,7 +224,7 @@ impl Insert<'_> {
 
     /// The one exit of the seam `run` of `face` from the strip of the chain `got`. `None`
     /// where no rail crosses it: the rails' common end by the foot is then its new end, or its
-    /// re-end refuses.
+    /// re-end refuses. With it, whether every rail read is proved.
     fn seam_exit(
         &self,
         (chain, got): (usize, &[BlendFace]),
@@ -221,7 +232,7 @@ impl Insert<'_> {
         face: FaceId,
         run: &[SeamEdge],
         budget: &mut Budget,
-    ) -> Result<Option<SeamExit>, InsertError> {
+    ) -> Result<(Option<SeamExit>, bool), InsertError> {
         let undecided = |edge: EdgeId| InsertError::SeamUndecided {
             face,
             seam: x,
@@ -240,19 +251,21 @@ impl Insert<'_> {
         }
         let mut standing: Vec<Standing> = Vec::new();
         let mut passed: Vec<Passage> = Vec::new();
+        let mut proved = true;
         for (i, f) in got.iter().enumerate() {
             for (j, r) in f.rails().iter().enumerate() {
                 if r.is_pole() || r.face() != face {
                     continue;
                 }
                 for (piece, (s, &start)) in run.iter().zip(&from).enumerate() {
-                    self.read_rail(
-                        ([chain, i, j], f, r),
-                        (piece, s, start),
-                        (&mut standing, &mut passed),
-                        budget,
-                    )?
-                    .ok_or_else(|| undecided(f.edge()))?;
+                    proved &= self
+                        .read_rail(
+                            ([chain, i, j], f, r),
+                            (piece, s, start),
+                            (&mut standing, &mut passed),
+                            budget,
+                        )?
+                        .ok_or_else(|| undecided(f.edge()))?;
                 }
             }
         }
@@ -306,7 +319,7 @@ impl Insert<'_> {
             }
         }
         let p = match places.as_slice() {
-            [] => return Ok(None),
+            [] => return Ok((None, proved)),
             [p] if p.out => p,
             _ => return Err(undecided(x)),
         };
@@ -319,17 +332,20 @@ impl Insert<'_> {
             .take(p.piece)
             .map(|(s, &far)| (s.edge, far))
             .collect();
-        Ok(Some(SeamExit {
+        let exit = SeamExit {
             foot: (x, v),
             rail: p.rail,
             at: p.at,
             leaves: (last.edge, start),
             gone,
-        }))
+            proved,
+        };
+        Ok((Some(exit), proved))
     }
 
     /// Reads one rail against one piece `s` of the seam, which starts at `start` going from
-    /// the foot: its passages, and its ends that stand on the piece. `None` where undecided.
+    /// the foot: its passages, and its ends that stand on the piece. Whether the rail is proved
+    /// to stand by the pcurve it is read on; `None` where undecided.
     #[allow(clippy::type_complexity)]
     fn read_rail(
         &self,
@@ -337,50 +353,77 @@ impl Insert<'_> {
         (piece, s, start): (usize, &SeamEdge, VertexId),
         (standing, passed): (&mut Vec<Standing>, &mut Vec<Passage>),
         budget: &mut Budget,
-    ) -> Result<Option<()>, InsertError> {
+    ) -> Result<Option<bool>, InsertError> {
         spend(budget, self.stop)?;
         let over = r.over();
-        let ends = [over.min(), over.max()].map(|t| r.curve().point(t));
-        let zone = self.body.resolution().zone().mm();
-        // The ends are read within the zone, not the insert's reach: a rail crossing the seam
-        // at a slant just short of its end crosses it there (row PF5718).
-        let met = s
-            .piece
-            .meets(r.curve(), over, [false; 2], zone, budget, self.stop);
-        let Some(met) = met else {
-            // the finder's `None` may be the budget or the stop, which keep their names
-            spend(budget, self.stop)?;
-            return Ok(None);
+        let on_wall = OnWall {
+            curve: r.curve(),
+            pcurve: r.on_support(),
+            over,
+            gap: match (r.bound(), f.sampled()) {
+                (None, _) => Bound::Unknown,
+                // a closed form's 0 on a net states no measure ([`FaceRail::bound`])
+                (Some(b), None) if b == 0.0 && r.closed_form() && f.exact().is_none() => {
+                    Bound::Unknown
+                }
+                (Some(b), None) => Bound::Proved(b),
+                (Some(b), Some(_)) => Bound::Sampled(b),
+            },
+            // no end of a rail is a vertex of the seam yet
+            held: [None; 2],
         };
-        if met.crossings.is_empty() && met.ends.iter().all(Option::is_none) {
-            return Ok(Some(()));
+        let Met {
+            events,
+            ends: on,
+            along,
+            proved,
+        } = match s.piece.meets(&on_wall, budget, self.stop) {
+            Ok(met) => met,
+            Err(Unread::Undecided { .. }) => return Ok(None),
+            Err(Unread::Stopped) => return Err(InsertError::Stopped),
+            Err(Unread::Exhausted) => {
+                // the budget's own refusal
+                budget.charge(budget.remaining().saturating_add(1))?;
+                return Ok(None);
+            }
+        };
+        if !along.is_empty() {
+            return Ok(None);
+        }
+        if events.is_empty() && on.iter().all(Option::is_none) {
+            return Ok(Some(proved));
         }
         let Some(back) = self.runs_back(f, r.face()) else {
             return Ok(None);
         };
-        // the piece's normal is on the side with the face ahead along it, from its start
+        let ends = [over.min(), over.max()].map(|t| r.curve().point(t));
+        // the piece's sides are told along it, from its start
         let turned = s.ends[0] != start;
-        let far = usize::from(!turned);
-        for c in &met.crossings {
-            let point = r.curve().point(c.t);
+        let foot = usize::from(turned);
+        for e in &events {
+            // a touch is no way out
+            let Turn::Cross { ahead } = e.turn else {
+                continue;
+            };
+            // through the foot itself, a vertex the rails go round
+            if e.stand == Stand::End(foot) && piece == 0 {
+                return Ok(None);
+            }
+            let point = r.curve().point(e.t);
             // so near an end that the cut's vertex is the end's
             let at = ends
                 .iter()
-                .position(|e| e.distance(point) <= self.reach)
-                .map_or(At::Inside(c.t), At::End);
-            // through the foot itself, a vertex the rails go round
-            if c.stand == Stand::End(1 - far) && piece == 0 {
-                return Ok(None);
-            }
+                .position(|p| p.distance(point) <= self.reach)
+                .map_or(At::Inside(e.t), At::End);
             passed.push(Passage {
                 point,
                 piece,
                 rail,
                 at,
-                out: (c.rising != back) != turned,
+                out: (ahead != back) != turned,
             });
         }
-        for (end, (on, point)) in met.ends.iter().zip(ends).enumerate() {
+        for (end, (on, point)) in on.iter().zip(ends).enumerate() {
             if let Some(on) = on {
                 standing.push(Standing {
                     point,
@@ -392,6 +435,6 @@ impl Insert<'_> {
                 });
             }
         }
-        Ok(Some(()))
+        Ok(Some(proved))
     }
 }

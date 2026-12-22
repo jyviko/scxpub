@@ -666,15 +666,15 @@ pub enum InsertError {
         /// Why.
         cause: scx_brep::seam::SeamError,
     },
-    /// Whether, or where, a face's own seam runs through a hole the blend left in the face is
-    /// not decided, or the seam cut there would part the face (row `PF7087`,
-    /// [`scx_brep::seam::cut_across_holes`]).
+    /// Whether, or where, a face's own seam is crossed by a rail of the blend (row `PF7074`) or
+    /// runs through a hole the blend left (row `PF7087`, [`scx_brep::seam::cut_across_holes`]) is
+    /// not decided, or the seam cut there would part the face.
     SeamUndecided {
         /// The face.
         face: FaceId,
         /// The piece of its seam.
         seam: EdgeId,
-        /// The edge of the face that meets it (the piece itself where no one edge does).
+        /// The edge that meets it, or whose rail does (the piece itself where no one edge does).
         edge: EdgeId,
     },
     /// A corner of one round and two of one radius that bend the other way whose ball is not
@@ -1813,7 +1813,7 @@ impl fmt::Display for InsertError {
             ),
             Self::SeamUndecided { .. } => write!(
                 f,
-                "where the blend's edge crosses the face's seam is not decided, or the seam cut there would part the face (row PF7087)"
+                "where the blend's edge crosses the face's seam is not decided, or the seam cut there would part the face (rows PF7074, PF7087)"
             ),
             Self::RollRefused { why, .. } => write!(
                 f,
@@ -6848,6 +6848,7 @@ mod rim;
 mod ring;
 mod run_on_image;
 mod seam_foot;
+mod seam_exit;
 
 /// The box proved to hold each of `traces` between its two parameters
 /// ([`scx_curve::Curve2::enclose_over`]) on a surface of `domain`, on the turn of `to`; `None` where
@@ -7032,7 +7033,6 @@ mod gap_tests {
 
 #[cfg(test)]
 mod seam_stays;
-mod seam_exit;
 mod valley;
 
 mod sampled {
@@ -20049,7 +20049,7 @@ impl Insert<'_> {
                             None => seam_ends.push((k, h)),
                         }
                     }
-                    *unproved = found.unproved;
+                    *unproved = found.unproved || self.exits.unproved_at(*v);
                 }
                 cuts.extend(feet.iter().filter(|c| c.rail == [chain, i, j] && self.exits.of(c.seam, c.foot).is_none()).map(|c| {
                     let cut = Cut {
@@ -20067,7 +20067,7 @@ impl Insert<'_> {
                         seam_exit::At::Inside(t) => Cut {
                             t,
                             gap: 0.0,
-                            proved: true,
+                            proved: e.proved,
                         },
                         seam_exit::At::End(k) => {
                             let hit = SeamHit {
