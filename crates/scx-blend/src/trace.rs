@@ -8887,11 +8887,64 @@ fn chord_clear(
                 edge: tracer.edge,
                 face: on.and_then(|k| feet_on.0.get(k).copied()),
                 t,
+                fits: None,
             });
         }
-        chord_clear_at(blend, tracer.edge, feet_on, (t, uv), tol, budget, stop)?;
+        match chord_clear_at(blend, tracer.edge, feet_on, (t, uv), tol, budget, stop) {
+            Err(TraceError::ChordCrosses { edge, face, t, .. }) => {
+                let fits = widest_clear(blend, &knots, tol, budget, stop)?;
+                return Err(TraceError::ChordCrosses {
+                    edge,
+                    face,
+                    t,
+                    fits,
+                });
+            }
+            cleared => cleared?,
+        }
     }
     Ok(())
+}
+
+/// The first distance of the widest chamfer in `blend`'s proportion whose chord is clear at each
+/// of `knots`: at each the chord brought to touch a face at its foot (the narrowing of
+/// [`Blend::narrowing_to`], here only to name a size), the least of them less `tol`, as a chord
+/// that touches is not clear. `None` where the chord meets a face elsewhere than at its foot, or
+/// a station does not solve.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn widest_clear(
+    blend: &Blend,
+    knots: &[(f64, [Point2; 2])],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, TraceError> {
+    let DefSize::Chords([ask, _]) = blend.size() else {
+        return Ok(None);
+    };
+    let limited = blend.clone().narrowing_to([true; 2]);
+    let mut widest = ask.mm();
+    for &(t, uv) in knots {
+        budget.charge(1)?;
+        let Ok(s) = limited.station_from(t, uv) else {
+            return Ok(None);
+        };
+        match limited.chord_crosses(t, s.uv(), tol, budget, stop) {
+            Ok(None) => {}
+            Ok(Some(_)) | Err(ChordError::Station(_)) => return Ok(None),
+            Err(ChordError::Exhausted(e)) => return Err(TraceError::Exhausted(e)),
+            Err(ChordError::Stopped) => return Err(TraceError::Stopped),
+        }
+        let Some([l, _]) = limited.held_lengths_at(t, s.uv()) else {
+            return Ok(None);
+        };
+        widest = widest.min(l);
+    }
+    let fits = widest - tol;
+    Ok((fits > 0.0 && widest < ask.mm()).then_some(fits))
 }
 
 /// [`chord_clear`] at the station at `t` with its feet at `uv`, on `faces`; `rolled` are the faces
@@ -8926,7 +8979,12 @@ fn chord_clear_at(
         // of a chain of faces rolled off only the last is known here
         _ => None,
     };
-    Err(TraceError::ChordCrosses { edge, face, t })
+    Err(TraceError::ChordCrosses {
+        edge,
+        face,
+        t,
+        fits: None,
+    })
 }
 
 /// Row PF5338: the valleys of `run` with those of `leg`, which runs on past its end `end`,
@@ -14038,7 +14096,14 @@ mod tests {
                 stop,
             )
         };
-        let named = |face| Err(TraceError::ChordCrosses { edge, face, t: 0.3 });
+        let named = |face| {
+            Err(TraceError::ChordCrosses {
+                edge,
+                face,
+                t: 0.3,
+                fits: None,
+            })
+        };
         let free = Stop::new();
         let mut all = Budget::unlimited();
         assert_eq!(at([Some(off), None], &mut all, &free), named(Some(off)));

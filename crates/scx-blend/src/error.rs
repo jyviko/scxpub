@@ -229,6 +229,9 @@ pub enum TraceError {
         face: Option<FaceId>,
         /// The spine parameter.
         t: f64,
+        /// The widest first distance, millimetres, whose chord is clear at every station of
+        /// this link read, the second in proportion; `None` where none is found.
+        fits: Option<f64>,
     },
     /// A leg of the march reached its most spans (65,536) at `t`: the rails' system turns
     /// ill-conditioned there faster than the march can follow (a step rule that shrinks
@@ -739,12 +742,18 @@ impl fmt::Display for TraceError {
                 "a rail of the blend would lie on the far side of its arc's axis, its section \
                  through the axis; no size shown to build is named"
             ),
-            Self::ChordCrosses { t, .. } => write!(
-                f,
-                "at t = {t} along the edge the chamfer's flat is not clear of one of its own \
-                 faces before it reaches its far side: read at samples, it crosses that face, \
-                 touches it, or runs too near it to be told apart"
-            ),
+            Self::ChordCrosses { t, fits, .. } => {
+                write!(
+                    f,
+                    "at t = {t} along the edge the chamfer's flat is not clear of one of its own \
+                     faces before it reaches its far side: read at samples, it crosses that face, \
+                     touches it, or runs too near it to be told apart"
+                )?;
+                match fits {
+                    Some(fits) => write!(f, "; along this edge {fits} mm fits"),
+                    None => Ok(()),
+                }
+            }
             Self::Stalled { t, step, .. } => write!(
                 f,
                 "along the edge the march stalls at t = {t}: its step has shrunk to {step} \

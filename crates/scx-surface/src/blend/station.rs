@@ -1120,11 +1120,15 @@ pub(super) fn short_of_asks(blend: &Blend, t: f64, uv: [Point2; 2], tol: f64) ->
     let Size::Chords(asks) = blend.size() else {
         return false;
     };
+    lengths_at(blend, t, uv).is_some_and(|l| l.iter().zip(asks).any(|(l, ask)| *l < ask.mm() - tol))
+}
+
+/// A held chamfer's lengths along its faces at the station at `t`, its feet at `uv`
+/// ([`Blend::held_lengths_at`]).
+pub(super) fn lengths_at(blend: &Blend, t: f64, uv: [Point2; 2]) -> Option<[f64; 2]> {
     let (c, d) = heading(blend, t);
-    held_lengths(blend, t, c, d, uv)
-        .ok()
-        .and_then(|held| lengths(blend, c, uv, held))
-        .is_some_and(|l| l.iter().zip(asks).any(|(l, ask)| *l < ask.mm() - tol))
+    let held = held_lengths(blend, t, c, d, uv).ok()?;
+    lengths(blend, c, uv, held)
 }
 
 /// The length along the section from the spine's point `c` over the face rolled off (`lead`) to its

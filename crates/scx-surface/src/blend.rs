@@ -636,6 +636,15 @@ impl Blend {
         self.narrows
     }
 
+    /// The lengths of a chamfer held from the edge along its two faces' sections at the station
+    /// at `t`, its feet at `uv`; `None` for any other size, or where a section does not read.
+    #[must_use]
+    pub fn held_lengths_at(&self, t: f64, uv: [Point2; 2]) -> Option<[f64; 2]> {
+        matches!(self.size, Size::Chords(_))
+            .then(|| station::lengths_at(self, t, uv))
+            .flatten()
+    }
+
     /// Whether the chamfer held from the edge is narrower at the station at `t`, its feet at
     /// `uv`, than its distances by more than `tol`: limited by its wedge near an end its faces
     /// turn tangent at ([`Blend::narrowing_to`]).

@@ -19,13 +19,16 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, Blended, Chamfer, InsertError, Overflow, PlanError, RollWhy, Size, TraceError, blend,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::seam::{Gap, SeamRoom, seam_frame, turn_seam};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -351,37 +354,34 @@ fn seam_in_the_roll(body: &Brep, a: f64, r1: f64, r: f64, outside: bool) -> bool
     seam > tt.min(PI / 2.0) && seam < tt.max(PI / 2.0)
 }
 
-/// The feet of a chamfer `d` at the wall's foot: `(0, w)` on the wall and `w` along the floor
+/// The feet of a chamfer `d` at the wall's foot: `(0, d)` on the wall and `d` along the floor
 /// (ruling D59), the strip flat for `a` and then the rim's round of radius `r1` about
-/// `(a, -r1)`, its angle from the round's top. `w` is `d`, or where the line between the feet
-/// would run through the rim the widest one clear of it (ruling D75): the one that touches the
-/// round at its own foot, `tan(angle) = (w - fy) / fx`.
-fn chamfer_feet(a: f64, r1: f64, d: f64) -> (f64, (f64, f64), f64) {
-    let foot = |w: f64| {
-        let t = ((w - a) / r1).max(0.0);
-        let f = (w.min(a) + r1 * fmath::sin(t), -r1 * (1.0 - fmath::cos(t)));
-        (f, t)
-    };
-    // how far the round's tangent at the foot meets the wall over the wall's own foot
-    let over = |w: f64| {
-        let ((x, y), t) = foot(w);
-        y + x * fmath::sin(t) / fmath::cos(t) - w
-    };
-    let mut w = d;
-    if over(d) > 0.0 {
-        let (mut clear, mut past) = (a, d);
-        for _ in 0..60 {
-            let m = 0.5 * (clear + past);
-            if over(m) > 0.0 { past = m } else { clear = m }
+/// `(a, -r1)`, its angle from the round's top.
+fn chamfer_feet(a: f64, r1: f64, d: f64) -> ((f64, f64), f64) {
+    let t = ((d - a) / r1).max(0.0);
+    let f = (d.min(a) + r1 * fmath::sin(t), -r1 * (1.0 - fmath::cos(t)));
+    (f, t)
+}
+
+/// The widest chamfer at the wall's foot whose line between the feet stays over the rim's round:
+/// the one that touches it at its own foot, `tan(angle) = (d - fy) / fx`; 2.921461 on
+/// `a = 1`, `r1 = 2`.
+fn chamfer_limit(a: f64, r1: f64) -> f64 {
+    let (mut clear, mut past) = (a, a + r1);
+    for _ in 0..60 {
+        let d = 0.5 * (clear + past);
+        let ((x, y), t) = chamfer_feet(a, r1, d);
+        if y + x * fmath::sin(t) / fmath::cos(t) > d {
+            past = d;
+        } else {
+            clear = d;
         }
-        w = clear;
     }
-    let (f, t) = foot(w);
-    (w, f, t)
+    clear
 }
 
 /// The section area a chamfer of equal distances `d` at the wall's foot adds, between its feet
-/// ([`chamfer_feet`]): the polygon `(0, 0), (0, w), F, (a, 0)` less the round's segment between
+/// ([`chamfer_feet`]): the polygon `(0, 0), (0, d), F, (a, 0)` less the round's segment between
 /// `F` and `(a, 0)`; within the flat the triangle `d^2 / 2`. The pin's `chamfer_added_area`
 /// (#3465) puts the feet where the point a distance `d` from both surfaces has them instead
 /// (0.930 for 1.085 at `d = 1.5`), docs/12 `chamfer-section-chord-setback`.
@@ -389,8 +389,8 @@ fn chamfer_added(a: f64, r1: f64, d: f64) -> f64 {
     if d <= a {
         return 0.5 * d * d;
     }
-    let (w, (fx, fy), angle) = chamfer_feet(a, r1, d);
-    let polygon = 0.5 * (fx * w + a * fy);
+    let ((fx, fy), angle) = chamfer_feet(a, r1, d);
+    let polygon = 0.5 * (fx * d + a * fy);
     polygon - 0.5 * r1 * r1 * (angle - fmath::sin(angle))
 }
 
@@ -404,9 +404,9 @@ fn the_chamfer_area_oracle_agrees_with_a_polygon() {
         (1.0, 2.0, 3.0),
         (0.5, 1.0, 2.0),
     ] {
-        let (w, _, angle) = chamfer_feet(a, r1, d);
+        let (_, angle) = chamfer_feet(a, r1, d);
         let end = PI / 2.0 - angle;
-        let mut pts = vec![(0.0, w), (0.0, 0.0), (a, 0.0)];
+        let mut pts = vec![(0.0, d), (0.0, 0.0), (a, 0.0)];
         let n = 20_000;
         for i in 1..=n {
             let t = PI / 2.0 + (end - PI / 2.0) * f64::from(i) / f64::from(n);
@@ -434,7 +434,7 @@ fn the_chamfer_area_oracle_agrees_with_a_polygon() {
 #[test]
 fn a_chamfer_past_the_flat_rolls_onto_the_rim_s_round() {
     let (w, r1) = (3.0, 2.0);
-    for d in [0.8, 1.5, 2.0, 3.0] {
+    for d in [0.8, 1.5, 2.0, 2.9] {
         let (_, rim, before) = step(w, r1, 1.0);
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -450,6 +450,84 @@ fn a_chamfer_past_the_flat_rolls_onto_the_rim_s_round() {
             vol(&got.done.body),
             before + L * chamfer_added(w - r1, r1, d),
         );
+    }
+}
+
+/// The pin's size 3 on the same step (row `PF1992`): past [`chamfer_limit`] the line between the
+/// feet dips under the rim's round before its own foot, here by 8.7e-4, and no end of the edge
+/// turns tangent for the chamfer to narrow into. Refused on the round under both proofs, naming
+/// the limit; the pin builds it, with a sliver cut off the round.
+#[test]
+fn a_chamfer_whose_flat_dips_under_the_rim_s_round_is_refused() {
+    let (w, r1) = (3.0, 2.0);
+    let limit = chamfer_limit(w - r1, r1);
+    assert!((limit - 2.921_461).abs() < 1e-6, "{limit}");
+    let (_, rim, _) = step(w, r1, 1.0);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: vec![edge_at(&rim, 0.0, 0.0)],
+            size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
+            section: Section::Chord,
+        }];
+        let got = blend(&rim, &asks, &mut cx).map(|b| vol(&b.done.body));
+        let Err(InsertError::Plan(PlanError::Trace {
+            cause: TraceError::ChordCrosses {
+                fits: Some(fits), ..
+            },
+            ..
+        })) = got
+        else {
+            panic!("{proofs:?}: {got:?}");
+        };
+        assert!(fits < limit && limit - fits < 1e-4, "{proofs:?}: {fits}");
+    }
+}
+
+/// Row `PF5708`: a held chamfer whose middle station has a foot off its face, one end's section
+/// having both on theirs: the link was put on the curve of the ball's centres and its lengths
+/// measured from there, off the edge, where no station is. The step's wall is an extruded
+/// parabola from `(0, 0)` over `(2, 5)` to `(0, 10)`, so no ruling stands in for that curve, and
+/// its strip runs from 3 to 4.5 wide: a chamfer of 2.9 lies on the flat at the wide end and rolls
+/// onto the rim's round over the rest.
+///
+/// Truth, apart from the kernel: in each plane square to the edge both feet 2.9 along their
+/// faces' sections (the parabola; the flat, then the round's ellipse), the area between the two
+/// and the chord by Green's theorem, Gauss-Legendre along the edge split where the foot leaves
+/// the flat: 37.99246707 added, the same at 160 and 320 points.
+#[test]
+fn a_held_chamfer_that_rolls_part_way_is_measured_from_its_edge() {
+    let doc = Document::default();
+    let p = Point2::new;
+    let segs = vec![
+        Segment::line(p(-10.0, -5.0), p(8.0, -5.0)),
+        Segment::line(p(8.0, -5.0), p(8.0, 0.0)),
+        Segment::line(p(8.0, 0.0), p(0.0, 0.0)),
+        Segment::bezier(&[p(0.0, 0.0), p(2.0, 5.0), p(0.0, 10.0)]).unwrap(),
+        Segment::line(p(0.0, 10.0), p(-10.0, 10.0)),
+        Segment::line(p(-10.0, 10.0), p(-10.0, -5.0)),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let step = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(L)), &doc)
+        .unwrap()
+        .body;
+    let rim = slanted(&step, 3.0, 4.5);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: vec![edge_at(&rim, 0.0, 0.0)],
+            size: Size::Chamfer(Chamfer::Equal(mm(2.9))),
+            section: Section::Chord,
+        }];
+        let got = blend(&rim, &asks, &mut cx).unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        sound(&got.done.body);
+        let added = vol(&got.done.body) - vol(&rim);
+        assert!((added - 37.992_467_07).abs() < 1e-4, "{proofs:?}: {added}");
     }
 }
 
