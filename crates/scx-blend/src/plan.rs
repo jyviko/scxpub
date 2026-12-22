@@ -3325,6 +3325,23 @@ fn plan_body(
     // chain's own ask and measured offsets at a shared vertex (row `PF5799`,
     // `trace::concave_crossing`)
     let mut built = Vec::new();
+    // the chain of `edges`, `first`'s own, from the end they are given from, its joints read
+    // for the blend's size: the one test whichever end it is walked from (row PF7176)
+    let walked = |first: EdgeId, ask: usize, edges: &[EdgeId], closed: bool| {
+        let rolled = |edges: &[EdgeId], open: bool| {
+            Chain::rolled(body, edges, size_of(first), open)
+                .map_err(|cause| PlanError::trace(ask, cause))
+        };
+        // a loop of two or more edges is closed only where its links close it: a single
+        // closed edge is its own loop
+        let mut chain = rolled(edges, !closed && edges.len() > 1)?
+            .joined_across(&across, &behind)
+            .cornered(!closed && edges.len() == 1 && at_a_corner(body, asks, first));
+        if !closed && let Some((group, open)) = wedge_chain(body, edges, &mitred)? {
+            chain = chain.wedged(Some(rolled(&group, open)?));
+        }
+        Ok::<Chain, PlanError>(chain)
+    };
     for &first in &order {
         if placed.contains(&first) {
             continue;
@@ -3366,18 +3383,7 @@ fn plan_body(
         let edges: Vec<EdgeId> = edges.into_iter().collect();
         placed.extend(edges.iter().copied());
         let ask = ask_of.get(&first).copied().unwrap_or(0);
-        // a loop of two or more edges is closed only where its links close it: a single
-        // closed edge is its own loop
-        let open = !closed && edges.len() > 1;
-        let mut chain = Chain::rolled(body, &edges, size_of(first), open)
-            .map_err(|cause| PlanError::trace(ask, cause))?
-            .joined_across(&across, &behind)
-            .cornered(!closed && edges.len() == 1 && at_a_corner(body, asks, first));
-        if !closed && let Some((group, open)) = wedge_chain(body, &edges, &mitred)? {
-            let wedge = Chain::rolled(body, &group, size_of(first), open)
-                .map_err(|cause| PlanError::trace(ask, cause))?;
-            chain = chain.wedged(Some(wedge));
-        }
+        let chain = walked(first, ask, &edges, closed)?;
         built.push((first, edges, chain));
     }
     let asked_chains: Vec<crate::closed::AskedChain> = built
@@ -3506,8 +3512,7 @@ fn plan_body(
                     && !crate::insert::along_every_link(body, &chain, face) =>
             {
                 let back: Vec<EdgeId> = edges.iter().rev().copied().collect();
-                let other =
-                    Chain::new(body, &back).map_err(|cause| PlanError::trace(ask, cause))?;
+                let other = walked(first, ask, &back, false)?;
                 match crate::trace::first_link_off(
                     body, &other, &a.size, a.section, tolerance, neighbours, &rims, budget, stop,
                 ) {
