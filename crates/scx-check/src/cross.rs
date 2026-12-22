@@ -653,16 +653,24 @@ mod wedge;
 /// torus beside a thread's flank: a tube angle box of 1.25 turns, which the general
 /// intersector could not cover in its share). Then the region's own enclosure
 /// ([`Face::uv_enclosure`], as tight as its extent), decided from the box before anything
-/// is asked. Other kinds keep their box (perf: the extent search is paid on such a torus face
-/// only).
+/// is asked.
+///
+/// A face on a cone always asks its enclosure: a rim charted through turned frames is enclosed
+/// loosely, and the box then passes the cone's end (row `PF6786`, by 0.263 of a height of 5). Past
+/// it the walls may meet as they do not on the face: a rod's far crossing of a cone runs on there
+/// into the crescent beside their shared ruling, and the pair had no closed form.
+/// perf: the extent of each pcurve of a cone's or such a torus's face, once a face; other kinds
+/// keep their box.
 fn asked_box(f: Face<'_>) -> Option<Extent2d> {
     let bx = f.uv_box()?;
-    let Surface::Torus(_) = f.surface() else {
-        return Some(bx);
-    };
     // a turn is 1 in both directions; past it by more than its rounding
     let past = |w: f64| w - 1.0 > 1e-9;
-    if past(bx.x_max() - bx.x_min()) || past(bx.y_max() - bx.y_min()) {
+    let loose = match f.surface() {
+        Surface::Cone(_) => true,
+        Surface::Torus(_) => past(bx.x_max() - bx.x_min()) || past(bx.y_max() - bx.y_min()),
+        _ => false,
+    };
+    if loose {
         return f.uv_enclosure().or(Some(bx));
     }
     Some(bx)

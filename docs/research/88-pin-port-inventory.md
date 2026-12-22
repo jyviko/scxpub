@@ -148993,3 +148993,24 @@ Row PF6944 (tier S). A cone and a rod turned a hair about a shared ruling cross 
 - **The Newton step** stays at its root: over twice the step to either side the slope's enclosure holds no zero, the values at the two ends are enclosed on opposite sides of zero, and no neighbouring root is in it. All in interval arithmetic: next to a root the rounded values' signs are the rounding's.
 - Full reads the piece as a contact. No finding is waived for it, and the two folded four-fin tests are unchanged.
 - **Cost** (op alone, one core, least of 15 runs): the held union 58.6M to 62.3M instructions in Sample (+6 %; the pin refuses it, 552M). In Prove, about 170M, runs of one build spread by 5 % and the 3 to 4M added do not show above that. Six other unions and cuts move by no more than their own spread, up to 8 % on the smallest (4M). A side is asked only beside a stretch still open: asked at every end, the held union cost 74.3M.
+
+- **Cost** (op alone, one core, Sample / Prove): the held union 58.5M to 61.7M / 165.9M to 169.1M instructions (the pin refuses it, 552M); six other unions and cuts within 0.2 %, but a rod past both ends in Sample, 3.04M to 2.86M.
+
+## PF6786 as built (12-22, area-cone-box-1): Full asks a cone's face over its region's own box
+
+`cross::asked_box` takes `Face::uv_enclosure` for every face on a cone, as it did for a torus's whose
+box passes a turn. The box of a moved cone ended 0.263 before its narrow end, where a rod's far crossing
+runs on into the crescent beside their ruling, and the pair had no closed form there. With it Full
+decides every body of `a_rod_past_both_ends_of_a_cone_turned_about_its_ruling_builds_every_operation`,
+moved or not, but for the tangent tie of 2a; the test's allowance for the two walls is gone.
+Taken for a cylinder too, five tests elsewhere failed (not looked into), so a cylinder keeps its hull.
+
+**Left.** The unturned rod (w 0 exactly): some unions leave the two walls undecided, unmoved too (the cone of
+radii 4 to 1; that of 1 to 2.5 with the seams off the ruling), as before this row. The rest has no piece near the ruling there, so the pair is
+traced whole and not split. That is not the box.
+
+**What became clean, and why** (the PF3990 grid and the far tests' bodies with two seam placements, moved and unmoved, each cone and
+cylinder pair's answer printed with the hull and with this box, both on PF6944): 40 pairs went from undecided to clean. 31 are answered by
+the ruling's touch and the far crossing, 9 by a touch at one point and the far crossing. None is answered `Empty`. 44 more pairs, clean
+before by tracing, are `Empty` now: no piece of the section and no run of the ruling lies in both boxes. Two unions of the unturned rod went from
+clean to undecided (radii 4 to 1, moved, both seam placements); PF6940 decides them.

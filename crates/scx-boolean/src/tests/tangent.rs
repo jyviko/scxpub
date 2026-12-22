@@ -1837,52 +1837,6 @@ fn far_results(on: OnRuling, doc: Document) -> [Brep; 4] {
     ]
 }
 
-/// The body's Full check has no finding, and leaves undecided at most one fin order at a tangent
-/// tie and one pair of faces, the cone's wall and the rod's (row PF6786): a pair the general
-/// intersector left unresolved, or, in the `union` at two of the turns (3e-5 either way on the
-/// first cone), a crossing it found at the allowance or at a corner the walls touch at.
-fn clean_but_for_the_walls(body: &Brep, union: bool, tag: &str, doc: Document) {
-    let found = full_check(body, doc);
-    assert!(found.list.is_empty(), "{tag}: {found:?}");
-    let (mut ties, mut walls) = (0, 0);
-    for u in &found.undecided {
-        match u {
-            scx_check::Undecided::RadialOrder {
-                why: scx_check::Why::Tangent,
-                ..
-            } => ties += 1,
-            scx_check::Undecided::SsiRefused {
-                a,
-                b,
-                cause: scx_ssi::SsiError::Unresolved { .. },
-            }
-            | scx_check::Undecided::FacesCross {
-                a,
-                b,
-                why: scx_check::Why::AtAllowance | scx_check::Why::TangentCorner { .. },
-                ..
-            } => {
-                assert!(
-                    union || matches!(u, scx_check::Undecided::SsiRefused { .. }),
-                    "{tag}: {found:?}"
-                );
-                let pair = [*a, *b].map(|f| body.face(f).unwrap().surface());
-                assert!(
-                    matches!(
-                        pair,
-                        [Surface::Cone(_), Surface::Cylinder(_)]
-                            | [Surface::Cylinder(_), Surface::Cone(_)]
-                    ),
-                    "{tag}: {found:?}"
-                );
-                walls += 1;
-            }
-            _ => panic!("{tag}: {found:?}"),
-        }
-    }
-    assert!(ties <= 1 && walls <= 1, "{tag}: {found:?}");
-}
-
 #[test]
 fn a_rod_past_both_ends_of_a_cone_turned_about_its_ruling_builds_every_operation() {
     // PF3990: the rod leaves the cone through both ends and crosses its wall twice: across a
@@ -1907,48 +1861,15 @@ fn a_rod_past_both_ends_of_a_cone_turned_about_its_ruling_builds_every_operation
                 };
                 let got = far_results(on, doc);
                 let tag = format!("{radii:?} {w:e} {seams:?} placed {placed}");
-                for (k, (body, want)) in got.iter().zip(want).enumerate() {
+                for (body, want) in got.iter().zip(want) {
                     let v = volume(body);
                     let by = 2.0 * w * w + 2e-9;
                     assert!((v - want).abs() <= by, "{tag}: {v} against {want}");
-                    if placed && k < 2 {
-                        // Moved, the union and the cone less the rod may leave the two walls
-                        // undecided: Full's box on the cone passes its end (PF6786).
-                        clean_but_for_the_walls(body, k == 0, &tag, doc);
-                    } else {
-                        clean_but_for(body, 1, &tag, doc);
-                    }
+                    clean_but_for(body, 1, &tag, doc);
                 }
                 let [u, a, i, b] = got.map(|x| volume(&x));
                 assert!((u - a - i - b).abs() <= 1e-8, "{tag}: {u} {a} {i} {b}");
                 assert!((a + i - on.cone_volume()).abs() <= 1e-8, "{tag}: {a} {i}");
-            }
-        }
-    }
-}
-
-#[test]
-#[ignore = "PF6786: Full asks a cone's wall over a box past its end where the body is turned"]
-fn a_rod_past_both_ends_of_a_cone_is_decided_by_full_where_the_bodies_are_moved() {
-    // Full asks over the hull of the pcurves' enclosures; a cone's end circle charted through
-    // turned frames is enclosed loosely, so the box passes the cone's narrow end, where the
-    // far crossing runs on into the crescent (`cross::asked_box` takes the tight box,
-    // `Face::uv_enclosure`, for a torus only). At w 0 too.
-    let doc = Document::default();
-    for (r, radii, h, _) in FAR {
-        for w in FAR_TURNS.into_iter().chain([0.0]) {
-            let on = OnRuling {
-                radii,
-                h,
-                r,
-                out: -1.0,
-                at: [-0.1 * h, 1.1 * h],
-                w,
-                seams: [0.0; 2],
-                placed: true,
-            };
-            for body in far_results(on, doc) {
-                clean_but_for(&body, 1, &format!("{radii:?} {w:e}"), doc);
             }
         }
     }
