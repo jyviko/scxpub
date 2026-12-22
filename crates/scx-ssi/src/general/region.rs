@@ -161,13 +161,13 @@ impl<'s> Region<'s> {
         Ok(true)
     }
 
-    /// Whether the point `uv`, on both patches, is one the region is known to reach: the patches
-    /// read as one place at even steps along the straight line in one patch's parameters from a
-    /// known point of the region to it, each step's foot perpendicular or on the other's side
-    /// within the zone, the normals parallel. What crosses there is the film between the two
+    /// Whether the point `uv`, on both patches, is proved one of the region's: the patches are
+    /// one place ([`same_place::one_place`]) over one piece that holds it and a known point of
+    /// the region ([`piece_between`]). What crosses there is the film between the two
     /// readings of one wall changing its sign, no curve (row PF4990: a sheet's own side closing
-    /// the region, which the other patch passes through). Sampled, as [`Self::is_bounded`] is.
-    // perf: up to `GATE_STEPS` feet per known point and patch, for a start of a pair that shares
+    /// the region, which the other patch passes through). One certified decision in every mode;
+    /// not proved, the point stays a start.
+    // perf: a proof per known point and patch until one holds, for a start of a pair that shares
     // a region only.
     pub(super) fn reaches(
         &self,
@@ -175,29 +175,24 @@ impl<'s> Region<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Cut> {
-        let ([a, b], [ea, eb]) = (self.s, self.e);
-        for (k, s, t, te) in [(0, a, b, eb), (1, b, a, ea)] {
+        for k in [0, 1] {
+            let ([this, other], [this_e, other_e]) = (ordered(k, self.s), ordered(k, self.e));
+            let feet = |p: Point2, from: Point2| {
+                foot(other, other_e, from, this.point(p))
+                    .filter(|f| !f.held)
+                    .map(|f| f.uv)
+            };
             let [to, _] = ordered(k, uv);
             for &pair in &self.at {
-                let [from, mut near] = ordered(k, pair);
-                let mut together = true;
-                for i in 1..=GATE_STEPS {
-                    budget.charge(1).map_err(|x| Cut::End(x.into()))?;
-                    stop.check().map_err(|_| Cut::End(SsiError::Stopped))?;
-                    let at = from + (to - from) * (f64::from(i) / f64::from(GATE_STEPS));
-                    let p = s.point(at);
-                    together = foot(t, te, near, p).is_some_and(|f| {
-                        near = f.uv;
-                        (t.point(f.uv) - p).length() <= self.tol
-                            && normal(s, at)
-                                .zip(normal(t, f.uv))
-                                .is_some_and(|(n, m)| are_parallel(n, m))
-                    });
-                    if !together {
-                        break;
-                    }
-                }
-                if together {
+                let known = ordered(k, pair);
+                let between = piece_between(this, this_e, known, to, &feet, budget, stop)?;
+                let Some((piece, near)) = between else {
+                    continue;
+                };
+                let pair = [this, other];
+                if same_place::one_place(
+                    pair, &piece, other_e, near, self.tol, &feet, budget, stop,
+                )? {
                     return Ok(true);
                 }
             }
@@ -503,6 +498,77 @@ fn beside_stretch(
             return Ok(None);
         };
         piece = next;
+    }
+    Ok(None)
+}
+
+/// The piece of `this` that holds the known point `here` (`there` its foot on the other patch)
+/// and `to`, with the foot of its least corner: the box of the two, a direction it is thinner
+/// in than a step of the lattice ([`Lattice`]) widened by up to that inside `e`, by halves
+/// while a corner has no foot inside the other patch. `None` where none is left. It only
+/// proposes the piece: the proof reads all of it.
+///
+/// # Errors
+///
+/// [`Cut::End`] when `budget` runs out or `stop` is set.
+fn piece_between(
+    this: &Surface,
+    e: &Extent2d,
+    [here, there]: [Point2; 2],
+    to: Point2,
+    feet: &dyn Fn(Point2, Point2) -> Option<Point2>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Extent2d, Point2)>, Cut> {
+    let Some(grid) = Lattice::of(this, e) else {
+        return Ok(None);
+    };
+    let [m, n] = grid.n;
+    #[allow(clippy::cast_precision_loss)] // a few hundred steps
+    let step = [e.x_length() / m as f64, e.y_length() / n as f64];
+    let (lo, hi) = (
+        Point2::new(here.x.min(to.x), here.y.min(to.y)),
+        Point2::new(here.x.max(to.x), here.y.max(to.y)),
+    );
+    let mut wide = [(hi.x - lo.x, step[0]), (hi.y - lo.y, step[1])]
+        .map(|(length, step)| if length < step { step } else { 0.0 });
+    for _ in 0..HALVINGS {
+        let piece = Extent2d::from_bounds(
+            lo.x - wide[0],
+            lo.y - wide[1],
+            hi.x + wide[0],
+            hi.y + wide[1],
+        )
+        .and_then(|p| p.intersect(*e));
+        let Some(piece) = piece else {
+            return Ok(None);
+        };
+        // Each corner's foot is walked to from the known point, in even steps.
+        let mut walk = |c: Point2| {
+            let mut near = there;
+            for i in 1..=GATE_STEPS {
+                same_place::pay(budget, stop)?;
+                let at = here + (c - here) * (f64::from(i) / f64::from(GATE_STEPS));
+                let Some(f) = feet(at, near) else {
+                    return Ok(None);
+                };
+                near = f;
+            }
+            Ok(Some(near))
+        };
+        let (a, b) = (piece.min(), piece.max());
+        let least = walk(a)?;
+        let mut inside = least.is_some();
+        for c in [Point2::new(a.x, b.y), Point2::new(b.x, a.y), b] {
+            inside = inside && walk(c)?.is_some();
+        }
+        if let Some(near) = least.filter(|_| inside) {
+            return Ok(Some((piece, near)));
+        }
+        if wide == [0.0; 2] {
+            return Ok(None);
+        }
+        wide = wide.map(|w| 0.5 * w);
     }
     Ok(None)
 }
