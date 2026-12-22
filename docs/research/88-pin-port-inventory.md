@@ -147176,8 +147176,6 @@ ordinary lane (PF6925). sampled: none new. retries: none.
   sum `Mass::removed` is no bound then (PF6834).
 - sampled: `LensBound`, pending. retries: none.
 
-
-
 ## PF5502 as built (12-22): the edge roll on bodies mixing planes and nets
 
 - Wrong before: a concave round wider than its wall, on a body with any one face written as a net, was built rolled past the
@@ -152797,7 +152795,7 @@ pin-shape: none.
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
 ## PF2812 as built (12-22, area-nurbs-far-3): a curve past a side of a NURBS face is read by its distance from the face
-No pin function ported. The pin samples there (`local_solve_branch` clamps the foot to the domain and tests the distance in
+
 space); scx keeps its certified search and now reads the same distance.
 - What was wrong: `Search::feet` dropped a foot box past a side's uv coincidence before it read `delta`, so a curve within
   `tol` past a side or a corner was none; and the reach past a side was added to `|delta|`, so runs ended short, or, where the
@@ -152806,34 +152804,47 @@ space); scx keeps its certified search and now reads the same distance.
   Both bounds are certified: `near`, the `|delta|` within which the piece is within `tol`, and `far`, past which it is not.
   Pieces are cut until the two reaches differ by at most a 64th of `tol`. Sheared patches are read by the heights of the
   partials' parallelogram. This closes the items clip-band-4 left open (the corner, the box past two sides, the sheared patch).
-- `Search::near_clip`: how far past a side in uv a foot may be and still be read.
+- `Search::near_clip`: how far past a side in uv a foot may be and still be read, `tol` over the partials' least height
+  (`reach_over`). That height counts only over a box that holds the reach it gives, twice over (`covered`, up to five boxes);
+  where none does, nothing is dropped by it. Before, it was read over the coincidence alone: on `x = 0.001 u + 0.05 u^2`, which
+  slows down past its side, the reach came out 0.0010010 with the foot at 0.0010334, and a line 0.98 `tol` off was none.
+- `Search::clear_of_side`, `clear_of_near`: a foot box past that reach is dropped only where the partials over the box that holds
+  it and the part of the face asked about prove it farther than `tol`, or where the feet's own box holds the whole reach.
+- `Search::edge` takes a step from the foot by the partials at the foot and half the second partials over the box, not by the
+  partials over the whole box. Read the old way, the same line was undecided on the side that slows down.
 - `Search::monotone`: a stretch's ends are placed by `delta`, to the same 64th.
-- On a side's line (`Search::beside`): feet wholly within the coincidence of a side's line are on the side, inside it or past it.
+- On a side's line (`Search::beside_extent`): feet wholly within the coincidence of a side's line are on the side, inside it or past it.
   Before, feet a rounding inside read `Inside`. A line tangent to a patch's bottom arc at its corner then read as a touch on one
   patch and as an overlap on its mirror image, by the last bit of the nets' points (`z = -8.9e-16` and `3.6e-15`), and eight
   pin_tests booleans refused. On main the wider foot boxes hid it.
 - `contact::Span::read`: a face read through a net standing for it can be the net's gap farther from the edge than the net is.
   The span's distance from the face now counts that gap twice, once for the wider reading and once for the net. A longer
   (right) span on a screwed wall was undecided without it.
+- `contact::Span::stub`: the length within which the scrap of a span past a cut is the cut's point, the coincidence and the gap
+  once, as on main. It is no distance from the face, so it no longer follows `read`. `faceface::pieces` drops a scrap only where
+  the curve is proved to stay within it of the cut (`Curve::stays_within`), for sections too: by the ends' distance alone a whole
+  turn open by 1.3e-5 was dropped once the length passed that.
 - Probe against closed forms, a quarter wall of radius 1 (`tol` 1e-6), wrong or undecided answers, main / this branch:
 
   | part | none within `tol` | hit past `tol` | undecided |
   |---|---|---|---|
-  | along the side | 30 / 0 | 0 / 0 | 0 / 2 |
+  | along the side | 30 / 0 | 0 / 0 | 0 / 0 |
   | across the corner | 22 / 2 | 4 / 0 | 0 / 0 |
-  | along and across the rim | 33 / 7 | 0 / 2 | 22 / 4 |
-  | up the wall and off the rim | 0 / 0 | 30 / 0 | 16 / 18 |
+  | along and across the rim | 33 / 4 | 0 / 6 | 22 / 3 |
+  | up the wall and off the rim | 0 / 0 | 30 / 0 | 16 / 0 |
 
-  The two hits past `tol` along the rim are 1.0025 and 1.004 `tol` off, inside the 64th.
+  The six hits past `tol` along the rim are 1.0025 to 1.0108 `tol` off, inside the 64th.
 - Not fixed, and the same on main: a curve that crosses the surface continued past a side, not touching it, with its nearest
   point 0.95 `tol` from the corner or rim is none (`Test::None` in `search_range`: Krawczyk's test proves there is no crossing
-  in the box, which does not prove the curve is `tol` away). A line exactly along a ruling and off the rim is undecided. A
-  sphere's pole was not compared again on this tip.
+  in the box, which does not prove the curve is `tol` away). Row PF7063.
 - Tests: `nurbs_hits::` past a corner, past a side, a sheared patch, a round wall's side and corner and off its rim (radius 0.05,
-  1, 50), a line touching an edge at its corner (five roundings, both ends, both ways), a line along a side to a corner.
+  1, 50), a line past a side the patch slows down past (0.5 to 3 `tol`, both directions), a line touching an edge at its corner (five roundings, both ends, both ways), a line along a side to a corner.
   `a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises`: its upper bound was wrong. The curve rises as
   `z = s^2`, so the overlap ends at `s = sqrt(sqrt(3) / 2 tol) = 9.306e-4`; the test had `sqrt(0.75e-6) = 8.66e-4`.
+  `faceface::loop_tests::a_whole_turn_between_near_ends_is_no_stub`; `an_open_section_whose_ends_meet_is_a_loop` now keeps the turn
+  read open, which it lost before.
 - Sampled: none. Retries: none. Slow-downs: the smaller pieces past a side, and one more enclosure of the second partials for
-  each. The tests both have, release, one core, millions of instructions, main / this branch: `nurbs_hits::` 31,754 / 33,889
+  each; past a side also up to six enclosures of the first partials a patch, one a foot box, and one a piece (not in these
+  figures, which are area-nurbs-far-3's). The tests both have, release, one core, millions of instructions, main / this branch: `nurbs_hits::` 31,754 / 33,889
   (+6.7%), `line_nurbs_truth::` 1,947 / 2,068 (+6.2%), `nurbs_curve_hits::` 3,887 / 3,975 (+2.3%), `nurbs_stretches::`
   23,683 / 24,098 (+1.8%), `intersect_nurbs::` 149 / 151 (+1.2%).
