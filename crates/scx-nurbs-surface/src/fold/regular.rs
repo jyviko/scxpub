@@ -484,7 +484,7 @@ fn own_frame(p: &[Bernstein2], w: Option<&Bernstein2>) -> Option<(Bounded3, Opti
 }
 
 /// The reduced normal `N'` of the net `p` with weights `w`, with error bounds.
-fn reduced_normal(p: &Bounded3, w: Option<&Bounded>) -> Option<Bounded3> {
+pub(super) fn reduced_normal(p: &Bounded3, w: Option<&Bounded>) -> Option<Bounded3> {
     let (pu, pv) = (p.deriv_u(), p.deriv_v());
     let n = pu.cross(&pv).ok()?;
     match w {

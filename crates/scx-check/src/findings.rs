@@ -97,8 +97,9 @@
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the planar NURBS faces that fold
 //! ([`crate::fold`], `PF3003`, not in the pin):
 //!
-//! - [`Finding::FaceFolds`]: a face that is its NURBS surface's whole box, planar to the
-//!   zone, turns opposite ways at two corners of the box. Exact.
+//! - [`Finding::FaceFolds`]: a face planar to the zone turns opposite ways at two places
+//!   inside its trims, each wider than the zone. Proved; [`Undecided::FaceFolds`] where the
+//!   search settles neither.
 //!
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the edges a face uses twice
 //! ([`crate::slits`], `PF3668`, not in the pin):
@@ -459,13 +460,13 @@ pub enum Finding {
         within: Option<usize>,
     },
     /// Under [`Scope::Full`] and [`Scope::Feature`]: the planar NURBS face folds over itself
-    /// (`PF3003`, [`crate::fold`]): its surface's projection turns one way at the corner `at[0]`
-    /// of its box and the other way at `at[1]`, so part of its region is covered twice. Exact:
-    /// the signs are `orient3d` on the net as stored.
+    /// (`PF3003`, `PF6936`, [`crate::fold`]): its surface's projection turns one way about
+    /// `at[0]` and the other way about `at[1]`, each over a disc wider than the zone, so part
+    /// of its region is covered twice. Proved, rounding counted.
     FaceFolds {
         /// The face.
         face: FaceId,
-        /// Two corners of its uv box where the surface turns opposite ways.
+        /// Two points inside the face, in uv, where the surface turns opposite ways.
         at: [Point2; 2],
     },
     /// Under [`Scope::Full`] and [`Scope::Feature`]: the face uses `edge` twice, no other face
@@ -919,6 +920,12 @@ pub enum Undecided {
         at: Ivl,
         /// Why.
         why: Why,
+    },
+    /// As [`Finding::FaceFolds`], undecided: the search proved neither that both
+    /// orientations of the planar face are wider than the zone nor that one is not.
+    FaceFolds {
+        /// The face.
+        face: FaceId,
     },
     /// As [`Finding::CurveShape`], undecided.
     CurveShape {
@@ -2270,7 +2277,9 @@ fn checked(
                 }
                 vanishing_touches = crossed.touches;
             }
-            list.extend(fold::run(body, budget, cx.stop)?);
+            let folds = fold::run(body, budget, cx.stop)?;
+            list.extend(folds.list);
+            undecided.extend(folds.undecided);
             list.extend(slits::run(body, budget, cx.stop)?);
             let looped = loops::run(body, budget, cx.stop)?;
             list.extend(looped.list);

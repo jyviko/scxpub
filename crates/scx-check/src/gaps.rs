@@ -1495,6 +1495,7 @@ pub(crate) fn undecided_key(u: &Undecided) -> (u8, Entity, Option<Entity>, u8, u
         Undecided::RadialOrder { edge, at, .. } => {
             (14, Entity::Edge(*edge), None, 0, at.lo.to_bits())
         }
+        Undecided::FaceFolds { face } => (26, Entity::Face(*face), None, 0, 0),
         Undecided::CurveShape { edge, .. } => (24, Entity::Edge(*edge), None, 0, 0),
     }
 }
