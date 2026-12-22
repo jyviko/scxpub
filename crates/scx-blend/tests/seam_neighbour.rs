@@ -424,14 +424,15 @@ fn a_roll_on_piece_rolls_on_again_across_the_next_seam_to_the_closed_form() {
     }
 }
 
-/// Rows `BL16u`, `PF2489`: the groove block's blend is built on the plan across seams. Each
-/// link whose ball misses its round runs on the neighbour, and the roll-on pieces that roll on
-/// again fill the wall's gaps end to end with the run's rails beside them. The pin builds it
-/// (chamfer 0.5 on the five wall edges, alpha 20, phi 60): 15 faces, 35 edges, 22 vertices,
-/// volume 545.563648 from 548.598494 at its fixed offsets. The faces on one pair of supports share one net and
-/// are one face (row PF2489). The first top's chamfer is a plane along its straight link
-/// (`Blend::exact`, row PF2540) and a net along the round's two, so 16 faces here. The body is Full-clean, and every point of a rail on
-/// the wall or the profile is the closed form's ([`miss_at`]).
+/// Rows `BL16u`, `PF2489`: the groove block's blend is built on the plan across seams. Each link
+/// whose ball misses its round runs on the neighbour, and the roll-on pieces that roll on again
+/// fill the wall's gaps end to end with the run's rails beside them. The pin builds it (chamfer
+/// 0.5 on the five wall edges, alpha 20, phi 60): 15 faces, 35 edges, 22 vertices, volume
+/// 545.563648 from 548.598494 at its fixed offsets. The faces on one pair of supports share one
+/// net and are one face (row PF2489). The chamfer on each top is a plane along its straight link
+/// (`Blend::exact`, row PF2540); on the second top a net runs on from it, so 16 faces here. The
+/// body is Full-clean, and every point of a rail on the wall or the profile is the closed form's
+/// ([`miss_at`]).
 #[test]
 fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
     let (g, phi, body, edges, _) = groove_trace(20.0, 60.0, 0.5, 1e-4);
@@ -454,18 +455,18 @@ fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
     let after = vol(&out);
     // the pin's [15, 35, 22] and one face more (its one fillet geometry per smooth sequence
     // split by support; row PF2489: scx's faces on one pair of supports share one net and
-    // merge across their Joins). At the pin's fixed offsets the first top's chamfer is one plane
-    // along its straight edge and the round's two links that reach back onto it. Held from the
-    // edge (D59), only the straight link's is a plane, 0.5 down the wall: from the round's
-    // edge, which falls away, the foot on the wall ends 0.5797 down, so those links are a face of
-    // their own beside the plane
+    // merge across their Joins). The second top's chamfer is a plane along its straight edge
+    // and a net where the round's edge and the groove's end reach onto that top. Both feet are
+    // 0.5 from the edge at their joint and the two meet there with one normal all along it, so
+    // the joint is no real edge: it is the plane and the net kept apart, which row PF7141 is to
+    // make one face
     assert_eq!(counts(&out), [16, 38, 24]);
     let planes = |b: &Brep| {
         b.faces()
             .filter(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
             .count()
     };
-    // the first top's straight link one plane face, and the second top's last run its own exact plane
+    // the first top's link one plane face, and the second top's last run its own exact plane
     assert_eq!(
         planes(&out),
         planes(&body) + 2,
