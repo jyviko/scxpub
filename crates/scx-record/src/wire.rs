@@ -103,7 +103,9 @@ use crate::tag::{SlotKind, Tag};
 ///   Each lead of a chain has the side of its seam its face lies on after the seam's interval
 ///   (row PF5695: `RolledOff::fin`, a sense), and after the lead whether its seam ends at a
 ///   vertex a station passes through (row PF5629: `RolledOff::vertex`) and, if so, the
-///   station's spine parameter and whether the vertex is the seam span's end. Version 24's
+///   station's spine parameter and whether the vertex is the seam span's end. The stretch of
+///   the spine a lead holds on is a bound below and one above, each there or not (row PF1992:
+///   `RolledOff::on`); version 24 wrote one bound and which side of it. Version 24's
 ///   lists (tags 4 and 5) wrote no side, so they are refused (`ReadCause::UnsidedLead`).
 pub const FORMAT_VERSION: u16 = 28;
 

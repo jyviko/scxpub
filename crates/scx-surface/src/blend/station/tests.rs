@@ -706,7 +706,7 @@ fn a_held_chamfer_rolled_onto_a_plane_is_solved_on_its_seam_as_off_it() {
             seam: seam.clone(),
             span: [-10.0, 10.0],
             seed: Point2::new(FRAC_PI_2 + th, -t),
-            past: None,
+            on: [None; 2],
             fin: Sense::Reversed,
             vertex: None,
             before: None,
@@ -801,7 +801,7 @@ fn a_held_chamfer_rolled_past_a_quarter_turn_keeps_its_section_s_sense() {
                 seam: Curve::Line(Line::new(a, z).unwrap()),
                 span: [-1.0, 1.0],
                 seed: Point2::new(0.0, 0.0),
-                past: None,
+                on: [None; 2],
                 fin: Sense::Forward,
                 vertex: None,
                 before: None,
@@ -1315,7 +1315,7 @@ fn a_held_chamfer_after_a_long_lead_keeps_its_wedge_side_past_its_chord_s_turn()
                 seam: Curve::Line(Line::new(a, z).unwrap()),
                 span: [-1.0, 1.0],
                 seed: Point2::new(0.0, 0.0),
-                past: None,
+                on: [None; 2],
                 fin: Sense::Forward,
                 vertex: None,
                 before: None,
@@ -1479,7 +1479,7 @@ fn a_led_section_through_the_seam_s_vertex_is_the_support_s_own() {
         span: [0.0, top],
         fin: Sense::Reversed,
         seed: Point2::new(0.0, top),
-        past: None,
+        on: [None; 2],
         vertex: None,
         before: None,
     };
@@ -1544,7 +1544,7 @@ fn coplanar_lead(
         span,
         fin: Sense::Forward,
         seed,
-        past: None,
+        on: [None; 2],
         vertex: None,
         before: None,
     };
@@ -1668,7 +1668,7 @@ fn a_curved_seam_through_the_vertex_is_crossed_where_the_section_reaches_the_fac
         span: [0.0, 1.5],
         fin: Sense::Forward,
         seed: Point2::new(1.25, 0.3125),
-        past: None,
+        on: [None; 2],
         vertex: None,
         before: None,
     };
@@ -1734,7 +1734,7 @@ fn a_chain_of_leads_measures_over_each_face_rolled_off() {
         span: [0.0, 16.0],
         fin: Sense::Forward,
         seed: Point2::new(1.0, 0.0),
-        past: None,
+        on: [None; 2],
         vertex: None,
         before: None,
     };
@@ -1787,7 +1787,7 @@ fn a_straight_seam_is_crossed_past_its_edge_s_span() {
         span: [0.0, 6.0],
         fin: Sense::Forward,
         seed: Point2::new(1.0, -2.0),
-        past: None,
+        on: [None; 2],
         vertex: None,
         before: None,
     };
@@ -1840,7 +1840,7 @@ fn an_edge_ending_at_a_knot_of_its_curve_reads_its_own_tangent() {
             span: [a, 1.0],
             fin: Sense::Forward,
             seed: Point2::new(0.125, 0.0),
-            past: None,
+            on: [None; 2],
             vertex: None,
             before: None,
         };
@@ -1863,7 +1863,7 @@ fn an_edge_ending_at_a_knot_of_its_curve_reads_its_own_tangent() {
 }
 
 /// t2's reproducer (1218zzBX): [`a_chain_of_leads_measures_over_each_face_rolled_off`]'s chain
-/// with the earliest lead rolled off only below spine parameter 1 (`past` `(1, false)`), read at
+/// with the earliest lead rolled off only below spine parameter 1 (its stretch `[None, Some(1)]`), read at
 /// the spine's `t = 0`, where it holds. The length is `1 + sqrt(2) + 0.5` however the outer
 /// seam is parameterized: its crossing at seam parameter 8 (origin `y = -8`) or 0.5 (origin
 /// `y = -1/2`). Judged at the seam's root instead of the station, the earlier lead was dropped
@@ -1897,7 +1897,7 @@ fn an_earlier_lead_is_judged_at_the_station_not_the_seam_s_root() {
         span: [0.0, 16.0],
         fin: Sense::Forward,
         seed: Point2::new(1.0, 0.0),
-        past: Some((1.0, false)),
+        on: [None, Some(1.0)],
         vertex: None,
         before: None,
     });
@@ -1909,7 +1909,7 @@ fn an_earlier_lead_is_judged_at_the_station_not_the_seam_s_root() {
             span,
             fin: Sense::Forward,
             seed: Point2::new(core::f64::consts::SQRT_2, 0.0),
-            past: None,
+            on: [None; 2],
             vertex: None,
             before: Some(first.clone()),
         };
@@ -1931,21 +1931,21 @@ fn a_support_rolled_onto_keeps_the_leads_of_each_end() {
             Frame::new(o, up, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
         ))
     };
-    let lead = |z: f64, past| super::super::RolledOff {
+    let lead = |z: f64, on| super::super::RolledOff {
         surface: Arc::new(plane(z)),
         seam: Curve::Line(Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap()),
         span: [-1.0, 1.0],
         fin: Sense::Forward,
         seed: Point2::new(0.0, 0.0),
-        past,
+        on,
         vertex: None,
         before: None,
     };
     let rail = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap());
     let bare = |z: f64| Support::new(Arc::new(plane(z)), Side::Front, rail.clone());
-    let (start, end) = (lead(1.0, Some((0.0, false))), lead(2.0, Some((1.0, true))));
+    let (start, end) = (lead(1.0, [None, Some(0.0)]), lead(2.0, [Some(1.0), None]));
     let off = bare(3.0).led_by_all(vec![start.clone(), end.clone()]);
-    let on = bare(4.0).led_over(&off, lead(3.0, None));
+    let on = bare(4.0).led_over(&off, lead(3.0, [None; 2]));
     let before = |t: f64| on.lead_at(t).unwrap().before.as_deref().cloned();
     assert_eq!(before(-0.5), Some(start));
     assert_eq!(before(0.5), None);

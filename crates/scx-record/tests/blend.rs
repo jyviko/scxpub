@@ -363,7 +363,7 @@ fn held(lead: Option<bool>) -> Blend {
         span: [-2.0, 12.0],
         fin: Sense::Forward,
         seed: Point2::new(0.25, -0.5),
-        past: past.then_some((5.0, true)),
+        on: [past.then_some(5.0), None],
         vertex: None,
         before: None,
     };
@@ -440,13 +440,13 @@ fn a_held_chamfers_lead_round_trips_and_the_plain_one_stays_certified() {
 fn held_past_both_ends() -> Blend {
     let plain = held(None);
     let [a, b] = plain.supports().clone();
-    let off = |normal: Vec3, span: [f64; 2], seed: Point2, past: (f64, bool)| RolledOff {
+    let off = |normal: Vec3, span: [f64; 2], seed: Point2, on: [Option<f64>; 2]| RolledOff {
         surface: Arc::new(plane(Point3::ORIGIN, normal)),
         seam: x_line(Point3::ORIGIN),
         span,
         fin: Sense::Forward,
         seed,
-        past: Some(past),
+        on,
         vertex: None,
         before: None,
     };
@@ -456,13 +456,13 @@ fn held_past_both_ends() -> Blend {
                 Vec3::new(0.0, 1.0, 1.0),
                 [-2.0, 1.5],
                 Point2::new(0.25, -0.5),
-                (1.0, false),
+                [None, Some(1.0)],
             ))
             .led_by(off(
                 Vec3::new(0.0, 1.0, 2.0),
                 [4.5, 12.0],
                 Point2::new(6.0, -0.25),
-                (5.0, true),
+                [Some(5.0), None],
             )),
             b,
         ],
@@ -471,6 +471,37 @@ fn held_past_both_ends() -> Blend {
         plain.section(),
     )
     .unwrap()
+}
+
+/// Row `PF1992`: a lead with both its bounds ([`RolledOff::on`]: a link of a joined run led
+/// between two that are not) keeps them through a record, in both encodings; bounds the wrong
+/// way round are refused, not read as a lead that holds nowhere.
+#[test]
+fn a_lead_between_two_joints_keeps_both_bounds() {
+    let between = |on: [Option<f64>; 2]| {
+        let led = held(Some(false));
+        let [a, b] = led.supports().clone();
+        let lead = RolledOff {
+            on,
+            ..a.lead().unwrap().clone()
+        };
+        let supports = [a.led_only_by(vec![lead]), b];
+        Blend::new(supports, led.spine().clone(), led.size(), led.section()).unwrap()
+    };
+    let led = between([Some(1.0), Some(5.0)]);
+    round_trip(&led);
+    for back in [
+        from_bin::<Blend>(&bin(&led)).unwrap(),
+        from_txt::<Blend>(&txt(&led)).unwrap(),
+    ] {
+        let holds = [0.5, 3.0, 5.5].map(|t| back.supports()[0].lead_at(t).is_some());
+        assert_eq!(holds, [false, true, false]);
+    }
+    let turned = between([Some(5.0), Some(1.0)]);
+    let e = from_bin::<Blend>(&bin(&turned)).unwrap_err();
+    assert!(matches!(e.cause, ReadCause::BadInterval), "{e:?}");
+    let e = from_txt::<Blend>(&txt(&turned)).unwrap_err();
+    assert!(matches!(e.cause, ReadCause::BadInterval), "{e:?}");
 }
 
 /// Row `PF6336`: a support led past both its ends ([`Support::leads`], row `PF6113`) keeps
@@ -507,8 +538,12 @@ fn put_unsided<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
     for x in [lead.span[0], lead.span[1], lead.seed.x, lead.seed.y] {
         w.f64(x)?;
     }
-    w.bool(lead.past.is_some());
-    if let Some((joint, after)) = lead.past {
+    // one bound at most: the spine parameter, and whether the lead holds above it
+    let past = lead.on[0]
+        .map(|t| (t, true))
+        .or(lead.on[1].map(|t| (t, false)));
+    w.bool(past.is_some());
+    if let Some((joint, after)) = past {
         w.f64(joint)?;
         w.bool(after);
     }

@@ -198,9 +198,7 @@ fn march_joined(
             .zip(links.iter().filter_map(|(_, x)| x.get(j)))
             .map(|(map, x)| (map, x.leads()))
             .collect();
-        let Some(leads) = led_along(own.leads(), &later, end == 1) else {
-            return Ok(None);
-        };
+        let leads = led_along(own.leads(), &later, end == 1);
         *s = s.clone().led_only_by(leads);
     }
     let blend = Blend::new(supports, spine, first.blend.size(), first.blend.section())
@@ -332,7 +330,12 @@ fn read_along(lead: &RolledOff, map: (f64, f64, f64)) -> RolledOff {
     let (joint, at, scale) = map;
     let t = |u: f64| joint + (u - at) / scale;
     RolledOff {
-        past: lead.past.map(|(u, after)| (t(u), after == (scale > 0.0))),
+        on: if scale > 0.0 {
+            lead.on.map(|u| u.map(t))
+        } else {
+            let [lo, hi] = lead.on;
+            [hi.map(t), lo.map(t)]
+        },
         vertex: lead
             .vertex
             .map(|v| scx_surface::blend::SeamVertex { t: t(v.t), ..v }),
@@ -342,96 +345,60 @@ fn read_along(lead: &RolledOff, map: (f64, f64, f64)) -> RolledOff {
 }
 
 /// The leads of one support along a joined run (row `PF1992`): `own`, the first link's, on its
-/// stretch and each later link's past its joint, `later` its map ([`JoinedRun`]) and leads in
+/// stretch and each later link's on its own, `later` its map ([`JoinedRun`]) and leads in
 /// order, the links run up the spine where `up`. The groove block's second top is reached from
 /// the groove over the second round, and from the round's link over the round alone: with the
 /// first link's leads all along, the groove's stations were measured with no leg on the groove
-/// (6e-4 long at 0.5). A lead has one bound ([`RolledOff::past`]), so the links led come last
-/// ([`led_from`]) or first ([`led_until`]); `None` where the leads say neither (a link led
-/// between two that are not).
-fn led_along(own: &[RolledOff], later: &[Later<'_>], up: bool) -> Option<Vec<RolledOff>> {
-    led_from(own, later, up).or_else(|| led_until(own, later, up))
-}
-
-/// [`led_along`] where the first links are led all along and the rest nowhere: each lead holds
-/// short of the next link's joint, the first link's told first.
-fn led_until(own: &[RolledOff], later: &[Later<'_>], up: bool) -> Option<Vec<RolledOff>> {
-    let whole = |leads: &[RolledOff]| match leads {
-        [lead] if lead.past.is_none() => Some(lead.clone()),
-        _ => None,
-    };
+/// (6e-4 long at 0.5).
+///
+/// A lead's stretch ([`RolledOff::on`]) is cut at its link's joints, so the links led may come
+/// in any order. The farthest link's is told first, and one that reaches a joint the next link
+/// is led from runs on under it: the station at the joint itself is led too.
+fn led_along(own: &[RolledOff], later: &[Later<'_>], up: bool) -> Vec<RolledOff> {
+    let beyond = |t: f64, than: f64| if up { t > than } else { t < than };
     let mut out = Vec::new();
-    let mut lead = whole(own)?;
-    for ((joint, at, scale), leads) in later {
-        out.push(RolledOff {
-            past: Some((*joint, !up)),
-            ..lead
-        });
-        if leads.is_empty() {
-            let rest = later.iter().skip(out.len());
-            return rest.into_iter().all(|(_, l)| l.is_empty()).then_some(out);
-        }
-        lead = read_along(&whole(leads)?, (*joint, *at, *scale));
-    }
-    None
-}
-
-/// [`led_along`] where a link that is led is followed by links led all along: each lead holds
-/// past its link's joint, the farthest link's told first.
-fn led_from(own: &[RolledOff], later: &[Later<'_>], up: bool) -> Option<Vec<RolledOff>> {
-    if own.is_empty() && later.iter().all(|(_, l)| l.is_empty()) {
-        return Some(Vec::new());
-    }
-    let beyond = |t: f64, joint: f64| if up { t > joint } else { t < joint };
-    // the farthest link's first: a station takes the first lead that holds there
-    let mut out = Vec::new();
-    // whether the link after the one read is led at every station of its stretch
-    let mut next_whole = true;
-    for ((joint, at, scale), leads) in later.iter().rev() {
-        let mut whole = false;
-        let mut mine = Vec::new();
-        for lead in leads.iter().map(|l| read_along(l, (*joint, *at, *scale))) {
-            let past = match lead.past {
-                None => (*joint, up),
-                Some((t, after)) if after == up => (if beyond(t, *joint) { t } else { *joint }, up),
-                // one past the end the link is joined at: on no station of its stretch
-                Some((t, _)) if !beyond(t, *joint) => continue,
-                Some(_) => return None,
+    // the joint the link ends at, and how far a lead that reaches it runs on
+    let (mut joint, mut reach): (Option<f64>, Option<f64>) = (None, None);
+    let mut cut = |leads: Vec<RolledOff>, near: Option<f64>| {
+        let mut on_from_near = near;
+        for lead in leads {
+            let [lo, hi] = lead.on;
+            let (from, to) = if up { (lo, hi) } else { (hi, lo) };
+            let from = match (from, near) {
+                (Some(a), Some(b)) if beyond(a, b) => Some(a),
+                (a, None) => a,
+                (_, b) => b,
             };
-            whole |= !beyond(past.0, *joint);
-            mine.push(RolledOff {
-                past: Some(past),
-                ..lead
-            });
-        }
-        if !next_whole && !mine.is_empty() {
-            return None;
-        }
-        out.append(&mut mine);
-        next_whole = whole;
-    }
-    let Some(&((joint, ..), _)) = later.first() else {
-        return Some(own.to_vec());
-    };
-    for lead in own {
-        let past = match lead.past {
-            // the next link's own leads come first past the joint
-            None if next_whole => None,
-            None => Some((joint, !up)),
-            Some((t, after)) if after == up => {
-                if beyond(joint, t) {
-                    return None;
-                }
+            let to = match (to, reach) {
+                (Some(a), Some(b)) if beyond(b, a) => Some(a),
+                (a, None) => a,
+                (_, b) => b,
+            };
+            // on no station of its link: past the end the link is joined at
+            let none =
+                |end: Option<f64>| matches!((from, end), (Some(a), Some(b)) if !beyond(b, a));
+            if none(joint) || none(to) {
                 continue;
             }
-            kept => kept,
-        };
-        out.push(RolledOff {
-            past,
-            ..lead.clone()
-        });
+            if from == near {
+                on_from_near = match (on_from_near, to) {
+                    (Some(a), Some(b)) => Some(if beyond(b, a) { b } else { a }),
+                    _ => None,
+                };
+            }
+            let on = if up { [from, to] } else { [to, from] };
+            out.push(RolledOff { on, ..lead });
+        }
+        (joint, reach) = (near, on_from_near);
+    };
+    for (map, leads) in later.iter().rev() {
+        cut(
+            leads.iter().map(|l| read_along(l, *map)).collect(),
+            Some(map.0),
+        );
     }
-    Some(out)
+    cut(own.to_vec(), None);
+    out
 }
 
 /// Whether an edge with `face` on both sides (its seam) ends at `v`.
@@ -455,15 +422,15 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::Plane;
 
-    /// A lead told by its seed, holding past `past`.
-    fn lead(id: f64, past: Option<(f64, bool)>) -> RolledOff {
+    /// A lead told by its seed, holding on `on`.
+    fn lead(id: f64, on: [Option<f64>; 2]) -> RolledOff {
         RolledOff {
             surface: Arc::new(Surface::Plane(Plane::new(Frame::WORLD))),
             seam: Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap()),
             span: [0.0, 1.0],
             fin: Sense::Forward,
             seed: Point2::new(id, 0.0),
-            past,
+            on,
             vertex: None,
             before: None,
         }
@@ -474,37 +441,66 @@ mod tests {
         leads.iter().find(|l| l.holds(t)).map_or(0.0, |l| l.seed.x)
     }
 
-    /// Row PF1992: each stretch of a joined run is led by its own link's leads, up the spine
-    /// and down it, a later link's own parameter running with the spine or against it.
+    /// Row PF1992: each stretch of a joined run is led by its own link's leads and by none
+    /// where its link has none, in every order of led and unled links, up the spine and down
+    /// it, the links' own parameters running with the spine or against it. A joint between two
+    /// led links is led.
     #[test]
     fn each_stretch_is_led_as_its_own_link() {
-        let (one, two, three) = ([lead(1.0, None)], [lead(2.0, None)], [lead(3.0, None)]);
+        const ALL: [Option<f64>; 2] = [None, None];
+        let joints = [5.0, 9.0, 12.0];
         for (up, dir) in [(true, 1.0), (false, -1.0)] {
-            let (a, b) = ((5.0 * dir, 0.0, 1.0), (9.0 * dir, 4.0, -2.0));
+            for (which, with) in (0..16_u32).flat_map(|w| [(w, 1.0), (w, -1.0)]) {
+                let led = |i: u32| which & (1 << i) != 0;
+                let id = |i: u32| f64::from(i) + 1.0;
+                let of = |i: u32| {
+                    if led(i) {
+                        vec![lead(id(i), ALL)]
+                    } else {
+                        Vec::new()
+                    }
+                };
+                let (own, rest) = (of(0), [of(1), of(2), of(3)]);
+                let later: Vec<Later<'_>> = (joints.iter().zip(&rest))
+                    .map(|(j, l)| ((j * dir, 4.0, 2.0 * with), l.as_slice()))
+                    .collect();
+                let got = led_along(&own, &later, up);
+                let how = format!("links {which:04b} up {up} with {with}");
+                for (i, t) in (0..4).zip([[1.0, 4.9], [5.1, 8.9], [9.1, 11.9], [12.1, 40.0]]) {
+                    let want = if led(i) { id(i) } else { 0.0 };
+                    assert_eq!(t.map(|t| at(&got, t * dir)), [want; 2], "{how} link {i}");
+                }
+                for (i, j) in (0..3).zip(joints) {
+                    if led(i) && led(i + 1) {
+                        assert!(got.iter().any(|l| l.holds(j * dir)), "{how} joint {j}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Row PF1992: a link's lead past its own end (row `PF6113`) keeps that end on the joined
+    /// spine; past the end another link is joined at, that link's own leads are read instead.
+    #[test]
+    fn a_lead_past_a_link_s_end_gives_way_to_the_link_joined_there() {
+        for (up, dir) in [(true, 1.0), (false, -1.0)] {
+            // the bounds of "past `t` the way the links run", and the other way
+            let ahead = |t: f64| if up { [Some(t), None] } else { [None, Some(t)] };
+            let behind = |t: f64| if up { [None, Some(t)] } else { [Some(t), None] };
             let read = |own: &[RolledOff], later: &[Later<'_>]| {
-                led_along(own, later, up).map(|l| [2.0, 7.0, 11.0].map(|t| at(&l, t * dir)))
+                [-2.0, 2.0, 7.0, 11.0].map(|t| at(&led_along(own, later, up), t * dir))
             };
-            let all = read(&one, &[(a, &two), (b, &three)]);
-            assert_eq!(all, Some([1.0, 2.0, 3.0]), "up {up}");
-            assert_eq!(read(&one, &[(a, &[])]), Some([1.0, 0.0, 0.0]), "up {up}");
-            assert_eq!(read(&[], &[(a, &two)]), Some([0.0, 2.0, 2.0]), "up {up}");
-            assert_eq!(read(&[], &[(a, &[]), (b, &[])]), Some([0.0; 3]), "up {up}");
-            // led first, over more than one link
-            assert_eq!(
-                read(&one, &[(a, &two), (b, &[])]),
-                Some([1.0, 2.0, 0.0]),
-                "up {up}"
-            );
-            // led in the middle alone: no one bound says it
-            assert_eq!(read(&[], &[(a, &two), (b, &[])]), None, "up {up}");
-            // the first link's lead past the joint gives way to the next link's own faces
-            let past = [lead(4.0, Some((5.0 * dir, up)))];
-            assert_eq!(read(&past, &[(a, &[])]), Some([0.0; 3]), "up {up}");
-            // the last link's past its far end, its own parameter 1 at 10.5 against the spine
-            let far = [lead(5.0, Some((1.0, false)))];
-            let map = if up { b } else { (-9.0, 4.0, 2.0) };
-            let got = read(&[], &[(a, &[]), (map, &far)]);
-            assert_eq!(got, Some([0.0, 0.0, 5.0]), "up {up}");
+            // the first link from 0 to 5, the second from 5 to 10, its own parameter 4 at 5
+            // and running with the spine
+            let map = (5.0 * dir, 4.0, 1.0);
+            let own = [lead(1.0, behind(0.0)), lead(2.0, ahead(5.0 * dir))];
+            let next = [lead(3.0, behind(4.0)), lead(4.0, ahead(4.0 + 5.0 * dir))];
+            assert_eq!(read(&own, &[(map, &next)]), [1.0, 0.0, 0.0, 4.0], "up {up}");
+            assert_eq!(read(&own, &[(map, &[])]), [1.0, 0.0, 0.0, 0.0], "up {up}");
+            // against the spine: above its own 4 is behind the joint, below -1 past its end
+            let map = (5.0 * dir, 4.0, -1.0);
+            let next = [lead(3.0, ahead(4.0)), lead(4.0, behind(4.0 - 5.0 * dir))];
+            assert_eq!(read(&own, &[(map, &next)]), [1.0, 0.0, 0.0, 4.0], "up {up}");
         }
     }
 }

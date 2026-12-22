@@ -1208,15 +1208,15 @@ fn seam_crossing(
             }
         }
     }
-    // a lead past a joint ([`super::RolledOff::past`]) whose station plane meets the seam
+    // a lead past a joint ([`super::RolledOff::on`]) whose station plane meets the seam
     // nowhere in its span (the station at the joint itself, its plane through the vertex)
     // has no section on the face rolled off: the section is the support's own from the
     // spine's point
     let Some((mut lo, mut hi, _)) = best else {
-        return lead.past.is_some().then_some(Crossing::Own);
+        return (!lead.throughout()).then_some(Crossing::Own);
     };
     // the seam's parameter at the crossing, `s`: the spine's `t` stays the station's (t2
-    // 1218zzBX: read as the seam's root, an earlier lead's `past` and vertex were judged at the
+    // 1218zzBX: read as the seam's root, an earlier lead's stretch and vertex were judged at the
     // wrong station, and the length changed with the seam's parameterization)
     let mut s_at = 0.5 * (lo + hi);
     let g_lo = g(lo).0;

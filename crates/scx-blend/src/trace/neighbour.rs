@@ -156,7 +156,7 @@ pub(super) fn led_across(
         span,
         fin: crate::chain::fin_sense(body, seam, face)?,
         seed: at,
-        past: None,
+        on: [None; 2],
         vertex: None,
         before: None,
     };

@@ -196,8 +196,9 @@ impl Record for Support {
 
 /// A support's face rolled off ([`RolledOff`], row `PF5145`): its surface, the seam's curve,
 /// the seam's parameter interval, the side of the seam the face lies on ([`RolledOff::fin`],
-/// a sense, row `PF5695`, format version 28), the seed's `uv`, then whether it is rolled off
-/// only past a joint and, if so, the joint's spine parameter and whether past means after it.
+/// a sense, row `PF5695`, format version 28), the seed's `uv`, then the stretch of the spine
+/// it is rolled off on ([`RolledOff::on`], format version 28): whether it has a lower bound
+/// and, if so, the bound, then the same for the upper.
 fn put_lead<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
     lead.surface.put(w)?;
     lead.seam.put(w)?;
@@ -206,10 +207,11 @@ fn put_lead<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
     crate::geom::put_sense(w, lead.fin);
     w.f64(lead.seed.x)?;
     w.f64(lead.seed.y)?;
-    w.bool(lead.past.is_some());
-    if let Some((joint, after)) = lead.past {
-        w.f64(joint)?;
-        w.bool(after);
+    for bound in lead.on {
+        w.bool(bound.is_some());
+        if let Some(t) = bound {
+            w.f64(t)?;
+        }
     }
     Ok(())
 }
@@ -285,7 +287,7 @@ fn take_chain<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
     inner.ok_or_else(|| ReadError::new(at, ReadCause::Truncated))
 }
 
-/// The face rolled off [`put_lead`] wrote; an inverted seam interval is refused
+/// The face rolled off [`put_lead`] wrote; an inverted seam interval or stretch is refused
 /// ([`ReadCause::BadInterval`]).
 fn take_lead<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
     let surface = Surface::take(r)?;
@@ -297,18 +299,23 @@ fn take_lead<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
     }
     let fin = crate::geom::take_sense(r)?;
     let seed = Point2::new(r.f64()?, r.f64()?);
-    let past = if r.bool()? {
-        Some((r.f64()?, r.bool()?))
-    } else {
-        None
-    };
+    let at = r.at();
+    let mut on = [None; 2];
+    for bound in &mut on {
+        if r.bool()? {
+            *bound = Some(r.f64()?);
+        }
+    }
+    if matches!(on, [Some(lo), Some(hi)] if lo > hi) {
+        return Err(ReadError::new(at, ReadCause::BadInterval));
+    }
     Ok(RolledOff {
         surface: Arc::new(surface),
         seam,
         span,
         fin,
         seed,
-        past,
+        on,
         vertex: None,
         before: None,
     })

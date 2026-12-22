@@ -333,7 +333,7 @@ impl Run {
                 .supports()
                 .get(j)
                 .and_then(Support::lead)
-                .is_some_and(|l| l.past.is_none())
+                .is_some_and(scx_surface::blend::RolledOff::throughout)
             && matches!(
                 (at(j), at(1 - j)),
                 (Some(TraceEnd::Boundary { bracket }), Some(TraceEnd::RunsOut { t }))
@@ -4382,7 +4382,11 @@ fn held_past_end(
                     span,
                     fin: crate::chain::fin_sense(body, seam, beside)?,
                     seed: inv.foot().at,
-                    past: Some(if end == 0 { (ta, false) } else { (tb, true) }),
+                    on: if end == 0 {
+                        [None, Some(ta)]
+                    } else {
+                        [Some(tb), None]
+                    },
                     vertex: None,
                     before: None,
                 });
@@ -4422,7 +4426,7 @@ fn held_rolled_over(
         span,
         fin: crate::chain::fin_sense(body, over.far, over.off)?,
         seed: inv.foot().at,
-        past: None,
+        on: [None; 2],
         vertex: None,
         before: None,
     })
@@ -5598,7 +5602,7 @@ fn run<R: Reach>(
         // row PF5145 (ruling D59): past its end, along the next link's edge, the section from
         // the spine's point starts on the next link's face on each side the two links do not
         // share, and reaches this link's own face across their seam: the foot's distance runs
-        // over both ([`scx_surface::blend::RolledOff::past`]), so the two links' feet meet on
+        // over both ([`scx_surface::blend::RolledOff::on`]), so the two links' feet meet on
         // the seam at the one section they both reach
         let leads = if from_edge {
             held_past_end(body, e, [ta, tb], ran_on, reading.faces, budget, stop)?
@@ -11511,8 +11515,7 @@ impl<'a> Tracer<'a> {
 
     /// Whether rail `j` is measured over the face its piece rolled off (row `PF5212`): a
     /// chamfer held from the edge ([`DefSize::Chords`]) on a roll-on piece, its foot's section
-    /// read across their seam at every station ([`scx_surface::blend::RolledOff::past`]
-    /// `None`).
+    /// read across their seam at every station ([`scx_surface::blend::RolledOff::throughout`]).
     fn led_off(&self, j: usize) -> bool {
         matches!(self.blend.size(), DefSize::Chords(_))
             && self
@@ -11520,7 +11523,7 @@ impl<'a> Tracer<'a> {
                 .supports()
                 .get(j)
                 .and_then(Support::lead)
-                .is_some_and(|l| l.past.is_none())
+                .is_some_and(scx_surface::blend::RolledOff::throughout)
     }
 
     /// The march from `k0` along `dir` to `limit`, or until both rails have left their
@@ -14642,7 +14645,8 @@ mod tests {
         )
         .unwrap();
         let told = |outline: &[[f64; 2]], far_asked: bool| {
-            let (body, face) = floor(outline);
+            // the prism's top face, at the height the spine and the feet stand
+            let (body, face) = floor_from(outline, -1.0);
             let edge = (body.face(face).unwrap().loops())
                 .flat_map(scx_brep::Loop::uses)
                 .map(|u| u.record().edge)

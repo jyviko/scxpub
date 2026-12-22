@@ -800,7 +800,7 @@ fn march_piece(
                         span,
                         fin: crate::chain::fin_sense(body, seam, off)?,
                         seed: *pick(&before.uv(), swap),
-                        past: None,
+                        on: [None; 2],
                         vertex: None,
                         before: None,
                     };

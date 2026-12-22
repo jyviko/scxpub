@@ -841,7 +841,7 @@ fn a_held_chamfers_foot_rolled_off_onto_the_top_stands_its_length_along_in_both_
             let led = (blend.supports().iter())
                 .position(|sp| sp.lead().is_some())
                 .unwrap();
-            let Some((joint, false)) = blend.supports()[led].lead().and_then(|l| l.past) else {
+            let Some([None, Some(joint)]) = blend.supports()[led].lead().map(|l| l.on) else {
                 panic!("{lean} {proofs:?}: no lead past the link's end");
             };
             let net = nets

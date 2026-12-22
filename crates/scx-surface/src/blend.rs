@@ -144,12 +144,13 @@ pub struct RolledOff {
     pub fin: scx_num::frame::Sense,
     /// A `uv` on `surface` near the seam where the piece starts (a Newton seed).
     pub seed: Point2,
-    /// Where set, `(joint, after)`: the face is rolled off only at spine parameters past
-    /// `joint` (above it where `after`, else below), a link's spine run on past its end along
-    /// the next link's edge (row `PF5145`), whose section starts on the next link's face and
-    /// reaches the link's own face across their seam; on the link's own edge its section
-    /// starts on its own face. `None` on a roll-on piece, rolled off at every station.
-    pub past: Option<(f64, bool)>,
+    /// The stretch the face is rolled off on: the spine parameters above the first and below
+    /// the second, either open where `None`. One is set on a link's spine run on past its end
+    /// along the next link's edge (row `PF5145`), whose section starts on the next link's face
+    /// and reaches the link's own face across their seam; on the link's own edge its section
+    /// starts on its own face. Both are where a link of a joined run is led between two that
+    /// are not (row `PF1992`), neither on a roll-on piece, rolled off at every station.
+    pub on: [Option<f64>; 2],
     /// Where set, the vertex the seam ends at that a station of the support passes through
     /// (row `PF5629`): a roll-on piece's End plane at an open end on the seam's vertex, whose
     /// section has nothing on the face rolled off. Recorded by the trace from the body's
@@ -174,14 +175,17 @@ pub struct SeamVertex {
 }
 
 impl RolledOff {
-    /// Whether the face is rolled off at spine parameter `t` ([`RolledOff::past`]).
+    /// Whether the face is rolled off at spine parameter `t` ([`RolledOff::on`]).
     #[must_use]
     pub fn holds(&self, t: f64) -> bool {
-        match self.past {
-            None => true,
-            Some((joint, true)) => t > joint,
-            Some((joint, false)) => t < joint,
-        }
+        let [lo, hi] = self.on;
+        lo.is_none_or(|lo| t > lo) && hi.is_none_or(|hi| t < hi)
+    }
+
+    /// Whether the face is rolled off at every station ([`RolledOff::on`]).
+    #[must_use]
+    pub fn throughout(&self) -> bool {
+        self.on == [None; 2]
     }
 }
 
@@ -233,7 +237,7 @@ impl Support {
     }
 
     /// The same support led from the face rolled off by `lead` too (row `PF5145`): a link
-    /// run on past both its ends is led past each by its own ([`RolledOff::past`], row
+    /// run on past both its ends is led past each by its own ([`RolledOff::on`], row
     /// `PF6113`).
     #[must_use]
     pub fn led_by(self, lead: RolledOff) -> Self {
@@ -266,18 +270,18 @@ impl Support {
 
     /// The support led over `off` (`lead`, rolled off at every station) and over what `off`
     /// itself was led over at each: a lead for each of `off`'s, holding where that one holds
-    /// ([`RolledOff::past`]), then `lead` alone where none of them does. `off`'s first lead
+    /// ([`RolledOff::on`]), then `lead` alone where none of them does. `off`'s first lead
     /// taken for every station would be the wrong end's on a link run on past both its ends.
     #[must_use]
     pub fn led_over(self, off: &Self, lead: RolledOff) -> Self {
         let mut leads: Vec<RolledOff> = (off.leads().iter())
             .map(|earlier| RolledOff {
-                past: earlier.past,
+                on: earlier.on,
                 before: Some(Arc::new(earlier.clone())),
                 ..lead.clone()
             })
             .collect();
-        if off.leads().iter().all(|earlier| earlier.past.is_some()) {
+        if off.leads().iter().all(|earlier| !earlier.throughout()) {
             leads.push(lead);
         }
         self.led_by_all(leads)
