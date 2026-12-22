@@ -149042,6 +149042,9 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
 - At one zone the two gap searches between the rail and the far edge were nine tenths of the round (1186.8 M under Sample,
   3847.1 M under Prove): they bracket a gap at the very distance they ask about. Two straight runs are now bounded by their
   ends (`straight_gap`), and searched only where that does not decide (row PF6867).
+- With PF6353 (12-23): a face that is all strip is not cut here. `consume` takes it whole, given to its round or its two edges made
+  one (`is_strip` asks which before any edge is cut). A cut at the rail's end took the strip apart: case 39 at r 9.99999 to
+  10 - 1e-11, whose far edge runs `sqrt(2 R w)` past the rail, was refused (`tests/runon_inclusive.rs`).
 - sampled: none. retries: none. slow-downs: a strip of the zone itself on NURBS faces, 4% over main under Sample (1.22 times
   the pin) and 2% under Prove (0.29 of the pin's). Elsewhere: 2.6% on the fixed case, 13% on planes at r 30 (2.4 times under the pin),
   2.0% on the plate's NURBS twin under Prove, up to 0.8% on rounds it does not change.

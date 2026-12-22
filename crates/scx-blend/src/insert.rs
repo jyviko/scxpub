@@ -25533,6 +25533,93 @@ impl Insert<'_> {
         }
     }
 
+    /// Row `PF6353`: where `face` (record `rec`) is a strip [`Insert::take_strip`] gives to the
+    /// round, the rail it lies beside and the rest of its loop; `None` for any other face.
+    /// [`Insert::rest_on_edges`] asks it too: such a face is all strip, and is taken whole.
+    fn strip_of(
+        &self,
+        face: FaceId,
+        rec: &FaceRecord,
+        budget: &mut Budget,
+    ) -> Result<Option<(TangentRail, Vec<EdgeId>)>, InsertError> {
+        let [l] = rec.loops.as_slice() else {
+            return Ok(None);
+        };
+        if l.uses.len() < 3 {
+            return Ok(None);
+        }
+        let uses: Vec<EdgeId> = l.uses.iter().map(|u| u.edge).collect();
+        let Some(rail) = rail_of(&self.tangent, face, &uses) else {
+            return Ok(None);
+        };
+        let (p, blend) = (rail.rail, rail.blend);
+        let chain: Vec<EdgeId> = uses.iter().copied().filter(|&w| w != p).collect();
+        // the round across the rail still, and the rail once in the loop
+        let across = self.draft.edge(p).is_some_and(|e| {
+            let mut on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            on.sort_unstable();
+            let mut both = [face, blend];
+            both.sort_unstable();
+            on == both
+        });
+        if !across || chain.len() + 1 != uses.len() {
+            return Ok(None);
+        }
+        // no width: every edge along one of them, the longest where one runs past the others
+        let mut along_one = false;
+        for &x in &uses {
+            let mut all = true;
+            for &q in uses.iter().filter(|&&q| q != x) {
+                budget.charge(1)?;
+                if self.on_one_curve([x, q], budget)? != Some(true) {
+                    all = false;
+                    break;
+                }
+            }
+            if all {
+                along_one = true;
+                break;
+            }
+        }
+        if !along_one {
+            return Ok(None);
+        }
+        Ok(Some((rail, chain)))
+    }
+
+    /// Whether [`Insert::consume`] will take `face` as a strip, read on its loops as they are once
+    /// the collapsed edges have left them: given to its round ([`Insert::strip_of`]), or down to
+    /// two edges it makes one (their ends are then the collapsed edges', each one vertex by then).
+    fn is_strip(&self, face: FaceId, budget: &mut Budget) -> Result<bool, InsertError> {
+        let Some(mut rec) = self.draft.face(face).map(|f| f.record().clone()) else {
+            return Ok(false);
+        };
+        let leaves = |x: EdgeId| {
+            self.collapsed.contains(&x)
+                || self
+                    .kept
+                    .iter()
+                    .any(|&(k, o)| k == x && left_short(self.draft, x, o, self.reach))
+        };
+        let before = rec.loops.iter().map(|l| l.uses.len()).sum::<usize>();
+        for l in &mut rec.loops {
+            l.uses.retain(|u| !leaves(u.edge));
+        }
+        rec.loops.retain(|l| !l.uses.is_empty());
+        if let [l] = rec.loops.as_slice()
+            && let [u, w] = l.uses.as_slice()
+            && u.edge != w.edge
+            && before > 2
+        {
+            let pair = [u.edge, w.edge];
+            // as [`Insert::coincident`] reads them; one it cannot decide is left to it
+            return Ok(
+                !self.rail_apart(pair, budget)? && self.on_one_curve(pair, budget)? == Some(true)
+            );
+        }
+        Ok(self.strip_of(face, &rec, budget)?.is_some())
+    }
+
     /// Row `PF6353`: the strip `face` (record `rec`), one loop of three uses or more, one of them
     /// the rail of a round tangent to `face` along it ([`rail_of`], known by the edge made for
     /// it), and every edge of it within the reach of one of them ([`Insert::on_one_curve`]), so the face
@@ -25556,49 +25643,11 @@ impl Insert<'_> {
         new_edges: &mut Vec<EdgeId>,
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
-        let [l] = rec.loops.as_slice() else {
-            return Ok(false);
-        };
-        if l.uses.len() < 3 {
-            return Ok(false);
-        }
         let bad = InsertError::Loop { face };
-        let uses: Vec<EdgeId> = l.uses.iter().map(|u| u.edge).collect();
-        let Some(rail) = rail_of(&self.tangent, face, &uses) else {
+        let Some((rail, chain)) = self.strip_of(face, rec, budget)? else {
             return Ok(false);
         };
         let (p, blend) = (rail.rail, rail.blend);
-        let chain: Vec<EdgeId> = uses.iter().copied().filter(|&w| w != p).collect();
-        // the round across the rail still, and the rail once in the loop
-        let across = self.draft.edge(p).is_some_and(|e| {
-            let mut on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
-            on.sort_unstable();
-            let mut both = [face, blend];
-            both.sort_unstable();
-            on == both
-        });
-        if !across || chain.len() + 1 != uses.len() {
-            return Ok(false);
-        }
-        // no width: every edge along one of them, the longest where one runs past the others
-        let mut along_one = false;
-        for &x in &uses {
-            let mut all = true;
-            for &q in uses.iter().filter(|&&q| q != x) {
-                budget.charge(1)?;
-                if self.on_one_curve([x, q], budget)? != Some(true) {
-                    all = false;
-                    break;
-                }
-            }
-            if all {
-                along_one = true;
-                break;
-            }
-        }
-        if !along_one {
-            return Ok(false);
-        }
         let surface = self
             .draft
             .face(blend)
@@ -25826,6 +25875,10 @@ impl Insert<'_> {
     /// while) are not read here. A closed rail is [`Insert::rings`]'s; two rails that run
     /// together are the knots'.
     ///
+    /// A face that is all strip ([`Insert::is_strip`], row `PF6353`) is passed over: it is no
+    /// wider than the reach anywhere, so no part of it stands past the rail's end, and
+    /// [`Insert::consume`] takes it whole. Which of the two it is, is read before any edge is cut.
+    ///
     /// `rails` are the open rails, each with the blended edge it is of; `corners` the corner
     /// vertices the insert removes. Gives the faces a rail rests on an edge of, and the rails'
     /// new pieces (also pushed on `new_edges`).
@@ -25887,6 +25940,7 @@ impl Insert<'_> {
                 .filter_map(|e| boxed(self.draft, e).map(|b| (e, b)))
                 .collect();
             let mut rests = false;
+            let mut strip = None;
             for (r, of) in rails {
                 let Some(rb) = boxed(self.draft, r) else {
                     continue;
@@ -25901,6 +25955,15 @@ impl Insert<'_> {
                         continue;
                     }
                     budget.charge(1)?;
+                    // a face that is all strip is taken whole by `consume` (row PF6353), however
+                    // far its other edges run on past the rail
+                    let whole = match strip {
+                        Some(known) => known,
+                        None => *strip.insert(self.is_strip(face, budget)?),
+                    };
+                    if whole {
+                        continue;
+                    }
                     rests |= self.rest_on(face, [r, *o], of, &mut asked, budget)?;
                 }
             }
