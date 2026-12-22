@@ -112,7 +112,9 @@ pub struct Leave {
     /// whose faces meet at a kink, not smooth.
     pub(crate) slight: bool,
     /// The proof owed where the crossing is found at samples, not certified (row `PF1144`'s
-    /// meeting with a side edge, [`scx_num::cert::Owed::RailEnd`]); `None` for a certified crossing.
+    /// meeting with a side edge, [`scx_num::cert::Owed::RailEnd`]), or on a chamfer held along
+    /// its sections, the rail's rate read by differences (row `PF6732`,
+    /// [`scx_num::cert::Owed::ChamferAlong`]); `None` for a certified crossing.
     pub(crate) owed: Option<scx_num::cert::Owed>,
 }
 
@@ -1177,7 +1179,10 @@ fn leave_read(
         vertex,
         smooth: fenced.contains(&k),
         slight: kinked.contains(&k),
-        owed: None,
+        owed: run
+            .blend()
+            .held_along()
+            .then_some(scx_num::cert::Owed::ChamferAlong),
     })
 }
 
@@ -1962,6 +1967,19 @@ impl<'l> Leaver<'_, 'l> {
             .collect()
     }
 
+    /// The rail's sweep between the knots ([`Blend::rail_sweep`]): sampled for a chamfer held
+    /// along its sections, whose leave owes its lengths' enclosure ([`Leave::owed`], row
+    /// `PF6732`).
+    fn swept(&self, ka: &RailKnot, kb: &RailKnot, sub: [f64; 2]) -> Option<RailSweep> {
+        let blend = self.blend();
+        let both = if blend.held_along() {
+            blend.rail_sweep_sampled(ka, kb, sub)
+        } else {
+            blend.rail_sweep(ka, kb, sub)
+        };
+        both.and_then(|s| s.get(self.j).copied())
+    }
+
     /// `g'` over `sub` (inside the knots' span), enclosed, with the rail's sweep there;
     /// `None` where the sweep is not proved.
     fn slope(
@@ -1973,11 +1991,7 @@ impl<'l> Leaver<'_, 'l> {
         budget: &mut Budget,
     ) -> Result<Option<(Ivl, RailSweep)>, TraceError> {
         budget.charge(2)?;
-        let Some(r) = self
-            .blend()
-            .rail_sweep(ka, kb, sub)
-            .and_then(|s| s.get(self.j).copied())
-        else {
+        let Some(r) = self.swept(ka, kb, sub) else {
             return Ok(None);
         };
         let ([u, v], [du, dv]) = (r.uv(), r.slope());

@@ -1675,6 +1675,30 @@ fn hermite(a: &RailKnot, b: &RailKnot, t: f64) -> [f64; 4] {
     })
 }
 
+/// The range over `sub` of the derivative of [`hermite`]'s interpolant: a quadratic, held by
+/// the hull of its three Bézier coefficients there. Over a stretch shorter than the sampled
+/// rates' own step the chord's slope is rounding: the knots' rates alone.
+fn rates_between(a: &RailKnot, b: &RailKnot, [lo, hi]: [f64; 2]) -> [Ivl; 4] {
+    let h = b.t() - a.t();
+    let (xa, xb) = (a.x(), b.x());
+    core::array::from_fn(|i| {
+        let (da, db) = (at4(a.dx, i), at4(b.dx, i));
+        if h.abs() <= SAMPLED_STEP * (1.0 + a.t().abs()) {
+            return Ivl::from(da).hull(Ivl::from(db));
+        }
+        let chord = (at4(xb, i) - at4(xa, i)) / h;
+        let at = |t: f64| {
+            let s = (t - a.t()) / h;
+            let mid = 3.0 * chord - da - db;
+            let r = 1.0 - s;
+            r * r * da + 2.0 * r * s * mid + s * s * db
+        };
+        let (p, m, q) = (at(lo), at(0.5 * (lo + hi)), at(hi));
+        let mid = 2.0 * m - 0.5 * (p + q);
+        Ivl::from(p).hull(Ivl::from(q)).hull(Ivl::from(mid))
+    })
+}
+
 impl Blend {
     /// Row `PF2590` (c): the ball's centre enclosed at every `t` of `[lo, hi]` on the one
     /// branch of stations through `ends` and `mid` (stations at `lo`, `hi` and between):
@@ -2948,7 +2972,8 @@ impl Blend {
     /// series' first two coefficients over `sub` (the rail certificate's series, module docs
     /// step 2). `None` where the box or the series is not proved, as for every chamfer held
     /// along its sections ([`Blend::held_along`]): neither the box nor the series follows its
-    /// sections' lengths along `t` (row `PF6732`; their enclosure is row `PF6740`'s).
+    /// sections' lengths along `t` (row `PF6732`; their enclosure is row `PF6740`'s). Its sampled
+    /// one is [`Blend::rail_sweep_sampled`].
     #[must_use]
     pub fn rail_sweep(&self, a: &RailKnot, b: &RailKnot, sub: [f64; 2]) -> Option<[RailSweep; 2]> {
         let [lo, hi] = sub;
@@ -2998,6 +3023,37 @@ impl Blend {
                     .chain(&r.slope)
                     .all(|x| x.lo <= x.hi && x.is_finite())
             })
+            .then_some(out)
+    }
+
+    /// [`Blend::rail_sweep`] with no proof, for a chamfer held along its sections: the boxes of
+    /// [`Blend::rail_cells_sampled`], and the rates of the rails interpolated between the
+    /// sampled knots `a` and `b` over `sub` (row `PF6732`). What is found from it owes
+    /// `Owed::ChamferAlong`.
+    #[must_use]
+    pub fn rail_sweep_sampled(
+        &self,
+        a: &RailKnot,
+        b: &RailKnot,
+        sub: [f64; 2],
+    ) -> Option<[RailSweep; 2]> {
+        let [lo, hi] = sub;
+        if !(lo <= hi) {
+            return None;
+        }
+        let cells = self.rail_cells_sampled(a, b, sub)?;
+        let rates = rates_between(a, b, sub);
+        let [r1, r2] = cells;
+        let one = |cell: Extent2d, j: usize| {
+            let (lo, hi) = (cell.min(), cell.max());
+            RailSweep {
+                uv: [Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y)],
+                slope: [at4i(rates, 2 * j), at4i(rates, 2 * j + 1)],
+            }
+        };
+        let out = [one(r1, 0), one(r2, 1)];
+        out.iter()
+            .all(|r| r.uv.iter().chain(&r.slope).all(|x| x.is_finite()))
             .then_some(out)
     }
 
