@@ -254,6 +254,25 @@ fn the_bounds_hold_a_copy_well_off_its_image() {
     }
 }
 
+/// Inertia is judged by the tensor's own size: a copy whose volume may be read from its source
+/// may still have to measure its own moments, and one that may not is said so.
+#[test]
+fn inertia_has_its_own_share() {
+    let b = body(Kind::Cylinder);
+    let own = measured(&b, None);
+    let a = turn(0.7, Vec3::new(2000.1, 0.0, 0.0));
+    let at = Placement::between(&b, &moved(&b, &a), &a).unwrap();
+    let ideal = own.moved(at.motion()).unwrap();
+    let from = own.placed(&at, accuracy(1.0)).unwrap();
+    let i = from.inertia().unwrap();
+    let share = 2.0 * (from.error.second.xx - ideal.error.second.xx) / (i.xx + i.yy + i.zz);
+    assert!(
+        own.placed_for_inertia(&at, accuracy(100.0 * share))
+            .is_some()
+    );
+    assert!(own.placed_for_inertia(&at, accuracy(0.5 * share)).is_none());
+}
+
 /// Copies of copies: each certified against the one before, the bounds added.
 #[test]
 fn a_chain_of_copies_keeps_its_bounds() {

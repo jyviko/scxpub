@@ -839,6 +839,24 @@ impl Mass {
             ..m
         })
     }
+
+    /// [`Mass::placed`] for a reader of [`Mass::inertia`]: `None` as well where the copy's
+    /// records may add over `accuracy` of the tensor's trace. A slender body's moments are far
+    /// below its reach's square times its volume, so the volume's share does not settle it.
+    #[must_use]
+    pub fn placed_for_inertia(&self, at: &Placement, accuracy: RelAccuracy) -> Option<Self> {
+        let (m, ideal) = (self.placed(at, accuracy)?, self.moved(&at.motion)?);
+        let i = m.inertia()?;
+        let trace = (i.xx + i.yy + i.zz) / m.density;
+        let v = m.volume.abs();
+        let second = m.error.second.xx - ideal.error.second.xx;
+        let first = m.error.first.x - ideal.error.first.x;
+        let volume = m.error.volume - ideal.error.volume;
+        // `C = S - F F^T / V`: an entry of the tensor takes two of `C`'s.
+        let f = m.first.length() / v;
+        let d = second + 2.0 * f * first + f * f * volume;
+        (2.0 * d * UP <= accuracy.get() * trace).then_some(m)
+    }
 }
 
 #[cfg(test)]
