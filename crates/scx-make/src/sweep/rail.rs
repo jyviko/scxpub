@@ -608,6 +608,13 @@ pub(crate) struct Walked {
 /// The direction the span runs in at `s` in `[0, 1]` (the last two points of de Casteljau's
 /// triangle: along the tangent, of no length in particular), and how far its rounding may put
 /// it off; `None` where it has none.
+///
+/// The span's own points come by at most `n` knot insertions a knot, `n` the degree, and de
+/// Casteljau's by `n - 1` steps more, three operations each and each an average: a homogeneous
+/// coordinate is off by `gamma(3 n (n + 1))` of the largest (for one of a span's points, its
+/// weight times its place). Each of the difference's two points is a quotient, off by twice that
+/// over its weight, in three coordinates (under `2` in length); and the unit vector by twice the
+/// difference's share.
 fn heading_at(hom: &[[f64; 4]], s: f64) -> Option<(Vec3, f64)> {
     let most = hom
         .iter()
@@ -632,7 +639,9 @@ fn heading_at(hom: &[[f64; 4]], s: f64) -> Option<(Vec3, f64)> {
         return None;
     };
     let d = Vec3::new(bx / bw - ax / aw, by / bw - ay / aw, bz / bw - az / aw);
-    let off = gamma(32) * most / d.length();
+    let n = hom.len();
+    let heavy = hom.iter().map(|&[_, _, _, w]| w).fold(0.0, f64::max) / aw.min(bw);
+    let off = 16.0 * gamma(3 * n * n + 8) * heavy * most / d.length();
     let along = d.normalized()?.as_vec();
     off.is_finite().then_some((along, off))
 }

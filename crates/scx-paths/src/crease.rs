@@ -218,12 +218,15 @@ pub(crate) fn wall_turn(
     for p in &outline.ends {
         let at = |r: &Rate| r.origin + r.x * p.x + r.y * p.y;
         let (v0, v1) = (at(before), at(after));
-        let (e0, e1) = (
-            before.off(p.x.abs() + p.y.abs()),
-            after.off(p.x.abs() + p.y.abs()),
-        );
+        // each off by a few roundings of its terms before they cancel, and by its rate's own
+        let far = p.x.abs() + p.y.abs();
+        let off = |r: &Rate| {
+            let size = r.origin.length() + r.x.length().max(r.y.length()) * far;
+            gamma(16) * size + r.off(far)
+        };
+        let (e0, e1) = (off(before), off(after));
         let slack =
-            gamma(64) * v0.length() * v1.length() + e0 * v1.length() + e1 * v0.length() + e0 * e1;
+            gamma(16) * v0.length() * v1.length() + e0 * v1.length() + e1 * v0.length() + e0 * e1;
         let on = v0.dot(v1) - slack;
         let bound = (v0.cross(v1).length() + slack) / on * (1.0 + gamma(8));
         if !(on > 0.0 && bound < smooth) {
@@ -277,7 +280,11 @@ pub(crate) fn wall_turn(
         let off = |r: &Rate| r.unsure[0] * most(&w) + r.unsure[1] * far;
         let (e0, e1) = (off(before), off(after));
         let unsure = e0 * s1 + e1 * s0 + e0 * e1;
-        let rounding = gamma(256 + 64 * n);
+        // operations deep: a product of Bernstein forms of degree `m`, `n` or less adds `n + 8`,
+        // three in a row (`d`, a cross, a dot) with their sums under `3 n + 60`, each halving `2
+        // n'` at the product's degree `n' <= 6 n`, [`DEPTH`] of them `144 n`; no triple product
+        // of the factors has more than six terms, each at most the three sizes' product
+        let rounding = gamma(60 + 147 * n);
         let (slack_across, slack_on) = (
             tangent * (6.0 * rounding * velocity + unsure),
             tangent * tangent * (6.0 * rounding * velocity + unsure),

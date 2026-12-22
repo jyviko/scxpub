@@ -1028,11 +1028,12 @@ fn swept(
                 && !walk.upright_clear(plane, start, shape, reach, &curvature)?
         }
         PathFrame::Railed { .. } => {
-            let straight = walk.corners.is_empty() && walk.straight();
+            let line = walk.corners.is_empty().then(|| walk.near_line()).flatten();
             let far = reach + plane.origin().distance(start.0);
-            !(straight
-                && matches!(&laws, Laws::Railed { guides, .. }
-                    if guides.iter().all(|g| g.crosses_one_way(normal, far))))
+            !line.is_some_and(|line| {
+                matches!(&laws, Laws::Railed { guides, .. }
+                    if guides.iter().all(|g| g.crosses_one_way(normal, far, line)))
+            })
         }
     };
     let held = leaning.then_some(&extent as &Extent<'_>);
@@ -2066,33 +2067,48 @@ impl<'a> Walk<'a> {
         )
     }
 
-    /// Whether the path is one straight line, its spans' control points in order along it to their
-    /// rounding.
-    fn straight(&self) -> bool {
-        let Some((from, t)) = self
-            .segs
-            .first()
-            .and_then(|s| Some((s.start(), s.tangents()?.0.normalized()?)))
-        else {
-            return false;
+    /// How near the path lies to the line through its start along its tangent there, where it is
+    /// one straight line but for its points' rounding; `None` where it is not, or is not read (a
+    /// rational span).
+    ///
+    /// Its points lie within `s` of the line and each leg between control points runs on by `l` to
+    /// `m`. A span of degree `n` then moves by at most `2 n s` across the line and at least `n l`
+    /// along it, and its second derivative is at most `4 n (n - 1) s` across and `n (n - 1) m`
+    /// along: it leans by at most `2 s / l`, and bends by `s (4 + 2 m / l) / l^2`.
+    fn near_line(&self) -> Option<scx_make::NearLine> {
+        let first = self.segs.first()?;
+        let (from, t) = (first.start(), first.tangents()?.0.normalized()?);
+        let (mut off, mut least, mut most) = (0.0_f64, f64::INFINITY, 0.0_f64);
+        let mut on = |a: Point3, b: Point3| {
+            let leg = (b - a).dot(*t);
+            let size = a.to_vec().length() + b.to_vec().length() + from.to_vec().length();
+            let side = |p: Point3| (p - from).cross(*t).length();
+            let here = side(a).max(side(b));
+            (off, least, most) = (
+                off.max(here + gamma(16) * size),
+                least.min(leg - gamma(16) * size),
+                most.max(leg + gamma(16) * size),
+            );
+            here <= gamma(64) * size
         };
-        let on = |a: Point3, b: Point3| {
-            let leg = b - a;
-            let slack = gamma(64) * (a.to_vec().length() + b.to_vec().length());
-            let off = |p: Point3| (p - from).cross(*t).length();
-            leg.dot(*t) > 0.0 && off(a).max(off(b)) <= slack
-        };
-        self.segs.iter().all(|s| match s {
+        let straight = self.segs.iter().all(|s| match s {
             PathSeg::Line { a, b } => on(*a, *b),
-            PathSeg::Bezier(b) => {
-                let q: Vec<Point3> = b
-                    .ctrl()
-                    .iter()
-                    .map(|&[x, y, z, w]| Point3::new(x / w, y / w, z / w))
-                    .collect();
-                q.windows(2).all(|w| matches!(w, [a, b] if on(*a, *b)))
-            }
+            PathSeg::Bezier(b) => b.ctrl().windows(2).all(|w| match *w {
+                [[ax, ay, az, aw], [bx, by, bz, bw]] => {
+                    aw.to_bits() == bw.to_bits()
+                        && on(
+                            Point3::new(ax / aw, ay / aw, az / aw),
+                            Point3::new(bx / bw, by / bw, bz / bw),
+                        )
+                }
+                _ => false,
+            }),
             PathSeg::Arc { .. } | PathSeg::Helix { .. } => false,
+        });
+        (straight && least > 0.0).then(|| scx_make::NearLine {
+            off,
+            lean: 2.0 * off / least,
+            bend: off * (4.0 + 2.0 * most / least) / (least * least),
         })
     }
 
@@ -3242,7 +3258,10 @@ impl<'a> Walk<'a> {
                 _ => 0.0,
             };
             let growth = shape.end_scale - 1.0;
-            let grow = growth / self.total / (1.0 + growth * c.param);
+            let scale = 1.0 + growth * c.param;
+            let grow = growth / self.total / scale;
+            // the scale's own rounding, over what is left of it
+            let grow_off = grow.abs() * gamma(8) / scale.abs();
             Ok(sides.map(|(t, bend)| {
                 let k = bend.k;
                 // past the rotation-minimising frame, which turns at `t x k`: a frame kept
@@ -3253,8 +3272,16 @@ impl<'a> Walk<'a> {
                         let a = along.as_vec();
                         let b = t.cross(a);
                         let sine = b.length();
-                        let off = bend.off + kappa * (bend.along_off + gamma(16)) / sine;
-                        (back - a.dot(t) * k.dot(b) / b.dot(b), 4.0 * off / sine)
+                        // `b` and `a . t` are off by the tangent's own `o`, so the quotient by
+                        // `(k_off + 4 kappa o / |b|) / |b|`, the second order within the rest
+                        // of the 4 while `o` is under an eighth of `|b|` (past it: not told)
+                        let along = bend.along_off + gamma(16);
+                        let off = if along <= 0.125 * sine {
+                            4.0 * (bend.off + 2.0 * kappa * along / sine) / sine
+                        } else {
+                            f64::INFINITY
+                        };
+                        (back - a.dot(t) * k.dot(b) / b.dot(b), off)
                     }
                     _ => (closing, 0.0),
                 };
@@ -3262,7 +3289,7 @@ impl<'a> Walk<'a> {
                 let rates = kappa + spin.abs() + grow.abs();
                 let unsure = [
                     bend.along_off,
-                    bend.off + spin_off + rates * (2.0 * bend.along_off + gamma(16)),
+                    bend.off + spin_off + grow_off + rates * (2.0 * bend.along_off + gamma(16)),
                 ];
                 unsure
                     .iter()
@@ -3472,8 +3499,9 @@ impl<'a> Walk<'a> {
             };
             let far = far(Vec2::new(1.0, 0.0)) + far(Vec2::new(0.0, 1.0));
             let size = r.origin.length() + r.x.length().max(r.y.length()) * far;
-            let slack = n.length() * (gamma(256) * size + r.off(far))
-                + gamma(64) * (least.abs() + most.abs());
+            let area = here.section.x.length() * here.section.y.length();
+            let slack =
+                area * (gamma(256) * size + r.off(far)) + gamma(64) * (least.abs() + most.abs());
             if n.dot(r.origin) + least < -slack {
                 let stop = Stop::At(here.u);
                 let fault = Refusal::Law(scx_make::LawFault::Crossing { stop });
@@ -3645,16 +3673,14 @@ impl Ramp {
     ) -> Rate {
         let (t, k) = (*t, bend.k);
         let [off, rate_off] = motion.unsure;
-        let turning = motion
-            .vector(square.x)
-            .length()
-            .max(motion.vector(square.y).length());
+        let turning = motion.rate();
+        let wide = square.x.length().max(square.y.length());
         let away = square.origin - motion.at;
         let world = square.origin.to_vec().length();
         let mut unsure = [
             off + rate_off * away.length()
                 + gamma(8) * (turning * world + motion.velocity.length()),
-            rate_off * square.x.length().max(square.y.length()) + gamma(8) * turning,
+            (rate_off + gamma(8) * turning) * wide,
         ];
         let mut rate = Rate {
             origin: motion.point(square.origin),

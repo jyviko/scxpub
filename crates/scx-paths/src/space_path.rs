@@ -236,9 +236,16 @@ impl SpaceBezier {
         k.is_finite().then_some(k)
     }
 
-    /// The curvature vector at `x` with its rounding: each homogeneous derivative's is within a few
-    /// operations a control point of the largest of them, and goes through the quotients of
-    /// [`curvature`](Self::curvature) with the derivatives read there.
+    /// The curvature vector at `x` with its rounding.
+    ///
+    /// With `n` the degree and `u = gamma(3 n + 8)`: de Casteljau averages (three operations a
+    /// level), so a homogeneous coordinate and its two derivatives, whose control points are at
+    /// most `2 n` and `4 n^2` times the span's, are off by `u` times those; in length by under
+    /// twice that. `m` is that size over the weight, the weight's own part taken at the point.
+    /// Then `P`, `P' = (A' - P w') / w` and `P'' = (A'' - 2 P' w' - P w'') / w` are off by `e0`,
+    /// `e1`, `e2` below (each product's change, doubled for the quotients' own rounding), the unit
+    /// tangent by `2 e1 / |P'|`, and `k = (P'' - t (t . P'')) / |P'|^2` by the three changes;
+    /// `e1 <= |P'| / 8` (past it nothing is told) keeps the second order within the last half.
     fn bend(&self, x: f64) -> Option<Bend> {
         let c = self.ctrl();
         let k = self.curvature(x)?;
@@ -257,17 +264,24 @@ impl SpaceBezier {
         let p = xyz(h) * (1.0 / w);
         let p1 = xyz(h1) * (1.0 / w) - p * w1;
         let p2 = xyz(h2) * (1.0 / w) - p1 * (2.0 * w1) - p * w2;
-        let n = c.len() as f64;
-        let most = c.iter().map(|&q| xyz(q).length()).fold(0.0, f64::max) / w.abs();
-        let steep = 1.0 + w1.abs() + w2.abs();
-        let first = gamma(64) * 2.0 * n * most * steep;
-        let second = gamma(64) * 4.0 * n * n * most * steep + 2.0 * w1.abs() * first;
+        let n = c.len().saturating_sub(1);
+        let u = 4.0 * gamma(3 * n + 8);
+        let n = n as f64;
+        let most = |f: fn(H) -> f64| c.iter().map(|&q| f(q)).fold(0.0, f64::max) / w.abs();
+        let heavy = most(|q| q[3].abs());
+        let m = most(|q| xyz(q).length()) + p.length() * heavy;
+        let e0 = u * m;
+        let e1 = u * 2.0 * n * m + w1.abs() * e0;
+        let e2 = u * 4.0 * n * n * m
+            + 2.0 * w1.abs() * e1
+            + 2.0 * p1.length() * u * 2.0 * n * heavy
+            + w2.abs() * e0;
         let speed = p1.length();
-        let along_off = 2.0 * first / speed;
-        // k = (p2 - t (t . p2)) / |p1|^2
-        let off = (second + 2.0 * p2.length() * along_off) / (speed * speed)
-            + 2.0 * k.length() * along_off;
-        (off.is_finite() && along_off.is_finite()).then_some(Bend { k, off, along_off })
+        let along_off = 2.0 * e1 / speed + gamma(4);
+        let off = 1.5
+            * ((e2 + 2.0 * p2.length() * along_off) / (speed * speed)
+                + 2.0 * k.length() * e1 / speed);
+        (e1 <= 0.125 * speed && off.is_finite()).then_some(Bend { k, off, along_off })
     }
 
     /// The span the other way round.
@@ -660,14 +674,18 @@ pub(crate) struct Bend {
 }
 
 impl Bend {
-    /// A curvature read from a radius between two points `world` from the origin.
-    fn of_vectors(k: Vec3, world: f64) -> Self {
-        let kappa = k.length();
-        Self {
+    /// A curvature `k` read from a radius `r` between two points `world` from the origin: the
+    /// radius is off by a few roundings of `world + r`, so by `share = gamma(64) (1 + world / r)` of
+    /// itself, and both `v / v^2` and `r / (r^2 + c^2)` by no more than that share of themselves,
+    /// as is the unit tangent, square to it or rising off it.
+    fn of_radius(k: Vec3, r: f64, world: f64) -> Option<Self> {
+        let share = gamma(64) * (1.0 + world / r);
+        let off = share * k.length();
+        (k.is_finite() && off.is_finite()).then_some(Self {
             k,
-            off: gamma(64) * kappa * (1.0 + kappa * world),
-            along_off: gamma(64) * (1.0 + kappa * world),
-        }
+            off,
+            along_off: share,
+        })
     }
 }
 
@@ -797,12 +815,11 @@ impl PathSeg {
                 Some(table) => b.bend(b.param_along_in(table, f)?),
                 None => b.bend(b.param_along(f)?),
             },
-            Self::Line { .. } => Some(Bend::of_vectors(Vec3::ZERO, 0.0)),
+            Self::Line { .. } => Bend::of_radius(Vec3::ZERO, 1.0, 0.0),
             Self::Arc { centre, .. } => {
                 let v = centre - self.along(f)?.0;
                 let k = v * (1.0 / v.dot(v));
-                k.is_finite()
-                    .then(|| Bend::of_vectors(k, centre.to_vec().length()))
+                Bend::of_radius(k, v.length(), centre.to_vec().length())
             }
             Self::Helix {
                 a,
@@ -814,8 +831,7 @@ impl PathSeg {
                 let k = axis.normalized()?.as_vec();
                 let (_, r) = helix_point(a, centre, k, rise, angle * f.clamp(0.0, 1.0));
                 let k = r * (-1.0 / (r.dot(r) + rise * rise));
-                k.is_finite()
-                    .then(|| Bend::of_vectors(k, centre.to_vec().length()))
+                Bend::of_radius(k, r.length(), centre.to_vec().length())
             }
         }
     }

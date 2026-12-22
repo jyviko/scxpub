@@ -346,8 +346,10 @@ fn a_leaning_section_by_rails_is_refused_where_it_folds_and_owes_what_lies_betwe
 /// PF6917, PF5873: how little a profile leans does not say it cannot fold. A rail falling from 1
 /// to 0.001 over a path of 0.1 shrinks a square leaning by 9e-9 at up to 9990 times its size per
 /// unit: at a half width of 30000 the end's section runs back through itself (`1 - 9990 * 2.7e-4 <
-/// 0`), refused there. At 100 it does not, though the bound cannot tell, which is owed; at 1 the
-/// bound holds and nothing is.
+/// 0`), refused there. The walls fold from a half width of `1 / (9e-9 * 9990) = 11122` on: one
+/// just under builds, one just over is refused. The bound takes the profile's reach, its corners',
+/// all one way: it proves the walls clear up to `11122 / sqrt(2) = 7865`, and past that what lies
+/// between the stations is owed ([`Owed::LeanFold`], `RailGuide::crosses_one_way`).
 #[test]
 fn a_wide_profile_a_hair_off_square_is_refused_where_a_rail_folds_it() {
     let rail = Rail::Line {
@@ -358,13 +360,20 @@ fn a_wide_profile_a_hair_off_square_is_refused_where_a_rail_folds_it() {
     let n = Vec3::new(1.0, 9e-9, 0.0);
     let plane = Frame::new(Point3::ORIGIN, n, Vec3::Z).unwrap();
     let go = |h: f64| sweep(&square(h), &plane, &straight(0.1), &frame, Proofs::Prove);
-    let e = go(30_000.0).unwrap_err();
-    let PathSweepCause::Make(MakeError::Refused(Refusal::Law(LawFault::Crossing { stop }))) = e
-    else {
-        panic!("{e:?}");
-    };
-    assert_eq!(stop, Along::At(1.0));
-    for (h, owes) in [(100.0, true), (1.0, false)] {
+    for h in [30_000.0, 11_130.0] {
+        let e = go(h).unwrap_err();
+        let PathSweepCause::Make(MakeError::Refused(Refusal::Law(LawFault::Crossing { stop }))) = e
+        else {
+            panic!("{h}: {e:?}");
+        };
+        assert_eq!(stop, Along::At(1.0), "{h}");
+    }
+    for (h, owes) in [
+        (11_115.0, true),
+        (7_870.0, true),
+        (7_860.0, false),
+        (1.0, false),
+    ] {
         let (b, _, owed) = go(h).unwrap();
         assert_eq!(owed.contains(&Owed::LeanFold), owes, "{h}: {owed:?}");
         let integral = 0.1 * (1.0 + 0.001 + 1e-6) / 3.0;

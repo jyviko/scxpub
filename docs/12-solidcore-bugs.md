@@ -118,6 +118,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`oblique-sweep-runs-into-its-return`](#oblique-sweep-runs-into-its-return): a disc swept leaning along a path that comes back behind its start is built and passes the check, though its start runs into the returning tube.
 - [`oblique-skin-rounds-joint-crease`](#oblique-skin-rounds-joint-crease): a disc swept leaning along a free-form path whose curvature jumps at a joint comes out a little too small or too big: the skin rounds off the crease the walls have there.
 - [`leaning-sweep-walls-cross`](#leaning-sweep-walls-cross): a long lens swept leaning along a bow, far past the bend's centre, is built and passes the check, though its walls run through each other.
+- [`rail-corner-one-wall`](#rail-corner-one-wall): a sweep sized by a guide rail with a corner has one wall across the corner, which rounds it off.
 - [`leaning-sweep-folds-unread`](#leaning-sweep-folds-unread): a leaning profile whose walls run back through its own sections is built and called clean.
 - [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
 - [`coons-spline-fold-missed-by-grid`](#coons-spline-fold-missed-by-grid): a control-net edit of a shallow dart-shaped plane face builds a folded face; raising its reflex corner gives a negative volume.
@@ -1464,6 +1465,14 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - The same under a law that changes nothing (PF6801): a disc of radius 1.54 leaning 70 degrees on a line of 3 into a cubic
   quarter of radius 5, twist 1e-6 degree or end scale 1 + 1e-9: 3 faces, the volume 1.9e-5 short and the wall 5.2e-3 mm
   off, its own check clean. With no law it has 4 faces, 3.4e-8 and 5.8e-5 mm. scx cuts the wall at the crease in each.
+
+### `rail-corner-one-wall`
+- Input (PF6801): a square of side 1, square to a straight path of 8, sized by one rail 3 from the path up to 4 and running out
+  from there to 6 at the end.
+- Truth: a bar of 4 and a frustum from 1 to 2 over 4, volume `4 + 4 (1 + 2 + 4) / 3 = 13.33333`; each wall has an edge at 4,
+  where it turns by the angle of tangent 1/8 (7.1 degrees).
+- Pin 6fc7c8262c: 6 faces, one wall across the corner, volume 13.32282 (7.9e-4 short).
+- scx: 10 faces, cut at the corner, the closed form.
 
 ### `leaning-sweep-folds-unread`
 - Input (PF6917): a square of half width 1.2 leaning 70 degrees, kept upright to (0, 1, 1), on a line of 3 into a cubic

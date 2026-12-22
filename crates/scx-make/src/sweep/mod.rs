@@ -943,7 +943,23 @@ pub struct SectionMotion {
     pub unsure: [f64; 2],
 }
 
+/// How near a path lies to one straight line, that through its start along its tangent there
+/// ([`RailGuide::crosses_one_way`]): the most it lies off it, the tangent of the most it leans off
+/// it and its greatest curvature.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NearLine {
+    pub off: f64,
+    pub lean: f64,
+    pub bend: f64,
+}
+
 impl SectionMotion {
+    /// The most the rate of a carried vector is, per its length.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.turn.length() + self.grow.abs() + self.stretch.map_or(0.0, |(_, g)| g.abs())
+    }
+
     /// The rate of a vector the section carries.
     #[must_use]
     pub fn vector(&self, w: Vec3) -> Vec3 {
@@ -1090,8 +1106,11 @@ impl<'a> RailGuide<'a> {
     /// frame, at `d' . (t x u) / |d|`, `u` its direction. `None` on a side where a rail runs along
     /// the station's plane, or is not told from one that does.
     ///
-    /// The rounding of the tangents, the curvature and the crossings (their own distance from
-    /// the plane, read) is carried through each quotient ([`SectionMotion::unsure`]).
+    /// [`SectionMotion::unsure`] is carried through each quotient, `least` the least the divisor
+    /// may be. A crossing stands on its rail and off the plane by what is read, `r_off` along the
+    /// rail. With `v = T p / h` (`p = 1 - k . w`, `h = T . t`) off by `|dT| p / h + |v| dh / h +
+    /// dp / h`; the line's direction off by `2 turned` and its length by `turned` of themselves,
+    /// `turned <= 1/8` (past it nothing is told); and `u u . w` by `4 turned |w|`.
     #[must_use]
     pub fn motions(
         &self,
@@ -1123,7 +1142,9 @@ impl<'a> RailGuide<'a> {
                 let r_off = (w.dot(t).abs() + scx_num::certified::gamma(16) * world) / least;
                 let passes = 1.0 - k.dot(w);
                 let velocity = along * (passes / through);
-                let passes_off = k_off * w.length() + k.length() * r_off;
+                let passes_off = k_off * w.length()
+                    + k.length() * r_off
+                    + scx_num::certified::gamma(8) * (1.0 + k.length() * w.length());
                 let velocity_off =
                     (velocity.length() * off + passes.abs() * off + passes_off) / least;
                 Some((velocity, velocity_off, r_off))
@@ -1148,38 +1169,48 @@ impl<'a> RailGuide<'a> {
                 v_off,
                 2.0 * rate_off
                     + k_off
-                    + 2.0 * size.abs() * turned
+                    + 4.0 * size.abs() * turned
                     + rates * (2.0 * t_off + scx_num::certified::gamma(16)),
             ];
-            unsure
-                .iter()
-                .all(|x| x.is_finite())
-                .then_some(SectionMotion {
-                    at: anchor,
-                    velocity,
-                    tangent: t,
-                    turn: t.cross(k) + t * spin,
-                    grow,
-                    stretch,
-                    unsure,
-                })
+            (turned <= 0.125 && unsure.iter().all(|x| x.is_finite())).then_some(SectionMotion {
+                at: anchor,
+                velocity,
+                tangent: t,
+                turn: t.cross(k) + t * spin,
+                grow,
+                stretch,
+                unsure,
+            })
         };
         [one(0), one(1)]
     }
 
     /// Whether a profile in a plane of unit normal `normal`, its points within `reach` of the
     /// path's start, is proved to cross every section one way along a path that is one straight
-    /// line (PF6917). `false` says nothing.
+    /// line but for its rounding, `line` (PF6917). `false` says nothing.
     ///
-    /// With `L` the slope of the section off square, a point `w` from the anchor moves on at
-    /// `1` along the line and at most `v = m_a + sqrt(2) (m_a + m_b) |w| / |d|` square to it,
-    /// `m_a`, `m_b` the most the rails lean off the line: no wall turns back while `L v < 1`.
-    /// The rails' control points bound `|d|` below (across the start's own line) and above; the
-    /// slope grows, and the points move out, by no more than the size does.
+    /// Let `T` be the path's tangent, `n = T - q` the section's normal scaled to `n . T = 1` (`q`
+    /// square to `T`, `|q| = L` its slope), and `w` a point's place from the anchor, `w_s` its part
+    /// square to `T`. The point moves at `T (1 - k . (x - c)) + e_a + (g + s J) w_s + k (T . w)`:
+    /// `k` the path's curvature, `c` its point, `J` the quarter turn about `T`, `e_a` the anchor's
+    /// speed square to `T`, `(g, s) = (d' . u, d' . J u) / |d|`. A wall crosses its section one way
+    /// while `n` times that is positive, so while
+    ///
+    /// `q . e_a + q . (g + s J) w_s + |k| (|x - c| + L |T . w|) < 1`.
+    ///
+    /// - A rail leaning off `T` by at most `m` moves on at `m (1 + |k| |r - c|)` square to it, so
+    ///   `|d'| <= e_a + e_b`, and the control points bound `|d|` below, across the start's line.
+    /// - Sized both ways by `z = |d| / |d0|`, the slope is the drawn one over `z` and `w_s` the
+    ///   drawn one times `z`: the second term is at most `L0 |d'| / |d|` times the drawn reach,
+    ///   whatever `z` is.
+    /// - Stretched across only, slope and reach each grow by no more than `max(1, 1 / z)` and
+    ///   `max(1, z)`, and `|g| + |s| <= sqrt(2) |d'| / |d|`.
     #[must_use]
-    pub fn crosses_one_way(&self, normal: Vec3, reach: f64) -> bool {
+    pub fn crosses_one_way(&self, normal: Vec3, reach: f64, line: NearLine) -> bool {
+        use scx_num::certified::gamma;
         let t = self.t0.as_vec();
-        let slope = normal.cross(t).length() / normal.dot(t).abs();
+        // two unit vectors' products, off by a few roundings of 1
+        let slope = (normal.cross(t).length() + gamma(8)) / (normal.dot(t).abs() - gamma(8));
         let beside: Option<Vec<_>> = self
             .rails
             .iter()
@@ -1189,11 +1220,15 @@ impl<'a> RailGuide<'a> {
             return false;
         };
         let still = (vec![Vec3::ZERO], 0.0);
-        let (a, b) = match beside.as_slice() {
-            [r] => (&still, r),
-            [a, b, ..] => (a, b),
+        let (a, b, alone) = match beside.as_slice() {
+            [r] => (&still, r, true),
+            [a, b, ..] => (a, b, false),
             [] => return false,
         };
+        // each offset within a few roundings of its points' places, a path's own within `off`
+        let furthest = |v: &[Vec3]| v.iter().map(|v| v.length()).fold(0.0, f64::max);
+        let world = self.s0.to_vec().length() + furthest(&a.0) + furthest(&b.0);
+        let off = 2.0 * (line.off + gamma(16) * world);
         let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
         for p in &a.0 {
             for q in &b.0 {
@@ -1202,11 +1237,38 @@ impl<'a> RailGuide<'a> {
                 most = most.max(d.length());
             }
         }
+        // in the plane square to `T`, not to the line
+        let across = 1.0 + line.lean;
+        let (least, most) = (least - off, (most + off) * across);
+        let (away_a, away_b) = (
+            (furthest(&a.0) + off) * across,
+            (furthest(&b.0) + off) * across,
+        );
+        // the tangent of two leans' sum
+        let speed = |lean: f64, away: f64| {
+            (lean + line.lean) / (1.0 - lean * line.lean) * (1.0 + line.bend * away)
+        };
+        let (e_a, e_b) = (
+            if alone { 0.0 } else { speed(a.1, away_a) },
+            speed(b.1, away_b),
+        );
         let start = self.d0.length();
-        let far = (reach + self.a0.distance(self.s0)) * (most / start).max(1.0);
-        let steep = slope * (start / least).max(1.0);
-        let speed = a.1 + core::f64::consts::SQRT_2 * (a.1 + b.1) * far / least;
-        least > 0.0 && steep * speed * (1.0 + scx_num::certified::gamma(64)) < 1.0
+        let steep = slope * ((start + off) / least).max(1.0);
+        let grown = (most / (start - off)).max(1.0);
+        let far = reach + self.a0.distance(self.s0) + off;
+        let rate = (e_a + e_b) / least;
+        let moved = match self.fit {
+            RailFit::Scale => steep * e_a + slope * far * rate,
+            RailFit::Stretch => steep * (e_a + core::f64::consts::SQRT_2 * far * grown * rate),
+        };
+        let wide = far * grown * (1.0 + steep);
+        let bent = line.bend * (away_a + wide * (1.0 + steep * steep));
+        slope >= 0.0
+            && line.lean < 0.5
+            && a.1.max(b.1) * line.lean < 0.5
+            && least > 0.0
+            && start > off
+            && (moved + bent) * (1.0 + gamma(64)) < 1.0
     }
 
     /// The rails' own corners between two stations of one walk, their crossings `from` and

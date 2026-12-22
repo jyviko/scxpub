@@ -152810,7 +152810,7 @@ pin-shape: none.
 - Read at the path's joints, at the start of a path that closes smoothly, and at a guide rail's own corners, where a station
   is added. A turn that is not told from the limit is cut; that proves no crease.
 - The rounding of the rates themselves (the path's curvature, a rail's crossing and heading, the quotients they go through) is
-  carried into the bound: a turn hidden in it is cut. How many cuts were not told is on the result (`PathSwept::untold`).
+  carried into the bound, each allowance derived where it is taken: a turn hidden in it is cut. How many cuts were not told is on the result (`PathSwept::untold`).
 - A ramp's end that is no joint gets a station and is read, under a law or a rail. Cuts are read again after stations are added.
 - A joint across which the section moves on as it came, to a few roundings, is not cut (PF6369), also where it turns back.
 - slow-downs: laid again where a station is added (`// perf:`). Sweep alone, instructions, Sample, before / after / pin: the
@@ -152824,5 +152824,6 @@ pin-shape: none.
   run's own side: where a point of it moves back through its plane by more than the rounding, taken about its own anchor, it is refused (`LawFault::Crossing`). A tie is not refused.
 - sampled: `Owed::LeanFold` (82, pending) for what lies between stations. Upright along a path without corners the bound with
   the proved curvatures is read first (`Walk::upright_clear`), by rails along one straight line the rails' own control points
-  (`RailGuide::crosses_one_way`); where they hold there is no tag. A station whose rates are not told is owed too.
+  (`RailGuide::crosses_one_way`: sized both ways, the slope times the drawn reach times the rails' speed apart over their least
+  distance stays under 1); where they hold there is no tag. A station whose rates are not told is owed too.
 - Pin: builds the folded body, clean by its own check (docs/12 `leaning-sweep-folds-unread`).
