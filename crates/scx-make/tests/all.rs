@@ -18,6 +18,7 @@ mod drawn_profiles;
 mod drawn_stadium;
 mod drum_sleeve;
 mod editable_sheet;
+mod elbow_seam;
 mod elbow_tube;
 mod ellipse_sliver_kind;
 mod emboss_on_cylinder_wall;

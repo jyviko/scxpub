@@ -148957,3 +148957,27 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   the same in number. The lift was asked 46 times on the shell bodies and 186 on the fillets', for 487 and 411 units in all, 54 at most.
 - Tests: `faces_cross_flat_net.rs`, a wall under its edge that crosses and one over it that does not, on a flat net and on a plane, with no record
   and with three small ones, both modes, both face orders, three places. Sampled: none. Retries: none.
+
+## PF7004 as built (12-22): a place on a closed edge is recorded inside the edge's interval
+
+- A stretch of a closed edge along a face (`contact::Span`) may stand whole turns past the edge's interval: the intersector reads a
+  stretch across the closing vertex past `ce.min() + 2 pi`. Its later readers look for it there; the contacts made from it did not
+  bring the place back. A mitre's ellipse over `[pi / 2, 5 pi / 2]` was said to cross at 8.357, and the search along it from there to
+  its vertex, past the edge's end, had no curve (`OutsideDomain`, shown as `Nurbs { CurveSearch }`).
+- `contact::placed` puts a span's parameter on the edge where a contact or a wire's cut is written (`band_crossings`, `inner_end`,
+  `wire_cuts`): inside, it stays; outside, it is moved by the turns that bring it in, however many, where the curve's point there is the same within the
+  caller's coincidence; where no turn is inside, the edge is refused by name (`LooseSpan`), not moved to an end. `span_holds` asks a span for the
+  edge's parameter in every turn (`touches_on_lying` asked in one).
+- An edge once round has one vertex at both ends: a turn within eight roundings of either end, inside or out, is that vertex, where its point stands
+  within the caller's coincidence. The rounding of the turns fell on either side of an end by where the vertex stands (0.2 and 0.3, 1222rS).
+- **Left as it was, row PF7263**: an edge longer than its curve's period (a wire; the model check and the native record take one) is read and recorded as
+  before, by no turn (`once_round`). The intersector answers it for one turn from its start, so a wire over `[0, 3 pi]` through a block is cut on its first
+  pass only.
+- **Left as it was, row PF7102**: `unnamed_crossings` still records a span's end where the span has it. Placed, both ends of the band that two rims
+  run in within reach of each other are crossings: a rod's rim 1e-9 under the thread's rim-top seam, two circles dipping 1e-9 into each other over 5.6e-5,
+  got two vertices for the pin's one, where today one is dropped only for being read a turn away. Joining the two needs one connected overlap with
+  matching pieces on both edges (1222qP: one edge's piece against the whole other edge can hide a real crossing).
+- Test: `elbow_seam` (scx-make): a quarter bend and a line, mitred, the seam at the side and in the bend's plane. Diameters 40, 60, 64,
+  66 and 70 were refused with the seam in the plane; all are at the integral's volume to 1e-8 now.
+  `a_span_s_parameter_is_placed_inside_its_edge_s_interval` (scx-boolean): the helpers.
+- sampled: none. retries: none. slow-downs: a few additions a span asked on a closed edge.
