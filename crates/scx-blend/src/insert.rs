@@ -547,6 +547,15 @@ pub enum InsertError {
         /// Why.
         cause: KeepError,
     },
+    /// A blend along a slanted cut's whole rim, its flat end face's own rim gone (row `PF7156`,
+    /// `crate::whole_rim`), did not finish: the end face was not deleted, the prism that cuts
+    /// the ring by its plane was not made, or that Boolean did not finish.
+    WholeRim {
+        /// The flat end face.
+        face: FaceId,
+        /// Why.
+        cause: KeepError,
+    },
     /// A split of one surface taken out for the blend (rows `PF2374`, `PF2375`,
     /// [`crate::split_back`]) was not put back after it.
     SplitBack {
@@ -1229,7 +1238,7 @@ impl InsertError {
             Self::BandCrossings { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } | Self::KeptEdge { cause, .. } => cause.kind(),
-            Self::Kept { cause, .. } => cause.kind(),
+            Self::Kept { cause, .. } | Self::WholeRim { cause, .. } => cause.kind(),
             Self::SplitBack { cause, .. } => cause.kind(),
             Self::Flatten { cause, .. }
             | Self::Fans { cause, .. }
@@ -1266,6 +1275,7 @@ impl InsertError {
             Self::NoRoom { .. } => "blend_no_room",
             Self::Crease { .. } => "blend_crease",
             Self::Kept { .. } => "blend_kept_feature",
+            Self::WholeRim { .. } => "blend_whole_rim",
             Self::KeptEdge { .. } => "blend_kept_edge",
             Self::SplitBack { .. } => "blend_split_back",
             Self::Flatten { .. } => "blend_flatten",
@@ -1575,6 +1585,13 @@ impl fmt::Display for InsertError {
                 write!(
                     f,
                     "chain {chain}'s round keeping an edge: {cause} (row PF3892)"
+                )
+            }
+            Self::WholeRim { cause, .. } => {
+                write!(
+                    f,
+                    "a blend round a slanted cut's whole rim is not cut by its flat end: {cause} \
+                     (row PF7156)"
                 )
             }
             Self::Kept { cause, .. } => {
@@ -3919,6 +3936,11 @@ fn blend_asked(
     // of it (pin #2401, `refuse_polygons_taken_whole`)
     if let Some(refused) = crate::taken_whole::taken_whole(body, asks, cx)? {
         return Err(refused);
+    }
+    // a slanted cut's rim whose band has swallowed its flat end face's own rim (row `PF7156`):
+    // one ring in place of two corners, decided from closed forms
+    if let Some(found) = crate::whole_rim::ahead(body, asks, cx)? {
+        return crate::whole_rim::ring(body, asks, &found, opts, cx);
     }
     // the splits of one surface where asked edges meet, taken out (row `PF898`); the pin
     // takes them out in ops (`without_splits_with_ends`) before its session sizes anything
@@ -28898,7 +28920,9 @@ impl scx_brep::Located for InsertError {
             Self::Unrolled { overflow, why } => [overflow.loci(), why.loci()].concat(),
             Self::NoRoom { edge, why } => [edge.loci(), why.loci()].concat(),
             Self::Crease { cause, .. } | Self::KeptEdge { cause, .. } => cause.loci(),
-            Self::Kept { face, cause } => [face.loci(), cause.loci()].concat(),
+            Self::Kept { face, cause } | Self::WholeRim { face, cause } => {
+                [face.loci(), cause.loci()].concat()
+            }
             Self::SplitBack { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::Flatten { vertex, cause } | Self::Fans { vertex, cause } => {
                 [vertex.loci(), cause.loci()].concat()
@@ -29058,6 +29082,7 @@ impl InsertError {
             }
             Self::Kept { face, .. }
             | Self::CappedFoot { face, .. }
+            | Self::WholeRim { face, .. }
             | Self::SplitBack { face, .. }
             | Self::SeamAcross { face, .. }
             | Self::BandSample { face, .. }

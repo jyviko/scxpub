@@ -1,0 +1,270 @@
+// Written for solidcorex. Apache-2.0.
+//! A cone or cylinder cut by a slanted plane that leaves part of its flat top (row `PF7156`): the
+//! cone has radius 20 at `z = 0`, narrows 20 degrees and ends flat at `z = 25`, and everything
+//! above `z = h - t y` is taken off; the cylinder has radius 10 and ends at `z = 40`. The wall's
+//! edge on the cut ends at two corners on the flat, where the crease between flat and cut and the
+//! flat's own rim run on.
+//!
+//! Past a size with a closed form (round 3.3241 at `h` 25, `t` 0.3) the band's foot on the wall
+//! lies below the flat all the way round: the flat's own rim is gone and the band is one ring,
+//! cut by the flat's plane. Every size from there on was refused.
+//!
+//! The volumes are integrals apart from any kernel: over the normal planes of the ball's centre
+//! curve (the whole ellipse where the wall and the cut, each moved in by the ball's radius,
+//! meet), what lies past the ball, or past its chord, and under the flat's plane; and the
+//! crease's own band by its chords along the crease inside that body. A chamfer's ball is the
+//! one its size gives at the wall edge's middle, `x = 0`, `y > 0`.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
+use scx_num::fmath;
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+use crate::sc::{chain, cut, edges_at, extrude_in, frame, mm, polygon, sound, vol, with_cx};
+
+const MODES: [Proofs; 2] = [Proofs::Sample, Proofs::Prove];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Post {
+    Cone,
+    Cylinder,
+}
+
+/// The body, and its wall edge's middle and the crease's.
+struct Slanted {
+    body: Brep,
+    wall: [f64; 3],
+    crease: [f64; 3],
+}
+
+/// `seam`: the direction, in degrees from +x, of the wall's seam.
+fn slanted(post: Post, h: f64, t: f64, seam: f64) -> Slanted {
+    let turn = seam.to_radians();
+    let up = frame(
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [fmath::cos(turn), fmath::sin(turn), 0.0],
+    );
+    let tan = fmath::tan(20f64.to_radians());
+    let (top, radius, k) = match post {
+        Post::Cone => (25.0, 20.0, tan),
+        Post::Cylinder => (40.0, 10.0, 0.0),
+    };
+    let whole = with_cx(|cx| match post {
+        Post::Cone => {
+            scx_make::cone(&up, [mm(20.0), mm(20.0 - 25.0 * tan)], mm(25.0), cx)
+                .unwrap()
+                .body
+        }
+        Post::Cylinder => {
+            scx_make::cylinder(&up, mm(10.0), mm(40.0), cx)
+                .unwrap()
+                .body
+        }
+    });
+    let along = frame([-40.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let above = polygon(&[
+        [-40.0, h + 40.0 * t],
+        [40.0, h - 40.0 * t],
+        [40.0, 90.0],
+        [-40.0, 90.0],
+    ]);
+    let y = (radius - k * h) / (1.0 - k * t);
+    Slanted {
+        body: cut(&whole, &extrude_in(&along, above, vec![], 0.0, 80.0)),
+        wall: [0.0, y, h - t * y],
+        crease: [0.0, (h - top) / t, top],
+    }
+}
+
+impl Slanted {
+    /// The wall's edge on the cut, in the pieces the seam parts it in.
+    fn rim(&self) -> Vec<EdgeId> {
+        chain(&self.body, &edges_at(&self.body, &[self.wall]))
+    }
+
+    /// Every edge of the slanted face: that edge and the crease.
+    fn around(&self) -> Vec<EdgeId> {
+        chain(&self.body, &edges_at(&self.body, &[self.wall, self.crease]))
+    }
+}
+
+fn run(
+    b: &Brep,
+    edges: Vec<EdgeId>,
+    (size, section): (Size, Section),
+    proofs: Proofs,
+) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges,
+        size,
+        section,
+    };
+    blend(b, &[ask], &mut cx)
+}
+
+fn ball(r: f64) -> (Size, Section) {
+    (Size::Radius(mm(r)), Section::Circle)
+}
+
+fn flat(d: f64) -> (Size, Section) {
+    (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord)
+}
+
+/// Whether a face of the flat top's plane is left.
+fn has_flat(b: &Brep, top: f64) -> bool {
+    b.faces().any(|f| {
+        matches!(f.surface(), Surface::Plane(p)
+            if p.frame().z().z.abs() > 0.999_999 && (p.frame().origin().z - top).abs() < 1e-9)
+    })
+}
+
+fn built(name: &str, b: &Brep, edges: Vec<EdgeId>, how: (Size, Section), proofs: Proofs) -> Brep {
+    let made = run(b, edges, how, proofs).unwrap_or_else(|e| panic!("{name} {proofs:?}: {e:?}"));
+    sound(&format!("{name} {proofs:?}"), &made.done.body);
+    made.done.body
+}
+
+fn near(name: &str, b: &Brep, truth: f64, within: f64) {
+    let v = vol(b);
+    assert!((v - truth).abs() < within, "{name}: {v}, not {truth}");
+}
+
+/// Both edges, just under and just past the size at which the flat's own rim is gone: the same
+/// law on both sides, the corners' build below and the ring above, wherever the wall's seam is.
+#[test]
+fn the_same_body_either_side_of_the_rims_end() {
+    for seam in [0.0, 45.0, 90.0, 200.0, 270.0] {
+        let s = slanted(Post::Cone, 25.0, 0.3, seam);
+        for (how, truth) in [
+            (ball(3.3), 18_965.878_95),
+            (ball(3.35), 18_964.931_01),
+            (flat(1.66), 18_904.921_71),
+            (flat(1.68), 18_902.322_36),
+        ] {
+            let name = format!("seam {seam} {how:?}");
+            let out = built(&name, &s.body, s.around(), how, Proofs::Sample);
+            near(&name, &out, truth, 5e-4);
+            assert!(has_flat(&out, 25.0), "{name}");
+        }
+    }
+}
+
+/// Past it, both edges: the ring at sizes up to where the flat is used up too (`h` 22).
+#[test]
+fn both_edges_past_the_rims_end() {
+    for (post, h, t, how, truth, flat_left) in [
+        (Post::Cone, 25.0, 0.3, flat(4.5), 17_951.643_16, true),
+        (Post::Cone, 25.0, 0.3, flat(6.0), 17_088.498_47, true),
+        (Post::Cone, 25.0, 0.3, ball(4.5), 18_936.355_43, true),
+        (Post::Cone, 25.0, 0.3, ball(8.0), 18_745.202_92, true),
+        (Post::Cone, 25.0, 0.3, ball(11.0), 18_437.257_07, true),
+        (Post::Cone, 22.0, 0.3, ball(2.0), 17_934.349_56, false),
+        (Post::Cone, 22.0, 0.3, ball(8.0), 17_500.344_10, false),
+        (Post::Cone, 22.0, 0.3, flat(4.5), 16_578.366_38, false),
+        (Post::Cone, 23.0, 0.3, ball(2.0), 18_367.689_74, true),
+        (Post::Cone, 23.0, 0.3, ball(6.0), 18_154.494_11, false),
+        (Post::Cone, 26.0, 0.3, ball(4.5), 19_129.414_06, true),
+        (Post::Cone, 27.0, 0.3, ball(6.0), 19_213.454_50, true),
+        (Post::Cone, 21.0, 0.5, ball(2.0), 17_266.214_87, true),
+        (Post::Cone, 21.0, 0.8, ball(3.5), 16_619.685_37, true),
+        (Post::Cone, 25.0, 0.1, ball(2.0), 19_187.209_46, true),
+        (Post::Cone, 25.0, 0.8, ball(6.0), 18_128.448_79, true),
+        (Post::Cylinder, 40.0, 0.3, ball(2.27), 12_338.291_08, true),
+        (Post::Cylinder, 40.0, 0.3, ball(4.0), 12_255.759_14, true),
+        (Post::Cylinder, 40.0, 0.3, flat(4.0), 11_724.726_13, true),
+    ] {
+        let s = slanted(post, h, t, 0.0);
+        let name = format!("h {h} t {t} {how:?}");
+        for proofs in MODES {
+            let out = built(&name, &s.body, s.around(), how.clone(), proofs);
+            near(&name, &out, truth, 1e-3);
+            let top = if post == Post::Cone { 25.0 } else { 40.0 };
+            assert_eq!(has_flat(&out, top), flat_left, "{name}");
+        }
+    }
+}
+
+/// The wall's edge alone. Where the flat's own rim leaves the corner more than 10 degrees off it
+/// (`h` 22.386 and up at `t` 0.3) the band ends on the flat, and past the rim's end is the ring;
+/// nearer than that the flat's rim is the same edge running on, and the band ends square at the
+/// corner at every size (`EndKind::AtSmooth`, the pin's too).
+#[test]
+fn the_wall_edge_alone_keeps_its_end() {
+    for (h, r, truth, faces) in [
+        (22.5, 0.5, 18_182.902_47, None),
+        (22.5, 2.0, 18_159.850_39, None),
+        (23.0, 2.0, 18_367.743_67, None),
+        (26.0, 4.5, 19_129.748_16, None),
+        (22.3, 0.2, 18_097.793_07, Some(2)),
+        (22.3, 2.0, 18_077.184_82, Some(2)),
+        (22.0, 8.0, 17_590.967_23, Some(2)),
+    ] {
+        let s = slanted(Post::Cone, h, 0.3, 0.0);
+        let name = format!("h {h} r {r}");
+        let out = built(&name, &s.body, s.rim(), ball(r), Proofs::Sample);
+        near(&name, &out, truth, 1e-3);
+        // the square ends are two planes through the corners, square to the wall's edge there
+        let caps = out
+            .faces()
+            .filter(|f| {
+                matches!(f.surface(), Surface::Plane(p) if {
+                    let z: scx_num::vector3d::Vec3 = p.frame().z().into();
+                    z.x.abs() > 0.1
+                })
+            })
+            .count();
+        assert_eq!(caps, faces.unwrap_or(0), "{name}");
+    }
+}
+
+/// The slanted face is used up at chamfer 6.388, where the wall's band's foot on it meets the
+/// crease's; the refusal names it.
+#[test]
+fn past_the_slanted_face_is_refused_by_size() {
+    let s = slanted(Post::Cone, 25.0, 0.3, 0.0);
+    // y on the cut, both linear in the size: the wall's band's foot from the rim's middle, the
+    // crease's band's foot from the crease
+    let (rim, turn) = (s.wall[1], fmath::cos(fmath::atan(0.3)));
+    let most = rim / (2.0 * turn);
+    assert!((most - 6.388).abs() < 5e-4, "{most}");
+    let made = run(&s.body, s.around(), flat(most - 0.05), Proofs::Sample);
+    assert!(made.is_ok(), "{:?}", made.err());
+    match run(&s.body, s.around(), flat(most + 0.05), Proofs::Sample) {
+        Err(InsertError::TooLarge { fits, .. }) => assert!((fits - most).abs() < 1e-4, "{fits}"),
+        x => panic!("{:?}", x.err()),
+    }
+}
+
+/// The made faces name what they came from: the ring the wall's edge, the crease's band the
+/// crease, and what is left of the flat is still the flat.
+#[test]
+fn the_ring_keeps_its_names() {
+    let s = slanted(Post::Cone, 25.0, 0.3, 0.0);
+    let crease = edges_at(&s.body, &[s.crease])[0];
+    let made = run(&s.body, s.around(), flat(4.5), Proofs::Sample).unwrap();
+    let from: std::collections::BTreeSet<EdgeId> = made.made.iter().map(|m| m.edge()).collect();
+    assert!(from.contains(&crease) && from.len() == 2, "{from:?}");
+    let old = s
+        .body
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+                if p.frame().z().z.abs() > 0.999_999 && (p.frame().origin().z - 25.0).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    let kept = made.done.changes.faces.kept(old);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(made.done.body.face(kept[0]).is_some());
+}

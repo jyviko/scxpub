@@ -195,6 +195,7 @@ mod two_distance;
 mod unroll;
 mod vertex_chamfer;
 mod wedge;
+mod whole_rim;
 
 pub use band_cut::BAND_CUT_BASIS;
 pub use capped_foot::{CappedFootError, FootPart};

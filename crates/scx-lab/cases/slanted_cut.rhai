@@ -15,31 +15,42 @@
 // t 0.3: body 3557.263437 mm3; both edges rounded 0.5 3505.8338, 1.0 3345.5949. The base is used
 // up where the ball touches base, cut and wall at once: r = 30 / (cot 8.35 deg + cot 35 deg) = 3.640.
 
+// High up (h 21.8 and more at t 0.3) the plane leaves part of the flat top standing. The flat is a
+// face of the post, so "both" and "wall" pick the crease between flat and cut with the wall's
+// edge; only the flat's own rim stays sharp. "rim" picks the wall's edge alone there: the flat is
+// then the face of a lid cut off a taller post. Past round 3.324 or chamfer 1.668 (h 25, t 0.3) the
+// band's foot on the wall lies below the flat all the way round and its sharp rim is gone (row
+// PF7156): the body is the whole ellipse's band cut by the flat's plane, less the crease's own band.
+// Volumes by the same integral. The cut's face is used up at chamfer 6.388.
+
 describe("slanted_cut", "A cone or cylinder cut by a slanted plane, clear of its base or across it; the edges the cut leaves rounded or chamfered");
 
 let kind  = choice("kind", "cone", ["cone", "cylinder"]);
-let h     = param("h", 12.0, #{ min: 1.0, max: 30.0, unit: "mm" });   // the plane's height on the axis
+let h     = param("h", 12.0, #{ min: 1.0, max: 45.0, unit: "mm" });   // the plane's height on the axis
 let t     = param("t", 0.3, #{ min: 0.0, max: 1.0 });                 // its fall along +y
 let r     = param("r", 0.5, #{ min: 0.05, max: 12.0, unit: "mm" });
 let angle = param("angle", 20.0, #{ min: 5.0, max: 35.0, unit: "deg" });
 let seam  = param("seam", 0.0, #{ min: 0.0, max: 360.0, unit: "deg" });
-let edges = choice("edges", "both", ["both", "wall", "base"]);
+let edges = choice("edges", "both", ["both", "wall", "base", "rim"]);
 let blend = choice("blend", "round", ["none", "round", "chamfer"]);
 
 let up = [0.0, 0.0, 1.0];
 // the post starts 5 below and is cut off at z = 0 by its own box, so the base is not a face of the
 // post: the wall's edge and the straight one are each picked alone
 let low = frame([0.0, 0.0, -5.0], up, [cos_deg(seam), sin_deg(seam), 0.0]);
-let post = if kind == "cone" { tapered(low, disc([0.0, 0.0], 20.0 + 5.0 * tan(angle * pi() / 180.0)), 30.0, angle) } else { cylinder(low, 10.0, 45.0) };
+let more = if edges == "rim" { 10.0 } else { 0.0 };
+let post = if kind == "cone" { tapered(low, disc([0.0, 0.0], 20.0 + 5.0 * tan(angle * pi() / 180.0)), 30.0 + more, angle) } else { cylinder(low, 10.0, 45.0 + more) };
 let below = box(frame([-40.0, -40.0, -10.0], up), 80.0, 80.0, 10.0);
 let above = box(frame([-40.0, -40.0, h + 40.0 * t], [0.0, t, 1.0], [1.0, 0.0, 0.0]), 80.0, 100.0, 60.0);
-let body = subtract(subtract(post, below), above);
+let cut = subtract(subtract(post, below), above);
+let lid = box(frame([-40.0, -40.0, if kind == "cone" { 25.0 } else { 40.0 }], up), 80.0, 80.0, 40.0);
+let body = if edges == "rim" { subtract(cut, lid) } else { cut };
 expect(body, #{ check: "clean" });
 show(body);
 
 if blend != "none" {
     let edge = switch edges {
-        "wall" => [between(post, above)],
+        "wall" | "rim" => [between(post, above)],
         "base" => [between(below, above)],
         _ => if h < t * (if kind == "cone" { 20.0 } else { 10.0 }) { [between(post, above), between(below, above)] } else { [between(post, above)] },
     };
