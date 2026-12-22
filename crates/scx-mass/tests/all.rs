@@ -17,6 +17,7 @@ mod length_tp;
 mod memo;
 mod moved;
 mod pin_railed_shell;
+mod placed;
 mod rounding;
 mod spans;
 mod thin;

@@ -37,7 +37,9 @@
 //!   outward after all, reports [`MassDefect::EstimateMissed`]. A valid body never pays
 //!   for an enclosure.
 //! - **Moved copies.** [`Mass::moved`] is a rigidly moved copy's mass from its source's, with
-//!   the move's own error added: a body placed many times is integrated once.
+//!   the move's own error added: a body placed many times is integrated once. [`Placement`]
+//!   bounds how far the copy's stored records stand from that ideal image, and
+//!   [`Mass::placed`] adds it.
 //! - **Gap closure.** A use whose pcurve carries a recorded accuracy is closed onto its
 //!   edge's curve by a strip and a corner fan (the `closure` module), so the faces bound one
 //!   closed surface; a use with none costs nothing extra. The closure's integration error
@@ -69,6 +71,7 @@ mod kronrod;
 mod memo;
 mod moved;
 mod patch;
+mod placed;
 mod rechart;
 mod rounding;
 mod sign_memo;
@@ -86,4 +89,5 @@ pub use enclose::{
 pub use error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 pub use faceted::faceted_volume;
 pub use moved::Motion;
+pub use placed::Placement;
 pub use spec::{Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};

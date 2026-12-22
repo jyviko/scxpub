@@ -347,6 +347,8 @@ impl Sums {
             },
             // The sums keep no farthest corner.
             reach: f64::INFINITY,
+            // No shell's reading to keep: a mesh's copy is summed itself.
+            guard: 0.0,
             removed: 0.0,
             removed_owed: None,
             owed: None,

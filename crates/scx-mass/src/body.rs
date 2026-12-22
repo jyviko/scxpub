@@ -25,12 +25,12 @@ fn solid(face: Face<'_>, side: FaceSide) -> bool {
 /// The sign a face's flux counts with in the volume: `+1` with the solid behind it (the
 /// natural normal points out of the solid), `-1` with it in front, `0` between two solids or
 /// two voids.
-fn volume_sign(face: Face<'_>) -> f64 {
+pub(crate) fn volume_sign(face: Face<'_>) -> f64 {
     f64::from(i8::from(solid(face, FaceSide::Back)) - i8::from(solid(face, FaceSide::Front)))
 }
 
 /// Whether a face counts in the area: every face but one between two solid regions.
-fn counts_in_area(face: Face<'_>) -> bool {
+pub(crate) fn counts_in_area(face: Face<'_>) -> bool {
     !(solid(face, FaceSide::Back) && solid(face, FaceSide::Front))
 }
 
@@ -255,6 +255,7 @@ pub fn mass(
         }
     }
     shells.check(body, scratch, budget, stop)?;
+    let guard = shells.margin(body);
     let mut sum = [0.0; MAX_COMPONENTS];
     for ((v, e), s) in sum.iter_mut().zip(sum_err.iter_mut()).zip(&sums) {
         *v = s.value();
@@ -307,6 +308,7 @@ pub fn mass(
             area_first: Vec3::new(sum_err[1], sum_err[2], sum_err[3]),
         },
         reach: reach(body, about),
+        guard,
         removed: removed_bound(body),
         removed_owed: (body.noted().iter())
             .find_map(|n| n.owed().filter(|&o| o == Owed::LensBound)),

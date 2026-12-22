@@ -10,7 +10,7 @@ use crate::spec::{Mass, MassErrors, Sym3};
 /// The most a map's `A^T A` may stand from the identity for the map to be read as a rigid
 /// move. What it does stand off is in the stated errors, whatever its size; past this it is
 /// a scaling or a shear its caller meant, and the body is measured.
-const NEARLY_RIGID: f64 = 1e-6;
+pub(crate) const NEARLY_RIGID: f64 = 1e-6;
 /// The roundings of a product of two three-term sums, each term a product.
 const TWO_SUMS: u32 = 8;
 /// The roundings of a mapped point: three products and three additions a coordinate.
@@ -80,7 +80,7 @@ fn scaled(s: Sym3, k: f64) -> Sym3 {
 }
 
 /// A bound of the norm of `A^T A - 1`, `axes` the columns of `A`, its own rounding in it.
-fn off_rigid(axes: [Vec3; 3]) -> f64 {
+pub(crate) fn off_rigid(axes: [Vec3; 3]) -> f64 {
     let [a, b, c] = axes;
     let off = [
         a.dot(a) - 1.0,
@@ -135,6 +135,25 @@ impl Motion {
         &self.map
     }
 
+    /// Whether the map, its own error in it, is still read as a rigid move: what
+    /// [`Mass::moved`] takes.
+    #[must_use]
+    pub fn is_rigid(&self) -> bool {
+        self.off().is_some()
+    }
+
+    /// How far the exact map's `A^T A` may stand from the identity; `None` for no rigid move.
+    fn off(&self) -> Option<f64> {
+        let axes = [self.map.x_axis(), self.map.y_axis(), self.map.z_axis()];
+        let [a, b, c] = axes;
+        // The exact map's entries are within `t` of these, so each of the nine of its `A^T A`
+        // within `2 t` times a column's sum, and `3 t^2`, of what is read here.
+        let t = self.turn;
+        let off = off_rigid(axes) + 9.0 * t * (2.0 * widest(&self.map) + 3.0 * t);
+        // A NaN fails both comparisons.
+        (off <= NEARLY_RIGID && a.cross(b).dot(c) > 0.0).then_some(off)
+    }
+
     /// This move, then `next`: one map, its error both moves' and the product's rounding.
     #[must_use]
     pub fn then(&self, next: &Self) -> Self {
@@ -175,14 +194,8 @@ impl Mass {
         let map = &motion.map;
         let axes = [map.x_axis(), map.y_axis(), map.z_axis()];
         let [a, b, c] = axes;
-        // The exact map's entries are within `t` of these, so each of the nine of its `A^T A`
-        // within `2 t` times a column's sum, and `3 t^2`, of what is read here.
         let t = motion.turn;
-        let off = off_rigid(axes) + 9.0 * t * (2.0 * widest(map) + 3.0 * t);
-        // A NaN fails both comparisons.
-        if !(off <= NEARLY_RIGID && a.cross(b).dot(c) > 0.0) {
-            return None;
-        }
+        let off = motion.off()?;
         // The singular values' squares lie within `off` of 1, so the map scales a volume (by at
         // most (1 + off)^1.5) and any piece of area (by at most 1 + off) by within `s` of 1.
         let s = 2.0 * off;
@@ -255,6 +268,9 @@ impl Mass {
             },
             removed: self.removed * (k * up),
             reach: self.reach * (k * up),
+            // A shell lies within `reach`, so its volume is under `8 reach^3`.
+            guard: ((self.guard - 8.0 * s * self.reach * self.reach * self.reach) / (k * up))
+                .max(0.0),
             ..*self
         };
         out.is_finite().then_some(out)
