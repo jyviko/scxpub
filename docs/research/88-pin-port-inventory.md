@@ -150346,3 +150346,43 @@ sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured
   the bridge; three ends in a row in four spacings, wide records and ends off their vertices, each in every order of operands and edges.
 - sampled: none. retries: none. slow-downs: for operands with wires only, 9,000 to 22,000 instructions a wire (the union of a block and 4,000 wires: 1.3 times
   main's where they are clear of it, 1.2 times where they go through it), in proportion to the wires.
+
+
+
+
+## PF7014, PF7009 as built (2026-12-22): a turn beside a net rolls as the blend's other corners do
+
+**The case.** A post, 10 x 12 and 20 high, on a slab; its foot alone rounded under the default turn. With the side at
+x = 0 a net that bends below the foot, scx rolled the two corners between planes and mitred the two beside the net,
+without a word: 10822.400957 at r 1.5 and 10894.225331 at r 3, half way between the rolled body (10822.262083,
+10893.114337) and the mitred one (10822.539831, 10895.336324). With all four sides nets and promotion off, both
+choices were refused (`ViaSetback NotPlanar`).
+
+**Why.** `corner::swept::turn` read a net wall only as an extrusion along the upright (degree 1, two rows), so any
+other net was "not square" and `Auto` took the mitre. It also left every turn of two net rounds to the mitre, for cost.
+
+**The rule now.** The ball standing in the corner touches the wall on the upright itself, `r` up. The upright is a line
+of the wall, square to the floor, so the ball's centre is `r` off the wall's normal at that point and `r` off the floor,
+whatever the wall does elsewhere. The horn torus about the upright is therefore exact beside any wall, and the round's
+section there holds both contacts. `net_section` reads the wall's normal at the pole, not at the vertex. A floor stored
+as a net is taken where it is proved a plane; it keeps its net and the arc on it is fitted (`held_on_net`). Two net
+rounds are swept under the default too.
+
+**Two nets along lines.** BL60 still puts them on their planes first where they are planes and promotion is on
+(`corner::turns_on_nets`), and that body's answer stands, refusal or not. Otherwise the corner is built on the nets.
+Which of the two is decided from the faces, before anything is built.
+
+**The pin** builds both choices on every body here, at the closed forms.
+
+**Scan of main (the whole test and corpus set, a stop put where one blend held both kinds of turn).** 14 tests and 2 corpus cases. In 15
+every mitred corner is one no ball passes (`NoRoom`: the upright bends the rounds' own way, PF505's rule). The last,
+`edge_turns::each_groups_auto_is_decided_at_its_own_turns`, has rounds shorter than their radius besides (`ShortRound`,
+the pin's Auto mitres them). None was beside a net, so no recorded answer had the fault.
+
+**Bowed walls.** A wall that is no extrusion at all gets the same four tori. Checked under Prove at r 1.5, the wall and
+the torus leave one cell undecided beside the pole they share (`SsiRefused`, `Unresolved`), none at r 3 or under
+Sample. The check had this gap already: the elliptic and cubic D bosses, asked for the swept turn, give the same cells.
+
+**Crossed ellipses.** Under `Auto` the reflex corners of two crossed elliptic posts (PF1139's body) are now rolled as
+well: 117117.137 at r 9 and 116217.135 at r 9.99, the closed forms. The tests that hold the mitred body there ask for
+`Mitre` by name.

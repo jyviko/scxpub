@@ -11,6 +11,10 @@
 //! `d(z) = r - sqrt(r² - (r - z)²)`: the closed form below integrates its area. The pin builds
 //! every size here to that closed form (to the 1e-3 it prints); main refused from 9.6 up,
 //! the mitre at a reflex corner not traced.
+//!
+//! The mitre is asked for ([`TurnChoice::Mitre`], the pin's default). Under the default here
+//! the ball turns about each reflex corner's upright edge (rows `PF505`, `PF7014`), and the
+//! section is the union's own inner parallel region ([`rolled_section`]).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -20,7 +24,9 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 
-use scx_blend::{BlendAsk, InsertError, PlanError, Size, TraceError, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, InsertError, PlanError, Size, TraceError, TurnChoice, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -178,6 +184,11 @@ fn section(d: f64, nodes: &[(f64, f64)]) -> f64 {
             sector(t, t + FRAC_PI_2, d, nodes)
         })
         .sum();
+    2.0 * one - 8.0 * sector(0.0, crossing(d), d, nodes)
+}
+
+/// The angle of A's crossing with B in the first quadrant, on the diagonal.
+fn crossing(d: f64) -> f64 {
     let (mut lo, mut hi) = (0.0, FRAC_PI_2);
     for _ in 0..200 {
         let mid = 0.5 * (lo + hi);
@@ -188,12 +199,34 @@ fn section(d: f64, nodes: &[(f64, f64)]) -> f64 {
             hi = mid;
         }
     }
-    2.0 * one - 8.0 * sector(0.0, 0.5 * (lo + hi), d, nodes)
+    0.5 * (lo + hi)
+}
+
+/// The area of the points of the union of A and B farther than `d` from its outline: the
+/// eight half lobes to the reflex corners themselves, joined there by the arcs of radius `d`
+/// about the corners, which the ball turning about each upright edge leaves.
+fn rolled_section(d: f64, nodes: &[(f64, f64)]) -> f64 {
+    let t = crossing(0.0);
+    let (v, _) = parallel(t, 0.0);
+    let (p, _) = parallel(t, 1.0);
+    // A's inward normal at the corner, and B's, its mirror image in the diagonal
+    let n = [p[0] - v[0], p[1] - v[1]];
+    let turn = fmath::acos(2.0 * n[0] * n[1]);
+    let arc = 0.5 * (d * (v[0] * (n[1] - n[0]) - v[1] * (n[0] - n[1])) - d * d * turn);
+    8.0 * sector(t, FRAC_PI_2, d, nodes) + 4.0 * arc
 }
 
 /// The rounded body's volume: the joined prisms less, at each height `z = r (1 - cos φ)`
 /// under `r`, the section lost to the parallel regions at `d = r (1 - sin φ)`.
 fn want(r: f64) -> f64 {
+    want_of(r, section)
+}
+
+/// A section's area at a depth, by the quadrature nodes given.
+type AreaAt = fn(f64, &[(f64, f64)]) -> f64;
+
+/// [`want`] with the section at each depth as `section` gives it.
+fn want_of(r: f64, section: AreaAt) -> f64 {
     let nodes = gauss(60);
     let full = section(0.0, &nodes);
     // B adds to A its own area less the lens they share, `full - πab`, up to its height
@@ -242,6 +275,10 @@ fn rounds_to_its_closed_form(r: f64, clean: bool) {
 }
 
 fn rounds_in(r: f64, joined: bool, proofs: Proofs, clean: bool) -> Brep {
+    turned_in(r, joined, proofs, clean, TurnChoice::Mitre)
+}
+
+fn turned_in(r: f64, joined: bool, proofs: Proofs, clean: bool, turn: TurnChoice) -> Brep {
     let body = crossed_as(joined);
     let edges = bottom_edges(&body);
     // the four arcs, split at each ellipse's seam at a tip (joined) or at all four tips
@@ -251,7 +288,11 @@ fn rounds_in(r: f64, joined: bool, proofs: Proofs, clean: bool) -> Brep {
         size: Size::Radius(Length::from_mm(r)),
         section: Section::Circle,
     };
-    let b = in_mode(proofs, |cx| blend(&body, &[ask], cx))
+    let opts = BlendOptions {
+        turn,
+        ..BlendOptions::default()
+    };
+    let b = in_mode(proofs, |cx| blend_with(&body, &[ask], &opts, cx))
         .unwrap_or_else(|err| panic!("r {r}, {proofs:?}, joined {joined}: {err}"))
         .done
         .body;
@@ -271,7 +312,12 @@ fn rounds_in(r: f64, joined: bool, proofs: Proofs, clean: bool) -> Brep {
             "r {r}, {proofs:?}, joined {joined}"
         );
     }
-    let (got, want, reach) = (vol(&b), want(r), reach(&b));
+    let want = if turn == TurnChoice::Mitre {
+        want(r)
+    } else {
+        want_of(r, rolled_section)
+    };
+    let (got, reach) = (vol(&b), reach(&b));
     assert!(
         (got - want).abs() <= reach,
         "r {r}, {proofs:?}, joined {joined}: {got}, not {want} within {reach}"
@@ -353,6 +399,29 @@ fn crossed_ellipses_round_at_9_99() {
                     "{proofs:?}, joined {joined}, tip {tip:?}: least radius {least}, true {least_true}"
                 );
             }
+        }
+    }
+}
+
+/// Under the default the ball turns about the four reflex corners' upright edges (rows
+/// `PF505`, `PF7014`): the walls' rounds are both nets, and the corners were mitred for that
+/// alone, 18.5 and 25.6 short of the rolled body. The section is the union's own inner
+/// parallel region, and each corner's face a horn torus. The rolled values were evaluated
+/// apart from this file too.
+#[test]
+fn crossed_ellipses_roll_their_reflex_corners_under_auto() {
+    for (r, apart) in [(9.0, 117_117.137_418), (9.99, 116_217.134_386)] {
+        let form = want_of(r, rolled_section);
+        assert!((form - apart).abs() < 1e-5, "r {r}: {form} vs {apart}");
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let b = turned_in(r, true, proofs, false, TurnChoice::Auto);
+            let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+            assert!(report.list.is_empty(), "r {r}, {proofs:?}: {report:?}");
+            let tori = b
+                .faces()
+                .filter(|f| matches!(f.surface(), scx_surface::Surface::Torus(_)))
+                .count();
+            assert_eq!(tori, 4, "r {r}, {proofs:?}");
         }
     }
 }
@@ -750,7 +819,11 @@ fn turned_lobe_round_at_9_99_follows_its_tip_radius() {
         size: Size::Radius(Length::from_mm(9.99)),
         section: Section::Circle,
     };
-    let b = in_mode(Proofs::Sample, |cx| blend(&body, &[ask], cx))
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    let b = in_mode(Proofs::Sample, |cx| blend_with(&body, &[ask], &opts, cx))
         .unwrap()
         .done
         .body;

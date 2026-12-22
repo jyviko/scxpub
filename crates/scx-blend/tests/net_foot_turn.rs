@@ -77,7 +77,7 @@ fn sides(body: &Brep, all: bool) -> Vec<FaceId> {
                 |g: &dyn Fn(&Point3) -> f64| at.iter().all(|p| g(p).abs() < 1e-9 && p.z > -1e-9);
             on(&|p| p.x) || (all && (on(&|p| p.x - 10.0) || on(&|p| p.y) || on(&|p| p.y - 12.0)))
         })
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     assert_eq!(found.len(), if all { 4 } else { 1 });
     found
@@ -197,14 +197,13 @@ fn foot(body: &Brep, x: f64) -> Vec<EdgeId> {
 }
 
 /// The foot of `body` rounded, its post's corner at `x`: the volume and the tori's count,
-/// the full check clean.
+/// the full check without a finding, and with nothing undecided where `decided`.
 fn rounded(
-    body: &Brep,
-    x: f64,
+    (body, x): (&Brep, f64),
     r: f64,
     turn: TurnChoice,
-    proofs: Proofs,
-    promotes: bool,
+    (proofs, promotes): (Proofs, bool),
+    decided: bool,
 ) -> (f64, usize) {
     let ask = BlendAsk {
         edges: foot(body, x),
@@ -223,7 +222,11 @@ fn rounded(
             .body;
         let found = scx_check::check(&made, cx, Scope::Full).unwrap();
         assert!(found.list.is_empty(), "{what}: {:?}", found.list);
-        assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+        assert!(
+            !decided || found.undecided.is_empty(),
+            "{what}: {:?}",
+            found.undecided
+        );
         made
     });
     let v = volume(
@@ -245,9 +248,9 @@ fn rounded(
 fn truth(r: f64, turn: TurnChoice) -> f64 {
     let a = (1.0 - FRAC_PI_4) * r * r;
     let corners = if turn == TurnChoice::Mitre {
-        4.0 * r.powi(3) * (5.0 / 3.0 - FRAC_PI_2)
+        4.0 * r * r * r * (5.0 / 3.0 - FRAC_PI_2)
     } else {
-        TAU * (r * a - r.powi(3) / 6.0)
+        TAU * (r * a - r * r * r / 6.0)
     };
     10800.0 + 44.0 * a + corners
 }
@@ -258,11 +261,13 @@ fn holds(body: &Brep, x: f64) {
         for proofs in [Proofs::Sample, Proofs::Prove] {
             for turn in [TurnChoice::Auto, TurnChoice::Mitre] {
                 for r in [1.5, 3.0] {
-                    let (v, tori) = rounded(body, x, r, turn, proofs, promotes);
+                    let (v, tori) = rounded((body, x), r, turn, (proofs, promotes), true);
                     let want = truth(r, turn);
-                    // a net round's faces are within the resolution of the ball's
+                    // two nets' mitre rib is fitted within the approximation tolerance, 1e-5,
+                    // over the r by r it crosses at each of the four corners; the choices
+                    // stand 0.27 and 2.2 apart
                     assert!(
-                        (v - want).abs() < 1e-6,
+                        (v - want).abs() < 4.0 * r * r * 1e-5,
                         "x {x} r {r} {turn:?} {proofs:?} promotes {promotes}: {v} for {want}"
                     );
                     assert_eq!(tori, if turn == TurnChoice::Mitre { 0 } else { 4 });
@@ -315,7 +320,10 @@ fn a_foot_beside_bowed_sides_rolls_at_all_corners() {
     for all in [false, true] {
         let body = bowed(&post, all);
         for proofs in [Proofs::Sample, Proofs::Prove] {
-            let (_, tori) = rounded(&body, 0.0, 1.5, TurnChoice::Auto, proofs, true);
+            // under Prove the check leaves the pair of a curved wall and the torus open in the
+            // cell beside their shared pole, as beside an ellipse's wall
+            let decided = proofs == Proofs::Sample;
+            let (_, tori) = rounded((&body, 0.0), 1.5, TurnChoice::Auto, (proofs, true), decided);
             assert_eq!(tori, 4, "all {all} {proofs:?}");
         }
     }

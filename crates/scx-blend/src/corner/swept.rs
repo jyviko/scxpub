@@ -1023,7 +1023,13 @@ pub(crate) fn swept_turn(
     let contact = Contact {
         face: common,
         on_corner: pcurve_of(&curve, &surface, over, res).map_err(CornerError::Pcurve)?,
-        on_face: pcurve_of(&curve, support, over, res).map_err(CornerError::Pcurve)?,
+        // a net floor has no closed form of the arc: its pcurve is fitted, its bound proved
+        on_face: match support {
+            Surface::Nurbs(_) => {
+                crate::turn::held_on_net(support, &curve, over, res, budget, stop)?.0
+            }
+            _ => pcurve_of(&curve, support, over, res).map_err(CornerError::Pcurve)?,
+        },
         curve,
         over,
     };
