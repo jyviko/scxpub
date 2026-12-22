@@ -22,7 +22,7 @@ use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::Approach;
 use scx_surface::Surface;
-use scx_surface::blend::{Blend, RailSpan, Spine, Support, rail_curve_closed};
+use scx_surface::blend::{Blend, Piece, RailSpan, Spine, Support, rail_curve_closed};
 
 use crate::TraceError;
 use crate::chain::curve_of;
@@ -52,7 +52,8 @@ impl JoinedRun {
 
 /// `first`'s run marched on past its end `end` (0 its start) along the spine joined across
 /// `links` in order (each across the vertex the one before ends at), to spine parameter
-/// `to`'s first (the module docs). The joined run may run on past that end ([`super::past_end`])
+/// `to`'s first (the module docs). `last` is the last link's own run and its end away from the
+/// group. The joined run may run on past that end ([`super::past_end`])
 /// as far as `to`'s second, the last link's own run's limit read on the joined spine (row
 /// PF2544), as its own run may past its own end. `None` where the group is not one smooth spine
 /// ([`super::join_link`]), `first` is a closed form's run, closes at an end, or is on a
@@ -68,13 +69,14 @@ pub(crate) fn joined_run(
     first: &Run,
     end: usize,
     links: &[EdgeId],
+    last: (&Run, usize),
     to: impl Fn(&JoinedRun) -> Option<(f64, f64)>,
     size: f64,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<JoinedRun>, TraceError> {
-    match march_joined(body, first, end, links, to, size, tol, budget, stop) {
+    match march_joined(body, first, end, links, last, to, size, tol, budget, stop) {
         Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
         Err(_) => Ok(None),
         ok => ok,
@@ -87,6 +89,7 @@ fn march_joined(
     first: &Run,
     end: usize,
     links: &[EdgeId],
+    last: (&Run, usize),
     to: impl Fn(&JoinedRun) -> Option<(f64, f64)>,
     size: f64,
     tol: f64,
@@ -97,7 +100,7 @@ fn march_joined(
     if first.closed.is_some() || first.closes.iter().any(Option::is_some) {
         return Ok(None);
     }
-    let (Some(from), Some(last)) = (first.spans.first(), first.spans.last()) else {
+    let (Some(from), Some(until)) = (first.spans.first(), first.spans.last()) else {
         return Ok(None);
     };
     let (_, edge_t) = curve_of(body, e)?;
@@ -157,6 +160,34 @@ fn march_joined(
     if !joined.starts_with(ran_on) {
         return Ok(None);
     }
+    // the last link's run may itself be traced on past its far end, to the section its join
+    // with the link beyond holds: the group's spine runs on along the same pieces, read on the
+    // joined spine through that link's map
+    let (last, far) = last;
+    let beyond = if far == 1 {
+        last.blend.spine().after()
+    } else {
+        last.blend.spine().before()
+    };
+    if let (Some(&(joint, at, scale)), false) = (maps.last(), beyond.is_empty()) {
+        let on = beyond.iter().map(|p| Piece {
+            curve: p.curve.clone(),
+            joint: joint + (p.joint - at) / scale,
+            at: p.at,
+            scale: p.scale * scale,
+            gap: p.gap,
+        });
+        let (mut before, mut after) = (spine.before().to_vec(), spine.after().to_vec());
+        if end == 1 {
+            after.extend(on);
+        } else {
+            before.extend(on);
+        }
+        let Ok(whole) = Spine::from_pieces(spine.own().clone(), before, after) else {
+            return Ok(None);
+        };
+        spine = whole;
+    }
     let mut out = JoinedRun {
         run: first.clone(),
         spine: spine.clone(),
@@ -169,7 +200,7 @@ fn march_joined(
     let (t0, span) = if end == 0 {
         (from.t()[0], *from)
     } else {
-        (last.t()[1], *last)
+        (until.t()[1], *until)
     };
     if !((limit - t0) * dir > 0.0) {
         return Ok(None);

@@ -1088,9 +1088,19 @@ fn group(
         crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
         _ => GeomError::Stopped,
     };
-    let Some(jr) =
-        crate::trace::joined_run(body, &m0.run, end0, &links, to, size, tol, budget, stop)
-            .map_err(typed)?
+    let Some(jr) = crate::trace::joined_run(
+        body,
+        &m0.run,
+        end0,
+        &links,
+        (&mk.run, far),
+        to,
+        size,
+        tol,
+        budget,
+        stop,
+    )
+    .map_err(typed)?
     else {
         return Ok(None);
     };
