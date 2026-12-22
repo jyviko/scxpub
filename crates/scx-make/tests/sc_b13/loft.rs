@@ -11,7 +11,9 @@ use scx_boolean::BooleanOp;
 use scx_brep::Brep;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_curve::{Circle, Curve};
-use scx_make::loft::{Loft, Section, loft, loft_capped_loops, loft_centerline};
+use scx_make::loft::{
+    Loft, LoftEnd, Section, loft, loft_capped_loops, loft_centerline, loft_to_point,
+};
 use scx_make::{PatchSide, Path, Piece, Span};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -812,4 +814,107 @@ fn a_flange_flush_with_the_end_of_a_bent_tapered_tube_joins() {
         beyond < 1e-6,
         "the join reaches {beyond} past the end plane"
     );
+}
+
+/// A section of the grid PF6872 was found on: a 20 x 10 rectangle or a circle of radius 10,
+/// `k` times as large, centred at `o` on XY turned `tilt` degrees about x.
+fn grid_section(round: bool, o: [f64; 3], tilt: f64, k: f64) -> Section {
+    let (s, c) = tilt.to_radians().sin_cos();
+    let sides = if round {
+        circle([0.0; 2], 10.0 * k)
+    } else {
+        super::rect([-10.0 * k, -5.0 * k], [10.0 * k, 5.0 * k])
+    };
+    Section::new(frame(o, [0.0, -s, c], [1.0, 0.0, 0.0]), sides)
+}
+
+/// Lofts on level sections, 10 apart, to a point 40 to the side (PF6872). At their chord
+/// lengths the skin rises past the point and comes back down through itself, so the sections are
+/// placed at their heights: the slice at height `h v` is the first section `s(v)` times as large,
+/// `s` the quadratic through 1, `k` and 0 at 0, `10 / h` and 1, and the volume is
+/// `area h (integral of s^2)`, which five even places give exactly. With the point overhead the
+/// skin rises past it too and comes back inside itself, a dimple: it stays the pin's.
+#[test]
+fn a_loft_to_a_point_that_would_sink_into_itself_is_placed_by_height() {
+    let made = |round, k, apex: [f64; 3]| {
+        let sections = [
+            grid_section(round, [0.0; 3], 0.0, 1.0),
+            grid_section(round, [0.0, 0.0, 10.0], 0.0, k),
+        ];
+        let to = scx_num::vector3d::Point3::from_array(apex);
+        with_cx(|cx| loft_to_point(&sections, to, LoftEnd::Free, cx)).unwrap()
+    };
+    for (round, k, h) in [
+        (false, 0.3, 12.0),
+        (false, 1.0, 12.0),
+        (false, 2.0, 12.0),
+        (false, 1.0, 30.0),
+        (true, 0.3, 12.0),
+        (true, 1.0, 12.0),
+        (true, 2.0, 12.0),
+    ] {
+        let b = made(round, k, [40.0, 0.0, h]).body;
+        let m = 10.0 / h;
+        let s = |v: f64| {
+            let (first, second) = ((v - m) * (v - 1.0) / m, v * (v - 1.0) / (m * (m - 1.0)));
+            (first + k * second).powi(2)
+        };
+        let boole = 7.0 * (s(0.0) + s(1.0)) + 32.0 * (s(0.25) + s(0.75)) + 12.0 * s(0.5);
+        let area = if round { 100.0 * PI } else { 200.0 };
+        let want = area * h * boole / 90.0;
+        clean(&b, &format!("{round} {k} {h}"));
+        assert!(
+            rel(volume(&b), want) < 1e-6,
+            "{round} {k} {h}: {} vs {want}",
+            volume(&b)
+        );
+    }
+    for (round, want) in [(false, 2642.232738), (true, 4144.284510)] {
+        let b = made(round, 1.0, [0.0, 0.0, 12.0]).body;
+        assert!(rel(volume(&b), want) < 1e-6, "{round}: {}", volume(&b));
+    }
+}
+
+/// Lofts whose wall comes back through an end face between their sections, or whose
+/// neighbouring walls change places along the rail between them (PF6872), refused by name; the
+/// pin builds each (`bug:loft-walls-cross-between-sections`). Beside each stands a loft of the
+/// same kind that is a solid, one with flat walls whose skin alone changes places.
+#[test]
+fn a_loft_whose_walls_cross_between_its_sections_is_refused() {
+    use scx_make::loft::{LoftError, LoftRefusal};
+    let two = |round, tilt, y, z, k| {
+        vec![
+            grid_section(round, [0.0; 3], 0.0, 1.0),
+            grid_section(round, [0.0, y, z], tilt, k),
+        ]
+    };
+    let three = |round, [h, y, k, t1, t2, z]: [f64; 6]| {
+        vec![
+            grid_section(round, [0.0; 3], 0.0, 1.0),
+            grid_section(round, [0.0, y, h], t1, k),
+            grid_section(round, [0.0, -20.0, z], t2, 1.0),
+        ]
+    };
+    let made = |s: &[Section]| with_cx(|cx| loft(s, &Loft::new(), cx)).map(|m| m.body);
+    let refused = |s: &[Section]| match made(s) {
+        Err(scx_make::MakeError::Loft(LoftError::Refused(r))) => r,
+        other => panic!("{other:?}"),
+    };
+    for s in [
+        two(true, 90.0, -12.0, 2.0, 0.3),
+        three(true, [0.5, 0.0, 0.4, 0.0, 30.0, 20.0]),
+        three(true, [0.5, 20.0, 1.0, 20.0, 30.0, 20.0]),
+    ] {
+        assert_eq!(refused(&s), LoftRefusal::BackThroughEnd);
+    }
+    let s = three(false, [0.5, 20.0, 0.4, 0.0, 30.0, 20.0]);
+    assert!(matches!(refused(&s), LoftRefusal::WallsCross { .. }));
+    for s in [
+        two(true, 15.0, -30.0, 2.0, 0.3),
+        two(false, 45.0, -30.0, 2.0, 1.0),
+        three(true, [0.5, 0.0, 1.0, 0.0, 30.0, 20.0]),
+        three(false, [0.5, 0.0, 1.0, 20.0, 30.0, 20.0]),
+    ] {
+        clean(&made(&s).unwrap(), "a solid");
+    }
 }

@@ -34,6 +34,17 @@
 //! pin kept such a skin (`loft-crosses-its-own-end`, fixed in pin 22ba5d37ce for free ends); its
 //! check refuses the body after, where it finds the crossing (#24030).
 //!
+//! **Back down through itself (PF6872).** Every row across is level, so where the height turns
+//! (`dh/dv = 0`) the wall goes back through the heights it came by, and its slices just before
+//! and just after are two closed curves at one height. The wall there moves level, by `S_v`; the
+//! curves lie one inside the other where `S_v` points out of the slice all round it, or into it
+//! all round, and cross where it does both ([`Slab::sinks_into_itself`]). A loft to a point whose
+//! skin does that, which has no last section to leave by a chord, is at the heights instead, however far out they reach: at them no two rows are at one
+//! height. The pin keeps the chord lengths (`bug:loft-walls-cross-between-sections`). A skin at
+//! the heights whose slices turn over on the way ([`Slab::turns_over`]) pinches to a point, and
+//! the loft is refused. Read at samples, which choose between two skins and claim nothing of
+//! the one kept.
+//!
 //! **Proved closer (#27281).** The control points overstate a skin's reach: a plane-distance
 //! skin whose net swings out can still lie closer to the sections than a chord-length skin that
 //! does leave the slab. Where the nets do not show the heights reaching less far, the walls are
@@ -66,6 +77,7 @@ use scx_surface::Surface;
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::leave::sound;
+use super::touches::{Meets, turns};
 
 /// The angle (radians) below which two sections' planes are parallel: the pin's `EFF_ZERO_DEG`,
 /// `1e-4` degrees.
@@ -112,6 +124,7 @@ pub(super) fn skinned(
         .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
         .0;
     let chords = skin(&v)?;
+    let to_point = planes.is_some_and(|p| matches!(p, [.., (_, None)]));
     let Some(slab) = planes.and_then(Slab::of) else {
         return Ok((v, chords));
     };
@@ -140,6 +153,14 @@ pub(super) fn skinned(
             }
             return Ok((v, left));
         }
+    }
+    // Back down through itself on the way to a point: only the heights can place these sections,
+    // however far out they reach, unless they turn the loft inside out on the way.
+    if to_point && slab.sinks_into_itself(&chords.surface, zone) {
+        if slab.sinks_into_itself(&level.surface, zone) || slab.turns_over(&level.surface) {
+            return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
+        }
+        return Ok((slab.heights, level));
     }
     if slab.crosses(wires, &chords.surface, &v, zone) {
         return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
@@ -304,6 +325,67 @@ impl Slab {
         })
     }
 
+    /// Whether the height of `s` turns between two sections while the wall there moves out of its
+    /// slice on one side and into it on another, each by more than `zone` over the whole of
+    /// `v` (the [module](self)'s "Back down through itself").
+    // perf: one root search, and up to `ROUND` places a span at each turn; only for a skin that
+    // leaves the slab and is not placed closer (PF6872).
+    fn sinks_into_itself(&self, s: &NurbsSurface<3>, zone: f64) -> bool {
+        let dom = s.domain();
+        let Ok(line) = s.iso(ParamAxis::U, dom.x_min()) else {
+            return false;
+        };
+        let us = round(s);
+        turns(&Meets::new(&line), (self.origin, self.n))
+            .into_iter()
+            .filter(|&v| dom.y_min() < v && v < dom.y_max())
+            .any(|v| {
+                let mut way = [false, false];
+                for &u in &us {
+                    let Ok(d) = s.jet::<1>([u, v], [Approach::Above; 2]) else {
+                        return false;
+                    };
+                    let (Some(along), Some(up)) = (d.get(1, 0), d.get(0, 1)) else {
+                        return false;
+                    };
+                    let (along, up) = (Vec3::from(along), Vec3::from(up));
+                    // Not a level row turning as one: no answer.
+                    if up.dot(self.n).abs() > zone {
+                        return false;
+                    }
+                    let Some(out) = along.cross(self.n).normalized() else {
+                        return false;
+                    };
+                    let by = up.dot(out.into());
+                    way = [way[0] || by > zone, way[1] || by < -zone];
+                }
+                way == [true, true]
+            })
+    }
+
+    /// Whether the slices of `s` run round one way at some height and the other way at another:
+    /// the loft pinches to a point between them.
+    fn turns_over(&self, s: &NurbsSurface<3>) -> bool {
+        let dom = s.domain();
+        let us = round(s);
+        let mut way = [false, false];
+        for i in 1..SLICES {
+            let v = dom.y_min() + dom.y_length() * f64::from(i) / f64::from(SLICES);
+            let ring: Vec<Point3> = us
+                .iter()
+                .filter_map(|&u| s.point([u, v], [Approach::Above; 2]).ok())
+                .map(Point3::from_array)
+                .collect();
+            let twice: f64 = ring
+                .iter()
+                .zip(ring.iter().cycle().skip(1))
+                .map(|(&p, &q)| (p - self.origin).cross(q - self.origin).dot(self.n))
+                .sum();
+            way = [way[0] || twice > 0.0, way[1] || twice < 0.0];
+        }
+        way == [true, true]
+    }
+
     /// Where `iso`, which is on the end plane at `height` at `at`, meets that plane again before
     /// `next`, around a part outside the slab found by halving from midway toward `at`: the
     /// crossing on `next`'s side, and the one on `at`'s side when `iso` comes back inside before
@@ -377,6 +459,22 @@ impl Slab {
                 .max(out(p.z, lo.z, hi.z))
         })
     }
+}
+
+/// How many places of each span along the sections [`round`] gives.
+const ROUND: u32 = 8;
+/// How many parts of the loft [`Slab::turns_over`] reads the slices between.
+const SLICES: u32 = 64;
+
+/// Places round the sections of `s`: its knots along them, but the last, and between.
+fn round(s: &NurbsSurface<3>) -> Vec<f64> {
+    let mut us = s.knots(ParamAxis::U).to_vec();
+    us.dedup();
+    let part = |a: f64, b: f64, i: u32| a + (b - a) * f64::from(i) / f64::from(ROUND);
+    us.windows(2)
+        .filter_map(|w| Some((*w.first()?, *w.last()?)))
+        .flat_map(|(a, b)| (0..ROUND).map(move |i| part(a, b, i)))
+        .collect()
 }
 
 /// The eighths of a skin's span across the sections (`v`) at which [`strip_hulls`] cuts its

@@ -446,7 +446,16 @@ pub enum LoftRefusal {
     /// beside an end section and comes back through that section's inside, so the wall would
     /// cross the end face, while the skin at the planes' heights swings farther out of the slab
     /// or the sections' box than it.
+    ///
+    /// Or, on any planes, a solid loft's wall proved to have a point on an end face, off that
+    /// face's own section (PF6872).
     BackThroughEnd,
+    /// Two neighbouring walls of a solid loft change places along the rail they share, so they
+    /// would cross beside it (PF6872).
+    WallsCross {
+        /// Where on the skin: the rail along the sections, and across them.
+        at: [f64; 2],
+    },
     /// A section of a solid loft reaches an end section's plane inside that section, so the
     /// wall would lie on the end face or go through it (PF3287).
     BackOnCap {
@@ -814,6 +823,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::StationMap { .. }) => "loft_station_map",
             Self::Refused(LoftRefusal::BackThroughEnd) => "loft_back_through_end",
             Self::Refused(LoftRefusal::BackOnCap { .. }) => "loft_back_on_cap",
+            Self::Refused(LoftRefusal::WallsCross { .. }) => "loft_walls_cross",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
             Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
@@ -1125,7 +1135,11 @@ impl fmt::Display for LoftError {
             ),
             Self::Refused(LoftRefusal::BackThroughEnd) => write!(
                 f,
-                "the loft's wall would come back through an end section, and skinned at the planes' heights it swings past the sections"
+                "the loft's wall would come back through the inside of an end section"
+            ),
+            Self::Refused(LoftRefusal::WallsCross { at: [u, v] }) => write!(
+                f,
+                "two neighbouring walls of the loft would cross beside the rail they share, at u = {u}, v = {v}"
             ),
             Self::Refused(LoftRefusal::InsideOut) => write!(
                 f,

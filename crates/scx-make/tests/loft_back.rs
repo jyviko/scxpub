@@ -55,11 +55,8 @@ fn found(b: &Brep) -> Vec<Finding> {
     f.list
 }
 
-fn crosses(b: &Brep) -> bool {
-    found(b)
-        .iter()
-        .any(|f| matches!(f, Finding::FacesCross { .. }))
-}
+/// Its wall comes back through the inside of an end section.
+const BACK_THROUGH: MakeError = MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd));
 
 /// A dish: circles whose radius and sideways shift grow evenly while the height falls from 0 to
 /// -1 and rises to 1, as (height, shift, radius). The second step is twice the first for every
@@ -432,6 +429,15 @@ struct Drawn {
 
 impl Drawn {
     fn body(&self) -> Brep {
+        made(&self.sections(), &Loft::new())
+    }
+
+    fn refused(&self) -> MakeError {
+        let (mut plain, doc) = (PlainCx::new(), Document::default());
+        loft(&self.sections(), &Loft::new(), &mut plain.cx(&doc)).unwrap_err()
+    }
+
+    fn sections(&self) -> Vec<Section> {
         let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
         let one = |&[h, x, y, r]: &[f64; 4]| {
             let o = v(self.origin) + v(self.z) * h;
@@ -439,10 +445,7 @@ impl Drawn {
             let c = Segment::circle(Point2::new(x, y), r, Sense::Forward);
             Section::new(frame, vec![c])
         };
-        made(
-            &self.circles.iter().map(one).collect::<Vec<_>>(),
-            &Loft::new(),
-        )
+        self.circles.iter().map(one).collect()
     }
 }
 
@@ -589,12 +592,11 @@ const INSIDE_OUT: Drawn = Drawn {
 };
 
 /// Its radius shrinks over the first step, down, so the wall comes back up through the first
-/// section. It is built with solidcore's volume and the check finds the crossing.
+/// section: refused by name (PF6872). solidcore builds it, of the volume 284.10269382403214, and
+/// so did scx, whose check found the crossing.
 #[test]
 fn a_first_step_back_with_a_shrinking_circle_crosses_its_own_end() {
-    let b = FIRST_BACK.body();
-    near(vol(&b), 284.10269382403214);
-    assert!(crosses(&b));
+    assert_eq!(FIRST_BACK.refused(), BACK_THROUGH);
 }
 
 /// The last step goes back inside the wall: a hollow in the end, and a good solid.
@@ -610,12 +612,12 @@ fn lofts_that_go_back_inside_themselves_are_sound() {
     }
 }
 
-/// solidcore returns this one inside out, with the volume -16.710409351422445.
+/// solidcore returns this one inside out, with the volume -16.710409351422445. Made the right way
+/// round its wall comes through an end section, as the check of that body found: refused by name
+/// (PF6872).
 #[test]
-fn a_loft_solidcore_returns_inside_out_encloses_its_volume() {
-    let b = INSIDE_OUT.body();
-    near(vol(&b), 16.710409351422445);
-    assert!(crosses(&b));
+fn a_loft_solidcore_returns_inside_out_crosses_its_own_end() {
+    assert_eq!(INSIDE_OUT.refused(), BACK_THROUGH);
 }
 
 /// Squares as (x, y, half side, height) of their centres, that go up and come down past the
@@ -668,8 +670,5 @@ fn a_loft_that_folds_back_past_its_start_is_refused_both_ways() {
         .collect();
     let (mut plain, doc) = (PlainCx::new(), Document::default());
     let e = loft(&sections, &Loft::new(), &mut plain.cx(&doc)).unwrap_err();
-    assert_eq!(
-        e,
-        MakeError::Loft(LoftError::Refused(LoftRefusal::InsideOut))
-    );
+    assert_eq!(e, BACK_THROUGH);
 }

@@ -12,6 +12,7 @@
 mod build;
 mod centerline;
 mod connect;
+mod crossing;
 mod dome;
 mod draft;
 mod error;

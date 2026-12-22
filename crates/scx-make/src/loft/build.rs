@@ -81,6 +81,7 @@ use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{creased_at, net_turns_back};
 
 use super::connect::SectionPoint;
+use super::crossing::crossing;
 use super::draft::DraftEnd;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
@@ -542,7 +543,18 @@ fn loft_within(
     let plan = planned(Way::Step, cx, budget)?;
     let zone = doc.resolution().zone().mm();
     lies_back(&plan, &how.folds, zone, budget, stop)?;
+    // A loft asked for with its folds may cross itself where they are.
+    let marked = how.folds.iter().any(|f| !f.is_empty());
+    let crossed = |plan: &Plan| {
+        if marked {
+            Ok(())
+        } else {
+            crossing(plan, zone, stop)
+        }
+    };
+    let first = crossed(&plan);
     if let Some(made) = super::flat::flat(&plan, cx)? {
+        first?;
         return Ok(made);
     }
     let inside_out = |e: &MakeError| {
@@ -557,6 +569,7 @@ fn loft_within(
             let plan = planned(Way::Back, cx, budget)?;
             // Matched anew, its sections may lie back where the first plan's did not.
             lies_back(&plan, &how.folds, zone, budget, stop)?;
+            crossed(&plan)?;
             let back = made(&plan, cx)?;
             // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
             // returns the inside-out loft): the loft refused InsideOut and is made again the
@@ -565,7 +578,11 @@ fn loft_within(
             cx.scratch.owe(Owed::ScxRetry, None);
             Ok(back)
         }
-        other => other,
+        // Only now: a loft that is inside out may cross itself this way round and not the other.
+        other => {
+            first?;
+            other
+        }
     }
 }
 
@@ -621,6 +638,7 @@ fn loft_to_point_within(
     // PF1047).
     let plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
     plan.owe(cx);
+    crossing(&plan, cx.doc.resolution().zone().mm(), cx.stop)?;
     made(&plan, cx)
 }
 
