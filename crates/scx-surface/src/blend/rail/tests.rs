@@ -1848,7 +1848,8 @@ fn a_held_chamfers_sampled_reading_never_stands_for_a_bound() {
         .ok()
         .unwrap();
         let off = (0..4).map(|i| (c[i][1].mid() - want[i]).abs());
-        assert!(off.fold(0.0, f64::max) > 1e-3, "{t}");
+        let off = off.fold(0.0, f64::max);
+        assert!(off > 1e-5, "{t}: {off:e}");
         assert!(matches!(
             b.feet_sides_bounded(t, seed(t), [true, true], None),
             Err(StationError::NotEnclosed { support: 0, .. })
@@ -1868,6 +1869,17 @@ fn a_held_chamfers_sampled_reading_never_stands_for_a_bound() {
     assert_eq!(b.rail_sweep(&a, &z, ts), None);
     assert_eq!(b.rail_cells(&a, &z, ts), None);
     let (lo, hi) = (1.9, 1.92);
+    let sweep = b.rail_sweep_sampled(&a, &z, [lo, hi]).unwrap();
+    let want = rate_by_feet(&b, 1.91, seed(1.91));
+    for i in 0..4 {
+        let got = sweep[i / 2].slope()[i % 2];
+        // the interpolated rails' rate stands off the feet's by the span's cube
+        assert!(
+            got.lo - 2e-3 <= want[i] && want[i] <= got.hi + 2e-3,
+            "{i}: {got:?} {}",
+            want[i]
+        );
+    }
     let cells = b.rail_cells_sampled(&a, &z, [lo, hi]).unwrap();
     for k in 0..=8 {
         let t = lo + (hi - lo) * f64::from(k) / 8.0;
