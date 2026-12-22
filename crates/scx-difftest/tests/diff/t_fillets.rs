@@ -3268,10 +3268,10 @@ fn a_cone_rib_s_end_round_meets_its_root_round_on_a_nurbs_cone_continued() {
         return;
     };
     assert!((v - PIN).abs() <= 1e-7 * PIN, "{v}, the pin's {PIN}");
-    // the pin's 12: its two pieces on the extended cone are the gap faces of the run-ons
-    // past the zone (row PF4342, the pin's `bevel_gap_patch`); the analytic cone, its own
-    // continuation, takes them in
-    assert_eq!(b.faces().count(), 12);
+    // the pin has 12: two gap faces on the extended cone where the run-ons end past the zone
+    // (row PF4342, its `bevel_gap_patch`). The cone runs on over them here, as the analytic
+    // cone, its own continuation, does (row PF6495)
+    assert_eq!(b.faces().count(), 10);
 }
 
 /// `body` with face `f`'s cone written as the procedural revolution of its generator line
@@ -3313,10 +3313,10 @@ fn a_cone_rib_s_end_round_meets_its_root_round_on_a_revolved_line_continued() {
         return;
     };
     assert!((v - PIN).abs() <= 1e-7 * PIN, "{v}, the pin's {PIN}");
-    // the pin's 12: its two pieces on the extended cone are the gap faces of the run-ons
-    // past the zone (row PF4342, the pin's `bevel_gap_patch`); the analytic cone, its own
-    // continuation, takes them in
-    assert_eq!(b.faces().count(), 12);
+    // the pin has 12: two gap faces on the extended cone where the run-ons end past the zone
+    // (row PF4342, its `bevel_gap_patch`). The cone runs on over them here, as the analytic
+    // cone, its own continuation, does (row PF6495)
+    assert_eq!(b.faces().count(), 10);
 }
 
 /// Rows PF1594, PF1613, PF1671 (#13911): `pt-63b3a26ffac56e55`, the radius-1 rounds of a

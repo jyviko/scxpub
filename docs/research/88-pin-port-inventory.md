@@ -149730,3 +149730,29 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
   end asked no level finer keeps the even cut's points (`an_end_at_level_zero_keeps_the_even_points`).
 - A search over a stated sizing before anything is asked. The sizing and the cuts are both charged to the edge's share (`// perf:` at the site).
 - sampled: none. retries: none after a refusal. pin-shape: none. splits: none. solidcore bugs: none.
+
+
+
+## PF6099 / PF6494 / PF6528 as built (12-22): these corners on PF6656's two passes
+
+- PF6656 decides the route of a corner of one convex round between two concave ones: the convex rounds first, then the junction's
+  ball round them, and what room there is is read on the body the first pass made. These rows had a selector of their own that
+  read the room before any build, on sides run on past their faces. It is not used: held on a box one length past a net's ends, it
+  spoke of stations farther out (t2, 1222nQ), and PF6656's reading needs no such prediction.
+- What stays of them is their bodies, each against an integral with no kernel in it: posts with a side bitten in, bowed out or cut
+  by a cylinder coaxial with the sphere (PF6528: its four round sides on one surface), a bar whose ends are arcs of a small
+  cylinder, a ball too wide for those ends, and the pin's box rounded 5 (#35498), on the analytic faces and on their nets.
+- tests: `a_post_with_curved_sides_rounds_to_the_rolling_ball`, `a_bar_with_arc_ends_rounds_to_the_rolling_ball`,
+  `a_ball_wider_than_the_bar_s_arc_ends_refuses_in_either_form`, `the_pin_s_box_rounds_to_the_rolling_ball_on_the_nurbs_twin`,
+  `a_post_with_a_side_that_bends_below_its_foot_rounds_as_the_plain_post_or_is_refused` (PF7008; its refusals are row PF7076).
+- sampled: none. retries: none.
+
+## PF6495 as built (12-22): a bounded side runs on under a round past its corner, in one face
+
+- **Cause.** At a corner where two rounds' side rails reach the sharp edge apart, the shallower round's rail runs on past the edge. A plane or a cylinder is its own continuation and takes the run-on in; a net ends at the edge, so PF4342 ported the pin's `bevel_gap_patch`: the strip past the edge is a face of its own. Same solid, one more face to pick at each such corner, only because the side is a net.
+- **Now.** `Insert::grow_ends` takes every box the ends' cuts ran on to (`FaceEnd::run_ons`), joins them for each face and continues the face once, from its own surface, before anything is cut. Before, a second box that did not lie in the first replaced it, and what the first cut stood on was lost.
+- **Which route, chosen first.** A side runs on over its gaps where its continuation over the joined box exists (weights positive, a closed direction not passed twice) and its normal is proved nonzero at every point past the old domain about each gap (`gap_box`, `Surface::normal_proved_over`), so it neither folds nor comes to a point. Else the gap is a face of its own as before. `gap_box` holds the shallower round's whole rail trace from the sharp edge to the cut, and the cut's, by `Curve2::enclose_over`, so a rail that bows out and comes back cannot leave it; on a closed side each is carried by itself, rounded outward, onto the turn whose middle is that of the box the side grows to, which may straddle the seam (`traces_over`). Where any rail that may bound the gap has no foot found or no finite bound, or lies half a turn off, the whole box is asked: one trace's box never stands for another's.
+- **Departure from the pin.** The pin splits the strip off on any bounded surface (12 faces on the cone rib whose cone is a net or a revolved line; 10 here, as on the analytic cone).
+- tests: `a_box_corner_on_the_seam_of_the_sphere_s_nurbs_twin_rounds_as_one_off_it`, `a_seam_off_a_box_corner_adds_no_round_on_the_nurbs_twin` (two gaps on one side), `the_nurbs_twin_s_sides_run_on_alike_in_either_pick_order` (each top edge rounded afterwards, one at a time), `a_rail_that_bows_out_past_its_ends_is_held_whole`, `a_rail_with_no_bound_is_not_passed_over_for_one_that_has` (either order), `traces_on_other_turns_are_joined_on_the_turn_asked`, `an_upright_picked_after_the_junction_is_refused_in_either_form` (the upright runs on smoothly into the rounds' mitre: row BL10 on the analytic body, `ContinuesTangentially` on the twin), the two cone-rib tests.
+- The lab's twin gate compares raw face counts where the patches agree (`faces:OFF/ON`, the pair part of the record); nine twins stand undecided under PF6548 (two have no blend: `six_edge_vertex` `unblended_nurbs`, a union, and `slanted_cut` `body_across_base_nurbs`, a cut); two of the six first found there agree now (`lean15_round_nurbs`, `torus_tilt_chamfer_nurbs`: their extra faces were gaps).
+- sampled: none new. retries: none. slow-downs: one normal search over the continued strips at each side with a gap, not measured.

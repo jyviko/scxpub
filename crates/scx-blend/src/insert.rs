@@ -90,6 +90,7 @@ use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::interval::round_up;
 use scx_num::tol::rounding_of_copies;
@@ -2245,8 +2246,7 @@ fn cut_off_flat_corners(
         else {
             continue;
         };
-        let Some(within) = enclosure.intersect(scx_num::extent2d::Extent2d::from_intervals(u, v))
-        else {
+        let Some(within) = enclosure.intersect(Extent2d::from_intervals(u, v)) else {
             continue;
         };
         let held = corners.iter().any(|&c| before.contains_point(c, 0.0));
@@ -2316,7 +2316,7 @@ fn cut_off_flat_corners(
 /// `Surface::restrict`'s complementary factors had shifted a point by 0.0799 mm) does not.
 fn restricted_within(
     net: &scx_nurbs_surface::NurbsSurface<3>,
-    within: &scx_num::extent2d::Extent2d,
+    within: &Extent2d,
     allow: f64,
 ) -> Option<scx_nurbs_surface::NurbsSurface<3>> {
     use scx_nurbs_surface::ParamAxis;
@@ -6119,6 +6119,191 @@ pub(crate) fn ends_past_side_before_trace(
 }
 
 mod rim;
+
+/// The box proved to hold each of `traces` between its two parameters
+/// ([`scx_curve::Curve2::enclose_over`]) on a surface of `domain`, on the turn of `to`; `None` where
+/// one of them has no bound, so nothing says where it runs, whatever the others say.
+///
+/// On a closed direction a trace may be read whole turns away from `to`, and two traces on
+/// different turns. Each is carried by itself onto the turn whose middle is `to`'s, rounded
+/// outward, before they are joined. `to` and a trace may straddle the seam: only the turn round
+/// `to`'s middle is asked, not the domain. A trace that reaches or crosses the far side of that
+/// turn, half a turn from `to`'s middle, may belong to either side of it: `None`.
+fn traces_over(traces: &[(&Curve2, f64, f64)], domain: UvDomain, to: Extent2d) -> Option<Extent2d> {
+    let carried = |d: ParamDomain, x: scx_num::interval::Ivl, c: f64| {
+        let ParamDomain::Periodic { period, .. } = d else {
+            return Some([x.lo, x.hi]);
+        };
+        let turns = ((c - (x.lo + (x.hi - x.lo) / 2.0)) / period).round();
+        let x = x + scx_num::interval::Ivl::from(turns) * scx_num::interval::Ivl::from(period);
+        // strictly inside the turn, its two ends rounded inward: a trace that reaches one may as
+        // well lie at the other
+        let turn = [-0.5, 0.5].map(|h| {
+            scx_num::interval::Ivl::from(c)
+                + scx_num::interval::Ivl::from(h) * scx_num::interval::Ivl::from(period)
+        });
+        (turn[0].hi < x.lo && x.hi < turn[1].lo).then_some([x.lo, x.hi])
+    };
+    let mut out: Option<Extent2d> = None;
+    for (c, a, b) in traces {
+        let b = c.enclose_over(a.min(*b), a.max(*b));
+        let m = to.mid();
+        let [u0, u1] = carried(domain.u, b.x, m.x)?;
+        let [v0, v1] = carried(domain.v, b.y, m.y)?;
+        let b = Extent2d::from_bounds(u0, v0, u1, v1)?;
+        out = Some(out.map_or(b, |x| x.union(b)));
+    }
+    out
+}
+
+/// Whether `own` continued over `to` is one regular piece with it past its old domain within
+/// the boxes `gaps` ([`Insert::runs_on`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn continues(
+    own: &Surface,
+    to: Extent2d,
+    gaps: &[Extent2d],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let d = own.domain();
+    let once = |d: ParamDomain, e: Extent1d| match d {
+        ParamDomain::Periodic { period, .. } => e.length() <= period,
+        _ => true,
+    };
+    if !(once(d.u, to.x_interval()) && once(d.v, to.y_interval())) {
+        return Ok(false);
+    }
+    let Ok(wide) = scx_surface::extend(own, to) else {
+        return Ok(false);
+    };
+    let within = |d: ParamDomain, e: Extent1d| match d {
+        ParamDomain::Bounded(b) => b.min() <= e.min() && e.max() <= b.max(),
+        _ => true,
+    };
+    let mut old = |r: Extent2d| within(d.u, r.x_interval()) && within(d.v, r.y_interval());
+    for &strip in gaps {
+        match (wide.surface).normal_proved_over(strip, &mut old, budget, stop) {
+            Ok(true) => {}
+            Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+            Ok(false) | Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod gap_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    /// Row `PF6495`: of two rails that may bound the gap, one's trace has no bound (its weight,
+    /// 1 + 4t - 4t^2, is nought at t 1.207). The other's box does not stand for both, whichever comes
+    /// first.
+    #[test]
+    fn a_rail_with_no_bound_is_not_passed_over_for_one_that_has() {
+        let line = |weights| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.1, 0.1], [0.2, 0.3], [0.3, 0.2]];
+            Curve2::Nurbs(Arc::new(
+                scx_nurbs::NurbsCurve::new(knots, points, weights).unwrap(),
+            ))
+        };
+        let (known, wild) = (line(None), line(Some(vec![1.0, 3.0, 1.0])));
+        let unit = ParamDomain::Bounded(Extent1d::new(0.0, 1.0).unwrap());
+        let domain = UvDomain { u: unit, v: unit };
+        let to = Extent2d::from_bounds(0.0, 0.0, 1.5, 1.0).unwrap();
+        let (a, b) = ((&known, 0.0, 1.3), (&wild, 0.0, 1.3));
+        assert!(traces_over(&[a], domain, to).is_some());
+        assert!(traces_over(&[b], domain, to).is_none());
+        assert!(traces_over(&[a, b], domain, to).is_none());
+        assert!(traces_over(&[b, a], domain, to).is_none());
+    }
+
+    /// Row `PF6495`: on a side closed in `u` with period 1, the box to grow to straddles the
+    /// seam (0.9 to 1.2). A rail read at 0.02 to 0.1 and one read at 2.93 to 2.98 are both taken on its turn,
+    /// to 0.93 to 1.1; one that crosses u 0.55, half a turn from the box's middle, is on
+    /// neither side of it for certain.
+    #[test]
+    fn traces_on_other_turns_are_joined_on_the_turn_asked() {
+        let line = |a: f64, b: f64| {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = vec![[a, 0.2], [b, 0.4]];
+            Curve2::Nurbs(Arc::new(
+                scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
+            ))
+        };
+        let v = ParamDomain::Bounded(Extent1d::new(0.0, 1.0).unwrap());
+        let u = ParamDomain::periodic(1.0, 0.0).unwrap();
+        let domain = UvDomain { u, v };
+        let to = Extent2d::from_bounds(0.9, 0.0, 1.2, 1.0).unwrap();
+        let (a, b, c) = (line(0.02, 0.1), line(2.93, 2.98), line(0.5, 0.6));
+        let (a, b, c) = ((&a, 0.0, 1.0), (&b, 0.0, 1.0), (&c, 0.0, 1.0));
+        for both in [[a, b], [b, a]] {
+            let x = traces_over(&both, domain, to).unwrap().x_interval();
+            assert!(x.min() <= 0.93 && x.max() >= 1.1, "{x:?}");
+            assert!(x.length() < 0.17 + 1e-12, "{x:?}");
+        }
+        assert!(traces_over(&[a, c], domain, to).is_none());
+        // round 0.5 the turn's far side is u 0 and u 1: a trace that ends on it is on neither
+        // side for certain, one that stops short of it is
+        let to = Extent2d::from_bounds(0.25, 0.0, 0.75, 1.0).unwrap();
+        for (trace, told) in [
+            ((0.75, 1.0), false),
+            ((0.0, 0.25), false),
+            ((0.75, 0.99), true),
+        ] {
+            let trace = line(trace.0, trace.1);
+            let over = traces_over(&[(&trace, 0.0, 1.0)], domain, to);
+            assert_eq!(over.is_some(), told, "{over:?}");
+        }
+    }
+
+    /// Row `PF6495`: a side whose continuation folds past its end, `S(u, v) = (4u - u^2, v, 0)`
+    /// over `u` in [0, 1], its normal nought at `u` 2; and a rail that leaves the side at
+    /// (1, 0.4), bows out to `u` 2.525 and comes back to (1.05, 0.6), where the cut ends. The
+    /// box of the rail's ends widened by its own size stops at `u` 1.25 and sees no fold; the
+    /// rail's own box holds it. A rail that stays by the end has none.
+    #[test]
+    fn a_rail_that_bows_out_past_its_ends_is_held_whole() {
+        let ends = |d| {
+            let mut k = vec![0.0; d + 1];
+            k.extend(vec![1.0; d + 1]);
+            KnotVector::new(d, k).unwrap()
+        };
+        let points = [0.0, 2.0, 3.0]
+            .iter()
+            .flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]])
+            .collect();
+        let net = Net::new(3, 2, points).unwrap();
+        let side = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(ends(2), ends(1), net, None).unwrap(),
+        ));
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let to = Extent2d::from_bounds(0.0, 0.0, 3.5, 1.0).unwrap();
+        let mut regular = |mid: f64| {
+            let line = vec![[1.0, 0.4], [mid, 0.5], [1.05, 0.6]];
+            let rail = Curve2::Nurbs(Arc::new(
+                scx_nurbs::NurbsCurve::new(ends(2), line, None).unwrap(),
+            ));
+            let held = traces_over(&[(&rail, 0.0, 1.0)], side.domain(), to).unwrap();
+            continues(&side, to, &[held], budget, stop).unwrap()
+        };
+        assert!(!regular(4.0));
+        assert!(regular(1.03));
+        // the box the ends alone would give, with its margin
+        let short = Extent2d::from_bounds(0.8, 0.2, 1.25, 0.8).unwrap();
+        assert!(continues(&side, to, &[short], &mut Budget::unlimited(), stop).unwrap());
+    }
+}
+
 #[cfg(test)]
 mod seam_stays;
 mod valley;
@@ -14862,7 +15047,7 @@ struct GapPatch {
     /// The small side rail's end on the sharp edge.
     at: Point3,
     /// The side surface's box grown, which the gap face lies on.
-    grown: scx_num::extent2d::Extent2d,
+    grown: Extent2d,
 }
 
 /// A crest end as made (row `NG4`, [`FaceEnd::Crest`]): its vertex, end face, the cut's
@@ -15062,7 +15247,7 @@ struct Insert<'a> {
     /// Each end face grown past its box, with its own surface and the box it was grown to
     /// (the pin's extended-surface map, `add_extended_original_surface_with_map`, row
     /// `PF4391`): every growth is of the face's own surface.
-    grown: Vec<(FaceId, Surface, scx_num::extent2d::Extent2d)>,
+    grown: Vec<(FaceId, Surface, Extent2d)>,
     /// Each rib whose end face was grown for it, with that face (row PF6348): once every
     /// growth is known its bounds take the rest of its distance from the face's surface
     /// ([`Insert::charge_grown`]).
@@ -15669,6 +15854,9 @@ impl Insert<'_> {
         let mut side_cuts = Vec::new();
         // the bevel gaps split off their side faces (row `PF4342`)
         let mut gap_patches: Vec<GapPatch> = Vec::new();
+        // the sides that keep their own surface beside a gap; every other face a cut runs past is
+        // grown here, once
+        let gap_faces = self.grow_ends(all, budget)?;
         // each side face whose bevel gap went (option A) and its cut
         let mut gaps_gone: Vec<(FaceId, EdgeId)> = Vec::new();
         let mut crests = Vec::new();
@@ -15763,7 +15951,7 @@ impl Insert<'_> {
                                 self.on_cliff(id, *face);
                             }
                             let on_face = rib.on_face().ok_or(InsertError::Loop { face: *face })?;
-                            self.grow(c, *face, id, rib)?;
+                            self.ran_on(c, *face, id, rib)?;
                             let cut = (id, on_face.clone(), rib.over());
                             if let Some(tb) = f.turned.get(k).copied().flatten() {
                                 turned.push((*vertex, tb, cut));
@@ -15811,7 +15999,7 @@ impl Insert<'_> {
                                 let id = self.cut_rib(*vertex, rib, faces)?;
                                 let on_face =
                                     rib.on_face().ok_or(InsertError::Loop { face: *f })?;
-                                self.grow(c, *f, id, rib)?;
+                                self.ran_on(c, *f, id, rib)?;
                                 // a spoke's piece beyond its edge bounds the new face (BL35s)
                                 match spoke {
                                     Some(s) if spoke_piece(s) == i => {
@@ -15853,14 +16041,15 @@ impl Insert<'_> {
                             let id = self.rib(*vertex, cut.curve(), cut.over())?;
                             self.sampled(id, cut);
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
-                            // the pin's bevel-gap patch (row `PF4342`): `face` keeps its own
-                            // surface; the gap is its own face on the grown one, split off
-                            // `face` once the round's faces are in ([`Self::gap_patch`])
                             match (gap, cut.grown) {
-                                (Some(SideGap::Patch { at }), Some(grown)) => {
-                                    if !self.past.contains(face) {
-                                        self.past.push(*face);
-                                    }
+                                // a side whose continuation is one regular piece with it has run
+                                // on over the gap already ([`Self::grow_ends`], row `PF6495`);
+                                // else the pin's bevel-gap patch (row `PF4342`): `face` keeps
+                                // its own surface and the gap is its own face on the grown one,
+                                // split off once the round's faces are in ([`Self::gap_patch`])
+                                (Some(SideGap::Patch { at }), Some(grown))
+                                    if gap_faces.contains(face) =>
+                                {
                                     gap_patches.push(GapPatch {
                                         vertex: *vertex,
                                         face: *face,
@@ -15874,9 +16063,9 @@ impl Insert<'_> {
                                 (Some(SideGap::Gone { area }), _) => {
                                     self.gaps_gone.push((*face, *area));
                                     gaps_gone.push((*face, id));
-                                    self.grow(c, *face, id, cut)?;
+                                    self.ran_on(c, *face, id, cut)?;
                                 }
-                                _ => self.grow(c, *face, id, cut)?,
+                                _ => self.ran_on(c, *face, id, cut)?,
                             }
                             cuts.push((*face, id, on_face.clone(), cut.over()));
                             side_cuts.push((id, *face, (c, r), *off));
@@ -15909,7 +16098,7 @@ impl Insert<'_> {
                                 let id = self.rib(*vertex, cut.curve(), cut.over())?;
                                 self.sampled(id, cut);
                                 let on_face = cut.on_face().ok_or(InsertError::Loop { face })?;
-                                self.grow(c, face, id, cut)?;
+                                self.ran_on(c, face, id, cut)?;
                                 cuts.push((face, id, on_face.clone(), cut.over()));
                                 side_cuts.push((id, face, (c, r), [None; 2]));
                                 if i == 1 {
@@ -15934,7 +16123,7 @@ impl Insert<'_> {
                             let [cut, section] = &**two;
                             let id = self.cut_rib(*vertex, cut, &[*face])?;
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
-                            self.grow(c, *face, id, cut)?;
+                            self.ran_on(c, *face, id, cut)?;
                             let met = facing
                                 .iter()
                                 .find(|(v, e, _)| v == vertex && *e == crest.edge)
@@ -16028,7 +16217,7 @@ impl Insert<'_> {
                                 let id = self.cut_rib(*vertex, rib, &[*face])?;
                                 let on_face =
                                     rib.on_face().ok_or(InsertError::Loop { face: *face })?;
-                                self.grow(c, *face, id, rib)?;
+                                self.ran_on(c, *face, id, rib)?;
                                 on.push((id, on_face.clone(), rib.over()));
                             }
                             let sec = self.rib(*vertex, section.curve(), section.over())?;
@@ -22168,10 +22357,180 @@ impl Insert<'_> {
         est
     }
 
-    /// Continues end face `face`'s surface over the box `rib`'s cut ran on to past its
-    /// domain (row `PT10c`, [`Rib::grown`]): the same surface on its old domain, so the
-    /// face's pcurves hold, as the pin's end face takes its extended surface.
-    fn grow(
+    /// Continues each end face's surface over every box the ends' cuts ran on to past its domain
+    /// (row `PT10c`, [`Rib::grown`]): the same surface on its old domain, so the face's pcurves
+    /// hold, as the pin's end face takes its extended surface. The boxes of one face are taken
+    /// together and the face grown once, from its own surface: a cut at each of its ends keeps
+    /// what it was traced on (row `PF6495`).
+    ///
+    /// Returns the side faces that keep their own surface beside a bevel gap
+    /// ([`SideGap::Patch`], row `PF4342`), the gap a face of its own. A side is one of them only
+    /// where it cannot run on over the gap in one piece ([`Self::runs_on`]). Where it can, the
+    /// strip of material past the old end is part of the side, as it is on a plane or a
+    /// cylinder, which are their own continuation.
+    ///
+    /// The pin always splits the gap off a bounded surface (`bevel_gap_patch`, #31415): the same
+    /// solid, with one more face a user can pick for every corner whose sides happen to be nets.
+    fn grow_ends(
+        &mut self,
+        all: &[Vec<BlendFace>],
+        budget: &mut Budget,
+    ) -> Result<Vec<FaceId>, InsertError> {
+        // each face, the box of its plain cuts, that with the gaps' cuts, and where the gaps lie
+        let mut asked: Vec<(FaceId, Option<Extent2d>, Extent2d, Vec<Extent2d>)> = Vec::new();
+        for end in all.iter().flatten().flat_map(BlendFace::ends) {
+            let gap = match end {
+                FaceEnd::SideCut {
+                    gap: Some(SideGap::Patch { at }),
+                    ..
+                } => Some(*at),
+                _ => None,
+            };
+            for (face, b, cut) in end.run_ons() {
+                let strip = match gap {
+                    Some(at) => Some(self.gap_box(all, face, at, cut, b, budget)?),
+                    None => None,
+                };
+                let plain = gap.is_none().then_some(b);
+                let whole = strip.map_or(b, |x| b.union(x));
+                if let Some((_, own, all, gaps)) = asked.iter_mut().find(|x| x.0 == face) {
+                    *own = match (*own, plain) {
+                        (Some(x), Some(y)) => Some(x.union(y)),
+                        (x, y) => x.or(y),
+                    };
+                    *all = all.union(whole);
+                    gaps.extend(strip);
+                } else {
+                    asked.push((face, plain, whole, strip.into_iter().collect()));
+                }
+            }
+        }
+        let mut keep = Vec::new();
+        for (face, plain, whole, gaps) in asked {
+            if !self.past.contains(&face) {
+                self.past.push(face);
+            }
+            let to = if !gaps.is_empty() && !self.runs_on(face, whole, &gaps, budget)? {
+                keep.push(face);
+                plain
+            } else {
+                Some(whole)
+            };
+            if let Some(to) = to {
+                self.grow(face, to)?;
+            }
+        }
+        Ok(keep)
+    }
+
+    /// Where a bevel gap lies on `face`'s surface continued over `to` past its old domain. The
+    /// gap is bounded by the shallower round's side rail from `at`, its end on the sharp edge,
+    /// to the `cut`, the cut, and the sharp edge, which lies on the old domain. So the box
+    /// of the rail's trace on the side over that run, proved to hold it however it bows
+    /// ([`scx_curve::Curve2::enclose_over`]), and of the cut's holds every point of the gap past
+    /// the old domain: from one beyond the box a ray away from the box along one of the axes
+    /// meets none of the three. The whole of `to` where that is not established ([`traces_over`]):
+    /// the cut has no trace on the side, no rail on it runs from `at` to the cut, or a rail that
+    /// may be one has no foot of `at` found or no bound.
+    // perf: a foot of `at` on each rail along the side, only at a bevel gap
+    fn gap_box(
+        &self,
+        all: &[Vec<BlendFace>],
+        face: FaceId,
+        at: Point3,
+        cut: &Rib,
+        to: Extent2d,
+        budget: &mut Budget,
+    ) -> Result<Extent2d, InsertError> {
+        let Some(on) = cut.on_face() else {
+            return Ok(to);
+        };
+        let ends = [cut.over().min(), cut.over().max()].map(|t| cut.curve().point(t));
+        let mut held: Vec<(&Curve2, f64, f64)> = Vec::new();
+        let rails = all.iter().flatten().flat_map(BlendFace::rails);
+        for rail in rails.filter(|r| r.face() == face && !r.is_pole()) {
+            let from = match (rail.curve()).invert_within(at, Some(&rail.over()), budget, self.stop)
+            {
+                Ok(i) => *i.foot(),
+                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                // whether this rail bounds the gap is not known
+                Err(_) => return Ok(to),
+            };
+            if !(from.distance <= self.reach) {
+                continue;
+            }
+            for t in [rail.over().min(), rail.over().max()] {
+                let p = rail.curve().point(t);
+                if ends.iter().any(|q| (*q - p).length() <= self.reach) {
+                    held.push((&rail.on_support, from.at, t));
+                }
+            }
+        }
+        if held.is_empty() {
+            return Ok(to);
+        }
+        held.push((on, cut.over().min(), cut.over().max()));
+        let own = &self
+            .draft
+            .face(face)
+            .ok_or(InsertError::Loop { face })?
+            .record()
+            .surface;
+        Ok(traces_over(&held, own.domain(), to).unwrap_or(to))
+    }
+
+    /// Whether side face `face`'s surface continued over `to` is one regular piece with it: the
+    /// continuation exists over the box whole (a rational net's weights stay positive, a closed
+    /// direction is not passed twice) and its normal is proved nonzero at every point past the
+    /// old domain within the boxes `gaps` holds ([`Self::gap_box`]), so the strips the side takes in
+    /// neither fold nor come to a point. `to` is padded wide of them (ten times the gap, the
+    /// pin's), and may reach a cone's apex the strips are far from.
+    // perf: one continuation and one normal search over its new spans, only at a bevel gap
+    fn runs_on(
+        &self,
+        face: FaceId,
+        to: Extent2d,
+        gaps: &[Extent2d],
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let bad = InsertError::Loop { face };
+        let own = &self.draft.face(face).ok_or(bad)?.record().surface;
+        continues(own, to, gaps, budget, self.stop)
+    }
+
+    /// Continues `face`'s own surface over `to` and every box it was grown to before.
+    fn grow(&mut self, face: FaceId, to: Extent2d) -> Result<(), InsertError> {
+        let bad = InsertError::Loop { face };
+        let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
+        if !matches!(rec.surface, Surface::Nurbs(_) | Surface::Procedural(_)) {
+            // an analytic surface is its own continuation
+            return Ok(());
+        }
+        // the pin keeps one extended surface per face, each made from the face's own surface
+        // (`add_extended_original_surface_with_map`, `fillet_corner/p1.rs`; row `PF4391`),
+        // never a grown surface again by a sliver, a span the length of a rounding at its
+        // knot. It drops what an earlier growth held where a later one does not hold it; here
+        // the boxes are joined ([`crate::geom::grown_box`])
+        let had = self.grown.iter().find(|g| g.0 == face);
+        let Some(to) = crate::geom::grown_box(to, had.map(|g| g.2)) else {
+            return Ok(());
+        };
+        let own = had.map_or_else(|| rec.surface.clone(), |g| g.1.clone());
+        let wide = scx_surface::extend(&own, to)
+            .map_err(|_| bad.clone())?
+            .surface;
+        match self.grown.iter_mut().find(|g| g.0 == face) {
+            Some(g) => g.2 = to,
+            None => self.grown.push((face, own, to)),
+        }
+        self.draft.edit_face(face, |r| r.surface = wide).ok_or(bad)
+    }
+
+    /// Notes the edge `id` of `rib`, whose end `face` was grown for it ([`Self::grow_ends`]):
+    /// its bounds are settled by [`Self::charge_grown`], and the face it is on is read again
+    /// by [`Self::one_sheets`].
+    fn ran_on(
         &mut self,
         chain: usize,
         face: FaceId,
@@ -22181,13 +22540,7 @@ impl Insert<'_> {
         let Some(made) = rib.grown else {
             return Ok(());
         };
-        let b = made.over;
-        if !self.past.contains(&face) {
-            self.past.push(face);
-        }
-        let bad = InsertError::Loop { face };
-        let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
-        if !matches!(rec.surface, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        if !self.grown.iter().any(|g| g.0 == face) {
             // an analytic surface is its own continuation
             return Ok(());
         }
@@ -22196,9 +22549,9 @@ impl Insert<'_> {
             .on_face()
             .and_then(|c| {
                 let b = c.enclose_boxed_over(rib.over().min(), rib.over().max());
-                scx_num::extent2d::Extent2d::from_bounds(b.x.lo, b.y.lo, b.x.hi, b.y.hi)
+                Extent2d::from_bounds(b.x.lo, b.y.lo, b.x.hi, b.y.hi)
             })
-            .ok_or_else(|| bad.clone())?;
+            .ok_or(InsertError::Loop { face })?;
         self.on_grown.push(OnGrown {
             chain,
             face,
@@ -22206,28 +22559,7 @@ impl Insert<'_> {
             used,
             run_on: made.run_on,
         });
-        // the pin keeps one extended surface per face, each made from the face's own surface
-        // (`add_extended_original_surface_with_map`, `fillet_corner/p1.rs`; row `PF4391`): a
-        // later extension whose domain the earlier one holds, within the pin's `EFF_ZERO`, is
-        // dropped; any other replaces it. The two concave corners of a loft's bottom loop
-        // each grow the wall between them (row `PF4342`): the face is grown once, never a
-        // grown surface again by a sliver, a span the length of a rounding at its knot. The
-        // replacement is over the box of both ([`crate::geom::grown_box`]; no blend is known
-        // whose later box leaves out an earlier cut: a box is padded past every side of the
-        // face).
-        let had = self.grown.iter().find(|g| g.0 == face);
-        let Some(b) = crate::geom::grown_box(b, had.map(|g| g.2)) else {
-            return Ok(());
-        };
-        let own = had.map_or_else(|| rec.surface.clone(), |g| g.1.clone());
-        let wide = scx_surface::extend(&own, b)
-            .map_err(|_| bad.clone())?
-            .surface;
-        match self.grown.iter_mut().find(|g| g.0 == face) {
-            Some(g) => g.2 = b,
-            None => self.grown.push((face, own, b)),
-        }
-        self.draft.edit_face(face, |r| r.surface = wide).ok_or(bad)
+        Ok(())
     }
 
     /// Adds to the bounds of each rib whose end face was grown what they do not hold yet of
