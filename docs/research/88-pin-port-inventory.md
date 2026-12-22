@@ -149013,4 +149013,12 @@ traced whole and not split. That is not the box.
 cylinder pair's answer printed with the hull and with this box, both on PF6944): 40 pairs went from undecided to clean. 31 are answered by
 the ruling's touch and the far crossing, 9 by a touch at one point and the far crossing. None is answered `Empty`. 44 more pairs, clean
 before by tracing, are `Empty` now: no piece of the section and no run of the ruling lies in both boxes. Two unions of the unturned rod went from
-clean to undecided (radii 4 to 1, moved, both seam placements); PF6940 decides them.
+clean to undecided (radii 4 to 1, moved, both seam placements); PF6940 decides them (below).
+
+## PF6940 as built (12-22, area-cone-zero-1): the unturned rod's far crossing
+
+Row PF6940 (tier P). With the rod not turned at all about the ruling (w 0) the crescent closes onto the ruling, so no piece of the rest runs near it. The closed form asked for such a piece before it split the far crossing off, and traced the pair whole: the full check could not decide some unions.
+
+Now, where the ruling's own contact is `Tangent` (the turn moves the rod by less than the slack) and every piece of the rest stands apart from the ruling, by the same distance as beside a near piece, the answer is the ruling's touch and each far piece's cubic. There is no crescent, so `crescent_generator` answers `None`, as for a rest that misses both extents. The far tests ask w 0 with the other turns, at both seam placements, moved and unmoved, and moved with the seams the other way about (2 and 1 off the ruling): every operation builds and Full decides it.
+
+The list of PF6786 once more, on the final closed form with this row (both boxes, the same bodies): 41 pairs go from undecided to clean, 31 by the ruling's touch and the far crossing, 10 by a touch at one point and the far crossing, none by `Empty`; 44 pairs clean before are `Empty`. None goes the other way. Two pairs stay undecided, the slender cone at turns of 1e-4 either way, the rod past both ends.

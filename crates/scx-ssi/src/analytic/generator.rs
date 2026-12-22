@@ -97,7 +97,10 @@
 //!   and not a touch on one stretch and a crossing on the next. A face whose side falls between
 //!   the generator and the near piece holds no run of the generator, so no touch stands for that
 //!   piece beside the far one: the pair is traced;
-//! - further still, with no piece near, or not apart: traced as before.
+//! - further still, with no piece near, on a cylinder within the turn bound (PF6940): the
+//!   crescent has closed onto the generator, which is a touch by the rule above, and the far
+//!   pieces are crossings of their own, as beside a near piece;
+//! - further still otherwise, or not apart: traced as before.
 //!
 //! **A face that leaves the generator out (PF6944).** A side of either face may run between the
 //! generator and a near piece. The crescent is as thin, but the walls still meet, along that
@@ -234,9 +237,13 @@ pub(super) fn crescent_line(
     let spans = g.rest_spans(clip)?;
     let (wide, class): (f64, fn(SharedGenerator) -> SharedCrescent) = match g.reading(&spans, clip)
     {
-        Reach::Near(wide) | Reach::Parted { wide, .. } => (wide, SharedCrescent::Along),
+        Reach::Near(wide)
+        | Reach::Parted {
+            wide: Some(wide), ..
+        } => (wide, SharedCrescent::Along),
         Reach::Beside(beside) => (g.widest(&beside), SharedCrescent::Beside),
-        Reach::Missed | Reach::Off => return None,
+        // With no `wide` the walls part from the generator on both sides: no crescent.
+        Reach::Missed | Reach::Parted { wide: None, .. } | Reach::Off => return None,
     };
     let (off, turn) = rounding(cone, cyl)?;
     Some(class(SharedGenerator {
@@ -296,8 +303,9 @@ enum Reach {
     /// walls meet along there (PF6944, module docs).
     Beside(Vec<Span>),
     /// In pieces near the generator (`wide` as [`Self::Near`]'s) and pieces `far` off it, every
-    /// far one apart from every near one (PF3990, module docs).
-    Parted { wide: f64, far: Vec<Span> },
+    /// far one apart from every near one (PF3990, module docs). `wide` is `None` where the
+    /// walls touch along the generator with no piece near it at all (PF6940).
+    Parted { wide: Option<f64>, far: Vec<Span> },
     /// Further off somewhere with no piece near, or not apart from one, or through the apex.
     Off,
 }
@@ -494,6 +502,10 @@ impl Generator {
     /// where the near spans run beside the generator all along it ([`Self::covered`]): the
     /// contact along it is one, decided once.
     ///
+    /// With no near span and the contact [`Tangent`] the far ones are as far apart from the
+    /// generator itself (PF6940): the crescent of a cylinder turned by nothing has closed onto
+    /// it, and one turned within the bound is within the slack of that.
+    ///
     /// With no far span the same holds of the ruling, or, where a side of a face cuts the near
     /// spans short of it or leaves the ruling out, the whole crescent is read at every angle
     /// ([`Self::thin`]). One not so proved is [`Reach::Off`] (PF6944): a piece near the
@@ -511,6 +523,7 @@ impl Generator {
         else {
             return Reach::Off;
         };
+        let apart = 2.0 * self.tol + 4.0 * self.chord[0] * gamma(16);
         match near {
             None if far.is_empty() => Reach::Missed,
             Some(most) if far.is_empty() => {
@@ -525,12 +538,14 @@ impl Generator {
                 }
                 Reach::Off
             }
-            Some(most)
-                if nearest - most > 2.0 * self.tol + 4.0 * self.chord[0] * gamma(16)
-                    && self.covered(&beside, most, runs) =>
-            {
-                Reach::Parted { wide, far }
+            Some(most) if nearest - most > apart && self.covered(&beside, most, runs) => {
+                Reach::Parted {
+                    wide: Some(wide),
+                    far,
+                }
             }
+            // The generator's own contact is a touch, and nothing of the rest runs beside it.
+            None if self.contact == Tangent && nearest > apart => Reach::Parted { wide: None, far },
             _ => Reach::Off,
         }
     }
@@ -1318,6 +1333,7 @@ mod tests {
         for (pair, top) in [([1.0, 0.3, 5.0, 1.0], 1.1), ([4.0, -0.5, 6.0, 1.0], 1.3)] {
             let [r0, k, h, r] = pair;
             for (w, off) in [
+                (0.0, [0.0; 2]),
                 (3e-6, [0.0; 2]),
                 (-3e-6, [0.0; 2]),
                 (3e-5, [0.0; 2]),
@@ -1405,8 +1421,13 @@ mod tests {
                     assert!(ends[0] > -1e-9 && ends[1] < h + 1e-9, "{tag}: {ends:?}");
                 }
                 let g =
-                    super::super::crescent_generator((&c, &ce), (&b, &be), Length::from_mm(1e-5))
-                        .unwrap();
+                    super::super::crescent_generator((&c, &ce), (&b, &be), Length::from_mm(1e-5));
+                // Not turned at all, the walls leave no crescent beside the ruling (PF6940).
+                if w == 0.0 {
+                    assert_eq!(g, None, "{tag}");
+                    continue;
+                }
+                let g = g.unwrap();
                 assert!(g.wide.mm() < 100.0 * w.abs(), "{tag}: {:?}", g.wide);
             }
         }

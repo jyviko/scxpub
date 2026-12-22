@@ -1822,8 +1822,8 @@ const FAR: [(f64, [f64; 2], f64, [f64; 4]); 2] = [
     ),
 ];
 /// The turns of the rod about the ruling, either way.
-const FAR_TURNS: [f64; 10] = [
-    1e-6, -1e-6, 3e-6, -3e-6, 4.714e-6, -4.714e-6, 3e-5, -3e-5, 1e-4, -1e-4,
+const FAR_TURNS: [f64; 11] = [
+    0.0, 1e-6, -1e-6, 3e-6, -3e-6, 4.714e-6, -4.714e-6, 3e-5, -3e-5, 1e-4, -1e-4,
 ];
 
 /// The four results of a rod past both ends of a cone ([`FAR`]), in that order.
@@ -1848,7 +1848,18 @@ fn a_rod_past_both_ends_of_a_cone_turned_about_its_ruling_builds_every_operation
     let doc = Document::default();
     for (r, radii, h, want) in FAR {
         for w in FAR_TURNS {
-            for (seams, placed) in [([0.0; 2], false), ([1.0, 2.0], false), ([0.0; 2], true)] {
+            for (seams, placed) in [
+                ([0.0; 2], false),
+                ([1.0, 2.0], false),
+                ([0.0; 2], true),
+                ([1.0, 2.0], true),
+                ([2.0, 1.0], true),
+            ] {
+                // The seams the other way about only unturned: one of the two unions PF6786 alone
+                // left undecided and PF6940 decides.
+                if seams[0] > seams[1] && w != 0.0 {
+                    continue;
+                }
                 let on = OnRuling {
                     radii,
                     h,
