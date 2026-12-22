@@ -5688,13 +5688,30 @@ impl Ctx<'_> {
                 .get(j)
                 .map_or(Point2::ORIGIN, |s| s.rail().point(t))
         };
+        let seed = [rail_at(0), rail_at(1)];
+        let station = |cause| GeomError::Station {
+            edge: self.edge(),
+            cause,
+        };
+        // a held chamfer's sides are sampled: the run owes their bound ([`Owed::ChamferAlong`],
+        // row PF6732), and no reading stands for one here
+        if self.blend.held_along() {
+            let (x, [below, above]) = self
+                .blend
+                .feet_sides(t, seed, read, contact)
+                .map_err(station)?;
+            return Ok(FootNode {
+                t,
+                x,
+                below,
+                above,
+                station: None,
+            });
+        }
         let got = self
             .blend
-            .feet_sides_bounded(t, [rail_at(0), rail_at(1)], read, contact)
-            .map_err(|cause| GeomError::Station {
-                edge: self.edge(),
-                cause,
-            })?;
+            .feet_sides_bounded(t, seed, read, contact)
+            .map_err(station)?;
         let [below, above] = got.sides;
         Ok(FootNode {
             t,
