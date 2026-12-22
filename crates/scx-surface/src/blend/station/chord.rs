@@ -236,12 +236,17 @@ impl Leg<'_> {
     /// the parameters turn too fast for the walk's step to follow. `last` is the parameters of the
     /// point nearest the start the walk read; the start's own are the foot found from there, at most
     /// `tol` from it. `None` where there is none, no normal, a pole of higher order or one
-    /// with more than one tangent plane ([`one_plane`]: which of its normals the section leaves by is
-    /// not read), or the section starts square to `e`.
+    /// with more than one tangent plane (which of its normals the section leaves by is not read), or
+    /// the section starts square to `e`.
+    ///
+    /// A pole is read by what its net is. Where its side is one point exactly, the iso-lines have
+    /// limit normals there, and those are read ([`one_plane`]). Where it is one point to rounding, as
+    /// at most weighted nets' poles, it has none, and the section is read out to where the net is
+    /// regular ([`one_plane_beside`]).
     ///
     /// # Errors
     ///
-    /// The budget's and the stop's, from the inversion of the start and from [`one_plane`].
+    /// The budget's and the stop's, from the inversion of the start and from the pole's read.
     fn leaving(
         &self,
         d: Vec3,
@@ -260,8 +265,18 @@ impl Leg<'_> {
             let normal = Vec3::from_array(normal.normal);
             // the start then moves the section by at most `tol` over its run to the first node
             let [(first, _), ..] = GAUSS8;
-            let lean = tol / (first * e.length());
-            one_plane(net, side, normal, (d, e), lean, budget, stop)?.then_some(normal)
+            let run = first * e.length();
+            let slopes = Slopes::new(normal, (d, e));
+            let across = match side {
+                Boundary::UMin | Boundary::UMax => at.x,
+                Boundary::VMin | Boundary::VMax => at.y,
+            };
+            let held = if net.one_point_exactly(side.along(), across) {
+                one_plane(net, side, slopes, tol / run, budget, stop)?
+            } else {
+                one_plane_beside(net, side, slopes, (self.from, run), tol, budget, stop)?
+            };
+            held.then_some(normal)
         } else {
             let start = Point3::ORIGIN + self.from;
             let at = match self.surface.point_near(start, last, budget, stop) {
@@ -314,17 +329,86 @@ impl Leg<'_> {
     }
 }
 
-/// Whether every iso-line leaves the pole side `side` of `net` in one plane as the section square
-/// to `d` sees it: whichever of the pole's normals it leaves by, its slope is the one the normal `n`
-/// gives, to `lean`. `e` is the way the section runs.
+/// The slopes a section has in the plane square to `d` by the normals of its surface, told against
+/// that of one normal `n`.
 ///
-/// In the plane square to `d`, by `e` and `f = d x e`, a normal `N` gives the slope
+/// In that plane, by `e`, the way the section runs, and `f = d x e`, a normal `N` gives the slope
 /// `-(N . e) / (N . f)`. It is within `lean` of `n`'s where two forms linear in `N` have one sign, and
-/// their sum, the divisor times `2 lean`, keeps `N . f` and `N` off zero. [`NurbsSurface::pole_normals`]
-/// are polynomials, so both are proved for every iso-line of the side, their rounding counted. A
-/// control point alone tells nothing of it: beside the pole it may stand on it, or lean far while
-/// the net is long the other way. A side that is one point to rounding alone has no such normals and
-/// is not read.
+/// their sum, the divisor times `2 lean`, keeps `N . f` and `N` off zero.
+struct Slopes {
+    n: Vec3,
+    e: Vec3,
+    f: Vec3,
+    slope: f64,
+    /// The normals may all point the other way: one sign, the first value's.
+    sign: Option<f64>,
+}
+
+impl Slopes {
+    fn new(n: Vec3, (d, e): (Vec3, Vec3)) -> Self {
+        let f = d.cross(e);
+        let e = e - d * e.dot(d);
+        Self {
+            n,
+            e,
+            f,
+            slope: -n.dot(e) / n.dot(f),
+            sign: None,
+        }
+    }
+
+    /// Whether every one of `normals` gives the slope of `n` to `lean`.
+    ///
+    /// # Errors
+    ///
+    /// The budget's and the stop's, by the halving.
+    fn hold(
+        &mut self,
+        normals: &Bounded3,
+        lean: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, ChordError> {
+        let Self { e, f, slope, .. } = *self;
+        for a in [e + f * (slope + lean), -(e + f * (slope - lean))] {
+            let Some(form) = along(normals, a) else {
+                return Ok(false);
+            };
+            let sign = *self.sign.get_or_insert_with(|| {
+                let first = form.f.coefficients().first();
+                first.map_or(1.0, |&c| 1.0_f64.copysign(c))
+            });
+            if !above_zero(&form.scale(sign), HALVED, budget, stop)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// How far, along `f`, the section stands at most from the line of slope [`Self::slope`] through
+    /// a point, where the surface keeps within `slab` of the plane of normal `n` through it: a
+    /// surface the plane of the section grazes says little of where it runs.
+    fn off(&self, slab: f64) -> f64 {
+        slab * self.f.length() / self.n.dot(self.f).abs()
+    }
+}
+
+/// `v . a`.
+fn along(v: &Bounded3, a: Vec3) -> Option<Bounded> {
+    let sum = v.x.scale(a.x).plus_scaled(&v.y, a.y).ok()?;
+    sum.plus_scaled(&v.z, a.z).ok()
+}
+
+/// What a span of a pole's side is charged: the net it is cut from by its size.
+fn span_work(net: &NurbsSurface<3>) -> u64 {
+    1 + net.points().points().len() as u64 / 16
+}
+
+/// Whether every iso-line leaves the pole side `side` of `net` in one plane as the section sees it:
+/// whichever of the pole's normals it leaves by, its slope is the one of `slopes`, to `lean`.
+/// [`NurbsSurface::pole_normals`] are polynomials, so that is proved for every iso-line of the side,
+/// their rounding counted. A control point alone tells nothing of it: beside the pole it may stand on
+/// it, or lean far while the net is long the other way. The side must be one point exactly.
 ///
 /// # Errors
 ///
@@ -333,8 +417,7 @@ impl Leg<'_> {
 fn one_plane(
     net: &NurbsSurface<3>,
     side: Boundary,
-    n: Vec3,
-    (d, e): (Vec3, Vec3),
+    mut slopes: Slopes,
     lean: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -342,36 +425,80 @@ fn one_plane(
     let Ok(mut normals) = net.pole_normals(side) else {
         return Ok(false);
     };
-    let f = d.cross(e);
-    let e = e - d * e.dot(d);
-    let slope = -n.dot(e) / n.dot(f);
-    let bounds = [e + f * (slope + lean), -(e + f * (slope - lean))];
-    let along = |normal: &Bounded3, a: Vec3| {
-        let sum = normal.x.scale(a.x).plus_scaled(&normal.y, a.y).ok()?;
-        sum.plus_scaled(&normal.z, a.z).ok()
+    loop {
+        budget.charge(span_work(net))?;
+        stop.check()?;
+        match normals.next() {
+            Some(Ok(normals)) if slopes.hold(&normals, lean, budget, stop)? => {}
+            Some(_) => return Ok(false),
+            None => return Ok(slopes.sign.is_some()),
+        }
+    }
+}
+
+/// Whether the section from `from`, at most `tol` from the side `side` of `net`, runs by the slope of
+/// `slopes` to within `tol` over the length `run`, on a side that is one point to rounding alone. Of
+/// normals at the side it says nothing, there are none to speak of; it reads the strip of the net
+/// along the side out to a line where it is regular ([`NurbsSurface::beside_pole`]).
+///
+/// - The strip's far line keeps `2 tol` and more from `from`. The side is within `tol` of it, so
+///   whichever way the section passes the side, over it or beside it, it starts in the strip.
+/// - The strip is within a slab about the plane through `from` that `slopes` is of. That holds the
+///   section in it, on every branch, to a distance of the slope's line ([`Slopes::off`]): the spread
+///   of the side's own points, the start's miss and the net's bending are all in it.
+/// - Where the section comes out through the far line, its slope there is the one of `slopes` to
+///   `lean`, by the surface's own normals. Both together, over `run`, are `tol` at most.
+///
+/// Every span of the side is asked all three, its ends among it: the section may cross from one to
+/// the next inside the strip, and is held there by each span's own slab.
+///
+/// # Errors
+///
+/// As [`one_plane`].
+fn one_plane_beside(
+    net: &NurbsSurface<3>,
+    side: Boundary,
+    mut slopes: Slopes,
+    (from, run): (Vec3, f64),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, ChordError> {
+    let work = span_work(net);
+    let clear = 2.0 * tol;
+    // the net read about the start
+    budget.charge(work)?;
+    stop.check()?;
+    let Ok(mut strip) = net.beside_pole(side, from.to_array(), clear) else {
+        return Ok(false);
     };
-    let work = 1 + net.points().points().len() as u64 / 16;
-    // the side's normals may all point the other way: one sign, the first value's
-    let mut sign = None;
     loop {
         budget.charge(work)?;
         stop.check()?;
-        let normal = match normals.next() {
-            Some(Ok(normal)) => normal,
+        let piece = match strip.next() {
+            Some(Ok(piece)) => piece,
             Some(Err(_)) => return Ok(false),
-            None => return Ok(sign.is_some()),
+            None => return Ok(slopes.sign.is_some()),
         };
-        for a in bounds {
-            let Some(form) = along(&normal, a) else {
-                return Ok(false);
-            };
-            let sign = *sign.get_or_insert_with(|| {
-                let first = form.f.coefficients().first();
-                first.map_or(1.0, |&c| 1.0_f64.copysign(c))
-            });
-            if !above_zero(&form.scale(sign), HALVED, budget, stop)? {
-                return Ok(false);
-            }
+        let outside = || {
+            let far = piece.far.dot_wide(&piece.far).ok()?;
+            let weight = piece.far_weight.mul_wide(&piece.far_weight).ok()?;
+            far.add_scaled(&weight, -clear * clear).ok()
+        };
+        let Some(outside) = outside() else {
+            return Ok(false);
+        };
+        if !above_zero(&outside, HALVED, budget, stop)? {
+            return Ok(false);
+        }
+        let Some(height) = along(&piece.points, slopes.n) else {
+            return Ok(false);
+        };
+        let least = piece.weight.f.min_coefficient() - piece.weight.err;
+        let slab = (height.f.max_abs_coefficient() + height.err) / least;
+        let lean = (tol - slopes.off(slab)) / run;
+        if !(least > 0.0 && lean > 0.0) || !slopes.hold(&piece.normals, lean, budget, stop)? {
+            return Ok(false);
         }
     }
 }
@@ -742,16 +869,144 @@ mod tests {
 
     /// The fan is the plane `z = 1` and leaves its pole along `y`. With its side drawn out by one
     /// unit in the last place, a pole to rounding still, its normals at the side are level and not
-    /// the ones it is approached by (t2, 1222qZ): that side is not read.
+    /// the ones it is approached by (t2, 1222qZ), yet `s (t + rise) = 0` is its section, along `y`
+    /// too: read from the strip beside the side, not from the side.
     #[test]
-    fn a_side_that_is_a_pole_to_rounding_alone_is_not_read() {
+    fn a_side_that_is_a_pole_to_rounding_alone_is_read_beside_it() {
         let free = &mut Budget::unlimited();
         let stop = Stop::new();
         for spans in [1, 7] {
-            let slope = fan(0.0, spans, free, &stop).unwrap().unwrap();
-            let along = Vec3::new(0.0, 1.0, 0.0);
-            assert!((slope - along).length() < 1e-12, "{spans}: {slope:?}");
-            assert_eq!(fan(f64::EPSILON, spans, free, &stop), Ok(None), "{spans}");
+            for rise in [0.0, f64::EPSILON] {
+                let slope = fan(rise, spans, free, &stop).unwrap().unwrap();
+                let along = Vec3::new(0.0, 1.0, 0.0);
+                assert!((slope - along).length() < 1e-9, "{spans} {rise}: {slope:?}");
+            }
+        }
+    }
+
+    /// The bilinear net of the homogeneous rows `(0, 0, 10, 1), (0, 0, 7, w)` and
+    /// `(0, 1, 10, 1), (w, w, 7, w)` at `w = 0.7` (t2, 1222tO): one control point at `t = 0` as
+    /// numbers, its stored rows `2^-51` off one another and its normal there level. In the plane
+    /// `x + z = 10` it is `s (w t + 7 - 10 w) = 0`, the line along `y`.
+    #[test]
+    fn a_pole_whose_stored_rows_round_is_read_beside_it() {
+        let ends = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let w = 0.7;
+        let rows = [
+            [0.0, 0.0, 10.0],
+            [0.0, 1.0, 10.0],
+            [0.0, 0.0, 7.0],
+            [w, w, 7.0],
+        ];
+        let rows = Net::new(2, 2, rows.to_vec()).unwrap();
+        let weights = Net::new(2, 2, vec![1.0, 1.0, w, w]).unwrap();
+        let net = NurbsSurface::from_homogeneous(ends(), ends(), rows, weights).unwrap();
+        assert!(net.pole_normals(Boundary::VMin).is_err());
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let leg = Leg {
+            off: false,
+            surface: &Surface::Nurbs(Arc::new(net)),
+            from: Vec3::new(0.0, 0.0, 10.0),
+            uv: Point2::new(0.0, 1.0),
+        };
+        let (d, e) = (Vec3::new(half, 0.0, half), Vec3::new(0.0, 1.0, 0.0));
+        let (mut free, last) = (Budget::unlimited(), Point2::new(0.5, 0.02));
+        let slope = leg.leaving(d, e, last, 1e-6, &mut free, &Stop::new());
+        let slope = slope.unwrap().unwrap();
+        assert!((slope - e).length() < 1e-9, "{slope:?}");
+    }
+
+    /// The sharp sheet raised to `z = 10`, its pole one point exactly and with one of its points a
+    /// unit in the last place off, either way: the strip beside a rounded pole tells its planes
+    /// apart as the limits at an exact one do. Nearly flat, both read it level.
+    #[test]
+    fn a_sharp_pole_is_refused_beside_it_too() {
+        for ulps in [0.0, 1.0, -1.0] {
+            for (k, read) in [(36.0, false), (1e-9, true)] {
+                let sheet = sharp_as(k, |net| {
+                    for p in &mut *net {
+                        p[2] += 10.0;
+                    }
+                    net[11][2] += ulps * 8.0 * f64::EPSILON;
+                });
+                let Surface::Nurbs(net) = &sheet else {
+                    unreachable!()
+                };
+                assert_eq!(net.pole_normals(Boundary::VMin).is_ok(), ulps == 0.0);
+                let leg = Leg {
+                    off: false,
+                    surface: &sheet,
+                    from: Vec3::new(0.0, 0.0, 10.0),
+                    uv: Point2::new(0.75, 0.5),
+                };
+                let (d, e) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.5, 0.0));
+                let (mut free, last) = (Budget::unlimited(), Point2::new(0.75, 0.02));
+                let slope = leg.leaving(d, e, last, 1e-6, &mut free, &Stop::new());
+                let slope = slope.unwrap();
+                assert_eq!(slope.is_some(), read, "{k} {ulps}: {slope:?}");
+                if let Some(slope) = slope {
+                    assert!((slope - e).length() < 1e-6, "{k} {ulps}: {slope:?}");
+                }
+            }
+        }
+    }
+
+    /// Half a ball of 10 as an import may give it: one stored product of its pole's row a unit in the
+    /// last place off, either way, in each coordinate. The section is in the plane `x = 0`, so `y` and
+    /// `z` leave the row's points in it and `x` does not. All start along `y`, as the ball does.
+    #[test]
+    fn a_balls_pole_moved_by_a_rounding_is_read() {
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let ball = crate::Sphere::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap();
+        let over = Extent2d::from_bounds(0.0, 0.0, 0.5, 1.0).unwrap();
+        let net = Surface::Sphere(ball).to_nurbs(&over).unwrap();
+        let (free, stop) = (&mut Budget::unlimited(), Stop::new());
+        let pole = Vec3::new(0.0, 0.0, 10.0);
+        let foot = Vec3::new(0.0, 10.0 * fmath::sin(0.1), 10.0 * fmath::cos(0.1));
+        let (d, e) = (Vec3::new(1.0, 0.0, 0.0), foot - pole);
+        let (weighted, weights) = (net.weighted_points().unwrap(), net.weights().unwrap());
+        let (rows, cols) = (weighted.nrows(), weighted.ncols());
+        // the row at the pole's height, and one of its inner points
+        let top = |i: usize| (net.points().get(i, cols - 1).unwrap()[2] - 10.0).abs() < 1e-12;
+        assert!((0..rows).all(top));
+        for i in [0, 1, rows - 1] {
+            for axis in 0..3 {
+                for way in [1.0, -1.0] {
+                    let what = format!("row {i} axis {axis} way {way}");
+                    let mut stored = weighted.points().to_vec();
+                    let point = &mut stored[i * cols + cols - 1];
+                    let unit = point[2].next_up() - point[2];
+                    point[axis] += way * unit;
+                    let moved = NurbsSurface::from_homogeneous(
+                        net.knot_vector(scx_nurbs_surface::ParamAxis::U).clone(),
+                        net.knot_vector(scx_nurbs_surface::ParamAxis::V).clone(),
+                        Net::new(rows, cols, stored).unwrap(),
+                        weights.clone(),
+                    )
+                    .unwrap();
+                    assert!(moved.pole_normals(Boundary::VMax).is_err(), "{what}");
+                    let s = Surface::Nurbs(Arc::new(moved));
+                    let at = s.invert(Point3::ORIGIN + foot, None, None, free, &stop);
+                    let near = Point3::ORIGIN + pole + e * 0.02;
+                    let last = s.invert(near, None, None, free, &stop);
+                    let leg = Leg {
+                        off: false,
+                        surface: &s,
+                        from: pole,
+                        uv: at.unwrap().foot().at,
+                    };
+                    let last = last.unwrap().foot().at;
+                    let slope = leg.leaving(d, e, last, 1e-6, free, &stop).unwrap();
+                    let slope = slope.unwrap_or_else(|| panic!("{what}: no slope"));
+                    let want = Vec3::new(0.0, e.dot(e) / e.y, 0.0);
+                    assert!((slope - want).length() < 1e-7, "{what}: {slope:?} {want:?}");
+                }
+            }
         }
     }
 
@@ -760,22 +1015,25 @@ mod tests {
     #[test]
     fn a_poles_read_is_charged_by_its_spans_and_polls_the_stop() {
         let free = Stop::new();
-        let mut whole = Budget::unlimited();
-        assert!(fan(0.0, 320, &mut whole, &free).unwrap().is_some());
-        // 642 points: 41 units for each of the 320 spans and for the end
-        assert!(whole.used() >= 321 * 41, "{}", whole.used());
-        let mut short = Budget::new(whole.used() - 1);
-        let got = fan(0.0, 320, &mut short, &free);
-        assert!(matches!(got, Err(ChordError::Exhausted(_))), "{got:?}");
-        // out at the third span, not after the side
-        let mut few = Budget::new(100);
-        let got = fan(0.0, 320, &mut few, &free);
-        assert!(matches!(got, Err(ChordError::Exhausted(e)) if e.limit == 100));
-        assert!(few.used() < 200, "{}", few.used());
-        let set = Stop::new();
-        set.set();
-        let got = fan(0.0, 320, &mut Budget::unlimited(), &set);
-        assert_eq!(got, Err(ChordError::Stopped));
+        // a pole exactly, and one to rounding
+        for rise in [0.0, f64::EPSILON] {
+            let mut whole = Budget::unlimited();
+            assert!(fan(rise, 320, &mut whole, &free).unwrap().is_some());
+            // 642 points: 41 units for each of the 320 spans and for the end
+            assert!(whole.used() >= 321 * 41, "{}", whole.used());
+            let mut short = Budget::new(whole.used() - 1);
+            let got = fan(rise, 320, &mut short, &free);
+            assert!(matches!(got, Err(ChordError::Exhausted(_))), "{got:?}");
+            // out at the third charge, not after the side
+            let mut few = Budget::new(100);
+            let got = fan(rise, 320, &mut few, &free);
+            assert!(matches!(got, Err(ChordError::Exhausted(e)) if e.limit == 100));
+            assert!(few.used() < 200, "{}", few.used());
+            let set = Stop::new();
+            set.set();
+            let got = fan(rise, 320, &mut Budget::unlimited(), &set);
+            assert_eq!(got, Err(ChordError::Stopped));
+        }
     }
 
     /// A ball of 10 whose edge runs through the pole of its frame, on itself and on its nets over

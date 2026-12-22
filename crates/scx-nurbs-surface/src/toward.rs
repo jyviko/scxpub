@@ -17,7 +17,9 @@
 //!
 //! The same `E` gives the normals the pole is approached by: along the iso-line at `s`,
 //! `S_s x S_t` tends to the direction of `E' x E`, so the pole has one tangent plane where
-//! `E x E'` keeps one direction and is nowhere zero ([`NurbsSurface::pole_normals`]).
+//! `E x E'` keeps one direction and is nowhere zero ([`NurbsSurface::pole_normals`]). That needs
+//! `X = W P0` exactly, in the numbers the surface is stored by. A side that is a point to rounding
+//! alone has no such limit, and is read a little way in from it ([`NurbsSurface::beside_pole`]).
 //!
 //! | solidcore at the pin (`surface/surface/p7.rs`) | here |
 //! |---|---|
@@ -66,6 +68,39 @@ impl Span {
 
 fn fail(cause: CollapseCause) -> NurbsSurfaceError {
     NurbsSurfaceError::Collapse(cause)
+}
+
+/// The row of the net's spans that ends at a side.
+struct Strip {
+    along: ParamAxis,
+    /// Whether the side is at the lower end across.
+    at_min: bool,
+    /// The knots along the side, its ends among them.
+    cuts: Vec<f64>,
+    /// The span across that ends at the side.
+    range: [f64; 2],
+}
+
+impl Strip {
+    /// Each span along the side, its ends and its box over `[t0, t1]` across.
+    fn boxes(
+        &self,
+        [t0, t1]: [f64; 2],
+    ) -> impl Iterator<Item = (f64, f64, Result<Extent2d>)> + use<> {
+        let along = self.along;
+        let ends = self.cuts.clone().into_iter().skip(1);
+        self.cuts.clone().into_iter().zip(ends).map(move |(a, b)| {
+            let uv = match along {
+                ParamAxis::U => Extent2d::from_corners([a, t0].into(), [b, t1].into()),
+                ParamAxis::V => Extent2d::from_corners([t0, a].into(), [t1, b].into()),
+            };
+            let bad = CollapseCause::Range {
+                axis: along,
+                range: [a, b],
+            };
+            (a, b, uv.ok_or_else(|| fail(bad)))
+        })
+    }
 }
 
 /// `a . b` of two forms' triples.
@@ -175,12 +210,13 @@ impl NurbsSurface<3> {
     /// has no meaning; zero where the iso-lines stand still or turn back, as at a pole of higher
     /// order.
     ///
-    /// The side must be one control point ([`Self::one_control_point`]), not one point to rounding
-    /// alone ([`Self::boundary_collapsed`]). Where the side moves by any amount, its own partial
+    /// The side must be one point exactly, its stored rows `(w P, w)` proportional
+    /// ([`Self::one_point_exactly`]), not one point to rounding alone
+    /// ([`Self::boundary_collapsed`]). Where the side moves by any amount, its own partial
     /// along itself stands in `S_s x S_t` beside `t (E' x E)` and is all of it as `t` goes to zero:
     /// `(s t, t, 1 + 2^-52 s)` has `E x E' = (0, 0, -1)` throughout and level normals at `t = 0`.
-    /// The surface is here the one its points and weights give, whose side does not move; the
-    /// products `w P` it is stored by are off it by a rounding, counted in the bound.
+    /// Equal control points do not tell: `10 w` is seldom a number of the format, so the pole of a
+    /// ball of radius 10 moves by a rounding. Such a side is [`Self::beside_pole`]'s.
     ///
     /// # Errors
     ///
@@ -198,9 +234,10 @@ impl NurbsSurface<3> {
             Boundary::VMin => dom.y_min(),
             Boundary::VMax => dom.y_max(),
         };
-        let pole = self
-            .one_control_point(side.along(), at)
-            .ok_or_else(|| fail(CollapseCause::NotAPole { side }))?;
+        if !self.one_point_exactly(side.along(), at) {
+            return Err(fail(CollapseCause::NotAPole { side }));
+        }
+        let pole = self.first_point(side)?;
         let [ex, ey, ez] = self.leaving_error(side, pole);
         Ok(self.side_spans(side)?.map(move |span| {
             let [x, y, z] = span?.e;
@@ -216,8 +253,8 @@ impl NurbsSurface<3> {
     /// piece's coefficients are convex combinations of the net's, within `gamma(16 (p + q)) M`
     /// (as [`Self::certify_no_fold`] takes them); `E`'s are `n` times a difference of two of them,
     /// `n` the degree across, for the component and for the weight times `P0`. `P0` itself is a
-    /// combination over a weight, its error the same over the least weight. The rounding of the
-    /// net's own products `w P`, half a unit of each, is among them. `pole` is the side's point.
+    /// combination over a weight, its error the same over the least weight. `pole` is the side's
+    /// point.
     fn leaving_error(&self, side: Boundary, pole: [f64; 3]) -> [f64; 3] {
         let (p, q) = (self.degree(ParamAxis::U), self.degree(ParamAxis::V));
         let n = match side.along() {
@@ -263,9 +300,8 @@ impl NurbsSurface<3> {
         left.sub(&right).ok()
     }
 
-    /// The side's spans in turn, each with its leaving direction `E` as forms in the span's local
-    /// parameter (degree 0 across).
-    fn side_spans(&self, side: Boundary) -> Result<impl Iterator<Item = Result<Span>> + '_> {
+    /// The side's spans along it and the net's span across it that ends there.
+    fn strip(&self, side: Boundary) -> Strip {
         let along = side.along();
         let across = match along {
             ParamAxis::U => ParamAxis::V,
@@ -288,27 +324,30 @@ impl NurbsSurface<3> {
             k
         };
         let t_inner = inner(t_lo, t_hi, across);
-        let (t0, t1) = if at_min {
-            (t_lo, t_inner.first().copied().unwrap_or(t_hi))
+        let range = if at_min {
+            [t_lo, t_inner.first().copied().unwrap_or(t_hi)]
         } else {
-            (t_inner.last().copied().unwrap_or(t_lo), t_hi)
+            [t_inner.last().copied().unwrap_or(t_lo), t_hi]
         };
-        let pole = self.first_point(side)?;
         let mut cuts = vec![s_lo];
         cuts.extend(inner(s_lo, s_hi, along));
         cuts.push(s_hi);
-        let ends = cuts.clone().into_iter().skip(1);
-        Ok(cuts.into_iter().zip(ends).map(move |(a, b)| {
-            let uv = match along {
-                ParamAxis::U => Extent2d::from_corners([a, t0].into(), [b, t1].into()),
-                ParamAxis::V => Extent2d::from_corners([t0, a].into(), [t1, b].into()),
-            }
-            .ok_or_else(|| {
-                fail(CollapseCause::Range {
-                    axis: along,
-                    range: [a, b],
-                })
-            })?;
+        Strip {
+            along,
+            at_min,
+            cuts,
+            range,
+        }
+    }
+
+    /// The side's spans in turn, each with its leaving direction `E` as forms in the span's local
+    /// parameter (degree 0 across).
+    fn side_spans(&self, side: Boundary) -> Result<impl Iterator<Item = Result<Span>> + '_> {
+        let pole = self.first_point(side)?;
+        let strip = self.strip(side);
+        let (along, at_min) = (strip.along, strip.at_min);
+        Ok(strip.boxes(strip.range).map(move |(a, b, uv)| {
+            let uv = uv?;
             let form = self.bernstein_over(&uv)?;
             let e = Self::leaving(&form, along, at_min, pole)
                 .ok_or_else(|| fail(CollapseCause::NotAPole { side }))?;
@@ -363,5 +402,8 @@ impl NurbsSurface<3> {
     }
 }
 
+mod beside;
 #[cfg(test)]
 mod tests;
+
+pub use beside::BesidePole;
