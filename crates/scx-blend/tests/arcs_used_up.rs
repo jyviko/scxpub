@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId, Origin};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId, Origin, UseGeom};
 use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
@@ -587,13 +587,34 @@ fn meet_in_sharp_lines(got: &Blended, b: &Brep, at: f64, cos: f64) {
         let along = |d: &[i32; 3], p: Point3| {
             f64::from(d[0]) * p.x + f64::from(d[1]) * p.y + f64::from(d[2]) * p.z
         };
-        // a line fitted to the crossing is as near both tubes as its own record says, which is
-        // within the kernel's fit; a line with none (a circle) is on them
+        // a line fitted to the crossing is as near both tubes as its own record says; a line with
+        // none (a circle) is on them. The fit's samples stand within the kernel's fit, and the
+        // record counts the sag between them too, a quarter of it at most (row PF7070)
         let within = e.accuracy().map_or(0.0, |r| r.acc.length().mm()).max(1e-9);
         assert!(
-            within <= out.resolution().approx().mm(),
+            within <= 1.25 * out.resolution().approx().mm(),
             "{m:?} {n:?}: {within}"
         );
+        // the line and its images on both tubes, read between the fit's samples: within the
+        // kernel's fit of each other, and within what the record says
+        let images: Vec<_> = e
+            .uses()
+            .filter_map(|x| match x.geom() {
+                UseGeom::Pcurve { curve, .. } => Some((x.face().surface(), curve)),
+                UseGeom::Point(_) => None,
+            })
+            .collect();
+        for k in 0_u16..=1000 {
+            let t = interval.min() + interval.length() * f64::from(k) / 1000.0;
+            let p = curve.point(t);
+            let on: Vec<Point3> = images.iter().map(|(s, c)| s.point(c.point(t))).collect();
+            let [a, b] = on[..] else { panic!("{on:?}") };
+            let off = a.distance(p).max(b.distance(p)).max(a.distance(b));
+            assert!(
+                off <= within.min(out.resolution().approx().mm()),
+                "{m:?} {n:?}: {off} at {t}, recorded {within}"
+            );
+        }
         // the line's direction from one end to the other is along the cube edge that was
         let axis = [0, 1, 2].map(|i| 1 - (m[i] + n[i]).abs());
         let ends = [e.start().point(), e.end().point()].map(|p| along(&axis, p));

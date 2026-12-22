@@ -149080,7 +149080,7 @@ the end, station or side of the edge `covers` found (`insert`'s test of two roun
 **Open, there before this and not of these causes.**
 - 2 m from the origin in Sample, 1.435 to 1.45: the two bevels against each other are undecided (`Stalled` beside the vertex where the bisector's cut meets the bevel's own seam).
 - The all-NURBS twin is refused at every size asked from 1.2 to 1.5 in Sample and 1.41 to 1.5 in Prove (the mitre of two nets at the root's end is not traced).
-- PF7070: a refit's record is the largest of five samples a span, without the sag between them that the march's own record adds (PF3824): on this edge 4.78e-6 is stated and 5.09e-6 read, inside the zone. It is a reading of the samples, not a bound of the image.
+- A refit's record was the largest of five samples a span, without the sag between them that the march's own record adds (PF3824): on this edge 4.78e-6 stated and 5.09e-6 read, inside the zone. PF7070, below.
 
 **Cost** (instructions:u, release, best of 3; the chamfer with the wedge and the cut before it; main b617a2ae55 / torus-slit-1's 09ec878df3 on one host, the pin best of 1 on another; not measured again after the strip and touch arms changed):
 
@@ -149306,3 +149306,16 @@ Prove and Defer keep the certified net; Sample takes the pin's sampled fit on th
   of topology (29.869446, 30.312363), and the refusals between; Prove and Defer to 1e-9 mm³ of the derived
   volume, unmarked and the same body; Sample within 1.055e-5 mm³, an estimate for regressions (the fit's
   tolerance over the round's area) and not a bound.
+
+## PF7070 as built (12-22, torus-slit-2): a sampled refit records the sag between its samples and its ends
+
+- The pin's test admits a span by five inner samples (`test_span_accuracy`), and still does here. The number recorded was the largest of them. On the torus slit's edge at s 1.413 (PF6984) 4.78e-6 was stated and 5.09e-6 read between two samples.
+- `Taken::dev` is now read as the march's own record is (PF3824's `record`): for each span, each image's distance from the curve and the images' from each other at the two ends and the five samples, with the sag between them from second differences; and the samples' deviations with their sag. At most 1.25 times the bar where the ends stand within it (outside a strip, whose samples also take the strip's half-width).
+- An end past the bar can take an image past twice the bar, the zone in the Boolean. The refit is then refused, not recorded with a large number.
+- It is a reading, not a bound: second differences of seven readings, `Owed::TracedSpan` as before. An end's distance to the crossing is left out: beside a touch it is the gap over the normals' angle.
+- One record moved past half the zone in the suites: the line two rounds of 0.25 meet in (`arcs_used_up`), 4.808e-6 before and 5.060e-6 now. The line itself did not move: it and its images stand 4.449e-6 apart at most, read at 20001 points, so both records cover it and the new one says 14 % more than is there. The test had asked the record to be within the fit's bar, 5e-6. It now asks the images themselves to be, and to be within the record; and the record 1.25 times the bar, as ruled for the march (PF3824 (A): the pin's reading admits, the record says what is read, up to the zone).
+- It reaches every caller of `refit`: the Boolean, scx-local's replace, scx-offset's thicken. scx-bodyq's projection does not read it.
+
+Tests: `sampled_span::a_sampled_record_counts_the_sag_and_the_ends`; `sampled_span::a_refit_held_to_the_domain_keeps_its_image_in_the_zone` now also asks the image to stay within the stated number.
+
+sampled: no new site. retries: none. slow-downs: seven more readings of both images a span, once a refit; not seen in the torus slit's chamfer (instructions:u, all Sample, release, best of 3, PF6984 / PF7070): 1.2 26.00 / 25.92 G, 1.413 27.27 / 27.26 G, 1.42 25.74 / 25.72 G.
