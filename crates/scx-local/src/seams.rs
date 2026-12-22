@@ -24,16 +24,18 @@ use scx_brep::seam::{
     Hull, Region, SeamRoom, Turned, cut_frame, or_left, seam_frame, seam_room, seam_room_beside,
     seam_room_clear_of, turn_back, turn_seam, turn_seam_fitting,
 };
-use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
+use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{CurveSurfaceHit, Plane, Surface, intersect_curve};
+use scx_surface::{Cone, CurveSurfaceHit, Plane, Surface, intersect_curve};
 
 pub(crate) mod poles;
 mod rim;
@@ -330,7 +332,7 @@ fn coaxial(old: &Surface, new: &Surface, tol: f64) -> bool {
 /// Cylinder or cone `s` with its seam turned about its axis to run along `x` (the pin's
 /// `align_replacement`): the same point set. `None` for another surface, or an `x` along the
 /// axis.
-fn with_seam(s: &Surface, x: scx_num::vector3d::Vec3) -> Option<Surface> {
+fn with_seam(s: &Surface, x: Vec3) -> Option<Surface> {
     match s {
         Surface::Cylinder(c) => {
             let frame =
@@ -345,7 +347,7 @@ fn with_seam(s: &Surface, x: scx_num::vector3d::Vec3) -> Option<Surface> {
                 scx_num::frame::Frame::from_axes(c.frame().origin(), x, c.frame().z().as_vec())
                     .ok()?;
             Some(Surface::Cone(
-                scx_surface::Cone::new(frame, c.radius(), c.half_angle(), c.sense()).ok()?,
+                Cone::new(frame, c.radius(), c.half_angle(), c.sense()).ok()?,
             ))
         }
         _ => None,
@@ -364,9 +366,9 @@ fn with_seam(s: &Surface, x: scx_num::vector3d::Vec3) -> Option<Surface> {
 /// stretches, as of the loops: the result does not hang on where the seam lay. Each edge of
 /// `g` not on a replaced face and not its seam is cut where its curve meets the new surface
 /// ([`intersect_curve`]); a piece whose middle stands behind the new surface by more than the
-/// zone goes in the hull. An edge already behind the old surface all along ([`stays_behind`],
-/// [`was_behind`], a pocket's floor) is none that the move cuts away (row PF5711). Decided up front, from the
-/// input and the asked surfaces.
+/// zone goes in the hull. An edge shown to be behind the old surface all along, a plane
+/// ([`stays_behind`], a pocket's floor) or a cone ([`was_behind`]), is none that the move cuts
+/// away (row PF5711). Decided up front, from the input and the asked surfaces.
 ///
 /// # Errors
 ///
@@ -451,6 +453,8 @@ fn lens(
                 .collect();
             cuts.sort_by(f64::total_cmp);
             let mut from = interval.min();
+            // Whether the edge was read against the old surface and stays in the lens.
+            let mut kept = false;
             for to in cuts.into_iter().chain([interval.max()]) {
                 if to > from {
                     let mid = curve.point(0.5 * (from + to));
@@ -458,12 +462,14 @@ fn lens(
                         return Ok(None);
                     };
                     if cut {
-                        // perf: read only for an edge the new surface leaves behind it: one more
-                        // curve-surface intersection where the old surface is no plane.
-                        if !matches!(old.surface(), Surface::Plane(_))
-                            && was_behind(old.surface(), out, &corners, edge, zone, budget, cx)?
-                        {
-                            break;
+                        if !kept {
+                            // Read once an edge, and only where the new surface leaves some of
+                            // it behind.
+                            let old = old.surface();
+                            if was_behind(old, out, &corners, curve, *interval, res, budget, cx)? {
+                                break;
+                            }
+                            kept = true;
                         }
                         let Some(piece) = Extent1d::new(from, to) else {
                             return Ok(None);
@@ -500,45 +506,104 @@ fn behind(
         .map(|n| (p - s.point(uv)).dot(n.as_vec() * out) < -zone))
 }
 
-/// [`stays_behind`] for an old surface that is no plane: `edge` is shown to meet `old` nowhere
-/// but at its own ends ([`intersect_curve`] gives every meeting), and stands behind it between
-/// them. So a notch's floor and its mouth, inside a cone's old side, are not what the side's
-/// move cuts away. `corners` are the body's box's.
+/// [`stays_behind`] for an old surface that is a cone: whether `curve` over `interval` is
+/// shown to stand behind `old` (the side `-out` of its normal) all along. So a notch's floor and
+/// its mouth, inside a cone's old side, are not what the side's move cuts away. `corners` are
+/// the body's box's.
+///
+/// A cone's nappe parts all of space in two, and the radial excess over it ([`excess`]) is
+/// continuous with its zeros on the nappe alone. [`intersect_curve`] gives every zero of it on
+/// the curve, one for each run of it within the zone of `res` (the body's, as the caller's), so
+/// each piece between two of them has one sign past the runs, read at the piece's middle. Every
+/// piece must stand behind by more than the zone, but for one at an end of the edge that is
+/// within the zone of that end throughout (by its enclosing box, never by its middle).
+///
+/// `false`, and the edge stays in the lens, for any other surface: a net ends at its rim, a
+/// curve passes round it without a meeting, and one sign says nothing of the rest. `false` too
+/// where the meetings are refused, or a stretch lies on the cone.
+///
+/// perf: one more curve-surface intersection, for an edge whose middle was behind an old cone.
 ///
 /// # Errors
 ///
 /// As [`turn`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "stays_behind's arguments and the body's box"
+)]
 fn was_behind(
     old: &Surface,
     out: f64,
     corners: &[Point3; 8],
-    edge: Edge<'_>,
-    zone: f64,
+    curve: &Curve,
+    interval: Extent1d,
+    res: Resolution,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, LocalError> {
-    let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+    let Surface::Cone(cone) = old else {
         return Ok(false);
     };
+    let zone = res.zone().mm();
+    let behind = |from: f64, to: f64| {
+        let over = excess(cone, curve.point(0.5 * (from + to)));
+        over * cone.sense().sign() * out < -zone
+    };
+    let (start, end) = (interval.min(), interval.max());
+    if !behind(start, end) {
+        return Ok(false);
+    }
+    // The whole turn, and the nappe from its apex to past every point of the box.
     let m = corners[0].distance(corners[7]);
     let Some(over) = over_box(old, corners, m, budget, cx)? else {
         return Ok(false);
     };
-    let res = cx.doc.resolution();
-    let hits = intersect_curve(curve, interval, old, &over, res, budget, cx.stop);
+    let hits = intersect_curve(curve, &interval, old, &over, res, budget, cx.stop);
     let Some(hits) = unless_spent(hits)? else {
         return Ok(false);
     };
-    let ends = [edge.start().point(), edge.end().point()];
-    let at_an_end = |h: &CurveSurfaceHit| {
-        matches!(h, CurveSurfaceHit::Point { point, .. }
-            if ends.iter().any(|e| e.distance(*point) <= zone))
-    };
-    if !hits.iter().all(at_an_end) {
-        return Ok(false);
+    let mut cuts = vec![start];
+    for hit in &hits {
+        match hit {
+            CurveSurfaceHit::Point { t, .. } if *t > start && *t < end => cuts.push(*t),
+            CurveSurfaceHit::Point { .. } => {}
+            CurveSurfaceHit::Overlap { .. } => return Ok(false),
+        }
     }
-    let mid = curve.point(0.5 * (interval.min() + interval.max()));
-    Ok(behind(old, out, mid, zone, budget, cx.stop)? == Some(true))
+    cuts.push(end);
+    cuts.sort_by(f64::total_cmp);
+    let at_an_end = |from: f64, to: f64| {
+        (from == start && within(curve, from, to, curve.point(start), zone))
+            || (to == end && within(curve, from, to, curve.point(end), zone))
+    };
+    Ok(cuts
+        .iter()
+        .zip(cuts.iter().skip(1))
+        .filter(|(from, to)| to > from)
+        .all(|(&from, &to)| behind(from, to) || at_an_end(from, to)))
+}
+
+/// How far `p` lies outside `cone`'s nappe, square to its wall: the distance from the axis less
+/// the cone's radius at `p`'s height, by the cosine of the half-angle. Negative inside, and
+/// positive all over past the apex, where the radius is below zero.
+fn excess(cone: &Cone, p: Point3) -> f64 {
+    let z = cone.frame().z().as_vec() * cone.sense().sign();
+    let off = p - cone.frame().origin();
+    let h = off.dot(z);
+    let radius = cone.radius().mm() + cone.slope() * h;
+    ((off - z * h).length() - radius) * scx_num::fmath::cos(cone.half_angle())
+}
+
+/// Whether all of `curve` from `from` to `to` is shown to lie within `zone` of `p`, by the box
+/// that encloses it.
+fn within(curve: &Curve, from: f64, to: f64, p: Point3, zone: f64) -> bool {
+    let b = curve.enclose_over(from, to);
+    let far = Vec3::new(
+        (b.x - Ivl::from(p.x)).mag(),
+        (b.y - Ivl::from(p.y)).mag(),
+        (b.z - Ivl::from(p.z)).mag(),
+    );
+    far.length() <= zone
 }
 
 /// Whether `curve` over `interval` is shown to stand behind `plane` (the side `-out` of its
