@@ -500,7 +500,7 @@ point all_in
   expect free tol 2
 
 point all_in_nurbs
-  note NURBS twin of all_in: scx refuses blend_via_setback where it builds the analytic form; the pin builds 3484.691927 from either (PF6552).
+  note NURBS twin of all_in: scx caps the rounds' ends (PF6955) and refuses the corner's fill, blend_setback_fill, where it builds the analytic form; the pin builds 3484.691927 from either (PF6552).
   row PF6552
   mode sample
   param H 20.0
@@ -514,7 +514,7 @@ point all_in_nurbs
   param taper_wing_y 5.0
   pin {"area":1546.7541796917787,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3484.691926659726}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":31,"outcome":"blend_via_setback","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
   undecided pin
   twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
@@ -536,7 +536,7 @@ point mixed
   expect free tol 2
 
 point mixed_nurbs
-  note NURBS twin of mixed: scx refuses blend_via_setback where it builds the analytic form; the pin builds 3848.963239 from either (PF6552).
+  note NURBS twin of mixed: scx caps the rounds' ends (PF6955) and refuses the corner's fill, blend_setback_fill, where it builds the analytic form; the pin builds 3848.963239 from either (PF6552).
   row PF6552
   mode sample
   param H 20.0
@@ -550,7 +550,7 @@ point mixed_nurbs
   param taper_wing_y 5.0
   pin {"area":1681.1746000021722,"edges":72,"faces":33,"outcome":"valid","rank":4,"vertices":41,"volume":3848.9632048080193}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":31,"outcome":"blend_via_setback","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
   undecided pin
   twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines: both kernels build the analytic form and the pin builds the images alike, so a refusal is no answer
