@@ -186,7 +186,7 @@ fn march_past(
         run.blend.section(),
     )
     .map_err(|cause| TraceError::Blend { cause })?
-    .narrowing_to(run.blend.narrows());
+    .narrowing_as(&run.blend);
     Ok(Some(Run {
         blend,
         spans,

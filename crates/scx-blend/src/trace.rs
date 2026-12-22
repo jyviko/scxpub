@@ -5881,7 +5881,10 @@ fn run<R: Reach>(
     } else {
         [false; 2]
     };
-    let seed_blend = seed_blend.narrowing_to(narrows);
+    let seed_blend =
+        seed_blend
+            .narrowing_to(narrows)
+            .opening(tm, reading.into, reading.n, [ta, tb]);
     let tracer = Tracer {
         sides: Sides::default(),
         body,
@@ -8886,7 +8889,7 @@ fn march_run<R: Reach>(
         section,
     )
     .map_err(|cause| TraceError::Blend { cause })?
-    .narrowing_to(tracer.blend.narrows());
+    .narrowing_as(&tracer.blend);
     // beside the edge itself no foot has rolled off a face ([`held_past_end`])
     let feet_on = (reading.faces, [None; 2]);
     let read = [bwd.clear, fwd.clear];

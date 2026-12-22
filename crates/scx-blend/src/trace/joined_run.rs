@@ -220,7 +220,7 @@ fn march_joined(
     }
     let blend = Blend::new(supports, spine, first.blend.size(), first.blend.section())
         .map_err(|cause| TraceError::Blend { cause })?
-        .narrowing_to(first.blend.narrows());
+        .narrowing_as(&first.blend);
     // a support unrolled across its seam is no longer the face's surface ruled past its domain
     let mut ruled = first.ruled;
     let mut continued = first.continued;
@@ -314,7 +314,7 @@ fn march_joined(
         tracer.blend.section(),
     )
     .map_err(|cause| TraceError::Blend { cause })?
-    .narrowing_to(tracer.blend.narrows());
+    .narrowing_as(&tracer.blend);
     let mut lims = run.lims;
     if let Some(l) = lims.get_mut(end) {
         *l = if (past - limit) * dir > 0.0 {

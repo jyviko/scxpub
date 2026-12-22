@@ -31,9 +31,9 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::{Blend, Size, Support};
 use super::rail::{RailError, RailKnot};
 use super::station::{self, Miss};
+use super::{Blend, Size, Support};
 
 /// How many times a piece of the chord is cut in half before its bound stands: at most
 /// `2^CUTS` cells.
@@ -302,7 +302,11 @@ impl Blend {
         let across = n.cross(along).normalized()?.as_vec();
         // the way across on which face 1 stands on the chord's side of face 2
         let turn = f1.bend(along, across)? - f2.bend(along, across)?;
-        let (across, turn) = if turn < 0.0 { (-across, -turn) } else { (across, turn) };
+        let (across, turn) = if turn < 0.0 {
+            (-across, -turn)
+        } else {
+            (across, turn)
+        };
         let (h1, h2) = (f1.bend(across, across)?, f2.bend(across, across)?);
         let width = |[a, b]: [f64; 2], [ha, hb]: [f64; 2]| {
             let q = 0.5 * ha * a * a + ha * a * b + 0.5 * hb * b * b;
@@ -350,7 +354,11 @@ impl EndFace {
 
     /// The step in the face's parameters whose image is `w`, a vector of its tangent plane.
     fn toward(&self, w: Vec3) -> Option<Vec2> {
-        let (a, b, c) = (self.su.dot(self.su), self.su.dot(self.sv), self.sv.dot(self.sv));
+        let (a, b, c) = (
+            self.su.dot(self.su),
+            self.su.dot(self.sv),
+            self.sv.dot(self.sv),
+        );
         let (x, y) = (w.dot(self.su), w.dot(self.sv));
         let det = a * c - b * b;
         let step = Vec2::new((x * c - y * b) / det, (y * a - x * b) / det);

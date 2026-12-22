@@ -975,7 +975,7 @@ pub(crate) fn run(
     };
     let out = Blend::new(pair, spine.clone(), blend.size(), blend.section())
         .map_err(|cause| TraceError::Blend { cause })?
-        .narrowing_to(blend.narrows());
+        .narrowing_as(blend);
     // a run with no analytic round is closed form only on a mitre seam's exact rails, or a
     // conic section turning about its circle spine's axis (row `SD32`): its face is the net
     // over them (row `PF1862`), the revolution net for the conic

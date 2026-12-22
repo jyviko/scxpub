@@ -990,7 +990,7 @@ fn march_piece(
     };
     let blend = Blend::new(pair, spine, size, own.section())
         .map_err(|cause| TraceError::Blend { cause })?
-        .narrowing_to(own.narrows());
+        .narrowing_as(own);
     let tracer = Tracer {
         sides: super::Sides::default(),
         body,
@@ -1220,7 +1220,7 @@ fn march_piece(
         own.section(),
     )
     .map_err(|cause| TraceError::Blend { cause })?
-    .narrowing_to(own.narrows());
+    .narrowing_as(own);
     // the leg before the seam is on the face the run's rail left ([`RolledOff`])
     let left = *pick(&run.faces(), swap);
     let rolled = [0, 1].map(|k| (k == swap).then_some(left));

@@ -50,7 +50,7 @@ use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 
 use crate::{StandIn, Surface};
@@ -516,11 +516,30 @@ pub struct Blend {
     /// At which ends of its link, the lower then the upper along the spine, the faces turn
     /// tangent ([`Blend::narrowing_to`]).
     narrows: [bool; 2],
+    /// Which way each section leaves the edge into its face ([`Blend::opening`]).
+    opens: Opens,
     /// Where a support was cut to one piece at a knot line ([`Blend::piece`]), the supports
     /// before the first cut and each line cut since: a cut end is no end of the surface, so a
     /// march whose step turns back across one goes on on the whole supports
     /// ([`Blend::turned_back`], row PF2589).
     uncut: Option<Arc<Uncut>>,
+}
+
+/// Per support, whether the section runs into the face along the face's natural normal crossed
+/// with the spine's heading (`true`) or against it, and the spine parameters it was read for
+/// ([`Blend::opening`]); a side is `None` where it is not known. What the trace hands its
+/// stations, not part of the definition: a blend read back has none, and equals the one it was
+/// stored from.
+#[derive(Debug, Clone, Copy, Default)]
+struct Opens {
+    into: [Option<bool>; 2],
+    over: [f64; 2],
+}
+
+impl PartialEq for Opens {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The whole supports of a blend cut to pieces at knot lines ([`Blend::piece`]), and each
@@ -622,6 +641,7 @@ impl Blend {
             size,
             section,
             narrows: [false; 2],
+            opens: Opens::default(),
             uncut: None,
         })
     }
@@ -667,6 +687,58 @@ impl Blend {
     #[must_use]
     pub const fn narrows(&self) -> [bool; 2] {
         self.narrows
+    }
+
+    /// This blend with the way its sections leave the edge known (row `PF1992`): over the spine
+    /// parameters `over`, the edge's own, `into` are the directions from the edge into its two
+    /// faces at the spine's parameter `t`, and `normals` the faces' natural normals there, both
+    /// in the supports' order. A chamfer held from the edge has a second root behind both faces,
+    /// each foot at its distance on the face's surface run on past the edge; its chord may be
+    /// clear of both surfaces there, on the side the body's edge does not open to, so no
+    /// clearance tells the two apart. A station whose section leaves the edge away from its face
+    /// is refused, whatever the start it was found from. Each face lies on one side of its edge
+    /// all along, so one reading holds over the edge.
+    #[must_use]
+    pub fn opening(mut self, t: f64, into: [Vec3; 2], normals: [Vec3; 2], over: [f64; 2]) -> Self {
+        let d = station::heading_at(&self, t);
+        let side = |n: Vec3, i: Vec3| {
+            let along = n.cross(d).dot(i);
+            (along != 0.0 && along.is_finite()).then_some(along > 0.0)
+        };
+        let ([n0, n1], [i0, i1]) = (normals, into);
+        self.opens = Opens {
+            into: [side(n0, i0), side(n1, i1)],
+            over: [over[0].min(over[1]), over[0].max(over[1])],
+        };
+        self
+    }
+
+    /// This blend narrowing at the ends `other` does ([`Blend::narrowing_to`]) and opening as it
+    /// does ([`Blend::opening`]), `other` the blend of the same edge it was made from. A support
+    /// now on another face, with no lead over the edge's own, has its way unknown: that face's
+    /// normal may be turned the other way.
+    #[must_use]
+    pub fn narrowing_as(mut self, other: &Self) -> Self {
+        self.narrows = other.narrows;
+        self.opens = other.opens;
+        let pairs = self.supports.iter().zip(&other.supports);
+        for (way, (s, o)) in self.opens.into.iter_mut().zip(pairs) {
+            if s.leads().is_empty() && !core::ptr::eq(s.surface(), o.surface()) {
+                *way = None;
+            }
+        }
+        self
+    }
+
+    /// The way each section runs into its face at the spine's parameter `t`
+    /// ([`Blend::opening`]).
+    fn opens_at(&self, t: f64) -> [Option<bool>; 2] {
+        let [lo, hi] = self.opens.over;
+        if lo <= t && t <= hi {
+            self.opens.into
+        } else {
+            [None; 2]
+        }
     }
 
     /// The lengths of a chamfer held from the edge along its two faces' sections at the station

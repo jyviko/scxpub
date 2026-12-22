@@ -1315,6 +1315,127 @@ fn a_leaning_joint_s_chamfer_tapers_to_its_touch_from_a_seed_past_it() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// Row PF1992: a held chamfer's mirror root, behind both faces, is refused whatever the start. The
+/// leaning joint's fixture (two unit cylinders at 30 degrees, `u` along the edge from the end
+/// where they turn tangent, asked 0.1): the chamfer stands on `A` from the edge toward its crest
+/// (`phi` falling) and on `B` as mirrored; the mirror root stands on the two surfaces run on
+/// past the edge (`phi` rising), at the same lengths, its chord clear of both. Started at it,
+/// each arm finds it (checked: with the edge's opening not known it is the answer) and refuses
+/// it once the opening is known; started at the chamfer's own feet the chamfer is found, narrowed
+/// before the touch at `u` 0.0966 and whole past it.
+#[test]
+fn a_held_chamfer_s_mirror_root_behind_both_faces_is_refused() {
+    use core::f64::consts::PI;
+    use scx_num::fmath::{atan2, cos};
+    use scx_num::frame::Sense;
+
+    use super::super::StationError;
+    use crate::Cylinder;
+    use scx_curve::Ellipse;
+
+    let k = 1.0 / tan(PI / 12.0);
+    let s2 = 1.0 + k * k;
+    let x_axis = Vec3::new(1.0, 0.0, 0.0);
+    let y_axis = Vec3::new(0.0, 1.0, 0.0);
+    let z_b = Vec3::new((k * k - 1.0) / s2, 0.0, 2.0 * k / s2);
+    let major = Vec3::new(k, 0.0, 1.0) * (1.0 / s2.sqrt());
+    let ellipse = Ellipse::new(
+        Frame::new(Point3::ORIGIN, major.cross(y_axis), major).unwrap(),
+        Length::from_mm(s2.sqrt()),
+        Length::from_mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let uv_on = |z: Vec3, p: Vec3| {
+        let y = z.cross(y_axis);
+        Point2::new(
+            atan2(p.dot(y), p.dot(y_axis)).rem_euclid(2.0 * PI),
+            p.dot(z),
+        )
+    };
+    let normal = Vec3::new(1.0, 0.0, -k) * (1.0 / s2.sqrt());
+    let mirror = |p: Vec3| p - normal * (2.0 * p.dot(normal));
+    let cylinder = |z: Vec3| {
+        let frame = Frame::new(Point3::ORIGIN, z, y_axis).unwrap();
+        Surface::Cylinder(Cylinder::new(frame, Length::from_mm(1.0), Sense::Forward).unwrap())
+    };
+    let ask = 0.1;
+    for side in [Side::Front, Side::Back] {
+        let blend = Blend::new(
+            [x_axis, z_b].map(|z| Support::new(Arc::new(cylinder(z)), side, rail())),
+            Curve::Ellipse(ellipse),
+            Size::Chords([Length::from_mm(ask); 2]),
+            Section::Chord,
+        )
+        .unwrap();
+        // the edge's middle, `u = pi / 2` at `(k, 0, 1)`, where it runs along y: into `A` is
+        // along its axis, into `B` the mirror image of that
+        let out = Vec3::new(0.0, 0.0, 1.0);
+        let read = |b: &Blend| {
+            b.clone().opening(
+                2.0 * PI,
+                [x_axis, mirror(x_axis)],
+                [out, mirror(out)],
+                [1.5 * PI, 2.5 * PI],
+            )
+        };
+        for (u, narrows) in [
+            (0.0019, true),
+            (0.03, true),
+            (0.06, true),
+            (0.12, true),
+            (0.12, false),
+        ] {
+            let t = 1.5 * PI + u;
+            // `A`'s point at angle `phi` in the plane square to the edge at `u`
+            let at = |phi: f64| {
+                let x = k * sin(u) + sin(u - phi) / (k * cos(u));
+                Vec3::new(x, -cos(phi), sin(phi))
+            };
+            // where the section from the edge has the length asked, `way` round
+            let far = |way: f64| {
+                let (mut lo, mut hi) = (0.0, 0.3);
+                for _ in 0..80 {
+                    let mid = 0.5 * (lo + hi);
+                    let n = 4000;
+                    let len: f64 = (0..n)
+                        .map(|i| {
+                            let p = |i: i32| at(u + way * mid * f64::from(i) / f64::from(n));
+                            (p(i + 1) - p(i)).length()
+                        })
+                        .sum();
+                    if len < ask { lo = mid } else { hi = mid }
+                }
+                at(u + way * lo)
+            };
+            let b = blend.clone().narrowing_to([narrows, false]);
+            let known = read(&b);
+            let feet = |p: Vec3| [uv_on(x_axis, p), uv_on(z_b, mirror(p))];
+            let behind = far(1.0);
+            let found = b.feet_from(t, feet(behind)).unwrap().feet[0];
+            assert!(
+                (found - Point3::ORIGIN - behind).length() < 1e-6,
+                "{side:?} {u}: {found:?}, the mirror root {behind:?}"
+            );
+            for arm in [
+                known.feet_from(t, feet(behind)).map(|n| n.feet),
+                known.station_from(t, feet(behind)).map(|s| s.feet()),
+            ] {
+                assert!(
+                    matches!(arm, Err(StationError::Undecided { .. })),
+                    "{side:?} {u}: {arm:?}"
+                );
+            }
+            let own = known.feet_from(t, feet(far(-1.0))).unwrap().feet[0];
+            let phi = atan2(own.z, -own.y);
+            assert!(
+                phi < u && phi > -1e-9,
+                "{side:?} {u}: the chamfer's angle {phi}"
+            );
+        }
+    }
+}
+
 /// Row PF5703 (t2 1218zzEJ): the wedge's side of a face is read along its section's traversal,
 /// not its chord from the spine. The quarter-turn case with the spine 4 from the seam: `c =
 /// (1, -4)`, the lead plane `x = 1` up to the seam `(1, 0)`, then the unit cylinder round to

@@ -255,7 +255,7 @@ pub(super) fn on_neighbour(
         let Ok(blend) = Blend::new(pair, tracer.blend.spine().clone(), size, start.section) else {
             continue;
         };
-        let blend = blend.narrowing_to(tracer.blend.narrows());
+        let blend = blend.narrowing_as(&tracer.blend);
         let t = Tracer {
             sides: super::Sides::default(),
             body,

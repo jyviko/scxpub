@@ -856,6 +856,38 @@ fn outgoing((surface, end, seed): (&Surface, Vec3, Point2), c: Vec3, d: Vec3) ->
     })
 }
 
+/// Whether a section of the station at `t`, its feet at `uv`, leaves the edge away from its face
+/// ([`Blend::opening`]): the mirror root of a held chamfer, behind both faces. [`wedge_read`]
+/// does not tell it: it reads the clearance in the wedge the feet themselves lie in, which at
+/// the mirror root is the one the body does not open to, and between two faces bending away from
+/// each other the chord is clear there (row `PF1992`, two unit cylinders at 30 degrees near
+/// their joint's end: -0.018 at the chamfer, +0.019 at its mirror root). A section that starts on
+/// a support with leads itself, not on a face it rolled off, is not read: the support is then
+/// the face rolled onto, whose normal may be turned.
+fn leaves_behind(blend: &Blend, t: f64, c: Vec3, d: Vec3, uv: [Point2; 2]) -> bool {
+    let Some(d) = unit(d) else {
+        return false;
+    };
+    let each = blend.opens_at(t).into_iter().zip(blend.supports()).zip(uv);
+    each.into_iter().any(|((into, s), uv)| {
+        let Some(into) = into else {
+            return false;
+        };
+        let Some(leg) = first_leg_of(s, t, c, d, uv) else {
+            return false;
+        };
+        if !s.leads().is_empty() && core::ptr::eq(leg.0, s.surface()) {
+            return false;
+        }
+        outgoing(leg, c, d).is_some_and(|q| (q.normal.cross(d).dot(q.tangent) > 0.0) != into)
+    })
+}
+
+/// The spine's heading at `t`, as the stations read it.
+pub(super) fn heading_at(blend: &Blend, t: f64) -> Vec3 {
+    heading(blend, t).1
+}
+
 /// Whether the station at `t` is a known tangent run-out ([`wedge_accepts`]' zero-width end):
 /// the sections leave the spine's point in line (the turn of their unsensed tangents within
 /// its bound, [`turn`]) and a turn is resolved at a station near it along the spine on some
@@ -1048,6 +1080,9 @@ fn wedge_accepts(
     let Size::Chords([d1, d2]) = blend.size() else {
         return false;
     };
+    if leaves_behind(blend, t, c, d, uv) {
+        return false;
+    }
     let (d1, d2) = (d1.mm(), d2.mm());
     let tol = (1024.0 * f64::EPSILON * (c.length() + d1 + d2)).min(crate::health::NET_TOL);
     if blend.narrows() == [false; 2] {
