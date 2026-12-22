@@ -855,6 +855,38 @@ fn a_cut_where_the_walls_turn_through_each_other_folds_each_part() {
     }
 }
 
+#[test]
+fn a_cone_cut_short_of_a_rods_ruling_still_meets_the_rod() {
+    // PF6944: the cone is cut 1e-3 beside the ruling a rod turned by 1e-3 lies on, and keeps the
+    // side the walls' other crossing runs on, 1.47e-3 off the ruling at radius 2.5. The two
+    // share no edge.
+    let doc = Document::default();
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    for (from, len) in ROD_PLACES {
+        for w in [1e-3, -1e-3] {
+            let x0 = if w > 0.0 { 1e-3 - 20.0 } else { -1e-3 };
+            let bx = cuboid([x0, -10.0, -10.0], [x0 + 20.0, 20.0, 20.0], doc);
+            let part = super::whole::op(&cone, &bx, SUBTRACT, doc).unwrap().body;
+            let rod = rod_turned_on_a_cone_ruling(from, len, w, doc);
+            let whole = volume(&part) + volume(&rod);
+            for (a, b) in [(&part, &rod), (&rod, &part)] {
+                match super::whole::op(a, b, UNION, doc) {
+                    Ok(done) => {
+                        let found = full_check(&done.body, doc);
+                        println!(
+                            "TRIM {from} {w:e} v {:e} fours {} {found:?}",
+                            volume(&done.body) - whole,
+                            done.body.edges().filter(|e| e.fins().len() == 4).count()
+                        );
+                    }
+                    Err(e) => println!("TRIM {from} {w:e} {e:?}"),
+                }
+            }
+        }
+    }
+    panic!("printed");
+}
+
 /// The mode the folds of `WallsOrder` are made under.
 const SAMPLE: scx_num::cert::Proofs = scx_num::cert::Proofs::Sample;
 

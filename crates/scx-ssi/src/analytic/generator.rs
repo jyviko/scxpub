@@ -99,6 +99,14 @@
 //!   piece beside the far one: the pair is traced;
 //! - further still, with no piece near, or not apart: traced as before.
 //!
+//! **A face that leaves the generator out (PF6944).** A side of either face may run between the
+//! generator and a near piece. The crescent is as thin, but the walls still meet, along that
+//! piece: with no generator in either extent the touch is the piece's own cubic, `Tangent`, and
+//! never an empty answer. What the faces keep of the crescent is thin only if the whole of it
+//! is: its pieces are read with both walls whole round, and must run beside the generator over
+//! all the heights the extents share ([`Generator::thin`]). A piece that is near only as far
+//! as a side cuts it off is traced.
+//!
 //! A rest past the tolerance alone, through the apex, or with a crossing not isolated, is
 //! [`Closed::General`]: the general path traces it as before. The pin traces the
 //! whole pair (its quadric intersector has no closed form for it); its generator was a cubic
@@ -145,33 +153,37 @@ pub(super) fn shared(
     let Some(spans) = g.rest_spans(clip) else {
         return Closed::General;
     };
-    let mut apart = Vec::new();
-    let contact = match g.reach(&spans, &clip.runs(g.apex, g.d)) {
+    let mut own = Vec::new();
+    let contact = match g.reading(&spans, clip) {
         Reach::Missed => g.contact,
         // The rest inside both extents lies within the tolerance of the generator, or parts the
         // walls by no more than it (PF3410, the band reading): the lens between them is
         // one place with it (Brett's 12-10 sub-resolution ruling, clause (a)), so the surfaces
         // touch along the generator and part on both sides of it.
         Reach::Near(_) => Tangent,
-        // Further off, but within the turn bound of a turned cylinder whose rest misses both
-        // extents (PF3431): that cylinder lies on one side of the cone, and this one within the
-        // slack of it, so the crescent between them parts the walls by no more than the slack.
-        Reach::Parted { .. } | Reach::Off if g.one_sided(clip) => Tangent,
+        // The same touch where the ruling is outside the extents: it runs along the rest's own
+        // pieces there, the places the walls meet (PF6944).
+        Reach::Beside(beside) => {
+            own.extend(beside.into_iter().map(|span| (span, Tangent)));
+            Tangent
+        }
         // Near pieces, one place with the generator as above, and far ones apart from them,
         // each a crossing of its own (PF3990).
         Reach::Parted { far, .. } => {
-            for span in far {
-                let Some(piece) = far::piece(&g, [cone, cyl], span, clip, tol) else {
-                    return Closed::General;
-                };
-                apart.push(piece);
-            }
+            own.extend(far.into_iter().map(|span| (span, Transversal)));
             Tangent
         }
         // Further off, and the crescent between them parting the walls by more than the
         // tolerance somewhere (module docs): a crossing the exact route resolves; traced.
         Reach::Off => return Closed::General,
     };
+    let mut apart = Vec::new();
+    for (span, contact) in own {
+        let Some(piece) = far::piece(&g, [cone, cyl], (span, contact), clip, tol) else {
+            return Closed::General;
+        };
+        apart.push(piece);
+    }
     let mut found = Found::default();
     if found.line(g.apex, g.d, contact).is_none() {
         return Closed::General;
@@ -179,16 +191,23 @@ pub(super) fn shared(
     // The line is the touch, within the slack of both walls: an edge made of it records no
     // more (the build reads the walls leaving it alike across the crescent's widest chord,
     // [`crescent_line`], PF3410).
-    let mut answer = section::clipped(clip, found, tol);
-    if let Closed::Solved(Intersection::Pieces { curves, points }) = &mut answer {
-        for piece in apart {
-            match piece {
-                far::Piece::Curve(c) => curves.push(*c),
-                far::Piece::Point(p) => points.push(p),
-            }
+    let answer = section::clipped(clip, found, tol);
+    if apart.is_empty() {
+        return answer;
+    }
+    let (mut curves, mut points) = match answer {
+        Closed::Solved(Intersection::Pieces { curves, points }) => (curves, points),
+        // No run of the generator inside both extents.
+        Closed::Solved(Intersection::Empty) => (Vec::new(), Vec::new()),
+        other => return other,
+    };
+    for piece in apart {
+        match piece {
+            far::Piece::Curve(c) => curves.push(*c),
+            far::Piece::Point(p) => points.push(p),
         }
     }
-    answer
+    Closed::Solved(Intersection::pieces(curves, points))
 }
 
 /// The shared generator `(apex, d)` where [`shared`] reads the pair as one touch along it
@@ -198,7 +217,8 @@ pub(super) fn shared(
 /// zero. A piece of the rest apart from the crescent (PF3990) is no part of that: an edge
 /// that crosses it meets the other wall there, not at the generator. The pair's edge-level reading, as `band::holds` is a band's: an edge of either wall
 /// meets the other wall over the crescent at no determined place but the generator. `None`
-/// for every other pair.
+/// for every other pair, one whose extents hold no run of the generator among them: its touch
+/// is along the rest's own pieces (PF6944).
 pub(super) fn crescent_line(
     [ra, rb]: [&Revolution; 2],
     clip: &Clip<'_>,
@@ -211,10 +231,9 @@ pub(super) fn crescent_line(
     };
     let g = class(cone, cyl, tol)?;
     let spans = g.rest_spans(clip)?;
-    let wide = match g.reach(&spans, &clip.runs(g.apex, g.d)) {
-        Reach::Parted { .. } | Reach::Off if g.one_sided(clip) => g.widest(&spans),
+    let wide = match g.reading(&spans, clip) {
         Reach::Near(wide) | Reach::Parted { wide, .. } => wide,
-        Reach::Missed | Reach::Off => return None,
+        Reach::Missed | Reach::Beside(_) | Reach::Off => return None,
     };
     let (off, turn) = rounding(cone, cyl)?;
     Some(SharedGenerator {
@@ -267,8 +286,12 @@ enum Reach {
     /// Only within the tolerance (less the class's moves and the rounding) of the generator,
     /// or with the crescent between them parting the walls by no more than that
     /// (PF3410, module docs): with how far the rest stands from the generator at most where
-    /// that is past the slack (the crescent's widest chord), else zero.
+    /// that is past the slack (the crescent's widest chord), else zero. The generator runs
+    /// beside every piece, and its crescent is so thin all along it (PF6944).
     Near(f64),
+    /// As [`Self::Near`], with no run of the generator inside both extents: the pieces the
+    /// walls meet along there (PF6944, module docs).
+    Beside(Vec<Span>),
     /// In pieces near the generator (`wide` as [`Self::Near`]'s) and pieces `far` off it, every
     /// far one apart from every near one (PF3990, module docs).
     Parted { wide: f64, far: Vec<Span> },
@@ -413,6 +436,25 @@ impl Generator {
             .is_some_and(|spans| spans.is_empty())
     }
 
+    /// How the pair is read ([`Self::reach`]). Where the pieces do not decide it, a cylinder
+    /// within the turn bound of one whose rest misses both extents (PF3431) lies within the
+    /// slack of one side of the cone, so the crescent parts the walls by no more than the
+    /// slack: the touch all the same, along the generator, or along the rest's pieces where
+    /// the extents hold no run of it (PF6944).
+    fn reading(&self, spans: &[Span], clip: &Clip<'_>) -> Reach {
+        let runs = clip.runs(self.apex, self.d);
+        match self.reach(spans, &runs, clip) {
+            Reach::Parted { .. } | Reach::Off if self.one_sided(clip) => {
+                if runs.is_empty() {
+                    Reach::Beside(spans.to_vec())
+                } else {
+                    Reach::Near(self.widest(spans))
+                }
+            }
+            read => read,
+        }
+    }
+
     /// The most the rest stands off the generator over `spans` ([`Self::rest_spans`]): the
     /// moved cylinder's chord, at most `2 r` (as [`Self::reach`], the apex not excluded).
     fn widest(&self, spans: &[Span]) -> f64 {
@@ -448,7 +490,81 @@ impl Generator {
     /// the extents' reading, each within the tolerance) and the chords' own rounding; and only
     /// where the near spans run beside the generator all along it ([`Self::covered`]): the
     /// contact along it is one, decided once.
-    fn reach(&self, spans: &[Span], runs: &[[f64; 2]]) -> Reach {
+    ///
+    /// With no far span the same holds of the ruling, or, where a side of a face cuts the near
+    /// spans short of it or leaves the ruling out, the whole crescent is read at every angle
+    /// ([`Self::thin`]). One not so proved is [`Reach::Off`] (PF6944): a piece near the
+    /// generator does not show that the faces miss each other, nor how far they overlap
+    /// where it is cut off.
+    fn reach(&self, spans: &[Span], runs: &[[f64; 2]], clip: &Clip<'_>) -> Reach {
+        let sorted = self.sort(spans);
+        let Some(Sorted {
+            wide,
+            near,
+            beside,
+            nearest,
+            far,
+        }) = sorted
+        else {
+            return Reach::Off;
+        };
+        match near {
+            None if far.is_empty() => Reach::Missed,
+            Some(most) if far.is_empty() => {
+                if runs.is_empty() {
+                    if self.thin(&beside, clip) {
+                        return Reach::Beside(beside);
+                    }
+                } else if self.covered(&beside, most, runs)
+                    || (self.held(&beside, most, runs) && self.thin(&beside, clip))
+                {
+                    return Reach::Near(wide);
+                }
+                Reach::Off
+            }
+            Some(most)
+                if nearest - most > 2.0 * self.tol + 4.0 * self.chord[0] * gamma(16)
+                    && self.covered(&beside, most, runs) =>
+            {
+                Reach::Parted { wide, far }
+            }
+            _ => Reach::Off,
+        }
+    }
+
+    /// Whether the crescent the near spans `beside` lie along parts the walls by no more than
+    /// the slack at every place of it at the extents' common heights, so also wherever the
+    /// extents hold a part of it (PF6944). Read with both walls whole round: the rest's near
+    /// pieces there run beside the generator from one end of those heights to the other
+    /// ([`Self::covered`]), and each of `beside` is a part of one of them. A wall's sign
+    /// against the other changes only at the generator and the rest, so what a side of a face
+    /// leaves of the overlap beside such a piece is a part of that crescent.
+    // perf: the rest's spans once more, only where a side of a face cuts the crescent (PF6944).
+    fn thin(&self, beside: &[Span], clip: &Clip<'_>) -> bool {
+        let round = clip.round();
+        let Some(Sorted {
+            near: Some(most),
+            beside: whole,
+            ..
+        }) = self.rest_spans(&round).and_then(|s| self.sort(&s))
+        else {
+            return false;
+        };
+        let cross = |[a, b]: [f64; 2], [c, d]: [f64; 2]| a * d - b * c;
+        let part = |&[p, q]: &Span| {
+            // A middle of the piece: its ends are the whole piece's too where no side cuts it.
+            let m = [p, q].map(|[c, s]| [c, s].map(|x| x / fmath::hypot(c, s)));
+            let m = [m[0][0] + m[1][0], m[0][1] + m[1][1]];
+            whole
+                .iter()
+                .any(|&[a, b]| cross(a, m) > 0.0 && cross(m, b) > 0.0)
+        };
+        beside.iter().all(part) && self.covered(&whole, most, &round.runs(self.apex, self.d))
+    }
+
+    /// The spans sorted into near and far ones ([`Self::reach`]); `None` where one passes the
+    /// apex.
+    fn sort(&self, spans: &[Span]) -> Option<Sorted> {
         let [r, mu0, mu1] = self.chord;
         let off = |[c, s]: [f64; 2]| (mu0 * c + mu1 * s) / fmath::hypot(c, s);
         let cross = |[a, b]: [f64; 2], [c, d]: [f64; 2]| a * d - b * c;
@@ -459,7 +575,7 @@ impl Generator {
         for &[p, q] in spans {
             let (fp, fq) = (off(p), off(q));
             if fp * fq <= 0.0 {
-                return Reach::Off;
+                return None;
             }
             let psi = if fp > 0.0 { [mu0, mu1] } else { [-mu0, -mu1] };
             let most = if cross(p, psi) >= 0.0 && cross(psi, q) >= 0.0 {
@@ -468,7 +584,7 @@ impl Generator {
                 2.0 * r * fp.abs().max(fq.abs())
             };
             if most.is_nan() {
-                return Reach::Off;
+                return None;
             }
             if most > self.slack {
                 if !crescent(most, r, self.cone, self.tol).is_some_and(|thick| thick <= self.slack)
@@ -482,17 +598,13 @@ impl Generator {
             near = Some(near.unwrap_or(0.0).max(most));
             beside.push([p, q]);
         }
-        match near {
-            None if far.is_empty() => Reach::Missed,
-            Some(_) if far.is_empty() => Reach::Near(wide),
-            Some(most)
-                if nearest - most > 2.0 * self.tol + 4.0 * r * gamma(16)
-                    && self.covered(&beside, most, runs) =>
-            {
-                Reach::Parted { wide, far }
-            }
-            _ => Reach::Off,
-        }
+        Some(Sorted {
+            wide,
+            near,
+            beside,
+            nearest,
+            far,
+        })
     }
 
     /// Whether the near spans `beside`, at most `wide` off the generator, and its `runs` inside
@@ -504,27 +616,8 @@ impl Generator {
     /// comes within it of a run no longer than that (two faces that meet at one place of the
     /// generator: a point).
     fn covered(&self, beside: &[Span], wide: f64, runs: &[[f64; 2]]) -> bool {
-        let [r, mu0, mu1] = self.chord;
-        let [cos, _] = self.cone;
-        let square = cos * cos;
-        let sine = (1.0 - square).max(0.0).sqrt();
-        // The rest's run along the generator, `(P - apex) . d`.
-        let run = |[c, s]: [f64; 2]| {
-            let along = mu0 + if mu1 == 0.0 { 0.0 } else { mu1 * s / c };
-            r * along * (square - (1.0 - square) * c * c / (c * c + s * s)) / (cos * sine)
-        };
-        let mut spans: Vec<[f64; 2]> = beside
-            .iter()
-            .map(|s| s.map(run))
-            .map(|[a, b]| [a.min(b), a.max(b)])
-            .collect();
-        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        let slip = 2.0 * (wide * (sine / cos).max(1.0) + self.tol);
-        let held = |&[a, b]: &[f64; 2]| {
-            runs.iter()
-                .any(|&[lo, hi]| a >= lo - slip && b <= hi + slip)
-        };
-        spans.iter().all(held)
+        let (spans, slip) = self.runs_of(beside, wide);
+        self.held(beside, wide, runs)
             && runs.iter().all(|&[lo, hi]| {
                 let mut to = lo;
                 let mut shared = f64::NEG_INFINITY;
@@ -542,6 +635,50 @@ impl Generator {
                 shared > least && to + slip >= hi
             })
     }
+
+    /// Whether every near span stands beside one of the generator's `runs` ([`Self::covered`]).
+    fn held(&self, beside: &[Span], wide: f64, runs: &[[f64; 2]]) -> bool {
+        let (spans, slip) = self.runs_of(beside, wide);
+        spans.iter().all(|&[a, b]| {
+            runs.iter()
+                .any(|&[lo, hi]| a >= lo - slip && b <= hi + slip)
+        })
+    }
+
+    /// Where the near spans run along the generator, in order, and how far past them a run of it
+    /// may reach ([`Self::covered`]).
+    fn runs_of(&self, beside: &[Span], wide: f64) -> (Vec<[f64; 2]>, f64) {
+        let [r, mu0, mu1] = self.chord;
+        let [cos, _] = self.cone;
+        let square = cos * cos;
+        let sine = (1.0 - square).max(0.0).sqrt();
+        // The rest's run along the generator, `(P - apex) . d`.
+        let run = |[c, s]: [f64; 2]| {
+            let along = mu0 + if mu1 == 0.0 { 0.0 } else { mu1 * s / c };
+            r * along * (square - (1.0 - square) * c * c / (c * c + s * s)) / (cos * sine)
+        };
+        let mut spans: Vec<[f64; 2]> = beside
+            .iter()
+            .map(|s| s.map(run))
+            .map(|[a, b]| [a.min(b), a.max(b)])
+            .collect();
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let slip = 2.0 * (wide * (sine / cos).max(1.0) + self.tol);
+        (spans, slip)
+    }
+}
+
+/// The rest's spans sorted by [`Generator::sort`].
+struct Sorted {
+    /// The crescent's widest chord where that is past the slack, else zero.
+    wide: f64,
+    /// The near spans' most.
+    near: Option<f64>,
+    /// The near spans.
+    beside: Vec<Span>,
+    /// The far spans' least, and them.
+    nearest: f64,
+    far: Vec<Span>,
 }
 
 /// The degree of a rational curve's [`rest_spans`] polynomials: a cubic's, or a conic's
@@ -1351,6 +1488,129 @@ mod tests {
                     super::super::crescent_generator((&c, &ce), (&b, &be), Length::from_mm(1e-5));
                 assert_eq!(g.is_some(), whole, "{w:e}");
             }
+        }
+    }
+
+    /// The walls of a rod of radius 1 outside the cone of radius 4 to 1 over 6, past both its
+    /// ends, turned about their ruling by `w`, the cone's face over the angles `u` alone.
+    fn beside_a_ruling(u: [f64; 2], w: f64) -> [(Surface, Extent2d); 2] {
+        let turned = core::f64::consts::PI + w;
+        let [(c, _), rod] =
+            rod_past_both_ends([4.0, -0.5, 6.0, 1.0], [-0.6, 6.6], turned, [0.0; 2]);
+        let Surface::Cone(cone) = &c else {
+            unreachable!()
+        };
+        let [lo, hi] = [Point2::new(u[0], 0.0), Point2::new(u[1], 6.0)];
+        let ce = Extent2d::spanning(cone.from_step(lo), cone.from_step(hi)).unwrap();
+        [(c, ce), rod]
+    }
+
+    /// PF6944: the cone's face stops short of the ruling (1e-3 beside it where the cone's radius
+    /// is 2.5) and keeps the crossing 1.47e-3 beside it. The walls part by under 1e-6 between
+    /// them, so they touch, and the touch is told where they meet: along the crossing's own
+    /// cubic. The answer was empty, which says that they do not meet. In the plane square to the
+    /// cone's axis at radius 2.5 (`w` 1e-3) the walls' distance, found apart from the closed
+    /// form, `(hypot(2.5 + a / h, x) - 2.5 + a / (4 h)) / h` with `h = sqrt(5) / 2` and `a =
+    /// cos w - sqrt(1 - (x - sin w)^2)`, changes sign between 1e-3 and 2e-3. Turned the other way
+    /// the crossing is on the side the face leaves out: nothing meets.
+    #[test]
+    fn a_face_beside_the_ruling_touches_along_the_crossing_it_keeps() {
+        let a = Accuracy::new(Length::from_mm(1e-9)).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        let (w, h) = (1e-3_f64, 1.25_f64.sqrt());
+        let parted = |x: f64| {
+            let across = x - fmath::sin(w);
+            let a = fmath::cos(w) - (1.0 - across * across).sqrt();
+            (fmath::hypot(2.5 + a / h, x) - 2.5 + 0.25 * a / h) / h
+        };
+        let (mut lo, mut hi) = (1e-3, 2e-3);
+        assert!(parted(lo) < 0.0 && parted(hi) > 0.0);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if parted(mid) < 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        // `side` runs along `y`, the angle's own sense.
+        for (turn, u, meets) in [
+            (-w, [4e-4, 3.0], true),
+            (w, [-3.0, -4e-4], true),
+            (w, [4e-4, 3.0], false),
+            (-w, [-3.0, -4e-4], false),
+        ] {
+            let [(c, ce), (b, be)] = beside_a_ruling(u, turn);
+            assert_eq!(
+                super::super::crescent_generator((&c, &ce), (&b, &be), Length::from_mm(1e-5)),
+                None,
+                "{turn:e} {u:?}"
+            );
+            for (one, two) in [((&c, &ce), (&b, &be)), ((&b, &be), (&c, &ce))] {
+                let x = intersect(one.0, one.1, two.0, two.1, [a, a], res);
+                if !meets {
+                    assert_eq!(
+                        x,
+                        super::Closed::Solved(Intersection::Empty),
+                        "{turn:e} {u:?}"
+                    );
+                    continue;
+                }
+                let Some(Intersection::Pieces { curves, points }) = x.as_solved() else {
+                    panic!("{turn:e} {u:?}: {x:?}")
+                };
+                assert!(points.is_empty(), "{turn:e}: {points:?}");
+                let [p] = curves.as_slice() else {
+                    panic!("{turn:e}: {curves:?}")
+                };
+                assert_eq!(p.contact, Contact::Tangent, "{turn:e}");
+                assert!(p.near.mm() <= 1e-9, "{turn:e}: {:?}", p.near);
+                // Its place at the height where the section above was taken: within the slope of
+                // the curve (under 1e-3 across per unit along) times the walk's step.
+                let at = (0..=20000)
+                    .map(|i| {
+                        let t =
+                            p.span.min() + (p.span.max() - p.span.min()) * f64::from(i) / 20000.0;
+                        p.curve.point(t)
+                    })
+                    .min_by(|p, q| (p.z - 3.0).abs().total_cmp(&(q.z - 3.0).abs()))
+                    .unwrap();
+                assert!((at.y.abs() - lo).abs() <= 1e-6, "{turn:e}: {at:?} {lo:e}");
+                assert!(at.y * u[0] > 0.0, "{turn:e}: {at:?}");
+            }
+        }
+    }
+
+    /// PF6944: what a face keeps of a crescent is thin only if the whole of it is. Turned by
+    /// 4.9e-3 the crescent parts the walls by more than the tolerance towards the cone's wide
+    /// end: a face that keeps the crossing at its narrow end alone is traced. And where the
+    /// ruling is in the face and only a part of the crossing beside it, the whole crescent thin,
+    /// the pair is one touch along the ruling.
+    #[test]
+    fn a_crescent_cut_off_by_a_side_is_read_whole() {
+        for (u, w, line) in [
+            ([4.5e-3, 3.0], 4.9e-3, None),
+            ([-3.0, 1e-3], 1e-3, Some(true)),
+        ] {
+            let [(c, ce), (b, be)] = beside_a_ruling(u, -w);
+            let of = |s: &Surface, e: &Extent2d| Revolution::of(s, e).unwrap();
+            let part = |s, e| super::super::clip::Part::of(s, e).unwrap();
+            let clip = super::Clip::new(part(&c, &ce), part(&b, &be), 1e-5);
+            let walls = [&of(&c, &ce), &of(&b, &be)];
+            let got = super::shared(walls, &clip, 1e-5);
+            let is_line = got.as_solved().map(|x| match x {
+                Intersection::Pieces { curves, points } => {
+                    points.is_empty()
+                        && matches!(curves.as_slice(), [p] if matches!(p.curve, Curve::Line(_)) && p.contact == Contact::Tangent)
+                }
+                _ => false,
+            });
+            assert_eq!(is_line, line, "{u:?}: {got:?}");
+            assert_eq!(
+                super::crescent_line(walls, &clip, 1e-5).is_some(),
+                line.is_some(),
+                "{u:?}"
+            );
         }
     }
 
