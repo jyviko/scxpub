@@ -774,7 +774,7 @@ impl Work<'_, '_, '_> {
                         return Err(bad());
                     };
                     let curve = Crossing::new([(&a.0, a.1), (&b.0, b.1)], corner, along, length)
-                        .curve(within)
+                        .and_then(|mut c| c.curve(within))
                         .ok_or_else(bad)?;
                     let over = Extent1d::new(0.0, 1.0).ok_or_else(bad)?;
                     let crease = self.edge(&curve, over, [v, end], Origin::Edge(first))?;

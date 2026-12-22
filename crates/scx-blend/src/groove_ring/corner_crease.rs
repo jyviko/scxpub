@@ -19,13 +19,14 @@
 
 use super::{Curve, Point2, Point3, Surface, Torus, Vec3};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_nurbs::Approach;
 
 /// The point of a tube's circle or of a net nearest a point, as the steps go on.
 enum Foot<'a> {
     Torus(&'a Torus),
-    /// The net and the parameters of the last foot.
-    Net(&'a Surface, Point2),
+    /// The net, its domain and the parameters of the last foot.
+    Net(&'a Surface, Extent2d, Point2),
 }
 
 impl Foot<'_> {
@@ -40,8 +41,8 @@ impl Foot<'_> {
                 let n = crate::crease::unit(x - c)?;
                 Some((c + n * t.minor().mm(), n))
             }
-            Self::Net(s, at) => {
-                let (us, vs) = (s.domain().u(), s.domain().v());
+            Self::Net(s, over, at) => {
+                let (us, vs) = (over.x_interval(), over.y_interval());
                 // a net's one-sided derivatives, from inside its domain
                 let side = |t: f64, over: Extent1d| {
                     if t < over.max() {
@@ -83,23 +84,26 @@ const STEPS: usize = 32;
 const SPANS: usize = 256;
 
 impl<'a> Crossing<'a> {
-    /// Of the faces on `surfaces`, a net's corner given by its parameters.
+    /// Of the faces on `surfaces`, a net's corner given by its parameters; `None` where one is
+    /// neither a torus nor a net.
     pub(super) fn new(
         surfaces: [(&'a Surface, Point2); 2],
         corner: Point3,
         along: Vec3,
         length: f64,
-    ) -> Self {
-        let feet = surfaces.map(|(s, at)| match s {
-            Surface::Torus(t) => Foot::Torus(t),
-            s => Foot::Net(s, at),
-        });
-        Self {
-            feet,
+    ) -> Option<Self> {
+        let foot = |(s, at): (&'a Surface, Point2)| match s {
+            Surface::Torus(t) => Some(Foot::Torus(t)),
+            Surface::Nurbs(n) => Some(Foot::Net(s, n.domain(), at)),
+            _ => None,
+        };
+        let [a, b] = surfaces;
+        Some(Self {
+            feet: [foot(a)?, foot(b)?],
             corner,
             along,
             length,
-        }
+        })
     }
 
     /// The curve's point at the share `t` of the way from the corner, found from `x`, and its
