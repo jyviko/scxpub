@@ -1048,16 +1048,16 @@ fn a_held_chamfer_tapers_to_nothing_as_its_faces_turn_tangent() {
 }
 
 /// Row PF5703 (ruling D75's scope): only on a link its faces turn tangent at an end of is a
-/// held chamfer narrowed. The 45 deg fixture at `a = 0.99`, whose chord runs through the round
-/// at full size: named so at either end it narrows to 0.319771 of its asks, the station said
+/// held chamfer narrowed. The plane turned to `a = 1.5`, where the chord at full size runs through the round
+/// and still passes the edge on the wedge's side: named so at either end it narrows to 0.439155 of its asks, the station said
 /// to; named at none it stands its whole distances (D59, D70) and the chord is refused.
 #[test]
 fn a_held_chamfer_narrows_only_on_a_link_with_a_tangent_end() {
     use scx_num::budget::{Budget, Stop};
 
     let quarter = 1.570_796_013_753_845_7;
-    let (b, at) = round_and_plane_blend(0.99, quarter, 1.0, 1.0);
-    let reach = Vec3::new(0.99, -1.0, 0.0).length();
+    let (b, at) = round_and_plane_blend(1.5, quarter, 1.0, 1.0);
+    let reach = Vec3::new(1.5, -1.0, 0.0).length();
     let read = |ends| {
         let b = b.clone().narrowing_to(ends);
         let near = b.feet_from(0.0, at).unwrap();
@@ -1070,7 +1070,7 @@ fn a_held_chamfer_narrows_only_on_a_link_with_a_tangent_end() {
     };
     for ends in [[true, false], [false, true], [true, true]] {
         let (f, narrowed, crossed) = read(ends);
-        assert!((f - 0.319_771).abs() <= 1e-6, "{ends:?}: {f}");
+        assert!((f - 0.439_155).abs() <= 1e-6, "{ends:?}: {f}");
         assert!(narrowed && crossed.is_none(), "{ends:?}: {crossed:?}");
     }
     let (f, narrowed, crossed) = read([false; 2]);
