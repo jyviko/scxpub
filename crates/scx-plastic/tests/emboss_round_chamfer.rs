@@ -164,8 +164,9 @@ const NETS: f64 = 0.638_18;
 /// faces, the floor and a chamfer for each half of its edge), no finding of the Full check, and
 /// the exact volume removed. The chamfer is a traced net, each point of it within the accuracy
 /// asked of the exact surface, so the volume is owed to that accuracy times the nets' area
-/// ([`NETS`]). The miss is the trace's alone where it falls with the accuracy: at the finest it
-/// is at most a quarter of the worst at the two coarsest.
+/// ([`NETS`]). The miss is the trace's alone where it falls with the accuracy: at 1e-6 it is
+/// at most a quarter of the one at 1e-5 (between two near accuracies the trace may take the
+/// same knots and miss alike).
 fn uses_the_wall_up(a: [f64; 2]) {
     // the mass's own accuracy, 1e-12 of the whole cylinder
     let mass = 1e-12 * PI * R * R * HEIGHT;
@@ -176,7 +177,7 @@ fn uses_the_wall_up(a: [f64; 2]) {
         miss
     });
     assert!(
-        misses[3] <= 0.25 * misses[0].max(misses[1]) + mass,
+        misses[2] <= 0.25 * misses[0] + mass,
         "{a:?}: the misses do not fall: {misses:?}"
     );
 }

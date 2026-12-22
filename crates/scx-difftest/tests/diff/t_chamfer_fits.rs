@@ -353,8 +353,8 @@ fn the_leaning_boss_s_root_is_chamfered_past_its_chord_s_ends() {
     );
     // a traced net is owed to the accuracy asked times its area: the chord between the feet
     // times the edge's speed, out to where the later foot meets the disc's plane. The miss is
-    // the trace's alone where it falls with the accuracy: at the finest at most a quarter of
-    // the worst at the two coarsest
+    // the trace's alone where it falls with the accuracy: at 1e-6 at most a quarter of the
+    // one at 1e-5
     for (d, truth, net) in [
         (0.05, 38_601.159_581_765, 2.385_5),
         (0.1, 38_601.285_825_882, 4.916_4),
@@ -372,7 +372,7 @@ fn the_leaning_boss_s_root_is_chamfered_past_its_chord_s_ends() {
             assert!(miss.abs() <= acc * net, "{d} to {acc}: {misses:?}");
         }
         assert!(
-            misses[3].abs() <= 0.25 * misses[0].abs().max(misses[1].abs()),
+            misses[2].abs() <= 0.25 * misses[0].abs(),
             "{d}: the misses do not fall: {misses:?}"
         );
     }
