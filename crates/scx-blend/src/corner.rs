@@ -1829,7 +1829,7 @@ fn concave_face_corner(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
 /// on: the wedge between the two images' tangents. `None` where the trim passes `v` other than
 /// once, its two images end apart (at a seam or a pole), or the
 /// wedge runs along a crease of the net.
-fn net_normal_at(face: scx_brep::Face<'_>, s: &Surface, v: VertexId) -> Option<Vec3> {
+pub(crate) fn net_normal_at(face: scx_brep::Face<'_>, s: &Surface, v: VertexId) -> Option<Vec3> {
     let mut uses = face.uses().filter(|u| u.end().id() == v);
     let (u, None) = (uses.next()?, uses.next()) else {
         return None;

@@ -80,6 +80,9 @@ use crate::{Bend, CornerKind, EndKind, Plan, PlanError};
 /// The cosine under which two directions are square (a cylinder's axis along the plane).
 const ALONG: f64 = 1e-9;
 
+/// The most work finding a point's foot on a net may take ([`Triangle::side_at`]).
+const SIDE_WORK: u64 = 1_000_000;
+
 /// The free cap where the round of `e` ends at `v`, `None` where the end is no crowded
 /// [`EndKind::OnEndFace`] end of a plane round, its supports' edges at `v` are no lines
 /// through the feet, or a face of the body is not proved clear of the cap's triangle.
@@ -141,15 +144,23 @@ pub(crate) fn free_cap(
     }
     match walls(body, plan, (v, e), c.others(), supports) {
         Some(Walls::Plane(on)) => {
-            return corner::cap_by(body, plan, v, e, corner::Next::One, corner::CapOn::End(on))
-                .filter(|cap| proved(body, e, cap))
+            // a net is not continued past its domain: the cap that closes the round on its
+            // tangent plane is a face of its own beside it (row PF6955)
+            let cap_on = if is_plane(body, on.face) {
+                corner::CapOn::End(on)
+            } else {
+                corner::CapOn::Tangent(on.out)
+            };
+            return corner::cap_by(body, plan, v, e, corner::Next::One, cap_on)
+                .filter(|cap| sections_straight(body, cap) && proved_by(body, e, cap, true))
                 .map(Some)
                 .ok_or(on.face);
         }
         Some(Walls::Cut) => return Ok(None),
         None => {}
     }
-    if !corner::plane_round(body, e) {
+    let net = net_round(body, e, supports);
+    if !(corner::plane_round(body, e) || net) {
         return Ok(None);
     }
     // where the side edges are lines leaning off the square plane, the cap is on the plane
@@ -163,7 +174,193 @@ pub(crate) fn free_cap(
             }),
         SideLines::Off { .. } => return Ok(None),
     };
-    Ok(corner::cap_by(body, plan, v, e, corner::Next::One, on).filter(|cap| proved(body, e, cap)))
+    // between nets the square plane closes the end only where both side edges lie in it, and no
+    // plane does where a curved net across one side edge may hold the other (the pin ends the
+    // round on such a face: `face_holds_edge`): that end stays crowded
+    if net
+        && (corner::end_faces(body, c.others(), supports)
+            .is_some_and(|(_, ends)| tangency_open(body, (v, e), supports, ends))
+            || matches!(on, corner::CapOn::Square) && !sides_square(body, v, e, supports)
+            || may_hold(body, v, e, supports))
+    {
+        return Ok(None);
+    }
+    Ok(corner::cap_by(body, plan, v, e, corner::Next::One, on)
+        .filter(|cap| sections_straight(body, cap) && proved(body, e, cap)))
+}
+
+fn is_plane(body: &Brep, f: FaceId) -> bool {
+    body.face(f)
+        .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+}
+
+/// Whether `e` is a line and its supports are nets, or a net and a plane (row `PF6955`). Its
+/// rounds' ends are read off the lines at the vertex and the nets' own normals there, as the
+/// pin's `finish_nx1_end` asks each side face's surface whatever its form. No net is taken for
+/// a plane by it, so geometry promotion (`PF6194`) has no part in it: the round, its rails and
+/// its rib stay the nets'.
+fn net_round(body: &Brep, e: EdgeId, supports: [FaceId; 2]) -> bool {
+    let tol = body.resolution().approx().mm();
+    let net = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
+    };
+    supports.iter().any(|&s| net(s))
+        && supports.iter().all(|&s| net(s) || is_plane(body, s))
+        && body.edge(e).is_some_and(|g| is_line(g, tol))
+}
+
+/// The natural unit normal at `v` of face `f`, a plane or a net ([`corner::net_normal_at`]);
+/// `None` for any other surface, or a net with no one normal there.
+fn normal_at(body: &Brep, f: FaceId, v: VertexId) -> Option<Vec3> {
+    let f = body.face(f)?;
+    match f.surface() {
+        Surface::Plane(p) => Some(Vec3::from(p.normal(Point2::new(0.0, 0.0)))),
+        s @ Surface::Nurbs(_) => corner::net_normal_at(f, s, v),
+        _ => None,
+    }
+}
+
+/// [`normal_at`], away from the solid.
+fn outward_at(body: &Brep, f: FaceId, v: VertexId) -> Option<Vec3> {
+    if is_plane(body, f) {
+        return outward(body, f);
+    }
+    let n = normal_at(body, f, v)?;
+    let solid = body.face(f)?.shell(FaceSide::Front).region().is_solid();
+    Some(if solid { -n } else { n })
+}
+
+/// Each support's own other edge at `v` with its direction leaving `v`; `None` where a support
+/// has none or several.
+fn side_edges(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    supports: [FaceId; 2],
+) -> Option<[(EdgeId, Vec3); 2]> {
+    let side = |s: FaceId| {
+        let mut on = body.vertex(v)?.edges().filter(|g| {
+            g.id() != e
+                && !matches!(g.shape(), EdgeShape::Collapsed)
+                && g.fins().any(|f| f.face == s)
+        });
+        let (Some(g), None) = (on.next(), on.next()) else {
+            return None;
+        };
+        Some((g.id(), leaving(body, g.id(), v)?))
+    };
+    Some([side(supports[0])?, side(supports[1])?])
+}
+
+/// Whether both supports' side edges at `v` leave it in the plane square to `e`.
+fn sides_square(body: &Brep, v: VertexId, e: EdgeId, supports: [FaceId; 2]) -> bool {
+    let (Some(out), Some(sides)) = (leaving(body, e, v), side_edges(body, v, e, supports)) else {
+        return false;
+    };
+    sides
+        .iter()
+        .all(|(_, tau)| tau.dot(out).abs() <= corner::FLUSH)
+}
+
+/// The error allowed a net's evaluated normal, the agreement [`corner::net_normal_at`] asks of
+/// its readings.
+const NORMAL_ERROR: f64 = 1e-9;
+
+/// Whether the pin's tangency at a round's end between nets, which chooses the end
+/// ([`end_plane`]), is left open by the normals' error: the angle of a support to its end face,
+/// or of a side edge to the other's end face, is the tangency itself to within it.
+fn tangency_open(
+    body: &Brep,
+    (v, e): (VertexId, EdgeId),
+    supports: [FaceId; 2],
+    ends: [FaceId; 2],
+) -> bool {
+    let open = |x: f64| (x.abs() - corner::PIN_TANGENCY_SIN).abs() <= NORMAL_ERROR;
+    let (Some([(_, a), (_, b)]), [Some(s0), Some(s1)], [Some(f0), Some(f1)]) = (
+        side_edges(body, v, e, supports),
+        supports.map(|f| normal_at(body, f, v)),
+        ends.map(|f| normal_at(body, f, v)),
+    ) else {
+        return false;
+    };
+    open(s0.cross(f0).length()) || open(s1.cross(f1).length()) || open(f0.dot(b)) || open(f1.dot(a))
+}
+
+/// Whether a net across one side edge may hold the other: that edge leaves `v` in the net's
+/// tangent plane there, and the net is not proved to run along that plane. A line that leaves the
+/// tangent plane is not on the surface.
+fn may_hold(body: &Brep, v: VertexId, e: EdgeId, supports: [FaceId; 2]) -> bool {
+    let Some([a, b]) = side_edges(body, v, e, supports) else {
+        return true;
+    };
+    let tol = body.resolution().approx().mm();
+    [(a, b), (b, a)].into_iter().any(|((side, _), (_, other))| {
+        body.edge(side).is_none_or(|g| {
+            g.fins()
+                .filter(|f| !supports.contains(&f.face) && !is_plane(body, f.face))
+                .any(|f| {
+                    normal_at(body, f.face, v).is_none_or(|n| {
+                        n.dot(other).abs() <= corner::FLUSH
+                            && body
+                                .face(f.face)
+                                .is_none_or(|x| near_plane(x, tol).is_none())
+                    })
+                })
+        })
+    })
+}
+
+/// Whether each support's section by the cap's plane runs along its spoke, a line: the round's
+/// section, tangent to both at the feet, then lies in the triangle of the vertex and the feet. A
+/// plane's does, and any support's where the spoke is its line edge. A net's across its inside
+/// does to the tolerance, measured in the cap's plane, where the whole net lies so near a plane
+/// (a bound on its control points; the net is kept).
+fn sections_straight(body: &Brep, cap: &Cap) -> bool {
+    let Surface::Plane(p) = &cap.plane else {
+        return false;
+    };
+    let n = Vec3::from(p.frame().z());
+    let tol = body.resolution().approx().mm();
+    cap.spokes.iter().all(|s| {
+        is_plane(body, s.face)
+            || body.face(s.face).is_some_and(|f| {
+                !matches!(f.surface(), Surface::Nurbs(_))
+                    || matches!(s.kind, SpokeKind::Split | SpokeKind::Whole)
+                    || near_plane(f, tol)
+                        .is_some_and(|(_, m, off)| off <= tol * m.cross(n).length())
+            })
+    })
+}
+
+/// A point and unit normal of the tangent plane at the middle of net face `f`'s uv box, and how
+/// far the net's control points, so the net, lie from it, where that is within `tol`. `None`
+/// farther, or for any other surface.
+fn near_plane(f: scx_brep::Face<'_>, tol: f64) -> Option<(Point3, Vec3, f64)> {
+    let s = f.surface();
+    let hull = hull_of(s)?;
+    let mid = f.uv_box()?.mid();
+    let (at, m) = (s.point(mid), s.normal(mid, [Approach::Above; 2])?.as_vec());
+    let off = hull
+        .iter()
+        .map(|&q| (q - at).dot(m).abs())
+        .fold(0.0, f64::max);
+    (off <= tol).then_some((at, m, off))
+}
+
+/// The control points of a net of positive weights, whose hull holds the surface over its
+/// domain; `None` for any other surface.
+fn hull_of(s: &Surface) -> Option<Vec<Point3>> {
+    let Surface::Nurbs(ns) = s else { return None };
+    ns.weights()
+        .is_none_or(|w| w.points().iter().all(|&x| x > 0.0))
+        .then(|| {
+            ns.points()
+                .points()
+                .iter()
+                .map(|q| Point3::new(q[0], q[1], q[2]))
+                .collect()
+        })
 }
 
 /// The plane face at `v` beside a support's side edge that lies on the plane through `v` of
@@ -221,9 +418,13 @@ fn side_lines(body: &Brep, v: VertexId, e: EdgeId, supports: [FaceId; 2]) -> Sid
     let Some(out) = leaving(body, e, v).map(|d| -d) else {
         return SideLines::Square;
     };
+    let net = net_round(body, e, supports);
     // a side edge's direction where it is on the round's side of the edge, with whether it is
     // a line; `Ok(None)` for one that goes away
     let side = |s: FaceId| -> Result<Option<(Vec3, bool)>, ()> {
+        if !net && !is_plane(body, s) {
+            return Err(());
+        }
         let mut on = body.vertex(v).ok_or(())?.edges().filter(|g| {
             g.id() != e
                 && !matches!(g.shape(), EdgeShape::Collapsed)
@@ -234,8 +435,11 @@ fn side_lines(body: &Brep, v: VertexId, e: EdgeId, supports: [FaceId; 2]) -> Sid
         };
         let line = is_line(g, tol);
         let flat = g.fins().all(|f| {
-            body.face(f.face)
-                .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+            is_plane(body, f.face)
+                || (net
+                    && body
+                        .face(f.face)
+                        .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_))))
         });
         if line && !flat {
             return Err(());
@@ -275,17 +479,25 @@ fn side_lines(body: &Brep, v: VertexId, e: EdgeId, supports: [FaceId; 2]) -> Sid
     }
 }
 
-/// The unit direction into the plane support `s` from its line edge `e`, square to it: the
+/// The unit direction into the face `s` square to its line edge `e` at `v`:
+/// [`corner::into_face`]'s, or at a round between nets ([`net_round`]) [`into_support`]'s, which
+/// reads the loop by the net's normal at `v`.
+fn into_side(body: &Brep, s: FaceId, e: EdgeId, v: VertexId, net: bool) -> Option<Vec3> {
+    if net {
+        into_support(body, s, e, v)
+    } else {
+        corner::into_face(body, s, e, v).ok()
+    }
+}
+
+/// The unit direction into the plane or net support `s` from its line edge `e`, square to it: the
 /// face's normal crossed with the way its loop runs along `e`, the face to the loop's left.
 /// It asks nothing of the support's other edge at `v`, which may be a curve or run away from the
-/// round ([`corner::into_face`] reads that edge's line). `None` for a support that is no plane,
-/// or which `e` bounds twice.
+/// round ([`corner::into_face`] reads that edge's line). A net's normal is its own at `v`. `None`
+/// for a support that is neither, or which `e` bounds twice.
 pub(crate) fn into_support(body: &Brep, s: FaceId, e: EdgeId, v: VertexId) -> Option<Vec3> {
     let f = body.face(s)?;
-    let Surface::Plane(p) = f.surface() else {
-        return None;
-    };
-    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    let n = normal_at(body, s, v)?;
     let mut on = f.uses().filter(|u| u.edge().id() == e);
     let (Some(u), None) = (on.next(), on.next()) else {
         return None;
@@ -1459,10 +1671,13 @@ fn walls(
         .as_ref()
         .map(|(x, ends)| (std::slice::from_ref(x), *ends))
         .or_else(|| more.as_ref().map(|(m, ends)| (m.as_slice(), *ends)))?;
-    let planar = |f: FaceId| {
-        body.face(f)
-            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
-    };
+    // at a round between nets (row PF6955) an end face's plane is its tangent plane at `v`, a
+    // net's as a plane's own: the choice asks each face's normal there, as the pin's does
+    let net = net_round(body, e, supports);
+    let planar = |f: FaceId| is_plane(body, f) || (net && normal_at(body, f, v).is_some());
+    if net && tangency_open(body, (v, e), supports, ends) {
+        return None;
+    }
     let tol = body.resolution().approx().mm();
     let straight =
         supports.iter().all(|&f| planar(f)) && body.edge(e).is_some_and(|g| is_line(g, tol));
@@ -1478,7 +1693,7 @@ fn walls(
                 if f == curved {
                     tangent_outward(body, f, v, side_on(body, others, supports, f))
                 } else {
-                    outward(body, f)
+                    outward_at(body, f, v)
                 }
             });
             let on = straight
@@ -1488,7 +1703,7 @@ fn walls(
         }
         [false, false] => return None,
     }
-    let normals = ends.map(|f| outward(body, f));
+    let normals = ends.map(|f| outward_at(body, f, v));
     match straight
         .then(|| end_plane(body, plan, (v, e), middle, supports, ends, normals))
         .flatten()
@@ -1643,6 +1858,7 @@ pub(crate) fn end_plane(
         })
     };
     let sides = [side(s0)?, side(s1)?];
+    let net = net_round(body, e, supports);
     let normals = [normals[0]?, normals[1]?];
     let mut sharp = [false; 2];
     let mut same = [false; 2];
@@ -1653,12 +1869,12 @@ pub(crate) fn end_plane(
         .zip(&mut sharp)
         .zip(&mut same)
     {
-        let on = outward(body, s)?;
+        let on = outward_at(body, s, v)?;
         *sharp = on.cross(n).length() > corner::PIN_TANGENCY_SIN;
         // a side within the pin's tangency bends as the round does (the doc's "one cliff"),
         // whatever the sign of its near-zero bend: a tangent side reads zero, its sign the
         // rounding's (row PF3160)
-        let across = corner::into_face(body, s, side, v).ok()?.dot(n);
+        let across = into_side(body, s, side, v, net)?.dot(n);
         let cliff = !*sharp
             || match bend {
                 Bend::Convex => across > 0.0,
@@ -1678,8 +1894,8 @@ pub(crate) fn end_plane(
     // run the section along the shared seam. Close on the transverse
     // wall instead, extending its boundary up to the round.
     if middle.len() == 1 && bend == Bend::Concave && sharp == [true, true] {
-        let first = (f0, normals[0], taus[0], outward(body, s0)?);
-        let second = (f1, normals[1], taus[1], outward(body, s1)?);
+        let first = (f0, normals[0], taus[0], outward_at(body, s0, v)?);
+        let second = (f1, normals[1], taus[1], outward_at(body, s1, v)?);
         for ((face, n, tau, landing), (under, back, along, wall)) in
             [(first, second), (second, first)]
         {
@@ -1687,8 +1903,7 @@ pub(crate) fn end_plane(
                 && (along - out).length() < 64. * f64::EPSILON
                 && (back + landing).length() < 64. * f64::EPSILON
                 && (tau - wall).length() < 64. * f64::EPSILON
-                && matches!(body.face(under)?.surface(), Surface::Plane(_))
-                && matches!(body.face(face)?.surface(), Surface::Plane(_))
+                && (net || (is_plane(body, under) && is_plane(body, face)))
             {
                 return Some(EndPlane { face, out });
             }
@@ -1807,6 +2022,12 @@ fn squarer(body: &Brep, edges: &[EdgeId], [a, b]: [f64; 2]) -> Option<bool> {
 /// the wall's other face, a cylinder about the arc's axis, meets the cap's plane in the arc
 /// only.
 fn proved(body: &Brep, e: EdgeId, cap: &Cap) -> bool {
+    proved_by(body, e, cap, cap.on.is_some())
+}
+
+/// [`proved`], `bounded` whether a face is proved clear within its edges too: a cap on an end
+/// face's plane, which another end face's surface crosses past the face.
+fn proved_by(body: &Brep, e: EdgeId, cap: &Cap, bounded: bool) -> bool {
     let chained = cap
         .spokes
         .iter()
@@ -1847,7 +2068,7 @@ fn proved(body: &Brep, e: EdgeId, cap: &Cap) -> bool {
             })
         }
         // a chained spoke's cap is built only across a step's wall (row PF4356)
-        None => !chained && clear(body, &tri, cap.on.is_some()),
+        None => !chained && clear(body, &tri, bounded),
     })
 }
 
@@ -2884,18 +3105,14 @@ impl Triangle {
                     && uv.x_max() <= dom.x_max() + slack
                     && uv.y_min() >= dom.y_min() - slack
                     && uv.y_max() <= dom.y_max() + slack;
-                let positive = ns
-                    .weights()
-                    .is_none_or(|w| w.points().iter().all(|&x| x > 0.0));
-                if !(within && positive) {
+                let (true, Some(pts)) = (within, hull_of(s)) else {
                     return false;
+                };
+                if s.normal(uv.mid(), [Approach::Above; 2])
+                    .is_some_and(|m| self.parted(m.as_vec(), &pts))
+                {
+                    return true;
                 }
-                let pts: Vec<Point3> = ns
-                    .points()
-                    .points()
-                    .iter()
-                    .map(|q| Point3::new(q[0], q[1], q[2]))
-                    .collect();
                 let side: Vec<f64> = pts.iter().map(|&q| (q - self.o).dot(self.n)).collect();
                 let one_side = side.iter().all(|&x| x >= -tol) || side.iter().all(|&x| x <= tol);
                 if !one_side {
@@ -2912,6 +3129,30 @@ impl Triangle {
             Surface::Cone(k) => self.apex_clear(k, uv),
             _ => false,
         }
+    }
+
+    /// Whether a plane of unit normal `m` parts the triangle from the points `hull` of a net of
+    /// positive weights (row `PF6955`): the net lies in its points' hull, so in the triangle's
+    /// plane it stays across a line from the open triangle, but for the tolerance measured in
+    /// that plane, as [`Self::line_clear`] measures a plane's line. `false` for `m` along the
+    /// triangle's own normal, which parts nothing in its plane.
+    fn parted(&self, m: Vec3, hull: &[Point3]) -> bool {
+        let across = m.cross(self.n).length();
+        if !(across > ALONG) {
+            return false;
+        }
+        let span = |points: &[Point3]| {
+            points
+                .iter()
+                .map(|&q| (q - self.o).dot(m))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+                    (a.min(x), b.max(x))
+                })
+        };
+        let (lo, hi) = span(&[self.o, self.feet[0], self.feet[1]]);
+        let (a, b) = span(hull);
+        let slack = self.tol * across;
+        b <= lo + slack || a >= hi - slack
     }
 
     /// Whether a cone whose apex is the triangle's vertex misses the open triangle (row
@@ -3056,8 +3297,18 @@ impl Triangle {
             })
     }
 
-    /// Whether the plane face `f` misses the open triangle, in the box `bx`, by its edges
-    /// (row `PF922`): none of them meets the open triangle, so the part of the face's plane
+    /// A point and the unit normal of the plane the face `f` lies in: its own, or the plane a net
+    /// lies along to within the tolerance measured in the triangle's plane ([`near_plane`]).
+    fn plane_of(&self, f: scx_brep::Face<'_>) -> Option<(Point3, Vec3)> {
+        if let Surface::Plane(p) = f.surface() {
+            return Some((p.frame().origin(), Vec3::from(p.frame().z())));
+        }
+        let (at, m, off) = near_plane(f, self.tol)?;
+        (off <= self.tol * m.cross(self.n).length()).then_some((at, m))
+    }
+
+    /// Whether the face `f`, a plane or a net along one, misses the open triangle, in the box `bx`, by its
+    /// edges (row `PF922`): none of them meets the open triangle, so the part of the face's plane
     /// in it lies wholly in the face or wholly off it, and a point of that part is off it.
     fn clear_of_face(&self, f: scx_brep::Face<'_>, bx: Extent3d) -> bool {
         self.clear_of_face_but(f, bx, &|_| false)
@@ -3074,16 +3325,15 @@ impl Triangle {
         if !self.edges_off_but(f, bx, skip) {
             return false;
         }
-        let Surface::Plane(p) = f.surface() else {
+        let Some((origin, m)) = self.plane_of(f) else {
             return false;
         };
-        let m = Vec3::from(p.frame().z());
         let dir = self.n.cross(m);
         let len2 = dir.dot(dir);
         let inside = if len2 <= ALONG * ALONG {
             Some(self.centre())
         } else {
-            let b = (p.frame().origin() - self.o).dot(m);
+            let b = (origin - self.o).dot(m);
             let x0 = dir.cross(self.n) * (b / len2);
             self.middle_of(self.flat(self.o + x0), [dir.dot(self.u), dir.dot(self.w)])
         };
@@ -3122,13 +3372,28 @@ impl Triangle {
         [(f0[0] + f1[0]) / 3.0, (f0[1] + f1[1]) / 3.0]
     }
 
-    /// Where the point `at` of the triangle's plane (in its axes) lies against the plane face
-    /// `f`; `None` where `f` is no plane or it is not decided.
+    /// Where the point `at` of the triangle's plane (in its axes) lies against the plane or net
+    /// face `f`; `None` where `f` is neither or it is not decided.
     fn side_at(&self, f: scx_brep::Face<'_>, [x, y]: [f64; 2]) -> Option<scx_brep::UvSide> {
-        let Surface::Plane(p) = f.surface() else {
-            return None;
+        let at = self.o + self.u * x + self.w * y;
+        let p = match f.surface() {
+            Surface::Plane(p) => p,
+            s @ Surface::Nurbs(_) => {
+                // the point's foot on the net; one past the net's domain is off the face
+                let (mut budget, stop) = (Budget::new(SIDE_WORK), Stop::new());
+                let foot = s
+                    .invert(at, None, None, &mut budget, &stop)
+                    .ok()?
+                    .into_foot();
+                return if s.point(foot.at).distance(at) <= self.tol {
+                    f.contains_uv(foot.at)
+                } else {
+                    Some(scx_brep::UvSide::Outside)
+                };
+            }
+            _ => return None,
         };
-        let q = self.o + self.u * x + self.w * y - p.frame().origin();
+        let q = at - p.frame().origin();
         let uv = Point2::new(
             q.dot(Vec3::from(p.frame().x())),
             q.dot(Vec3::from(p.frame().y())),
@@ -3866,5 +4131,63 @@ mod tests {
         assert!(t.clear_over_cells(ring));
         let near = torus(Point3::new(1.4, 0.0, 0.3), 0.9);
         assert!(!t.clear_over_cells(near.body.faces().next().expect("face")));
+    }
+
+    /// Row `PF6955`: a net through the triangle's side, slanted to its plane, is clear up to the
+    /// tolerance measured in that plane and not past it.
+    #[test]
+    fn a_net_along_a_spoke_is_clear_to_the_tolerance() {
+        let t = tri();
+        // x = shift + 0.3 y over y in -1..1, z in 0..2: the plane `y = 0` cuts it at x = shift
+        let net = |shift: f64| {
+            patch(1, 1, |i, j| {
+                let y = [-1.0, 1.0][i];
+                [shift + 0.3 * y, y, [0.0, 2.0][j]]
+            })
+        };
+        let whole = Some(unit());
+        assert!(t.clear_of(&net(0.0), whole));
+        assert!(t.clear_of(&net(0.8e-6), whole));
+        assert!(!t.clear_of(&net(1.2e-6), whole));
+        // a net in the triangle's own plane over it is parted by nothing
+        let flush = patch(1, 1, |i, j| [2.0 * i as f64, 0.0, 2.0 * j as f64]);
+        assert!(!t.clear_of(&flush, whole));
+    }
+
+    /// Row `PF6955`: a net whose control points alone reach into the triangle is left to the
+    /// cells, which prove its face clear; one whose surface does is not clear.
+    #[test]
+    fn a_net_whose_points_alone_cross_is_decided_over_cells() {
+        use scx_brep::Document;
+        use scx_num::frame::Frame as F;
+        use scx_num::units::Length;
+        use scx_testkit::bodies::made;
+        let t = tri();
+        let bx = Extent3d::hull([t.o, t.feet[0], t.feet[1]]).expect("box");
+        // a cylinder's image square to the triangle, radius 1.6 about (c, c) in (x, z): its arc
+        // is `sqrt 2 (c - 1) - 1.6` off the long side, a control point 0.66 nearer
+        let clear_at = |c: f64| {
+            let frame = F::new(
+                Point3::new(c, -1.0, c),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .expect("frame");
+            let made = made::cylinder(
+                &frame,
+                Length::from_mm(1.6),
+                Length::from_mm(2.0),
+                &Document::default(),
+            )
+            .expect("cylinder");
+            let twin = scx_bodyq::nurbs_twin(&made.body, &[]).expect("twin").body;
+            let wall = face_of(&twin, made.faces.wall);
+            let hull = hull_of(wall.surface()).expect("net");
+            assert!(hull.iter().any(|q| q.x + q.z < 2.0));
+            assert!(!t.clear_of(wall.surface(), wall.uv_box()));
+            clear_one(wall, &t, false, bx)
+        };
+        assert!(clear_at(2.2));
+        assert!(!clear_at(2.0));
     }
 }
