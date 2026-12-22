@@ -4041,7 +4041,8 @@ impl<'a> Search<'a> {
     /// Whether a run from the curve's end at `end` leaves the surface: every piece of it is
     /// proved either within the end's coincidence (the curve's enclosure over it lies within
     /// `tol` of the end's enclosure, [`Self::within_tol`]) or to have its one foot wholly past a
-    /// side of the extent, farther than `tol` from it ([`Self::past_wholly`] of [`Self::near_clip`], the box [`Self::foot_tight`] proves in
+    /// side of the extent with its coincidence ([`Self::past_wholly`], the box
+    /// [`Self::foot_tight`] proves in
     /// the stretch's own foot box; that box itself always meets the extent with its
     /// coincidence, as every kept stretch's does). A piece neither proves is halved, to
     /// [`LEAVE_HALVINGS`]; a stretch with no foot box (its feet proved inside) or a piece
@@ -4065,13 +4066,7 @@ impl<'a> Search<'a> {
             let Some(job) = self.patches.jobs.get(j) else {
                 return Ok(false);
             };
-            // Past the coincidence but within `tol` of the face, as past a corner, the curve
-            // has not left it (row PF2812).
-            let past = |[ku, kv]: [Ivl; 2]| {
-                let [cu, cv] = self.clip;
-                let at = |x: Ivl, c: Ivl| Ivl::new(x.lo.clamp(c.lo, c.hi), x.hi.clamp(c.lo, c.hi));
-                self.past_wholly(&[ku, kv], &self.near_clip(job, [at(ku, cu), at(kv, cv)]))
-            };
+            let band = self.on_clip(job, self.clip);
             let mut stack = vec![(Ivl::new(s.lo, s.hi), 0_u32)];
             while let Some((t, depth)) = stack.pop() {
                 self.tick(budget)?;
@@ -4079,7 +4074,10 @@ impl<'a> Search<'a> {
                 if self.within_tol([b.x, b.y, b.z], p) {
                     continue;
                 }
-                if self.foot_tight(job, y, t).is_some_and(past) {
+                if self
+                    .foot_tight(job, y, t)
+                    .is_some_and(|k| self.past_wholly(&k, &band))
+                {
                     continue;
                 }
                 match halves(t) {
