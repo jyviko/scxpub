@@ -33,7 +33,7 @@ use scx_surface::{CoverError, SheetCover, Surface};
 
 use crate::cells::{Labels, Rule};
 use crate::classify::Classes;
-use crate::error::{BooleanDefect, BooleanError, NurbsSite};
+use crate::error::{BooleanError, NurbsSite};
 use crate::faceface::{Coincidence, FaceFace};
 use crate::geom::{Operands, Side};
 use crate::imprint::Imprint;
