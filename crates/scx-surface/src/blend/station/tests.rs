@@ -2041,3 +2041,25 @@ fn the_offset_tangent_covers_both_senses_of_a_turned_cylinder() {
         }
     }
 }
+
+/// The section's length to a foot that is the point it is measured from, the two read apart by
+/// a rounding along the edge's own direction `d`, is that rounding and no refusal, on a curved
+/// face as on a plane: a roll-on piece's first station stands on the seam (row `PF1992`, the
+/// slanted strip's chamfer of 1.5 rolling onto its rim's round).
+#[test]
+fn the_length_to_a_foot_on_the_seam_is_none_of_the_round() {
+    use crate::Cylinder;
+    let round = Cylinder::new(Frame::WORLD, Length::from_mm(2.0), Sense::Forward).unwrap();
+    let round = Surface::Cylinder(round);
+    let uv = Point2::new(0.3, 2.5);
+    let foot = round.point(uv) - Point3::ORIGIN;
+    for by in [0.0, 4.4e-16, -4.4e-16, 1e-14] {
+        let from = foot + Vec3::Z * by;
+        let len = super::section_arc(&round, foot, Vec3::Z * 10.0, from, uv).unwrap();
+        assert!(len <= 1.1e-14, "{by}: {len}");
+    }
+    // and just past it the arc of the circle
+    let from = round.point(Point2::new(0.3 - 1e-6, 2.5)) - Point3::ORIGIN;
+    let len = super::section_arc(&round, foot, Vec3::Z * 10.0, from, uv).unwrap();
+    assert!((len - 2e-6).abs() < 1e-14, "{len}");
+}

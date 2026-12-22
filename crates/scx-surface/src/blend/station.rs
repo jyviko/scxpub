@@ -298,8 +298,9 @@ const GAUSS8: [(f64, f64); 8] = [
 /// |e|^2` on `s` by Newton, seeded from the foot's end by the last node's tangent, and the
 /// length is the sum of the weighted speeds `|S_u u' + S_v v'|`, `(u', v')` from the same
 /// system's Jacobian. A plane's section is its chord (`// perf:` the same length, no solve).
-/// `None` where a jet is missing or the system is singular (the section turns square to its
-/// chord, past any chamfer's bend). Sampled: the quadrature has no enclosure
+/// Where the two are one point to its rounding the length is their distance. `None` where a jet
+/// is missing or the system is singular (the section turns square to its chord, past any
+/// chamfer's bend). Sampled: the quadrature has no enclosure
 /// (`Owed::ChamferAlong`).
 pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2) -> Option<f64> {
     let jet = |uv: Point2| {
@@ -308,7 +309,11 @@ pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2)
     };
     let (f, _, _) = jet(uv)?;
     let ee = (f - from).dot(f - from);
-    if matches!(s, Surface::Plane(_)) || ee == 0.0 {
+    // the chord of two readings of one point is their rounding, in any direction (along `d` on
+    // the slanted strip's round, at a foot on its seam: the system below is singular): its
+    // length is the arc's to that rounding
+    let rounding = 64.0 * f64::EPSILON * f.length().max(from.length());
+    if matches!(s, Surface::Plane(_)) || ee <= rounding * rounding {
         return Some(ee.sqrt());
     }
     let mut len = 0.0;

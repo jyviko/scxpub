@@ -4340,6 +4340,11 @@ struct Tracer<'a> {
     /// The rails that lie on their faces' far edges along their whole length
     /// ([`along_far_edge`]): on their faces at every station.
     far_edge: [Option<FarEdge>; 2],
+    /// Whether the march is a roll-on piece's to a free end (row `PF953`), whole once both
+    /// rails have left their faces: no roll-on past the first exit carries the other rail on,
+    /// so a rail measured over the face it rolled off does not end the leg at its exit
+    /// ([`Tracer::led_off`]) but runs on over its support as any other does.
+    free_end: bool,
     /// Per support, the axis and length of the seam its face's surface was unrolled
     /// across ([`unroll`]): the support's parameters past the face's seam name the face's
     /// points a length back.
@@ -5835,6 +5840,7 @@ fn run<R: Reach>(
         vanish: [None, None],
         past: reading.faces.map(|f| past.contains(&f)),
         far_edge: [None; 2],
+        free_end: false,
         unrolled,
         swapped,
         ruled,
@@ -12022,7 +12028,7 @@ impl<'a> Tracer<'a> {
 
     /// The march from `k0` along `dir` to `limit`, or until both rails have left their
     /// faces, or until a rail measured over the face it rolled off leaves its face
-    /// ([`Tracer::led_off`]). The valleys' change-overs it passes are its leg's
+    /// ([`Tracer::led_off`]; not toward a free end). The valleys' change-overs it passes are its leg's
     /// (`Leg::valleys`, row PF5338).
     #[allow(clippy::too_many_arguments)]
     fn march(
@@ -12683,8 +12689,8 @@ impl<'a> Tracer<'a> {
                 // row PF5212: a rail measured over the face it rolled off (a roll-on piece of a
                 // chamfer held from the edge) has no section past its exit: the leg ends there,
                 // as the pin splits its trace at each tangent crossing and retraces the part
-                // past it (`ProcessRollOver`)
-                if here.led_off(j) {
+                // past it (`ProcessRollOver`), but at a free end, which has no such part
+                if here.led_off(j) && !here.free_end {
                     open = [false, false];
                 }
                 leg.spans.push(cut);
@@ -15302,6 +15308,7 @@ mod tests {
             grown: None,
             planned: None,
             far_edge: [None; 2],
+            free_end: false,
         }
     }
 
@@ -16711,6 +16718,7 @@ mod tests {
             grown: None,
             planned: None,
             far_edge: [None; 2],
+            free_end: false,
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under
         // the resolution

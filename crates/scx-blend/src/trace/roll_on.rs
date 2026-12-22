@@ -1037,6 +1037,7 @@ fn march_piece(
         grown: None,
         planned: None,
         far_edge: [None; 2],
+        free_end: free,
     };
 
     // the first station: the same ball as the run's (the round is tangent to the face it
@@ -1140,7 +1141,7 @@ fn march_piece(
     // row PF5212: a rolled-on rail measured over the face it rolled off ends the leg at its
     // exit ([`super::Tracer::led_off`]): the piece is the part before it, and the roll-on
     // past that exit carries the kept rail on to the join
-    let led_out = pick(&leg.exits, swap).is_some() && tracer.led_off(swap);
+    let led_out = !free && pick(&leg.exits, swap).is_some() && tracer.led_off(swap);
     // row PF5642: a rolled-on rail that left its face and met its support's extended domain's
     // boundary hands the leg over ([`super::Leg::handed`]): as above, the roll-on past its exit
     // carries the kept rail on to the join

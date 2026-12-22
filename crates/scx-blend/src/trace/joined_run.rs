@@ -240,6 +240,7 @@ fn march_joined(
         grown: None,
         planned: None,
         far_edge: [None; 2],
+        free_end: false,
     };
     // each rail's control at the span's end the march leaves from
     let seeds = span

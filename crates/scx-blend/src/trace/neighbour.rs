@@ -302,6 +302,7 @@ pub(super) fn on_neighbour(
             grown: None,
             planned: None,
             far_edge: [None; 2],
+            free_end: false,
         };
         let reading = Reading {
             faces,

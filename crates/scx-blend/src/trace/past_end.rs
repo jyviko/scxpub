@@ -118,6 +118,7 @@ fn march_past(
         grown: Some(room.grown),
         planned,
         far_edge: [None; 2],
+        free_end: false,
     };
     // each rail's control at the span's end the march leaves from
     let seeds = from

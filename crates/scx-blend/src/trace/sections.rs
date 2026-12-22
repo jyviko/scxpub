@@ -509,6 +509,7 @@ impl Rolling<'_> {
             grown: None,
             planned: None,
             far_edge: [None; 2],
+            free_end: false,
         };
         let face = pick(self.faces, first);
         let other = pick(self.faces, !first);
