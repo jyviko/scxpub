@@ -1,0 +1,478 @@
+// Written for solidcorex. Apache-2.0.
+//! Offsets, shells and drafts of the pin's repin-c27 range (6fc7c8262c), each its own test there,
+//! as geometry checks against closed forms: #33153, #35224, #35793, #33053, #33076, #36366.
+//! Each body passes the full check.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::{PI, SQRT_2};
+
+use scx_brep::Brep;
+use scx_check::{Class, Scope};
+use scx_num::fmath::{acos, asin, cos, sin};
+use scx_num::vector3d::{Point3, UnitVec3};
+use scx_offset::{Join, draft_faces, offset_sheet};
+use scx_planar::{Segment, Sense};
+use scx_surface::Plane;
+
+use crate::sc_b12::{
+    block, counts, cut, cylinder, extrude_in, faces_at, fillet, frame, mm, offset_at, p2, rel,
+    shelled, union, vol, with_cx,
+};
+
+const FAR: [f64; 3] = [100_000.0, -200_000.0, 50_000.0];
+
+/// `p + d`.
+fn plus(p: [f64; 3], d: [f64; 3]) -> [f64; 3] {
+    [p[0] + d[0], p[1] + d[1], p[2] + d[2]]
+}
+
+/// What is wrong with `made`: its refusal, what the full check found, a volume off `want` by
+/// more than `tol` of it, or other than `faces` faces.
+fn wrong<E: core::fmt::Debug>(
+    made: Result<Brep, E>,
+    want: f64,
+    tol: f64,
+    faces: Option<usize>,
+) -> Option<String> {
+    let b = match made {
+        Ok(b) => b,
+        Err(e) => return Some(format!("refused: {e:?}")),
+    };
+    let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full).unwrap());
+    if !(report.is_clean() && report.class == Class::Solid) {
+        return Some(format!("not a clean solid: {report:?}"));
+    }
+    let (got, n) = (vol(&b), counts(&b));
+    if rel(got, want) > tol {
+        return Some(format!("volume {got} for {want}, counts {n:?}"));
+    }
+    faces
+        .filter(|&f| f != n[0])
+        .map(|f| format!("{} faces for {f}, counts {n:?}", n[0]))
+}
+
+/// Fails with every case of `found` that has something wrong.
+fn none_wrong(found: Vec<(String, Option<String>)>) {
+    let bad: Vec<String> = found
+        .into_iter()
+        .filter_map(|(case, w)| w.map(|w| format!("{case}: {w}")))
+        .collect();
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The pin's #33153 (`a_rounded_offset_rounds_corners_where_four_edges_meet`): everything within
+/// 1 of a convex polyhedron is `V + S + sum of L theta / 2 + 4 pi / 3` (Steiner), `theta` the
+/// angle between the normals of an edge's two faces; one plane a face, one cylinder an edge, one
+/// ball piece a corner.
+/// - The square pyramid, base 8 x 8, apex 4 above its middle: `V = 256 / 3`, `S = 64 + 64 √2`,
+///   four base edges of 8 through `3 pi / 4`, four slant ones of `4 √3` through `pi / 3`.
+/// - The octahedron `|x| + |y| + |z| <= 4`: `V = 256 / 3`, `S = 64 √3`, twelve edges of `4 √2`
+///   through `acos(1 / 3)`.
+/// - The box 8 x 4 x 2 slid along `(8, 5, 3)`: 12 faces, 24 edges, 14 corners, six of them of
+///   four edges. `V = 64 + 8 * 8 + 5 * 16 + 3 * 32`, and `S` the box's faces and two
+///   parallelograms on each edge direction. The edges in one direction turn through a whole
+///   circle between them, so their term is `pi (8 + 4 + 2 + |t|)`.
+#[test]
+fn a_rounded_offset_rounds_corners_where_four_edges_meet() {
+    let ball = 4.0 * PI / 3.0;
+    let solid = |points: &[[f64; 3]], rings: &[Vec<usize>]| {
+        let points: Vec<Point3> = points
+            .iter()
+            .map(|p| Point3::new(p[0], p[1], p[2]))
+            .collect();
+        with_cx(|cx| scx_make::polyhedron(&points, rings, cx))
+            .unwrap()
+            .body
+    };
+    let pyramid = solid(
+        &[
+            [-4.0, -4.0, 0.0],
+            [4.0, -4.0, 0.0],
+            [4.0, 4.0, 0.0],
+            [-4.0, 4.0, 0.0],
+            [0.0, 0.0, 4.0],
+        ],
+        &[
+            vec![3, 2, 1, 0],
+            vec![0, 1, 4],
+            vec![1, 2, 4],
+            vec![2, 3, 4],
+            vec![3, 0, 4],
+        ],
+    );
+    let octahedron = solid(
+        &[
+            [4.0, 0.0, 0.0],
+            [0.0, 4.0, 0.0],
+            [-4.0, 0.0, 0.0],
+            [0.0, -4.0, 0.0],
+            [0.0, 0.0, 4.0],
+            [0.0, 0.0, -4.0],
+        ],
+        &[
+            vec![0, 1, 4],
+            vec![1, 2, 4],
+            vec![2, 3, 4],
+            vec![3, 0, 4],
+            vec![1, 0, 5],
+            vec![2, 1, 5],
+            vec![3, 2, 5],
+            vec![0, 3, 5],
+        ],
+    );
+    // The box and what its three leading faces sweep along the slide, joined.
+    let t = [8.0, 5.0, 3.0];
+    let mut slid = block([1.0; 3], [8.0, 4.0, 2.0]);
+    let swept = |p: [f64; 3], u: [f64; 3], v: [f64; 3]| {
+        let q = [p, plus(p, u), plus(plus(p, u), v), plus(p, v)];
+        let points: Vec<[f64; 3]> = q.iter().copied().chain(q.map(|c| plus(c, t))).collect();
+        solid(
+            &points,
+            &[
+                vec![3, 2, 1, 0],
+                vec![4, 5, 6, 7],
+                vec![0, 1, 5, 4],
+                vec![1, 2, 6, 5],
+                vec![2, 3, 7, 6],
+                vec![3, 0, 4, 7],
+            ],
+        )
+    };
+    for (p, u, v) in [
+        ([9.0, 1.0, 1.0], [0.0, 4.0, 0.0], [0.0, 0.0, 2.0]),
+        ([1.0, 5.0, 1.0], [0.0, 0.0, 2.0], [8.0, 0.0, 0.0]),
+        ([1.0, 1.0, 3.0], [8.0, 0.0, 0.0], [0.0, 4.0, 0.0]),
+    ] {
+        slid = union(&slid, &swept(p, u, v));
+    }
+    let across = |p: f64, q: f64| (p * p + q * q).sqrt();
+    let slid_area =
+        112.0 + 2.0 * (8.0 * across(5.0, 3.0) + 4.0 * across(8.0, 3.0) + 2.0 * across(8.0, 5.0));
+    let bodies = [
+        (
+            "pyramid",
+            pyramid,
+            256.0 / 3.0
+                + 64.0
+                + 64.0 * SQRT_2
+                + 4.0 * 8.0 * (3.0 * PI / 4.0) / 2.0
+                + 4.0 * 4.0 * 3_f64.sqrt() * (PI / 3.0) / 2.0
+                + ball,
+            [5, 8, 5],
+        ),
+        (
+            "octahedron",
+            octahedron,
+            256.0 / 3.0 + 64.0 * 3_f64.sqrt() + 12.0 * 4.0 * SQRT_2 * acos(1.0 / 3.0) / 2.0 + ball,
+            [8, 12, 6],
+        ),
+        (
+            "slid box",
+            slid,
+            304.0 + slid_area + PI * (14.0 + 98_f64.sqrt()) + ball,
+            [12, 24, 14],
+        ),
+    ];
+    none_wrong(
+        bodies
+            .into_iter()
+            .map(|(name, b, want, n)| {
+                assert_eq!(counts(&b), n, "{name}");
+                let grown = with_cx(|cx| offset_sheet(&b, mm(1.0), Join::Round, cx));
+                let faces = Some(n.iter().sum());
+                let found = wrong(grown.map(|d| d.body), want, 1e-9, faces);
+                (name.to_owned(), found)
+            })
+            .collect(),
+    );
+}
+
+/// The pin's #35224 (`a_shell_slot_floor_just_past_an_exact_round_builds_in_every_face_order`;
+/// scx has no face order to set): a 60 x 40 x 12 plate, its bottom front edge a quarter cylinder
+/// of radius 3.5, a 15 x 8 slot from the front down to 5.5, opened at the top. For walls just past
+/// 2 the slot's inner floor, at `5.5 - t`, cuts the inner round 2e-5 to 3e-5 from its top line.
+/// The cavity is the inner plate less the grown slot, `(15 + 2t)` wide; what the slot's section
+/// has outside the round is `ri dz` less the round's part, `ri = 3.5 - t`, `dz = t - 2`.
+#[test]
+fn a_slot_floor_just_past_a_round_shells() {
+    let quarter = 1.0 - 0.25 * PI;
+    let plate = extrude_in(
+        &frame([-30.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        vec![
+            Segment::line(p2(-16.5, 0.0), p2(20.0, 0.0)),
+            Segment::line(p2(20.0, 0.0), p2(20.0, 12.0)),
+            Segment::line(p2(20.0, 12.0), p2(-20.0, 12.0)),
+            Segment::line(p2(-20.0, 12.0), p2(-20.0, 3.5)),
+            Segment::arc(
+                p2(-16.5, 3.5),
+                p2(-20.0, 3.5),
+                p2(-16.5, 0.0),
+                Sense::Forward,
+            ),
+        ],
+        Vec::new(),
+        0.0,
+        60.0,
+    );
+    let slotted = cut(&plate, &block([-7.5, -24.0, 5.5], [15.0, 12.0, 7.0]));
+    let outer = 28_800.0 - quarter * 12.25 * 60.0 - 15.0 * 8.0 * 6.5;
+    assert!(rel(vol(&slotted), outer) < 1e-12);
+    none_wrong(
+        [2.008, 2.009, 2.0094, 2.0096, 2.012]
+            .into_iter()
+            .map(|t| {
+                let (ri, dz): (f64, f64) = (3.5 - t, t - 2.0);
+                let past =
+                    ri * dz - 0.5 * (dz * (ri * ri - dz * dz).sqrt() + ri * ri * asin(dz / ri));
+                let slot = (15.0 + 2.0 * t) * (8.0 * (6.5 + t) - past);
+                let (l, w) = (60.0 - 2.0 * t, 40.0 - 2.0 * t);
+                let cavity = l * w * (12.0 - t) - quarter * ri * ri * l - slot;
+                let made = shelled(&slotted, &[[0.0, 10.0, 12.0]], t);
+                (format!("wall {t}"), wrong(made, outer - cavity, 1e-9, None))
+            })
+            .collect(),
+    );
+}
+
+/// The pin's #35793 (`shell_with_both_upright_and_top_rounds_thinner_than_the_wall`): a
+/// 60 x 40 x 25 block, its uprights rounded 4 and then its top rim 2, opened at the bottom with a
+/// wall past both. The cavity is a sharp box; the outside, by its sections, is
+/// `57728 + 1648 pi / 3 + 4 pi²`. Five outer planes, twelve rounds, the rim and five inner planes.
+#[test]
+fn a_block_with_both_rounds_thinner_than_the_wall_shells() {
+    let b = block([0.0; 3], [60.0, 40.0, 25.0]);
+    let uprights = [
+        [0.0, 0.0, 12.5],
+        [60.0, 0.0, 12.5],
+        [0.0, 40.0, 12.5],
+        [60.0, 40.0, 12.5],
+    ];
+    let b = fillet(&fillet(&b, &uprights, 4.0), &[[30.0, 0.0, 25.0]], 2.0);
+    let outer = 57_728.0 + 1648.0 / 3.0 * PI + 4.0 * PI * PI;
+    assert!(rel(vol(&b), outer) < 1e-9);
+    none_wrong(
+        [6.0, 4.0]
+            .into_iter()
+            .map(|t| {
+                let cavity = (60.0 - 2.0 * t) * (40.0 - 2.0 * t) * (25.0 - t);
+                let made = shelled(&b, &[[30.0, 20.0, 0.0]], t);
+                if let Ok(s) = &made {
+                    assert_eq!(counts(s), [23, 52, 32], "wall {t}");
+                }
+                (format!("wall {t}"), wrong(made, outer - cavity, 1e-9, None))
+            })
+            .collect(),
+    );
+}
+
+/// The faces of `b` at `picks` drafted in by `angle` about the plane `z = at[2]`.
+fn drafted(
+    b: &Brep,
+    picks: &[[f64; 3]],
+    at: [f64; 3],
+    angle: f64,
+) -> Result<Brep, scx_offset::OffsetError> {
+    let faces = faces_at(b, picks);
+    let neutral = Plane::new(frame(at, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    with_cx(|cx| draft_faces(b, &faces, &neutral, UnitVec3::Z, angle, cx)).map(|d| d.body)
+}
+
+/// The pin's #33053 (`issue_33018_draft_cutting_shallowly_into_hole_shifted_along_y`): a
+/// 60000 x 40000 x 25000 block, a through hole of radius 5000, and the side at `x = 60000` leaned
+/// in by `atan 0.2` about the bottom, so that its top edge comes to `x = 55000` and cuts `cut`
+/// into the hole. The leaned side's half space and the hole overlap in circle segments of height
+/// `s = cut - (25000 - z) / 5`, taken off twice by the block's wedge and the hole: added back.
+#[test]
+fn a_draft_that_cuts_a_hair_into_a_hole_builds_anywhere() {
+    let r: f64 = 5000.0;
+    // The segment of height s has the area 4/3 √(2r) s^1.5 (1 - 3 s / (20 r) - ...), and
+    // ds = dz / 5.
+    let shared = |cut: f64| {
+        let c = cut.max(0.0);
+        5.0 * 4.0 / 3.0 * (2.0 * r).sqrt() * (0.4 * c.powf(2.5) - 3.0 / (70.0 * r) * c.powf(3.5))
+    };
+    let base =
+        60_000.0 * 40_000.0 * 25_000.0 - 0.5 * 5000.0 * 25_000.0 * 40_000.0 - PI * r * r * 25_000.0;
+    let cases = [
+        ([0.0; 3], 0.01),
+        (FAR, 0.01),
+        (FAR, 0.001),
+        (FAR, 0.005),
+        (FAR, 0.02),
+        (FAR, 0.1),
+        (FAR, 1.0),
+        (FAR, -0.01),
+        ([0.0, FAR[1], 0.0], 0.01),
+        ([FAR[0], 0.0, 0.0], 0.01),
+        ([0.0, 0.0, FAR[2]], 0.01),
+    ];
+    none_wrong(
+        cases
+            .into_iter()
+            .map(|(o, c)| {
+                // the hole's seam at 0.6131 round from x, as the pin's
+                let seam = [cos(0.6131), sin(0.6131), 0.0];
+                let foot = frame(
+                    plus(o, [50_000.0 + c, 20_000.0, 0.0]),
+                    [0.0, 0.0, 1.0],
+                    seam,
+                );
+                let hole = with_cx(|cx| {
+                    scx_make::cylinder(&foot, mm(r), mm(25_000.0), cx)
+                        .unwrap()
+                        .body
+                });
+                let b = cut(&block(o, [60_000.0, 40_000.0, 25_000.0]), &hole);
+                let side = plus(o, [60_000.0, 20_000.0, 12_500.0]);
+                let made = drafted(&b, &[side], o, 0.197_395_559_849_880_76);
+                let found = wrong(made, base + shared(c), 1e-12, None);
+                (format!("cut {c} at {o:?}"), found)
+            })
+            .collect(),
+    );
+}
+
+/// The pin's #33076 (`four_sides_drafted_until_the_top_is_a_square_of_about_a_tolerance` and the
+/// rows it still refuses, `drafted_tops_still_refused_as_on_main_build`): a block's four sides
+/// drafted until its top is a hair wide. `h w a` less what the lean `s` takes:
+/// `a w h - s h² (a + w) + 4/3 s² h³`. A top narrower than the resolution is no face (the
+/// block ends in a point), a wider one stays.
+#[test]
+fn four_sides_drafted_until_the_top_is_a_hair_wide() {
+    let blocks: [([f64; 3], &[(f64, f64)]); 7] = [
+        (
+            [30.0, 30.0, 20.0],
+            &[
+                (5.0e-6, 0.643_501_028_793_279_6),
+                (9.9e-6, 0.643_500_950_393_265_6),
+                (10.0e-6, 0.643_500_948_793_265_1),
+                (10.1e-6, 0.643_500_947_193_264_8),
+                (12.0e-6, 0.643_500_916_793_256_7),
+                (14.14e-6, 0.643_500_882_553_246),
+                (14.15e-6, 0.643_500_882_393_246),
+                (20.0e-6, 0.643_500_788_793_207_6),
+            ],
+        ),
+        (
+            [10.0, 10.0, 10.0],
+            &[
+                (9.9e-6, 0.463_647_213_000_727_7),
+                (10.0e-6, 0.463_647_209_000_726_15),
+                (10.1e-6, 0.463_647_205_000_724_5),
+                (12.0e-6, 0.463_647_129_000_690_9),
+                (14.1e-6, 0.463_647_045_000_647_1),
+            ],
+        ),
+        (
+            [40.0, 40.0, 25.0],
+            &[
+                (9.9e-6, 0.674_740_821_491_833_7),
+                (10.0e-6, 0.674_740_820_272_321_2),
+                (10.1e-6, 0.674_740_819_052_808_8),
+                (12.0e-6, 0.674_740_795_882_072_1),
+                (14.1e-6, 0.674_740_770_272_309_5),
+            ],
+        ),
+        (
+            [0.3, 0.3, 0.2],
+            &[
+                (9.9e-6, 0.643_485_268_605_104_2),
+                (10.0e-6, 0.643_485_108_601_283_4),
+                (10.1e-6, 0.643_484_948_597_424_1),
+                (12.0e-6, 0.643_481_908_516_802_6),
+                (14.1e-6, 0.643_478_548_411_566_5),
+            ],
+        ),
+        (
+            [30_000.0, 30_000.0, 20_000.0],
+            &[
+                (9.9e-6, 0.643_501_108_634_884_3),
+                (10.0e-6, 0.643_501_108_633_284_4),
+                (10.1e-6, 0.643_501_108_631_684_4),
+                (12.0e-6, 0.643_501_108_601_284_4),
+                (14.1e-6, 0.643_501_108_567_684_5),
+            ],
+        ),
+        (
+            [30.0, 20.0, 20.0],
+            &[
+                (9.9e-6, 0.463_647_411_000_786_55),
+                (10.0e-6, 0.463_647_409_000_786_16),
+                (10.1e-6, 0.463_647_407_000_785_7),
+                (12.0e-6, 0.463_647_369_000_777_24),
+            ],
+        ),
+        (
+            [30.000_005, 30.0, 20.0],
+            &[
+                (7.0e-6, 0.643_500_996_793_275),
+                (9.9e-6, 0.643_500_950_393_265_6),
+                (10.0e-6, 0.643_500_948_793_265_1),
+                (10.1e-6, 0.643_500_947_193_264_8),
+                (12.0e-6, 0.643_500_916_793_256_7),
+            ],
+        ),
+    ];
+    let mut found = Vec::new();
+    for ([a, w, h], tops) in blocks {
+        for &(top, angle) in tops {
+            let s = (w - top) / (2.0 * h);
+            let want = a * w * h - s * h * h * (a + w) + 4.0 / 3.0 * s * s * h * h * h;
+            // at the resolution itself the coordinates' rounding decides
+            let faces = (top != 10.0e-6).then_some(if top < 10.0e-6 { 5 } else { 6 });
+            for c in [[0.0; 3], [1000.0, -2000.0, 500.0]] {
+                let b = block(c, [a, w, h]);
+                let sides = [
+                    [0.0, w / 2.0, h / 2.0],
+                    [a, w / 2.0, h / 2.0],
+                    [a / 2.0, 0.0, h / 2.0],
+                    [a / 2.0, w, h / 2.0],
+                ]
+                .map(|p| plus(c, p));
+                let made = drafted(&b, &sides, c, angle);
+                found.push((
+                    format!("{a} x {w} x {h}, top {top} at {c:?}"),
+                    wrong(made, want, 1e-9, faces),
+                ));
+            }
+        }
+    }
+    none_wrong(found);
+}
+
+/// The pin's #36366 (`a_countersinks_seat_moves_past_its_apex_after_booleans`): a block
+/// 40 x 30 x 16, a hole of radius 2, a well of radius 4 up to `z = 1.5` and a 45 degree seat
+/// between, each its own cut. The seat moved `d` off the material is `r + z = 5.5 - d √2`: both
+/// its circles drop `d √2`, and the ring between gains `12 pi d √2`. At 3.5 the seat has passed
+/// the well's foot (`z = -3`) and meets the underside at `R = 8.5 - 3.5 √2`.
+#[test]
+fn a_countersinks_seat_moves_past_its_apex_and_past_the_well() {
+    let whole = 19_200.0 - 64.0 * PI;
+    let seat = |r: f64| PI * (r - 2.0) / 3.0 * (r * r + 2.0 * r + 4.0) - 4.0 * PI * (r - 2.0);
+    let before = whole - 54.0 * PI - seat(4.0);
+    let mut found = Vec::new();
+    for o in [[0.0; 3], [123.4, -57.3, 0.0]] {
+        let up = [0.0, 0.0, 1.0];
+        let b = block(plus(o, [-20.0, -15.0, -3.0]), [40.0, 30.0, 16.0]);
+        let b = cut(&b, &cylinder(plus(o, [0.0, 0.0, -5.0]), up, 2.0, 20.0));
+        let b = cut(&b, &cylinder(plus(o, [0.0, 0.0, -3.0]), up, 4.0, 4.5));
+        let foot = frame(plus(o, [0.0, 0.0, 1.5]), up, [1.0, 0.0, 0.0]);
+        let sink = with_cx(|cx| {
+            scx_make::cone(&foot, [mm(4.0), mm(2.0)], mm(2.0), cx)
+                .unwrap()
+                .body
+        });
+        let b = cut(&b, &sink);
+        for d in [1.0, 1.4, 1.5, 2.0, 3.0, 3.5] {
+            let want = if d < 3.18 {
+                before + 12.0 * PI * d * SQRT_2
+            } else {
+                whole - seat(8.5 - d * SQRT_2)
+            };
+            let made = offset_at(&b, &[(plus(o, [0.0, 3.0, 2.5]), d)]);
+            found.push((format!("{d} at {o:?}"), wrong(made, want, 1e-9, None)));
+        }
+    }
+    none_wrong(found);
+}
