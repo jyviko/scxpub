@@ -420,7 +420,10 @@ impl Segment {
             return false;
         };
         let d = toward(b, p, q, n);
-        let Some(d) = flattened(d, n).normalized().map(|d| d.as_vec()) else {
+        let Some(d) = flattened(d, n)
+            .normalized()
+            .map(scx_num::math::UnitVec3::as_vec)
+        else {
             return false;
         };
         let size = self
@@ -461,10 +464,17 @@ fn key(x: f64) -> u64 {
     (x + 0.0).to_bits()
 }
 
+/// A stretch of one side of a piece of a union: the piece, the side's axis, whether it is the
+/// high one, and its ends along the other parameter.
+type Stretch = (usize, ParamAxis, bool, f64, f64);
+
+/// The stretches on each line of one parameter, by the line's [`key`].
+type Lines = BTreeMap<u64, Vec<(f64, f64)>>;
+
 /// The boundary of the union `w` of pieces: every side, less what another piece lies against.
-fn boundary(w: &[Piece]) -> Option<Vec<(usize, ParamAxis, bool, f64, f64)>> {
+fn boundary(w: &[Piece]) -> Option<Vec<Stretch>> {
     // for each axis and end, the sides on each line
-    let mut sides: [[BTreeMap<u64, Vec<(f64, f64)>>; 2]; 2] = Default::default();
+    let mut sides: [[Lines; 2]; 2] = Default::default();
     let ends = |e: &Extent2d, axis: ParamAxis| match axis {
         ParamAxis::U => ([e.x_min(), e.x_max()], (e.y_min(), e.y_max())),
         ParamAxis::V => ([e.y_min(), e.y_max()], (e.x_min(), e.x_max())),
@@ -496,7 +506,7 @@ fn boundary(w: &[Piece]) -> Option<Vec<(usize, ParamAxis, bool, f64, f64)>> {
 /// union's boundary (module docs).
 fn deep(w: &[Piece], n: Vec3, r: f64) -> Option<Point2> {
     let sides = boundary(w)?;
-    let segment = |&(i, axis, high, a, b): &(usize, ParamAxis, bool, f64, f64)| {
+    let segment = |&(i, axis, high, a, b): &Stretch| {
         let piece = w.get(i)?;
         Some(Segment {
             points: piece.side(axis, high, a, b)?,
