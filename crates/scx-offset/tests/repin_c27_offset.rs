@@ -291,7 +291,9 @@ fn a_draft_that_cuts_a_hair_into_a_hole_builds_anywhere() {
     // ds = dz / 5.
     let shared = |cut: f64| {
         let c = cut.max(0.0);
-        5.0 * 4.0 / 3.0 * (2.0 * r).sqrt() * (0.4 * c.powf(2.5) - 3.0 / (70.0 * r) * c.powf(3.5))
+        5.0 * 4.0 / 3.0
+            * (2.0 * r).sqrt()
+            * (0.4 * c * c * c.sqrt() - 3.0 / (70.0 * r) * c * c * c * c.sqrt())
     };
     let base =
         60_000.0 * 40_000.0 * 25_000.0 - 0.5 * 5000.0 * 25_000.0 * 40_000.0 - PI * r * r * 25_000.0;
@@ -334,6 +336,9 @@ fn a_draft_that_cuts_a_hair_into_a_hole_builds_anywhere() {
     );
 }
 
+/// A block's size, and its tops: each one's width and the angle that leaves it.
+type Tops<'a> = ([f64; 3], &'a [(f64, f64)]);
+
 /// The pin's #33076 (`four_sides_drafted_until_the_top_is_a_square_of_about_a_tolerance` and the
 /// rows it still refuses, `drafted_tops_still_refused_as_on_main_build`): a block's four sides
 /// drafted until its top is a hair wide. `h w a` less what the lean `s` takes:
@@ -341,7 +346,7 @@ fn a_draft_that_cuts_a_hair_into_a_hole_builds_anywhere() {
 /// block ends in a point), a wider one stays.
 #[test]
 fn four_sides_drafted_until_the_top_is_a_hair_wide() {
-    let blocks: [([f64; 3], &[(f64, f64)]); 7] = [
+    let blocks: [Tops<'_>; 7] = [
         (
             [30.0, 30.0, 20.0],
             &[
