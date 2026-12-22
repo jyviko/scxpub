@@ -150,8 +150,8 @@ fn at_option_f(what: &str, out: &Brep, half: f64, s: f64, want: f64) {
     );
 }
 
-/// At s 1.2 and 1.5 only Sample is asserted here: Prove refuses both (row `PF6332`,
-/// [`a_slit_torus_is_chamfered_at_option_f_under_prove`]).
+/// At s 1.2 and 1.5 Sample is asserted here and Prove in
+/// [`a_slit_torus_is_chamfered_at_option_f_under_prove`] (row `PF6332`).
 ///
 /// The rod's truths (25105.411001 at s 0.3, 25082.417393 at 1.2, 25055.554355 at 1.5) join
 /// with row `PF1992`: its whole rim's chamfer keeps one offset until then, and the rod stays
@@ -243,11 +243,15 @@ fn the_torus_slits_run_round_is_warned_where_each_rail_closes() {
     }
 }
 
-/// Prove refuses a wall's whole-rim chamfer at s 1.2 (a rib ends at no rail's end) and at 1.5
-/// (an edge ends off its vertex), where Sample builds option F.
+/// Under Prove a wall's whole-rim chamfer was refused at s 0.3 and 1.2 (a rib ends at no rail's end)
+/// and at 1.5 (an edge ends off its vertex): the rails' bound, kept past the tolerance on one
+/// span, let insert take the rails' two ends as one vertex (row `PF6332`).
 #[test]
-#[ignore = "owed: PF6332 (Prove refuses the torus slit's chamfers at s 1.2 and 1.5)"]
 fn a_slit_torus_is_chamfered_at_option_f_under_prove() {
+    torus_at_option_f(6.15, 5.0, 0.3, Proofs::Prove, 69073.76064);
     torus_at_option_f(6.15, 5.0, 1.2, Proofs::Prove, 69036.95441);
+    // either side of s* = (10 + 6.15) tan 5 = 1.412942, past which the chamfer wraps the tube
+    torus_at_option_f(6.15, 5.0, 1.41, Proofs::Prove, 69019.201669);
+    torus_at_option_f(6.15, 5.0, 1.42, Proofs::Prove, 69018.243199);
     torus_at_option_f(6.15, 5.0, 1.5, Proofs::Prove, 69010.15243);
 }
