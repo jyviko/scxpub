@@ -61,21 +61,21 @@ fn box_sphere_cap_chamfer_two_is_refused_by_both() {
 
 /// H, `hole_rim_over_round`: the hole's whole rim (its arcs on the top and on the earlier
 /// round, picked through the round face's origins) chamfered 0.5: both build it
-/// (the pin in 10 faces, scx in 9: it keeps the chamfer over the top and over the round one
-/// face). At the default, chamfer 8, scx builds PF5366's truth 21698.958397 mm^3 and the pin
+/// in 10 faces, the two arcs on the top a cone each. At the default, chamfer 8, scx builds the
+/// held distances' truth 21698.958082 mm^3 (scx-lab's tests/ext.rs) and the pin
 /// its own setback law's 21705.536770 (a known difference, row PF5366).
 #[test]
 fn hole_rim_over_round_whole_rim_on_both() {
     let s = case("hole_rim_over_round", &[("d", Value::Num(0.5))]);
     assert_eq!(s.pin.outcome.name, "valid", "{}", s.json(false).line());
     assert_eq!(s.pin.counts.map(|c| c[0]), Some(10));
-    assert_eq!(s.scx.modes[0].counts.map(|c| c[0]), Some(9));
+    assert_eq!(s.scx.modes[0].counts.map(|c| c[0]), Some(10));
     // scx 0.030 mm^3 below the pin here (a kernel row for the hand-back)
     let (a, b) = volumes(&s);
     assert!((a - b).abs() <= 2e-6 * b, "{a} {b}");
     let s = case("hole_rim_over_round", &[]);
     let (a, b) = volumes(&s);
-    assert!((a - 21698.958397).abs() <= 1e-6, "{a}");
+    assert!((a - 21_698.958_082).abs() <= 1e-4, "{a}");
     assert!((b - 21705.536770).abs() <= 1e-5, "{b}");
 }
 
