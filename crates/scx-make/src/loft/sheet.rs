@@ -1220,7 +1220,8 @@ fn written(
         match how {
             Some(Condition::Leaves(leaves)) => {
                 cx.stop.check()?;
-                (made, _) = left(&wires, &v, &made, leaves, Swell::AsAsked, cx.stop)?;
+                let zone = cx.doc.resolution().zone().mm();
+                (made, _) = left(&wires, &v, &made, leaves, Swell::AsAsked, zone, cx.stop)?;
             }
             // (skinned with its ends by `free_sheet`)
             Some(Condition::Square(..) | Condition::Round) | None => {}

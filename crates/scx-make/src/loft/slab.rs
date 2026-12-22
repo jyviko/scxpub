@@ -256,7 +256,7 @@ impl Slab {
         if !witnessed {
             return Ok(false);
         }
-        match level.certify_regular(stop) {
+        match level.certify_regular(0.5 * zone, stop) {
             Ok(r) => Ok(r == Regularity::Regular),
             Err(NurbsSurfaceError::Stopped(s)) => Err(LoftError::Stopped(s)),
             Err(_) => Ok(false),

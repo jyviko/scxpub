@@ -202,7 +202,7 @@ pub(super) fn plain_only(ends: [LoftEnd; 2]) -> Result<(), LoftError> {
 
 /// The skin through `wires` at `v` that leaves the first and reaches the last as `leaves` say,
 /// measured against `free`, the skin through them at `v` with no end condition, and kept as near
-/// it as `swell` says; proved regular. With the limit it was held to, where `swell` sets one.
+/// it as `swell` says; proved regular, and folded back on itself nowhere within `zone`. With the limit it was held to, where `swell` sets one.
 ///
 /// # Errors
 ///
@@ -216,6 +216,7 @@ pub(super) fn left(
     free: &Skinned<3>,
     leaves: [Leave; 2],
     swell: Swell,
+    zone: f64,
     stop: &Stop,
 ) -> Result<(Skinned<3>, Option<LimitedSwell>), LoftError> {
     let defect = || LoftError::Defect(LoftDefect::Matching);
@@ -262,7 +263,7 @@ pub(super) fn left(
             .ok_or(folds)?;
         (made, limited) = (near, Some(limit));
     }
-    if made.surface.certify_regular(stop)? == Regularity::Regular {
+    if made.surface.certify_regular(0.5 * zone, stop)? == Regularity::Regular {
         return Ok((made, limited));
     }
     Err(folds)
@@ -725,10 +726,18 @@ mod tests {
             angle: -20f64.to_radians(),
             strength: 1.2,
         };
-        let s = left(&wires, &v, &today, [l; 2], Swell::AsAsked, &Stop::new())
-            .unwrap()
-            .0
-            .surface;
+        let s = left(
+            &wires,
+            &v,
+            &today,
+            [l; 2],
+            Swell::AsAsked,
+            1e-5,
+            &Stop::new(),
+        )
+        .unwrap()
+        .0
+        .surface;
         let crease = |at: f64| {
             let n = |side| {
                 let j = s.jet::<1>([0.25, at], [side, Approach::Above]).unwrap();
@@ -772,6 +781,7 @@ mod tests {
                 &today,
                 [Leave::default(); 2],
                 Swell::AsAsked,
+                1e-5,
                 &Stop::new(),
             )
             .unwrap()
@@ -808,10 +818,18 @@ mod tests {
             },
             Leave::default(),
         ];
-        let s = left(&wires, &v, &today, leaves, Swell::AsAsked, &Stop::new())
-            .unwrap()
-            .0
-            .surface;
+        let s = left(
+            &wires,
+            &v,
+            &today,
+            leaves,
+            Swell::AsAsked,
+            1e-5,
+            &Stop::new(),
+        )
+        .unwrap()
+        .0
+        .surface;
         let tilt = |d: Vec3, out: Vec3| fmath::atan2(d.dot(out), d.dot(UP));
         let (east, north) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
         let above = [Approach::Above; 2];
@@ -853,10 +871,18 @@ mod tests {
                 strength: 1.5,
             },
         ];
-        let s = left(&wires, &v, &today, leaves, Swell::AsAsked, &Stop::new())
-            .unwrap()
-            .0
-            .surface;
+        let s = left(
+            &wires,
+            &v,
+            &today,
+            leaves,
+            Swell::AsAsked,
+            1e-5,
+            &Stop::new(),
+        )
+        .unwrap()
+        .0
+        .surface;
         let side = [Approach::Above, Approach::Below];
         let into = |surface: &NurbsSurface<3>| -across(surface, 0.125, 1.0, side);
         let (now, was) = (into(&s), into(&today.surface));

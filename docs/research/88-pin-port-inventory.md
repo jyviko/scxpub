@@ -148905,6 +148905,24 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
 - A fold that turns back by less than the zone is no fold: on the case, from s = 1.51 (1.1e-5) it is one, at 1.509 (9.0e-6) not.
 - Trimmed faces are asked too, and a fold cut away does not count. A curved face is still not asked.
 - Not settled within 20,000 pieces: `Undecided::FaceFolds`, new; seen only for a fold within a few hundredths of the zone deep.
-- `nurbs_health`'s `Folds` misses it on the box: the refitted top is flat to 1e-15, so `certify_unfolded` proves its normal, all rounding
-  where the Jacobian is zero, not zero, and clears the flag.
+- Rounding is a bound of a form's values and never its sign: a piece is free of an orientation only where the Jacobian plus its bound
+  is not past zero; one in between goes to the test of paths, which is a bound in space, or ends undecided. Each patch is taken about a
+  point of its own, blossomed from its own control points (`fold/local.rs`), with the bound from what goes into the extraction. A piece's
+  place is a whole number of 2^-52 of its span, so halves and columns are as wide as they are said to be. The search charges the check's
+  budget as it goes and before what it charges for. Found in review: a panel 1.5e-5 wide turned back at the end of one 2e9 long was
+  called no fold.
+- `nurbs_health`'s `Folds` missed it on the box too: PF7028 below.
 - pin-shape: none. sampled: none. retries: none.
+
+## PF7028 as built (12-22): a proof of regularity that a folded flat net passed
+
+- `certify_unfolded` clears `nurbs_health`'s `Folds` flag where the surface is proved regular. A flat top pushed in its own plane by
+  `-s B` folds from s = 1.5; refitted, its net is flat to 1e-15 and not exactly, so its normal is about 1e-15 along the plane where the
+  Jacobian is zero. That is not zero and was proved not to be: the proof is right about the stored net and says nothing of the fold.
+- Now `certify_regular` and `certify_unfolded` take a distance `within` and prove the normal of every surface whose control points lie
+  within it. With half the zone, a sheet folded on itself in a slab thinner than the zone is never certified: one whose normal vanishes
+  lies in reach. Beyond the pin, whose `certify_regular` proves the stored net only.
+- The rounding of the Bezier extraction is counted, as in PF6936 (`fold/local.rs`); the pin does not count it. The offset's proof
+  (`certify_offset_regular`) counts it too, at `within` 0.
+- Users: `nurbs_health` tests 3 and 5 (the Full check, `scx-paths`' fold test, a procedural surface's health), a loft's leave
+  (`loft/leave.rs`) and a loft's slab (`loft/slab.rs`), each at half the zone; `Offset`'s regularity through `certify_offset_regular`.

@@ -618,6 +618,11 @@ fn advancing_lines(net: &[Vec<Point3>], interior: bool) -> bool {
         })
 }
 
+/// How closely a net stands for its shape in the two proofs that clear a flag (row PF7028): half
+/// the zone, so a sheet folded back on itself within the zone is not cleared, whatever the
+/// rounding of its net makes of its normal there.
+const HALF_ZONE: f64 = 0.5 * ZONE_DEFAULT;
+
 /// Whether the normal of `s` is proved to vanish nowhere ([`NurbsSurface::certify_regular`]),
 /// which clears a degenerate interior row (PF2123): the row pinches nothing.
 // perf: runs only on a net test 3 flags (one in the rig, the r20-r10-r20 loft); the
@@ -625,7 +630,7 @@ fn advancing_lines(net: &[Vec<Point3>], interior: bool) -> bool {
 // The surface health check takes no stop (as before PF4625): the proof runs to its patch cap
 // under a stop never set.
 fn proved_regular(s: &NurbsSurface<3>) -> bool {
-    s.certify_regular(&Stop::new())
+    s.certify_regular(HALF_ZONE, &Stop::new())
         .is_ok_and(|r| r == Regularity::Regular)
 }
 
@@ -642,7 +647,7 @@ fn certify_unfolded(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> bool
         .filter_map(|(a, closed)| closed.then_some(a))
         .collect();
     // No stop here either, as in `proved_regular`.
-    s.certify_unfolded(&seams, &Stop::new())
+    s.certify_unfolded(&seams, HALF_ZONE, &Stop::new())
         .is_ok_and(|r| r == Regularity::Regular)
 }
 

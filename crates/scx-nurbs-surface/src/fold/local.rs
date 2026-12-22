@@ -102,6 +102,47 @@ impl NurbsSurface<3> {
         Ok(out)
     }
 
+    /// The patch over `b`, a box within one span of each direction: the span's, restricted.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::local_patches`]; [`NurbsSurfaceError::Defect`] for a box in no one span.
+    pub(super) fn local_patch_over(&self, b: &Extent2d) -> Result<LocalPatch> {
+        let find = |axis: ParamAxis, lo: f64, hi: f64| {
+            let (p, knots) = (self.degree(axis), self.knots(axis));
+            (p..knots.len().saturating_sub(p + 1)).find_map(|i| {
+                match (knots.get(i), knots.get(i + 1)) {
+                    (Some(&a), Some(&z)) if a <= lo && hi <= z && a < z => Some((i, a, z)),
+                    _ => None,
+                }
+            })
+        };
+        let (ku, u0, u1) = find(ParamAxis::U, b.x_min(), b.x_max()).ok_or(FORM)?;
+        let (kv, v0, v1) = find(ParamAxis::V, b.y_min(), b.y_max()).ok_or(FORM)?;
+        let uv = Extent2d::from_bounds(u0, v0, u1, v1).ok_or(FORM)?;
+        let whole = self.local_patch(uv, [0, 0], [ku, kv]).ok_or(FORM)?;
+        if uv == *b {
+            return Ok(whole);
+        }
+        let share = |x: f64, lo: f64, hi: f64| (x - lo) / (hi - lo);
+        let (s0, s1) = (share(b.x_min(), u0, u1), share(b.x_max(), u0, u1));
+        let (t0, t1) = (share(b.y_min(), v0, v1), share(b.y_max(), v0, v1));
+        // two splits along each direction, each of `p` (`q`) levels of six roundings at most,
+        // as an insertion's
+        let (p, q) = (self.degree(ParamAxis::U), self.degree(ParamAxis::V));
+        let cut = |f: &Bounded| Bounded {
+            f: f.f.restrict(s0, s1, t0, t1),
+            err: (f.err + gamma(16 * (p + q)) * f.f.max_abs_coefficient()) * (1.0 + gamma(4))
+                + f64::MIN_POSITIVE,
+        };
+        Ok(LocalPatch {
+            uv: *b,
+            p: whole.p.map(cut),
+            w: whole.w.as_ref().map(cut),
+            ..whole
+        })
+    }
+
     /// The patch on the span from the knots numbered `at`.
     fn local_patch(&self, uv: Extent2d, span: [usize; 2], at: [usize; 2]) -> Option<LocalPatch> {
         let (p, q) = (self.degree(ParamAxis::U), self.degree(ParamAxis::V));
