@@ -252,19 +252,14 @@ pub(crate) fn place_along(line: &SharedGenerator, p: Point3) -> (f64, f64) {
     (along, (w - line.d * along).length())
 }
 
-/// The control points of `curve`'s piece over `t`, in order: with positive weights the piece lies
-/// in their hull, and no plane meets it more often than their polygon. `None` where it has no
-/// such form.
-fn hull(curve: &Curve, t: Extent1d) -> Option<Vec<Point3>> {
-    let n = curve.nurbs_over(t).ok()?;
-    n.weights()
-        .is_none_or(|w| w.iter().all(|w| *w > 0.0))
-        .then(|| {
-            n.points()
-                .iter()
-                .map(|&[x, y, z]| Point3::new(x, y, z))
-                .collect()
-        })
+/// The points of a hull of `curve`'s piece over `t`, in order along it ([`Curve::hull_points`]),
+/// and how far each may stand from the exact one: the piece lies in their hull, and no plane
+/// meets it more often than their polygon. Not the control points of the piece's NURBS form: a
+/// hyperbola's takes its corner from where the end tangents meet, which has no answer on an arc as
+/// straight as a cone's cut beside a ruling.
+fn hull(curve: &Curve, t: Extent1d) -> Option<(Vec<Point3>, f64)> {
+    let (points, rounding) = curve.hull_points(t.min(), t.max())?;
+    Some((points, rounding * 3.0_f64.sqrt()))
 }
 
 /// Whether `curve` over `t` is proved to stay within `reach` of the crescent beside `line`, no
@@ -272,7 +267,7 @@ fn hull(curve: &Curve, t: Extent1d) -> Option<Vec<Point3>> {
 /// most over the piece's hull is its most over the piece.
 pub(crate) fn within(line: &SharedGenerator, curve: &Curve, t: Extent1d, reach: f64) -> bool {
     let most = line.wide.mm() + reach;
-    hull(curve, t).is_some_and(|ps| ps.iter().all(|&p| place_along(line, p).1 <= most))
+    hull(curve, t).is_some_and(|(ps, off)| ps.iter().all(|&p| place_along(line, p).1 + off <= most))
 }
 
 /// A piece of the section beside a generator, running along it one way.
@@ -286,13 +281,13 @@ pub(crate) struct Along<'a> {
 impl<'a> Along<'a> {
     /// `curve` over `t`, where it is proved to run along `line` one way: its control points do.
     pub(crate) fn new(line: &'a SharedGenerator, curve: &'a Curve, t: Extent1d) -> Option<Self> {
-        let at: Vec<f64> = hull(curve, t)?
-            .iter()
-            .map(|&p| place_along(line, p).0)
-            .collect();
-        let t = if at.is_sorted_by(|p, q| p < q) {
+        let (points, off) = hull(curve, t)?;
+        let at: Vec<f64> = points.iter().map(|&p| place_along(line, p).0).collect();
+        // Two pieces of the hull name their shared end twice, each to its rounding.
+        let (&first, &last) = (at.first()?, at.last()?);
+        let t = if first < last && at.is_sorted_by(|p, q| *q >= *p - 2.0 * off) {
             [t.min(), t.max()]
-        } else if at.is_sorted_by(|p, q| p > q) {
+        } else if first > last && at.is_sorted_by(|p, q| *p >= *q - 2.0 * off) {
             [t.max(), t.min()]
         } else {
             return None;
