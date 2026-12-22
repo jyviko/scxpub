@@ -12087,11 +12087,20 @@ impl<'a> Tracer<'a> {
                     .ok()
                     .map(|c| (*k0, c))
             } else {
-                // the chord from the end's feet toward `k0`'s, a share `s / whole` along
+                // a held chamfer narrowing into the end by its limit there (row PF1992); any
+                // other, and one nothing narrows, on the chord from the end's feet toward
+                // `k0`'s, a share `s / whole` along
+                let narrowing = if self.blend.narrows() == [false; 2] {
+                    None
+                } else {
+                    self.blend.narrowing_seed(t_end, end, t_end - dir * s)
+                };
                 let w = s / whole;
-                let seed = [0, 1].map(|j| {
-                    let (a, b) = (end.get(j).copied(), from.get(j).copied());
-                    a.zip(b).map_or(Point2::ORIGIN, |(a, b)| a + (b - a) * w)
+                let seed = narrowing.unwrap_or_else(|| {
+                    [0, 1].map(|j| {
+                        let (a, b) = (end.get(j).copied(), from.get(j).copied());
+                        a.zip(b).map_or(Point2::ORIGIN, |(a, b)| a + (b - a) * w)
+                    })
                 });
                 budget.charge(2)?;
                 match self
