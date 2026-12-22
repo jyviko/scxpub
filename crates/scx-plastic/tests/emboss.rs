@@ -1047,6 +1047,8 @@ fn a_leaning_profile_leaves_the_far_side_of_an_opening() {
 /// the face the side is in the hole, so the pocket and the hole are one opening, and the walls left
 /// on either side of it run out at the rim's one point. The solid touches itself there alone, by the
 /// geometry: it is built whole, the warning says where, and the full check finds that vertex and nothing else.
+/// The pocket's side cuts the hole's wall in an ellipse, which runs past the rim by up to 7e-6 near that point
+/// (PF6779).
 #[test]
 fn a_leaning_side_on_a_hole_s_rim_leaves_a_touch_that_is_named() {
     let (body, top) = drilled_slab();
@@ -2028,70 +2030,6 @@ fn a_leaning_hole_is_open_through_a_letter_wherever_its_rim_starts() {
         for depth in [1.0, -1.0] {
             let got = added(&body, &rect(24.0, 12.0), plane, top, depth, Proofs::Sample);
             near(got, depth * (288.0 - 16.0 * PI / ct), 1e-6);
-        }
-    }
-}
-
-/// A sketch leaning 30 degrees, sunk 2, its side on the rim of a hole of radius 1 at the face, or 4e-6 either side
-/// of it: below the face the side is in the hole, so the pocket and the hole are one opening, and the walls
-/// left on either side of it run out at the rim's one point. It is built whole, and the full check
-/// finds the touch there and nothing else. The pocket's side cuts the hole's wall in an ellipse, which
-/// runs past the rim by up to 7e-6 near that point.
-#[test]
-fn a_leaning_side_on_a_hole_s_rim_is_built() {
-    let drill = cylinder(
-        &frame([20.0, 15.0, -1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
-        Length::from_mm(1.0),
-        Length::from_mm(12.0),
-        &doc(),
-    )
-    .unwrap()
-    .body;
-    let body = with_cx(|cx| boolean(&slab().0, &drill, BooleanOp::Subtract, cx))
-        .unwrap()
-        .body;
-    let top = body
-        .faces()
-        .find(|f| f.bounding_box().is_some_and(|b| b.min().z > 9.0))
-        .unwrap()
-        .id();
-    let (sin, cos) = (PI / 6.0).sin_cos();
-    let r = rect(6.0 * cos, 4.0);
-    // the disc of radius 1 at x > `u`
-    let beyond = |u: f64| {
-        let u = u.clamp(-1.0, 1.0);
-        u.acos() - u * (1.0 - u * u).sqrt()
-    };
-    for (at, touch) in [
-        (23.99, false),
-        (23.999_996, true),
-        (24.0, true),
-        (24.000_004, true),
-        (24.01, false),
-    ] {
-        let e = Emboss {
-            regions: std::slice::from_ref(&r),
-            plane: frame([at, 15.0, 10.0], [sin, 0.0, cos], [cos, 0.0, -sin]),
-            face: top,
-            at: p(5.0, 5.0, 10.0),
-            depth: -2.0,
-        };
-        let out = with_cx(|cx| emboss(&body, &e, cx)).unwrap_or_else(|e| panic!("{at}: {e:?}"));
-        let out = out.body.body();
-        // 6 x 4 by 2, less the hole's part of it: the middle rule over the depth, in steps of 1e-4
-        let gone: f64 = (0..20_000)
-            .map(|k| 1e-4 * beyond(at - 23.0 - 1e-4 * (f64::from(k) + 0.5) * sin / cos))
-            .sum();
-        near(volume(&body) - volume(out), 48.0 - gone, 1e-5);
-        let found = with_cx(|cx| check(out, cx, Scope::Full)).unwrap();
-        if touch {
-            let [Finding::VertexNotManifold { vertex, pieces: 2 }] = found.list[..] else {
-                panic!("{at}: {found:?}");
-            };
-            let v = out.vertex(vertex).unwrap().point();
-            near((v - p(21.0, 15.0, 10.0)).length(), 0.0, 1e-5);
-        } else {
-            assert!(found.is_clean(), "{at}: {found:?}");
         }
     }
 }
