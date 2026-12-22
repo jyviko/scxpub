@@ -709,6 +709,135 @@ fn a_held_chamfer_rolled_off_the_round_between_planes_claims_no_bound() {
     }
 }
 
+/// The length of the round `c`'s section from the edge to its point `p`, in the plane square to
+/// `edge` that holds `p` (Newton on the edge's parameter from `t`): the section is the round's
+/// point at each angle about its axis, slid along the axis into the plane, its speed
+/// integrated by Simpson's rule.
+fn along_the_round(
+    c: &scx_surface::Cylinder,
+    edge: &scx_surface::blend::Spine,
+    t: f64,
+    p: Point3,
+) -> f64 {
+    use scx_num::fmath;
+    let mut t = t;
+    for _ in 0..20 {
+        let j = edge.jet::<2>(t, scx_nurbs::Approach::Above);
+        let w = p - j.point;
+        t -= w.dot(j.d[0]) / (w.dot(j.d[1]) - j.d[0].dot(j.d[0]));
+    }
+    let j = edge.jet::<1>(t, scx_nurbs::Approach::Above);
+    let (o, d) = (j.point, j.d[0]);
+    let f = c.frame();
+    let (ex, ey, ez): (Vec3, Vec3, Vec3) = (f.x().into(), f.y().into(), f.z().into());
+    let r = c.radius().mm();
+    let angle = |q: Point3| fmath::atan2((q - f.origin()).dot(ey), (q - f.origin()).dot(ex));
+    // the section's velocity in the angle: round the circle, and along the axis to stay in
+    // the plane
+    let speed = |a: f64| {
+        let v = (ey * fmath::cos(a) - ex * fmath::sin(a)) * r;
+        (v - ez * (v.dot(d) / ez.dot(d))).length()
+    };
+    let (from, to) = (angle(o), angle(p));
+    let turn = core::f64::consts::TAU;
+    let sweep = (to - from) - turn * ((to - from) / turn).round();
+    let n = 64;
+    let h = sweep / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|k| {
+            let w = if k == 0 || k == n {
+                1.0
+            } else if k % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            w * speed(from + h * f64::from(k))
+        })
+        .sum();
+    (sum * h / 3.0).abs()
+}
+
+/// Row `PF6732`: the rails of a chamfer held along its faces' sections stand within the bound
+/// they record of the feet, between the trace's knots as at them. Each link of the leaning
+/// wall's chamfer whose section bends is planned under both modes, and its rails are read
+/// at 15 points of each span, two ways: against the station solved at the same place, and,
+/// where the foot stands on the round alone, against the asked length itself, by the round's
+/// section in the plane square to the edge through the rail's point, integrated here
+/// ([`along_the_round`]), which reads nothing of the blend. Under Prove the rails were certified by the station's series,
+/// which holds the lengths still along the edge: right at each knot, off their slope there, and
+/// so past their bound between. No such rail is certified now: its run owes the lengths'
+/// enclosure by name.
+#[test]
+fn a_held_chamfers_rails_stand_within_their_bound_between_the_knots() {
+    use scx_num::cert::Owed;
+    let mut failed = Vec::new();
+    for (lean, tol) in [(-3.0, 1e-4), (-3.0, 1e-6), (3.0, 1e-4), (3.0, 1e-6)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let body = leaning(lean);
+            let plan = scx_blend::plan_under(
+                &body,
+                &[front(&body, &[0, 1, 2])],
+                mm(tol),
+                &mut Budget::new(100_000_000),
+                &Stop::new(),
+                proofs,
+            )
+            .unwrap();
+            let held: Vec<_> = (plan.chains().iter())
+                .filter_map(|c| c.trace())
+                .flat_map(scx_blend::Trace::runs)
+                .filter(|r| r.blend().held_along())
+                .collect();
+            assert!(!held.is_empty(), "{lean} {proofs:?}");
+            for run in held {
+                let want = match proofs {
+                    Proofs::Prove => Owed::ChamferAlong,
+                    _ => Owed::SampledTrace,
+                };
+                let (mut worst, mut over, mut length) = (0.0_f64, 0.0_f64, 0.0_f64);
+                for span in run.spans() {
+                    let [a, b] = span.t();
+                    for k in 1..16 {
+                        let t = a + (b - a) * f64::from(k) / 16.0;
+                        let rails = [0, 1].map(|j| run.blend().supports()[j].rail().point(t));
+                        let feet = run.blend().feet_from(t, rails).unwrap().feet;
+                        for j in [0, 1] {
+                            let [lo, hi] = run.rails()[j];
+                            if t < lo || t > hi {
+                                continue;
+                            }
+                            let p = run.blend().supports()[j].surface().point(rails[j]);
+                            let off = (p - feet[j]).length();
+                            worst = worst.max(off);
+                            over = over.max(off - span.bound()[j]);
+                            let s = &run.blend().supports()[j];
+                            if let (Surface::Cylinder(c), None) = (s.surface(), s.lead_at(t)) {
+                                let len = along_the_round(c, run.blend().spine(), t, p);
+                                length = length.max((len - 1.0).abs());
+                            }
+                        }
+                    }
+                }
+                let line = format!(
+                    "{lean} to {tol:e} {proofs:?} {:?}: {} spans, off {worst:e}, past the bound \
+                     by {over:e}, length off {length:e} (recorded {:e}), owes {:?}",
+                    run.edge(),
+                    run.spans().len(),
+                    run.bound(),
+                    run.sampled()
+                );
+                println!("{line}");
+                if over > 1e-12 || worst > tol || length > 2.0 * tol || run.sampled() != Some(want)
+                {
+                    failed.push(line);
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// Row `PF5550` (review 1218zz4): the leaning wall's bodies of the test above, written and
 /// read back as records. A support's lead (the round its top link's foot rolls off) was
 /// dropped on write, so the top link read back as a straight chamfer between two planes:
