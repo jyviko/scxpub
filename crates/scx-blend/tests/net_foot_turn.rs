@@ -20,10 +20,13 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, BlendOptions, Size, TurnChoice, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Corner, CornerEvent, CornerRoute, EdgeTurn, InsertError, Size,
+    SweptRefusal, TurnChoice, TurnKind, blend_with, classify, plan,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_check::Scope;
 use scx_make::block;
 use scx_mass::{RelAccuracy, volume};
@@ -51,11 +54,16 @@ fn with_cx<T>(proofs: Proofs, promotes: bool, f: impl FnOnce(&mut Cx<'_>) -> T) 
 
 /// The post, set 2 into the slab.
 fn post() -> Brep {
+    post_of(20.0)
+}
+
+/// The post `h` high.
+fn post_of(h: f64) -> Brep {
     with_cx(Proofs::Sample, true, |cx| {
         let at =
             |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
         let mm = |s: [f64; 3]| s.map(Length::from_mm);
-        let post = block(&at(0.0, 0.0, -2.0), mm([10.0, 12.0, 22.0]), cx).unwrap();
+        let post = block(&at(0.0, 0.0, -2.0), mm([10.0, 12.0, h + 2.0]), cx).unwrap();
         let slab = block(&at(-15.0, -15.0, -5.0), mm([40.0, 42.0, 5.0]), cx).unwrap();
         boolean(&slab.body, &post.body, BooleanOp::Union, cx)
             .unwrap()
@@ -132,8 +140,13 @@ fn bent(body: &Brep, knot: f64) -> Brep {
 /// `body` with its side at x = 0, or all four, bowed out by a half in the middle, its four
 /// edges as they were: a wall that is no extrusion, its normal turning up the uprights.
 fn bowed(body: &Brep, all: bool) -> Brep {
+    bowed_at(body, &sides(body, all))
+}
+
+/// [`bowed`] at the sides `ids`.
+fn bowed_at(body: &Brep, ids: &[FaceId]) -> Brep {
     let mut draft = body.edit();
-    for id in sides(body, all) {
+    for &id in ids {
         let f = body.face(id).unwrap();
         let over = f.uv_box().unwrap();
         let (i, j) = (over.x_interval(), over.y_interval());
@@ -325,6 +338,259 @@ fn a_foot_beside_bowed_sides_rolls_at_all_corners() {
             let decided = proofs == Proofs::Sample;
             let (_, tori) = rounded((&body, 0.0), 1.5, TurnChoice::Auto, (proofs, true), decided);
             assert_eq!(tori, 4, "all {all} {proofs:?}");
+        }
+    }
+}
+
+/// The slab's top as a net flat in space whose parameters run unevenly over it: quadratic both
+/// ways, its middle control points off the middle, so a circle on it has no closed-form pcurve.
+fn uneven_floor(body: &Brep) -> (Brep, FaceId) {
+    let id = body
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z.abs() < 1e-9))
+        .unwrap()
+        .id();
+    let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    // the slab's top is 40 x 42 from (-15, -15)
+    let mut points = Vec::new();
+    for x in [-20.0, -4.0, 30.0] {
+        for y in [-20.0, 14.0, 32.0] {
+            points.push([x, y, 0.0]);
+        }
+    }
+    let net = NurbsSurface::new(knots(), knots(), Net::new(3, 3, points).unwrap(), None).unwrap();
+    let with = [(id, Surface::Nurbs(Arc::new(net)))];
+    let made = with_cx(Proofs::Sample, true, |cx| {
+        scx_local::replace_faces(body, &with, cx).unwrap()
+    });
+    (made.body, id)
+}
+
+/// The turn's arc on a floor stored as a net is a fitted pcurve, so its use records how far
+/// that stands from the arc: a use with no record reads as exact.
+#[test]
+fn the_arc_on_a_net_floor_records_its_distance_from_it() {
+    let (body, floor) = uneven_floor(&post());
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for r in [1.5, 3.0] {
+            let ask = BlendAsk {
+                edges: foot(&body, 0.0),
+                size: Size::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            };
+            let made = with_cx(proofs, false, |cx| {
+                let made = blend_with(&body, &[ask], &BlendOptions::default(), cx)
+                    .unwrap()
+                    .done
+                    .body;
+                let found = scx_check::check(&made, cx, Scope::Full).unwrap();
+                assert!(found.list.is_empty(), "r {r} {proofs:?}: {:?}", found.list);
+                made
+            });
+            let on = made.face(floor).unwrap();
+            assert!(matches!(on.surface(), Surface::Nurbs(_)));
+            let mut arcs = 0;
+            for u in on.uses() {
+                let e = made.edge(u.record().edge).unwrap();
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                let torus = e
+                    .fins()
+                    .any(|f| matches!(made.face(f.face).unwrap().surface(), Surface::Torus(_)));
+                if !torus {
+                    continue;
+                }
+                arcs += 1;
+                let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                    panic!("no pcurve");
+                };
+                let bound = u
+                    .bound()
+                    .expect("the arc's use states its distance")
+                    .acc
+                    .length()
+                    .mm();
+                let seen = (0..=2000)
+                    .map(|k| {
+                        let t = interval.evaluate(f64::from(k) / 2000.0);
+                        (on.surface().point(pc.point(t)) - curve.point(t)).length()
+                    })
+                    .fold(0.0, f64::max);
+                assert!(
+                    seen <= bound && bound <= 1e-5,
+                    "r {r} {proofs:?}: {seen} seen, {bound} recorded"
+                );
+                // fitted, not a closed form
+                assert!(seen > 1e-12, "r {r} {proofs:?}: {seen}");
+            }
+            assert_eq!(arcs, 4, "r {r} {proofs:?}");
+        }
+    }
+}
+
+/// The routes of `body`'s foot corners at radius `r`, a swept turn asked.
+fn foot_routes(body: &Brep, r: f64) -> Vec<CornerRoute> {
+    let asks = [BlendAsk {
+        edges: foot(body, 0.0),
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    }];
+    let opts = BlendOptions {
+        turn: TurnChoice::Swept,
+        ..BlendOptions::default()
+    };
+    let made = plan(
+        body,
+        &asks,
+        Document::default().resolution().approx(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let at = |c: &Corner| classify(body, &made, &asks, c, &opts);
+    made.corners().iter().map(at).collect()
+}
+
+/// The ball beside a net wall touches it `r` up the upright, where the wall's normal is read.
+/// An upright a hair shorter than that has no wall there and the turn is refused; a hair
+/// longer, it is swept. Beside a net that is a plane no normal is read there: its round is the
+/// plane's own cylinder, and the corners route as the plain post's at either height.
+#[test]
+fn a_foot_beside_a_net_side_is_swept_only_where_the_upright_reaches_the_ball() {
+    let r = 3.0;
+    let swept = CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept));
+    let refused = CornerRoute::TurnRefused(SweptRefusal::NotSquare);
+    for (h, want) in [(r + 1e-3, &swept), (r - 1e-3, &refused)] {
+        let post = post_of(h);
+        assert_eq!(
+            foot_routes(&bowed(&post, true), r),
+            vec![want.clone(); 4],
+            "{h} high"
+        );
+        let flat = scx_bodyq::nurbs_twin_of(&post, &sides(&post, true)).unwrap();
+        assert_eq!(
+            foot_routes(&flat.body, r),
+            foot_routes(&post, r),
+            "{h} high"
+        );
+    }
+}
+
+/// The slab's top as a net flat about the post and raised by a bump beside it, `x` 15 to 22.5
+/// and `y` 11.25 to 19.125 past the ball's reach, and the volume the bump adds.
+fn bumped_floor(body: &Brep) -> (Brep, f64) {
+    let f = body
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z.abs() < 1e-9))
+        .unwrap();
+    let (s, over) = (f.surface(), f.uv_box().unwrap());
+    // sixteen equal pieces each way, quadratic, by the plane's own parameters
+    let axis = |e: Extent1d| {
+        let mut knots = vec![e.min(); 2];
+        knots.extend((0..=16).map(|k| e.evaluate(f64::from(k) / 16.0)));
+        knots.extend([e.max(); 2]);
+        knots
+    };
+    let (us, vs) = (axis(over.x_interval()), axis(over.y_interval()));
+    let greville = |k: &[f64], i: usize| 0.5 * (k[i + 1] + k[i + 2]);
+    let mut points = Vec::new();
+    let mut raised = 0;
+    for i in 0..18 {
+        for j in 0..18 {
+            let p = s.point(Point2::new(greville(&us, i), greville(&vs, j)));
+            let bump = (p.x - 18.75).abs() < 1e-6 && (p.y - 15.1875).abs() < 1e-6;
+            raised += usize::from(bump);
+            points.push([p.x, p.y, if bump { 0.5 } else { p.z }]);
+        }
+    }
+    assert_eq!(raised, 1);
+    let knots = |k: Vec<f64>| KnotVector::new(2, k).unwrap();
+    let net = Net::new(18, 18, points).unwrap();
+    let net = NurbsSurface::new(knots(us), knots(vs), net, None).unwrap();
+    let id = f.id();
+    let mut draft = body.edit();
+    draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    // a basis function's integral is a third of its three pieces' length
+    (finished(draft, body), 0.5 * 2.5 * 2.625)
+}
+
+/// A floor that is no plane, flat where the ball touches it: the turn's arc is proved on the
+/// net itself, with promotion on or off, and the rest of the floor does not matter.
+#[test]
+fn a_foot_on_a_floor_flat_only_about_the_post_rolls_at_all_corners() {
+    let (body, bump) = bumped_floor(&post());
+    for promotes in [true, false] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for r in [1.5, 3.0] {
+                let how = (proofs, promotes);
+                let (v, tori) = rounded((&body, 0.0), r, TurnChoice::Auto, how, true);
+                let want = truth(r, TurnChoice::Auto) + bump;
+                assert_eq!(tori, 4, "r {r} {how:?}");
+                assert!(
+                    (v - want).abs() < 4.0 * r * r * 1e-5,
+                    "r {r} {how:?}: {v} for {want}"
+                );
+            }
+        }
+    }
+}
+
+/// All nets, one side bowed: the two corners beside it stay on their nets, the other two go to
+/// their planes, and a turn asked swept between unequal rounds on the slab's rim refuses the
+/// blend on either body. The refusal is the same whichever side is bowed, so wherever the
+/// corners left on their nets come in the plan.
+#[test]
+fn a_flat_body_that_refuses_answers_the_same_in_every_order_of_the_corners() {
+    let post = post();
+    for side in sides(&post, true) {
+        for flipped in [false, true] {
+            let twin = scx_bodyq::nurbs_twin(&post, &[]).unwrap().body;
+            let body = bowed_at(&twin, &[side]);
+            // two edges of the slab's top meeting at (25, 27)
+            let rim: Vec<EdgeId> = body
+                .edges()
+                .filter(|e| {
+                    let (a, b) = (e.start().point(), e.end().point());
+                    let on = |g: &dyn Fn(Point3) -> f64| g(a).abs() < 1e-6 && g(b).abs() < 1e-6;
+                    on(&|p| p.z) && (on(&|p| p.x - 25.0) || on(&|p| p.y - 27.0))
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            assert_eq!(rim.len(), 2);
+            let ask = |edges: Vec<EdgeId>, r: f64| BlendAsk {
+                edges,
+                size: Size::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            };
+            let mut asks = vec![
+                ask(foot(&body, 0.0), 1.5),
+                ask(vec![rim[0]], 1.0),
+                ask(vec![rim[1]], 2.0),
+            ];
+            if flipped {
+                asks.reverse();
+            }
+            let opts = BlendOptions {
+                edge_turns: rim
+                    .iter()
+                    .map(|&e| EdgeTurn::new(e, TurnChoice::Swept, 0))
+                    .collect(),
+                ..BlendOptions::default()
+            };
+            let got = with_cx(Proofs::Sample, true, |cx| {
+                blend_with(&body, &asks, &opts, cx).map(|_| ())
+            });
+            assert!(
+                matches!(
+                    got,
+                    Err(InsertError::TurnRefused {
+                        why: SweptRefusal::NotEqualConstant,
+                        ..
+                    })
+                ),
+                "{got:?}"
+            );
         }
     }
 }

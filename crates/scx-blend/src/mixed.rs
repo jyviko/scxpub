@@ -833,6 +833,7 @@ fn finish(
         let on_face =
             pcurve_of(&side.curve, support, side.interval, res).map_err(CornerError::Pcurve)?;
         Ok::<_, CornerError>(Contact {
+            on_face_stands: None,
             face,
             curve: side.curve.clone(),
             over: side.interval,

@@ -353,6 +353,7 @@ pub(crate) fn solve(
     let arc = Curve::Nurbs(Arc::new(t.arc().ok_or(CornerError::Shape)?));
     let cylinder = body.face(b.cylinder).ok_or(CornerError::Faces)?.surface();
     let contact = Contact {
+        on_face_stands: None,
         face: b.cylinder,
         on_corner: pcurve_of(&arc, &patch, over, res).map_err(CornerError::Pcurve)?,
         on_face: on_cylinder(&arc, cylinder, over, res, budget, stop)?,

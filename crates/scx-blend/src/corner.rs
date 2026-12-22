@@ -88,6 +88,7 @@ pub use swept::SweptRefusal;
 pub(crate) use swept::out_of_reach;
 pub(crate) use swept::swept_turn;
 
+use crate::flat::Halt;
 use crate::mixed::MixedError;
 use crate::retried::Retried;
 use crate::rib_march::Miss;
@@ -833,7 +834,9 @@ fn asked_turn(
     asks: &[BlendAsk],
     corner: &Corner,
     opts: &BlendOptions,
-) -> (TurnChoice, Option<Result<(), SweptRefusal>>) {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(TurnChoice, Option<Result<(), SweptRefusal>>), Halt> {
     // MitreFirst is the mitre in its first pass (kept as asked, as the pin's `pass_on` reads
     // it) and made Auto for its second (`crate::blend_with`)
     let v = corner.vertex();
@@ -858,8 +861,10 @@ fn asked_turn(
         TurnChoice::Auto => !honoured(),
         _ => true,
     };
-    let swept = swept.then(|| swept::classify(body, plan, asks, corner));
-    (turn, swept)
+    let swept = swept
+        .then(|| swept::classify(body, plan, asks, corner, budget, stop))
+        .transpose()?;
+    Ok((turn, swept))
 }
 
 /// Whether every edge of `blended` is a line by [`crate::flat::line_of`]: a corner whose
@@ -922,6 +927,9 @@ pub(crate) fn turns_on_nets(
 ///   Any other corner of two or more rounds, not chords alone and not a join, is refused by
 ///   name ([`CornerRoute::SetbackRefused`], `setback_refused`; row `PF5890`, Brett D85), never
 ///   built by the table's route in its place, unless the table sets it back itself.
+///
+/// The blend itself reads it within its own budget (`classify_within`); this reading for a
+/// caller has none, so it always ends in an answer.
 #[must_use]
 pub fn classify(
     body: &Brep,
@@ -930,7 +938,44 @@ pub fn classify(
     corner: &Corner,
     opts: &BlendOptions,
 ) -> CornerRoute {
-    let route = auto_route(body, plan, asks, corner, opts);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    classify_within(body, plan, asks, corner, opts, &mut budget, &stop).unwrap_or(
+        // not reached: no budget to run out, and nothing stops it
+        CornerRoute::Unsupported {
+            event: CornerEvent::Turn(TurnKind::Swept),
+            row: "PF7014",
+        },
+    )
+}
+
+/// [`classify`] within the operation's budget and stop: a turn's route may prove a net floor
+/// flat along the turning ball's contact ([`swept`]).
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn classify_within(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<CornerRoute, Halt> {
+    let route = auto_route(body, plan, asks, corner, opts, budget, stop)?;
+    Ok(styled(body, plan, asks, corner, opts, route))
+}
+
+/// The fixed table's `route` at `corner` as its corner style takes it ([`classify`]).
+fn styled(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    route: CornerRoute,
+) -> CornerRoute {
     match opts.corner_style(corner.vertex()) {
         CornerChoice::Auto => return route,
         CornerChoice::RollingBall => return rolling_ball_route(body, plan, asks, corner, route),
@@ -1171,7 +1216,9 @@ fn auto_route(
     asks: &[BlendAsk],
     corner: &Corner,
     opts: &BlendOptions,
-) -> CornerRoute {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<CornerRoute, Halt> {
     let v = corner.vertex();
     let blended = corner.blended();
     let via = |event, why| CornerRoute::ViaSetback {
@@ -1334,9 +1381,9 @@ fn auto_route(
                 .any(|s| s.edge == e && s.vertex == Some(v))
         })
     {
-        return via(CornerEvent::End(kind), SetbackWhy::AtEnd);
+        return Ok(via(CornerEvent::End(kind), SetbackWhy::AtEnd));
     }
-    match corner.kind() {
+    Ok(match corner.kind() {
         CornerKind::End(EndKind::OnEndFace) => {
             let event = CornerEvent::End(EndKind::OnEndFace);
             let supports = |e: &EdgeId| -> Option<[FaceId; 2]> {
@@ -1466,7 +1513,7 @@ fn auto_route(
         // the swept turn where it is asked and built (row PT8b); refused by why where it is
         // asked alone, else the turn's other routes (the pin's Auto)
         // the turn the edges' rules give (row PF1268), else the blend's
-        CornerKind::Turn => match asked_turn(body, plan, asks, corner, opts) {
+        CornerKind::Turn => match asked_turn(body, plan, asks, corner, opts, budget, stop)? {
             (_, Some(Ok(()))) => CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)),
             (TurnChoice::Swept, Some(Err(why))) => CornerRoute::TurnRefused(why),
             _ => match closed(CornerEvent::Turn(TurnKind::Mitre), 1) {
@@ -1573,7 +1620,7 @@ fn auto_route(
         CornerKind::Mixed | CornerKind::Meet { bend: None } => {
             CornerRoute::Built(CornerEvent::Mixed)
         }
-    }
+    })
 }
 
 /// Whether `corner` is of both convexities and every edge there, three or more, carries a
@@ -6843,6 +6890,9 @@ pub(crate) struct Contact {
     pub(crate) over: Extent1d,
     pub(crate) on_corner: Curve2,
     pub(crate) on_face: Curve2,
+    /// How far `on_face`'s image stands from the curve, proved over all of it; `None` where
+    /// its maker states nothing (a closed form of the curve itself).
+    pub(crate) on_face_stands: Option<Length>,
 }
 
 /// A face end at the corner: chain, run, end.
@@ -8970,6 +9020,7 @@ fn ridge_ball(
         let (curve, over) = segment(a, b)?;
         let support = body.face(g).ok_or(CornerError::Faces)?.surface();
         contacts.push(Contact {
+            on_face_stands: None,
             face: g,
             on_corner: pcurve_of(&curve, &round, over, res).map_err(CornerError::Pcurve)?,
             on_face: pcurve_of(&curve, support, over, res).map_err(CornerError::Pcurve)?,
@@ -9219,6 +9270,7 @@ fn suitcase_ball(
     let lift = t0 - feet_axis[0];
     let (curve, over) = arc(centre + lift, *ub, m, t0, t1)?;
     let contact = Contact {
+        on_face_stands: None,
         face: top,
         on_corner: pcurve_of(&curve, &surface, over, res).map_err(CornerError::Pcurve)?,
         on_face: pcurve_of(&curve, support, over, res).map_err(CornerError::Pcurve)?,

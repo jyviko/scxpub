@@ -150364,13 +150364,21 @@ other net was "not square" and `Auto` took the mitre. It also left every turn of
 **The rule now.** The ball standing in the corner touches the wall on the upright itself, `r` up. The upright is a line
 of the wall, square to the floor, so the ball's centre is `r` off the wall's normal at that point and `r` off the floor,
 whatever the wall does elsewhere. The horn torus about the upright is therefore exact beside any wall, and the round's
-section there holds both contacts. `net_section` reads the wall's normal at the pole, not at the vertex. A floor stored
-as a net is taken where it is proved a plane; it keeps its net and the arc on it is fitted (`held_on_net`). Two net
-rounds are swept under the default too.
+section there holds both contacts. `net_section` reads the wall's normal at the pole, not at the vertex, and only where
+the upright is at least `r` long (`reaches`); a shorter one is "not square". Two net rounds are swept under the default
+too.
+
+**A floor stored as a net** is not read as a plane. The torus touches it along an arc about the upright, and what the
+turn needs is proved of that arc: it lies on the net within the tolerance, with the net's normal along the upright all the
+way (`setback::flat_on::flat_along`, PF6266's proof for any flat curve). So nothing changes with promotion off, and a
+floor flat only about the post passes. The arc's pcurve is fitted (`held_on_net`) and its use on the floor records the
+distance proved, a closed form's too (`Contact::on_face_stands`): a use with no record reads as exact. The proof and the
+wall's normal are paid from the blend's own budget and stop with it (`corner::classify_within`).
 
 **Two nets along lines.** BL60 still puts them on their planes first where they are planes and promotion is on
 (`corner::turns_on_nets`), and that body's answer stands, refusal or not. Otherwise the corner is built on the nets.
-Which of the two is decided from the faces, before anything is built.
+Which of the two is decided from the faces, before anything is built, and only from the corners whose faces are put on
+planes (`flat::CornerFlats`): a corner that stays on its nets has no say, wherever the plan has it.
 
 **The pin** builds both choices on every body here, at the closed forms.
 

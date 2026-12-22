@@ -671,6 +671,18 @@ fn cliff_refused(route: &CornerRoute) -> bool {
     )
 }
 
+/// NURBS faces to put on their planes, and the corner they are asked for by.
+pub(crate) struct CornerFlats {
+    /// The first corner whose faces are among them, in the plan's order.
+    pub vertex: VertexId,
+    /// Whether a turn of two net rounds that builds on its nets
+    /// ([`crate::corner::turns_on_nets`]) is among the corners whose faces these are: the planes
+    /// replace that route, and it is not tried after them.
+    pub replaces: bool,
+    /// Each face with its plane.
+    pub with: OnPlanes,
+}
+
 /// The NURBS faces, each with its plane, at the corners of `plan` that `routes` send to the
 /// setback as `NotPlanar` or refuse as a turn ([`flattens`]), or turn on two nets
 /// ([`crate::corner::turns_on_nets`]), where every round at the corner is a line edge between planes once
@@ -681,7 +693,9 @@ fn cliff_refused(route: &CornerRoute) -> bool {
 /// cliff join refused (row `PT17`) the NURBS planes at its vertex are put on their planes,
 /// whatever its edges ([`Flats::at_vertex`]): the pin reads a planar B-spline face there as
 /// its plane (`plane_of`, WR-635), and the cliff shapes take planes.
-/// Sorted by face, each once.
+/// Sorted by face, each once. `None` where no corner adds a face. What the answer says of the
+/// corners is read from those that added one, whatever the plan's order: a corner left on its
+/// nets decides nothing.
 ///
 /// # Errors
 ///
@@ -693,17 +707,24 @@ pub(crate) fn corner_flats<R>(
     routes: &[(R, CornerRoute)],
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Vec<(FaceId, Surface)>, InsertError> {
+) -> Result<Option<CornerFlats>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
+    let mut from: Vec<(VertexId, bool)> = Vec::new();
     let mut flats = Flats::default();
     let mut with: BTreeMap<FaceId, Plane> = BTreeMap::new();
     let mut edges = BTreeSet::new();
     for (corner, (_, route)) in plan.corners().iter().zip(routes) {
-        if !flattens(route) && !crate::corner::turns_on_nets(body, plan, asks, corner, route) {
+        let builds = !flattens(route);
+        if builds && !crate::corner::turns_on_nets(body, plan, asks, corner, route) {
             continue;
         }
         if cliff_refused(route) {
-            flats.at_vertex(body, corner.vertex(), &mut with, budget, cx)?;
+            let mut own = BTreeMap::new();
+            flats.at_vertex(body, corner.vertex(), &mut own, budget, cx)?;
+            if !own.is_empty() {
+                from.push((corner.vertex(), builds));
+                with.extend(own);
+            }
             continue;
         }
         let mut found: Vec<(FaceId, Plane)> = Vec::new();
@@ -734,6 +755,9 @@ pub(crate) fn corner_flats<R>(
             }
         }
         if all {
+            if !found.is_empty() {
+                from.push((corner.vertex(), builds));
+            }
             with.extend(found);
             edges.extend(corner.blended());
         }
@@ -741,7 +765,11 @@ pub(crate) fn corner_flats<R>(
     if !with.is_empty() {
         flats.at_ends(body, &edges, &mut with, budget, cx)?;
     }
-    Ok(surfaces(with))
+    Ok(from.first().map(|&(vertex, _)| CornerFlats {
+        vertex,
+        replaces: from.iter().any(|&(_, builds)| builds),
+        with: surfaces(with),
+    }))
 }
 
 /// The NURBS faces, each with its plane, to put on their planes where the round of `edge`
@@ -760,7 +788,7 @@ pub(crate) fn run_out_flats(
     face: FaceId,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Option<(VertexId, OnPlanes)>, InsertError> {
+) -> Result<Option<CornerFlats>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
     let net = body
         .face(face)
@@ -785,7 +813,11 @@ pub(crate) fn run_out_flats(
     }
     let mut with = BTreeMap::new();
     flats.at_ends(body, &[edge].into(), &mut with, budget, cx)?;
-    Ok(Some((end.id(), surfaces(with))))
+    Ok(Some(CornerFlats {
+        vertex: end.id(),
+        replaces: false,
+        with: surfaces(with),
+    }))
 }
 
 /// The NURBS planes about `edges` for their run-out (row `PF1926`, the pin's
@@ -971,6 +1003,99 @@ mod tests {
             read(&made.body, &off).is_some(),
             "a stored plane is not promotion"
         );
+    }
+
+    /// The twin of a block of 10 in nets, its side `bowed` bulged by a half in the middle, and its
+    /// four top edges asked round.
+    fn bowed_twin(bowed: usize) -> (Brep, [crate::BlendAsk; 1]) {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = scx_make::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &mut cx).unwrap();
+        let twin = scx_bodyq::nurbs_twin(&made.body, &[]).unwrap().body;
+        let side = twin.face(made.faces.sides[bowed]).unwrap();
+        let (s, over) = (side.surface().clone(), side.uv_box().unwrap());
+        let (i, j) = (over.x_interval(), over.y_interval());
+        let out = (s.point(over.mid()) - Point3::new(5.0, 5.0, 5.0)) * 0.4;
+        let knots = |e: Extent1d| {
+            let (a, b) = (e.min(), e.max());
+            KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap()
+        };
+        let mut points = Vec::new();
+        for (a, u) in [0.0, 0.5, 1.0].into_iter().enumerate() {
+            for (b, v) in [0.0, 0.5, 1.0].into_iter().enumerate() {
+                let p = s.point(Point2::new(i.evaluate(u), j.evaluate(v)));
+                let p = if (a, b) == (1, 1) { p + out } else { p };
+                points.push(p.to_array());
+            }
+        }
+        let net = Net::new(3, 3, points).unwrap();
+        let net = NurbsSurface::new(knots(i), knots(j), net, None).unwrap();
+        let edges = twin
+            .edges()
+            .filter(|e| e.fins().any(|f| f.face == made.faces.top))
+            .map(scx_brep::Edge::id)
+            .collect();
+        let id = side.id();
+        let mut d = twin.into_draft();
+        d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        let ask = crate::BlendAsk {
+            edges,
+            size: crate::Size::Radius(Length::from_mm(1.0)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        (d.finish(&doc).unwrap().0, [ask])
+    }
+
+    /// Which corner asks for the planes, and whether they replace a route on the nets, is read
+    /// from the corners whose nets are planes, wherever the plan has the others: the two beside
+    /// the bowed side build on their nets and stay there, first in the plan or last.
+    #[test]
+    fn a_corner_left_on_its_nets_does_not_decide_for_the_others() {
+        use crate::{CornerEvent, TurnKind};
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let builds = CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre));
+        let refused = CornerRoute::Unsupported {
+            event: CornerEvent::Turn(TurnKind::Mitre),
+            row: "BL9",
+        };
+        let mut first_bowed = [false; 2];
+        for side in 0..4 {
+            let (body, asks) = bowed_twin(side);
+            let mut budget = Budget::unlimited();
+            let tol = doc.resolution().approx();
+            let plan = crate::plan(&body, &asks, tol, &mut budget, &stop).unwrap();
+            let flat = |c: &crate::Corner| {
+                let faces: BTreeSet<FaceId> = c
+                    .blended()
+                    .iter()
+                    .flat_map(|e| body.edge(*e).unwrap().fins().map(|f| f.face))
+                    .collect();
+                faces.into_iter().all(|f| {
+                    let Surface::Nurbs(n) = body.face(f).unwrap().surface() else {
+                        panic!("no net");
+                    };
+                    n.points().nrows() != 3
+                })
+            };
+            let corners = plan.corners();
+            assert_eq!(corners.iter().filter(|c| flat(c)).count(), 2);
+            let want = corners.iter().find(|c| flat(c)).unwrap().vertex();
+            first_bowed[usize::from(!flat(&corners[0]))] = true;
+            for (route, replaces) in [(&refused, false), (&builds, true)] {
+                let routes: Vec<((), CornerRoute)> = corners
+                    .iter()
+                    .map(|c| ((), if flat(c) { route } else { &builds }.clone()))
+                    .collect();
+                let got = corner_flats(&body, &plan, &asks, &routes, &mut budget, &cx)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!((got.vertex, got.replaces), (want, replaces), "side {side}");
+            }
+        }
+        assert_eq!(first_bowed, [true; 2], "both orders");
     }
 
     /// A block of 10, its front (y = 0) a bilinear net, and the edge of its top and front,

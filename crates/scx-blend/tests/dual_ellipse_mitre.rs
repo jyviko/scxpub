@@ -312,10 +312,10 @@ fn turned_in(r: f64, joined: bool, proofs: Proofs, clean: bool, turn: TurnChoice
             "r {r}, {proofs:?}, joined {joined}"
         );
     }
-    let want = if turn == TurnChoice::Mitre {
-        want(r)
-    } else {
+    let want = if turn == TurnChoice::Auto {
         want_of(r, rolled_section)
+    } else {
+        want(r)
     };
     let (got, reach) = (vol(&b), reach(&b));
     assert!(
@@ -383,11 +383,22 @@ fn crossed_ellipses_round_at_9_99() {
         Point2::new(-SEMI_Y + 9.99, 0.0),
         Point2::new(SEMI_Y - 9.99, 0.0),
     ];
-    for joined in [true, false] {
+    // asked as the mitre, and as `MitreFirst`, SolidCraft's default: its first pass builds, so
+    // the corners stay mitred
+    for (joined, turn) in [
+        (true, TurnChoice::Mitre),
+        (false, TurnChoice::Mitre),
+        (true, TurnChoice::MitreFirst),
+    ] {
         for proofs in [Proofs::Sample, Proofs::Prove] {
-            let b = rounds_in(9.99, joined, proofs, false);
+            let b = turned_in(9.99, joined, proofs, false, turn);
+            let tori = b
+                .faces()
+                .filter(|f| matches!(f.surface(), scx_surface::Surface::Torus(_)))
+                .count();
+            assert_eq!(tori, 0, "{turn:?}, {proofs:?}, joined {joined}");
             let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
-            let at = format!("{proofs:?}, joined {joined}: {report:?}");
+            let at = format!("{turn:?}, {proofs:?}, joined {joined}: {report:?}");
             assert!(
                 report.list.is_empty() && report.undecided.is_empty(),
                 "{at}"

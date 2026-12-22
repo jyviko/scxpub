@@ -42,28 +42,32 @@
 //! those contacts and its end section's pcurve is fitted on its net. So a net wall sweeps as
 //! the plane or the cylinder beside it does (row `PF7014`: a turn between a net's round and a
 //! plane's was mitred under the default, the blend's other corners swept), and so do two net
-//! rounds under the default (docs/13 has their cost). The shared face may be a net where it
-//! is proved a plane ([`crate::flat::proved_plane`]); it is read, not replaced. An analytic
-//! round of any other wall is refused as not square, where the pin's test asks only for the
-//! square side edge and its build then fails where the feet miss: here the route is decided
-//! before the build.
+//! rounds under the default. A net wall's normal is read at the pole only where the side edge
+//! reaches it ([`reaches`]). The shared face may be a net where the torus's arc is proved to
+//! lie on it with the net's normal along the side edge all the way
+//! ([`crate::setback::flat_on`]); the net is not read as a plane, so nothing changes with
+//! geometry promotion off. An analytic round of any other wall is refused as not square, where
+//! the pin's test asks only for the square side edge and its build then fails where the feet
+//! miss: here the route is decided before the build.
 
 use core::fmt;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom};
-use scx_curve::{Curve, Inversion};
+use scx_curve::{Curve, Curve2, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Surface, pcurve_of};
 
 use super::{
     At, Contact, CornerError, CornerFace, SidesFrom, arc, axis, ball_round, bend_of, end_on,
     ends_at, face_at, plane_round, size_of, trim_rail,
 };
+use crate::flat::Halt;
+use crate::setback::flat_on::{self, FlatMiss};
 use crate::{BlendAsk, BlendFace, Corner, Plan};
 
 /// Why a swept turn is not built at a turn of two rounds (the pin's `TurnRefusal`, its
@@ -97,8 +101,8 @@ pub enum SweptRefusal {
     /// The side edge's faces meet tangentially at the vertex.
     TangentSide,
     /// The side edge is not a line square to both rounded edges, the shared face is not a
-    /// plane, or a round is neither a cylinder, a torus about its arc's axis nor a round
-    /// against a wall extruded along the side edge.
+    /// plane (or a net flat along the torus's arc), or a round is neither a cylinder, a torus
+    /// about its arc's axis nor a net round whose side edge is at least the radius long.
     NotSquare,
     /// The turn is so near straight that the torus's arc on the shared face, `arc` (the
     /// radius times the turn's sine), is within the section tolerance: its two meridians are
@@ -223,95 +227,175 @@ fn outward_at(body: &Brep, side: EdgeId, face: FaceId, v: scx_brep::VertexId) ->
     })
 }
 
+/// Why [`turn`] gives no swept turn.
+enum Unturned {
+    /// The swept turn is not built there.
+    Refused(SweptRefusal),
+    /// The budget ran out or the call was stopped.
+    Halted(Halt),
+}
+
+impl From<SweptRefusal> for Unturned {
+    fn from(why: SweptRefusal) -> Self {
+        Self::Refused(why)
+    }
+}
+
+impl From<Halt> for Unturned {
+    fn from(h: Halt) -> Self {
+        Self::Halted(h)
+    }
+}
+
+/// Whether the normal of `face` may be read `up` from an end of its straight edge `side`: a
+/// plane's or a cylinder's is the same all along the line, any other surface's is read only
+/// where the edge runs that far.
+fn reaches(body: &Brep, side: EdgeId, face: FaceId, up: f64) -> bool {
+    let same = body
+        .face(face)
+        .is_some_and(|f| matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)));
+    same || body
+        .edge(side)
+        .is_some_and(|e| (e.end().point() - e.start().point()).length() >= up)
+}
+
 /// The unit normal of `face` out of the material on the straight edge `side`, `up` from its
-/// end `v` (its far end where it is shorter), read from `side`'s pcurve on the face.
+/// end `v`, read from `side`'s pcurve on the face. `None` where the edge is shorter, unless
+/// the normal is the same all along it ([`reaches`]).
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
 fn outward_up(
     body: &Brep,
     side: EdgeId,
     face: FaceId,
     v: scx_brep::VertexId,
     up: f64,
-) -> Option<Vec3> {
-    let edge = body.edge(side)?;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, Halt> {
+    if !reaches(body, side, face, up) {
+        return Ok(None);
+    }
+    let Some(edge) = body.edge(side) else {
+        return Ok(None);
+    };
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return None;
+        return Ok(None);
     };
     let (from, to) = if edge.start().id() == v {
         (edge.start().point(), edge.end().point())
     } else {
         (edge.end().point(), edge.start().point())
     };
-    let want = from + (to - from).normalized()?.as_vec() * up;
-    let inversion = curve
-        .invert_within(want, Some(interval), &mut Budget::unlimited(), &Stop::new())
-        .ok()?;
+    let Some(way) = (to - from).normalized() else {
+        return Ok(None);
+    };
+    let want = from + way.as_vec() * up;
+    let inversion = match curve.invert_within(want, Some(interval), budget, stop) {
+        Ok(x) => x,
+        Err(scx_curve::CurveError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+        Err(scx_curve::CurveError::Stopped) => return Err(Halt::Stopped),
+        Err(_) => return Ok(None),
+    };
     let at = curve.foot_within(interval, want, inversion).at;
     let approach = if at < interval.max() {
         Approach::Above
     } else {
         Approach::Below
     };
-    let u = edge.uses().find(|u| u.face().id() == face)?;
-    let UseGeom::Pcurve { curve, .. } = u.geom() else {
-        return None;
+    let read = || {
+        let u = edge.uses().find(|u| u.face().id() == face)?;
+        let UseGeom::Pcurve { curve, .. } = u.geom() else {
+            return None;
+        };
+        let f = u.face();
+        let n = Vec3::from(f.surface().normal(curve.point(at), [approach; 2])?);
+        Some(if f.shell(FaceSide::Front).region().is_solid() {
+            -n
+        } else {
+            n
+        })
     };
-    let f = u.face();
-    let n = Vec3::from(f.surface().normal(curve.point(at), [approach; 2])?);
-    Some(if f.shell(FaceSide::Front).region().is_solid() {
-        -n
-    } else {
-        n
-    })
+    Ok(read())
 }
 
 /// Whether the pin's swept turn builds `corner`, a turn of two rounds of `plan` (planned
 /// from `asks` on `body`): `Ok` where it does, else why not, in the pin's order.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
 pub(crate) fn classify(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
-) -> Result<(), SweptRefusal> {
-    let (common, normal, radius) = turn(body, plan, asks, corner)?;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<(), SweptRefusal>, Halt> {
+    match passes(body, plan, asks, corner, budget, stop) {
+        Ok(()) => Ok(Ok(())),
+        Err(Unturned::Refused(why)) => Ok(Err(why)),
+        Err(Unturned::Halted(h)) => Err(h),
+    }
+}
+
+/// [`classify`], its two kinds of answer in one.
+fn passes(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), Unturned> {
+    let (common, normal, radius) = turn(body, plan, asks, corner, budget, stop)?;
     let v = corner.vertex();
     let tol = body.resolution().approx().mm();
     for &e in corner.blended() {
         if let Some(length) = short_round(body, plan, asks, e, v, radius.mm() + tol) {
-            return Err(SweptRefusal::ShortRound {
+            return Err(Unturned::Refused(SweptRefusal::ShortRound {
                 edge: e,
                 length: Length::from_mm(length),
-            });
+            }));
         }
         // the far corner's mitre on the shared face reaching back past this turn's section
         // (a notch's side edge 0.0564 long ending on a pin's rim, whose round's rail on the
         // top runs 0.06 back along it at r 0.05: PF3030)
-        if let Some(length) = mitred_past(body, plan, asks, e, v, (common, normal)) {
-            return Err(SweptRefusal::ShortRound {
+        if let Some(o) = mitred_with(body, plan, asks, e, v, (common, normal), budget, stop)?
+            && let Some(length) = mitred_past(body, plan, asks, (e, o), v, (common, normal))
+        {
+            return Err(Unturned::Refused(SweptRefusal::ShortRound {
                 edge: e,
                 length: Length::from_mm(length),
-            });
+            }));
         }
     }
     Ok(())
 }
 
 /// [`classify`] up to its rounds' far ends: the turn's own refusals, in the pin's order, and
-/// where it passes them its shared face, that plane's normal, and the radius.
+/// where it passes them its shared face, its unit normal at the
+/// vertex, and the radius.
 fn turn(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
-) -> Result<(FaceId, Vec3, Length), SweptRefusal> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(FaceId, Vec3, Length), Unturned> {
     let v = corner.vertex();
     let &[e1, e2] = corner.blended() else {
-        return Err(SweptRefusal::OneRound);
+        return Err(SweptRefusal::OneRound.into());
     };
     if e1 == e2 {
-        return Err(SweptRefusal::OneRound);
+        return Err(SweptRefusal::OneRound.into());
     }
     let &[side] = corner.others() else {
-        return Err(SweptRefusal::NotThreeEdges);
+        return Err(SweptRefusal::NotThreeEdges.into());
     };
     // the shared face, and each round's other face, the side edge's two
     let (f1, f2) = (faces_of(body, e1), faces_of(body, e2));
@@ -326,11 +410,11 @@ fn turn(
     let Some((common, w1, w2)) =
         walls.filter(|(_, w1, w2)| w1 != w2 && fs.contains(w1) && fs.contains(w2))
     else {
-        return Err(SweptRefusal::NoSharedFace);
+        return Err(SweptRefusal::NoSharedFace.into());
     };
     let bend = bend_of(plan, e1);
     if bend.is_none() || bend != bend_of(plan, e2) {
-        return Err(SweptRefusal::MixedConvexity);
+        return Err(SweptRefusal::MixedConvexity.into());
     }
     // what the exact torus needs, before the side edge's refusal names a size
     let tol = body.resolution().approx().mm();
@@ -342,7 +426,7 @@ fn turn(
         {
             a
         }
-        _ => return Err(SweptRefusal::NotEqualConstant),
+        _ => return Err(SweptRefusal::NotEqualConstant.into()),
     };
     // the side edge's convexity: wall 1 against round 2's edge leaving the vertex (the
     // knife-edge rule), tangent where that does not show
@@ -351,75 +435,194 @@ fn turn(
         outward_at(body, side, w2, v),
         crate::runout::leaving(body, e2, v),
     ) else {
-        return Err(SweptRefusal::NotSquare);
+        return Err(SweptRefusal::NotSquare.into());
     };
     let into = n1.dot(t2);
     let concave = bend == Some(crate::Bend::Concave);
     if into.abs() >= crate::chain::ROUNDING {
         let side_concave = into > 0.0;
         if side_concave == concave {
-            return Err(SweptRefusal::NoRoom {
+            return Err(Unturned::Refused(SweptRefusal::NoRoom {
                 edge: e1,
                 side,
                 concave: side_concave,
                 radius,
-            });
+            }));
         }
     } else if n1.dot(n2) > 0.0 {
-        return Err(SweptRefusal::TangentSide);
+        return Err(SweptRefusal::TangentSide.into());
     }
     // square: the side edge a line, square to both rounded edges within tol / r, on a plane
     let sin_tol = tol / radius.mm();
-    let (line, length) = body
+    let line = body
         .edge(side)
         .and_then(|x| match x.shape() {
-            EdgeShape::Curve { curve, interval } => {
-                let (_, d) = crate::flat::line_of(curve, *interval, tol)?;
-                Some((d, (x.end().point() - x.start().point()).length()))
-            }
+            EdgeShape::Curve { curve, interval } => crate::flat::line_of(curve, *interval, tol),
             EdgeShape::Collapsed => None,
         })
+        .map(|(_, d)| d)
         .ok_or(SweptRefusal::NotSquare)?;
     let t1 = crate::runout::leaving(body, e1, v);
     let square =
         t1.is_some_and(|t1| line.dot(t1).abs() <= sin_tol && line.dot(t2).abs() <= sin_tol);
     if !square {
-        return Err(SweptRefusal::NotSquare);
+        return Err(SweptRefusal::NotSquare.into());
     }
-    let normal = plane_normal(body, common).ok_or(SweptRefusal::NotSquare)?;
-    // a net round of any other wall touches it at the pole, where the side edge reaches it
-    let swept = |e: EdgeId| {
-        swept_round(body, e, common, normal)
-            || (length >= radius.mm() && crate::turn::is_net(plan, e))
+    let floor = body
+        .face(common)
+        .ok_or(SweptRefusal::NoSharedFace)?
+        .surface();
+    let normal = match floor {
+        Surface::Plane(p) => p.frame().z().as_vec(),
+        Surface::Nurbs(_) => outward_at(body, e1, common, v).ok_or(SweptRefusal::NotSquare)?,
+        _ => return Err(SweptRefusal::NotSquare.into()),
     };
-    if !(swept(e1) && swept(e2)) {
-        return Err(SweptRefusal::NotSquare);
+    // a net round of any wall touches it at the pole, where the side edge reaches it
+    for (e, wall) in [(e1, w1), (e2, w2)] {
+        let swept = if crate::turn::is_net(plan, e) {
+            reaches(body, side, wall, radius.mm())
+        } else {
+            swept_round(body, e, common, normal, radius.mm(), budget, stop)?
+        };
+        if !swept {
+            return Err(SweptRefusal::NotSquare.into());
+        }
     }
     // the torus's arc across the turn, its two meridians' distance on the shared face: within
     // the section tolerance they are one rib, and the build would fail only after the whole
     // blend (row PF505)
     let arc = t1.map_or(0.0, |t1| radius.mm() * t1.cross(t2).length());
     if arc <= body.resolution().xsect().mm() {
-        return Err(SweptRefusal::NearStraight {
+        return Err(Unturned::Refused(SweptRefusal::NearStraight {
             arc: Length::from_mm(arc),
-        });
+        }));
+    }
+    // a net floor holds the ball all along the torus's arc, proved
+    if matches!(floor, Surface::Nurbs(_)) {
+        let out = if concave { radius.mm() } else { -radius.mm() };
+        let mut feet = [Point3::ORIGIN; 2];
+        let at = body.vertex(v).ok_or(SweptRefusal::NotThreeEdges)?.point();
+        for (foot, wall) in feet.iter_mut().zip([w1, w2]) {
+            let n = outward_up(body, side, wall, v, radius.mm(), budget, stop)?
+                .ok_or(SweptRefusal::NotSquare)?;
+            *foot = at + n * out;
+        }
+        if !arc_on_net(body, floor, (at, line, radius.mm()), feet, budget, stop)? {
+            return Err(SweptRefusal::NotSquare.into());
+        }
     }
     Ok((common, normal, radius))
 }
 
+/// Whether the net `floor` is proved to hold the swept torus's arc, the circle of radius `r`
+/// about the side edge `line` at the vertex `at` between the rails' feet, and to have its
+/// normal along `line` all along it ([`flat_on::flat_along`]): the turning ball touches the
+/// floor there, whatever the net does elsewhere.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+// perf: the arc's pcurve on a net floor is fitted here at each reading of the corner's route,
+// and again where the turn is built
+fn arc_on_net(
+    body: &Brep,
+    floor: &Surface,
+    (at, line, r): (Point3, Vec3, f64),
+    [p, q]: [Point3; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let Ok((curve, over)) = arc(at, line, r, p, q) else {
+        return Ok(false);
+    };
+    let Some(ahead) = (q - p).normalized() else {
+        return Ok(false);
+    };
+    // a normal off by a slip moves the ball's foot by the radius times it at least
+    let size = r * over.length().max(1.0);
+    let held = flat_on::flat_along(
+        floor,
+        (&curve, over),
+        (line, ahead.as_vec(), size),
+        body.resolution(),
+        budget,
+        stop,
+    );
+    halted(held).map(|x| x.is_some())
+}
+
+/// A flat proof's answer, `None` where it does not hold.
+fn halted<T>(held: Result<T, FlatMiss>) -> Result<Option<T>, Halt> {
+    match held {
+        Ok(x) => Ok(Some(x)),
+        Err(FlatMiss::Exhausted(x)) => Err(Halt::Exhausted(x)),
+        Err(FlatMiss::Stopped) => Err(Halt::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Whether the corner of `plan` at `v` is a swept turn ([`turn`] and [`short_round`] pass
 /// it), read without its own far ends' mitres (which would read this corner again).
-fn sweeps(body: &Brep, plan: &Plan, asks: &[BlendAsk], v: scx_brep::VertexId) -> bool {
+fn sweeps(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    v: scx_brep::VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
     let Some(corner) = plan.corners().iter().find(|c| c.vertex() == v) else {
-        return false;
+        return Ok(false);
     };
     let tol = body.resolution().approx().mm();
-    turn(body, plan, asks, corner).is_ok_and(|(_, _, radius)| {
-        corner
+    match turn(body, plan, asks, corner, budget, stop) {
+        Ok((_, _, radius)) => Ok(corner
             .blended()
             .iter()
-            .all(|&e| short_round(body, plan, asks, e, v, radius.mm() + tol).is_none())
-    })
+            .all(|&e| short_round(body, plan, asks, e, v, radius.mm() + tol).is_none())),
+        Err(Unturned::Refused(_)) => Ok(false),
+        Err(Unturned::Halted(h)) => Err(h),
+    }
+}
+
+/// The one other round on `common` (its unit normal `n`) at the far end of `e` from `v`, where
+/// the two are mitred there and [`mitred_past`] can read it: of `e`'s bend, its section the
+/// same all along ([`swept_round`]), and that corner no swept turn itself ([`sweeps`]).
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+#[allow(clippy::too_many_arguments)]
+fn mitred_with(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    e: EdgeId,
+    v: scx_brep::VertexId,
+    (common, n): (FaceId, Vec3),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, Halt> {
+    let Some([s, t]) = body.edge(e).map(scx_brep::Edge::ends) else {
+        return Ok(None);
+    };
+    let far = if s == v { t } else { s };
+    let Some(end) = body.vertex(far) else {
+        return Ok(None);
+    };
+    let mut others = end
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter_map(|o| Some((o, size_of(plan, asks, o)?)))
+        .filter(|(o, _)| *o != e);
+    let (Some((o, r)), None) = (others.next(), others.next()) else {
+        return Ok(None);
+    };
+    let read = faces_of(body, o).contains(&common)
+        && bend_of(plan, o) == bend_of(plan, e)
+        && swept_round(body, o, common, n, r.mm(), budget, stop)?
+        && !sweeps(body, plan, asks, far, budget, stop)?;
+    Ok(read.then_some(o))
 }
 
 /// The distance between the ends of round `e` from `v` where the mitre at its far end
@@ -427,7 +630,7 @@ fn sweeps(body: &Brep, plan: &Plan, asks: &[BlendAsk], v: scx_brep::VertexId) ->
 /// (within `tol`): that mitre's trim then runs past the turn's section (the pin's Auto falling
 /// back to the mitre for "a round shorter than its radius between a swept turn and a mitre",
 /// decided here up front). [`short_round`]'s radius bound holds for a square line beside it;
-/// this reads the crossing where the far end has one other round `o` on `common`, both rounds
+/// this reads the crossing where the far end has one other round `o` ([`mitred_with`]) on `common`, both rounds
 /// of one bend, `o` one a swept turn's section cuts ([`swept_round`]: a line between planes,
 /// a circle against a cylinder about its axis, or any curve against a wall extruded along the
 /// plane's normal, an ellipse's or a spline's), so the angle between its faces, and with it
@@ -450,7 +653,7 @@ fn mitred_past(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    e: EdgeId,
+    (e, o): (EdgeId, EdgeId),
     v: scx_brep::VertexId,
     (common, n): (FaceId, Vec3),
 ) -> Option<f64> {
@@ -459,21 +662,6 @@ fn mitred_past(
     let far = if s == v { t } else { s };
     let (a, z) = (body.vertex(v)?.point(), body.vertex(far)?.point());
     let length = (z - a).length();
-    // the one other round at the far end, on `common`, of `e`'s bend
-    let mut others = body
-        .vertex(far)?
-        .edges()
-        .map(scx_brep::Edge::id)
-        .filter(|&o| o != e && size_of(plan, asks, o).is_some());
-    let o = others.next()?;
-    if others.next().is_some()
-        || !faces_of(body, o).contains(&common)
-        || bend_of(plan, o) != bend_of(plan, e)
-        || !swept_round(body, o, common, n)
-        || sweeps(body, plan, asks, far)
-    {
-        return None;
-    }
     let concave = bend_of(plan, e)? == crate::Bend::Concave;
     // a round's rail on `common` at end `at` of its edge: the unit direction into the face
     // square to the edge, and the rail's distance from the edge
@@ -665,31 +853,99 @@ fn section(
     ))
 }
 
-/// The unit normal of `face`'s plane: a plane's own, or a net's where it is proved within
-/// the approximation tolerance of a plane over the face ([`crate::flat::proved_plane`]).
-/// Only the turn's contact is read from it; the face keeps its net, so this is no promotion.
-// perf: a net's plane is proved again at each reading of its corners' routes
-fn plane_normal(body: &Brep, face: FaceId) -> Option<Vec3> {
-    let acc = scx_num::units::Accuracy::new(body.resolution().approx())?;
-    crate::flat::proved_plane(body, face, acc, &mut Budget::unlimited(), &Stop::new())
-        .ok()?
-        .map(|p| p.frame().z().as_vec())
+/// Whether the round of `e`, a line, has one section all along beside net faces: each face at
+/// it is a plane, or a net whose normal is proved to stay within the tolerance over the radius
+/// `r` of what it is at the edge's start, along the edge's own pcurve there
+/// ([`flat_on::held_normal`]). Nothing is said of the net away from the edge.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn one_section(
+    body: &Brep,
+    edge: &scx_brep::Edge<'_>,
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let tol = body.resolution().approx().mm();
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(false);
+    };
+    let Some(ahead) = crate::flat::line_of(curve, *interval, tol)
+        .and_then(|_| (curve.point(interval.max()) - curve.point(interval.min())).normalized())
+    else {
+        return Ok(false);
+    };
+    for u in edge.uses() {
+        let surface = u.face().surface();
+        match surface {
+            Surface::Plane(_) => continue,
+            Surface::Nurbs(_) => {}
+            _ => return Ok(false),
+        }
+        let UseGeom::Pcurve {
+            curve: pc,
+            interval: on,
+        } = u.geom()
+        else {
+            return Ok(false);
+        };
+        let straight;
+        let pc = match pc {
+            Curve2::Nurbs(c) => c.as_ref(),
+            Curve2::Line(_) => {
+                let ends = [on.min(), on.max()];
+                let made = KnotVector::new(1, vec![ends[0], ends[0], ends[1], ends[1]])
+                    .ok()
+                    .and_then(|k| {
+                        NurbsCurve::new(k, ends.map(|t| pc.point(t).to_array()).to_vec(), None).ok()
+                    });
+                let Some(made) = made else {
+                    return Ok(false);
+                };
+                straight = made;
+                &straight
+            }
+            _ => return Ok(false),
+        };
+        let Some(n) = outward_at(body, edge.id(), u.face().id(), edge.start().id()) else {
+            return Ok(false);
+        };
+        let held = flat_on::held_normal(surface, pc, (n, ahead.as_vec(), tol / r), budget, stop);
+        if halted(held)?.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
-/// Whether the round of `e` beside the plane face `common` (its unit normal `n`) has one
-/// section all along: a line between two planes (a cylinder, [`plane_round`], or nets that
-/// are planes), a circle against a cylinder about the circle's own axis (a torus about that
-/// axis), or a round against a wall extruded along `n` ([`extruded_along`]: an ellipse's or a
-/// spline's extrusion, a net round).
-fn swept_round(body: &Brep, e: EdgeId, common: FaceId, n: Vec3) -> bool {
+/// Whether the round of `e`, of radius `r`, beside the face `common` (its unit normal `n`) has
+/// one section all along: a line between two planes (a cylinder, [`plane_round`], or nets
+/// whose normals hold along it, [`one_section`]), a circle against a cylinder about the
+/// circle's own axis (a torus about that axis), or a round against a wall extruded along `n`
+/// ([`extruded_along`]: an ellipse's or a spline's extrusion, a net round).
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn swept_round(
+    body: &Brep,
+    e: EdgeId,
+    common: FaceId,
+    n: Vec3,
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
     if plane_round(body, e) {
-        return true;
+        return Ok(true);
     }
     let Some(edge) = body.edge(e) else {
-        return false;
+        return Ok(false);
     };
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return false;
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return Ok(false);
     };
     if let Some(wall) = edge
         .fins()
@@ -699,28 +955,26 @@ fn swept_round(body: &Brep, e: EdgeId, common: FaceId, n: Vec3) -> bool {
         && !matches!(wall.surface(), Surface::Plane(_) | Surface::Cylinder(_))
         && extruded_along(wall.surface(), n, body.resolution().zone().mm())
     {
-        return true;
+        return Ok(true);
     }
-    if crate::flat::line_of(curve, *interval, body.resolution().approx().mm()).is_some()
-        && edge.fins().all(|f| plane_normal(body, f.face).is_some())
-    {
-        return true;
+    if one_section(body, &edge, r, budget, stop)? {
+        return Ok(true);
     }
     let Curve::Circle(c) = curve else {
-        return false;
+        return Ok(false);
     };
     let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
     let tol = body.resolution().zone().mm();
     let mut fins = edge.fins().map(|f| f.face);
     let (Some(f0), Some(f1), None) = (fins.next(), fins.next(), fins.next()) else {
-        return false;
+        return Ok(false);
     };
     let wall = if f0 == common {
         f1
     } else if f1 == common {
         f0
     } else {
-        return false;
+        return Ok(false);
     };
     let on_plane = n.cross(z).length() <= tol / c.radius().mm();
     let coaxial = body.face(wall).is_some_and(|f| match f.surface() {
@@ -730,7 +984,7 @@ fn swept_round(body: &Brep, e: EdgeId, common: FaceId, n: Vec3) -> bool {
         }
         _ => false,
     });
-    on_plane && coaxial
+    Ok(on_plane && coaxial)
 }
 
 /// Whether `surface` is an extrusion along the unit `d`, its rulings parallel to `d` within
@@ -801,7 +1055,10 @@ fn net_section(
         *n = if rail.face == common {
             outward_at(body, f.sole(), rail.face, v)
         } else {
-            outward_up(body, side, rail.face, v, r)
+            outward_up(body, side, rail.face, v, r, budget, stop).map_err(|h| match h {
+                Halt::Exhausted(x) => CornerError::Exhausted(x),
+                Halt::Stopped => CornerError::Stopped,
+            })?
         }
         .ok_or(bad)?;
     }
@@ -1020,16 +1277,20 @@ pub(crate) fn swept_turn(
     // the arc on the shared face, r about the side edge between the rails' ends there
     let support = body.face(common).ok_or(CornerError::Faces)?.surface();
     let (curve, over) = arc(foot(pa), d, r, pa, pb)?;
+    // a net floor has no closed form of the arc: its pcurve is fitted, or a control row's
+    // within the tolerance of it, and its distance from the arc proved over all of it
+    let (on_face, on_face_stands) = if let Surface::Nurbs(_) = support {
+        let (pc, stands) = crate::turn::held_on_net(support, &curve, over, res, budget, stop)?;
+        (pc, Some(stands))
+    } else {
+        let pc = pcurve_of(&curve, support, over, res).map_err(CornerError::Pcurve)?;
+        (pc, None)
+    };
     let contact = Contact {
         face: common,
         on_corner: pcurve_of(&curve, &surface, over, res).map_err(CornerError::Pcurve)?,
-        // a net floor has no closed form of the arc: its pcurve is fitted, its bound proved
-        on_face: match support {
-            Surface::Nurbs(_) => {
-                crate::turn::held_on_net(support, &curve, over, res, budget, stop)?.0
-            }
-            _ => pcurve_of(&curve, support, over, res).map_err(CornerError::Pcurve)?,
-        },
+        on_face,
+        on_face_stands,
         curve,
         over,
     };
