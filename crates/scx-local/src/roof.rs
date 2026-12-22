@@ -4,8 +4,9 @@
 //! on to their ridges and the top is dropped.
 //!
 //! **Where it applies.** [`draft_faces`](crate::draft_faces) takes this route only after the
-//! replacement refuses with [`ReplaceRefusal::GapDoesNotClose`](crate::ReplaceRefusal), and
-//! only for a body that is a right prism over its floor: two planar faces not drafted, the
+//! replacement refuses with [`ReplaceRefusal::GapDoesNotClose`](crate::ReplaceRefusal), or with
+//! a loop crossing itself (the corners of a top at the resolution, joined two by two), and only
+//! for a body that is a right prism over its floor: two planar faces not drafted, the
 //! floor in the neutral plane facing against the pull and the top parallel to it, one loop
 //! each, every other face a drafted vertical side with one edge on the floor, every vertex on
 //! the floor or the top. Anything else keeps the replacement's refusal, and so does a prism
@@ -14,7 +15,11 @@
 //! in an apex on the top, a 60 x 40 one's in a ridge along it) are this route's: the front's
 //! last event is at the top's height within the zone and leaves nothing, so the top has no
 //! area and goes. An event a little above the top is taken only where every point of the
-//! front left at the top lies within the zone of the event's ridge or apex in 3D.
+//! front left at the top lies within the zone of the event's ridge or apex in 3D, or where the
+//! front left at the top is itself one point or one ridge at the contact tolerance, its rounding
+//! included (pin #33076, `contact_reach`): a top 9.9e-6 wide has no edges to keep, however far
+//! over it the planes meet, and the roof then ends on it, at the middle of the corners that are
+//! one point there.
 //!
 //! **The roof.** With `d` the height over the floor, each drafted side is the line of its
 //! floor edge moved into the floor polygon by `s d` (`s` from its drafted plane: `tan theta`
@@ -49,6 +54,7 @@ use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::tol::rounding_of_copies;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::{Plane, Surface};
 
@@ -121,6 +127,15 @@ fn cross(a: P2, b: P2) -> f64 {
 fn dist(a: P2, b: P2) -> f64 {
     let d = sub(a, b);
     fmath::hypot(d[0], d[1])
+}
+
+/// The mean of `pts`.
+fn middle(pts: &[P2]) -> P2 {
+    let n = pts.len().max(1) as f64;
+    let sum = pts
+        .iter()
+        .fold([0.0, 0.0], |s, p| [s[0] + p[0], s[1] + p[1]]);
+    [sum[0] / n, sum[1] / n]
 }
 
 /// Twice the signed area of a ring.
@@ -277,9 +292,39 @@ impl Skel {
         Ok(true)
     }
 
+    /// Whether each of `loops` is one point or one ridge at height `top`: its vertices, each
+    /// within `reach` of the next where they are one, stand at two places at most.
+    fn closed_at(&self, loops: &[Vec<Wv>], top: f64, reach: f64) -> Result<bool, LocalError> {
+        for lp in loops {
+            let k = lp.len();
+            let mut pts = Vec::with_capacity(k);
+            for j in 0..k {
+                let inl = lp.get((j + k - 1) % k).ok_or_else(defect)?.out;
+                let out = lp.get(j).ok_or_else(defect)?.out;
+                pts.push(self.meet(inl, out, top)?.ok_or_else(|| refuse(self.top))?);
+            }
+            let apart = pts
+                .iter()
+                .zip(pts.iter().cycle().skip(1))
+                .filter(|(p, q)| dist(**p, **q) > reach)
+                .count();
+            if apart > 2 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The loops of `lp` after its events at height `d`, its ended vertices' arcs and its
-    /// ridges written.
-    fn resolve(&mut self, lp: &[Wv], d: f64, out: &mut Vec<Vec<Wv>>) -> Result<(), LocalError> {
+    /// ridges written. With `reach`, vertices that far apart are one, at their middle
+    /// ([`Skel::closed_at`]); else those within the zone are, at the first.
+    fn resolve(
+        &mut self,
+        lp: &[Wv],
+        d: f64,
+        reach: Option<f64>,
+        out: &mut Vec<Vec<Wv>>,
+    ) -> Result<(), LocalError> {
         let k = lp.len();
         let since = self.nodes.len();
         let mut pts = Vec::with_capacity(k);
@@ -288,14 +333,17 @@ impl Skel {
             let o = lp.get(j).ok_or_else(defect)?.out;
             pts.push(self.meet(inl, o, d)?.ok_or_else(|| refuse(self.top))?);
         }
-        let tol = self.tol;
+        let tol = reach.unwrap_or(self.tol);
         let near = |a: usize, b: usize| -> bool {
             matches!((pts.get(a), pts.get(b)), (Some(p), Some(q)) if dist(*p, *q) <= tol)
         };
         // A run starts where a vertex is apart from the one before it.
         let Some(start) = (0..k).find(|&j| !near(j, (j + k - 1) % k)) else {
             // The whole loop closes to a point.
-            let at = *pts.first().ok_or_else(defect)?;
+            let at = match reach {
+                Some(_) => middle(&pts),
+                None => *pts.first().ok_or_else(defect)?,
+            };
             let node = self.node_at(at, d, since);
             for j in 0..k {
                 let inl = lp.get((j + k - 1) % k).ok_or_else(defect)?.out;
@@ -304,6 +352,7 @@ impl Skel {
             return Ok(());
         };
         let mut groups: Vec<Group> = Vec::new();
+        let mut members: Vec<Vec<P2>> = Vec::new();
         for step in 0..k {
             let j = (start + step) % k;
             let v = *lp.get(j).ok_or_else(defect)?;
@@ -314,6 +363,7 @@ impl Skel {
                 g.out = v.out;
                 g.ends.push((inl, v));
                 g.event = true;
+                members.last_mut().ok_or_else(defect)?.push(at);
             } else {
                 groups.push(Group {
                     inl,
@@ -323,6 +373,12 @@ impl Skel {
                     event: false,
                     node: v.node,
                 });
+                members.push(vec![at]);
+            }
+        }
+        if reach.is_some() {
+            for (g, at) in groups.iter_mut().zip(&members) {
+                g.at = middle(at);
             }
         }
         self.pinch(groups, d, since, out)
@@ -673,6 +729,13 @@ pub(crate) fn roof_draft(
     for i in 0..n {
         sk.piece(i, i, (i + 1) % n);
     }
+    // The contact tolerance and the rounding of the coordinates the front is read off.
+    let size = body
+        .vertices()
+        .map(|v| v.point())
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(0.0, |m: f64, x| m.max(x.abs()));
+    let reach = body.resolution().contact().mm() + rounding_of_copies(size).mm();
     let mut loops: Vec<Vec<Wv>> = vec![(0..n).map(|i| Wv { out: i, node: i }).collect()];
     let mut t = 0.0;
     let mut rounds = 0;
@@ -685,19 +748,24 @@ pub(crate) fn roof_draft(
         let Some(h) = sk.next_event(&loops, t)? else {
             return Err(refuse(sk.top));
         };
-        if h > big_h + tol {
-            // The ridges pass the top: the top survives or splits, not this route's case.
-            return Ok(None);
-        }
         // An event at the top's height, within the zone: the front must close there, the
         // top's last piece one ridge or apex (task `PF3214`).
         let at_top = h >= big_h - tol;
-        if h > big_h && !sk.within_zone(&loops, h, big_h)? {
+        let past = h > big_h && !(h <= big_h + tol && sk.within_zone(&loops, h, big_h)?);
+        // A top that is itself a point or a ridge at the contact tolerance has no edges to
+        // keep: the roof ends on it (module docs).
+        if past && !sk.closed_at(&loops, big_h, reach)? {
+            // The ridges pass the top: the top survives or splits, not this route's case.
             return Ok(None);
         }
+        let (h, reach) = if past {
+            (big_h, Some(reach))
+        } else {
+            (h, None)
+        };
         let mut next = Vec::new();
         for lp in &loops {
-            sk.resolve(lp, h, &mut next)?;
+            sk.resolve(lp, h, reach, &mut next)?;
         }
         loops = next;
         t = h;

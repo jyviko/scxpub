@@ -637,9 +637,9 @@ fn draft_made(
     let (replaced, touched) = match replace_open(body, &with, known, cx) {
         // The sides may meet and consume a face: the roof route (`roof` module docs).
         Err(
-            e @ LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose {
-                ..
-            })),
+            e @ LocalError::Refused(LocalRefusal::Replace(
+                ReplaceRefusal::GapDoesNotClose { .. } | ReplaceRefusal::LoopCrossesItself { .. },
+            )),
         ) => {
             return match roof_draft(body, &with, neutral, pull, cx)? {
                 Some(roof) => Ok(roof),
