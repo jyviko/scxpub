@@ -2676,3 +2676,105 @@ fn a_line_ending_where_a_patch_stalls_is_met_at_its_end_or_undecided() {
         }
     }
 }
+
+/// The quarter of the wall of radius `r` over the first quadrant, `z` in `[0, 1]`, as a net
+/// that runs on to `z = 2`, and the distance to it.
+fn quarter(r: f64) -> ((Surface, Extent2d), impl Fn(Point3) -> f64) {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let f = Frame::new(Point3::new(0.0, 0.0, 0.0), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let wall: Surface = Cylinder::new(f, Length::from_mm(r), Sense::Forward)
+        .unwrap()
+        .into();
+    let turn = r * TAU / 4.0;
+    let whole = Extent2d::from_bounds(0.0, 0.0, turn, 2.0).unwrap();
+    let n = Surface::from(wall.to_nurbs(&whole).unwrap());
+    let to = move |p: Point3| {
+        let up = (p.z - 1.0).max(-p.z).max(0.0);
+        let round = if p.x >= 0.0 && p.y >= 0.0 {
+            fmath::hypot(p.x, p.y) - r
+        } else {
+            fmath::hypot(p.x - r, p.y).min(fmath::hypot(p.x, p.y - r))
+        };
+        fmath::hypot(round, up)
+    };
+    ((n, Extent2d::from_bounds(0.0, 0.0, turn, 1.0).unwrap()), to)
+}
+
+/// Past the side `x = 0` of a round wall, `a tol` off the side and `b tol` off the wall: along
+/// the side, and across the corner at its top. Before, half a tolerance past the side was
+/// none, and a line up the wall and off its rim was hit to 1.4 `tol` past it (row PF2812).
+#[test]
+fn a_curve_past_a_side_of_a_round_wall_is_hit_where_it_is_near_it() {
+    for r in [0.05, 1.0, 50.0] {
+        let (face, to) = quarter(r);
+        for (a, b) in [
+            (0.5, 0.0),
+            (0.9, 0.0),
+            (0.7, 0.7),
+            (0.3, 0.9),
+            (0.9, 0.3),
+            (1.2, 0.0),
+        ] {
+            for side in [1.0, -1.0] {
+                let (off, x, y) = (a * TOL, -a * TOL, r + side * b * TOL);
+                for (from, till) in [(0.2, 0.8), (0.3, 0.31)] {
+                    let c = straight([x, y, from], [x, y, till]);
+                    hit_as_near(&c, &face, &to, &format!("r {r} side {a}, {b} {side}"));
+                }
+                for (dx, dz) in [(1.0, 1.0), (1.0, 0.2), (0.2, 1.0)] {
+                    let (dx, dz) = (dx * 0.01 * r, dz * 0.01 * r);
+                    let c = straight([x - dx, y, 1.0 + off + dz], [x + dx, y, 1.0 + off - dz]);
+                    let say = format!("r {r} corner {a}, {b} {side}, {dx} {dz}");
+                    hit_as_near(&c, &face, &to, &say);
+                }
+            }
+        }
+        for b in [0.3, -0.3, 0.9, -0.9] {
+            let (x, y) = (
+                (r + b * TOL) * fmath::cos(0.4),
+                (r + b * TOL) * fmath::sin(0.4),
+            );
+            let c = straight([x, y, 0.6], [x, y, 1.4]);
+            hit_as_near(&c, &face, &to, &format!("r {r} up and out, {b}"));
+        }
+    }
+}
+
+/// A line in the plane of a round wall's bottom edge, tangent to that edge at the wall's
+/// corner: within `tol` of the wall from `sqrt(2 r tol)` before the corner to the corner, and
+/// off it past there. It reads the same whichever way the last bits of its height fall, and
+/// on the wall's mirror image: before, a rounding inside the edge made it one touch and a
+/// rounding past it an overlap, and a Boolean with an edge along two such walls that meet at
+/// the corner refused (row PF2812).
+#[test]
+fn a_line_touching_an_edge_at_its_corner_reads_alike_whichever_way_it_rounds() {
+    let r = 30.0;
+    let (face, _) = quarter(r);
+    let reach = (2.0 * r * TOL).sqrt() / 30.0;
+    for z in [-1e-10, -1e-16, 0.0, 1e-16, 1e-10] {
+        for back in [false, true] {
+            // tangent at the wall's end `(0, r, 0)`, and at its start `(r, 0, 0)`
+            for (at, along) in [([0.0, r], [1.0, 0.0]), ([r, 0.0], [0.0, 1.0])] {
+                let s = if back { -15.0 } else { 15.0 };
+                let a = Point3::new(at[0] - s * along[0], at[1] - s * along[1], z);
+                let d = Vec3::new(2.0 * s * along[0], 2.0 * s * along[1], 0.0);
+                let c: Curve = Line::new(a, d).unwrap().into();
+                let ce = Extent1d::new(0.0, 1.0).unwrap();
+                let got = hits(&c, &ce, &face.0, &face.1).unwrap();
+                let [[lo, hi]] = stretches(&got)[..] else {
+                    panic!("{z} {back} {at:?}: {got:?}");
+                };
+                let (from, till) = if back {
+                    (0.5 - reach, 0.5)
+                } else {
+                    (0.5, 0.5 + reach)
+                };
+                let near = 2.0 * TOL / 30.0 + reach / 64.0;
+                assert!(
+                    (lo - from).abs() <= near && (hi - till).abs() <= near,
+                    "{z} {back} {at:?}: {got:?}, within tol over [{from}, {till}]"
+                );
+            }
+        }
+    }
+}
