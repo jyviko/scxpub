@@ -791,7 +791,11 @@ pub(crate) fn stopped(kind: ErrorKind, cx: &Cx<'_>) -> InsertError {
 /// ([`InsertError::RunOutDefect`]), never the route not taken: the blend, or the pin's next
 /// step, would else answer over a kernel fault. Any other failure is the step giving nothing,
 /// `Ok`.
-fn failed(why: impl Into<RunOutWhy>, edge: EdgeId, cx: &Cx<'_>) -> Result<(), InsertError> {
+pub(crate) fn failed(
+    why: impl Into<RunOutWhy>,
+    edge: EdgeId,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
     let cause = why.into();
     match cause.kind() {
         kind if stops(kind) => Err(stopped(kind, cx)),

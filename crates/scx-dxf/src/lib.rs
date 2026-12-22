@@ -56,8 +56,8 @@ mod write;
 pub use error::{DxfCause, DxfError, Malformed, SplineFault, Unsupported};
 pub use file::FileModel;
 pub use model::{
-    Block, Blocks, Drawing, Entity, Geometry, Insert, LayerId, Normal, Path, RawGroup, RawValue,
-    SkipReason, Skipped, Spline, SplineSource,
+    Block, Blocks, ClosedArc, Drawing, Entity, Geometry, Insert, LayerId, LostGap, Normal,
+    OpenTurn, Path, RawGroup, RawValue, SkipReason, Skipped, Spline, SplineSource, TurnEnds,
 };
 pub use number::{MIN_ELLIPSE_RATIO, dxf_encoding, spell_real};
 pub use parse::read;

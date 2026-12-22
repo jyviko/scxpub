@@ -36,8 +36,9 @@
 //! their corners, and every held boundary keeps its points and knots bit for bit: a held
 //! edge's reported movement of 0 is exact.
 //!
-//! Every face is certified after its rows are set ([`NurbsSurface::distance`]) and spliced
-//! into the body by the net edits' splice: the faces, edges and vertices keep their ids.
+//! Every face is certified after its rows are set ([`NurbsSurface::distance_within`] the
+//! tolerance, refined towards it for a face on a rational surface, whose refit is a polynomial
+//! net; past it the edit is refused, [`NetRefusal::PastTolerance`]) and spliced into the body by the net edits' splice: the faces, edges and vertices keep their ids.
 //! With [`EditLimits::keep`], an edge between two face uses (a closed face's own seam among
 //! them) proved G1 or G2 before ([`scx_bodyq::continuity`], up to G2) that is proved less
 //! after is refused ([`NetRefusal::ContinuityLost`]).
@@ -47,10 +48,7 @@
 //! 106): `scx_check::contract` at the kernel's edge refuses it there (a crescent's outer
 //! wall rebuilt as its chord, test `a_rebuild_that_turns_a_solid_inside_out_is_refused`).
 //!
-//! Departures from the pin, on purpose: a face on a rational surface is refitted too (the
-//! pin refuses it for want of a bound; [`NurbsSurface::distance`] bounds a polynomial refit of
-//! a rational surface), and its rows are never held (a polynomial refit cannot hold a
-//! rational row); each fit is made on its planned knots (the pin fits on spans of one length
+//! Departures from the pin, on purpose: each fit is made on its planned knots (the pin fits on spans of one length
 //! and installs the planned knots after, which are those within rounding); the pin's sheet
 //! constructor's knot fix-up and its certificate patch budget have no counterpart here (no
 //! constructor moves knots, and the bound reads its patches one at a time).
@@ -424,7 +422,7 @@ pub fn edit_faces(
         .map_err(NetEditError::Surface)?;
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
         let bound = fit
-            .distance(&p.net.surface)
+            .distance_within(&p.net.surface, limits.tolerance)
             .map_err(NetEditError::Surface)?;
         if bound.is_nan() || bound > limits.tolerance {
             return Err(NetRefusal::PastTolerance {

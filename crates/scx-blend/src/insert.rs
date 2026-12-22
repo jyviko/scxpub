@@ -82,7 +82,7 @@ use scx_brep::op::{
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
     FaceRecord, FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom,
-    VertexId, VertexRecord, between_samples, between_sections, undecided, within_reach,
+    VertexId, VertexRecord, between_samples, between_sections, undecided,
 };
 use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -100,7 +100,8 @@ use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{
     Aim, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface, SurfaceError,
-    curve_curve_gap, is_projection, pcurve_gap_under, pcurve_of, spline_pcurve, vertex_curve_gap,
+    curve_curve_gap, is_projection, pcurve_gap_under, pcurve_of, spline_pcurve, standing_rounding,
+    vertex_curve_gap,
 };
 
 use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind, TakenWhole};
@@ -108,7 +109,7 @@ use crate::crease::CreaseError;
 use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::geom::chain_faces;
 use crate::keep_features::KeepError;
-use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, plan_overflow};
+use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, SeamsHeld, plan_overflow};
 use crate::rail_apart::Beside;
 use crate::retried::Retried;
 use crate::rollover::cusp::Rolled;
@@ -277,7 +278,7 @@ impl MadeBlend {
     pub fn exact(&self) -> Option<scx_surface::blend::ExactRound> {
         match self {
             Self::Rolled(b) => b.exact(),
-            Self::OnEdge(e) => Some(e.round.clone()),
+            Self::OnEdge(e) => e.round.clone(),
         }
     }
 
@@ -312,7 +313,7 @@ pub struct EdgeRoll {
     pub(crate) spine: Curve,
     pub(crate) size: scx_surface::blend::Size,
     pub(crate) section: scx_surface::blend::Section,
-    pub(crate) round: scx_surface::blend::ExactRound,
+    pub(crate) round: Option<scx_surface::blend::ExactRound>,
 }
 
 impl EdgeRoll {
@@ -353,9 +354,9 @@ impl EdgeRoll {
     }
 
     /// The round's exact surface: the torus (circle edge) or cylinder (line edge) the ball's
-    /// arc sweeps.
+    /// arc sweeps; `None` where the edge is neither (a groove's rim, row `PF6362`: a net).
     #[must_use]
-    pub fn round(&self) -> scx_surface::blend::ExactRound {
+    pub fn round(&self) -> Option<scx_surface::blend::ExactRound> {
         self.round.clone()
     }
 }
@@ -1296,6 +1297,24 @@ impl InsertError {
         self
     }
 
+    /// Row `PF6638`: this refusal of `plan`, where it only says that no roll takes a chain
+    /// off its face, naming instead what held back the plan across seams that traces it: that
+    /// decided it. A roll that was tried and failed keeps its own reason.
+    fn held_across_seams(mut self, plan: &Plan) -> Self {
+        let mut at = &mut self;
+        while let Self::EndFaces { cause, .. } = at {
+            at = cause;
+        }
+        if let Self::Unrolled { overflow, why } = at
+            && matches!(why, RollWhy::Chain)
+            && matches!(**overflow, Overflow::Off { .. })
+            && let Some(held) = plan.seams_held()
+        {
+            *why = RollWhy::AcrossSeams { held };
+        }
+        self
+    }
+
     /// The plan row that builds what was refused, where it is one (research 80's task
     /// table).
     #[must_use]
@@ -1969,15 +1988,18 @@ fn ordinary(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // only a request of one edge keeps a face's far edge (row PF3892, the pin's
-    // `blend_session`: `edges.len() == 1`); every pass and part of a larger one rolls past
+    // `blend_session`: `edges.len() == 1`); every pass and part of a larger one rolls past.
+    // The rim of a groove a ball sits in keeps the option as asked, read on its own chain: a
+    // turned seam cuts that one circle in several edges, and an edge picked elsewhere is no
+    // reason to cross it, nor a ball elsewhere one to keep another face's edge (row PF6362)
     let mut edges: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     edges.sort_unstable();
     edges.dedup();
     let as_asked = opts;
     let rolled;
-    let opts = if edges.len() > 1 && opts.edge_overflow != crate::EdgeOverflow::RollPast {
+    let opts = if edges.len() > 1 && opts.edge_overflow == crate::EdgeOverflow::KeepEdges {
         rolled = BlendOptions {
-            edge_overflow: crate::EdgeOverflow::RollPast,
+            edge_overflow: crate::EdgeOverflow::KeepGrooveRim,
             ..opts.clone()
         };
         &rolled
@@ -3380,8 +3402,13 @@ fn seams_across(blended: Blended, cx: &Cx<'_>) -> Result<Blended, InsertError> {
     let mut cut = false;
     // perf: one certified crossing count per edge of each such face (PF2138)
     for f in cylinders {
-        cut |= scx_brep::seam::cut_across_holes(&mut draft, f, cx.doc)
-            .map_err(|cause| InsertError::SeamAcross { face: f, cause })?;
+        let done = scx_brep::seam::cut_across_holes(&mut draft, f, cx.doc);
+        cut |= match scx_brep::seam::or_left(done, cx.trace) {
+            // a seam with no one angle is left across the hole, as one whose crossings are
+            // not decided
+            Err(scx_brep::seam::SeamError::CutShape { .. }) => false,
+            done => done.map_err(|cause| InsertError::SeamAcross { face: f, cause })?,
+        };
     }
     if !cut {
         return Ok(blended);
@@ -3941,6 +3968,7 @@ fn blend_uncut(
                     asks,
                     opts,
                     crate::round_into_wall::Route::Chosen(reached),
+                    None,
                     cx,
                 )?;
                 return made.ok_or(refused);
@@ -3966,12 +3994,23 @@ fn blend_uncut(
             {
                 return made.map(|m| *m).ok_or(refused);
             }
-            if into_wall_refusal(&named)
+            // a refusal at a corner goes there too, only where the foot of a wall leaning over
+            // the face leaves the picked edge at that corner (the pin's no room there,
+            // `leaning_only`, #34792, row PF6516): it leaves at a small angle, a corner of sharp
+            // edges in scx
+            let into_wall = into_wall_refusal(&named);
+            let at_end = if into_wall {
+                None
+            } else {
+                smooth_end_refused(&refused)
+            };
+            if (into_wall || at_end.is_some())
                 && let Some(made) = crate::round_into_wall::blend_into_walls(
                     body,
                     asks,
                     opts,
                     crate::round_into_wall::Route::PinRetry,
+                    at_end,
                     cx,
                 )?
             {
@@ -4042,6 +4081,19 @@ const fn into_wall_refusal(e: &InsertError) -> bool {
                 ..
             }
     )
+}
+
+/// The vertex of the blend's refusal `e` at an edge's end taken as running on smoothly into an
+/// edge not asked: a foot leaving the picked edge at a small angle (a wall leaning over the
+/// face, row PF6516). `None` for any other refusal.
+const fn smooth_end_refused(e: &InsertError) -> Option<VertexId> {
+    match e {
+        InsertError::Corner {
+            vertex,
+            kind: CornerKind::End(EndKind::AtSmooth { .. }),
+        } => Some(*vertex),
+        _ => None,
+    }
 }
 
 /// The contact a blend's refusal `e` judges, where it is the judgement of a chamfer's band
@@ -7023,7 +7075,7 @@ enum Before {
     Refused(InsertError),
     /// Equal chamfers whose bands cross are tied (row `PF3953`), and nothing else overlaps:
     /// built by [`blend_tied`].
-    Tied(Tie),
+    Tied(Box<Tie>),
 }
 
 /// Row `PF3953`: the equal chamfers of a blend whose bands cross ([`crossing_bands`]), read
@@ -7091,7 +7143,7 @@ fn bands_before(
     };
     let (chamfers, every) = chamfered_edges(body, &tie.rest, &mut budget, cx.stop)?;
     if chamfer_bands_fit(body, &tie.rest, &chamfers, every, &mut budget, cx.stop)?.is_none() {
-        return Ok(Before::Tied(tie));
+        return Ok(Before::Tied(Box::new(tie)));
     }
     // the bands that still overlap, named by their own fit (where it names none, the fit of
     // every ask, as before the tie)
@@ -7469,7 +7521,11 @@ fn runs_out_first(
             !crate::overflow::past_cap(body, plan, chain, run, &leave)
                 && !crate::overflow::past_nxn(body, plan, asks, chain, run, &leave)
         }
-        Overflow::Off { .. } | Overflow::End { .. } | Overflow::Crosses { .. } => true,
+        Overflow::Off { .. }
+        | Overflow::End { .. }
+        | Overflow::Crosses { .. }
+        | Overflow::UsesUp { .. }
+        | Overflow::Touches { .. } => true,
         Overflow::Unsettled { .. } => false,
     });
     let Some(&Overflow::Leaves { chain, run, leave }) = first else {
@@ -7497,14 +7553,15 @@ fn runs_out_first(
             _ => Ok(false),
         };
     }
-    // the routed path: its setback corners' fills come first, and a refusal with an edge at
-    // two end faces, or at a plane turn, is named by the corner
+    // the routed path: its setback corners' fills come first, and a refusal at a plane turn is
+    // named by the corner. An end on two end faces (`two`) always takes this path, whose roll
+    // refuses the leave all the same, so it runs out there too, whichever chain that end is of
+    // (row PF6638: a wall's foot rounded with a rib's, the rib's notch such an end)
     let plane = plan.corners().iter().zip(routes).any(|(c, (_, r))| {
         *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre))
             && crate::turn::plane_turn(body, plan, c)
     });
-    Ok(!two
-        && !plane
+    Ok(!plane
         && !routes
             .iter()
             .any(|(_, r)| matches!(r, CornerRoute::ViaSetback { .. })))
@@ -7895,16 +7952,72 @@ fn across_seams(
         }
         // row PF4478: an overflow the plan before had too (another chain's leave, which the
         // insert answers as it would on that plan) does not hold the plan across seams back
+        Ok(p) if p.on_neighbours() && off(&plan) && held_by(&p, &plan).is_none() => Ok(p),
+        // row PF6638: nor does a leave past its planar end face ([`Plan::beyond`]): the end
+        // face cuts the round before it (a rib's foot rounded 1.7, its rail run on 5.1 past the
+        // rib's end to the block's back edge 5 away). It runs out at the end face, planned so
+        // here: the first plan, with a face rolled off, has no roll for the chain to try first.
+        // Only such leaves the first plan has not: another chain's own stays, as above
+        // perf: planned once more, its chains' traces kept
         Ok(p)
             if p.on_neighbours()
                 && off(&plan)
-                && p.overflows().iter().all(|o| plan.overflows().contains(o)) =>
+                && differing(&p, &plan).all(|o| is_beyond(&p, o)) =>
         {
-            Ok(p)
+            let new: Vec<Overflow> = differing(&p, &plan).copied().collect();
+            let ends = crate::plan::RunOut::These(&new);
+            match crate::plan::plan_run_out(body, asks, tolerance, &p, ends, budget, stop, proofs) {
+                Ok(out) => match held_by(&out, &plan) {
+                    None => Ok(out),
+                    Some(o) => {
+                        let held = SeamsHeld::by(o);
+                        Ok(plan.kept_over(Some(held)))
+                    }
+                },
+                Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+                    Err(InsertError::Plan(e))
+                }
+                Err(_) => Ok(plan.kept_over(Some(SeamsHeld::NotRunOut))),
+            }
         }
         Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
-        _ => Ok(plan),
+        // row PF6638: a plan across seams that is made and not taken says what held it back:
+        // the chain's bend where only row PF5771's guard above did, else an overflow the first
+        // plan has not, else one of its own that it has too
+        Ok(p) => {
+            let own =
+                |o: &&Overflow| matches!(o, Overflow::Off { .. } | Overflow::Unsettled { .. });
+            let held = if !p.on_neighbours() && !unsettled(&p) && off(&plan) && !off(&p) {
+                Some(SeamsHeld::Concave)
+            } else {
+                held_by(&p, &plan)
+                    .or_else(|| p.overflows().iter().find(own))
+                    .map(SeamsHeld::by)
+            };
+            Ok(plan.kept_over(held))
+        }
+        // it does not trace, so there is no such plan: the plan before stands
+        Err(_) => Ok(plan),
     }
+}
+
+/// Row `PF6638`: the overflows of `across`, the plan across seams, that `plan` does not have
+/// too.
+fn differing<'p>(across: &'p Plan, plan: &'p Plan) -> impl Iterator<Item = &'p Overflow> {
+    across
+        .overflows()
+        .iter()
+        .filter(|o| !plan.overflows().contains(o))
+}
+
+/// Row `PF6638`: the first of the [`differing`] overflows.
+fn held_by<'p>(across: &'p Plan, plan: &'p Plan) -> Option<&'p Overflow> {
+    differing(across, plan).next()
+}
+
+/// Row `PF6638`: whether `o` of `plan` is a leave past its planar end face ([`Plan::beyond`]).
+fn is_beyond(plan: &Plan, o: &Overflow) -> bool {
+    matches!(o, Overflow::Leaves { chain, run, leave } if plan.beyond(*chain, *run, leave))
 }
 
 /// The blend of `asks` on `body` with the faces of `with` on their planes ([`crate::flat`]),
@@ -8319,7 +8432,7 @@ fn blend_metered(
                     answer => return answer,
                 }
             }
-            Err(e.after_rolling(refused))
+            Err(e.after_rolling(refused).held_across_seams(&plan))
         }
         made => made,
     }
@@ -10480,6 +10593,7 @@ fn passes(
                 asks,
                 tolerance,
                 plan,
+                crate::plan::RunOut::Every,
                 budget,
                 cx.stop,
                 cx.settings.proofs,
@@ -11724,6 +11838,13 @@ fn once(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
+    // rounds of a ball's rim arcs that use up the unasked straight edges between them (row
+    // PF6404): each circle's region taken away, decided from the circles' reaches before any
+    // corner is judged (no corner is left where the edge was)
+    if let Some(made) = crate::crease::rings(body, plan, asks, budget, cx)? {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     refuse_corners(body, plan, asks, opts, routes)?;
     // a closed concave round at a tangent cliff whose rail on the wall is proved clear of the
     // cliff (row FC12-1): its region turned whole, cut by the cliff's plane and added, as the
@@ -11794,6 +11915,15 @@ fn once(
             // written into the faces it crosses ([`crate::crease_ring`]); decided from the
             // plan, before the crease trim of lines between planes
             if let Some(made) = crate::crease_ring::ring(body, plan, asks, budget, cx)? {
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+                return Ok(made);
+            }
+            // a ball in a groove, the round's contact past the groove's rim (row PF6362): the
+            // rim kept (the default) or rolled past, written into the faces it crosses
+            // ([`crate::groove_ring`])
+            if crate::groove_rim::takes(body, plan, cx.doc.resolution().approx().mm()) {
+                let keep = opts.edge_overflow != crate::EdgeOverflow::RollPast;
+                let made = crate::groove_ring::write(body, plan, asks, keep, budget, cx)?;
                 crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
                 return Ok(made);
             }
@@ -11868,17 +11998,6 @@ fn once(
         }
     })
     .map_err(|e| match (two, plane) {
-        // the convex N x N corner's rib off its section (row PF5933) is that corner's own
-        _ if matches!(
-            e,
-            InsertError::Fill {
-                cause: FillError::Hole(crate::setback::HoleError::RibOffSection { .. }),
-                ..
-            }
-        ) =>
-        {
-            e
-        }
         (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => InsertError::EndFaces {
             vertex,
             cause: Box::new(e),
@@ -20410,8 +20529,10 @@ impl Insert<'_> {
     /// Checks between the samples each new spline edge the body calls exact on its face
     /// ([`between_samples`]): one proved past the zone is refused, and one not decided owes
     /// [`Owed::CurveOnSurface`] on that use. Only [`pcurve_of`]'s forms are looked at: a traced
-    /// or a fitted pcurve came with its own proof, not recorded inside the tolerance, or with
-    /// its own tag.
+    /// or a fitted pcurve came with its own proof or its own tag. A gap proved inside the zone
+    /// is recorded on the use, as any gap past rounding is (01 §2.1): the volume closes a face
+    /// onto its edges only where a record says there is one (row PF6670, two rounds' crossing
+    /// 1.7e-6 off both its faces).
     ///
     /// A plain Join's shared section ([`Insert::joined`], row `PF115`) is the first face's
     /// rib; the second face ends on its own rib's iso. The pin's Join holds the two within the
@@ -20495,7 +20616,7 @@ impl Insert<'_> {
                 }
                 let surface = face.surface();
                 let (between, stamp) = self
-                    .gap_between(surface, (pc, curve, *interval), joined, reach)
+                    .gap_between(surface, (pc, curve, *interval), reach)
                     .into_parts();
                 match (between, stamp.into_basis()) {
                     // seen at samples (BoundSite::PcurveEdgeGap): recorded as seen, Deferred
@@ -20505,9 +20626,17 @@ impl Insert<'_> {
                         }
                     }
                     (between, _) => match between {
-                        Between::Within(gap) if joined => stands.push((face.id(), edge, gap.mm())),
-                        // an edge not joined, read only against the zone
-                        Between::Exact | Between::Within(_) | Between::NotHere => {}
+                        // a gap proved is the use's, inside the zone too: a use with none
+                        // recorded reads as exact, and the volume leaks through it by the
+                        // body's pose (01 §2.1, row PF6670)
+                        Between::Within(gap) => stands.push((face.id(), edge, gap.mm())),
+                        Between::Exact(gap) => {
+                            let rounding = standing_rounding(curve, surface, *interval);
+                            if gap.mm() > GAP_ROUNDINGS * rounding {
+                                stands.push((face.id(), edge, gap.mm()));
+                            }
+                        }
+                        Between::NotHere => {}
                         Between::Off(_) => {
                             let face = face.id();
                             return Err(InsertError::Unbounded { edge, face });
@@ -20546,7 +20675,7 @@ impl Insert<'_> {
     /// ([`pcurve_gap_under`], row PF3744).
     ///
     /// - Prove arm: the certified search, [`between_sections`] for a Join's line or conic
-    ///   section, [`between_samples`] for a joined spline and [`within_reach`] otherwise.
+    ///   section and [`between_samples`] for a spline.
     /// - Sampled arm, under [`Proofs::Sample`] only: the pin's trim with "Certify geometry"
     ///   off (`sampled_trim_raise_distance`): a use seen within `reach` at samples states
     ///   twice the largest distance seen, at least the fine width of an exact use (a
@@ -20557,7 +20686,6 @@ impl Insert<'_> {
         &self,
         surface: &Surface,
         (pc, curve, interval): (&Curve2, &Curve, Extent1d),
-        joined: bool,
         reach: Length,
     ) -> scx_num::cert::Estimate<Between> {
         let zone = self.res.zone();
@@ -20567,12 +20695,10 @@ impl Insert<'_> {
             (surface, pc, curve, &interval),
             reach,
             || {
-                Ok::<_, core::convert::Infallible>(if !spline {
-                    between_sections(surface, pc, curve, interval, zone, reach)
-                } else if joined {
+                Ok::<_, core::convert::Infallible>(if spline {
                     between_samples(surface, pc, curve, interval, zone, reach)
                 } else {
-                    within_reach(surface, pc, curve, interval, zone, reach)
+                    between_sections(surface, pc, curve, interval, zone, reach)
                 })
             },
             // at least the fine width of an exact use, a thousandth of the zone (the width
@@ -25229,6 +25355,11 @@ const SLIP_SAMPLES: u32 = 16;
 /// in `section_trim_on_other_round`, the drop's own tolerance, as `p4::create_uv_curve` drops
 /// a section's ends).
 const SLIP_REACH: f64 = 50.0;
+
+/// How many times its samples' rounding ([`standing_rounding`]) the proof of an exact use may
+/// leave: the certified searches leave up to four, and the image's own is added to that. A
+/// wider one is a gap, and [`Insert::owe_between`] records it.
+const GAP_ROUNDINGS: f64 = 8.0;
 
 /// How far a rib's point may stand from its edge's at the same parameter before the rib is
 /// read as slipping ([`with_rib`]): the pin's [`SLIP_REACH`] tolerances, and at a plain Join

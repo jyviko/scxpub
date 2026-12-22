@@ -100,9 +100,12 @@ pub fn without_short(loop_: Vec<Segment>, near: f64) -> Vec<Segment> {
                 if let Some(first) = kept.first_mut() {
                     first.0 = cut;
                 }
-                if let Some(before) = kept.last_mut() {
+                if let Some((before, _)) = kept.pop() {
                     // the joint, made to meet where `b` now starts
-                    before.0 = before.0.with_end(cut.start());
+                    let moved = before.moved_to([before.start(), cut.start()]);
+                    kept.extend(moved.segments().iter().map(|&s| (s, false)));
+                }
+                if let Some(before) = kept.last_mut() {
                     before.1 = true;
                 }
             }

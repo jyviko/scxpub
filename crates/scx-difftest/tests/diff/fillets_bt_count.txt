@@ -37,7 +37,7 @@
 13819-chamfer-rounded-plate-top-loop-just-under-corner-radius-d2-49#3 built truth pin=built -
 14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#3 built - pin=built -
 14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#6 built - pin=built -
-14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#9 setback - pin=refused NotPlanar
+14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#9 setback - pin=built NotPlanar
 14775-shell-box-with-rounded-vertical-edges-and-a-top-chamfer-1-inward-4-5#3 built - pin=built -
 14775-shell-box-with-rounded-vertical-edges-and-a-top-chamfer-1-inward-4-5#6 built - pin=built -
 14775-shell-box-with-rounded-vertical-edges-and-a-top-chamfer-2-inward-4-5#3 built - pin=built -

@@ -36,7 +36,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, SetBack, Size, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean_marked};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Carry, EdgeId, Entity, FaceId, VertexId, carry};
@@ -839,13 +841,23 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             size,
             overflow,
             law,
+            setback,
         }) => {
             let m = get(*body)?;
             let edges = blend_edges(case, i, m, from)?;
+            let options = BlendOptions {
+                edge_overflow: match overflow {
+                    None => EdgeOverflow::default(),
+                    Some(Overflow::KeepEdges) => EdgeOverflow::KeepEdges,
+                    Some(Overflow::RollPast) => EdgeOverflow::RollPast,
+                },
+                setbacks: setback.map_or_else(Vec::new, |d| set_back(&m.body, &edges, d)),
+                ..BlendOptions::default()
+            };
             let (size, section, asked) = match (kind, law) {
                 (BlendKind::Round, Some(law)) if law.along => {
                     let asks = along_asks(i, &m.body, &edges, law, cx.stop)?;
-                    return blended(i, *body, m, &edges, &asks, *overflow, cx);
+                    return blended(i, *body, m, &edges, &asks, &options, cx);
                 }
                 (BlendKind::Round, Some(law)) => {
                     let (start, run) = law_run(&m.body, &edges, law.start)
@@ -877,31 +889,24 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 size,
                 section,
             };
-            blended(i, *body, m, &edges, &[ask], *overflow, cx)
+            blended(i, *body, m, &edges, &[ask], &options, cx)
         }
         None => Err(lab_refusal(i, "lab_no_node")),
     }
 }
 
-/// Node `i`: the shape `of` (node `on`) with the blend `asks` of its `edges`, in one blend.
+/// Node `i`: the shape `of` (node `on`) with the blend `asks` of its `edges`, in one blend
+/// with `options`.
 fn blended(
     i: usize,
     on: usize,
     of: &Made,
     edges: &[EdgeId],
     asks: &[BlendAsk],
-    overflow: Option<Overflow>,
+    options: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Made, NotMade> {
-    let options = BlendOptions {
-        edge_overflow: match overflow {
-            None => EdgeOverflow::default(),
-            Some(Overflow::KeepEdges) => EdgeOverflow::KeepEdges,
-            Some(Overflow::RollPast) => EdgeOverflow::RollPast,
-        },
-        ..BlendOptions::default()
-    };
-    let done = blend_with(&of.body, asks, &options, cx)
+    let done = blend_with(&of.body, asks, options, cx)
         .map_err(|e| {
             let named = |e: &scx_blend::InsertError| {
                 let inputs = e.input_entities().into_iter().map(|x| (on, x));
@@ -1035,6 +1040,29 @@ fn law_steps(body: &Brep, edges: &[EdgeId], start: [f64; 3]) -> Option<Vec<(Edge
         return Some(back);
     }
     Some(steps)
+}
+
+/// Every corner where three or more of `edges` meet, set `d` back along each of them there
+/// (PF6565; the pin takes the corner's vertex and one distance).
+fn set_back(body: &Brep, edges: &[EdgeId], d: f64) -> Vec<SetBack> {
+    let ends = |e: EdgeId| body.edge(e).map(scx_brep::Edge::ends);
+    let met = |v: VertexId| {
+        let at = |e: &&EdgeId| ends(**e).is_some_and(|x| x.contains(&v));
+        edges.iter().filter(at).count()
+    };
+    edges
+        .iter()
+        .flat_map(|&edge| {
+            let ends: BTreeSet<VertexId> = ends(edge).into_iter().flatten().collect();
+            ends.into_iter().map(move |v| (edge, v))
+        })
+        .filter(|&(_, v)| met(v) >= 3)
+        .map(|(edge, v)| SetBack {
+            edge,
+            vertex: Some(v),
+            distance: Length::from_mm(d),
+        })
+        .collect()
 }
 
 /// Where a round's law starts and its edges in order from there (PF6354), as SolidCraft's

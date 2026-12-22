@@ -1,0 +1,777 @@
+// Written for solidcorex. Apache-2.0.
+
+//! Row `PF6404`: the rim arcs of a ball on a cube's faces, rounded or chamfered past the size
+//! that uses up the straight cube edges between them, or where the circles touch and there is no
+//! such edge (the case lab's `box_sphere_cap`).
+//!
+//! The part is the cube of half side 10 and a ball in common. Truth: each picked circle's edge
+//! rounded alone and the results in common, by symmetry one integral over the wedge of the
+//! plane square to a face's axis where that face's profile alone is the boundary, taken by
+//! Gauss's rule in polar coordinates, apart from any kernel.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId, Origin};
+use scx_check::{Class, Scope};
+use scx_curve::Curve;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The cube of half side 10 about the origin and the ball of radius `r` about `c` in common.
+fn capped(r: f64, c: [f64; 3]) -> Brep {
+    under(Proofs::Prove, |cx| {
+        let corner = Frame::new(Point3::new(-10.0, -10.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+        let cube = scx_make::block(&corner, [mm(20.0); 3], cx).unwrap().body;
+        let at = Frame::new(Point3::new(c[0], c[1], c[2]), Vec3::Z, Vec3::X).unwrap();
+        let ball = scx_make::sphere(&at, mm(r), cx).unwrap().body;
+        boolean(&cube, &ball, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// The rim arcs, each with the direction of its circle's face from the cube's centre and its
+/// middle point.
+fn arcs(b: &Brep) -> Vec<(EdgeId, [i32; 3], Point3)> {
+    b.edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: curve @ Curve::Circle(c),
+                interval,
+            } => {
+                let o = c.frame().origin();
+                let z: Vec3 = c.frame().z().into();
+                let d = |p: f64, n: f64| if n.abs() > 0.5 { p.signum() as i32 } else { 0 };
+                Some((
+                    e.id(),
+                    [d(o.x, z.x), d(o.y, z.y), d(o.z, z.z)],
+                    curve.point(interval.mid()),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn round(edges: Vec<EdgeId>, s: f64) -> BlendAsk {
+    BlendAsk {
+        edges,
+        size: Size::Radius(mm(s)),
+        section: Section::Circle,
+    }
+}
+
+fn chamfer(edges: Vec<EdgeId>, s: f64) -> BlendAsk {
+    BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(mm(s))),
+        section: Section::Chord,
+    }
+}
+
+type Ask = fn(Vec<EdgeId>, f64) -> BlendAsk;
+
+fn built(b: &Brep, asks: &[BlendAsk], proofs: Proofs) -> Result<Blended, InsertError> {
+    under(proofs, |cx| blend(b, asks, cx))
+}
+
+/// `got` is a solid with nothing found by the Full check, its volume `truth` to `within`, and
+/// it has a made face along every one of `picked`.
+fn holds(got: &Blended, truth: f64, within: f64, picked: &[EdgeId], what: &str) {
+    let out = &got.done.body;
+    let v = vol(out);
+    assert!((v - truth).abs() <= within, "{what}: {v} against {truth}");
+    let full = under(Proofs::Prove, |cx| {
+        scx_check::check(out, cx, Scope::Full).unwrap()
+    });
+    assert_eq!(full.class, Class::Solid, "{what}");
+    assert!(full.list.is_empty(), "{what}: {:?}", full.list);
+    for e in picked {
+        assert!(
+            got.made
+                .iter()
+                .any(|m| m.edge() == *e && out.face(m.face()).is_some()),
+            "{what}: no face made along {e:?}"
+        );
+    }
+}
+
+/// Every truth is Gauss's rule at 56 nodes a piece, its difference from 40 nodes under 1e-11;
+/// the volumes are the exact surfaces' own, so what is left is the volume's rounding.
+const WITHIN: f64 = 1e-7;
+
+fn all_of(b: &Brep) -> Vec<EdgeId> {
+    arcs(b).into_iter().map(|x| x.0).collect()
+}
+
+/// The body's faces, a line each: its surface and its loops' edges with their ends.
+fn listed(b: &Brep) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for f in b.faces() {
+        let s = format!("{:?}", f.surface());
+        let _ = writeln!(out, "{:?} {}", f.id(), &s[..s.len().min(180)]);
+        for l in f.loops() {
+            for u in l.uses() {
+                let e = b.edge(u.record().edge).unwrap();
+                let _ = writeln!(
+                    out,
+                    "    {:?} {:?} {:?} {:?}",
+                    e.id(),
+                    u.sense(),
+                    e.start().point(),
+                    e.end().point()
+                );
+            }
+        }
+    }
+    out
+}
+
+/// The faces made are `pieces`: 6 whole rounds each beside its circle's 4 arcs, or 24 pieces
+/// each beside one. Either way 24 pairs of a face and an arc, the same in the faces made and
+/// in the changes, every arc of `edges` in as many as its circle has whole faces: one. An arc
+/// a piece names has the middle of one of the piece's rails within the size `s`.
+fn associated(got: &Blended, b: &Brep, edges: &[EdgeId], pieces: usize, s: f64) {
+    let out = &got.done.body;
+    let made: BTreeSet<_> = got.made.iter().map(|m| (m.face(), m.edge())).collect();
+    let told: BTreeSet<_> = got
+        .done
+        .changes
+        .faces
+        .created
+        .iter()
+        .flat_map(|(f, os)| {
+            os.iter()
+                .filter_map(|o| match o {
+                    Origin::Edge(e) => Some((*f, *e)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(got.made.len(), 24, "size {s}");
+    assert_eq!(made, told, "size {s}");
+    let faces: BTreeSet<_> = made.iter().map(|x| x.0).collect();
+    let arcs: BTreeSet<_> = made.iter().map(|x| x.1).collect();
+    assert_eq!(faces.len(), pieces, "size {s}");
+    assert_eq!(arcs, edges.iter().copied().collect(), "size {s}");
+    if pieces == 6 {
+        return;
+    }
+    let mid = |b: &Brep, e: EdgeId| match b.edge(e).unwrap().shape() {
+        EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+        EdgeShape::Collapsed => None,
+    };
+    for (f, e) in made {
+        let arc = mid(b, e).unwrap();
+        let near = out
+            .face(f)
+            .unwrap()
+            .loops()
+            .flat_map(|l| l.uses().map(|u| u.record().edge).collect::<Vec<_>>())
+            .filter_map(|e| mid(out, e))
+            .any(|p| (p - arc).length() <= s);
+        assert!(near, "size {s}: {f:?} is not beside {e:?}");
+    }
+}
+
+/// Each case is (R, size, faces, truth): the 6 planes, the 6 circles' rounds and the ball's 8
+/// triangles where they are left, 20 or 12.
+fn past_the_edges(ask: Ask, cases: &[(f64, f64, usize, f64)]) {
+    for &(r, s, faces, truth) in cases {
+        let b = capped(r, [0.0; 3]);
+        let edges = all_of(&b);
+        assert_eq!(edges.len(), 24);
+        let got = built(&b, &[ask(edges.clone(), s)], Proofs::Sample)
+            .unwrap_or_else(|e| panic!("R {r} s {s}: {e}"));
+        holds(&got, truth, WITHIN, &edges, &format!("R {r} s {s}"));
+        let out = &got.done.body;
+        assert_eq!(out.faces().count(), faces, "R {r} s {s}:\n{}", listed(out));
+        associated(&got, &b, &edges, if faces == 38 { 24 } else { 6 }, s);
+    }
+}
+
+/// The lab's report (R 14.2, round 1.5) and larger rounds, the last past the size at which the
+/// ball's triangles are gone (4.262693 at R 14.2).
+#[test]
+fn rounds_past_the_cube_edges_end_meet_in_creases() {
+    past_the_edges(
+        round,
+        &[
+            (14.2, 1.5, 20, 7_720.732_413_355),
+            (14.2, 4.0, 20, 7_606.441_848_166),
+            (14.2, 4.3, 12, 7_584.434_085_802),
+            (14.5, 1.5, 20, 7_799.117_301_621),
+            (14.5, 2.0, 20, 7_787.181_320_174),
+            (15.0, 3.0, 20, 7_851.974_619_675),
+        ],
+    );
+}
+
+/// The same for the chamfer, each foot its distance along its own face; the triangles are gone
+/// past 2.355095 at R 14.2 and 1.713719 at R 15.
+#[test]
+fn chamfers_past_the_cube_edges_end_meet_in_creases() {
+    past_the_edges(
+        chamfer,
+        &[
+            (14.2, 0.5, 20, 7_710.077_277_226),
+            (14.2, 1.5, 20, 7_512.910_551_862),
+            (14.2, 2.4, 12, 7_212.377_768_185),
+            (14.5, 0.6, 20, 7_782.102_510_451),
+            (15.0, 1.7, 20, 7_721.116_237_040),
+            (15.0, 2.0, 12, 7_652.154_258_649),
+        ],
+    );
+}
+
+/// The size at which each cube edge is one point: it counts as used up. There each circle's
+/// round narrows to nothing at the four points and is four faces: 6 + 8 + 24.
+#[test]
+fn the_size_that_leaves_a_point_of_each_edge_builds() {
+    past_the_edges(round, &[(15.0, 2.5, 38, 7_867.939_352_318)]);
+    past_the_edges(chamfer, &[(14.5, 0.5, 38, 7_791.675_083_226)]);
+}
+
+/// One request's body does not depend on how its arcs are split between asks or their order.
+#[test]
+fn the_picks_order_and_asks_change_nothing() {
+    let b = capped(14.2, [0.0; 3]);
+    let edges = all_of(&b);
+    let mut turned: Vec<EdgeId> = edges.iter().rev().copied().collect();
+    turned.rotate_left(7);
+    let (a, c) = turned.split_at(11);
+    let got = built(
+        &b,
+        &[round(a.to_vec(), 1.5), round(c.to_vec(), 1.5)],
+        Proofs::Sample,
+    )
+    .unwrap();
+    holds(&got, 7_720.732_413_355, WITHIN, &edges, "two asks");
+    for m in &got.made {
+        assert_eq!(m.ask(), usize::from(c.contains(&m.edge())));
+    }
+}
+
+/// The same at the size that leaves a point of each edge, where each arc has a face of its
+/// own: one circle's arcs in two asks, in the picks' reverse order.
+#[test]
+fn at_the_touch_each_arcs_face_answers_its_own_ask() {
+    let b = capped(14.5, [0.0; 3]);
+    let edges = all_of(&b);
+    let back = edges.iter().rev().copied();
+    let (one, two): (Vec<_>, Vec<_>) = back.enumerate().partition(|(i, _)| i % 2 == 0);
+    let [one, two] = [one, two].map(|v| v.into_iter().map(|x| x.1).collect::<Vec<_>>());
+    let split = arcs(&b).iter().any(|x| {
+        let of = |v: &[EdgeId]| arcs(&b).iter().any(|y| y.1 == x.1 && v.contains(&y.0));
+        of(&one) && of(&two)
+    });
+    assert!(split, "a circle has arcs in both asks");
+    let asks = [chamfer(one, 0.5), chamfer(two.clone(), 0.5)];
+    let got = built(&b, &asks, Proofs::Sample).unwrap();
+    holds(
+        &got,
+        7_791.675_083_226,
+        WITHIN,
+        &edges,
+        "two asks at the touch",
+    );
+    associated(&got, &b, &edges, 24, 0.5);
+    for m in &got.made {
+        assert_eq!(m.ask(), usize::from(two.contains(&m.edge())));
+    }
+}
+
+/// Three blends at each corner of the ball, the x and y circles' chamfers (4) taking the whole
+/// of the z circles' rounds (0.5): the body is the four chamfers' alone (truth: an integral over
+/// x and y of the height all four leave, no point of a z round nearer than 0.08 to being left),
+/// and each of the 8 z arcs is named as taken, never left out in silence.
+#[test]
+fn a_round_the_two_others_take_whole_is_named() {
+    let b = capped(14.2, [0.0; 3]);
+    let (z, xy): (Vec<_>, Vec<_>) = arcs(&b).into_iter().partition(|x| x.1[2] != 0);
+    let [z, xy] = [z, xy].map(|v| v.into_iter().map(|x| x.0).collect::<Vec<_>>());
+    assert_eq!((z.len(), xy.len()), (8, 16));
+    let asks = [chamfer(xy.clone(), 4.0), round(z.clone(), 0.5)];
+    let got = built(&b, &asks, Proofs::Sample).unwrap();
+    holds(&got, 6_707.540_470_664, WITHIN, &xy, "z taken");
+    assert!(got.made.iter().all(|m| xy.contains(&m.edge())));
+    let named: BTreeSet<EdgeId> = got
+        .done
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match (w.entity, w.kind) {
+            (
+                Entity::Edge(e),
+                WarningKind::PickNotHonoured {
+                    why: NotHonoured::TakenByRound { by: Some(by) },
+                },
+            ) => {
+                assert!(xy.contains(&by));
+                Some(e)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, z.into_iter().collect());
+}
+
+/// A round of 9 at R 14.2 has its ball's centre on a circle of 5.1: refused by name.
+#[test]
+fn a_ball_wider_than_its_centres_circle_is_refused_by_name() {
+    let b = capped(14.2, [0.0; 3]);
+    match built(&b, &[round(all_of(&b), 9.0)], Proofs::Sample) {
+        Err(InsertError::Unrolled { why, .. }) => {
+            assert!(matches!(why, RollWhy::PastAxis { .. }), "{why:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// One face's four arcs: its circle rounded alone, cut by the four walls (truth: the cube and
+/// ball less one integral over the round's section, each radius by the angle inside the walls).
+#[test]
+fn one_faces_arcs_alone_round_the_whole_circle() {
+    let b = capped(14.2, [0.0; 3]);
+    let top: Vec<EdgeId> = arcs(&b)
+        .into_iter()
+        .filter(|x| x.1 == [0, 0, 1])
+        .map(|x| x.0)
+        .collect();
+    assert_eq!(top.len(), 4);
+    for (ask, truth) in [
+        (round as Ask, 7_734.647_599_868),
+        (chamfer as Ask, 7_692.621_240_578),
+    ] {
+        let got = built(&b, &[ask(top.clone(), 1.5)], Proofs::Sample).unwrap();
+        holds(&got, truth, WITHIN, &top, "one face");
+    }
+}
+
+/// One of those four arcs split twice near its middle, the piece between 1.8, 2.2 or 3 zones
+/// long, all picked: the same body, a face made beside every piece in the faces made and in the changes,
+/// and no piece named as taken by a round, there being one round.
+#[test]
+fn a_piece_of_an_arc_a_few_zones_long_is_rounded_with_it() {
+    for (zones, proofs) in [
+        (1.8, Proofs::Prove),
+        (1.8, Proofs::Sample),
+        (2.2, Proofs::Sample),
+        (3.0, Proofs::Sample),
+    ] {
+        let (b, top) = split_about_a_middle(zones);
+        for (ask, truth) in [
+            (round as Ask, 7_734.647_599_868),
+            (chamfer as Ask, 7_692.621_240_578),
+        ] {
+            let what = format!("{zones} zones, {proofs:?}");
+            let got = built(&b, &[ask(top.clone(), 1.5)], proofs).unwrap();
+            holds(&got, truth, WITHIN, &top, &what);
+            for e in &top {
+                let told = got
+                    .done
+                    .changes
+                    .faces
+                    .created
+                    .iter()
+                    .any(|(_, os)| os.contains(Origin::Edge(*e)));
+                assert!(told, "{what}: {e:?} is in no change");
+            }
+            let named: Vec<_> = got
+                .done
+                .report
+                .warnings
+                .iter()
+                .filter(|w| matches!(w.kind, WarningKind::PickNotHonoured { .. }))
+                .collect();
+            assert!(named.is_empty(), "{what}: {named:?}");
+        }
+    }
+}
+
+/// The 14.2 body with one arc of its top circle split at `zones / 2` either side of the
+/// middle, and that circle's six arcs.
+fn split_about_a_middle(zones: f64) -> (Brep, Vec<EdgeId>) {
+    let top = |b: &Brep| -> Vec<EdgeId> {
+        let all = arcs(b).into_iter();
+        all.filter(|x| x.1 == [0, 0, 1]).map(|x| x.0).collect()
+    };
+    let whole = capped(14.2, [0.0; 3]);
+    let first = top(&whole)[0];
+    let EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        interval,
+    } = whole.edge(first).unwrap().shape()
+    else {
+        panic!("the arc is no circle's");
+    };
+    let half = 0.5 * zones * whole.resolution().zone().mm() / c.radius().mm();
+    let mut draft = whole.edit();
+    let (_, rest) = draft.split_edge(first, interval.mid() - half).unwrap();
+    draft.split_edge(rest, interval.mid() + half).unwrap();
+    let b = draft.finish(&Document::default()).unwrap().0;
+    let six = top(&b);
+    assert_eq!(six.len(), 6);
+    (b, six)
+}
+
+/// An arc left out where the round would run on into it: refused, naming that arc.
+#[test]
+fn a_round_running_on_into_an_arc_not_picked_is_refused_there() {
+    let b = capped(14.2, [0.0; 3]);
+    let of = arcs(&b);
+    let left = of
+        .iter()
+        .find(|x| x.1 == [0, 0, 1] && x.2.x > 0.0 && x.2.y > 0.0)
+        .unwrap()
+        .0;
+    let rest: Vec<EdgeId> = of.iter().map(|x| x.0).filter(|e| *e != left).collect();
+    for ask in [round as Ask, chamfer as Ask] {
+        match built(&b, &[ask(rest.clone(), 1.5)], Proofs::Sample) {
+            Err(InsertError::Unrolled { overflow, why }) => {
+                assert!(matches!(*overflow, Overflow::UsesUp { .. }), "{overflow:?}");
+                assert_eq!(why, RollWhy::RunsInto { edge: left });
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// The ball 1 off the centre along x, radius 15: the top circle is 11 from the wall at -x and
+/// 10 from the walls at +-y, its rail 10.72 (round 1). Its two arcs at -x use up the edge
+/// between them and end at the y walls, whose edges are left (truth: the section's integral
+/// over the half turn between the walls).
+#[test]
+fn an_off_centre_balls_arcs_stop_at_the_walls_their_rail_reaches() {
+    let b = capped(15.0, [1.0, 0.0, 0.0]);
+    let two: Vec<EdgeId> = arcs(&b)
+        .into_iter()
+        .filter(|x| x.1 == [0, 0, 1] && x.2.x < 1.0)
+        .map(|x| x.0)
+        .collect();
+    assert_eq!(two.len(), 2);
+    for (ask, s, truth) in [
+        (round as Ask, 1.0, 7_873.355_516_649),
+        (chamfer as Ask, 0.3, 7_873.242_823_559),
+    ] {
+        let got = built(&b, &[ask(two.clone(), s)], Proofs::Sample).unwrap();
+        holds(&got, truth, WITHIN, &two, "off centre");
+    }
+}
+
+/// Below the size that uses the edges up (0.195238 at R 14.2) each arc has its own round: 14
+/// faces and 24 rounds.
+fn own_rounds(ask: Ask, cases: &[(f64, f64)]) {
+    let b = capped(14.2, [0.0; 3]);
+    let edges = all_of(&b);
+    for &(s, truth) in cases {
+        let got = built(&b, &[ask(edges.clone(), s)], Proofs::Sample)
+            .unwrap_or_else(|e| panic!("size {s}: {e:?}"));
+        holds(&got, truth, WITHIN, &edges, &format!("size {s}"));
+        assert_eq!(got.done.body.faces().count(), 38, "size {s}");
+    }
+}
+
+#[test]
+fn below_that_size_each_arc_keeps_its_own_round() {
+    own_rounds(
+        round,
+        &[(0.05, 7_737.671_211_397), (0.1, 7_737.618_733_082)],
+    );
+}
+
+/// The same just below that size, down to 0.2 of each edge left (row PF6523): the arc and the
+/// cube edge it meets are 7.3 degrees off one line, and the arc's rail is run on to its crossing
+/// with that edge all the same, the edge between two rounds and not one a round runs on along.
+/// The pin builds these.
+#[test]
+fn just_below_that_size_each_arc_keeps_its_own_round() {
+    own_rounds(
+        round,
+        &[
+            (0.15, 7_737.530_902_105),
+            (0.19, 7_737.434_896_203),
+            (0.194, 7_737.424_024_662),
+        ],
+    );
+    // the chamfer that leaves 0.37 of each edge: 0.081667 would use it up
+    own_rounds(chamfer, &[(0.08, 7_736.968_238_872)]);
+}
+
+/// The ball of radius `10 sqrt 2`, whose circles touch at the middles of the cube's edges: four
+/// arcs meet at each of the 12 vertices and no cube edge is left.
+fn touch() -> f64 {
+    200.0_f64.sqrt()
+}
+
+/// The unit normal of the ring torus `f` lies on at `p`, out from its tube's centre; `p` is on
+/// the torus to `within`.
+fn tube_normal(b: &Brep, f: FaceId, p: Point3, within: f64) -> Vec3 {
+    let Surface::Torus(t) = b.face(f).unwrap().surface() else {
+        panic!("{f:?} is no round")
+    };
+    let (o, z): (Point3, Vec3) = (t.frame().origin(), t.frame().z().into());
+    let v = p - o;
+    let flat = v - z * v.dot(z);
+    let from = v - flat * (t.major().mm() / flat.length());
+    let off = (from.length() - t.minor().mm()).abs();
+    assert!(off <= within, "{f:?} {p:?}: {off} over {within}");
+    from * (1.0 / from.length())
+}
+
+/// The circles' rounds of `got` meet in 12 sharp lines, one between each two faces of the cube
+/// beside each other, each in the plane midway between them. Where a line crosses the middle of
+/// its cube edge it is `at` out from the cube's centre along both, and the rounds' normals there
+/// are `cos` apart: a corner, not a third round tangent to both.
+fn meet_in_sharp_lines(got: &Blended, b: &Brep, at: f64, cos: f64) {
+    let out = &got.done.body;
+    let circle: BTreeMap<EdgeId, [i32; 3]> = arcs(b).into_iter().map(|x| (x.0, x.1)).collect();
+    let round: BTreeMap<FaceId, [i32; 3]> = got
+        .made
+        .iter()
+        .map(|m| (m.face(), circle[&m.edge()]))
+        .collect();
+    let mut middles: BTreeSet<[[i32; 3]; 2]> = BTreeSet::new();
+    for e in out.edges() {
+        let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        let [f, g] = faces[..] else { continue };
+        let (Some(m), Some(n)) = (round.get(&f), round.get(&g)) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        if m == n {
+            continue;
+        }
+        let along = |d: &[i32; 3], p: Point3| {
+            f64::from(d[0]) * p.x + f64::from(d[1]) * p.y + f64::from(d[2]) * p.z
+        };
+        // a line fitted to the crossing is as near both tubes as its own record says, which is
+        // within the kernel's fit; a line with none (a circle) is on them
+        let within = e.accuracy().map_or(0.0, |r| r.acc.length().mm()).max(1e-9);
+        assert!(
+            within <= out.resolution().approx().mm(),
+            "{m:?} {n:?}: {within}"
+        );
+        // the line's direction from one end to the other is along the cube edge that was
+        let axis = [0, 1, 2].map(|i| 1 - (m[i] + n[i]).abs());
+        let ends = [e.start().point(), e.end().point()].map(|p| along(&axis, p));
+        let end = ends[0].abs().max(ends[1].abs());
+        for k in 0_u8..=16 {
+            let p = curve.point(interval.min() + interval.length() * f64::from(k) / 16.0);
+            assert!(
+                (along(m, p) - along(n, p)).abs() <= 1e-6,
+                "{m:?} {n:?} {p:?}"
+            );
+            // at its two ends, on the ball both rounds are tangent to, the line closes: the angle
+            // between the normals falls from the middle's no faster than in a straight line (the
+            // tori's own, at rounds 0.25, 1 and 2)
+            let left = 1.0 - along(&axis, p).abs() / end;
+            if left > 1e-3 {
+                let turned = tube_normal(out, f, p, within).dot(tube_normal(out, g, p, within));
+                let least = 0.99 * fmath::acos(cos) * left;
+                assert!(
+                    fmath::acos(turned.min(1.0)) >= least,
+                    "{m:?} {n:?} {p:?}: {turned} at {left}"
+                );
+            }
+        }
+        if ends[0].min(ends[1]) > 1e-9 || ends[0].max(ends[1]) < -1e-9 {
+            continue;
+        }
+        // the middle, by halves on the way along the edge
+        let (mut a, mut c) = (interval.min(), interval.max());
+        let up = along(&axis, curve.point(c)) > along(&axis, curve.point(a));
+        for _ in 0..60 {
+            let h = a + (c - a) * 0.5;
+            if (along(&axis, curve.point(h)) > 0.0) == up {
+                c = h;
+            } else {
+                a = h;
+            }
+        }
+        let p = curve.point(a);
+        // `within` off both tubes, whose normals are 24 degrees off the mirror plane
+        assert!(
+            (along(m, p) - at).abs() <= 2.0 * within,
+            "{m:?} {n:?}: {p:?}"
+        );
+        let turned = tube_normal(out, f, p, within).dot(tube_normal(out, g, p, within));
+        assert!((turned - cos).abs() <= 1e-5, "{m:?} {n:?}: {turned}");
+        middles.insert([*m.min(n), *m.max(n)]);
+    }
+    assert_eq!(middles.len(), 12);
+}
+
+/// At the touch the rounds of two circles run into each other from the first and meet in a
+/// sharp line (decision D97), 6 planes, 6 rounds and 8 triangles; no ball is rolled over the
+/// 12 points (74 faces, 7700.942481508 at round 1). The normals' angle is the section's own:
+/// the tube's circle against the line `r = z`.
+#[test]
+fn rounds_at_the_touch_meet_in_a_sharp_line() {
+    past_the_edges(
+        round,
+        &[
+            (touch(), 1.0, 20, 7_712.815_612_454),
+            (touch(), 2.0, 20, 7_689.102_472_068),
+        ],
+    );
+    let b = capped(touch(), [0.0; 3]);
+    let got = built(&b, &[round(all_of(&b), 1.0)], Proofs::Sample).unwrap();
+    meet_in_sharp_lines(&got, &b, 9.934_029_304_616, 0.667_263_783_914);
+}
+
+/// The small rounds under Sample: two tori nearly side by side, whose crossing the Boolean finds
+/// by its sampled search. Truths integrated apart from any body: six alike wedges, each the
+/// square of half side `z` inside the circle of the round's radius there.
+#[test]
+fn small_rounds_at_the_touch_meet_in_a_sharp_line() {
+    past_the_edges(
+        round,
+        &[
+            (touch(), 0.25, 20, 7_720.063_541_951),
+            (touch(), 0.5, 20, 7_718.615_190_696),
+        ],
+    );
+    let b = capped(touch(), [0.0; 3]);
+    let got = built(&b, &[round(all_of(&b), 0.25)], Proofs::Sample).unwrap();
+    meet_in_sharp_lines(&got, &b, 9.983_973_979_342, 0.659_388_540_345);
+    // the Full check under Sample too (`holds` asks it under Prove)
+    let full = under(Proofs::Sample, |cx| {
+        scx_check::check(&got.done.body, cx, Scope::Full).unwrap()
+    });
+    assert_eq!(full.class, Class::Solid);
+    assert!(full.list.is_empty(), "{:?}", full.list);
+}
+
+/// Where the Boolean does not cross the two tori (row PF6453: small rounds under Prove, some
+/// under Sample too) the round is refused, naming the vertex, never the ball rolled over it.
+#[test]
+fn a_touch_not_crossed_is_refused_there() {
+    let b = capped(touch(), [0.0; 3]);
+    for (s, proofs) in [
+        (0.25, Proofs::Prove),
+        (0.5, Proofs::Prove),
+        (0.75, Proofs::Prove),
+        (0.75, Proofs::Sample),
+    ] {
+        match built(&b, &[round(all_of(&b), s)], proofs) {
+            Err(InsertError::Unrolled { overflow, why }) => {
+                let Overflow::Touches { vertex: at, .. } = *overflow else {
+                    panic!("round {s}: {overflow:?}")
+                };
+                assert_eq!(why, RollWhy::TouchUncut { vertex: at });
+                assert_eq!(b.vertex(at).unwrap().edges().count(), 4);
+            }
+            Err(e) => panic!("round {s} {proofs:?}: {e}"),
+            Ok(got) => panic!("round {s} {proofs:?}: built, {}", vol(&got.done.body)),
+        }
+    }
+}
+
+#[test]
+fn chamfers_at_the_touch_meet_in_a_sharp_line() {
+    past_the_edges(
+        chamfer,
+        &[
+            (touch(), 0.25, 20, 7_713.033_692_831),
+            (touch(), 1.0, 20, 7_612.480_663_415),
+        ],
+    );
+}
+
+/// Through the touch: `beyond` past it in the ball's radius the body is the touch's, the same faces
+/// and the same sharp lines, its volume `truth` (integrated: each of six alike wedges the square
+/// of half side `z` inside the circle of the round's radius there).
+fn runs_through(beyond: f64, truth: f64) {
+    let b = capped(touch() + beyond, [0.0; 3]);
+    let edges = all_of(&b);
+    assert_eq!(edges.len(), 24, "{beyond}");
+    let got = built(&b, &[round(edges.clone(), 1.0)], Proofs::Sample)
+        .unwrap_or_else(|e| panic!("{beyond}: {e}"));
+    holds(&got, truth, 1e-6, &edges, &format!("touch {beyond}"));
+    assert_eq!(got.done.body.faces().count(), 20, "{beyond}");
+    // the ball's growth turns the rounds' rails by less than this
+    if beyond.abs() < 1e-6 {
+        meet_in_sharp_lines(&got, &b, 9.934_029_304_616, 0.667_263_783_914);
+    }
+}
+
+/// Half a nanometre below the touch and 64 nanometres above it (R 14.1422) the body is the touch's.
+#[test]
+fn the_body_runs_through_the_touch_without_a_jump() {
+    runs_through(-5e-7, 7_712.815_457_455);
+    runs_through(14.1422 - touch(), 7_712.835_568_357);
+}
+
+/// Half a nanometre above it. Sizes within a few nanometres above the touch build or are refused by turns
+/// (built: 14.1421361, 14.1421363; refused: this one, 14.142137, 14.14214): the two tori cross in a
+/// node where their rails meet on the ball, and whether the Boolean settles it turns on where
+/// its window ends beside it. None of these sizes was built before the rounds met in a line.
+#[test]
+#[ignore = "PF6453: the Boolean leaves the node of the two rounds' tori unresolved"]
+fn the_body_runs_through_the_touch_half_a_nanometre_above_it() {
+    runs_through(5e-7, 7_712.815_767_453);
+}
+
+/// One face's circle alone at the touch: its round whole, the four faces beside it cut by it
+/// as by any round that ends on a face (truth: the cube and ball less the one ring's part in
+/// the square of the four walls, an integral over the height).
+#[test]
+fn one_circle_alone_at_the_touch_is_rounded_whole() {
+    let b = capped(touch(), [0.0; 3]);
+    let top: Vec<EdgeId> = arcs(&b)
+        .into_iter()
+        .filter(|x| x.1 == [0, 0, 1])
+        .map(|x| x.0)
+        .collect();
+    assert_eq!(top.len(), 4);
+    for (ask, s, truth) in [
+        (round as Ask, 1.0, 7_719.185_369_326),
+        (chamfer as Ask, 1.0, 7_699.927_995_311),
+    ] {
+        let got = built(&b, &[ask(top.clone(), s)], Proofs::Sample).unwrap();
+        holds(&got, truth, WITHIN, &top, "one circle at the touch");
+    }
+}

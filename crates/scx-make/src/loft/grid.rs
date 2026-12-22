@@ -27,10 +27,12 @@
 
 use std::sync::Arc;
 
+use scx_brep::op::Cx;
 use scx_brep::{
     Brep, EdgeId, EdgeUse, FaceId, FinishCause, LoopRecord, OrientationCause, UseGeom, VertexId,
 };
 use scx_curve::{Curve, Curve2, Line, Line2, ParamShift, length_shift, shifted_nurbs};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -41,6 +43,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Plane, Surface};
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::wall_fold::{Asked, Fold, Side, sides_cross, twice_area};
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
 use crate::face_nurbs::face_surface;
@@ -204,7 +207,11 @@ impl Grid<'_> {
     /// The order the entities are made in: the vertices of the sides that are points; each
     /// column's vertices by level; each column's edges along the rows by level and then across
     /// by band (an open skin's last column across after them); and the faces.
-    pub(super) fn write(&self, asm: &mut Assembly<'_>) -> Result<Cells, MakeError> {
+    pub(super) fn write(
+        &self,
+        asm: &mut Assembly<'_>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Cells, MakeError> {
         let (n, bands) = (
             self.us.len().saturating_sub(1),
             self.vs.len().saturating_sub(1),
@@ -212,7 +219,19 @@ impl Grid<'_> {
         if n == 0 || bands == 0 {
             return Err(bad());
         }
-        let walls = self.walls()?;
+        let mut budget = cx.budget();
+        let mut asked = Asked {
+            budget: &mut budget,
+            stop: cx.stop,
+            owed: Vec::new(),
+        };
+        let walls = self.walls(&mut asked);
+        let owed = asked.owed;
+        cx.scratch.note_charged(budget.used());
+        let walls = walls?;
+        for owed in owed {
+            cx.scratch.owe(owed, None);
+        }
         let wall = |j: usize, i: usize| walls.get(j * bands + i).ok_or(bad());
         let failed = |e| MakeError::from(LoftError::from(e));
         let mut at = |p: Option<Point3>| p.map(|p| asm.vertex(p)).transpose();
@@ -504,7 +523,7 @@ impl Grid<'_> {
     }
 
     /// The cells, column after column, each from the first band to the last.
-    fn walls(&self) -> Result<Vec<Wall>, MakeError> {
+    fn walls(&self, asked: &mut Asked<'_>) -> Result<Vec<Wall>, MakeError> {
         let mut out = Vec::new();
         for (j, u) in self.us.windows(2).enumerate() {
             for (i, v) in self.vs.windows(2).enumerate() {
@@ -563,9 +582,9 @@ impl Grid<'_> {
                         let touches = inner(j)
                             || inner(j + 1)
                             || (self.round && inner(0) && j + 2 == self.us.len());
-                        let folded = wall.flatten(&sides, zone);
-                        let no_area = matches!(folded, Err(Folded::NoArea));
-                        if folded.is_err() && (!keeps_folds || (no_area && touches)) {
+                        let folded = wall.flatten(&sides, zone, asked)?;
+                        let no_area = matches!(folded, Some(Folded::NoArea));
+                        if folded.is_some() && (!keeps_folds || (no_area && touches)) {
                             return Err(refused(LoftRefusal::Folded { at: [u0, v0] }));
                         }
                     }
@@ -683,7 +702,11 @@ fn on_both(m: Point3, [(o0, n0), (o1, n1)]: [(Point3, Vec3); 2]) -> Option<Point
     q.is_finite().then_some(q)
 }
 
-/// Why a flat wall takes no plane: it has no area, or its sides cross.
+/// How far a rational side's part of a wall's area is first taken ([`Curve::area_part_to`]):
+/// enough for the sign of a wall not much thinner than it is long.
+const ROUGH: f64 = 1.0e-3;
+
+/// Why a flat wall takes no plane: it is proved to have no area, or its sides to cross.
 enum Folded {
     NoArea,
     Crossed,
@@ -723,8 +746,39 @@ impl Wall {
         ]
     }
 
-    /// Gives the wall its plane when it is flat within `zone`, facing the way the skin does.
-    fn flatten(&mut self, sides: &[Vec<Point3>; 4], zone: f64) -> Result<(), Folded> {
+    /// The curves of the four sides, in [`Wall::sides`]' order.
+    fn side_curves(&self) -> Result<Vec<Side>, LoftError> {
+        let dom = self.skin.domain();
+        [
+            (ParamAxis::V, dom.y_min(), false),
+            (ParamAxis::U, dom.x_max(), false),
+            (ParamAxis::V, dom.y_max(), true),
+            (ParamAxis::U, dom.x_min(), true),
+        ]
+        .into_iter()
+        .map(|(axis, at, against)| {
+            let curve = self.skin.iso(axis, at)?;
+            Ok(Side {
+                over: curve.domain(),
+                curve: Curve::Nurbs(Arc::new(curve)),
+                against,
+            })
+        })
+        .collect()
+    }
+
+    /// Gives the wall its plane when it is flat within `zone`, facing the way its sides run
+    /// round it (the way the skin does, over the wall as a whole). `Some` for a flat wall that
+    /// is proved to take none. What is not proved is no refusal: a wall whose area's sign is not
+    /// settled stays the skin's piece, which runs the right way whatever the sign, and one whose
+    /// sides come together with no fold proved takes its plane; both owe
+    /// [`Owed::FlatWallFold`].
+    fn flatten(
+        &mut self,
+        sides: &[Vec<Point3>; 4],
+        zone: f64,
+        asked: &mut Asked<'_>,
+    ) -> Result<Option<Folded>, LoftError> {
         let corners: Vec<Point3> = sides.iter().filter_map(|s| s.first().copied()).collect();
         let ring: Vec<Point3> = sides
             .iter()
@@ -737,22 +791,20 @@ impl Wall {
         for (&p, &q) in ring.iter().zip(ring.iter().cycle().skip(1)) {
             twice += (p - middle).cross(q - middle);
         }
-        let area = twice.length() > zone * zone;
-        // With no area round the ring, the plane of the widest pair of points from the middle.
-        let across = if area {
-            twice
-        } else {
-            let far = all().map(|p| p - middle).max_by(longer).unwrap_or(twice);
-            all()
-                .map(|p| far.cross(p - middle))
-                .max_by(longer)
-                .unwrap_or(twice)
-        };
-        let Some(normal) = across.normalized().map(Vec3::from) else {
-            return Err(Folded::NoArea);
+        // The plane's direction: the control ring's area, or the widest pair of points from the
+        // middle where that is larger, as where a curved side's control polygon cancels the
+        // rest of the ring. No wall whose four corners are in convex position is one of those.
+        let far = all().map(|p| p - middle).max_by(longer).unwrap_or(twice);
+        let across = all()
+            .map(|p| far.cross(p - middle))
+            .chain([twice])
+            .max_by(longer)
+            .unwrap_or(twice);
+        let Some(mut normal) = across.normalized().map(Vec3::from) else {
+            return Ok(Some(Folded::NoArea));
         };
         if all().any(|p| (p - middle).dot(normal).abs() > zone) {
-            return Ok(());
+            return Ok(None);
         }
         self.straight = [0, 1, 2, 3].map(|k| sides.get(k).is_some_and(|s| straight(s, zone)));
         let Some(x) = sides
@@ -760,18 +812,55 @@ impl Wall {
             .filter_map(|s| Some(*s.last()? - *s.first()?))
             .max_by(longer)
         else {
-            return Err(Folded::NoArea);
+            return Ok(Some(Folded::NoArea));
         };
-        if !area {
-            return Err(Folded::NoArea);
-        }
+        // Which way the sides run round the plane, from the sides themselves: where one is curved
+        // the control ring gives neither the area nor its sign.
         let quad = self.straight.iter().all(|&s| s);
-        if quad && crosses(&corners, normal) {
-            return Err(Folded::Crossed);
+        let curves = if quad {
+            Vec::new()
+        } else {
+            self.side_curves()?
+        };
+        let least = zone * zone;
+        let read = |rest| twice_area(sides, self.straight, &curves, middle, normal, rest);
+        // Roughly first: the parts of a rational side cost by how far they are taken, and the
+        // sign is mostly plain.
+        // perf: a side of weights far apart costs 1e7 instructions (1 to 1e3) and up
+        let area = match read(ROUGH) {
+            Some(a) if a.lo <= least && a.hi >= -least && !quad => read(f64::EPSILON),
+            rough => rough,
+        };
+        match area {
+            Some(a) if a.lo > least => {}
+            Some(a) if a.hi < -least => normal = -normal,
+            // thinner than the zone over the wall's own size
+            Some(a) if a.mag() <= zone * far.length() => return Ok(Some(Folded::NoArea)),
+            _ => {
+                asked.owe(Owed::FlatWallFold);
+                return Ok(None);
+            }
         }
-        let frame = Frame::new(middle, normal, x).ok_or(Folded::NoArea)?;
+        let Some(frame) = Frame::new(middle, normal, x) else {
+            return Ok(Some(Folded::NoArea));
+        };
+        let crossed = if quad {
+            crosses(&corners, normal)
+        } else {
+            match sides_cross(sides, &curves, self.straight, &frame, zone, asked)? {
+                Fold::Clear => false,
+                Fold::Folded => true,
+                Fold::Unread => {
+                    asked.owe(Owed::FlatWallFold);
+                    false
+                }
+            }
+        };
+        if crossed {
+            return Ok(Some(Folded::Crossed));
+        }
         self.plane = Some(Plane::new(frame));
-        Ok(())
+        Ok(None)
     }
 }
 

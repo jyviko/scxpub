@@ -12,7 +12,7 @@
 12906-chamfer-window-top-edge-wider-than-the-wall-d8#5 refused truth pin=refused blend_too_large
 13383-fillet-g2-round-of-a-boss-top-rim-r2#5 built truth pin=built -
 13383-fillet-g2-round-of-a-boss-top-rim-r3#5 built truth pin=built -
-13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0 failed - pin=built blend_loop
+13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0 built - pin=built - differs=1e-4
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-5#3 built - pin=built -
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-5#6 built truth pin=built -
 13696-fillet-edge-running-on-into-an-earlier-round-end-arc-r0-55#3 built - pin=built -
@@ -37,7 +37,7 @@
 13819-chamfer-rounded-plate-top-loop-just-under-corner-radius-d2-49#3 built truth pin=built -
 14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#3 built - pin=built -
 14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#6 built - pin=built -
-14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#9 setback - pin=refused NotPlanar
+14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#9 setback - pin=built NotPlanar
 14775-shell-box-with-rounded-vertical-edges-and-a-top-chamfer-1-inward-4-5#3 built - pin=built -
 14775-shell-box-with-rounded-vertical-edges-and-a-top-chamfer-1-inward-4-5#6 built - pin=built -
 14775-shell-box-with-rounded-vertical-edges-and-a-top-chamfer-2-inward-4-5#3 built - pin=built -

@@ -200,6 +200,9 @@ pub use cap::{
 pub use classify::{PointClass, classify_point, classify_point_sampled, ray_region_sampled};
 pub use clear_point::face_point_clear_of_edges;
 pub use comb::{Running, Tooth, comb_edge_near, edge_comb, edge_middle, iso_comb};
+/// The rounds alone, for tests that compare the whole sampled search with them (row PF6542).
+#[doc(hidden)]
+pub use contact::faces_nearest_by_rounds;
 pub use contact::{
     BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, NearSeed, Reached,
     Seeds, Witness, contact, curve_contact, faces_contact, faces_nearest,

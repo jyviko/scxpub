@@ -12,6 +12,13 @@
 //! two side lines from the feet to the vertex. It is [`corner::cap`]'s cap, built by the
 //! same step.
 //!
+//! **Ended on the side edges** (row `PF6385`). Where the supports' other edges at the vertex
+//! are lines leaning off that plane, each on the round's side, the rails run to those edges and
+//! the cap is on the plane the two lines span ([`side_line_plane`]). A square cap there stops
+//! short of an edge that leans out past the vertex and leaves a stub of the sharp corner beyond
+//! it, and is crossed by the end face where the edge leans in. A rail that crosses its line past
+//! the edge's end has no cap, and the end is refused as crowded.
+//!
 //! **Why the cap is the body's boundary.** The round's section at the vertex's station is
 //! the region `C` between the rib and the two spokes, inside the triangle `T` of the vertex
 //! and the two feet (the rib bows toward the vertex). Where no face of the body meets the
@@ -145,7 +152,76 @@ pub(crate) fn free_cap(
     if !corner::plane_round(body, e) {
         return Ok(None);
     }
-    Ok(corner::cap(body, plan, v, e).filter(|cap| proved(body, e, cap)))
+    // where the side edges are lines leaning off the square plane, the cap is on the plane
+    // through them (row PF6385), an end face's where one lies on it; else square to the edge
+    let on = side_line_plane(body, v, e, supports).map_or(corner::CapOn::Square, |n| {
+        flush_end_face(body, v, supports, n).map_or(corner::CapOn::Tangent(n), |face| {
+            corner::CapOn::End(EndPlane { face, out: n })
+        })
+    });
+    Ok(corner::cap_by(body, plan, v, e, corner::Next::One, on).filter(|cap| proved(body, e, cap)))
+}
+
+/// The plane face at `v` beside a support's side edge that lies on the plane through `v` of
+/// unit normal `n`: a wing's own underside, where the other wing's edge runs in its plane.
+fn flush_end_face(body: &Brep, v: VertexId, supports: [FaceId; 2], n: Vec3) -> Option<FaceId> {
+    let mut beside = body
+        .vertex(v)?
+        .edges()
+        .map(|g| g.fins().map(|f| f.face).collect::<Vec<_>>())
+        .filter(|f| f.iter().any(|x| supports.contains(x)))
+        .flatten()
+        .filter(|f| !supports.contains(f));
+    beside.find(|&f| corner::flush_with(body, f, n))
+}
+
+/// The unit normal, out along the edge, of the plane a free cap lies on where both supports'
+/// other edges at `v` are lines the rails cross: the plane through `v` and the two crossings
+/// (row `PF6385`; the pin's free cap, whose sides are its rib and the two side edges, each
+/// rail ended on its side edge: `finish_nx1_end`, two cliffs neither end face holds). Each rail
+/// is a line along the straight edge `e` in a plane support, so its foot at the vertex's
+/// station is square to `e` in the support, and the line to the crossing and the side edge's
+/// own line are the same: the side edges' directions give the plane whatever the round's size.
+/// Side edges square to `e` give the plane square to it, `None` here. `None` where a support is
+/// no plane or has no one other edge at `v`, that edge is no line or leaves `v` away from the
+/// round, or the face across it is curved (a cylinder can hold both side edges, and the pin
+/// ends the round on it: `face_holds_edge`).
+pub(crate) fn side_line_plane(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    supports: [FaceId; 2],
+) -> Option<Vec3> {
+    let tol = body.resolution().approx().mm();
+    let out = -leaving(body, e, v)?;
+    let side = |s: FaceId| {
+        let mut on = body.vertex(v)?.edges().filter(|g| {
+            g.id() != e
+                && !matches!(g.shape(), EdgeShape::Collapsed)
+                && g.fins().any(|f| f.face == s)
+        });
+        let (Some(g), None) = (on.next(), on.next()) else {
+            return None;
+        };
+        let flat = g.fins().all(|f| {
+            body.face(f.face)
+                .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+        });
+        (flat && is_line(g, tol))
+            .then(|| leaving(body, g.id(), v))
+            .flatten()
+    };
+    let [a, b] = [side(supports[0])?, side(supports[1])?];
+    // each into its support, on the round's side of the edge
+    let round =
+        |x: Vec3, s: FaceId| corner::into_face(body, s, e, v).is_ok_and(|w| x.dot(w) > ALONG);
+    if !round(a, supports[0]) || !round(b, supports[1]) {
+        return None;
+    }
+    let n = a.cross(b).normalized()?.as_vec();
+    let n = if n.dot(out) < 0.0 { -n } else { n };
+    // square to the edge already, to rounding: the plane [`corner::CapOn::Square`] names
+    (n.dot(out) > ALONG && n.cross(out).length() > corner::FLUSH).then_some(n)
 }
 
 /// The free cap of a plain end, at a vertex of three edges, whose section crosses a step's

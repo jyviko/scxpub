@@ -410,7 +410,31 @@ fn unrolled_procedural(p: &Procedural, lo: Point2, hi: Point2) -> Option<Near> {
     })
 }
 
-/// The face's `uv` box: the hull of its pcurves' enclosures.
+/// How far a side of [`pcurve_box`]'s searched extent may fall short of the curve's true
+/// extreme, in parts of its largest coordinate (at least 1), and how far it is grown for it:
+/// that of [`scx_brep::FaceRecord::uv_extent`], inside [`ROUNDING`].
+const EXTENT: f64 = 1e-12;
+
+/// A box holding the pcurve `curve` over `[a, b]`, `a < b`: its enclosure where that is
+/// bounded, else its certified extent ([`scx_curve::Curve2::extent_over`]) grown by the search's tolerance.
+/// A circle charted on a sphere is enclosed through its box in space: where that box reaches
+/// the polar axis, though the arc stays clear of it, its angle is unbounded (a side of
+/// a box turned to the sphere's frame, PF6203). `None` where the extent is unbounded too: a curve through the
+/// pole itself.
+fn pcurve_box(curve: &scx_curve::Curve2, a: f64, b: f64) -> Option<(Point2, Point2)> {
+    let e = curve.enclose_over(a, b);
+    if e.x.is_finite() && e.y.is_finite() {
+        return Some((Point2::new(e.x.lo, e.y.lo), Point2::new(e.x.hi, e.y.hi)));
+    }
+    let size = [curve.point(a), curve.point(b)]
+        .iter()
+        .fold(1.0_f64, |m, p| m.max(p.x.abs()).max(p.y.abs()));
+    let tol = EXTENT * size;
+    let e = curve.extent_over(a, b, tol)?.expanded(tol)?;
+    Some((e.min(), e.max()))
+}
+
+/// The face's `uv` box: the hull of its pcurves' boxes ([`pcurve_box`]).
 fn face_box(face: Face<'_>) -> Option<(Point2, Point2)> {
     let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
     let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -418,14 +442,14 @@ fn face_box(face: Face<'_>) -> Option<(Point2, Point2)> {
         match u.geom() {
             UseGeom::Pcurve { curve, interval } => {
                 let (a, b) = (interval.min(), interval.max());
-                let e = if a < b {
-                    curve.enclose_over(a, b)
+                let (from, to) = if a < b {
+                    pcurve_box(curve, a, b)?
                 } else {
                     let p = curve.point(a);
-                    Point2::new(Ivl::new(p.x, p.x), Ivl::new(p.y, p.y))
+                    (p, p)
                 };
-                lo = Point2::new(lo.x.min(e.x.lo), lo.y.min(e.y.lo));
-                hi = Point2::new(hi.x.max(e.x.hi), hi.y.max(e.y.hi));
+                lo = Point2::new(lo.x.min(from.x), lo.y.min(from.y));
+                hi = Point2::new(hi.x.max(to.x), hi.y.max(to.y));
             }
             UseGeom::Point(p) => {
                 lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
@@ -4174,12 +4198,55 @@ mod tests {
 
     use std::sync::Arc;
 
-    use scx_curve::{Curve2, Line2};
+    use scx_curve::{Chart as Charted, ChartKind, Circle, Curve, Curve2, Line2, OnChart};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath::asin;
+    use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Length, Resolution};
     use scx_num::vector2d::Vec2;
+    use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
+
+    /// The arc an upright plane `off` from the polar axis, turned 45 degrees to `x` and `y`,
+    /// cuts from the sphere of radius 10 over its top, 3 to each side, in the sphere's `uv`;
+    /// and its half angle about its top.
+    fn arc_over_the_top(off: f64) -> (Curve2, f64) {
+        let r = sqrt(100.0 - off * off);
+        let half = asin(3.0 / r);
+        let at = Frame::new(
+            Point3::new(-off / sqrt(2.0), off / sqrt(2.0), 0.0),
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::Z,
+        );
+        let circle = Circle::new(at.unwrap(), Length::from_mm(r), Sense::Forward).unwrap();
+        let chart = Charted::new(Frame::WORLD, Sense::Forward, ChartKind::Sphere).unwrap();
+        let ends = [-half, half].map(|t| chart.inverse(circle.point(t)));
+        let over = Extent1d::new(-half, half).unwrap();
+        let on = OnChart::new(Curve::Circle(circle), chart, over, ends).unwrap();
+        (Curve2::OnChart(Arc::new(on)), half)
+    }
+
+    /// PF6203: a side of a turned box standing out of a sphere's top, 2 from the polar axis: the
+    /// arc's box in space holds the axis, so its enclosure leaves the angle unbounded, and the
+    /// face had no `uv` box and no mesh. Its box is the arc's own: the angle runs one way
+    /// from end to end, the height is least at the ends and most at the top.
+    #[test]
+    fn an_arc_past_a_sphere_s_pole_has_a_bounded_box() {
+        let (arc, half) = arc_over_the_top(2.0);
+        assert!(!arc.enclose_over(-half, half).x.is_finite());
+        let (lo, hi) = pcurve_box(&arc, -half, half).unwrap();
+        let (a, b, top) = (arc.point(-half), arc.point(half), arc.point(0.0));
+        let want = [a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), top.y];
+        for (got, want) in [lo.x, lo.y, hi.x, hi.y].into_iter().zip(want) {
+            assert!((got - want).abs() < 1e-11, "{got} {want}");
+        }
+        assert!(lo.x <= want[0] && lo.y <= want[1] && hi.x >= want[2] && hi.y >= want[3]);
+        // through the pole itself the angle has no value: no box
+        let (through, half) = arc_over_the_top(0.0);
+        assert_eq!(pcurve_box(&through, -half, half), None);
+    }
 
     /// PF1784: [`least_stretch`] stays under the least eigenvalue of the first fundamental
     /// form of every pair of partials its enclosures hold, and on point enclosures it is that

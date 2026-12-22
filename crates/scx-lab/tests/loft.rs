@@ -4,7 +4,6 @@
 //! the corner seams only (the case `concave_square_loft`, split and unsplit).
 
 use scx_lab::case::Value;
-use scx_lab::points::MEASURE_GAP;
 use scx_lab::run::{Mode, ModeReport, run};
 use scx_lab::taper::{Piece, arcs_pieces};
 use scx_lab::{Point, load};
@@ -175,8 +174,11 @@ fn a_free_loft_between_coaxial_discs_is_the_frustum() {
 
 #[test]
 fn loft_seams_round_the_four_corner_seams_only() {
-    // unsplit, loop from -y: 4 walls, 2 caps, a round on each corner seam: 10 faces, and the
-    // pin's volume (a04dce878a and 040be9a512: 5168.779839)
+    // unsplit, loop from -y: 4 walls, 2 caps, a round on each corner seam: 10 faces. Each
+    // round takes 27.333723788 (PF6184): the area between the wall's section and the rolling
+    // ball's path, integrated over the height from the wall's control net alone. The face lies
+    // within 2.4e-6 of that path over 65 mm2, so four are within 6.3e-4 of it. The pin takes
+    // 3.2e-4 more a seam, 1.3e-3 in all (docs/12 bug:round-fit-inside-rolling-ball)
     let off = sample(
         CASE,
         &at(&[
@@ -186,8 +188,8 @@ fn loft_seams_round_the_four_corner_seams_only() {
     );
     assert!(off.not_made.is_none(), "{off:?}");
     assert_eq!(off.counts.map(|c| c[0]), Some(10), "{off:?}");
-    let pin = 5168.779839;
-    assert!((volume(&off) - pin).abs() <= MEASURE_GAP * pin, "{off:?}");
+    let truth = 5278.116014025 - 4.0 * 27.333723788;
+    assert!((volume(&off) - truth).abs() <= 6.3e-4, "{off:?}");
     // split: 8 walls, but still 4 rounds (the smooth seams at the arcs' middles are not taken)
     let on = sample(CASE, &at(&[("side", Value::Num(2.0))]));
     assert!(on.not_made.is_none(), "{on:?}");

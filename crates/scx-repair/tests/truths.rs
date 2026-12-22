@@ -962,7 +962,19 @@ fn a_box_thinner_than_its_reach_heals_three_corners_and_refuses_the_fourth() {
     let after = full(h);
     let now: BTreeSet<String> = after.list.iter().map(finding_key).collect();
     assert!(now.is_subset(&was), "{now:?} {was:?}");
-    assert_eq!(now.len(), 1, "{now:?}");
+    // The two vertices the thickness apart, and the two sides left with three edges: their
+    // long edges start at one vertex and end `t` apart, so each lies within the other's reach
+    // all along, as the box's own long edges did (row PF6521).
+    let of = |kind: &str| now.iter().filter(|k| k.starts_with(kind)).count();
+    assert_eq!(
+        (
+            now.len(),
+            of("EdgesOverlap"),
+            of("VerticesWithinCoincidence")
+        ),
+        (3, 2, 1),
+        "{now:?}"
+    );
     assert!(after.undecided.is_empty(), "{:?}", after.undecided);
     // The truth the check reads: the wide faces are parallel planes the box's thickness
     // apart, within the reach of the edge they now share.

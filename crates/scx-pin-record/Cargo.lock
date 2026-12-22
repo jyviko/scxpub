@@ -545,6 +545,7 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-planar",
+ "scx-profile",
  "scx-stitch",
  "scx-surface",
 ]
@@ -1064,6 +1065,7 @@ version = "0.1.0"
 dependencies = [
  "solidcore",
  "solidcore-convert",
+ "solidcore-nurbs",
  "solidcore-ops",
  "solidcore-record",
 ]
@@ -1073,6 +1075,7 @@ name = "solidcore-sweep"
 version = "1.0.1"
 dependencies = [
  "cad-geom",
+ "cad-values",
  "solidcore-kernel",
 ]
 

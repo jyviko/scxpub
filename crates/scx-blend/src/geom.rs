@@ -2100,6 +2100,11 @@ pub(crate) fn chain_faces(
         }
         let (net, proofs) = nets.of(run.edge());
         let mut stations = turn_stations(body, plan, run, budget)?;
+        for t in cap_stations(run, &r, tol) {
+            if !stations.contains(&t) {
+                stations.push(t);
+            }
+        }
         let mut contacts = Vec::new();
         for (t, contact) in tangent_end_stations(body, run, leaves) {
             if !stations.contains(&t) {
@@ -2245,6 +2250,42 @@ fn turn_stations(
         }
     }
     Ok(out)
+}
+
+/// Where a sampled run's net takes exact stations at its rails' ends on a cap's plane (row
+/// PF6439, [`Run::stations`]): each rail's own crossing of the plane, where the two rails
+/// cross it at different stations, so the net's own ends are not both rails'. The rail's end
+/// is that point of the net, and the cap's corner is made there: between knots a sampled
+/// net's row stands up to its allowance off the rail along the rail too, so the corner stood
+/// off the cap's plane (6.2e-6 on a loft's rim chamfered under `Proofs::Sample`, and the
+/// cap's loop did not close; 2.4e-5 on another, past the rib's cut). The pin holds the same
+/// point: it finds an End's rail ends on its plane once the surface is made
+/// (`c2_trace_to_edge_ends`). A station at a cut already there is that cut
+/// ([`Blend::to_nurbs_across`]).
+fn cap_stations(run: &Run, ready: &Ready, tol: f64) -> Vec<f64> {
+    if run.sampled() != Some(Owed::SampledTrace) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (end, ts) in ready.on_plane.iter().enumerate() {
+        let Some(ts @ [a, b]) = *ts else { continue };
+        // past a valley from its end a rail runs on the far piece, and the trace's one curve
+        // jumps across the plane there: the valley's capping makes the end's corners
+        // ([`cap_rule`]), not the rails' crossings
+        let valley = run.valleys().iter().any(|v| {
+            ts.iter().any(|&t| match end {
+                0 => t >= v.pieces[0],
+                _ => t <= v.pieces[1],
+            })
+        });
+        // two crossings too near each other for a span between are one row of the net, which
+        // cannot be both rails' ends: the second would be a node of its rail's pcurve beside
+        // that row and no row of its own
+        if !valley && !run.blend().is_one_station(a, b, tol) {
+            out.extend(ts);
+        }
+    }
+    out
 }
 
 /// Where a run's net takes exact stations at its rails' ends on a smooth seam (row PF5616,
@@ -2702,6 +2743,8 @@ struct Ready {
     fills: bool,
     along: Extent1d,
     overs: [Extent1d; 2],
+    /// Per end, each rail's station on its cap's plane, where the two part ([`cap_stations`]).
+    on_plane: [Option<[f64; 2]>; 2],
     exact: Option<(ExactRound, [Curve; 2])>,
     /// Which ends the trace is run on past before the net is built, so the net holds the end
     /// face's cut where it bulges past the rails' leaves (the pin's `extend_before` and
@@ -2771,6 +2814,7 @@ pub(crate) fn square_ended(
         fills: false,
         along,
         overs,
+        on_plane: [None, None],
         exact: None,
         ahead: [true, true],
         owed: [[None; 2]; 2],
@@ -3219,11 +3263,11 @@ fn ready(
                 *plane = cap
                     .as_ref()
                     .and_then(|c| Some((c.on?, c.spokes.map(|s| s.t))));
-                // a ledge on a tangent plane the rails cross off the vertex's section
-                // (row PF6378), no face's plane
+                // a cap on a plane the rails cross off the vertex's section and no face's: a
+                // ledge's tangent plane (row PF6378), or the side edges' (row PF6385)
                 let at_v = tv.get(end).copied();
                 if let Some(cap) = &cap
-                    && crate::free_cap::ledge_plane(body, plan, v, e).is_some()
+                    && cap.tilted
                     && let Surface::Plane(p) = &cap.plane
                     && cap.spokes.iter().any(|s| Some(s.t) != at_v)
                 {
@@ -3945,6 +3989,10 @@ fn ready(
         fills: crate::corner::bend_of(plan, e) == Some(crate::Bend::Concave),
         along,
         overs: [o0, o1],
+        on_plane: {
+            let ([c0, c1], [p0, p1]) = (capped, on_plane);
+            [p0.filter(|_| c0), p1.filter(|_| c1)].map(|p| p.map(|(_, ts)| ts))
+        },
         exact,
         ahead,
         owed,

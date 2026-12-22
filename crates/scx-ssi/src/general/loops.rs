@@ -670,31 +670,46 @@ impl<'s> Survey<'s> {
         for p in self.found.pairs() {
             budget.charge(1)?;
             stop.check()?;
-            for (on, (piece, extent)) in [(&p.a.uv, ea), (&p.b.uv, eb)].into_iter().enumerate() {
-                for side in [Side::ULow, Side::UHigh, Side::VLow, Side::VHigh] {
-                    let (along_u, at, rim) = match side {
-                        Side::ULow => (false, piece.x_min(), extent.x_min()),
-                        Side::UHigh => (false, piece.x_max(), extent.x_max()),
-                        Side::VLow => (true, piece.y_min(), extent.y_min()),
-                        Side::VHigh => (true, piece.y_max(), extent.y_max()),
-                    };
-                    // The rims of the extents only: the pin's boundary curves.
-                    if at != rim {
-                        continue;
-                    }
-                    if let Some((point, uv)) =
-                        interior::rim_start(self.surfaces, [ea, eb], p, (on, along_u, at), tol)
-                    {
-                        let site = Site::Edge { surface: on, side };
-                        add(Seed::found(point, uv, site), &mut out);
-                    }
-                }
+            for s in self.rim_starts(p) {
+                add(s, &mut out);
             }
             if let Some((point, uv)) = interior::start(self.surfaces, [ea, eb], p, tol) {
                 add(Seed::found(point, uv, Site::Interior), &mut out);
             }
         }
         Ok(out)
+    }
+
+    /// The pin's start points of `pair` on the extents' rims (`find_boundary_start_points_under`):
+    /// for each side of either piece that lies on its extent's rim, that side's local solve
+    /// against the other piece ([`interior::rim_start`]). Not a proof: a crossing no solve
+    /// lands on is not found.
+    pub(super) fn rim_starts(&self, pair: &PiecePair) -> Vec<Seed> {
+        let tol = self.found.tolerance();
+        let (Some(ea), Some(eb)) = (self.found.extent(0), self.found.extent(1)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (on, (piece, extent)) in [(&pair.a.uv, ea), (&pair.b.uv, eb)].into_iter().enumerate() {
+            for side in [Side::ULow, Side::UHigh, Side::VLow, Side::VHigh] {
+                let (along_u, at, rim) = match side {
+                    Side::ULow => (false, piece.x_min(), extent.x_min()),
+                    Side::UHigh => (false, piece.x_max(), extent.x_max()),
+                    Side::VLow => (true, piece.y_min(), extent.y_min()),
+                    Side::VHigh => (true, piece.y_max(), extent.y_max()),
+                };
+                // The rims of the extents only: the pin's boundary curves.
+                if at != rim {
+                    continue;
+                }
+                if let Some((point, uv)) =
+                    interior::rim_start(self.surfaces, [ea, eb], pair, (on, along_u, at), tol)
+                {
+                    out.push(Seed::found(point, uv, Site::Edge { surface: on, side }));
+                }
+            }
+        }
+        out
     }
 
     /// The valleys of the candidate pairs (module docs, "Valleys"), whose cones are not apart,

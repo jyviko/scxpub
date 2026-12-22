@@ -3,10 +3,14 @@
 //! order at the station's own ball.
 //!
 //! For `tau` near 1 let `F_i(tau)` be the feet on the two supports of the ball of radius
-//! `tau r` in the station's plane: `S_i + tau r m_i` the same point for both (three
-//! equations) and that point on the plane square to the spine at the station (one). At
-//! `tau = 1` they are the station's feet; for two planes `F_i(tau) = V + tau (F_i - V)`
-//! with `V` on the edge. The section's form (`super::form`) takes the coefficients
+//! `tau r` in the section's own plane, the one of the station's ball centre and two feet:
+//! `S_i + tau r m_i` the same point for both (three equations) and that point on the plane
+//! (one), whose normal is `m_1 x m_2` at the station. At `tau = 1` they are the station's
+//! feet; for two planes `F_i(tau) = V + tau (F_i - V)` with `V` on the edge. For a ball of
+//! one radius that normal is the tangent of its centre's line, which moves on both offset
+//! surfaces, so the plane is the pin's (`gn_solve_station_with`, its leader the centre
+//! line). It is not the spine's normal plane where the edge and the centre's line are not
+//! parallel (row `PF5084`): the station is found in that one, and the ball shrinks in this. The section's form (`super::form`) takes the coefficients
 //! `c_ik` of `F_i(1 + e) = sum_k c_ik e^k`.
 //!
 //! The parameters' series `(du_i, dv_i)(e)` are found by the chord iteration
@@ -72,6 +76,12 @@ impl Taylor {
             .unwrap_or(Vec3::new(0.0, 0.0, 0.0))
     }
 
+    /// The unit normal at the foot, along `S_u x S_v`; not finite where that vanishes.
+    fn normal(&self) -> Vec3 {
+        let n = self.get(1, 0).cross(self.get(0, 1));
+        n * (1.0 / n.dot(n).sqrt())
+    }
+
     /// The point and the unit normal on the side `sign` at `uv + (du, dv)`, `du` and `dv`
     /// series with no constant term.
     fn offset(&self, sign: f64, du: T5, dv: T5) -> (V5, V5) {
@@ -120,12 +130,10 @@ pub(crate) fn feet_jets(blend: &Blend, station: &FeetNear) -> Result<Jets, NoJet
     let (sg1, sg2) = (s1.side().sign(), s2.side().sign());
     let t1 = Taylor::at(s1.surface(), uv1).ok_or(NoJets(Some(0)))?;
     let t2 = Taylor::at(s2.surface(), uv2).ok_or(NoJets(Some(1)))?;
-    let sj = blend.spine().jet::<1>(station.t, Approach::Above);
-    let [d] = sj.d;
-    let c = sj.point - scx_num::vector3d::Point3::ORIGIN;
     let [r, _] = station.offsets;
-    let lift = |v: Vec3| Vec3::new(T5::lift(v.x), T5::lift(v.y), T5::lift(v.z));
-    let (cs, ds) = (lift(c), lift(d));
+    // the plane's normal (either way along it, so the supports' sides do not enter)
+    let d = t1.normal().cross(t2.normal());
+    let ds = Vec3::new(T5::lift(d.x), T5::lift(d.y), T5::lift(d.z));
 
     // J0 by columns in (u1, v1, u2, v2): the first coefficient of each offset point along
     // one parameter
@@ -154,7 +162,8 @@ pub(crate) fn feet_jets(blend: &Blend, station: &FeetNear) -> Result<Jets, NoJet
         let (p2, m2) = t2.offset(sg2, a2, b2);
         let v1 = p1 + m1 * tau_r;
         let g = v1 - (p2 + m2 * tau_r);
-        let h = (v1 - cs).dot(ds);
+        // the plane's own point enters the constant term only, which the step drops
+        let h = v1.dot(ds);
         let f = [g.x, g.y, g.z, h];
         for (di, row) in delta.iter_mut().zip(&inv) {
             let mut step = T5::zero();

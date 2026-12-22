@@ -3500,6 +3500,26 @@ impl March<'_, '_> {
                         // A shallow exit short of a corner (the pin's
                         // `short_of_shallow_crossing`): the arc ends at the corner seed.
                         let Some(i) = self.shallow_seed(&next, nfr.t, k, axis, h) else {
+                            // The Sample arm's rim seeds are the pin's start points, one a
+                            // local solve lands on: a crossing none landed on has none (row
+                            // PF6719, a curve that leaves at the corner of both windows). The
+                            // pin's trace ends where it leaves the domain, and so does this
+                            // arc. Prove's survey has a seed at every crossing of a rim, so
+                            // there a walk that leaves at none has lost its curve.
+                            if self.rule.samples() {
+                                let rim = self.rim_of(&next).unwrap_or(if k == 0 {
+                                    Rim::A
+                                } else {
+                                    Rim::B
+                                });
+                                verts.push(Self::vert(&next, &nfr, sign));
+                                runs.push(Run {
+                                    verts,
+                                    start: run_start,
+                                    end: Cut::Rim(rim),
+                                });
+                                return Ok(runs);
+                            }
                             return Err(stalled(next.p, h));
                         };
                         let at = self.seeds.get(i).map(|s| s.uv);

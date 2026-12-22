@@ -131,14 +131,14 @@ pub(crate) struct Rules {
     /// [`crate::sampled::cap_at`] of its sharpest bend ([`Rules::spacing`]), as the pin's
     /// `mesher::size::face_size` sizes every curved face. No triangle is held to it.
     most: f64,
-    /// Whether the mesh is shaped to a smallest angle ([`TessSpec::with_min_angle`]): its
-    /// shaping flips and places points by their angles in space, so a display mesh's ruled
+    /// Whether the mesh asks a smallest angle ([`TessSpec::with_min_angle`]), this face shaped to
+    /// it or held to the chord alone ([`crate::CurvedFaces::Chord`]): the pin seeds both alike. Shaping
+    /// flips and places points by their angles in space, so a display mesh's ruled
     /// chart stays isometric ([`scale`]) and its rows are a chord step apart ([`lattice`],
-    /// PF4207).
+    /// PF4207). A face to the chord alone may have edges a shaped neighbour cut finely: the
+    /// display's grid on the boundary's own lines ([`structured`]) would carry each cut across
+    /// the whole face.
     shaped: bool,
-    /// Whether the face's poles are fanned ([`TessSpec::pole_angle`]): a sphere or torus is
-    /// laid in staggered rows then, shaped after or not, as the pin seeds both alike.
-    fanned: bool,
     /// The most points a display mesh's refinement adds to the face, by the refinement cap's
     /// bound site ([`crate::grid::refine_cap`], PF4476): `None` for the proved mesh.
     cap: Option<usize>,
@@ -219,8 +219,7 @@ impl Rules {
             edge: spec.edge_length().map(Length::mm),
             ask: spec.ask(),
             most: f64::INFINITY,
-            shaped: spec.curved_min_angle().is_some(),
-            fanned: spec.pole_angle().is_some(),
+            shaped: spec.min_angle().is_some(),
             cap: None,
             cap_basis: None,
             folds: false,
@@ -4911,7 +4910,7 @@ fn lattice(
         // perf: PF4684, the proved mesh of a sphere cap (r 10, chord 0.0285) takes 21.6M
         // instructions (9.3M on staggered rows; the pin 123M).
         Kind::Round { centre, .. }
-            if !rules.fanned
+            if !rules.shaped
                 && !rules.ask.is_set()
                 && (rules.most.is_finite() || centre == 0.0) =>
         {

@@ -34,6 +34,7 @@ mod joins;
 mod kept_patch;
 mod nary;
 mod nonmanifold;
+mod own_crossing;
 mod own_edge;
 mod sampled_span;
 mod seams;

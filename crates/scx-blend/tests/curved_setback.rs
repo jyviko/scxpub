@@ -38,6 +38,7 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::blend::Section;
 
 fn mm(x: f64) -> Length {
@@ -401,7 +402,12 @@ fn d_prism_fill_is_the_certified_curved_graph_fill() {
 /// beside the cylinder, which the march now takes between ends on one turn of the arc's
 /// torus. The arc's rails, circles, end at their own feet of the corner's sections. The solid
 /// is the pin's: 13 faces, 30 edges, 19 vertices, its volume the pin's (2256.112366400959 at
-/// 08ddd4cd09, `brep_volume` at 1e-12) within 1e-6, and a second run is bit-equal.
+/// 08ddd4cd09, `brep_volume` at 1e-12) but for the corner's edge on the cylinder, whose heights
+/// are measured from its ends' middle, 6.625 up, not from the cylinder's origin (row `PF6565`):
+/// 0.012873 more. The pin's formula moves this body 0.0019 for each mm its origin is moved
+/// (2256.110450 from 1 below, 2256.099477 from 6.625 below), and the fill is of degree 5 under
+/// both. The pin itself, its cylinder's origin put 6.625 up, gives 2256.125239638 (54472e42f5).
+/// A second run is bit-equal.
 #[test]
 fn d_prism_blend_pass_builds_the_whole_prism() {
     let prism = Prism::new(0.0);
@@ -435,8 +441,227 @@ fn d_prism_blend_pass_builds_the_whole_prism() {
     )
     .unwrap()
     .value;
-    assert!((v - 2_256.112_366_400_959).abs() <= 1e-6, "{v}");
+    assert!((v - 2_256.125_239_638).abs() <= 1e-6, "{v}");
     assert_eq!(format!("{out:?}"), format!("{:?}", run()));
+}
+
+/// Asserts that the two faces along each of the corner fill's edges have one normal there, to
+/// `1e-7` degrees, at 65 points each, its ends among them, and that each point lies on both
+/// faces to `1e-9`; and says how many edges were read.
+fn smooth_fill(b: &Brep) -> usize {
+    let mut count = 0;
+    for e in b.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let faces: Vec<_> = e.fins().map(|f| f.face).collect();
+        let fill = |f: &_| {
+            matches!(
+                b.face(*f).unwrap().surface(),
+                scx_surface::Surface::Nurbs(_)
+            )
+        };
+        if !faces.iter().any(fill) {
+            continue;
+        }
+        count += 1;
+        for i in 0..=64 {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 64.0;
+            let q = curve.point(t);
+            let normals: Vec<Vec3> = faces
+                .iter()
+                .map(|&f| {
+                    let mut budget = Budget::unlimited();
+                    let at = scx_bodyq::face_uv(b, f, q, &mut budget, &Stop::new()).unwrap();
+                    assert!(at.gap.mm() <= 1e-9, "{q:?} is {} off a face", at.gap.mm());
+                    scx_bodyq::outward_normal(b, f, at.uv).unwrap().unwrap()
+                })
+                .collect();
+            let [m, n] = normals[..] else {
+                panic!("an edge of {} faces", normals.len())
+            };
+            let turn = fmath::atan2(m.cross(n).length(), m.dot(n)).to_degrees();
+            assert!(turn <= 1e-7, "{turn} degrees at {q:?}");
+        }
+    }
+    count
+}
+
+/// How the disc's cylinder is described: the height its origin lies at (its own axis' way, up
+/// or down), the angle its seam lies at, and the frame the whole body stands in.
+#[derive(Debug, Clone, Copy)]
+struct Drawn {
+    from: f64,
+    down: bool,
+    seam: f64,
+    leaning: bool,
+}
+
+/// The disc of radius 10, z 0 to 10, less `x > 4`, its cylinder drawn as `how` says, with its
+/// three edges at `(4, sqrt 84, 10)` rounded 1 and set back 3; and where the body's own
+/// coordinates lie in space.
+fn drawn_corner(how: Drawn) -> (Brep, impl Fn(Point3) -> Point3) {
+    let third = 1.0 / 3.0;
+    let (at, x, y, z) = if how.leaning {
+        (
+            p(30.0, -20.0, 5.0),
+            Vec3::new(2.0, 1.0, -2.0) * third,
+            Vec3::new(-2.0, 2.0, -1.0) * third,
+            Vec3::new(1.0, 2.0, 2.0) * third,
+        )
+    } else {
+        (
+            p(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+    };
+    let to = move |q: Point3| at + x * q.x + y * q.y + z * q.z;
+    let (sin, cos) = fmath::sin_cos(how.seam.to_radians());
+    let seam = x * cos + y * sin;
+    let (origin, axis, length) = if how.down {
+        (10.0 - how.from, -z, 10.0 - how.from)
+    } else {
+        (how.from, z, 10.0 - how.from)
+    };
+    let tall = with_cx(|cx| {
+        let frame = Frame::new(to(p(0.0, 0.0, origin)), axis, seam).unwrap();
+        scx_make::cylinder(&frame, mm(10.0), mm(length), cx)
+    })
+    .unwrap()
+    .body;
+    let away = |body: &Brep, corner: Point3, size: [f64; 3]| {
+        let frame = Frame::new(to(corner), z, x).unwrap();
+        let tool = with_cx(|cx| scx_make::block(&frame, size.map(mm), cx))
+            .unwrap()
+            .body;
+        with_cx(|cx| boolean(body, &tool, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let spare = -how.from;
+    let disc = if how.from < 0.0 {
+        let low = if how.down { 10.0 } else { -spare - 5.0 };
+        away(&tall, p(-50.0, -50.0, low), [100.0, 100.0, spare + 5.0])
+    } else {
+        tall
+    };
+    let body = away(&disc, p(4.0, -50.0, -50.0), [50.0, 100.0, 100.0]);
+    let edges = [p(4.0, 0.0, 10.0), p(4.0, SQRT84, 5.0), p(-10.0, 0.0, 10.0)]
+        .map(|q| edge_at(&body, to(q)));
+    let vertex = vertex_at(&body, to(p(4.0, SQRT84, 10.0)));
+    let opts = BlendOptions {
+        setbacks: edges
+            .iter()
+            .map(|&edge| SetBack {
+                edge,
+                vertex: Some(vertex),
+                distance: mm(3.0),
+            })
+            .collect(),
+        ..BlendOptions::default()
+    };
+    let out = with_cx(|cx| scx_blend::blend_with(&body, &edges.map(|e| ask(e, 1.0)), &opts, cx))
+        .unwrap_or_else(|e| panic!("{how:?}: {e:?}"))
+        .done
+        .body;
+    (out, to)
+}
+
+/// Row `PF6565`: one solid's set-back corner is one body however its cylinder was drawn. The
+/// disc of radius 10 less `x > 4`, its cylinder drawn from 0, 1, 10, 100 and 1000 below and cut
+/// off at the bottom, downwards (and from 100 above the top), with its seam elsewhere, and
+/// leaning, its origin 1000 away. The fill meets every face beside it, the cylinder along both
+/// halves of the corner's edge there, with one normal ([`smooth_fill`]). The corner's edge on the cylinder passes through the quarter
+/// points of its law, evaluated apart from the kernel; the fill's patches are of one degree and
+/// the volumes one. The pin's follow the origin (docs/12 `cylinder-spring-follows-its-origin`):
+/// 2335.398225, 2335.530575, 2335.479820 and 2335.308554 from 0, 10, 100 and 1000 below. The
+/// volume, in every pose, is the pin's (54472e42f5) with its cylinder's origin put at the middle of
+/// that edge's heights (z 8), where its formula is this law: 2335.399114857.
+#[test]
+fn a_set_back_corner_does_not_follow_its_cylinder_s_origin() {
+    let plain = Drawn {
+        from: 0.0,
+        down: false,
+        seam: 0.0,
+        leaning: false,
+    };
+    let from = |from: f64| Drawn { from, ..plain };
+    let down = |from: f64| Drawn {
+        from,
+        down: true,
+        ..plain
+    };
+    let seam = |seam: f64| Drawn { seam, ..plain };
+    let measured = |b: &Brep| {
+        volume(
+            b,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    };
+    let mut said = Vec::new();
+    for how in [
+        plain,
+        from(-1.0),
+        from(-10.0),
+        from(-100.0),
+        from(-1000.0),
+        down(0.0),
+        down(-100.0),
+        seam(180.0),
+        seam(84.0),
+        Drawn {
+            leaning: true,
+            ..plain
+        },
+        Drawn {
+            leaning: true,
+            ..from(-1000.0)
+        },
+    ] {
+        let (out, to) = drawn_corner(how);
+        let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+        assert_eq!(report.class, Class::Solid, "{how:?}: {report:?}");
+        assert_eq!(smooth_fill(&out), 18, "{how:?}");
+        for q in [
+            p(2.098_207_240_885, 9.777_398_752_956, 8.839_099_428_228),
+            p(2.790_488_059_147, 9.602_769_204_337, 8.435_715_790_239),
+            p(3.198_700_486_381, 9.474_614_250_640, 7.838_729_100_111),
+        ] {
+            let e = scx_bodyq::closest_to_point(
+                &out,
+                &[],
+                &out.edges().map(scx_brep::Edge::id).collect::<Vec<_>>(),
+                to(q),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(e.distance.mm() <= 1e-9, "{how:?}: no edge at {q:?}: {e:?}");
+        }
+        let mut degrees: Vec<[usize; 2]> = out
+            .faces()
+            .filter_map(|f| match f.surface() {
+                scx_surface::Surface::Nurbs(n) => {
+                    Some([ParamAxis::U, ParamAxis::V].map(|a| n.degree(a)))
+                }
+                _ => None,
+            })
+            .collect();
+        degrees.sort_unstable();
+        said.push((how, degrees, measured(&out)));
+    }
+    for (how, degrees, v) in &said {
+        assert_eq!(degrees, &said[0].1, "{how:?}: {said:?}");
+        assert!((v - 2_335.399_114_857).abs() <= 1e-8, "{how:?}: {said:?}");
+    }
 }
 
 /// The least setback at the D prism's corner is the largest of the leasts [`setbacks`]
@@ -979,8 +1204,12 @@ fn a_slanted_flat_s_round_ends_at_its_ball_s_feet() {
 /// asked there, over the flat's lean, where every lean but none was refused. At each the hole's
 /// section on the ellipse is the ball's circle of contact ([`ellipse_feet`]'s feet, in the plane
 /// square to the ball's path), the fill is tangent all round, and the solid checks clean. The
-/// filled corner has no outside truth: its volume is held to the pin's (784a872481) where the
-/// pin was run, and to the upright's as the lean goes to nothing.
+/// filled corner has no closed form. Its volume is held to the pin's (54472e42f5) with the
+/// cylinder's frame origin put at the middle height of the corner's edge on the cylinder, where
+/// the pin's formula for that edge is the law here (row `PF6565`): that height is the mean of 9,
+/// the rim round's foot, and [`ellipse_feet`]'s. The pin's own answer follows the origin, and
+/// from the disc's bottom it is the second figure, which scx does not match on purpose (docs/12
+/// `cylinder-spring-follows-its-origin`).
 #[test]
 fn a_slanted_corner_set_back_is_filled_at_every_lean() {
     let run = |deg: f64| {
@@ -1045,15 +1274,24 @@ fn a_slanted_corner_set_back_is_filled_at_every_lean() {
             .value
         })
     };
-    for (deg, pin) in [
-        (30.0, 1_780.439_654_906),
-        (20.0, 1_990.325_413_424),
-        (5.0, 2_254.996_823_216),
-        (0.01, 2_335.239_956_317),
-        (0.0, 2_335.398_225_097),
+    // the lean, the middle height, the pin's volume from there, and from the bottom
+    for (deg, middle, want, bottom) in [
+        (30.0, 7.946_622_528, 1_780.434_578_930, 1_780.439_654_906),
+        (20.0, 7.940_708_989, 1_990.323_202_733, 1_990.325_413_424),
+        (5.0, 7.974_237_189, 2_254.997_379_745, 2_254.996_823_216),
+        (0.01, 7.999_938_649, 2_335.240_845_719, 2_335.239_956_317),
+        (0.0, 8.0, 2_335.399_114_857, 2_335.398_225_097),
     ] {
+        let foot = ellipse_feet(deg, 3.0)[1].z;
+        assert!(
+            (0.5 * (9.0 + foot) - middle).abs() <= 1e-8,
+            "lean {deg}: {foot}"
+        );
         let v = run(deg);
-        assert!((v - pin).abs() <= 1e-6, "lean {deg}: {v}, the pin {pin}");
+        assert!(
+            (v - want).abs() <= 1e-7,
+            "lean {deg}: {v}, the pin {want} from the middle, {bottom} from the bottom"
+        );
     }
 }
 

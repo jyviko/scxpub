@@ -172,16 +172,117 @@ fn an_arc_of_a_whole_turn_is_its_circle() {
         [0.0, 720.0],
         [30.0, 750.0],
         [0.0, 360_000_000_000_000.0],
-        // 360 rounded, up and down.
-        [0.0, 360.000_000_000_000_06],
-        [0.0, 359.999_999_999_999_94],
-        [200.0, 560.000_000_000_000_1],
     ] {
         let got = arc_pieces(c, 5.0, turn, &UP, 1.0);
         let closed = None;
         assert_eq!(got, Ok(ArcPieces::Whole { halves, closed }), "{turn:?}");
     }
     one(c, 5.0, [0.0, 359.0], &UP);
+}
+
+/// 2e-11 degrees across 0, one way round and the other: a short arc, never a circle, and one nearly
+/// whole, a circle where the gap is under 0.001 mm, with the gap told. The f64 nearest to
+/// 359.99999999998 is 2.0009e-11 short of 360.
+#[test]
+fn a_hair_across_zero_keeps_its_direction() {
+    let (o, hair) = (Point3::ORIGIN, 359.999_999_999_98_f64);
+    for (radius, scale, closes) in [
+        (1e5, 1.0, true),
+        (1e10, 1.0, false),
+        (1e10, 0.25, true),
+        (1e7, 1000.0, false),
+    ] {
+        let at = format!("{radius} at {scale}");
+        let gap = radius * (360.0 - hair).to_radians();
+        let short = arc_pieces(o, radius, [hair, 0.0], &UP, scale);
+        let Ok(ArcPieces::One([a, m, b])) = short else {
+            panic!("{at}: {short:?}")
+        };
+        for (p, q, want) in [(a, b, gap), (a, m, 0.5 * gap), (m, b, 0.5 * gap)] {
+            assert!((p.distance(q) - want).abs() < 1e-6 * gap, "{at}: {short:?}");
+        }
+        let long = arc_pieces(o, radius, [0.0, hair], &UP, scale).unwrap();
+        match long {
+            ArcPieces::Whole {
+                closed: Some(c), ..
+            } if closes => {
+                assert!(
+                    (c.gap - gap * scale).abs() < 1e-9 * gap * scale,
+                    "{at}: {c:?}"
+                );
+                assert_eq!(c.limit, 1e-3);
+            }
+            ArcPieces::Whole { .. } => panic!("{at}: {long:?}"),
+            _ => assert!(!closes, "{at}: {long:?}"),
+        }
+    }
+    // A step short of 360 is closed too, and told.
+    for turn in [[0.0, 359.999_999_999_999_94], [360.000_000_000_000_06, 0.0]] {
+        let got = arc_pieces(o, 5.0, turn, &UP, 1.0);
+        let Ok(ArcPieces::Whole {
+            closed: Some(c), ..
+        }) = got
+        else {
+            panic!("{turn:?}: {got:?}")
+        };
+        assert!(c.gap > 0.0 && c.gap < 1e-14, "{turn:?}: {c:?}");
+    }
+}
+
+/// The two angles next to a whole turn apart, `[from, to]` a hair past it and `[to, from]` as much
+/// short of it, with the hair in degrees: the difference of the two numbers as they are.
+const STEPS: [([f64; 2], f64); 2] = [
+    ([0.0, 360.000_000_000_000_06], 256.0 * f64::EPSILON),
+    ([-90.000_000_000_000_01, 270.0], 64.0 * f64::EPSILON),
+];
+
+/// An end a step past its turn is a short arc as long as its radius makes it, its middle halfway;
+/// a step short is open or closed with its gap told. Neither is a circle without a word.
+#[test]
+fn a_step_past_a_turn_or_short_of_it_is_measured() {
+    for ([from, to], hair) in STEPS {
+        for (radius, scale) in [(1e7, 1.0), (1e13, 1.0), (1e13, 0.25), (1e13, 0.05)] {
+            let at = format!("{from} to {to}, {radius} at {scale}");
+            let gap = radius * hair.to_radians();
+            let got = arc_pieces(Point3::ORIGIN, radius, [from, to], &UP, scale);
+            let Ok(ArcPieces::One([a, m, b])) = got else {
+                panic!("{at}: {got:?}")
+            };
+            for (p, q, want) in [(a, b, gap), (a, m, 0.5 * gap), (m, b, 0.5 * gap)] {
+                assert!((p.distance(q) - want).abs() < 1e-9 * gap, "{at}: {got:?}");
+            }
+            let back = arc_pieces(Point3::ORIGIN, radius, [to, from], &UP, scale);
+            match back {
+                Ok(ArcPieces::Whole {
+                    closed: Some(c), ..
+                }) if gap * scale < 1e-3 => {
+                    assert!((c.gap - gap * scale).abs() < 1e-9 * gap, "{at}: {c:?}");
+                    assert_eq!(c.ends, [b, a], "{at}");
+                }
+                Ok(ArcPieces::Halves { halves, ends_lost }) if gap * scale >= 1e-3 => {
+                    assert!(!ends_lost, "{at}");
+                    assert_eq!([halves[0][0], halves[1][2]], [b, a], "{at}");
+                }
+                _ => panic!("{at}: {back:?}"),
+            }
+        }
+    }
+}
+
+/// Three points hold a short arc while its place can tell them apart; else it is named, never a
+/// middle point that is one of the ends.
+#[test]
+fn a_short_arc_is_held_by_three_points_or_named() {
+    let step = [0.0, 360.000_000_000_000_06];
+    // 5e-15 long on a radius of 5. At a height of 2 a number steps by 4.4e-16.
+    let [a, m, b] = one(p3(1.0, 2.0, 3.0), 5.0, step, &UP);
+    assert!(a.y < m.y && m.y < b.y, "{a:?} {m:?} {b:?}");
+    one(p3(1.0, 2.0, 3.0), 5.0, [200.0, 560.000_000_000_000_1], &UP);
+    // At 40 it steps by 7.1e-15: the ends are apart, the middle is one of them. At 1000 all are one.
+    for y in [40.0, 1000.0] {
+        let got = arc_pieces(p3(1.0, y, 3.0), 5.0, step, &UP, 1.0);
+        assert_eq!(got, Err(NoArc::Degenerate), "{y}");
+    }
 }
 
 /// A `CIRCLE` says it is one: it asks nothing of angles.

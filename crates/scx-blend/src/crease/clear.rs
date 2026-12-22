@@ -643,6 +643,8 @@ mod tests {
             taper: None,
             off: [false; 2],
             note: None,
+            arcs: Vec::new(),
+            across: Vec::new(),
         }
     }
 

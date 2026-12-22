@@ -495,7 +495,8 @@ fn continued_net(s: &Surface, r: &FaceRail, tol: f64) -> Option<Surface> {
     }
     let held = held.expanded(held.max_dimension())?;
     let (grown, bound) = n.extended_ruled_bounded(held).ok()?;
-    (bound <= tol).then(|| Surface::Nurbs(std::sync::Arc::new(grown)))
+    let within = grown.moved_by(bound)?;
+    (within <= tol).then(|| Surface::Nurbs(std::sync::Arc::new(grown)))
 }
 
 /// The edge between the cap stations `[s0, s1]` on the spine, and the span of it that is

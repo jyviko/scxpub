@@ -8,6 +8,7 @@
 //! fills, is [`arc_from_3_points`](scx_planar::wire3d::arc_from_3_points) and
 //! [`Arc3::extent`](scx_planar::wire3d::Arc3::extent).
 
+use scx_num::eft::two_sum;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::{Point2, Vec2};
@@ -16,10 +17,6 @@ use scx_planar::wire3d::MEET;
 
 /// Two angles of an `ARC` written closer than this (degrees) are one angle, to a writer's rounding.
 const ANGLE_ROUNDING: f64 = 1e-9;
-
-/// An `ARC` this near a whole turn (degrees), short of it or past it, is one: 360 rounded. It is
-/// 1e-13 of one turn (the pin's 2-D reader's allowance), however many turns the angles hold.
-const TURN_ROUNDING: f64 = 360.0 * 1e-13;
 
 /// The shortest arc (degrees) whose ends a gap under [`CLOSED_GAP`] leaves open by mistake. On a
 /// tiny radius the ends of three quarters of a circle are as close, and are meant.
@@ -64,8 +61,8 @@ pub enum NoArc {
     /// `f64`'s range.
     BadValue,
     /// The arc has no length: its two angles are written as one, to a writer's rounding (1e-9
-    /// degrees), or its ends are one point. The caller names the entity as skipped, as the 2-D
-    /// reader does.
+    /// degrees), or as rounded where it lies its ends are one point, or its middle is one of them:
+    /// three points do not hold it. The caller names the entity as skipped, as the 2-D reader does.
     Degenerate,
 }
 
@@ -105,22 +102,74 @@ pub struct ClosedGap {
     pub ends: [Point3; 2],
 }
 
-/// Where an `ARC`'s angles (degrees) start, within a turn of 0, and how far it runs
-/// counter-clockwise from there: above 0, and 360 exactly for a whole turn. `None` for angles
-/// written closer than [`ANGLE_ROUNDING`]: no arc.
-///
-/// The angles are directions: each is brought within a turn by itself, exactly, so any number of
-/// turns more or less changes nothing, but where the two directions agree. Angles written apart
-/// that give one direction are a turn or more apart, and the arc is a whole turn (0 to 360, 0 to
-/// 720, 360 to 0), a rounding of 3.6e-11 degrees included ([`TURN_ROUNDING`]).
-pub(crate) fn start_and_sweep([from, to]: [f64; 2]) -> Option<(f64, f64)> {
-    if (to - from).abs() < ANGLE_ROUNDING {
-        return None;
+/// How an `ARC` runs by its two angles, in degrees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Turn {
+    /// Where it starts, within a turn of 0.
+    pub from: f64,
+    /// How far it runs counter-clockwise from there, above 0. An arc short of its turn by less than
+    /// an `f64`'s step at 360 has 360 here too: [`Turn::is_whole`] tells.
+    pub sweep: f64,
+    /// How far on it is from its end to its start: 0 for a whole turn only. It is told from the
+    /// angles and not from `sweep`, which has not the digits for a small one.
+    pub left_out: f64,
+}
+
+impl Turn {
+    /// The turn of an arc written from one angle to the other. `None` for angles written closer
+    /// than [`ANGLE_ROUNDING`]: no arc.
+    ///
+    /// The angles are directions: each is brought within a turn by itself, exactly, so any number
+    /// of turns more or less changes nothing, but where the two directions agree. Angles written
+    /// apart in one direction are a turn or more apart, and the arc is a whole turn (0 to 360, 0
+    /// to 720, 360 to 0). Directions that differ, by however little, make a short arc or one
+    /// nearly whole, as they are written: 0 to 360.00000000000006 is 5.7e-14 long, and
+    /// 360.00000000000006 to 0 leaves 5.7e-14 out. How long that is in the sketch is for the
+    /// radius to say, so no angle is too small to tell here.
+    pub(crate) fn of([from, to]: [f64; 2]) -> Option<Self> {
+        if (to - from).abs() < ANGLE_ROUNDING {
+            return None;
+        }
+        let (start, end) = (from % 360.0, to % 360.0);
+        // How far the end is past the nearest whole number of turns from the start, rounded once:
+        // `apart + rest` is the difference exactly, and so is taking the turns (0, 1 or 2) off
+        // `apart`, which is within half a turn of them. It is 0 only for one direction.
+        let (apart, rest) = two_sum(end, -start);
+        let past = (apart - 360.0 * (apart / 360.0).round()) + rest;
+        let (sweep, left_out) = if past > 0.0 {
+            (past, 360.0 - past)
+        } else {
+            (360.0 + past, -past)
+        };
+        Some(Self {
+            from: start,
+            sweep,
+            left_out,
+        })
     }
-    let start = from % 360.0;
-    let sweep = (to % 360.0 - start).rem_euclid(360.0);
-    let open = sweep > TURN_ROUNDING && sweep < 360.0 - TURN_ROUNDING;
-    Some((start, if open { sweep } else { 360.0 }))
+
+    /// Whether it is a whole turn as written.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.left_out == 0.0
+    }
+}
+
+/// The gap between the ends of an arc on `radius` that leaves `left_out` degrees (under 180) out of
+/// its turn, in millimetres at `scale` to one unit, and the limit under which the arc is a circle
+/// its writer did not close ([`closing_limit`]). Both readers ask this.
+pub(crate) fn gap_and_limit(radius: f64, left_out: f64, scale: f64) -> (f64, f64) {
+    let gap = 2.0 * radius * fmath::sincosd(left_out * 0.5).0 * scale;
+    (gap, closing_limit(left_out))
+}
+
+/// The gap (mm) under which an arc that leaves `left_out` degrees out of its turn is a whole one
+/// its writer did not close: [`CLOSED_GAP`] on a nearly whole arc, [`MEET`] on any other.
+pub(crate) fn closing_limit(left_out: f64) -> f64 {
+    if left_out < 360.0 - NEARLY_WHOLE {
+        CLOSED_GAP
+    } else {
+        MEET
+    }
 }
 
 /// A circle of an entity: its centre in the object coordinate system `frame`.
@@ -139,9 +188,14 @@ impl<'a> Round<'a> {
         })
     }
 
-    /// The point at `degrees`, in the world. `None` out of an `f64`'s range.
-    fn at(&self, degrees: f64) -> Option<Point3> {
+    /// The point `on` degrees on from `from`, in the world. `None` out of an `f64`'s range.
+    fn at(&self, from: f64, on: f64) -> Option<Point3> {
+        // What the sum rounds off (under 1e-13) turns the point by its first order, so that the
+        // middle of an arc a few steps of its angle long lies between its ends.
+        let (degrees, rest) = two_sum(from, on);
         let (sin, cos) = fmath::sincosd(degrees);
+        let rest = rest.to_radians();
+        let (sin, cos) = (sin + cos * rest, cos - sin * rest);
         let (c, r) = (self.centre, self.radius);
         let local = Point3::new(c.x + r * cos, c.y + r * sin, c.z);
         Some(self.frame.to_world(local)).filter(|p| p.is_finite())
@@ -149,15 +203,15 @@ impl<'a> Round<'a> {
 
     /// The arc of `sweep` degrees from `start`, the point at `from`, to `end`, in two halves.
     fn halves(&self, from: f64, sweep: f64, [start, end]: [Point3; 2]) -> Option<[[Point3; 3]; 2]> {
-        let half = self.at(from + sweep * 0.5)?;
+        let half = self.at(from, sweep * 0.5)?;
         Some([
-            [start, self.at(from + sweep * 0.25)?, half],
-            [half, self.at(from + sweep * 0.75)?, end],
+            [start, self.at(from, sweep * 0.25)?, half],
+            [half, self.at(from, sweep * 0.75)?, end],
         ])
     }
 
     fn whole(&self) -> Option<[[Point3; 3]; 2]> {
-        let start = self.at(0.0)?;
+        let start = self.at(0.0, 0.0)?;
         self.halves(0.0, 360.0, [start, start])
     }
 
@@ -191,9 +245,9 @@ pub fn circle_pieces(centre: Point3, radius: f64, frame: &Frame) -> Option<[[Poi
 /// the millimetres of the sketch in one unit of the drawing, its placement's scale included.
 ///
 /// The arc is a whole circle, exactly as a `CIRCLE` is, when
-/// - its angles are written a turn or more apart in one direction (0 to 360, 360 to 0), to
-///   rounding;
-/// - it is over 359 degrees and its ends are less than 0.001 mm apart, a circle not closed;
+/// - its angles are written a turn or more apart in one direction (0 to 360, 360 to 0);
+/// - it is over 359 degrees and its ends are less than 0.001 mm apart, a circle not closed (0 to
+///   359.99999999999994 among them);
 /// - it is over a half turn and its ends are one point to a sketch ([`MEET`]).
 ///
 /// The gap is told from the radius and the angles, before a point is rounded, so the answer is one
@@ -202,7 +256,7 @@ pub fn circle_pieces(centre: Point3, radius: f64, frame: &Frame) -> Option<[[Poi
 ///
 /// # Errors
 /// [`NoArc::BadValue`] for a value or a point it cannot place, [`NoArc::Degenerate`] for an arc of
-/// no length, angles written as one among them.
+/// no length, or too short for its place to hold three points of it.
 pub fn arc_pieces(
     centre: Point3,
     radius: f64,
@@ -214,37 +268,35 @@ pub fn arc_pieces(
     if !(degrees.iter().all(|d| d.is_finite()) && scale.is_finite() && scale > 0.0) {
         return Err(NoArc::BadValue);
     }
-    let (from, sweep) = start_and_sweep(degrees).ok_or(NoArc::Degenerate)?;
+    let turn = Turn::of(degrees).ok_or(NoArc::Degenerate)?;
+    let (from, sweep) = (turn.from, turn.sweep);
     let whole = |closed| {
         let halves = round.whole().ok_or(NoArc::BadValue)?;
         Ok(ArcPieces::Whole { halves, closed })
     };
-    if sweep >= 360.0 {
+    if turn.is_whole() {
         return whole(None);
     }
-    let at = |deg: f64| round.at(deg).ok_or(NoArc::BadValue);
-    let ends @ [start, end] = [at(from)?, at(degrees[1] % 360.0)?];
+    let at = |from: f64, on: f64| round.at(from, on).ok_or(NoArc::BadValue);
+    let ends @ [start, end] = [at(from, 0.0)?, at(degrees[1] % 360.0, 0.0)?];
     if sweep > 180.0 {
-        let chord = 2.0 * radius * fmath::sincosd((360.0 - sweep) * 0.5).0;
-        let gap = chord * scale;
-        let limit = if sweep > NEARLY_WHOLE {
-            CLOSED_GAP
-        } else {
-            MEET
-        };
+        let (gap, limit) = gap_and_limit(radius, turn.left_out, scale);
         if gap < limit {
             return whole(Some(ClosedGap { gap, limit, ends }));
         }
+        let chord = 2.0 * radius * fmath::sincosd(turn.left_out * 0.5).0;
         // Asked of the points as rounded: three with their ends in one place hold no circle.
         let ends_lost = start.distance(end) * scale < MEET;
         if ends_lost || !round.held_by_three(chord, HELD / scale) {
             let halves = round.halves(from, sweep, ends).ok_or(NoArc::BadValue)?;
             return Ok(ArcPieces::Halves { halves, ends_lost });
         }
-    } else if start == end {
+    }
+    let middle = at(from, sweep * 0.5)?;
+    if sweep <= 180.0 && (start == end || middle == start || middle == end) {
         return Err(NoArc::Degenerate);
     }
-    Ok(ArcPieces::One([start, at(from + sweep * 0.5)?, end]))
+    Ok(ArcPieces::One([start, middle, end]))
 }
 
 /// The point halfway along the arc of a polyline's segment from `from` to `to` with a bulge, in

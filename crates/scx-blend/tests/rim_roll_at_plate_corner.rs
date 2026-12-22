@@ -32,7 +32,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, InsertError, MadeBlend, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, InsertError, MadeBlend, RollWhy, SeamsHeld, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
@@ -45,6 +45,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::{ExactRound, Section};
 use scx_testkit::bodies::made;
 
@@ -184,16 +185,13 @@ fn a_root_round_past_a_corner_boss_s_height_rolls_on_its_rim() {
         };
         assert!((rim.radius().mm() - BOSS).abs() < 1e-12);
         assert!((rim.frame().origin().z - h).abs() < 1e-12);
-        let ExactRound::Torus(t) = roll.round() else {
+        let Some(ExactRound::Torus(t)) = roll.round() else {
             panic!("h {h} r {r}: {:?}", roll.round());
         };
         let rc = BOSS + (r * r - (r - h) * (r - h)).sqrt();
         assert!((t.major().mm() - rc).abs() < 1e-9, "{t:?}");
         assert!((t.minor().mm() - r).abs() < 1e-12, "{t:?}");
-        assert!(matches!(
-            roll.support().surface(),
-            scx_surface::Surface::Plane(_)
-        ));
+        assert!(matches!(roll.support().surface(), Surface::Plane(_)));
     }
 }
 
@@ -261,7 +259,7 @@ fn a_root_round_off_the_corner_rolls_on_its_rim_cut_by_the_plate_s_sides() {
         let MadeBlend::OnEdge(roll) = m.blend() else {
             panic!("h {h} r {r}: {:?}", m.blend());
         };
-        let ExactRound::Torus(t) = roll.round() else {
+        let Some(ExactRound::Torus(t)) = roll.round() else {
             panic!("h {h} r {r}: {:?}", roll.round());
         };
         let rc = BOSS + (r * r - (r - h) * (r - h)).sqrt();
@@ -372,9 +370,10 @@ fn a_root_round_that_goes_first_beside_a_far_rim_round_is_the_pin_s() {
 
 /// Row PF1972: with the boss's seam on the foot the root round is asked on (the seam at 200
 /// degrees, the foot in two edges), only one of the foot's two arcs is asked: scx refuses its
-/// end, the next arc of the same foot running on from it (`RollWhy::Chain`), as the pin
-/// refuses it (a vertex computation failure at h 1, the corner too large at
-/// h 2, pin ba1011fe0d).
+/// end, the next arc of the same foot running on from it. Half as wide again as the boss is
+/// high, the round is off the boss's wall, and off it still in the plan across the seam
+/// (`SeamsHeld::Off`, row PF6638): that decides it, not the chain's bend. The pin refuses it
+/// too (a vertex computation failure at h 1, the corner too large at h 2, pin ba1011fe0d).
 #[test]
 fn a_root_round_on_part_of_a_foot_split_by_the_seam_is_refused() {
     let doc = Document::default();
@@ -396,13 +395,19 @@ fn a_root_round_on_part_of_a_foot_split_by_the_seam_is_refused() {
         let InsertError::EndFaces { cause, .. } = &err else {
             panic!("h {h}: {err:?}");
         };
-        let chain = matches!(
-            **cause,
-            InsertError::Unrolled {
-                why: RollWhy::Chain,
-                ..
-            }
+        let InsertError::Unrolled {
+            why: RollWhy::AcrossSeams {
+                held: SeamsHeld::Off { face },
+            },
+            ..
+        } = **cause
+        else {
+            panic!("h {h}: {err:?}");
+        };
+        let wall = body.face(face).unwrap();
+        assert!(
+            matches!(wall.surface(), Surface::Cylinder(_)),
+            "h {h}: {err:?}"
         );
-        assert!(chain, "h {h}: {err:?}");
     }
 }

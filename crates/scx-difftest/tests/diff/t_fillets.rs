@@ -3734,8 +3734,8 @@ fn a_net_mitre_s_uncertified_branch_is_a_sampled_decision_under_sample_only() {
 /// nearly tangent near their rails' crossing (normals some `1e-8` apart at the rib's end), the
 /// certified march's chords there shrank to `1e-6` and wandered across the ill-conditioned
 /// crossing, and its last span turned `0.44` rad: the body failed the check
-/// (`CurveShape:Radius` `6.5e-7`, `TrimShape:Sharp` on both rounds). Re-traced by Hermite
-/// spans whose ends are solved onto both nets, as the pin's intersector traces with "Certify
+/// (`CurveShape:Radius` `6.5e-7`, `TrimShape:Sharp` on both rounds). Traced between its two
+/// ends by the pin's two-point intersection, as the pin's intersector traces with "Certify
 /// geometry" off, the rib is smooth: the body checks clean, the rib is still marked decided,
 /// and the volume is the pin's within the corpus's bar ([`differs`]).
 #[test]
@@ -3750,8 +3750,8 @@ fn a_net_mitre_s_sampled_rib_is_retraced_by_the_pins_spans_and_checks_clean() {
 
 /// Row PF4442: blend-track's 20980 dimple (`r2`, call 8) under Sample, three mitre ribs
 /// re-traced where the nets nearly touch and do not cross (a gap of `3e-7` to `8e-7`, normals
-/// `4e-15` to `5e-4` from parallel): the spans' ends are the guide's points and the spans are
-/// judged by the pin's measure, as the pin's local solve and span test take them. The body
+/// `4e-15` to `5e-4` from parallel): each rib is traced between its given ends by the pin's
+/// two-point intersection, its spans judged by the pin's measure. The body
 /// checks clean at the pin's volume.
 #[test]
 fn a_net_mitre_s_near_touching_ribs_are_retraced_on_the_guides_points_and_check_clean() {
@@ -4546,4 +4546,48 @@ fn case_25836_rounds_to_its_tangent_end_under_sample_and_checks_full_clean() {
     let pin = 6_429_759.814_037_276;
     let v = v.unwrap();
     assert!((v - pin).abs() <= 1e-9 * pin, "{v} vs the pin's {pin}");
+}
+
+/// Row PF6439: one edge of a square-to-circle loft's rim chamfered under Sample ends its rails
+/// on the cap's plane at each smooth vertex, as under Prove: the net holds each rail's station
+/// there. Before, the corner stood 6e-6 to 2.4e-5 off the plane and Sample refused all three
+/// (`blend_loop`, `geom_rib_needs_general`). Each builds under both modes, contract kept, with
+/// 9 faces, at the pin's volume (its recorded answers) and the same one under both modes. The
+/// last stands 5e-5 off the pin's under Prove too: the pin holds a lone open edge's setback at
+/// every station (#34846, row PF5758), scx at the edge's middle.
+#[test]
+fn a_loft_rims_chamfer_ends_on_its_caps_under_sample() {
+    use scx_brep::op::Proofs;
+    let cases = [
+        ("pt-9e4f424c58ab9c8a", 17_517.826_142_315_647, 1e-8),
+        ("pt-da588ecde74236e9", 17_510.761_221_453_904, 1e-8),
+        (
+            "13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1",
+            17_510.873_269_766_504,
+            1e-4,
+        ),
+    ];
+    let hit = |n: &str| cases.iter().any(|(c, _, _)| *c == n);
+    let mut calls = calls_of(hit);
+    calls.extend(calls_in(&pt_corpus(), hit));
+    calls.extend(calls_in(&bt_corpus(), hit));
+    for (name, pin, off) in cases {
+        let c = calls.iter().find(|c| c.case == name);
+        let c = c.unwrap_or_else(|| panic!("{name} is recorded"));
+        let [prove, sample] = [Proofs::Prove, Proofs::Sample].map(|proofs| {
+            let (v, faces) = scx_built_under(c, proofs, |body, _, _, _, cx, input| {
+                keeps_contract(&body, input, cx)
+                    .unwrap_or_else(|e| panic!("{name} {proofs:?}: {e}"));
+                (scx_volume(&body).expect("a volume"), body.faces().count())
+            })
+            .unwrap_or_else(|l| panic!("{name} {proofs:?}: {} {}", l.category(), l.why()));
+            assert!((v - pin).abs() <= off * pin, "{name} {proofs:?}: {v}");
+            assert_eq!(faces, 9, "{name} {proofs:?}");
+            v
+        });
+        assert!(
+            (sample - prove).abs() <= 1e-8 * prove,
+            "{name}: Sample {sample}, Prove {prove}"
+        );
+    }
 }

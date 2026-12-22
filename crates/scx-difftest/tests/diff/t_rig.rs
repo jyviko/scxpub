@@ -31,8 +31,9 @@
 //!     call's operands fails a check of a same kind too.
 //! - one **per-call** line for each call whose operands are all recorded bodies (the pin's
 //!   own inputs), `<area>/<case>#<i> <op> <category> [why] pin=<built|refused>`: the call
-//!   alone through scx; `pin=` is the traced call itself (`refused` where the trace holds the
-//!   kernel's error, else `built`).
+//!   alone through scx; `pin=` is the pin's recorded answer where the fillets or booleans
+//!   record holds the call and says it built or refused ([`pin_recorded`]), else the traced
+//!   call itself (`refused` where the trace holds the kernel's error, else `built`).
 //!
 //! **The check** (PF2058): SolidCraft refuses a feature whose result fails
 //! `scx_check::check` at `Scope::Full`, read by the swap's rule (`scx_rig::check::verdict`: a
@@ -336,6 +337,47 @@ fn land_text(l: &scx_rig::Land) -> String {
 /// A case's lines: key and text.
 type Lines = Vec<(String, String)>;
 
+/// The pin's recorded answers to a fillets and a booleans call.
+const PIN_ANSWERS: [&str; 2] = [
+    include_str!("fillets_pin.txt"),
+    include_str!("booleans_pin.txt"),
+];
+
+/// Whether the pin builds the call `<area>/<case>#<i>`, as its recording says: a case the pin
+/// itself fails holds no traced error (`fillets/3750`, known-failing there). `None` where no
+/// record holds the call, or holds neither a build nor a refusal of it.
+fn pin_recorded(call: &str) -> Option<&'static str> {
+    static ROWS: std::sync::LazyLock<BTreeMap<&'static str, &'static str>> =
+        std::sync::LazyLock::new(|| {
+            // a row is `<key> <inputs' hash> <answer> ...`
+            PIN_ANSWERS
+                .iter()
+                .flat_map(|t| t.lines().skip(1))
+                .filter_map(|l| {
+                    let mut w = l.split(' ');
+                    let key = w.next()?;
+                    w.nth(1).map(|answer| (key, answer))
+                })
+                .collect()
+        });
+    // the fillets record names its calls without their area
+    let key = super::pin_cache::esc(call.strip_prefix("fillets/").unwrap_or(call));
+    match *ROWS.get(key.as_str())? {
+        "built" => Some("built"),
+        "refused" => Some("refused"),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_pin_word_of_a_call_is_its_recorded_answer() {
+    let known_failing = "fillets/3750-fillet-top-face-slot-rims-into-rounded-wall-foot-r0-5#1";
+    assert_eq!(pin_recorded(known_failing), Some("refused"));
+    let joined = "booleans/1107-join-hollow-hub-with-nine-blades#30";
+    assert_eq!(pin_recorded(joined), Some("built"));
+    assert_eq!(pin_recorded("fillets/no-such-case#0"), None);
+}
+
 /// The lines of one case: its whole-case line, then its per-call lines; what saving its
 /// bodies came to; and, with `check`, what checking its results came to ([`checked`];
 /// without it nothing is checked and no line says `check-fails`). A call, or a result's
@@ -440,11 +482,12 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
             first_unsaved = saved.as_ref().map(|w| format!("#{i} {w}"));
         }
         if all_recorded {
-            let pin = if s.get("error").is_some() {
+            let traced = if s.get("error").is_some() {
                 "refused"
             } else {
                 "built"
             };
+            let pin = pin_recorded(&format!("{key}#{i}")).unwrap_or(traced);
             let scx = match &got {
                 Ok(_) => "built".to_owned(),
                 Err(l) => land_text(l),

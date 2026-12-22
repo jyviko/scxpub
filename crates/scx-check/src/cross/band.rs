@@ -358,6 +358,17 @@
 //! decides it, the dropped runs' asks beside the joint do not). Decided at each count from
 //! the pieces before anything is asked, never after a refusal.
 //!
+//! **Resting corners** (row `PF6737`: the hull of two circles). Two ruled panels along a rim that
+//! comes to rest at its end hold their corner's control point twice there, so both charts have
+//! a zero partial at the edge's end vertex and at no other point ([`super::corner::rests_at`],
+//! read exactly from the nets). Every count then proves every pair but those of the piece at
+//! that corner. The band is kept with that run dropped, as at a net's collapsed side, the finest
+//! count's; the run is left to the asks. Thrown away instead, the pair was asked whole, and
+//! the intersector's edge solves swept the joint's whole length box by box at the resolution:
+//! work that grows with the joint's length over the resolution, and that ended early only where
+//! a box at the corner happened to be refused, which rounding decides (an oloid in place ended
+//! in 17 s, the same one scaled by 25.4 or turned not in 30 minutes).
+//!
 //! **Closed edges.** On a ring the pieces either side of where it starts meet in space at
 //! parameters a whole period apart. There `C(t) - C(t')` is taken the short way, across the
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
@@ -1715,7 +1726,16 @@ fn band_of(
                         // module doc).
                         let cusp =
                             || smooth && faces.iter().all(|f| super::corner::collapsed_at(*f, v));
-                        (smooth && (x || y)) || (x && y) || cusp()
+                        // Both charts stand still there (row `PF6737`; module doc, "Resting
+                        // corners"): only the pieces at the corner fail, and the pair asked
+                        // whole sweeps the joint.
+                        let rests = || {
+                            faces
+                                .iter()
+                                .zip(surfaces)
+                                .all(|(f, s)| super::corner::rests_at(*f, s, v))
+                        };
+                        (smooth && (x || y)) || (x && y) || cusp() || rests()
                     })
                 })
             };

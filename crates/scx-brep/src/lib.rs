@@ -67,8 +67,8 @@ pub use check::{edge_too_short, least_pole_reach};
 pub use cross_proof::{CrossProof, CrossWhy, OperandFace};
 pub use document::Document;
 pub use draft::{
-    Draft, EdgeJoin, FaceMerge, FinOrderError, Healed, Left, Refusal, ReverseError, SplitError,
-    TransformError, Why,
+    Coincident, Draft, EdgeJoin, FaceMerge, FinOrderError, Healed, Left, Refusal, ReverseError,
+    SplitError, TransformError, Why,
 };
 pub use error::{Absent, TableFull};
 pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, Unfinished};

@@ -21,7 +21,7 @@
 //! operation's own.
 
 use scx_brep::op::{Cx, Done};
-use scx_brep::seam::{Region, SeamRoom, Turned, seam_room, turn_back, turn_seam};
+use scx_brep::seam::{Region, SeamRoom, Turned, or_left, seam_room, turn_back, turn_seam};
 use scx_brep::{Brep, Changes, Face, FaceId};
 use scx_surface::Surface;
 
@@ -105,15 +105,19 @@ fn clear_skipping(body: &Brep, region: &Region, skip: &[FaceId], cx: &Cx<'_>) ->
         if !wraps(f) || skip.contains(&f.id()) {
             continue;
         }
-        let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, f.id(), region) else {
+        let Ok(room @ SeamRoom::Turn { .. }) = or_left(seam_room(body, f.id(), region), cx.trace)
+        else {
             continue;
         };
         // A refused turn leaves the draft as it was: the face keeps its input seam.
-        if let Ok(t) = turn_seam(
-            draft.get_or_insert_with(|| body.edit()),
-            f.id(),
-            &room,
-            cx.doc,
+        if let Ok(t) = or_left(
+            turn_seam(
+                draft.get_or_insert_with(|| body.edit()),
+                f.id(),
+                &room,
+                cx.doc,
+            ),
+            cx.trace,
         ) {
             turned.push(t);
         }

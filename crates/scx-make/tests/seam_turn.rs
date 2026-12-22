@@ -656,6 +656,169 @@ fn a_hole_s_seam_is_turned_from_where_the_wall_is_cut() {
     }
 }
 
+/// A ring turned a whole turn about z, its outer wall the revolution of half an ellipse
+/// (semi-axes 2 and 3, centred 6 off the axis) and its inner wall a cylinder of radius 4: the
+/// body, its wall on the procedural surface, and that wall.
+fn elliptic_ring() -> (Brep, scx_brep::FaceId) {
+    use scx_make::{Turn, revolve};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::Vec3;
+    use scx_planar::{Region, Segment};
+    let p = Point2::new;
+    let half = Segment::ellipse(
+        p(6.0, 0.0),
+        Vec2::new(0.0, 3.0),
+        2.0 / 3.0,
+        [p(6.0, -3.0), p(6.0, 3.0)],
+        Sense::Forward,
+    );
+    let profile = vec![
+        half,
+        Segment::line(p(6.0, 3.0), p(4.0, 3.0)),
+        Segment::line(p(4.0, 3.0), p(4.0, -3.0)),
+        Segment::line(p(4.0, -3.0), p(6.0, -3.0)),
+    ];
+    let d = doc();
+    let region = Region::new(profile, vec![], d.resolution()).unwrap();
+    let mut plain = PlainCx::new();
+    // a revolution turns about its frame's y axis: here the world's z
+    let upright = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = revolve(&region, &upright, Turn::Full, &mut plain.cx(&d))
+        .unwrap()
+        .body;
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Procedural(_)))
+        .unwrap()
+        .id();
+    (b, wall)
+}
+
+/// The edge `f` uses twice.
+fn own_seam(b: &Brep, f: scx_brep::FaceId) -> scx_brep::EdgeId {
+    let loops = &b.face(f).unwrap().record().loops;
+    let uses: Vec<_> = loops.iter().flat_map(|l| &l.uses).map(|u| u.edge).collect();
+    let twice = |e: &&scx_brep::EdgeId| uses.iter().filter(|x| x == e).count() == 2;
+    *uses.iter().find(twice).unwrap()
+}
+
+/// The wall of a procedural surface of revolution, cut open off its surface's `u = 0` (row
+/// `PF6514`): the room beside a footprint at the seam and the turned seam are those of the
+/// wall that starts at its cut, the volume is Pappus's, and the turn back restores every
+/// record. Its seam bent off the axis's half-plane has no one angle: the room and the turn
+/// refuse, naming it.
+#[test]
+fn a_revolved_wall_s_seam_is_turned_from_where_it_is_cut() {
+    use core::f64::consts::{PI, TAU};
+    use scx_brep::EdgeShape;
+    use scx_brep::seam::seam_room_in_draft;
+    use scx_curve::Curve;
+    use scx_num::math::Affine;
+    use scx_num::vector3d::Vec3;
+    let (b, f) = elliptic_ring();
+    let seam = own_seam(&b, f);
+    // half the ellipse, its centroid 8 / (3 pi) from its long axis, and the 2 by 6 rectangle
+    let half = 0.5 * PI * 2.0 * 3.0;
+    let volume = TAU * (half * (6.0 + 8.0 / (3.0 * PI)) + 12.0 * 5.0);
+    let before = measure(&b).unwrap();
+    assert!((before.volume - volume).abs() < 1e-8 * volume, "{before:?}");
+    let middle = |b: &Brep| match b.edge(seam).unwrap().shape() {
+        EdgeShape::Curve { curve, interval } => curve.point(interval.mid()),
+        EdgeShape::Collapsed => panic!("collapsed"),
+    };
+    let cut = middle(&b) - Point3::ORIGIN;
+    let out = Vec3::new(cut.x, cut.y, 0.0);
+    let out = out * (1.0 / out.length());
+    let across = Vec3::new(-out.y, out.x, 0.0);
+    let near: Vec<Point3> = [(7.0, -0.5), (9.0, -0.5), (7.0, 0.5), (9.0, 0.5)]
+        .map(|(a, c)| Point3::ORIGIN + out * a + across * c)
+        .to_vec();
+    for degrees in [0.0, 37.0, 90.0, 163.0, 270.0] {
+        let what = format!("{degrees} deg");
+        let (s, c) = scx_num::fmath::sincosd(degrees);
+        let turn = Affine::from_axes(
+            Vec3::new(c, s, 0.0),
+            Vec3::new(-s, c, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Point3::ORIGIN,
+        );
+        let started = b.face(f).unwrap().surface().transformed(&turn).unwrap().0;
+        let mut d = b.edit();
+        d.edit_face(f, |r| r.surface = started).unwrap();
+        d.write_pcurves(f, &doc()).unwrap();
+        let off = d.finish_checking_all(&doc()).unwrap().0;
+        let room = seam_room(&off, f, &Region::Footprint(near.clone())).unwrap();
+        let mut d = off.edit();
+        let t = turn_seam(&mut d, f, &room, &doc()).unwrap();
+        assert_eq!(t.by(), 0.5, "{what}");
+        assert_eq!(t.was(), off.face(f).unwrap().surface(), "{what}");
+        let mut back = d.clone();
+        assert_eq!(turn_back(&mut back, &[t], &doc()).unwrap().back, vec![f]);
+        let (round, changes) = back.finish_checking_all(&doc()).unwrap();
+        assert!(changes.is_empty(), "{what}: {changes:?}");
+        for g in off.faces() {
+            assert_eq!(g.record(), round.face(g.id()).unwrap().record(), "{what}");
+        }
+        let turned = d.finish_checking_all(&doc()).unwrap().0;
+        // the seam on the far side of the axis, where the surface now starts
+        let far = Point3::new(-cut.x, -cut.y, cut.z);
+        assert!((middle(&turned) - far).length() < 1e-9, "{what}");
+        let start = seam_frame(turned.face(f).unwrap().surface(), f)
+            .unwrap()
+            .x();
+        assert!((start.as_vec() + out).length() < 1e-9, "{what}");
+        valid(&turned).unwrap_or_else(|e| panic!("{what}: {e}"));
+        agree(&before, &measure(&turned).unwrap(), 0.0, true)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+
+        // the seam's curve with a control point moved off the half-plane
+        let EdgeShape::Curve { curve, interval } = off.edge(seam).unwrap().shape() else {
+            panic!("collapsed")
+        };
+        let Curve::Nurbs(n) = curve else {
+            panic!("{curve:?}")
+        };
+        let mut points = n.points().to_vec();
+        // the one nearest the seam's middle: the curve may run past the seam's own interval
+        let from = middle(&off);
+        let near = |p: &&mut [f64; 3]| (Point3::new(p[0], p[1], p[2]) - from).length();
+        let bend = points
+            .iter_mut()
+            .min_by(|a, b| near(a).total_cmp(&near(b)))
+            .unwrap();
+        for (p, by) in bend.iter_mut().zip([across.x, across.y, across.z]) {
+            *p += 0.1 * by;
+        }
+        let weights = n.weights().map(<[f64]>::to_vec);
+        let bent = scx_nurbs::NurbsCurve::new(n.knot_vector().clone(), points, weights).unwrap();
+        let shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(std::sync::Arc::new(bent)),
+            interval: *interval,
+        };
+        let mut d = off.edit();
+        d.edge_mut(seam).unwrap().shape = shape;
+        let refused = SeamError::CutShape {
+            face: f,
+            edge: seam,
+        };
+        let asked = seam_room_in_draft(&d, f, &doc());
+        assert_eq!(asked.err(), Some(refused.clone()), "{what}");
+        let asked = turn_seam(&mut d, f, &room, &doc()).map(|t| t.by());
+        assert_eq!(asked.err(), Some(refused), "{what}");
+        assert_eq!(
+            d.face(f).unwrap().surface(),
+            off.face(f).unwrap().surface(),
+            "{what}"
+        );
+    }
+}
+
 /// A post of radius 10 with a window cut in its wall, whose sides there are the rulings at
 /// `y = 6` and `y = 8`; its wall and the wall's seam.
 fn a_post_with_a_window() -> (Brep, scx_brep::FaceId, scx_brep::EdgeId) {

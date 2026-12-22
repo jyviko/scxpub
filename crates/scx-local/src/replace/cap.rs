@@ -533,7 +533,7 @@ fn cap_plane(corners: &[Point3], curves: &[Option<(Curve, Extent1d)>], tol: f64)
     let has_curved = curves.iter().any(Option::is_some);
     let (normal, perimeter, rounding) = if has_curved {
         let mut normal = Vec3::new(0.0, 0.0, 0.0);
-        let (mut perimeter, mut rounding, mut straight_size) = (0.0, 0.0, 0.0);
+        let (mut perimeter, mut rounding, mut size) = (0.0, 0.0, 0.0);
         for (k, (&p, &q)) in corners
             .iter()
             .zip(corners.iter().cycle().skip(1))
@@ -544,17 +544,18 @@ fn cap_plane(corners: &[Point3], curves: &[Option<(Curve, Extent1d)>], tol: f64)
                 normal += part.twice_area;
                 perimeter += part.length;
                 rounding += part.rounding;
+                size += part.twice_area.length();
             } else {
                 normal += (p - origin).cross(q - origin);
                 perimeter += p.distance(q);
-                straight_size += (p - origin).length() * (q - origin).length();
+                size += (p - origin).length() * (q - origin).length();
             }
         }
         // the straight parts' rounding (a cross product of two differences each) and the
-        // sum's, counted on the parts' sizes (the pin's count)
+        // sum's, counted on every part's size: parts can cancel, and the sum be far smaller than
+        // what it was taken from
         let rounding = (rounding
-            + gamma(corners.len().saturating_add(8))
-                * (straight_size + normal.length() + rounding))
+            + gamma(corners.len().saturating_add(8)) * (size + normal.length() + rounding))
             * (1.0 + gamma(2));
         (normal, perimeter, rounding)
     } else {
@@ -826,6 +827,20 @@ mod tests {
         assert!((n - Vec3::new(0.0, 0.0, -1.0)).length() <= 1.0e-15);
         assert!(flat(&corners, &curves, tol).is_some_and(|g| g <= 1.0e-15));
         assert!(cap_plane(&corners, &[None, None], tol).is_none());
+        // the same side rational: a middle weight far over the others draws it out to its control
+        // polygon, one far under them to its chord, where it bounds too little for a cap
+        for (w, cap) in [(1.0, true), (1.0e3, true), (1.0e6, true), (1.0e-6, false)] {
+            let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let pts = vec![[0.0, 0.0, 0.0], [1.0, 2.0, 0.0], [2.0, 0.0, 0.0]];
+            let c = NurbsCurve::new(k, pts, Some(vec![1.0, w, 1.0])).unwrap();
+            let curves = [Some((Curve::Nurbs(std::sync::Arc::new(c)), unit)), None];
+            let plane = cap_plane(&corners, &curves, tol);
+            assert_eq!(plane.is_some(), cap, "{w}");
+            if let Some(plane) = plane {
+                let n = plane.frame().z().as_vec();
+                assert!((n - Vec3::new(0.0, 0.0, -1.0)).length() <= 1.0e-9, "{w}");
+            }
+        }
         // a quadratic is planar whatever its middle point: a cubic with one point lifted
         let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
         let c = 4.0 / 3.0;

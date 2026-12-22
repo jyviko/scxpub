@@ -327,6 +327,8 @@ fn intersection(
         doc,
         budget,
         stop,
+        // a decision: no result whose seams a caller would read
+        &scx_brep::op::NoTrace,
     )?;
     Ok(built.body)
 }

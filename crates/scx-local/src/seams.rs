@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::seam::{
-    Hull, Region, SeamRoom, Turned, cut_frame, seam_frame, seam_room, seam_room_clear_of,
+    Hull, Region, SeamRoom, Turned, cut_frame, or_left, seam_frame, seam_room, seam_room_clear_of,
     turn_back, turn_seam, turn_seam_fitting,
 };
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId};
@@ -96,14 +96,17 @@ pub(crate) fn clear(
     let mut turned = Vec::new();
     for g in neighbours(body, replaced) {
         let room = match lens(body, g, with, replaced, cx) {
-            Some(band) => seam_room_clear_of(body, g, &band),
-            None => seam_room(body, g, &Region::Loops),
+            Some(band) => or_left(seam_room_clear_of(body, g, &band), cx.trace),
+            None => or_left(seam_room(body, g, &Region::Loops), cx.trace),
         };
         let Ok(room @ SeamRoom::Turn { .. }) = room else {
             continue;
         };
         // A refused turn leaves the draft as it was: the face keeps its input seam.
-        if let Ok(t) = turn_seam(draft.get_or_insert_with(|| body.edit()), g, &room, cx.doc) {
+        if let Ok(t) = or_left(
+            turn_seam(draft.get_or_insert_with(|| body.edit()), g, &room, cx.doc),
+            cx.trace,
+        ) {
             turned.push(t);
         }
     }
@@ -146,11 +149,16 @@ pub(crate) fn clear_moving(
         if !wraps(face) || !coaxial(face.surface(), new, body.resolution().zone().mm()) {
             continue;
         }
-        let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, *f, &Region::Features) else {
+        let Ok(room @ SeamRoom::Turn { .. }) =
+            or_left(seam_room(body, *f, &Region::Features), cx.trace)
+        else {
             continue;
         };
         // A refused turn leaves the draft as it was: the face keeps its input seam.
-        let Ok(t) = turn_seam_fitting(&mut draft, *f, &room, cx.doc, &mut budget, cx.stop) else {
+        let Ok(t) = or_left(
+            turn_seam_fitting(&mut draft, *f, &room, cx.doc, &mut budget, cx.stop),
+            cx.trace,
+        ) else {
             continue;
         };
         let Some(seam) = draft
@@ -172,13 +180,13 @@ pub(crate) fn clear_moving(
     }
     for g in neighbours(body, replaced) {
         let room = match lens(body, g, with, replaced, cx) {
-            Some(band) => seam_room_clear_of(body, g, &band),
-            None => seam_room(body, g, &Region::Loops),
+            Some(band) => or_left(seam_room_clear_of(body, g, &band), cx.trace),
+            None => or_left(seam_room(body, g, &Region::Loops), cx.trace),
         };
         let Ok(room @ SeamRoom::Turn { .. }) = room else {
             continue;
         };
-        if let Ok(t) = turn_seam(&mut draft, g, &room, cx.doc) {
+        if let Ok(t) = or_left(turn_seam(&mut draft, g, &room, cx.doc), cx.trace) {
             turned.push(t);
         }
     }
@@ -254,7 +262,7 @@ fn lens(
     cx: &Cx<'_>,
 ) -> Option<Hull> {
     let face = body.face(g)?;
-    let (frame, spread) = cut_frame(body, g).ok()?;
+    let (frame, spread) = or_left(cut_frame(body, g), cx.trace).ok()?;
     let res = body.resolution();
     let zone = res.zone().mm();
     let corners = body.bounding_box()?.corners();

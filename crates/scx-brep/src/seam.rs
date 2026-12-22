@@ -49,7 +49,7 @@
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::fmt;
 
 use scx_curve::{Curve, CurveError};
@@ -59,17 +59,19 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::math::Affine;
+use scx_num::trig::Trig;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
 use scx_surface::{Cone, Cylinder, Definition, Sphere, Surface, SurfaceError, Torus};
 
 use crate::brep::Brep;
 use crate::document::Document;
 use crate::draft::{Draft, EdgeJoin, Refusal, SplitError};
 use crate::id::{EdgeId, FaceId, VertexId};
+use crate::op::{Event, Trace};
 use crate::pcurve::PcurveWriteError;
 use crate::record::{EdgeShape, FaceRecord};
 
@@ -369,6 +371,22 @@ impl fmt::Display for SeamError {
 
 impl core::error::Error for SeamError {}
 
+/// `turn`, the answer of a step whose caller leaves the seam in place where it is refused: a
+/// [`SeamError::CutShape`] goes to `trace` ([`Event::SeamLeft`]) on the way.
+///
+/// # Errors
+///
+/// `turn`'s own.
+pub fn or_left<T>(turn: Result<T, SeamError>, trace: &dyn Trace) -> Result<T, SeamError> {
+    if let Err(SeamError::CutShape { face, edge }) = &turn {
+        trace.event(Event::SeamLeft {
+            face: *face,
+            edge: *edge,
+        });
+    }
+    turn
+}
+
 /// The closed B-spline a seam move reads on `surface` ([`seam_room`], [`turn_seam`]): its
 /// net (the surface's own, or a linear extrusion's exact net over its closed generator) and
 /// the `u` range of one period from where its domain starts; `None` for any other surface.
@@ -480,6 +498,12 @@ impl Rotation {
         let t = ov - (cx * ov.x + cy * ov.y + cz * ov.z);
         Affine::from_axes(cx, cy, cz, t.to_point())
     }
+
+    /// The turned surface, by the map: a procedural one's, whose start no frame holds.
+    fn surface(&self, surface: &Surface, face: FaceId) -> Result<Surface, SeamError> {
+        let err = |cause| SeamError::Surface { face, cause };
+        Ok(surface.transformed(&self.affine()).map_err(err)?.0)
+    }
 }
 
 /// `surface` with its seam turned by `by` turns about its axis: the same point set.
@@ -491,8 +515,7 @@ fn turned_surface(
 ) -> Result<Surface, SeamError> {
     let rot = Rotation::new(*frame, by);
     if matches!(surface, Surface::Procedural(_)) {
-        let cause = |cause| SeamError::Surface { face, cause };
-        return Ok(surface.transformed(&rot.affine()).map_err(cause)?.0);
+        return rot.surface(surface, face);
     }
     let to = Frame::from_axes(frame.origin(), rot.x(), frame.z().as_vec())
         .map_err(|_| SeamError::NoAxis { face })?;
@@ -705,9 +728,8 @@ impl Hull {
         match curve {
             Curve::Line(_) => self.line(frame, curve, lo, hi, reach, 0),
             Curve::Circle(_) | Curve::Ellipse(_) => {
-                // Pieces of at most a quarter of the parameter: their tangents meet.
-                let quarter = core::f64::consts::FRAC_PI_2;
-                let n = ((hi - lo) / quarter).ceil().max(1.0);
+                // Pieces of at most a quarter turn: their end tangents meet.
+                let n = ((hi - lo) / FRAC_PI_2).ceil().max(1.0);
                 // A finite interval of a closed conic is a few turns at most.
                 let n = if n.is_finite() && n <= 64.0 {
                     n as u32
@@ -741,7 +763,11 @@ impl Hull {
     }
 
     fn conic(&mut self, frame: &Frame, curve: &Curve, a: f64, b: f64, reach: f64, depth: u32) {
-        let fits = triangle(curve, a, b).is_some_and(|t| self.push(wedge(frame, &t, reach)));
+        let controls = Controls::new(curve, a, b).and_then(|c| c.points());
+        let fits = controls.is_some_and(|(points, off)| {
+            let (w, axis) = wedge(frame, &points, reach + off);
+            self.push((w, axis.map(|r| r + off)))
+        });
         if !fits {
             self.halve(frame, curve, a, b, reach, depth, Self::conic);
         }
@@ -810,42 +836,61 @@ impl Hull {
         self.whole || self.arcs.iter().any(|&(s, w)| (t - s).rem_euclid(1.0) <= w)
     }
 
-    /// The widest arc of angles the hull leaves free: the whole turn for an empty hull,
-    /// `None` for a whole one.
-    #[must_use]
-    pub fn widest_gap(&self) -> Option<Gap> {
+    /// The arcs of angles the hull leaves free, by where they start round from the seam, the
+    /// one the seam may lie in last: the whole turn for an empty hull, none for a whole one.
+    fn gaps(&self) -> Vec<Gap> {
         if self.whole {
-            return None;
-        }
-        if self.arcs.is_empty() {
-            return Some(Gap::WHOLE);
+            return Vec::new();
         }
         let mut arcs = self.arcs.clone();
         arcs.sort_by(|p, q| p.0.total_cmp(&q.0));
         // Sweep once round, from the first arc's start, keeping the covered end.
-        let &(first, w0) = arcs.first()?;
+        let Some(&(first, w0)) = arcs.first() else {
+            return vec![Gap::WHOLE];
+        };
+        let mut gaps = Vec::new();
         let mut end = first + w0;
-        let mut best: Option<Gap> = None;
-        for &(s, w) in arcs.iter().skip(1) {
+        let ends = arcs.iter().skip(1).copied().chain([(first + 1.0, 0.0)]);
+        for (s, w) in ends {
             if s > end {
-                let g = Gap {
+                gaps.push(Gap {
                     start: end.rem_euclid(1.0),
                     width: s - end,
-                };
-                if best.is_none_or(|b| g.width > b.width) {
-                    best = Some(g);
-                }
+                });
             }
             end = end.max(s + w);
         }
-        let last = first + 1.0 - end;
-        if last > 0.0 && best.is_none_or(|b| last > b.width) {
-            best = Some(Gap {
-                start: end.rem_euclid(1.0),
-                width: last,
-            });
-        }
-        best
+        gaps
+    }
+
+    /// The widest arc of angles the hull leaves free: the whole turn for an empty hull,
+    /// `None` for a whole one.
+    #[must_use]
+    pub fn widest_gap(&self) -> Option<Gap> {
+        self.gaps()
+            .into_iter()
+            .reduce(|best, g| if g.width > best.width { g } else { best })
+    }
+
+    /// The gap a seam is placed in: the widest, or as wide a one that the seam is in the middle
+    /// third of already. Each end of a gap is short of the free arc's by up to the tolerance
+    /// angle, so two gaps within two of those of each other are as wide as can be told, and a
+    /// seam is not turned from one to the other on their rounding (a half sphere between two
+    /// meridians, the seam midway round either side). A gap with no room for a seam
+    /// ([`Self::has_room`]) keeps none.
+    fn gap_for_seam(&self) -> Option<Gap> {
+        let widest = self.widest_gap()?;
+        let own = self.gaps().into_iter().find(|g| {
+            g.middle_third_holds(0.0)
+                && self.has_room(g)
+                && g.width >= widest.width - 2.0 * self.tolerance_angle()
+        });
+        Some(own.unwrap_or(widest))
+    }
+
+    /// Whether a seam may be placed in `gap`: it is wider than three tolerance angles.
+    fn has_room(&self, gap: &Gap) -> bool {
+        gap.width > 3.0 * self.tolerance_angle()
     }
 }
 
@@ -862,30 +907,114 @@ fn restricted(n: &scx_nurbs::NurbsCurve<3>, lo: f64, hi: f64) -> Option<scx_nurb
     Some(piece)
 }
 
-/// The triangle that encloses a convex arc of `curve` over `[a, b]`: its ends and the
-/// meeting point of its end tangents. `None` where the tangents do not meet ahead of the
-/// first end and behind the second (the arc turns by a half turn or more, or is straight).
-fn triangle(curve: &Curve, a: f64, b: f64) -> Option<[Point3; 3]> {
-    let j0 = curve.jet::<1>(a, Approach::Above);
-    let j1 = curve.jet::<1>(b, Approach::Below);
-    let (p0, d0, p2, d2) = (j0.point, j0.d[0], j1.point, j1.d[0]);
-    let n = d0.cross(d2);
-    let nn = n.length_squared();
-    if !(nn > 1e-24 * d0.length_squared() * d2.length_squared()) {
-        return None;
+/// The three control points of an arc of a conic as a rational quadratic, all of positive
+/// weight, so their triangle holds the arc: its ends, and the point where its end tangents meet.
+/// That point is read from the conic's own form, never solved from the tangents in space: there
+/// the rounding of a large coordinate reaches the others (a parabola's low arc 2^42 up the axis).
+struct Controls {
+    /// The conic's own frame.
+    own: Frame,
+    /// Each control's coordinates along the frame's x and y, enclosed.
+    at: [[Ivl; 2]; 3],
+}
+
+impl Controls {
+    /// Of `curve` over `[a, b]`. `None` for a curve that is not a conic, and for an arc of a
+    /// circle or an ellipse of half a turn or more, whose end tangents do not meet ahead of it.
+    fn new(curve: &Curve, a: f64, b: f64) -> Option<Self> {
+        let [from, to] = [a, b].map(Ivl::from);
+        let half = Ivl::from(0.5);
+        let (mid, span) = ((from + to) * half, (to - from) * half);
+        let scaled = |[p, q]: [f64; 2], [u, v]: [Ivl; 2]| [Ivl::from(p) * u, Ivl::from(q) * v];
+        // `axes` times the functions `at` at the ends, and between them at the middle over the
+        // even one at half the span, the middle control's weight.
+        let round = |own: &Frame, axes: [f64; 2], at: fn(Ivl) -> [Ivl; 2]| {
+            let [weight, _] = at(span);
+            let middle = at(mid).map(|c| c / weight);
+            Self {
+                own: *own,
+                at: [at(from), middle, at(to)].map(|c| scaled(axes, c)),
+            }
+        };
+        let circular = |t: Ivl| {
+            let (s, c) = Trig::sin_cos(t);
+            [c, s]
+        };
+        let hyperbolic = |t: Ivl| {
+            let (s, c) = Trig::sinh_cosh(t);
+            [c, s]
+        };
+        let below_half_turn = span.hi < FRAC_PI_2;
+        match curve {
+            Curve::Circle(c) if below_half_turn => {
+                let r = c.radius().mm();
+                Some(round(c.frame(), [r, r * c.sense().sign()], circular))
+            }
+            Curve::Ellipse(e) if below_half_turn => {
+                let axes = [e.semi_x().mm(), e.semi_y().mm() * e.sense().sign()];
+                Some(round(e.frame(), axes, circular))
+            }
+            Curve::Hyperbola(h) => {
+                let axes = [h.semi_x().mm(), h.semi_y().mm() * h.sense().sign()];
+                Some(round(h.frame(), axes, hyperbolic))
+            }
+            // `F t^2` and `2 F t`: the middle control has `F a b` and `F (a + b)`.
+            Curve::Parabola(p) => {
+                let f = p.focal().mm();
+                let axes = [f, f * p.sense().sign()];
+                let at = [[from, from], [from, to], [to, to]].map(|[p, q]| [p * q, p + q]);
+                Some(Self {
+                    own: *p.frame(),
+                    at: at.map(|c| scaled(axes, c)),
+                })
+            }
+            _ => None,
+        }
     }
-    let chord = p2 - p0;
-    let lam = chord.cross(d2).dot(n) / nn;
-    // p0 + d0 lam = p2 - d2 mu: crossing d0 lam + d2 mu = chord with d2, then with d0.
-    let mu = d0.cross(chord).dot(n) / nn;
-    if !(lam > 0.0 && mu > 0.0) {
-        return None;
+
+    /// Each control's distance from `origin` along `dir`, enclosed.
+    fn along(&self, origin: Point3, dir: Vec3) -> [Ivl; 3] {
+        let dot = |v: Vec3| {
+            Ivl::from(v.x) * Ivl::from(dir.x)
+                + Ivl::from(v.y) * Ivl::from(dir.y)
+                + Ivl::from(v.z) * Ivl::from(dir.z)
+        };
+        let (from, to) = (origin.to_vec(), self.own.origin().to_vec());
+        let base = (Ivl::from(to.x) - Ivl::from(from.x)) * Ivl::from(dir.x)
+            + (Ivl::from(to.y) - Ivl::from(from.y)) * Ivl::from(dir.y)
+            + (Ivl::from(to.z) - Ivl::from(from.z)) * Ivl::from(dir.z);
+        let (x, y) = (dot(self.own.x().as_vec()), dot(self.own.y().as_vec()));
+        self.at.map(|[u, v]| base + x * u + y * v)
     }
-    Some([p0, p0 + d0 * lam, p2])
+
+    /// The controls, and how far (mm) each may stand from its point here. `None` where a
+    /// coordinate is not finite.
+    ///
+    // perf: enclosing the controls costs a hull's piece about 3 times the tangents' meeting point
+    // it replaces (PF6514).
+    fn points(&self) -> Option<([Point3; 3], f64)> {
+        let [x, y] = [self.own.x(), self.own.y()].map(|v| v.as_vec().map(Ivl::from));
+        let o = self.own.origin().map(Ivl::from);
+        let mut off = 0.0_f64;
+        let mut points = [Point3::ORIGIN; 3];
+        for (p, [u, v]) in points.iter_mut().zip(self.at) {
+            let q = o + x * u + y * v;
+            let at = [q.x, q.y, q.z];
+            if !at.iter().all(|c| c.is_finite()) {
+                return None;
+            }
+            let [px, py, pz] = at.map(Ivl::mid);
+            *p = Point3::new(px, py, pz);
+            // The whole width: more than the distance from a rounded middle to either end.
+            off = off.max(norm3_upper(at.map(|c| (c - Ivl::from(c.lo)).hi)));
+        }
+        Some((points, off))
+    }
 }
 
 /// The place for a seam in `hull`'s widest gap: [`SeamRoom::Clear`] for an empty hull
-/// (every angle is free, the seam stays) or a seam already in the gap's middle third, else
+/// (every angle is free, the seam stays) or a seam already in the middle third of that gap or
+/// of one as wide within the hull's tolerance angles, else
 /// the coarsest dyadic turn inside the middle third, nearest its middle.
 ///
 /// # Errors
@@ -893,11 +1022,11 @@ fn triangle(curve: &Curve, a: f64, b: f64) -> Option<[Point3; 3]> {
 /// [`SeamError::NoGap`] (naming `face`) for a whole hull or a widest gap no wider than
 /// three of its tolerance angles.
 pub fn place(hull: &Hull, face: FaceId) -> Result<SeamRoom, SeamError> {
-    let gap = hull.widest_gap().ok_or(SeamError::NoGap { face })?;
+    let gap = hull.gap_for_seam().ok_or(SeamError::NoGap { face })?;
     if gap.width >= 1.0 {
         return Ok(SeamRoom::Clear { gap });
     }
-    if gap.width <= 3.0 * hull.tolerance_angle() {
+    if !hull.has_room(&gap) {
         return Err(SeamError::NoGap { face });
     }
     // The coarsest dyadic fraction of a turn inside the middle third, nearest the middle;
@@ -1002,15 +1131,12 @@ fn read_record(
 /// the cuts' point farthest off the axis; each cut is then proved to lie on that half-plane
 /// whole ([`spread_on`]). So is a face whose cuts stand off `u = 0` within their reach, where
 /// they lie on one half-plane exactly; where they lie on none exactly, what they stand off by
-/// is carried into every test of the turned seam ([`cut_spread_of`]). Only a cylinder, a cone, a
-/// sphere and a torus are read so: any other surface is taken from its own `u = 0`, unproved.
+/// is carried into every test of the turned seam ([`cut_spread_of`]). A surface with no
+/// [`seam_frame`] (a plane, a closed B-spline, an extrusion) has no half-plane to measure from:
+/// its callers refuse it by that frame, or read it as a spline.
 fn cut_of(surface: &Surface, edges: &[FaceEdge], face: FaceId) -> Cut {
-    let frame = match surface {
-        Surface::Cylinder(c) => *c.frame(),
-        Surface::Cone(c) => *c.frame(),
-        Surface::Sphere(c) => *c.frame(),
-        Surface::Torus(c) => *c.frame(),
-        _ => return Cut::AtStart,
+    let Ok(frame) = seam_frame(surface, face) else {
+        return Cut::AtStart;
     };
     let cuts: Vec<(&FaceEdge, &Curve, Extent1d)> = edges
         .iter()
@@ -1054,12 +1180,31 @@ fn cut_of(surface: &Surface, edges: &[FaceEdge], face: FaceId) -> Cut {
         // Within their reach of `u = 0`, and on no half-plane exactly.
         (Ok(_), Err(_)) => Cut::AtStart,
         (Ok(_), Ok((_, s))) if !s.on => Cut::AtStart,
-        (_, Ok((to, _))) => on_frame(surface, to, face).map_or_else(
+        (_, Ok((to, _))) => started_at(surface, &frame, to, face).map_or_else(
             |_| own.map_or_else(Cut::Unplaced, |_| Cut::AtStart),
             Cut::Off,
         ),
         (Err(_), Err(edge)) => Cut::Unplaced(edge),
     }
+}
+
+/// `surface`, whose [`seam_frame`] is `frame`, with its angle started at `to`'s x axis.
+fn started_at(
+    surface: &Surface,
+    frame: &Frame,
+    to: Frame,
+    face: FaceId,
+) -> Result<Surface, SeamError> {
+    if !matches!(surface, Surface::Procedural(_)) {
+        return on_frame(surface, to, face);
+    }
+    let x = to.x().as_vec();
+    let rot = Rotation {
+        frame: *frame,
+        c: x.dot(frame.x().as_vec()),
+        s: x.dot(frame.y().as_vec()),
+    };
+    rot.surface(surface, face)
 }
 
 /// How far a cut may stand to either side of a half-plane from the axis ([`spread_on`]).
@@ -1092,8 +1237,10 @@ impl Spread {
 /// How far `curve` over `over` may stand to either side of `frame`'s half-plane from its axis
 /// through its x axis, where it is proved to lie within `reach` of it: `|y| <= reach` and
 /// `x >= -reach`, a convex set. A line lies in the set with its ends, a NURBS curve with
-/// positive weights with its control points over the interval (its hull), a circle where the
-/// ranges of its two coordinates do. `None` where that is not proved, and for any other curve.
+/// positive weights with its control points over the interval (its hull), a circle or an ellipse
+/// where the ranges of its two coordinates do, an arc of a parabola or a hyperbola with its
+/// three controls ([`Controls`]), each coordinate enclosed. `None` where that is not proved, and
+/// for any other curve.
 ///
 /// The rounding of a coordinate is that of its own terms, point by point: a distance along the
 /// axis counts only by the axis's part in that coordinate, and a far end of a cut says nothing
@@ -1102,23 +1249,44 @@ impl Spread {
 fn spread_on(curve: &Curve, over: Extent1d, frame: &Frame, reach: f64) -> Option<Spread> {
     let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
     let sizes = |v: Vec3| Vec3::new(v.x.abs(), v.y.abs(), v.z.abs());
+    // A point's coordinates across and along the half-plane, enclosed, with the size of the
+    // terms they were summed from.
+    let one = |a: Ivl, b: Ivl, terms: Vec3, rounding: f64| {
+        let (terms, off) = (terms + sizes(o.to_vec()), fmath::hypot(a.mag(), b.mag()));
+        let pad = |dir: Vec3| rounding * (off + terms.dot(sizes(dir)));
+        let most = b.mag() + pad(y);
+        // Not a comparison a NaN passes.
+        (a.lo - pad(x) >= -reach && most <= reach).then_some(Spread {
+            most,
+            on: b.mag() <= pad(y),
+        })
+    };
     // Points, each with the size of the terms its coordinates were summed from.
     let hull = |points: &mut dyn Iterator<Item = (Point3, Vec3)>, rounding: f64| {
         let mut all = Spread::NONE;
         for (p, terms) in points {
             let w = p - o;
-            let (a, b) = (w.dot(x), w.dot(y));
-            let (terms, off) = (terms + sizes(o.to_vec()), fmath::hypot(a, b));
-            let pad = |dir: Vec3| rounding * (off + terms.dot(sizes(dir)));
-            let most = b.abs() + pad(y);
-            // Not a comparison a NaN passes.
-            if !(a - pad(x) >= -reach && most <= reach) {
-                return None;
-            }
-            let on = b.abs() <= pad(y);
-            all = all.and(Spread { most, on });
+            let [a, b] = [x, y].map(|dir| Ivl::from(w.dot(dir)));
+            all = all.and(one(a, b, terms, rounding)?);
         }
         Some(all)
+    };
+    // The circle or ellipse about `own`'s origin with signed semi-axes `axes` along its x and y.
+    let round = |own: &Frame, axes: [f64; 2]| {
+        let (left, _) = round_along(own, axes, over, o, x);
+        let (lo, hi) = round_along(own, axes, over, o, y);
+        let [a, b] = axes.map(f64::abs);
+        let terms = sizes(own.origin().to_vec())
+            + sizes(o.to_vec())
+            + sizes(own.x().as_vec()) * a
+            + sizes(own.y().as_vec()) * b;
+        let pad = |dir: Vec3| ROUNDING * (a.max(b) + terms.dot(sizes(dir)));
+        let side = hi.max(-lo);
+        let most = side + pad(y);
+        (left - pad(x) >= -reach && most <= reach).then_some(Spread {
+            most,
+            on: side <= pad(y),
+        })
     };
     match curve {
         Curve::Line(l) => {
@@ -1133,18 +1301,23 @@ fn spread_on(curve: &Curve, over: Extent1d, frame: &Frame, reach: f64) -> Option
             )
         }
         Curve::Circle(c) => {
-            let (left, _) = circle_along(c, over, o, x);
-            let (lo, hi) = circle_along(c, over, o, y);
-            let (own, r) = (c.frame(), c.radius().mm());
-            let centre = sizes(own.origin().to_vec()) + sizes(o.to_vec());
-            let arms = sizes(own.x().as_vec()) + sizes(own.y().as_vec());
-            let pad = |dir: Vec3| ROUNDING * (r + (centre + arms * r).dot(sizes(dir)));
-            let side = hi.max(-lo);
-            let most = side + pad(y);
-            (left - pad(x) >= -reach && most <= reach).then_some(Spread {
-                most,
-                on: side <= pad(y),
-            })
+            let r = c.radius().mm();
+            round(c.frame(), [r, r * c.sense().sign()])
+        }
+        Curve::Ellipse(e) => round(
+            e.frame(),
+            [e.semi_x().mm(), e.semi_y().mm() * e.sense().sign()],
+        ),
+        Curve::Parabola(_) | Curve::Hyperbola(_) => {
+            let c = Controls::new(curve, over.min(), over.max())?;
+            let [arm_x, arm_y] = [c.own.x(), c.own.y()].map(|v| sizes(v.as_vec()));
+            let centre = sizes(c.own.origin().to_vec());
+            let mut all = Spread::NONE;
+            for ((a, b), [u, v]) in c.along(o, x).into_iter().zip(c.along(o, y)).zip(c.at) {
+                let terms = centre + arm_x * u.mag() + arm_y * v.mag();
+                all = all.and(one(a, b, terms, ROUNDING)?);
+            }
+            Some(all)
         }
         Curve::Nurbs(n) => {
             let points = |n: &scx_nurbs::NurbsCurve<3>, terms: Option<Vec3>, rounding: f64| {
@@ -1181,17 +1354,22 @@ fn spread_on(curve: &Curve, over: Extent1d, frame: &Frame, reach: f64) -> Option
     }
 }
 
-/// The range of the coordinate from `origin` along `dir` on circle `c` over the angles `over`:
+/// The range of the coordinate from `origin` along `dir`, over the angles `over`, on the circle
+/// or ellipse about `own`'s origin with signed semi-axes `axes` along its x and y:
 /// `m + a cos t + b sin t`, whose extremes are at the interval's ends and where `t` is the
 /// angle of `(a, b)`, or opposite it, inside the interval. An extreme that rounding leaves in
 /// doubt is taken to be inside: the range is never short of it by more than the arithmetic of
 /// the coordinate itself.
-fn circle_along(c: &scx_curve::Circle, over: Extent1d, origin: Point3, dir: Vec3) -> (f64, f64) {
-    let centre = c.frame().origin();
-    let m = (centre - origin).dot(dir);
-    let r = c.radius().mm();
-    let a = r * c.frame().x().as_vec().dot(dir);
-    let b = r * c.sense().sign() * c.frame().y().as_vec().dot(dir);
+fn round_along(
+    own: &Frame,
+    axes: [f64; 2],
+    over: Extent1d,
+    origin: Point3,
+    dir: Vec3,
+) -> (f64, f64) {
+    let m = (own.origin() - origin).dot(dir);
+    let a = axes[0] * own.x().as_vec().dot(dir);
+    let b = axes[1] * own.y().as_vec().dot(dir);
     let at = |t: f64| {
         let (s, c) = fmath::sin_cos(t);
         m + a * c + b * s
@@ -1218,8 +1396,7 @@ fn circle_along(c: &scx_curve::Circle, over: Extent1d, origin: Point3, dir: Vec3
 ///
 /// # Errors
 ///
-/// `CutShape` for a seam not proved within its reach of the half-plane, on a surface whose
-/// cuts are read ([`cut_of`]).
+/// `CutShape` for a seam not proved within its reach of the half-plane.
 fn cut_spread_of(
     read: &FaceRead,
     frame: &Frame,
@@ -1233,14 +1410,7 @@ fn cut_spread_of(
         };
         match spread_on(curve, *interval, frame, e.reach) {
             Some(s) => all = all.and(s),
-            None if matches!(
-                read.surface,
-                Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
-            ) =>
-            {
-                return Err(SeamError::CutShape { face, edge: e.id });
-            }
-            None => {}
+            None => return Err(SeamError::CutShape { face, edge: e.id }),
         }
     }
     Ok(all)
@@ -1580,7 +1750,7 @@ fn axis_clear(
         return false;
     }
     // The angle from the seam to the nearest arc, radians, a quarter turn at most.
-    let quarter = core::f64::consts::FRAC_PI_2;
+    let quarter = FRAC_PI_2;
     let mut delta = quarter;
     for &(s, w) in hull.arcs() {
         if (at - s).rem_euclid(1.0) <= w {
@@ -3041,7 +3211,8 @@ pub fn turn_back(
 ///
 /// # Errors
 ///
-/// Those of [`across`]'s writer, and [`SeamError::Pcurves`] where the exact writer refuses
+/// [`SeamError::CutShape`] for a seam with no one angle, those of [`across`]'s writer, and
+/// [`SeamError::Pcurves`] where the exact writer refuses
 /// the face's pcurves again; the draft is then unchanged.
 pub fn cut_across_holes(
     draft: &mut Draft,
@@ -3090,7 +3261,7 @@ pub fn cut_across_holes(
     let from = match cut_of(f.surface(), &[read], face) {
         Cut::AtStart => f.surface().clone(),
         Cut::Off(surface) => surface,
-        Cut::Unplaced(_) => return Ok(false),
+        Cut::Unplaced(edge) => return Err(SeamError::CutShape { face, edge }),
     };
     let skip: Vec<EdgeId> = used
         .iter()
@@ -3140,7 +3311,7 @@ impl crate::Located for SeamError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_curve::{Circle, Line};
+    use scx_curve::{Circle, Ellipse, Hyperbola, Line, Parabola};
     use scx_num::frame::Sense;
 
     fn frame() -> Frame {
@@ -3173,7 +3344,7 @@ mod tests {
         let meridian: Curve = Circle::new(upright, Length::from_mm(2.0), Sense::Forward)
             .unwrap()
             .into();
-        let interval = Extent1d::new(0.0, core::f64::consts::FRAC_PI_2).unwrap();
+        let interval = Extent1d::new(0.0, FRAC_PI_2).unwrap();
         let read = FaceRead {
             cut: Cut::AtStart,
             surface: sphere.into(),
@@ -3202,6 +3373,27 @@ mod tests {
         };
         assert!(clear(1e-5));
         assert!(!clear(0.0));
+    }
+
+    /// A refusal of a cut with no one angle is reported on its way to a caller that leaves the
+    /// seam in place; any other refusal, and a turn made, is not.
+    #[test]
+    fn a_seam_left_for_its_shape_is_traced() {
+        struct Seen(std::sync::Mutex<Vec<Event>>);
+        impl Trace for Seen {
+            fn event(&self, event: Event) {
+                self.0.lock().unwrap().push(event);
+            }
+        }
+        let (face, edge) = (FaceId::from_raw(3), EdgeId::from_raw(7));
+        let seen = Seen(std::sync::Mutex::default());
+        let left = SeamError::CutShape { face, edge };
+        assert_eq!(or_left::<()>(Err(left.clone()), &seen), Err(left));
+        let crossed = SeamError::Crossing { face, edge };
+        assert_eq!(or_left::<()>(Err(crossed.clone()), &seen), Err(crossed));
+        assert_eq!(or_left(Ok(1), &seen), Ok(1));
+        let seen = seen.0.into_inner().unwrap();
+        assert_eq!(seen, [Event::SeamLeft { face, edge }]);
     }
 
     /// A circle's arc is on the half-plane only where its highest point over the interval is
@@ -3309,6 +3501,99 @@ mod tests {
         }
     }
 
+    /// A low arc 2^42 up the axis, its ends on `u = 0` and the point between them 1.197e-5 to
+    /// the side: the height's rounding is far more than the arc's rise, and says nothing of what
+    /// it stands off by. Refused within 1e-5, and held by the bound within 3e-5.
+    #[test]
+    fn an_open_conic_s_low_arc_is_bounded_whatever_its_height() {
+        let h = fmath::exp2(-12.0);
+        let x = Vec3::new(0.8 * h, 0.2, 1.0).normalized().unwrap();
+        let y = Vec3::new(1.0, 0.0, -0.8 * h).normalized().unwrap();
+        let z = x.as_vec().cross(y.as_vec());
+        let side = x.as_vec().y;
+        let at = |down: f64| {
+            let o = Point3::new(5.0, -down * side, fmath::exp2(42.0));
+            Frame::from_axes(o, x.as_vec(), z).unwrap()
+        };
+        let (f, a) = (Length::from_mm(1024.0), Length::from_mm(2048.0));
+        let low: Curve = Parabola::new(at(1024.0 * h * h), f, Sense::Forward)
+            .unwrap()
+            .into();
+        let branch: Curve = Hyperbola::new(at(2048.0 * fmath::cosh(h)), a, a, Sense::Forward)
+            .unwrap()
+            .into();
+        let over = Extent1d::new(-h, h).unwrap();
+        for c in [low, branch] {
+            assert!(c.point(h).y.abs() < 1e-11 && c.point(-h).y.abs() < 1e-11);
+            let off = c.point(0.0).y.abs();
+            assert!(off > 1.19e-5 && off < 1.2e-5, "{off}");
+            assert_eq!(spread_on(&c, over, &frame(), 1e-5), None);
+            let s = spread_on(&c, over, &frame(), 3e-5).unwrap();
+            assert!(!s.on && s.most >= off, "{s:?}");
+            // a bound no wider than the controls': twice the rise
+            assert!(s.most < 2.01 * off, "{s:?}");
+        }
+    }
+
+    /// An arc near the axis of a parabola whose vertex is 2^42 off to the side: its points round
+    /// by up to 2^-11 there, more than the reach, and the hull holds the exact ones.
+    #[test]
+    fn a_hull_holds_an_arc_far_from_its_conic_s_vertex() {
+        // F t^2 = n / 2^20 for whole numbers, so the exact height is at hand.
+        let k = (1_u64 << 21) + 23;
+        let n = u128::from(k) * u128::from(k) * ((1 << 20) + 1);
+        let top = 1024.0 * ((n + 512) / 1024) as f64;
+        let exact = (n as i128 - top as i128) as f64 / fmath::exp2(20.0);
+        assert!(exact < -4e-4 && exact > -5e-4, "{exact}");
+        let own = Frame::from_axes(
+            Point3::new(5.0, -top / fmath::exp2(20.0), 0.0),
+            Vec3::Y,
+            Vec3::X,
+        )
+        .unwrap();
+        let focal = Length::from_mm(1.0 + fmath::exp2(-20.0));
+        let c: Curve = Parabola::new(own, focal, Sense::Forward).unwrap().into();
+        let from = k as f64;
+        assert_eq!(c.point(from).y, 0.0);
+        let mut h = Hull::new();
+        let over = Extent1d::new(from, from + fmath::exp2(-20.0)).unwrap();
+        h.add_curve(&frame(), &c, over, 1e-6);
+        let angle = fmath::atan2(exact, 5.0) / TAU;
+        assert!(!h.is_whole() && h.holds(angle.rem_euclid(1.0)));
+        assert!(h.holds(0.05) && !h.holds(0.5));
+    }
+
+    /// Each conic's hull holds the angles of its points, and not much more: an arc beside the
+    /// axis leaves the far side free.
+    #[test]
+    fn a_conic_s_hull_holds_its_points() {
+        let own = Frame::new(
+            Point3::new(6.0, 1.0, -2.0),
+            Vec3::new(0.3, -0.2, 1.0),
+            Vec3::new(1.0, 0.4, 0.0),
+        )
+        .unwrap();
+        let mm = Length::from_mm;
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let curves: [Curve; 4] = [
+                Circle::new(own, mm(2.0), sense).unwrap().into(),
+                Ellipse::new(own, mm(3.0), mm(1.0), sense).unwrap().into(),
+                Parabola::new(own, mm(0.5), sense).unwrap().into(),
+                Hyperbola::new(own, mm(1.0), mm(2.0), sense).unwrap().into(),
+            ];
+            for c in curves {
+                let mut h = Hull::new();
+                h.add_curve(&frame(), &c, Extent1d::new(-0.9, 1.3).unwrap(), 1e-6);
+                assert!(!h.is_whole() && !h.holds(0.5), "{c:?}");
+                for i in 0..=22 {
+                    let p = c.point(-0.9 + 0.1 * f64::from(i));
+                    let angle = (fmath::atan2(p.y, p.x) / TAU).rem_euclid(1.0);
+                    assert!(h.holds(angle), "{c:?} {i}");
+                }
+            }
+        }
+    }
+
     /// A circle about the axis covers its own angles, widened by the reach's angle.
     #[test]
     fn circle_about_the_axis_covers_its_arc() {
@@ -3382,6 +3667,55 @@ mod tests {
         );
         assert!(!n.is_whole() && n.touches_axis());
         assert!(n.holds(0.0) && n.holds(0.5) && !n.holds(0.25) && !n.holds(0.75));
+    }
+
+    /// Two gaps as wide as each other within the hull's own widening: the seam stays in the one
+    /// it is in. A wider gap by more than that still takes it.
+    #[test]
+    fn a_seam_stays_in_one_of_two_gaps_as_wide() {
+        let face = FaceId::from_raw(0);
+        let room = |from: f64, to: f64| {
+            let mut h = Hull::new();
+            for degrees in [from, to] {
+                let (s, c) = fmath::sincosd(degrees);
+                h.add_points(&frame(), &[Point3::new(c, s, 0.0)], 1e-6);
+            }
+            place(&h, face).unwrap()
+        };
+        for (from, to) in [(90.0, 270.0), (90.0, 270.0 - 1e-5), (90.0, 270.0 + 1e-5)] {
+            assert!(matches!(room(from, to), SeamRoom::Clear { .. }), "{to}");
+        }
+        assert!(matches!(room(90.0, 271.0), SeamRoom::Turn { by: 0.5, .. }));
+        assert!(matches!(room(90.0, 269.0), SeamRoom::Clear { .. }));
+    }
+
+    /// A seam is kept in a gap only where one may be placed: over three tolerance angles.
+    /// Else it takes the widest gap, and only where that has no room either is there none.
+    #[test]
+    fn a_seam_is_not_kept_in_a_gap_too_narrow_for_one() {
+        // the gap round the seam and the one half a turn on, in turns
+        let room = |widen: f64, own: f64, other: f64| {
+            let width = 0.5 - 0.5 * (own + other);
+            let hull = Hull {
+                arcs: vec![(0.5 * own, width), (0.5 + 0.5 * other, width)],
+                widen,
+                ..Hull::default()
+            };
+            place(&hull, FaceId::from_raw(0))
+        };
+        let turned = |r| matches!(r, Ok(SeamRoom::Turn { by: 0.5, .. }));
+        let stays = |r| matches!(r, Ok(SeamRoom::Clear { .. }));
+        assert!(turned(room(0.01, 0.025, 0.04)));
+        assert!(stays(room(0.01, 0.035, 0.04)));
+        // dyadic widths, so that three tolerance angles are met exactly
+        let t = 1.0 / 128.0;
+        let above = 3.0 * t + 1.0 / f64::from(1 << 30);
+        assert!(turned(room(t, 3.0 * t, 4.0 * t)));
+        assert!(stays(room(t, above, 4.0 * t)));
+        assert!(matches!(
+            room(t, 3.0 * t, 3.0 * t),
+            Err(SeamError::NoGap { .. })
+        ));
     }
 
     /// The placement: the coarsest dyadic turn in the middle third, exact sines on the

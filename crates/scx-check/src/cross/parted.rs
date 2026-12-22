@@ -7,11 +7,12 @@ use scx_num::{
     budget::{Budget, Stop},
     extent2d::Extent2d,
     extent3d::Extent3d,
+    interval::Ivl,
     vector2d::Point2,
 };
 use scx_surface::Surface;
 
-use super::{Halt, boxes_apart, spend};
+use super::{Bound, Halt, boxes_apart, spend};
 
 /// The most pairs of cells looked at for one pair of faces: a bound on the work, not a
 /// tolerance (a ring's wall 0.55 from the ring round it takes a few hundred). With pairs still
@@ -63,6 +64,28 @@ impl Cell {
             ])
         }
     }
+}
+
+/// Whether a face with the boundary `rim` is the whole of its uv box `window`: every piece of
+/// the boundary lies along a side of the box (a full turn's two rims, wherever each is lifted
+/// to; a patch's four sides; no rim at all), so nothing in the box is trimmed away. `false`
+/// where that is not shown: a hole, a notch, a rim that waves, two lifts that end apart.
+pub(super) fn fills(rim: &[Bound<'_>], window: Extent2d) -> bool {
+    // The rounding of a box's side, as a part of the box: this only chooses who is asked.
+    const ROUNDING: f64 = 1e-9;
+    let (lo, hi) = (window.min(), window.max());
+    let along = |x: Ivl, lo: f64, hi: f64| {
+        let near = ROUNDING * (hi - lo);
+        [lo, hi]
+            .iter()
+            .any(|side| (x.lo - side).abs() <= near && (x.hi - side).abs() <= near)
+    };
+    rim.iter().all(|b| {
+        b.uv.is_some_and(|c| {
+            let at = c.enclose_over(b.over.min(), b.over.max());
+            along(at.x, lo.x, hi.x) || along(at.y, lo.y, hi.y)
+        })
+    })
 }
 
 /// Whether faces `a` and `b`, in their uv boxes, are proved further apart than `reach`: every
@@ -241,5 +264,41 @@ mod tests {
         let (got, used) = ask(faces, PAIRS, u64::MAX, &stop);
         assert!(matches!(got, Err(Halt::Cancelled)), "{got:?}");
         assert_eq!(used, 0);
+    }
+
+    /// How many faces of `kind` fill their windows, of those `on` holds of, and how many are.
+    fn filled(kind: Kind, size: usize, on: impl Fn(&Surface) -> bool) -> [usize; 2] {
+        let doc = Document::default();
+        let mut draft = generate(kind, 0, size).unwrap().draft;
+        draft
+            .transform(&turned(Vec3::new(1.0, 2.0, 3.0)), &doc)
+            .unwrap();
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let faces: Vec<_> = body.faces().filter(|f| on(f.surface())).collect();
+        let fill = |f: &&Face<'_>| {
+            let rim = crate::cross::bounds(**f).unwrap();
+            fills(&rim, crate::cross::asked_box(**f).unwrap())
+        };
+        [faces.iter().filter(fill).count(), faces.len()]
+    }
+
+    #[test]
+    fn a_whole_turn_and_a_patch_fill_their_windows_and_a_trimmed_face_does_not() {
+        let wall = |s: &Surface| matches!(s, Surface::Cylinder(_));
+        let any = |_: &Surface| true;
+        // A rod's wall in three faces, one of them across the seam; a link's torus,
+        // whole and in patches; a box's sides.
+        assert_eq!(filled(Kind::Cylinder, 3, wall), [3, 3]);
+        for size in [1, 2, 3] {
+            let [fill, all] = filled(Kind::Torus, size, any);
+            assert_eq!((fill, all), (all, size * size), "{size}");
+        }
+        assert_eq!(filled(Kind::Block, 1, any), [6, 6]);
+        // A rod's round caps, a star's caps (each one loop with notches), a hole's two faces.
+        assert_eq!(filled(Kind::Cylinder, 3, |s| !wall(s)), [0, 2]);
+        let [fill, all] = filled(Kind::Prism, 3, any);
+        assert_eq!(all - fill, 2);
+        let [fill, all] = filled(Kind::Holed, 1, any);
+        assert_eq!(all - fill, 2);
     }
 }

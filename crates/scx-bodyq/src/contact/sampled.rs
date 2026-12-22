@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0. Ported from SolidCraft's
 // `crates/kernel-solidcore/src/distance.rs` (`body_distance_from_mesh`, `settle`,
-// `DistanceShape::features`, `project`, `on_face`).
+// `DistanceShape::features`, `project`, `on_face`; the cores' search is in `facing`).
 //! The sampled arm of `DecisionSite::SeededNearest` (row PF4730, `Owed::SeededNearest`): the
 //! nearest points of two bodies' faces found as SolidCraft's distance finds them with the pin,
 //! from the caller's seeds (the nearest triangles of the display meshes) by alternating
@@ -11,8 +11,15 @@
 //! seed's point ([`features`]). Each pair of features not tried before is settled: from the
 //! second side's seed point, the points are moved in turn to the nearest point of one feature
 //! from the other ([`settle`]), up to [`MAX_ROUNDS`] rounds or until a round moves them less
-//! than `1e-12` of the scale. A face's nearest point is its surface's: a closed form on an
-//! analytic surface ([`face_foot`]), Newton from the last round's uv on a NURBS or procedural
+//! than `1e-12` of the scale. Where the two run nearly side by side a small gap apart (a rod on
+//! a plate, a shaft in its bore) those rounds hardly turn towards the nearest pair, so the pairs
+//! of points at which the two features face each other are taken too, from their axes and
+//! centres ([`facing`]; the pin's #33138, row PF6542). Which of those searches runs is read
+//! from the two features' stored kinds, never from how the rounds ended: both kinds of pair
+//! stand beside each other and the nearest on both faces wins. Two free-form faces, or two
+//! cones, have no such search: the rounds alone answer there, slowly near a contact (they read
+//! too far, inside the bracket). A face's nearest point is its surface's: a closed form on an
+//! analytic surface ([`surface_foot`]), Newton from the last round's uv on a NURBS or procedural
 //! one ([`Surface::point_near`], the first round from the certified foot, as the pin's first
 //! projection has no hint); an edge's is [`super::onto_edge_at`]'s (its curve's foot inside its
 //! interval, else the nearer end). A face point that settles off its face (its uv outside the
@@ -25,6 +32,8 @@
 //! bound to the witness's distance (the Prove arm's search, which on a continuum of equal
 //! distances, a cope face coaxial with a tube, does not close in its budget).
 
+use core::ops::ControlFlow;
+
 use scx_brep::{Brep, Edge, Entity, Face, FaceId, UvSide};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Licence, Unproved};
@@ -34,7 +43,9 @@ use scx_surface::{Bracket, Short, Surface};
 
 use super::{BoundaryGap, ContactError, Foot, NearSeed, ROUND, Seeds, Witness, onto_edge_at};
 use crate::error::{BodyqDefect, BodyqError};
-use crate::geom::face_foot;
+use crate::geom::surface_foot;
+
+mod facing;
 
 /// Most face pairs near the nearest seeds whose points are settled (the pin adapter's
 /// `MAX_FACE_PAIRS`).
@@ -70,13 +81,23 @@ struct Hint {
     t: Option<f64>,
 }
 
-/// A feature's nearest point to a point: the point, its entity, and for a face point whether
-/// its uv lies on the face (inside or near its loops).
+/// A feature's nearest point to a point: the point, its entity, and for a face point its uv,
+/// which may lie outside the face's loops ([`on`]).
 #[derive(Clone, Copy)]
 struct Near {
     point: Point3,
     entity: Entity,
-    on: bool,
+    uv: Option<Point2>,
+}
+
+/// Which pairs of points the sampled arm takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Search {
+    /// The settled pairs and those the features face each other at.
+    Whole,
+    /// The settled pairs alone: a test's control ([`super::faces_nearest_by_rounds`]), as the
+    /// pin's `Search::RoundsOnly`.
+    RoundsOnly,
 }
 
 /// The sampled arm (see the module note): the nearest pair the seeds settle to, between the
@@ -84,11 +105,21 @@ struct Near {
 pub(super) fn nearest(
     licence: &Licence<'_>,
     (a, fa, b, fb, seeds): (&Brep, &[FaceId], &Brep, &[FaceId], &Seeds<'_>),
+    how: Search,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Unproved<BoundaryGap>, ContactError> {
     let mut best: Option<(f64, Witness)> = None;
-    let run = search(licence, (a, fa), (b, fb), seeds, &mut best, budget, stop);
+    let run = search(
+        licence,
+        (a, fa),
+        (b, fb),
+        seeds,
+        how,
+        &mut best,
+        budget,
+        stop,
+    );
     let reached = found(licence, best)?;
     match run {
         Ok(()) => Ok(licence.unproved(reached)),
@@ -116,12 +147,14 @@ fn found(_: &Licence<'_>, best: Option<(f64, Witness)>) -> Result<BoundaryGap, C
     })
 }
 
-/// The search over the seeds, keeping the nearest settled pair in `best`.
+/// The search over the seeds, keeping the nearest pair in `best`.
+#[allow(clippy::too_many_arguments)]
 fn search(
     licence: &Licence<'_>,
     (a, fa): (&Brep, &[FaceId]),
     (b, fb): (&Brep, &[FaceId]),
     seeds: &Seeds<'_>,
+    how: Search,
     best: &mut Option<(f64, Witness)>,
     budget: &mut Budget,
     stop: &Stop,
@@ -174,30 +207,57 @@ fn search(
                 let Some((p, q)) = settle(licence, ka, kb, s.b.1, scale, budget, stop)? else {
                     continue;
                 };
-                if !(p.on && q.on) {
+                // The settled pair is kept before anything is spent on facing: a budget that
+                // ends there still has it, and a contact needs no more.
+                let mut take = |p, q| keep(licence, (ka, p), (kb, q), contact, best);
+                if take(p, q).is_break() {
+                    return Ok(());
+                }
+                if how == Search::RoundsOnly {
                     continue;
                 }
-                let d = up(licence, p.point, q.point);
-                if best.is_none_or(|(e, _)| d < e) {
-                    let w = Witness {
-                        a: Foot {
-                            entity: p.entity,
-                            point: p.point,
-                        },
-                        b: Foot {
-                            entity: q.entity,
-                            point: q.point,
-                        },
-                    };
-                    *best = Some((d, w));
-                    if p.point.distance(q.point) <= contact {
-                        return Ok(());
-                    }
+                let faced =
+                    facing::facing(licence, ka, kb, (p, q), body_scale, &mut take, budget, stop)?;
+                if faced.is_break() {
+                    return Ok(());
                 }
             }
         }
     }
     Ok(())
+}
+
+/// Makes the pair `p` on `fa`, `q` on `fb` the best if it is nearer than the best and both lie
+/// on their features; breaks off at one within `contact`.
+fn keep(
+    licence: &Licence<'_>,
+    (fa, p): (Feature<'_>, Near),
+    (fb, q): (Feature<'_>, Near),
+    contact: f64,
+    best: &mut Option<(f64, Witness)>,
+) -> ControlFlow<()> {
+    let d = up(licence, p.point, q.point);
+    // Whether a point is on its face is the dear part: asked only of a nearer pair, as the pin
+    // does.
+    if best.is_some_and(|(e, _)| d >= e) || !on(licence, fa, p) || !on(licence, fb, q) {
+        return ControlFlow::Continue(());
+    }
+    let foot = |n: Near| Foot {
+        entity: n.entity,
+        point: n.point,
+    };
+    *best = Some((
+        d,
+        Witness {
+            a: foot(p),
+            b: foot(q),
+        },
+    ));
+    if p.point.distance(q.point) <= contact {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
+    }
 }
 
 /// The distance between two points rounded up, as the certified search's witnesses are.
@@ -232,6 +292,17 @@ fn features<'a>(
     Ok(out)
 }
 
+/// Whether `n`, a point of `f`'s surface or edge, is on `f`: a face point inside or near the
+/// face's loops, any edge point.
+fn on(_: &Licence<'_>, f: Feature<'_>, n: Near) -> bool {
+    match (f, n.uv) {
+        (Feature::Face(face), Some(uv)) => {
+            matches!(face.contains_uv(uv), Some(UvSide::Inside | UvSide::Near))
+        }
+        _ => true,
+    }
+}
+
 /// The nearest point of feature `f` to `p`, from the hint, which it moves on.
 fn project(
     licence: &Licence<'_>,
@@ -257,12 +328,15 @@ fn project(
                     };
                     uv
                 }
-                _ => face_foot(face, p, budget, stop)?.uv,
+                _ => surface_foot(face, p, budget, stop)?.0,
             };
             hint.uv = Some(uv);
             let point = face.surface().point(uv);
-            let on = matches!(face.contains_uv(uv), Some(UvSide::Inside | UvSide::Near));
-            Ok(point.is_finite().then_some(Near { point, entity, on }))
+            Ok(point.is_finite().then_some(Near {
+                point,
+                entity,
+                uv: Some(uv),
+            }))
         }
         Feature::Edge(edge) => {
             let (spot, t) = onto_edge_at(edge, p, hint.t, budget, stop)?;
@@ -273,7 +347,7 @@ fn project(
             Ok(spot.point.is_finite().then_some(Near {
                 point: spot.point,
                 entity,
-                on: true,
+                uv: None,
             }))
         }
     }

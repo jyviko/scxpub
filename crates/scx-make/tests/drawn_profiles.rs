@@ -24,7 +24,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Drawn, Region, Segment};
 
@@ -237,4 +237,61 @@ fn a_lobe_beside_a_pinched_hole_and_a_hole_extrudes_as_one_solid() {
     assert_eq!(faces, 12);
     let want = 3.0 * (100.0 - 4.0 * PI - PI + 18.0 * PI);
     assert!(rel(v, want) < 1e-9, "{v} vs {want}");
+}
+
+/// A thin ellipse arc of more than a half turn, 10 by 0.2, whose chord starts 2.5e-7 off its end is
+/// split in the drawn region to end there; each piece and its wall name the arc, which is given either
+/// way round.
+///
+/// **Truth.** The arc and its chord enclose the ellipse's sector and the triangle to its centre. No
+/// point of the arc moves further than its end does, so the area is that to the move times the outline's
+/// length, under 40.
+#[test]
+fn a_thin_major_ellipse_arc_split_at_its_joint_extrudes_with_walls_that_name_it() {
+    let (a, b, t0, sweep, moved) = (10.0, 0.2, 0.8, 4.0, 2.5e-7);
+    let at = |t: f64| p(a * fmath::cos(t), b * fmath::sin(t));
+    let (from, to) = (at(t0), at(t0 + sweep));
+    // The end at `t`, moved out along the normal there.
+    let off = |t: f64| {
+        let (sin, cos) = fmath::sin_cos(t);
+        at(t) + *Vec2::new(b * cos, a * sin).normalized().unwrap() * moved
+    };
+    let arc = Segment::ellipse(
+        p(0.0, 0.0),
+        Vec2::new(a, 0.0),
+        b / a,
+        [from, to],
+        Sense::Forward,
+    );
+    let want = 0.5 * (a * b * sweep + to.to_vec().cross(from.to_vec()));
+    let res = Document::default().resolution();
+    // A joint moves the end of the segment before it, so the arc's own end is the one that is off.
+    for (given, which) in [
+        (vec![arc, Segment::line(off(t0 + sweep), from)], 0),
+        (vec![arc.reversed(), Segment::line(off(t0), to)], 0),
+        (vec![Segment::line(off(t0), to), arc.reversed()], 1),
+    ] {
+        let drawn = Region::drawn(given, Vec::new(), res).unwrap();
+        let segments = drawn.region().outer().segments();
+        assert_eq!(segments.len(), 3);
+        for (i, s) in segments.iter().enumerate() {
+            assert_eq!(s.end(), segments[(i + 1) % 3].start());
+            for (t, end) in [(0.0, s.start()), (1.0, s.end())] {
+                assert!(s.point_at(t).distance(end) <= 1e-12, "{s:?}");
+            }
+        }
+        let sources: Vec<usize> = (0..3)
+            .map(|segment| {
+                let in_loop = scx_planar::LoopId::Outer;
+                let at = scx_planar::SegmentRef { in_loop, segment };
+                drawn.given(at).unwrap().segment
+            })
+            .collect();
+        assert_eq!(sources.iter().filter(|&&s| s == which).count(), 2);
+        let area = drawn.region().area();
+        assert!((area - want).abs() <= 40.0 * moved, "{area} vs {want}");
+        let (_, faces, v) = extruded(&drawn, 7.0);
+        assert!((4..=5).contains(&faces), "{faces}");
+        assert!(rel(v, 7.0 * area) < 1e-9, "{v} vs {}", 7.0 * area);
+    }
 }

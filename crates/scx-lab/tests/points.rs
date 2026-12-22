@@ -37,7 +37,7 @@ const THREADS: usize = 4;
 /// remove a case from here once `scx-lab-pin points twins` has added them.
 const TWINS_OWED: [&str; 6] = [
     "disc_rim_overflow",
-    "six_edge_vertex",
+    "flat_disc_corner",
     "tapered_stadium",
     "torus_box_corner",
     "torus_groove_rim",

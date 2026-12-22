@@ -2692,10 +2692,30 @@ fn synthetic_parts_read_back_their_formula_truth() {
                 p3([bbox[3], bbox[4], bbox[5]]),
             );
             let size = (hi - lo).length();
-            for (g, w) in [(got.min(), lo), (got.max(), hi)] {
+            // The tight box is the true one grown by each entity's recorded accuracy and the
+            // zone (scx-bodyq tight.rs): a face whose rim records a gap grows it by both.
+            let rim = b
+                .body
+                .faces()
+                .filter_map(|f| f.rim_accuracy())
+                .map(|a| a.length().mm())
+                .reduce(f64::max);
+            let grown = rim.map_or(0.0, |r| r + b.body.resolution().zone().mm());
+            // the box grows only outward: `out` is the outward sign of each corner's coordinates
+            for (g, w, out) in [(got.min(), lo, -1.0), (got.max(), hi, 1.0)] {
+                // an outward offset less the documented growth, an inward one held as it is
+                let less = |d: f64| {
+                    if d * out > 0.0 {
+                        d.signum() * (d.abs() - grown).max(0.0)
+                    } else {
+                        d
+                    }
+                };
+                let off = g - w;
+                let off = Vec3::new(less(off.x), less(off.y), less(off.z));
                 assert!(
-                    (g - w).length() <= size * 1e-6,
-                    "{label}: box corner {g:?} vs {w:?}"
+                    off.length() <= size * 1e-6,
+                    "{label}: box corner {g:?} vs {w:?}, grown by {grown:e}"
                 );
             }
             if let Some(volume) = volume {

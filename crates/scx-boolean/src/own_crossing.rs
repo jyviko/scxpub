@@ -48,12 +48,54 @@ use crate::geom::{Operands, Side, recorded};
 /// from walls of the other operand, each with those walls' faces (module docs).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct OwnCrossings {
-    /// A face of `a`'s wall and one of `b`'s, with the two lines.
-    crossed: BTreeMap<(FaceId, FaceId), [Line; 2]>,
-    edges: BTreeMap<(Side, EdgeId), Vec<FaceId>>,
-    vertices: BTreeMap<(Side, VertexId), Vec<FaceId>>,
+    /// The pairs of walls asked.
+    asked: Asked,
+    /// The two lines of each pair of `asked` decided to cross in two.
+    crossed: BTreeMap<usize, [Line; 2]>,
+    /// Each seam, and each end of one, with the pairs of `asked` whose other wall it is apart from.
+    edges: BTreeMap<(Side, EdgeId), Vec<usize>>,
+    vertices: BTreeMap<(Side, VertexId), Vec<usize>>,
     /// A whole end of `a`'s wall and one of `b`'s ([`whole_ends`]), of a pair in `crossed`.
     ends: BTreeSet<(FaceId, FaceId)>,
+}
+
+/// Pairs of walls, each wall by its faces: `a`'s, then `b`'s. A wall parted into many faces is
+/// held once, not once for each face across it.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Asked {
+    walls: Vec<[BTreeSet<FaceId>; 2]>,
+    /// The pairs each face of `a` is of, by index into `walls`.
+    of: BTreeMap<FaceId, Vec<usize>>,
+}
+
+impl Asked {
+    /// Adds the pair of the walls of `faces`, and gives its index.
+    fn add(&mut self, faces: &[Vec<Face<'_>>; 2]) -> usize {
+        let i = self.walls.len();
+        let walls = faces
+            .each_ref()
+            .map(|w| w.iter().map(|f| f.id()).collect::<BTreeSet<_>>());
+        for &f in &walls[0] {
+            self.of.entry(f).or_default().push(i);
+        }
+        self.walls.push(walls);
+        i
+    }
+
+    /// The pair the face `fa` of `a` and the face `fb` of `b` are of.
+    fn find(&self, fa: FaceId, fb: FaceId) -> Option<usize> {
+        let mut pairs = self.of.get(&fa)?.iter().copied();
+        pairs.find(|&i| self.wall(i, Side::B).is_some_and(|w| w.contains(&fb)))
+    }
+
+    /// The faces of `side`'s wall of the pair `i`.
+    fn wall(&self, i: usize, side: Side) -> Option<&BTreeSet<FaceId>> {
+        let [a, b] = self.walls.get(i)?;
+        Some(match side {
+            Side::A => a,
+            Side::B => b,
+        })
+    }
 }
 
 impl OwnCrossings {
@@ -74,7 +116,6 @@ impl OwnCrossings {
         stop: &Stop,
     ) -> Result<Self, BooleanError> {
         let mut out = Self::default();
-        let mut asked: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
         let mut widest: Option<f64> = None;
         for &(fa, fb) in pairs {
             stop.check()?;
@@ -84,7 +125,7 @@ impl OwnCrossings {
             let (Surface::Cylinder(ca), Surface::Cylinder(cb)) = (a.surface(), b.surface()) else {
                 continue;
             };
-            if asked.contains(&(fa, fb)) {
+            if out.asked.find(fa, fb).is_some() {
                 continue;
             }
             budget.charge(1)?;
@@ -102,35 +143,26 @@ impl OwnCrossings {
             let Some(met) = Walls::of(ops, [ca, cb], [a, b], widest, budget)? else {
                 continue;
             };
-            for f in &met.faces[0] {
-                asked.extend(met.faces[1].iter().map(|g| (f.id(), g.id())));
-            }
+            let i = out.asked.add(&met.faces);
             let Some(lines) = met.lines(ops, budget, stop)? else {
                 continue;
             };
-            let Some(seams) = met.seams(ops, &lines) else {
+            let Some(walls) = out.asked.walls.get(i) else {
                 continue;
             };
-            for f in &met.faces[0] {
-                for g in &met.faces[1] {
-                    out.crossed.insert((f.id(), g.id()), lines);
-                }
-            }
-            let [ea, eb] = [(ops.a, &met.faces[0]), (ops.b, &met.faces[1])]
-                .map(|(body, wall)| whole_ends(body, wall));
+            let Some(seams) = met.seams(ops, &lines, walls) else {
+                continue;
+            };
+            let [wa, wb] = walls;
+            let [ea, eb] = [whole_ends(ops.a, wa), whole_ends(ops.b, wb)];
             for f in ea {
                 out.ends.extend(eb.iter().map(|&g| (f, g)));
             }
+            out.crossed.insert(i, lines);
             for (side, e, ends) in seams {
-                let [fa, fb] = &met.faces;
-                let theirs = match side {
-                    Side::A => fb,
-                    Side::B => fa,
-                };
-                let ids = || theirs.iter().map(|f| f.id());
-                out.edges.entry((side, e)).or_default().extend(ids());
+                out.edges.entry((side, e)).or_default().push(i);
                 for v in ends {
-                    out.vertices.entry((side, v)).or_default().extend(ids());
+                    out.vertices.entry((side, v)).or_default().push(i);
                 }
             }
         }
@@ -140,11 +172,11 @@ impl OwnCrossings {
     /// The lines the walls of `f` of `side` and of `g` of the other side cross in, where they
     /// were decided to cross in two.
     pub(crate) fn lines(&self, side: Side, f: FaceId, g: FaceId) -> Option<&[Line; 2]> {
-        let key = match side {
+        let (fa, fb) = match side {
             Side::A => (f, g),
             Side::B => (g, f),
         };
-        self.crossed.get(&key)
+        self.crossed.get(&self.asked.find(fa, fb)?)
     }
 
     /// Where the circle `c` over `ivl`, a rim of the face `f` of `side`, meets the wall of `g`
@@ -183,7 +215,7 @@ impl OwnCrossings {
         e: EdgeId,
         faces: impl IntoIterator<Item = FaceId>,
     ) -> bool {
-        meets(self.edges.get(&(side, e)), faces)
+        self.meets(side, self.edges.get(&(side, e)), faces)
     }
 
     /// Whether the vertex `v` of `side`, an end of a seam, is apart from one of `faces`
@@ -194,7 +226,27 @@ impl OwnCrossings {
         v: VertexId,
         faces: impl IntoIterator<Item = FaceId>,
     ) -> bool {
-        meets(self.vertices.get(&(side, v)), faces)
+        self.meets(side, self.vertices.get(&(side, v)), faces)
+    }
+
+    /// Whether one of `faces` is of the wall across `side`'s in one of `pairs`.
+    fn meets(
+        &self,
+        side: Side,
+        pairs: Option<&Vec<usize>>,
+        faces: impl IntoIterator<Item = FaceId>,
+    ) -> bool {
+        let Some(pairs) = pairs else {
+            return false;
+        };
+        let across = || {
+            pairs
+                .iter()
+                .filter_map(|&i| self.asked.wall(i, side.other()))
+        };
+        faces
+            .into_iter()
+            .any(|f| across().any(|wall| wall.contains(&f)))
     }
 }
 
@@ -207,9 +259,9 @@ fn scan(ops: Operands<'_>) -> u64 {
 
 /// The flat faces of `body` that are the whole disk the wall `own` ends at: one loop, of nothing
 /// but the wall's rim (in one arc or several), run round its inside.
-fn whole_ends(body: &Brep, own: &[Face<'_>]) -> BTreeSet<FaceId> {
+fn whole_ends(body: &Brep, own: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
     let on_wall = |e: Edge<'_>| {
-        e.fins().any(|fin| own.iter().any(|f| f.id() == fin.face))
+        e.fins().any(|fin| own.contains(&fin.face))
             && matches!(
                 e.shape(),
                 EdgeShape::Curve {
@@ -218,18 +270,23 @@ fn whole_ends(body: &Brep, own: &[Face<'_>]) -> BTreeSet<FaceId> {
                 }
             )
     };
-    own.iter()
-        .flat_map(|f| f.uses())
+    // each face across a rim once, however many arcs the rim is in
+    let mut ends: BTreeSet<FaceId> = own
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .flat_map(Face::uses)
         .flat_map(|u| u.edge().fins())
-        .filter_map(|fin| body.face(fin.face))
-        .filter(|g| {
+        .map(|fin| fin.face)
+        .collect();
+    ends.retain(|&g| {
+        body.face(g).is_some_and(|g| {
             matches!(g.surface(), Surface::Plane(_))
                 && g.loops().len() == 1
                 && g.uses().all(|u| on_wall(u.edge()))
                 && g.record().is_bounded_region() == Some(true)
         })
-        .map(Face::id)
-        .collect()
+    });
+    ends
 }
 
 /// The parameter in `ivl` at which the circle `c`, about an axis parallel to the line `l`, runs
@@ -244,10 +301,6 @@ fn at_line(c: &Circle, ivl: Extent1d, l: &Line) -> Option<f64> {
     );
     let t = ivl.min() + (t - ivl.min()).rem_euclid(core::f64::consts::TAU);
     (t <= ivl.max()).then_some(t)
-}
-
-fn meets(walls: Option<&Vec<FaceId>>, faces: impl IntoIterator<Item = FaceId>) -> bool {
-    walls.is_some_and(|w| faces.into_iter().any(|f| w.contains(&f)))
 }
 
 /// The rounding of copies of the frames of `x` and `y` and of `at`.
@@ -374,12 +427,8 @@ fn worst<'a>(body: &Brep, faces: impl Iterator<Item = Face<'a>>) -> Option<Accur
 
 /// Whether `ed` is no corner of `body`: both its sides on the faces `own` of one wall, and
 /// every edge at its ends a boundary of that wall (its rims).
-fn smooth(body: &Brep, ed: Edge<'_>, own: &[Face<'_>]) -> bool {
-    let on_wall = |e: Edge<'_>| {
-        e.fins()
-            .filter(|fin| own.iter().any(|f| f.id() == fin.face))
-            .count()
-    };
+fn smooth(body: &Brep, ed: Edge<'_>, own: &BTreeSet<FaceId>) -> bool {
+    let on_wall = |e: Edge<'_>| e.fins().filter(|fin| own.contains(&fin.face)).count();
     ed.fins().count() == 2
         && on_wall(ed) == 2
         && ed.ends().into_iter().all(|v| {
@@ -459,16 +508,18 @@ impl<'a> Walls<'a> {
 
     /// The seams of either wall within reach of the other, each with its ends, every one
     /// farther than the reach (the straight distance the merge compares) from both `lines`;
-    /// `None` where one is within it.
+    /// `None` where one is within it. `ids` are the walls' faces.
     fn seams(
         &self,
         ops: Operands<'_>,
         lines: &[Line; 2],
+        ids: &[BTreeSet<FaceId>; 2],
     ) -> Option<Vec<(Side, EdgeId, [VertexId; 2])>> {
         let [fa, fb] = &self.faces;
         let [ca, cb] = self.cylinders;
+        let [ia, ib] = ids;
         let mut out = Vec::new();
-        for (side, own, across) in [(Side::A, fa, cb), (Side::B, fb, ca)] {
+        for (side, own, wall, across) in [(Side::A, fa, ia, cb), (Side::B, fb, ib, ca)] {
             let mut seen = BTreeSet::new();
             for ed in own.iter().flat_map(|f| f.uses()).map(scx_brep::Use::edge) {
                 let Some(gap) = seam_gap(ed, across) else {
@@ -487,7 +538,7 @@ impl<'a> Walls<'a> {
                 {
                     return None;
                 }
-                if smooth(ops.of(side), ed, own) {
+                if smooth(ops.of(side), ed, wall) {
                     out.push((side, ed.id(), ed.ends()));
                 }
             }

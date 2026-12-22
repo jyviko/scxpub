@@ -2605,10 +2605,17 @@ fn walls_cross(
         .filter(|o| o.side == other)
         .map(|o| o.face.id())
         .chain(own.iter().flat_map(|x| x.fins()).map(|fin| fin.face));
-    sheets.into_iter().any(|f| {
-        rim.fins()
-            .any(|fin| ix.crossings.lines(other, f, fin.face).is_some())
-    })
+    sheets
+        .into_iter()
+        .any(|f| bounds_a_crossing(ix, side, rim, f))
+}
+
+/// Whether the edge `ed` of `side` bounds a wall that crosses the wall `f` of the other side in
+/// two lines (PF6253, [`OwnCrossings`]): it meets `f` on those lines alone, and no stretch of it
+/// lies on `f`, though between them it may stand within the coincidence of `f` all along.
+fn bounds_a_crossing(ix: &Index, side: Side, ed: Edge<'_>, f: FaceId) -> bool {
+    ed.fins()
+        .any(|fin| ix.crossings.lines(side, fin.face, f).is_some())
 }
 
 /// The distance from `p` to the nearer end of the edge `ed` where that is within `reach`:
@@ -9227,6 +9234,9 @@ fn stretch(
     // face between its two crossings as no span, and the half's piece there is the band's
     // boundary on the ball.
     let face = other.face.id();
+    if bounds_a_crossing(ix, side, ed, face) {
+        return Ok(None);
+    }
     let first = spans.partition_point(|s| (s.side, s.edge, s.face) < (side, e, face));
     let mut answered = spans
         .get(first..)
@@ -9396,6 +9406,9 @@ fn crossing_runs(
                 let Some(ed) = ops.of(side).edge(e) else {
                     continue;
                 };
+                if bounds_a_crossing(ix, side, ed, face) {
+                    continue;
+                }
                 let EdgeShape::Curve { curve, interval } = ed.shape() else {
                     continue;
                 };
@@ -10172,7 +10185,9 @@ fn net_inside_between_crossings(
     else {
         return Ok(false);
     };
-    let [x, y] = dip.stretch();
+    let Some([x, y]) = dip.stretch() else {
+        return Ok(false);
+    };
     let slack = reach / l.direction().length();
     Ok(x - slack <= t.min() && t.max() <= y + slack)
 }
@@ -10246,6 +10261,10 @@ pub(crate) enum LineDip {
         crossing: scx_surface::NetCrossing,
         end: f64,
     },
+    /// One crossing on the net; the other root, inside the interval too, is where the line
+    /// meets the net's end pieces continued past its side (PF5027). The line leaves the net
+    /// at that side without crossing it, so nothing closes the dip there.
+    One(scx_surface::NetCrossing),
 }
 
 impl LineDip {
@@ -10253,16 +10272,18 @@ impl LineDip {
     pub(crate) fn crossings(self) -> Vec<scx_surface::NetCrossing> {
         match self {
             Self::Two(xs) => xs.to_vec(),
-            Self::Past { crossing, .. } => vec![crossing],
+            Self::Past { crossing, .. } | Self::One(crossing) => vec![crossing],
         }
     }
 
     /// The stretch of the line in the dip, inside the interval: between the two crossings,
-    /// or between the crossing and the end the dip runs past.
-    fn stretch(self) -> [f64; 2] {
+    /// or between the crossing and the end the dip runs past. `None` for a dip open at the
+    /// net's side.
+    fn stretch(self) -> Option<[f64; 2]> {
         match self {
-            Self::Two([x, y]) => [x.t, y.t],
-            Self::Past { crossing, end } => [crossing.t.min(end), crossing.t.max(end)],
+            Self::Two([x, y]) => Some([x.t, y.t]),
+            Self::Past { crossing, end } => Some([crossing.t.min(end), crossing.t.max(end)]),
+            Self::One(_) => None,
         }
     }
 }
@@ -10275,19 +10296,30 @@ impl LineDip {
 /// as [`proved_crossings`] reads a sphere). A weld tack's ellipsoid tip 1e-9..1e-5 past a
 /// plate's end edge crosses that edge at two points 1.8e-4..5.6e-3 apart.
 ///
-/// Where one root's start lies past `interval` (the solve there proves nothing inside it)
-/// and the other is proved inside, the dip runs past the edge's end: [`LineDip::Past`], the
+/// Where one root is proved past an end of `interval` and the other inside it, the dip runs
+/// past the edge's end (if the net does, else [`LineDip::One`]): [`LineDip::Past`], the
 /// one crossing farther than `reach` from that end (a stem's corner edge ending 1e-9 inside
 /// a weld tack's tip, which it leaves 8.9e-5 up the edge).
+///
+/// The solve continues the net's end pieces past its sides, so a root there is a crossing of
+/// the net only where the net passes within `reach` of it (a side that closes on the other, or
+/// a hair past one). Where one root is and one is not, the line crosses the net once:
+/// [`LineDip::One`]. A tongue's edge 5e-10 inside a spline wall's plane neighbour crosses the
+/// spline 7e-5 from its flat end, and the spline continued as far on the other side of that
+/// end, where the wall is the plane: read as two crossings, the edge was inside the wall
+/// between them and never cut it (PF5027).
 ///
 /// The solve's starts come from the net's second-order shape at the foot of `l(t0)`: the
 /// line's height off the tangent plane against the normal curvature along it, the two
 /// roots of that quadratic, each start's `uv` the foot's moved by the line's tangential
-/// step. The starts only seed the solve; each answer is the proved root. `None` where `s`
+/// step. The starts only seed the solve; each answer is a proved root
+/// ([`scx_surface::net_root`]), however near the net its start is. `None` where `s`
 /// is no NURBS surface, the quadratic has no two real roots, either solve does not prove
-/// its root, or the two are one place.
+/// its root, the two are one place, or whether a root is on the net is not decided at the
+/// reach ([`crossing_on_net`]): the touch then stands as it was read.
 // perf: one certified foot, one jet and normal curvature, and two Newton + Krawczyk solves
-// per tangent hit of a line on a NURBS face.
+// per tangent hit of a line on a NURBS face; one more foot per root past the net's sides,
+// and one at the line's end for a dip past both.
 pub(crate) fn net_line_crossings(
     l: &scx_curve::Line,
     interval: Extent1d,
@@ -10335,32 +10367,123 @@ pub(crate) fn net_line_crossings(
     let curve = Curve::Line(*l);
     let solve = |tau: f64| {
         let uv = Point2::new(uv0.x + w1 * tau, uv0.y + w2 * tau);
-        scx_surface::net_crossing(&curve, interval, net, t0 + tau, uv)
+        scx_surface::net_root(&curve, net, t0 + tau, uv)
     };
     let taus = [(dn - root) / (2.0 * a), (dn + root) / (2.0 * a)];
-    let past = |tau: f64| {
-        let t = t0 + tau;
-        if t < interval.min() {
-            Some(interval.min())
-        } else if t > interval.max() {
-            Some(interval.max())
-        } else {
-            None
-        }
+    let [Some(x), Some(y)] = taus.map(solve) else {
+        return Ok(None);
     };
-    let xs = taus.map(|tau| (solve(tau), past(tau)));
-    match xs {
-        [(Some(x), _), (Some(y), _)] => {
-            let (x, y) = if x.t <= y.t { (x, y) } else { (y, x) };
-            let apart = x.point.distance(y.point) - x.bound - y.bound;
-            Ok((x.t < y.t && apart > reach).then_some(LineDip::Two([x, y])))
+    let [x, y] = if x.crossing.t <= y.crossing.t {
+        [x, y]
+    } else {
+        [y, x]
+    };
+    let mut on_net = |x: &scx_surface::NetRoot| crossing_on_net(x, s, reach, budget, stop);
+    let (crossing, inside, beyond) = match [x, y].map(|r| r.over(&curve, interval)) {
+        [Some(a), Some(b)] => {
+            let apart = a.point.distance(b.point) - a.bound - b.bound;
+            if !(a.t < b.t && apart > reach) {
+                return Ok(None);
+            }
+            return Ok(match [on_net(&x)?, on_net(&y)?] {
+                [Some(true), Some(true)] => Some(LineDip::Two([a, b])),
+                [Some(true), Some(false)] => Some(LineDip::One(a)),
+                [Some(false), Some(true)] => Some(LineDip::One(b)),
+                [Some(false), Some(false)] | [None, _] | [_, None] => None,
+            });
         }
-        [(Some(x), None), (None, Some(end))] | [(None, Some(end)), (Some(x), None)] => {
-            let apart = x.point.distance(l.point(end)) - x.bound;
-            Ok((apart > reach).then_some(LineDip::Past { crossing: x, end }))
-        }
-        _ => Ok(None),
+        [Some(a), None] => (a, x, y),
+        [None, Some(b)] => (b, y, x),
+        [None, None] => return Ok(None),
+    };
+    // the end its root is proved past
+    let end = if beyond.t_box.max() < interval.min() {
+        interval.min()
+    } else {
+        interval.max()
+    };
+    let at = l.point(end);
+    let apart = crossing.point.distance(at) - crossing.bound;
+    if !(apart > reach && on_net(&inside)? == Some(true)) {
+        return Ok(None);
     }
+    // The dip runs to the end where the net does: past it, to its other root, or as far as
+    // the end itself.
+    let there = match on_net(&beyond)? {
+        Some(true) => Some(true),
+        Some(false) | None => net_within(at, 0.0, s, reach, budget, stop)?,
+    };
+    Ok(there.map(|there| {
+        if there {
+            LineDip::Past { crossing, end }
+        } else {
+            LineDip::One(crossing)
+        }
+    }))
+}
+
+/// Whether the net `s`, which ends at its sides, passes within `reach` of the crossing `x`
+/// ([`scx_surface::net_root`] solves on its end pieces continued past them). The proved
+/// box inside the net's domain is on it. Any other is decided by the crossing's distance to
+/// the net, enclosed: from above by the net's own point at the certified foot, from below by
+/// the foot less the gap its search certified, each widened by how far the crossing may lie
+/// from its point. `None` where the two stand either side of `reach`, or `s` is no NURBS
+/// surface.
+fn crossing_on_net(
+    x: &scx_surface::NetRoot,
+    s: &Surface,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, scx_surface::SurfaceError> {
+    let Surface::Nurbs(net) = s else {
+        return Ok(None);
+    };
+    let (have, root, x) = (net.domain(), x.uv_box, x.crossing);
+    if have.x_min() <= root.x_min()
+        && root.x_max() <= have.x_max()
+        && have.y_min() <= root.y_min()
+        && root.y_max() <= have.y_max()
+    {
+        return Ok(Some(true));
+    }
+    net_within(x.point, x.bound, s, reach, budget, stop)
+}
+
+/// Whether the net `s`, which ends at its sides, passes within `reach` of a place known to be
+/// within `off` of `p`, by the enclosed distance [`crossing_on_net`] describes; `None` where
+/// that is not decided, or `s` is no NURBS surface.
+fn net_within(
+    p: Point3,
+    off: f64,
+    s: &Surface,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, scx_surface::SurfaceError> {
+    let Surface::Nurbs(net) = s else {
+        return Ok(None);
+    };
+    let Some((foot, gap)) = s.invert_gapped(p, None, None, budget, stop)? else {
+        return Ok(None);
+    };
+    let foot = foot.into_foot();
+    let at = [foot.at.x, foot.at.y].map(Ivl::from);
+    // the net's point less `p`, in intervals
+    let Ok(jet) = net.partials_over::<1>(at, 0, scx_nurbs_surface::About::Point([p.x, p.y, p.z]))
+    else {
+        return Ok(None);
+    };
+    let [dx, dy, dz] = jet.point();
+    let upper = (Vec3::new(dx, dy, dz).norm() + Ivl::from(off)).hi;
+    let lower = (Ivl::from(foot.distance) - Ivl::from(gap) - Ivl::from(off)).lo;
+    Ok(if upper <= reach {
+        Some(true)
+    } else if lower > reach {
+        Some(false)
+    } else {
+        None
+    })
 }
 
 /// The crossings of the line edge `e` over `interval` with the cylinder `k` where the edge's

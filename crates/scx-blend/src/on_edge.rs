@@ -1376,7 +1376,7 @@ pub(crate) fn roll(
             spine: t.spine.clone(),
             size: Size::Constant(Length::from_mm(t.r)),
             section: Section::Circle,
-            round,
+            round: Some(round),
         });
         let start = made.len();
         made.extend(

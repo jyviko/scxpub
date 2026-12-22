@@ -4990,7 +4990,8 @@ type PbQ = Option<(bool, [scx_num::extent1d::ExtentPointType; 3], f64)>;
 
 /// The distance from `p` to the box `r` by projected coordinate descent on its basis
 /// coordinates (an upper bound: every iterate is a point of the box), and the largest
-/// distance outside one face plane (a lower bound: the box is on the inner side of each).
+/// distance outside one plane with the box on its inner side (a lower bound): each face's, and
+/// the box's supporting plane square to the way from the last iterate to `p`.
 fn pb_distance_bounds(r: &BoxR, p: V) -> Option<(f64, f64)> {
     let b = r.b.map(|v| {
         let l = len3(v);
@@ -5032,59 +5033,151 @@ fn pb_distance_bounds(r: &BoxR, p: V) -> Option<(f64, f64)> {
             break;
         }
     }
-    Some((lower, len3(sub3(p, at(&a)))))
+    let way = sub3(p, at(&a));
+    let upper = len3(way);
+    if upper > 0.0 {
+        let n = scale3(way, 1.0 / upper);
+        let reach: f64 = (0..3)
+            .map(|k| {
+                let bn = dot3(b[k], n);
+                (lo[k] * bn).max(hi[k] * bn)
+            })
+            .sum();
+        lower = lower.max(dot3(p, n) - reach);
+    }
+    Some((lower, upper))
 }
 
-/// `PseudoBox::distance_to_point` is the exact distance (TV3b); the pin's plane
-/// intersections assume square faces and on a skew box can answer more or less than the
-/// distance. The check: containment and classification agree with the pin, and scx's
-/// distance lies between the face-plane lower bound and the descent's upper bound, and
-/// agrees with the descent.
+/// Where [`pb_point_queries`]'s inputs land: the pin's distance true to the check's slack, the
+/// pin's overflow on a skew box (the true distance in f64's range, and past it) and on a square
+/// one, and the pin's three answers to a point not finite. scx's distance is true in all but the
+/// last three.
+pub const PB_NEAR: &str = "the pin's distance is within the check's absolute slack";
+pub const PB_SKEW_OVERFLOW: &str = "a far point's distance is f64::MAX in the pin, on a skew box";
+pub const PB_SKEW_PAST_RANGE: &str = "a distance past f64's range, so scx's infinity is right, is f64::MAX in the pin, on a skew box";
+pub const PB_SQUARE_OVERFLOW: &str =
+    "a far point's distance is infinite in the pin, on a square box";
+pub const PB_NOT_FINITE_0: &str = "a point not finite: scx NaN, the pin 0";
+pub const PB_NOT_FINITE_MAX: &str = "a point not finite: scx NaN, the pin f64::MAX";
+pub const PB_NOT_FINITE_INF: &str = "a point not finite: scx NaN, the pin infinity";
+
+/// `PseudoBox::distance_to_point` is the exact distance (TV3b). So is the pin's since
+/// 4ea5c83307 (#33910), to rounding, but for a point so far off that the square of its distance
+/// overflows: there it answers `f64::MAX` on a skew box, and infinity from an edge or corner of
+/// a square one. The check: containment and
+/// classification agree with the pin; scx's distance is the true one, as [`pb_distance_bounds`]
+/// brackets it with neither kernel's code; and the pin's is too, or is the overflow of its kind of
+/// box. `t_pbox::pb_point_queries_differ_in_these_counts` holds how many inputs land where.
 /// `bug:distance-to-skew-box-assumes-square`.
 pub fn pb_point_queries() -> crate::harness::RecBetter<(BoxR, V, f64), PbQ> {
     crate::harness::RecBetter {
-        reason: "the pin's distance to a skew box intersects face planes as if square",
-        check: |(r, p, _), x, pin| {
-            use crate::harness::{Item, Verdict, want};
-            // The pin's answer is its fingerprint: the same shape as scx's, the distance last.
-            let Some(x) = x else {
-                return if *pin == want(None::<(bool, [scx_num::extent1d::ExtentPointType; 3], f64)>)
-                {
-                    Err("neither takes this box, so nothing differs".into())
-                } else {
-                    Err("both or neither take this box".into())
-                };
-            };
-            let ox = want(Some((x.0, x.1, 0.0_f64)));
-            let n = ox.bits.len();
-            if pin.text != ox.text
-                || pin.bits.len() != n
-                || n == 0
-                || ox.bits[..n - 1] != pin.bits[..n - 1]
-                || !matches!(pin.bits[n - 1], Item::F(_))
-            {
-                return Err(
-                    "containment or classification differs, or only one takes the box".into(),
-                );
-            }
-            if !finite(p) {
-                return if x.2.is_nan() {
-                    Ok(Verdict::Labelled(
-                        "a point not finite has no distance (NaN)",
-                    ))
-                } else {
-                    Err(format!("distance {} of a point not finite", x.2))
-                };
-            }
-            let (lower, upper) = pb_distance_bounds(r, *p).ok_or("the basis spans a box")?;
-            let d = x.2;
-            let slack = 1e-9 * (1.0 + upper + biggest(p));
-            if d < lower - slack || d > upper + slack || upper - d > 1e-7 * (1.0 + upper) {
-                return Err(format!("distance {d}, bounds [{lower}, {upper}]"));
-            }
-            Ok(Verdict::Defect)
-        },
+        reason: "the pin's distance from a box to a far point overflows",
+        check: |(r, p, _), x, pin| pb_point_verdict(r, *p, x.as_ref(), pin),
     }
+}
+
+/// [`pb_point_queries`]'s verdict on one input.
+pub fn pb_point_verdict(
+    r: &BoxR,
+    p: V,
+    x: Option<&(bool, [scx_num::extent1d::ExtentPointType; 3], f64)>,
+    pin: &crate::harness::Out,
+) -> Result<crate::harness::Verdict, String> {
+    use crate::harness::{Item, Verdict, want};
+    let Some(x) = x else {
+        return if *pin == want(None::<(bool, [scx_num::extent1d::ExtentPointType; 3], f64)>) {
+            Err("neither takes this box, so nothing differs".into())
+        } else {
+            Err("both or neither take this box".into())
+        };
+    };
+    let ox = want(Some((x.0, x.1, 0.0_f64)));
+    let n = ox.bits.len();
+    if pin.text != ox.text || pin.bits.len() != n || n == 0 || ox.bits[..n - 1] != pin.bits[..n - 1]
+    {
+        return Err("containment or classification differs, or only one takes the box".into());
+    }
+    // The pin's answer is its fingerprint: the same shape as scx's, the distance last.
+    let pin_d = match pin.bits.last() {
+        Some(Item::F(b)) => f64::from_bits(*b),
+        _ => return Err("the pin's answer holds no distance".into()),
+    };
+    if !finite(&p) {
+        // scx's NaN is by intent (`distance_to_point`'s doc); the pin gives a number
+        if !x.2.is_nan() {
+            return Err(format!("distance {} of a point not finite", x.2));
+        }
+        return if pin_d == 0.0 {
+            Ok(Verdict::Labelled(PB_NOT_FINITE_0))
+        } else if pin_d == f64::MAX {
+            Ok(Verdict::Labelled(PB_NOT_FINITE_MAX))
+        } else if pin_d == f64::INFINITY {
+            Ok(Verdict::Labelled(PB_NOT_FINITE_INF))
+        } else {
+            Err(format!("a point not finite: scx NaN, the pin {pin_d}"))
+        };
+    }
+    // The truth is neither kernel's: `pb_distance_bounds`, this test's own bracket. For a
+    // far point it is taken on the box and point scaled by 2^-600 (exact), so that no
+    // square or sum in it overflows; `s` is the scale of every length below.
+    let far = r.i.iter().flatten().chain(&p).any(|c| c.abs() > 1e150);
+    let s = if far {
+        f64::from_bits(0x1A70_0000_0000_0000)
+    } else {
+        1.0
+    };
+    let scaled = BoxR {
+        b: r.b,
+        i: r.i.map(|i| i.map(|c| c * s)),
+    };
+    let q = p.map(|c| c * s);
+    let (lower, upper) = pb_distance_bounds(&scaled, q).ok_or("the basis spans a box")?;
+    let slack = 1e-9 * (s + upper + biggest(&q));
+    let near = 1e-7 * (s + upper);
+    // The distance is proved past f64's range: the lower bound is, by more than its rounding. (An
+    // upper bound there shows nothing.)
+    let past_range = lower > f64::MAX * s * (1.0 + 1e-9);
+    let is_true = |d: f64| {
+        if d == f64::INFINITY {
+            return past_range;
+        }
+        let d = d * s;
+        d >= lower - slack && d <= upper + slack && (upper - d).abs() <= near
+    };
+    let d = x.2;
+    if !is_true(d) {
+        return Err(format!(
+            "distance {d}, bounds [{lower:e}, {upper:e}] / {s:e}"
+        ));
+    }
+    if is_true(pin_d) {
+        return Ok(Verdict::Labelled(PB_NEAR));
+    }
+    // The overflowed square is infinite: so is the distance to an edge or corner of a square
+    // box, while a skew one's search over its faces starts at f64::MAX, which no infinity
+    // betters. scx's distance is in the bracket by here; only the pin's is excused.
+    let [u, v, w] = r.b.map(direction);
+    let square = [dot3(u, v), dot3(v, w), dot3(w, u)]
+        .iter()
+        .all(|c| c.abs() < 1e-12);
+    let least = lower / s;
+    if far && least * least == f64::INFINITY {
+        if square && pin_d == f64::INFINITY {
+            return Ok(Verdict::Labelled(PB_SQUARE_OVERFLOW));
+        }
+        if !square && pin_d == f64::MAX {
+            return Ok(Verdict::Labelled(if past_range {
+                PB_SKEW_PAST_RANGE
+            } else {
+                PB_SKEW_OVERFLOW
+            }));
+        }
+    }
+    Err(format!(
+        "the pin's distance {pin_d:e}, scx's {d:e}, the true one from {least:e} to {:e}, square \
+         box {square}: not that box's overflow",
+        upper / s
+    ))
 }
 
 /// The least base area of any box about `z` holding `pts`: the least-area rectangle has a

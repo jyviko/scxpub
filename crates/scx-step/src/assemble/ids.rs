@@ -38,7 +38,8 @@ impl<'a> IntoIterator for &'a Edges {
 
 impl Edges {
     pub(super) fn push(&mut self, e: EdgeIn) {
-        self.slot.entry(e.id).or_insert(self.list.len());
+        let had = self.slot.insert(e.id, self.list.len());
+        debug_assert!(had.is_none(), "edge {} pushed twice", e.id);
         self.list.push(e);
     }
 
@@ -61,7 +62,8 @@ impl Edges {
     pub(super) fn set(&mut self, k: usize, e: EdgeIn) {
         if let Some(slot) = self.list.get_mut(k) {
             self.slot.remove(&slot.id);
-            self.slot.insert(e.id, k);
+            let had = self.slot.insert(e.id, k);
+            debug_assert!(had.is_none(), "edge {} is in another place", e.id);
             *slot = e;
         }
     }
@@ -83,7 +85,7 @@ impl Edges {
         self.list.retain(keep);
         self.slot.clear();
         for (k, e) in self.list.iter().enumerate() {
-            self.slot.entry(e.id).or_insert(k);
+            self.slot.insert(e.id, k);
         }
     }
 
@@ -94,7 +96,7 @@ impl Edges {
 }
 
 /// The vertices read (the key they were read under, the vertex and its point), in the order
-/// they were made, and each one's point by id.
+/// they were made, and each one's point by id. Ids are unique, as [`Edges`]'s are.
 #[derive(Default)]
 pub(super) struct Vertices {
     list: Vec<(u64, VertexId, Point3)>,
@@ -111,7 +113,8 @@ impl core::ops::Deref for Vertices {
 
 impl Vertices {
     pub(super) fn push(&mut self, v: (u64, VertexId, Point3)) {
-        self.point.entry(v.1).or_insert(v.2);
+        let had = self.point.insert(v.1, v.2);
+        debug_assert!(had.is_none(), "vertex {} pushed twice", v.1);
         self.list.push(v);
     }
 
@@ -125,7 +128,7 @@ impl Vertices {
         self.list.retain(keep);
         self.point.clear();
         for &(_, v, p) in &self.list {
-            self.point.entry(v).or_insert(p);
+            self.point.insert(v, p);
         }
     }
 

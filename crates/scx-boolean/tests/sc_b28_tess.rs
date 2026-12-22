@@ -21,13 +21,14 @@ use std::sync::Arc;
 use scx_boolean::BooleanOp;
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_tess::{
     CurvedFaces, FaceModes, MESH_MIN_ANGLE, Mesh, MeshTolerance, PlanStats, PlanarFaces, TessSpec,
-    face_id, plan, spec_for,
+    display_plan, face_id, plan, spec_for,
 };
 use scx_testkit::bodies::made::{Segment, sphere};
 
@@ -52,6 +53,15 @@ fn mesh_with(body: &Brep, spec: &TessSpec) -> (Mesh, PlanStats) {
     let (m, stats) = plan(body, spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
     (m, stats)
+}
+
+/// The mesh SolidCraft exports with "Certify geometry" off, its default: [`display_plan`]
+/// under `Proofs::Sample`, with nothing left out.
+fn sampled(body: &Brep, spec: &TessSpec) -> Mesh {
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let (p, _) = display_plan(body, spec, Proofs::Sample, budget, stop).unwrap();
+    assert!(p.unmeshed.is_empty(), "{:?}", p.unmeshed);
+    p.mesh().clone()
 }
 
 /// SolidCraft's `Body::mesh(&MeshTolerance::chord(chord))`.
@@ -696,22 +706,7 @@ fn curved_faces_to_the_chord_alone_take_far_fewer_triangles_within_the_chord() {
     let walls = |m: &Mesh| triangles_on(&sheet, m, false);
     let (few, many) = (walls(&to_chord).len(), walls(&shaped).len());
     assert!(2 * few <= many, "{few} to the chord against {many} shaped");
-    for t in walls(&to_chord) {
-        let c = corners(&to_chord, &t).map(|q| [q.x, q.y]);
-        let r = fmath::hypot(c[0][0], c[0][1]);
-        // The facet's point nearest the axis is on one of its sides seen along the axis.
-        for (a, b) in [(c[0], c[1]), (c[1], c[2]), (c[2], c[0])] {
-            let d = [b[0] - a[0], b[1] - a[1]];
-            let len2 = d[0] * d[0] + d[1] * d[1];
-            let s = if len2 > 0.0 {
-                (-(a[0] * d[0] + a[1] * d[1]) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let near = fmath::hypot(a[0] + s * d[0], a[1] + s * d[1]);
-            assert!(r - near <= chord * 1.0001, "{} off the wall", r - near);
-        }
-    }
+    assert!(wall_sag(&sheet, &to_chord) <= chord * 1.0001);
 }
 
 /// Both kinds of face unshaped, on a body with no pole, is the mesh with no smallest angle
@@ -805,14 +800,10 @@ fn a_sphere_s_pole_rings_to_the_chord_alone_take_fewer_segments() {
     let chord = 0.05;
     let spec = export(chord);
     let (shaped, _) = mesh_with(&b, &spec);
-    let (to_chord, _) = mesh_with(
-        &b,
-        &spec.with_faces(FaceModes {
-            planar: PlanarFaces::Shaped,
-            curved: CurvedFaces::Chord,
-        }),
-    );
-    assert_eq!(open_sides(&to_chord, 1e-7), 0);
+    let modes = spec.clone().with_faces(FaceModes {
+        planar: PlanarFaces::Shaped,
+        curved: CurvedFaces::Chord,
+    });
     let at_poles = |m: &Mesh| {
         m.triangles
             .iter()
@@ -823,11 +814,81 @@ fn a_sphere_s_pole_rings_to_the_chord_alone_take_fewer_segments() {
             })
             .count()
     };
-    let (few, many) = (at_poles(&to_chord), at_poles(&shaped));
-    assert!(few > 0 && few < many, "{few} to the chord, {many} shaped");
-    assert!(to_chord.triangles.len() <= shaped.triangles.len());
-    for t in &to_chord.triangles {
-        let off = 10.0 - from_origin(corners(&to_chord, t));
-        assert!(off <= chord * 1.0001, "a facet {off} off the sphere");
+    for (shaped, to_chord) in [
+        (shaped, mesh_with(&b, &modes).0),
+        (sampled(&b, &spec), sampled(&b, &modes)),
+    ] {
+        assert_eq!(open_sides(&to_chord, 1e-7), 0);
+        let (few, many) = (at_poles(&to_chord), at_poles(&shaped));
+        assert!(few > 0 && few < many, "{few} to the chord, {many} shaped");
+        assert!(to_chord.triangles.len() <= shaped.triangles.len());
+        for t in &to_chord.triangles {
+            let off = 10.0 - from_origin(corners(&to_chord, t));
+            assert!(off <= chord * 1.0001, "a facet {off} off the sphere");
+        }
+    }
+}
+
+/// The deepest any facet of `b`'s walls about the z axis stands inside its corners' circle: a
+/// facet's point nearest the axis is on one of its sides, seen along the axis.
+fn wall_sag(b: &Brep, m: &Mesh) -> f64 {
+    let mut worst: f64 = 0.0;
+    for t in triangles_on(b, m, false) {
+        let c = corners(m, &t).map(|q| [q.x, q.y]);
+        let r = fmath::hypot(c[0][0], c[0][1]);
+        for (a, b) in [(c[0], c[1]), (c[1], c[2]), (c[2], c[0])] {
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let len2 = d[0] * d[0] + d[1] * d[1];
+            let s = if len2 > 0.0 {
+                (-(a[0] * d[0] + a[1] * d[1]) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            worst = worst.max(r - fmath::hypot(a[0] + s * d[0], a[1] + s * d[1]));
+        }
+    }
+    worst
+}
+
+/// SolidCraft's `run_flat_and_curved_faces_control_mesh_export_and_reject_invalid_values`
+/// (#25950's strip, 3 x 120 on a radius of 5.88 m through 45 degrees), proved and sampled:
+/// its thin flat rings are shaped by cutting the edges they share with the walls very finely.
+/// Walls to the chord alone take those cuts at their own edges, not across the whole wall. In
+/// each mode the mesh is closed, its walls are within the chord, and it has no more triangles
+/// than the pin's (784a872481, the same strip and chord): 20356 shaped, 8380 to the chord, 260
+/// with compact flat faces, either way.
+#[test]
+fn a_thin_strips_walls_to_the_chord_do_not_carry_their_edges_cuts_across() {
+    let up = [0.0, 0.0, 1.0];
+    let tube = run(
+        &rod([0.0; 3], up, 5883.0, 120.0),
+        &rod([0.0, 0.0, -1.0], up, 5880.0, 122.0),
+        BooleanOp::Subtract,
+    );
+    let strip = run(
+        &tube,
+        &cuboid([0.0; 3], [5884.0, 4158.0, 120.0]),
+        BooleanOp::Intersect,
+    );
+    clean(&strip, 1, "strip");
+    let chord = 0.9;
+    for what in ["proved", "sampled"] {
+        for (planar, curved, pin) in [
+            (PlanarFaces::Shaped, CurvedFaces::Shaped, 20356),
+            (PlanarFaces::Shaped, CurvedFaces::Chord, 8380),
+            (PlanarFaces::Compact, CurvedFaces::Shaped, 260),
+            (PlanarFaces::Compact, CurvedFaces::Chord, 260),
+        ] {
+            let spec = export(chord).with_faces(FaceModes { planar, curved });
+            let m = match what {
+                "proved" => mesh_with(&strip, &spec).0,
+                _ => sampled(&strip, &spec),
+            };
+            let at = format!("{what} {planar:?} {curved:?}");
+            assert_eq!(open_sides(&m, 1e-7), 0, "{at}");
+            let (n, sag) = (m.triangles.len(), wall_sag(&strip, &m));
+            assert!(n <= pin, "{at}: {n} triangles, the pin {pin}");
+            assert!(sag <= chord * 1.0001, "{at}: {sag} off a wall");
+        }
     }
 }

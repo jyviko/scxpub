@@ -81,9 +81,11 @@ mod text;
 mod wire;
 
 pub use binary::{Reader, Writer};
-pub use body::{BODY, Limits, decode, encode, read_text, write_text};
+pub use body::{
+    BODY, Limits, decode, decode_written_by, encode, read_text, read_text_written_by, write_text,
+};
 pub use error::{ReadCause, ReadError, WriteCause, WriteError};
 pub use geom::Record;
 pub use tag::Tag;
 pub use text::{TextReader, TextWriter};
-pub use wire::{FORMAT_VERSION, HISTORY, Magic, Sink, Source};
+pub use wire::{FORMAT_VERSION, HISTORY, Magic, Sink, Source, WrittenBy};

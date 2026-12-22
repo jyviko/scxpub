@@ -302,7 +302,7 @@ pub fn loft_centerline_sheet(
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = skin_along(sections, centerline, cx, &mut budget).and_then(|s| {
-        let (body, walls, cuts) = s.plan.sheet(*cx.doc, &s.surface)?;
+        let (body, walls, cuts) = s.plan.sheet(cx, &s.surface)?;
         if let Some(owed) = cuts.owed {
             cx.scratch.owe(owed, None);
         }
@@ -331,7 +331,7 @@ fn loft_centerline_within(
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
     let s = skin_along(sections, centerline, cx, budget)?;
-    let (body, faces) = s.plan.body(*cx.doc, &s.surface, Flat::Skin)?;
+    let (body, faces) = s.plan.body(cx, &s.surface, Flat::Skin)?;
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }

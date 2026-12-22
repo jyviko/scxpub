@@ -40,7 +40,7 @@ use core::f64::consts::TAU;
 use scx_boolean::{BooleanError, BooleanOp};
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::seam::{Gap, SeamRoom, seam_frame, turn_seam};
+use scx_brep::seam::{Gap, SeamRoom, or_left, seam_frame, turn_seam};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Origin};
 use scx_curve::Curve;
 use scx_num::fmath;
@@ -442,11 +442,14 @@ fn seam_to_flat_side(
             gap: Gap::WHOLE,
         };
         // A refused turn leaves the draft as it was: the wall keeps its seam.
-        let _kept_where_refused = turn_seam(
-            draft.get_or_insert_with(|| whole.body.edit()),
-            g,
-            &room,
-            cx.doc,
+        let _kept_where_refused = or_left(
+            turn_seam(
+                draft.get_or_insert_with(|| whole.body.edit()),
+                g,
+                &room,
+                cx.doc,
+            ),
+            cx.trace,
         );
     }
     let Some(draft) = draft else {

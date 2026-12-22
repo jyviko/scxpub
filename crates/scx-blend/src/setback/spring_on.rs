@@ -16,7 +16,12 @@
 //! - cylinder: `W = 1 + t^2`, `(X, Y) = R (1 - t^2, 2 t)`, the axial `h W` of degree 6
 //!   replaced by the quartic with its end values and derivatives (its middle coefficient its
 //!   neighbours' mean): the curve stays on the cylinder (`X^2 + Y^2 = R^2 W^2` whatever the
-//!   axial coordinate) and keeps its end tangents, degree 4;
+//!   axial coordinate) and keeps its end tangents, degree 4. The quartic is not linear in the
+//!   heights' origin (`W`'s own middle coefficient is not its neighbours' mean), so `h` is
+//!   measured from the middle `m` of P's and Q's: the height is `m + Q((h - m) W) / W`, the same
+//!   curve wherever the cylinder's origin lies along its axis, whichever way the axis points and
+//!   from either end. The pin measures from the cylinder's origin, and its spring moves with it
+//!   (docs/12 `cylinder-spring-follows-its-origin`, row `PF6565`);
 //! - cone: `W = 1 + t^2`, `(X, Y) = rho(h) (1 - t^2, 2 t)`, the axial `h W`, all of degree 6;
 //! - sphere: `W = 1 + a^2 + b^2`, `R (2 a, 2 b, 1 - a^2 - b^2)` about the centre, degree 4.
 //!
@@ -128,14 +133,25 @@ fn unit(v: Vec3) -> Option<Vec3> {
 impl FacePlane {
     /// The pin's `FacePlane::new`: `e3` the axis (a sphere's middle of P's and Q's
     /// directions), `e1` radial halfway between P and Q (a sphere's along Q's direction
-    /// less P's), `e2 = e3 x e1`.
+    /// less P's), `e2 = e3 x e1`. A cylinder's origin is the point of its axis at the middle of
+    /// P's and Q's heights, where the pin keeps the face's own (module docs, row `PF6565`); a
+    /// cone's is where its radius is given.
     pub(crate) fn new(face: CurvedFace, p: Point3, q: Point3) -> Result<Self, SpringWhy> {
         let (o, mut e3, mut e1) = match face {
-            CurvedFace::Round { origin, axis, .. } => {
-                let o = Vec3::new(origin.x, origin.y, origin.z);
+            CurvedFace::Round {
+                origin,
+                axis,
+                slope,
+                ..
+            } => {
                 let e3 = unit(axis).ok_or(SpringWhy::Frame)?;
                 let mut rp = p - origin;
                 let mut rq = q - origin;
+                let mut o = Vec3::new(origin.x, origin.y, origin.z);
+                if slope == 0.0 {
+                    let up = e3 * (0.5 * (rp.dot(e3) + rq.dot(e3)));
+                    (o, rp, rq) = (o + up, rp - up, rq - up);
+                }
                 rp = rp - e3 * rp.dot(e3);
                 rq = rq - e3 * rq.dot(e3);
                 let e1 = unit(rp).ok_or(SpringWhy::Frame)? + unit(rq).ok_or(SpringWhy::Frame)?;

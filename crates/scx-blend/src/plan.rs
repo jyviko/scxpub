@@ -356,6 +356,25 @@ pub enum Overflow {
         /// Where they cross.
         at: Point3,
     },
+    /// The chain's round along an arc of a circle leaves nothing of `edge`, the straight edge
+    /// between that arc and the next one of the same circle, which is not asked (row
+    /// `PF6404`): no end is left to cut the round at. Not in a [`Plan`]: read from the
+    /// circle's rail and the wall `edge` lies on when the plan is inserted.
+    UsesUp {
+        /// The chain's index in [`Plan::chains`].
+        chain: usize,
+        /// The straight edge.
+        edge: EdgeId,
+    },
+    /// The chain's round along a circle runs into a round along another circle at `vertex`,
+    /// where the two circles touch and no edge lies between them (row `PF6404`). Not in a
+    /// [`Plan`]: read from the arcs at the vertex when the plan is inserted.
+    Touches {
+        /// The chain's index in [`Plan::chains`].
+        chain: usize,
+        /// Where the circles touch.
+        vertex: VertexId,
+    },
 }
 
 impl fmt::Display for Overflow {
@@ -375,6 +394,12 @@ impl fmt::Display for Overflow {
             }
             Self::Crosses { .. } => f.write_str(
                 "the rails of two rounds cross on a face they share, short of free ends of both edges",
+            ),
+            Self::UsesUp { .. } => f.write_str(
+                "the blend uses up the straight edge between its arc and the next one of the circle",
+            ),
+            Self::Touches { .. } => f.write_str(
+                "the blend runs into another circle's at the point where the two circles touch",
             ),
         }
     }
@@ -2454,6 +2479,9 @@ pub struct Plan {
     /// Row `PF6272`: each plain end's ledge class where it is not [`crate::free_cap::Ledge::Not`]
     /// ([`crate::free_cap::ledges`]), read once under the plan's budget and stop.
     ledges: Vec<(VertexId, EdgeId, crate::free_cap::Ledge)>,
+    /// Row `PF6638`: what held back the plan across seams this one was kept over
+    /// (`insert.rs` `across_seams`).
+    seams_held: Option<crate::overflow::SeamsHeld>,
 }
 
 impl Plan {
@@ -2617,6 +2645,17 @@ impl Plan {
         self.beyond.contains(&(chain, run, *leave))
     }
 
+    /// Row `PF6638`: this plan, kept over the plan across seams that `held` held back.
+    pub(crate) fn kept_over(mut self, held: Option<crate::overflow::SeamsHeld>) -> Self {
+        self.seams_held = held;
+        self
+    }
+
+    /// Row `PF6638`: what held back the plan across seams ([`Self::kept_over`]).
+    pub(crate) const fn seams_held(&self) -> Option<crate::overflow::SeamsHeld> {
+        self.seams_held
+    }
+
     /// Row `PF1204`: whether any leave is past its planar end face ([`Plan::beyond`]).
     pub(crate) fn has_beyond(&self) -> bool {
         !self.beyond.is_empty()
@@ -2654,7 +2693,7 @@ pub fn plan(
         tolerance,
         budget,
         stop,
-        false,
+        RunOut::No,
         false,
         TracePast::No,
         None,
@@ -2684,7 +2723,7 @@ pub fn plan_under(
         tolerance,
         budget,
         stop,
-        false,
+        RunOut::No,
         false,
         TracePast::No,
         None,
@@ -2716,7 +2755,7 @@ pub(crate) fn plan_after(
         tolerance,
         budget,
         stop,
-        false,
+        RunOut::No,
         false,
         TracePast::No,
         None,
@@ -2743,7 +2782,7 @@ pub(crate) fn plan_past(
         tolerance,
         budget,
         stop,
-        false,
+        RunOut::No,
         false,
         TracePast::Off,
         None,
@@ -2773,7 +2812,7 @@ pub(crate) fn plan_continuing(
         tolerance,
         budget,
         stop,
-        false,
+        RunOut::No,
         false,
         TracePast::Faces(faces, to),
         None,
@@ -2781,6 +2820,18 @@ pub(crate) fn plan_continuing(
         proofs,
     )
     .0
+}
+
+/// Which leaves past their planar end face ([`Plan::beyond`]) a plan runs out there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RunOut<'a> {
+    /// None: each is an overflow.
+    No,
+    /// Every one (row `BL23`).
+    Every,
+    /// Those of these overflows only; any other stays an overflow, for the route that takes it
+    /// (row `PF6638`).
+    These(&'a [Overflow]),
 }
 
 /// Which faces a plan traces past ([`plan_ends`]).
@@ -2834,7 +2885,7 @@ pub fn plan_across_seams(
         tolerance,
         budget,
         stop,
-        false,
+        RunOut::No,
         true,
         TracePast::No,
         None,
@@ -2862,7 +2913,7 @@ pub(crate) fn plan_across_seams_after(
         tolerance,
         budget,
         stop,
-        false,
+        RunOut::No,
         true,
         TracePast::No,
         Some(before),
@@ -2880,11 +2931,14 @@ pub(crate) fn plan_across_seams_after(
 /// each link from its middle, is not traced again (row `PF840`). Where `before` was planned
 /// across seams ([`Plan::on_neighbours`], row `PF4478`: a chain's rolled-off face settled
 /// there, another chain's leave left), so is this one, its rolled-on pieces planned as there.
+/// `ends` says which of those leaves run out.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_run_out(
     body: &Brep,
     asks: &[BlendAsk],
     tolerance: Length,
     before: &Plan,
+    ends: RunOut<'_>,
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
@@ -2895,7 +2949,7 @@ pub(crate) fn plan_run_out(
         tolerance,
         budget,
         stop,
-        true,
+        ends,
         before.on_neighbours(),
         TracePast::No,
         Some(before),
@@ -2912,7 +2966,7 @@ fn plan_ends(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    run_out: bool,
+    run_out: RunOut<'_>,
     neighbours: bool,
     past: TracePast,
     before: Option<&Plan>,
@@ -2936,7 +2990,7 @@ fn plan_body(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
-    run_out: bool,
+    run_out: RunOut<'_>,
     neighbours: bool,
     past: TracePast,
     before: Option<&Plan>,
@@ -3654,8 +3708,20 @@ fn plan_body(
                         if past == Past::Plane {
                             beyond.push((index, k, *l));
                         }
-                        if !run_out && past == Past::Plane {
-                            return true;
+                        if past == Past::Plane {
+                            let leave = Overflow::Leaves {
+                                chain: index,
+                                run: k,
+                                leave: *l,
+                            };
+                            let out = match run_out {
+                                RunOut::No => false,
+                                RunOut::Every => true,
+                                RunOut::These(these) => these.contains(&leave),
+                            };
+                            if !out {
+                                return true;
+                            }
                         }
                         // the last parameter on the face: the bracket's end nearer the edge
                         let [lo, hi] = l.t();
@@ -4038,6 +4104,7 @@ fn plan_body(
         analytic,
         retried,
         ledges: Vec::new(),
+        seams_held: None,
     };
     // the ledge classes read once, from the plan's own caps (row PF6272)
     plan.ledges = crate::free_cap::ledges(body, &plan, budget, stop).map_err(|e| match e {
@@ -7106,6 +7173,8 @@ impl scx_brep::Located for Overflow {
                 vertex, face, met, ..
             } => [vertex.loci(), face.loci(), met.loci()].concat(),
             Self::Crosses { face, at, .. } => [face.loci(), at.loci()].concat(),
+            Self::UsesUp { edge, .. } => edge.loci(),
+            Self::Touches { vertex, .. } => vertex.loci(),
         }
     }
 }
@@ -7122,6 +7191,71 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made;
+
+    /// Row `PF6638`: two walls on a block, each foot rounded 1.7 on its outer side, both feet's
+    /// rails run on past the walls' ends to the block's back edge, 5 away. Asked to run out one
+    /// of the two leaves, the plan runs out that one, and the other chain's stays an overflow.
+    #[test]
+    fn only_the_leaves_asked_for_run_out() {
+        use super::{BlendAsk, Overflow, RunOut, plan_run_out, plan_under};
+        use crate::Size;
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::Brep;
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_num::cert::Proofs;
+        use scx_surface::blend::Section;
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let block = |at: [f64; 3], size: [f64; 3]| {
+            let o = Point3::new(at[0], at[1], at[2]);
+            let f = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+            made::block(&f, size.map(mm), &doc).unwrap().body
+        };
+        let mut body = block([-20.0, -10.0, -5.0], [20.0, 20.0, 5.0]);
+        for y in [-6.0, 4.0] {
+            let wall = block([-15.0, y, 0.0], [7.0, 2.0, 6.0]);
+            body = boolean(&body, &wall, BooleanOp::Union, &mut cx)
+                .unwrap()
+                .body;
+        }
+        let foot = |b: &Brep, y: f64| {
+            let on = |p: Point3| p.z.abs() <= 1e-9 && (p.y - y).abs() <= 1e-9;
+            b.edges()
+                .find(|e| e.ends().iter().all(|v| on(b.vertex(*v).unwrap().point())))
+                .unwrap()
+                .id()
+        };
+        let asks = [BlendAsk {
+            edges: vec![foot(&body, -6.0), foot(&body, 6.0)],
+            size: Size::Radius(mm(1.7)),
+            section: Section::Circle,
+        }];
+        let tolerance = doc.resolution().approx();
+        let mut budget = Budget::unlimited();
+        let first = plan_under(&body, &asks, tolerance, &mut budget, &stop, Proofs::Prove).unwrap();
+        let [one, other] = first.overflows() else {
+            panic!("{:?}", first.overflows());
+        };
+        for o in [one, other] {
+            assert!(
+                matches!(o, Overflow::Leaves { chain, run, leave }
+                    if first.beyond(*chain, *run, leave)),
+                "{o:?}"
+            );
+        }
+        let mut left = |ends: RunOut<'_>| {
+            let p = Proofs::Prove;
+            plan_run_out(&body, &asks, tolerance, &first, ends, &mut budget, &stop, p)
+                .unwrap()
+                .overflows()
+                .to_vec()
+        };
+        assert_eq!(left(RunOut::These(&[*one])), [*other]);
+        assert_eq!(left(RunOut::These(&[*other])), [*one]);
+        assert!(left(RunOut::Every).is_empty());
+    }
 
     /// `curve`'s point over `interval` nearest `p`, as `beyond_end_section` drops it.
     fn drop_on(curve: &Curve, interval: &Extent1d, p: Point3) -> Point3 {

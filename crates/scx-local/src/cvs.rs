@@ -1015,7 +1015,7 @@ pub struct Rebuilt {
 
 /// `body` with face `face`'s surface refitted to degrees `degrees` on `spans` uniform spans
 /// each way over the surface's own box, kept when it is within `tol` of the surface at
-/// every parameter, certified ([`NurbsSurface::distance`]): [`edit_faces`] of the one face
+/// every parameter, certified ([`NurbsSurface::distance_within`]): [`edit_faces`] of the one face
 /// (the pin's `surface_cvs::rebuild`, which the pin's `edit_faces` refits the same way). An
 /// edge to a neighbour is held where the refit's space holds the face's row along it (the
 /// edge does not move), else followed as [`move_face_cvs`] has it; a free edge is the refit's
@@ -1028,10 +1028,8 @@ pub struct Rebuilt {
 /// Departures from the pin, on purpose: the refit keeps the surface's box (the pin's
 /// `rebuild` maps it onto `[0, 1]²`; its `edit_faces` keeps it), so the face's pcurves stay
 /// exact and it stays on its body; a corner the refit leaves within the zone keeps its
-/// vertex. A rational surface is refitted too (the pin refuses it for want of a bound):
-/// [`NurbsSurface::distance`] bounds a polynomial refit of a rational surface through their
-/// cross form, near the true gap (a quarter cylinder's cubic refit on four spans, off by about
-/// `8e-4` where sampled, is bounded by `1.6e-3`).
+/// vertex. A rational surface (an analytic face's exact form, a revolve) is refitted to a
+/// polynomial net, as the pin's is, its bound refined towards `tol`.
 ///
 /// # Errors
 ///

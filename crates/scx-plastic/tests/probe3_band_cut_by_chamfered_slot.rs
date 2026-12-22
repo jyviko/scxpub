@@ -165,7 +165,7 @@ fn sound(b: &Brep, what: &str) {
 /// 0.42 to 0.425, centroid (0, y, 7) with x within 1e-6 of 0 and z of 7. The pin counts 11 or
 /// 12 merged faces; scx counts its own faces, so the count is asserted loosely (9 to 16).
 #[test]
-#[ignore = "PF5043 #28779 Unsupported Nurbs"]
+#[ignore = "PF5043 #28779 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, Traced)"]
 fn probe3_band_cut_by_chamfer_meeting_the_rim() {
     let p = Point2::new;
     let slot = || {
@@ -212,7 +212,7 @@ fn probe3_band_cut_by_chamfer_meeting_the_rim() {
 /// the pin's cut with two quarter arcs failed in the merge ("the radial sector search at a
 /// common edge found no face use of the other operand").
 #[test]
-#[ignore = "PF5044 #29445 SsiRefused Procedural"]
+#[ignore = "PF5044 #29445 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, Traced)"]
 fn probe3_band_cut_by_full_depth_chamfered_slot_split_at_an_arc() {
     const R: f64 = 30.0;
     const HEIGHT: f64 = 40.0;
@@ -289,4 +289,86 @@ fn probe3_band_cut_by_full_depth_chamfered_slot_split_at_an_arc() {
         "band {band} outside ({}, {pocket})",
         pocket - fill_bound
     );
+}
+
+/// A round pocket (radius 0.36 about z = 15) debossed 0.2 into a cylinder of radius 30, its
+/// floor edge chamfered by `chamfer`, and the band `z_lo .. z_hi` (radii 29 to 30) cut by it:
+/// the band's volume and centroid, its face count, and the sleeve's volume. Both bodies are
+/// sound and the cut band is one solid of one shell.
+fn round_pocket(z_lo: f64, z_hi: f64, chamfer: f64) -> (f64, Point3, usize, f64) {
+    let tag = format!("z {z_lo}..{z_hi} chamfer {chamfer}");
+    let (c, r) = (Point2::new(0.0, ZC), RADIUS);
+    let (e, w) = (Point2::new(r, ZC), Point2::new(-r, ZC));
+    let region = Region::new(
+        vec![
+            Segment::arc(c, e, w, Sense::Forward),
+            Segment::arc(c, w, e, Sense::Forward),
+        ],
+        vec![],
+        Document::default().resolution(),
+    )
+    .unwrap();
+    let sleeve = slotted(30.0, 40.0, region, POCKET, chamfer);
+    sound(&sleeve, &format!("{tag}: sleeve"));
+    let band = band(30.0, z_lo, z_hi);
+    let cut = with_cx(|cx| boolean(&band, &sleeve, BooleanOp::Subtract, cx))
+        .unwrap_or_else(|e| panic!("{tag}: {e:?}"))
+        .body;
+    sound(&cut, &format!("{tag}: band"));
+    assert_eq!(solid_shells(&cut), vec![1], "{tag}");
+    let (volume, centroid) = props(&cut);
+    (volume, centroid, cut.faces().len(), props(&sleeve).0)
+}
+
+/// The round pocket's middle height, radius and depth.
+const ZC: f64 = 15.0;
+const RADIUS: f64 = 0.36;
+const POCKET: f64 = 0.2;
+
+/// What the cut band must hold: with the sleeve it fills the whole cylinder, and it is the
+/// pocket less at most its chamfer's fill, symmetric about x = 0 and z = 15.
+fn holds_the_pocket(tag: &str, band: f64, sleeve: f64, c: Point3) {
+    let cylinder = PI * 30.0 * 30.0 * 40.0;
+    assert!(
+        (band + sleeve - cylinder).abs() < 1e-6 * cylinder,
+        "{tag}: band {band} + sleeve {sleeve} vs cylinder {cylinder}"
+    );
+    let area = PI * RADIUS * RADIUS;
+    let pocket = area / 30.0 * (900.0 - (30.0 - POCKET) * (30.0 - POCKET)) / 2.0;
+    let fill = POCKET * POCKET / 2.0 * (2.0 * PI * RADIUS);
+    assert!(
+        band < pocket && band > pocket - fill,
+        "{tag}: band {band} outside ({}, {pocket})",
+        pocket - fill
+    );
+    assert!(
+        c.x.abs() < 1e-5 && (c.z - ZC).abs() < 1e-5,
+        "{tag}: centroid {c:?}"
+    );
+}
+
+/// Pin #29753, `a_band_cut_by_a_cylinder_with_a_full_depth_chamfered_round_pocket_builds`: the
+/// band's flat ends touch the pocket's rim at its lowest and highest points.
+#[test]
+#[ignore = "PF5098 #29753 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, EdgeSurface)"]
+fn a_band_whose_ends_touch_a_full_depth_chamfered_round_pocket_is_cut() {
+    let (band, c, _, sleeve) = round_pocket(ZC - RADIUS, ZC + RADIUS, POCKET);
+    holds_the_pocket("touching", band, sleeve, c);
+}
+
+/// The same pocket in a band wider than it: the same solid.
+#[test]
+#[ignore = "PF5098 #29753 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, Traced)"]
+fn a_wider_band_keeps_the_same_full_depth_chamfered_round_pocket() {
+    let (band, c, _, sleeve) = round_pocket(14.5, 15.5, POCKET);
+    holds_the_pocket("wide", band, sleeve, c);
+}
+
+/// The same pocket chamfered half its depth, so a strip of its wall stays at the rim, the
+/// band's ends touching that wall along a line.
+#[test]
+#[ignore = "PF5098 #29753 the cut refuses the pocket's wrapped wall, whose uv box is 5e-15 past its net (Unsupported Nurbs, EdgeSurface)"]
+fn a_band_whose_ends_touch_a_half_depth_chamfered_round_pocket_is_cut() {
+    let (band, c, _, sleeve) = round_pocket(ZC - RADIUS, ZC + RADIUS, POCKET / 2.0);
+    holds_the_pocket("half", band, sleeve, c);
 }

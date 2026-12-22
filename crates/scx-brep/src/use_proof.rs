@@ -7,7 +7,9 @@
 //! per use:
 //!
 //! - an exact form ([`scx_surface::pcurve_of`]) of a curve proved within `g` of the
-//!   surface: the chart's gap of `g` ([`crate::chart_gap`], `QK3c`);
+//!   surface: the chart's gap of `g` ([`crate::chart_gap`], `QK3c`) where the form is the
+//!   curve's image through the surface's chart ([`scx_surface::is_chart_image`]), else the
+//!   form's own gap from the curve, searched over the use;
 //! - a fit whose spans all came within the aim: their largest certified bound.
 //!
 //! **Bound to its values.** A proof holds the surface, the edge's curve and interval, and
@@ -73,7 +75,8 @@ impl OnSurface {
 
     /// As [`OnSurface::prove`], through [`curve_surface_gap_then`]: the bracket to `first`,
     /// the bracket to `then` where `carry_on` asks it of the first (one search, row SD157),
-    /// and the proof of the last finite one.
+    /// and the proof of the closer of their upper ends (the second, searched afresh, need not
+    /// lie in the first).
     ///
     /// # Errors
     ///
@@ -92,7 +95,8 @@ impl OnSurface {
         let proof = [b, Some(a)]
             .into_iter()
             .flatten()
-            .find(|x| x.upper().is_finite())
+            .filter(|x| x.upper().is_finite())
+            .min_by(|x, y| x.upper().total_cmp(&y.upper()))
             .map(|x| Self {
                 edge,
                 curve: curve.clone(),

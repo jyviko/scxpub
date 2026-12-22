@@ -481,23 +481,23 @@ fn sharp_blend(r: f64, s: f64, blend: &str) -> f64 {
 
 /// Rounds that run into each other meet in a sharp line, each cut where it meets the next,
 /// continuous from the smaller sizes, and so at the exact touch R = a sqrt 2 too (Brett's
-/// decision D97, 12-22; row PF6404 owes it). [`sharp_blend`] is the volume check for that row:
-/// it gives the separated rings' body and the arcs' round and chamfer at R 15, which scx
+/// decision D97, 12-22; row PF6404). [`sharp_blend`] is the volume check for that row: it gives the separated rings' body and the arcs' round and chamfer at R 15, which scx
 /// builds, and runs through the touch without a jump.
 ///
-/// At the touch scx builds the rolling ball's body today, which is wrong. That it builds shows
-/// only that a body can be built there. Here it may give that body or the sharp one, nothing
-/// else; the points `touch_round` and `touch_round_0_25` hold today's as known failures.
+/// At the touch and at R 14.1422 just above it scx builds that body:
+/// 20 faces, the 14 and a round for each circle (scx-blend's `arcs_used_up` holds the 12 sharp lines themselves). The rolling
+/// ball's body is no answer there. R 14, round 0.25 at R 14.1422 and scattered sizes within a few
+/// nanometres above the touch (`arcs_used_up`, ignored test) are owed still (row PF6453).
 #[test]
-fn box_sphere_cap_rounds_that_run_into_each_other_are_owed_a_sharp_line() {
+fn box_sphere_cap_rounds_that_run_into_each_other_meet_in_a_sharp_line() {
     let touch = 200.0_f64.sqrt();
     for (r, s, blend, known) in [
-        // apart, or some of each cube edge left: built today
+        // apart, or some of each cube edge left
         (12.0, 1.0, "round", 6_381.343_797_796),
         (14.0, 0.25, "round", 7_673.377_659_908),
         (15.0, 1.0, "round", 7_895.887_371_890),
         (15.0, 1.0, "chamfer", 7_838.941_131_178),
-        // run into each other: owed (points ball_14_round, ball_14_chamfer, corners_collide,
+        // run into each other (points ball_14_round and ball_14_chamfer, owed; corners_collide,
         // chamfer_too_big)
         (14.0, 1.0, "round", 7_665.846_737_604),
         (14.0, 1.0, "chamfer", 7_559.811_157_221),
@@ -519,14 +519,19 @@ fn box_sphere_cap_rounds_that_run_into_each_other_are_owed_a_sharp_line() {
         // for comparison only: what a ball rolled over each touch would leave
         let rolled = rolling_ball_body(touch, s);
         assert!(want - rolled > 0.3, "s {s}: {want} {rolled}");
-        let (v, _) = built(
-            BOX_SPHERE_CAP,
-            &[("R", Value::Num(touch)), ("s", Value::Num(s))],
-        );
-        assert!(
-            (v - want).abs() <= 1e-6 || (v - rolled).abs() <= 1e-6,
-            "s {s}: {v}, neither the sharp line's {want} nor today's known wrong {rolled}"
-        );
+        for r in [touch, 14.1422] {
+            // the Boolean refuses the smaller round's crossing there (row PF6453)
+            if s < 1.0 && r > touch {
+                continue;
+            }
+            let want = sharp_blend(r, s, "round");
+            let (v, faces) = built(
+                BOX_SPHERE_CAP,
+                &[("R", Value::Num(r)), ("s", Value::Num(s))],
+            );
+            assert!((v - want).abs() <= 1e-6, "R {r} s {s}: {v} {want}");
+            assert_eq!(faces, 20, "R {r} s {s}");
+        }
     }
 }
 
@@ -650,6 +655,14 @@ fn bad_picks_and_options_are_refused() {
         (
             r#"round(b, between(b, s), 0.1, #{ overflow: "x" });"#,
             "is not",
+        ),
+        (
+            "round(b, between(b, s), 0.1, #{ setback: 0.0 });",
+            "not above 0",
+        ),
+        (
+            "round(b, between(b, s), 0.1, #{ setback: 1.0, law: [[1.0, 0.2]], start: [0.0, 0.0, 0.0] });",
+            "does not go with a radius law",
         ),
     ] {
         let e = load(&format!("{base}{tail}"), &Point::new()).err();
@@ -1282,5 +1295,28 @@ fn one_touch_at_most(case: &scx_lab::Case) {
     assert!(
         shared.any(|v| at.distance(v.point()) <= zone.mm()),
         "{at:?}"
+    );
+}
+
+/// Row PF6565, `flat_disc_corner`: the disc with a flat, its rim, the flat's top edge and both
+/// uprights rounded, both corners set back beside the cylinder (`#{ setback: .. }`). The solid
+/// is the same however far below its bottom the cylinder starts, so the rounded body is one:
+/// before the row the corners followed the cylinder's origin, 0.1 mm^3 each from 1 to 10. The
+/// pin's own volume is this where its cylinder's origin is put at the middle of the heights of the
+/// corners' edges on it (z 8): 2334.004770101 (54472e42f5). And the option reaches the kernel: a setback of 4 gives another body.
+#[test]
+fn flat_disc_corner_is_one_body_however_it_is_drawn() {
+    const FLAT: &str = include_str!("../cases/flat_disc_corner.rhai");
+    let (want, faces) = built(FLAT, &[]);
+    assert!((want - 2_334.004_770_101).abs() <= 1e-6, "{want}");
+    for drawn in [10.0, 100.0, 1000.0] {
+        let (v, n) = built(FLAT, &[("drawn", Value::Num(drawn))]);
+        assert!((v - want).abs() <= 1e-6, "drawn {drawn}: {v} is not {want}");
+        assert_eq!(n, faces, "drawn {drawn}");
+    }
+    let (further, _) = built(FLAT, &[("s", Value::Num(4.0))]);
+    assert!(
+        (further - want).abs() > 1e-3,
+        "the setback changes nothing: {further}, {want}"
     );
 }

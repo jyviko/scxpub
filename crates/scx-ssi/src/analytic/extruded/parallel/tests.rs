@@ -650,3 +650,64 @@ fn a_conic_slid_aslant_is_cut_along_its_slide_in_closed_form() {
         "{c:?}"
     );
 }
+
+/// A wall that leaves the plane's side at a tangent (PF5027): the parabola `y = x^2` over
+/// `[0, 1]` swept along `z`, against the plane `y = d` inside the tolerance of its flat end.
+/// The end lies under the plane and the wall crosses it once, at `x = sqrt(d)`, far past the
+/// tolerance: the line is there, not at the end. With the plane at the end (`d = 0`) it is the
+/// end's.
+#[test]
+fn a_wall_flat_at_its_end_is_crossed_where_it_meets_the_plane() {
+    let c = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    let (s, se) = swept(c, Vec3::Z, [0.0, 1.0]);
+    for d in [0.0, 1e-10, 4e-10] {
+        let p = plane(Point3::new(0.0, d, 0.0), Vec3::Y, Vec3::X);
+        let got = intersect(&s, &se, &p, &rect(-5.0, -5.0, 5.0, 5.0), acc(), res());
+        let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+            panic!("{d}: {got:?}");
+        };
+        assert_eq!((curves.len(), points.len()), (1, 0), "{d}");
+        assert_eq!(curves[0].contact, Contact::Tangent, "{d}");
+        for q in ends(&curves[0]) {
+            assert!((q.x - d.sqrt()).abs() <= 1e-10, "{d}: {q:?}");
+        }
+    }
+}
+
+/// A wall that weaves through the plane inside its tolerance (PF5027): `y = (x - c)^3 -
+/// a^2 (x - c)`, `a = 2e-4`, over `[0, 1]`, swept along `z`, against `y = 0`. It crosses at
+/// `c - a`, `c` and `c + a`, no farther than 3.1e-12 from the plane between, so all three lie in one stretch
+/// within the tolerance. Its ends stand on opposite sides, as a single crossing's do, but no
+/// one directrix stands for three 2e-4 apart: the pair is the general method's.
+#[test]
+fn a_wall_crossing_the_plane_three_times_inside_its_tolerance_is_no_single_crossing() {
+    let (a, c) = (2e-4, 257.0 / 1024.0);
+    // the cubic's coefficients in x, then its Bezier heights
+    let k = [a * a * c - c * c * c, 3.0 * c * c - a * a, -3.0 * c, 1.0];
+    let y = [
+        k[0],
+        k[0] + k[1] / 3.0,
+        k[0] + (2.0 * k[1] + k[2]) / 3.0,
+        k[0] + k[1] + k[2] + k[3],
+    ];
+    let c = NurbsCurve::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [0.0, y[0], 0.0],
+            [1.0 / 3.0, y[1], 0.0],
+            [2.0 / 3.0, y[2], 0.0],
+            [1.0, y[3], 0.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let (s, se) = swept(c, Vec3::Z, [0.0, 1.0]);
+    let p = plane(Point3::ORIGIN, Vec3::Y, Vec3::X);
+    let got = intersect(&s, &se, &p, &rect(-5.0, -5.0, 5.0, 5.0), acc(), res());
+    assert!(general(&got), "{got:?}");
+}

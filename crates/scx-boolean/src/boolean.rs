@@ -458,6 +458,7 @@ pub(crate) fn staged(
         *cx.doc,
         &mut budget,
         cx.stop,
+        cx.trace,
     )
     .map_err(|e| note_taken(cx, &sampled, e))?;
     let (mut body, mut warnings) = (built.body, built.warnings);

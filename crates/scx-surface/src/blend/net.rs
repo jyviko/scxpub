@@ -1574,7 +1574,6 @@ fn exact_controls(
 struct Solved {
     x: [Ser; 4],
     feet: Feet<Ser>,
-    spine: SpineSer,
     homes: [Point2; 2],
 }
 
@@ -1611,7 +1610,6 @@ fn station_solved_on(
         .map(|(_, feet)| Solved {
             x,
             feet,
-            spine,
             homes: on.map(|h| h.at),
         })
 }
@@ -3611,6 +3609,13 @@ impl Blend {
         }
     }
 
+    /// Whether a net asked for exact stations at the spine parameters `a` and `b` holds one
+    /// row for both: they are too near each other for a span between.
+    #[must_use]
+    pub fn is_one_station(&self, a: f64, b: f64, tolerance: f64) -> bool {
+        one_station(self.spine(), a, b, tolerance)
+    }
+
     /// [`Blend::to_nurbs`] across the rail joints `joints` its trace crossed ([`RailJoint`]):
     /// between two joints the net is the blend with each crossed support cut to the piece
     /// its stations there lie on (the piece continued past the line by its polynomial, as
@@ -4037,6 +4042,13 @@ fn cuts(spine: &Spine, along: Extent1d) -> Vec<f64> {
 /// balances the truncation of the station's own solve (as a central difference's step).
 const SHORT_SPAN: f64 = 6.055_454_452_393_343e-6;
 
+/// Whether a net's rows at the spine parameters `a` and `b` are one row (see [`stationed`]).
+fn one_station(spine: &Spine, a: f64, b: f64, tolerance: f64) -> bool {
+    a == b
+        || (b - a).abs() <= SHORT_SPAN * (1.0 + b.abs().max(a.abs()))
+        || (spine.point(a) - spine.point(b)).length() <= tolerance
+}
+
 /// The first span ends `cuts` (in order, the run's ends first and last) with each of
 /// `stations` strictly inside the run that is not one already: there the net's row is the
 /// exact station's, its feet and its derivatives, as at the run's own ends. A caller asks
@@ -4073,14 +4085,10 @@ fn stationed(
         if !(t > t0 && t < t1) {
             continue;
         }
-        let p = spine.point(t);
         let at = cuts.partition_point(|&c| c < t);
         let near = |i: usize| {
-            cuts.get(i).is_some_and(|&c| {
-                c == t
-                    || (t - c).abs() <= SHORT_SPAN * (1.0 + t.abs().max(c.abs()))
-                    || (spine.point(c) - p).length() <= tolerance
-            })
+            cuts.get(i)
+                .is_some_and(|&c| one_station(spine, c, t, tolerance))
         };
         if let Some(i) = [Some(at), at.checked_sub(1)]
             .into_iter()

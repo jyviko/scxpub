@@ -476,11 +476,417 @@ fn a_contact_cut_short_by_a_vertex_is_no_overlap() {
     }
 }
 
-/// A cubic through `points` as Bezier control points.
+/// A cubic with `points` as Bezier control points.
 fn cubic(points: [[f64; 2]; 4]) -> Curve {
-    let p = points.map(|[x, y]| [x, y, 0.0]).to_vec();
+    bezier(points.map(|[x, y]| [x, y, 0.0]))
+}
+
+fn bezier(points: [[f64; 3]; 4]) -> Curve {
+    let p = points.to_vec();
     let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
     Curve::Nurbs(Arc::new(NurbsCurve::<3>::new(knots, p, None).unwrap()))
+}
+
+/// How the edge back leaves the side it runs along: by `off` at its far end, at an even
+/// rate, or as the square of the way.
+#[derive(Clone, Copy, Debug)]
+enum Leaves {
+    Straight(f64),
+    Bent(f64),
+}
+
+/// A plate 100 x 40 whose side x = 100 goes up to y = 40, the boundary then running back down
+/// it by a cubic of length `long` before it leaves for x = 0 (row PF6521: a round's rail on
+/// the end cap's far edge).
+fn spiked(long: f64, leaves: Leaves) -> Brep {
+    spiked_from(0.0, long, leaves)
+}
+
+/// [`spiked`] with the plate's left side at `left`.
+fn spiked_from(left: f64, long: f64, leaves: Leaves) -> Brep {
+    let (off, poles) = match leaves {
+        Leaves::Straight(d) => (d, [0.0, d / 3.0, 2.0 * d / 3.0, d]),
+        Leaves::Bent(d) => (d, [0.0, 0.0, d / 3.0, d]),
+    };
+    let low = 40.0 - long;
+    let mut s = flat(&[
+        [left, 0.0],
+        [100.0, 0.0],
+        [100.0, 40.0],
+        [100.0 + off, low],
+        [left, low],
+    ]);
+    let c = cubic([0_u8, 1, 2, 3].map(|i| {
+        [
+            100.0 + poles[usize::from(i)],
+            40.0 - long * f64::from(i) / 3.0,
+        ]
+    }));
+    let back = (s.edge(c, 0.0, 1.0, 2, 3), Sense::Forward);
+    let ring = vec![s.line(0, 1), s.line(1, 2), back, s.line(3, 4), s.line(4, 0)];
+    s.on(&plane(), &[ring])
+}
+
+/// One edge lies along the other, whatever the last bits of its poles say, for as long as the
+/// run is. The first is the body PF6521 found, 1.4e-14 out of line over 20 mm, which the
+/// crossing rules read as clear.
+#[test]
+fn a_boundary_that_runs_back_a_rounding_out_of_line_is_an_overlap() {
+    let hair = 1.4e-14;
+    for long in [0.5, 2.0, 20.0, 39.0] {
+        for off in [0.0, hair, 1e-12, 1e-9] {
+            for off in [off, -off] {
+                for leaves in [Leaves::Straight(off), Leaves::Bent(off)] {
+                    let all = overlaps(&spiked(long, leaves));
+                    assert_eq!(all.len(), 1, "{long} {leaves:?}: {all:?}");
+                    assert!((all[0].1 - long).abs() < 1e-6, "{long} {leaves:?}: {all:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The run ends at a sharp turn with the edges a hundredth of a reach apart: the face's width
+/// says nothing of it (row PF6521).
+#[test]
+fn a_boundary_that_runs_back_is_an_overlap_however_wide_the_face() {
+    for left in [60.0, 0.0, -100.0] {
+        for off in [1e-7, 5e-6] {
+            for leaves in [Leaves::Straight(-off), Leaves::Bent(-off)] {
+                let all = overlaps(&spiked_from(left, 1.0, leaves));
+                assert_eq!(all.len(), 1, "{left} {leaves:?}: {all:?}");
+                assert!((all[0].1 - 1.0).abs() < 1e-6, "{left} {leaves:?}: {all:?}");
+            }
+        }
+    }
+}
+
+/// A plate 100 x 40 whose boundary runs back down the side x = 100 for 0.1, steps in by `step`
+/// (0: no step) and leaves for (99.8, 19.9); every edge recorded `acc`, the sheet moved by `by`.
+fn stepped(step: f64, acc: f64, by: [f64; 2]) -> Brep {
+    let mut p = vec![[0.0, 0.0], [100.0, 0.0], [100.0, 40.0], [99.9999, 39.9]];
+    if step > 0.0 {
+        p.push([99.9999 - step, 39.9]);
+    }
+    p.extend([[99.7999 - step, 19.9], [0.0, 19.9]]);
+    let ring: Vec<usize> = (0..p.len()).collect();
+    let mut s = flat(
+        &p.iter()
+            .map(|[x, y]| [x + by[0], y + by[1]])
+            .collect::<Vec<_>>(),
+    );
+    s.acc = Some(acc);
+    s.polygons(&[&ring])
+}
+
+/// The run of 0.1 stays within 1e-4 of the side and ends in a turn. Where the edges' accuracy
+/// leaves the turn open it is undecided, never clean (t2's review of row PF6521).
+#[test]
+fn a_turn_the_accuracy_could_excuse_is_undecided_and_never_clean() {
+    for by in [[0.0, 0.0], [1e4, -3e4]] {
+        for (step, acc, told) in [
+            (0.0015, 0.001, false),
+            (0.0015, 0.0002, true),
+            (0.003, 0.001, true),
+            (0.0, 0.001, false),
+            (0.0, 0.0002, true),
+        ] {
+            let f = found(&stepped(step, acc, by));
+            let what = format!("{step} {acc} {by:?}: {:?} {:?}", f.list, f.undecided);
+            if told {
+                assert!(f.undecided.is_empty(), "{what}");
+                let [Finding::EdgesOverlap { length, .. }] = &f.list[..] else {
+                    panic!("{what}")
+                };
+                assert!((length.lower() - 0.1).abs() < 1e-6, "{what}");
+            } else {
+                assert!(f.list.is_empty(), "{what}");
+                let [Undecided::LoopsCross { near, .. }] = f.undecided[..] else {
+                    panic!("{what}")
+                };
+                let end = Point3::new(99.9999 + by[0], 39.9 + by[1], 0.0);
+                assert!(near.distance(end) < 1e-3, "{what}");
+            }
+        }
+    }
+}
+
+/// A run is reported past ten reaches (1e-4 here) and not under, wherever the plate lies.
+#[test]
+fn an_overlap_is_longer_than_ten_reaches() {
+    for left in [0.0, 60.0] {
+        for (long, many) in [
+            (0.9e-4, 0),
+            (0.99e-4, 0),
+            (1.01e-4, 1),
+            (1.1e-4, 1),
+            (2e-4, 1),
+        ] {
+            let f = found(&spiked_from(left, long, Leaves::Straight(0.0)));
+            let what = format!("{left} {long:e}: {:?} {:?}", f.list, f.undecided);
+            assert_eq!(f.list.len(), many, "{what}");
+            // Under it the crossing search cannot tell the two edges apart, and says so.
+            assert_eq!(f.undecided.len(), 1 - many, "{what}");
+        }
+    }
+}
+
+/// A side with a vertex at y = 20, the boundary running back down it from y = 40 to there. It
+/// goes on from there by a cubic whose first handle is of no length, so it starts with no
+/// speed: `x` and `y` go as the square of its parameter.
+fn from_rest(to: [f64; 2], by: [f64; 2]) -> Brep {
+    let at = |[x, y]: [f64; 2]| [x + by[0], y + by[1]];
+    let (start, end) = ([100.0, 20.0], to);
+    let mut s = flat(&[
+        at([0.0, 0.0]),
+        at([100.0, 0.0]),
+        at([100.0, 40.0]),
+        at(start),
+        at(end),
+        at([0.0, end[1]]),
+    ]);
+    let near = [
+        end[0] + (start[0] - end[0]) / 3.0,
+        end[1] + (start[1] - end[1]) / 3.0,
+    ];
+    let c = cubic([at(start), at(start), at(near), at(end)]);
+    let on = (s.edge(c, 0.0, 1.0, 3, 4), Sense::Forward);
+    let ring = vec![
+        s.line(0, 1),
+        s.line(1, 2),
+        s.line(2, 3),
+        on,
+        s.line(4, 5),
+        s.line(5, 0),
+    ];
+    s.on(&plane(), &[ring])
+}
+
+/// An edge that starts with no speed is not over where it starts: turning there it ends the
+/// run, and going on along the side it is never passed over as if it had ended.
+#[test]
+fn an_edge_that_starts_from_rest_is_read_to_its_end() {
+    for by in [[0.0, 0.0], [1e4, -3e4]] {
+        let f = found(&from_rest([50.0, 20.0], by));
+        assert!(f.undecided.is_empty(), "{by:?}: {:?}", f.undecided);
+        assert!(
+            matches!(&f.list[..], [Finding::EdgesOverlap { length, .. }]
+                if (length.lower() - 20.0).abs() < 1e-6),
+            "{by:?}: {:?}",
+            f.list
+        );
+        // On down the side for 10, then square off it.
+        let f = found(&from_rest([100.0, 10.0], by));
+        assert!(
+            !(f.list.is_empty() && f.undecided.is_empty()),
+            "{by:?}: clean"
+        );
+    }
+}
+
+/// The answers do not turn on where the plate lies.
+#[test]
+fn a_run_reads_the_same_wherever_the_plate_lies() {
+    for left in [-1e4, -100.0, 0.0] {
+        let by = |off| spiked_from(left, 20.0, Leaves::Straight(off));
+        for off in [0.0, 1.4e-14, -5e-6] {
+            assert_eq!(overlaps(&by(off)).len(), 1, "{left} {off:e}");
+        }
+        clean(&by(-1e-4));
+    }
+}
+
+/// The controls: an edge that leaves the side by more than a reach, however slowly it starts.
+#[test]
+fn an_edge_that_leaves_the_side_it_starts_along_is_no_overlap() {
+    // To the face's inside (x < 100), so the boundary does not cross itself.
+    for long in [2.0, 20.0, 39.0] {
+        for off in [-1e-4, -1e-2] {
+            clean(&spiked(long, Leaves::Straight(off)));
+            clean(&spiked(long, Leaves::Bent(off)));
+        }
+    }
+    // Within a reach all along and then a sharp turn: the edge does not leave the side, its
+    // end does.
+    for leaves in [Leaves::Straight(-5e-6), Leaves::Bent(-5e-6)] {
+        assert_eq!(overlaps(&spiked(0.5, leaves)).len(), 1, "{leaves:?}");
+    }
+}
+
+/// The plate of [`touched`] with a hole of radius 1000 cut off by a chord 0.01 radians either
+/// side of the touch, its boundary on the right split `splits` along from the touch, every
+/// edge recorded 1e-3.
+fn segment(splits: &[f64]) -> Brep {
+    let (r, down) = (1000.0, -0.25 * TAU);
+    let at = |a: f64| [r * fmath::sin(a), r - r * fmath::cos(a), 0.0];
+    let mut points = vec![
+        [-20.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [20.0, 0.0, 0.0],
+        [20.0, 30.0, 0.0],
+        [-20.0, 30.0, 0.0],
+        at(-0.01),
+        at(0.01),
+    ];
+    points.extend(splits.iter().map(|l| at(l / r)));
+    let mut s = Sheet::new(&points);
+    s.acc = Some(1e-3);
+    let c = [0.0, r, 0.0];
+    let left = s.arc(c, r, down - 0.01, down, 5, 1);
+    let mut ring = vec![s.line(0, 1), (left.0, Sense::Reversed), s.line(5, 6)];
+    // Back to the touch, from the far end.
+    let mut stops: Vec<(f64, usize)> = vec![(0.0, 1)];
+    stops.extend(splits.iter().enumerate().map(|(i, l)| (l / r, 7 + i)));
+    stops.push((0.01, 6));
+    for w in stops.windows(2).rev() {
+        let ((a, i), (b, j)) = (w[0], w[1]);
+        let (e, _) = s.arc(c, r, down + a, down + b, i, j);
+        ring.push((e, Sense::Reversed));
+    }
+    ring.extend([s.line(1, 2), s.line(2, 3), s.line(3, 4), s.line(4, 0)]);
+    s.on(&plane(), &[ring])
+}
+
+/// One touch, wherever and however often the circle is split (rows PF1693, PF6521).
+#[test]
+fn a_touch_is_no_overlap_wherever_the_circle_is_split() {
+    clean(&segment(&[]));
+    for long in [0.011, 0.015, 0.025, 0.05, 0.2, 1.0, 5.0] {
+        clean(&segment(&[long]));
+    }
+    clean(&segment(&[0.015, 0.03]));
+    clean(&segment(&[0.015, 0.03, 0.05, 0.2, 1.0, 1.4]));
+}
+
+/// A plate whose side x = 100 goes up to y = 40, the boundary then running back down it by a
+/// line `off` out at its foot, 20 long, and going on from there by the arc of radius 5 that
+/// leaves it the same way.
+fn rounded_off(off: f64) -> Brep {
+    let r = 5.0;
+    let turn = fmath::atan2(off, 20.0);
+    let (x, y) = (100.0 - off, 20.0);
+    // The line heads down and in by `turn`; the arc's centre is square to it on the inside.
+    let c = [x - r * fmath::cos(turn), y + r * fmath::sin(turn), 0.0];
+    let to = -0.25 * TAU;
+    let mut s = flat(&[
+        [0.0, 0.0],
+        [100.0, 0.0],
+        [100.0, 40.0],
+        [x, y],
+        [c[0], c[1] - r],
+        [0.0, c[1] - r],
+    ]);
+    let round = s.arc(c, r, to, -turn, 4, 3);
+    let ring = vec![
+        s.line(0, 1),
+        s.line(1, 2),
+        s.line(2, 3),
+        (round.0, Sense::Reversed),
+        s.line(4, 5),
+        s.line(5, 0),
+    ];
+    s.on(&plane(), &[ring])
+}
+
+/// The boundary goes on where the run ends and leaves the side, and nothing but a rounding says
+/// the run itself is not on the side: neither a contact nor an overlap is proved, and the
+/// place is told.
+#[test]
+fn a_run_on_the_side_that_goes_on_and_leaves_it_is_undecided_at_its_end() {
+    for off in [0.0, 1.4e-14] {
+        let f = found(&rounded_off(off));
+        assert!(f.list.is_empty(), "{off:e}: {:?}", f.list);
+        let [Undecided::LoopsCross { near, .. }] = f.undecided[..] else {
+            panic!("{off:e}: {:?}", f.undecided)
+        };
+        assert!(
+            near.distance(Point3::new(100.0, 20.0, 0.0)) < 1e-9,
+            "{off:e}: {near:?}"
+        );
+    }
+}
+
+/// A quarter of a round wall of radius 5 and height 40, its boundary running back down the
+/// ruling at 90 degrees by a cubic `off` round from it at its foot.
+fn spiked_wall(long: f64, off: f64) -> Brep {
+    let (r, low) = (5.0, 40.0 - long);
+    let turn = off / r;
+    let at = |a: f64, z: f64| [r * fmath::cos(a), r * fmath::sin(a), z];
+    let quarter = 0.25 * TAU;
+    let mut s = Sheet::new(&[
+        at(0.0, 0.0),
+        at(quarter, 0.0),
+        at(quarter, 40.0),
+        at(quarter + turn, low),
+        at(0.0, low),
+    ]);
+    let c = bezier([0, 1, 2, 3].map(|i| {
+        let k = f64::from(i) / 3.0;
+        at(quarter + turn * k, 40.0 - long * k)
+    }));
+    let back = (s.edge(c, 0.0, 1.0, 2, 3), Sense::Forward);
+    let foot = s.arc([0.0; 3], r, 0.0, quarter, 0, 1);
+    let top = s.arc([0.0, 0.0, low], r, 0.0, quarter + turn, 4, 3);
+    let ring = vec![
+        foot,
+        s.line(1, 2),
+        back,
+        (top.0, Sense::Reversed),
+        s.line(4, 0),
+    ];
+    let wall =
+        Surface::Cylinder(Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap());
+    s.on(&wall, &[ring])
+}
+
+#[test]
+fn a_round_wall_s_boundary_that_runs_back_along_a_ruling_is_an_overlap() {
+    for long in [0.5, 2.0, 20.0, 39.0] {
+        for off in [0.0, 2e-15, -2e-15, 1e-12, -1e-12, 1e-9, -1e-9] {
+            let all = overlaps(&spiked_wall(long, off));
+            assert_eq!(all.len(), 1, "{long} {off:e}: {all:?}");
+            assert!((all[0].1 - long).abs() < 1e-6, "{long} {off:e}: {all:?}");
+        }
+    }
+    for long in [2.0, 20.0, 39.0] {
+        clean(&spiked_wall(long, -1e-3));
+    }
+}
+
+/// A plate under an arc of radius 50, its boundary running back along the arc by one whose
+/// radius is `less` shorter and which touches it at the vertex they share.
+fn spiked_arc(turn: f64, less: f64) -> Brep {
+    let (r, end) = (50.0, 0.3 * TAU);
+    let back = end - turn;
+    let q = r - less;
+    // The second circle's centre, on the shared vertex's radius.
+    let c = [less * fmath::cos(end), less * fmath::sin(end), 0.0];
+    let mut s = flat(&[
+        [0.0, 0.0],
+        [r, 0.0],
+        [r * fmath::cos(end), r * fmath::sin(end)],
+        [c[0] + q * fmath::cos(back), c[1] + q * fmath::sin(back)],
+    ]);
+    let over = s.arc([0.0; 3], r, 0.0, end, 1, 2);
+    let under = s.arc(c, q, back, end, 3, 2);
+    let ring = vec![s.line(0, 1), over, (under.0, Sense::Reversed), s.line(3, 0)];
+    s.on(&plane(), &[ring])
+}
+
+/// Over a turn `t` the two part by `less (1 - cos t)`.
+#[test]
+fn a_boundary_that_runs_back_along_an_arc_is_an_overlap() {
+    for turn in [0.02, 0.2, 1.0] {
+        for less in [0.0, 1e-13, -1e-13, 1e-10, -1e-10, 1e-8, -1e-8] {
+            let all = overlaps(&spiked_arc(turn, less));
+            assert_eq!(all.len(), 1, "{turn} {less:e}: {all:?}");
+            assert!(
+                (all[0].1 - 50.0 * turn).abs() < 0.02 * 50.0 * turn,
+                "{turn} {less:e}: {all:?}"
+            );
+        }
+        clean(&spiked_arc(turn, 1.0));
+    }
 }
 
 /// A cubic from (0, 0) to (4, 0) over `y = 0`: with its inner poles swapped about it makes a

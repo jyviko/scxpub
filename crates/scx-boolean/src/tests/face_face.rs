@@ -914,3 +914,267 @@ fn a_line_dipping_into_a_net_past_its_end_crosses_once() {
         other => panic!("{other:?}"),
     }
 }
+
+/// PF5027: a wall whose section is `y = x^2 / 4` over `x` in `[0, 4]`, flat at `x = 0` where it
+/// ends, and the line `y = 1e-9` along `x`. The line crosses the wall at `x = 2 (1e-9)^(1/2)`,
+/// 6.3e-5, and the parabola continued past the wall's end at the mirrored place, where there
+/// is no wall: one crossing, not a dip between two. On the parabola over `[-4, 4]` both are the
+/// wall's, and a line that ends at `x = 0` is in the dip there on either.
+#[test]
+fn a_line_crosses_a_wall_once_beside_the_end_it_is_flat_at() {
+    use crate::faceface::{LineDip, net_line_crossings};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    // Bezier points of y = x^2 / 4 over [lo, 4], swept 6 along z
+    let wall = |lo: f64| {
+        let row = [
+            [lo, lo * lo / 4.0],
+            [f64::midpoint(lo, 4.0), lo],
+            [4.0, 4.0],
+        ];
+        let points = row
+            .into_iter()
+            .flat_map(|[x, y]| [[x, y, 0.0], [x, y, 6.0]])
+            .collect();
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None);
+        Surface::Nurbs(std::sync::Arc::new(net.unwrap()))
+    };
+    let line = scx_curve::Line::new(Point3::new(0.0, 1e-9, 3.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let x = 4e-9_f64.sqrt();
+    let dip = |lo: f64, over: [f64; 2]| {
+        let reach = Document::default().resolution().zone().mm();
+        net_line_crossings(
+            &line,
+            Extent1d::new(over[0], over[1]).unwrap(),
+            &wall(lo),
+            1e-5,
+            reach,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    match dip(0.0, [-1.0, 1.0]) {
+        Some(LineDip::One(c)) => assert!((c.t - x).abs() < 1e-9, "{c:?}"),
+        other => panic!("{other:?}"),
+    }
+    match dip(-4.0, [-1.0, 1.0]) {
+        Some(LineDip::Two([a, b])) => {
+            assert!(
+                (a.t + x).abs() < 1e-9 && (b.t - x).abs() < 1e-9,
+                "{a:?} {b:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    for lo in [0.0, -4.0] {
+        match dip(lo, [0.0, 1.0]) {
+            Some(LineDip::Past { crossing, end }) => {
+                assert_eq!(end, 0.0);
+                assert!((crossing.t - x).abs() < 1e-9, "{crossing:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// PF5027: whether a root past a net's side is on the net is decided at the reach by an
+/// enclosed distance. The parabola over `[0, 4]` of the test above, whose mirrored root is
+/// 6.3e-5 from the wall's end: a reach a millionth over that distance has the wall pass there
+/// (two crossings), one a millionth under does not (one), and at the distance itself, inside
+/// what the crossing and the foot are known to, neither is said and the touch stands.
+#[test]
+fn a_root_at_the_reach_from_a_nets_side_is_left_undecided() {
+    use crate::faceface::{LineDip, net_line_crossings};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    let row = [[0.0, 0.0], [2.0, 0.0], [4.0, 4.0]];
+    let points = row
+        .into_iter()
+        .flat_map(|[x, y]| [[x, y, 0.0], [x, y, 6.0]])
+        .collect();
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let wall = Surface::Nurbs(std::sync::Arc::new(net));
+    let line = scx_curve::Line::new(Point3::new(0.0, 1e-9, 3.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    // the root (-x, 1e-9) from the wall's end at the origin
+    let away = fmath::hypot(4e-9_f64.sqrt(), 1e-9);
+    let dip = |reach: f64| {
+        net_line_crossings(
+            &line,
+            Extent1d::new(-1.0, 1.0).unwrap(),
+            &wall,
+            1e-5,
+            reach,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let (over, at, under) = (
+        dip(away * (1.0 + 1e-6)),
+        dip(away),
+        dip(away * (1.0 - 1e-6)),
+    );
+    assert!(matches!(over, Some(LineDip::Two(_))), "{over:?}");
+    assert!(at.is_none(), "{at:?}");
+    assert!(matches!(under, Some(LineDip::One(_))), "{under:?}");
+}
+
+/// PF5027 (review): a start near the net is no root of it. The wall `y = x^2 / 100 - 2000 x^4`
+/// over `x` in `[-0.02, 0.02]`, 4e7 long, rises to 1.25e-8 at most, and the line `y = 1e-6`
+/// passes over it and never meets it. The parabola of the wall's bend at `x = 0` puts two
+/// crossings at `x = -0.01` and `0.01`, where the wall is 2e-5 under the line: farther than
+/// the reach, but within the gap a foot on so long a net is known to. The touch stands,
+/// whether both starts are on the line's interval or one is past its end.
+#[test]
+fn a_line_over_a_long_wall_it_never_meets_is_no_dip() {
+    use crate::faceface::net_line_crossings;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    // Bezier points of the quartic over [-0.02, 0.02], swept along z
+    let row = [
+        [-0.02, -0.000_316],
+        [-0.01, 0.000_32],
+        [0.0, -0.000_32 - 0.000_004 / 3.0],
+        [0.01, 0.000_32],
+        [0.02, -0.000_316],
+    ];
+    let points = row
+        .into_iter()
+        .flat_map(|[x, y]| [[x, y, 0.0], [x, y, 4e7]])
+        .collect();
+    let ku = KnotVector::new(4, [[0.0; 5], [1.0; 5]].concat()).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = NurbsSurface::new(ku, kv, Net::new(5, 2, points).unwrap(), None).unwrap();
+    let wall = Surface::Nurbs(std::sync::Arc::new(net));
+    let line = scx_curve::Line::new(Point3::new(0.0, 1e-6, 2e7), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    for over in [[-0.02, 0.02], [-0.02, 0.005], [-0.005, 0.02]] {
+        let dip = net_line_crossings(
+            &line,
+            Extent1d::new(over[0], over[1]).unwrap(),
+            &wall,
+            0.0,
+            1e-5,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(dip.is_none(), "over {over:?}: {dip:?}");
+    }
+}
+
+/// PF5027 (review): a solve that proves nothing says nothing of where its root is. A wall of
+/// three quadratic pieces, at the scale `d = 1/512`: flat at `y = 4 d^2` up to `x = -0.75 d`,
+/// straight down through `(-31/84 d, d^2)`, and a parabola from there with its foot at the
+/// origin, which the line `y = d^2` crosses at `x = d`. The parabola's bend puts the other
+/// crossing at `-d`, over the flat piece, where the solve proves nothing: past the end of the
+/// line's interval `[-0.7 d, 2 d]`, though the crossing is inside it. The touch stands there,
+/// on `[-2 d, 2 d]`, and on the wall's reflection.
+#[test]
+fn a_root_not_proved_is_not_past_the_lines_end() {
+    use crate::faceface::net_line_crossings;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    let d = 1.0 / 512.0;
+    let row = [
+        [-2.0, 4.0],
+        [-1.375, 4.0],
+        [-0.75, 4.0],
+        [-0.5, 2.03125],
+        [-0.25, 0.0625],
+        [0.875, -0.5],
+        [2.0, 4.0],
+    ];
+    let knots = [0.0, 0.0, 0.0, 1.25, 1.25, 1.75, 1.75, 4.0, 4.0, 4.0];
+    for side in [1.0, -1.0] {
+        let mut row = row.map(|[x, y]| [side * x * d, y * d * d]);
+        let mut ku = knots;
+        if side < 0.0 {
+            row.reverse();
+            ku = knots.map(|k| 4.0 - k);
+            ku.reverse();
+        }
+        let points = row
+            .into_iter()
+            .flat_map(|[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        let ku = KnotVector::new(2, ku.to_vec()).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(ku, kv, Net::new(7, 2, points).unwrap(), None).unwrap();
+        let wall = Surface::Nurbs(std::sync::Arc::new(net));
+        let line =
+            scx_curve::Line::new(Point3::new(0.0, d * d, 0.5), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        for far in [0.7, 2.0] {
+            let (a, b) = (-side * far * d, side * 2.0 * d);
+            let dip = net_line_crossings(
+                &line,
+                Extent1d::new(a.min(b), a.max(b)).unwrap(),
+                &wall,
+                0.0,
+                1e-5,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(dip.is_none(), "side {side}, to {far} d: {dip:?}");
+        }
+    }
+}
+
+/// PF5027: a line that runs off a net's side before its own end is not in the dip up to that
+/// end. The parabola `y = x^2 / 4` over `[0, 4]` and the line `y = 1e-9`, whose other root,
+/// 6.3e-5 past the wall's side, is past the line's end too: with that end 5e-5 past the side
+/// there is no wall by it, and the line crosses once; with it 1e-6 past, the wall is within
+/// the reach and the dip runs to the end.
+#[test]
+fn a_line_ending_past_a_nets_side_is_not_in_the_dip_there() {
+    use crate::faceface::{LineDip, net_line_crossings};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    let points = [[0.0, 0.0], [2.0, 0.0], [4.0, 4.0]]
+        .into_iter()
+        .flat_map(|[x, y]| [[x, y, 0.0], [x, y, 6.0]])
+        .collect();
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let wall = Surface::Nurbs(std::sync::Arc::new(net));
+    let line = scx_curve::Line::new(Point3::new(0.0, 1e-9, 3.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let dip = |end: f64| {
+        net_line_crossings(
+            &line,
+            Extent1d::new(end, 1.0).unwrap(),
+            &wall,
+            1e-5,
+            1e-5,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let (off, by) = (dip(-5e-5), dip(-1e-6));
+    assert!(matches!(off, Some(LineDip::One(_))), "{off:?}");
+    assert!(
+        matches!(by, Some(LineDip::Past { end, .. }) if end == -1e-6),
+        "{by:?}"
+    );
+}

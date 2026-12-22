@@ -8,10 +8,13 @@
 
 use std::collections::BTreeMap;
 
-use scx_num::vector2d::Point2;
+use scx_num::fmath;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::NurbsCurve;
+use scx_planar::wire3d::MEET;
 use scx_planar::{EllipseArc2, Segment};
 
+use crate::space::{closing_limit, gap_and_limit};
 use crate::text::{CodePage, DecodeError, Encoding, RawName, decode};
 use crate::units::Units;
 
@@ -118,6 +121,54 @@ pub enum Geometry {
     Insert(Insert),
 }
 
+/// What an `ARC` over a half turn leaves out of its circle, by the file's own numbers. They hold
+/// where the arc's two points do not: far from the origin these round, even to one point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpenTurn {
+    /// The radius as written (times the scale of the inserts, once expanded). Of an ellipse arc,
+    /// which unequal scales make of an `ARC`: the distance from the centre to the `ARC`'s start.
+    pub radius: f64,
+    /// The degrees from the arc's end on to its start (of an ellipse arc, in its parameter).
+    pub left_out: f64,
+    /// The direction from the centre to the `ARC`'s start, a unit vector (turned and mirrored with
+    /// the inserts, once expanded).
+    pub towards_start: Vec2,
+}
+
+/// What [`Entity::close_circle`] tells of an `ARC`'s ends, for the import report.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TurnEnds {
+    /// The arc is a circle now, or the ellipse arc a whole ellipse.
+    Closed(ClosedArc),
+    /// The arc is open, and its points no longer show it.
+    Lost(LostGap),
+}
+
+/// An `ARC` left open whose ends, as rounded where it lies, are one point to a sketch or have passed
+/// each other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LostGap {
+    /// The line of the entity, as [`Entity::line`].
+    pub line: u64,
+    /// The distance between the arc's ends (mm), by its radius and angles.
+    pub gap: f64,
+    /// The arc's ends as rounded.
+    pub ends: [Point2; 2],
+}
+
+/// An `ARC` made the circle its writer did not close ([`Entity::close_circle`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClosedArc {
+    /// The line of the entity, as [`Entity::line`].
+    pub line: u64,
+    /// The distance between the arc's ends (mm), by its radius and angles.
+    pub gap: f64,
+    /// The limit it is under (mm).
+    pub limit: f64,
+    /// The arc's ends as they were: another entity may have met one.
+    pub ends: [Point2; 2],
+}
+
 /// One entity read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entity {
@@ -139,6 +190,93 @@ pub struct Entity {
     pub paper_space: bool,
     /// The line (or group place, in binary) of the entity's `0` group.
     pub line: u64,
+    /// For an `ARC` over a half turn, what it leaves open. Its segment's two ends may be one point,
+    /// by rounding: [`Entity::close_circle`] tells.
+    pub open_turn: Option<OpenTurn>,
+}
+
+impl Entity {
+    /// Makes an `ARC` that its writer all but closed the circle of its own centre and radius, as a
+    /// `CIRCLE` is read, and tells the gap for the import report. `scale` is the millimetres of
+    /// the sketch in one unit of the drawing, its placement's scale included. Reading joins
+    /// nothing, as it cannot know that scale: an import calls this on each entity, after
+    /// [`Drawing::expand`].
+    ///
+    /// The rule is [`crate::arc_pieces`]'s: over 359 degrees with the ends under 0.001 mm apart, or
+    /// over a half turn with ends that a sketch takes as one point. It is asked of the radius and
+    /// the angles, so where the arc lies changes nothing. An `ARC` that unequal scales made an
+    /// ellipse arc is closed to its whole ellipse by the same rule.
+    ///
+    /// An arc that stays open, but whose ends its place has rounded to one point (or past each
+    /// other), is [`TurnEnds::Lost`] and is not changed: its segment has no length, or almost
+    /// none, and the import names it. `None`, and nothing changed, for any other entity, and for a
+    /// scale that is not finite and above 0.
+    pub fn close_circle(&mut self, scale: f64) -> Option<TurnEnds> {
+        let turn = self.open_turn?;
+        if !(scale.is_finite() && scale > 0.0) {
+            return None;
+        }
+        let line = self.line;
+        let (whole, ends, (gap, limit), passed) = match &self.geometry {
+            Geometry::Segment(Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            }) => {
+                let (a, b) = (*start - *centre, *end - *centre);
+                (
+                    Geometry::Segment(Segment::circle(*centre, turn.radius, *sense)),
+                    [*start, *end],
+                    gap_and_limit(turn.radius, turn.left_out, scale),
+                    // As written, the end lies behind the start in the arc's own sense.
+                    a.dot(b) > 0.0 && a.cross(b) * sense.sign() >= 0.0,
+                )
+            }
+            Geometry::Ellipse(arc) => {
+                let whole = EllipseArc2::from_sweep(
+                    arc.centre(),
+                    arc.major(),
+                    arc.ratio(),
+                    arc.start(),
+                    core::f64::consts::TAU,
+                );
+                (
+                    Geometry::Ellipse(whole.ok()?),
+                    [arc.start_point(), arc.end_point()],
+                    (
+                        ellipse_gap(arc, turn.left_out) * scale,
+                        closing_limit(turn.left_out),
+                    ),
+                    // It holds its sweep as a number, which no rounding of its ends turns over.
+                    false,
+                )
+            }
+            _ => return None,
+        };
+        if gap < limit {
+            self.geometry = whole;
+            self.open_turn = None;
+            return Some(TurnEnds::Closed(ClosedArc {
+                line,
+                gap,
+                limit,
+                ends,
+            }));
+        }
+        let lost = passed || ends[0].distance(ends[1]) * scale < MEET;
+        lost.then_some(TurnEnds::Lost(LostGap { line, gap, ends }))
+    }
+}
+
+/// The distance between the ends of an ellipse arc that leaves `left_out` degrees of its parameter
+/// out of its turn: the chord over them, taken about their middle, so that a small one keeps its
+/// digits.
+fn ellipse_gap(arc: &EllipseArc2, left_out: f64) -> f64 {
+    let half = left_out * 0.5;
+    let (s, c) = fmath::sin_cos(arc.start() - half.to_radians());
+    let (m, n) = (arc.major(), arc.major().perp() * arc.ratio());
+    2.0 * fmath::sincosd(half).0 * (n * c - m * s).length()
 }
 
 /// One group of a record, owned.
@@ -178,7 +316,8 @@ pub enum SkipReason {
     },
     /// Points at different heights: a sloped line, a 3-D spline or polyline.
     Sloped,
-    /// An entity of no length: an arc whose ends coincide, a polyline of fewer than two
+    /// An entity of no length: an arc whose angles are written as one (within 1e-9 degrees) or
+    /// whose ends coincide (one of a whole turn is a circle), a polyline of fewer than two
     /// vertices.
     Degenerate,
     /// A `POLYLINE` of curve-fit or spline-fit vertices (flags 2 and 4), a polygon mesh or a

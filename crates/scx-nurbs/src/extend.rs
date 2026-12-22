@@ -27,7 +27,11 @@
 //! as `a` and `b`), each input coordinate's error is multiplied by at most `A = |a| + |b|`, and
 //! the level adds the rounding of `alpha`, of `1 - alpha` and of the combination,
 //! `gamma_12 (A + 1)` of the level's largest input coordinate, the bound itself rounded up by
-//! `gamma_4` a level. The bound is in the coordinates as stored (homogeneous on a rational
+//! `gamma_4` a level. A product under the normal range rounds by up to half the least subnormal
+//! `eta` whatever its size, which no relative term holds (it underflows with it): two in the
+//! combination and three in the bound's own arithmetic, so each level adds `4 eta`
+//! ([`UNDERFLOW`]). Without it a net of weights all `eta` gave a point 1/4 off with the bound 0.
+//! A bound that is not a number (a factor past the largest double) is infinite. The bound is in the coordinates as stored (homogeneous on a rational
 //! curve, its weights counted as coordinates).
 //!
 //! At the pin, the Natural mode of `Surface::extended_by_distance` (`surface/extend.rs`) keeps
@@ -175,11 +179,19 @@ impl<'a> Continuation<'a> {
                 *d.get_mut(j)? = P::affine(alpha, 1.0 - alpha, a, b);
             }
             let grown = gain * (1.0 + gamma(4));
-            e = (grown * e + gamma(12) * (grown + 1.0) * size) * (1.0 + gamma(4));
+            let level = grown * e + gamma(12) * (grown + 1.0) * size + UNDERFLOW;
+            e = level * (1.0 + gamma(4));
+            if e.is_nan() {
+                e = f64::INFINITY;
+            }
         }
         Some((*d.get(p)?, e))
     }
 }
+
+/// What a level of the blossom and of its bound lose to underflow, at most (module docs):
+/// four of the least subnormals.
+const UNDERFLOW: f64 = f64::from_bits(4);
 
 /// An index the knot vector's invariants rule out was missing.
 const SHORT: NurbsError = NurbsError::Defect {
@@ -621,6 +633,44 @@ mod tests {
         assert!(from >= 1e-9 && from > bound);
         let (_, none) = curves.extended_bounded(ext(0.0, 0.3), 1e-9).unwrap();
         assert_eq!(none, 1e-9);
+    }
+
+    /// The line `x = u` over `[0, 1]` with equal weights `w`, continued to 5/4: the new weight is
+    /// `w` and the new `w x` is `5 w / 4`, exactly, and the bound holds what rounding took from
+    /// it, down to weights where that is `w / 4` and no relative term is left.
+    #[test]
+    fn the_bound_holds_what_underflow_takes() {
+        let eta = f64::from_bits(1);
+        for k in [0, 1, 2, 10, 40, 52, 60, 1074] {
+            let w = eta
+                * scx_num::fmath::powi(2.0, k.min(1000))
+                * scx_num::fmath::powi(2.0, k - k.min(1000));
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+            let c = NurbsCurve::new(knots, points, Some(vec![w, w])).unwrap();
+            let one = CompatibleCurves::from_curves(core::slice::from_ref(&c)).unwrap();
+            let (x, bound) = one.extended_bounded(ext(0.0, 1.25), 0.0).unwrap();
+            let last = x.curve(0).unwrap().weighted_points().unwrap()[2][0];
+            // in units of `w`, exact: `last - 5 w / 4`
+            let off = (4.0 * (last / w) - 5.0).abs() / 4.0;
+            assert!(off <= bound / w, "2^{k} eta: {off} over {}", bound / w);
+            assert!(
+                bound > 0.0 && (k < 60 || bound / w < 1e-13),
+                "2^{k} eta: {bound}"
+            );
+        }
+    }
+
+    /// A blossom's factors past half the largest double sum to infinity: the bound is infinite,
+    /// not 0 (it was not a number, which `max` passes over).
+    #[test]
+    fn a_factor_near_the_largest_double_has_no_finite_bound() {
+        let h = 1e-308;
+        let knots = KnotVector::new(1, vec![0.0, 0.0, h, h]).unwrap();
+        let c = NurbsCurve::new(knots, vec![[0.0; 3], [h, 0.0, 0.0]], None).unwrap();
+        let one = CompatibleCurves::from_curves(core::slice::from_ref(&c)).unwrap();
+        let (_, bound) = one.extended_bounded(ext(0.0, 1.0), 0.0).unwrap();
+        assert_eq!(bound, f64::INFINITY);
     }
 
     /// An exact fraction (`i128` over a positive `i128`), for the continuation's blossom in

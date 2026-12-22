@@ -927,6 +927,50 @@ pub fn nesting_cases(seed: u64) -> Vec<Case> {
     out
 }
 
+/// An `ARC` from 30 to 390 degrees, a whole turn as written, is its circle, seen from either side.
+#[must_use]
+pub fn whole_turn_cases() -> Vec<Case> {
+    [(1.0, false), (-1.0, true)]
+        .map(|(normal, down)| Case {
+            name: format!("whole-turn arc, extrusion {normal}"),
+            groups: file(
+                vec![],
+                vec![],
+                vec![
+                    t(0, "ARC"),
+                    t(8, "0"),
+                    r(10, 4.0),
+                    r(20, 2.0),
+                    r(30, 0.0),
+                    r(40, 1.5),
+                    r(50, 30.0),
+                    r(51, 390.0),
+                    r(210, 0.0),
+                    r(220, 0.0),
+                    r(230, normal),
+                ],
+            ),
+            outcome: Outcome::Drawing {
+                units: None,
+                entities: vec![Expect {
+                    shape: Shape::Circle {
+                        c: [4.0, 2.0],
+                        r: 1.5,
+                    },
+                    layer: "0".into(),
+                    z: 0.0,
+                    thickness: 0.0,
+                    down,
+                }],
+                skipped: vec![],
+                names: vec![],
+                expanded: None,
+                counts: None,
+            },
+        })
+        .to_vec()
+}
+
 /// Records a reader returns raw, with the reason's name.
 #[must_use]
 pub fn skipped_cases() -> Vec<Case> {
@@ -1002,14 +1046,15 @@ pub fn skipped_cases() -> Vec<Case> {
             "Degenerate",
         ),
         mk(
-            "zero-sweep arc",
+            // 1.7e-9 long where an `f64` steps by 1.2e-7: its ends are one point.
+            "arc shorter than its place can hold",
             vec![
                 t(0, "ARC"),
-                r(10, 0.0),
-                r(20, 0.0),
+                r(10, 1e9),
+                r(20, 1e9),
                 r(40, 1.0),
                 r(50, 30.0),
-                r(51, 390.0),
+                r(51, 30.000_000_1),
             ],
             "ARC",
             "Degenerate",
@@ -1164,6 +1209,7 @@ pub fn corpus(seed: u64, randoms: usize, per: usize) -> Vec<Case> {
     v.extend(bulge_cases(seed ^ 0xB));
     v.extend(code_page_cases());
     v.extend(nesting_cases(seed ^ 0x2));
+    v.extend(whole_turn_cases());
     v.extend(skipped_cases());
     v.extend(hostile_cases());
     v.extend((0..randoms).map(|k| random(seed.wrapping_add(k as u64), per)));

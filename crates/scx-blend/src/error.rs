@@ -216,6 +216,20 @@ pub enum TraceError {
         /// The largest size that fits, millimetres.
         fits: f64,
     },
+    /// The chord of a chamfer held from the edge is not clear of the section of `face` at `t`
+    /// short of its foot: as a rule the face falls away from the edge and rises again, and the
+    /// chord to a foot past the valley leaves the body and comes back into it (row `PF6641`,
+    /// [`scx_surface::blend::Blend::chord_crosses`]). Read at samples of the section: a chord that
+    /// only touches it, or runs too near it to be told apart, is refused too.
+    ChordCrosses {
+        /// The edge.
+        edge: EdgeId,
+        /// The face not cleared: the one rolled off where the chord meets the section before its
+        /// seam. `None` where that face is not known.
+        face: Option<FaceId>,
+        /// The spine parameter.
+        t: f64,
+    },
     /// A leg of the march reached its most spans (65,536) at `t`: the rails' system turns
     /// ill-conditioned there faster than the march can follow (a step rule that shrinks
     /// toward a point it never reaches), so the trace stops with this instead of spinning.
@@ -469,6 +483,7 @@ impl TraceError {
             | Self::RollsPastEnd { .. }
             | Self::RailBelowResolution { .. }
             | Self::RailPastAxis { .. }
+            | Self::ChordCrosses { .. }
             | Self::Size { .. }
             | Self::ContinuesTangentially { .. }
             // a cusp whose faces agree to second order has no sector to blend, as a smooth
@@ -567,6 +582,7 @@ impl TraceError {
             Self::RollsPastEnd { .. } => "trace_rolls_past_end",
             Self::RailBelowResolution { .. } => "trace_rail_below_resolution",
             Self::RailPastAxis { .. } => "trace_rail_past_axis",
+            Self::ChordCrosses { .. } => "trace_chord_crosses",
             Self::Stalled { .. } => "trace_stalled",
             Self::TangentEnd { .. } => "trace_tangent_end",
             Self::AtSeam { .. } => "trace_at_seam",
@@ -722,6 +738,12 @@ impl fmt::Display for TraceError {
                 f,
                 "a rail of the blend would lie on the far side of its arc's axis, its section \
                  through the axis; no size shown to build is named"
+            ),
+            Self::ChordCrosses { t, .. } => write!(
+                f,
+                "at t = {t} along the edge the chamfer's flat is not clear of one of its own \
+                 faces before it reaches its far side: read at samples, it crosses that face, \
+                 touches it, or runs too near it to be told apart"
             ),
             Self::Stalled { t, step, .. } => write!(
                 f,
@@ -1045,6 +1067,9 @@ impl scx_brep::Located for TraceError {
             | Self::StandsStill { edge, face }
             | Self::AtSeam { edge, face }
             | Self::NoCrossing { edge, face } => [edge.loci(), face.loci()].concat(),
+            Self::ChordCrosses { edge, face, .. } => {
+                [edge.loci(), face.map_or_else(Vec::new, |f| f.loci())].concat()
+            }
             Self::RegionUnproved { face }
             | Self::Procedural { face }
             | Self::Extended { face, .. }

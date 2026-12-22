@@ -16,6 +16,7 @@
 //! | `round` / `chamfer` of `between(a, b)` or `in_plane(a, point, normal)` | one `blend_ordered` of every selection's edges, `Blend::Round` / `Blend::Chamfer`, one size, `Corners::Filled`, default options but `edge_overflow` |
 //! | `loft_seams(a)` | the record edges from a corner of the loft's first profile to a point off its plane (the same rule as scx's) |
 //! | options `#{ overflow: "keep_edges" / "roll_past" }` | `BlendOptions::edge_overflow`, `EdgeOverflow::KeepEdges` / `RollPast` (the default `KeepEdges`, as scx's) |
+//! | option `#{ setback: d }` | a `SetBack` of `d` at every vertex three or more of the edges share |
 //! | the NURBS switch (`nurbs` = `on`, PF5895) | `SmApiTurnToNurbs` (`solidcore::topology::api_files::turn_to_nurbs`) on each input of the final operation, just before it |
 //!
 //! The frame is scx's own ([`scx_lab::run::frame`]): the matrix's rows are its x, y and z axes and
@@ -60,7 +61,7 @@ use scx_lab::nurbs::{Conversion, Converted};
 use scx_lab::run::{NotMade, Outcome};
 use solidcore_ops as ops;
 use solidcore_ops::Order;
-use solidcore_ops::blend::{Blend, BlendOptions, Corners, EdgeOverflow};
+use solidcore_ops::blend::{Blend, BlendOptions, Corners, EdgeOverflow, SetBack};
 use solidcore_ops::boolean::BooleanOp;
 use solidcore_ops::check::CheckLevel;
 use solidcore_ops::provenance::{CarriedBy, Carrier, FIRST_ID, Provenance};
@@ -816,6 +817,7 @@ fn build(
             size,
             overflow,
             law,
+            setback,
         }) => {
             if from
                 .iter()
@@ -866,7 +868,7 @@ fn build(
                 kind,
                 &edges,
                 &[*size],
-                &[],
+                &setback.map_or_else(Vec::new, |d| set_back(&record, &edges, d)),
                 Corners::Filled,
                 BlendOptions {
                     edge_overflow: match overflow {
@@ -883,6 +885,23 @@ fn build(
         }
         None => Err(lab_refusal(i, "lab_no_node")),
     }
+}
+
+/// Every corner of `record` where three or more of `edges` meet, set `d` back.
+fn set_back(record: &Record, edges: &[usize], d: f64) -> Vec<SetBack> {
+    let mut met: BTreeMap<usize, usize> = BTreeMap::new();
+    for e in edges.iter().filter_map(|&e| record.edges.get(e)) {
+        for v in BTreeSet::from(e.vertices.map(|v| v as usize)) {
+            *met.entry(v).or_default() += 1;
+        }
+    }
+    met.into_iter()
+        .filter(|&(_, n)| n >= 3)
+        .map(|(vertex, _)| SetBack {
+            vertex,
+            distance: d,
+        })
+        .collect()
 }
 
 /// The positions in `body`'s native edge list of the record edges `edges` (through `order`),

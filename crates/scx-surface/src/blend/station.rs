@@ -24,6 +24,8 @@ use crate::Surface;
 use crate::patch::{Jet, Patch};
 use crate::procedural::dual::D1;
 
+mod chord;
+
 /// Both directions' pieces from above: a foot on a knot line takes the piece above it, as
 /// [`Patch::at`] picks its home.
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -213,11 +215,35 @@ pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2)
         Some((j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?))
     };
     let (f, _, _) = jet(uv)?;
-    let e = f - from;
-    let ee = e.dot(e);
+    let ee = (f - from).dot(f - from);
     if matches!(s, Surface::Plane(_)) || ee == 0.0 {
         return Some(ee.sqrt());
     }
+    let mut len = 0.0;
+    let mut weights = GAUSS8.iter().rev().map(|&(_, w)| w);
+    let nodes = GAUSS8.iter().rev().map(|&(node, _)| node);
+    walk_section(s, (c, d), from, uv, nodes, |_, along| {
+        len += weights.next().unwrap_or(0.0) * along.length();
+    })?;
+    len.is_finite().then_some(len)
+}
+
+/// The section [`section_arc`] measures, read at each of `nodes` in turn, the first nearest the
+/// foot: `see` takes its point `P(tau)` and `dP/dtau`. `None` as [`section_arc`].
+fn walk_section(
+    s: &Surface,
+    (c, d): (Vec3, Vec3),
+    from: Vec3,
+    uv: Point2,
+    nodes: impl IntoIterator<Item = f64>,
+    mut see: impl FnMut(Vec3, Vec3),
+) -> Option<()> {
+    let jet = |uv: Point2| {
+        let j = s.jet::<1>(uv, ABOVE);
+        Some((j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?))
+    };
+    let e = jet(uv)?.0 - from;
+    let ee = e.dot(e);
     // the system at `uv` for the node `tau`: its value and its Jacobian's inverse
     let at = |uv: Point2, tau: f64| {
         let (p, su, sv) = jet(uv)?;
@@ -227,21 +253,21 @@ pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2)
         (det != 0.0 && det.is_finite()).then_some((
             g,
             [dd / det, -b / det, -cc / det, a / det],
+            p,
             su,
             sv,
         ))
     };
     let mut x = uv;
     let mut tau = 1.0;
-    let mut len = 0.0;
-    for &(node, w) in GAUSS8.iter().rev() {
+    for node in nodes {
         // predictor along the section's tangent, then Newton onto the node's point
-        let (_, inv, _, _) = at(x, tau)?;
+        let (_, inv, ..) = at(x, tau)?;
         let step = (node - tau) * ee;
         x = Point2::new(x.x + inv[1] * step, x.y + inv[3] * step);
         tau = node;
         for _ in 0..8 {
-            let (g, inv, _, _) = at(x, tau)?;
+            let (g, inv, ..) = at(x, tau)?;
             let du = inv[0] * g[0] + inv[1] * g[1];
             let dv = inv[2] * g[0] + inv[3] * g[1];
             x = Point2::new(x.x - du, x.y - dv);
@@ -249,10 +275,10 @@ pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2)
                 break;
             }
         }
-        let (_, inv, su, sv) = at(x, tau)?;
-        len += w * (su * (inv[1] * ee) + sv * (inv[3] * ee)).length();
+        let (_, inv, p, su, sv) = at(x, tau)?;
+        see(p, su * (inv[1] * ee) + sv * (inv[3] * ee));
     }
-    len.is_finite().then_some(len)
+    Some(())
 }
 
 /// `size` read at the feet `uv` at spine parameter `t` (row `PF5145`, Brett's ruling D59): a
@@ -344,6 +370,44 @@ fn led_arc(
     d: Vec3,
     uv: Point2,
 ) -> Option<(f64, Vec3)> {
+    let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
+    // a lead past a joint ([`super::RolledOff::past`]) whose station plane meets the seam
+    // nowhere in its span (the station at the joint itself, its plane through the vertex)
+    // has no section on the face rolled off: the section is the support's own from the
+    // spine's point
+    let Some(x) = seam_point(lead, c, d, f) else {
+        return if lead.past.is_some() {
+            section_arc(s, c, d, c, uv).zip(arc_slope(s, d, c, uv))
+        } else {
+            None
+        };
+    };
+    let mut budget = scx_num::budget::Budget::unlimited();
+    let stop = scx_num::budget::Stop::new();
+    let x_uv = lead
+        .surface
+        .point_near(x, lead.seed, &mut budget, &stop)
+        .ok()??;
+    let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, x - Point3::ORIGIN - c))?;
+    let x = x - Point3::ORIGIN;
+    let before = section_arc(&lead.surface, c, d, c, x_uv)?;
+    let after = section_arc(s, c, d, x, uv)?;
+    // `before` reads only the spine's point and the seam's: the foot moves `after` alone
+    // signed: a foot short of the seam (the surface rolled onto read on back past it, as a
+    // support is) shortens the length, so the length runs on through the seam with no fold
+    // where the seam and the faces' boundary differ within the tolerance
+    let ahead = (f - x).dot(x - c) >= 0.0;
+    Some(if ahead {
+        (before + after, slope)
+    } else {
+        (before - after, slope)
+    })
+}
+
+/// The point where the plane through `c` square to `d` meets the seam of `lead`, the one nearest
+/// the foot `f` where there are several ([`led_arc`]). `None` where it meets the seam nowhere in
+/// its span.
+fn seam_point(lead: &super::RolledOff, c: Vec3, d: Vec3, f: Vec3) -> Option<Point3> {
     let g = |t: f64| {
         let j = lead.seam.jet::<1>(t, Approach::Above);
         (
@@ -352,7 +416,6 @@ fn led_arc(
             j.point,
         )
     };
-    let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
     let [a, b] = lead.span;
     let n = 16;
     let at = |k: usize| a + (b - a) * (k as f64) / (n as f64);
@@ -382,17 +445,7 @@ fn led_arc(
             }
         }
     }
-    // a lead past a joint ([`super::RolledOff::past`]) whose station plane meets the seam
-    // nowhere in its span (the station at the joint itself, its plane through the vertex)
-    // has no section on the face rolled off: the section is the support's own from the
-    // spine's point
-    let Some((mut lo, mut hi, _)) = best else {
-        return if lead.past.is_some() {
-            section_arc(s, c, d, c, uv).zip(arc_slope(s, d, c, uv))
-        } else {
-            None
-        };
-    };
+    let (mut lo, mut hi, _) = best?;
     let mut t = 0.5 * (lo + hi);
     let g_lo = g(lo).0;
     for _ in 0..60 {
@@ -415,27 +468,7 @@ fn led_arc(
             break;
         }
     }
-    let x = g(t).2;
-    let mut budget = scx_num::budget::Budget::unlimited();
-    let stop = scx_num::budget::Stop::new();
-    let x_uv = lead
-        .surface
-        .point_near(x, lead.seed, &mut budget, &stop)
-        .ok()??;
-    let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, x - Point3::ORIGIN - c))?;
-    let x = x - Point3::ORIGIN;
-    let before = section_arc(&lead.surface, c, d, c, x_uv)?;
-    let after = section_arc(s, c, d, x, uv)?;
-    // `before` reads only the spine's point and the seam's: the foot moves `after` alone
-    // signed: a foot short of the seam (the surface rolled onto read on back past it, as a
-    // support is) shortens the length, so the length runs on through the seam with no fold
-    // where the seam and the faces' boundary differ within the tolerance
-    let ahead = (f - x).dot(x - c) >= 0.0;
-    Some(if ahead {
-        (before + after, slope)
-    } else {
-        (before - after, slope)
-    })
+    Some(g(t).2)
 }
 
 /// The gradient in the foot's point `F` (at `uv` on `s`) of [`led_arc`]'s signed second leg,

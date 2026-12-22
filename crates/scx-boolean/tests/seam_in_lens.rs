@@ -296,6 +296,116 @@ fn a_seam_in_the_lens_of_unequal_and_staggered_rods_changes_nothing() {
     );
 }
 
+/// Rods sunk by exactly the zone, one running past the other's ends, a seam of the longer in the
+/// lens: the seam runs through the other rod's caps between the two lines, and each cap's own rim
+/// there, inside the longer rod, lies on no wall of it.
+#[test]
+fn a_longer_rod_s_seam_in_the_lens_runs_through_the_shorter_one_s_caps() {
+    let depth = 1e-5;
+    let pairs = [
+        // Three faces of each. Edges: the longer rod's two rims and its seam's two pieces, the
+        // other's two rims, the two lines, and at each end the wall's arc in the seam's two pieces.
+        (
+            rods(depth, [5.0; 2], [0.0, 1.0], [-30.0, -10.0], [60.0, 20.0]),
+            [6, 12],
+        ),
+        // Flush at the top, one face there. Edges: the longer rod's lower rim and its seam below
+        // the lens, the other's lower rim, the two lines, that end's arc in the seam's two pieces,
+        // and the top's two arcs. The short rod's seam parts one open wall and goes.
+        // 0.2 of the lens's half angle.
+        (
+            rods(
+                depth,
+                [5.0; 2],
+                [1.0, 2.828_427_360_332_161e-4],
+                [-30.0, -50.0],
+                [60.0, 80.0],
+            ),
+            [5, 9],
+        ),
+    ];
+    sweep(pairs.map(|(rods, _)| rods));
+    let doc = Document::default();
+    for ((p, q), want) in pairs {
+        let (a, b) = (p.body(doc), q.body(doc));
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = boolean(x, y, BooleanOp::Union, &mut cx).unwrap().body;
+            assert_eq!([got.faces().count(), got.edges().count()], want);
+        }
+    }
+}
+
+/// The two walls parted into strips by planes through their axes, the lens within one strip of
+/// each and a seam in it or away: more edges on the same solids. A wall parted at its seam in the
+/// lens has one line on each side of it, on a face that does not hold the middle of the lens.
+///
+/// Not asked: what the rods share where both have a seam in the lens. Two pieces of the parted walls
+/// there are nowhere the resolution apart, and most such common parts are refused by name
+/// (`ThinnerThanResolution`) though the lens as a whole is as deep as the resolution.
+#[test]
+fn walls_parted_into_many_faces_share_the_same_lens() {
+    let doc = Document::default();
+    let parted = |r: Rod| {
+        let whole = r.body(doc);
+        let wall = whole
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let planes: Vec<Surface> = (0..8)
+            .map(|k| {
+                let turn = 0.05 + core::f64::consts::PI * f64::from(k) / 8.0;
+                let frame = Frame::new(
+                    Point3::new(r.x, 0.0, 0.0),
+                    Vec3::new(-fmath::sin(turn), fmath::cos(turn), 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                )
+                .unwrap();
+                Surface::Plane(Plane::new(frame))
+            })
+            .collect();
+        let tools: Vec<Tool<'_>> = planes.iter().map(Tool::Surface).collect();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        split_faces(&whole, &[wall], &tools, &mut cx).unwrap().body
+    };
+    let mut bad = Vec::new();
+    for depth in [1e-5, 1.2e-5] {
+        for turns in [
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [1e-3, -5e-4],
+            [1e-3, 5e-4],
+            [1e-3, -1e-3],
+        ] {
+            let both = turns.iter().all(|t| *t < 0.5);
+            for (z, h) in [
+                ([-30.0; 2], [60.0; 2]),
+                ([-30.0, -10.0], [60.0, 20.0]),
+                ([-30.0, -50.0], [60.0, 80.0]),
+            ] {
+                let (p, q) = rods(depth, [5.0; 2], turns, z, h);
+                let lens = shared_area(p, q) * h[1].min(h[0]);
+                let (a, b) = (parted(p), parted(q));
+                let (a, b) = ((&a, p.volume()), (&b, q.volume()));
+                for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+                    if both && op == BooleanOp::Intersect {
+                        continue;
+                    }
+                    for (order, two) in [("ab", [a, b]), ("ba", [b, a])] {
+                        if let Some(why) = off_by(two, lens, op) {
+                            bad.push(format!("{depth:e} {turns:?} {h:?} {op:?} {order}: {why}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
+
 /// The same rods with their caps' planes framed at a corner of the cap's box: where a plane's
 /// frame stands is the chart's choice as a seam's place is, and the flush caps share the lens's
 /// ends whichever way it lies. (The pin's `two_cylinders_overlapping_by_up_to_the_tolerance_

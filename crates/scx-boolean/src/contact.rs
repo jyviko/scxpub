@@ -3281,7 +3281,8 @@ fn ef(
     }
     // PF6253: a rim of a wall that crosses the face's in two lines meets it on those lines: the
     // intersector reads the dip between them, no deeper than the reach, as one touch, or as a run
-    // along the face where the rim is parted there and this edge ends inside the dip.
+    // along the face where the rim is parted there and this edge ends inside the dip, or as
+    // nothing where the wall is parted there and this face's box leaves the dip's middle out.
     let touch = |h: &CurveSurfaceHit| {
         matches!(
             h,
@@ -3293,20 +3294,30 @@ fn ef(
         )
     };
     if let (Curve::Circle(c), Surface::Cylinder(k)) = (curve, fc.surface())
-        && hits.iter().any(touch)
         && let Some(ts) = ed
             .fins()
             .find_map(|fin| touched.apart().on_rim(side, [fin.face, f], (c, *interval)))
     {
         hits.retain(|h| !touch(h));
-        hits.extend(ts.into_iter().map(|t| {
+        // a crossing the intersector did read is that line's, kept as it is
+        let read: Vec<Point3> = hits
+            .iter()
+            .filter_map(|h| match h {
+                CurveSurfaceHit::Point { point, .. } => Some(*point),
+                CurveSurfaceHit::Overlap { .. } => None,
+            })
+            .collect();
+        hits.extend(ts.into_iter().filter_map(|t| {
             let point = curve.point(t);
-            CurveSurfaceHit::Point {
+            if read.iter().any(|p| p.distance(point) <= reach) {
+                return None;
+            }
+            Some(CurveSurfaceHit::Point {
                 t,
                 uv: k.invert(point, Some(&over)).foot().at,
                 point,
                 contact: HitContact::Crossing,
-            }
+            })
         }));
     }
     // PF2234: a line edge proved to cross a sphere twice, its crossings farther apart than the

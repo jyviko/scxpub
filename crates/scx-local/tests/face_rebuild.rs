@@ -17,6 +17,7 @@ use scx_local::{
 };
 use scx_make::Span;
 use scx_num::cert::{Basis, Recorded};
+use scx_num::fmath::hypot;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -903,4 +904,449 @@ fn a_rebuild_that_turns_a_solid_inside_out_is_refused() {
     let quadratic = along_cubic(&body, outer, 2, 4);
     let made = with_cx(|cx| edit_faces(&body, &[quadratic], &limits, cx)).unwrap();
     with_cx(|cx| contract(&made.done.body, cx, Contacts::Refused)).unwrap();
+}
+
+/// The z axis at the origin.
+fn upright() -> Frame {
+    Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn volume_of(b: &Brep) -> f64 {
+    let spec = scx_mass::MassSpec::new(scx_mass::RelAccuracy::new(1e-10).unwrap())
+        .with_about(Point3::ORIGIN);
+    scx_mass::mass(
+        b,
+        &spec,
+        &mut scx_brep::op::Scratch::new(),
+        &mut scx_num::budget::Budget::unlimited(),
+        &scx_num::budget::Stop::new(),
+    )
+    .unwrap()
+    .volume
+}
+
+/// Face `face` of `body` rebuilt within `tolerance`: the body, the report and the refit, which
+/// is polynomial and whose certified bound is within the tolerance and no less than any of its
+/// points' distance from the closed form `off` (a grid of 65 each way).
+fn rebuilt(
+    body: &Brep,
+    face: FaceId,
+    (degree, spans): ([usize; 2], [usize; 2]),
+    tolerance: f64,
+    off: impl Fn([f64; 3]) -> f64,
+) -> (Brep, EditReport, f64) {
+    let asked = FaceRebuild {
+        face,
+        degree,
+        spans,
+    };
+    let limits = EditLimits {
+        tolerance,
+        keep: None,
+    };
+    let made = with_cx(|cx| edit_faces(body, &[asked], &limits, cx)).unwrap();
+    let bound = made.report.faces[0].bound;
+    assert!(bound > 0.0 && bound <= tolerance, "{bound}");
+    let fit = nurbs_of(&made.done.body, face);
+    assert!(!fit.is_rational());
+    let d = fit.domain();
+    let (u, v) = (d.x_interval(), d.y_interval());
+    let mut most = 0.0_f64;
+    for i in 0..=64_u8 {
+        for j in 0..=64_u8 {
+            let at = |lo: f64, hi: f64, k: u8| lo + (hi - lo) * f64::from(k) / 64.0;
+            let side = |k: u8| {
+                if k == 0 {
+                    scx_nurbs::Approach::Above
+                } else {
+                    scx_nurbs::Approach::Below
+                }
+            };
+            let uv = [at(u.min(), u.max(), i), at(v.min(), v.max(), j)];
+            most = most.max(off(fit.point(uv, [side(i), side(j)]).unwrap()));
+        }
+    }
+    assert!(most <= bound, "{most} past {bound}");
+    (made.done.body, made.report, bound)
+}
+
+fn full_clean(b: &Brep) {
+    let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    assert!(found.is_clean(), "{:?}", found.list);
+    assert_eq!(found.class, Class::Solid);
+}
+
+fn count(report: &EditReport, kind: EdgeKind) -> usize {
+    report.edges.iter().filter(|e| e.kind == kind).count()
+}
+
+/// The pin's `a_rational_net_is_rebuilt_non_rational_within_its_bound` (#34756): a sphere of
+/// radius 5 (its exact form a rational net, a pole at each end) refitted to four cubic spans each
+/// way within 0.5 mm. Every point within the bound of the sphere, its volume between those of the
+/// spheres of radii `5 - bound` and `5 + bound`, and each pole one point still.
+#[test]
+fn a_sphere_is_rebuilt_to_a_polynomial_net() {
+    let mm = Length::from_mm;
+    let m = with_cx(|cx| scx_make::sphere(&upright(), mm(5.0), cx)).unwrap();
+    let (body, report, bound) =
+        rebuilt(&m.body, m.faces.face, ([3, 3], [4, 4]), 0.5, |[x, y, z]| {
+            ((x * x + y * y + z * z).sqrt() - 5.0).abs()
+        });
+    let fit = nurbs_of(&body, m.faces.face);
+    assert_eq!((fit.points().nrows(), fit.points().ncols()), (7, 7));
+    let poles = Boundary::ALL
+        .into_iter()
+        .map(|side| row_of(fit.points(), side))
+        .filter(|row| row.iter().all(|p| p == &row[0]))
+        .count();
+    assert_eq!(poles, 2, "{report:?}");
+    full_clean(&body);
+    let ball = |r: f64| 4.0 / 3.0 * std::f64::consts::PI * r * r * r;
+    let v = volume_of(&body);
+    assert!(v > ball(5.0 - bound) && v < ball(5.0 + bound), "{v}");
+}
+
+/// The pin's `a_rational_wall_is_rebuilt_in_place_with_its_seam` (#34756), on a solid cylinder
+/// (radius 5, height 10): eight cubic spans round miss the circle written as four rational
+/// quarter arcs by 0.0580 mm at the same parameters (the pin's own least squares in plain
+/// arithmetic), so the bound is at least that. The planar caps take the moved rims, the seam
+/// stays one edge, and the volume is between the cylinders' of radii `5 - bound` and `5 + bound`.
+#[test]
+fn a_cylinder_wall_is_rebuilt_in_place_with_its_seam() {
+    let mm = Length::from_mm;
+    let m = with_cx(|cx| scx_make::cylinder(&upright(), mm(5.0), mm(10.0), cx)).unwrap();
+    let (body, report, bound) =
+        rebuilt(&m.body, m.faces.wall, ([3, 1], [8, 1]), 0.5, |[x, y, _]| {
+            (hypot(x, y) - 5.0).abs()
+        });
+    assert!(bound >= 0.0579, "{bound}");
+    assert_eq!(
+        (
+            count(&report, EdgeKind::Seam),
+            count(&report, EdgeKind::Followed)
+        ),
+        (1, 2),
+        "{report:?}"
+    );
+    full_clean(&body);
+    let drum = |r: f64| 10.0 * std::f64::consts::PI * r * r;
+    let v = volume_of(&body);
+    assert!(v > drum(5.0 - bound) && v < drum(5.0 + bound), "{v}");
+}
+
+/// A cone of base radius 5 and height 10 to its apex: the refit keeps the apex, every
+/// point within the bound of the cone (`|10 r + 5 z - 50| / √125` from its line of slope), and
+/// the volume within the bound times 1.2 lateral areas of the cone's.
+#[test]
+fn a_cone_is_rebuilt_to_its_apex() {
+    let mm = Length::from_mm;
+    let m = with_cx(|cx| scx_make::cone(&upright(), [mm(5.0), mm(0.0)], mm(10.0), cx)).unwrap();
+    let (body, _, bound) = rebuilt(&m.body, m.faces.wall, ([3, 1], [8, 1]), 0.5, |[x, y, z]| {
+        (10.0 * hypot(x, y) + 5.0 * z - 50.0).abs() / 125.0_f64.sqrt()
+    });
+    // the exact form's apex row is one point to rounding, and so is the refit's
+    let fit = nurbs_of(&body, m.faces.wall);
+    let apex = Boundary::ALL.into_iter().any(|side| {
+        row_of(fit.points(), side)
+            .iter()
+            .all(|&[x, y, z]| hypot(hypot(x, y), z - 10.0) < 1e-12)
+    });
+    assert!(apex, "{:?}", fit.points());
+    let collapsed = body
+        .edges()
+        .filter(|e| matches!(e.shape(), scx_brep::EdgeShape::Collapsed))
+        .count();
+    assert_eq!(collapsed, 1, "the apex stays a pole");
+    full_clean(&body);
+    let pi = std::f64::consts::PI;
+    let (cone, lateral) = (250.0 * pi / 3.0, pi * 5.0 * 125.0_f64.sqrt());
+    let v = volume_of(&body);
+    assert!((v - cone).abs() < 1.2 * bound * lateral, "{v} {cone}");
+}
+
+/// A ring torus of radii 10 and 3, closed both ways: both seams stay, every point within the
+/// bound of the tube, and the volume between the tori's of minor radii `3 - bound` and
+/// `3 + bound` (Pappus: `2 π² R r²`).
+#[test]
+fn a_torus_is_rebuilt_with_both_seams() {
+    let mm = Length::from_mm;
+    let m = with_cx(|cx| scx_make::torus(&upright(), mm(10.0), mm(3.0), cx)).unwrap();
+    let (body, report, bound) =
+        rebuilt(&m.body, m.faces.face, ([3, 3], [8, 8]), 0.5, |[x, y, z]| {
+            (hypot(hypot(x, y) - 10.0, z) - 3.0).abs()
+        });
+    assert_eq!(count(&report, EdgeKind::Seam), 2, "{report:?}");
+    full_clean(&body);
+    let ring = |r: f64| 2.0 * std::f64::consts::PI * std::f64::consts::PI * 10.0 * r * r;
+    let v = volume_of(&body);
+    assert!(v > ring(3.0 - bound) && v < ring(3.0 + bound), "{v}");
+}
+
+/// The tolerance is met by refining the bound, not only by the whole patches' (#34756): a
+/// cylinder wall's refit is kept at a tolerance halfway between the bound its patches give whole
+/// and the one they give refined, and refused past its tolerance, with its bound, under the gap.
+#[test]
+fn a_rational_refit_is_kept_where_its_refined_bound_holds() {
+    let mm = Length::from_mm;
+    let m = with_cx(|cx| scx_make::cylinder(&upright(), mm(5.0), mm(10.0), cx)).unwrap();
+    let form = with_cx(|cx| scx_make::editable_sheet(&m.body, m.faces.wall, cx))
+        .unwrap()
+        .unwrap();
+    let exact = nurbs_of(&form.body, form.faces.face);
+    let wall = |tolerance| {
+        let asked = FaceRebuild {
+            face: m.faces.wall,
+            degree: [3, 1],
+            spans: [8, 1],
+        };
+        let limits = EditLimits {
+            tolerance,
+            keep: None,
+        };
+        with_cx(|cx| edit_faces(&m.body, &[asked], &limits, cx))
+    };
+    let fit = nurbs_of(&wall(0.5).unwrap().done.body, m.faces.wall);
+    let whole = fit.distance(&exact).unwrap();
+    let refined = fit.distance_within(&exact, 0.0).unwrap();
+    assert!(refined < whole, "{refined} {whole}");
+    let between = 0.5 * (whole + refined);
+    let bound = wall(between).unwrap().report.faces[0].bound;
+    assert!(bound <= between, "{bound}");
+    let refused = wall(0.05).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            LocalError::Refused(LocalRefusal::Net(NetRefusal::PastTolerance { bound, .. }))
+                if bound >= 0.0579
+        ),
+        "{refused:?}"
+    );
+}
+
+/// The profile through (10, 0), (15, 10), (12, 20) turned a whole turn about z (the issue's
+/// revolve, #34063; here the quadratic through the three points): each circle four rational
+/// quarter arcs, u round, v up.
+fn whole_turn() -> Brep {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let round = [
+        [1.0, 0.0, 1.0],
+        [1.0, 1.0, h],
+        [0.0, 1.0, 1.0],
+        [-1.0, 1.0, h],
+        [-1.0, 0.0, 1.0],
+        [-1.0, -1.0, h],
+        [0.0, -1.0, 1.0],
+        [1.0, -1.0, h],
+        [1.0, 0.0, 1.0],
+    ];
+    // the middle control point of a quadratic through m halfway is 2 m - (a + b) / 2
+    let profile = [[10.0, 0.0], [19.0, 10.0], [12.0, 20.0]];
+    let mut pts = Vec::new();
+    let mut weights = Vec::new();
+    for [x, y, w] in round {
+        for [r, z] in profile {
+            pts.push([r * x, r * y, z]);
+            weights.push(w);
+        }
+    }
+    let quarters = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    sheet(
+        NurbsSurface::new(
+            KnotVector::new(2, quarters).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            Net::new(9, 3, pts).unwrap(),
+            Some(Net::new(9, 3, weights).unwrap()),
+        )
+        .unwrap(),
+    )
+}
+
+/// The pin's `the_issue_s_whole_turn_is_rebuilt_or_refused_with_its_bound` and
+/// `the_whole_turn_with_a_straight_profile_is_past_its_tolerance` (#34756). The boundary row is
+/// the fit of its own circle of radius 10 alone, which eight cubic spans miss by 0.11599 mm and
+/// 32 by 0.00520 (the pin's figures): refused past 0.001 mm at eight with a bound of at least the
+/// first, kept within 0.05 mm at 32 with one of at least the second. A straight profile stays
+/// within radius 12 of the axis where the face is at 15, so it is refused past 1 mm with a bound
+/// of at least 3.
+#[test]
+fn a_whole_turn_is_rebuilt_or_refused_with_its_bound() {
+    let body = whole_turn();
+    let face = faces(&body)[0];
+    let ask = |degree, spans, tolerance| {
+        let asked = FaceRebuild {
+            face,
+            degree,
+            spans,
+        };
+        let limits = EditLimits {
+            tolerance,
+            keep: None,
+        };
+        with_cx(|cx| edit_faces(&body, &[asked], &limits, cx))
+    };
+    for (degree, spans, tolerance, least) in
+        [([3, 3], [8, 8], 0.001, 0.1159), ([3, 1], [8, 1], 1.0, 3.0)]
+    {
+        let refused = ask(degree, spans, tolerance).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                LocalError::Refused(LocalRefusal::Net(NetRefusal::PastTolerance { bound, .. }))
+                    if bound >= least
+            ),
+            "{refused:?}"
+        );
+    }
+    let made = ask([3, 3], [32, 8], 0.05).unwrap();
+    let bound = made.report.faces[0].bound;
+    assert!((0.0051..=0.05).contains(&bound), "{bound}");
+    let fit = nurbs_of(&made.done.body, face);
+    assert!(!fit.is_rational());
+    assert_eq!((fit.points().nrows(), fit.points().ncols()), (35, 11));
+    assert_eq!(
+        (
+            count(&made.report, EdgeKind::Seam),
+            count(&made.report, EdgeKind::Free)
+        ),
+        (1, 2),
+        "{:?}",
+        made.report
+    );
+    clean(&made.done.body);
+}
+
+/// PF6709: a surface stored with weights that are all 1 (a sheet from an application that
+/// always stores them) is its polynomial net: a panel of two sewn ones, rebuilt alone with its
+/// seam refined, holds the seam exactly, as the panels without weights do, on the same net.
+#[test]
+fn a_panel_of_unit_weights_holds_its_seam_as_one_without() {
+    let sections = [
+        [
+            cubic(0.0, [0.0; 4]),
+            cubic(0.5, [0.2, 0.0, 0.0, 0.2]),
+            seam_cubic(),
+        ],
+        [
+            seam_cubic(),
+            cubic(1.5, [0.0, 0.3, 0.3, 0.0]),
+            cubic(2.0, [0.0; 4]),
+        ],
+    ];
+    let limits = EditLimits {
+        tolerance: 1e-9,
+        keep: None,
+    };
+    let held = |weighted: bool| {
+        let [a, b] = sections.clone().map(|rows| {
+            let points = rows.into_iter().flatten().collect();
+            let weights = weighted.then(|| Net::new(3, 4, vec![1.0; 12]).unwrap());
+            let net = Net::new(3, 4, points).unwrap();
+            sheet(NurbsSurface::new(bezier(2), bezier(3), net, weights).unwrap())
+        });
+        let body = joined(&[&a, &b]);
+        let first = |&f: &FaceId| nurbs_of(&body, f).points().get(0, 0).unwrap()[1] == 0.0;
+        let (mine, other): (Vec<_>, Vec<_>) = faces(&body).into_iter().partition(first);
+        assert_eq!(nurbs_of(&body, mine[0]).is_rational(), weighted);
+        let [seam] = shared(&body)[..] else {
+            panic!("one shared edge")
+        };
+        let refining = FaceRebuild {
+            face: mine[0],
+            degree: [2, 3],
+            spans: [2, 2],
+        };
+        let done = with_cx(|cx| edit_faces(&body, &[refining], &limits, cx)).unwrap();
+        let edge = done.report.edges.iter().find(|e| e.edge == seam).unwrap();
+        assert_eq!((edge.kind, edge.moved_at_most), (EdgeKind::Held, 0.0));
+        let after = &done.done.body;
+        assert_eq!(
+            after.edge(seam).unwrap().shape(),
+            body.edge(seam).unwrap().shape()
+        );
+        assert_eq!(nurbs_of(after, other[0]), nurbs_of(&body, other[0]));
+        clean(after);
+        nurbs_of(after, mine[0])
+    };
+    // the refit's samples are a quotient on the weighted net, so its inner points round apart
+    let (with, without) = (held(true), held(false));
+    assert_eq!(
+        row_of(with.points(), Boundary::UMax),
+        row_of(without.points(), Boundary::UMax)
+    );
+    for (p, q) in with.points().points().iter().zip(without.points().points()) {
+        assert!(
+            p.iter().zip(q).all(|(x, y)| (x - y).abs() < 1e-12),
+            "{p:?} {q:?}"
+        );
+    }
+}
+
+/// A neighbour keeps its edge where the rational face's row along it is a polynomial curve on
+/// the same numbers: a quarter turn's straight side (weights 1 along it) sewn to a plane-like
+/// panel, the turn alone rebuilt. The edge is held: its curve and the panel's surface are the
+/// input's own.
+#[test]
+fn a_rational_face_holds_a_row_of_weights_one() {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let turn = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        line(),
+        Net::new(
+            3,
+            2,
+            vec![
+                [5.0, 0.0, 0.0],
+                [5.0, 0.0, 10.0],
+                [5.0, 5.0, 0.0],
+                [5.0, 5.0, 10.0],
+                [0.0, 5.0, 0.0],
+                [0.0, 5.0, 10.0],
+            ],
+        )
+        .unwrap(),
+        Some(Net::new(3, 2, vec![1.0, 1.0, h, h, 1.0, 1.0]).unwrap()),
+    )
+    .unwrap();
+    // twisted, so no plane
+    let panel = NurbsSurface::new(
+        line(),
+        line(),
+        Net::new(
+            2,
+            2,
+            vec![
+                [5.0, 0.0, 0.0],
+                [5.0, 0.0, 10.0],
+                [5.0, -5.0, 0.0],
+                [7.0, -5.0, 10.0],
+            ],
+        )
+        .unwrap(),
+        None,
+    )
+    .unwrap();
+    let body = joined(&[&sheet(turn), &sheet(panel)]);
+    let (turned, other): (Vec<_>, Vec<_>) = faces(&body)
+        .into_iter()
+        .partition(|&f| nurbs_of(&body, f).is_rational());
+    let seam = shared(&body)[0];
+    let (made, report, _) = rebuilt(&body, turned[0], ([3, 1], [4, 1]), 0.01, |[x, y, _]| {
+        (hypot(x, y) - 5.0).abs()
+    });
+    assert!(
+        kinds(&report).contains(&(seam, EdgeKind::Held)),
+        "{report:?}"
+    );
+    assert_eq!(nurbs_of(&made, other[0]), nurbs_of(&body, other[0]));
+    let ends = |b: &Brep| -> Vec<Point3> { b.vertices().map(scx_brep::Vertex::point).collect() };
+    assert_eq!(ends(&made), ends(&body));
+    clean(&made);
 }

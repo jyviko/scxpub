@@ -255,6 +255,7 @@ pub(crate) fn merge_for<'a>(
             doc,
             &mut budget,
             cx.stop,
+            cx.trace,
         )
         .map_err(|e| note_taken(cx, &sampled, at(e)))?;
         fold = Some(compose(fold, changes, &body, k));
@@ -524,6 +525,7 @@ impl Fold<'_> {
             *cx.doc,
             &mut budget,
             cx.stop,
+            cx.trace,
         )
         .map_err(|e| {
             if self.count > 2 {

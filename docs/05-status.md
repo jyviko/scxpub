@@ -1356,7 +1356,7 @@ Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decis
 
 - Class: `decision`
 - Proof deferred: a certified lower bound meeting the witness's distance: the Prove arm's search, which on a continuum of equal distances (a cope face coaxial with a tube grown by the gap) spends its whole budget without closing the bracket (tier L).
-- Sites: 1: `scx-bodyq/src/contact.rs (faces_nearest)`
+- Sites: 1: `scx-bodyq/src/contact.rs (nearest_by)`
 
 ### `CrossPairSeeded`
 

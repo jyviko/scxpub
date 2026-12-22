@@ -158,6 +158,7 @@ use crate::feet::Feet;
 use crate::loops::{
     BoxVerdict, Lobes, loops_apart, plane_held_loops, plane_loops, uv_boxes_apart, uv_loops,
 };
+use crate::turns::past;
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5908,18 +5909,12 @@ impl Work<'_, '_> {
         let t1 = match period {
             Some(per) if closed => t0 + per,
             Some(per) => {
-                let mut t1 = self
+                let t1 = self
                     .feet
                     .invert(&curve, p1, None, self.budget, self.stop)?
                     .foot()
                     .at;
-                while t1 <= t0 {
-                    t1 += per;
-                }
-                while t1 > t0 + per {
-                    t1 -= per;
-                }
-                t1
+                past(t1, t0, per)
             }
             None => {
                 let t1 = self
@@ -6298,13 +6293,7 @@ fn arc_mid(
     stop: &Stop,
 ) -> Result<Point3, LocalError> {
     let t0 = feet.invert(c, p0, None, budget, stop)?.foot().at;
-    let mut t1 = feet.invert(c, p1, None, budget, stop)?.foot().at;
-    while t1 <= t0 {
-        t1 += per;
-    }
-    while t1 > t0 + per {
-        t1 -= per;
-    }
+    let t1 = past(feet.invert(c, p1, None, budget, stop)?.foot().at, t0, per);
     Ok(c.point(0.5 * (t0 + t1)))
 }
 

@@ -29,7 +29,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_record::{
-    Limits, ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer,
+    Limits, ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer, WrittenBy,
 };
 use scx_surface::blend::{
     Blend, BlendNet, Fullness, Law, LawRound, Measure, NetError, NetFit, NetParts, PartsCause, Rho,
@@ -573,6 +573,273 @@ fn a_support_that_recorded_its_first_lead_alone_is_refused() {
             ),
             "{e:?}"
         );
+    }
+}
+
+/// `led`, its first support spelled as format versions 21 to 23 spelled it
+/// ([`first_lead_only`]), behind a body record's header of `version`, in both encodings.
+fn old_blend(led: &Blend, version: u16) -> (Vec<u8>, String) {
+    let s = &led.supports()[0];
+    let (bytes, old) = first_lead_only(s);
+    let mut b = b"SCXB".to_vec();
+    b.extend(version.to_le_bytes());
+    b.extend(bytes);
+    b.extend(&bin(led)[bin(s).len()..]);
+    let t = txt(led).replacen(&words(s), &old, 1);
+    (b, format!("SCXB {version} {t}"))
+}
+
+/// The blend behind a body record's header, read from both encodings.
+fn headed((bytes, text): &(Vec<u8>, String)) -> [Result<Blend, ReadError>; 2] {
+    let body = scx_record::Magic::new(*b"SCXB").unwrap();
+    let mut b = Reader::new(bytes);
+    b.header(body).unwrap();
+    let mut t = TextReader::new(text);
+    t.header(body).unwrap();
+    [Blend::take(&mut b), Blend::take(&mut t)]
+}
+
+/// `blend` with its first support on the back of its surface.
+fn on_the_back(blend: &Blend) -> Blend {
+    let [a, b] = blend.supports().clone();
+    let a = Support::new(a.shared().clone(), Side::Back, a.rail().clone())
+        .led_by_all(a.leads().to_vec());
+    let spine = blend.spine().clone();
+    Blend::new([a, b], spine, blend.size(), blend.section()).unwrap()
+}
+
+/// [`held_past_both_ends`]'s chamfer with only its first lead: led past its start alone.
+fn held_past_its_start() -> Blend {
+    let both = held_past_both_ends();
+    let [a, b] = both.supports().clone();
+    let one =
+        Support::new(a.shared().clone(), a.side(), a.rail().clone()).led_by(a.leads()[0].clone());
+    Blend::new([one, b], both.spine().clone(), both.size(), both.section()).unwrap()
+}
+
+/// Row `PF6768`: a support of format versions 21 and 22 held at most one lead, so the one it
+/// recorded is read, on either side, past either end or at every
+/// station, and written again as a list of one
+/// that reads back the same. In a record of any other version the same spelling is refused at
+/// its tag.
+#[test]
+fn a_support_of_version_21_or_22_reads_its_one_lead() {
+    for led in [held(Some(false)), held(Some(true)), held_past_its_start()] {
+        for led in [on_the_back(&led), led] {
+            for v in [21, 22] {
+                for back in headed(&old_blend(&led, v)) {
+                    let back = back.unwrap();
+                    assert!(same(&back, &led), "{v}");
+                    round_trip(&back);
+                }
+            }
+            let surface = led.supports()[0].surface();
+            for v in [1, 20, 23, scx_record::FORMAT_VERSION] {
+                let [b, t] = headed(&old_blend(&led, v)).map(Result::unwrap_err);
+                assert!(matches!(b.cause, ReadCause::FirstLeadOnly), "{v} {b:?}");
+                assert!(matches!(t.cause, ReadCause::FirstLeadOnly), "{v} {t:?}");
+                assert_eq!(b.at, 6 + bin(surface).len(), "{v}");
+            }
+        }
+    }
+}
+
+/// [`headed`], of a record written by scx's main branch.
+fn from_main((bytes, text): &(Vec<u8>, String)) -> [Result<Blend, ReadError>; 2] {
+    let body = scx_record::Magic::new(*b"SCXB").unwrap();
+    let mut b = Reader::new(bytes).written_by(WrittenBy::ScxMain);
+    b.header(body).unwrap();
+    let mut t = TextReader::new(text).written_by(WrittenBy::ScxMain);
+    t.header(body).unwrap();
+    [Blend::take(&mut b), Blend::take(&mut t)]
+}
+
+/// Row `PF6768`: scx's main branch gave a support led past both its spine's ends the lead past
+/// the start first, and version 23 recorded the first alone. So where the caller states that
+/// writer, a version 23 support's lead at every station or past the far end is the only one
+/// and is read, on either side, and written again in the current format. A lead past the start
+/// is refused at its tag: a support with that one lead and one that lost its second are the
+/// same bytes. No version but 21 to 23 wrote the spelling, whoever is named.
+#[test]
+fn a_support_of_version_23_reads_a_lead_that_no_other_followed() {
+    for led in [held(Some(false)), held(Some(true))] {
+        for led in [on_the_back(&led), led] {
+            for back in from_main(&old_blend(&led, 23)) {
+                let back = back.unwrap();
+                assert!(same(&back, &led));
+                round_trip(&back);
+            }
+            // a record with no header: its version is not stated, the writer is
+            let (bytes, text) = old_blend(&led, 23);
+            let mut b = Reader::new(&bytes[6..]).written_by(WrittenBy::ScxMain);
+            assert!(same(&Blend::take(&mut b).unwrap(), &led));
+            let text = text.strip_prefix("SCXB 23 ").unwrap();
+            let mut t = TextReader::new(text).written_by(WrittenBy::ScxMain);
+            assert!(same(&Blend::take(&mut t).unwrap(), &led));
+            for v in [1, 20, 24] {
+                for e in from_main(&old_blend(&led, v)) {
+                    let e = e.unwrap_err();
+                    assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{v} {e:?}");
+                }
+            }
+        }
+    }
+    let (one, two) = (held_past_its_start(), held_past_both_ends());
+    assert_eq!(old_blend(&one, 23), old_blend(&two, 23));
+    for led in [on_the_back(&one), one] {
+        let [b, t] = from_main(&old_blend(&led, 23)).map(Result::unwrap_err);
+        assert!(matches!(b.cause, ReadCause::FirstLeadOnly), "{b:?}");
+        assert!(matches!(t.cause, ReadCause::FirstLeadOnly), "{t:?}");
+        assert_eq!(b.at, 6 + bin(led.supports()[0].surface()).len());
+        for v in [21, 22] {
+            assert!(from_main(&old_blend(&led, v)).iter().all(Result::is_ok));
+        }
+    }
+}
+
+/// Row `PF6768`: naming the writer decides a one-lead support of version 23 and nothing else.
+/// Each byte of a led blend's record is changed in turn, and version 23 read with the writer
+/// named answers as version 22 read with none does, value or refusal, but where the change
+/// makes the lead one past the start: that is refused. The edit the other way, a lead past the
+/// start made one past the far end, is read as such: the caller vouches for the record.
+#[test]
+fn naming_the_writer_skips_no_other_check() {
+    let led = held(Some(true));
+    let read = |bytes: &[u8], v: u16, by: WrittenBy| -> Result<Blend, ReadError> {
+        let mut b = bytes.to_vec();
+        b[4..6].copy_from_slice(&v.to_le_bytes());
+        let mut r = Reader::new(&b).written_by(by);
+        r.header(scx_record::Magic::new(*b"SCXB").unwrap())?;
+        let blend = Blend::take(&mut r)?;
+        r.finish()?;
+        Ok(blend)
+    };
+    let (bytes, _) = old_blend(&led, 23);
+    let (mut refused, mut start) = (0, 0);
+    for at in 6..bytes.len() {
+        for flip in [0x01, 0x40, 0xff] {
+            let mut b = bytes.clone();
+            b[at] ^= flip;
+            let old = read(&b, 22, WrittenBy::Unstated);
+            let new = read(&b, 23, WrittenBy::ScxMain);
+            let past_start = old.as_ref().is_ok_and(|o| {
+                let lead = o.supports()[0].lead().and_then(|l| l.past);
+                matches!(lead, Some((_, false)))
+            });
+            if past_start {
+                let e = new.unwrap_err();
+                assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{at} {e:?}");
+                start += 1;
+            } else {
+                refused += usize::from(old.is_err());
+                assert_eq!(format!("{old:?}"), format!("{new:?}"), "{at} {flip}");
+            }
+        }
+    }
+    assert!(refused > 0 && start == 1, "{refused} {start}");
+    // the one edit that is not found out
+    let one = held_past_its_start();
+    let lead = one.supports()[0].lead().unwrap().clone();
+    let (joint, _) = lead.past.unwrap();
+    let mut edited = lead;
+    edited.past = Some((joint, true));
+    let [a, b] = one.supports().clone();
+    let a = Support::new(a.shared().clone(), a.side(), a.rail().clone()).led_by(edited);
+    let edited = Blend::new([a, b], one.spine().clone(), one.size(), one.section()).unwrap();
+    for back in from_main(&old_blend(&edited, 23)) {
+        assert!(same(&back.unwrap(), &edited));
+    }
+}
+
+/// A sampled face of `blend`, one of [`held`]'s led chamfers: the plain chamfer's sampled net
+/// over `[0, 1.2]` with `blend` for its definition, as a record holds it.
+fn led_face(blend: &Blend) -> Surface {
+    let net = held(None)
+        .to_nurbs_sampled(
+            Extent1d::new(0.0, 1.2).unwrap(),
+            &[],
+            &[],
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let net = BlendNet::from_parts(NetParts {
+        blend: blend.clone(),
+        tolerance: net.tolerance(),
+        fit: net.fit(),
+        joints: Vec::new(),
+        claims: net.spans().iter().map(|s| s.proof().into()).collect(),
+        net: net.hermite().clone(),
+        revolved: net.revolved_run(),
+        reserve: net.reserve(),
+    })
+    .unwrap();
+    let face = BlendSurface::placed(net, &Affine::IDENTITY, [false, false]).unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(face).unwrap()))
+}
+
+/// Row `PF6768`: who wrote the record holds for a definition inside another. A chamfer held on
+/// a led chamfer's own face, each support led past its far end or its start, in version 23's
+/// spelling: read whole where neither lead is past the start, else refused at the tag of the
+/// support whose lead is, the inner or the outer one, whatever the other says. With no writer
+/// stated the inner one, read first, is refused.
+#[test]
+fn a_lead_inside_another_supports_surface_is_read_by_the_same_rule() {
+    for (inner_start, outer_start) in [(false, false), (true, false), (false, true), (true, true)] {
+        let of = |start| {
+            if start {
+                held_past_its_start()
+            } else {
+                held(Some(true))
+            }
+        };
+        let (inner, outer) = (of(inner_start), of(outer_start));
+        let [a, b] = outer.supports().clone();
+        // a rail of its own, so the two supports' spellings differ whatever their leads
+        let rail = line_rail(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0));
+        let on = Support::new(Arc::new(led_face(&inner)), a.side(), rail)
+            .led_by(a.lead().unwrap().clone());
+        let blend = Blend::new(
+            [on, b],
+            outer.spine().clone(),
+            outer.size(),
+            outer.section(),
+        );
+        let blend = blend.unwrap();
+        // the outer support's spelling, then the inner one's inside it
+        let (mut bytes, mut text) = old_blend(&blend, 23);
+        let s = &inner.supports()[0];
+        let (now, (old, old_words)) = (bin(s), first_lead_only(s));
+        let at = bytes.windows(now.len()).position(|w| w == now).unwrap();
+        bytes.splice(at..at + now.len(), old.iter().copied());
+        assert_eq!(text.matches(&words(s)).count(), 1);
+        text = text.replacen(&words(s), &old_words, 1);
+        let record = (bytes, text);
+
+        let inner_tag = at + bin(s.surface()).len();
+        let shorter = now.len() - old.len();
+        let outer_tag = 6 + bin(blend.supports()[0].surface()).len() - shorter;
+        let refused = |read: [Result<Blend, ReadError>; 2], tag: usize| {
+            let [b, t] = read.map(Result::unwrap_err);
+            assert!(matches!(b.cause, ReadCause::FirstLeadOnly), "{b:?}");
+            assert!(matches!(t.cause, ReadCause::FirstLeadOnly), "{t:?}");
+            assert_eq!(b.at, tag, "{inner_start} {outer_start}");
+        };
+        refused(headed(&record), inner_tag);
+        if inner_start || outer_start {
+            refused(
+                from_main(&record),
+                if inner_start { inner_tag } else { outer_tag },
+            );
+        } else {
+            for back in from_main(&record) {
+                let back = back.unwrap();
+                assert!(same(&back, &blend));
+                round_trip(&back);
+            }
+        }
     }
 }
 

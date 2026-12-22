@@ -3,10 +3,14 @@
 //! rod's wrap threshold s* = (10 + zA) tan(half), where the rail's lowest point (the section
 //! there is the rod's straight generator) reaches the slit's mid-plane.
 
+use scx_brep::Brep;
+use scx_curve::Curve;
 use scx_lab::case::Value;
-use scx_lab::run::{Mode, run};
+use scx_lab::run::{Mode, run, run_mode_body};
 use scx_lab::{Point, load};
 use scx_num::fmath;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 
 const CASE: &str = include_str!("../cases/groove_tip_in_sphere.rhai");
 const R: f64 = 10.0;
@@ -106,6 +110,93 @@ fn the_tilt_turns_the_slit_on_every_host() {
     );
 }
 
+/// The rod cut by wall a's plane alone (`cut plane`, PF6269), at every lean and tilt: what is
+/// left is the rod from the plane to its end x = 40. The plane meets the axis at
+/// x = -zA tan(half) / cos(tilt), so the volume is pi R^2 (40 + zA tan(half) / cos(tilt)). The cut
+/// face is one whole ellipse, one edge from its seam vertex to itself: the section of the rod
+/// over the cosine cos(half) cos(tilt) of the plane's normal to the axis in area, on the plane
+/// through (0, 0, zA). (The box's corner did not turn with its axes: at half 45, tilt 15 its
+/// face passed that point by 1.364.)
+#[test]
+fn the_rod_cut_by_the_tilted_plane_is_its_closed_form() {
+    for (z_a, half, tilt) in [
+        (8.0, 45.0, 0.0),
+        (8.0, 45.0, 15.0),
+        (9.5, 45.0, 20.0),
+        (6.0, 5.0, 20.0),
+    ] {
+        let what = format!("zA {z_a} half {half} tilt {tilt}");
+        let p = at(&[
+            ("host", Value::Text("cylinder".into())),
+            ("cut", Value::Text("plane".into())),
+            ("blend", Value::Text("none".into())),
+            ("zA", Value::Num(z_a)),
+            ("half", Value::Num(half)),
+            ("tilt", Value::Num(tilt)),
+        ]);
+        let case = load(CASE, &p).unwrap_or_default();
+        let (report, body) = run_mode_body(&case, Mode::Sample);
+        let ([sh, ch], [st, ct]) = (sin_cos(half), sin_cos(tilt));
+        let section = core::f64::consts::PI * R * R;
+        let want = section * (40.0 + z_a * sh / (ch * ct));
+        assert!(
+            report.unmet.is_empty()
+                && report
+                    .volume
+                    .is_some_and(|(v, _)| (v - want).abs() < 1e-7 * want),
+            "{what}: want {want}, {report:?}"
+        );
+        // the cut face: the plane whose normal is wall a's
+        let normal = Vec3::new(ch * ct, ch * st, -sh);
+        let body = body.as_ref();
+        let cuts: Vec<_> = body
+            .into_iter()
+            .flat_map(Brep::faces)
+            .filter(|f| match f.surface() {
+                Surface::Plane(p) => Vec3::from(p.frame().z()).cross(normal).length() < 1e-9,
+                _ => false,
+            })
+            .collect();
+        let [cut] = cuts.as_slice() else {
+            panic!("{what}: {} cut faces", cuts.len());
+        };
+        let Surface::Plane(plane) = cut.surface() else {
+            unreachable!()
+        };
+        let apex = Point3::new(0.0, 0.0, z_a);
+        let off = (plane.frame().origin() - apex).dot(normal);
+        assert!(off.abs() < 1e-9, "{what}: {off}");
+        let rims: Vec<_> = cut
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .map(scx_brep::Use::edge)
+            .collect();
+        let [rim] = rims.as_slice() else {
+            panic!("{what}: {} rim edges", rims.len());
+        };
+        let scx_brep::EdgeShape::Curve {
+            curve: Curve::Ellipse(e),
+            interval,
+        } = rim.shape()
+        else {
+            panic!("{what}: {:?}", rim.shape());
+        };
+        assert!((interval.length() - core::f64::consts::TAU).abs() < 1e-12);
+        // semi-axes R and R over the cosine, about the axis's point on the plane
+        let mut semi = [e.semi_x().mm(), e.semi_y().mm()];
+        semi.sort_by(f64::total_cmp);
+        assert!((semi[0] - R).abs() < 1e-9 && (semi[1] - R / (ch * ct)).abs() < 1e-9);
+        let centre = Point3::new(-z_a * sh / (ch * ct), 0.0, 0.0);
+        assert!((e.frame().origin() - centre).length() < 1e-9, "{what}");
+    }
+}
+
+/// The sine and cosine of `deg` degrees.
+fn sin_cos(deg: f64) -> [f64; 2] {
+    let (s, c) = fmath::sin_cos(deg.to_radians());
+    [s, c]
+}
+
 #[test]
 fn the_rod_wraps_past_its_threshold() {
     // At the rim's lowest point (0, 0, -R) the rim's tangent is along y, so the normal plane is
@@ -116,24 +207,68 @@ fn the_rod_wraps_past_its_threshold() {
     assert!((s_star - 1.412941916).abs() < 1e-8, "{s_star}");
 }
 
-/// PF6268's target: the rod's and the untilted torus's rims chamfered 0.3 (zA 8, half 45) at
-/// option F, the D59 sections trimmed where the two walls' q are equal (the mirror plane):
+/// PF6268: the rod's and the untilted torus's rims chamfered 0.3 (zA 8, half 45) at option F,
+/// the D59 sections trimmed where the two walls' q are equal (the mirror plane):
 /// `tests/data/chamfer_wrap/wrap_truth.py`, checked by t2 at 1024/24, 2048/48 and 4096/96. scx
-/// removes 0.22817 and 0.22423 more; the points' `same_failure` allowance (1e-4 relative, about
-/// 2.5 and 6.9 here) cannot tell a fix from the failure, so this test holds the tight bound.
+/// removed 0.22817 and 0.22423 more until the torus's groove chamfer was built from each wall's
+/// whole-rim chamfer (`groove_tip::host`); the points' `same_failure` allowance (1e-4
+/// relative, about 2.5 and 6.9 here) cannot tell a fix from the failure, so these tests hold
+/// the tight bound. (Measured, release: 2e-6 on the torus.)
 #[test]
-#[ignore = "owed: PF6268 (scx removes about 0.22 more than option F)"]
-fn the_rim_chamfer_on_a_rod_and_a_torus_is_option_f() {
-    for (host, want) in [("cylinder", 25105.41100), ("torus", 69059.89578)] {
-        let p = at(&[("host", Value::Text(host.into()))]);
+fn the_rim_chamfer_on_a_torus_is_option_f() {
+    rim_chamfer_at_option_f("torus", 69059.89578);
+}
+
+/// The rod's half of the above: its whole rim's chamfer keeps one offset (row PF1992), so the
+/// rod stays the blend's (0.22817 more removed) until that holds its setbacks.
+#[test]
+#[ignore = "owed: PF1992 (the rod's whole-rim chamfer holds its setbacks; then option F)"]
+fn the_rim_chamfer_on_a_rod_is_option_f() {
+    rim_chamfer_at_option_f("cylinder", 25105.41100);
+}
+
+/// The groove's rims on `host` chamfered 0.3 (zA 8, half 45), at option F's `want` to 2e-4.
+fn rim_chamfer_at_option_f(host: &str, want: f64) {
+    let p = at(&[("host", Value::Text(host.into()))]);
+    let case = load(CASE, &p).unwrap_or_default();
+    let r = run(&case, &[Mode::Sample]);
+    let m = r.modes.first();
+    assert!(
+        m.is_some_and(
+            |m| m.unmet.is_empty() && m.volume.is_some_and(|(v, _)| (v - want).abs() < 2e-4)
+        ),
+        "{host}: want {want}, {m:?}"
+    );
+}
+
+/// PF6270 and PF6109's torus: the slit at 5 degrees, zA 6.15, chamfered 1.2 (below
+/// s* = 1.412942, the two chamfers meet on the mirror plane) and 1.5 (past it, each runs on
+/// round the host and closes on itself), at option F's truths from the points' notes
+/// (`wrap_truth.py`; the torus's to 1e-5). Each rail lies within the zone (1e-5) of its exact
+/// curve, which moves a section of legs `s` by at most `s * 1e-5` of area, along two rims each
+/// no longer than the host's section `2 pi R / cos(5 deg)`: `4 pi R s 1e-5 / cos 5` (1.5e-3 at
+/// 1.2, 1.9e-3 at 1.5), with the torus's truth's 1e-5 on top. (Measured, release: 1.1e-4 to
+/// 1.7e-4.)
+#[test]
+fn the_torus_slit_chamfers_close_and_wrap_at_option_f() {
+    // the rod's (25082.417393 at 1.2, 25055.554355 at 1.5) join with row PF1992
+    for (host, s, want) in [("torus", 1.2, 69036.95441), ("torus", 1.5, 69010.15243)] {
+        let p = at(&[
+            ("host", Value::Text(host.into())),
+            ("zA", Value::Num(6.15)),
+            ("half", Value::Num(5.0)),
+            ("s", Value::Num(s)),
+        ]);
         let case = load(CASE, &p).unwrap_or_default();
         let r = run(&case, &[Mode::Sample]);
+        let tol =
+            4.0 * core::f64::consts::PI * R * s * 1e-5 / fmath::cos(5.0_f64.to_radians()) + 1e-5;
         let m = r.modes.first();
         assert!(
             m.is_some_and(
-                |m| m.unmet.is_empty() && m.volume.is_some_and(|(v, _)| (v - want).abs() < 2e-4)
+                |m| m.unmet.is_empty() && m.volume.is_some_and(|(v, _)| (v - want).abs() < tol)
             ),
-            "{host}: want {want}, {m:?}"
+            "{host} s {s}: want {want} within {tol}, {m:?}"
         );
     }
 }
@@ -145,24 +280,28 @@ fn the_rim_chamfer_on_a_rod_and_a_torus_is_option_f() {
 #[test]
 #[ignore = "owed: PF1992 (one offset held round a rim whose wedge varies)"]
 fn the_tilted_torus_rims_are_chamfered_at_their_setback() {
-    let p = at(&[
-        ("host", Value::Text("torus".into())),
-        ("zA", Value::Num(7.2)),
-        ("half", Value::Num(32.5)),
-        ("s", Value::Num(1.5)),
-        ("tilt", Value::Num(20.0)),
-    ]);
-    let r = run(
-        &load(CASE, &p).unwrap_or_default(),
-        &[Mode::Sample, Mode::Prove],
-    );
-    assert_eq!(r.modes.len(), 2);
-    for m in &r.modes {
-        assert!(
-            m.unmet.is_empty()
-                && m.volume
-                    .is_some_and(|(v, _)| (v - 69_011.654_594).abs() < 1e-2),
-            "{m:?}"
+    for (z_a, half, s, tilt, want) in [
+        (7.2, 32.5, 1.5, 20.0, 69_011.654_594),
+        // `torus_tilt_chamfer` (PF6268): 0.243 too much removed, by scx and the pin alike
+        (8.0, 45.0, 0.3, 15.0, 69_058.922_889),
+    ] {
+        let p = at(&[
+            ("host", Value::Text("torus".into())),
+            ("zA", Value::Num(z_a)),
+            ("half", Value::Num(half)),
+            ("s", Value::Num(s)),
+            ("tilt", Value::Num(tilt)),
+        ]);
+        let r = run(
+            &load(CASE, &p).unwrap_or_default(),
+            &[Mode::Sample, Mode::Prove],
         );
+        assert_eq!(r.modes.len(), 2);
+        for m in &r.modes {
+            assert!(
+                m.unmet.is_empty() && m.volume.is_some_and(|(v, _)| (v - want).abs() < 1e-2),
+                "tilt {tilt}: want {want}, {m:?}"
+            );
+        }
     }
 }

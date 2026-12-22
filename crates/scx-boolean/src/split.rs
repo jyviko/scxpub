@@ -373,6 +373,7 @@ fn walls(
         doc,
         budget,
         cx.stop,
+        cx.trace,
     )
 }
 

@@ -55,6 +55,23 @@ pub(crate) fn face_foot(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFoot, BodyqError> {
+    let (uv, point, distance) = surface_foot(face, p, budget, stop)?;
+    Ok(FaceFoot {
+        uv,
+        point,
+        distance,
+        side: face.contains_uv(uv),
+    })
+}
+
+/// [`face_foot`]'s uv, point and distance, without asking where the uv lies against the face's
+/// loops (the dear part near a loop): for a search that reads many feet and keeps few.
+pub(crate) fn surface_foot(
+    face: Face<'_>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Point2, Point3, f64), BodyqError> {
     budget.charge(1)?;
     let uv_box = face
         .uv_box()
@@ -64,12 +81,7 @@ pub(crate) fn face_foot(
         .invert(p, None, Some(&uv_box), budget, stop)
         .map_err(|e| BodyqError::of_surface(e, face.id()))?
         .into_foot();
-    Ok(FaceFoot {
-        uv: foot.at,
-        point: foot.point,
-        distance: foot.distance,
-        side: face.contains_uv(foot.at),
-    })
+    Ok((foot.at, foot.point, foot.distance))
 }
 
 /// Whether `p` lies on `face` as a whole, boundary included, each piece within its own

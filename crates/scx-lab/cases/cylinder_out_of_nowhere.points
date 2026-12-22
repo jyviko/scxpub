@@ -330,7 +330,8 @@ point f1_5_f2_30
   expect match
 
 point f1_5_f2_30_nurbs
-  note NURBS twin of f1_5_f2_30: the final operation's inputs exact NURBS first; the same body as f1_5_f2_30 on both kernels.
+  note NURBS twin of f1_5_f2_30: the final operation's inputs exact NURBS first; scx invalid 135064.157758, the pin valid 135064.157758. Should build f1_5_f2_30's body, as on the analytic inputs. scx's body has the round's rail lying 20 mm along the end cap's far edge (EdgesOverlap; the check missed it under Sample until PF6521), though its volume is right: PF6447.
+  row PF6447
   mode sample
   param fillet1 radius
   param fillet1_r 5.0
@@ -341,7 +342,10 @@ point f1_5_f2_30_nurbs
   param nurbs on
   param t 10.0
   pin {"area":18091.813512815657,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":135064.15775814131}
-  expect match
+  expect known
+  scx {"area":18091.81393930986,"edges":26,"faces":11,"outcome":"invalid","rank":1,"vertices":17,"volume":135064.15775814134}
+  twin scx PF6447 verdict right=analytic
+  equivalence required the exact NURBS twin is the same solid as the analytic input, so Fillet2 must give the same body on both
 
 point front_used_t15_h20
   note Control (t2 zzLT): r1 = h/2 = 10 < t = 15: a full round with a 5 strip of the lip top left; Fillet2 9 ends on that ledge.

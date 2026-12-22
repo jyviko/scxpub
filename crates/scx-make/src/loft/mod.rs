@@ -42,6 +42,7 @@ mod stations;
 mod strip;
 mod tangent;
 mod two_rails;
+mod wall_fold;
 mod warp;
 
 pub use build::{

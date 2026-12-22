@@ -726,8 +726,55 @@ pub(crate) fn check_numbers(l: &Pending, circles_alone: bool) -> Result<(), Plan
     Ok(())
 }
 
-/// Checks each joint closes within `res` and makes it exact.
+/// Checks each joint closes within `res` and makes it exact, one segment for one: a region's segments
+/// are numbered as they were given, so an ellipse arc that only a split would end at its joint
+/// ([`Segment::moved_to`]) can still miss it here. A drawn loop is closed by [`close_split`] first.
 pub(crate) fn close(l: &mut Pending, res: f64) -> Result<(), PlanarError> {
+    check_joints(l, res)?;
+    let starts: Vec<Point2> = l.segments.iter().map(Segment::start).collect();
+    let joints = l.segments.len().saturating_sub(usize::from(l.open));
+    for (seg, next) in l
+        .segments
+        .iter_mut()
+        .zip(starts.iter().cycle().skip(1))
+        .take(joints)
+    {
+        *seg = seg.with_end(*next);
+    }
+    Ok(())
+}
+
+/// [`close`] of a closed loop, with an ellipse arc split where it has to be to end at its joint, and
+/// the segment after a whole circle starting at the circle's seam. Gives the index each segment had.
+pub(crate) fn close_split(l: &mut Pending, res: f64) -> Result<Vec<usize>, PlanarError> {
+    check_joints(l, res)?;
+    let seam = |s: &Segment| matches!(s, Segment::Circle { .. }).then(|| s.start());
+    let given = core::mem::take(&mut l.segments);
+    let n = given.len();
+    // Where each starts: at the seam of a circle before it, else where it was given.
+    let starts: Vec<Point2> = given
+        .iter()
+        .zip(given.iter().cycle().skip(n.saturating_sub(1)))
+        .map(|(s, before)| match (seam(s), seam(before)) {
+            (None, Some(at)) => at,
+            _ => s.start(),
+        })
+        .collect();
+    let mut from = Vec::with_capacity(n);
+    for (i, (s, (&start, &end))) in given
+        .into_iter()
+        .zip(starts.iter().zip(starts.iter().cycle().skip(1)))
+        .enumerate()
+    {
+        let moved = s.moved_to([start, end]);
+        from.extend(moved.segments().iter().map(|_| i));
+        l.segments.extend_from_slice(moved.segments());
+    }
+    Ok(from)
+}
+
+/// Whether each joint of `l` closes within `res`.
+fn check_joints(l: &Pending, res: f64) -> Result<(), PlanarError> {
     let n = l.segments.len();
     let res2 = Iv::exact(res).sq();
     let starts: Vec<Point2> = l.segments.iter().map(Segment::start).collect();
@@ -735,7 +782,7 @@ pub(crate) fn close(l: &mut Pending, res: f64) -> Result<(), PlanarError> {
     let joints = if l.open { n.saturating_sub(1) } else { n };
     for (j, (seg, next)) in l
         .segments
-        .iter_mut()
+        .iter()
         .zip(starts.iter().cycle().skip(1))
         .take(joints)
         .enumerate()
@@ -748,7 +795,6 @@ pub(crate) fn close(l: &mut Pending, res: f64) -> Result<(), PlanarError> {
                 gap: seg.end().distance(*next),
             });
         }
-        *seg = seg.with_end(*next);
     }
     debug_assert_eq!(starts.len(), n);
     Ok(())

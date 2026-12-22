@@ -598,7 +598,7 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
     } else {
         Flat::Solid(zone)
     };
-    let (body, faces) = plan.body(*cx.doc, &plan.plain.surface, flat)?;
+    let (body, faces) = plan.body(cx, &plan.plain.surface, flat)?;
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }
@@ -918,7 +918,7 @@ impl Plan {
     /// sheet.
     pub(super) fn body(
         &self,
-        doc: Document,
+        cx: &mut Cx<'_>,
         skin: &NurbsSurface<3>,
         flat: Flat,
     ) -> Result<(Brep, Written), MakeError> {
@@ -930,9 +930,9 @@ impl Plan {
         let refined = refined_across(skin, &cuts.us)?;
         let skin = refined.as_ref().unwrap_or(skin);
         let mut asm = if self.uncapped {
-            Assembly::one_sheet(&doc)?
+            Assembly::one_sheet(cx.doc)?
         } else {
-            Assembly::new(&doc)?
+            Assembly::new(cx.doc)?
         };
         let vs = self.bands(dom.y_min(), dom.y_max());
         // The corners and sides the sections share within the zone are shared exactly (PF3059).
@@ -981,7 +981,7 @@ impl Plan {
             flat,
             own_length: &own_length,
         }
-        .write(&mut asm)?;
+        .write(&mut asm, cx)?;
         // A collapsed wall has no face, and is left out of the sources too; its pick carries to
         // the edge in its place, where the caps leave one.
         let collapsed = gone
@@ -1032,14 +1032,14 @@ impl Plan {
     /// are the sheet's boundary (the pin's skin primitive without `cap`).
     pub(super) fn sheet(
         &self,
-        doc: Document,
+        cx: &mut Cx<'_>,
         skin: &NurbsSurface<3>,
     ) -> Result<(Brep, Vec<FaceId>, Cuts), MakeError> {
         let dom = skin.domain();
         let cuts = self.cuts(skin);
         let refined = refined_across(skin, &cuts.us)?;
         let skin = refined.as_ref().unwrap_or(skin);
-        let mut asm = Assembly::one_sheet(&doc)?;
+        let mut asm = Assembly::one_sheet(cx.doc)?;
         let vs = self.bands(dom.y_min(), dom.y_max());
         let Cells { faces: walls, .. } = Grid {
             skin,
@@ -1056,7 +1056,7 @@ impl Plan {
             flat: Flat::Skin,
             own_length: &[],
         }
-        .write(&mut asm)?;
+        .write(&mut asm, cx)?;
         Ok((asm.finish()?, walls, cuts))
     }
 

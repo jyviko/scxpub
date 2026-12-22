@@ -194,5 +194,6 @@ owed_kinds! {
     InradiusGrid = 20, "inradius_grid", "cad_geom::profile::max_clearance", pending;
     HelixFit = 70, "helix_fit", "solidcore::primitive::api_curves::create_helix", pending;
     SectorSampled = 73, "sector_sampled", "solidcore::topology::edgeuse::p2::is_convex_radial_sector", pending;
+    FlatWallFold = 21, "flat_wall_fold", "none", pending;
     CrossingNewton = 75, "crossing_newton", "none", pending;
 }

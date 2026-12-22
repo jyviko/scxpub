@@ -76,7 +76,8 @@ pub struct Chain {
     /// The segments in order, each starting exactly where the one before ends, and (when
     /// `closed`) the last ending where the first starts. Moved ends are the join points.
     pub segments: Vec<Segment>,
-    /// The pieces they came from, in the same order.
+    /// The pieces they came from, in the same order. A piece split where it was joined
+    /// ([`Segment::moved_to`]) is named by each of its segments, one after the other.
     pub members: Vec<Member>,
     /// Whether the last piece joins the first.
     pub closed: bool,
@@ -138,57 +139,6 @@ fn end_ref(id: usize) -> EndRef {
         } else {
             PieceEnd::End
         },
-    }
-}
-
-/// `s` with its start moved to `p`.
-fn with_start(s: Segment, p: Point2) -> Segment {
-    match s {
-        Segment::Line { end, .. } => Segment::line(p, end),
-        Segment::Arc {
-            centre, end, sense, ..
-        } => Segment::arc(centre, p, end, sense),
-        Segment::Ellipse {
-            centre,
-            major,
-            ratio,
-            end,
-            sense,
-            ..
-        } => Segment::ellipse(centre, major, ratio, [p, end], sense),
-        Segment::Cubic { c1, c2, end, .. } => Segment::cubic(p, c1, c2, end),
-        Segment::Conic {
-            apex, end, weight, ..
-        } => Segment::Conic {
-            start: p,
-            apex,
-            end,
-            weight,
-        },
-        Segment::Bezier(b) => Segment::Bezier(b.reversed().with_end(p).reversed()),
-        other => other,
-    }
-}
-
-fn with_end(s: Segment, p: Point2) -> Segment {
-    match s {
-        Segment::Line { start, .. } => Segment::line(start, p),
-        Segment::Arc {
-            centre,
-            start,
-            sense,
-            ..
-        } => Segment::arc(centre, start, p, sense),
-        Segment::Ellipse {
-            centre,
-            major,
-            ratio,
-            start,
-            sense,
-            ..
-        } => Segment::ellipse(centre, major, ratio, [start, p], sense),
-        Segment::Cubic { .. } | Segment::Conic { .. } | Segment::Bezier(_) => s.with_end(p),
-        other => other,
     }
 }
 
@@ -352,20 +302,18 @@ pub fn join(pieces: &[Segment], res: Resolution) -> Result<Joined, JoinError> {
                 break;
             };
             let reversed = id % 2 == 1;
-            let mut s = if reversed {
+            let s = if reversed {
                 original.reversed()
             } else {
                 original
             };
-            if let Some((_, p)) = mate_of(id) {
-                s = with_start(s, p);
-            }
             let out_end = id ^ 1;
-            if let Some((_, p)) = mate_of(out_end) {
-                s = with_end(s, p);
+            let start = mate_of(id).map_or_else(|| s.start(), |(_, p)| p);
+            let end = mate_of(out_end).map_or_else(|| s.end(), |(_, p)| p);
+            for &s in s.moved_to([start, end]).segments() {
+                segments.push(s);
+                members.push(Member { piece, reversed });
             }
-            segments.push(s);
-            members.push(Member { piece, reversed });
             match mate_of(out_end) {
                 None => break,
                 Some((m, _)) => {

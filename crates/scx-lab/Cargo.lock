@@ -506,6 +506,7 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-planar",
+ "scx-profile",
  "scx-stitch",
  "scx-surface",
 ]

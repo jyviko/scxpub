@@ -9,15 +9,18 @@
 //! plans ([`refit_knots`] gives spans of one length; a multi-face rebuild moves them onto a
 //! held row's own or a neighbour's, within rounding). The fit reproduces constants, so a side
 //! the surface closes to one point (a pole: its boundary row the very same numbers) is that
-//! point in the refit too, exactly. How close the fit is, is not claimed here: a caller
-//! certifies it ([`NurbsSurface::distance`]).
+//! point in the refit too, exactly. The fit is polynomial whatever the surface is: a rational
+//! surface is sampled at its points. How close the fit is, is not claimed here: a caller
+//! certifies it ([`NurbsSurface::distance_within`]).
 //!
 //! [`held_row`] answers whether a boundary row of the surface lies in the space of a refit
 //! along that side, and gives it there: the row raised to the refit's degree and refined to
 //! its knots, exactly, when its knots are a part of the refit's. Whether they are is read
 //! from the knots alone, before anything is raised, and only the row is raised (as a curve
 //! of its own: each line of a net is raised and refined on its own). A refit that takes that
-//! row for its boundary leaves the boundary where it was.
+//! row for its boundary leaves the boundary where it was. A rational surface's row is a
+//! polynomial curve on the very same numbers only where every weight along it is exactly 1: such
+//! a row is held, any other is not.
 //!
 //! [`knots_onto`] carries one knot vector onto another domain affinely, so two faces sharing
 //! an edge can take one knot vector along it; [`knots_match`] says whether two already agree.
@@ -29,7 +32,7 @@
 //! | `refit_knots` | [`refit_knots`] (clamped knots are the caller's check) |
 //! | `refit` (fits on uniform knots; a caller installs its planned knots after) | [`refit`] on the planned knots themselves: the same knots to rounding, the fit made on them |
 //! | `exact_poles` | private `exact_poles` |
-//! | `held_row`, `inner`, `placement_slack`, `rounded_slots` | the same names; a rational row is not held (`None`): a polynomial refit cannot hold it |
+//! | `held_row`, `inner`, `placement_slack`, `rounded_slots` | the same names; `weights_one` is private `row_is_polynomial` |
 //! | `boundary_strip` (a one-span strip of the row, raised and refined) | the row as a curve of its own, raised and refined |
 //! | `knots_onto`, `knots_match` (`InvalidInput` for other lengths) | the same names, `None` / `false` |
 //! | `certificate_points`, `refit_certificate` | none: [`NurbsSurface::distance`] reads its patches one at a time, so a bound's memory does not grow with the patches |
@@ -214,15 +217,20 @@ pub fn refit<const D: usize>(
 }
 
 /// The point side `side` of `s` closes to: where every control point of its boundary row is
-/// the very same numbers, not within a tolerance (the pin's `exact_poles`). `None` for a
-/// rational surface.
+/// the very same numbers, not within a tolerance (the pin's `exact_poles`). A rational
+/// surface's points are held without their weights, so its row closed to one point is one point
+/// whatever the weights along it.
 fn exact_pole<const D: usize>(s: &NurbsSurface<D>, side: Boundary) -> Option<[f64; D]> {
-    if s.is_rational() {
-        return None;
-    }
     let row = row_of(s.points(), side);
     let first = *row.first()?;
     row.iter().all(|&p| p == first).then_some(first)
+}
+
+/// Whether the boundary row of `s` along `side` is the polynomial curve on its points: no
+/// weights, or each of them along the row exactly 1 (the pin's `weights_one`).
+fn row_is_polynomial<const D: usize>(s: &NurbsSurface<D>, side: Boundary) -> bool {
+    s.weights()
+        .is_none_or(|w| row_of(w, side).iter().all(|&x| x == 1.0))
 }
 
 /// The points along side `side` of a `rows` by `cols` net.
@@ -299,7 +307,7 @@ pub struct HeldRow<const D: usize> {
 /// rounding of placing it (eight units in the last place of the domain's largest end); its
 /// own value is kept, so the row is `s`'s boundary exactly on the knots returned with it. A
 /// caller installs the row on those knots, never on `knots`. `None` when the space does not
-/// hold the row: a rational surface, a degree of `s` above `degree`, other ends, a knot of
+/// hold the row: a weight along it other than exactly 1, a degree of `s` above `degree`, other ends, a knot of
 /// `s` that `knots` lacks, or one more often in `s` once raised than in `knots`.
 ///
 /// # Errors
@@ -311,7 +319,7 @@ pub fn held_row<const D: usize>(
     degree: usize,
     knots: &[f64],
 ) -> Result<Option<HeldRow<D>>> {
-    if s.is_rational() {
+    if !row_is_polynomial(s, side) {
         return Ok(None);
     }
     let axis = side.along();

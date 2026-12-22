@@ -211,9 +211,10 @@ pub enum EdgePending {
     /// Two vertices of other sheets meet the edge at one parameter: the piece between
     /// them would have no length.
     SameFoot,
-    /// The join would leave the edge with more than two fins, two of whose faces leave it
-    /// alike to second order: no radial order is proved
-    /// ([`FinOrderError::Tied`](scx_brep::FinOrderError::Tied)).
+    /// The join would leave the edge with more than two fins, and no radial order of them is
+    /// proved: two of the faces leave it alike to second order
+    /// ([`FinOrderError::Tied`](scx_brep::FinOrderError::Tied)), or its curve stands still at
+    /// its middle ([`FinOrderError::Still`](scx_brep::FinOrderError::Still)).
     Radial,
     /// A face of the absorbed edge has no exact pcurve of the kept edge's curve (it needs
     /// the fitter, BR9), or the curve lies beyond the edge's reach of the face.

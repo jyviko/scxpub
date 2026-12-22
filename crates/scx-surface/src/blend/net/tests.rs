@@ -836,7 +836,7 @@ fn a_smooth_round_on_a_straight_spine_is_certified() {
 fn a_smooth_round_on_a_turning_spine_is_certified() {
     let b = square(1.0, g(SmoothOrder::G2), bent(1.0));
     // the planes' edge is a line, but this spine turns away from it: the stations' planes
-    // turn, and the section changes along the run
+    // turn, and the section slides unevenly along the run
     let n = net(&b, run(0.2, 0.7), 1e-4);
     assert_eq!(n.undecided(), None);
     let bound = n.bound().unwrap();
@@ -846,6 +846,32 @@ fn a_smooth_round_on_a_turning_spine_is_certified() {
             panic!("{s:?}");
         };
         assert!(bound.is_finite() && bound >= 0.0);
+    }
+}
+
+/// Row `PF5084`: between two planes the Gⁿ section is one planar curve square to their edge
+/// whatever the spine, so over a spine that turns away from the edge the net's section at
+/// every parameter lies in a plane `x = const` and is the straight spine's in `(y, z)`: the
+/// control points' slopes along the spine (the series form) and the stations' sections (the
+/// point form) both read the section's own plane.
+#[test]
+fn a_smooth_round_on_a_turning_spine_is_the_edges_own() {
+    for order in [SmoothOrder::G2, SmoothOrder::G3, SmoothOrder::G4] {
+        let straight = net(&square(1.0, g(order), x_line(1.0)), run(0.0, 1.0), 1e-7);
+        let turning = net(&square(1.0, g(order), bent(1.0)), run(1.2, 1.9), 1e-6);
+        assert_eq!(turning.undecided(), None, "{order:?}");
+        let point = |n: &BlendNet, u: f64, v: f64| {
+            Surface::Nurbs(Arc::new(n.net().clone())).point(Point2::new(u, v))
+        };
+        for u in [1.2, 1.31, 1.5, 1.66, 1.9] {
+            let x = point(&turning, u, 0.0).x;
+            for v in [0.0, 0.2, 0.5, 0.7, 1.0] {
+                let (p, q) = (point(&turning, u, v), point(&straight, 0.5, v));
+                assert!((p.x - x).abs() <= 1e-10, "{order:?} {u} {v}: {p:?}");
+                let gap = (p.y - q.y).abs().max((p.z - q.z).abs());
+                assert!(gap <= 1e-10, "{order:?} {u} {v}: {p:?} against {q:?}");
+            }
+        }
     }
 }
 

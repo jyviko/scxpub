@@ -254,7 +254,7 @@ enum Landing<const N: usize> {
     Fails,
 }
 
-/// The trace from `from` (on both sides), headed toward `toward`, to its far end
+/// The trace from `from` (on both sides), headed along `along`, to its far end
 /// ([`Pair::clip`]) as the pin's two-point intersection traces it (the module docs): steps
 /// from `100 tol`, the last clipped to the far end, each point's parameter the previous one's
 /// plus the chord to it, and a last span under a tenth of the one before merged into it where
@@ -275,12 +275,11 @@ enum Landing<const N: usize> {
 pub fn trace<const N: usize, P: Pair<N>>(
     pair: &P,
     from: [f64; N],
-    toward: Point3,
+    along: Vec3,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace<N>, TraceError<P::Error>> {
-    let along = toward - pair.point(from).map_err(TraceError::Pair)?;
     let start = pair
         .station(from, along)
         .map_err(TraceError::Pair)?
@@ -1202,7 +1201,8 @@ pub fn between(
         end: End::Row(end, known),
         tol,
     };
-    trace_between(lic, &pair, from, toward, budget, stop)
+    let along = toward - a.point(from[0]).midpoint(b.point(from[1]));
+    trace_between(lic, &pair, from, along, budget, stop)
 }
 
 /// The curve where `a` over `ae` meets `b` over `be` from the point at `from` to the point at
@@ -1213,12 +1213,17 @@ pub fn between(
 /// step that holds passes it ([`Pair::lands`], [`on_span`]), so the curve runs from given point to given point
 /// (each the middle of its feet), its spans between on both surfaces to `tol`. `tangent`
 /// where the caller's geometry makes the surfaces tangent at `to` (a tangent node, landed on
-/// by the 3D tests alone: [`Surfaces::node_end`]). In the sampled arm of the decision site
-/// whose licence `lic` is; nothing is proved.
+/// by the 3D tests alone: [`Surfaces::node_end`]). `heading` is the way the curve leaves the
+/// start, where the caller has it (the pin's `direction`, whose sign alone is read, so any
+/// length does); one that takes neither side of the curve's tangent there is a miss. `None`
+/// takes the chord to the end, which points the other way along a curve that has turned more
+/// than a right angle off it at the start. In the sampled arm of the decision site whose
+/// licence `lic` is; nothing is proved.
 ///
 /// # Errors
 ///
-/// [`BetweenMiss::Miss`] where the trace does not land on the end; the budget's and the stop's.
+/// [`BetweenMiss::Miss`] where `heading` is square to the curve at the start, zero or not a number,
+/// or the trace does not land on the end; the budget's and the stop's.
 #[allow(clippy::too_many_arguments)]
 pub fn between_points(
     lic: &Licence<'_>,
@@ -1229,6 +1234,7 @@ pub fn between_points(
     from: [Point2; 2],
     to: [Point2; 2],
     tangent: bool,
+    heading: Option<Vec3>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -1241,21 +1247,34 @@ pub fn between_points(
         end: End::Point { x, p, tangent },
         tol,
     };
-    trace_between(lic, &pair, from, p, budget, stop)
+    let along = match heading {
+        None => p - a.point(from[0]).midpoint(b.point(from[1])),
+        Some(t) => {
+            let x = [from[0].x, from[0].y, from[1].x, from[1].y];
+            let Ok(start) = pair.station(x, t);
+            // the tangent is turned along `t`, so only a product that is zero or not a number
+            // leaves its sign open
+            if !start.is_some_and(|s| s.t.dot(t) > 0.0) {
+                return Err(BetweenMiss::Miss);
+            }
+            t
+        }
+    };
+    trace_between(lic, &pair, from, along, budget, stop)
 }
 
-/// [`trace`] of `pair` from `from` toward `toward`, written as a [`Between`].
+/// [`trace`] of `pair` from `from` along `along`, written as a [`Between`].
 fn trace_between(
     lic: &Licence<'_>,
     pair: &Surfaces<'_>,
     from: [Point2; 2],
-    toward: Point3,
+    along: Vec3,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Unproved<Between>, BetweenMiss> {
     let from = [from[0].x, from[0].y, from[1].x, from[1].y];
     let tol = pair.tol;
-    let traced = trace(pair, from, toward, tol, budget, stop).map_err(|e| match e {
+    let traced = trace(pair, from, along, tol, budget, stop).map_err(|e| match e {
         TraceError::Exhausted(x) => BetweenMiss::Exhausted(x),
         TraceError::Stopped => BetweenMiss::Stopped,
         TraceError::Pair(never) => match never {},
@@ -1292,7 +1311,7 @@ fn trace_between(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
     use super::*;
     use scx_num::cert::{DecisionSite, Proofs};
     use scx_nurbs_surface::{Net, NurbsSurface};
@@ -1498,6 +1517,7 @@ mod tests {
                             from,
                             to,
                             false,
+                            None,
                             1e-5,
                             &mut Budget::unlimited(),
                             &Stop::new(),
@@ -1555,6 +1575,105 @@ mod tests {
         assert!(!on(Point3::new(1.002, 0.0, 0.0), 1e-6));
     }
 
+    /// A curve that leaves its start more than a right angle off the chord to its end is
+    /// traced the way the caller heads it (the torus box's rib at vertex 7, whose start is
+    /// 90.6 degrees off): a floor and the upright wall over the parabola with control points
+    /// `(3, 0)`, `(6, 0)`, `(2.5, 4)`, which starts along `x` with its end behind it. Headed by
+    /// the chord the trace runs off the wall's end. So in the mirror `x = 5` too, where it starts
+    /// against `x`. Only the heading's sign is read: one too short to move a point `far` from the
+    /// origin heads the trace as a unit one does, whichever surface comes first, and one that has
+    /// no sign along the curve is refused.
+    #[test]
+    fn a_trace_starts_the_way_it_is_headed() {
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        // `x` as it is, and in the mirror
+        let at = |way: f64, x: f64| 5.0 + way * (x - 5.0);
+        let wall = |way: f64, far: f64| {
+            let points = [[3.0, 0.0], [6.0, 0.0], [2.5, 4.0]]
+                .iter()
+                .flat_map(|&[x, y]| [-1.0, 1.0].map(|z| [far + at(way, x), y, z]))
+                .collect();
+            let net = Net::new(3, 2, points).unwrap();
+            let s = NurbsSurface::new(ku.clone(), kv.clone(), net, None).unwrap();
+            Surface::Nurbs(Arc::new(s))
+        };
+        let we = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
+        // the wall is side `on` of the pair, the floor the other
+        let run = |way: f64, far: f64, on: usize, heading: Option<Vec3>| {
+            let (floor, fe) = quad(|u, v| [far + u, v, 0.0]);
+            let wall = wall(way, far);
+            let (mut s, mut d) = ([&floor, &wall], [&fe, &we]);
+            let mut from = [Point2::new(at(way, 3.0), 0.0), Point2::new(0.0, 0.0)];
+            let mut to = [Point2::new(at(way, 2.5), 4.0), Point2::new(1.0, 0.0)];
+            if on == 0 {
+                s.reverse();
+                d.reverse();
+                from.reverse();
+                to.reverse();
+            }
+            Proofs::Sample
+                .fork_decision(
+                    DecisionSite::MitreTrace,
+                    &mut (),
+                    (),
+                    |(), ()| Ok(Err(BetweenMiss::Miss)),
+                    |(), lic, ()| {
+                        Ok::<_, core::convert::Infallible>(
+                            match between_points(
+                                lic,
+                                s[0],
+                                d[0],
+                                s[1],
+                                d[1],
+                                from,
+                                to,
+                                false,
+                                heading,
+                                1e-6,
+                                &mut Budget::unlimited(),
+                                &Stop::new(),
+                            ) {
+                                Ok(u) => u.map(Ok),
+                                Err(e) => lic.unproved(Err(e)),
+                            },
+                        )
+                    },
+                )
+                .unwrap_or_else(|never| match never {})
+                .settle_with(|_| ())
+        };
+        // the origin's distance and the heading's length, lost in a point that far out
+        let far = f64::from(1 << 20);
+        assert_eq!(far + 3.0 + 1e-11, far + 3.0);
+        for way in [1.0, -1.0] {
+            for on in [0, 1] {
+                for (far, long) in [(0.0, 1.0), (0.0, 1e-11), (far, 1.0), (far, 1e-11)] {
+                    let what = format!("way {way} wall {on} far {far} long {long}");
+                    let miss = |h| matches!(run(way, far, on, h), Err(BetweenMiss::Miss));
+                    assert!(miss(None), "{what}");
+                    for open in [Vec3::ZERO, Vec3::Y * long, Vec3::X * f64::NAN] {
+                        assert!(miss(Some(open)), "{what}: {open:?}");
+                    }
+                    let got = run(way, far, on, Some(Vec3::X * (way * long)));
+                    let got = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    let dom = got.curve.domain();
+                    for i in 0..=100 {
+                        let t = dom.min() + dom.length() * f64::from(i) / 100.0;
+                        let p = got.curve.point(t, Approach::Above).unwrap();
+                        let w = got.pcurves[on].point(t, Approach::Above).unwrap()[0];
+                        let (x, y) = (at(way, 3.0 + 6.0 * w - 6.5 * w * w), 4.0 * w * w);
+                        let off = fmath::hypot(p[0] - far - x, p[1] - y).max(p[2].abs());
+                        assert!(off <= 1e-5, "{what} {i}: {p:?} {off:e}");
+                    }
+                    let end = got.curve.point(dom.max(), Approach::Below).unwrap();
+                    let off = fmath::hypot(end[0] - far - at(way, 2.5), end[1] - 4.0);
+                    assert!(off <= 1e-9, "{what}: {end:?}");
+                }
+            }
+        }
+    }
+
     /// A trace that ends on a tangent node of the two surfaces ends along the branch their
     /// shapes give there, not along their normals' line (row PF6450, two round nets at the
     /// corner of a cube and ball): a floor and the saddle `z = (u - 5) v / 10` cross along the
@@ -1583,6 +1702,7 @@ mod tests {
                             [Point2::new(1.0, 0.0); 2],
                             [Point2::new(5.0, 0.0); 2],
                             true,
+                            None,
                             1e-6,
                             &mut Budget::unlimited(),
                             &Stop::new(),
@@ -1767,7 +1887,7 @@ mod tests {
         let got = trace(
             &Parabola,
             [-1.0],
-            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, -1.0, 0.0),
             tol,
             &mut Budget::unlimited(),
             &Stop::new(),

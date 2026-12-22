@@ -507,11 +507,11 @@ impl Spine {
 
     /// The spine with the last piece joined past its top (`after`, else past its bottom) made
     /// tangent-continuous at its joint, where that piece is a NURBS curve (a fitted edge's):
-    /// its control point at the joint moved onto the spine's point before the joint, and its
-    /// neighbour moved so its derivative there, times the piece's scale, is the spine's
-    /// before the joint (ruling 12-10, PF2362 (2)). With the move, a bound of how far any
-    /// point of the piece moved: the larger of the two control points' moves, since the
-    /// piece's rational basis functions are non-negative and sum to one with its weights
+    /// its point at the joint moved onto the spine's before the joint and its derivative
+    /// there, times the piece's scale, onto the spine's (ruling 12-10, PF2362 (2)), the move
+    /// fading out along the piece ([`tangent_end`], row PF6270). With the move, a bound of
+    /// how far any point of the piece moved: the largest of its control points' moves, since
+    /// the piece's rational basis functions are non-negative and sum to one with its weights
     /// unchanged (Piegl and Tiller, *The NURBS Book*, 2nd ed., §4.2). Zero, and the spine as
     /// it was, where the piece is not a NURBS curve of degree two or more, its joint is not
     /// a knot it can be cut at, it already meets the spine so, or the move would pass the
@@ -626,16 +626,37 @@ impl Spine {
     }
 }
 
-/// `n` with its control points at `at`, read from `side`, moved so the curve passes through
-/// `point` there with derivative `d` from that side: the knot `at` raised to multiplicity
-/// `p` (the degree) first, so one control point is the curve's point there and the next
-/// one along `side` sets its derivative, `c (P_nb - P_k)` from above, `c (P_k - P_nb)` from
-/// below, `c = p / du * w_nb / w_k` with `du` the span's length on that side (the end
-/// derivative of a rational B-spline, Piegl and Tiller §§3.3, 4.3). With the larger of the
-/// two points' moves, which bounds the curve's ([`Spine::tangent_at_last_joint`]). `None`
-/// where the degree is under two, `at` is not inside or at an end of the domain, the knot
-/// is a break already (multiplicity over `p` inside the domain), the span on `side` is
-/// empty, the move is zero or passes `most`.
+/// `n` moved on `side` of `at` so it passes through `point` there with derivative `d` from
+/// that side, the move fading out along the curve. With the largest move of a control point,
+/// which bounds the curve's ([`Spine::tangent_at_last_joint`]).
+///
+/// The move is one cubic `D`, over a window from `at` to a knot of the curve: at `at` it
+/// makes up the point's difference `dp` and the derivative's `dd`, at the window's far end it
+/// and its derivative are zero. Its Bezier controls over a window of length `L` are `dp`,
+/// `dp + L dd / 3`, `0`, `0`. The window is the span at the joint, or runs on to the farthest
+/// knot (at most the domain's end) where `L |dd| / 3 <= |dp|` and the controls are within
+/// `most`: no point moves more than twice `dp` for the longer window. So `dp` adds a second
+/// derivative of `6 |dp| / L^2` over the window's length, not over the length of the one span
+/// at the joint: a trace's last step may be any length, and over one of 3e-3 mm a difference
+/// of 1.3e-6 mm, inside the edges' accuracy, bent the spine by 0.9 per mm, which stopped a
+/// 1.2 mm chamfer's rail there and folded its face (row `PF6270`).
+///
+/// `D` is added in the curve's own basis, exactly: control point `i` moves by the polar form
+/// of `D` at its knots `i + 1 ..= i + p` (Piegl and Tiller, *The NURBS Book*, 2nd ed.,
+/// §5.3; Ramshaw), a degree under three raised to three first, and the knot at the window's
+/// end raised to multiplicity `p - 1`, where `D` is `C1`. A rational curve's control points
+/// take the same moves, its weights unchanged, so it moves by a mean of them.
+///
+/// At `at` the knot is raised to multiplicity `p` first, so one control point is the curve's
+/// point there and the next one along `side` sets its derivative, `c (P_nb - P_k)` from
+/// above, `c (P_k - P_nb)` from below, `c = p / du * w_nb / w_k` with `du` the span's length
+/// on that side (the end derivative of a rational B-spline, §§3.3, 4.3).
+///
+/// `None` where the degree is under two, `at` is not inside or at an end of the domain, the
+/// knot is a break already (multiplicity over `p` inside the domain), the span on `side` is
+/// empty, or the move of the control points is zero, passes `most` or is not finite. That is
+/// read from the points as moved, not from `D`: a rational curve's neighbour of the joint
+/// goes where the derivative puts it, by `w_k / w_nb` times what `D` gives there.
 fn tangent_end(
     n: &scx_nurbs::NurbsCurve<3>,
     at: f64,
@@ -644,57 +665,151 @@ fn tangent_end(
     d: Vec3,
     most: f64,
 ) -> Option<(scx_nurbs::NurbsCurve<3>, f64)> {
-    let p = n.degree();
     let dom = n.domain();
-    if p < 2 || !(dom.min() <= at && at <= dom.max()) {
+    if n.degree() < 2 || !(dom.min() <= at && at <= dom.max()) {
         return None;
     }
-    let m = n.knot_vector().multiplicity(at);
+    let cubic = if n.degree() < 3 {
+        n.elevate(1).ok()?
+    } else {
+        n.clone()
+    };
+    let p = cubic.degree();
+    let m = cubic.knot_vector().multiplicity(at);
     let end = at == dom.min() || at == dom.max();
     if m > p && !end {
         return None;
     }
     let raised = if m < p {
-        n.insert_knot(at, p - m).ok()?
+        cubic.insert_knot(at, p - m).ok()?
     } else {
-        n.clone()
+        cubic
     };
-    let knots = raised.knots();
-    let first = knots.partition_point(|&k| k < at);
-    let last = knots.partition_point(|&k| k <= at).checked_sub(1)?;
-    let (k, nb, du) = match side {
-        Approach::Above => {
-            let k = last.checked_sub(p)?;
-            (k, k + 1, knots.get(last + 1)? - at)
-        }
-        Approach::Below => {
-            let k = first.checked_sub(1)?;
-            (k, k.checked_sub(1)?, at - knots.get(first.checked_sub(1)?)?)
-        }
-    };
-    if du.partial_cmp(&0.0) != Some(Ordering::Greater) {
-        return None;
-    }
-    let mut points = raised.points().to_vec();
-    let weights = raised.weights().map(<[f64]>::to_vec);
-    let w = |i: usize| weights.as_ref().map_or(Some(1.0), |w| w.get(i).copied());
+    let (k, nb, next) = end_controls(&raised, at, side)?;
+    let du = (next - at).abs();
+    let at_control = |i: usize| raised.points().get(i).copied().map(Point3::from_array);
+    let w = |i: usize| raised.weights().map_or(Some(1.0), |w| w.get(i).copied());
     #[expect(clippy::cast_precision_loss, reason = "a degree is small")]
     let c = p as f64 / du * w(nb)? / w(k)?;
-    let pk = Point3::from_array(*points.get(k)?);
-    let pn = Point3::from_array(*points.get(nb)?);
-    let leg = d * (1.0 / c);
-    let new_n = match side {
-        Approach::Above => point + leg,
-        Approach::Below => point - leg,
-    };
-    let moved = (point - pk).length().max((new_n - pn).length());
-    if !(moved > 0.0 && moved <= most) {
+    let (pk, pn) = (at_control(k)?, at_control(nb)?);
+    // away from the joint: the derivative's sign on the side the window runs to
+    let away = if side == Approach::Above { 1.0 } else { -1.0 };
+    let dp = point - pk;
+    let dd = d * away - (pn - pk) * c;
+    let leg = |to: f64| dp + dd * ((to - at).abs() / 3.0);
+    // the farthest knot over which the derivative's share of the move is no more than the
+    // point's: past it a longer window moves the piece more than it straightens it
+    let within =
+        |to: f64| dd.length() * ((to - at).abs() / 3.0) <= dp.length() && leg(to).length() <= most;
+    let mut to = next;
+    let least = dp.length().max(leg(to).length());
+    if !(least > 0.0 && least <= most) {
         return None;
     }
-    *points.get_mut(k)? = point.to_array();
-    *points.get_mut(nb)? = new_n.to_array();
-    let out = scx_nurbs::NurbsCurve::new(raised.knot_vector().clone(), points, weights).ok()?;
+    let past = |k: f64| (k - to) * away > 0.0;
+    let mut ahead: Vec<f64> = raised
+        .knots()
+        .iter()
+        .copied()
+        .filter(|&k| past(k))
+        .collect();
+    if side == Approach::Below {
+        ahead.reverse();
+    }
+    for k in ahead {
+        if !within(k) {
+            break;
+        }
+        to = k;
+    }
+    let far = raised.knot_vector().multiplicity(to);
+    let faded = if to != dom.min() && to != dom.max() && far + 1 < p {
+        raised.insert_knot(to, p - 1 - far).ok()?
+    } else {
+        raised
+    };
+    let (k, nb, _) = end_controls(&faded, at, side)?;
+    let bezier = [dp, leg(to), Vec3::ZERO, Vec3::ZERO];
+    let share = |u: f64| (u - at) / (to - at);
+    let mut points = faded.points().to_vec();
+    let mut moved = 0.0_f64;
+    let own = |i: usize| match side {
+        Approach::Above => i >= k,
+        Approach::Below => i <= k,
+    };
+    for (i, q) in points.iter_mut().enumerate().filter(|&(i, _)| own(i)) {
+        let knots = faded.knots().get(i + 1..=i + p)?;
+        // past the window's end the move is zero
+        if knots.iter().filter(|&&u| share(u) >= 1.0).count() + 1 >= p {
+            continue;
+        }
+        let was = Point3::from_array(*q);
+        let new = if i == k {
+            point
+        } else if i == nb {
+            point + d * (away / c)
+        } else {
+            was + polar(
+                &bezier,
+                &knots.iter().map(|&u| share(u)).collect::<Vec<_>>(),
+            )
+        };
+        let step = (new - was).length();
+        if !(step.is_finite() && step <= most) {
+            return None;
+        }
+        moved = moved.max(step);
+        *q = new.to_array();
+    }
+    if moved <= 0.0 {
+        return None;
+    }
+    let weights = faded.weights().map(<[f64]>::to_vec);
+    let out = scx_nurbs::NurbsCurve::new(faded.knot_vector().clone(), points, weights).ok()?;
     Some((out, moved))
+}
+
+/// The control point of `n` that is its point at `at`, a knot of multiplicity at least the
+/// degree, the next one on `side`, and the knot that ends the span on that side. `None`
+/// where that side holds no span.
+fn end_controls(
+    n: &scx_nurbs::NurbsCurve<3>,
+    at: f64,
+    side: Approach,
+) -> Option<(usize, usize, f64)> {
+    let knots = n.knots();
+    let (k, nb, next) = match side {
+        Approach::Above => {
+            let last = knots.partition_point(|&k| k <= at).checked_sub(1)?;
+            let k = last.checked_sub(n.degree())?;
+            (k, k + 1, *knots.get(last + 1)?)
+        }
+        Approach::Below => {
+            let k = knots.partition_point(|&k| k < at).checked_sub(1)?;
+            (k, k.checked_sub(1)?, *knots.get(k)?)
+        }
+    };
+    (next != at).then_some((k, nb, next))
+}
+
+/// The polar form at the parameters `at` (three or more) of the cubic with Bezier controls
+/// `bezier` over `[0, 1]`: the mean over the triples of `at` of the cubic's own, which is
+/// de Casteljau's with one parameter a step.
+fn polar(bezier: &[Vec3; 4], at: &[f64]) -> Vec3 {
+    let [a, b, c, d] = *bezier;
+    let mix = |p: Vec3, q: Vec3, s: f64| p * (1.0 - s) + q * s;
+    let (mut sum, mut n) = (Vec3::ZERO, 0.0);
+    for (i, &r) in at.iter().enumerate() {
+        let one = [mix(a, b, r), mix(b, c, r), mix(c, d, r)];
+        for (j, &s) in at.iter().enumerate().skip(i + 1) {
+            let two = [mix(one[0], one[1], s), mix(one[1], one[2], s)];
+            for &t in at.iter().skip(j + 1) {
+                sum += mix(two[0], two[1], t);
+                n += 1.0;
+            }
+        }
+    }
+    sum * (1.0 / n)
 }
 
 #[cfg(test)]
@@ -913,6 +1028,111 @@ mod tests {
                 (above.d[0] - below.d[0]).length() <= 1e-14,
                 "{above:?} {below:?}"
             );
+        }
+    }
+
+    // The unit circle about the origin from the angle 1 to 0, run on past a line's end, as
+    // cubic Hermite spans with a double knot between them, the first 3e-3 long as a trace's
+    // last step may be: its start 1.3e-6 off the line's end along the line, inside the
+    // edges' accuracy (a torus slit's rims met so, row PF6270). Made tangent, the piece keeps
+    // the circle's curvature to the Hermite spans' own error (h^2 / 12 = 0.013 at h = 0.4):
+    // over the first span alone the move added 6 * 1.3e-6 / 9e-6 = 0.87.
+    #[test]
+    fn a_short_first_span_does_not_bend_a_piece_made_tangent() {
+        let ends = [0.0, 3e-3, 0.4, 0.8, 1.0];
+        let at = |t: f64| {
+            let (sn, c) = scx_num::fmath::sin_cos(t);
+            (Point3::new(sn, 1.0 - c, 0.0), Vec3::new(c, sn, 0.0))
+        };
+        let (mut knots, mut pts) = (vec![0.0; 4], vec![at(0.0).0]);
+        for w in ends.windows(2) {
+            let ((p, dp), (q, dq)) = (at(w[0]), at(w[1]));
+            let h = (w[1] - w[0]) / 3.0;
+            pts.extend([p + dp * h, q - dq * h]);
+            knots.extend([w[1]; 2]);
+        }
+        pts.push(at(1.0).0);
+        knots.extend([1.0; 2]);
+        let kv = scx_nurbs::KnotVector::new(3, knots).unwrap();
+        let pts = pts.into_iter().map(Point3::to_array).collect();
+        let piece = Curve::Nurbs(Arc::new(scx_nurbs::NurbsCurve::new(kv, pts, None).unwrap()));
+        let off = 1.3e-6;
+        let line = Line::new(Point3::new(off - 1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let joined = Spine::from(Curve::Line(line))
+            .joined(true, 1.0, piece, 0.0, true, 5e-6)
+            .unwrap();
+        let (s, moved) = joined.tangent_at_last_joint(true);
+        assert!(moved >= off * (1.0 - 1e-9) && moved <= 5e-6, "{moved}");
+        assert!((s.point(1.0) - Point3::new(off, 0.0, 0.0)).length() < 1e-15);
+        for w in ends.windows(2) {
+            for k in 0..=8 {
+                let t = 1.0 + w[0] + (w[1] - w[0]) * f64::from(k) / 8.0;
+                let side = if k == 0 {
+                    Approach::Above
+                } else {
+                    Approach::Below
+                };
+                let j = s.jet::<2>(t, side);
+                let speed = j.d[0].length();
+                let bend = j.d[0].cross(j.d[1]).length() / (speed * speed * speed);
+                assert!((bend - 1.0).abs() < 0.02, "{t}: {bend}");
+            }
+        }
+    }
+
+    // The segment from (0, 0) to (3, 0) as one cubic with evenly spaced controls and weights
+    // falling tenfold from one to the next, met at its heavy end by a line through the origin
+    // turned 1e-5 rad. The derivative there is 3 * 0.1 * (1, 0, 0), so turning it moves the
+    // next control 1e-5 / 0.3 * 0.3 = 1e-5, ten times what the fading cubic has there (a third
+    // of the derivative's difference, 1e-6). The control's basis function is 3/8 at
+    // t = 10/11, so the curve itself would move 3.75e-6: with a gap of 2e-6 the piece is left as
+    // it is, run forwards or backwards, past the spine's top or its bottom; with one of 1.1e-5 it
+    // is turned, moved by 1e-5.
+    #[test]
+    fn a_rational_piece_is_not_moved_past_its_gap_by_its_weights() {
+        let kv = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+        let kv = kv.unwrap();
+        let points = [0.0, 1.0, 2.0, 3.0].map(|x| [x, 0.0, 0.0]);
+        let weights = [1.0, 0.1, 0.01, 0.001];
+        let piece = |backwards: bool| {
+            let (mut p, mut w) = (points.to_vec(), weights.to_vec());
+            if backwards {
+                p.reverse();
+                w.reverse();
+            }
+            let n = scx_nurbs::NurbsCurve::new(kv.clone(), p, Some(w)).unwrap();
+            Curve::Nurbs(Arc::new(n))
+        };
+        let (sn, c) = scx_num::fmath::sin_cos(1e-5);
+        for after in [true, false] {
+            // travelling towards the piece past the top, away from it past the bottom
+            let along = Vec3::new(c, sn, 0.0) * if after { 1.0 } else { -1.0 };
+            let line = Line::new(Point3::ORIGIN, along).unwrap();
+            for backwards in [false, true] {
+                let what = format!("after {after}, backwards {backwards}");
+                let at = if backwards { 1.0 } else { 0.0 };
+                // whether the piece's parameter grows away from the joint
+                let forward = !backwards;
+                let joined = |gap: f64| {
+                    Spine::from(Curve::Line(line))
+                        .joined(after, 0.0, piece(backwards), at, forward, gap)
+                        .unwrap()
+                };
+                let tight = joined(2e-6);
+                assert_eq!(
+                    tight.clone().tangent_at_last_joint(after),
+                    (tight, 0.0),
+                    "{what}"
+                );
+                let (s, moved) = joined(1.1e-5).tangent_at_last_joint(after);
+                assert!((moved - 1e-5).abs() < 1e-9, "{what}: {moved}");
+                let [below, above] =
+                    [Approach::Below, Approach::Above].map(|side| s.jet::<1>(0.0, side).d[0]);
+                assert!(
+                    (below - above).length() < 1e-14,
+                    "{what}: {below:?} {above:?}"
+                );
+            }
         }
     }
 

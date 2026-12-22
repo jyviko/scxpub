@@ -1,0 +1,303 @@
+// Written for solidcorex. Apache-2.0.
+//! A rounded body's volume does not follow its pose (row PF6670): a use standing off its edge
+//! inside the zone records it, so the volume closes the faces onto the edge, and what the
+//! volume states holds what is left.
+//!
+//! **The leak.** A volume is a flux about a point. Where two faces' trims miss each other by
+//! `g` along an edge of length `L`, up to `g L h` passes between them for a point `h` away, and
+//! it changes with the pose. The crossing of two rounds of 1 at the corner of a disc of radius
+//! 10 less a flat runs 1.7e-6 off both, inside the zone of 1e-5: unrecorded, it moved the
+//! volume by 3.0e-7 mm^3 over the poses here, against 3.4e-9 stated.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use scx_blend::{BlendAsk, BlendOptions, SetBack, Size, blend_with};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    f(&mut PlainCx::new().cx(&Document::default()))
+}
+
+fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn at(o: Point3, z: Vec3, x: Vec3) -> Frame {
+    Frame::new(o, z, x).unwrap()
+}
+const X: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+const Z: Vec3 = Vec3::new(0.0, 0.0, 1.0);
+
+fn block(o: Point3, s: [f64; 3]) -> Brep {
+    cx(|c| scx_make::block(&at(o, Z, X), s.map(mm), c))
+        .unwrap()
+        .body
+}
+
+fn cylinder(o: Point3, z: Vec3, x: Vec3, r: f64, h: f64) -> Brep {
+    cx(|c| scx_make::cylinder(&at(o, z, x), mm(r), mm(h), c))
+        .unwrap()
+        .body
+}
+
+fn op(a: &Brep, b: &Brep, o: BooleanOp) -> Brep {
+    cx(|c| boolean(a, b, o, c)).unwrap().body
+}
+
+fn edge_at(body: &Brep, q: Point3) -> EdgeId {
+    let mut best = (f64::INFINITY, None);
+    for e in body.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            for i in 0..=2000 {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 2000.0;
+                let d = (curve.point(t) - q).length();
+                if d < best.0 {
+                    best = (d, Some(e.id()));
+                }
+            }
+        }
+    }
+    best.1.unwrap()
+}
+
+/// `body` with the edges at the points rounded, each set back `d` at the vertex `v`.
+fn round(proofs: Proofs, body: &Brep, edges: &[(Point3, f64)], v: Option<(Point3, f64)>) -> Brep {
+    let ids: Vec<EdgeId> = edges.iter().map(|e| edge_at(body, e.0)).collect();
+    let asks: Vec<BlendAsk> = ids
+        .iter()
+        .zip(edges)
+        .map(|(&e, x)| BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(x.1)),
+            section: Section::Circle,
+        })
+        .collect();
+    let mut opts = BlendOptions::default();
+    if let Some((v, d)) = v {
+        let vertex = body
+            .vertices()
+            .min_by(|a, b| {
+                (a.point() - v)
+                    .length()
+                    .total_cmp(&(b.point() - v).length())
+            })
+            .unwrap()
+            .id();
+        opts.setbacks = ids
+            .iter()
+            .map(|&edge| SetBack {
+                edge,
+                vertex: Some(vertex),
+                distance: mm(d),
+            })
+            .collect();
+    }
+    under(proofs, |c| blend_with(body, &asks, &opts, c))
+        .unwrap()
+        .done
+        .body
+}
+
+/// The volume and its stated error, about the body's own point or `about`.
+fn vol(b: &Brep, about: Option<Point3>) -> (f64, f64) {
+    let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap());
+    let spec = match about {
+        Some(o) => spec.with_about(o),
+        None => spec,
+    };
+    let m = mass(
+        b,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    (m.volume, m.error.volume)
+}
+
+fn moved(b: &Brep, a: &Affine) -> Brep {
+    let mut d = b.edit();
+    d.transform(a, &Document::default()).unwrap();
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// A disc of radius 10, 10 high, less `x > 4`.
+fn flat_disc() -> Brep {
+    let disc = cylinder(p(0.0, 0.0, 0.0), Z, X, 10.0, 10.0);
+    let off = block(p(4.0, -50.0, -50.0), [50.0, 100.0, 100.0]);
+    op(&disc, &off, BooleanOp::Subtract)
+}
+
+/// [`flat_disc`]'s corner on the top, set back 3 in rounds of 1. The chord's and the arc's
+/// rounds cross at its other end.
+fn disc_corner(proofs: Proofs) -> Brep {
+    let y = 84.0_f64.sqrt();
+    let edges = [p(4.0, 0.0, 10.0), p(4.0, y, 5.0), p(-10.0, 0.0, 10.0)].map(|q| (q, 1.0));
+    round(proofs, &flat_disc(), &edges, Some((p(4.0, y, 10.0), 3.0)))
+}
+
+/// A post of radius 5 with an arm of radius 3 on it.
+fn tee() -> Brep {
+    let post = cylinder(p(0.0, 0.0, -10.0), Z, X, 5.0, 20.0);
+    let arm = cylinder(p(0.0, 0.0, 0.0), X, Z, 3.0, 14.0);
+    op(&post, &arm, BooleanOp::Union)
+}
+
+/// [`tee`]'s crossing rounded 1, on fitted nets.
+fn tee_round(proofs: Proofs) -> Brep {
+    round(proofs, &tee(), &[(p(4.0, 3.0, 0.0), 1.0)], None)
+}
+
+/// The D prism: [`flat_disc`]'s corner in rounds of three radii, a fitted fill between them.
+fn d_prism(proofs: Proofs) -> Brep {
+    let y = 84.0_f64.sqrt();
+    let edges = [
+        (p(4.0, 0.0, 10.0), 2.0),
+        (p(4.0, y, 5.0), 2.5),
+        (p(-10.0, 0.0, 10.0), 3.0),
+    ];
+    round(proofs, &flat_disc(), &edges, None)
+}
+
+/// The largest error stated over 24 poses of `b`, each pose's volume held to the first's within
+/// the errors the two state, and so about points 1000 mm off.
+fn held(b: &Brep, what: &str) -> f64 {
+    let (v, e) = vol(b, None);
+    let mut most = e;
+    for i in 0..24_u32 {
+        let f = f64::from(i);
+        let axis = Vec3::new(
+            fmath::sin(1.7 * f + 0.3),
+            fmath::sin(2.9 * f + 1.1),
+            fmath::cos(0.7 * f + 2.0),
+        );
+        let turn = Affine::rotation(p(0.0, 0.0, 0.0), axis, 0.4 + 0.77 * f).unwrap();
+        let shift = Affine::translation(Vec3::new(3.0 * f, 5.0 * f - 20.0, 7.0 - 2.0 * f));
+        let (w, d) = vol(&moved(b, &(shift * turn)), None);
+        assert!(
+            (w - v).abs() <= d + e,
+            "{what}, pose {i}: {:e} from the first, stated {d:e} and {e:e}",
+            w - v
+        );
+        most = most.max(d);
+    }
+    for q in [p(1e3, 0.0, 0.0), p(0.0, 1e3, 0.0), p(0.0, 0.0, 1e3)] {
+        let (w, d) = vol(b, Some(q));
+        assert!(
+            (w - v).abs() <= d + e,
+            "{what}, about {q:?}: {:e} from its own point's, stated {d:e} and {e:e}",
+            w - v
+        );
+    }
+    most
+}
+
+#[test]
+fn a_rounded_body_s_volume_holds_over_its_poses() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (what, b) in [
+            ("disc corner", disc_corner(proofs)),
+            ("tee round", tee_round(proofs)),
+            ("D prism", d_prism(proofs)),
+        ] {
+            held(&b, &format!("{what}, {proofs:?}"));
+        }
+    }
+}
+
+/// Bodies of exact forms state no more than their integrals' errors: 1e-8 is three times the
+/// most over these poses (3.8e-10 and 2.1e-9), and no gap is recorded on them.
+#[test]
+fn an_exact_body_s_volume_states_no_gap() {
+    let y = 84.0_f64.sqrt();
+    let exact = 10.0 * (100.0 * (core::f64::consts::PI - fmath::acos(0.4)) + 4.0 * y);
+    let b = flat_disc();
+    let (v, e) = vol(&b, None);
+    assert!((v - exact).abs() <= e, "{v} is not {exact} within {e:e}");
+    for (what, b) in [("flat disc", b), ("tee", tee())] {
+        let most = held(&b, what);
+        assert!(most <= 1e-8, "{what} states {most:e}");
+    }
+}
+
+/// Every edge of a rounded body that a use stands off by more than rounding has a record, so
+/// the volume closes it. Under Prove the record is at least what the use stands off by. Under
+/// Sample it need not be: a rail of the tee's round records 1.1e-15 and stands 1.2e-7 off. The
+/// volume closes that strip at the width it finds, so it holds its poses above.
+#[test]
+fn a_rounded_body_s_edges_record_their_gaps() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (what, b) in [
+            ("disc corner", disc_corner(proofs)),
+            ("tee round", tee_round(proofs)),
+            ("D prism", d_prism(proofs)),
+        ] {
+            for e in b.edges() {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                for u in e.uses() {
+                    let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                        continue;
+                    };
+                    let surface = u.face().surface();
+                    let far = (0..=997_u32)
+                        .map(|i| {
+                            interval.min()
+                                + (interval.max() - interval.min()) * f64::from(i) / 997.0
+                        })
+                        .map(|t| (surface.point(pc.point(t)) - curve.point(t)).length())
+                        .fold(0.0, f64::max);
+                    let rec = e
+                        .uses()
+                        .filter_map(scx_brep::Use::bound)
+                        .chain(e.accuracy())
+                        .map(|r| r.acc.length().mm())
+                        .reduce(f64::max);
+                    let holds = far <= 1e-12
+                        || rec.is_some_and(|r| far <= r || matches!(proofs, Proofs::Sample));
+                    assert!(
+                        holds,
+                        "{what}, {proofs:?}: {:?} on {:?} stands {far:e} off, {rec:?} recorded",
+                        e.id(),
+                        u.face().id()
+                    );
+                }
+            }
+        }
+    }
+}

@@ -12,17 +12,19 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::op::{Cx, Event, NoTrace, Scratch, Settings, Trace};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_check::{Class, Scope};
+use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, shell};
-use scx_surface::Surface;
+use scx_offset::{Join, offset_faces, shell};
+use scx_surface::{Cylinder, Plane, Surface};
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -324,5 +326,119 @@ fn a_cylinder_with_a_radial_hole_a_hair_off_its_seam_shells_to_its_closed_form()
             "off {off}: the shell's faces, edges and vertices"
         );
         assert_eq!(*twin, [9, 12, 8], "off {off}: the twin");
+    }
+}
+
+/// A drum of radius 5 from `z = 0` to `z = 10` whose wall is cut open, `slanted`, along the
+/// arc of the ellipse its section by the plane `z = 5 - x + y` is, from `(5, 0, 0)` to
+/// `(0, 5, 10)`, or else along the ruling at `x = 5`; the edge the wall is cut open along, the
+/// wall and the top.
+fn cut_open(slanted: bool) -> (Brep, EdgeId, FaceId, FaceId) {
+    use scx_make::{BodyKind, SplineBody, SplineEdge, SplineFace, spline_body};
+    use std::f64::consts::{FRAC_PI_4, TAU};
+    let (f, b) = (Sense::Forward, Sense::Reversed);
+    let level = |z: f64, x: Vec3| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, x).unwrap();
+    let top_x = if slanted { Vec3::Y } else { Vec3::X };
+    let edge = |curve, [from, to]: [f64; 2], ends| SplineEdge {
+        curve,
+        interval: Extent1d::new(from, to).unwrap(),
+        ends,
+        accuracy: None,
+    };
+    let rim = |z, x| Curve::Circle(Circle::new(level(z, x), mm(5.0), f).unwrap());
+    let seam = if slanted {
+        // semi-axes 5 sqrt(3) down the plane's steepest line and 5 across it
+        let (down, across) = (Vec3::new(1.0, -1.0, -2.0), Vec3::new(1.0, 1.0, 0.0));
+        let own = Frame::new(Point3::new(0.0, 0.0, 5.0), down.cross(across), down).unwrap();
+        let e = Ellipse::new(own, mm(5.0 * 3.0_f64.sqrt()), mm(5.0), f).unwrap();
+        edge(Curve::Ellipse(e), [FRAC_PI_4, 3.0 * FRAC_PI_4], [0, 1])
+    } else {
+        let l = Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::Z).unwrap();
+        edge(Curve::Line(l), [0.0, 10.0], [0, 1])
+    };
+    let face = |surface, front, uses| SplineFace {
+        pcurves: Vec::new(),
+        surface,
+        front,
+        loops: vec![uses],
+    };
+    let wall = Cylinder::new(level(0.0, Vec3::X), mm(5.0), f).unwrap();
+    let cap = |z| Surface::Plane(Plane::new(level(z, Vec3::X)));
+    let body = SplineBody {
+        collapsed: Vec::new(),
+        points: vec![
+            Point3::new(5.0, 0.0, 0.0),
+            Point3::ORIGIN + top_x * 5.0 + Vec3::Z * 10.0,
+        ],
+        edges: vec![
+            edge(rim(0.0, Vec3::X), [0.0, TAU], [0, 0]),
+            edge(rim(10.0, top_x), [0.0, TAU], [1, 1]),
+            seam,
+        ],
+        faces: vec![
+            face(
+                Surface::Cylinder(wall),
+                f,
+                vec![(0, f), (2, f), (1, b), (2, b)],
+            ),
+            face(cap(0.0), b, vec![(0, f)]),
+            face(cap(10.0), f, vec![(1, f)]),
+        ],
+        kind: BodyKind::Solid,
+    };
+    let made = with_cx(|cx| spline_body(&body, cx)).unwrap();
+    let [side, _, top] = made.faces.faces[..] else {
+        panic!("three faces")
+    };
+    let uses = &made.body.face(side).unwrap().record().loops[0].uses;
+    let seam = uses
+        .iter()
+        .map(|u| u.edge)
+        .find(|e| uses.iter().filter(|u| u.edge == *e).count() == 2)
+        .unwrap();
+    (made.body, seam, side, top)
+}
+
+/// A drum whose wall is cut open along a slanted arc, which has no one angle about the axis,
+/// is shelled closed by 1 and has its top moved out by 1 as its twin cut open along a ruling
+/// is, to `pi (25 10 - 16 8)` and `pi 25 11`: each step that leaves that seam where it is says
+/// so on the trace (`Event::SeamLeft`, row `PF6514`), and none says so of the twin's.
+#[test]
+fn a_seam_with_no_one_angle_left_in_place_is_traced() {
+    struct Seen(std::sync::Mutex<Vec<Event>>);
+    impl Trace for Seen {
+        fn event(&self, event: Event) {
+            if matches!(event, Event::SeamLeft { .. }) {
+                self.0.lock().unwrap().push(event);
+            }
+        }
+    }
+    let near = |b: &Brep, want: f64, at: &str| {
+        let v = vol(b);
+        assert!((v - want).abs() <= 1e-9 * want, "{at}: {v:.13} {want:.13}");
+        let full = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+        assert_eq!(full.class, Class::Solid, "{at}");
+        assert!(full.list.is_empty(), "{at}: {:?}", full.list);
+    };
+    for slanted in [false, true] {
+        let (b, edge, face, top) = cut_open(slanted);
+        near(&b, PI * 250.0, "the drum");
+        for (shelled, want) in [(true, PI * 122.0), (false, PI * 275.0)] {
+            let at = format!("slanted {slanted}, shelled {shelled}");
+            let d = doc();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let seen = Seen(std::sync::Mutex::default());
+            let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &seen);
+            let made = if shelled {
+                shell(&b, &[], mm(-1.0), Join::Extend, &mut cx).map(|d| d.body)
+            } else {
+                offset_faces(&b, &[(top, mm(1.0))], Join::Extend, &mut cx).map(|d| d.body)
+            };
+            near(&made.unwrap_or_else(|e| panic!("{at}: {e:?}")), want, &at);
+            let seen = seen.0.into_inner().unwrap();
+            assert_eq!(!seen.is_empty(), slanted, "{at}: {seen:?}");
+            let left = Event::SeamLeft { face, edge };
+            assert!(seen.iter().all(|e| *e == left), "{at}: {seen:?}");
+        }
     }
 }

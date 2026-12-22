@@ -123,6 +123,7 @@ use crate::replace::{
     NewCurve, ReplaceRefusal, ReplaceUnsupported, Sampled, Taken, Work, absent, closure,
     is_analytic, run_holding, uses_within,
 };
+use crate::turns::{from_on, holds_step, negligible, past, whole_turn};
 pub(crate) use held::Held;
 
 pub(crate) mod extended;
@@ -4436,11 +4437,13 @@ struct OpenArc<'a> {
 
 /// The arc of a closed curve between two edges on it, each given with its end at the gap:
 /// from where the one that stops there (its interval's high end) stops to where the other
-/// starts. `None` when the two are not on one closed curve or do not both leave the gap.
+/// starts. `None` when the two are not on one closed curve or do not both leave the gap, or
+/// lie so many turns from zero that their parameters cannot hold a step of `tol`.
 fn open_arc(
     body: &Brep,
     a: (EdgeId, VertexId),
     b: (EdgeId, VertexId),
+    tol: f64,
 ) -> Result<Option<OpenArc<'_>>, LocalError> {
     let read =
         |(e, v): (EdgeId, VertexId)| -> Result<Option<(&Curve, Extent1d, bool)>, LocalError> {
@@ -4458,26 +4461,42 @@ fn open_arc(
     let (Some((ca, ia, a_stops)), Some((cb, ib, b_stops))) = (read(a)?, read(b)?) else {
         return Ok(None);
     };
-    let Some(per) = ca.domain().period() else {
-        return Ok(None);
-    };
     if ca != cb || a_stops == b_stops {
         return Ok(None);
     }
-    let (stop, start) = if a_stops {
-        (ia.max(), ib.min())
-    } else {
-        (ib.max(), ia.min())
-    };
-    let end = within(ca, stop, start);
-    Ok(Extent1d::new(stop, end)
-        .filter(|_| end > stop && end < stop + per)
-        .map(|ivl| OpenArc {
+    let (stops, starts) = if a_stops { (ia, ib) } else { (ib, ia) };
+    Ok(
+        arc_between(ca, &stops, &starts, tol)?.map(|(ivl, turns)| OpenArc {
             curve: ca,
             ivl,
             flip: !a_stops,
-            turns: end - start,
-        }))
+            turns,
+        }),
+    )
+}
+
+/// The range of periodic `c` from where `stops` ends on to where `starts` begins, and how far
+/// past that beginning it is written: whole periods. `None` for a curve with no period, an arc
+/// no longer than `tol` or short of a whole turn by no more, and ranges so many turns from zero that their parameters
+/// cannot hold a step of `tol`.
+fn arc_between(
+    c: &Curve,
+    stops: &Extent1d,
+    starts: &Extent1d,
+    tol: f64,
+) -> Result<Option<(Extent1d, f64)>, CurveError> {
+    let Some(per) = c.domain().period() else {
+        return Ok(None);
+    };
+    if ![stops, starts].iter().all(|i| holds_step(c, i, tol)) {
+        return Ok(None);
+    }
+    let (stop, start) = (stops.max(), starts.min());
+    let end = from_on(start, stop, per);
+    if negligible(c, stop, end, tol)? || whole_turn(c, stop, end, per, tol)? {
+        return Ok(None);
+    }
+    Ok(Extent1d::new(stop, end).map(|ivl| (ivl, end - start)))
 }
 
 /// The closed piece nearest `at`.
@@ -8978,29 +8997,14 @@ fn run_parameters(
     let t0 = work.foot_on(c, from)?.foot().at;
     let mut t1 = work.foot_on(c, to)?.foot().at;
     if let Some(per) = c.domain().period() {
-        while t1 <= t0 {
-            t1 += per;
-        }
-        while t1 > t0 + per {
-            t1 -= per;
-        }
+        t1 = past(t1, t0, per);
     }
     Ok((t0, t1))
 }
 
 /// `t` taken into the period of `c` from `t0`.
 fn within(c: &Curve, t0: f64, t: f64) -> f64 {
-    let Some(per) = c.domain().period() else {
-        return t;
-    };
-    let mut t = t;
-    while t < t0 {
-        t += per;
-    }
-    while t >= t0 + per {
-        t -= per;
-    }
-    t
+    c.domain().period().map_or(t, |per| from_on(t, t0, per))
 }
 
 /// The new edge `ivl` of `curve` from `ends[0]` to `ends[1]` cut at the carried seams' new

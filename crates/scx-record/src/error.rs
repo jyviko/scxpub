@@ -180,10 +180,12 @@ pub enum ReadCause {
     /// sampled or certified, so a cache replays the operation. [`ErrorKind::Refused`].
     UnledChords,
     /// A support led off another face (`Support::leads`) spelled as format versions 21 to 23
-    /// wrote it, its first lead alone (row `PF6336`): a support led past both its ends (row
-    /// `PF6113`) wrote the same bytes as one led past the first, and is another definition of
-    /// the same face, so the bytes do not tell which was written. Refused in a record of any
-    /// version, so a cache replays the operation. [`ErrorKind::Refused`].
+    /// wrote it, its first lead alone (row `PF6336`), in a record not of version 21 or 22,
+    /// whose supports held at most one (row `PF6768`): at version 23 a support led past both
+    /// its ends (row `PF6113`) wrote the same bytes as one led past the first, and is another
+    /// definition of the same face, so the bytes do not tell which was written.
+    /// Where the caller states the writer ([`WrittenBy`](crate::WrittenBy)), only a lead past
+    /// the spine's start is. Refused, so a cache replays the operation. [`ErrorKind::Refused`].
     FirstLeadOnly,
     /// A recorded accuracy is negative: no [`Accuracy`] holds it. [`ErrorKind::Refused`].
     ///
@@ -322,9 +324,9 @@ impl fmt::Display for ReadCause {
             Self::UnledChords => {
                 f.write_str("a held chamfer of format version 20 recorded no support's lead")
             }
-            Self::FirstLeadOnly => f.write_str(
-                "a led support of format version 21 to 23 recorded its first lead alone",
-            ),
+            Self::FirstLeadOnly => {
+                f.write_str("a led support of format version 23 recorded its first lead alone")
+            }
             Self::BadAccuracy => f.write_str("a recorded accuracy is negative"),
             Self::BadRemoved => f.write_str("a removed feature's area or bound is negative"),
             Self::BadReads { count } => write!(

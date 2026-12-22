@@ -675,11 +675,25 @@ pub enum EdgeOverflow {
     /// spindle boundary (on the bitten disc of `tests/circle_bite.rs`, `r 25.27864045`) is a
     /// change of the torus's form only: the kept round holds on both sides of it (row
     /// `PF6105`, superseding `PF5959`'s switch there).
+    ///
+    /// A concave round is decided so only where a ball sits in a ring groove, its contact past
+    /// the groove's sharp rim (row `PF6362`): the rim is kept and the ball rolls on it, up to the
+    /// size that reaches a corner of that rim.
+    /// The round at a boss's foot on a flat face that runs past the block's side (rows
+    /// `PF2225`, `PF3042`, `PF4458`) does not read the option: the side cuts it under either.
     #[default]
     KeepEdges,
     /// The round is built on the face continued past its far edge and trimmed at its crease
     /// with the face beyond (the older result, the crease trim of row `BL36c`).
+    /// A ball's round in a ring groove keeps its torus, cut at the flat faces past the groove's
+    /// rim, up to the size that reaches a corner of that rim (row `PF6362`).
     RollPast,
+    /// [`Self::KeepEdges`] as a request of several edges reads it: a face's far edge is rolled
+    /// past, as such a request always does (row `PF3892`), but the rim of a ring groove a ball
+    /// sits in is still kept. The rim's own policy, whatever else the request holds and
+    /// however a seam splits its circle (row `PF6362`). The blend sets it; not for callers.
+    #[doc(hidden)]
+    KeepGrooveRim,
 }
 
 /// What a blend does with an asked edge that a round of the same request wider than its
@@ -3145,7 +3159,11 @@ fn crease_takes(body: &Brep, plan: &Plan, e: EdgeId) -> bool {
     crate::crease::leaves(body, plan).is_some()
         && plan.overflows().iter().any(|o| match o {
             Overflow::Off { chain, .. } | Overflow::Leaves { chain, .. } => *chain == mine,
-            Overflow::Unsettled { .. } | Overflow::End { .. } | Overflow::Crosses { .. } => false,
+            Overflow::Unsettled { .. }
+            | Overflow::End { .. }
+            | Overflow::Crosses { .. }
+            | Overflow::UsesUp { .. }
+            | Overflow::Touches { .. } => false,
         })
 }
 
@@ -3505,6 +3523,9 @@ pub(crate) struct Cap {
     /// The plane end face the cap is on (row `PF922`); `None` for the plane square to the
     /// edge.
     pub(crate) on: Option<FaceId>,
+    /// Whether the plane is a given one that is no face's ([`CapOn::Tangent`]): the rails then
+    /// cross it off the vertex's own station.
+    pub(crate) tilted: bool,
     /// The face the cap is built into ([`crate::FaceEnd::Capped`]'s `wall`, row
     /// `PF934`): set only by [`crate::free_cap::two_caps`], on each of two rounds that end
     /// apart whose cap has a flush wall (rows `PF993`, `PF1018`). `None` for every other cap.
@@ -3547,7 +3568,9 @@ pub(crate) enum CapOn {
     End(EndPlane),
     /// The plane through the vertex with this unit normal, on the side the edge runs out: a
     /// curved end face's tangent plane, no face of the body
-    /// ([`crate::free_cap::on_tangent_plane`], row `PF6378`). A straight edge's only.
+    /// ([`crate::free_cap::on_tangent_plane`], row `PF6378`), or the plane of the two rails'
+    /// supports' side edges ([`crate::free_cap::side_line_plane`], row `PF6385`). A straight
+    /// edge's only.
     Tangent(Vec3),
 }
 
@@ -4710,6 +4733,7 @@ pub(crate) fn cap_by(
             CapOn::End(p) => Some(p.face),
             CapOn::Square | CapOn::Held | CapOn::Tangent(_) => None,
         },
+        tilted: matches!(on, CapOn::Tangent(_)),
         wall: None,
         sides,
         retried: {
@@ -5460,7 +5484,10 @@ pub struct EdgeSetback {
     pub chosen: Length,
     /// The round's two supports, in the edge's fin order.
     pub faces: [FaceId; 2],
-    /// The rail ends at the chosen distance, on each support: the hole's corners there.
+    /// The rail ends at the chosen distance, on each support: the hole's corners there. At a
+    /// convex N x N corner's hole of more than four rounds (row `PF6121`), the round's
+    /// crossings with the rails beside it, which on drafted faces lie at different distances
+    /// along the edge.
     pub section: [Point3; 2],
     /// The proof owed for `least` and `section`: `None` from a closed form (between planes,
     /// beside quadrics), [`Owed::CrossingNewton`] where they were solved on the faces
@@ -6080,11 +6107,8 @@ struct Clearing {
     /// Its rails at `v`.
     rails: Rails,
     /// The least setback along `e` at which its section clears the rails of the edges
-    /// beside it on its faces: the larger of `stations`.
+    /// beside it on its faces.
     least: f64,
-    /// On each face (fin order), the distance along `e` from `foot` at which its rail meets
-    /// the rail of the edge beside it there (row `PF5994`).
-    stations: [f64; 2],
     /// On each face, the unit direction into it square to `e`.
     into: [Vec3; 2],
 }
@@ -6116,10 +6140,7 @@ fn clearing(
     let mine = rails(e)?;
     let mut least = 0.0_f64;
     let mut into = [Vec3::new(0.0, 0.0, 0.0); 2];
-    let mut stations = [0.0_f64; 2];
-    for (((slot, station), face), [ai, bi]) in
-        into.iter_mut().zip(&mut stations).zip(faces).zip(mine.line)
-    {
+    for ((slot, face), [ai, bi]) in into.iter_mut().zip(faces).zip(mine.line) {
         if !body
             .face(face)
             .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
@@ -6148,8 +6169,7 @@ fn clearing(
         if !(slope > 1e-12) {
             return Err(SetbackError::NeverClears { edge: e, beside: j });
         }
-        *station = reach / slope;
-        least = least.max(*station);
+        least = least.max(reach / slope);
         // the rail lies on the face: past the edge's line from `j` where the angle is reflex
         *slot = into_face(body, face, e, v)?;
     }
@@ -6159,28 +6179,8 @@ fn clearing(
         faces,
         rails: mine,
         least,
-        stations,
         into,
     })
-}
-
-/// Where round `e`'s rails at `corner`'s vertex meet the rails beside them (row `PF5994`):
-/// its faces (fin order) and on each the distance along `e` of the crossing, from the
-/// vertex's foot on `e`'s line ([`foot_away`], the foot the round's sections stand on, row
-/// `PF5999`). The larger is the round's least setback ([`setbacks`]).
-///
-/// # Errors
-///
-/// As [`least_setback`]'s closed form.
-pub(crate) fn crossing_stations(
-    body: &Brep,
-    plan: &Plan,
-    asks: &[BlendAsk],
-    corner: &Corner,
-    e: EdgeId,
-) -> Result<([FaceId; 2], [f64; 2]), SetbackError> {
-    let c = clearing(body, plan, asks, corner.blended(), e, corner.vertex())?;
-    Ok((c.faces, c.stations))
 }
 
 /// Round `e`'s rails at its end `v` as lines on its faces (fin order): on each, the rail's
@@ -9119,7 +9119,9 @@ fn suitcase_ball(
 }
 
 /// Solves a setback corner at `v` (row `BL14d`) on its `hole`: each round's rails trimmed at
-/// its section's plane (through the ball's centre, square to the edge), each rail end checked
+/// its section's plane (through the ball's centre, square to the edge; for a convex N x N
+/// corner's rib, [`crate::SectionForm::Rib`], each rail at the plane square to the edge
+/// through its own end), each rail end checked
 /// against the section's end on its face within `reach`, and the face's end at `v` the
 /// section arc as rib `slot` `i` (section `i`'s round). Gives each section's face end, in
 /// the hole's loop order.
@@ -9147,6 +9149,7 @@ pub(crate) fn setback(
                     .is_some_and(|f| f.edge == section.edge)
             })
             .ok_or(CornerError::Faces)?;
+        let rib = matches!(section.form, crate::SectionForm::Rib { .. });
         let (q, n) = section.plane();
         let f = face_at(all, x)?;
         let (surface, edge) = (f.surface.clone(), f.edge);
@@ -9162,6 +9165,10 @@ pub(crate) fn setback(
             let p = if net {
                 crate::turn::trim_net_to(body, r, x.2, want, reach, res, edge, budget, stop)?
             } else if matches!(r.curve, Curve::Line(_)) {
+                // a convex N x N corner's rib (row `PF6121`): each rail at its own end, the
+                // plane square to the edge through it (on drafted faces the ends lie at
+                // different distances along the edge)
+                let (q, n) = if rib { (want, section.along) } else { (q, n) };
                 trim_rail(body, &surface, r, x.2, q, n, res, edge)?
             } else {
                 // an analytic round on a curved edge (a circle rail, row `PF1128`): its rail at

@@ -56,12 +56,12 @@
 use core::fmt;
 use std::sync::Arc;
 
-use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, PI, TAU};
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, BoostLine2, Boosts, Chart, Circle, Circle2, Curve, Curve2,
-    Ellipse, Ellipse2, Hyperbola2, Line2, OnChart, Parabola2,
+    Ellipse, Ellipse2, Hyperbola2, Line2, OnChart, Parabola2, ParamShift,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -1014,6 +1014,32 @@ pub fn is_projection(curve: &Curve, pc: &Curve2, plane: &Plane) -> bool {
     on_plane(curve, plane).as_ref() == Some(pc)
 }
 
+/// Whether `pc` sends each of `curve`'s points to its place in `surface`'s own chart, by its
+/// construction and not by a look at samples: a plane's orthogonal projection of a line or a
+/// spline (its affine uv, [`is_projection`]), or a curve through an analytic surface's chart
+/// ([`OnChart`]). Its image is then the curve's nearest point on a plane, cylinder, sphere or
+/// torus, and on a cone the point at its azimuth and height.
+///
+/// `false` for every other form [`pcurve_of`] gives, though its image meets the curve at the
+/// samples to rounding: a ruling is at one azimuth and a parallel at one height, whatever the
+/// line's or the circle's, and a conic's image on a plane keeps its size where its plane leans.
+/// Far from the origin that rounding is wide, and the curve's distance from the surface says
+/// nothing of a move along it.
+#[must_use]
+pub fn is_chart_image(curve: &Curve, pc: &Curve2, surface: &Surface) -> bool {
+    match (surface, pc) {
+        (Surface::Plane(p), Curve2::Line(_) | Curve2::Nurbs(_)) => {
+            matches!(curve, Curve::Line(_) | Curve::Nurbs(_)) && is_projection(curve, pc, p)
+        }
+        (_, Curve2::OnChart(o)) => {
+            o.shift() == ParamShift::NONE
+                && o.curve() == curve
+                && surface.chart().is_some_and(|c| c == *o.chart())
+        }
+        _ => false,
+    }
+}
+
 /// How far a spline `curve` stands from `pc`'s image on `plane` over `over`, at most, where
 /// `pc` is the curve's own projection as [`pcurve_of`] makes it; `None` for any other pcurve,
 /// or a curve that is no spline with positive weights. The gap is then the curve's height
@@ -1070,6 +1096,61 @@ pub fn standing_of(pc: &Curve2, curve: &Curve, surface: &Surface, over: Extent1d
 pub fn standing_rounding(curve: &Curve, surface: &Surface, over: Extent1d) -> f64 {
     let ts = samples(over);
     lift_rounding(curve, surface, &ts.map(|t| curve.point(t)))
+}
+
+/// Whether [`pcurve_standing`]'s samples over `over` lie so that a vector `P + A cos t + B sin t`
+/// is nowhere on it longer than twice its longest at a sample.
+///
+/// They do where each gap between neighbours is above zero, at most `pi / 3`, and within a factor
+/// of two of the next. Take a cell and its neighbour (the last cell with the one before it, read
+/// backwards) as the parameters `0`, `h` and `h + k`. The vector is the sum of its values there
+/// times the weights that interpolate `1`, `cos` and `sin`. On `[0, h]` the first two weights are
+/// not negative, all three sum to one, and the last is
+///
+/// `sin(t/2) sin((t - h)/2) / (sin((h + k)/2) sin(k/2))`,
+///
+/// not positive. Its size is at most `sin^2(h/4)` (at `t = h/2`) over that denominator, which
+/// grows with `k` and so is least at `k = h/2`: at most `sin(h/4) / sin(3h/4) = 1 / (3 - 4
+/// sin^2(h/4))`, under 0.367 for `h <= pi/3`. The sizes of the three then sum to under 1.74. What
+/// that leaves of two is far more than the rounding of the gaps, which are taken between the
+/// parameters the samples were read at.
+///
+/// `false` proves nothing: samples `pi` apart miss all of a `sin t`, and far from zero they fall
+/// together.
+#[must_use]
+pub fn samples_bound_a_turn(over: Extent1d) -> bool {
+    let near = |a: f64, b: f64| a <= 2.0 * b && b <= 2.0 * a;
+    let mut last = None;
+    samples(over).windows(2).all(|w| {
+        let &[a, b] = w else {
+            return false;
+        };
+        let gap = b - a;
+        gap > 0.0 && gap <= FRAC_PI_3 && last.replace(gap).is_none_or(|l| near(l, gap))
+    })
+}
+
+/// Whether `rounding`, a [`standing_rounding`] on `surface`, covers the sum that makes the
+/// surface's radius at a point: that rounding is of the points and their distances from the frames'
+/// origins, and a cone's `r + k v` or a torus's `R + r cos v` may be a small difference of numbers
+/// far larger than those.
+///
+/// With `S` the largest number it is of and `u` a unit of rounding, a cone's sum is rounded by
+/// `u |k v| + u S`, and the height of a ruling, `v0 + t dv`, by `2 u S`, which the slope carries
+/// into the radius. `|v|` is at most `S`, so for `|k| <= 2` that is 7 `u S` in all. A torus's sum
+/// and height are rounded as the cosine and sine of its tube are, under 10 `u r`, so 20 `u S` for
+/// `r <= 2 S` (a tube circle's own radius is `r`; a parallel round the inside of a thick ring may
+/// be far shorter). Either fits with an evaluation and a difference in the 64 of `gamma_64`: what
+/// the frames' construction and the pcurve's put the image off by is no rounding of the reading,
+/// which sees it. The other surfaces' radii are stored, and are distances of their points.
+#[must_use]
+pub fn rounding_covers_radius(surface: &Surface, rounding: f64) -> bool {
+    match surface {
+        Surface::Cone(c) => c.slope().abs() <= 2.0,
+        Surface::Torus(t) => gamma(64) * t.minor().mm() <= 2.0 * rounding,
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_) => true,
+        Surface::Nurbs(_) | Surface::Procedural(_) => false,
+    }
 }
 
 /// The rounding of a lifted point less the curve's: `gamma_64` of the largest number either
@@ -3377,6 +3458,77 @@ mod tests {
             .unwrap_or_else(|e| panic!("{curve:?} on {surface:?}: {e}"));
         lifts(curve, surface, &pc, over, size);
         pc
+    }
+
+    /// The grids whose samples bound `P + A cos t + B sin t`: up to a turn and a third, wherever
+    /// it starts, and not one whose samples are `pi` apart, or fall together far from zero.
+    /// Where they do, no such miss read at 1000 parameters passes twice its largest sample.
+    #[test]
+    fn samples_bound_a_conics_miss_on_close_and_even_grids_only() {
+        let far = fmath::powi(2.0, 52);
+        for (lo, hi) in [
+            (0.0, 8.0 * PI),
+            (0.0, 4.0 * PI),
+            (0.0, 2.7 * PI),
+            (far, far + 1.0),
+            (far, far + 4.0),
+        ] {
+            assert!(!samples_bound_a_turn(span(lo, hi)), "[{lo}, {hi}]");
+        }
+        for (lo, hi) in [
+            (0.0, 0.01),
+            (0.0, 1.0),
+            (-1.0, 2.0 * PI - 1.0),
+            (100.0, 100.0 + 2.0 * PI),
+            (0.0, 2.6 * PI),
+        ] {
+            let over = span(lo, hi);
+            assert!(samples_bound_a_turn(over), "[{lo}, {hi}]");
+            let ts = samples(over);
+            // A miss that peaks midway between two neighbours and is zero either side of it, at
+            // the two themselves (the worst there is) or nearer or farther.
+            for (w, k) in ts.windows(2).flat_map(|w| (5..=15).map(move |k| (w, k))) {
+                let (m, half) = (0.5 * (w[0] + w[1]), 0.5 * (w[1] - w[0]));
+                let zero = fmath::cos(half * f64::from(k) / 10.0);
+                let miss = |t: f64| (fmath::cos(t - m) - zero).abs();
+                let seen = ts.into_iter().map(miss).fold(0.0, f64::max);
+                for j in 0..=1000 {
+                    let t = lo + (hi - lo) * f64::from(j) / 1000.0;
+                    assert!(miss(t) <= 2.0 * seen + 1e-15, "[{lo}, {hi}] at {t}");
+                }
+            }
+        }
+    }
+
+    /// The cones and tori whose radius is summed from numbers their points' rounding is of: a
+    /// drill's tip and a round's rings, not a cone all but flat or a thick ring's inside.
+    #[test]
+    fn a_radius_that_cancels_is_not_covered_by_its_points_rounding() {
+        let circle = |r: f64, z: f64| {
+            let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            Curve::Circle(Circle::new(at, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let covers = |s: &Surface, c: &Curve| {
+            rounding_covers_radius(s, standing_rounding(c, s, span(0.0, 1.0)))
+        };
+        for (degrees, want) in [
+            (45.0_f64, true),
+            (-59.0, true),
+            (64.0, false),
+            (-89.9, false),
+        ] {
+            let half = degrees.to_radians();
+            let cone = Cone::new(Frame::WORLD, Length::from_mm(10.0), half, Sense::Forward);
+            let cone = Surface::Cone(cone.unwrap());
+            assert_eq!(covers(&cone, &circle(10.0, 0.0)), want, "{degrees}");
+        }
+        for (big, small, want) in [(8.0, 2.0, true), (8.0, 7.0, false)] {
+            let (major, minor) = (Length::from_mm(big), Length::from_mm(small));
+            let torus = Torus::new(Frame::WORLD, major, minor, Sense::Forward).unwrap();
+            let torus = Surface::Torus(torus);
+            assert_eq!(covers(&torus, &circle(big - small, 0.0)), want, "{small}");
+            assert!(covers(&torus, &circle(big, small)), "{small}");
+        }
     }
 
     /// A circle on the iso curve of a NURBS patch that is one conic arc of a non-quarter

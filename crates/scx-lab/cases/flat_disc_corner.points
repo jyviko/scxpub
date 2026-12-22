@@ -1,0 +1,76 @@
+points 1
+pin 54472e42f5
+
+point unblended
+  note The disc with its flat, no round: 2348.919228459, the segment's closed form.
+  mode sample
+  param R 10.0
+  param blend none
+  param c 4.0
+  param drawn 1.0
+  param h 10.0
+  param nurbs off
+  param r 1.0
+  param s 3.0
+  pin {"area":1049.549508062481,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":2348.9192284588516}
+  expect match
+
+point set_back
+  note The rim, the flat's top edge and both uprights rounded 1, the two corners set back 3. The fill's edge on the cylinder is measured from its ends' middle, the pin's from the cylinder's origin: 0.0020 mm3 apart.
+  row PF6565
+  mode sample
+  param R 10.0
+  param blend round
+  param c 4.0
+  param drawn 1.0
+  param h 10.0
+  param nurbs off
+  param r 1.0
+  param s 3.0
+  pin {"area":1019.2986031947624,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2334.002768519818}
+  expect match
+
+point drawn_100_below
+  note The same solid, its cylinder drawn from 100 below and cut off, so the same body is due. The truth is the pin's own with the cylinder's origin put at the middle of the heights of the corners' edges on it (z 8), where its formula is scx's law: 2334.004770101. The pin's from here is 0.161 off (docs/12 cylinder-spring-follows-its-origin).
+  row PF6565
+  mode sample
+  param R 10.0
+  param blend round
+  param c 4.0
+  param drawn 100.0
+  param h 10.0
+  param nurbs off
+  param r 1.0
+  param s 3.0
+  pin {"area":1019.488106975852,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2334.1661796114163}
+  expect truth 2334.004770101 tol 0.000001 bug cylinder-spring-follows-its-origin
+
+point acute
+  note The flat at -4, the wall turning in to it: the pin refuses the corner (a round must be one Bezier span across its rails), scx builds it.
+  row PF6565
+  mode sample
+  param R 10.0
+  param blend round
+  param c -4.0
+  param drawn 1.0
+  param h 10.0
+  param nurbs off
+  param r 1.0
+  param s 3.0
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  expect ahead
+
+point round_2_set_back_4
+  note Rounds of 2, the corners set back 4.
+  row PF6565
+  mode sample
+  param R 10.0
+  param blend round
+  param c 4.0
+  param drawn 1.0
+  param h 10.0
+  param nurbs off
+  param r 2.0
+  param s 4.0
+  pin {"area":988.1356423314187,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2292.2593539048366}
+  expect match

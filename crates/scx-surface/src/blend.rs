@@ -45,6 +45,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_curve::Curve2;
+use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -1147,3 +1148,83 @@ impl fmt::Display for StationError {
 }
 
 impl std::error::Error for StationError {}
+
+/// The section a held chamfer's chord is not clear of ([`Blend::chord_crosses`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChordCrossing {
+    /// Which support, 0 or 1.
+    pub support: usize,
+    /// Whether it is on the face the support's foot rolled off ([`RolledOff`]), before the seam,
+    /// not on the support's own.
+    pub rolled_off: bool,
+}
+
+/// Why [`Blend::chord_crosses`] has no answer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ChordError {
+    /// A section does not read.
+    Station(StationError),
+    /// The work budget ran out.
+    Exhausted(Exhausted),
+    /// The caller's stop flag is set.
+    Stopped,
+}
+
+impl ChordError {
+    /// The cause's kind (research 62 §10).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Station(cause) => cause.kind(),
+            Self::Exhausted(_) => ErrorKind::Exhausted,
+            Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Station(cause) => cause.name(),
+            Self::Exhausted(e) => e.name(),
+            Self::Stopped => Stopped.name(),
+        }
+    }
+}
+
+impl fmt::Display for ChordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Station(cause) => write!(f, "{cause}"),
+            Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Stopped => write!(f, "{Stopped}"),
+        }
+    }
+}
+
+impl std::error::Error for ChordError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Station(cause) => Some(cause),
+            Self::Exhausted(_) | Self::Stopped => None,
+        }
+    }
+}
+
+impl From<StationError> for ChordError {
+    fn from(cause: StationError) -> Self {
+        Self::Station(cause)
+    }
+}
+
+impl From<Exhausted> for ChordError {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+impl From<Stopped> for ChordError {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
+}

@@ -180,10 +180,10 @@ fn inverse(m: &[[Ser; 4]; 4]) -> Option<[[Ser; 4]; 4]> {
 }
 
 /// What the iteration reads of the station: each support's surface, home piece, side and
-/// feet parameters, the spine's point and tangent, and the ball's radius.
+/// feet parameters, the normal of the section's own plane (`m_1 x m_2`, as in `feet.rs`) and
+/// the ball's radius.
 struct Ctx<'a> {
     supports: [(&'a Surface, Point2, f64, [Ser; 2]); 2],
-    c: Vec3<Ser>,
     d: Vec3<Ser>,
     r: Ser,
 }
@@ -203,7 +203,8 @@ fn pass<const N: usize>(
     let tau_r = RN::<N>::of_terms(ctx.r, ctx.r);
     let v1 = p1 + m1 * tau_r;
     let g = v1 - (p2 + m2 * tau_r);
-    let h = (v1 - lifted::<N>(&ctx.c)).dot(lifted::<N>(&ctx.d));
+    // the plane's own point enters the constant term only, which no pass reads (`j >= 1`)
+    let h = v1.dot(lifted::<N>(&ctx.d));
     let f = [g.x.at(j), g.y.at(j), g.z.at(j), h.at(j)];
     for (di, row) in delta.iter_mut().zip(inv) {
         let mut step = Ser::lift(0.0);
@@ -296,21 +297,21 @@ pub(super) fn controls(
     let [h1, h2] = sol.homes;
     let (g1, g2) = (s1.side().sign(), s2.side().sign());
     let [u1, v1, u2, v2] = sol.x;
-    let (c, d, _) = sol.spine;
+    let [n1, n2] = sol.feet.m;
+    let d = n1.cross(n2);
     let r = sol.feet.r;
     let ctx = Ctx {
         supports: [
             (s1.surface(), h1, g1, [u1, v1]),
             (s2.surface(), h2, g2, [u2, v2]),
         ],
-        c,
         d,
         r,
     };
 
     // J0 by columns in (u1, v1, u2, v2): the e^1 coefficient of each offset point along one
     // parameter, the first three rows the points' difference, the fourth the first foot's
-    // component along the spine
+    // component along the plane's normal
     let x = RN::<2>::of_terms(Ser::lift(0.0), Ser::lift(1.0));
     let o_r = RN::<2>::zero();
     let mut jac = [[Ser::lift(0.0); 4]; 4];

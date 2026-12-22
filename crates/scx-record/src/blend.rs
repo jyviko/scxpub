@@ -48,7 +48,7 @@ use crate::error::{ReadCause, ReadError, WriteError};
 use crate::geom::{Record, surface_at};
 use crate::tag::Tag;
 use crate::tags;
-use crate::wire::{Sink, Source};
+use crate::wire::{Sink, Source, WrittenBy};
 
 tags! {
     /// A [`Side`] on the wire, and whether the support is led ([`Support::leads`]): a led
@@ -57,7 +57,7 @@ tags! {
         Front = 0, "front";
         Back = 1, "back";
         /// Format versions 21 to 23: one face rolled off, the first only where the support
-        /// had several (row `PF6336`), so refused on read ([`ReadCause::FirstLeadOnly`]).
+        /// had several (row `PF6336`), so read only where there was one ([`take_one_lead`]).
         FrontLed = 2, "front_led";
         /// [`SideTag::FrontLed`] on the back.
         BackLed = 3, "back_led";
@@ -130,11 +130,10 @@ fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
 /// order (row `PF6336`: before, only the first was written, and a link led past both its
 /// ends read back led past one). A lead whose surface or seam has no record refuses with
 /// [`crate::error::WriteCause::NoRecord`], so a cache replays the operation rather than store
-/// a support without it (row `PF5550`). Format versions 21 to 23's one lead
-/// ([`SideTag::FrontLed`], [`SideTag::BackLed`]) is refused whatever the record's version
-/// ([`ReadCause::FirstLeadOnly`]): it may be the first of several, and a list of one is the
-/// one spelling of a support with one lead. An empty list is no writer's spelling and is
-/// refused ([`ReadCause::NonCanonical`]).
+/// a support without it (row `PF5550`). Format versions 21 to 23 wrote
+/// one lead with no count ([`SideTag::FrontLed`], [`SideTag::BackLed`]), read by
+/// [`take_one_lead`]; a list of one is the one spelling written now. An empty list is no
+/// writer's spelling and is refused ([`ReadCause::NonCanonical`]).
 impl Record for Support {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         self.surface().put(w)?;
@@ -159,9 +158,8 @@ impl Record for Support {
         let (side, led) = match r.tag()? {
             SideTag::Front => (Side::Front, false),
             SideTag::Back => (Side::Back, false),
-            SideTag::FrontLed | SideTag::BackLed => {
-                return Err(ReadError::new(at, ReadCause::FirstLeadOnly));
-            }
+            SideTag::FrontLed => return take_one_lead(r, surface, Side::Front, at),
+            SideTag::BackLed => return take_one_lead(r, surface, Side::Back, at),
             SideTag::FrontLeads => (Side::Front, true),
             SideTag::BackLeads => (Side::Back, true),
         };
@@ -182,6 +180,35 @@ impl Record for Support {
         }
         Ok(support.led_by_all(leads))
     }
+}
+
+/// The rest of a led support of format versions 21 to 23, its side's tag read at `at`: the
+/// rail, then one lead with no count (row `PF6768`). Under versions 21 and 22 a support held
+/// at most one (`Support::lead` was an option, its list came at version 23, row `PF6113`), so
+/// the lead is all there was. A version 23 support may have held more and wrote its first
+/// alone: read only where the caller states a writer that gave the lead past the spine's start
+/// first ([`WrittenBy::ScxMain`]) and this lead is not that one, so no other followed it. A
+/// record read without a header states no version ([`Source::version`]) and is taken as one of
+/// 23. Else refused at the tag ([`ReadCause::FirstLeadOnly`]), as in any other version, none of
+/// which wrote these tags.
+fn take_one_lead<R: Source>(
+    r: &mut R,
+    surface: Surface,
+    side: Side,
+    at: usize,
+) -> Result<Support, ReadError> {
+    let first_only = || ReadError::new(at, ReadCause::FirstLeadOnly);
+    let start_first = match (r.version(), r.writer()) {
+        (Some(21 | 22), _) => false,
+        (Some(23) | None, WrittenBy::ScxMain) => true,
+        _ => return Err(first_only()),
+    };
+    let rail = Curve2::take(r)?;
+    let lead = take_lead(r)?;
+    if start_first && matches!(lead.past, Some((_, false))) {
+        return Err(first_only());
+    }
+    Ok(Support::new(Arc::new(surface), side, rail).led_by(lead))
 }
 
 /// A support's face rolled off ([`RolledOff`], row `PF5145`): its surface, the seam's curve,

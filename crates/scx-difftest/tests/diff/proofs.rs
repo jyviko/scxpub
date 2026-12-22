@@ -168,24 +168,6 @@ const SAMPLE_KNOWN: &[Gap] = &[
         lands: "thicken failed offset_defect pin=built",
         row: "PF6438",
     },
-    Gap {
-        suite: "fillets_bt",
-        key: "13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0",
-        lands: "failed - pin=built blend_loop",
-        row: "PF6439",
-    },
-    Gap {
-        suite: "fillets_pin_tests",
-        key: "pt-9e4f424c58ab9c8a#0",
-        lands: "failed - pin=built blend_loop",
-        row: "PF6439",
-    },
-    Gap {
-        suite: "fillets_pin_tests",
-        key: "pt-da588ecde74236e9#0",
-        lands: "unsupported - pin=built BL7n: geom_rib_needs_general",
-        row: "PF6439",
-    },
     // The same body as Prove's, its volume 3.5e-5 mm3 (1.4e-9 of it) off a truth held to 1e-9:
     // the net round's sampled fit. Judging a Sample value by the body's own estimate is the row.
     Gap {

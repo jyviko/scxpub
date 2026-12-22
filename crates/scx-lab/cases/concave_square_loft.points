@@ -280,7 +280,7 @@ point design_nurbs
   scx {"area":1625.326462440895,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.191033209539}
 
 point seams_unsplit
-  note The simplest gate: unsplit, seams r2, loop from -y. Pin 5168.779839 (as SolidCraft's, drop). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
+  note The simplest gate: unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779839 (as SolidCraft's, drop; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
   row PF6126
   mode sample
   param a0 15.0
@@ -301,7 +301,7 @@ point seams_unsplit
   scx {"area":1650.4802037521135,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739739}
 
 point seams_unsplit_nurbs
-  note NURBS twin of seams_unsplit: The simplest gate: unsplit, seams r2, loop from -y. Pin 5168.779839 (as SolidCraft's, drop). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
+  note NURBS twin of seams_unsplit: The simplest gate: unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779839 (as SolidCraft's, drop; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
   row PF6126
   mode sample
   param a0 15.0

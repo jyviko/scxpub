@@ -45,10 +45,10 @@
 //! draft is finished, so no reference goes stale; the finish records the join and the split
 //! in the result's changes.
 
-use scx_brep::op::{Raise, Warning};
+use scx_brep::op::{Raise, Trace, Warning};
 use std::collections::BTreeMap;
 
-use scx_brep::seam::{SeamError, SeamRoom, Turned, lift_seam_fitting, seam_room_in_draft};
+use scx_brep::seam::{SeamError, SeamRoom, Turned, lift_seam_fitting, or_left, seam_room_in_draft};
 use scx_brep::{Document, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -91,6 +91,7 @@ pub(super) fn turn_off_curves(
     raised: &[Raise],
     budget: &mut Budget,
     stop: &Stop,
+    trace: &dyn Trace,
 ) -> Result<Vec<FaceId>, BooleanError> {
     let named: Vec<Entity> = warnings
         .iter()
@@ -111,11 +112,14 @@ pub(super) fn turn_off_curves(
         let Some(p) = plan(m, f, &named) else {
             continue;
         };
-        let Some(room) = route(m, &p, doc) else {
+        let Some(room) = route(m, &p, doc, trace) else {
             continue;
         };
         let backup = m.draft.clone();
-        let done = lift_seam_fitting(&mut m.draft, f, &room, &doc, budget, stop);
+        let done = or_left(
+            lift_seam_fitting(&mut m.draft, f, &room, &doc, budget, stop),
+            trace,
+        );
         // The section's pieces, traced curves, joined at `v` and the vertices past it into
         // one: the pin's `DeleteTopologicalVertex` for curves that are not coincident
         // ([`scx_brep::Draft::join_curves_at_kept`]). A refused join puts the draft back.
@@ -335,8 +339,8 @@ fn plan(m: &Imprint, f: FaceId, named: &[Entity]) -> Option<Plan> {
 }
 
 /// The route for `p`, chosen from the geometry before anything is written (module docs).
-fn route(m: &Imprint, p: &Plan, doc: Document) -> Option<SeamRoom> {
-    match seam_room_in_draft(&m.draft, p.face, &doc) {
+fn route(m: &Imprint, p: &Plan, doc: Document, trace: &dyn Trace) -> Option<SeamRoom> {
+    match or_left(seam_room_in_draft(&m.draft, p.face, &doc), trace) {
         Ok(room @ SeamRoom::Turn { .. }) => Some(room),
         _ => None,
     }

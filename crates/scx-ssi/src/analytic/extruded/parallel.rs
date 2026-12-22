@@ -15,7 +15,8 @@
 //! spans (a polynomial or rational span in a plane over an interval is in it everywhere), so
 //! the ranges are the whole spans inside an `Along` stretch whose control points are within
 //! `room` ([`lying`], the in-plane answer's bound); an `Along` stretch holding none is a
-//! touch, at its extreme height (the zeros of [`Property::Across`]). Past a range's end the
+//! touch, at its extreme height (the zeros of [`Property::Across`]), or, its ends on opposite
+//! sides of the plane, a crossing at the root between them ([`crossed`]). Past a range's end the
 //! stretch may run on while the generator stays within `room`: no farther than a departure
 //! at the tangent angle (2 degrees) would, `room / sin 2deg`, else the pair is the general
 //! method's (a tangential or slow departure, as the pin's). Each range is the coincident
@@ -45,6 +46,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -130,6 +132,20 @@ pub(super) fn parallel(
             Zero::Along(e) => {
                 let runs = lying(sweep, n, p0, room, [e.min(), e.max()])?;
                 if runs.is_empty() {
+                    // Its ends on opposite sides of the plane, the generator crosses it
+                    // inside the stretch, flat as it is there: the directrix is at the
+                    // crossing, where the edges of either face meet the other, not at the
+                    // extreme height beside it (PF5027: a spline wall leaving the plane's
+                    // side at a tangent, the plane 5e-10 inside it, crosses it 7e-5 on).
+                    // Crossed more than once, or not proved once, the general method's.
+                    match crossed(sweep, (n, p0), &height, [e.min(), e.max()]) {
+                        Crossed::Once(t) => {
+                            sols.push(t);
+                            continue;
+                        }
+                        Crossed::Unproved => return None,
+                        Crossed::SameSide => {}
+                    }
                     // A touch: where the height is extreme (the tangent square to `n`).
                     let flat = curve
                         .property_zeros(e, Property::Across(normal), EFF_ZERO, &mut budget, &stop)
@@ -292,6 +308,100 @@ pub(super) fn parallel(
             points,
         }
     })
+}
+
+/// How a stretch of the generator within the tolerance of the plane passes it ([`crossed`]).
+enum Crossed {
+    /// Its ends stand on one side of the plane, or one is on it to the points' rounding.
+    SameSide,
+    /// Its ends stand on opposite sides, and it crosses once, here.
+    Once(f64),
+    /// Its ends stand on opposite sides, and a single crossing is not proved.
+    Unproved,
+}
+
+/// Where the generator of `sweep` crosses the plane `(n, p0)` between `a` and `b`, found by
+/// bisection, where its heights there have opposite signs, each past the rounding of the
+/// points, and the crossing is proved the only one ([`crosses_at_most_once`]): any odd
+/// number has the same signs at the ends.
+fn crossed(
+    sweep: &Sweep<'_>,
+    (n, p0): (Vec3, Point3),
+    height: &impl Fn(f64) -> f64,
+    [a, b]: [f64; 2],
+) -> Crossed {
+    let c = sweep.generator;
+    let size = c
+        .points()
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    let clear = |t: f64| Some(height(t)).filter(|h| h.abs() > rounding_of_copies(size).mm());
+    let (Some(ha), Some(hb)) = (clear(a), clear(b)) else {
+        return Crossed::SameSide;
+    };
+    let above = ha > 0.0;
+    if (hb > 0.0) == above {
+        return Crossed::SameSide;
+    }
+    if !crosses_at_most_once(sweep, n, p0, [a, b]) {
+        return Crossed::Unproved;
+    }
+    let (mut lo, mut hi) = (a, b);
+    loop {
+        let m = 0.5 * (lo + hi);
+        if m <= lo || m >= hi {
+            return Crossed::Once(m);
+        }
+        if (height(m) > 0.0) == above {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+}
+
+/// Whether `sweep`'s generator is proved to cross the plane `(n, p0)` at most once over the
+/// spans that meet `[a, b]`: with positive weights a B-spline has no more zeros than its
+/// control points' heights, in order, have changes of sign (variation diminishing). A height
+/// within its rounding may have either sign, and is taken as the one that changes most.
+fn crosses_at_most_once(sweep: &Sweep<'_>, n: Vec3, p0: Point3, [a, b]: [f64; 2]) -> bool {
+    let c = sweep.generator;
+    let (p, knots) = (c.degree(), c.knots());
+    // the most changes so far with the last height below, and above; none before the first
+    let mut most: Option<[Option<usize>; 2]> = None;
+    for (i, q) in c.points().iter().enumerate() {
+        let (Some(&lo), Some(&hi)) = (knots.get(i), knots.get(i + p + 1)) else {
+            return false;
+        };
+        if hi <= a || lo >= b {
+            continue;
+        }
+        if let Some(w) = c.weights().and_then(|w| w.get(i))
+            && !(*w > 0.0 && w.is_finite())
+        {
+            return false;
+        }
+        let q = Point3::new(q[0], q[1], q[2]);
+        let slack = REL_SLACK * ((q - p0).length() + q.to_vec().length() + p0.to_vec().length());
+        let h = n.dot(q - p0);
+        if h.is_nan() {
+            return false;
+        }
+        let [below, over] = most.unwrap_or([Some(0), Some(0)]);
+        let first = most.is_none();
+        let step = |same: Option<usize>, other: Option<usize>| {
+            if first {
+                return Some(0);
+            }
+            same.max(other.map(|k| k + 1))
+        };
+        most = Some([
+            (h <= slack).then(|| step(below, over)).flatten(),
+            (h >= -slack).then(|| step(over, below)).flatten(),
+        ]);
+    }
+    most.is_some_and(|m| m.into_iter().flatten().max().is_some_and(|k| k <= 1))
 }
 
 /// The points `sols` (in increasing order), each place once: of consecutive points within

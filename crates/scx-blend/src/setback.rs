@@ -66,7 +66,8 @@ use spring_on::spring_on;
 pub use spring_on::{CurvedFace, SpringWhy};
 
 /// One round's end section at a setback corner: the arc of its ball, or a chamfer's chord,
-/// between its rail ends (row `BL14g` the chord).
+/// between its rail ends (row `BL14g` the chord), or its rib between two rail ends at
+/// different distances along the edge ([`SectionForm::Rib`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HoleSection {
     /// The round's edge.
@@ -74,10 +75,11 @@ pub struct HoleSection {
     /// What the section is.
     pub form: SectionForm,
     /// The section in the plane square to [`Self::along`] at the setback: a [`Curve::Circle`] for
-    /// an arc, a [`Curve::Line`] for a chord.
+    /// an arc, a [`Curve::Line`] for a chord. A rib's is a [`Curve::Nurbs`] on the round's
+    /// cylinder, in no such plane.
     pub curve: Curve,
     /// The curve's parameter interval, from `ends[0]` to `ends[1]`; an arc's shorter than
-    /// `π`, a chord's its length.
+    /// `π`, a chord's its length, a rib's `[0, 1]`.
     pub over: Extent1d,
     /// The section's ends, the rail ends: on the face shared with the round before in the
     /// loop, then on the face shared with the round after.
@@ -85,7 +87,8 @@ pub struct HoleSection {
     /// The faces of `ends`, in the same order.
     pub faces: [FaceId; 2],
     /// The section plane's unit normal, away from the vertex: the edge's direction, or the
-    /// ball path's where that leans off the edge (beside a curved face, row `PF6529`).
+    /// ball path's where that leans off the edge (beside a curved face, row `PF6529`). Of a
+    /// rib, the edge's direction: the normal of the plane its arc is carried from.
     pub along: Vec3,
 }
 
@@ -121,11 +124,27 @@ pub enum SectionForm {
         /// The cone's change of radius per unit along the axis.
         slope: f64,
     },
+    /// A round's cross-section rib between its rails' crossings with the rails beside it, at
+    /// the pin's convex N x N corner of more than four rounds where the crossings lie at
+    /// different distances along the edge (drafted faces, row `PF6121`,
+    /// [`crate::mixed::convex_nxn`]): the ball's arc carried along the axis, leaving each end
+    /// along the other round's rail, a curve on the round's cylinder of the unit `axis` through `origin` and
+    /// radius `radius`, in no plane square to the edge.
+    Rib {
+        /// A point of the cylinder's axis.
+        origin: Point3,
+        /// The cylinder's unit axis.
+        axis: Vec3,
+        /// The cylinder's radius.
+        radius: Length,
+    },
 }
 
 impl HoleSection {
     /// The plane the section lies in, square to [`Self::along`]: a point of it and
-    /// its unit normal.
+    /// its unit normal. A [`SectionForm::Rib`] lies in no such plane where its ends are at
+    /// different distances along the edge: its rails are trimmed at each end on its own
+    /// ([`crate::corner::setback`]), and this is the plane through its first end.
     #[must_use]
     pub fn plane(&self) -> (Point3, Vec3) {
         match &self.curve {
@@ -139,7 +158,7 @@ impl HoleSection {
     #[must_use]
     pub fn size(&self) -> Length {
         match self.form {
-            SectionForm::Arc { radius, .. } => radius,
+            SectionForm::Arc { radius, .. } | SectionForm::Rib { radius, .. } => radius,
             SectionForm::Cone { radius, .. } => Length::from_mm(radius),
             SectionForm::Chord { .. } => {
                 Length::from_mm(0.5 * (self.ends[1] - self.ends[0]).length())
@@ -338,20 +357,6 @@ pub enum HoleError {
         /// The edge.
         edge: EdgeId,
     },
-    /// At the pin's convex N x N corner of more than four rounds (row `PF5933`): the round's
-    /// rails cross the rails beside it at different distances along its edge (drafted
-    /// faces), so its end between the two crossings is no section of it, which this hole
-    /// does not take.
-    RibOffSection {
-        /// The round's edge.
-        edge: EdgeId,
-    },
-    /// At the convex N x N corner of more than four rounds (row `PF5994`): a rail crossing's
-    /// station along its round is not finite, so how the rounds end there is not decided.
-    Unresolved {
-        /// The vertex.
-        vertex: VertexId,
-    },
     /// At the crossing of two convex ridges set back past the crossings (row `PF5994`): the
     /// spring on the face, or its rails' crossing, does not lie inside the face's corner
     /// between the two rounds' edges.
@@ -422,14 +427,6 @@ impl fmt::Display for HoleError {
             Self::Seam { .. } => write!(
                 f,
                 "the edge at the join is no seam its spring crosses at its middle"
-            ),
-            Self::RibOffSection { .. } => write!(
-                f,
-                "the round's rails cross the rails beside it at different distances along it"
-            ),
-            Self::Unresolved { .. } => write!(
-                f,
-                "a rail crossing at the vertex is at no finite distance along its round"
             ),
             Self::SpringSide { .. } => write!(
                 f,
@@ -1691,9 +1688,8 @@ impl scx_brep::Located for HoleError {
             Self::SharpEdge { edge }
             | Self::NotCircle { edge }
             | Self::NoCentre { edge }
-            | Self::Seam { edge }
-            | Self::RibOffSection { edge } => edge.loci(),
-            Self::NoLoop { vertex } | Self::Unresolved { vertex } => vertex.loci(),
+            | Self::Seam { edge } => edge.loci(),
+            Self::NoLoop { vertex } => vertex.loci(),
             Self::Pinched { face }
             | Self::Spring { face, .. }
             | Self::SpringSide { face }

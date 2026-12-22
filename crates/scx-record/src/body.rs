@@ -53,7 +53,7 @@ use crate::geom::{Record, put_all, put_sense, take_sense};
 use crate::tag::Tag;
 use crate::tags;
 use crate::text::{TextReader, TextWriter};
-use crate::wire::{Magic, Sink, Source};
+use crate::wire::{Magic, Sink, Source, WrittenBy};
 
 /// The magic of a body record: `SCXB`.
 pub const BODY: Magic = Magic(*b"SCXB");
@@ -122,7 +122,21 @@ pub fn write_text(body: &Brep) -> Result<String, WriteError> {
 /// constructor's cause), when a table is over `limits`, or when the body does not finish
 /// ([`ReadCause::Invalid`], with the [`FinishCause`](scx_brep::FinishCause)).
 pub fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, ReadError> {
-    take_body(Reader::new(bytes), bytes.len(), *doc, limits)
+    decode_written_by(bytes, doc, limits, WrittenBy::Unstated)
+}
+
+/// [`decode`] of a record the caller knows was written by `by` ([`WrittenBy`]).
+///
+/// # Errors
+///
+/// As [`decode`].
+pub fn decode_written_by(
+    bytes: &[u8],
+    doc: &Document,
+    limits: Limits,
+    by: WrittenBy,
+) -> Result<Brep, ReadError> {
+    take_body(Reader::new(bytes).written_by(by), bytes.len(), *doc, limits)
 }
 
 /// The body a text record holds, finished in `doc`.
@@ -131,7 +145,26 @@ pub fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, Read
 ///
 /// As [`decode`].
 pub fn read_text(text: &str, doc: &Document, limits: Limits) -> Result<Brep, ReadError> {
-    take_body(TextReader::new(text), text.len(), *doc, limits)
+    read_text_written_by(text, doc, limits, WrittenBy::Unstated)
+}
+
+/// [`read_text`] of a record the caller knows was written by `by` ([`WrittenBy`]).
+///
+/// # Errors
+///
+/// As [`decode`].
+pub fn read_text_written_by(
+    text: &str,
+    doc: &Document,
+    limits: Limits,
+    by: WrittenBy,
+) -> Result<Brep, ReadError> {
+    take_body(
+        TextReader::new(text).written_by(by),
+        text.len(),
+        *doc,
+        limits,
+    )
 }
 
 // ---- tags --------------------------------------------------------------------------------

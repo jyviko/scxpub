@@ -450,9 +450,9 @@ fn trace_pin(
     let miss = step(MixedStep::Trimline);
     let top = *s.vb.last().ok_or(miss)?;
     let pair = RoundWall { s, g, top };
-    let toward = at(s, ends[1][0], ends[1][1])?;
+    let along = at(s, ends[1][0], ends[1][1])? - pair.point(ends[0])?;
     let traced =
-        two_point::trace(&pair, ends[0], toward, tol, budget, stop).map_err(|e| match e {
+        two_point::trace(&pair, ends[0], along, tol, budget, stop).map_err(|e| match e {
             TraceError::Pair(e) => Halted::Refused(e),
             TraceError::Miss => Halted::Refused(miss),
             TraceError::Exhausted(x) => Halted::Exhausted(x),

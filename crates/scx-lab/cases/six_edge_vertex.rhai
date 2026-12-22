@@ -102,6 +102,7 @@ gate(#{ edges: "convex" });
 gate(#{ blend: "chamfer", r: 1.0, edges: "all" });
 gate(#{ h: 15.0, edges: "all" });
 gate(#{ taper_tower: 5.0, edges: "all" });
+gate(#{ taper_tower: 10.0, edges: "all" });
 gate(#{ taper_tower: -5.0, edges: "all" });
 gate(#{ taper_wing_x: 5.0, edges: "all" });
 gate(#{ taper_wing_x: -5.0, edges: "all" });
