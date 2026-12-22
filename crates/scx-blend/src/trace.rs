@@ -5813,14 +5813,23 @@ fn run<R: Reach>(
         // joint with the top's arcs, its section there along the round's axis), and a law read
         // there would differ from the link's other runs' (row PF6215: a 9.8 rim chamfer's
         // round link held by setbacks, its foot on the round thrown to the round's far edge)
-        let from_edge = held_law
-            || (m.chain_bend != crate::chain::ChainBend::Straight
-                && (spined.iter().any(|s| *s) || crate::chamfer_section::held_from_edge(body, e)));
+        let bending = m.chain_bend != crate::chain::ChainBend::Straight
+            && (spined.iter().any(|s| *s) || crate::chamfer_section::held_from_edge(body, e));
+        let from_edge = held_law || bending;
         if from_edge {
             // perf: this proof and the one past the edge's ends (`Tracer::held_past_ends`) are
             // new work, in place of `Tracer::in_wedge` on every span; its cost is in docs/research
             // 88, `PF6216 as built`
-            crate::wedge::keeps_side(body, e, budget, stop)?;
+            match crate::wedge::keeps_side(body, e, budget, stop) {
+                // row PF1992: a link held only for its asked distances is refused where the
+                // wedge is proved to turn over, not where the proof does not settle: a face with no
+                // enclosure of its normals (a wrapped pocket's wall) settles it at no width.
+                // The stations read each section's side on the edge's own faces
+                // ([`Blend::opening`]), and its net owes [`scx_num::cert::Owed::ChamferAlong`]
+                Err(TraceError::LeavesWedge { turns: false, .. })
+                    if !(bending && (held_chain || m.conflicting)) => {}
+                r => r?,
+            }
         }
         size = if from_edge {
             DefSize::Chords(held)
