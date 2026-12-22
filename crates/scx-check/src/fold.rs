@@ -59,10 +59,11 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Folds
         match net.planar_fold(zone, &mut side, stop, budget) {
             Ok(PlanarFold::NotPlanar | PlanarFold::Unfolded) => {}
             Ok(PlanarFold::Folds(at)) => out.list.push(Finding::FaceFolds { face, at }),
-            Ok(PlanarFold::Undecided) => out.undecided.push(Undecided::FaceFolds { face }),
             Err(NurbsSurfaceError::Exhausted(e)) => return Err(exhausted(e)),
             Err(NurbsSurfaceError::Stopped(_)) => return Err(CheckError::Cancelled),
-            Err(_) => out.undecided.push(Undecided::FaceFolds { face }),
+            Ok(PlanarFold::Undecided) | Err(_) => {
+                out.undecided.push(Undecided::FaceFolds { face });
+            }
         }
     }
     Ok(out)
