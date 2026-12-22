@@ -2613,11 +2613,7 @@ fn a_claimed_quadric_the_support_is_not_is_refused() {
     let foot = wall.rail().point(std::f64::consts::PI);
     let p = wall.surface().point(foot);
     assert!((p.x + 5.0).abs() < 1e-9, "{p:?}");
-    let n = Vec3::from(
-        wall.surface()
-            .normal(foot, [Approach::Above; 2])
-            .unwrap(),
-    );
+    let n = Vec3::from(wall.surface().normal(foot, [Approach::Above; 2]).unwrap());
     assert!(n.cross(x).length() < 1e-9, "{n:?}");
     let off = StandInError::NotWithin {
         accuracy: approx().length(),
@@ -2936,9 +2932,7 @@ fn a_procedural_support_s_claim_is_proved_from_its_definition() {
 
     let arc = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
     let points = vec![[5.0, 0.0, 0.0], [5.2, 0.0, 2.0], [5.0, 0.0, 4.0]];
-    let barrel = Curve::Nurbs(Arc::new(
-        NurbsCurve::new(arc, points, None).unwrap(),
-    ));
+    let barrel = Curve::Nurbs(Arc::new(NurbsCurve::new(arc, points, None).unwrap()));
     let barrel = turned(&barrel, [0.0, 1.0]);
     assert_eq!(
         proved(&barrel, &cylinder(5.0), approx(), approx()),

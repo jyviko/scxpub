@@ -13798,11 +13798,13 @@ impl<'a> Tracer<'a> {
             };
             let lead = one_lead(s.leads(), joint, to).map_err(|Switches| unread())?;
             match lead {
-                Some(l) if l.on.get(usize::from(to < joint)) == Some(&Some(joint)) => Ok(crate::wedge::Start {
-                    surface: Arc::clone(&l.surface),
-                    led: Some(l.seed),
-                    holds: true,
-                }),
+                Some(l) if l.on.get(usize::from(to < joint)) == Some(&Some(joint)) => {
+                    Ok(crate::wedge::Start {
+                        surface: Arc::clone(&l.surface),
+                        led: Some(l.seed),
+                        holds: true,
+                    })
+                }
                 // a roll-on piece: the section starts on the edge's own face, the first one
                 // rolled off
                 Some(l) if l.throughout() => {
