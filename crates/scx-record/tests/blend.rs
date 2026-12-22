@@ -771,41 +771,66 @@ fn a_lead_keeps_its_side_of_the_seam() {
     }
 }
 
-/// Format version 22's body of the leaning wall's held chamfer (lean -3, row PF5550: the top
-/// link's foot rolled off the round, its support led with side tag 2, `front_led`, and no
-/// side), written in text and binary by main f08d0fc324 before the side was recorded.
-const FORMAT_22_LEAD_TEXT: &str = include_str!("data/body_v22_held_lead.txt");
-const FORMAT_22_LEAD_HEX: &str = include_str!("data/body_v22_held_lead.hex");
+/// Bodies of the leaning wall's held chamfer (lean -3, row PF5550: the top link's foot rolled
+/// off the round, its support led with no side recorded), each written in text and binary by the
+/// main that wrote its format version, before the side was recorded.
+const LED_BODIES: [(u16, &str, &str); 3] = [
+    (
+        21,
+        include_str!("data/body_v21_held_lead.txt"),
+        include_str!("data/body_v21_held_lead.hex"),
+    ),
+    (
+        22,
+        include_str!("data/body_v22_held_lead.txt"),
+        include_str!("data/body_v22_held_lead.hex"),
+    ),
+    (
+        24,
+        include_str!("data/body_v24_held_lead.txt"),
+        include_str!("data/body_v24_held_lead.hex"),
+    ),
+];
 
-/// Rows `PF5695` and `PF6768` (t2 1221zzOP: real historical headers): a body main wrote at
-/// format version 22 with a lead reads from its own text and bytes, headers and all. Its
-/// support held one lead, and that version's definition stood its face toward the edge, so the
-/// side is told ([`Blend::with_lead_sides`]) though the record does not have it. Written now, it
-/// reads back the same.
+/// Rows `PF5695` and `PF6768` (t2 1221zzOP: real historical headers): a body main wrote at an
+/// earlier format version with a lead reads from its own text and bytes, headers and all. That
+/// definition stood the lead's face toward the edge, so the side is told
+/// ([`Blend::with_lead_sides`]) though the record does not have it. Written now, it reads back
+/// the same.
 #[test]
-fn a_version_22_body_with_a_lead_reads() {
-    let text = FORMAT_22_LEAD_TEXT;
-    let hex = FORMAT_22_LEAD_HEX.trim();
-    let bytes: Vec<u8> = (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-        .collect();
-    assert!(text.starts_with("SCXB 22 "), "{}", &text[..12]);
-    assert_eq!(&bytes[4..6], &22_u16.to_le_bytes());
-    assert!(
-        text.contains("front_led") || text.contains("back_led"),
-        "no lead in the record"
-    );
-    let doc = Document::default();
-    let read = [
-        scx_record::read_text(text, &doc, Limits::default()).unwrap(),
-        scx_record::decode(&bytes, &doc, Limits::default()).unwrap(),
-    ];
-    let now = scx_record::write_text(&read[0]).unwrap();
-    assert_eq!(now, scx_record::write_text(&read[1]).unwrap());
-    assert!(now.contains("leads_sided"));
-    let back = scx_record::read_text(&now, &doc, Limits::default()).unwrap();
-    assert_eq!(now, scx_record::write_text(&back).unwrap());
+fn an_earlier_versions_body_with_a_lead_reads() {
+    for (version, text, hex) in LED_BODIES {
+        let hex = hex.trim();
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let header = format!("SCXB {version} ");
+        assert!(text.starts_with(&header), "{version}: {}", &text[..12]);
+        assert_eq!(&bytes[4..6], &version.to_le_bytes());
+        assert!(
+            text.contains(if version < 24 {
+                "back_led"
+            } else {
+                "back_leads"
+            }),
+            "{version}: no lead in the record"
+        );
+        assert!(
+            !text.contains("leads_sided"),
+            "{version}: a side is recorded"
+        );
+        let doc = Document::default();
+        let read = [
+            scx_record::read_text(text, &doc, Limits::default()).unwrap(),
+            scx_record::decode(&bytes, &doc, Limits::default()).unwrap(),
+        ];
+        let now = scx_record::write_text(&read[0]).unwrap();
+        assert_eq!(now, scx_record::write_text(&read[1]).unwrap(), "{version}");
+        assert!(now.contains("leads_sided"), "{version}");
+        let back = scx_record::read_text(&now, &doc, Limits::default()).unwrap();
+        assert_eq!(now, scx_record::write_text(&back).unwrap(), "{version}");
+    }
 }
 
 /// Row `PF5629`: a lead whose seam ends at a vertex a station passes through
