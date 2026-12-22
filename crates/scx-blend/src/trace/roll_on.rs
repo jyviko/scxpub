@@ -1197,6 +1197,7 @@ fn march_piece(
             sampled: tracer.sampled,
             exits: tracer.exits,
             exit_past_end: None,
+            met_along: [None; 2],
             proofs: tracer.proofs,
             // a roll-on piece runs from its seam to its target: nothing past either
             lims: lo_hi(last),

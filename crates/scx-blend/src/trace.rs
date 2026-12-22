@@ -212,6 +212,12 @@ pub struct Run {
     /// Where its march read a span past the edge's end as holding no exit without the span's
     /// end station proved ([`Run::exit_past_end`]).
     exit_past_end: Option<Owed>,
+    /// Per end, the proof the joint's place owes where the section both links meet on is the
+    /// one a rail crosses their seam at and that crossing rests on a held chamfer's sampled
+    /// rate (row `PF6732`, [`Leave::owed_along`]); `None` where the end was not moved to one.
+    ///
+    /// [`Leave::owed_along`]: crate::leave::Leave::owed_along
+    met_along: [Option<Owed>; 2],
     /// The proofs it was traced under ([`Run::proofs`]).
     proofs: Proofs,
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
@@ -474,6 +480,11 @@ impl Run {
     #[must_use]
     pub const fn exit_past_end(&self) -> Option<Owed> {
         self.exit_past_end
+    }
+
+    /// Per end, the proof the place of the joint there owes ([`Run`]'s `met_along`).
+    pub(crate) const fn met_along(&self) -> [Option<Owed>; 2] {
+        self.met_along
     }
 
     /// This run with the decision sites read off it ([`crate::leaves`]'s `LeaveCross`)
@@ -1902,6 +1913,8 @@ fn trace_links(
     // per link, the ends past a turned joint whose crossing is proved (row PF3165,
     // [`LinkAsk::crossed`])
     let mut crossed = vec![[false; 2]; runs.len()];
+    // per link, what the place of a joint moved to a rail's crossing owes (row PF6732)
+    let mut met_along = vec![[None; 2]; runs.len()];
     // a smooth joint where one link's rail crosses the seam onto the other's face before the
     // join (rows `PF1006`, `PF1017`): the link runs to its crossing and the other to the
     // section that holds its ball there, one section both reach (the pin's Join), and no
@@ -1936,11 +1949,15 @@ fn trace_links(
             continue;
         }
         let mut moved = Vec::new();
+        let mut owed = None;
         for (from, fe, jf, to, te, jt) in [(a, ea, k, b, eb, next), (b, eb, next, a, ea, k)] {
             let cb = centre::crossing_ball(body, from, fe, to, te, budget, stop)?;
             let Some((t, c)) = cb else {
                 continue;
             };
+            // the crossing of a chamfer held along its sections is read by its sampled rate
+            // (row PF6732), and with it both rails' ends of both links at the joint
+            owed = from.blend().held_along().then_some(Owed::ChamferAlong);
             // a NURBS spine holds no section past its own end: at a turned joint the section
             // is read on the spine run on along the crossing link, as [`run`] then traces it
             // (a run on its edge's own curve only: a centre conic's spine is not on the
@@ -2054,6 +2071,9 @@ fn trace_links(
             break;
         }
         for (j, end, t) in moved {
+            if let Some(slot) = met_along.get_mut(j).and_then(|x| x.get_mut(end)) {
+                *slot = owed;
+            }
             if let Some((_, _, _, _, on, _)) = asked.get(j)
                 && let Some(slot) = again.get_mut(j)
                 && let Some(to) = slot.get_or_insert(*on).get_mut(end)
@@ -2083,6 +2103,9 @@ fn trace_links(
             *r = ask.run_from::<Whole>(first, true, on, budget)?;
             *off |= off_own(body, r);
         }
+    }
+    for (r, met) in runs.iter_mut().zip(met_along) {
+        r.met_along = met;
     }
     for (first, fe, second, se, v) in cuts {
         // two cones of one quadratic form (equal chamfers on walls of one axis direction, row
@@ -5817,6 +5840,7 @@ fn run<R: Reach>(
                 sampled: m.sampled,
                 exits: None,
                 exit_past_end: None,
+                met_along: [None; 2],
                 proofs: tracer.proofs,
                 lims: m.lims,
                 tol,
@@ -8120,6 +8144,7 @@ fn march_run<R: Reach>(
         exit_past_end: tracer
             .exit_past_end
             .filter(|_| bwd.exit_past_end || fwd.exit_past_end),
+        met_along: [None; 2],
         proofs: tracer.proofs,
         lims,
         tol: tracer.tol,

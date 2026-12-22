@@ -1202,6 +1202,12 @@ pub enum GeomError {
         /// The chain.
         chain: usize,
     },
+    /// A face was built without the proof one of its rail ends owes: the body would claim that
+    /// end proved. scx's own fault, never the ask's (row `PF6732`).
+    DebtLost {
+        /// The edge the face blends.
+        edge: EdgeId,
+    },
     /// A support has no implicit form and is neither NURBS nor procedural, so no certified
     /// trace gives its pcurves: they wait for the fitter (row `BL8n`'s open item; NURBS and
     /// procedural supports are built, row `PF1739`).
@@ -1558,6 +1564,7 @@ impl GeomError {
             | Self::RailOff { .. }
             | Self::JointAtOneFoot { .. }
             | Self::Pcurve { .. } => ErrorKind::Unsupported,
+            Self::DebtLost { .. } => ErrorKind::Defect,
             Self::RollOn { cause } => cause.kind(),
             Self::Valley { cause, .. } => cause.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
@@ -1572,6 +1579,7 @@ impl GeomError {
         match self {
             Self::NoChain { .. } => "geom_no_chain",
             Self::NoTrace { .. } => "geom_no_trace",
+            Self::DebtLost { .. } => "geom_debt_lost",
             Self::NeedsFitter { .. } => "geom_needs_fitter",
             Self::RibNeedsGeneral { .. } => "geom_rib_needs_general",
             Self::RibTrace { .. } => "geom_rib_trace",
@@ -1617,6 +1625,10 @@ impl fmt::Display for GeomError {
         match self {
             Self::NoChain { chain } => write!(f, "the plan has no chain {chain}"),
             Self::NoTrace { chain } => write!(f, "chain {chain} has no trace"),
+            Self::DebtLost { .. } => write!(
+                f,
+                "a blend face was built without the mark for a proof one of its ends still owes"
+            ),
             Self::NeedsFitter { .. } => write!(
                 f,
                 "the support face is procedural: row BL8n's pcurves by the fitter"
@@ -2027,6 +2039,21 @@ impl NetPlan<'_> {
     }
 }
 
+/// What a run's ends owe where the joint there was placed by a rail's crossing of the links'
+/// seam ([`Run::met_along`]): both its rails end on that section.
+fn joints_owe(met: [Option<Owed>; 2]) -> impl Iterator<Item = groups::EndOwes> {
+    met.into_iter().enumerate().flat_map(|(end, owed)| {
+        (0..2).filter_map(move |rail| {
+            Some(groups::EndOwes {
+                rail,
+                end,
+                owed: owed?,
+                gap: 0.0,
+            })
+        })
+    })
+}
+
 /// Row `PF6732`: what run or piece `i` of `planned` owes at the ends it shares with a roll-on
 /// across a smooth seam, where a held chamfer's rail crosses it by its sampled rate: the run
 /// that rolls on ends there, and the piece past the seam starts there on the same rail. So does
@@ -2125,6 +2152,7 @@ pub(crate) fn chain_faces(
                 contacts.push((t, c));
             }
         }
+        let met_along = run.met_along();
         let run = if stations.is_empty() {
             std::borrow::Cow::Borrowed(run)
         } else {
@@ -2137,6 +2165,7 @@ pub(crate) fn chain_faces(
             proofs,
             owes: (leaves.iter().filter_map(groups::EndOwes::of))
                 .chain(seams_owe(planned, i))
+                .chain(joints_owe(met_along))
                 .collect(),
         });
     }
@@ -2189,6 +2218,9 @@ pub(crate) fn chain_faces(
             }
             faces
         };
+        if !groups::debts_kept(&faces, &owes) {
+            return Err(GeomError::DebtLost { edge: run.edge() });
+        }
         for face in faces {
             out.push(face);
             blends.push(run.blend().clone());
@@ -12419,6 +12451,7 @@ impl scx_brep::Located for GeomError {
             | Self::Station { edge, .. }
             | Self::Valley { edge, .. }
             | Self::ValleyInCap { edge, .. }
+            | Self::DebtLost { edge }
             | Self::JointAtOneFoot { edge, .. }
             | Self::Pcurve { edge, .. } => edge.loci(),
             Self::NoChain { .. }

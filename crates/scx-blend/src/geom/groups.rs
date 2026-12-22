@@ -102,6 +102,24 @@ pub(super) fn owe_ends(face: &mut BlendFace, owes: &[EndOwes], swapped: bool, fl
     }
 }
 
+/// Whether `faces`, one item's, carry every debt of its `owes`: at least as many of their rail
+/// ends owe as `owes` names (row `PF6732`). By number, as a face's rails and ends may stand
+/// the other way round from its run's.
+pub(super) fn debts_kept(faces: &[BlendFace], owes: &[EndOwes]) -> bool {
+    let mut named = [[false; 2]; 2];
+    for o in owes {
+        if let Some(slot) = named.get_mut(o.rail).and_then(|e| e.get_mut(o.end)) {
+            *slot = true;
+        }
+    }
+    let named = named.iter().flatten().filter(|n| **n).count();
+    let owed = (faces.iter())
+        .flat_map(|f| f.ends_owed.iter().flatten())
+        .filter(|o| o.is_some())
+        .count();
+    owed >= named
+}
+
 /// The faces of `items` built on one net per group (module docs), by item; `None` for an item
 /// in no group (or in one that does not hold), which the caller builds on its own.
 ///
