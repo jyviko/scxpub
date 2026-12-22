@@ -203,6 +203,7 @@ pub(super) fn isolate(
     }
     events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
     events.dedup_by(|b, a| a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * EPS * a.t.abs().max(1.0));
+    super::strays::part_strays(c, target, &mut events, None, tol, budget, stop)?;
     if events.iter().all(|e| e.near) {
         return Ok(OnSurface::Isolated(clip(
             c,
@@ -281,8 +282,8 @@ pub(super) fn isolate(
 ///
 /// The sign change is the curve's only where the end's distance from the surface is beyond
 /// the rounding of an event's distance ([`distance_rounding`]): with no turn in the run, `g`
-/// is monotone from the end to the root, so the curve between them lies no farther from the
-/// surface than the end does. An end on the surface to rounding is where the curve meets it,
+/// is monotone from the end to the root, so the curve between them stays within the tolerance
+/// (module `strays`) and keeps to one side. An end on the surface to rounding is where the curve meets it,
 /// and a root farther on is that rounding, not a crossing (PF3516: a round's rim tangent to a
 /// plane at its start vertex, 1e5 from the origin, read a root 1.17e-5 on, a hair past the
 /// reach, where the rim's height above the plane, 1.1e-11, meets the rounding of its

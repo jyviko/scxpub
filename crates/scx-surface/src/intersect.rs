@@ -36,12 +36,17 @@
 //! is final (04, research 68).
 //!
 //! **Tangency at the tolerance.** The roots, the turning points and the extent's ends are
-//! events in `t`; between two neighbours `g` is monotone and keeps one sign, so the curve
-//! moves steadily toward or away from the surface there (exactly for the plane, cylinder
-//! and sphere, whose `g` is a function of the distance; at the tolerance for the cone and
-//! torus). An event is near when the curve is within `tol` of the surface there (a root
-//! always is, but the cone's far nappe). A run of
-//! near events is one stretch within `tol` of the surface:
+//! events in `t`; between two neighbours `g` is monotone and keeps one sign. On the plane,
+//! cylinder and sphere `g` is a function of the distance, so the curve moves steadily toward
+//! or away from the surface there. On the others it is the distance times a factor that
+//! changes with the place (the cone's `(rho - R)(rho + R)`), so its turns are not the
+//! distance's: between two near events the curve may leave `tol` and come back. Each such
+//! stretch is bounded, and one that leaves is parted by a far event where it does (module
+//! `strays`). (From a near event to a far one, or between two far ones, no bound is taken: a
+//! second approach to within `tol` that does not reach the surface, beside events that are
+//! nearly as near, may go unreported.) An event is near when the curve is within `tol` of the
+//! surface there (a root always is, but the cone's far nappe). A run of near events is one
+//! stretch within `tol` of the surface:
 //!
 //! - every event near: the curve lies on the surface, [`CurveSurfaceHit::Overlap`] over
 //!   the whole extent;
@@ -101,6 +106,7 @@ mod meridian;
 mod nurbs_curve;
 mod ruling;
 mod screw_wall;
+mod strays;
 mod upright_wall;
 
 pub(crate) use ruling::ruling_pcurve;
@@ -1043,6 +1049,8 @@ fn isolate(
     events.dedup_by(|b, a| {
         a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * f64::EPSILON * a.t.abs().max(1.0)
     });
+    let period = path.closed.then_some(TAU);
+    strays::part_strays(c, target, &mut events, period, tol, budget, stop)?;
     // With an end dropped as apart the curve is not on the surface there, so the events
     // left being all near (or none at all) is no overlap: the runs' roots and turns are
     // the hits, and with no event there is none (PF2882 review).
@@ -1103,7 +1111,7 @@ fn isolate(
 /// so the root stands. The end itself, within the tolerance, is the vertex tests' to place.
 fn classify(run: &[Event], linear: bool) -> Option<(f64, Contact)> {
     // The curve is within the tolerance over the whole run (its events are all near, and
-    // between two `g` is monotone), so a run holding the curve's end may touch at that end:
+    // between two the distance is bounded: module `strays`), so a run holding the curve's end may touch at that end:
     // an arc that starts on a plane a hair inside its circle touches it at its start, not
     // at the turn or crossing a little further on (case 20390-edge-notches, the pin's
     // `Ellipse::intersect_with_line`; the depth rule, research 04 SS4 thin lens). A touch
@@ -1141,7 +1149,8 @@ enum Kind {
     Turn,
     /// An end of the extent.
     End,
-    /// A closed curve's probe: breaks the cycle where it is far, stands for nothing.
+    /// A closed curve's probe, or a place found far between two near events: breaks a run
+    /// where it is far, stands for nothing.
     Probe,
 }
 
