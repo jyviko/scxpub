@@ -38,6 +38,7 @@ mod runs;
 mod section;
 mod sheet;
 mod slab;
+mod slices;
 mod space;
 mod spiral;
 mod stations;

@@ -12,6 +12,10 @@
 //!   rail the angle goes through 0, not through a half turn: beside the rail the one wall is
 //!   above the other before that place and below it after, so between the two they cross
 //!   ([`LoftRefusal::WallsCross`]).
+//! - **Turned over.** A whole slice across the loft is within the zone of a line, off both ends,
+//!   and the slices past it run the other way round, so the loft is inside out there
+//!   ([`LoftRefusal::Pinched`], [`super::slices`]). A neck of one point, with the wall facing out on
+//!   both sides, is a solid that touches itself, and is built.
 //!
 //! The pin builds such bodies, and its own check calls most of them valid
 //! (`bug:loft-walls-cross-between-sections`).
@@ -34,6 +38,7 @@ use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::mean;
 use super::lies_back::CapPlane;
 use super::slab::inside;
+use super::slices::pinched;
 use super::touches::{Meets, meets};
 
 /// How many parts of each stretch between two of the skin's own places are looked at, along the
@@ -49,8 +54,9 @@ const HALVED: u32 = 4;
 const NEARER: usize = 12;
 
 /// Refuses the solid loft `plan` whose skin is proved to cross an end face
-/// ([`LoftRefusal::BackThroughEnd`]) or whose neighbouring walls are proved to cross at the rail
-/// they share ([`LoftRefusal::WallsCross`]); the [module](self) has the rules.
+/// ([`LoftRefusal::BackThroughEnd`]), to turn over where it thins to nothing ([`LoftRefusal::Pinched`]),
+/// or to have neighbouring walls that cross at the rail they share
+/// ([`LoftRefusal::WallsCross`]); the [module](self) has the rules.
 // perf: the heights of the skin's inner control points over each end plane, and three curves
 // read at `RAIL_PARTS` places a span for each rail; more only for a skin that reaches an end
 // plane between the sections (PF6872).
@@ -75,6 +81,9 @@ pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<(), LoftEr
         }
     }
     stop.check().map_err(LoftError::Stopped)?;
+    if let Some(pinch) = pinched(skin, zone).filter(|p| p.turned_over) {
+        return Err(LoftError::Refused(LoftRefusal::Pinched { at: pinch.at }));
+    }
     match swapped(skin, &plan.cuts(skin).us, zone) {
         Some(at) => Err(LoftError::Refused(LoftRefusal::WallsCross { at })),
         None => Ok(()),
@@ -166,7 +175,7 @@ fn through(
 }
 
 /// `count` places from the first of the two in `w`, the second left out.
-fn parts(w: &[f64], count: u32) -> impl Iterator<Item = f64> + use<> {
+pub(super) fn parts(w: &[f64], count: u32) -> impl Iterator<Item = f64> + use<> {
     let (a, b) = (
         w.first().copied().unwrap_or(0.0),
         w.last().copied().unwrap_or(0.0),
@@ -232,7 +241,7 @@ fn swapped(skin: &NurbsSurface<3>, us: &[f64], zone: f64) -> Option<[f64; 2]> {
 }
 
 /// The curve of control line `c` of `skin`, along `across`.
-fn line(skin: &NurbsSurface<3>, across: &KnotVector, c: usize) -> Option<NurbsCurve<3>> {
+pub(super) fn line(skin: &NurbsSurface<3>, across: &KnotVector, c: usize) -> Option<NurbsCurve<3>> {
     let points = skin.points().rows().nth(c)?.to_vec();
     let weights = match skin.weights() {
         Some(w) => Some(w.rows().nth(c)?.to_vec()),
@@ -277,9 +286,8 @@ struct Rail {
 }
 
 impl Rail {
-    /// The rail's tangent at `v` and the ways to the lines beside it.
-    fn frame(&self, v: Ivl) -> [[Ivl; 3]; 3] {
-        let side = Approach::Above;
+    /// The rail's tangent at `v`, from `side` at a knot, and the ways to the lines beside it.
+    fn frame(&self, v: Ivl, side: Approach) -> [[Ivl; 3]; 3] {
         let (p, [t]) = self.on.jet_over::<Ivl, 1>(v, side);
         let to = |c: &NurbsCurve<3>| less(c.point_over(v, side), p);
         [t, to(&self.next), to(&self.prev)]
@@ -287,8 +295,7 @@ impl Rail {
 
     /// Roughly how far the ends of the narrower wall stand off the other at `v`, signed: the
     /// sine of the angle between them times its width.
-    fn off(&self, v: f64) -> Option<f64> {
-        let side = Approach::Above;
+    fn off(&self, v: f64, side: Approach) -> Option<f64> {
         let [p, t] = self.on.derivs::<2>(v, side).ok()?.map(Vec3::from);
         let to = |c: &NurbsCurve<3>| Some(Vec3::from(c.point(v, side).ok()?) - p);
         let (a, b) = (to(&self.next)?, to(&self.prev)?);
@@ -297,8 +304,8 @@ impl Rail {
     }
 
     /// [`off`](Self::off) proved at least `zone`: its sign; 0 for no answer.
-    fn sign(&self, v: f64, zone: f64) -> f64 {
-        let [t, a, b] = self.frame(Ivl::from(v));
+    fn sign(&self, v: f64, side: Approach, zone: f64) -> f64 {
+        let [t, a, b] = self.frame(Ivl::from(v), side);
         let det = dot(t, cross(a, b));
         let wide = Ivl::from(length(a).hi.max(length(b).hi));
         let least = (Ivl::from(zone) * length(t) * wide).hi;
@@ -312,9 +319,10 @@ impl Rail {
     }
 
     /// Whether the two walls are proved to be on one side of the rail all along `v`: the parts of
-    /// `a` and `b` square to the tangent less than a quarter turn apart.
+    /// `a` and `b` square to the tangent less than a quarter turn apart. `v` is wider than a
+    /// point, so no side is taken at its ends.
     fn together(&self, v: Ivl, halvings: u32) -> bool {
-        let [t, a, b] = self.frame(v);
+        let [t, a, b] = self.frame(v, Approach::Above);
         let along = dot(a, b) * dot(t, t) - dot(a, t) * dot(b, t);
         if along.lo > 0.0 {
             return true;
@@ -330,16 +338,19 @@ impl Rail {
     /// The place between the two of `on` at which the walls are proved to change places through an
     /// angle of 0: clear of each other either side of it, the way of `before` at the first, and
     /// on one side of the rail from the one to the other. The walls may turn right round the rail
-    /// close by, so the stretch is halved toward the change while that is not proved.
+    /// close by, so the stretch is halved toward the change while that is not proved. Both places
+    /// are of one span, each read from inside it: at a corner of the rail the walls turn at once.
     fn through(&self, on: [f64; 2], before: f64, zone: f64) -> Option<f64> {
         let [mut from, mut to] = on;
         for _ in 0..NEARER {
             if self.together(Ivl::new(from, to), HALVED) {
-                let changed = self.sign(from, zone) * self.sign(to, zone) < 0.0;
+                let changed = self.sign(from, Approach::Above, zone)
+                    * self.sign(to, Approach::Below, zone)
+                    < 0.0;
                 return changed.then(|| f64::midpoint(from, to));
             }
             let mid = f64::midpoint(from, to);
-            let off = self.off(mid).filter(|o| o.abs() > zone)?;
+            let off = self.off(mid, Approach::Above).filter(|o| o.abs() > zone)?;
             if off * before > 0.0 {
                 from = mid;
             } else {
@@ -361,8 +372,9 @@ impl Rail {
             // The last place at which the walls stood clear of each other, in this span: the
             // rail has one tangent inside it.
             let mut last: Option<(f64, f64)> = None;
-            for v in parts(w, RAIL_PARTS).chain(w.last().copied()) {
-                let Some(off) = self.off(v).filter(|o| o.abs() > zone) else {
+            let places = parts(w, RAIL_PARTS).map(|v| (v, Approach::Above));
+            for (v, side) in places.chain(w.last().map(|&v| (v, Approach::Below))) {
+                let Some(off) = self.off(v, side).filter(|o| o.abs() > zone) else {
                     continue;
                 };
                 if let Some((from, before)) = last
@@ -378,18 +390,70 @@ impl Rail {
     }
 }
 
-fn less([a, b, c]: [Ivl; 3], [x, y, z]: [Ivl; 3]) -> [Ivl; 3] {
+pub(super) fn less([a, b, c]: [Ivl; 3], [x, y, z]: [Ivl; 3]) -> [Ivl; 3] {
     [a - x, b - y, c - z]
 }
 
-fn dot([a, b, c]: [Ivl; 3], [x, y, z]: [Ivl; 3]) -> Ivl {
+pub(super) fn dot([a, b, c]: [Ivl; 3], [x, y, z]: [Ivl; 3]) -> Ivl {
     a * x + b * y + c * z
 }
 
-fn cross([a, b, c]: [Ivl; 3], [x, y, z]: [Ivl; 3]) -> [Ivl; 3] {
+pub(super) fn cross([a, b, c]: [Ivl; 3], [x, y, z]: [Ivl; 3]) -> [Ivl; 3] {
     [b * z - c * y, c * x - a * z, a * y - b * x]
 }
 
-fn length([a, b, c]: [Ivl; 3]) -> Ivl {
+pub(super) fn length([a, b, c]: [Ivl; 3]) -> Ivl {
     (a.square() + b.square() + c.square()).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    type P = [f64; 3];
+
+    /// Lines over halves of [0, 1] through `points`.
+    fn bent(points: [P; 3]) -> NurbsCurve<3> {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        NurbsCurve::new(knots, points.to_vec(), None).unwrap()
+    }
+
+    /// The rail through `on`, its walls' lines `next` and `prev` off it there.
+    fn rail(on: [P; 3], next: [P; 3], prev: [P; 3]) -> Rail {
+        let off = |by: [P; 3]| {
+            let mut at = on;
+            for (p, d) in at.iter_mut().zip(by) {
+                for (x, d) in p.iter_mut().zip(d) {
+                    *x += d;
+                }
+            }
+            bent(at)
+        };
+        Rail {
+            on: bent(on),
+            next: off(next),
+            prev: off(prev),
+        }
+    }
+
+    /// At a corner of the rail the tangent turns at once, and `det(t, a, b)` with it: on neither
+    /// side of it do the walls change places. On a straight rail they do where the one's line
+    /// passes the other's.
+    #[test]
+    fn walls_that_keep_their_places_either_side_of_a_corner_do_not_cross_at_it() {
+        let (a, b) = ([1.0, 0.0, 0.0], [1.0, 1.0, 0.0]);
+        let up = [0.0, 0.0, 1.0];
+        let corner = rail([[0.0; 3], up, [0.3, 0.0, 0.0]], [a; 3], [b; 3]);
+        let sides = [Approach::Below, Approach::Above].map(|side| corner.sign(0.5, side, 1.0e-5));
+        assert!(sides[0] * sides[1] < 0.0, "{sides:?}");
+        assert_eq!(corner.changes(1.0e-5), None);
+
+        let straight = [[0.0; 3], up, [0.0, 0.0, 2.0]];
+        let passed = rail(straight, [a; 3], [b, b, [1.0, -1.0, 0.0]]);
+        let at = passed.changes(1.0e-5).unwrap();
+        assert!((0.7..0.8).contains(&at), "{at}");
+        assert_eq!(rail(straight, [a; 3], [b; 3]).changes(1.0e-5), None);
+    }
 }

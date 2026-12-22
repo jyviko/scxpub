@@ -875,6 +875,89 @@ fn a_loft_to_a_point_that_would_sink_into_itself_is_placed_by_height() {
     }
 }
 
+/// The slices of a loft to a point placed by height that thin to nothing on the way (PF6872): with a
+/// second section `k = 0.01` times the first and the point at `h = 12` its scale is
+/// `(1 - v)(1 - 141 v / 125)`, so the loft is one point at `v = 125 / 141`, a neck the writer has no
+/// vertex for. Narrowed one way alone it is a line there, and inside out past it.
+#[test]
+fn a_loft_to_a_point_that_thins_to_nothing_on_the_way_is_refused() {
+    use scx_make::loft::{LoftError, LoftRefusal};
+    let rect = |a: f64, b: f64| super::rect([-a, -b], [a, b]);
+    let level = |z: f64, sides| {
+        Section::new(
+            frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            sides,
+        )
+    };
+    let to = scx_num::vector3d::Point3::new(40.0, 0.0, 12.0);
+    for (name, first, second) in [
+        ("rectangles", rect(10.0, 5.0), rect(0.1, 0.05)),
+        ("circles", circle([0.0; 2], 10.0), circle([0.0; 2], 0.1)),
+        ("narrowed one way", rect(10.0, 5.0), rect(10.0, 0.05)),
+    ] {
+        let sections = [level(0.0, first), level(10.0, second)];
+        match with_cx(|cx| loft_to_point(&sections, to, LoftEnd::Free, cx)) {
+            Err(scx_make::MakeError::Loft(LoftError::Refused(LoftRefusal::Pinched { at }))) => {
+                assert!((at - 125.0 / 141.0).abs() < 1e-9, "{name}: {at}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    // The second circle turned 30 degrees, the point overhead: one slice is a segment 2.2 mm long,
+    // which the wall passes through itself along, inside out just before it.
+    let sections = [
+        level(0.0, circle([0.0; 2], 10.0)),
+        grid_section(true, [0.0, 0.0, 10.0], 30.0, 0.3),
+    ];
+    let over = scx_num::vector3d::Point3::new(0.0, 0.0, 30.0);
+    match with_cx(|cx| loft_to_point(&sections, over, LoftEnd::Free, cx)) {
+        Err(scx_make::MakeError::Loft(LoftError::Refused(LoftRefusal::Pinched { at }))) => {
+            assert!((at - 0.780172).abs() < 1e-6, "turned: {at}");
+        }
+        other => panic!("turned: {other:?}"),
+    }
+    // With the point overhead the skin at the chord lengths has such a neck, one point with the wall
+    // facing out on both sides: built, as the pin builds it.
+    let sections = [
+        level(0.0, circle([0.0; 2], 10.0)),
+        level(10.0, circle([0.0; 2], 0.1)),
+    ];
+    let over = scx_num::vector3d::Point3::new(0.0, 0.0, 12.0);
+    let b = with_cx(|cx| loft_to_point(&sections, over, LoftEnd::Free, cx)).unwrap();
+    assert!(volume(&b.body) > 0.0);
+}
+
+/// An L is seen whole from no point near its middle, so a loft to a point that goes by height
+/// owes that its slices are free of themselves (PF6872); a rectangle's and a circle's are proved.
+#[test]
+fn a_loft_placed_by_height_owes_only_what_is_not_proved_of_its_slices() {
+    use scx_num::cert::Owed;
+    let corners = [
+        [-10.0, -5.0],
+        [10.0, -5.0],
+        [10.0, 5.0],
+        [9.0, 5.0],
+        [9.0, -4.0],
+        [-10.0, -4.0],
+    ];
+    let ell = || poly(&corners);
+    let to = scx_num::vector3d::Point3::new(40.0, 0.0, 12.0);
+    let owed = |sides: [Vec<Segment>; 2]| {
+        let [a, b] = sides;
+        let at = |z: f64| frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let sections = [Section::new(at(0.0), a), Section::new(at(10.0), b)];
+        let made = with_cx(|cx| loft_to_point(&sections, to, LoftEnd::Free, cx)).unwrap();
+        made.body.noted().contains(&scx_num::cert::Basis::Sampled {
+            owed: Owed::HeightSlices,
+        })
+    };
+    assert!(owed([ell(), ell()]));
+    let rect = || super::rect([-10.0, -5.0], [10.0, 5.0]);
+    assert!(!owed([rect(), rect()]));
+    let round = || circle([0.0; 2], 10.0);
+    assert!(!owed([round(), round()]));
+}
+
 /// Lofts whose wall comes back through an end face between their sections, or whose
 /// neighbouring walls change places along the rail between them (PF6872), refused by name; the
 /// pin builds each (`bug:loft-walls-cross-between-sections`). Beside each stands a loft of the

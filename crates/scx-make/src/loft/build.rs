@@ -889,7 +889,7 @@ impl Plan {
             placed,
             joins,
             crossings,
-            owed,
+            mut owed,
             warnings,
             ..
         } = matched(sections, to, res, budget, stop)?;
@@ -936,7 +936,7 @@ impl Plan {
         let free =
             !across && ends.iter().all(LoftEnd::is_free) && to.corners.is_empty() && apex.is_none();
         let mut leave = |v: &[f64], ends: [bool; 2]| skin_chord_ends(&curves, v, ends, MAX_DEGREE);
-        let (v, plain) = skinned(
+        let (v, plain, by_height) = skinned(
             &curves,
             Some(&planes),
             true,
@@ -955,6 +955,7 @@ impl Plan {
             free.then_some(&mut leave as &mut ChordEnds<'_>),
             stop,
         )?;
+        owed.extend(by_height);
         Ok(Self {
             placed,
             runs: joins.is_some(),
