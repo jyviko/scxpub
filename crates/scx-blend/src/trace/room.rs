@@ -208,10 +208,12 @@ impl Room {
             if p.inside(self, [x, y]) {
                 continue;
             }
-            if (y - x).abs() <= resolution {
+            let mid = 0.5 * (x + y);
+            // on a span so short that the resolution is under the parameters' own spacing, two
+            // neighbours have no middle
+            if (y - x).abs() <= resolution || mid == x || mid == y {
                 return Reach::Stops(x);
             }
-            let mid = 0.5 * (x + y);
             parts.push([mid, y]);
             parts.push([x, mid]);
         }
@@ -769,5 +771,32 @@ mod tests {
             ..room
         };
         assert_eq!(short.pieces_until(&[flat], 0.0, 1), Some(0.25));
+    }
+
+    /// A span of 5.76e-7 at `t = 10` (a rail run on past its edge's end by the tolerance), its
+    /// rail leaving at `f` of the way: the resolution asked of the bisection, 1e-18, is under the
+    /// spacing of the parameters there (1.8e-15), so it ends at two neighbours, the exit between
+    /// them. It halved the same two neighbours for ever.
+    #[test]
+    fn a_rail_leaving_a_span_shorter_than_its_parameters_resolve_stops_the_room() {
+        let (a, b) = (10.0, 10.000_000_576_121_5);
+        let ulp = 1.8e-15;
+        for f in [0.3, 0.5, 0.77] {
+            let half = Point2::new(0.5, 0.5);
+            let rising = [0.0, 1.0, 2.0, 3.0].map(|k| Point2::new(k / 3.0 - f, 0.5));
+            let span = Piece {
+                t: [a, b],
+                controls: [rising, [half; 4]],
+                cells: None,
+                deviation: [0.0; 4],
+            };
+            let room = Room {
+                caps: [a, b],
+                grown: [[[-1.0, 0.0], [0.0, 1.0]], [[0.0, 1.0]; 2]],
+                periods: [[None; 2]; 2],
+            };
+            let got = room.pieces_until(&[span], a, 1).unwrap();
+            assert!((got - (a + f * (b - a))).abs() <= 2.0 * ulp, "{f}: {got}");
+        }
     }
 }
