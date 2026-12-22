@@ -725,7 +725,7 @@ fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option
 /// own run, so the two parameters of the one section can differ by the rounding of a moved
 /// joint's own solve, and the rails' edges would neither meet nor join there. Left as they
 /// are where the two sections' centres are further apart than the resolution.
-fn meet(blend: &Blend, [a, b]: [&mut Ready; 2], end: usize, res: Resolution) {
+fn on_one_section(blend: &Blend, [a, b]: [&mut Ready; 2], end: usize, res: Resolution) {
     let (Some(EndAt::Join(v, t)), Some(EndAt::Join(w, u))) = (a.ends.get(end), b.ends.get(1 - end))
     else {
         return;
@@ -851,7 +851,7 @@ fn group(
     // two members meeting at a join meet on one section
     for i in 1..members.len() {
         if let Some([.., a, b]) = members.get_mut(..=i) {
-            meet(jr.run.blend(), [&mut a.1.0, &mut b.1.0], end0, res);
+            on_one_section(jr.run.blend(), [&mut a.1.0, &mut b.1.0], end0, res);
         }
     }
     let Some(wide) = members
