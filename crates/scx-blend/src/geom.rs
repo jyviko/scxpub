@@ -2029,9 +2029,19 @@ impl NetPlan<'_> {
 
 /// Row `PF6732`: what run or piece `i` of `planned` owes at the ends it shares with a roll-on
 /// across a smooth seam, where a held chamfer's rail crosses it by its sampled rate: the run
-/// that rolls on ends there, and the piece past the seam starts there on the same rail.
+/// that rolls on ends there, and the piece past the seam starts there on the same rail. So does
+/// a run that meets the next link at such a crossing with no piece between.
 fn seams_owe(planned: &crate::Planned, i: usize) -> impl Iterator<Item = groups::EndOwes> + '_ {
-    planned.seams().iter().filter_map(move |s| {
+    let joined = planned.joined().iter().filter_map(move |(run, at)| {
+        let owed = at.owed.filter(|_| *run == i)?;
+        Some(groups::EndOwes {
+            rail: at.rail,
+            end: at.end,
+            owed,
+            gap: 0.0,
+        })
+    });
+    let rolled = planned.seams().iter().filter_map(move |s| {
         let end = match i {
             _ if i == s.run => s.at.end,
             _ if i == s.piece => 1 - s.at.end,
@@ -2043,7 +2053,8 @@ fn seams_owe(planned: &crate::Planned, i: usize) -> impl Iterator<Item = groups:
             owed,
             gap: 0.0,
         })
-    })
+    });
+    rolled.chain(joined)
 }
 
 /// [`faces`] with each face's blend: a run's, or a roll-on piece's (row `BL47b`). The pieces

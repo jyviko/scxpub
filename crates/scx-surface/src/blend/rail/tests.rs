@@ -1823,9 +1823,9 @@ fn a_held_chamfers_sampled_reading_never_stands_for_a_bound() {
     let (b, seed) = leaning();
     assert!(b.held_along());
     let ts = [1.8, 2.1];
-    // The series' miss on the round, in its `u` and `v`, derived apart from the kernel: at the
-    // foot 0.5 along the section (the ellipse's arc by Simpson's rule), the foot's rate with the
-    // chord to it held still, less its rate with the arc held.
+    // The series' miss on the round (its radius 1), round it and along its axis, derived apart
+    // from the kernel: at the foot 0.5 along the section (the ellipse's arc by Simpson's rule),
+    // the foot's rate with the chord to it held still, less its rate with the arc held.
     let misses = [
         [-1.598_964_3e-4, 2.466_260_0e-4],
         [-2.702_920_9e-4, 4.731_899_2e-4],
@@ -1856,7 +1856,12 @@ fn a_held_chamfers_sampled_reading_never_stands_for_a_bound() {
         )
         .ok()
         .unwrap();
-        let [du, dv] = misses.next().unwrap();
+        let [around, dv] = misses.next().unwrap();
+        // lengths on the surface are compared: the round's own `u` is no angle, so its rate
+        // is taken against the angle's, on the unit radius
+        let round = b.supports()[0].surface();
+        let along_u = round.jet::<1>(Point2::new(x[0], x[1]), [Approach::Above; 2]);
+        let du = around / along_u.get(1, 0).unwrap().length();
         for (i, miss) in [du, dv, 0.0, 0.0].into_iter().enumerate() {
             let off = c[i][1].mid() - want[i];
             assert!((off - miss).abs() <= 1e-7, "{t} {i}: {off:e} {miss:e}");

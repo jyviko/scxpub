@@ -559,6 +559,12 @@ impl Planned {
         out
     }
 
+    /// Each run that meets the next link at a smooth seam's crossing with no piece between,
+    /// and that crossing.
+    pub(crate) fn joined(&self) -> &[(usize, Crossing)] {
+        &self.joined
+    }
+
     /// The chain's roll-ons past smooth seams (row `BL47b`).
     pub(crate) fn seams(&self) -> &[Seam] {
         &self.seams
