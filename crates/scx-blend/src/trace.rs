@@ -8831,7 +8831,7 @@ fn march_run<R: Reach>(
 
 /// Row `PF6641`: that the chord of a chamfer held from the edge ([`DefSize::Chords`]) is clear of
 /// both faces' sections short of its feet ([`chord_clear_at`]), at every knot of `spans` where
-/// both rails run (`rails`) beside the edge itself. A run past the edge's end is not asked:
+/// both rails run (`rails`) beside the edge itself, and at the two ends of that stretch. A run past the edge's end is not asked:
 /// what the body keeps of it lies beside the next link, whose own run is asked there.
 ///
 /// perf: two sections read once more at each knot (ten points each), beside the dozen or more
@@ -8864,10 +8864,22 @@ fn chord_clear(
         let [[.., p], [.., q]] = s.controls();
         (s.t()[1], [p, q])
     });
-    let knots: Vec<_> = starts
+    // the stretch's own ends, between two knots where a rail or the edge ends there
+    let own = |t: f64| {
+        let on = spans.iter().find(|s| {
+            let [a, b] = s.t();
+            a < t && t < b
+        })?;
+        Some((t, on.controls().map(|c| on_cubic(c, on.t(), t))))
+    };
+    let mut knots: Vec<_> = starts
         .chain(end)
         .filter(|(t, _)| (lo..=hi).contains(t))
         .collect();
+    if lo < hi {
+        knots.splice(0..0, own(lo));
+        knots.extend(own(hi));
+    }
     let tol = tracer.tol;
     // row PF5703 (ruling D75): a chamfer narrows only on the stretch that runs into an end its
     // faces turn tangent at, so between two stations at full width it may not
@@ -8904,6 +8916,15 @@ fn chord_clear(
         }
     }
     Ok(())
+}
+
+/// The point at `t` of the cubic of controls `c` over `[a, b]`.
+fn on_cubic(c: [Point2; 4], [a, b]: [f64; 2], t: f64) -> Point2 {
+    let s = (t - a) / (b - a);
+    let [p, q, r, z] = c;
+    let (p, q, r) = (p + (q - p) * s, q + (r - q) * s, r + (z - r) * s);
+    let (p, q) = (p + (q - p) * s, q + (r - q) * s);
+    p + (q - p) * s
 }
 
 /// The first distance of the widest chamfer in `blend`'s proportion whose chord is clear at each

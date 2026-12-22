@@ -527,7 +527,14 @@ fn a_held_chamfer_that_rolls_part_way_is_measured_from_its_edge() {
         Segment::line(p(-10.0, -5.0), p(8.0, -5.0)),
         Segment::line(p(8.0, -5.0), p(8.0, 0.0)),
         Segment::line(p(8.0, 0.0), p(0.0, 0.0)),
-        Segment::bezier(&[p(0.0, 0.0), p(2.0, 5.0), p(0.0, 10.0)]).unwrap(),
+        // the parabola as a cubic
+        Segment::bezier(&[
+            p(0.0, 0.0),
+            p(4.0 / 3.0, 10.0 / 3.0),
+            p(4.0 / 3.0, 20.0 / 3.0),
+            p(0.0, 10.0),
+        ])
+        .unwrap(),
         Segment::line(p(0.0, 10.0), p(-10.0, 10.0)),
         Segment::line(p(-10.0, 10.0), p(-10.0, -5.0)),
     ];
@@ -859,14 +866,17 @@ fn a_partial_roll_between_two_planes_is_their_exact_cylinder() {
 }
 
 /// Row `PF1157`'s test gap, a chamfer rolling part way: the slanted step's foot chamfered
-/// equal `d` (a chord section) instead of rounded. At `d = 2` the chord's foot is past the
-/// strip's flat toward `z = 0` and on it toward `z = L`, so the chamfer rolls onto the rim
-/// round over part of the edge. The pin builds `d = 2` (2->4 and 2.5->3.5), and scx matches its
-/// volumes to 1e-9 (pin probe, area-blend-roll4 slice 3: 1665.8303429669259 and
-/// 1666.9155656923324). At `d = 1.5` the pin refuses `TooLarge { RailLeavesFace }` naming
-/// 0.0368, between sizes it builds, as it does the round at 1.5 (docs/12
-/// `partial-roll-over-refused-between-built-sizes`); scx builds it sound, adding less
-/// material than at 2 and more than none.
+/// equal `d` (a chord section) instead of rounded. Its foot is past the strip's flat toward
+/// `z = 0` and on it toward `z = L`, so the chamfer rolls onto the rim round over part of the
+/// edge, `d` along each face at every station (row `PF1992`).
+///
+/// Truth, apart from the kernel: in each plane square to the edge the foot `d` along the flat and
+/// then along the round's ellipse (semi-axes `sqrt(1 + k^2)` and 1), the area under the chord by
+/// Green's theorem, Gauss-Legendre along the edge split where the foot leaves the flat, the same
+/// at 160 and 320 points. The strip 2 to 4 at `z = 0` lets the flat pass over the round up to
+/// `d = 1.914421`, where the chord touches the round at its foot: 2 is refused, naming a size
+/// under that, though farther along it fits. The pin sets the feet back from the point `d` off
+/// both faces, and builds 2 on both (1665.830343, 1666.915566).
 #[test]
 fn a_chamfer_past_a_slanted_strip_rolls_onto_the_rim_part_way() {
     let chamfer = |rim: &Brep, d: f64| {
@@ -878,23 +888,32 @@ fn a_chamfer_past_a_slanted_strip_rolls_onto_the_rim_part_way() {
             size: Size::Chamfer(Chamfer::Equal(mm(d))),
             section: Section::Chord,
         }];
-        let got = blend(rim, &asks, &mut cx).unwrap_or_else(|e| panic!("d {d}: {e:?}"));
-        sound(&got.done.body);
-        vol(&got.done.body)
+        blend(rim, &asks, &mut cx).map(|b| b.done.body)
     };
-    for (w0, w1, pin) in [
-        (2.0, 4.0, 1_665.830_342_966_926),
-        (2.5, 3.5, 1_666.915_565_692_332),
+    for (w0, w1, d, added) in [
+        (2.0, 4.0, 1.5, 11.170_422_840),
+        (2.0, 4.0, 1.9, 17.485_540_755),
+        (2.5, 3.5, 2.0, 19.790_084_368),
     ] {
-        let v = chamfer(&slanted_step(w0, w1), 2.0);
-        assert!(
-            (v - pin).abs() <= 1e-9 * pin,
-            "{w0}->{w1}: {v} vs the pin's {pin}"
-        );
+        let rim = slanted_step(w0, w1);
+        let got = chamfer(&rim, d).unwrap_or_else(|e| panic!("{w0}->{w1} at {d}: {e:?}"));
+        sound(&got);
+        let v = vol(&got) - vol(&rim);
+        assert!((v - added).abs() < 1e-4, "{w0}->{w1} at {d}: {v}");
     }
     let rim = slanted_step(2.0, 4.0);
-    let (before, v) = (vol(&rim), chamfer(&rim, 1.5));
-    assert!(before < v && v < 1665.83, "d 1.5: {before} < {v} < 1665.83");
+    let got = chamfer(&rim, 2.0).map(|b| vol(&b));
+    let Err(InsertError::Plan(PlanError::Trace {
+        cause: TraceError::ChordCrosses {
+            fits: Some(fits), ..
+        },
+        ..
+    })) = got
+    else {
+        panic!("{got:?}");
+    };
+    assert!(fits < 1.914_421 && 1.914_421 - fits < 1e-4, "{fits}");
+    sound(&chamfer(&rim, fits).unwrap());
 }
 
 /// `body` with its rim's round (the cylinder of radius 1) written as the NURBS image of its
