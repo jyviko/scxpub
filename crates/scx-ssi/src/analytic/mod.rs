@@ -68,7 +68,8 @@
 //!   `base_coincidence_check` (one surface); [`Closed::General`] where none has width (row
 //!   PF935);
 //! - two procedural patches of one record, or revolutions of collinear lines about one axis
-//!   (twin walls, row PF1560), or screws of one line up to a phase (PF1684): coincident over
+//!   (twin walls, row PF1560), or revolutions of one generator turned about their one axis
+//!   (PF7134), or screws of one line up to a phase (PF1684): coincident over
 //!   the rectangles they share, or a piece of no width where they touch along a point's
 //!   orbit (`twin.rs`);
 //! - every other pair: [`Closed::General`] for now (63 SS2).
@@ -790,6 +791,7 @@ fn lens_by(
         (Surface::Procedural(x), Surface::Procedural(y)) => {
             twin::equal((a, x), ae, (b, y), be, tol.mm())
             .or_else(|| twin::one_line(x, ae, y, be, tol.mm()))
+            .or_else(|| twin::one_turned(x, ae, y, be, tol.mm()))
             .or_else(|| twin::one_screwed_line(x, ae, y, be, tol.mm()))
             .or_else(|| twin::one_screw_by_phase(x, ae, y, be, tol.mm()))
             .or_else(|| twin::one_screwed_level(x, ae, y, be, tol.mm()))

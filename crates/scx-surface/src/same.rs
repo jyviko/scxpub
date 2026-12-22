@@ -11,7 +11,7 @@ use scx_num::math::Affine;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::{Definition, Surface};
+use crate::{Definition, Surface, revolution_twin};
 
 /// Whether `a` and `b` are the same point set within `res` wherever `over` reaches, read
 /// from their parameters:
@@ -19,7 +19,9 @@ use crate::{Definition, Surface};
 /// - cylinders: axes parallel, `a`'s origin on `b`'s axis line, equal radii;
 /// - cones: one apex, one opening direction along the axis, equal half-angles;
 /// - spheres: one centre, equal radii;
-/// - tori: axes parallel, one centre, equal major and minor radii.
+/// - tori: axes parallel, one centre, equal major and minor radii;
+/// - procedural revolutions: axes on one line and one generator, wherever about the axis each
+///   starts its turn and whichever way it runs ([`revolution_twin`]).
 ///
 /// Lengths agree within the zone. Directions and half-angles are compared at the far end of
 /// `over` (the extent the caller reads the two over: the faces' boxes): two axes through a
@@ -27,8 +29,8 @@ use crate::{Definition, Surface};
 /// `theta L` apart at a distance `L` from it, so the bound on the angle is `zone / L` with
 /// `L` the farthest of `over` from that anchor. Sense, the frames' x axes and the
 /// parameterisation are not compared: a turned or flipped frame on the same kind and sizes is
-/// the same surface. Any other pair, a NURBS or procedural record included, is the same only
-/// when the records are equal.
+/// the same surface. Any other pair, a NURBS or another procedural record included, is the same
+/// only when the records are equal.
 #[must_use]
 pub fn same_surface(a: &Surface, b: &Surface, over: &Extent3d, res: Resolution) -> bool {
     if a == b {
@@ -74,6 +76,10 @@ pub fn same_surface(a: &Surface, b: &Surface, over: &Extent3d, res: Resolution) 
                 && one(p.minor().mm(), q.minor().mm())
                 && near(f.origin(), g.origin())
                 && parallel(f.origin(), *f.z(), *g.z())
+        }
+        (Surface::Procedural(p), Surface::Procedural(q)) => {
+            matches!((p.definition(), q.definition()), (Definition::Revolution(f), Definition::Revolution(g))
+                if revolution_twin(f, g, tol).is_some())
         }
         _ => false,
     }
@@ -181,6 +187,14 @@ fn placement_gap(p: &Affine, q: &Affine, over: &Extent3d) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use scx_curve::Curve;
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use crate::{Procedural, Revolution};
+
     use super::*;
     use crate::{Cone, Cylinder, Plane, Sphere, Torus};
     use scx_num::frame::{Frame, Sense};
@@ -322,6 +336,85 @@ mod tests {
         assert!(!same_surface(
             &t(frame([0.0; 3], UP, X)),
             &t(frame([0.0; 3], X, Y)),
+            RES
+        ));
+    }
+
+    /// A spindle: the arc of radius 109/6 about a point 91/6 behind the axis through `at`
+    /// along `axis`, 10 either way, starting its turn towards `start`; backwards when `back`.
+    fn spindle(at: Point3, axis: Vec3, start: Vec3, back: bool) -> Surface {
+        let (n, e) = (
+            axis.normalized().expect("axis").as_vec(),
+            start.normalized().expect("start").as_vec(),
+        );
+        let (radius, behind): (f64, f64) = (109.0 / 6.0, 91.0 / 6.0);
+        // the arc as one rational quadratic: its ends and the tangents' meeting point
+        let (cos, h) = (behind / radius, 10.0);
+        let mid = radius / cos - behind;
+        let mut points = [at - n * h, at + e * mid, at + n * h];
+        if back {
+            points.reverse();
+        }
+        let net = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).expect("knots"),
+            points.iter().map(|p| p.to_array()).collect(),
+            Some(vec![1.0, cos, 1.0]),
+        )
+        .expect("arc");
+        let r = Revolution::new(
+            &Curve::Nurbs(Arc::new(net)),
+            Extent1d::new(0.0, 1.0).expect("range"),
+            at,
+            axis,
+        )
+        .expect("revolution");
+        Surface::Procedural(Arc::new(Procedural::new(r).expect("procedural")))
+    }
+
+    /// PF7134: a revolution is the same surface wherever its turn starts, whichever way its
+    /// axis points or its generator runs, and wherever along the axis its origin stands.
+    #[test]
+    fn a_revolution_turned_about_its_own_axis_is_the_same() {
+        let (o, z) = (Point3::new(3.0, -2.0, 7.0), Vec3::new(0.3, -0.2, 0.9));
+        let x = z.cross(Vec3::Y);
+        let y = z.normalized().expect("z").as_vec().cross(x);
+        let a = spindle(o, z, x, false);
+        for start in [x, y, -x, x + y, x * 0.3 - y] {
+            for back in [false, true] {
+                for axis in [z, -z] {
+                    let b = spindle(o, axis, start, back);
+                    assert!(same_surface(&a, &b, RES), "{start:?} {back} {axis:?}");
+                    assert!(same_surface(&b, &a, RES), "{start:?} {back} {axis:?}");
+                }
+            }
+        }
+    }
+
+    /// Two spindles 45 zones apart at their tips are two surfaces, turned or not; so are two a
+    /// zone and a half apart along the axis or across it, and one of another size.
+    #[test]
+    fn a_revolution_past_the_zone_is_another_surface() {
+        let (o, z) = (Point3::ORIGIN, Vec3::Z);
+        let a = spindle(o, z, Vec3::X, false);
+        let zone = RES.zone().mm();
+        let turned = Vec3::new(1.0, 1.0, 0.0);
+        for b in [
+            spindle(
+                o,
+                Vec3::new(4.5e-5, 0.0, 1.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                false,
+            ),
+            spindle(o + Vec3::X * (1.5 * zone), z, turned, false),
+            spindle(o + Vec3::Z * (1.5 * zone), z, turned, false),
+        ] {
+            assert!(!same_surface(&a, &b, RES));
+            assert!(!same_surface(&b, &a, RES));
+        }
+        // half a zone off is the same
+        assert!(same_surface(
+            &a,
+            &spindle(o + Vec3::X * (0.5 * zone), z, turned, false),
             RES
         ));
     }

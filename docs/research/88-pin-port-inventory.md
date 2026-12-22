@@ -149485,3 +149485,25 @@ Tests and evidence only; no kernel code.
   undecided. A cone moved 3e-6 aside, its circle within the resolution of the loft's and not on it, is refused as before
   (`AfterFoot`) and the pin builds it (Intersect 6151107.197766221); 1e-5 aside both refuse, 3e-5 aside both build.
 - sampled: no new site; `refit_keeping`'s ends owe `Owed::TangentContact`, as before. retries: none. splits: none. No pin function's state changes.
+
+
+## PF7134 as built (2026-12-22): a revolution turned about its own axis is the same surface
+
+A spindle (an arc turned 360 degrees about its chord) joined with itself turned about that chord was refused as a
+thin wall. The two are one point set under two records: a procedural revolution starts its turn at its generator, so a turned copy's
+generator stands in another half plane. `same_surface` and the closed forms took two procedural records for one surface only when equal.
+
+- **The decision**: `scx_surface::revolution_twin` (`procedural/turned_twin.rs`). The axis lines agree over the generators' heights, and
+  the generators' control nets pair point for point in their half planes, run either way, the axes either way round. It gives the angle
+  between the seams, the map of `v`, and a bound on the distance between the surfaces at paired uv (the axes' offset and tilt over the
+  generators' reach, the control points' greatest distance, the weights' and knots' part of the net's width). One surface where that
+  bound is within the tolerance. Nothing is sampled, Prove and Sample alike. Spindles whose tips stand 45 zones apart are two surfaces.
+- **Who asks**: `same_surface`, and the closed-form intersector (`twin::one_turned`), which answers the rectangles of uv both patches
+  reach. The Boolean needed no change.
+- **Not read**: one circle's arc under different nets, or different arcs of it; two NURBS surfaces of one shape (the case lab's NURBS
+  twins match, but scx's conversion leaves a revolution as it is, so they test nothing more); an extrusion moved along its direction builds, by the general intersector, but its walls stay parted (10 faces, the pin
+  7, on a spline prism lifted half its height).
+- **Known**: a star of four spindles made at 45 degrees, not turned there, is refused where the four touch at one point (PF7136).
+- Tests: scx-make `tests/turned_spindles.rs`, scx-ssi `analytic/twin_tests.rs`, scx-surface `same.rs`; case lab `spindles`, with the new
+  script functions `revolved` and `turned`.
+- sampled: none. retries: none. No pin function was ported.

@@ -21,6 +21,13 @@
 //!   line being convex), and a turn about the shared axis keeps every distance, so the
 //!   surfaces over the extents are within `off` of each other; the pair is taken only where
 //!   `off` is within the tolerance, else it is left to the general method.
+//! - **revolutions turned about their own axis** ([`one_turned`], PF7134): two revolutions
+//!   whose axis lines and generators agree but for where each starts its turn, which way its
+//!   axis points and which way its generator runs ([`scx_surface::revolution_twin`], with its
+//!   bound): a body joined with itself turned. The second's angle is the first's up to a turn
+//!   and a sign, `v` the same or reversed, so the overlap is a rectangle in both `uv`; a
+//!   turn's `u` is a rational parameter of its angle, so the two `u` agree at the rectangle's
+//!   sides and part by a few degrees between.
 //!
 //! - **screws of one line** ([`one_screwed_line`], PF1577): two sweeps by one screw (the
 //!   motions' records equal) whose generators are lines on one carrier, as the walls two
@@ -61,9 +68,11 @@ use std::sync::Arc;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Definition, Generator, Motion, Procedural, Revolution, Surface};
+use scx_surface::{
+    Definition, Generator, Motion, Procedural, Revolution, Surface, revolution_twin,
+};
 
-use super::overlap::one_net;
+use super::overlap::{Map1, Span1, one_net, spans};
 use super::{Intersection, Overlap};
 
 /// Two patches of one procedural surface on one uv over `ae` and `be`: the rectangles both
@@ -216,6 +225,91 @@ pub(super) fn one_line(
     }
     Some(Intersection::Coincident(out))
 }
+
+/// Two revolutions that are one surface wherever each starts its turn, over `ae` and `be`,
+/// within `tol` of each other (PF7134, module docs): a rectangle for each stretch of angle and
+/// of generator both patches reach, a side of no width where one direction only touches.
+/// `None` where they are not that pair, or the patches neither overlap nor touch along a side
+/// (the general method answers those).
+// perf: a definition match per procedural pair; two dot products more for two revolutions, and
+// their control nets read once where their axes are one.
+pub(super) fn one_turned(
+    x: &Procedural,
+    ae: &Extent2d,
+    y: &Procedural,
+    be: &Extent2d,
+    tol: f64,
+) -> Option<Intersection> {
+    let (Definition::Revolution(ra), Definition::Revolution(rb)) = (x.definition(), y.definition())
+    else {
+        return None;
+    };
+    let t = revolution_twin(ra, rb, tol)?;
+    let left = tol - t.gap;
+    // the generator's stretch both patches hold, or the row where their ends meet
+    let ends = [be.min().y, be.max().y].map(|v| t.v_on_a(v));
+    let (w0, w1) = (
+        ae.min().y.max(ends[0].min(ends[1])),
+        ae.max().y.min(ends[0].max(ends[1])),
+    );
+    let rows = if w0 < w1 {
+        [w0, w1]
+    } else {
+        let at = |v: f64| x.point(Point2::new(ae.min().x, v));
+        let near = (at(w0) - at(w1)).length();
+        if near.is_nan() || near > left {
+            return None;
+        }
+        let w = (0.5 * (w0 + w1)).clamp(ae.min().y, ae.max().y);
+        [w, w]
+    };
+    // the angles both hold
+    let turn = scx_curve::arcs::Arcs::turn(CONIC_TURN);
+    let angles = |e: &Extent2d| [turn.angle(e.min().x), turn.angle(e.max().x)];
+    let map = Map1 {
+        s: t.turn,
+        shift: t.shift,
+        turns: true,
+    };
+    let mut around = spans(angles(ae), angles(be), map, left / t.reach, f64::INFINITY)?;
+    // Copies an exact part of a turn apart overlap by a rounding beside their true pieces.
+    let width = |s: &Span1| s.a[1] - s.a[0];
+    if around.iter().any(|s| width(s) > ROUND_OFF_TURN) {
+        around.retain(|s| width(s) > ROUND_OFF_TURN);
+    }
+    if rows[0] >= rows[1] && around.iter().all(|s| width(s) <= ROUND_OFF_TURN) {
+        // a corner only
+        return None;
+    }
+    // (a patch's own side to the bit)
+    let u = |e: &Extent2d, angle: f64| {
+        let [lo, hi] = angles(e);
+        if angle <= lo {
+            e.min().x
+        } else if angle >= hi {
+            e.max().x
+        } else {
+            turn.parameter(angle).clamp(e.min().x, e.max().x)
+        }
+    };
+    let v_b = rows.map(|v| t.v_on_b(v).clamp(be.min().y, be.max().y));
+    let corners = |[u0, u1]: [f64; 2], [v0, v1]: [f64; 2]| {
+        [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+            .map(|(u, v)| Point2::new(u, v))
+            .to_vec()
+    };
+    let pieces = around
+        .iter()
+        .map(|s| Overlap {
+            on_a: corners(s.a.map(|t| u(ae, t)), rows),
+            on_b: corners(s.b.map(|t| u(be, t)), v_b),
+        })
+        .collect();
+    Some(Intersection::Coincident(pieces))
+}
+
+/// Two turns' angles (radians) apart by no more than their arithmetic's rounding.
+const ROUND_OFF_TURN: f64 = 64.0 * f64::EPSILON;
 
 /// A sweep of a line by a screw: the screw, the generator's carrier `o + t d`.
 pub(super) fn screwed_line(p: &Procedural) -> Option<(&scx_surface::Screw, Point3, Vec3)> {

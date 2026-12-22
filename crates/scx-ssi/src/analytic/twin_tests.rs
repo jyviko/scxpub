@@ -14,6 +14,7 @@ use std::sync::Arc;
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Procedural, Revolution, Surface};
@@ -238,7 +239,7 @@ fn screw_wall_by(o: Point3, d: Vec3, pitch: f64, turn: f64) -> Surface {
 
 /// `p` turned by `phi` about `z` and lifted `6 phi / 2 pi`: the pitch-6 screw.
 fn screwed_by(p: Point3, phi: f64) -> Point3 {
-    let (s, c) = (scx_num::fmath::sin(phi), scx_num::fmath::cos(phi));
+    let (s, c) = (fmath::sin(phi), fmath::cos(phi));
     Point3::new(
         p.x * c - p.y * s,
         p.x * s + p.y * c,
@@ -475,4 +476,104 @@ fn two_extrusions_of_one_circle_are_one_surface() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// The revolution about `axis` through `o` of one curve bending off it, its points
+/// `(distance from the axis, height)` turned to `start`: no line, so only its net tells two
+/// copies apart.
+fn vase(o: Point3, axis: Vec3, start: Vec3, points: &[(f64, f64)]) -> Surface {
+    let k = axis.normalized().unwrap().as_vec();
+    let e = start.normalized().unwrap().as_vec();
+    let net = scx_nurbs::NurbsCurve::new(
+        scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        points
+            .iter()
+            .map(|&(r, h)| (o + e * r + k * h).to_array())
+            .collect(),
+        None,
+    )
+    .unwrap();
+    let r = Revolution::new(
+        &Curve::Nurbs(Arc::new(net)),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        o,
+        axis,
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
+}
+
+fn one_surface(x: &Closed<Intersection>) -> bool {
+    matches!(
+        x,
+        Closed::Solved(Intersection::Coincident(_) | Intersection::Mixed { .. })
+    )
+}
+
+const VASE: [(f64, f64); 3] = [(4.0, -3.0), (7.0, 0.5), (2.0, 5.0)];
+
+/// PF7134: a revolution turned about its own axis covers itself: the whole turn in two pieces,
+/// cut where the other's seam stands, vertex for vertex one point; the axis reversed and the
+/// generator run backwards too.
+#[test]
+fn a_revolution_turned_about_its_axis_covers_itself() {
+    let (o, z) = (Point3::new(5.0, 1.0, -2.0), Vec3::Z);
+    let a = vase(o, z, Vec3::X, &VASE);
+    let e = ext(1.0, 0.0, 1.0);
+    let (s, c) = (
+        fmath::sin(45f64.to_radians()),
+        fmath::cos(45f64.to_radians()),
+    );
+    let start = Vec3::new(c, s, 0.0);
+    let back: Vec<(f64, f64)> = VASE.iter().rev().copied().collect();
+    let down = VASE.map(|(r, h)| (r, -h));
+    for b in [
+        vase(o, z, start, &VASE),
+        vase(o, z, start, &back),
+        vase(o, -z, start, &down),
+        vase(o + z * 4.0, z, start, &VASE.map(|(r, h)| (r, h - 4.0))),
+    ] {
+        let ps = pieces(ask(&a, &e, &b, &e));
+        assert_eq!(ps.len(), 2, "{ps:?}");
+        one_place(&a, &b, &ps);
+        let area: f64 = ps
+            .iter()
+            .map(|p| (p.on_a[1].x - p.on_a[0].x) * (p.on_a[2].y - p.on_a[1].y))
+            .sum();
+        assert!((area - 1.0).abs() < 1e-12, "{area}");
+    }
+}
+
+/// Parts of one revolution, one turned: the stretch of angle and height they share, a side
+/// where they meet end to end, and no coincidence where they stand apart or are two surfaces.
+#[test]
+fn parts_of_a_turned_revolution_share_what_both_reach() {
+    let a = vase(Point3::ORIGIN, Vec3::Z, Vec3::X, &VASE);
+    let b = vase(Point3::ORIGIN, Vec3::Z, Vec3::Y, &VASE);
+    // the second's quarter turns start a quarter on
+    let ae = Extent2d::from_bounds(0.25, 0.0, 0.75, 0.6).unwrap();
+    let be = Extent2d::from_bounds(0.25, 0.4, 0.75, 1.0).unwrap();
+    let ps = pieces(ask(&a, &ae, &b, &be));
+    assert_eq!(ps.len(), 1, "{ps:?}");
+    one_place(&a, &b, &ps);
+    let (lo, hi) = (ps[0].on_a[0], ps[0].on_a[2]);
+    assert!(
+        (lo.x - 0.5).abs() < 1e-12 && (hi.x - 0.75).abs() < 1e-12,
+        "{ps:?}"
+    );
+    assert!(
+        (lo.y - 0.4).abs() < 1e-12 && (hi.y - 0.6).abs() < 1e-12,
+        "{ps:?}"
+    );
+    // end to end along the generator
+    let above = Extent2d::from_bounds(0.25, 0.6, 0.75, 1.0).unwrap();
+    let ps = pieces(ask(&a, &ae, &b, &above));
+    assert_eq!(ps.len(), 1, "{ps:?}");
+    assert!(ps[0].on_a.iter().all(|q| q.y == 0.6), "{ps:?}");
+    // apart along it
+    let past = Extent2d::from_bounds(0.25, 0.7, 0.75, 1.0).unwrap();
+    assert!(!one_surface(&ask(&a, &ae, &b, &past)));
+    // 45 zones off across the axis: two surfaces
+    let off = vase(Point3::new(4.5e-4, 0.0, 0.0), Vec3::Z, Vec3::Y, &VASE);
+    assert!(!one_surface(&ask(&a, &ae, &off, &be)));
 }

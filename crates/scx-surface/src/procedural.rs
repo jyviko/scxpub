@@ -107,6 +107,7 @@ mod same_revolution;
 mod screw;
 mod screwed;
 mod series;
+mod turned_twin;
 
 use base::{Depth, Top};
 pub use blend::BlendSurface;
@@ -132,6 +133,7 @@ pub use screwed::{
     ScrewedOffset, Separator, as_screw, continued_along_profile, controls_in_meridian,
     meridian_rail, net_screw, offset_screwed, screw_line,
 };
+pub use turned_twin::{RevolutionTwin, revolution_twin};
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over
 /// `[0, 1]`.
