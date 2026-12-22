@@ -120,7 +120,7 @@ fn a_round_past_the_base_is_refused() {
 }
 
 /// The chamfers fit until the arc's foot reaches the base at the wall's highest place: the wall
-/// is `(3 - 0.3 y) / cos 20` = 8.635 long there. Volumes by one ball, as below.
+/// is `(3 - 0.3 y) / cos 20` = 8.635 long there. Volumes with the distance held, as below.
 #[test]
 fn chamfers_build_to_the_walls_length() {
     let b = body();
@@ -128,7 +128,7 @@ fn chamfers_build_to_the_walls_length() {
     let most = picks()[0][2] / fmath::cos(20f64.to_radians());
     assert!((most - 8.635).abs() < 5e-4, "{most}");
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        for (d, truth) in [(4.0, 3_071.548_4), (8.0, 1_837.331_1)] {
+        for (d, truth) in [(4.0, 2_973.510_1), (8.0, 1_662.740_4)] {
             let out = blended(&b, &both, flat(d), proofs).unwrap();
             sound(&format!("{proofs:?} d {d}"), &out);
             let v = vol(&out);
@@ -142,22 +142,23 @@ fn chamfers_build_to_the_walls_length() {
 /// Both edges chamfered: the two chamfers meet at the corners, the deeper cut by the other's
 /// side face.
 ///
-/// The size law is row `PF1992`'s, not this test's: both kernels make an equal chamfer the
-/// chord of one ball, so on the wall's edge, whose angle varies, `d` holds only where it is
-/// read, the edge's middle (`x = 0`, `y < 0`; docs/12
-/// `equal-chamfer-distance-held-at-one-station`). `one_ball` is that chamfer's volume,
-/// integrated as the rounds' are with the chord for the arc. `held` is the true one, `d` held
-/// at every station (3546.7691 at 0.5): when `PF1992` lands these figures become it. The pin
-/// (54472e42f5) has 3548.960813 at 0.5, for parity only: it reads `d` on each piece it has the
-/// arc in, so the same solid turned about the cone's axis gives it 3546.662025 or 3547.899176.
+/// `held` is the volume with `d` held at every station (row `PF1992`), an integral apart from any
+/// kernel: the straight edge's chamfer takes a half space off, and the arc's takes, in the plane
+/// square to it at every point of the ellipse run on past the base, what lies past the chord of
+/// its two feet, `d` along the cut and `d` along the wall's section, less what that half space
+/// or the base has already. `one_ball` is the chord of one ball's volume, the angle read at the
+/// edge's middle (`x = 0`, `y < 0`; docs/12 `equal-chamfer-distance-held-at-one-station`): not
+/// this chamfer. The pin (54472e42f5) has 3548.960813 at 0.5: it reads `d` on each piece it has
+/// the arc in, so the same solid turned about the cone's axis gives it 3546.662025 or
+/// 3547.899176.
 #[test]
 fn both_edges_chamfer() {
     let b = body();
     let both = edges(&b, &picks());
     for (d, one_ball, held) in [
-        (0.25, 3_555.220_7, 3_554.615_9),
-        (0.5, 3_549.127_1, 3_546.769_1),
-        (1.0, 3_525.002_0, 3_516.055_5),
+        (0.25, 3_555.220_7, 3_554.615_88),
+        (0.5, 3_549.127_1, 3_546.769_12),
+        (1.0, 3_525.002_0, 3_516.055_44),
     ] {
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let out = blended(&b, &both, flat(d), proofs)
@@ -165,8 +166,8 @@ fn both_edges_chamfer() {
             sound(&format!("{proofs:?} d {d}"), &out);
             let v = vol(&out);
             assert!(
-                (v - one_ball).abs() < 2e-4,
-                "{proofs:?} d {d}: {v}, one ball {one_ball}, held {held}"
+                (v - held).abs() < 2e-4,
+                "{proofs:?} d {d}: {v}, held {held}, one ball {one_ball}"
             );
         }
     }
