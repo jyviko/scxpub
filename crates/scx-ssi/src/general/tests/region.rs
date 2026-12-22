@@ -390,6 +390,18 @@ fn sheet_and_refit(nudge: impl Fn(usize, usize) -> f64) -> [Patch; 2] {
 /// control point's height moved by `nudge(i, j)` (row PF4990, the notch's wall fitted apart
 /// from the folded flap's).
 fn refitted(ae: Extent2d, be: Extent2d, nudge: impl Fn(usize, usize) -> f64) -> [Patch; 2] {
+    refitted_whole(ae, be, |[i, j], [rows, cols]| {
+        let inner = i > 0 && i + 1 < rows && j > 0 && j + 1 < cols;
+        if inner { nudge(i, j) } else { 0.0 }
+    })
+}
+
+/// [`refitted`] with every control point moved, by `nudge([i, j], [rows, cols])`.
+fn refitted_whole(
+    ae: Extent2d,
+    be: Extent2d,
+    nudge: impl Fn([usize; 2], [usize; 2]) -> f64,
+) -> [Patch; 2] {
     let section: [[f64; 2]; 8] = [
         [0.0, 0.0],
         [1.5, 0.8],
@@ -421,9 +433,7 @@ fn refitted(ae: Extent2d, be: Extent2d, nudge: impl Fn(usize, usize) -> f64) -> 
         .iter()
         .enumerate()
         .map(|(k, p)| {
-            let (i, j) = (k / cols, k % cols);
-            let inner = i > 0 && i + 1 < rows && j > 0 && j + 1 < cols;
-            let dz = if inner { nudge(i, j) } else { 0.0 };
+            let dz = nudge([k / cols, k % cols], [rows, cols]);
             [p[0], p[1], p[2] + dz]
         })
         .collect();
@@ -502,6 +512,28 @@ fn a_refit_past_the_sheets_side_shares_a_region_beside_each_of_its_three_stretch
             }
         }
         assert_eq!(on, [1; 4], "order {k}: {t:?}");
+    }
+}
+
+/// PF4990: the refit tips `1e-8` over the sheet from one side to the other, all along, so the
+/// sheet's own side `v = 1`, which closes the region, passes through it at one point: the
+/// film's sign there, not a curve. One region, no curve and no refusal, in both orders, for a
+/// piece wide or narrow beside the sheet.
+#[test]
+fn a_refit_tipped_over_the_sheets_side_shares_a_region_and_no_curve() {
+    let ae = Extent2d::from_bounds(0.0, 1.0, 1.0, 5.0).unwrap();
+    for width in [0.05, 1e-3] {
+        let be = Extent2d::from_bounds(0.9, 0.999, 0.9 + width, 4.5).unwrap();
+        #[allow(clippy::cast_precision_loss)]
+        let pair = refitted_whole(ae, be, |[i, _], [rows, _]| {
+            1e-8 * (1.0 - 2.1 * i as f64 / (rows - 1) as f64)
+        });
+        for (k, got) in both_orders(&pair).into_iter().enumerate() {
+            let (t, owed) = got.unwrap_or_else(|e| panic!("{width} {k}: {e:?}"));
+            assert_eq!(owed, Some(Owed::CoincidentPatches));
+            assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
+            assert_eq!(t.coincident.len(), 1, "{t:?}");
+        }
     }
 }
 
