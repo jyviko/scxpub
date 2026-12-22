@@ -43,9 +43,12 @@ const UNIT: u64 = 1;
 /// to the farthest the cut moves the edge and its pcurves, as above. Two edges of different
 /// sheets with the same ends whose certified symmetric Hausdorff distance is within
 /// coincidence are then one edge, recorded as a [`Coincident`](WarningKind::Coincident)
-/// warning and in [`StitchReport::joined`] with the certified bound. An
-/// edge with two or more such partners, or one the budget share leaves undecided, is not
-/// joined and is named in [`StitchReport::left`]: nothing is guessed. Sheets that are
+/// warning and in [`StitchReport::joined`] with the certified bound.
+/// Three or more sheets' edges all within coincidence of each other are one edge of all
+/// their faces, in radial order about it (a T of three sheets: row `PF6623`), where that
+/// order is proved. An edge with two or more partners otherwise (sheets lying on each
+/// other, a solid's edge), or one the budget share leaves undecided, is not joined and is
+/// named in [`StitchReport::left`]: nothing is guessed. Sheets that are
 /// joined become one shell.
 ///
 /// **Orientation**, for [`Want::Solid`]: every curve edge must then have two fins. Each

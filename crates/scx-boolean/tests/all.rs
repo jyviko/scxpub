@@ -144,6 +144,7 @@ mod seam_ends_on_cut;
 mod seam_fins;
 mod seam_hair;
 mod seam_hole;
+mod seam_in_lens;
 mod seam_past_top;
 mod seam_slits;
 mod seam_start;

@@ -64,7 +64,7 @@ use std::collections::BTreeMap;
 use scx_bodyq::PointClass;
 use scx_brep::op::Cx;
 use scx_brep::seam::{
-    Hull, Region, SeamRoom, SeamSplit, Turned, cut_frame, join_across_seam, seam_room,
+    Hull, Region, SeamRoom, SeamSplit, Turned, cut_frame, join_across_seam, or_left, seam_room,
     seam_room_beside, seam_split, turn_back, turn_seam, turn_seam_through,
 };
 use scx_brep::{
@@ -124,10 +124,10 @@ pub(crate) fn off_split_seams(
     let mut turned = false;
     let mut joins: Vec<EdgeJoin> = Vec::new();
     for f in faces {
-        let Ok(room) = seam_room(body, f, &Region::Loops) else {
+        let Ok(room) = or_left(seam_room(body, f, &Region::Loops), cx.trace) else {
             continue;
         };
-        let Ok(t) = turn_seam(&mut draft, f, &room, cx.doc) else {
+        let Ok(t) = or_left(turn_seam(&mut draft, f, &room, cx.doc), cx.trace) else {
             continue;
         };
         turned |= t.carried_whole();
@@ -358,14 +358,15 @@ pub(crate) fn off_crowded_ends(
     let mut joins: Vec<EdgeJoin> = Vec::new();
     let mut turned: Vec<FaceId> = Vec::new();
     for f in seams {
-        let Some(band) = band(body, f, asks) else {
+        let Some(band) = band(body, f, asks, cx) else {
             continue;
         };
-        let Ok(room @ SeamRoom::Turn { .. }) = seam_room_beside(body, f, &band) else {
+        let Ok(room @ SeamRoom::Turn { .. }) = or_left(seam_room_beside(body, f, &band), cx.trace)
+        else {
             continue;
         };
         // a refused turn leaves the draft as it was
-        if let Ok(t) = turn_seam(&mut draft, f, &room, cx.doc) {
+        if let Ok(t) = or_left(turn_seam(&mut draft, f, &room, cx.doc), cx.trace) {
             turned.push(f);
             joins.extend_from_slice(t.joins());
         }
@@ -463,11 +464,13 @@ pub(crate) fn off_near_ends(
     let mut asks = asks.to_vec();
     let mut turned = false;
     for f in seams {
-        let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, f, &Region::Features) else {
+        let Ok(room @ SeamRoom::Turn { .. }) =
+            or_left(seam_room(body, f, &Region::Features), cx.trace)
+        else {
             continue;
         };
         // a refused turn leaves the draft as it was
-        let Ok(t) = turn_seam(&mut draft, f, &room, cx.doc) else {
+        let Ok(t) = or_left(turn_seam(&mut draft, f, &room, cx.doc), cx.trace) else {
             continue;
         };
         turned = true;
@@ -581,11 +584,13 @@ pub(crate) fn off_short_pieces(
     let mut asks = asks.to_vec();
     let mut turned = false;
     for f in faces {
-        let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, f, &Region::Features) else {
+        let Ok(room @ SeamRoom::Turn { .. }) =
+            or_left(seam_room(body, f, &Region::Features), cx.trace)
+        else {
             continue;
         };
         // a refused turn leaves the draft as it was
-        let Ok(t) = turn_seam(&mut draft, f, &room, cx.doc) else {
+        let Ok(t) = or_left(turn_seam(&mut draft, f, &room, cx.doc), cx.trace) else {
             continue;
         };
         turned = true;
@@ -726,16 +731,18 @@ pub(crate) fn off_open_round(
         let room = if open.chain {
             // a chain's rail may reach far past its edges' hull: the seam goes to the middle
             // of the widest gap clear of the face's other loops as well (row PF6107)
-            let Some(band) = band(body, f, asks) else {
+            let Some(band) = band(body, f, asks, cx) else {
                 continue;
             };
-            seam_room_beside(body, f, &band).ok().and_then(centred)
+            or_left(seam_room_beside(body, f, &band), cx.trace)
+                .ok()
+                .and_then(centred)
         } else {
             let band = Region::Band {
                 edges: on_face(body, f, &open.asked),
                 margin: Length::ZERO,
             };
-            match seam_room(body, f, &band) {
+            match or_left(seam_room(body, f, &band), cx.trace) {
                 Ok(room @ SeamRoom::Turn { .. }) => Some(room),
                 _ => None,
             }
@@ -744,7 +751,7 @@ pub(crate) fn off_open_round(
         let d = draft.get_or_insert_with(|| body.edit());
         // a refused turn leaves the draft as it was, and the seam where it is: the blend's
         // trim is taken only where it clears it ([`seams_clear`])
-        if let Ok(t) = turn_seam(d, f, &room, cx.doc) {
+        if let Ok(t) = or_left(turn_seam(d, f, &room, cx.doc), cx.trace) {
             turned.push(t);
         }
     }
@@ -1333,9 +1340,9 @@ fn own_seams(body: &Brep, v: VertexId) -> Vec<FaceId> {
 }
 
 /// The hull on `face`'s [`cut_frame`] of the band of `asks` ([`off_crowded_ends`]).
-fn band(body: &Brep, face: FaceId, asks: &[BlendAsk]) -> Option<Hull> {
+fn band(body: &Brep, face: FaceId, asks: &[BlendAsk], cx: &Cx<'_>) -> Option<Hull> {
     let f = body.face(face)?;
-    let (frame, spread) = cut_frame(body, face).ok()?;
+    let (frame, spread) = or_left(cut_frame(body, face), cx.trace).ok()?;
     let uses = || f.record().loops.iter().flat_map(|l| &l.uses);
     let corners: Vec<VertexId> = uses()
         .filter_map(|u| body.edge(u.edge))
@@ -1714,7 +1721,10 @@ pub(crate) fn off_mitre_tips(
             .into_iter()
             .find(|v| plan.on_chain.contains(v));
         let join = !left.is_some_and(|v| keep.contains(&v));
-        let Ok(t) = turn_seam_through(&mut draft, *face, plan.target, join, cx.doc) else {
+        let Ok(t) = or_left(
+            turn_seam_through(&mut draft, *face, plan.target, join, cx.doc),
+            cx.trace,
+        ) else {
             return None;
         };
         joins.extend_from_slice(t.joins());
@@ -2912,7 +2922,7 @@ mod tests {
         let asks = [round(cut_edges(&b), 2.0)];
         let open = open_round(&b, &asks, &BlendOptions::default()).unwrap();
         let wall = open.faces()[0];
-        let hull = band(&b, wall, &asks).unwrap();
+        let hull = band(&b, wall, &asks, &PlainCx::new().cx(&doc)).unwrap();
         let (SeamRoom::Turn { gap, .. } | SeamRoom::Clear { gap }) =
             seam_room_beside(&b, wall, &hull).unwrap();
         let mut draft = b.edit();

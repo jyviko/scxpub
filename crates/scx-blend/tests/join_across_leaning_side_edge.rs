@@ -29,7 +29,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Scope, Undecided};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -37,8 +37,9 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_ssi::SsiError;
 use scx_surface::blend::Section;
 
 /// The top plane's height at `x = 0`.
@@ -345,5 +346,156 @@ fn under_sample_a_leaning_turn_takes_the_pins_trace_not_the_section_mitre() {
             (v - pin).abs() <= 1e-7 * pin,
             "{what}: {v} against the pin's {pin}"
         );
+    }
+}
+
+/// The Join's section past the vertex lies in the plane of the owner's own section there. A
+/// flat wall runs on, turning `0.001` degrees, into an arc wall of radius 8, under a top
+/// hollowed by a cylinder of radius 20 about an axis along `y`, climbing `s` at the side edge.
+/// The ball touches both walls on the vertical side edge, so its centre is known in closed
+/// form: `r` in from the edge, on the circle of radius `20 + r` about the cylinder's axis. Its
+/// foot on the top stands about `s r` along the chain, where the top has turned from where it
+/// was at the vertex. The plane through both feet squarest to the edge's direction at the
+/// vertex, which was taken before, stands off that centre by up to 1.8e-3. The other round's
+/// cut by it bowed past its rails' ends, out of its box, and was refused
+/// ([`scx_blend::GeomError::RibNeedsGeneral`]); the pin builds all four. On a top that
+/// bulges the cut bows inward, and either plane builds.
+#[test]
+fn rounds_under_a_hollow_top_share_the_plane_of_the_owners_section() {
+    const TOP_R: f64 = 20.0;
+    const HIGH: f64 = 10.0;
+    const TURN: f64 = 0.001;
+    let mm = Length::from_mm;
+    let p = Point2::new;
+    let k = TURN.to_radians();
+    // the top's slope at the side edge, the radius, and the volume the pin's rounds remove
+    // (784a872481, both orders)
+    for (s, r, pin) in [
+        (0.3, 0.5, 1.479_459_903),
+        (0.15, 0.6, 1.827_297_774),
+        (0.05, 0.6, 1.677_192_798),
+        (0.01, 0.7, 2.223_070_164),
+    ] {
+        let doc = Document::default();
+        let v = p(0.0, 0.0);
+        let c2 = p(-8.0 * fmath::sin(k), 8.0 * fmath::cos(k));
+        let e = c2 + (v - c2).rotate(PI / 3.0);
+        let segs = vec![
+            Segment::line(p(-9.0, 0.0), v),
+            Segment::arc(c2, v, e, Sense::Forward),
+            Segment::line(e, p(e.x, 12.0)),
+            Segment::line(p(e.x, 12.0), p(-9.0, 12.0)),
+            Segment::line(p(-9.0, 12.0), p(-9.0, 0.0)),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        // the top's axis, the side edge's place under it `s` steep
+        let h = fmath::hypot(1.0, s);
+        let (xa, za) = (-TOP_R * s / h, HIGH + TOP_R / h);
+        let axis = Frame::new(
+            Point3::new(xa, -5.0, za),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, -1.0),
+        )
+        .unwrap();
+        let body = with_cx(|cx| {
+            let plan = scx_make::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(22.0)), cx);
+            let round = scx_make::cylinder(&axis, mm(TOP_R), mm(25.0), cx);
+            let (plan, round) = (plan.unwrap().body, round.unwrap().body);
+            boolean(&plan, &round, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        });
+        // a top edge: its middle on the top and on its wall
+        let top = |on: &dyn Fn(Point3) -> bool| {
+            body.edges()
+                .find(|x| {
+                    let EdgeShape::Curve { curve, interval } = x.shape() else {
+                        return false;
+                    };
+                    let m = curve.point(interval.mid());
+                    let off = fmath::hypot(m.x - xa, m.z - za) - TOP_R;
+                    off.abs() < 1e-5 && on(m)
+                })
+                .unwrap()
+                .id()
+        };
+        let a = top(&|m| m.y.abs() < 1e-5);
+        let b = top(&|m| (p(m.x, m.y).distance(c2) - 8.0).abs() < 1e-5);
+        // where the ball touches the wall on the side edge, `x = 0`; `up` from its centre to
+        // the top's axis, `along` the way it rolls there
+        let far = TOP_R + r;
+        let foot = Point3::new(0.0, 0.0, za - (far * far - xa * xa).sqrt());
+        let centre = foot + Vec3::new(0.0, r, 0.0);
+        let up = Vec3::new(xa / far, 0.0, (za - foot.z) / far);
+        let along = Vec3::new(up.z, 0.0, -up.x);
+        let on_top = centre + up * r;
+
+        for edges in [vec![a, b], vec![b, a]] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("s {s} r {r} {edges:?} {proofs:?}");
+                let ask = BlendAsk {
+                    edges: edges.clone(),
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                };
+                let out = with_cx_in(proofs, |cx| blend(&body, &[ask], cx))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .done
+                    .body;
+                let found = with_cx_in(proofs, |cx| {
+                    scx_check::check(&out, cx, Scope::Full).unwrap()
+                });
+                assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+                assert_eq!(found.class, Class::Solid, "{what}");
+                let removed = vol(&body) - vol(&out);
+                assert!(
+                    (removed - pin).abs() < 1e-4,
+                    "{what}: {removed} against {pin}"
+                );
+                // the turn moves the arc wall's ball by at most `r k`, 1.2e-5 at 0.7
+                let near = 3e-5;
+                let rib = out
+                    .edges()
+                    .find(|x| {
+                        let [i, j] = [x.start().point(), x.end().point()];
+                        let is = |i: Point3, j: Point3| {
+                            i.distance(foot) < near && j.distance(on_top) < near
+                        };
+                        is(i, j) || is(j, i)
+                    })
+                    .unwrap_or_else(|| panic!("{what}: no rib from {foot:?} to {on_top:?}"));
+                // clean, but for the two steepest under Prove: there the general intersector may
+                // leave one region of the two rounds open against each other beside the rib they
+                // share, where they run on into each other within the turn, as it does under a
+                // bulging top of those slopes
+                let faces: Vec<_> = rib.fins().map(|f| f.face).collect();
+                let [f, g] = faces[..] else {
+                    panic!("{what}: a rib of {} fins", faces.len());
+                };
+                assert_ne!(f, g, "{what}: a rib inside one face");
+                let one_open = matches!(
+                    found.undecided[..],
+                    [Undecided::SsiRefused { a, b, cause: SsiError::Unresolved { .. } }]
+                        if (a, b) == (f, g) || (a, b) == (g, f)
+                );
+                let steep = s == 0.3 || s == 0.15;
+                assert!(
+                    found.is_clean() || (steep && proofs == Proofs::Prove && one_open),
+                    "{what}: {:?}",
+                    found.undecided
+                );
+                let EdgeShape::Curve { curve, interval } = rib.shape() else {
+                    panic!("{what}: a collapsed rib");
+                };
+                for i in 1..8 {
+                    let q = curve.point(interval.min() + interval.length() * f64::from(i) / 8.0);
+                    let (ball, plane) = (q.distance(centre) - r, (q - foot).dot(along));
+                    assert!(
+                        ball.abs() < near && plane.abs() < near,
+                        "{what}: {i}: {ball:e} off the ball, {plane:e} off the section's plane"
+                    );
+                }
+            }
+        }
     }
 }

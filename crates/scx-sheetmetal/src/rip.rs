@@ -595,20 +595,29 @@ pub(crate) fn cut_by_rips(
         // drawn for) goes, the edges beside it closed up on each other; every edge then starts
         // exactly where the one before it ends.
         let hair = RIP_TOL * 10.0;
-        let mut edges: Stretch = stretches
+        let edges: Stretch = stretches
             .into_iter()
             .flatten()
             .filter(|(s, _)| cross::reach(s) > hair)
             .collect();
         let count = edges.len();
-        for i in 0..count {
-            let Some(end) = edges.get(i).map(|e| e.0.end()) else {
-                continue;
-            };
-            if let Some(next) = edges.get_mut((i + 1).checked_rem(count).unwrap_or(0)) {
-                next.0 = with_ends(&next.0, Some(end), None);
-            }
-        }
+        let ends: Vec<Point2> = edges.iter().map(|e| e.0.end()).collect();
+        // Only starts move, so each edge starts where the one before it ended all along. The pieces
+        // of an edge that had to be split keep its source.
+        let mut edges: Stretch = ends
+            .iter()
+            .cycle()
+            .skip(count.saturating_sub(1))
+            .zip(edges)
+            .flat_map(|(&start, (s, from))| {
+                let moved = s.moved_to([start, s.end()]);
+                moved
+                    .segments()
+                    .iter()
+                    .map(|&s| (s, from))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
         edges.retain(|(s, _)| crate::seg::check_segment(s).is_ok());
         if let Some(l) = new_loops.get_mut(li) {
             *l = edges.iter().map(|e| e.0).collect();
@@ -632,33 +641,7 @@ pub(crate) fn cut_by_rips(
 /// ellipse arc's and a hyperbola's ends, a curve's end control points (an arc's on its circle
 /// within its own check). A whole circle, which has no ends, is kept.
 pub(crate) fn with_ends(s: &Segment, a: Option<Point2>, b: Option<Point2>) -> Segment {
-    let mut out = *s;
-    match &mut out {
-        Segment::Line { start, end }
-        | Segment::Arc { start, end, .. }
-        | Segment::Ellipse { start, end, .. }
-        | Segment::Conic { start, end, .. }
-        | Segment::Cubic { start, end, .. } => {
-            *start = a.unwrap_or(*start);
-            *end = b.unwrap_or(*end);
-        }
-        Segment::Bezier(bz) => {
-            let mut points = bz.controls().to_vec();
-            if let (Some(p), Some(a)) = (points.first_mut(), a) {
-                *p = a;
-            }
-            if let (Some(p), Some(b)) = (points.last_mut(), b) {
-                *p = b;
-            }
-            // as many controls as before, so `Bezier::new` (which refuses only a count) takes
-            // them
-            if let Ok(moved) = scx_planar::Bezier::new(&points) {
-                *bz = moved;
-            }
-        }
-        _ => {}
-    }
-    out
+    s.with_ends([a.unwrap_or_else(|| s.start()), b.unwrap_or_else(|| s.end())])
 }
 
 /// What two stretches do where one ends and the next starts (see [`join`]).

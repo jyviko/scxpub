@@ -128,3 +128,88 @@ fn a_start_already_on_the_net_is_the_crossing_even_at_a_collapsed_row() {
     let off = net_crossing(&line, interval, &net, 0.9, Point2::new(0.0, 0.5));
     assert!(off.is_none_or(|x| x.t != 0.9), "{off:?}");
 }
+
+/// The wall `y = x^2 / 100 - 2000 x^4` over `x` in `[-0.02, 0.02]`, 4e7 long, never reaches
+/// the line `y = 1e-6` (it rises to 1.25e-8). At `x = -0.01` and `0.01` it is 2e-5 under it,
+/// within the gap a foot on that net is known to: [`net_crossing`] answers such a start as it
+/// stands, and [`net_root`] proves nothing there.
+#[test]
+fn a_start_near_a_long_net_the_curve_never_meets_is_no_root() {
+    let row = [
+        [-0.02, -0.000_316],
+        [-0.01, 0.000_32],
+        [0.0, -0.000_32 - 0.000_004 / 3.0],
+        [0.01, 0.000_32],
+        [0.02, -0.000_316],
+    ];
+    let points = row
+        .into_iter()
+        .flat_map(|[x, y]| [[x, y, 0.0], [x, y, 4e7]])
+        .collect();
+    let net = NurbsSurface::new(
+        scx_nurbs::KnotVector::new(4, [[0.0; 5], [1.0; 5]].concat()).unwrap(),
+        scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        scx_nurbs_surface::Net::new(5, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let line =
+        Curve::Line(Line::new(Point3::new(0.0, 1e-6, 2e7), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let interval = Extent1d::new(-0.02, 0.02).unwrap();
+    for (t, u) in [(-0.01, 0.25), (0.01, 0.75)] {
+        let start = Point2::new(u, 0.5);
+        let near = net_crossing(&line, interval, &net, t, start).unwrap();
+        assert_eq!(near.t, t);
+        assert!(near.bound >= 2e-5, "bound {}", near.bound);
+        assert_eq!(net_root(&line, &net, t, start), None);
+    }
+}
+
+/// The bound holds the rounding of the point itself. The line `(t, 2^23 + 2^-30 t, 0)` meets
+/// the plane `x = 1` at `t = 1`, where its `y` is `2^23 + 2^-30`: half a unit in the last place
+/// past `2^23`, which is what is stored.
+#[test]
+fn the_bound_holds_the_rounding_of_the_stored_point() {
+    let (big, small) = (8_388_608.0_f64, 1.0 / 1_073_741_824.0);
+    let k1 = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![
+        [1.0, big - 1.0, -1.0],
+        [1.0, big - 1.0, 1.0],
+        [1.0, big + 1.0, -1.0],
+        [1.0, big + 1.0, 1.0],
+    ];
+    let net = NurbsSurface::new(
+        k1(),
+        k1(),
+        scx_nurbs_surface::Net::new(2, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let line =
+        Curve::Line(Line::new(Point3::new(0.0, big, 0.0), Vec3::new(1.0, small, 0.0)).unwrap());
+    let got = net_root(&line, &net, 1.1, Point2::new(0.5, 0.5)).unwrap();
+    assert_eq!(got.crossing.point.y, big);
+    assert!(got.crossing.bound >= small, "bound {}", got.crossing.bound);
+    assert!(got.crossing.bound <= 1e-8, "bound {}", got.crossing.bound);
+}
+
+/// A root is proved wherever on the curve it is, its `t` enclosed, and the interval is asked
+/// after: past an end it is none of the interval's, and one whose box holds an end is there.
+#[test]
+fn a_root_past_an_interval_is_proved_and_is_none_of_it() {
+    let net = net();
+    let line =
+        Curve::Line(Line::new(Point3::new(-5.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let start = Point2::new(R * core::f64::consts::PI, 0.0);
+    // the crossing at t = 3
+    let root = net_root(&line, &net, 2.9, start).unwrap();
+    assert!(root.t_box.min() <= 3.0 && 3.0 <= root.t_box.max());
+    let over = |a: f64, b: f64| root.over(&line, Extent1d::new(a, b).unwrap());
+    assert_eq!(over(0.0, 2.5), None);
+    assert_eq!(over(3.5, 6.0), None);
+    assert_eq!(over(0.0, 4.0), Some(root.crossing));
+    let end = root.t_box.min();
+    let at = over(0.0, end).unwrap();
+    assert_eq!(at.t, end);
+    assert!(at.point.distance(Point3::new(-2.0, 0.0, 0.0)) <= at.bound);
+}

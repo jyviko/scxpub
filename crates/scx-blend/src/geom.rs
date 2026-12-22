@@ -1202,6 +1202,12 @@ pub enum GeomError {
         /// The chain.
         chain: usize,
     },
+    /// A face was built without the proof one of its rail ends owes: the body would claim that
+    /// end proved. scx's own fault, never the ask's (row `PF6732`).
+    DebtLost {
+        /// The edge the face blends.
+        edge: EdgeId,
+    },
     /// A support has no implicit form and is neither NURBS nor procedural, so no certified
     /// trace gives its pcurves: they wait for the fitter (row `BL8n`'s open item; NURBS and
     /// procedural supports are built, row `PF1739`).
@@ -1568,6 +1574,7 @@ impl GeomError {
             | Self::JointAtOneFoot { .. }
             | Self::JointPastRail { .. }
             | Self::Pcurve { .. } => ErrorKind::Unsupported,
+            Self::DebtLost { .. } => ErrorKind::Defect,
             Self::RollOn { cause } => cause.kind(),
             Self::Valley { cause, .. } => cause.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
@@ -1582,6 +1589,7 @@ impl GeomError {
         match self {
             Self::NoChain { .. } => "geom_no_chain",
             Self::NoTrace { .. } => "geom_no_trace",
+            Self::DebtLost { .. } => "geom_debt_lost",
             Self::NeedsFitter { .. } => "geom_needs_fitter",
             Self::RibNeedsGeneral { .. } => "geom_rib_needs_general",
             Self::RibTrace { .. } => "geom_rib_trace",
@@ -1628,6 +1636,10 @@ impl fmt::Display for GeomError {
         match self {
             Self::NoChain { chain } => write!(f, "the plan has no chain {chain}"),
             Self::NoTrace { chain } => write!(f, "chain {chain} has no trace"),
+            Self::DebtLost { .. } => write!(
+                f,
+                "a blend face was built without the mark for a proof one of its ends still owes"
+            ),
             Self::NeedsFitter { .. } => write!(
                 f,
                 "the support face is procedural: row BL8n's pcurves by the fitter"
@@ -2043,11 +2055,36 @@ impl NetPlan<'_> {
     }
 }
 
+/// What a run's ends owe where the joint there was placed by a rail's crossing of the links'
+/// seam ([`Run::met_along`]): both its rails end on that section.
+fn joints_owe(met: [Option<Owed>; 2]) -> impl Iterator<Item = groups::EndOwes> {
+    met.into_iter().enumerate().flat_map(|(end, owed)| {
+        (0..2).filter_map(move |rail| {
+            Some(groups::EndOwes {
+                rail,
+                end,
+                owed: owed?,
+                gap: 0.0,
+            })
+        })
+    })
+}
+
 /// Row `PF6732`: what run or piece `i` of `planned` owes at the ends it shares with a roll-on
 /// across a smooth seam, where a held chamfer's rail crosses it by its sampled rate: the run
-/// that rolls on ends there, and the piece past the seam starts there on the same rail.
+/// that rolls on ends there, and the piece past the seam starts there on the same rail. So does
+/// a run that meets the next link at such a crossing with no piece between.
 fn seams_owe(planned: &crate::Planned, i: usize) -> impl Iterator<Item = groups::EndOwes> + '_ {
-    planned.seams().iter().filter_map(move |s| {
+    let joined = planned.joined().iter().filter_map(move |(run, at)| {
+        let owed = at.owed.filter(|_| *run == i)?;
+        Some(groups::EndOwes {
+            rail: at.rail,
+            end: at.end,
+            owed,
+            gap: 0.0,
+        })
+    });
+    let rolled = planned.seams().iter().filter_map(move |s| {
         let end = match i {
             _ if i == s.run => s.at.end,
             _ if i == s.piece => 1 - s.at.end,
@@ -2059,7 +2096,8 @@ fn seams_owe(planned: &crate::Planned, i: usize) -> impl Iterator<Item = groups:
             owed,
             gap: 0.0,
         })
-    })
+    });
+    rolled.chain(joined)
 }
 
 /// [`faces`] with each face's blend: a run's, or a roll-on piece's (row `BL47b`). The pieces
@@ -2116,6 +2154,11 @@ pub(crate) fn chain_faces(
         }
         let (net, proofs) = nets.of(run.edge());
         let mut stations = turn_stations(body, plan, run, budget)?;
+        for t in cap_stations(run, &r, tol) {
+            if !stations.contains(&t) {
+                stations.push(t);
+            }
+        }
         let mut contacts = Vec::new();
         for (t, contact) in tangent_end_stations(body, run, leaves) {
             if !stations.contains(&t) {
@@ -2125,6 +2168,7 @@ pub(crate) fn chain_faces(
                 contacts.push((t, c));
             }
         }
+        let met_along = run.met_along();
         let run = if stations.is_empty() {
             std::borrow::Cow::Borrowed(run)
         } else {
@@ -2137,6 +2181,7 @@ pub(crate) fn chain_faces(
             proofs,
             owes: (leaves.iter().filter_map(groups::EndOwes::of))
                 .chain(seams_owe(planned, i))
+                .chain(joints_owe(met_along))
                 .collect(),
         });
     }
@@ -2189,6 +2234,9 @@ pub(crate) fn chain_faces(
             }
             faces
         };
+        if !groups::debts_kept(&faces, &owes) {
+            return Err(GeomError::DebtLost { edge: run.edge() });
+        }
         for face in faces {
             out.push(face);
             blends.push(run.blend().clone());
@@ -2261,6 +2309,42 @@ fn turn_stations(
         }
     }
     Ok(out)
+}
+
+/// Where a sampled run's net takes exact stations at its rails' ends on a cap's plane (row
+/// PF6439, [`Run::stations`]): each rail's own crossing of the plane, where the two rails
+/// cross it at different stations, so the net's own ends are not both rails'. The rail's end
+/// is that point of the net, and the cap's corner is made there: between knots a sampled
+/// net's row stands up to its allowance off the rail along the rail too, so the corner stood
+/// off the cap's plane (6.2e-6 on a loft's rim chamfered under `Proofs::Sample`, and the
+/// cap's loop did not close; 2.4e-5 on another, past the rib's cut). The pin holds the same
+/// point: it finds an End's rail ends on its plane once the surface is made
+/// (`c2_trace_to_edge_ends`). A station at a cut already there is that cut
+/// ([`Blend::to_nurbs_across`]).
+fn cap_stations(run: &Run, ready: &Ready, tol: f64) -> Vec<f64> {
+    if run.sampled() != Some(Owed::SampledTrace) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (end, ts) in ready.on_plane.iter().enumerate() {
+        let Some(ts @ [a, b]) = *ts else { continue };
+        // past a valley from its end a rail runs on the far piece, and the trace's one curve
+        // jumps across the plane there: the valley's capping makes the end's corners
+        // ([`cap_rule`]), not the rails' crossings
+        let valley = run.valleys().iter().any(|v| {
+            ts.iter().any(|&t| match end {
+                0 => t >= v.pieces[0],
+                _ => t <= v.pieces[1],
+            })
+        });
+        // two crossings too near each other for a span between are one row of the net, which
+        // cannot be both rails' ends: the second would be a node of its rail's pcurve beside
+        // that row and no row of its own
+        if !valley && !run.blend().is_one_station(a, b, tol) {
+            out.extend(ts);
+        }
+    }
+    out
 }
 
 /// Where a run's net takes exact stations at its rails' ends on a smooth seam (row PF5616,
@@ -2718,6 +2802,8 @@ struct Ready {
     fills: bool,
     along: Extent1d,
     overs: [Extent1d; 2],
+    /// Per end, each rail's station on its cap's plane, where the two part ([`cap_stations`]).
+    on_plane: [Option<[f64; 2]>; 2],
     exact: Option<(ExactRound, [Curve; 2])>,
     /// Which ends the trace is run on past before the net is built, so the net holds the end
     /// face's cut where it bulges past the rails' leaves (the pin's `extend_before` and
@@ -2787,6 +2873,7 @@ pub(crate) fn square_ended(
         fills: false,
         along,
         overs,
+        on_plane: [None, None],
         exact: None,
         ahead: [true, true],
         owed: [[None; 2]; 2],
@@ -3989,6 +4076,10 @@ fn ready(
         fills: crate::corner::bend_of(plan, e) == Some(crate::Bend::Concave),
         along,
         overs: [o0, o1],
+        on_plane: {
+            let ([c0, c1], [p0, p1]) = (capped, on_plane);
+            [p0.filter(|_| c0), p1.filter(|_| c1)].map(|p| p.map(|(_, ts)| ts))
+        },
         exact,
         ahead,
         owed,
@@ -12819,6 +12910,7 @@ impl scx_brep::Located for GeomError {
             | Self::Station { edge, .. }
             | Self::Valley { edge, .. }
             | Self::ValleyInCap { edge, .. }
+            | Self::DebtLost { edge }
             | Self::JointAtOneFoot { edge, .. }
             | Self::JointPastRail { edge, .. }
             | Self::Pcurve { edge, .. } => edge.loci(),

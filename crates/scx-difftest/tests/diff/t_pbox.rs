@@ -456,6 +456,106 @@ diff!(
         b.distance_to_point(sv(p)),
     ))
 );
+/// The inputs on which `pb_point_queries` differs past the tolerance, by verdict (pin 4ea5c83307).
+/// A count that moves means the exception for the pin's overflow covers other inputs than it did:
+/// find which, in the list the failure prints, before changing a number.
+#[test]
+fn pb_point_queries_differ_in_these_counts() {
+    use crate::harness::{Rec, RecRow, Tol, Verdict, want};
+    use crate::pin_defects as pd;
+    let test = "pb_point_queries";
+    let rec = Rec::new(module_path!(), test, test, (0, 1), "");
+    let cases: Vec<(BoxR, V, f64)> = rec.cases();
+    // the row's inputs' hash is checked by the test itself
+    let row = include_str!("t_pbox_pin.txt")
+        .lines()
+        .find_map(|l| l.strip_prefix("pb_point_queries "))
+        .and_then(|l| l.split_once(' '))
+        .unwrap();
+    let row = RecRow::decode(&mut crate::pin_cache::Dec(row.1.split(' '))).unwrap();
+    let mut got = std::collections::BTreeMap::<&str, usize>::new();
+    let mut inputs = String::new();
+    for (&i, pin) in &row.full {
+        let (r, p, t) = &cases[i];
+        let x = xbox(r).map(|b| {
+            let q = xpt(*p);
+            (
+                b.contains_point(q, *t),
+                b.classify_point(q, *t),
+                b.distance_to_point(q),
+            )
+        });
+        let ours = want(x);
+        if ours == *pin || Tol::DEFAULT.agree(&ours, pin) {
+            continue;
+        }
+        let Ok(Verdict::Labelled(why)) = pd::pb_point_verdict(r, *p, x.as_ref(), pin) else {
+            panic!("input {i} is not excused: {r:?} {p:?}");
+        };
+        *got.entry(why).or_default() += 1;
+        if p.iter().all(|c| c.is_finite()) {
+            inputs.push_str(&format!(
+                "{i} {why}: {r:?} {p:?}, scx {ours:?}, pin {pin:?}\n"
+            ));
+        }
+    }
+    let counts = [
+        (pd::PB_NEAR, 3),
+        (pd::PB_SKEW_OVERFLOW, 56),
+        (pd::PB_SKEW_PAST_RANGE, 37),
+        (pd::PB_SQUARE_OVERFLOW, 69),
+        (pd::PB_NOT_FINITE_0, 240),
+        (pd::PB_NOT_FINITE_MAX, 90),
+        (pd::PB_NOT_FINITE_INF, 40),
+    ];
+    assert_eq!(got, counts.into_iter().collect(), "{inputs}");
+}
+/// An infinite distance is right only past f64's range, and each overflow of the pin is excused
+/// only on its kind of box.
+#[test]
+fn pb_point_verdict_takes_infinity_only_past_the_range() {
+    use crate::harness::{Verdict, want};
+    use crate::pin_defects as pd;
+    const MAX: f64 = f64::MAX;
+    const INF: f64 = f64::INFINITY;
+    let square = BoxR {
+        b: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        i: [[0.0, 1.0]; 3],
+    };
+    let skew = BoxR {
+        b: [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        ..square
+    };
+    let verdict = |r: &BoxR, p: V, scx: f64, pin: f64| {
+        let b = xbox(r).unwrap();
+        let (inside, class) = (b.contains_point(xpt(p), 0.0), b.classify_point(xpt(p), 0.0));
+        let pin = want(Some((inside, class, pin)));
+        match pd::pb_point_verdict(r, p, Some(&(inside, class, scx)), &pin) {
+            Ok(Verdict::Labelled(why)) => Some(why),
+            _ => None,
+        }
+    };
+    let (edge, past) = ([MAX, 0.0, 0.0], [MAX; 3]);
+    // the distance is f64::MAX
+    assert_eq!(
+        verdict(&square, edge, MAX, INF),
+        Some(pd::PB_SQUARE_OVERFLOW)
+    );
+    assert_eq!(verdict(&square, edge, INF, MAX), None);
+    assert_eq!(verdict(&skew, edge, MAX, INF), None);
+    // the distance is sqrt(3) f64::MAX
+    assert_eq!(verdict(&skew, past, INF, MAX), Some(pd::PB_SKEW_PAST_RANGE));
+    assert_eq!(verdict(&skew, past, MAX, INF), None);
+    assert_eq!(verdict(&square, past, INF, MAX), None);
+    // the distance is sqrt(3) 1e300
+    let far = [1e300; 3];
+    let d = 3f64.sqrt() * 1e300;
+    assert_eq!(verdict(&skew, far, d, MAX), Some(pd::PB_SKEW_OVERFLOW));
+    assert_eq!(verdict(&skew, far, d, INF), None);
+    assert_eq!(verdict(&square, far, d, INF), Some(pd::PB_SQUARE_OVERFLOW));
+    assert_eq!(verdict(&square, far, d, MAX), None);
+    assert_eq!(verdict(&square, far, d * 1.001, INF), None);
+}
 diff!(
     pb_evaluate,
     recorded,

@@ -28,6 +28,10 @@
 // The truths (option F, zzME: the D59 sections on the whole closed supports, each wall's cut
 // kept where its q is the larger) are in the points' notes, from the normal-plane sweep in
 // tests/data/chamfer_wrap/wrap_truth.py, which gives zzME's sphere table to the digits shown.
+// - `cut` (rod only, row PF6269): `groove` (the default) or `plane`, the rod cut by wall a's
+//   plane alone (its left half-space), so the rim is one whole ellipse, all of it chamfered (or
+//   rounded): no tips, the single leaning rim each groove rim's ring is made from. Its truth is
+//   wrap_truth.py's untrimmed band (NOCLIP=1), half 0 Pappus's.
 // Tilted, the truth is open: the equal-q trim rests on the untilted groove's mirror symmetry,
 // and the two walls' D59 chords meet that plane in different curves (t2 zzQK); the sweep's
 // tilted volumes are exploratory.
@@ -42,6 +46,7 @@ let rims  = choice("rims", "both", ["both", "one"]);
 let blend = choice("blend", "chamfer", ["none", "chamfer", "round"]);
 let host  = choice("host", "sphere", ["sphere", "cylinder", "torus"]);
 let tilt  = param("tilt", 0.0, #{ min: 0.0, max: 20.0, unit: "deg" });
+let cut   = choice("cut", "groove", ["groove", "plane"]);
 
 let ball = if host == "cylinder" {
     // seam along the rod's side at +y
@@ -62,14 +67,29 @@ let turn = |v| [ct * v[0] - st * v[1], st * v[0] + ct * v[1], v[2]];
 let wa = box(frame(turn.call([-40.0 * c, -15.0, zA + 40.0 * sn]), turn.call([sn, 0.0, c]), turn.call([c, 0.0, -sn])), 40.0, 30.0, 40.0);
 // wall b: its mirror in x = 0
 let wb = box(frame(turn.call([0.0, -15.0, zA]), turn.call([-sn, 0.0, c]), turn.call([c, 0.0, sn])), 40.0, 30.0, 40.0);
-let groove = intersect(wa, wb);
+let plane = cut == "plane" && host == "cylinder";
+// the rod cut by wall a's plane alone: its left half-space, a box whose +x face lies on wall a
+// about the apex (0, 0, zA): 100 deep, 50 either way up the wall and 30 either way along the
+// turned y, past the rod's reach there at every tilt (40 sin(20) + 10 cos(20) = 23.08)
+let groove = if plane {
+    let xa = turn.call([c, 0.0, -sn]);
+    let za = turn.call([sn, 0.0, c]);
+    let ya = turn.call([0.0, 1.0, 0.0]);
+    box(frame([
+        -100.0 * xa[0] - 30.0 * ya[0] - 50.0 * za[0],
+        -100.0 * xa[1] - 30.0 * ya[1] - 50.0 * za[1],
+        zA - 100.0 * xa[2] - 50.0 * za[2]
+    ], za, xa), 100.0, 60.0, 100.0)
+} else {
+    intersect(wa, wb)
+};
 let body = subtract(ball, groove);
-// the rod keeps its two end discs
-expect(body, #{ check: "clean", faces: if host == "cylinder" { 5 } else { 3 } });
+// the rod keeps its two end discs (one of them, cut by the plane)
+expect(body, #{ check: "clean", faces: if plane { 3 } else if host == "cylinder" { 5 } else { 3 } });
 show(body);
 
 if blend != "none" {
-    let j = if rims == "both" { between(ball, groove) } else { between(ball, wa) };
+    let j = if rims == "both" || plane { between(ball, groove) } else { between(ball, wa) };
     let out = if blend == "chamfer" { chamfer(body, j, s) } else { round(body, j, s) };
     expect(out, #{ check: "clean" });
     show(out);
@@ -80,6 +100,8 @@ sweep("one", #{ half: [10.0, 45.0], s: [0.3], rims: ["one"] });
 // across the rod's and the torus's wrap threshold s* (1.412942 at 5 degrees, zA 6.15; tilted, the
 // rail-to-plane thresholds 1.412959 and 1.412973 are exploratory: t2 zzQK)
 sweep("wrap", #{ host: ["cylinder", "torus"], zA: [6.15], half: [5.0], s: [1.2, 1.41, 1.412, 1.413, 1.42, 1.5], tilt: [0.0, 15.0] });
+// the rod's single leaning rim (PF6269) across the lean
+sweep("plane", #{ host: ["cylinder"], cut: ["plane"], half: [5.0, 10.0, 30.0, 45.0], s: [0.3] });
 
 // The points proposed for pinning: each is pinned only once a person approves its body in
 // the viewer (`scx-lab record`).
@@ -91,3 +113,4 @@ gate(#{ rims: "one" });
 gate(#{ host: "cylinder" });
 gate(#{ host: "torus", tilt: 15.0 });
 gate(#{ host: "cylinder", tilt: 15.0 });
+gate(#{ host: "cylinder", cut: "plane" });

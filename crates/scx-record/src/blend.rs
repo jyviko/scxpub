@@ -32,6 +32,7 @@ use scx_curve::{Curve, Curve2};
 use scx_num::Length;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
@@ -48,7 +49,7 @@ use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::geom::{Record, surface_at};
 use crate::tag::Tag;
 use crate::tags;
-use crate::wire::{Sink, Source};
+use crate::wire::{Sink, Source, WrittenBy};
 
 tags! {
     /// A [`Side`] on the wire, and whether the support is led ([`Support::leads`]): a led
@@ -57,12 +58,12 @@ tags! {
         Front = 0, "front";
         Back = 1, "back";
         /// Format versions 21 to 23: one face rolled off, the first only where the support
-        /// had several (row `PF6336`), so refused on read ([`ReadCause::FirstLeadOnly`]).
+        /// had several (row `PF6336`), so read only where there was one ([`take_one_lead`]).
         FrontLed = 2, "front_led";
         /// [`SideTag::FrontLed`] on the back.
         BackLed = 3, "back_led";
         /// Format version 24: a list of every face rolled off, with no side of its seam
-        /// ([`RolledOff::fin`], row `PF5695`), so refused on read ([`ReadCause::UnsidedLead`]).
+        /// ([`RolledOff::fin`], row `PF5695`): read from the blend ([`sided`]).
         FrontLeads = 4, "front_leads";
         /// [`SideTag::FrontLeads`] on the back.
         BackLeads = 5, "back_leads";
@@ -150,12 +151,12 @@ fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
 /// off after it ([`put_chain`]), in order (row `PF6336`: before, only the first was written, and a link led past both its
 /// ends read back led past one). A lead whose surface or seam has no record refuses with
 /// [`WriteCause::NoRecord`], so a cache replays the operation rather than store
-/// a support without it (row `PF5550`). Format versions 21 to 23's one lead
-/// ([`SideTag::FrontLed`], [`SideTag::BackLed`]) is refused whatever the record's version
-/// ([`ReadCause::FirstLeadOnly`]): it may be the first of several, and a list of one is the
-/// one spelling of a support with one lead; version 24's list ([`SideTag::FrontLeads`],
-/// [`SideTag::BackLeads`]) is refused likewise ([`ReadCause::UnsidedLead`]). An empty list is no writer's spelling and is
-/// refused ([`ReadCause::NonCanonical`]).
+/// a support without it (row `PF5550`). Format versions 21 to 23 wrote one lead with no count
+/// ([`SideTag::FrontLed`], [`SideTag::BackLed`]), read by [`take_one_lead`], and version 24 a
+/// list ([`SideTag::FrontLeads`], [`SideTag::BackLeads`]), neither with the side of the seam a
+/// lead's face lies on: [`take_support`] says so and [`sided`] reads it from the blend; a
+/// support read alone with such a lead is refused ([`ReadCause::UnsidedLead`]). An empty list
+/// is no writer's spelling and is refused ([`ReadCause::NonCanonical`]).
 impl Record for Support {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         self.surface().put(w)?;
@@ -175,37 +176,92 @@ impl Record for Support {
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
-        let surface = Surface::take(r)?;
-        let at = r.at();
-        let (side, led) = match r.tag()? {
-            SideTag::Front => (Side::Front, false),
-            SideTag::Back => (Side::Back, false),
-            SideTag::FrontLed | SideTag::BackLed => {
-                return Err(ReadError::new(at, ReadCause::FirstLeadOnly));
-            }
-            SideTag::FrontLeads | SideTag::BackLeads => {
-                return Err(ReadError::new(at, ReadCause::UnsidedLead));
-            }
-            SideTag::FrontLeadsSided => (Side::Front, true),
-            SideTag::BackLeadsSided => (Side::Back, true),
-        };
-        let rail = Curve2::take(r)?;
-        let support = Self::new(Arc::new(surface), side, rail);
-        if !led {
-            return Ok(support);
+        match take_support(r)? {
+            (support, None) => Ok(support),
+            (_, Some(at)) => Err(ReadError::new(at, ReadCause::UnsidedLead)),
         }
-        let at = r.at();
-        let leads = r.list(take_chain)?;
-        if leads.is_empty() {
-            return Err(ReadError::new(
-                at,
-                ReadCause::NonCanonical {
-                    record: SideTag::RECORD,
-                },
-            ));
-        }
-        Ok(support.led_by_all(leads))
     }
+}
+
+/// A [`Support`], and where its leads are spelled with no side of their seams
+/// ([`RolledOff::fin`]; format versions 21 to 24), the place of the tag that says so: each then
+/// stands with a side not read from the record, which [`sided`] gives it.
+fn take_support<R: Source>(r: &mut R) -> Result<(Support, Option<usize>), ReadError> {
+    let surface = Surface::take(r)?;
+    let at = r.at();
+    let (side, led) = match r.tag()? {
+        SideTag::Front => (Side::Front, None),
+        SideTag::Back => (Side::Back, None),
+        SideTag::FrontLed => return take_one_lead(r, surface, Side::Front, at),
+        SideTag::BackLed => return take_one_lead(r, surface, Side::Back, at),
+        SideTag::FrontLeads => (Side::Front, Some(false)),
+        SideTag::BackLeads => (Side::Back, Some(false)),
+        SideTag::FrontLeadsSided => (Side::Front, Some(true)),
+        SideTag::BackLeadsSided => (Side::Back, Some(true)),
+    };
+    let rail = Curve2::take(r)?;
+    let support = Support::new(Arc::new(surface), side, rail);
+    let Some(has_sides) = led else {
+        return Ok((support, None));
+    };
+    let at_list = r.at();
+    let leads = if has_sides {
+        r.list(take_chain)?
+    } else {
+        r.list(take_unsided)?
+    };
+    if leads.is_empty() {
+        return Err(ReadError::new(
+            at_list,
+            ReadCause::NonCanonical {
+                record: SideTag::RECORD,
+            },
+        ));
+    }
+    Ok((support.led_by_all(leads), (!has_sides).then_some(at)))
+}
+
+/// The rest of a led support of format versions 21 to 23, its side's tag read at `at`: the
+/// rail, then one lead with no count (row `PF6768`). Under versions 21 and 22 a support held
+/// at most one (`Support::lead` was an option, its list came at version 23, row `PF6113`), so
+/// the lead is all there was. A version 23 support may have held more and wrote its first
+/// alone: read only where the caller states a writer that gave the lead past the spine's start
+/// first ([`WrittenBy::ScxMain`]) and this lead is not that one, so no other followed it. A
+/// record read without a header states no version ([`Source::version`]) and is taken as one of
+/// 23. Else refused at the tag ([`ReadCause::FirstLeadOnly`]), as in any other version, none of
+/// which wrote these tags. The lead has no side of its seam ([`take_support`]).
+fn take_one_lead<R: Source>(
+    r: &mut R,
+    surface: Surface,
+    side: Side,
+    at: usize,
+) -> Result<(Support, Option<usize>), ReadError> {
+    let first_only = || ReadError::new(at, ReadCause::FirstLeadOnly);
+    let start_first = match (r.version(), r.writer()) {
+        (Some(21 | 22), _) => false,
+        (Some(23) | None, WrittenBy::ScxMain) => true,
+        _ => return Err(first_only()),
+    };
+    let rail = Curve2::take(r)?;
+    let lead = take_unsided(r)?;
+    if start_first && matches!(lead.on, [None, Some(_)]) {
+        return Err(first_only());
+    }
+    let support = Support::new(Arc::new(surface), side, rail).led_by(lead);
+    Ok((support, Some(at)))
+}
+
+/// `blend` with the sides its leads were recorded without (`at`: where, [`take_support`]), read
+/// from the blend over the spine parameters `range` ([`Blend::with_lead_sides`]). Those versions
+/// defined the section's way on across a seam as away from the spine's point, so that is the side
+/// they meant. Refused at `at` ([`ReadCause::UnsidedLead`]) where the spine's point tells none.
+fn sided(blend: Blend, at: Option<usize>, range: Option<[f64; 2]>) -> Result<Blend, ReadError> {
+    let Some(at) = at else {
+        return Ok(blend);
+    };
+    range
+        .and_then(|range| blend.with_lead_sides(range))
+        .ok_or_else(|| ReadError::new(at, ReadCause::UnsidedLead))
 }
 
 /// A support's face rolled off ([`RolledOff`], row `PF5145`): its surface, the seam's curve,
@@ -301,9 +357,36 @@ fn take_chain<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
     inner.ok_or_else(|| ReadError::new(at, ReadCause::Truncated))
 }
 
-/// The face rolled off [`put_lead`] wrote; an inverted seam interval or stretch is refused
-/// ([`ReadCause::BadInterval`]).
-fn take_lead<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
+/// A face rolled off as format versions 21 to 24 wrote it: as [`put_lead`] with no side of the
+/// seam, then the seed, then whether it is rolled off past a joint only and, if so, the joint's
+/// spine parameter and whether past means after it. The side it stands with here is not the
+/// record's ([`sided`] sets it).
+fn take_unsided<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
+    let (surface, seam, span) = take_seam(r)?;
+    let seed = Point2::new(r.f64()?, r.f64()?);
+    let mut on = [None; 2];
+    if r.bool()? {
+        let joint = r.f64()?;
+        on = if r.bool()? {
+            [Some(joint), None]
+        } else {
+            [None, Some(joint)]
+        };
+    }
+    Ok(RolledOff {
+        surface: Arc::new(surface),
+        seam,
+        span,
+        fin: Sense::Forward,
+        seed,
+        on,
+        vertex: None,
+        before: None,
+    })
+}
+
+/// The surface rolled off, the seam's curve and its interval, as every version wrote them.
+fn take_seam<R: Source>(r: &mut R) -> Result<(Surface, Curve, [f64; 2]), ReadError> {
     let surface = Surface::take(r)?;
     let seam = Curve::take(r)?;
     let at = r.at();
@@ -311,6 +394,13 @@ fn take_lead<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
     if span[0] > span[1] {
         return Err(ReadError::new(at, ReadCause::BadInterval));
     }
+    Ok((surface, seam, span))
+}
+
+/// The face rolled off [`put_lead`] wrote; an inverted seam interval or stretch is refused
+/// ([`ReadCause::BadInterval`]).
+fn take_lead<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
+    let (surface, seam, span) = take_seam(r)?;
     let fin = crate::geom::take_sense(r)?;
     let seed = Point2::new(r.f64()?, r.f64()?);
     let at = r.at();
@@ -527,16 +617,27 @@ impl Record for Blend {
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
-        let a = Support::take(r)?;
-        let b = Support::take(r)?;
-        let spine = Curve::take(r)?;
-        let at = r.at();
-        let (size, narrows) = take_size(r)?;
-        let section = Section::take(r)?;
-        Self::new([a, b], spine, size, section)
-            .map(|b| b.narrowing_to(narrows))
-            .map_err(|e| ReadError::new(at, ReadCause::Blend(Box::new(e))))
+        let (blend, unsided) = take_blend(r)?;
+        let rails = blend.supports().each_ref().map(|s| match s.rail() {
+            Curve2::Nurbs(n) => Some([n.domain().min(), n.domain().max()]),
+            _ => None,
+        });
+        sided(blend, unsided, rails[0].or(rails[1]))
     }
+}
+
+/// A [`Blend`], and where a support of it was recorded with no side of its leads' seams
+/// ([`take_support`]).
+fn take_blend<R: Source>(r: &mut R) -> Result<(Blend, Option<usize>), ReadError> {
+    let (a, first) = take_support(r)?;
+    let (b, second) = take_support(r)?;
+    let spine = Curve::take(r)?;
+    let at = r.at();
+    let (size, narrows) = take_size(r)?;
+    let section = Section::take(r)?;
+    Blend::new([a, b], spine, size, section)
+        .map(|blend| (blend.narrowing_to(narrows), first.or(second)))
+        .map_err(|e| ReadError::new(at, ReadCause::Blend(Box::new(e))))
 }
 
 /// [`Blend`]'s fields, its spine's own curve for the spine.
@@ -860,7 +961,8 @@ fn take_parts<R: Source>(
     pieces: Option<Pieces>,
 ) -> Result<Surface, ReadError> {
     let at_blend = r.at();
-    let blend = respined(Blend::take(r)?, pieces, at_blend)?;
+    let (blend, unsided) = take_blend(r)?;
+    let blend = respined(blend, pieces, at_blend)?;
     r.line();
     let tolerance = r.f64()?;
     let fit = match r.tag()? {
@@ -902,6 +1004,11 @@ fn take_parts<R: Source>(
             r.bool()?
         }
     };
+    let run = parts
+        .revolved
+        .unwrap_or_else(|| parts.net.knot_vector(ParamAxis::U).domain());
+    let run = [run.min(), run.max()];
+    parts.blend = sided(parts.blend, unsided, Some(run))?;
     let across = if across {
         let (lo, hi) = (r.f64()?, r.f64()?);
         Some(Extent1d::new(lo, hi).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))?)
@@ -920,9 +1027,10 @@ fn take_parts<R: Source>(
 /// certified run; a net sampled, closed at a tangent end, joined or widened reads back as
 /// another one or is refused, which is why version 3 stores it.
 pub(crate) fn take_rebuilt<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
-    let blend = Blend::take(r)?;
+    let (blend, unsided) = take_blend(r)?;
     r.line();
     let (t0, t1, tolerance) = (r.f64()?, r.f64()?, r.f64()?);
+    let blend = sided(blend, unsided, Some([t0, t1]))?;
     let at_fit = r.at();
     let (code, bound) = (r.u8()?, r.f64()?);
     r.line();

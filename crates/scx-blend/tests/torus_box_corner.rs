@@ -5,10 +5,12 @@
 #![allow(clippy::unwrap_used)]
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::math::Affine;
+use scx_num::vector3d::{Point3, Vec3};
 
 use crate::sc::{block, cut, edges_at, frame, mm, vol, with_cx};
 
@@ -89,14 +91,8 @@ fn a_torus_box_corner_rounded_one_has_no_crease() {
     corner(1.0, 7_566.045_733);
 }
 
-/// All sixteen cut curves rounded 0.5, Sample (case lab `torus_box_corner` point `curves`):
-/// before row `PF5935` the mitre at `(-16, 16, -3.37)` was refused as untraced, its rib's end
-/// on the shared row `2.3e-15` short of it where the mirror-image corners' reach it. Now
-/// Full-check clean, a solid of 15 faces, the volume the pin's (7578.000837) within 1e-6 and
-/// the rolling ball's (7578.02, integrated) within 1e-5.
-#[test]
-fn a_torus_box_with_all_cut_curves_rounded_builds() {
-    let b = body();
+/// The sixteen cut curves of [`body`] `b`.
+fn cut_curves(b: &Brep) -> Vec<EdgeId> {
     let (a, z) = (13.508_954_444_559_343, 4.910_748_522_530_022);
     let mut pts = Vec::new();
     for s in [-1.0, 1.0] {
@@ -107,11 +103,17 @@ fn a_torus_box_with_all_cut_curves_rounded_builds() {
             }
         }
     }
-    let edges = edges_at(&b, &pts);
+    let edges = edges_at(b, &pts);
     assert_eq!(edges.len(), 16);
+    edges
+}
+
+/// `edges` of `b` rounded 0.5 under Sample: Full-check clean, a solid of 15 faces, the
+/// pin's volume within 1e-6.
+fn all_curves(b: &Brep, edges: Vec<EdgeId>) {
     let done = with_proofs(Proofs::Sample, |cx| {
         scx_blend::blend_with(
-            &b,
+            b,
             &[scx_blend::BlendAsk {
                 edges,
                 size: scx_blend::Size::Radius(mm(0.5)),
@@ -129,4 +131,31 @@ fn a_torus_box_with_all_cut_curves_rounded_builds() {
     assert_eq!(body.faces().count(), 15);
     let (v, pin) = (vol(&body), 7_578.000_837);
     assert!((v - pin).abs() < 1e-6 * pin, "{v} against the pin's {pin}");
+}
+
+/// All sixteen cut curves rounded 0.5, Sample (case lab `torus_box_corner` point `curves`):
+/// before row `PF5935` the mitre at `(-16, 16, -3.37)` was refused as untraced, its rib's end
+/// on the shared row `2.3e-15` short of it where the mirror-image corners' reach it. Now
+/// Full-check clean, a solid of 15 faces, the volume the pin's (7578.000837) within 1e-6 and
+/// the rolling ball's (7578.02, integrated) within 1e-5.
+#[test]
+fn a_torus_box_with_all_cut_curves_rounded_builds() {
+    let b = body();
+    let edges = cut_curves(&b);
+    all_curves(&b, edges);
+}
+
+/// The same in a mirror, its curves asked for in the other order: every rib's rounds change
+/// sides and each turn's branch may be read from its other end. The rib leaves its side point
+/// 90.6 degrees off the chord to the rails' crossing (89.4 the other way), so its way there is
+/// the branch's, from the order of its two ends along it, and never the chord's.
+#[test]
+fn a_mirrored_torus_box_with_all_cut_curves_rounded_builds() {
+    let b = body();
+    let edges = cut_curves(&b).into_iter().rev().collect();
+    let mirror = Affine::reflection(Point3::new(1.0, 2.0, 3.0), Vec3::new(0.3, 1.0, 0.2));
+    let doc = Document::default();
+    let mut d = b.edit();
+    d.transform(&mirror.unwrap(), &doc).unwrap();
+    all_curves(&d.finish(&doc).unwrap().0, edges);
 }

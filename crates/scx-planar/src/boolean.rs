@@ -3407,8 +3407,11 @@ fn pinch_ends(
     pinched: &[Point2],
     zone: f64,
 ) -> (Vec<Segment>, Vec<Vec<Segment>>) {
-    let lens: Vec<usize> = core::iter::once(outer.len())
-        .chain(holes.iter().map(Vec::len))
+    let count = holes.len();
+    let mut in_loop: Vec<usize> = core::iter::once(&outer)
+        .chain(&holes)
+        .enumerate()
+        .flat_map(|(k, l)| core::iter::repeat_n(k, l.len()))
         .collect();
     let mut flat: Vec<Segment> = outer
         .into_iter()
@@ -3429,13 +3432,16 @@ fn pinch_ends(
             *s = c;
         }
     }
-    crate::curve_regions::pinch_vertices(&mut flat, zone);
-    let mut it = flat.into_iter();
-    let mut loops = lens
-        .into_iter()
-        .map(|n| it.by_ref().take(n).collect::<Vec<_>>());
-    let outer = loops.next().unwrap_or_default();
-    (outer, loops.collect())
+    crate::curve_regions::pinch_vertices(&mut flat, &mut in_loop, zone);
+    let mut outer = Vec::new();
+    let mut holes = vec![Vec::new(); count];
+    for (s, k) in flat.into_iter().zip(in_loop) {
+        match k.checked_sub(1).and_then(|k| holes.get_mut(k)) {
+            Some(hole) => hole.push(s),
+            None => outer.push(s),
+        }
+    }
+    (outer, holes)
 }
 
 // ---------------------------------------------------------------------------------------

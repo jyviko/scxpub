@@ -55,7 +55,9 @@
 //!   `keep_edges` on both, when not given); a round's options may also give it a radius law,
 //!   `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool }`, `radius` then its
 //!   radius at the start, `along` one law round edges that meet at sharp corners
-//!   ([`crate::law`], PF6354);
+//!   ([`crate::law`], PF6354); and `setback: d` (without a law) sets every corner where
+//!   three or more of the edges meet `d` back along each of them, the corner then filled
+//!   (each kernel's own default when not given);
 //! - `expect(shape, #{check: "clean", faces, edges, vertices, rails, reduced})`, `show(shape)`,
 //!   `rails` a variable round's gate `#{ path: [#{ line: [a, b] } | #{ arc: [centre, axis,
 //!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `reduced` why the shape is held to
@@ -484,14 +486,15 @@ fn stations_of(name: &str, d: &Dynamic) -> Fallible<Vec<[f64; 2]>> {
 }
 
 /// What a blend's options map asks for: the overflow law, if any, and a round's radius law
-/// (`law`, `smooth`, `start`, `along`; [`crate::law`]) from `size`, its radius at the start.
+/// (`law`, `smooth`, `start`, `along`; [`crate::law`]) from `size`, its radius at the start, and
+/// the setback of its corners.
 fn options_of(
     name: &str,
     kind: BlendKind,
     m: &Map,
     size: f64,
-) -> Fallible<(Option<Overflow>, Option<Law>)> {
-    let mut overflow = None;
+) -> Fallible<(Option<Overflow>, Option<Law>, Option<f64>)> {
+    let (mut overflow, mut setback) = (None, None);
     let (mut stations, mut smooth, mut start, mut along) = (None, None, None, None);
     for (k, v) in m {
         match k.as_str() {
@@ -502,6 +505,13 @@ fn options_of(
                 })?);
             }
             "law" => stations = Some(stations_of(name, v)?),
+            "setback" => {
+                let d = finite(num(v, "setback")?, "setback")?;
+                if d <= 0.0 {
+                    return fail(format!("{name} setback: {d} is not above 0"));
+                }
+                setback = Some(d);
+            }
             "smooth" => {
                 smooth = Some(
                     v.as_bool()
@@ -540,11 +550,14 @@ fn options_of(
         (None, _, _) => return fail(format!("{name}: smooth and start go with a law")),
         (Some(_), _, None) => return fail(format!("{name} law: no start point")),
     };
-    Ok((overflow, law))
+    if law.is_some() && setback.is_some() {
+        return fail(format!("{name}: a setback does not go with a radius law"));
+    }
+    Ok((overflow, law, setback))
 }
 
 /// Declares a blend node: `round` or `chamfer` of `body` over the joints given, with the
-/// options map's overflow law and a round's radius law if given.
+/// options map's overflow law, a round's radius law and its corners' setback if given.
 fn blend(
     state: &Rc<Mutex<State>>,
     name: &str,
@@ -556,9 +569,9 @@ fn blend(
 ) -> Fallible<Shape> {
     let joints = joints_of(name, joints)?;
     let size = finite(num(size, "blend size")?, "blend size")?;
-    let (overflow, law) = match opts {
+    let (overflow, law, setback) = match opts {
         Some(m) => options_of(name, kind, m, size)?,
-        None => (None, None),
+        None => (None, None, None),
     };
     let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
     let body = st.known(body)?;
@@ -574,6 +587,7 @@ fn blend(
         size,
         overflow,
         law,
+        setback,
     }))
 }
 

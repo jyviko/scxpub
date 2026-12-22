@@ -13,10 +13,10 @@
 //   R = a sqrt 2   a touch: the cube edges have shrunk to their middles, 12 vertices where two of
 //                  the faces' circles touch and four arcs meet: still 24 arcs and 14 faces, a proper
 //                  solid (it is convex) that both kernels build. No cube edge is left to pick, so
-//                  the rounds of two faces are to meet in a sharp line, as they do below
-//                  (Blends that run into each other, below). Today's round here is wrong: both
-//                  kernels roll the ball from one cube face to the next over each touch, 12
-//                  cylinders and 24 ball corners too many, 74 faces (row PF6404).
+//                  the rounds of two faces meet in a sharp line, as they do below (Blends that
+//                  run into each other, below): 20 faces. The pin rolls the ball from one cube
+//                  face to the next over each touch instead, 12 cylinders and 24 ball corners
+//                  too many, 74 faces (docs/12 pin-round-at-the-arcs-touch-refused).
 //   R < a sqrt 2   the triangles have merged: one sphere face with 6 whole circles, 7 faces, none of
 //                  the cube's own edges left (so `edges` all is the same as arcs). Down to R = a, where
 //                  the ball would only touch the faces.
@@ -60,8 +60,10 @@
 //   distances from the ball's centre, so their two blends end at different points of the edge.
 // The pin is the reference (scx and the pin agree to 1e-9 at R 15: round 0.5/1/2
 // 7899.542408 / 7895.887372 / 7880.336833, chamfer 0.5/1 7885.028941 / 7838.932004, 38 faces).
-// Chamfer 2 at R 15 is refused by both kernels, but its body exists: past sqrt(R^2 - a^2) - a =
-// 1.18 the chamfers from the two ends of a cube edge use it up (row PF6404).
+// Past the size that uses the cube edges up the pin refuses (docs/12
+// pin-ball-rim-arcs-blend-stops-at-the-used-up-edge) and scx builds each circle's blend whole, the
+// six meeting in sharp creases: R 14.2 round 1.5 is 7720.732413, R 15 chamfer 2 (past 1.18) is
+// 7652.154259 (row PF6404, by integration).
 
 describe("box_sphere_cap", "Cube intersected with a sphere, centred or offset; the arcs where the sphere cuts the cube's faces rounded or chamfered");
 

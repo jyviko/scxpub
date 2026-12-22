@@ -109,7 +109,6 @@ fn probe3_nurbs_arc_seam_self_loop_inside_absorbed_ball_booleans_validly() {
 }
 
 #[test]
-#[ignore = "PF5027 #30066 UndecidedSpan"]
 fn probe3_a_spline_arc_wall_joins_a_bevelled_tongue_across_its_seam_as_one_solid() {
     let wall = {
         let segs = vec![

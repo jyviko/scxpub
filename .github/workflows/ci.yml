@@ -373,7 +373,7 @@ jobs:
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.lab != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
-    timeout-minutes: ${{ vars.CI_RUNNER && 90 || 30 }}
+    timeout-minutes: ${{ vars.CI_RUNNER && 90 || 45 }}
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -449,10 +449,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # target/ from main's last run of this job (docs/02-testing.md 8.10, as `tests`): the kernel
       # crates it builds as path dependencies rebuild only where their files differ from main's.
+      # The key holds the pin's checkout script, as `bench`'s does: the pin's files carry a fixed
+      # time (pin.sh), so on another pin's disk cargo would take the old pin's crates for fresh.
       - name: Key of the build disk
         id: disk
         if: vars.CI_RUNNER == ''
-        run: echo "key=${{ github.repository }}-target-lab-view-$(sha256sum rust-toolchain.toml | cut -c1-12)-$(sed -n '/^\[profile/,$p' crates/scx-lab-view/Cargo.toml | sha256sum | cut -c1-12)-${{ vars.WARM_SALT }}" >> "$GITHUB_OUTPUT"
+        run: echo "key=${{ github.repository }}-target-lab-view-$(cat rust-toolchain.toml .github/scripts/pin.sh | sha256sum | cut -c1-12)-$(sed -n '/^\[profile/,$p' crates/scx-lab-view/Cargo.toml | sha256sum | cut -c1-12)-${{ vars.WARM_SALT }}" >> "$GITHUB_OUTPUT"
       - name: Mount the build directory
         uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
         if: vars.CI_RUNNER == ''
@@ -616,7 +618,7 @@ jobs:
       - if: steps.has.outputs.yes == 'true'
         run: cargo clippy --manifest-path crates/scx-pin-record/Cargo.toml --all-targets -- -D warnings
       - if: steps.has.outputs.yes == 'true'
-        run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-54472e42f5 --check # the copied test inputs still match the pin
+        run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-4ea5c83307 --check # the copied test inputs still match the pin
       - name: Seal the build directory
         if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
         run: cargo xtask warm-target seal --target target

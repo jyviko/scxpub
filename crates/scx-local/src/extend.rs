@@ -157,6 +157,7 @@ use crate::loops::{plane_region_loops, uv_loops};
 use crate::motion::TANGENT_ANGLE;
 use crate::remove::remove_faces;
 use crate::replace::{NewCurve, Work, absent};
+use crate::turns::{before, grown_range, holds_step, past, trimmed, whole_turn};
 
 mod curved;
 mod each_other;
@@ -1802,21 +1803,11 @@ impl Grow<'_, '_> {
         let ahead = vel.dot(out) >= 0.0;
         // Back is against `out`: below `t` where `k` runs out, above it otherwise.
         if let Some(per) = k.domain().period() {
-            if ahead {
-                while tf >= t {
-                    tf -= per;
-                }
-                while tf < t - per {
-                    tf += per;
-                }
+            tf = if ahead {
+                before(tf, t, per)
             } else {
-                while tf <= t {
-                    tf += per;
-                }
-                while tf > t + per {
-                    tf -= per;
-                }
-            }
+                past(tf, t, per)
+            };
         }
         let Some(ce) = Extent1d::new(t.min(tf), t.max(tf)) else {
             return Ok(None);
@@ -2000,24 +1991,12 @@ impl Grow<'_, '_> {
             // The old curve grown at its ends. A mate may trim the curve back: ends inside the
             // old interval stay there.
             if self.mating.is_some() {
-                let eps = param_tol(old, interval, tol);
-                let (t0, t1) = (self.foot_of(old, p0)?, self.foot_of(old, p1)?);
-                let into = |mut t: f64| {
-                    while t < interval.min() - eps {
-                        t += per;
-                    }
-                    while t >= interval.min() + per - eps {
-                        t -= per;
-                    }
-                    t
-                };
-                let (a, b) = (into(t0), into(t1));
-                let inside = |t: f64| t <= interval.max() + eps;
-                if inside(a) && inside(b) && b > a {
-                    return Ok((
-                        old.clone(),
-                        Extent1d::new(a, b).ok_or(ExtendRefusal::Flips(e))?,
-                    ));
+                if !holds_step(old, interval, tol) {
+                    return Err(ExtendUnsupported::Curve(e).into());
+                }
+                let feet = [self.foot_of(old, p0)?, self.foot_of(old, p1)?];
+                if let Some(ivl) = trimmed(old, interval, feet, per, tol)? {
+                    return Ok((old.clone(), ivl));
                 }
             }
             let ivl = self.grown_round(e, old, interval, per, [p0, p1])?;
@@ -2047,17 +2026,11 @@ impl Grow<'_, '_> {
         let t1 = match curve.domain().period() {
             Some(per) if closed => t0 + per,
             Some(per) => {
-                let mut t1 = curve
+                let t1 = curve
                     .invert_within(p1, None, self.work.budget, self.work.stop)?
                     .foot()
                     .at;
-                while t1 <= t0 {
-                    t1 += per;
-                }
-                while t1 > t0 + per {
-                    t1 -= per;
-                }
-                t1
+                past(t1, t0, per)
             }
             None => {
                 curve
@@ -2084,7 +2057,10 @@ impl Grow<'_, '_> {
     }
 
     /// The range of edge `e`'s old periodic curve (period `per`) from beside `p0` to beside `p1`,
-    /// both outward of its old range `was` or at its ends; a full turn or more is refused.
+    /// both outward of its old range `was` or at its ends to within the tolerance along the curve
+    /// ([`grown_range`]); a full turn, one short of it by no more than that, or more is refused, and an
+    /// edge whose range lies so many turns from zero that its parameter cannot hold a step of the
+    /// tolerance there is not taken ([`ExtendUnsupported::Curve`]).
     fn grown_round(
         &mut self,
         e: EdgeId,
@@ -2093,35 +2069,20 @@ impl Grow<'_, '_> {
         per: f64,
         [p0, p1]: [Point3; 2],
     ) -> Result<Extent1d, LocalError> {
-        let eps = param_tol(old, was, self.work.tol);
-        let (mut t0, mut t1) = (self.foot_of(old, p0)?, self.foot_of(old, p1)?);
-        while t0 > was.min() + eps {
-            t0 -= per;
+        let tol = self.work.tol;
+        if !holds_step(old, was, tol) {
+            return Err(ExtendUnsupported::Curve(e).into());
         }
-        while t0 + per <= was.min() + eps {
-            t0 += per;
-        }
-        while t1 < was.max() - eps {
-            t1 += per;
-        }
-        while t1 - per >= was.max() - eps {
-            t1 -= per;
-        }
-        if t1 - t0 >= per - eps {
+        let feet = [self.foot_of(old, p0)?, self.foot_of(old, p1)?];
+        let [t0, t1] = grown_range(old, was, feet, per, tol)?;
+        let Some(ivl) = Extent1d::new(t0, t1).filter(|_| t1 > t0) else {
+            return Err(ExtendRefusal::Flips(e).into());
+        };
+        if whole_turn(old, t0, t1, per, tol)? {
             return Err(ExtendRefusal::Wraps(e).into());
         }
-        match Extent1d::new(t0, t1) {
-            Some(ivl) if t1 > t0 => Ok(ivl),
-            _ => Err(ExtendRefusal::Flips(e).into()),
-        }
+        Ok(ivl)
     }
-}
-
-/// `tol` as a step of `curve`'s parameter at the start of `over`.
-fn param_tol(curve: &Curve, over: &Extent1d, tol: f64) -> f64 {
-    tol / curve.jet::<1>(over.min(), Approach::Above).d[0]
-        .length()
-        .max(tol)
 }
 
 /// The pin's `near` (ops `extend.rs`): an edge within ten tolerances of a box side runs along

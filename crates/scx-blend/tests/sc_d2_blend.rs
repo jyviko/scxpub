@@ -104,7 +104,9 @@ fn wr698() -> (Brep, EdgeId) {
 }
 
 /// The pin's volumes of `wr698` as joined and with its root blended 2 (its `blend` at
-/// 22d4cd3e4c: `Round` and `Curvature`).
+/// 22d4cd3e4c: `Round` and `Curvature`). `CURVATURE` is the truth too: the
+/// equal-area section of order 2 integrated outside the kernel gives 38083.0255878854, and
+/// with the ball shrinking in the edge's normal plane instead 38083.0206922 (row `PF5084`).
 const PLAIN: f64 = 37_987.928_307_357_281;
 const ROUNDED: f64 = 38_077.744_237_816_536;
 const CURVATURE: f64 = 38_083.025_587_885_095;
@@ -173,10 +175,63 @@ fn wr698_root_rounded_to_third_order() {
 /// `a_g2_rounds_jets_hold_its_definition_over_a_box`'s body held to the pin's volume:
 /// `wr698`'s root rounded 2 to curvature (equal area).
 #[test]
-#[ignore = "PF5084: G2 equal-area round of wr698's root encloses [38083.02056, 38083.02083], the pin's body is 38083.02559"]
 fn wr698_root_rounded_to_curvature_is_the_pins_body() {
     let g2 = smooth(SmoothOrder::G2);
     near("G2", vol(&g2), CURVATURE);
+}
+
+/// A 20 x 40 x 30 plate and a pipe of radius 10 whose axis passes 6 above its top at 20° to
+/// it, and the pipe's root on the top's far side.
+fn steep_pipe() -> (Brep, EdgeId) {
+    let (s, c) = (
+        fmath::sin(20f64.to_radians()),
+        fmath::cos(20f64.to_radians()),
+    );
+    let plate = block([-10.0, 0.0, -20.0], [20.0, 40.0, 30.0]);
+    let from = [-30.0 * c, 20.0, 16.0 + 30.0 * s];
+    let b = union(&plate, &cylinder(from, [c, 0.0, -s], 10.0, 60.0));
+    // (0, y, 10) at distance 10 from the axis, y > 20
+    let root = edge_at(&b, [0.0, 20.0 + (100.0 - 36.0 * c * c).sqrt(), 10.0]);
+    (b, root)
+}
+
+/// [`steep_pipe`]'s root rounded 2 with `section`, and the material that adds.
+fn steep_round(section: Section) -> (Brep, f64) {
+    let (b, root) = steep_pipe();
+    let ask = BlendAsk {
+        edges: vec![root],
+        size: Size::Radius(mm(2.0)),
+        section,
+    };
+    let body = with_cx(|cx| blend(&b, &[ask], cx).unwrap().done.body);
+    let added = vol(&body) - vol(&b);
+    (body, added)
+}
+
+const EQUAL_AREA_G2: Section = Section::Smooth {
+    order: SmoothOrder::G2,
+    fullness: Fullness::EqualArea,
+};
+
+/// Row `PF5084` on a steeper pipe ([`steep_pipe`]), rounded to the ball's arc and to
+/// curvature. The material each round adds is the integral of its section between the
+/// plate's two ends, worked out outside the kernel (Chebyshev in the station and along the
+/// section, 60-point Gauss slices; two grids agree to `2e-10`). The arc's body is sound; the
+/// curvature one's full check is [`a_steep_pipes_root_rounded_to_curvature_is_sound`].
+#[test]
+fn a_steep_pipes_root_rounded_to_curvature_adds_its_sections_material() {
+    let (arc, got) = steep_round(Section::Circle);
+    sound("arc", &arc);
+    assert!((got - 45.761_536_088_2).abs() <= 1e-5, "arc: {got}");
+    let (_, got) = steep_round(EQUAL_AREA_G2);
+    assert!((got - 47.778_337_913_4).abs() <= 1e-5, "G2: {got}");
+}
+
+/// The curvature round of [`steep_pipe`]'s root is sound.
+#[test]
+#[ignore = "PF5111's kind: the full check leaves the G2 round and the pipe, faces 0/14, undecided (SsiRefused Unresolved)"]
+fn a_steep_pipes_root_rounded_to_curvature_is_sound() {
+    sound("G2", &steep_round(EQUAL_AREA_G2).0);
 }
 
 /// `blend_fillet_section_definition_box.rs::a_chamfers_chord_is_enclosed_by_its_own_constructor_only`
@@ -196,7 +251,6 @@ fn wr698_root_chamfered_2_holds_its_distances_volume() {
 /// `mass_enclosure.rs::a_g2_rounds_enclosure_holds_the_volume_its_definition_bounds_whatever_its_net`:
 /// the G2 half of [`wr698_rounds_enclosures_hold_the_pins_volume`].
 #[test]
-#[ignore = "PF5084: G2 equal-area round of wr698's root encloses [38083.02056, 38083.02083], the pin's body is 38083.02559"]
 fn wr698_g2_rounds_enclosure_holds_the_pins_volume() {
     let body = smooth(SmoothOrder::G2);
     let e = enclose_volume(&body, WIDTH, &mut Budget::unlimited(), &Stop::new()).unwrap();

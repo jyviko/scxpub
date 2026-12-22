@@ -169,6 +169,28 @@ impl ConicPieces {
     }
 }
 
+/// A segment put between other ends ([`Segment::moved_to`]): itself moved, or the pieces it was split
+/// into, end to end the way it runs, each starting exactly where the one before it ends.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Moved {
+    /// One segment still.
+    One(Segment),
+    /// Two or more pieces of the one segment: a caller that keeps where a segment came from
+    /// gives each piece the segment's own source and direction.
+    Split(Vec<Segment>),
+}
+
+impl Moved {
+    /// The segments, in order.
+    #[must_use]
+    pub fn segments(&self) -> &[Segment] {
+        match self {
+            Self::One(s) => core::slice::from_ref(s),
+            Self::Split(pieces) => pieces,
+        }
+    }
+}
+
 impl SegmentKind {
     /// The stable name.
     #[must_use]
@@ -724,39 +746,182 @@ impl Segment {
         }
     }
 
-    /// The same segment ending at `end` instead: a circle has no end to move.
+    /// The same segment ending at `end` instead: [`Segment::with_ends`] with its start kept.
     pub(crate) fn with_end(self, end: Point2) -> Self {
-        match self {
-            Self::Line { start, .. } => Self::line(start, end),
-            Self::Arc {
+        self.with_ends([self.start(), end])
+    }
+
+    /// [`Segment::with_ends`], with an ellipse arc that would not end there and has no single
+    /// rational form split so that it does (PF6690).
+    ///
+    /// The pieces are of [`Segment::conic_pieces`], each at most a quarter turn. The one at an end
+    /// that the arc would miss is its rational form with its end control point moved, so the curve
+    /// keeps its tangent at the cut and no point of it moves further than the end does. The rest is
+    /// one ellipse arc still where that ends at its own ends, else rational pieces too. A piece moved
+    /// again is one segment, so it is not split further.
+    #[must_use]
+    pub fn moved_to(self, ends: [Point2; 2]) -> Moved {
+        if self.kind() != SegmentKind::Ellipse {
+            return Moved::One(self.with_ends(ends));
+        }
+        if [self.start(), self.end()] == ends {
+            return Moved::One(self);
+        }
+        if let Some(one) = self.ellipse_between(ends) {
+            return Moved::One(one);
+        }
+        // Where even the pieces are out of an `f64`'s range, the ends are the caller's to refuse.
+        self.split_between(ends)
+            .map_or_else(|| Moved::One(self.with_ends(ends)), Moved::Split)
+    }
+
+    /// The pieces [`Segment::moved_to`] splits an ellipse arc into; `None` for any other kind, for an
+    /// arc of one piece, and out of an `f64`'s range.
+    fn split_between(&self, ends: [Point2; 2]) -> Option<Vec<Self>> {
+        let Self::Ellipse {
+            centre,
+            major,
+            ratio,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        let (phi0, sweep) = self.ellipse_angles()?;
+        let ConicPieces {
+            mut controls,
+            weight,
+        } = self.conic_pieces()?;
+        let n = controls.len() / 2;
+        if n < 2 {
+            return None;
+        }
+        let on = controls.clone();
+        *controls.first_mut()? = ends[0];
+        *controls.last_mut()? = ends[1];
+        #[allow(clippy::cast_precision_loss, reason = "a sweep has at most 4 pieces")]
+        let angle = |k: usize| phi0 + sweep / n as f64 * k as f64;
+        // The pieces from the `i`th to before the `j`th as one ellipse arc, where it ends at its ends.
+        let kept = |i: usize, j: usize| {
+            let at = |c: &[Point2]| Some([*c.get(2 * i)?, *c.get(2 * j)?]);
+            let arc = crate::DirectedEllipseArc {
                 centre,
-                start,
-                sense,
-                ..
-            } => Self::arc(centre, start, end, sense),
+                major,
+                ratio,
+                start: angle(i),
+                end: angle(j),
+            };
+            Some((i, j, ellipse_of(&arc, at(&on)?, at(&controls)?)?))
+        };
+        // perf: at most three more endpoint tests, on an arc that is split only.
+        let middle = [(0, n - 1), (1, n), (1, n - 1)]
+            .into_iter()
+            .filter(|(i, j)| i < j)
+            .find_map(|(i, j)| kept(i, j));
+        let mut pieces = Vec::with_capacity(n);
+        let mut k = 0;
+        while k < n {
+            if let Some((i, j, arc)) = middle
+                && i == k
+            {
+                pieces.push(arc);
+                k = j;
+                continue;
+            }
+            let [a, apex, b] = *controls.get(2 * k..2 * k + 3)? else {
+                return None;
+            };
+            pieces.push(Self::rational(a, apex, b, weight)?);
+            k += 1;
+        }
+        Some(pieces)
+    }
+
+    /// The same segment between `ends` instead, the first its start: a line's, an arc's (on its
+    /// circle, within its own check) and a curve's end control points; a circle has no end to move.
+    ///
+    /// An ellipse arc stays one while it ends where it is put ([`ellipse_of`]): it reads its angles
+    /// back from its ends, and on a thin one an end moved a little across the curve reads far along
+    /// it. Else it is the rational form of the arc it was, with its end control points moved, so it
+    /// ends there and no point of it moves further than its ends do; the pin moves its `Seg2::Conic`
+    /// so. The form needs a middle weight, the cosine of half the sweep, above [`MIN_CONIC_WEIGHT`]:
+    /// an arc within 2e-9 of a half turn, or of more, has none, and is an ellipse arc still, which
+    /// can miss its end: [`Segment::moved_to`] splits such an arc.
+    #[must_use]
+    pub fn with_ends(self, [start, end]: [Point2; 2]) -> Self {
+        match self {
+            Self::Line { .. } => Self::line(start, end),
+            Self::Arc { centre, sense, .. } => Self::arc(centre, start, end, sense),
             Self::Ellipse {
                 centre,
                 major,
                 ratio,
-                start,
+                start: from,
+                end: to,
                 sense,
-                ..
-            } => Self::ellipse(centre, major, ratio, [start, end], sense),
-            Self::Cubic { start, c1, c2, .. } => Self::cubic(start, c1, c2, end),
-            Self::Conic {
-                start,
-                apex,
-                weight,
-                ..
-            } => Self::Conic {
+            } => {
+                if [from, to] == [start, end] {
+                    return self;
+                }
+                self.ellipse_between([start, end])
+                    .unwrap_or_else(|| Self::ellipse(centre, major, ratio, [start, end], sense))
+            }
+            Self::Cubic { c1, c2, .. } => Self::cubic(start, c1, c2, end),
+            Self::Conic { apex, weight, .. } => Self::Conic {
                 start,
                 apex,
                 end,
                 weight,
             },
-            Self::Bezier(b) => Self::Bezier(b.with_end(end)),
+            Self::Bezier(b) => Self::Bezier(b.reversed().with_end(start).reversed().with_end(end)),
             Self::Circle { .. } => self,
         }
+    }
+
+    /// An ellipse arc between other ends, as [`Segment::with_ends`] says. `None` for any other kind,
+    /// and for an arc that would not end there and has no single rational form: of a half turn or
+    /// more, of a middle weight not above [`MIN_CONIC_WEIGHT`], or out of an `f64`'s range.
+    fn ellipse_between(&self, ends: [Point2; 2]) -> Option<Self> {
+        let Self::Ellipse {
+            centre,
+            major,
+            ratio,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        let (phi0, sweep) = self.ellipse_angles()?;
+        let minor = major.perp() * ratio;
+        let from_centre = |phi: f64| {
+            let (sin, cos) = scx_num::fmath::sin_cos(phi);
+            major * cos + minor * sin
+        };
+        let arc = crate::DirectedEllipseArc {
+            centre,
+            major,
+            ratio,
+            start: phi0,
+            end: phi0 + sweep,
+        };
+        // How far an end moves is told from the arc's own points, so an end that lay off its
+        // ellipse and is not moved stays: the endpoint test's limit there takes in that distance.
+        let on = [arc.start, arc.end].map(|phi| centre + from_centre(phi));
+        // perf: two enclosed points an ellipse arc whose end moves.
+        if let Some(kept) = ellipse_of(&arc, on, ends) {
+            return Some(kept);
+        }
+        if sweep.abs() >= core::f64::consts::PI {
+            return None;
+        }
+        let weight = scx_num::fmath::cos(0.5 * sweep);
+        let apex = centre + from_centre(phi0 + 0.5 * sweep) * (1.0 / weight);
+        let [start, end] = ends;
+        if weight == 1.0 {
+            // An arc this short is its parabola's, to rounding.
+            return Some(Self::parabola(start, apex, end));
+        }
+        Self::rational(start, apex, end, weight)
     }
 
     /// The line or arc a general segment is within `zone`, proved; otherwise itself.

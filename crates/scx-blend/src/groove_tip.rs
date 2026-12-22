@@ -57,8 +57,15 @@
 //! way); the ball is an analytic sphere the part lies inside and each wall an analytic plane,
 //! the other wall's rim lying on its outer side (the root is concave); and the walls' bisector
 //! holds the sphere's centre (mirror geometry: there the two cones meet on the bisector). NURBS
-//! images of these faces are not taken (until PF6194 settles their reading). Any
-//! other chamfer (one rim, a rim on another surface, a coil's helicoidal walls) is the blend's.
+//! images of these faces are not taken (until PF6194 settles their reading).
+//!
+//! The same groove on an analytic torus (a torus's tube) has no cone for a rim's chamfer:
+//! there the law is built from each wall's whole-rim chamfer by the blend ([`host`], rows
+//! `PF6268`, `PF6270`), chosen up front from the host's kind. A rod's joins it with row
+//! `PF1992` (its whole rim's chamfer holding its setbacks). Any other chamfer (one rim, a rod,
+//! NURBS images of a torus, a coil's helicoidal walls) is the blend's.
+
+mod host;
 
 use std::sync::Arc;
 
@@ -66,7 +73,7 @@ use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Mm, Report, Warning, WarningKind, settle};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Located, VertexId};
 use scx_check::{CheckError, Finding, Undecided};
-use scx_curve::{Circle, Curve};
+use scx_curve::{Circle, Curve, CurveError};
 use scx_make::{MakeError, Turn, block, revolve};
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
@@ -109,6 +116,9 @@ pub enum GrooveTipError {
     NoConeFace,
     /// A cone face's definition as its rim's chamfer was not made.
     Definition,
+    /// On the host cut by one wall alone, not exactly one loop of the wall runs through the
+    /// groove's rim, or (with its cause) whether one does was not decided.
+    RimLoop(Option<CurveError>),
     /// The cut's result is not sound at `at`: a vertex whose faces fall in more than one
     /// piece, or two of the strip's faces that cross (row `PF6219`, the Boolean on the thin
     /// strip past `s*`).
@@ -133,8 +143,11 @@ impl GrooveTipError {
             Self::Tool(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
             Self::Check(e) => e.kind(),
+            Self::RimLoop(Some(e)) => e.kind(),
             Self::LeavesNone | Self::NoConeFace | Self::Definition => ErrorKind::Defect,
-            Self::Broken { .. } | Self::Unresolved { .. } => ErrorKind::Unsupported,
+            Self::RimLoop(None) | Self::Broken { .. } | Self::Unresolved { .. } => {
+                ErrorKind::Unsupported
+            }
         }
     }
 }
@@ -147,6 +160,13 @@ impl core::fmt::Display for GrooveTipError {
             Self::LeavesNone => write!(f, "the cut leaves none of the part"),
             Self::NoConeFace => write!(f, "the cut makes no face on a rim's cone"),
             Self::Definition => write!(f, "a cone face is not defined as its rim's chamfer"),
+            Self::RimLoop(None) => {
+                write!(
+                    f,
+                    "the host cut by one wall has no one loop through the rim"
+                )
+            }
+            Self::RimLoop(Some(e)) => write!(f, "the rim's loop is not found: {e}"),
             Self::Broken { .. } => write!(f, "the cut is not sound where its strip is thin"),
             Self::Unresolved { .. } => {
                 write!(f, "whether the cut's strip faces cross is not decided")
@@ -163,7 +183,11 @@ impl Located for GrooveTipError {
             Self::Boolean(c0) => c0.loci(),
             Self::Broken { at } => at.loci(),
             Self::Unresolved { at } => at.map_or_else(Vec::new, |p| p.loci()),
-            Self::Check(_) | Self::LeavesNone | Self::NoConeFace | Self::Definition => Vec::new(),
+            Self::Check(_)
+            | Self::RimLoop(_)
+            | Self::LeavesNone
+            | Self::NoConeFace
+            | Self::Definition => Vec::new(),
         }
     }
 }
@@ -478,6 +502,19 @@ pub(crate) fn chamfer_closing_groove(
     let Some(g) = groove(body, &edges) else {
         return Ok(None);
     };
+    // a torus's groove: the same law from the blend's own chamfers of each wall's whole rim
+    // ([`host`], rows PF6268, PF6270). A rod's waits for its whole rim's chamfer to hold its
+    // setbacks (row PF1992: one offset there leaves option F 0.449 short at s 0.3, Prove and
+    // Sample apart) and stays the blend's.
+    // perf: PF6268, where it applies: four blocks, two whole-rim chamfers and eight Booleans;
+    // measured (release, Sample, build wall s): the s 0.3 torus 4.75 against the pin's 0.20;
+    // at s 1.2 1.28 against the pin's 1.25
+    if body
+        .face(g.ball)
+        .is_some_and(|f| matches!(f.surface(), Surface::Torus(_)))
+    {
+        return host::option_f(body, asks, &g, opts, cx);
+    }
     // an isolated grooved ball: the ball and the two walls and no other face, so a bevel run
     // on round its circle meets nothing but them (no other cut or stock in its way)
     if body.faces().count() != 3 {
@@ -641,29 +678,7 @@ fn closings(rims: [&Rim; 2]) -> Vec<(&Rim, Point3)> {
 /// result's edge between the rim's cone and another face that passes nearest `at` (the
 /// closing rail), else on the cone's face nearest it.
 fn ran_round(body: &Brep, r: &Rim, at: Point3) -> Option<Warning> {
-    let near = |e: EdgeId| {
-        let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
-            return None;
-        };
-        let gap = |t: f64| (curve.point(t) - at).length();
-        let step = interval.length() / 256.0;
-        let (lo, hi) = (interval.min(), interval.max());
-        let best = (0..=256)
-            .map(|i| lo + step * f64::from(i))
-            .min_by(|&a, &b| gap(a).total_cmp(&gap(b)))?;
-        // the nearest point within a step either side, by golden section
-        let (mut a, mut b) = ((best - step).max(lo), (best + step).min(hi));
-        let g = 0.618_033_988_749_895;
-        for _ in 0..60 {
-            let (c, d) = (b - g * (b - a), a + g * (b - a));
-            if gap(c) <= gap(d) {
-                b = d;
-            } else {
-                a = c;
-            }
-        }
-        Some(gap(best).min(gap(0.5 * (a + b))))
-    };
+    let near = |e: EdgeId| least(body, e, |p| (p - at).length()).map(|(d, _)| d);
     let cones: Vec<FaceId> = body
         .faces()
         .filter(|f| r.is_cone(f.surface()))
@@ -682,12 +697,48 @@ fn ran_round(body: &Brep, r: &Rim, at: Point3) -> Option<Warning> {
         Some((e, d)) if d <= 1e3 * r.zone => Entity::Edge(e),
         _ => Entity::Face(*cones.first()?),
     };
-    Some(Warning {
+    Some(closes_at(entity, at))
+}
+
+/// The warning that a bevel ran on round and closed on itself at `at`, on `entity`.
+const fn closes_at(entity: Entity, at: Point3) -> Warning {
+    Warning {
         entity,
         kind: WarningKind::ChamferRanRound {
             at: [Mm::new(at.x), Mm::new(at.y), Mm::new(at.z)],
         },
-    })
+    }
+}
+
+/// The least of `f` over edge `e`'s curve and the point it is at: the least of 257 samples,
+/// refined within a step either side by golden section. `None` for a collapsed edge.
+fn least(body: &Brep, e: EdgeId, f: impl Fn(Point3) -> f64) -> Option<(f64, Point3)> {
+    let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
+        return None;
+    };
+    let of = |t: f64| f(curve.point(t));
+    let step = interval.length() / 256.0;
+    let (lo, hi) = (interval.min(), interval.max());
+    let best = (0..=256)
+        .map(|i| lo + step * f64::from(i))
+        .min_by(|&a, &b| of(a).total_cmp(&of(b)))?;
+    let (mut a, mut b) = ((best - step).max(lo), (best + step).min(hi));
+    let g = 0.618_033_988_749_895;
+    for _ in 0..60 {
+        let (c, d) = (b - g * (b - a), a + g * (b - a));
+        if of(c) <= of(d) {
+            b = d;
+        } else {
+            a = c;
+        }
+    }
+    let refined = 0.5 * (a + b);
+    let t = if of(refined) < of(best) {
+        refined
+    } else {
+        best
+    };
+    Some((of(t), curve.point(t)))
 }
 
 /// A step's cause as the route's: a stop or a spent budget is the blend's, any other the
@@ -697,6 +748,7 @@ fn refused(cause: GrooveTipError, vertex: VertexId, cx: &Cx<'_>) -> InsertError 
         GrooveTipError::Tool(e) => Some(e.kind()),
         GrooveTipError::Boolean(e) => Some(e.kind()),
         GrooveTipError::Check(e) => Some(e.kind()),
+        GrooveTipError::RimLoop(Some(e)) => Some(e.kind()),
         _ => None,
     };
     if let Some(k) = kind

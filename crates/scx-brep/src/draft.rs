@@ -54,7 +54,7 @@ use crate::touched::Touched;
 use crate::view::{At, Drafting, Edge, Face, Region, Shell, Vertex};
 
 pub use heal::{EdgeJoin, FaceMerge, Healed, Left, Refusal, Why};
-pub use radial::FinOrderError;
+pub use radial::{Coincident, FinOrderError};
 pub use reverse::ReverseError;
 pub use split::SplitError;
 pub use transform::TransformError;

@@ -69,7 +69,7 @@ pub struct StitchReport {
     /// Each edge of one sheet cut at another sheet's vertex that lies within coincidence of
     /// its inside, in the order of the result's (cut) edge, then the vertex.
     pub split: Vec<Split>,
-    /// Each edge of the result that stands for an edge of two sheets, in the result's id
+    /// Each edge of the result that stands for an edge of two or more sheets, in the result's id
     /// order.
     pub joined: Vec<Joined>,
     /// What the stitch left open because it could not prove the answer, in the order of
@@ -119,13 +119,15 @@ pub struct Split {
     pub gap: Length,
 }
 
-/// An edge of the result that stands for an edge of each of two sheets.
+/// An edge of the result that stands for an edge of each of two sheets, or of three or more
+/// that meet along it (row PF6623), its faces then in radial order.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Joined {
     /// The result's edge: the kept edge (or a piece of it, after a split).
     pub edge: EdgeId,
-    /// The symmetric Hausdorff distance of the two curves: under `Proofs::Prove` its
+    /// The symmetric Hausdorff distance of the two curves (the widest from the kept curve,
+    /// where more than two are joined): under `Proofs::Prove` its
     /// certified upper bound; under `Defer` and `Sample` for a curved pair the pin's sampled
     /// estimate (never above the bound the join was proved by), and the edge then owes
     /// `Owed::JoinedGap` (row PF3498).
@@ -139,9 +141,11 @@ pub struct Joined {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Left {
-    /// An edge with two or more partners that may be within coincidence of it (proved
-    /// within, or undecided): none of them is joined to it, since a choice would be a
-    /// guess. Three sheets along one line give this.
+    /// An edge with two or more partners that may be within coincidence of it, which are not
+    /// one edge of all their faces: a pair of them is undecided or apart, two of the faces
+    /// leave the edge alike (sheets lying on each other), or one is a solid's. None of them
+    /// is joined to it, since a choice would be a guess. Sheets that meet along one line at
+    /// different angles are joined there, however many ([`Joined`]).
     Ambiguous {
         /// The result's edge.
         edge: EdgeId,

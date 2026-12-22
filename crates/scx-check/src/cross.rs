@@ -552,12 +552,15 @@
 //! allowance so that its threshold is the allowance; the edge distance and the short-cut in uv
 //! bound scores from above by zero at best and are not asked. A pair of faces of one shell is
 //! not asked. Separate shells without a shared vertex retain the complete rim in the
-//! general intersector, unless their cells prove the two faces apart (module `parted`). At a
+//! general intersector, unless their cells prove the two faces apart (module `parted`; not
+//! asked where both faces fill the uv boxes the intersector is asked over). At a
 //! shared vertex the corner strips still bound the pinch
 //! (row PF2470) and the remaining intersection is scored against the vertex reach.
 //!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
 //! scored costs one unit and the foot and edge searches inside it charge their own.
+//! No pair's share is over [`PAIR_WORK`], however large the check's budget (row `PF6737`): a pair
+//! that would go on past it is [`Why::Exhausted`], its two faces named, and the rest are checked.
 
 use core::cell::OnceCell;
 use core::cmp::Ordering;
@@ -636,6 +639,12 @@ fn asked_box(f: Face<'_>) -> Option<Extent2d> {
     }
     Some(bx)
 }
+
+/// The most work units one pair of faces may spend, whatever the check's budget (whose default
+/// is no limit): a pair that spends them is left undecided ([`Why::Exhausted`]) with its faces
+/// named, so a check always ends (row `PF6737`). A stop for a search that does not converge,
+/// some minutes of work, not a tolerance: it only leaves a pair undecided.
+const PAIR_WORK: u64 = 1 << 24;
 
 /// The most pieces one pair's search holds: past it the pair is undecided
 /// ([`Why::Exhausted`]), as if its share had run out. A curve that runs along another
@@ -757,7 +766,7 @@ pub(crate) fn run_pairs_lifted(
         let (Some(fa), Some(fb)) = (body.face(a), body.face(b)) else {
             continue;
         };
-        let share = budget.remaining() / (n - i) as u64;
+        let share = (budget.remaining() / (n - i) as u64).min(PAIR_WORK);
         let mut sub = Budget::new(share);
         let result = pair(
             body,
@@ -874,6 +883,8 @@ struct Bounds<'a> {
     by_x: Vec<(f64, usize)>,
     /// Whether an end's box has no low side along x to sort by (read every end then).
     unsorted: bool,
+    /// Whether the face fills its window ([`parted::fills`]), kept for its other pairs.
+    fills: OnceCell<bool>,
 }
 
 impl<'a> Bounds<'a> {
@@ -886,6 +897,7 @@ impl<'a> Bounds<'a> {
             ends,
             by_x,
             unsorted,
+            fills: OnceCell::new(),
         }
     }
 
@@ -2034,7 +2046,16 @@ fn pair<'n, 'b: 'n>(
         // whole rim can end on the rim's own curve, where the branch only touches the ask's
         // side and the intersector refuses it (row PF6567). A witness lies within the
         // allowance of each face, and each face's rim within it of the rim's edges.
-        if check_contact && at_corners.is_empty() {
+        // Not where both faces fill their windows: no part of a window is trimmed away for a
+        // branch to lie in, and the cells would only do the intersector's work before it.
+        // Chosen from the two trims before either is asked; it clears no pair by itself.
+        // perf: each boundary pcurve enclosed once a face, against up to `PAIRS` pairs of cells.
+        let filled = || {
+            [(&ba, ea), (&bb, eb)]
+                .iter()
+                .all(|(rim, window)| *rim.fills.get_or_init(|| parted::fills(rim, *window)))
+        };
+        if check_contact && at_corners.is_empty() && !filled() {
             match parted::parted([a, b], [ea, eb], 4.0 * allowed, parted::PAIRS, budget, stop) {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
@@ -3342,11 +3363,13 @@ fn corners(body: &Brep, a: Face<'_>, b: Face<'_>) -> Vec<Corner> {
 }
 
 /// The vertices faces `a` and `b` both use, each with its reach (its accuracy, at least the
-/// resolution's zone: every boundary edge of either face that ends at one passes within it
-/// of its point) and its gap: the least distance from its point of the end of a boundary
+/// resolution's zone) and its gap: the least distance from its point of the end of a boundary
 /// edge of either face that ends there, rounding included. No point lies further inside a
 /// face than its distance from such an edge's end, so a point within `d` of the vertex
-/// scores at most `d` plus the gap (module doc, "Shared corners").
+/// scores at most `d` plus the gap (module doc, "Shared corners"). The gap is as measured,
+/// past the reach too: an edge's end may lie its own accuracy past it. It is
+/// infinite where no boundary edge of either face ends at the vertex (two apexes, each on
+/// its face's seam alone): the vertex bounds no score there (row `PF2775`).
 fn corners_in(body: &Brep, faces: [(Face<'_>, &Rim); 2]) -> Vec<Corner> {
     let shared = shared_ends(faces.map(|(_, r)| r));
     if shared.is_empty() {
@@ -3396,7 +3419,10 @@ fn corners_in(body: &Brep, faces: [(Face<'_>, &Rim); 2]) -> Vec<Corner> {
         .filter_map(|&v| body.vertex(v))
         .map(|v| {
             let reach = crate::gaps::reach(v.accuracy(), body.resolution());
-            let gap = least.get(&v.id()).map_or(reach, |&d| reach.min(d));
+            // Never cut to the reach: an edge's end may lie its own accuracy past it, and
+            // where no boundary edge of either face ends no distance bounds a score (row
+            // `PF2775`).
+            let gap = least.get(&v.id()).copied().unwrap_or(f64::INFINITY);
             Corner {
                 vertex: v.id(),
                 at: v.point(),
@@ -3432,8 +3458,8 @@ struct Corner {
     at: Point3,
     /// Its accuracy, at least the resolution's zone.
     reach: f64,
-    /// The least distance of an end of a boundary edge of either face from it, at most the
-    /// reach.
+    /// The least distance of an end of a boundary edge of either face from it, which may be
+    /// past the reach; infinite where none ends there.
     gap: f64,
     /// Its recorded accuracy, where it has one (no zone floor): a crossing piece wholly
     /// within it of its point is the vertex's (row PF2491).
@@ -5719,7 +5745,7 @@ impl Pair<'_> {
         }
         upper += claim;
         // A piece near a vertex both faces use: no true crossing point scores more than its
-        // distance from the vertex plus the vertex's reach, and the true point lies within
+        // distance from the vertex plus the corner's measured gap, and the true point lies within
         // the curve's own bound `c` (a third of its claim) of the piece's box (module doc,
         // "Shared corners", row PF1213).
         if self.offset == 0.0 {
@@ -7358,8 +7384,87 @@ mod tests {
                 let scale = p.x.abs().max(p.y.abs()).max(p.z.abs()).max(1.0);
                 Some((b.curve.point(at) - p).length() + 64.0 * f64::EPSILON * scale)
             })
-            .fold(k.reach, f64::min);
+            .fold(f64::INFINITY, f64::min);
         assert_eq!(k.gap, expected);
+    }
+
+    /// Row `PF2775`: the corner gap is never under the distance it states. A block's vertex
+    /// moved by `off` zones with nothing recorded leaves every edge end `off` zones from it,
+    /// past its reach of one zone from there on; the gap was cut to the reach.
+    #[test]
+    fn a_corner_gap_past_the_vertex_reach_is_stated_whole() {
+        for off in [0.5, 1.5, 1.9] {
+            let doc = Document::default();
+            let draft = generate(Kind::Block, 0, 1).map(|g| g.draft);
+            let Some((block, _)) = draft.ok().and_then(|d| d.finish(&doc).ok()) else {
+                panic!("a block is made")
+            };
+            let zone = block.resolution().zone().mm();
+            let Some(v) = block.vertices().next().map(scx_brep::Vertex::id) else {
+                panic!("a block has vertices")
+            };
+            let mut e = block.edit();
+            let Some(r) = e.vertex_mut(v) else {
+                panic!("the vertex is the block's")
+            };
+            // a 3-4-5 step
+            r.point.x += 0.6 * off * zone;
+            r.point.y += 0.8 * off * zone;
+            let Ok((body, _)) = e.finish(&doc) else {
+                panic!("a move of {off} zones finishes")
+            };
+            let at: Vec<_> = body
+                .faces()
+                .filter(|f| f.uses().any(|u| u.edge().ends().contains(&v)))
+                .collect();
+            assert_eq!(at.len(), 3);
+            for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+                let k = corners(&body, at[a], at[b])
+                    .into_iter()
+                    .find(|k| k.vertex == v);
+                let Some(k) = k else {
+                    panic!("two faces of a block's corner share it")
+                };
+                assert_eq!(k.reach, zone);
+                // The step is stored to the rounding of the coordinates it moved.
+                let rounding =
+                    256.0 * f64::EPSILON * (k.at - Point3::new(0.0, 0.0, 0.0)).length().max(1.0);
+                assert!(
+                    (k.gap - off * zone).abs() <= rounding,
+                    "off {off}: {:e}",
+                    k.gap
+                );
+            }
+        }
+    }
+
+    /// Row `PF2775`: a cone's side has no boundary edge at its apex, only its seam and its
+    /// collapsed edge, and its points there lie as deep in it as the cone is long. So the apex
+    /// bounds no score, where the gap once read as the vertex's reach.
+    #[test]
+    fn a_vertex_no_boundary_edge_ends_at_gives_no_corner_bound() {
+        let draft = generate(Kind::Cone, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cone is made")
+        };
+        let side = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)));
+        let Some(side) = side else {
+            panic!("a cone has a side")
+        };
+        let apex = side.uses().find_map(|u| {
+            matches!(u.edge().shape(), EdgeShape::Collapsed).then(|| u.edge().start().id())
+        });
+        let Some(apex) = apex else {
+            panic!("the side runs to an apex")
+        };
+        let ks = corners(&body, side, side);
+        assert!(ks.iter().any(|k| k.vertex == apex));
+        for k in ks {
+            assert_eq!(k.gap == f64::INFINITY, k.vertex == apex, "{k:?}");
+        }
     }
 
     /// A piece that ends at a vertex both faces use scores no more than its distance from the

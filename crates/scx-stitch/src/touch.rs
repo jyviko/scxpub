@@ -392,10 +392,11 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
             scx_brep::op::rewrite(&mut rec.accuracy, Some(after));
         }
         // The one radial rule (the Boolean's and the stitch's): faces leaving in one
-        // direction are ordered by their bends; a tie leaves the body as it is.
+        // direction are ordered by their bends; a tie, or a curve that stands still there,
+        // leaves the body as it is.
         match draft.order_fins(s, zone) {
             Ok(()) => {}
-            Err(FinOrderError::Tied { .. }) => return Ok(None),
+            Err(FinOrderError::Tied { .. } | FinOrderError::Still { .. }) => return Ok(None),
             Err(_) => return Err(StitchError::Defect(StitchDefect::Draft)),
         }
         let order: Vec<Fin> = draft

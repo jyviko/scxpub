@@ -189,9 +189,9 @@ fn try_chamfer(b: &Brep, d: f64) -> Result<Brep, InsertError> {
 /// Row `PF1897`: an equal chamfer at C, whose rail on the side rolls over onto the boss as the
 /// round's does, builds a sound solid at every size the pin builds it (pin probe, 12-07:
 /// 26, 36, 37, 37.39, under the round's bound [`BOSS_ROUND_FITS`]); past the bound both
-/// refuse it without naming a size (the pin's surface computation fails, status 1001; here
-/// the rolled rail leaves its face, `Unrolled`). Its fit, sized as its ball's radius, is
-/// checked in `insert`'s unit test.
+/// refuse it (the pin's surface computation fails, status 1001, naming no size). The chamfer is
+/// sized as its ball's radius and its feet are that ball's contacts, so its largest size is the
+/// round's, [`BOSS_ROUND_FITS`], and the refusal names it less the same margin.
 #[test]
 fn an_equal_chamfer_rolled_onto_the_boss_builds_where_the_pin_does() {
     let b = arm_and_boss();
@@ -206,11 +206,10 @@ fn an_equal_chamfer_rolled_onto_the_boss_builds_where_the_pin_does() {
         assert!(v > last, "d {d}: {v} after {last}");
         last = v;
     }
-    // refused naming the size (the pin's fit of a concave overflow, row PF6362), past the
-    // last built above
     let got = try_chamfer(&b, 37.5).map(|b| vol(&b));
     assert!(
-        matches!(got, Err(InsertError::TooLarge { fits, .. }) if fits > 37.3 && fits < 37.5),
+        matches!(got, Err(InsertError::TooLarge { fits, .. })
+            if (fits - (BOSS_ROUND_FITS - 0.01)).abs() < 1e-9),
         "{got:?}"
     );
 }

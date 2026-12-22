@@ -23,3 +23,4 @@ ramp_pinched_round
 variable_fillets
 twisted_star_sweeps
 angled_corner_block
+flat_disc_corner

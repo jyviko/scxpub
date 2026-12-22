@@ -52,7 +52,7 @@ use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::SsiError;
-use scx_ssi::analytic::{self, Contact, Intersection};
+use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::OnSurface;
 use scx_surface::blend::{Blend, ExactRound, NetError, Section, Size};
 use scx_surface::{
@@ -2115,24 +2115,8 @@ struct Nets<'a> {
     edges: [EdgeId; 2],
 }
 
-/// A branch of the intersector's section of two nets, taken where its certificate is wider
-/// than `tol` ([`traced_mitre`]): its curve over `over`, its pcurves on surfaces `s`, how
-/// the surfaces meet along it and the spans its certificate proved against the walls.
-#[derive(Debug, Clone, Copy)]
-struct MitreAsk<'a> {
-    s: [&'a Surface; 2],
-    on: &'a [Curve2; 2],
-    curve: &'a NurbsCurve<3>,
-    contact: Contact,
-    walls: &'a [([Point3; 2], f64)],
-    over: Extent1d,
-    tol: f64,
-    /// The zone tolerance the piece's cut snaps by ([`sampled::mitre_trace`]), in mm.
-    zone: f64,
-}
-
-/// A branch's piece re-traced by the pin's sampled spans ([`sampled::mitre_trace`]): its curve,
-/// its pcurves and the samples' largest deviation, in mm.
+/// A mitre's rib traced between its ends ([`sampled::mitre_between`]): its curve, its pcurves
+/// and the samples' largest deviation, in mm.
 type Retraced = (NurbsCurve<3>, [Curve2; 2], f64);
 
 /// A solved mitre: the rib, its pcurves on the two nets, each face's trims (shared rail,
@@ -2204,6 +2188,8 @@ fn traced_mitre(
         else {
             continue;
         };
+        // the rails' crossing: the branch's point on A's shared row, which both shared rails
+        // pass within `reach` of. The one point both rails end at and the rib's end there
         let c = curve.point(tc);
         let Some(mut over) = Extent1d::new(tc.min(tx), tc.max(tx)).filter(|o| o.length() > 0.0)
         else {
@@ -2212,7 +2198,7 @@ fn traced_mitre(
         let cert = &branch.certificate;
         let mut sampled = None;
         let mut retraced = None;
-        let (mut ta, mut tb, mut side) = (ta, tb, side);
+        let mut side = side;
         if !(cert.curve.to_surfaces() <= within)
             || cert
                 .on_surface
@@ -2220,36 +2206,33 @@ fn traced_mitre(
                 .any(|o| matches!(o, OnSurface::Within(w) if !(*w <= within)))
         {
             // a branch not certified to the tolerance (row PF3747): refused as before under
-            // Prove and Defer (the march then tried, RD48); under Sample its piece over the rib
-            // is re-traced by the pin's sampled spans (row PF4442), as the pin's intersector
-            // traces with "Certify geometry" off
-            let ask = MitreAsk {
-                s: n.s,
-                on: &branch.pcurves,
-                curve: &branch.curve,
-                contact: branch.contact(),
-                walls: cert.walls.as_deref().unwrap_or(&[]),
-                over,
-                tol: within.mm(),
-                zone: res.zone().mm(),
+            // Prove and Defer (the march then tried, RD48); under Sample the rib is traced
+            // between the side point and the rails' crossing `c` as the pin's intersector
+            // traces with "Certify geometry" off (row PF4442), both ends kept as given: the rib
+            // ends at the middle of `c`'s feet on the two nets, a gap to the rails' ends not
+            // bounded against the merge reach (a miss is a `Rib` refusal, never a bad body)
+            let tol = within.mm();
+            // the branch's way from the side point to the crossing: its derivative there, its
+            // sign from which of the two comes first along the branch
+            let ahead = if tc < tx {
+                Approach::Below
+            } else {
+                Approach::Above
             };
+            let along = curve.jet::<1>(tx, ahead).d[0];
+            let heading = if tc < tx { -along } else { along };
             let mut decided = None;
             let got = n
                 .proofs
                 .fork_decision(
                     DecisionSite::MitreTrace,
                     budget,
-                    ask,
+                    ([side, c], heading),
                     |_, _| Ok::<_, core::convert::Infallible>(Ok(None)),
-                    |budget, lic, ask| sampled::mitre_trace(lic, &ask, budget, stop),
+                    |budget, lic, ask| sampled::mitre_between(lic, n, ask, tol, budget, stop),
                 )
                 .unwrap_or_else(|never| match never {})
-                .settle_with(|mark| decided = Some(mark.site().basis()))
-                .map_err(|cause| match cause {
-                    SsiError::Budget(x) => CornerError::Exhausted(x),
-                    SsiError::Stopped => CornerError::Stopped,
-                    cause => CornerError::Trace(cause),
-                })?;
+                .settle_with(|mark| decided = Some(mark.site().basis()))?;
             let (Some((rib, on, gap)), Some(basis)) = (got, decided) else {
                 return Err(CornerError::Trace(SsiError::Uncertified { at: c }));
             };
@@ -2258,16 +2241,9 @@ fn traced_mitre(
                     .ok_or(CornerError::Shape)?,
                 basis,
             }));
-            // the rails' crossing and the side point on the re-traced rib: its ends are the
-            // branch's points there solved onto both nets
-            // (the re-traced rib runs over `over` snapped to the branch's knots, the rib's
-            // interval from here)
             over = rib.domain();
             let rib = Curve::Nurbs(Arc::new(rib));
-            let (tc, tx) = (over.clamp_value(tc), over.clamp_value(tx));
-            ta = rail_foot(n.rails[0][0], rib.point(tc), budget, stop)?.0;
-            tb = rail_foot(n.rails[1][0], rib.point(tc), budget, stop)?.0;
-            side = rib.point(tx);
+            side = rib.point(over.min());
             retraced = Some((rib, on));
         }
         let (sa_t, _) = rail_foot(n.rails[0][1], side, budget, stop)?;
@@ -2354,7 +2330,9 @@ pub(crate) fn crossing(
         gap = g;
     }
     // rails that cross at a shallow angle close slowly that way: on to where their tangents
-    // pass, while that brings the feet nearer
+    // pass, while that brings the feet nearer; where the tangents pass far beyond the crossing
+    // (rails almost side by side at `p`, bending into each other: a ball's two rim rounds by
+    // the size that uses up the edge between them, row PF6523), as far that way as does
     for _ in 0..16 {
         let (ta, _) = rail_foot(a, p, budget, stop)?;
         let (tb, _) = rail_foot(b, p, budget, stop)?;
@@ -2370,15 +2348,31 @@ pub(crate) fn crossing(
             (d.dot(u) * uw - d.dot(w) * uu) / det,
         );
         let (qa, qb) = (ja.point + u * k, jb.point + w * l);
-        let q = qa + (qb - qa) * 0.5;
-        let (ta, _) = rail_foot(a, q, budget, stop)?;
-        let (tb, _) = rail_foot(b, q, budget, stop)?;
-        let (pa, pb) = (a.curve.point(ta), b.curve.point(tb));
-        let g = (pa - pb).length();
-        if !(g < gap) {
-            break;
+        let step = qa + (qb - qa) * 0.5 - p;
+        let mut nearer = None;
+        let mut share = 1.0;
+        // perf: PF6523: up to 15 more pairs of feet each time round this loop than the full
+        // step alone; a step none of whose shares comes nearer ends it
+        for _ in 0..16 {
+            let q = p + step * share;
+            share *= 0.5;
+            let (ta, _) = rail_foot(a, q, budget, stop)?;
+            let (tb, _) = rail_foot(b, q, budget, stop)?;
+            let (pa, pb) = (a.curve.point(ta), b.curve.point(tb));
+            let g = (pa - pb).length();
+            if g < gap {
+                nearer = Some((pa + (pb - pa) * 0.5, g));
+                break;
+            }
+            // met to rounding: no shorter step is nearer
+            if gap <= EFF_ZERO {
+                break;
+            }
         }
-        (p, gap) = (pa + (pb - pa) * 0.5, g);
+        let Some(found) = nearer else {
+            break;
+        };
+        (p, gap) = found;
     }
     Ok((p, gap))
 }
@@ -2398,19 +2392,31 @@ fn mitre_ends(
     if !(gap <= reach) {
         return Ok(None);
     }
-    let origin = Point2::new(0.0, 0.0);
-    let mut ends = [(n.x, [origin; 2]), (c, [origin; 2])];
-    for (q, uv) in &mut ends {
-        for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
-            // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
-            let Some(i) = crate::foot::on_surface(s.invert(*q, None, Some(&d), budget, stop))?
-            else {
-                return Ok(None);
-            };
-            *slot = i.into_foot().at;
-        }
+    let Some(at_x) = net_feet(n, n.x, budget, stop)? else {
+        return Ok(None);
+    };
+    let Some(at_c) = net_feet(n, c, budget, stop)? else {
+        return Ok(None);
+    };
+    Ok(Some((c, [(n.x, at_x), (c, at_c)])))
+}
+
+/// The feet of `q` on the two nets. `None` where one is undecided; any other failure is the
+/// step's refusal (row `PF1555`).
+fn net_feet(
+    n: &Nets<'_>,
+    q: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Point2; 2]>, CornerError> {
+    let mut uv = [Point2::new(0.0, 0.0); 2];
+    for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
+        let Some(i) = crate::foot::on_surface(s.invert(q, None, Some(&d), budget, stop))? else {
+            return Ok(None);
+        };
+        *slot = i.into_foot().at;
     }
-    Ok(Some((c, ends)))
+    Ok(Some(uv))
 }
 
 /// The pin's crossing X of the shared rails, with its feet on the two nets: the foot on the

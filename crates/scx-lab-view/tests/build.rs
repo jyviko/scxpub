@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_lab::run::Scope;
+use scx_lab::run::{Scope, final_inputs};
 use scx_lab::{Mode, Point, Value, load};
 use scx_lab_view::CASES;
 use scx_lab_view::job::{Request, check, show};
@@ -65,6 +65,75 @@ fn agrees(report: &scx_lab::run::ModeReport, s: &Scene) {
         if edge.kind != "collapsed" {
             assert!(edge.points.len() >= 2, "edge {} not drawn", edge.id);
         }
+    }
+}
+
+/// PF6203: the round's input at the two points whose box corner lies on the sphere's seam, as
+/// NURBS (what the viewer draws beside or in place of the round): every face is drawn, the
+/// sphere's too. Its sides pass 2 mm from the sphere's axis, where a side's `uv` box was read
+/// as unbounded and the sphere left out. The drawn sphere's corners lie on the sphere, and its
+/// area is the sphere's less the part inside the box, by quadrature.
+#[test]
+fn a_nurbs_sphere_with_a_box_corner_on_its_seam_is_drawn() {
+    for (name, w, d, angle, fillet) in [
+        ("corner_nurbs", 6.0, 4.0, 326.30993247402023, 1.0),
+        ("small_square_corner_nurbs", 4.0, 4.0, 315.0, 0.5),
+    ] {
+        let mut point: Point = [("w", w), ("d", d), ("angle", angle), ("fillet", fillet)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), Value::Num(v)))
+            .collect();
+        point.insert("nurbs".to_string(), Value::Text("on".to_string()));
+        let case = load(source("sphere_box"), &point)
+            .unwrap_or_else(|e| unreachable!("{name}: {}", e.message));
+        let inputs = final_inputs(&case, Mode::Sample)
+            .unwrap_or_else(|e| unreachable!("{name}: not made: {e:?}"));
+        let [(_, body, _)] = inputs.as_slice() else {
+            unreachable!("{name}: {} inputs", inputs.len())
+        };
+        let s = Scene::of(body).unwrap_or_else(|e| unreachable!("{name}: {e}"));
+        assert!(s.unmeshed.is_empty(), "{name}: {:?}", s.unmeshed);
+        assert_eq!(s.faces.len(), 6, "{name}");
+        // the sphere's face: the one reaching z -10
+        let at = |k: u32| s.positions.get(k as usize).copied().unwrap_or_default();
+        let sphere = s
+            .triangles
+            .iter()
+            .zip(&s.face_of)
+            .find(|(t, _)| t.iter().any(|&k| at(k)[2] < -9.0))
+            .map(|(_, f)| *f);
+        let mut area = 0.0;
+        for (t, f) in s.triangles.iter().zip(&s.face_of) {
+            if Some(*f) != sphere {
+                continue;
+            }
+            let [a, b, c] = t.map(at);
+            for p in [a, b, c] {
+                assert!((norm(p) - 10.0).abs() < 1e-9, "{name}: {p:?}");
+            }
+            let side = |p: [f64; 3]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let (u, v) = (side(b), side(c));
+            area += norm([
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ]) / 2.0;
+        }
+        // the sphere over the box's w x d rectangle: its area element is R / z (midpoints)
+        let n = 400;
+        let step = |side: f64, i: i32| side * ((f64::from(i) + 0.5) / f64::from(n) - 0.5);
+        let mut inside = 0.0;
+        for i in 0..n {
+            for j in 0..n {
+                let (x, y) = (step(w, i), step(d, j));
+                inside += 10.0 / (100.0 - x * x - y * y).sqrt();
+            }
+        }
+        inside *= w * d / f64::from(n * n);
+        let truth = 400.0 * std::f64::consts::PI - inside;
+        // chords lie inside the sphere: the mesh's area is a little under
+        let short = (truth - area) / truth;
+        assert!((0.0..5e-3).contains(&short), "{name}: {area} of {truth}");
     }
 }
 

@@ -104,10 +104,45 @@ impl Sets {
     }
 }
 
+/// Whether `c` and `d` are two places however near: one is on a seam, or at its end, that is
+/// apart from a wall of the other side (PF6253, [`crate::own_crossing::OwnCrossings`]), and the other
+/// on what bounds that wall. Two seams inside the lens of two crossing walls stand nearer
+/// each other than the resolution where the lens is no thicker; made one, they pinch it.
+fn seams_apart(ops: Operands<'_>, touched: &Touched, c: &Contact, d: &Contact) -> bool {
+    let apart = touched.apart();
+    let one = |c: &Contact, d: &Contact, side: Side| {
+        let body = ops.of(side.other());
+        let bounds = |e: EdgeId| {
+            let ed = body.edge(e);
+            ed.iter()
+                .flat_map(|x| x.fins())
+                .map(|fin| fin.face)
+                .collect::<Vec<_>>()
+        };
+        let walls = || match member(d, side.other()).on {
+            On::Vertex(v) => body
+                .vertex(v)
+                .iter()
+                .flat_map(|v| v.edges())
+                .flat_map(|e| bounds(e.id()))
+                .collect(),
+            On::Edge { edge, .. } => bounds(edge),
+            On::Face { .. } => Vec::new(),
+        };
+        match member(c, side).on {
+            On::Vertex(v) => apart.vertex(side, v, walls()),
+            On::Edge { edge, .. } => apart.edge(side, edge, walls()),
+            On::Face { .. } => false,
+        }
+    };
+    !apart.is_empty() && Side::BOTH.into_iter().any(|s| one(c, d, s) || one(d, c, s))
+}
+
 /// The components of `contacts`, each a list of contact indices in order, the components
 /// in order of their lowest index.
 fn components(
     ops: Operands<'_>,
+    touched: &Touched,
     contacts: &[Contact],
     budget: &mut Budget,
     stop: &Stop,
@@ -154,7 +189,7 @@ fn components(
             if pj.x - pi.x > window {
                 break;
             }
-            if pi.distance(*pj) <= ci.reach.max(cj.reach) {
+            if pi.distance(*pj) <= ci.reach.max(cj.reach) && !seams_apart(ops, touched, ci, cj) {
                 sets.join(i, j);
             }
         }
@@ -700,12 +735,13 @@ fn within_crossing_uncertainty(
 /// perf: one components pass over the contacts, only where some crossing was read.
 pub(crate) fn absorbed_by_vertex(
     ops: Operands<'_>,
+    touched: &Touched,
     contacts: &[Contact],
     touches: &[(usize, VertexTouch)],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<bool>, BooleanError> {
-    let groups = components(ops, contacts, budget, stop)?;
+    let groups = components(ops, touched, contacts, budget, stop)?;
     let mut of = vec![usize::MAX; contacts.len()];
     for (g, members) in groups.iter().enumerate() {
         for &i in members {
@@ -1218,7 +1254,7 @@ fn split_chains(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Vec<usize>>, BooleanError> {
-    let mut todo = components(ops, contacts, budget, stop)?;
+    let mut todo = components(ops, touched, contacts, budget, stop)?;
     todo.reverse();
     let mut out = Vec::new();
     'next: while let Some(g) = todo.pop() {

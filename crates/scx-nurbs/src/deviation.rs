@@ -8,7 +8,8 @@
 //! | `certified_distance` | [`distance`] |
 //! | `certified_distance_by_span`, `SpanDistance` | [`distance_by_span`], [`SpanDistance`] |
 //! | `certified_distance_floor` | [`distance_floor`] |
-//! | `certified_rational_distance_by_span`, `moved_homogeneous`, `span_points` | [`distance_by_span`]: rational curves are bounded by the rational spans below, not by the pin's homogeneous-difference form |
+//! | `certified_rational_distance_by_span`, `span_points` | [`distance_by_span`]: rational curves are bounded by the rational spans below, not by the pin's homogeneous-difference form |
+//! | `moved_homogeneous` | private `Net::homogeneous`: from the stored homogeneous points, as the pin's, with the move's error of the moved net's size |
 //! | `interpolation_bound` | [`interpolation_bound`] |
 //! | `certified_hausdorff` | not here: FT1's row names the same-parameter distance; the Hausdorff bound has no row yet |
 //! | `norm_up` | [`norm_up`], for any dimension (the surfaces' distance in `scx-nurbs-surface` uses it too) |
@@ -29,7 +30,7 @@
 //!   Rajan 1987; Piegl and Tiller §5.6), so the largest distance between corresponding
 //!   points bounds `|a(t) - b(t)|` on the span.
 //! * **Rational curves** (either curve, the other taken with unit weights), through
-//!   homogeneous points `(w P, w)`. With the numerators `A`, `B` and weight functions `Wa`,
+//!   homogeneous points `(H, w)`. With the numerators `A`, `B` and weight functions `Wa`,
 //!   `Wb` of the two pieces, `a - b = (A Wb - B Wa) / (Wa Wb)`. The numerator is a Bezier
 //!   piece of degree `pa + pb` with control points `n_k = sum_{i+j=k} C(pa,i) C(pb,j) /
 //!   C(pa+pb,k) (A_i wb_j - B_j wa_i)`, so it lies in their hull, and the denominator is at
@@ -43,7 +44,15 @@
 //! Every rounding is counted, as the pin counts them (docs/definitions-and-certificates §4.4,
 //! restated): both curves are first moved into their own frame (minus the first curve's first
 //! control point; each moved coordinate rounds once, `gamma_2` of the size `M`, the largest
-//! coordinate of the two moved nets, homogeneous ones included). Each Bezier control point is
+//! coordinate of the two moved nets, homogeneous ones included). A rational curve is its stored
+//! homogeneous points `H`, not the products of its points and weights: the two differ by the
+//! rounding of the curve's place, a real gap (weights 1.3 at `y = 3 2^26` move a segment by
+//! `1.1e-8`). They are moved as `H - w o` by error-free transforms, and the error of that is
+//! counted instead of `gamma_2 M`. Before, they and the weights are multiplied by the power of two
+//! that brings the largest weight into `[1, 2)` ([`weights_near_one`]): the same curve, with `M` at
+//! least 1, so what a product loses below the floating range is far below the counted terms.
+//! Weights so far apart that this is not exact are refused ([`DeviationError::WeightsLost`]).
+//! Each Bezier control point is
 //! a chain of `p` convex combinations, each adding at most `gamma_12 M`, so `gamma_(12 p)` of
 //! `2 M` per coordinate; an elevation to degree `q` forms each point as a convex combination
 //! of at most `p + 1` points with binomial quotients as coefficients: `gamma_(8 q)` of `M`.
@@ -69,10 +78,11 @@
 
 use core::fmt;
 
-use scx_num::certified::gamma;
+use scx_num::certified::{UNIT, gamma};
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::error::ErrorKind;
 
-use crate::{MAX_DEGREE, NurbsCurve, NurbsError, bezier};
+use crate::{MAX_DEGREE, NurbsCurve, NurbsError, bezier, weights_near_one};
 
 /// Combinations one control point of a Bezier piece is chained through, per degree, times
 /// this many `gamma` terms: each combination is a quotient of two differences (`gamma_3`),
@@ -80,8 +90,7 @@ use crate::{MAX_DEGREE, NurbsCurve, NurbsError, bezier};
 const LEVEL_UNITS: usize = 12;
 /// `gamma` terms per degree of a Bezier elevation (the pin's `gamma_(8 q)`).
 const ELEVATION_UNITS: usize = 8;
-/// `gamma` terms of one coordinate moved into the curves' frame (one subtraction, and for a
-/// homogeneous coordinate the weight's product).
+/// `gamma` terms of one coordinate moved into the curves' frame (one subtraction).
 const FRAME_UNITS: usize = 2;
 /// `gamma` terms of the rounding of the rational numerators beyond `gamma_(degree)`: the
 /// coefficient (`gamma_3`), its product with the term (`gamma_1`), the term (`gamma_4`).
@@ -125,7 +134,8 @@ pub enum DeviationError {
     /// The curve has no points to measure from, or no span of non-zero length.
     Empty,
     /// A rational curve's weight is no longer provably positive after the rounding the bound
-    /// counts (its weights are within that rounding of zero).
+    /// counts (its weights are within that rounding of zero), or its weights are too far apart to
+    /// be scaled exactly.
     WeightsLost,
     /// The bound overflows the floating range (curves too far apart or too large).
     BoundOverflows,
@@ -244,7 +254,10 @@ pub fn distance_by_span<const D: usize>(
     }
     let rational = a.is_rational() || b.is_rational();
     let origin = a.points().first().copied().ok_or(DeviationError::Empty)?;
-    let (na, nb) = (Net::new(a, origin, rational), Net::new(b, origin, rational));
+    let (na, nb) = (
+        Net::new(a, origin, rational)?,
+        Net::new(b, origin, rational)?,
+    );
     let size = na.size.max(nb.size);
     let spans = common_spans(a, b, da, da)?;
     if rational {
@@ -290,7 +303,10 @@ pub fn distance_within<const D: usize>(
     }
     let rational = a.is_rational() || b.is_rational();
     let origin = a.points().first().copied().ok_or(DeviationError::Empty)?;
-    let (na, nb) = (Net::new(a, origin, rational), Net::new(b, origin, rational));
+    let (na, nb) = (
+        Net::new(a, origin, rational)?,
+        Net::new(b, origin, rational)?,
+    );
     let size = na.size.max(nb.size);
     let spans = common_spans(a, b, shared, [from, to])?;
     let by_span = if rational {
@@ -324,7 +340,7 @@ pub fn distance_floor<const D: usize>(a: &NurbsCurve<D>) -> Result<f64> {
         return Err(DeviationError::RationalFloor);
     }
     let origin = a.points().first().copied().ok_or(DeviationError::Empty)?;
-    let net = Net::new(a, origin, false);
+    let net = Net::polynomial(a, origin);
     let ea = piece_error(a.degree(), a.degree(), net.size);
     let eb = piece_error(1, 1, net.size);
     let err = norm_factor::<D>() * (ea + eb);
@@ -355,9 +371,9 @@ pub fn interpolation_bound<const D: usize>(
         return Err(DeviationError::NotFinite);
     }
     let rational = c.is_rational();
-    let net = Net::new(c, [0.0; D], rational);
+    let net = Net::new(c, [0.0; D], rational)?;
     let p = c.degree();
-    let eval_err = level_error(p, net.size);
+    let eval_err = level_error(p, net.size) + net.moved;
     // the affine error of a rational point: the division by a weight at least `lo`
     let affine_err = if rational {
         let least = net.least_weight()?;
@@ -400,7 +416,7 @@ pub fn interpolation_bound<const D: usize>(
 }
 
 /// A curve's control points as the blossom reads them: rows of `D` coordinates (a
-/// polynomial curve) or `D + 1` (a rational curve: `w (P - origin)` and `w`), the knots and
+/// polynomial curve) or `D + 1` (a rational curve: `H - w origin` and `w`), the knots and
 /// the degree.
 struct Net<'a> {
     knots: &'a [f64],
@@ -412,43 +428,104 @@ struct Net<'a> {
     dim: usize,
     /// The largest absolute coordinate of the rows, weights included.
     size: f64,
-    /// The largest absolute coordinate of the affine points (before the weights).
+    /// The largest absolute coordinate of the affine points; for a rational curve only with the
+    /// frame at the origin (the points' own rounding is of their place).
     reach: f64,
+    /// What a homogeneous coordinate may be off by from the move into the frame; 0 for rows of
+    /// `D`, whose move is counted by [`FRAME_UNITS`].
+    moved: f64,
 }
 
 impl<'a> Net<'a> {
-    fn new<const D: usize>(c: &'a NurbsCurve<D>, origin: [f64; D], homogeneous: bool) -> Self {
-        let weights = c.weights();
-        let dim = if homogeneous { D + 1 } else { D };
+    fn new<const D: usize>(
+        c: &'a NurbsCurve<D>,
+        origin: [f64; D],
+        homogeneous: bool,
+    ) -> Result<Self> {
+        if homogeneous {
+            Self::homogeneous(c, origin)
+        } else {
+            Ok(Self::polynomial(c, origin))
+        }
+    }
+
+    /// The points of `c`, moved.
+    fn polynomial<const D: usize>(c: &'a NurbsCurve<D>, origin: [f64; D]) -> Self {
         let mut size = 0.0_f64;
-        let mut reach = 0.0_f64;
-        let mut coords = Vec::with_capacity(c.points().len() * dim);
-        for (i, p) in c.points().iter().enumerate() {
-            let w = if homogeneous {
-                weights.and_then(|ws| ws.get(i)).copied().unwrap_or(1.0)
-            } else {
-                1.0
-            };
+        let mut coords = Vec::with_capacity(c.points().len() * D);
+        for p in c.points() {
             for (x, o) in p.iter().zip(&origin) {
                 let moved = x - o;
-                reach = reach.max(moved.abs());
-                let coord = if homogeneous { w * moved } else { moved };
-                size = size.max(coord.abs());
-                coords.push(coord);
-            }
-            if homogeneous {
-                size = size.max(w.abs());
-                coords.push(w);
+                size = size.max(moved.abs());
+                coords.push(moved);
             }
         }
         Self {
             knots: c.knots(),
             degree: c.degree(),
             coords,
-            dim,
+            dim: D,
             size,
-            reach,
+            reach: size,
+            moved: 0.0,
         }
+    }
+
+    /// The stored homogeneous points of `c` (a polynomial curve's points, weighted 1), scaled by
+    /// a power of two and moved, with the weights (module docs).
+    fn homogeneous<const D: usize>(c: &'a NurbsCurve<D>, origin: [f64; D]) -> Result<Self> {
+        let weighted = c.weighted_points().unwrap_or_else(|| c.points());
+        let weights = c.weights();
+        // the power of two, exactly: a quotient of a weight's scaled and stored numbers
+        let k = match weights {
+            None => 1.0,
+            Some(w) => {
+                let near = weights_near_one(w).ok_or(DeviationError::WeightsLost)?;
+                match (near.first(), w.first()) {
+                    (Some(n), Some(w)) => n / w,
+                    _ => return Err(defect("a rational curve has a weight")),
+                }
+            }
+        };
+        let mut size = 0.0_f64;
+        let mut reach = 0.0_f64;
+        // the largest sum of the sizes of what the two roundings of a coordinate left
+        let mut rounded = 0.0_f64;
+        let mut finite = true;
+        let mut coords = Vec::with_capacity(weighted.len() * (D + 1));
+        for (i, (h, p)) in weighted.iter().zip(c.points()).enumerate() {
+            let w = k * weights.and_then(|ws| ws.get(i)).copied().unwrap_or(1.0);
+            for ((x, y), &o) in h.iter().zip(p).zip(&origin) {
+                // x - w o = (x - m) - e = (d + t) - e, each pair exact
+                let (m, e) = two_prod(w, o);
+                let (d, t) = two_sum(k * x, -m);
+                let low = t - e;
+                let coord = d + low;
+                finite &= coord.is_finite() && low.is_finite();
+                rounded = rounded.max(low.abs() + coord.abs());
+                reach = reach.max((y - o).abs());
+                size = size.max(coord.abs());
+                coords.push(coord);
+            }
+            size = size.max(w);
+            coords.push(w);
+        }
+        // the least normal number covers a scaling or product that rounds below the range
+        let moved = UNIT * rounded * (1.0 + gamma(4)) + f64::MIN_POSITIVE;
+        if !(finite && moved.is_finite()) {
+            return Err(DeviationError::BoundOverflows);
+        }
+        Ok(Self {
+            knots: c.knots(),
+            degree: c.degree(),
+            coords,
+            dim: D + 1,
+            size,
+            // the points are the quotients of the homogeneous points and weights, or the
+            // homogeneous points their products, within one rounding
+            reach: reach * (1.0 + gamma(3)),
+            moved,
+        })
     }
 
     /// How many rows (control points) the net holds.
@@ -697,9 +774,10 @@ fn rational_spans(
     size: f64,
     spans: &[(f64, f64, usize, usize)],
 ) -> Result<Vec<SpanDistance>> {
-    // every homogeneous coordinate carries `e` (the blossom's and the frame's)
-    let ea = level_error(a.degree, size) + gamma(FRAME_UNITS) * size;
-    let eb = level_error(b.degree, size) + gamma(FRAME_UNITS) * size;
+    // every homogeneous coordinate carries `e` (the blossom's and the move's, which passes through
+    // convex combinations no larger)
+    let ea = (level_error(a.degree, size) + a.moved) * (1.0 + gamma(FORM_UNITS));
+    let eb = (level_error(b.degree, size) + b.moved) * (1.0 + gamma(FORM_UNITS));
     let e = ea.max(eb);
     // a computed or exact coordinate is at most `s`
     let s = size * (1.0 + gamma(FRAME_UNITS)) + e;

@@ -131,6 +131,7 @@ fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], same: f64) -> bool 
         lo,
         hi,
         ends: [v, v],
+        next: [Vec::new(), Vec::new()],
         bx: Curve::enclose_over(curve, lo, hi),
         reach: same,
         stated: same,
@@ -141,6 +142,7 @@ fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], same: f64) -> bool 
     let (a, b) = (bound(a), bound(b));
     let pair = Pair {
         surface: &surface,
+        edges: &[],
         a: &a,
         b: &b,
         joint,
@@ -149,9 +151,10 @@ fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], same: f64) -> bool 
         end: 2.0 * same,
         slack: None,
     };
-    pair.overlap(&mut Budget::new(1 << 24), &Stop::new())
-        .unwrap()
-        .is_some()
+    let lies = pair
+        .overlap(&mut Budget::new(1 << 24), &Stop::new())
+        .unwrap();
+    matches!(lies, Lies::Along(_))
 }
 
 const FREE: [[bool; 2]; 2] = [[false; 2]; 2];
@@ -291,6 +294,7 @@ fn departing_over(
         lo: 0.0,
         hi: long,
         ends: [v, v],
+        next: [Vec::new(), Vec::new()],
         bx: Curve::enclose_over(curve, 0.0, long),
         reach: 1e-5,
         stated,
@@ -312,6 +316,7 @@ fn departing_over(
     let surface = Surface::Plane(Plane::new(Placed::WORLD));
     let pair = Pair {
         surface: &surface,
+        edges: &[],
         a: &a,
         b: &b,
         joint: START,
@@ -430,6 +435,7 @@ fn in_the_normal_plane(a: Curve, b: Curve, long: f64) -> Told {
         lo: 0.0,
         hi: long,
         ends: [v, v],
+        next: [Vec::new(), Vec::new()],
         bx: Curve::enclose_over(curve, 0.0, long),
         reach: 1e-5,
         stated: 1e-5,
@@ -440,6 +446,7 @@ fn in_the_normal_plane(a: Curve, b: Curve, long: f64) -> Told {
     let surface = Surface::Plane(Plane::new(Placed::WORLD));
     let pair = Pair {
         surface: &surface,
+        edges: &[],
         a: &a,
         b: &b,
         joint: START,
@@ -464,10 +471,7 @@ fn bending(up: f64) -> Curve {
         Vec3::new(0.0, 0.0, -up),
     )
     .unwrap();
-    Curve::Circle(
-        scx_curve::Circle::new(frame, Length::from_mm(5.0), scx_num::frame::Sense::Forward)
-            .unwrap(),
-    )
+    Curve::Circle(scx_curve::Circle::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap())
 }
 
 /// Row `PF3541`: two edges of a face that lie in one plane through the surface's normal and
@@ -528,6 +532,7 @@ fn edges_crossing_along_the_normal_are_not_cleared() {
         lo: 0.0,
         hi: 1.0,
         ends: [end, end],
+        next: [Vec::new(), Vec::new()],
         bx: Curve::enclose_over(curve, 0.0, 1.0),
         reach: 1e-5,
         stated: 1e-5,
@@ -541,6 +546,7 @@ fn edges_crossing_along_the_normal_are_not_cleared() {
     let surface = Surface::Plane(Plane::new(Placed::WORLD));
     let pair = Pair {
         surface: &surface,
+        edges: &[],
         a: &a,
         b: &b,
         joint: FREE,
@@ -643,6 +649,7 @@ fn on_a_plane(a: Curve, b: Curve, up: Vec3) -> Told {
         lo: 0.0,
         hi: 1.0,
         ends: [end, end],
+        next: [Vec::new(), Vec::new()],
         bx: Curve::enclose_over(curve, 0.0, 1.0),
         reach: 1e-5,
         stated: 1e-5,
@@ -658,6 +665,7 @@ fn on_a_plane(a: Curve, b: Curve, up: Vec3) -> Told {
     ));
     let pair = Pair {
         surface: &surface,
+        edges: &[],
         a: &a,
         b: &b,
         joint: FREE,
@@ -724,8 +732,7 @@ fn two_circles(circles: [Round; 2]) -> Told {
             Vec3::new(dx, dy, 0.0),
         )
         .unwrap();
-        let c = scx_curve::Circle::new(frame, Length::from_mm(r), scx_num::frame::Sense::Forward)
-            .unwrap();
+        let c = scx_curve::Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
         let curve: &'static Curve = Box::leak(Box::new(Curve::Circle(c)));
         bounds.push(Bound {
             id: e,
@@ -735,6 +742,7 @@ fn two_circles(circles: [Round; 2]) -> Told {
             lo: 0.0,
             hi: turn,
             ends: [v, v],
+            next: [Vec::new(), Vec::new()],
             bx: Curve::enclose_over(curve, 0.0, turn),
             reach: 1e-5,
             stated: 1e-5,
@@ -748,6 +756,7 @@ fn two_circles(circles: [Round; 2]) -> Told {
     for (a, b) in [(&a, &b), (&b, &a)] {
         let pair = Pair {
             surface: &surface,
+            edges: &[],
             a,
             b,
             joint: FREE,

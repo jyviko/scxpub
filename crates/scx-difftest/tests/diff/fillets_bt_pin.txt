@@ -1,4 +1,4 @@
-# pin 54472e42f53ad42d4e50aee3c30b22712c6f2d61 driver d7323f3f575e5a1f
+# pin 4ea5c83307daba29354d4fa512c66b01556ae1a3 driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
@@ -38,7 +38,7 @@
 13819-chamfer-rounded-plate-top-loop-just-under-corner-radius-d2-49%233 d55c19a89a288672 built ok 40d6cef3f73fb042 ok
 14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1%233 7bea2f2cb64876ac built ok 40f13f7c0acedb74 ok
 14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1%236 79bdf59c39f7c673 built ok 40f0e74a32e02f72 ok
-14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1%239 94436bb00bc6e78e refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20step%20of%20the%20fillet%20executive%20failed%20%28the%20error%20info%20says%20which%29:%20SmFilletEdge::CalcFilletIntSideFace%28%29:%20failure%20to%20calculate%20intersection%20of%20fillet%20surface%20with%20side%20face
+14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1%239 94436bb00bc6e78e built ok 40f0e6ed95174c2d ok
 14775-shell-box-with-rounded-vertical-edges-and-a-top-chamfer-1-inward-4-5%233 084752463deb3e84 built ok 41081f032758ac4a ok
 14775-shell-box-with-rounded-vertical-edges-and-a-top-chamfer-1-inward-4-5%236 8cf1aebac6961f21 built ok 4108189b1ee4118c ok
 14775-shell-box-with-rounded-vertical-edges-and-a-top-chamfer-2-inward-4-5%233 084752463deb3e84 built ok 41081f032758ac4a ok

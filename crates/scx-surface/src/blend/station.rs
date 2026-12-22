@@ -1197,6 +1197,78 @@ fn led_arc(
     })
 }
 
+/// The side of its seam `lead`, a lead of support `k` of `blend`, lies on
+/// ([`super::RolledOff::fin`], the one it has not read): the side the spine's point is on, over
+/// the lead's stretch of the spine parameters `range` ([`Blend::with_lead_sides`]). Read at 33
+/// stations, the stretch's two ends among them, so a spine crossing the seam once is always
+/// seen. A station whose seam point stands from the spine's point by less than the reading of
+/// both (1e-9 mm, or the rounding of their coordinates where that is larger) has no say: there
+/// either side gives the held length within twice that. `None` where no station has a say or two
+/// differ.
+pub(super) fn lead_side(
+    blend: &Blend,
+    k: usize,
+    lead: &super::RolledOff,
+    range: [f64; 2],
+) -> Option<scx_num::frame::Sense> {
+    use scx_num::frame::Sense;
+    const STATIONS: u32 = 32;
+    let support = blend.supports().get(k)?;
+    let run = range[1] - range[0];
+    // a lead that holds only past the range is read as far past its joint as the range is long
+    let [a, b] = match lead.on {
+        [Some(lo), None] if lo >= range[1] => [lo, lo + run],
+        [None, Some(hi)] if hi <= range[0] => [hi - run, hi],
+        [lo, hi] => [
+            lo.map_or(range[0], |lo| lo.max(range[0])),
+            hi.map_or(range[1], |hi| hi.min(range[1])),
+        ],
+    };
+    if a.partial_cmp(&b) != Some(core::cmp::Ordering::Less) {
+        return None;
+    }
+    let forward = super::RolledOff {
+        fin: Sense::Forward,
+        ..lead.clone()
+    };
+    let mut side = None;
+    for i in 0..=STATIONS {
+        let share = f64::from(i) / f64::from(STATIONS);
+        let t = if i == STATIONS {
+            b
+        } else {
+            a + (b - a) * share
+        };
+        let (c, d) = heading(blend, t);
+        let uv = support.rail().point(t);
+        let Some(Crossing::At(x, x_uv, s_at)) =
+            seam_crossing(&forward, support.surface(), t, c, d, uv)
+        else {
+            continue;
+        };
+        let leg = x - Point3::ORIGIN - c;
+        if leg.length() <= (64.0 * f64::EPSILON * c.length()).max(1e-9) {
+            continue;
+        }
+        let Some(on) = lead_on(&forward, x_uv, s_at, d) else {
+            continue;
+        };
+        let along = leg.dot(on);
+        let here = if along > 0.0 {
+            Sense::Forward
+        } else if along < 0.0 {
+            Sense::Reversed
+        } else {
+            continue;
+        };
+        if side.is_some_and(|s| s != here) {
+            return None;
+        }
+        side = Some(here);
+    }
+    side
+}
+
 /// Where [`led_arc`]'s section crosses from the face rolled off onto `s`: `Own` where the
 /// section is `s`'s own from the spine's point (the station through the seam's vertex, or a
 /// lead past a joint whose plane meets no seam), else the seam's point and its `uv` on the

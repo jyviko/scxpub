@@ -618,6 +618,30 @@ impl Blend {
         })
     }
 
+    /// The blend with every support's leads on the side of their seams the spine's point lies on
+    /// over the spine parameters `range` ([`RolledOff::fin`] is set, what it was is not read): the
+    /// definition a record of before the side was stored was written under, whose section ran on
+    /// across a seam away from the spine's point (rows `PF5695`, `PF6768`). `None` where that
+    /// point tells no side: it is on the seam at every station, or on both sides of it.
+    #[must_use]
+    pub fn with_lead_sides(&self, range: [f64; 2]) -> Option<Self> {
+        let mut out = self.clone();
+        for (k, support) in out.supports.iter_mut().enumerate() {
+            let leads = support
+                .leads()
+                .iter()
+                .map(|lead| {
+                    station::lead_side(self, k, lead, range).map(|fin| RolledOff {
+                        fin,
+                        ..lead.clone()
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            *support = support.clone().led_only_by(leads);
+        }
+        Some(out)
+    }
+
     /// This blend on a link whose faces turn tangent at the ends named, the lower then the
     /// upper along the spine: a chamfer held from the edge ([`Size::Chords`]) narrows into such
     /// an end and closes there (row `PF5703`, ruling D75). On every other link it stands its

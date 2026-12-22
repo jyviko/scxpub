@@ -22,7 +22,8 @@ use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::Segment;
 
-use crate::sc::{chamfer, cylinder, edge_at, extrude_xy, rel, round, sound, union, vol};
+use crate::chamfer_under_overhang::{half_space, intersect};
+use crate::sc::{block, chamfer, cylinder, edge_at, extrude_xy, rel, round, sound, union, vol};
 
 /// The disc's radius (5 thick, z 0 to 5) and the boss's (3 tall, under the disc).
 const DISC: f64 = 10.0;
@@ -113,6 +114,30 @@ fn a_rim_round_into_a_boss_touching_the_rim_dies_out_at_the_touch() {
     for r in [1.0, 0.2] {
         rim_blend_takes(BOSS, true, r, taken(BOSS, round_section(r)));
     }
+}
+
+/// The pin's `a_boss_round_main_builds_still_builds_when_the_open_runs_column_fails` (#34792):
+/// the touching boss and, clear of the round, a block x -8..-5, y -1.5..1.5 hanging 3 under the
+/// disc with a 10 degree draft. Its four leaning walls are planned beside the boss's
+/// (row PF6516) and take nothing from the round.
+#[test]
+fn a_drafted_block_clear_of_the_round_leaves_the_bosss_round_as_it_is() {
+    let lean = fmath::tan(10.0_f64.to_radians());
+    let mut hung = block([-9.0, -2.0, -3.0], [5.0, 4.0, 3.0]);
+    for (at, out) in [
+        ([-8.0, 0.0, 0.0], [-1.0, 0.0, -lean]),
+        ([-5.0, 0.0, 0.0], [1.0, 0.0, -lean]),
+        ([0.0, -1.5, 0.0], [0.0, -1.0, -lean]),
+        ([0.0, 1.5, 0.0], [0.0, 1.0, -lean]),
+    ] {
+        hung = intersect(&hung, &half_space(at, out));
+    }
+    let body = union(&boss_under_disc(BOSS), &hung);
+    sound("before", &body);
+    let made = round(&body, &[edge_at(&body, [-DISC, 0.0, 0.0])], 1.0).unwrap();
+    sound("after", &made);
+    let got = vol(&body) - vol(&made);
+    assert!(rel(got, taken(BOSS, round_section(1.0))) < 1e-7, "{got}");
 }
 
 #[test]

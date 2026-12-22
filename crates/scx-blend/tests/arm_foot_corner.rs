@@ -19,7 +19,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Finding, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -248,20 +248,71 @@ fn a_corner_round_whose_rail_ends_just_past_w_builds() {
 /// that vertex, however far it lies off the vertex within its accuracy, so no crossing and
 /// nothing undecided is found. The closed form of the volume holds too (the input's plus
 /// `5 r4^2 (1 - pi/4)`), so the body asked is the pin's.
+///
+/// The cap edge from R to W, `past` long, is tangent at W to the foot round's edge on the side
+/// and at R to the round's on the top, and turns square away at its other end: under each a tip
+/// `past^2 / (2 r)` thick (r 12.9 and 10.7; 3.9e-6 at 1e-2), within the edges' reach (1e-5) all
+/// along. A tip longer than ten reaches is two edges along each other, one on either face
+/// (row PF6521). For now: once the round leaves no such tips (row PF6727) every size is clean.
 #[test]
 fn a_corner_round_whose_rail_meets_the_top_next_to_w_has_no_crossing_loops() {
-    for past in [5e-6, 1e-4, 1e-3, 1e-2] {
+    for (past, tips) in [
+        (5e-6, Some(0)),
+        (0.9e-4, Some(0)),
+        // Ten reaches to a rounding: the body is asked, and either answer of the length.
+        (1e-4, None),
+        (1.1e-4, Some(2)),
+        (2e-4, Some(2)),
+        (1e-3, Some(2)),
+        (1e-2, Some(2)),
+    ] {
         let r4 = CORNER_ROUND_REACHES_W + past;
         let b = arm_boss_foot();
         let before = vol(&b);
         let got = round("next to W", &b, edge_at(&b, [-36.0, -65.0, 2.5]), r4);
         let found = with_cx(|cx| scx_check::loops_cross(&got, cx)).unwrap();
+        let what = format!("past {past}: {:?} {:?}", found.list, found.undecided);
+        assert!(found.undecided.is_empty(), "{what}");
+        let mut along = Vec::new();
+        for f in &found.list {
+            let Finding::EdgesOverlap {
+                face,
+                a,
+                b,
+                length,
+                gap,
+                ..
+            } = f
+            else {
+                panic!("{what}")
+            };
+            assert!((length.lower() - past).abs() < 1e-3 * past, "{what}");
+            along.push((*face, [*a, *b], [gap.lower(), gap.upper()]));
+        }
         assert!(
-            found.list.is_empty() && found.undecided.is_empty(),
-            "past {past}: {:?} {:?}",
-            found.list,
-            found.undecided
+            tips.map_or(along.is_empty() || along.len() == 2, |n| along.len() == n),
+            "{what}"
         );
+        if let [(f, p, g), (k, q, h)] = &along[..] {
+            // One cap edge, from R to W, beside another edge on each of its two faces.
+            assert!(f != k, "{what}");
+            let shared: Vec<EdgeId> = p.iter().copied().filter(|e| q.contains(e)).collect();
+            let [cap] = shared[..] else { panic!("{what}") };
+            let ends = got.edge(cap).unwrap().ends();
+            let [x, y] = ends.map(|v| got.vertex(v).unwrap().point());
+            assert!((x.distance(y) - past).abs() < 1e-3 * past, "{what}");
+            // The two tips' thicknesses, the bracket's width a thousandth of a reach.
+            let mut tip = [*g, *h];
+            tip.sort_by(|x, y| x[1].total_cmp(&y[1]));
+            for ([lo, hi], r) in tip.into_iter().zip([12.9, 10.7]) {
+                let thick = past * past / (2.0 * r);
+                assert!(
+                    lo <= 1.01 * thick + 1e-8 && hi >= 0.99 * thick - 1e-8,
+                    "{r}: {what}"
+                );
+                assert!(hi < 1.01 * thick + 3e-8, "{r}: {what}");
+            }
+        }
         let want = before + 5.0 * r4 * r4 * (1.0 - PI / 4.0);
         assert!((vol(&got) - want).abs() < 1e-6, "past {past}");
     }

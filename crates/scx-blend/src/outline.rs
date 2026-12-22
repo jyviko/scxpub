@@ -627,7 +627,7 @@ pub(crate) fn keep(
         spine: t.spine.clone(),
         size: Size::Constant(Length::from_mm(r)),
         section: Section::Circle,
-        round,
+        round: Some(round),
     });
     let made: Vec<MadeFace> = changes
         .faces

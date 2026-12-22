@@ -33,9 +33,15 @@ use crate::radial_tie::CURVATURE_SLACK;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FinOrderError {
-    /// The edge is not live, has no curve or no tangent at its midpoint, or a use of it has
-    /// no pcurve: the caller's draft is not ready to order.
+    /// The edge is not live or has no curve, or a use of it has no pcurve: the caller's draft
+    /// is not ready to order.
     Malformed {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The edge's curve has no direction where the order is read: it stands still there (an
+    /// empty span, all its control points one point), which a valid curve may.
+    Still {
         /// The edge.
         edge: EdgeId,
     },
@@ -48,12 +54,13 @@ pub enum FinOrderError {
 }
 
 impl FinOrderError {
-    /// [`ErrorKind::Defect`] for a malformed draft, [`ErrorKind::Unsupported`] for a tie.
+    /// [`ErrorKind::Defect`] for a malformed draft, [`ErrorKind::Unsupported`] for a
+    /// curve standing still or a tie.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Malformed { .. } => ErrorKind::Defect,
-            Self::Tied { .. } => ErrorKind::Unsupported,
+            Self::Still { .. } | Self::Tied { .. } => ErrorKind::Unsupported,
         }
     }
 
@@ -62,6 +69,7 @@ impl FinOrderError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Malformed { .. } => "fin_order_malformed",
+            Self::Still { .. } => "fin_order_still",
             Self::Tied { .. } => "fin_order_tied",
         }
     }
@@ -73,7 +81,13 @@ impl fmt::Display for FinOrderError {
             Self::Malformed { edge } => {
                 write!(
                     f,
-                    "fin order: edge {edge} has no curve, tangent or pcurve to order by"
+                    "fin order: edge {edge} has no curve or pcurve to order by"
+                )
+            }
+            Self::Still { edge } => {
+                write!(
+                    f,
+                    "fin order: the curve of edge {edge} stands still where the order is read"
                 )
             }
             Self::Tied { edge } => {
@@ -87,6 +101,33 @@ impl fmt::Display for FinOrderError {
 }
 
 impl core::error::Error for FinOrderError {}
+
+/// One of several edges on one curve, as [`Draft::radial_order_across`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Coincident {
+    edge: EdgeId,
+    at: f64,
+    reversed: bool,
+}
+
+impl Coincident {
+    /// `edge` read at its parameter `at`, running the way the first edge does.
+    #[must_use]
+    pub const fn new(edge: EdgeId, at: f64) -> Self {
+        Self {
+            edge,
+            at,
+            reversed: false,
+        }
+    }
+
+    /// The same edge, running against the first when `reversed`.
+    #[must_use]
+    pub const fn against(mut self, reversed: bool) -> Self {
+        self.reversed = reversed;
+        self
+    }
+}
 
 /// How a fin's face leaves the edge at its middle.
 #[derive(Debug, Clone, Copy)]
@@ -124,47 +165,76 @@ impl Draft {
     ///
     /// [`FinOrderError`], as [`Draft::order_fins`].
     pub fn radial_order(&self, edge: EdgeId, zone: f64) -> Result<Vec<Fin>, FinOrderError> {
+        let e = self.edge(edge).ok_or(FinOrderError::Malformed { edge })?;
+        let Some(EdgeShape::Curve { interval, .. }) = e.shape() else {
+            return Err(FinOrderError::Malformed { edge });
+        };
+        let at = 0.5 * (interval.min() + interval.max());
+        self.radial_order_across(&[Coincident::new(edge, at)], zone)
+    }
+
+    /// The radial order (see the module) the fins of `edges` would take as one edge, each read
+    /// at its own parameter of one place along them, counter-clockwise about the first: what a
+    /// caller about to join edges on one curve reads to know that an order is proved.
+    ///
+    /// # Errors
+    ///
+    /// [`FinOrderError`], as [`Draft::order_fins`], a tie named at the first edge.
+    pub fn radial_order_across(
+        &self,
+        edges: &[Coincident],
+        zone: f64,
+    ) -> Result<Vec<Fin>, FinOrderError> {
+        let Some(&Coincident { edge, .. }) = edges.first() else {
+            return Ok(Vec::new());
+        };
         let malformed = || FinOrderError::Malformed { edge };
         let tied = || FinOrderError::Tied { edge };
-        let e = self.edge(edge).ok_or_else(malformed)?;
-        let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
-            return Err(malformed());
-        };
-        let rho = e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
-        let s = 0.5 * (interval.min() + interval.max());
-        let tan = curve
-            .tangent_dir(s, Approach::Above)
-            .ok_or_else(malformed)?
-            .as_vec();
-        let mut leaving: Vec<Leaving> = Vec::with_capacity(e.fins().len());
+        let mut rho = zone;
+        let mut leaving: Vec<Leaving> = Vec::with_capacity(edges.len());
         let mut e1 = None;
-        for u in e.uses() {
-            let u = u.ok_or_else(malformed)?;
-            let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+        for c in edges {
+            let malformed = || FinOrderError::Malformed { edge: c.edge };
+            let e = self.edge(c.edge).ok_or_else(malformed)?;
+            let Some(EdgeShape::Curve { curve, .. }) = e.shape() else {
                 return Err(malformed());
             };
-            let uv = pc.point(s);
-            let surface = u.face().surface();
-            let n = surface
-                .normal(uv, [Approach::Above; 2])
-                .ok_or_else(tied)?
-                .as_vec();
-            let d = (n.cross(tan) * u.sense().sign())
-                .normalized()
-                .ok_or_else(tied)?
-                .as_vec();
-            let bend = surface
-                .normal_curvature(uv, [Approach::Above; 2], d)
-                .ok_or_else(tied)?;
-            let e1 = *e1.get_or_insert(d);
-            let a = fmath::atan2(d.dot(tan.cross(e1)), d.dot(e1));
-            let angle = if a < 0.0 { a + TAU } else { a };
-            leaving.push(Leaving {
-                fin: u.fin(),
-                angle,
-                bend: bend.along * u.sense().sign(),
-                kmax: bend.largest,
-            });
+            rho = e.accuracy().map_or(rho, |r| r.acc.length().mm().max(rho));
+            let along = if c.reversed { -1.0 } else { 1.0 };
+            let tan = curve
+                .tangent_dir(c.at, Approach::Above)
+                .ok_or(FinOrderError::Still { edge: c.edge })?
+                .as_vec()
+                * along;
+            for u in e.uses() {
+                let u = u.ok_or_else(malformed)?;
+                let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                    return Err(malformed());
+                };
+                let uv = pc.point(c.at);
+                let surface = u.face().surface();
+                let sense = u.sense().sign() * along;
+                let n = surface
+                    .normal(uv, [Approach::Above; 2])
+                    .ok_or_else(tied)?
+                    .as_vec();
+                let d = (n.cross(tan) * sense)
+                    .normalized()
+                    .ok_or_else(tied)?
+                    .as_vec();
+                let bend = surface
+                    .normal_curvature(uv, [Approach::Above; 2], d)
+                    .ok_or_else(tied)?;
+                let e1 = *e1.get_or_insert(d);
+                let a = fmath::atan2(d.dot(tan.cross(e1)), d.dot(e1));
+                let angle = if a < 0.0 { a + TAU } else { a };
+                leaving.push(Leaving {
+                    fin: u.fin(),
+                    angle,
+                    bend: bend.along * sense,
+                    kmax: bend.largest,
+                });
+            }
         }
         // Start past the widest gap, so no run of tied directions wraps round the start.
         leaving.sort_by(|x, y| x.angle.total_cmp(&y.angle));
@@ -245,7 +315,7 @@ impl Draft {
 impl crate::Located for FinOrderError {
     fn loci(&self) -> Vec<crate::Locus> {
         match self {
-            Self::Malformed { edge } | Self::Tied { edge } => edge.loci(),
+            Self::Malformed { edge } | Self::Still { edge } | Self::Tied { edge } => edge.loci(),
         }
     }
 }

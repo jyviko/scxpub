@@ -42,7 +42,6 @@ use scx_num::vector2d::{Point2, Vec2};
 
 use crate::{Curve2, Segment, SegmentKind, Sense};
 use scx_nurbs::NurbsCurve;
-use scx_profile::Bezier;
 
 /// The angle of `v` from the x axis, in `(-π, π]`.
 fn angle(v: Vec2) -> f64 {
@@ -233,59 +232,42 @@ fn held_conic_arc([a, apex, b]: [Point2; 3], w: f64) -> Option<Segment> {
     Some(Segment::arc(centre, a, b, sense))
 }
 
-/// `piece` with its ends at `[start, end]`; a circle, which has none, as it is.
-fn with_ends(piece: Segment, [start, end]: [Point2; 2]) -> Segment {
-    match piece {
-        Segment::Line { .. } => Segment::line(start, end),
-        Segment::Arc { centre, sense, .. } => Segment::arc(centre, start, end, sense),
-        Segment::Ellipse {
-            centre,
-            major,
-            ratio,
-            sense,
-            ..
-        } => Segment::ellipse(centre, major, ratio, [start, end], sense),
-        Segment::Cubic { c1, c2, .. } => Segment::cubic(start, c1, c2, end),
-        Segment::Conic { apex, weight, .. } => Segment::Conic {
-            start,
-            apex,
-            end,
-            weight,
-        },
-        Segment::Bezier(b) => {
-            let mut controls = b.controls().to_vec();
-            if let Some(first) = controls.first_mut() {
-                *first = start;
-            }
-            if let Some(last) = controls.last_mut() {
-                *last = end;
-            }
-            Bezier::new(&controls).map_or(piece, Segment::Bezier)
-        }
-        Segment::Circle { .. } => piece,
-    }
-}
-
 /// `pieces` with each end that lies within `gap` of an end met before (in order: each piece's
 /// start, then its end) moved onto that end; a whole circle has no ends and is kept.
 ///
 /// SolidCraft's outline meets a silhouette with the edge it ends on, within the trim chords:
 /// edges come first, so their exact ends are the ones kept. The pin's `meet_at_shared_ends`
 /// (solidcore-kernel `eval/outline/pieces.rs`).
+///
+/// An ellipse arc that has to be split to end there gives its pieces, in its place and the way it
+/// runs ([`Segment::moved_to`]): [`meet_at_shared_ends_from`] names the piece each came from.
 #[must_use]
 pub fn meet_at_shared_ends(pieces: Vec<Segment>, gap: f64) -> Vec<Segment> {
+    let met = meet_at_shared_ends_from(pieces, gap);
+    met.into_iter().map(|(s, _)| s).collect()
+}
+
+/// [`meet_at_shared_ends`], each segment with the index of the piece given that it is or is part of.
+#[must_use]
+pub fn meet_at_shared_ends_from(pieces: Vec<Segment>, gap: f64) -> Vec<(Segment, usize)> {
     let mut snap = snapper(gap);
-    pieces
-        .into_iter()
-        .map(|piece| {
-            if piece.kind() == SegmentKind::Circle {
-                return piece;
-            }
-            let start = snap(piece.start());
-            let end = snap(piece.end());
-            with_ends(piece, [start, end])
-        })
-        .collect()
+    let mut met = Vec::with_capacity(pieces.len());
+    for (i, piece) in pieces.into_iter().enumerate() {
+        if piece.kind() == SegmentKind::Circle {
+            met.push((piece, i));
+            continue;
+        }
+        let start = snap(piece.start());
+        let end = snap(piece.end());
+        met.extend(
+            piece
+                .moved_to([start, end])
+                .segments()
+                .iter()
+                .map(|&s| (s, i)),
+        );
+    }
+    met
 }
 
 /// The rule [`meet_at_shared_ends`] and [`meet_curves_at_shared_ends`] share: each point

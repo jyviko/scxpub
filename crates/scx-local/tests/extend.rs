@@ -708,6 +708,85 @@ fn a_corner_of_two_picked_edges_turns_with_the_ruling() {
     }
 }
 
+/// A sphere's octant and a quarter cone from its apex, both sides that meet at the pole or the
+/// apex picked: not taken yet, and refused at that vertex.
+#[test]
+fn two_picked_edges_meeting_at_a_pole_or_an_apex_are_refused_there() {
+    let q = PI / 2.0;
+    let (r, k) = (4.0, fmath::tan(PI / 6.0));
+    let sphere = Surface::Sphere(Sphere::new(plain(), mm(r), Sense::Forward).unwrap());
+    let cone = Surface::Cone(Cone::new(plain(), mm(10.0), PI / 6.0, Sense::Forward).unwrap());
+    let (c, s) = (r * fmath::cos(0.7), r * fmath::sin(0.7));
+    for (b, picks, tip) in [
+        (
+            patch(&sphere, [0.0, q], [0.0, q]),
+            [[c, 0.0, s], [0.0, c, s]],
+            r,
+        ),
+        (
+            patch(&cone, [0.0, q], [-10.0 / k, 0.0]),
+            [[4.0, 0.0, -6.0 / k], [0.0, 4.0, -6.0 / k]],
+            -10.0 / k,
+        ),
+    ] {
+        let picks = picks.map(|p| edge_through(&b, p));
+        for d in [1.0, 4.0] {
+            let err = run(&b, &picks, d, Continuation::Natural).unwrap_err();
+            let LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::Vertex(v))) = err
+            else {
+                panic!("{d}: {err:?}")
+            };
+            let at = b.vertex(v).unwrap().point();
+            assert!(at.distance(Point3::new(0.0, 0.0, tip)) < 1e-9, "{at:?}");
+        }
+    }
+}
+
+/// Quarter patches of a cone and a sphere that lie across the seam of their parallels'
+/// parameter, on either side of the surface, each ruling or meridian turned in turn: the
+/// parallels, one run with its curve and one against it, grow over the seam by the turn.
+#[test]
+fn a_parallel_across_its_seam_grows_its_own_way_round() {
+    let q = PI / 2.0;
+    let a = PI / 6.0;
+    let rad = |v: f64| 10.0 + fmath::tan(a) * v;
+    // the point at STEP's `(u, v)`, on a reversed surface too
+    let at = |s: &Surface, u: f64, v: f64| {
+        let uv = match s {
+            Surface::Cone(k) => k.from_step(Point2::new(u, v)),
+            Surface::Sphere(k) => k.from_step(Point2::new(u, v)),
+            _ => panic!("not a patch kind"),
+        };
+        let p = s.point(uv);
+        [p.x, p.y, p.z]
+    };
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let cone = Surface::Cone(Cone::new(plain(), mm(10.0), a, sense).unwrap());
+        let ball = Surface::Sphere(Sphere::new(plain(), mm(4.0), sense).unwrap());
+        let frustum = 0.5 * (rad(0.0) + rad(10.0)) * 10.0 / fmath::cos(a);
+        let zone = 16.0 * fmath::sin(PI / 3.0);
+        for (s, top, v, radius, strip) in [
+            (&cone, 10.0, 4.0, rad(5.0), frustum),
+            (&ball, PI / 3.0, 0.4, 4.0 * fmath::cos(PI / 6.0), zone),
+        ] {
+            for lon in [-q / 2.0, 0.0, 3.5 * q] {
+                let b = patch(s, [lon, lon + q], [0.0, top]);
+                for (end, way) in [(lon, -1.0), (lon + q, 1.0)] {
+                    for by in [0.3, 2.0, 4.0] {
+                        let what = format!("{sense:?} {lon} {end} {by}");
+                        let out = natural(&b, edge_through(&b, at(s, end, v)), by * radius);
+                        let (got, want) = (total_area(&out), (q + by) * strip);
+                        assert!(rel(got, want) < 1e-12, "{what}: {got} {want}");
+                        edge_through(&out, at(s, end + way * by, v));
+                        assert_eq!(counts(&out), counts(&b), "{what}");
+                        assert_eq!(class(&out), Class::Sheet, "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A steep meridian and a flat cone's ruling turned nearly half a turn point back against
 /// where they ran, and still run from the same end: the areas are the closed forms above.
 #[test]

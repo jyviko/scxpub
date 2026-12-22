@@ -43,6 +43,7 @@ use scx_surface::{
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, false_fact, of_edge_face};
+use crate::own_crossing::OwnCrossings;
 use crate::reading::Readings;
 use crate::sampled;
 
@@ -843,7 +844,7 @@ impl ByPlace {
 /// The faces the pairs name on each side, with their parts: built once, read by every
 /// test and by the merge.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Touched([BTreeMap<FaceId, Parts>; 2], RimMemo);
+pub(crate) struct Touched([BTreeMap<FaceId, Parts>; 2], RimMemo, OwnCrossings);
 
 /// Each plane pair's rims ([`crate::geom::rims`]) once read, by the pair's face of `a` and of
 /// `b`: stage 2's band tests, stage 4's closed form and the merge's coincident corners all
@@ -917,6 +918,12 @@ impl Touched {
             }
         }
         t
+    }
+
+    /// The seams apart from the other side's walls (PF6253, [`OwnCrossings`]); none where these are
+    /// not the faces of a whole stage 2.
+    pub(crate) const fn apart(&self) -> &OwnCrossings {
+        &self.2
     }
 
     /// The faces `faces` of `side` and their parts, nothing on the other side: the faces a
@@ -1088,15 +1095,20 @@ pub(crate) fn interferences(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, BooleanError> {
-    let touched = Touched::of(ops, pairs);
+    let mut touched = Touched::of(ops, pairs);
+    touched.2 = OwnCrossings::of(ops, pairs, budget, stop)?;
     let mut found = Found::default();
     let mut readings = Readings::default();
     let mut run = |found: &mut Found| -> Result<(), BooleanError> {
         for c in candidates(ops, &touched) {
             stop.check()?;
             match c {
-                Candidate::Vv(va, vb) => found.contacts.extend(vv(ops, va, vb)),
-                Candidate::Ve(s, v, e) => found.contacts.extend(ve(ops, s, v, e, budget, stop)?),
+                Candidate::Vv(va, vb) => found.contacts.extend(vv(ops, &touched, va, vb)),
+                Candidate::Ve(s, v, e) => {
+                    found
+                        .contacts
+                        .extend(ve(ops, &touched, s, v, e, budget, stop)?);
+                }
                 Candidate::Vf(s, v, f) => {
                     found
                         .contacts
@@ -1156,8 +1168,14 @@ pub(crate) fn interferences(
         // rod-review-4 item 3: a crossing stage 3 merges into its vertex anyway is no reading
         // (nothing is cut, so nothing is removed or warned)
         if !touches.is_empty() {
-            let absorbed =
-                crate::points::absorbed_by_vertex(ops, &found.contacts, &touches, budget, stop)?;
+            let absorbed = crate::points::absorbed_by_vertex(
+                ops,
+                &touched,
+                &found.contacts,
+                &touches,
+                budget,
+                stop,
+            )?;
             touches = touches
                 .into_iter()
                 .zip(absorbed)
@@ -1691,7 +1709,7 @@ pub(crate) fn wire_cuts(
         .collect();
     for v in vertices {
         stop.check()?;
-        if let Some(c) = ve(ops, other, v, e, budget, stop)? {
+        if let Some(c) = ve(ops, &touched, other, v, e, budget, stop)? {
             ts.extend(at(&c));
         }
     }
@@ -1896,7 +1914,13 @@ fn off_cone_ruling(ops: Operands<'_>, side: Side, ed: Edge<'_>, p: Point3, reach
 }
 
 /// A vertex of `a` against a vertex of `b`: a distance, no work charged.
-fn vv(ops: Operands<'_>, va: VertexId, vb: VertexId) -> Option<Contact> {
+fn vv(ops: Operands<'_>, touched: &Touched, va: VertexId, vb: VertexId) -> Option<Contact> {
+    // PF6253: a seam's end apart from a wall is apart from that wall's vertices.
+    if touched.apart().vertex(Side::A, va, walls_at(ops.b, vb))
+        || touched.apart().vertex(Side::B, vb, walls_at(ops.a, va))
+    {
+        return None;
+    }
     let (p, q) = (ops.a.vertex(va)?, ops.b.vertex(vb)?);
     let reach = ops.coincidence(recorded(p.accuracy()), recorded(q.accuracy()));
     let d = p.point().distance(q.point());
@@ -1932,12 +1956,18 @@ fn vv(ops: Operands<'_>, va: VertexId, vb: VertexId) -> Option<Contact> {
 }
 
 /// Whether the vertex `mine` of `side` and the vertex `theirs` of the other coincide ([`vv`]).
-fn meet(ops: Operands<'_>, side: Side, mine: VertexId, theirs: VertexId) -> bool {
+fn meet(
+    ops: Operands<'_>,
+    touched: &Touched,
+    side: Side,
+    mine: VertexId,
+    theirs: VertexId,
+) -> bool {
     let (va, vb) = match side {
         Side::A => (mine, theirs),
         Side::B => (theirs, mine),
     };
-    vv(ops, va, vb).is_some()
+    vv(ops, touched, va, vb).is_some()
 }
 
 /// PF605: the one verdict on the pair of `side`'s vertex `v` and the other's edge `e`: the
@@ -1998,12 +2028,19 @@ fn vertex_on_edge(
 /// A vertex of `side` against an edge of the other: the edge's foot, inside the edge.
 fn ve(
     ops: Operands<'_>,
+    touched: &Touched,
     side: Side,
     v: VertexId,
     e: EdgeId,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Contact>, BooleanError> {
+    // PF6253: a seam's end apart from a wall is apart from that wall's rims.
+    let rim = ops.of(side.other()).edge(e);
+    let walls = rim.iter().flat_map(|r| r.fins()).map(|fin| fin.face);
+    if touched.apart().vertex(side, v, walls) {
+        return Ok(None);
+    }
     let Some(vx) = ops.of(side).vertex(v) else {
         return Ok(None);
     };
@@ -2130,7 +2167,10 @@ fn vf(
         return Ok(None);
     }
     // PF2882: a sphere's pole whose sphere crosses the face beyond the reach is apart.
-    if pole_apart(ops, side, v, fc, Some(foot.uv), reach, budget, stop)? {
+    // PF6253: so is a seam's end apart from the wall.
+    if touched.apart().vertex(side, v, [f])
+        || pole_apart(ops, side, v, fc, Some(foot.uv), reach, budget, stop)?
+    {
         return Ok(None);
     }
     // PF1745: a vertex whose own wall crosses the face's plane beyond the reach is apart.
@@ -2989,6 +3029,10 @@ fn ef(
     let EdgeShape::Curve { curve, interval } = ed.shape() else {
         return Ok((contacts, spans, None));
     };
+    // PF6253: a seam apart from the wall meets it nowhere: the walls' section answers there.
+    if touched.apart().edge(side, e, [f]) {
+        return Ok((contacts, spans, None));
+    }
     let acc = recorded(ed.accuracy());
     let face_acc = face_accuracy_for_edge(ops, parts, fside, e, budget, stop)?;
     let reach = ops.coincidence(acc, face_acc);
@@ -3104,11 +3148,17 @@ fn ef(
         let [v0, v1] = ed.ends();
         let apart = [
             match at(interval.min()) {
-                Some(uv) => pole_apart(ops, side, v0, fc, uv, reach, budget, stop)?,
+                Some(uv) => {
+                    touched.apart().vertex(side, v0, [f])
+                        || pole_apart(ops, side, v0, fc, uv, reach, budget, stop)?
+                }
                 None => false,
             },
             match at(interval.max()) {
-                Some(uv) => pole_apart(ops, side, v1, fc, uv, reach, budget, stop)?,
+                Some(uv) => {
+                    touched.apart().vertex(side, v1, [f])
+                        || pole_apart(ops, side, v1, fc, uv, reach, budget, stop)?
+                }
                 None => false,
             },
         ];
@@ -3228,6 +3278,47 @@ fn ef(
         )?
     {
         hits.retain(|h| !matches!(h, CurveSurfaceHit::Overlap { .. }));
+    }
+    // PF6253: a rim of a wall that crosses the face's in two lines meets it on those lines: the
+    // intersector reads the dip between them, no deeper than the reach, as one touch, or as a run
+    // along the face where the rim is parted there and this edge ends inside the dip, or as
+    // nothing where the wall is parted there and this face's box leaves the dip's middle out.
+    let touch = |h: &CurveSurfaceHit| {
+        matches!(
+            h,
+            CurveSurfaceHit::Overlap { .. }
+                | CurveSurfaceHit::Point {
+                    contact: HitContact::Tangent,
+                    ..
+                }
+        )
+    };
+    if let (Curve::Circle(c), Surface::Cylinder(k)) = (curve, fc.surface())
+        && let Some(ts) = ed
+            .fins()
+            .find_map(|fin| touched.apart().on_rim(side, [fin.face, f], (c, *interval)))
+    {
+        hits.retain(|h| !touch(h));
+        // a crossing the intersector did read is that line's, kept as it is
+        let read: Vec<Point3> = hits
+            .iter()
+            .filter_map(|h| match h {
+                CurveSurfaceHit::Point { point, .. } => Some(*point),
+                CurveSurfaceHit::Overlap { .. } => None,
+            })
+            .collect();
+        hits.extend(ts.into_iter().filter_map(|t| {
+            let point = curve.point(t);
+            if read.iter().any(|p| p.distance(point) <= reach) {
+                return None;
+            }
+            Some(CurveSurfaceHit::Point {
+                t,
+                uv: k.invert(point, Some(&over)).foot().at,
+                point,
+                contact: HitContact::Crossing,
+            })
+        }));
     }
     // PF2234: a line edge proved to cross a sphere twice, its crossings farther apart than the
     // reach (the closed-form roots), is inside the ball between them. The intersector reads a
@@ -3504,17 +3595,19 @@ fn ef(
                 // perf: only where the reach is wider than the resolution (recorded accuracy).
                 // PF2882: an end at a sphere's pole whose sphere crosses the face beyond the
                 // reach is apart from it, as at the pole itself (`vf`).
+                // PF6253: so is an end of a seam apart from the wall.
                 if let Some(v) = end
-                    && pole_apart(
-                        ops,
-                        side,
-                        v,
-                        fc,
-                        (!is_read).then_some(uv),
-                        reach,
-                        budget,
-                        stop,
-                    )?
+                    && (touched.apart().vertex(side, v, [f])
+                        || pole_apart(
+                            ops,
+                            side,
+                            v,
+                            fc,
+                            (!is_read).then_some(uv),
+                            reach,
+                            budget,
+                            stop,
+                        )?)
                 {
                     continue;
                 }
@@ -3546,6 +3639,25 @@ fn ef(
                 // ball's seam over a block's edge turned off the axes read `Inside` 4.8e-13
                 // from the rim, a face contact the lying run's pieces never hold; `Near` on
                 // the axes, dropped).
+                // PF6253: a seam through the face beside its rim, apart from the wall that rim
+                // bounds, is on neither the rim nor a vertex of it.
+                let clear = match &mut near {
+                    Near::Vertex(v, ..) => {
+                        touched.apart().edge(side, e, walls_at(ops.of(fside), *v))
+                    }
+                    Near::Edges(list) => {
+                        list.retain(|x| {
+                            let rim = ops.of(fside).edge(x.0);
+                            let walls = rim.iter().flat_map(|r| r.fins()).map(|fin| fin.face);
+                            !touched.apart().edge(side, e, walls)
+                        });
+                        list.is_empty()
+                    }
+                    Near::Clear => false,
+                };
+                if clear {
+                    near = Near::Clear;
+                }
                 let mut own_ball = false;
                 if let Near::Edges(list) = &mut near {
                     list.retain(|x| !pierces_apart(ops, side, &walls, point, x.0, reach));
@@ -3608,7 +3720,10 @@ fn ef(
                     Near::Vertex(v, at, r) => {
                         if tangent {
                             let placed = touch.is_some()
-                                && ed.ends().into_iter().any(|w| meet(ops, side, w, v));
+                                && ed
+                                    .ends()
+                                    .into_iter()
+                                    .any(|w| meet(ops, touched, side, w, v));
                             contacts.push(
                                 Contact::of(
                                     side,
@@ -3870,7 +3985,7 @@ fn boundary_near(
     for v in parts.vertices.iter().filter_map(|&v| body.vertex(v)) {
         let reach = ops.coincidence(recorded(v.accuracy()), acc);
         let on = match at {
-            Some(w) => meet(ops, mine, w, v.id()),
+            Some(w) => meet(ops, touched, mine, w, v.id()),
             None => v.point().distance(p) <= reach,
         };
         if on {
@@ -3880,6 +3995,12 @@ fn boundary_near(
     let mut near = Vec::new();
     if let Some(w) = at {
         for &e in &parts.edges {
+            // PF6253: a seam's end apart from a wall is apart from that wall's rims ([`ve`]).
+            let rim = body.edge(e);
+            let walls = rim.iter().flat_map(|r| r.fins()).map(|fin| fin.face);
+            if touched.apart().vertex(mine, w, walls) {
+                continue;
+            }
             if let Some((f, reach)) = vertex_on_edge(ops, mine, w, e, budget, stop)? {
                 near.push((e, f.t, f.point, reach, f.owed));
             }

@@ -29,23 +29,40 @@
 //!
 //! **Rational surfaces** (the pin refuses them) are bounded on each common patch through
 //! the cross form `S_a - S_b = (P_a w_b - P_b w_a) / (w_a w_b)`, with `P` the homogeneous
-//! numerators (moved into the frame, `w (P - o)`) and `w` the weights, all polynomial on the
-//! patch. The numerator and the denominator are products of Bézier patches, whose
-//! coefficients are the products' (Farouki and Rajan 1988, *Algorithms for polynomials in
+//! numerators and `w` the weights, all polynomial on the patch. The numerators are moved into
+//! the frame as `H - w o` from the stored homogeneous points `H`, which are what the surface
+//! evaluates: `H` and the product of the stored point and weight differ by the rounding of the
+//! surface's place, a real gap (weights 1.3 at `y = 3 2^26` move a flat patch by `1.1e-8`). The
+//! difference is taken with error-free transforms, so its own error is of the moved net's size,
+//! and is counted in `e_P`. Each surface's homogeneous points and weights are first multiplied by the
+//! power of two that brings its largest weight into `[1, 2)` ([`scx_nurbs::weights_near_one`]): the
+//! same surface, and no product of two weights near `2^-530` is lost below the floating range.
+//! Weights so far apart that this is not exact have no cross form. The numerator and the
+//! denominator are products of Bézier patches, whose coefficients are the products' (Farouki and Rajan 1988, *Algorithms for polynomials in
 //! Bernstein form*): `c_i = sum_k C(q, k) C(q, i - k) / C(2q, i) a_k b_(i-k)` each way. The numerator is
-//! no longer than its largest coefficient and the denominator no smaller than its least, so
-//! their quotient bounds the patch. The cross form is zero for one surface with its weights
+//! `sum B N_ij` and the denominator `sum B W_ij` with every `W_ij` positive, so the quotient is a
+//! convex combination of the points `N_ij / W_ij` (*The NURBS Book* §4.2), and the longest of
+//! them bounds the patch (the pin's `hull_bound`). That hull closes on the gap as a patch
+//! shrinks, so [`NurbsSurface::distance_within`] quarters a patch whose bound is above the
+//! caller's `want` (de Casteljau at the middle), at most [`RATIONAL_DEPTH`] times and
+//! [`RATIONAL_SPLITS`] times a call; every piece's bound is a bound of its own, so the caps keep
+//! the work bounded, not the bound sound. The cross form is zero for one surface with its weights
 //! scaled and is measured where the surfaces are, so a polynomial refit of a rational surface
 //! is bounded near its true gap; dividing the homogeneous gaps by the least weight
 //! (`(dP + R dw) / wmin`, [`NurbsSurface::distance_along`]) is not, and is kept only for a
-//! patch whose denominator is not proved positive or whose degrees are past
+//! patch whose denominator is not proved positive, weights with no exact scaling, or degrees past
 //! [`CROSS_MAX_DEGREE`]. Each product coefficient's rounding is a sum of `n` products of up
 //! to ten roundings each, `gamma(n + 10)` of the sum of the terms' sizes; the patches'
-//! coordinate errors (above) enter each product as `e_P |w| + e_w |P| + e_P e_w`.
+//! coordinate errors (above) enter each product as `e_P |w| + e_w |P| + e_P e_w`. Halving a line
+//! of `n + 1` coefficients rounds each of them at most `n` times, `gamma_n` of the largest, once
+//! each way. The least normal number added to each error, those of the products `N_ij` and `W_ij`
+//! included, covers what rounds in the subnormal range or to nothing.
 //!
 //! | solidcore at the pin (`nurbs::srf_deviation`) | here |
 //! |---|---|
 //! | `certified_distance` | [`NurbsSurface::distance`] |
+//! | `certified_rational_distance` (a rational surface and a polynomial one) | [`NurbsSurface::distance_within`], either surface rational or both |
+//! | `piece_bound`, `hull_bound`, `RATIONAL_DEPTH`, `RATIONAL_SPLITS` | the same names |
 //! | `patches` (`insert_knots`, `decompose_to_bez`, `elevate_degree` on copies) | private `patch`: the blossom of each common patch, then `scx_nurbs::bezier::elevate` |
 //! | `missing` (the knots one surface lacks) | private `common_spans`: the union of both breakpoints |
 //! | `largest_coordinate` | private `size` (the moved nets' largest coordinate) |
@@ -54,9 +71,10 @@
 //! | `InvalidInput` for surfaces on different domains | [`NurbsSurfaceError::Deviation`] over `Domains`, the direction named |
 //! | `QueryFailure::BoundOverflows` | [`NurbsSurfaceError::Deviation`] over `BoundOverflows` |
 
-use scx_num::certified::gamma;
+use scx_num::certified::{UNIT, gamma};
+use scx_num::eft::{two_prod, two_sum};
 use scx_nurbs::deviation::{DeviationError, norm_up};
-use scx_nurbs::{Approach, KnotVector, bezier};
+use scx_nurbs::{Approach, KnotVector, bezier, weights_near_one};
 
 use crate::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
@@ -90,6 +108,19 @@ impl<const D: usize> NurbsSurface<D> {
     /// first direction that differs), over `BoundOverflows` for a bound past the floating
     /// range, and the causes [`NurbsSurface::distance_along`] gives for paired lines.
     pub fn distance(&self, other: &Self) -> Result<f64> {
+        self.distance_within(other, f64::INFINITY)
+    }
+
+    /// [`NurbsSurface::distance`], refined where either surface is rational until it is within
+    /// `want`, the bound the caller needs, as far as [`RATIONAL_DEPTH`] and [`RATIONAL_SPLITS`]
+    /// allow (module docs; the pin's `certified_rational_distance`). The bound returned is the
+    /// one reached, sound whether or not it is within `want`; an infinite `want` refines
+    /// nothing. Two polynomial surfaces are bounded as [`NurbsSurface::distance`] bounds them.
+    ///
+    /// # Errors
+    ///
+    /// As [`NurbsSurface::distance`].
+    pub fn distance_within(&self, other: &Self, want: f64) -> Result<f64> {
         for axis in [ParamAxis::U, ParamAxis::V] {
             let (a, b) = (
                 self.knot_vector(axis).ends(),
@@ -106,7 +137,7 @@ impl<const D: usize> NurbsSurface<D> {
             }
         }
         if (self.is_rational() || other.is_rational())
-            && let Some(bound) = cross_gap(self, other)?
+            && let Some(bound) = cross_gap(self, other, want)?
         {
             return Ok(bound);
         }
@@ -138,6 +169,14 @@ impl<const D: usize> NurbsSurface<D> {
 /// exact integers in an `f64`.
 pub const CROSS_MAX_DEGREE: usize = 24;
 
+/// The most times [`NurbsSurface::distance_within`] quarters a patch: each piece a sixteenth of
+/// the patch's width each way at the deepest (the pin's).
+pub const RATIONAL_DEPTH: usize = 4;
+
+/// The most quarterings one [`NurbsSurface::distance_within`] makes, its patches together: past
+/// it, every piece is bounded as it is (the pin's).
+pub const RATIONAL_SPLITS: usize = 4096;
+
 /// `C(n, k)` exactly, as an `f64`, for `n <= 2 * CROSS_MAX_DEGREE`.
 fn binomial(n: usize, k: usize) -> f64 {
     let k = k.min(n.saturating_sub(k));
@@ -167,31 +206,71 @@ fn product_weights(q: usize) -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// A rational surface's (or a polynomial one's) homogeneous net moved into the frame of
-/// `origin`, `w (P - origin)`, and its weights.
+/// A surface's homogeneous net, its largest weight brought into `[1, 2)` by a power of two, moved
+/// into the frame of an origin.
+struct Moved<const D: usize> {
+    /// `H - w origin`, the numerators moved: `H` the stored homogeneous points of a rational
+    /// surface, the points of a polynomial one.
+    n: Net<[f64; D]>,
+    /// The weights, 1 for a polynomial surface: the stored numbers scaled, exact.
+    w: Net<[f64; 1]>,
+    /// What each coordinate of `n` may be off by, at most.
+    e_n: f64,
+}
+
+/// The homogeneous net of `s` moved into the frame of `origin`, read from the stored homogeneous
+/// points: they are the surface, and the points times the weights are only within rounding
+/// of them. That rounding is of the size of the surface's place, not of the moved net's, so it
+/// is no part of the counts below (module docs). `None` where the weights have no exact scaling
+/// ([`weights_near_one`]).
+///
+/// # Errors
+///
+/// `BoundOverflows` for a net past the floating range.
 fn moved_homogeneous<const D: usize>(
     s: &NurbsSurface<D>,
     origin: [f64; D],
-) -> (Net<[f64; D]>, Net<[f64; 1]>) {
-    match s.weights() {
-        Some(w) => {
-            let mut k = 0;
-            let ws = w.points();
-            let moved = s.points().map(|p| {
-                let wk = ws.get(k).copied().unwrap_or(1.0);
-                k += 1;
-                let mut out = [0.0; D];
-                for ((o, x), c) in out.iter_mut().zip(p).zip(origin) {
-                    *o = wk * (x - c);
-                }
-                out
-            });
-            (moved, w.map(|&x| [x]))
+) -> Result<Option<Moved<D>>> {
+    // the largest sum of the sizes of what the two roundings of a coordinate left
+    let mut rounded = 0.0_f64;
+    let mut finite = true;
+    let mut from = |h: &[f64; D], w: f64| {
+        let mut out = [0.0; D];
+        for ((o, &x), c) in out.iter_mut().zip(h).zip(origin) {
+            // x - w c = (x - p) - e = (d + t) - e, each pair exact
+            let (p, e) = two_prod(w, c);
+            let (d, t) = two_sum(x, -p);
+            let low = t - e;
+            *o = d + low;
+            finite &= o.is_finite() && low.is_finite();
+            rounded = rounded.max(low.abs() + o.abs());
         }
-        None => (
-            s.points().map(|p| sub(*p, origin)),
-            s.points().map(|_| [1.0]),
-        ),
+        out
+    };
+    let (n, w) = match (s.weighted_points(), s.weights()) {
+        (Some(h), Some(w)) => {
+            let Some(near) = weights_near_one(w.points()) else {
+                return Ok(None);
+            };
+            // the power of two, exactly: a quotient of a weight's scaled and stored numbers
+            let (Some(n0), Some(w0)) = (near.first(), w.points().first()) else {
+                return Err(defect("a rational surface has a weight"));
+            };
+            let k = n0 / w0;
+            // exact but for a coordinate that lands in the subnormal range, counted in `e_n`
+            (
+                h.zip_map(w, |h, &w| from(&h.map(|x| x * k), w * k)),
+                w.map(|&x| [x * k]),
+            )
+        }
+        _ => (s.points().map(|p| from(p, 1.0)), s.points().map(|_| [1.0])),
+    };
+    // the least normal number covers a scaling or product whose own rounding is below the range
+    let e_n = UNIT * rounded * (1.0 + gamma(4)) + f64::MIN_POSITIVE;
+    if finite && e_n.is_finite() {
+        Ok(Some(Moved { n, w, e_n }))
+    } else {
+        Err(overflow())
     }
 }
 
@@ -203,10 +282,14 @@ fn largest<const E: usize>(nets: &[&Net<[f64; E]>]) -> f64 {
 }
 
 /// The cross-form bound of two surfaces of which one at least is rational (module docs);
-/// `None` where it cannot be taken (degrees past [`CROSS_MAX_DEGREE`], or a patch whose
-/// denominator is not proved positive), so the homogeneous bound is taken instead.
+/// `None` where it cannot be taken (degrees past [`CROSS_MAX_DEGREE`], weights with no exact
+/// scaling, or a patch whose denominator is not proved positive), so the homogeneous bound is taken instead.
 #[allow(clippy::too_many_lines)]
-fn cross_gap<const D: usize>(a: &NurbsSurface<D>, b: &NurbsSurface<D>) -> Result<Option<f64>> {
+fn cross_gap<const D: usize>(
+    a: &NurbsSurface<D>,
+    b: &NurbsSurface<D>,
+    want: f64,
+) -> Result<Option<f64>> {
     let (qu, qv) = (
         a.degree(ParamAxis::U).max(b.degree(ParamAxis::U)),
         a.degree(ParamAxis::V).max(b.degree(ParamAxis::V)),
@@ -219,20 +302,27 @@ fn cross_gap<const D: usize>(a: &NurbsSurface<D>, b: &NurbsSurface<D>) -> Result
         .points()
         .first()
         .ok_or(defect("a surface has a control point"))?;
-    let (pa, wa) = moved_homogeneous(a, origin);
-    let (pb, wb) = moved_homogeneous(b, origin);
-    let (size_p, size_w) = (largest(&[&pa, &pb]), largest(&[&wa, &wb]));
+    let (Some(ma), Some(mb)) = (moved_homogeneous(a, origin)?, moved_homogeneous(b, origin)?)
+    else {
+        return Ok(None);
+    };
+    let (pa, wa, pb, wb) = (&ma.n, &ma.w, &mb.n, &mb.w);
+    let (size_p, size_w) = (largest(&[pa, pb]), largest(&[wa, wb]));
     let degrees = (qu, qv);
-    let (sa, sb) = (Side::of(a, &pa), Side::of(b, &pb));
-    let (ta, tb) = (Side::of(a, &wa), Side::of(b, &wb));
-    // a coordinate of the moved homogeneous nets rounds twice more than the frame counts
-    let e_p = sa.error(degrees, size_p).max(sb.error(degrees, size_p)) + gamma(3) * size_p;
-    let e_w = ta.error(degrees, size_w).max(tb.error(degrees, size_w));
+    let (sa, sb) = (Side::of(a, pa), Side::of(b, pb));
+    let (ta, tb) = (Side::of(a, wa), Side::of(b, wb));
+    // the moved nets' own errors pass through the patches' convex combinations no larger
+    let e_p = (sa.error(degrees, size_p).max(sb.error(degrees, size_p))
+        + ma.e_n.max(mb.e_n)
+        + f64::MIN_POSITIVE)
+        * (1.0 + gamma(4));
+    let e_w = ta.error(degrees, size_w).max(tb.error(degrees, size_w)) + f64::MIN_POSITIVE;
     let (cu, cv) = (product_weights(qu), product_weights(qv));
     let terms = (qu + 1) * (qv + 1);
     let g = gamma(terms + 10);
     let rows = qv + 1;
     let mut bound = 0.0_f64;
+    let mut splits = RATIONAL_SPLITS;
     for us in common_spans(sa.u, sb.u) {
         for vs in common_spans(sa.v, sb.v) {
             let zero = [0.0; 1];
@@ -244,16 +334,23 @@ fn cross_gap<const D: usize>(a: &NurbsSurface<D>, b: &NurbsSurface<D>) -> Result
                 ta.patch(zero, us, vs, degrees)?,
                 tb.patch(zero, us, vs, degrees)?,
             );
-            let size = |v: &[[f64; D]]| v.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
-            let wsize = |v: &[[f64; 1]]| v.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
             let (pm, wm) = (
                 size(&xa).max(size(&xb)) + e_p,
-                wsize(&ya).max(wsize(&yb)) + e_w,
+                size(&ya).max(size(&yb)) + e_w,
             );
-            // the patches' own errors through the two products of each term
-            let input = 2.0 * (e_p * wm + e_w * pm + e_p * e_w) * (1.0 + gamma(8));
-            let mut top = 0.0_f64;
-            let mut least = f64::INFINITY;
+            // the patches' own errors through the two products of each term; the least normal
+            // number covers every product lost below the range, a few of at most 2^-1074 a term
+            let input =
+                2.0 * (e_p * wm + e_w * pm + e_p * e_w) * (1.0 + gamma(8)) + f64::MIN_POSITIVE;
+            let input_w = (2.0 * e_w * wm + e_w * e_w) * (1.0 + gamma(8)) + f64::MIN_POSITIVE;
+            let count = (2 * qu + 1) * (2 * qv + 1);
+            let mut piece = Piece {
+                degrees: (2 * qu, 2 * qv),
+                n: Vec::with_capacity(count),
+                w: Vec::with_capacity(count),
+                e_n: 0.0,
+                e_w: 0.0,
+            };
             for i in 0..=2 * qu {
                 for j in 0..=2 * qv {
                     let mut n = [0.0_f64; D];
@@ -290,21 +387,18 @@ fn cross_gap<const D: usize>(a: &NurbsSurface<D>, b: &NurbsSurface<D>) -> Result
                             den_mag += t.abs();
                         }
                     }
-                    let err = mag
+                    piece.e_n = mag
                         .iter()
-                        .fold(0.0_f64, |e, s| e.max(g * s * (1.0 + g) + input));
-                    let len = norm_up(&n).ok_or_else(overflow)?;
-                    let errs = (D as f64).sqrt().ceil() * err * (1.0 + gamma(4));
-                    top = top.max(len + errs);
-                    let den_err =
-                        g * den_mag * (1.0 + g) + (2.0 * e_w * wm + e_w * e_w) * (1.0 + gamma(8));
-                    least = least.min(den - den_err);
+                        .fold(piece.e_n, |e, s| e.max(g * s * (1.0 + g) + input));
+                    piece.e_w = piece.e_w.max(g * den_mag * (1.0 + g) + input_w);
+                    piece.n.push(n);
+                    piece.w.push([den]);
                 }
             }
-            if least.is_nan() || least <= 0.0 {
+            let Some(here) = piece_bound(&piece, want, 0, &mut splits)? else {
                 return Ok(None);
-            }
-            bound = bound.max(top / least * (1.0 + gamma(2)));
+            };
+            bound = bound.max(here);
         }
     }
     let bound = bound * (1.0 + gamma(FRAME_UNITS));
@@ -313,6 +407,144 @@ fn cross_gap<const D: usize>(a: &NurbsSurface<D>, b: &NurbsSurface<D>) -> Result
     } else {
         Err(overflow())
     }
+}
+
+/// The cross form over one piece of a common patch: the Bernstein coefficients of its numerator
+/// and of its denominator, one pair of degrees, each within its error.
+struct Piece<const D: usize> {
+    /// The degrees along u and v: `(du + 1) (dv + 1)` coefficients, rows by u.
+    degrees: (usize, usize),
+    n: Vec<[f64; D]>,
+    w: Vec<[f64; 1]>,
+    /// The error of each coordinate of `n`.
+    e_n: f64,
+    /// The error of each of `w`.
+    e_w: f64,
+}
+
+impl<const D: usize> Piece<D> {
+    /// The four quarters of the piece, split at the middle each way.
+    fn quarters(&self) -> [Self; 4] {
+        let (du, dv) = self.degrees;
+        let rounds = gamma(du.saturating_add(dv));
+        let e_n = self.e_n + rounds * (size(&self.n) + self.e_n) + f64::MIN_POSITIVE;
+        let e_w = self.e_w + rounds * (size(&self.w) + self.e_w) + f64::MIN_POSITIVE;
+        let of = |n, w| Self {
+            degrees: self.degrees,
+            n,
+            w,
+            e_n,
+            e_w,
+        };
+        let [n0, n1, n2, n3] = quartered(&self.n, self.degrees);
+        let [w0, w1, w2, w3] = quartered(&self.w, self.degrees);
+        [of(n0, w0), of(n1, w1), of(n2, w2), of(n3, w3)]
+    }
+
+    /// The longest point `N_ij / W_ij` of the piece, each coordinate moved by its error and
+    /// each denominator taken at its least (the pin's `hull_bound`); `None` where a denominator
+    /// is not proved positive, so the hull is not the piece's.
+    fn hull_bound(&self) -> Result<Option<f64>> {
+        let moved = (D as f64).sqrt().ceil() * self.e_n * (1.0 + gamma(4));
+        let mut longest = 0.0_f64;
+        if !(moved.is_finite() && self.e_w.is_finite()) {
+            return Err(overflow());
+        }
+        for (n, &[w]) in self.n.iter().zip(&self.w) {
+            // an overflowed denominator would divide its point to nothing
+            if !w.is_finite() {
+                return Err(overflow());
+            }
+            let least = (w - self.e_w) * (1.0 - gamma(2));
+            if least <= 0.0 {
+                return Ok(None);
+            }
+            let length = norm_up(n).ok_or_else(overflow)?;
+            longest = longest.max((length + moved) / least);
+        }
+        let bound = longest * (1.0 + gamma(4));
+        if bound.is_finite() {
+            Ok(Some(bound))
+        } else {
+            Err(overflow())
+        }
+    }
+}
+
+/// The largest coordinate size of points.
+fn size<const E: usize>(points: &[[f64; E]]) -> f64 {
+    points.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()))
+}
+
+/// Bernstein coefficients of `degrees` (rows by u) over the four quarters of their square, by
+/// de Casteljau at the middle each way.
+fn quartered<const E: usize>(points: &[[f64; E]], (du, dv): (usize, usize)) -> [Vec<[f64; E]>; 4] {
+    let (low, high) = halved(points, du + 1, dv + 1);
+    // each half's columns as rows, so the same halving splits it along v
+    let along_v = |half: &[[f64; E]]| {
+        let (a, b) = halved(&turned(half, dv + 1), dv + 1, du + 1);
+        (turned(&a, du + 1), turned(&b, du + 1))
+    };
+    let ((a, b), (c, d)) = (along_v(&low), along_v(&high));
+    [a, b, c, d]
+}
+
+/// A row-major grid of `cols` columns, its columns as rows.
+fn turned<const E: usize>(points: &[[f64; E]], cols: usize) -> Vec<[f64; E]> {
+    (0..cols)
+        .flat_map(|c| points.iter().skip(c).step_by(cols).copied())
+        .collect()
+}
+
+/// The two halves, at the middle of the first direction, of `rows` rows of `cols` coefficients.
+fn halved<const E: usize>(
+    points: &[[f64; E]],
+    rows: usize,
+    cols: usize,
+) -> (Vec<[f64; E]>, Vec<[f64; E]>) {
+    let mut work = points.to_vec();
+    let mut low = Vec::with_capacity(points.len());
+    let mut last = Vec::with_capacity(points.len());
+    for level in (0..rows).rev() {
+        // the first row of a level is the lower half's next, its last row the upper half's
+        low.extend(work.iter().take(cols));
+        last.extend(work.iter().skip(level * cols).take(cols));
+        for at in 0..level * cols {
+            let next = work.get(at + cols).copied();
+            if let (Some(x), Some(y)) = (work.get_mut(at), next) {
+                for (p, q) in x.iter_mut().zip(y) {
+                    *p = 0.5 * *p + 0.5 * q;
+                }
+            }
+        }
+    }
+    let high = last.chunks(cols.max(1)).rev().flatten().copied().collect();
+    (low, high)
+}
+
+/// The bound of one piece ([`Piece::hull_bound`]) or, where that is above `want` (or there is
+/// none) and the caps allow, the smaller of it and the largest of its quarters' (the pin's
+/// `piece_bound`). Where the piece has a bound and a quarter has none, the piece's stands.
+fn piece_bound<const D: usize>(
+    piece: &Piece<D>,
+    want: f64,
+    depth: usize,
+    splits: &mut usize,
+) -> Result<Option<f64>> {
+    let here = piece.hull_bound()?;
+    if here.is_some_and(|b| b <= want) || depth >= RATIONAL_DEPTH || *splits == 0 {
+        return Ok(here);
+    }
+    *splits -= 1;
+    let mut worst = 0.0_f64;
+    for quarter in piece.quarters() {
+        match piece_bound(&quarter, want, depth + 1, splits) {
+            Ok(Some(b)) => worst = worst.max(b),
+            Ok(None) => return Ok(here),
+            Err(e) => return here.map(Some).ok_or(e),
+        }
+    }
+    Ok(Some(here.map_or(worst, |b| b.min(worst))))
 }
 
 /// One surface's knots and a net on them (its points, its homogeneous points or its

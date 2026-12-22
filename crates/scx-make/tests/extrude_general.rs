@@ -301,6 +301,47 @@ fn an_ellipse_arc_off_its_axes_closes_with_a_chord() {
     truths(&r, &tilted(), [-1.0, 1.0], 1e-8);
 }
 
+/// A thin ellipse arc, 10 by 0.2, whose neighbour starts 2.5e-7 off its end is the conic that ends
+/// there in the region, and its extrusion closes on it.
+///
+/// **Truth.** A conic's area over its chord is its control triangle's times a number its weight
+/// alone sets. So the arc's is the ellipse's segment, `a b (t - sin t) / 2`, times the ratio of the
+/// triangles after and before the move; under it is the polygon of the chord and the lines.
+#[test]
+fn a_thin_ellipse_arc_ending_at_a_moved_joint_extrudes_closed() {
+    let (a, b, t0, t1, moved) = (10.0, 0.2, 0.8, 2.3, 2.5e-7);
+    let at = |t: f64, k: f64| {
+        let (s, c) = fmath::sin_cos(t);
+        p(k * a * c, k * b * s)
+    };
+    let (s0, s1) = (at(t0, 1.0), at(t1, 1.0));
+    let (sin, cos) = fmath::sin_cos(t1);
+    let joint = s1 + *Vec2::new(b * cos, a * sin).normalized().unwrap() * moved;
+    let major = Vec2::new(a, 0.0);
+    let arc = Segment::ellipse(p(0.0, 0.0), major, b / a, [s0, s1], Sense::Forward);
+    let low = [p(-7.0, -5.0), p(7.0, -5.0)];
+    let outer = vec![
+        arc,
+        Segment::line(joint, low[0]),
+        Segment::line(low[0], low[1]),
+        Segment::line(low[1], s0),
+    ];
+    let r = region(outer, vec![]);
+    let held = r.outer().segments()[0];
+    assert!(matches!(held, Segment::Conic { .. }), "{held:?}");
+    assert_eq!([held.start(), held.end()], [s0, joint]);
+    let apex = at(0.5 * (t0 + t1), 1.0 / fmath::cos(0.5 * (t1 - t0)));
+    let triangle = |end: Point2| (end - s0).cross(apex - s0).abs();
+    let over = 0.5 * a * b * (t1 - t0 - fmath::sin(t1 - t0)) * triangle(joint) / triangle(s1);
+    let corners = [s0, joint, low[0], low[1]];
+    let polygon: f64 = (0..4)
+        .map(|i| corners[i].to_vec().cross(corners[(i + 1) % 4].to_vec()))
+        .sum();
+    close(r.area(), 0.5 * polygon + over, 1e-12);
+    truths(&r, &plain(), [0.0, 2.0], 1e-9);
+    truths(&r, &tilted(), [-1.0, 1.0], 1e-8);
+}
+
 #[test]
 fn a_cubic_d_and_a_cubic_hole() {
     let r = region(d_shape(1.5), vec![]);

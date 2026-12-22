@@ -532,7 +532,7 @@ fn shared_blossom_levels_match_a_fresh_triangle_per_point() {
     let weights = vec![0.4, 1.1, 0.7, 2.0, 1.2, 0.3];
     let curve = Curve::new(knots, WAVE.to_vec(), Some(weights)).unwrap();
     for homogeneous in [false, true] {
-        let net = Net::new(&curve, [0.1, -0.5, 0.8], homogeneous);
+        let net = Net::new(&curve, [0.1, -0.5, 0.8], homogeneous).unwrap();
         for (k, s, e) in [(3, 0., 0.3), (3, 0.03, 0.14), (5, 0.3, 1.), (5, 0.37, 0.91)] {
             let piece = net.piece(k, s, e).unwrap();
             let (first, rows) = net.span_rows(k).unwrap();
@@ -549,4 +549,82 @@ fn shared_blossom_levels_match_a_fresh_triangle_per_point() {
             }
         }
     }
+}
+
+/// The segment `(t, y, z)` weighted `w` at both ends, or a polynomial one.
+fn segment(y: f64, z: f64, w: Option<[f64; 2]>) -> Curve {
+    let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    NurbsCurve::new(k, vec![[0.0, y, z], [1.0, y, z]], w.map(|w| w.to_vec())).unwrap()
+}
+
+/// A rational curve is its stored homogeneous points. At `y = 3 2^26` the stored `1.3 y` is
+/// above the product by exactly `2^-26`, so the segment weighted 1.3 lies `2^-26 / 1.3 =
+/// 1.14624e-8` off its own points everywhere, and every bound says so.
+#[test]
+fn the_rounding_of_the_stored_homogeneous_points_is_in_the_bound() {
+    let two_26 = f64::from(1 << 26);
+    let y = 3.0 * two_26;
+    let r = segment(y, 0.0, Some([1.3; 2]));
+    let p = segment(y, 0.0, None);
+    let gap = 1.0 / two_26 / 1.3;
+    for (a, b) in [(&r, &p), (&p, &r)] {
+        for d in [
+            distance(a, b).unwrap(),
+            distance_within(a, b, [0.2, 0.7]).unwrap(),
+        ] {
+            assert!(d >= gap && d <= 1.001 * gap, "{d} {gap}");
+        }
+    }
+    let d = interpolation_bound(&r, &[0.0, 1.0], p.points()).unwrap();
+    assert!(d >= gap, "{d} {gap}");
+}
+
+/// The same from homogeneous points: `1.3 y` one step up is `3 2^-26` above the product, and the
+/// point read back from it, `y + 2^-25`, is `3 2^-26 / 1.3 - 2^-25 = 4.58497e-9` short of it.
+#[test]
+fn a_curve_from_homogeneous_points_is_bounded_from_them() {
+    let y = 3.0 * f64::from(1 << 26);
+    let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let h = (1.3 * y).next_up();
+    let r =
+        NurbsCurve::from_homogeneous(k, vec![[0.0, h, 0.0], [1.3, h, 0.0]], vec![1.3; 2]).unwrap();
+    let p = segment(r.points()[0][1], 0.0, None);
+    let gap = 4.584_972_675e-9;
+    for d in [distance(&r, &p).unwrap(), distance(&p, &r).unwrap()] {
+        assert!(d >= gap && d <= 1.001 * gap, "{d} {gap}");
+    }
+}
+
+/// Two segments 2^-20 apart are that far apart at any common size of their weights, each
+/// curve's its own: powers of two scale exactly, so the bound is the same to the bit.
+#[test]
+fn a_common_size_of_the_weights_is_no_part_of_the_bound() {
+    let gap = 1.0 / f64::from(1 << 20);
+    for shape in [[1.0; 2], [1.3, 0.7]] {
+        let line = |z: f64, e: i32| {
+            let k = scx_num::fmath::powi(2.0, e);
+            segment(0.0, z, Some(shape.map(|w| w * k)))
+        };
+        let fit = |c: &Curve| interpolation_bound(c, &[0.0, 1.0], line(0.0, 0).points());
+        let near = distance(&line(0.0, 0), &line(gap, 0)).unwrap();
+        assert!(near >= gap && near <= 8.0 * gap, "{near}");
+        let near_fit = fit(&line(gap, 0)).unwrap();
+        assert!(near_fit >= gap, "{near_fit}");
+        for e in [-530, -528, -1000, -300, 300, 528, 530, 1000] {
+            for (ea, eb) in [(e, e), (e, 0), (0, e), (e, -e)] {
+                let d = distance(&line(0.0, ea), &line(gap, eb));
+                assert_eq!(d, Ok(near), "2^{ea}, 2^{eb}");
+            }
+            assert_eq!(fit(&line(gap, e)), Ok(near_fit), "2^{e}");
+        }
+    }
+}
+
+/// A weight times the frame's origin past the floating range has no moved net: refused, though
+/// the curves' own numbers are finite.
+#[test]
+fn a_frame_past_the_floating_range_is_refused() {
+    let far = segment(1.5e308, 0.0, None);
+    let heavy = segment(0.0, 0.0, Some([1.9; 2]));
+    assert_eq!(distance(&far, &heavy), Err(DeviationError::BoundOverflows));
 }

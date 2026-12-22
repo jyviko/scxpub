@@ -872,6 +872,44 @@ pub(super) fn pole_side_at(f: Face<'_>, s: &Surface, vertex: VertexId) -> bool {
     matches!(s, Surface::Nurbs(_)) && pole_foot(f, s, vertex, None).is_some()
 }
 
+/// Whether face `f` (read as `s`) is a net whose chart stands still at `vertex`: the foot is a
+/// corner of its domain, bit for bit, and the net holds that corner's control point again beside
+/// it along one parameter, weight and all, so the partial that way is zero there exactly (row
+/// `PF6737`: a ruled panel along a rim that comes to rest at its end). No tolerance: a map
+/// carries the two equal points to two equal points, so the reading does not change with where
+/// the body lies. Nets with a periodic or unclamped side have no such corner.
+pub(super) fn rests_at(f: Face<'_>, s: &Surface, vertex: VertexId) -> bool {
+    let (Surface::Nurbs(net), Some(at)) = (s, foot(f, vertex)) else {
+        return false;
+    };
+    let (points, weights) = (net.points(), net.weights());
+    // The control point at the domain's end the foot is at, and the one beside it.
+    let end = |axis: ParamAxis, x: f64, count: usize| {
+        let (knots, p) = (net.knots(axis), net.degree(axis));
+        let (&lo, &hi) = (knots.first()?, knots.last()?);
+        if count < 2 || net.period(axis).is_some() {
+            None
+        } else if x == lo && knots.iter().take(p + 1).all(|&k| k == lo) {
+            Some((0, 1))
+        } else if x == hi && knots.iter().rev().take(p + 1).all(|&k| k == hi) {
+            Some((count - 1, count - 2))
+        } else {
+            None
+        }
+    };
+    let (Some((i, beside_i)), Some((j, beside_j))) = (
+        end(ParamAxis::U, at.x, points.nrows()),
+        end(ParamAxis::V, at.y, points.ncols()),
+    ) else {
+        return false;
+    };
+    [(beside_i, j), (i, beside_j)].into_iter().any(|(k, l)| {
+        points.get(i, j).is_some()
+            && points.get(i, j) == points.get(k, l)
+            && weights.is_none_or(|w| w.get(i, j) == w.get(k, l))
+    })
+}
+
 /// Face `f`'s pole at `vertex` (read as `s`, the factor in the frame `about` where given) and
 /// the foot on its side: [`pole_at_foot_about`] at [`foot`], or, where the foot is not on a
 /// collapsed side bit for bit, the side the face's own loop passes the vertex across (row

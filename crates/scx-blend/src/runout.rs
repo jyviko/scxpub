@@ -1328,8 +1328,8 @@ const SLACK: f64 = 0.1;
 /// runs on twice its step to `t*`, and at least as far again as it ran past the vertex (a side
 /// that levels off is doubled out over the rounds); where it is further but within [`REACH`]
 /// of the edge's range past the vertex (the round the pin extends to find where a rail ends),
-/// at an edge that neither runs on from the traced one nor continues it within the pin's
-/// tangency (the smooth vertex's End), and the side falls all the way over the run, twice its
+/// at an edge that neither runs on from the traced one nor, where no other round's
+/// corner is, continues it within the pin's tangency (the smooth vertex's End), and the side falls all the way over the run, twice its
 /// step, to that reach (a short first run toward an edge that turns back short of the rail,
 /// row NG4's crest). Where the edge runs on (a rail
 /// that leaves the vertex along its edge, the tangent continuation of the run's, and bends to
@@ -1346,6 +1346,7 @@ pub(crate) fn run_on(
     joins: [Option<VertexId>; 2],
     tv: [f64; 2],
     on: [Option<f64>; 2],
+    asked: impl Fn(EdgeId) -> bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Option<f64>; 2], Missed> {
@@ -1358,6 +1359,17 @@ pub(crate) fn run_on(
         return Ok(further);
     }
     let edge_reach = REACH * (tv[1] - tv[0]).abs();
+    // another asked edge comes in at the vertex and is not the traced one running on: a corner
+    // of two rounds
+    let corner_at = |v: VertexId| {
+        body.vertex(v).is_some_and(|x| {
+            x.edges().any(|x| {
+                x.id() != run.edge()
+                    && asked(x.id())
+                    && !crate::plan::continues_at(body, run.edge(), x.id(), v)
+            })
+        })
+    };
     // per end, how far past the vertex its rails that crossed their edge inside the trace
     // need it to run: twice the secant's step to the furthest crossing ([`share_turn`])
     let mut crossed: [Option<f64>; 2] = [None; 2];
@@ -1435,9 +1447,15 @@ pub(crate) fn run_on(
                 // runs out of the part ([`crate::plan::run_on_leaves`], the pin's
                 // `run_on_leaves_the_part`: a rim a hair off tangent, its bend no deeper than
                 // the tolerance), the End is the run-out's, and the rail is traced on to its
-                // crossing as the pin's run-out rail is (row PF1661)
+                // crossing as the pin's run-out rail is (row PF1661). Not where a second asked
+                // edge makes the vertex a corner of two rounds and the edge crossed is not
+                // asked: the pin asks its test only at a lone end (`FilletCorner`'s one blended
+                // edge use, `end_at_smooth_vertex`), and each rail is owed its crossing with
+                // the edge between the two rounds however near that edge is to its tangent (row
+                // PF6523). A chain that runs on through the vertex is one round, not a corner
                 if (at - t_v).abs() > reach
-                    || (crate::plan::continues_at(body, run.edge(), next, v)
+                    || ((asked(next) || !corner_at(v))
+                        && crate::plan::continues_at(body, run.edge(), next, v)
                         && !crate::plan::run_on_leaves(
                             body,
                             v,

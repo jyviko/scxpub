@@ -1109,6 +1109,16 @@ pub enum Event {
         /// Items in all.
         total: u64,
     },
+    /// A step that would have moved a closed face's seam left it where it is: the face is cut
+    /// open along `edge`, which has no one angle about its axis
+    /// ([`SeamError::CutShape`](crate::seam::SeamError::CutShape)). The operation goes on with
+    /// the seam in place, so nothing says it is clear of what the step moves it off.
+    SeamLeft {
+        /// The face.
+        face: FaceId,
+        /// The edge it is cut open along.
+        edge: EdgeId,
+    },
 }
 
 /// A sink for progress and diagnostics.

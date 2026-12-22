@@ -27,7 +27,9 @@
 //! of them bound a plane face `A` and run on into each other there, the other two bound
 //! another plane face `B` likewise, and all four leave the vertex along the line of `A` and
 //! `B` (within [`TANGENT`]). The planes meet at an angle between [`MIN_WEDGE`] and its
-//! supplement. Anything else is not planned and is blended as before.
+//! supplement. Anything else is not planned and is blended as before. Nor is a vertex where two
+//! rim circles of one ball touch: their rounds meet in a sharp line ([`crate::crease::rings`]),
+//! docs/12 `pin-round-at-the-arcs-touch-refused`.
 //!
 //! **The section.** In the plane square to the line at a point `C` of it: `C`, the tangent
 //! points `C + w u_A` and `C + w u_B` (`u_A` in `A` square to the line into the face, `w = r
@@ -482,6 +484,11 @@ pub(crate) fn plan(
             let (Some(radius), true) = (radius, one) else {
                 continue;
             };
+            // two rim circles of a ball: their rounds meet in a sharp line, continuous from the
+            // smaller balls (decision D97, row PF6404), where the pin rolls the ball on
+            if crate::crease::rims_touch(body, v, body.resolution().approx().mm()).is_some() {
+                continue;
+            }
             let Some(round) = round_at(body, v, &edges, radius, acc, budget, stop)? else {
                 continue;
             };

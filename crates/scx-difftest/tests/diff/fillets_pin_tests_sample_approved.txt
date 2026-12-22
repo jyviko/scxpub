@@ -1051,7 +1051,7 @@ pt-9d9a641594ecb015#0 built - pin=built -
 pt-9dd061b87d278400#0 built - pin=built -
 pt-9e0100794a381f9d#0 refused - pin=refused blend_too_large
 pt-9e26e4d20f3078a1#0 built - pin=built -
-pt-9e4f424c58ab9c8a#0 failed - pin=built blend_loop
+pt-9e4f424c58ab9c8a#0 built - pin=built -
 pt-9e54db673bf625b7#0 built - pin=built -
 pt-9e77ae63d633f203#0 built - pin=refused -
 pt-9e9970ee4ada622e#0 built - pin=built -
@@ -1470,7 +1470,7 @@ pt-d9f318c1503888b6#0 built - pin=built -
 pt-da065d23e5b038c4#0 built truth pin=built - differs=1e-6
 pt-da2c82159206624b#0 built - pin=built -
 pt-da3b7aaf39a738e9#0 built - pin=built -
-pt-da588ecde74236e9#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-da588ecde74236e9#0 built - pin=built -
 pt-da6d45e1e2ad2863#0 built - pin=built -
 pt-da999b44b9727544#0 built sampled pin=built owed=PinRetry
 pt-da9de2e449bbad24#0 unsupported - pin=refused blend_mixed_of_four_edges

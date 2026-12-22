@@ -261,6 +261,51 @@ impl fmt::Display for WallCause {
     }
 }
 
+/// What holds back a plan traced across its faces' smooth seams ([`RollWhy::AcrossSeams`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum SeamsHeld {
+    /// The chain is concave and stays on its own faces there: that plan may cut another round
+    /// down to a sliver (row `PF5830`).
+    Concave,
+    /// A rail's crossing out of its face does not settle there.
+    Unsettled,
+    /// A rail leaves only past the round's planar end face, and the chain cut there does not
+    /// plan.
+    NotRunOut,
+    /// The round is off a face there too: wider than the face all across.
+    Off {
+        /// The face.
+        face: FaceId,
+    },
+    /// The round meets or leaves a face there.
+    Meets {
+        /// The face it runs onto.
+        face: FaceId,
+        /// Where, if it is at a point.
+        at: Option<Point3>,
+    },
+}
+
+impl SeamsHeld {
+    /// What `overflow` of the plan across seams holds back.
+    pub(crate) const fn by(overflow: &Overflow) -> Self {
+        match *overflow {
+            // a circle's own two are read when a plan is inserted, never in one
+            Overflow::Unsettled { .. } | Overflow::UsesUp { .. } | Overflow::Touches { .. } => {
+                Self::Unsettled
+            }
+            Overflow::Leaves { leave, .. } => Self::Meets {
+                face: leave.onto(),
+                at: Some(leave.point()),
+            },
+            Overflow::Crosses { face, at, .. } => Self::Meets { face, at: Some(at) },
+            Overflow::Off { face, .. } => Self::Off { face },
+            Overflow::End { face, .. } => Self::Meets { face, at: None },
+        }
+    }
+}
+
 /// Why an overflow is not built yet (every one is row `BL16`'s, named for the step that
 /// takes it).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -271,6 +316,12 @@ pub enum RollWhy {
     Partway,
     /// The chain is more than one edge.
     Chain,
+    /// The chain rolled off a face on its own faces, and its trace across their smooth seams,
+    /// which finds where the round runs on, is not one the insert builds on (row `PF6638`).
+    AcrossSeams {
+        /// What holds that trace back.
+        held: SeamsHeld,
+    },
     /// The chain's bend is not one the crease trim takes: a mix of convex and concave chains,
     /// or a concave chain cut other than at end planes and mitres (the crease trim adds a
     /// concave round's region, row `BL36d`).
@@ -433,6 +484,42 @@ pub enum RollWhy {
         /// The kept face.
         face: FaceId,
     },
+    /// The blend uses up the straight edge at its arc's end and would run on along the same
+    /// circle into `edge`, an arc that is not asked (row `PF6404`, the pin's
+    /// `ContinuesInto`): asking for that arc too builds it. A refusal of the asked edges, not
+    /// a step to come.
+    RunsInto {
+        /// The arc not asked.
+        edge: EdgeId,
+    },
+    /// Whether the blend along an arc of a circle uses up `edge`, the straight edge at the
+    /// arc's end, is not decided: what is left of it is within the error the body's own
+    /// surfaces leave of the resolution (row `PF6404`). Only at a size within that error of
+    /// the one that leaves a zone of the edge.
+    ReachUndecided {
+        /// The straight edge.
+        edge: EdgeId,
+    },
+    /// Whether a face of the round of a circle is made along its arc `edge` is not decided: the
+    /// face goes one zone into the arc's turn, or up to its middle, to within the rounding of
+    /// the coordinates (row `PF6404`).
+    BesideUndecided {
+        /// The arc.
+        edge: EdgeId,
+    },
+    /// The round's ball is larger than the circle its centre runs along, so its tube crosses its
+    /// own axis (a spindle torus), whose turned region is not built (row `PF6404`).
+    PastAxis {
+        /// The arc.
+        edge: EdgeId,
+    },
+    /// The rounds of two circles that touch at `vertex` meet in a sharp line there, and the
+    /// Boolean does not cross them (row `PF6453`; the line is owed, row `PF6404`). Never the
+    /// ball rolled over the touch in its place (decision D97).
+    TouchUncut {
+        /// Where the circles touch.
+        vertex: VertexId,
+    },
 }
 
 impl RollWhy {
@@ -447,6 +534,7 @@ impl RollWhy {
                 | Self::StripBelowResolution { .. }
                 | Self::KeepsNothing { .. }
                 | Self::OffFace { .. }
+                | Self::RunsInto { .. }
         )
     }
 }
@@ -456,6 +544,38 @@ impl fmt::Display for RollWhy {
         match self {
             Self::Partway => write!(f, "a rail leaves its face partway along the edge"),
             Self::Chain => write!(f, "the chain is more than one edge"),
+            Self::AcrossSeams { held } => match held {
+                SeamsHeld::Concave => write!(
+                    f,
+                    "the concave chain runs off its face, and its round across the smooth seam \
+                     is not built"
+                ),
+                SeamsHeld::Unsettled => write!(
+                    f,
+                    "the round runs on across a smooth seam, and where a rail leaves its face \
+                     there is not settled"
+                ),
+                SeamsHeld::NotRunOut => write!(
+                    f,
+                    "the round runs on across a smooth seam and past its end face, and cut there \
+                     it is not planned"
+                ),
+                SeamsHeld::Off { .. } => write!(
+                    f,
+                    "the round is wider than its face, and where it runs on across a smooth seam \
+                     it is still off a face"
+                ),
+                SeamsHeld::Meets { at: Some(at), .. } => write!(
+                    f,
+                    "the round runs on across a smooth seam, and it meets a face at ({:.3}, \
+                     {:.3}, {:.3}) where no trim is built",
+                    at.x, at.y, at.z
+                ),
+                SeamsHeld::Meets { at: None, .. } => write!(
+                    f,
+                    "the round runs on across a smooth seam onto a face where no trim is built"
+                ),
+            },
             Self::Concave => write!(f, "the chain is concave"),
             Self::NotPlane { .. } => write!(f, "the face is not a plane"),
             Self::ConeWall {
@@ -539,6 +659,31 @@ impl fmt::Display for RollWhy {
                  resolves; no size shown to build is named"
             ),
             Self::KeepsNothing { .. } => write!(f, "the blend keeps nothing of the body"),
+            Self::RunsInto { .. } => write!(
+                f,
+                "the blend runs on past the end of its arc into the next arc of the circle, \
+                 which is not blended"
+            ),
+            Self::PastAxis { .. } => write!(
+                f,
+                "the round's radius is larger than the circle its ball's centre runs along, so \
+                 the round crosses its own axis"
+            ),
+            Self::TouchUncut { .. } => write!(
+                f,
+                "the rounds of two circles that touch at a point are to meet in a sharp line \
+                 there, and their crossing is not made at this size"
+            ),
+            Self::ReachUndecided { .. } => write!(
+                f,
+                "whether the blend uses up the straight edge at its arc's end is not decided: \
+                 what is left of the edge is too near the resolution"
+            ),
+            Self::BesideUndecided { .. } => write!(
+                f,
+                "whether a face of the blend is made along this arc is not decided: \
+                 how far it reaches into the arc's turn is within rounding of the limit"
+            ),
             Self::OffFace { .. } => {
                 write!(
                     f,
@@ -1175,7 +1320,11 @@ pub fn plan_overflow(
             Overflow::Leaves { chain, run, leave }
                 if past_nxn(body, plan, asks, chain, run, &leave) => {}
             // an end's overflow is found after the faces are solved, never in a plan
-            Overflow::Leaves { .. } | Overflow::End { .. } | Overflow::Crosses { .. } => {
+            Overflow::Leaves { .. }
+            | Overflow::End { .. }
+            | Overflow::Crosses { .. }
+            | Overflow::UsesUp { .. }
+            | Overflow::Touches { .. } => {
                 return Err(refuse(RollWhy::Partway));
             }
             Overflow::Off { chain, edge, face } => {
@@ -2857,6 +3006,9 @@ impl scx_brep::Located for RollWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::NotPlane { face }
+            | Self::AcrossSeams {
+                held: SeamsHeld::Meets { face, .. } | SeamsHeld::Off { face },
+            }
             | Self::TracedWall { face }
             | Self::NotStrip { face }
             | Self::Blocked { face }
@@ -2868,16 +3020,22 @@ impl scx_brep::Located for RollWhy {
             }
             Self::NotLine { edge }
             | Self::Short { edge }
+            | Self::RunsInto { edge }
+            | Self::PastAxis { edge }
+            | Self::ReachUndecided { edge }
+            | Self::BesideUndecided { edge }
             | Self::Rollover { edge }
             | Self::Loose { edge }
             | Self::KeepsNothing { edge } => edge.loci(),
             Self::Crowded { vertex }
             | Self::Corner { vertex }
             | Self::NotMirror { vertex }
-            | Self::Cap { vertex } => vertex.loci(),
+            | Self::Cap { vertex }
+            | Self::TouchUncut { vertex } => vertex.loci(),
             Self::StripBelowResolution { edge, strip, .. } => [edge.loci(), strip.loci()].concat(),
             Self::Partway
             | Self::Chain
+            | Self::AcrossSeams { .. }
             | Self::Concave
             | Self::NoCrossing
             | Self::Interacts { .. }

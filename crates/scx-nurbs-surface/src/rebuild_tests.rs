@@ -211,3 +211,118 @@ fn knots_a_domain_cannot_hold_are_not_carried() {
     let unit = [0.0, 0.0, 0.5, 1.0, 1.0];
     assert_eq!(knots_onto(&own, &unit, false), Some(own.to_vec()));
 }
+
+/// `bent()` with weight 3 at its four interior points and 1 round them (the pin's
+/// `bent_weighted`): its boundary rows are the polynomial's.
+fn bent_weighted(weight: impl Fn(usize, usize) -> f64) -> NurbsSurface<3> {
+    let s = bent();
+    let weights = (0..4)
+        .flat_map(|i| (0..4).map(move |j| (i, j)))
+        .map(|(i, j)| weight(i, j))
+        .collect();
+    NurbsSurface::new(
+        s.knot_vector(ParamAxis::U).clone(),
+        s.knot_vector(ParamAxis::V).clone(),
+        s.points().clone(),
+        Some(Net::new(4, 4, weights).unwrap()),
+    )
+    .unwrap()
+}
+
+fn interior(i: usize, j: usize) -> f64 {
+    if (1..=2).contains(&i) && (1..=2).contains(&j) {
+        3.0
+    } else {
+        1.0
+    }
+}
+
+/// The pin's `a_rational_surface_is_refitted_to_a_polynomial_net` (#34756): on the surface's own
+/// domain, every sampled gap within the certified bound.
+#[test]
+fn a_rational_surface_is_refitted_to_a_polynomial_net() {
+    let s = bent_weighted(interior);
+    let [u, v] = refit_knots(&s, [3, 3], [4, 4]).unwrap();
+    let fit = refit(&s, [&knots(3, &u), &knots(3, &v)], 1 << 20)
+        .unwrap()
+        .unwrap();
+    assert!(!fit.is_rational());
+    assert_eq!(fit.knot_vector(ParamAxis::U).ends(), (0.0, 2.0));
+    let d = fit.distance_within(&s, 0.0).unwrap();
+    for i in 0..=20_u8 {
+        for j in 0..=20_u8 {
+            let uv = [0.1 * f64::from(i), 1.0 + 0.15 * f64::from(j)];
+            let side = [i == 0, j == 0].map(|low| {
+                if low {
+                    Approach::Above
+                } else {
+                    Approach::Below
+                }
+            });
+            let (p, q) = (s.point(uv, side).unwrap(), fit.point(uv, side).unwrap());
+            let gap = (0..3)
+                .map(|k| (p[k] - q[k]) * (p[k] - q[k]))
+                .sum::<f64>()
+                .sqrt();
+            assert!(gap <= d, "at {uv:?}: {gap} past {d}");
+        }
+    }
+}
+
+/// The pin's `a_rational_pole_stays_its_point` (#34756): a rational side whose points are one
+/// point, their weights 1, 2, 4, 1, is that point in the refit, exactly.
+#[test]
+fn a_rational_pole_stays_its_point() {
+    let s = bent_weighted(|i, j| {
+        if i == 0 {
+            [1.0, 2.0, 4.0, 1.0][j]
+        } else {
+            interior(i, j)
+        }
+    });
+    let apex = [0.1, 0.2, 0.3];
+    let mut net = s.points().clone();
+    net.row_mut(0).unwrap().fill(apex);
+    let s = s.with_points(net).unwrap();
+    assert!(s.is_rational());
+    let [u, v] = refit_knots(&s, [2, 3], [3, 2]).unwrap();
+    let fit = refit(&s, [&knots(2, &u), &knots(3, &v)], 1 << 20)
+        .unwrap()
+        .unwrap();
+    assert!(
+        row_of(fit.points(), Boundary::UMin)
+            .iter()
+            .all(|&p| p == apex)
+    );
+}
+
+/// The pin's `a_rational_row_is_held_only_where_its_weights_are_one` (#34756): such a row is the
+/// polynomial surface's own, bit for bit; one weight of 2 along it and no polynomial row is it.
+#[test]
+fn a_rational_row_is_held_only_where_its_weights_are_one() {
+    let (s, plain) = (bent_weighted(interior), bent());
+    let along_v = uniform_on(5, 3, [1.0, 4.0]).unwrap();
+    let along_u = uniform_on(4, 3, [0.0, 2.0]).unwrap();
+    for (side, space) in [(Boundary::UMin, &along_v), (Boundary::VMin, &along_u)] {
+        let held = held_row(&s, side, 3, space).unwrap();
+        assert!(held.is_some());
+        assert_eq!(held, held_row(&plain, side, 3, space).unwrap());
+    }
+    let heavy = bent_weighted(|i, j| {
+        if (i, j) == (0, 1) {
+            2.0
+        } else {
+            interior(i, j)
+        }
+    });
+    assert!(
+        held_row(&heavy, Boundary::UMin, 3, &along_v)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        held_row(&heavy, Boundary::UMax, 3, &along_v)
+            .unwrap()
+            .is_some()
+    );
+}

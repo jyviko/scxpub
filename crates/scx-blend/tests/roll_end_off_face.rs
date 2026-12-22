@@ -337,6 +337,31 @@ fn a_notch_round_past_a_low_floor_round_reaching_into_its_face_is_refused_floor_
             panic!("depth {d}: {:?}", refused.map(|b| vol(&b)));
         };
         assert!((fits - 9.99).abs() < 1e-6, "depth {d}: {fits}");
+        // the floor is 10 wide, so a round up to 10 fits; its strip past height 1 ends on the
+        // front face above the floor round (the pin names 0.99999, where it would first reach
+        // that face). It adds its section `(1 - pi / 4) r^2` over the depth, less what the
+        // floor round takes off its front below height 1
+        for r in [0.9, 5.0, fits] {
+            let b = try_round(&floor, inner, r).unwrap();
+            full_clean(&b);
+            let off = |h: f64| {
+                let (x, y) = (r - h, h - 1.0);
+                (r - (r * r - x * x).max(0.0).sqrt()) * (8.0 - (64.0 - y * y).sqrt())
+            };
+            // midpoints in `s`, `h = s^2`: smooth at the strip's foot, `h = 0`
+            let (top, n) = (r.min(1.0).sqrt(), 20_000);
+            let ds = top / f64::from(n);
+            let front: f64 = (0..n)
+                .map(|i| (f64::from(i) + 0.5) * ds)
+                .map(|s| off(s * s) * 2.0 * s * ds)
+                .sum();
+            let want = (1.0 - core::f64::consts::PI / 4.0) * r * r * d - front;
+            let added = vol(&b) - vol(&floor);
+            assert!(
+                (added - want).abs() < 1e-6,
+                "depth {d}, {r}: {added}, not {want}"
+            );
+        }
         let b = round(&round(&n, inner, 13.1), front, 8.0);
         full_clean(&b);
         assert_eq!(b.faces().count(), 9, "depth {d}");

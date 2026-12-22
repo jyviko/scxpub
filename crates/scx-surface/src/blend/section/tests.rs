@@ -457,6 +457,11 @@ fn off_cylinder(p: Point3, big: f64) -> f64 {
 /// A plane and a cylinder of radius 3 on it along the x axis, the ball of radius 3/4 in
 /// their corner (BL1's test): its centre at `(t, 2 sqrt(R r), r)`.
 fn plane_and_cylinder(section: Section) -> (Blend, Station, f64) {
+    plane_and_cylinder_along(section, Vec3::new(1.0, 0.0, 0.0))
+}
+
+/// [`plane_and_cylinder`] with its spine along `along` through the ball's centre at `x = 0`.
+fn plane_and_cylinder_along(section: Section, along: Vec3) -> (Blend, Station, f64) {
     let (big, r) = (3.0_f64, 0.75_f64);
     let y = 2.0 * (big * r).sqrt();
     let axis_frame = Frame::new(
@@ -491,7 +496,7 @@ fn plane_and_cylinder(section: Section) -> (Blend, Station, f64) {
             Support::new(Arc::new(floor), s0, floor_rail),
             Support::new(Arc::new(cyl), s1, cyl_rail),
         ],
-        x_line(centre),
+        Curve::Line(Line::new(centre, along).unwrap()),
         Size::Constant(mm(r)),
         section,
     )
@@ -547,6 +552,31 @@ fn smooth_section_meets_its_supports_with_contact_of_order_n_plus_1() {
             assert!((got - (n + 2.0)).abs() < 0.1, "{order:?} plane 0: {got}");
             let got = contact_order(|h| (at(curve, 1.0 - h) - Point3::ORIGIN).dot(e).abs(), 0.04);
             assert!((got - (n + 2.0)).abs() < 0.1, "{order:?} plane 1: {got}");
+        }
+    }
+}
+
+/// Row `PF5084`: the ball shrinks in the plane of its centre and feet, not in the spine's
+/// normal plane, so a spine that crosses the centre's line askew at the station gives the
+/// same section: a floor and a cylinder along the x axis have it whole in the plane `x = 0`,
+/// for spines leaning 0.2 and 0.4 rad off the axis as for one along it.
+#[test]
+fn smooth_section_does_not_read_the_spines_direction() {
+    for order in ORDERS {
+        let (b, s, _) = plane_and_cylinder(smooth(order));
+        let want = b.section_at(&s, &mut SectionMemo::new()).unwrap();
+        for along in [
+            Vec3::new(cos(0.2), sin(0.2), 0.0),
+            Vec3::new(cos(0.4), 0.0, sin(0.4)),
+        ] {
+            let (b, s, _) = plane_and_cylinder_along(smooth(order), along);
+            let got = b.section_at(&s, &mut SectionMemo::new()).unwrap();
+            for u in [0.0, 0.1, 0.37, 0.5, 0.8, 1.0] {
+                let p = at(got.curve(), u);
+                let gap = p.distance(at(want.curve(), u));
+                assert!(gap <= 1e-12, "{order:?} {along:?} {u}: {gap}");
+                assert!(p.x.abs() <= 1e-12, "{order:?} {along:?} {u}: {p:?}");
+            }
         }
     }
 }

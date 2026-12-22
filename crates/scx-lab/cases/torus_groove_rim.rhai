@@ -24,7 +24,10 @@
 // Derived in the (rho, z) half plane (Green's theorem on each arc, 64-point Gauss-Legendre; the round's
 // ball lies outside the sphere by r and inside the tube by r):
 //   round alone, one circle: +0.505648 (r 0.25), +2.120157 (0.5), +9.465827 (1); its torus contact
-//     reaches the rim at the face middles at r = 35/34 = 1.0294118 (both refuse past it, PF6362);
+//     reaches the rim at the face middles at r = 35/34 = 1.0294118 and its corners at 25/14. Between
+//     them scx keeps the rim by default, the ball rolling on it where the wall has run out (+11.730145
+//     at 1.1, +22.969413 at 1.5), or rolls past it, the cube cutting the torus (+11.742318, +24.179879);
+//     past 25/14 it refuses naming that; the pin refuses past 35/34 (PF6362, D98);
 //   after the upper rim's round 1, whose torus contact at the face middle is at tube angle 120 deg:
 //     the junction round's is there at r = 0.5 exactly (0.5 builds pinched, PF6363; 0.501 refuses, PF6364);
 //   rims and junction in one round: the two contacts meet at r = 0.6687369 (PF6364);

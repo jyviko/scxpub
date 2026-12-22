@@ -1264,7 +1264,12 @@ impl<'a> TopBite<'a> {
             ivl,
             flip,
             turns,
-        }) = open_arc(body, (mouth[0], top.junction), (mouth[1], wall.junction))?
+        }) = open_arc(
+            body,
+            (mouth[0], top.junction),
+            (mouth[1], wall.junction),
+            work.tol,
+        )?
         else {
             return Ok(None);
         };

@@ -572,9 +572,7 @@ point hx_11_chamfer_8_1_nurbs
   param second chamfer
   pin {"area":6764.516019797632,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062148}
   expect known
-  scx {"area":null,"kind":"refused","name":"blend_too_large","node":8,"outcome":"blend_too_large","rank":0,"volume":null}
-  twin scx PF6115 verdict right=analytic
-  equivalence required the chamfer exists at its D59 truth 21619.443628 on either input: the NURBS images are the same faces, so a defect on them is no answer
+  scx {"area":6745.048985510619,"edges":29,"faces":11,"outcome":"warned","rank":3,"vertices":19,"volume":21619.44402084118}
 
 point hx_13_chamfer_8_1
   note hx 13, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59).

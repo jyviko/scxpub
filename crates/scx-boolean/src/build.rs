@@ -33,7 +33,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{MergeFaces, Raise, Removal, Removed, Warning, WarningKind};
+use scx_brep::op::{MergeFaces, Raise, Removal, Removed, Trace, Warning, WarningKind};
 use scx_brep::pcurve::{moved_by_periods, pole_segment};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
@@ -357,11 +357,12 @@ pub(crate) fn build(
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
+    trace: &dyn Trace,
 ) -> Result<Built, BooleanError> {
     let settled = kept_apart(ops, cls, rule, labels)?;
     let cls = settled.as_ref().unwrap_or(cls);
     selected(
-        ops, m, ff, cls, rule, labels, cells, across, promotes, doc, budget, stop,
+        ops, m, ff, cls, rule, labels, cells, across, promotes, doc, budget, stop, trace,
     )
     .map_err(|e| ff.after_feet(e))
 }
@@ -754,6 +755,7 @@ fn selected(
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
+    trace: &dyn Trace,
 ) -> Result<Built, BooleanError> {
     let mut kept: BTreeMap<FaceId, Kept> = BTreeMap::new();
     // A lone piece on a face of the other operand goes by its partner's selection, so after
@@ -1986,7 +1988,7 @@ fn selected(
         crate::lump::remove_thin(&mut m.draft, ops.a.resolution().zone().mm(), &mut warnings);
         // PF5460: a cylinder's seam ending on a smooth section the cut left is taken off it,
         // the section one edge ([`seam_off`]); last, once no stage reads the draft's ids.
-        seam_off::turn_off_curves(&mut m, doc, &warnings, &raised, budget, stop)?;
+        seam_off::turn_off_curves(&mut m, doc, &warnings, &raised, budget, stop, trace)?;
     }
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this

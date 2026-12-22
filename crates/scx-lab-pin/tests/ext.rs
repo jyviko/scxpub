@@ -48,15 +48,27 @@ fn box_sphere_cap_rounded_arcs_agree() {
     assert!((b - 7895.887372).abs() <= 1e-5, "{b}");
 }
 
-/// G, chamfer 2: past 1.18 the chamfers from the two ends of each cube edge use it up; both
-/// kernels refuse it, though its body exists (row PF6404).
+/// G, chamfer 2 at R 15 and Brett's round 1.5 at R 14.2 (row PF6404): the blends use up the
+/// cube edges between the corners. scx builds each circle's blend whole (the volumes by
+/// integration); the pin refuses.
 #[test]
-fn box_sphere_cap_chamfer_two_is_refused_by_both() {
-    let s = case(
-        "box_sphere_cap",
-        &[("blend", text("chamfer")), ("s", Value::Num(2.0))],
-    );
-    assert_eq!(s.standing, Standing::Neither, "{}", s.json(false).line());
+fn box_sphere_cap_past_the_cube_edges_is_built_by_scx_alone() {
+    for (blend, r, size, truth) in [
+        ("chamfer", 15.0, 2.0, 7_652.154_258_649),
+        ("round", 14.2, 1.5, 7_720.732_413_355),
+    ] {
+        let s = case(
+            "box_sphere_cap",
+            &[
+                ("R", Value::Num(r)),
+                ("s", Value::Num(size)),
+                ("blend", text(blend)),
+            ],
+        );
+        assert_eq!(s.standing, Standing::ScxOnly, "{}", s.json(false).line());
+        let v = s.scx.modes[0].volume.unwrap().0;
+        assert!((v - truth).abs() <= 1e-6, "{blend}: {v} against {truth}");
+    }
 }
 
 /// H, `hole_rim_over_round`: the hole's whole rim (its arcs on the top and on the earlier

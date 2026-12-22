@@ -37,7 +37,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
 use crate::error::{LoopId, PlanarError, SegmentRef};
-use crate::region::{Pending, Region, check_numbers, close};
+use crate::region::{Pending, Region, check_numbers, close_split};
 use crate::segment::Segment;
 
 /// A region built from loops as drawn ([`Region::drawn`]): the region, and for each of its
@@ -125,7 +125,7 @@ impl Drawn {
     /// The segment given that segment `segment` of loop `in_loop` (numbered as built,
     /// [`Drawn::region`]) was made from: itself where it was given as it is, the circle
     /// where a circle was taken out into a loop of its own, the cubic where it is one of its
-    /// parts. `None` past the region's loops or segments.
+    /// parts, the ellipse arc where it is one it was split into to end at its joint. `None` past the region's loops or segments.
     #[must_use]
     pub fn given(&self, at: SegmentRef) -> Option<SegmentRef> {
         let l = match at.in_loop {
@@ -136,7 +136,7 @@ impl Drawn {
     }
 
     /// For each loop as built and each of its segments, whether it is a later part of the
-    /// same given segment as the one before it (the parts of a halved cubic): the `joins`
+    /// same given segment as the one before it (the parts of a halved cubic or a split ellipse arc): the `joins`
     /// `scx_make::extrude_joined` takes, so the parts make the one wall the given cubic
     /// does. A loop's first segment never joins its last.
     #[must_use]
@@ -232,23 +232,15 @@ impl Region {
                 }
                 // each joint within the reading's closure, made exact: the segment before a
                 // circle now ends at its seam; the one after starts there too
-                close(&mut l, read.near)?;
-                let mut segs = l.segments;
-                for i in 0..n {
-                    if let Some(&c @ Segment::Circle { .. }) = segs.get(i)
-                        && let Some(after) = segs.get_mut((i + 1) % n)
-                    {
-                        *after = after.reversed().with_end(c.start()).reversed();
-                    }
-                }
+                let from = close_split(&mut l, read.near)?;
                 let mut kept = Built {
                     segments: Vec::with_capacity(n - circles),
                     from: Vec::with_capacity(n - circles),
                 };
-                for (i, s) in segs.into_iter().enumerate() {
+                for (segment, s) in from.into_iter().zip(l.segments) {
                     let at = SegmentRef {
                         in_loop: id,
-                        segment: i,
+                        segment,
                     };
                     if circle(&s) {
                         out.push((s, at));
@@ -271,8 +263,8 @@ impl Region {
             } else {
                 // each joint within the reading's closure made exact, so the checks at the
                 // resolution see the loop closed as it was read
-                close(&mut l, read.near)?;
-                let from = (0..n)
+                let from = close_split(&mut l, read.near)?
+                    .into_iter()
                     .map(|segment| SegmentRef {
                         in_loop: id,
                         segment,
@@ -440,7 +432,7 @@ fn split_at_repeats(l: &Pending, read: Reading) -> Option<Split> {
         segments: l.segments.clone(),
         open: false,
     };
-    close(&mut closed, read.near).ok()?;
+    let from = close_split(&mut closed, read.near).ok()?;
     // the pin's rule: starts of one run of short segments are one point within `tol`, any
     // other two within `near`
     let near = |(a, i): (Point2, usize), (b, j): (Point2, usize)| {
@@ -455,8 +447,8 @@ fn split_at_repeats(l: &Pending, read: Reading) -> Option<Split> {
     let given: Vec<(Segment, SegmentRef)> = closed
         .segments
         .into_iter()
-        .enumerate()
-        .map(|(segment, s)| {
+        .zip(from)
+        .map(|(s, segment)| {
             (
                 s,
                 SegmentRef {
@@ -488,18 +480,24 @@ fn split_at_repeats(l: &Pending, read: Reading) -> Option<Split> {
             done.push(segs);
             continue;
         };
-        // the joints at the repeat made exactly the earlier start
-        if let Some((s, _)) = segs.get_mut(j - 1) {
-            *s = s.with_end(p);
-        }
-        if let Some((s, _)) = segs.get_mut(j) {
-            *s = s.reversed().with_end(p).reversed();
-        }
         if !at.contains(&p) {
             at.push(p);
         }
-        let rest: Vec<(Segment, SegmentRef)> = segs.split_off(j);
-        let inner: Vec<(Segment, SegmentRef)> = segs.split_off(i);
+        let mut rest: Vec<(Segment, SegmentRef)> = segs.split_off(j);
+        let mut inner: Vec<(Segment, SegmentRef)> = segs.split_off(i);
+        // the joints at the repeat made exactly the earlier start, the pieces of a segment split to
+        // end there keeping the segment they came from
+        let named = |(s, from): (Segment, SegmentRef), ends| {
+            let moved = s.moved_to(ends);
+            let pieces = moved.segments().iter().map(|&s| (s, from));
+            pieces.collect::<Vec<_>>()
+        };
+        if let Some(last) = inner.pop() {
+            inner.extend(named(last, [last.0.start(), p]));
+        }
+        if let Some(&first) = rest.first() {
+            rest.splice(..1, named(first, [p, first.0.end()]));
+        }
         let rest: Vec<(Segment, SegmentRef)> = rest.into_iter().chain(segs).collect();
         todo.push(inner);
         todo.push(rest);

@@ -58,6 +58,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 
 use crate::{
@@ -376,7 +377,7 @@ fn read_all(
             segments.extend(segs);
         }
     }
-    let pinches = pinch_vertices(&mut segments, zone);
+    let pinches = pinch_vertices(&mut segments, &mut piece_of, zone);
     let joined = join(&segments, res).map_err(|e| match e {
         JoinError::NotFinite { piece } => CurveRegionsError::NotFinite {
             piece: piece_of.get(piece).copied().unwrap_or(piece),
@@ -414,7 +415,7 @@ fn read_all(
 struct End {
     segment: usize,
     tail: Option<bool>,
-    p: scx_num::vector2d::Point2,
+    p: Point2,
 }
 
 /// Makes each pinch one exact vertex: where more than two ends (a circle's seam counting
@@ -423,10 +424,14 @@ struct End {
 /// else the end of the least segment. A group with two seams, or with an end farther than
 /// `zone` from that point, is left as it is (its loops then touch, and refuse). Returns the
 /// vertices made, in `(x, y)` order.
+///
+/// `from` is each segment's source: where a segment has to be split to end at its pinch
+/// ([`Segment::moved_to`]) its pieces take its place, each with that source.
 pub(crate) fn pinch_vertices(
-    segments: &mut [Segment],
+    segments: &mut Vec<Segment>,
+    from: &mut Vec<usize>,
     zone: f64,
-) -> Vec<scx_num::vector2d::Point2> {
+) -> Vec<Point2> {
     fn root(parent: &mut [usize], mut k: usize) -> usize {
         while let Some(&p) = parent.get(k) {
             if p == k {
@@ -488,6 +493,7 @@ pub(crate) fn pinch_vertices(
         groups.entry(root(&mut parent, k)).or_default().push(*e);
     }
     let mut made = Vec::new();
+    let mut to: Vec<[Point2; 2]> = segments.iter().map(|s| [s.start(), s.end()]).collect();
     for group in groups.values() {
         let degree: usize = group
             .iter()
@@ -514,16 +520,26 @@ pub(crate) fn pinch_vertices(
             continue;
         }
         for e in group {
-            let Some(s) = segments.get_mut(e.segment) else {
+            let Some([start, end]) = to.get_mut(e.segment) else {
                 continue;
             };
             match e.tail {
-                Some(true) => *s = s.with_end(vertex),
-                Some(false) => *s = s.reversed().with_end(vertex).reversed(),
+                Some(true) => *end = vertex,
+                Some(false) => *start = vertex,
                 None => {}
             }
         }
         made.push(vertex);
+    }
+    if !made.is_empty() {
+        let old = core::mem::take(segments)
+            .into_iter()
+            .zip(core::mem::take(from));
+        for ((s, piece), ends) in old.zip(to) {
+            let moved = s.moved_to(ends);
+            from.extend(moved.segments().iter().map(|_| piece));
+            segments.extend_from_slice(moved.segments());
+        }
     }
     made.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     made
@@ -531,9 +547,9 @@ pub(crate) fn pinch_vertices(
 
 /// Chain `c` cut at each of `pinches` it passes more than once: from each pass to the next
 /// is a loop of its own.
-fn cut_at(c: Chain, pinches: &[scx_num::vector2d::Point2]) -> Vec<Chain> {
+fn cut_at(c: Chain, pinches: &[Point2]) -> Vec<Chain> {
     let starts: Vec<_> = c.segments.iter().map(Segment::start).collect();
-    let twice = |p: &scx_num::vector2d::Point2| starts.iter().filter(|q| *q == p).count() > 1;
+    let twice = |p: &Point2| starts.iter().filter(|q| *q == p).count() > 1;
     let cuts: Vec<usize> = starts
         .iter()
         .enumerate()

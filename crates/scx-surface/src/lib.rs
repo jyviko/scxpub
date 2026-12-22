@@ -233,7 +233,7 @@ pub use invert::{Closest, Foot, Inversion};
 pub use iso::IsoCurve;
 pub use meet::{Meet, MeetError, points_meet};
 pub use meet_curvature::meet_curvature;
-pub use net_crossing::{NetCrossing, net_crossing};
+pub use net_crossing::{NetCrossing, NetRoot, net_crossing, net_root};
 pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
 pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};

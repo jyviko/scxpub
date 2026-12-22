@@ -305,6 +305,9 @@ pub enum Node {
         /// A round's radius law along its edges, `size` its radius at the start
         /// ([`crate::law`], PF6354); none for a constant size.
         law: Option<crate::law::Law>,
+        /// How far back along its edges every corner of three or more of them is set
+        /// (PF6565), else each kernel's default.
+        setback: Option<f64>,
     },
     /// A tapered extrusion of a profile ([`crate::taper`]).
     Tapered(crate::taper::Tapered),

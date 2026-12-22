@@ -143,9 +143,11 @@ impl<const D: usize> NurbsSurface<D> {
         let reach = other.points().points().iter().fold(0.0_f64, |m, p| {
             m.max(p.iter().fold(0.0, |s, x| s + x.abs()))
         });
-        // the sum of `D` terms, a product, a sum, a quotient and this product round
+        // what the two bounds and their product lose below the floating range, far less than this
+        let lost = (1.0 + reach) * f64::MIN_POSITIVE;
+        // the sum of `D` terms, a product, two sums, a quotient and this product round
         #[allow(clippy::arithmetic_side_effects)] // D is a small dimension
-        let bound = (dp + reach * dw) / wmin * (1.0 + gamma(D + 4));
+        let bound = (dp + reach * dw + lost) / wmin * (1.0 + gamma(D + 5));
         bound.is_finite().then_some(bound)
     }
 

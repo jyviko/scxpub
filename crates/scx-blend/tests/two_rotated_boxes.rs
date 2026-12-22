@@ -400,6 +400,30 @@ fn rounds_against_edges(x: &Brep, edges: &[(LineEdge, usize)], r: f64) -> (Vec<u
     (runs, convex)
 }
 
+/// Every edge of `b` rounded `r` under `proofs`, the edges given in reverse when `reversed`.
+fn all_blended(
+    b: &Brep,
+    r: f64,
+    proofs: Proofs,
+    reversed: bool,
+) -> Result<Brep, scx_blend::InsertError> {
+    let mut edges: Vec<_> = b.edges().map(scx_brep::Edge::id).collect();
+    if reversed {
+        edges.reverse();
+    }
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = proofs;
+    let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(b, &[ask], &mut cx).map(|d| d.done.body)
+}
+
 /// The join at `off` with every edge (64) rounded `r` under `proofs`, the edges given in
 /// reverse when `reversed`: the Full check sound as [`rounded`]'s, every round the closed
 /// form's (one run each, 44 convex and 20 concave), and its volume. The Full check is run once
@@ -412,24 +436,9 @@ fn both_rounded(off: f64, r: f64, proofs: Proofs, reversed: bool, checks: &[Proo
         64,
         "off {off:e}: the join's edges"
     );
-    let mut picks: Vec<_> = b.edges().map(scx_brep::Edge::id).collect();
-    if reversed {
-        picks.reverse();
-    }
-    let ask = BlendAsk {
-        edges: picks,
-        size: Size::Radius(mm(r)),
-        section: Section::Circle,
-    };
-    let doc = Document::default();
-    let mut settings = Settings::new();
-    settings.proofs = proofs;
-    let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let x = blend(&b, &[ask], &mut cx).map_or_else(
-        |e| panic!("off {off:e} r {r} {proofs:?}: {e}"),
-        |d| d.done.body,
-    );
+    let x = all_blended(&b, r, proofs, reversed)
+        .unwrap_or_else(|e| panic!("off {off:e} r {r} {proofs:?}: {e}"));
+    let (doc, stop) = (Document::default(), scx_num::budget::Stop::new());
     // the Full check in each mode asked: what it finds, and what it leaves open
     let mut open = Vec::new();
     let mut unchecked = Vec::new();
@@ -549,6 +558,22 @@ fn every_edge_rounded_sets_each_crossing_back_past_both_its_crossings() {
         "volume {}",
         at0.vol
     );
+}
+
+/// Rows `PF5994`, `PF6121`: the volumes at the exact angle, r 1, and at Brett's point
+/// (-1e-4 deg, r 0.87) stay as they were before drafted corners were built. A record of the
+/// construction, no truth.
+#[test]
+fn every_edge_rounded_keeps_its_volume_at_two_points() {
+    let points = [(0.0, 1.0, BOTH_VOLUME), (-1e-4, 0.87, 9_942.695_167_648)];
+    let off_by = points.map(|(off, r, kept)| {
+        let x = all_blended(&joined(exact_deg() + off), r, Proofs::Sample, false)
+            .unwrap_or_else(|e| panic!("off {off:e} r {r}: {e}"));
+        let got = vol(&x);
+        println!("off {off:e} r {r}: volume {got}, kept {kept}");
+        got - kept
+    });
+    assert!(off_by.iter().all(|d| d.abs() <= 1e-6), "{off_by:?}");
 }
 
 /// Row `PF5994`: the same under Prove, in the reverse pick order, at Brett's point (-1e-4 deg,
