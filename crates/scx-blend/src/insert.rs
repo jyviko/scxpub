@@ -9693,12 +9693,28 @@ fn blend_metered(
     if let Some(done) = overflow_first(body, &plan, asks, opts, cx, budget)? {
         return Ok(done);
     }
-    let routes = route(body, &plan, asks, opts, budget, cx.stop)?;
+    let mut routes = route(body, &plan, asks, opts, budget, cx.stop)?;
     // row BL60: corners refused NotPlanar (or, row PT8, a turn refused) only because their
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put
     // on their planes; the faces
     // stay NURBS planes no more, so the second call finds none
     let on_planes = crate::flat::corner_flats(body, &plan, asks, &routes, budget, cx)?;
+    // decided here from the faces and the promotion setting, not from how a blend ends: a
+    // crowded end between nets that promotion proves planes is the flat body's to build or
+    // refuse, and the cap on the nets is not asked after it (row PF6955)
+    if let Some(flats) = &on_planes {
+        for (c, (_, r)) in plan.corners().iter().zip(&mut routes) {
+            if crate::free_cap::crowded_nets(body, c)
+                && crate::free_cap::on_planes(body, c, &flats.with)
+            {
+                *r = CornerRoute::ViaSetback {
+                    event: CornerEvent::End(EndKind::OnEndFace),
+                    why: SetbackWhy::Crowded,
+                    fallback: None,
+                };
+            }
+        }
+    }
     if let Some(on_planes) = on_planes
         && let Some(done) = flattened(body, asks, &on_planes, opts, budget, cx)?
     {
@@ -12027,7 +12043,17 @@ fn passes(
                 cx.settings.proofs,
             )
             .map_err(InsertError::Plan)?;
-            let routes = route(body, &plan, asks, opts, budget, cx.stop)?;
+            let mut routes_out = route(body, &plan, asks, opts, budget, cx.stop)?;
+            // an end left to its nets' planes above stays so (row PF6955)
+            for (c, (v, r)) in plan.corners().iter().zip(&mut routes_out) {
+                if crate::free_cap::crowded_nets(body, c)
+                    && let Some((_, was)) = routes.iter().find(|(w, _)| w == v)
+                    && crate::flat::flattens(was)
+                {
+                    *r = was.clone();
+                }
+            }
+            let routes = routes_out;
             (!routes
                 .iter()
                 .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed)))

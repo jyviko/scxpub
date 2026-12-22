@@ -685,7 +685,8 @@ pub(crate) struct CornerFlats {
 
 /// The NURBS faces, each with its plane, at the corners of `plan` that `routes` send to the
 /// setback as `NotPlanar` or refuse as a turn ([`flattens`]), or turn on two nets
-/// ([`crate::corner::turns_on_nets`]), where every round at the corner is a line edge between planes once
+/// ([`crate::corner::turns_on_nets`]), or whose crowded end the free cap would close on its
+/// nets ([`crate::free_cap::crowded_nets`], row `PF6955`), where every round at the corner is a line edge between planes once
 /// its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
 /// ([`Flats::plane`]). A corner with a face or edge that is not so proved adds nothing, so
 /// its refusal stands; a corner with no NURBS face adds nothing (it is refused for another
@@ -714,7 +715,9 @@ pub(crate) fn corner_flats<R>(
     let mut with: BTreeMap<FaceId, Plane> = BTreeMap::new();
     let mut edges = BTreeSet::new();
     for (corner, (_, route)) in plan.corners().iter().zip(routes) {
-        let builds = !flattens(route);
+        // a crowded end is its caller's to leave to the planes (row `PF6955`)
+        let crowded = crate::free_cap::crowded_nets(body, corner);
+        let builds = !flattens(route) && !crowded;
         if builds && !crate::corner::turns_on_nets(body, plan, asks, corner, route) {
             continue;
         }

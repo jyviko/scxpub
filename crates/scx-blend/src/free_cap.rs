@@ -75,7 +75,7 @@ use scx_surface::{OnSurface, Surface, SurfaceError, curve_on_surface};
 
 use crate::corner::{self, Cap, EndPlane, Spoke, SpokeKind};
 use crate::runout::{leaving, outward};
-use crate::{Bend, CornerKind, EndKind, Plan, PlanError};
+use crate::{Bend, Corner, CornerKind, EndKind, Plan, PlanError};
 
 /// The cosine under which two directions are square (a cylinder's axis along the plane).
 const ALONG: f64 = 1e-9;
@@ -211,6 +211,37 @@ fn net_round(body: &Brep, e: EdgeId, supports: [FaceId; 2]) -> bool {
     supports.iter().any(|&s| net(s))
         && supports.iter().all(|&s| net(s) || is_plane(body, s))
         && body.edge(e).is_some_and(|g| is_line(g, tol))
+}
+
+/// Whether `c` is the crowded end of one round between nets ([`net_round`]) that its two end
+/// faces do not cut: one the free cap may close on the nets themselves. Where geometry promotion
+/// proves those nets planes, the blend takes them so ([`crate::flat::corner_flats`]), its round
+/// a cylinder as the pin's is; the cap on the nets is only for the rest (row `PF6955`).
+pub(crate) fn crowded_nets(body: &Brep, c: &Corner) -> bool {
+    let &[e] = c.blended() else {
+        return false;
+    };
+    c.kind() == CornerKind::End(EndKind::OnEndFace)
+        && c.others().len() > 2
+        && c.hold().is_none()
+        && body
+            .edge(e)
+            .and_then(|x| {
+                <[FaceId; 2]>::try_from(x.fins().map(|f| f.face).collect::<Vec<_>>()).ok()
+            })
+            .is_some_and(|s| {
+                net_round(body, e, s)
+                    && corner::cut_by_two(body, c.others(), s, e, c.vertex()).is_none()
+            })
+}
+
+/// Whether every net the round of `c` stands on is one of `with`, the faces put on their planes.
+pub(crate) fn on_planes(body: &Brep, c: &Corner, with: &[(FaceId, Surface)]) -> bool {
+    c.blended()
+        .iter()
+        .filter_map(|&e| body.edge(e))
+        .flat_map(|x| x.fins().map(|f| f.face).collect::<Vec<_>>())
+        .all(|f| is_plane(body, f) || with.iter().any(|(g, _)| *g == f))
 }
 
 /// The natural unit normal at `v` of face `f`, a plane or a net ([`corner::net_normal_at`]);
@@ -764,7 +795,7 @@ pub(crate) fn running_rail(
     leaves: &[crate::leave::Leave],
     (v, end): (VertexId, usize),
 ) -> Option<(Held, usize)> {
-    let Some(EndHold::Crowded(h)) = plan.corner(v).and_then(crate::Corner::hold) else {
+    let Some(EndHold::Crowded(h)) = plan.corner(v).and_then(Corner::hold) else {
         return None;
     };
     if h.meets != h.on {
