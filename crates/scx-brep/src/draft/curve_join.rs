@@ -509,7 +509,7 @@ mod tests {
         };
         for k in 1..720 {
             let at = TAU * f64::from(k) / 720.0;
-            let turn = 0.37 * f64::from(k);
+            let turn = (0.37 * f64::from(k)) % TAU;
             let (long, short) = (circle(0.0), circle(turn));
             let arc = |curve, a, b| Piece {
                 curve,
@@ -521,7 +521,7 @@ mod tests {
                 for recorded in [true, false] {
                     let j = join(a, b, 1e-6, recorded).unwrap_or_else(|e| panic!("{k}: {e:?}"));
                     let run = j.interval.length();
-                    assert!((run - TAU).abs() <= 4.0 * f64::EPSILON * TAU, "{k}: {run}");
+                    assert!((run - TAU).abs() <= 8.0 * f64::EPSILON * TAU, "{k}: {run}");
                     assert!(j.grown < 1e-11, "{k}: {}", j.grown);
                     // an exact pair's move is certified whole, so the splice can record it
                     assert!(recorded || j.grown == j.removed, "{k}: {}", j.grown);

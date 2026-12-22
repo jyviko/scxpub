@@ -272,18 +272,24 @@ fn the_band_is_one_at_every_size() {
 }
 
 /// The wall cut into two faces on its one cylinder is the same solid: the blend takes such a
-/// split out (`own_splits`), and its band is one, within the bite's radius and past it.
+/// split out (`own_splits`), and its band is one, within the bite's radius and past it. The
+/// vertices the split leaves on the bottom rim, where nothing is asked, are the body's own.
 #[test]
 fn a_split_of_the_wall_leaves_one_band() {
     let b = split_wall();
     for r in [5.0, 12.0] {
-        one_band(
-            "split wall",
-            &b,
-            rim(&b),
-            Ask::Round(r, KEEP),
-            Proofs::Sample,
-        );
+        let ask = Ask::Round(r, KEEP);
+        let out = blended(&b, rim(&b), ask, Proofs::Sample).unwrap();
+        assert_eq!((bands(&out), out.faces().count()), (1, ONE_BAND[0]), "{r}");
+        for v in out.vertices().filter(|v| v.edges().count() == 2) {
+            assert!(
+                v.point().z.abs() < 1e-9,
+                "{r}: a vertex left at {:?}",
+                v.point()
+            );
+        }
+        let (got, want) = (vol(&out), truth(ask, 1.0));
+        assert!((got - want).abs() < 1e-9 * want, "{r}: {got} for {want}");
     }
 }
 
