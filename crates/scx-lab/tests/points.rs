@@ -3,6 +3,8 @@
 //! runner's pass, regress and fixed cases on a cube.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use scx_lab::Point;
 use scx_lab::case::Value;
@@ -26,9 +28,6 @@ fn published() -> Vec<String> {
         .collect()
 }
 
-/// The points built at once: a lab host's cores, not more than this.
-const THREADS: usize = 4;
-
 /// Every point of every published case, built on scx and judged against its recorded
 /// expectation (module docs of `scx_lab::points`). A regression fails; so does a known
 /// failure that now matches the pin, until the points file is updated.
@@ -46,8 +45,8 @@ const TWINS_OWED: [&str; 6] = [
 
 #[test]
 fn every_point_of_every_published_case_holds() {
-    let mut bad = Vec::new();
-    let mut total = 0;
+    let mut cases = Vec::new();
+    let mut jobs: Vec<(usize, PointFile)> = Vec::new();
     for name in published() {
         let source = std::fs::read_to_string(cases_dir().join(format!("{name}.rhai")))
             .unwrap_or_else(|e| unreachable!("{name}.rhai: {e}"));
@@ -77,53 +76,64 @@ fn every_point_of_every_published_case_holds() {
                 );
             }
         }
-        // each point with its NURBS twin (the twin gate compares the two) on a thread of its
-        // own, a few at a time: the pairs are independent builds and the file's cost is the
-        // sum of theirs
-        let groups: Vec<Vec<TestPoint>> = file
-            .points
-            .iter()
-            .filter(|p| twin_base(&file, p).is_none())
-            .map(|p| {
-                let mut g = vec![p.clone()];
-                g.extend(
-                    file.points
-                        .iter()
-                        .filter(|t| twin_base(&file, t).is_some_and(|b| b.name == p.name))
-                        .cloned(),
-                );
-                g
+        // a job is a point with its NURBS twin (the twin gate compares the two)
+        for p in file.points.iter().filter(|p| twin_base(&file, p).is_none()) {
+            let mut g: Vec<TestPoint> = vec![p.clone()];
+            g.extend(
+                file.points
+                    .iter()
+                    .filter(|t| twin_base(&file, t).is_some_and(|b| b.name == p.name))
+                    .cloned(),
+            );
+            jobs.push((
+                cases.len(),
+                PointFile {
+                    pin_commit: file.pin_commit.clone(),
+                    points: g,
+                },
+            ));
+        }
+        cases.push((name, source, file.points.len()));
+    }
+    // the jobs are independent builds, so every core takes the next one, whatever its case: a
+    // case at a time left most of a CI runner's cores idle behind its slowest point
+    let next = AtomicUsize::new(0);
+    let done: Vec<OnceLock<_>> = jobs.iter().map(|_| OnceLock::new()).collect();
+    let workers = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers.min(jobs.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    loop {
+                        let k = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((case, one)) = jobs.get(k) else {
+                            break;
+                        };
+                        let _ = done[k].set(check(&cases[*case].1, one));
+                    }
+                })
             })
             .collect();
-        let results = std::thread::scope(|scope| {
-            let mut out = Vec::new();
-            for batch in groups.chunks(THREADS) {
-                let handles: Vec<_> = batch
-                    .iter()
-                    .map(|g| {
-                        let one = PointFile {
-                            pin_commit: file.pin_commit.clone(),
-                            points: g.clone(),
-                        };
-                        let source = &source;
-                        scope.spawn(move || check(source, &one))
-                    })
-                    .collect();
-                for h in handles {
-                    out.extend(h.join().unwrap_or_default());
-                }
-            }
-            out
-        });
-        assert_eq!(
-            results.len(),
-            file.points.len(),
-            "{name}: a point's thread died"
-        );
+        for h in handles {
+            // a thread that died leaves its point unanswered, which is named below
+            let _ = h.join();
+        }
+    });
+    let mut bad = Vec::new();
+    let mut total = 0;
+    for (i, (name, _, points)) in cases.iter().enumerate() {
+        let results: Vec<_> = jobs
+            .iter()
+            .zip(&done)
+            .filter(|((case, _), _)| *case == i)
+            .filter_map(|(_, d)| d.get())
+            .flatten()
+            .collect();
+        assert_eq!(results.len(), *points, "{name}: a point's thread died");
         for c in results {
             total += 1;
             if !c.status.passes() {
-                bad.push(format!("{name}: {}", report_line(&c)));
+                bad.push(format!("{name}: {}", report_line(c)));
             }
         }
     }
@@ -210,6 +220,58 @@ fn the_runner_passes_a_point_that_matches_and_regresses_one_that_does_not() {
         matches!(s.get(1).map(|x| &x.1), Some(Status::Regressed(_))),
         "{s:?}"
     );
+}
+
+/// A point where nothing is to be built (PF6665) holds while scx stops at the node given by the
+/// error given, whatever the pin built; a body, or an error of another name, of another kind or
+/// at another node (PF6902), regresses it. Its line reads back, and a lab refusal is no kernel's.
+#[test]
+fn a_refused_point_holds_only_by_its_refusal() {
+    let refused = |(node, kind, name): (usize, &str, &str)| {
+        Expect::Refused(scx_lab::points::Refused {
+            kind: kind.to_string(),
+            name: name.to_string(),
+            node,
+            bug: "a-slug".to_string(),
+        })
+    };
+    // the cube of side 0 is refused; the pin "built" one of 8
+    let source = CUBE.replace("min: 0.5", "min: 0.0");
+    let empty = |name: &str, r: (usize, &str, &str)| cube(name, 0.0, cube_pin(2.0), refused(r));
+    let made = cube("made", 2.0, cube_pin(2.0), refused((0, "refused", "any")));
+    let probe = check(&source, &file(vec![empty("probe", (0, "refused", "any"))]));
+    let (node, kind, name) = probe
+        .first()
+        .and_then(|c| c.answer.as_ref())
+        .and_then(|a| a.not_made.as_ref())
+        .map_or_else(
+            || unreachable!("a cube of side 0 is refused: {probe:?}"),
+            Clone::clone,
+        );
+    let f = file(vec![
+        empty("holds", (node, &kind, &name)),
+        empty("other", (node, &kind, "any")),
+        empty("other_kind", (node, "any", &name)),
+        empty("other_node", (node + 1, &kind, &name)),
+        made,
+    ]);
+    let s = check(&source, &f);
+    assert_eq!(s.first().map(|c| &c.status), Some(&Status::Holds), "{s:?}");
+    for x in s.iter().skip(1) {
+        assert!(matches!(x.status, Status::Regressed(_)), "{s:?}");
+    }
+    let text = f.to_text();
+    assert_eq!(PointFile::parse(&text).as_ref(), Ok(&f));
+    let line = "expect refused refused any at 0 bug a-slug";
+    for bad in [
+        "expect refused refused lab_no_edges at 0 bug a-slug",
+        "expect refused any bug a-slug",
+        "expect refused refused any at 00 bug a-slug",
+        "expect refused refused any at -1 bug a-slug",
+    ] {
+        let bad = text.replace(line, bad);
+        assert!(bad != text && PointFile::parse(&bad).is_err());
+    }
 }
 
 #[test]

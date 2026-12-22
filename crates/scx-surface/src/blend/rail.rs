@@ -2557,9 +2557,7 @@ impl Blend {
     /// the whole support's (before any cut at a knot line), grown as the pin grows its base
     /// surface's natural domain ([`extended`]).
     fn trace_domains(&self) -> [[[f64; 2]; 2]; 2] {
-        self.uncut
-            .as_deref()
-            .map_or(&self.supports, |u| &u.supports)
+        self.whole_supports()
             .each_ref()
             .map(|s| extended(s.surface()))
     }

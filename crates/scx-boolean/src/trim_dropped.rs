@@ -525,7 +525,7 @@ fn edge_reach(e: Edge<'_>, zone: f64) -> Option<Extent3d> {
 }
 
 /// A box holding `curve` over `extent`, grown by `by`.
-fn curve_box(curve: &Curve, extent: Extent1d, by: f64) -> Option<Extent3d> {
+pub(crate) fn curve_box(curve: &Curve, extent: Extent1d, by: f64) -> Option<Extent3d> {
     let p = curve.enclose_over(extent.min(), extent.max());
     Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)?.expanded(by)
 }

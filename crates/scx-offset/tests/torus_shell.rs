@@ -18,14 +18,21 @@
 
 use core::f64::consts::PI;
 
-use scx_brep::Brep;
 use scx_brep::op::Scratch;
+use scx_brep::{Brep, Document};
+use scx_make::Turn;
 use scx_mass::{RelAccuracy, face_area};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{atan2, hypot, sin};
+use scx_num::fmath::{atan2, cos, hypot, sin};
+use scx_num::frame::Sense;
+use scx_nurbs_surface::ParamAxis;
+use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
-use crate::sc_b11::{block, cut, fillet, shelled, solid_shells, sound, sphere, torus, union, vol};
+use crate::sc_b11::{
+    block, cut, face_at, fillet, frame, p2, shelled, solid_shells, sound, sphere, torus, union,
+    vol, with_cx,
+};
 
 /// The closed forms below are given to 1e-6; the volume is integrated to 1e-12 relative.
 const CLOSE: f64 = 1e-6;
@@ -315,6 +322,135 @@ fn a_torus_and_ball_opened_at_its_bottom_cap_ends_its_walls_on_the_ball() {
             "t {t}: a vertex on the rim at rho {rho}, z {z}"
         );
     }
+}
+
+/// PF6248: the bottom valley rounded 2, the part opened at its bottom cap alone. The round is
+/// tangent to the opened ball, so its wall ends where the offset round does, on the ball of
+/// radius `10 - t`, and a wall square to both runs from the cap's own edge to it: the whole
+/// cap is open, no lip of it left. The volumes are Green's theorem round the meridian with
+/// exact arcs (the cap's ball to its edge, the square wall's segment, the round's tube of
+/// minor `2 + t`, the tube of minor `9 - t`, the ball of radius `10 - t`), and the pin's.
+#[test]
+fn a_rounded_valley_opened_at_its_ball_ends_its_wall_square_to_the_cap() {
+    let b = fillet(&part(), &[LOW], 2.0);
+    for (t, want) in [
+        (1.0, 3_167.664_198),
+        (2.0, 5_958.974_655),
+        (3.0, 8_401.973_788),
+    ] {
+        let s = shelled(&b, &[CAP], t).unwrap();
+        sound("rounded, open at the cap", &s);
+        close(vol(&s), want, "rounded, open at the cap");
+        assert_eq!(solid_shells(&s), 1, "t {t}");
+        // the cap's own edge: the round's centre circle at rho 6.15, scaled onto the ball
+        let rho = 6.15 * 10.0 / 12.0;
+        for r in [10.0, 10.0 - t] {
+            let at = rho * r / 10.0;
+            assert!(
+                s.vertices().any(|v| {
+                    let p = v.point();
+                    (hypot(p.x, p.y) - at).abs() < 1e-7 && p.z < 0.0
+                }),
+                "t {t}: a vertex on the square wall at rho {at}"
+            );
+        }
+    }
+}
+
+/// `b` with the face at `q` recorded the other way over: its surface reversed, its two sides
+/// swapped and its loops run the other way. The same solid.
+fn turned_over(b: &Brep, q: [f64; 3]) -> Brep {
+    let (f, doc) = (face_at(b, q), Document::default());
+    let mut d = b.edit();
+    d.edit_face(f, |r| {
+        r.surface = r.surface.reversed(ParamAxis::V).0;
+        r.sides.swap(0, 1);
+        for l in &mut r.loops {
+            l.uses.reverse();
+            for u in &mut l.uses {
+                u.sense = match u.sense {
+                    Sense::Forward => Sense::Reversed,
+                    Sense::Reversed => Sense::Forward,
+                };
+            }
+        }
+    })
+    .unwrap();
+    d.write_pcurves(f, &doc).unwrap();
+    d.finish_checking_all(&doc).unwrap().0
+}
+
+/// PF6248's part with the ball's cap, or the round beside it, recorded backwards: the same
+/// solid, and the same shell.
+#[test]
+fn a_round_beside_an_open_ball_is_read_whichever_way_a_face_is_recorded() {
+    let b = fillet(&part(), &[LOW], 2.0);
+    let (cz, up) = (-(144.0_f64 - 6.15 * 6.15).sqrt(), 0.3_f64);
+    // the round's own middle, about its centre circle (6.15, cz)
+    let to = |c: [f64; 2]| {
+        let (x, z) = (c[0] - 6.15, c[1] - cz);
+        [x / hypot(x, z), z / hypot(x, z)]
+    };
+    let (m, n) = (to([0.0, 0.0]), to([10.0, 0.0]));
+    let (x, z) = (m[0] + n[0], m[1] + n[1]);
+    let l = hypot(x, z);
+    let rho = 6.15 + 2.0 * x / l;
+    let round = [rho * cos(up), rho * sin(up), cz + 2.0 * z / l];
+    for (what, q) in [("the cap", CAP), ("the round", round)] {
+        let s = shelled(&turned_over(&b, q), &[CAP], 2.0).unwrap();
+        sound(what, &s);
+        close(vol(&s), 5_958.974_655, what);
+    }
+}
+
+/// A ball of 10 and a tube of 2 inside it, tangent at 45 degrees and both trimmed back below
+/// the ring, over a flat foot: the material runs out in a cusp there. Opened at the ball by a
+/// wall of 0.5, the tube's wall runs on to the ball, and no square wall belongs at the cusp.
+/// The expected volume is Green's theorem round the meridian.
+#[test]
+fn a_cusp_between_a_ball_and_a_tube_is_no_round_running_on() {
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let (k, tip) = (8.0 * h, p2(10.0 * h, 10.0 * h));
+    let profile = vec![
+        Segment::arc(p2(k, k), tip, p2(k, k - 2.0), Sense::Reversed),
+        Segment::line(p2(k, k - 2.0), p2(k, 0.0)),
+        Segment::line(p2(k, 0.0), p2(10.0, 0.0)),
+        Segment::arc(p2(0.0, 0.0), p2(10.0, 0.0), tip, Sense::Forward),
+    ];
+    let doc = Document::default();
+    let region = Region::new(profile, vec![], doc.resolution()).unwrap();
+    // the profile's y up the z axis
+    let axis = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let b = with_cx(|cx| {
+        scx_make::revolve(&region, &axis, Turn::Full, cx)
+            .unwrap()
+            .body
+    });
+    close(vol(&b), 905.739_379_218, "the cusped body");
+    let s = shelled(&b, &[[10.0 * cos(0.2), 0.0, 10.0 * sin(0.2)]], 0.5).unwrap();
+    sound("the cusped body, open at its ball", &s);
+    close(
+        vol(&s),
+        250.035_180_912,
+        "the cusped body, open at its ball",
+    );
+}
+
+/// PF6248 with the top valley chamfered 1 as well: the square wall at the cap, and the
+/// chamfer's offset line between the tube of minor 7 and the ball of radius 8 at the top.
+/// Green's theorem round the meridian gives 5930.253036177; the pin builds 5930.246167,
+/// 6.9e-3 less.
+#[test]
+fn a_rounded_and_a_chamfered_valley_opened_at_the_ball_alone() {
+    let b = crate::sc_b11::chamfer(&fillet(&part(), &[LOW], 2.0), &[HIGH], 1.0);
+    let s = shelled(&b, &[CAP], 2.0).unwrap();
+    sound("rounded and chamfered, open at the cap", &s);
+    close(
+        vol(&s),
+        5_930.253_036,
+        "rounded and chamfered, open at the cap",
+    );
+    assert_eq!(solid_shells(&s), 1);
 }
 
 /// PF6241, the user's part (`case_27`, variant `open_botcap`) as plain values: the bottom

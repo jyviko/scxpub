@@ -42,6 +42,7 @@ mod breaks;
 pub(crate) mod circle;
 pub(crate) mod round_cone;
 mod swept;
+pub(crate) use swept::Halves;
 #[cfg(test)]
 mod swept_truth;
 pub(crate) mod unfold;
@@ -1063,6 +1064,35 @@ pub(crate) fn untrimmed(mut s: &geom::Surface) -> (&geom::Surface, bool) {
         s = basis;
     }
     (s, turned)
+}
+
+/// Where a face on `s`, its corners `corners`, is on a `SURFACE_OF_REVOLUTION` of a whole
+/// circle or ellipse that meets its axis and lies on either half of it: the halves
+/// ([`swept::halves`]).
+pub(crate) fn halves(s: &geom::Surface, accuracy: Length, corners: &[Point3]) -> Option<Halves> {
+    match s {
+        geom::Surface::Revolution { profile, axis } => {
+            swept::halves(profile, axis, accuracy, corners)
+        }
+        _ => None,
+    }
+}
+
+/// [`cornered`] on the half round `mid` of the whole revolved circle or ellipse of a face on
+/// either half ([`halves`], [`swept::revolution_on`]); `None` for another surface.
+pub(crate) fn cornered_on(
+    s: &geom::Surface,
+    rec: &mut Recognize<'_>,
+    corners: &[Point3],
+    reach: Option<&Extent3d>,
+    mid: f64,
+) -> Option<Result<(Surface, Option<Length>), NotMade>> {
+    match s {
+        geom::Surface::Revolution { profile, axis } => Some(swept::revolution_on(
+            profile, axis, rec, reach, corners, mid,
+        )),
+        _ => None,
+    }
 }
 
 /// Whether `s` is a `TOROIDAL_SURFACE` whose tube reaches its axis (`minor >= |major|`): a

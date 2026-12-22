@@ -155,14 +155,19 @@ pub(crate) fn solve(
     let feet = [r0, r1].map(|r| r.end_point(a.2));
     let supports = [r0.face, r1.face];
     let one = side(body, plan, all, a, feet, (v, vertex), reach)?;
-    // face b's rails on the same supports end at the same feet
-    let fb = face(all, b)?;
-    for (s, foot) in supports.iter().zip(feet) {
-        let rail = fb
-            .rails
-            .iter()
-            .find(|r| r.face == *s)
-            .ok_or(CornerError::Faces)?;
+    // face b's rails end at the same feet: each on the same support, or, where one support
+    // changes at the vertex (a chain's next edge, its wall running on smoothly in another
+    // face; row `PF6400`), the rail left over at the foot left over
+    let [q0, q1] = &face(all, b)?.rails;
+    let [s0, s1] = supports;
+    let theirs = if q0.face == s0 || q1.face == s1 {
+        [q0, q1]
+    } else if q0.face == s1 || q1.face == s0 {
+        [q1, q0]
+    } else {
+        return Err(CornerError::Faces);
+    };
+    for (rail, foot) in theirs.into_iter().zip(feet) {
         let gap = (rail.end_point(b.2) - foot).length();
         if !(gap <= reach) {
             return Err(CornerError::Apart { gap });
@@ -184,10 +189,8 @@ pub(crate) fn solve(
     let kind = classify(mid(&two) - mid(&one), along, res.approx().mm());
     match kind {
         Kind::Matching => {
-            let (curve, over) = one.arc.clone();
-            for at in [a, b] {
-                rounded(all, at, v, 0, &curve, over, res, budget, stop)?;
-            }
+            let ribs = on_one(all, [&one, &two], res, budget, stop)?;
+            end_on(all, [a, b], v, ribs)?;
             Ok(None)
         }
         Kind::Dip => {
@@ -229,6 +232,41 @@ pub(crate) fn solve(
                     rounded(all, at, v, 0, &curve, over, res, budget, stop)?;
                 }
                 return Ok(None);
+            }
+            // Two pieces that hardly part may both hold one circle within the tolerance, and
+            // then cross at too small an angle to march (row `PF6400`). The circles' middles
+            // say only whether that is worth asking: both pieces touch the ball along their
+            // circles, so they part from it as `gap^2 / r`, by a factor the supports' bends
+            // set, which is not bounded here. What decides is the whole arc on each piece, in
+            // closed form or by the fit's proved distance ([`on_one`]); where either does not
+            // hold it the crossing is marched. The arc is then on both, but where along the
+            // edge they cross, how often, and which of the two lies outside between the
+            // circles is not settled, so the edge is owed that proof as the marched crossing is
+            let gap = (mid(&two) - mid(&one)).length();
+            if gap * gap <= res.approx().mm() * one.ball.1 {
+                match on_one(all, [&one, &two], res, budget, stop) {
+                    Ok(mut ribs) => {
+                        let off = ribs
+                            .iter()
+                            .filter_map(|r| r.stands)
+                            .fold(0.0, |m: f64, s| m.max(s.mm()));
+                        let owed = Arc::new(Recorded {
+                            acc: Accuracy::new(Length::from_mm(off)).ok_or(CornerError::Shape)?,
+                            basis: Basis::Sampled {
+                                owed: Owed::RibTangentEnd,
+                            },
+                        });
+                        for rib in &mut ribs {
+                            rib.sampled = Some(Arc::clone(&owed));
+                        }
+                        end_on(all, [a, b], v, ribs)?;
+                        return Ok(None);
+                    }
+                    // not proved on both pieces: that says nothing of where they cross, so the
+                    // crossing is marched
+                    Err(CornerError::Pcurve(_)) => {}
+                    Err(e) => return Err(e),
+                }
             }
             // a net's (row `PF1177`): marched, sampled as the pin's
             let seed = mid(&one) + (mid(&two) - mid(&one)) * 0.5;
@@ -445,18 +483,83 @@ fn rounded(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), CornerError> {
-    let f = crate::corner::face_at(all, at)?;
-    let rib = if matches!(f.surface, Surface::Procedural(_)) {
-        crate::turn::rib_on_net(f, curve, over, res, budget, stop)?
+    let rib = rib_of(face(all, at)?, curve, over, res, budget, stop)?;
+    set(all, at, v, slot, rib)
+}
+
+/// The rib of `curve` over `over` on piece `f`: in closed form on a cone or a cylinder,
+/// fitted on a net, its proved distance with it ([`crate::turn::rib_on_net`]).
+fn rib_of(
+    f: &BlendFace,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Rib, CornerError> {
+    if matches!(f.surface, Surface::Procedural(_)) {
+        crate::turn::rib_on_net(f, curve, over, res, budget, stop)
     } else {
-        rib_on(f, curve, over, res)?
-    };
+        rib_on(f, curve, over, res)
+    }
+}
+
+/// Ends face end `at` on `rib` at `slot`.
+fn set(
+    all: &mut [Vec<BlendFace>],
+    at: At,
+    v: VertexId,
+    slot: usize,
+    rib: Rib,
+) -> Result<(), CornerError> {
+    let f = crate::corner::face_at(all, at)?;
     if let Some(end) = f.ends.get_mut(at.2) {
         *end = FaceEnd::Rounded {
             vertex: v,
             slot,
             rib,
         };
+    }
+    Ok(())
+}
+
+/// One touch circle's arc as the rib of both pieces: a cone's or a cylinder's where one of
+/// them is one, on which it is exact, else the first's. Each rib holds the whole arc on its
+/// own piece: in closed form on a cone or a cylinder, within its own proved distance on a net
+/// ([`Rib::stands`], none where the net's row is the circle itself).
+///
+/// # Errors
+///
+/// [`CornerError::Pcurve`] where a piece does not hold the arc within the tolerance.
+fn on_one(
+    all: &[Vec<BlendFace>],
+    [one, two]: [&Side; 2],
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Rib; 2], CornerError> {
+    let (fa, fb) = (face(all, one.at)?, face(all, two.at)?);
+    let net = |f: &BlendFace| matches!(f.surface, Surface::Procedural(_));
+    let (curve, over) = if net(fa) && !net(fb) {
+        &two.arc
+    } else {
+        &one.arc
+    };
+    Ok([
+        rib_of(fa, curve, *over, res, budget, stop)?,
+        rib_of(fb, curve, *over, res, budget, stop)?,
+    ])
+}
+
+/// Ends the two face ends on their `ribs` of one curve, shared at slot 0.
+fn end_on(
+    all: &mut [Vec<BlendFace>],
+    ends: [At; 2],
+    v: VertexId,
+    ribs: [Rib; 2],
+) -> Result<(), CornerError> {
+    for (at, rib) in ends.into_iter().zip(ribs) {
+        set(all, at, v, 0, rib)?;
     }
     Ok(())
 }
@@ -608,10 +711,6 @@ fn net_crossing(
         budget.charge(1).map_err(CornerError::Exhausted)?;
         let (ua, pa) = foot(0, m, budget)?;
         let (ub, pb) = foot(1, m, budget)?;
-        if (pa - pb).length() <= 0.25 * tol && (pa - m).length() <= 0.25 * tol {
-            settled = Some((m, [ua, ub]));
-            break;
-        }
         let (na, nb) = (normal(0, ua)?, normal(1, ub)?);
         // m + a na + b nb on both planes: na.(x - pa) = 0, nb.(x - pb) = 0
         let (ra, rb) = (na.dot(pa - m), nb.dot(pb - m));
@@ -622,7 +721,18 @@ fn net_crossing(
         }
         let a = (ra - c * rb) / det;
         let b = (rb - c * ra) / det;
-        m = m + na * a + nb * b;
+        let step = na * a + nb * b;
+        // the step, not the surfaces' gap at `m`, says how far the crossing still is: where
+        // they cross at a small angle a gap well inside the tolerance leaves it many times
+        // that away (row `PF6400`: 4e-7 apart, 1.6e-5 off)
+        if (pa - pb).length() <= 0.25 * tol
+            && (pa - m).length() <= 0.25 * tol
+            && step.length() <= 0.25 * tol
+        {
+            settled = Some((m, [ua, ub]));
+            break;
+        }
+        m += step;
     }
     let Some(mid) = settled else {
         return Err(untraced(m));

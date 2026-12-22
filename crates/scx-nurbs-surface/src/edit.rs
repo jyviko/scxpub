@@ -186,6 +186,22 @@ impl<const D: usize> NurbsSurface<D> {
         Ok((s, bound))
     }
 
+    /// [`Self::extended`], and a certified bound on how far it is, at any parameter, from the
+    /// surface's exact continuation (this surface itself, on its domain):
+    /// [`Self::extended_bounded`]'s homogeneous bound carried to the points
+    /// ([`Self::moved_by`], `None` where that has none). 0 where nothing is continued. Two
+    /// continuations of one surface, to any boxes, are within the sum of their bounds of each
+    /// other wherever both are defined (row PF6348).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::extended`].
+    pub fn extended_within(&self, to: Extent2d) -> Result<(Self, Option<f64>)> {
+        let (s, b) = self.extended_bounded(to)?;
+        let within = s.moved_by(b);
+        Ok((s, within))
+    }
+
     /// How far this surface is, at most, from one on its knots each of whose control coordinates
     /// (homogeneous on a rational surface, the weights counted) is within `b` of its own:
     /// [`Self::extended_bounded`]'s bound carried to the points. `None` where `b` is no less
@@ -1417,6 +1433,32 @@ mod tests {
                 assert!(gap < 1e-11, "{uv:?}: {gap}");
             }
         }
+        // The bound of the continuation (row PF6348), worked out apart from this code: the
+        // running error of the blossoms, in exact arithmetic, gives 2.917e-11 on a homogeneous
+        // coordinate, the least weight is 0.7 and the largest point 18.68 (1-norm), so
+        // (sqrt(3) + 18.68) 2.917e-11 / 0.7 = 8.506e-10 (9.521e-9 to the larger box). A
+        // continuation to a larger box is the same surface
+        // within the sum of the two bounds, past the old sides too.
+        let (one, by) = n.extended_within(to).unwrap();
+        let by = by.unwrap();
+        assert_eq!(one, exact);
+        assert!((by - 8.506e-10).abs() < 1e-13, "{by}");
+        let more = Extent2d::from_bounds(-0.5, -1.2, 1.5, 2.0).unwrap();
+        let (wide, by_wide) = n.extended_within(more).unwrap();
+        let by_wide = by_wide.unwrap();
+        assert!((by_wide - 9.521e-9).abs() < 1e-12, "{by_wide}");
+        for i in 0..=12 {
+            for j in 0..=12 {
+                let uv = [
+                    dom.x_min() + (dom.x_max() - dom.x_min()) * f64::from(i) / 12.0,
+                    dom.y_min() + (dom.y_max() - dom.y_min()) * f64::from(j) / 12.0,
+                ];
+                let a = one.point(uv, [Approach::Above; 2]).unwrap();
+                let b = wide.point(uv, [Approach::Above; 2]).unwrap();
+                let gap = Point3::from(a).distance(Point3::from(b));
+                assert!(gap <= by + by_wide, "{uv:?}: {gap}");
+            }
+        }
         // inside its own span the ruled direction is not continued
         let inside = Extent2d::from_bounds(-0.3, 0.2, 1.25, 0.6).unwrap();
         let (kept, _) = n.extended_ruled_bounded(inside).unwrap();
@@ -1452,8 +1494,7 @@ mod tests {
             let s = square(f64::from_bits(1) * fmath::powi(2.0, k));
             for end in [1.25, 1.75] {
                 let to = Extent2d::from_bounds(0.0, 0.0, end, 1.0).unwrap();
-                let (wide, b) = s.extended_bounded(to).unwrap();
-                let by = wide.moved_by(b);
+                let (wide, by) = s.extended_within(to).unwrap();
                 assert!(
                     by.is_none_or(|by| off(&wide, end) <= by),
                     "2^{k} to {end}: {by:?}"

@@ -53,7 +53,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::ParamAxis;
 
-use crate::Surface;
+use crate::{StandIn, Surface};
 
 pub use close::TangentClose;
 pub use exact::{ExactRound, SpindleRound, Still, linear, sections_exact};
@@ -119,7 +119,7 @@ pub struct Support {
     surface: Arc<Surface>,
     side: Side,
     rail: Curve2,
-    analytic: Option<Arc<Surface>>,
+    stand_in: Option<Arc<StandIn>>,
     /// The faces rolled off ([`Support::led_by`]): one per end a link's spine runs on past
     /// (row `PF6113`: a rim chamfer over a round's tangent line at both its joints), or the
     /// roll-on piece's one.
@@ -199,27 +199,28 @@ impl Support {
             surface,
             side,
             rail,
-            analytic: None,
+            stand_in: None,
             leads: None,
         }
     }
 
-    /// [`Support::new`] on a surface that stands for the analytic `analytic`: a NURBS or
-    /// offset surface proved within the caller's accuracy of it (the pin's
-    /// `BlendQuadric::from_surface`, `fillet_exact/class.rs`). [`Blend::exact`] classes the
-    /// blend on `analytic`; the feet and rails stay on `surface`.
+    /// [`Support::new`] on a surface that stands for an analytic one: a NURBS or procedural
+    /// surface proved to be it within an accuracy over a uv box ([`StandIn`], proved of this
+    /// `surface`; the pin's `BlendQuadric::from_surface`, `fillet_exact/class.rs`).
+    /// [`Blend::exact`] classes the blend on the analytic surface; the feet and rails stay on
+    /// `surface`.
     #[must_use]
-    pub const fn standing_for(
+    pub fn standing_for(
         surface: Arc<Surface>,
         side: Side,
         rail: Curve2,
-        analytic: Arc<Surface>,
+        stand_in: StandIn,
     ) -> Self {
         Self {
             surface,
             side,
             rail,
-            analytic: Some(analytic),
+            stand_in: Some(Arc::new(stand_in)),
             leads: None,
         }
     }
@@ -232,7 +233,7 @@ impl Support {
             surface: self.surface.clone(),
             side: self.side,
             rail,
-            analytic: self.analytic.clone(),
+            stand_in: self.stand_in.clone(),
             leads: self.leads.clone(),
         }
     }
@@ -314,7 +315,14 @@ impl Support {
     /// ([`Support::standing_for`]).
     #[must_use]
     pub fn analytic(&self) -> Option<&Surface> {
-        self.analytic.as_deref()
+        self.stand_in().map(StandIn::surface)
+    }
+
+    /// The analytic surface this support's surface stands for and the scope that was proved
+    /// over, where one was given ([`Support::standing_for`]).
+    #[must_use]
+    pub fn stand_in(&self) -> Option<&StandIn> {
+        self.stand_in.as_deref()
     }
 
     /// The surface.
@@ -716,6 +724,25 @@ impl Blend {
     #[must_use]
     pub const fn supports(&self) -> &[Support; 2] {
         &self.supports
+    }
+
+    /// The two supports before any cut at a knot line ([`Blend::turned_back`]); the supports
+    /// themselves where none is cut.
+    #[must_use]
+    pub fn whole_supports(&self) -> &[Support; 2] {
+        self.uncut
+            .as_deref()
+            .map_or(&self.supports, |u| &u.supports)
+    }
+
+    /// This blend on its whole supports ([`Blend::whole_supports`]).
+    #[must_use]
+    pub fn whole(&self) -> Self {
+        Self {
+            supports: self.whole_supports().clone(),
+            uncut: None,
+            ..self.clone()
+        }
     }
 
     /// The spine: the link's own curve, run on past a joint along the next link's where the

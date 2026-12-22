@@ -1770,3 +1770,35 @@ fn a_degree_elevated_circular_cubic_extrusion_is_its_cylinder() {
         Some((7.0, core::f64::consts::FRAC_PI_4)),
     );
 }
+
+/// A flat net read over a box that ends a few roundings past one of its knots is the plane it
+/// is, with nothing left unread (row `PF6007`): the box is a round's end cap on a block's wall
+/// run on past the wall's old edge, at the knot `v = 11`. Cut there, the net has a span 5e-14
+/// wide whose tangent is rounding over rounding, and no plane was recognised at any accuracy.
+#[test]
+fn a_flat_net_over_a_box_ending_just_past_a_knot_is_its_plane() {
+    let knot = 11.000_000_000_000_01;
+    let lines = |knots: [f64; 4]| {
+        let [a, b, c, d] = knots;
+        KnotVector::new(1, vec![a, a, b, c, d, d]).unwrap()
+    };
+    let (us, vs) = ([-5.5, 1.0, 11.0, 17.5], [-5.5, 1.0, knot, 17.5]);
+    let points = us
+        .iter()
+        .flat_map(|u| vs.iter().map(move |v| [5.0, 21.0 - u, v - 1.0]))
+        .collect();
+    let s = Surface::Nurbs(std::sync::Arc::new(
+        NurbsSurface::new(lines(us), lines(vs), Net::new(4, 4, points).unwrap(), None).unwrap(),
+    ));
+    for start in [
+        10.999_999_999_999_957,
+        10.999_999_999_999_9,
+        10.999_999_999_999_998,
+        10.99,
+    ] {
+        let r = rec(&s, &ext((7.937, 8.584), (start, 11.227)), 1e-12)
+            .unwrap_or_else(|| panic!("{start}: no plane"));
+        assert!(matches!(r.surface, Surface::Plane(_)), "{start}: {r:?}");
+        assert!(r.owed.is_empty(), "{start}: {r:?}");
+    }
+}

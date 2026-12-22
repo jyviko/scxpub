@@ -58,7 +58,7 @@ impl Analytic {
         })
     }
 
-    fn placed(&self) -> Placed {
+    pub(crate) fn placed(&self) -> Placed {
         let axes = |a: crate::common::Axes| (a.o, [a.x, a.y, a.z]);
         let (local, (origin, axes)) = match self {
             Self::Plane(k) => {
@@ -278,11 +278,55 @@ fn balanced_net(net: &[Hb], dv: usize, balance: Balance) -> Option<Vec<Hb>> {
 }
 
 /// The piece's homogeneous forms in the kind's frame.
-struct Forms {
-    x: Bounded,
-    y: Bounded,
-    z: Bounded,
-    w: Bounded,
+pub(super) struct Forms {
+    pub(super) x: Bounded,
+    pub(super) y: Bounded,
+    pub(super) z: Bounded,
+    pub(super) w: Bounded,
+}
+
+/// The kind's implicit form over the piece, `(N, D)` with `N / D` zero on the kind: a plane's
+/// `z`, `|p|^2 - r^2` of a sphere (from its centre) and a cylinder (from its axis), a cone's
+/// `rho^2 - (r + k z)^2`, a torus's `(rho^2 + z^2 + R^2 - r^2)^2 - 4 R^2 rho^2`.
+pub(super) fn residual(local: &Local, f: &Forms) -> Result<(Bounded, Bounded), SurfaceError> {
+    Ok(match *local {
+        Local::Plane => (f.z.clone(), f.w.clone()),
+        Local::Sphere { r } | Local::Cylinder { r } => {
+            let mut q = defect(sq(&f.x)?.add(&sq(&f.y)?))?;
+            if matches!(local, Local::Sphere { .. }) {
+                q = defect(q.add(&sq(&f.z)?))?;
+            }
+            let w2 = sq(&f.w)?;
+            let r2 = r * r;
+            let q = widen(
+                defect(q.add_scaled(&w2, -r2))?,
+                2.0 * EPS * r2 * w2.f.max_abs_coefficient(),
+            );
+            (q, w2)
+        }
+        Local::Cone { r, k } => {
+            let w2 = sq(&f.w)?;
+            let g = defect(f.w.scale(r).add_scaled(&f.z, k))?;
+            let q = defect(defect(sq(&f.x)?.add(&sq(&f.y)?))?.sub(&sq(&g)?))?;
+            (q, w2)
+        }
+        Local::Torus { big, small } => {
+            let p = defect(sq(&f.x)?.add(&sq(&f.y)?))?;
+            let w2 = sq(&f.w)?;
+            let shift = big * big - small * small;
+            let s = defect(defect(p.add(&sq(&f.z)?))?.add_scaled(&w2, shift))?;
+            let s = widen(
+                s,
+                4.0 * EPS * (big * big + small * small) * w2.f.max_abs_coefficient(),
+            );
+            let pw = defect(p.mul(&w2))?;
+            let four = 4.0 * big * big;
+            let n = defect(sq(&s)?.add_scaled(&pw, -four))?;
+            let n = widen(n, 4.0 * EPS * four * pw.f.max_abs_coefficient());
+            let w4 = sq(&w2)?;
+            (n, w4)
+        }
+    })
 }
 
 enum Verdict {
@@ -328,7 +372,7 @@ fn ratio_range(net: &[Hb], k: usize) -> Option<(f64, f64)> {
 /// A lower bound of `rho = |(x, y)|` over the piece (0 where none is found): the piece is
 /// inside its control points' hull, so `rho >= e . p` for the unit `e` along their mean,
 /// at the least of the points.
-fn radial_floor(net: &[Hb]) -> f64 {
+pub(super) fn radial_floor(net: &[Hb]) -> f64 {
     let pts: Vec<(f64, f64, f64)> = net
         .iter()
         .map(|(h, e)| {
@@ -475,16 +519,7 @@ fn bound(
     let (bd, share, delta_max) = match *local {
         Local::Plane => (max_ratio(&f.z, &f.w), 1.0, f64::INFINITY),
         Local::Sphere { r } | Local::Cylinder { r } => {
-            let mut q = defect(sq(&f.x)?.add(&sq(&f.y)?))?;
-            if matches!(local, Local::Sphere { .. }) {
-                q = defect(q.add(&sq(&f.z)?))?;
-            }
-            let w2 = sq(&f.w)?;
-            let r2 = r * r;
-            let q = widen(
-                defect(q.add_scaled(&w2, -r2))?,
-                2.0 * EPS * r2 * w2.f.max_abs_coefficient(),
-            );
+            let (q, w2) = residual(local, &f)?;
             let dm = (r / 8.0).min(2.0 * acc);
             (
                 max_ratio(&q, &w2).map(|b| up(b / ((2.0 * r - dm) * (1.0 - 2.0 * EPS)))),
@@ -505,9 +540,7 @@ fn bound(
             if !(s_min > 0.0) {
                 return Ok(apex_ball(net, degrees, r, k, acc));
             }
-            let w2 = sq(&f.w)?;
-            let g = defect(f.w.scale(r).add_scaled(&f.z, k))?;
-            let q = defect(defect(sq(&f.x)?.add(&sq(&f.y)?))?.sub(&sq(&g)?))?;
+            let (q, w2) = residual(local, &f)?;
             let c = 1.0 / (1.0 + k * k).sqrt();
             let dm = (s_min / 8.0).min(2.0 * acc / c);
             (
@@ -517,19 +550,7 @@ fn bound(
             )
         }
         Local::Torus { big, small } => {
-            let p = defect(sq(&f.x)?.add(&sq(&f.y)?))?;
-            let w2 = sq(&f.w)?;
-            let shift = big * big - small * small;
-            let s = defect(defect(p.add(&sq(&f.z)?))?.add_scaled(&w2, shift))?;
-            let s = widen(
-                s,
-                4.0 * EPS * (big * big + small * small) * w2.f.max_abs_coefficient(),
-            );
-            let pw = defect(p.mul(&w2))?;
-            let four = 4.0 * big * big;
-            let n = defect(sq(&s)?.add_scaled(&pw, -four))?;
-            let n = widen(n, 4.0 * EPS * four * pw.f.max_abs_coefficient());
-            let w4 = sq(&w2)?;
+            let (n, w4) = residual(local, &f)?;
             let dm = (small.min(big - small) / 8.0).min(2.0 * acc);
             // `d_t'^2 >= (rho + R)^2`, with `rho` at least `R - r - delta` and at least the
             // piece's least reach from the axis along its control points' mean direction.

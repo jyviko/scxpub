@@ -68,13 +68,26 @@ use crate::{BernsteinForm, NurbsSurface, NurbsSurfaceError, ParamAxis, PoleFacto
 /// patches (each examined whole, however many: the pin's #33464).
 pub const MAX_REGULARITY_PATCHES: usize = 20_000;
 
+/// The most halvings of one Bezier patch before a piece still not certified ends the test,
+/// [`Regularity::NotCertified`]: the 52 that take a patch's parameters to single steps, and the
+/// pin's `MAX_COLLAPSED_SPLITS` (32) past them. **A limit on the work, not a proof**: a piece
+/// still undecided there is given up, though a later halving might have certified it, so a
+/// surface that was [`Regularity::Regular`] before the limit may be
+/// [`Regularity::NotCertified`] with it, in the offset's search too. A form's bound is that of
+/// the whole patch however often it is split, about `2^-53` of its largest coefficient or more,
+/// while a piece's coefficients close on one value by about half at each halving, so little is
+/// left to gain. Beside a point where the normal vanishes no piece is certified, and the search
+/// went on halving until its budget was spent (the pin's #35632; it goes on past such a piece to
+/// look for a fold, which this test does not name).
+const MAX_HALVINGS: u32 = 52 + 32;
+
 /// The answer of [`NurbsSurface::certify_regular`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Regularity {
     /// The normal vanishes nowhere on the surface.
     Regular,
-    /// Not proved within [`MAX_REGULARITY_PATCHES`] patches, or a patch's forms are not
-    /// finite.
+    /// Not proved within [`MAX_REGULARITY_PATCHES`] patches and 84 halvings of a patch, or a
+    /// patch's forms are not finite.
     NotCertified,
 }
 
@@ -496,15 +509,16 @@ impl NurbsSurface<3> {
     /// (`k.check_cancelled`) at every box it forms or examines (PF4625: a loft whose ends fold
     /// spends seconds here before it is refused).
     pub fn certify_regular(&self, stop: &Stop) -> Result<Regularity> {
-        self.regular_over(&self.bernstein_patches()?, stop)
+        Ok(self.regular_over(&self.bernstein_patches()?, stop)?.0)
     }
 
-    /// [`Self::certify_regular`] over `patches`, the surface's [`Self::bernstein_patches`].
+    /// [`Self::certify_regular`] over `patches`, the surface's [`Self::bernstein_patches`],
+    /// with the number of patches examined.
     fn regular_over(
         &self,
         patches: &[(Extent2d, BernsteinForm<3>)],
         stop: &Stop,
-    ) -> Result<Regularity> {
+    ) -> Result<(Regularity, usize)> {
         let stopped = || {
             if stop.is_set() {
                 Err(NurbsSurfaceError::Stopped(Stopped))
@@ -513,7 +527,7 @@ impl NurbsSurface<3> {
             }
         };
         let poles = self.pole_factors();
-        let mut stack: Vec<(f64, Forms)> = Vec::new();
+        let mut stack: Vec<(f64, u32, Forms)> = Vec::new();
         for (b, form) in patches {
             stopped()?;
             let (u0, u1, v0, v1) = (b.x_min(), b.x_max(), b.y_min(), b.y_max());
@@ -527,33 +541,33 @@ impl NurbsSurface<3> {
                 Forms::new(form.coordinates(), form.weight())
             };
             let Some(forms) = forms else {
-                return Ok(Regularity::NotCertified);
+                return Ok((Regularity::NotCertified, 0));
             };
-            stack.push((forms.middle(), forms));
+            stack.push((forms.middle(), 0, forms));
         }
         // The search's budget: each of the surface's patches whole, and the splits past them
         // (the pin's #33464: an imported loft of 869 x 515 points has 446,152 patches).
         let budget = stack.len().saturating_add(MAX_REGULARITY_PATCHES);
         let mut examined = 0usize;
-        while let Some((_, forms)) = stack.pop() {
+        while let Some((_, halvings, forms)) = stack.pop() {
             stopped()?;
             examined += 1;
             if forms.certified() {
                 continue;
             }
-            if examined > budget {
-                return Ok(Regularity::NotCertified);
+            if examined > budget || halvings >= MAX_HALVINGS {
+                return Ok((Regularity::NotCertified, examined));
             }
-            let mut quarters: Vec<(f64, Forms)> = forms
+            let mut quarters: Vec<(f64, u32, Forms)> = forms
                 .quarters()
                 .into_iter()
-                .map(|q| (q.middle(), q))
+                .map(|q| (q.middle(), halvings + 1, q))
                 .collect();
             // The least middle first: a zero is met before the budget runs out along it.
             quarters.sort_by(|a, b| b.0.total_cmp(&a.0));
             stack.extend(quarters);
         }
-        Ok(Regularity::Regular)
+        Ok((Regularity::Regular, examined))
     }
 }
 
@@ -599,7 +613,7 @@ impl NurbsSurface<3> {
             spans(ParamAxis::V, lo.y, hi.y),
         );
         let poles = self.pole_factors();
-        let mut stack: Vec<(f64, OffsetForms)> = Vec::new();
+        let mut stack: Vec<(f64, u32, OffsetForms)> = Vec::new();
         for u in us.windows(2) {
             for v in vs.windows(2) {
                 let (&[u0, u1], &[v0, v1]) = (u, v) else {
@@ -625,25 +639,25 @@ impl NurbsSurface<3> {
                 let Some(forms) = OffsetForms::new(form.coordinates(), form.weight(), d) else {
                     return Ok((Regularity::NotCertified, 0));
                 };
-                stack.push((forms.middle(), forms));
+                stack.push((forms.middle(), 0, forms));
             }
         }
         // The search's budget: each patch whole, and the splits past them (the pin's #33464).
         let budget = stack.len().saturating_add(MAX_REGULARITY_PATCHES);
         let mut examined = 0usize;
-        while let Some((_, forms)) = stack.pop() {
+        while let Some((_, halvings, forms)) = stack.pop() {
             examined += 1;
             if forms.certified() {
                 continue;
             }
             // Not above 0 at a point: never certified (see above).
-            if forms.not_above_zero_at_a_point() || examined > budget {
+            if forms.not_above_zero_at_a_point() || examined > budget || halvings >= MAX_HALVINGS {
                 return Ok((Regularity::NotCertified, examined));
             }
-            let mut quarters: Vec<(f64, OffsetForms)> = forms
+            let mut quarters: Vec<(f64, u32, OffsetForms)> = forms
                 .quarters()
                 .into_iter()
-                .map(|q| (q.middle(), q))
+                .map(|q| (q.middle(), halvings + 1, q))
                 .collect();
             quarters.sort_by(|a, b| b.0.total_cmp(&a.0));
             stack.extend(quarters);
@@ -758,7 +772,7 @@ impl NurbsSurface<3> {
     /// [`Self::certify_regular`].
     pub fn certify_unfolded(&self, seams: &[ParamAxis], stop: &Stop) -> Result<Regularity> {
         let patches = self.bernstein_patches()?;
-        if self.regular_over(&patches, stop)? != Regularity::Regular {
+        if self.regular_over(&patches, stop)?.0 != Regularity::Regular {
             return Ok(Regularity::NotCertified);
         }
         // the spans along each direction, as `bernstein_patches` orders its boxes (U-major)
@@ -1040,6 +1054,35 @@ mod tests {
             quarter.offset_regular_counted(-4.0, all).unwrap().0,
             Regularity::Regular
         );
+    }
+
+    /// The pin's #35632, `a_vanishing_normal_inside_the_domain_is_not_searched_down_to_single_steps`,
+    /// with the point inside too: the flat patch `((u-a)^2 - (v-a)^2, 2 (u-a)(v-a), 0)` has the
+    /// normal `4 ((u-a)^2 + (v-a)^2)`, 0 at `(a, a)` alone. Both tests end after a few hundred
+    /// patches where they ran to [`MAX_REGULARITY_PATCHES`].
+    #[test]
+    fn a_vanishing_normal_ends_the_search_early() {
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let all = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        for a in [0.0, 1.0 / 3.0, 0.7] {
+            // the Bernstein coefficients of (t-a)^2 and t-a
+            let sq = [a * a, a * a - a, (1.0 - a) * (1.0 - a)];
+            let li = [-a, 0.5 - a, 1.0 - a];
+            let pts = (0..9)
+                .map(|n| (n / 3, n % 3))
+                .map(|(i, j)| [sq[i] - sq[j], 2.0 * li[i] * li[j], 0.0])
+                .collect();
+            let net = Net::new(3, 3, pts).unwrap();
+            let s = NurbsSurface::new(k.clone(), k.clone(), net, None).unwrap();
+            let plain = s
+                .regular_over(&s.bernstein_patches().unwrap(), &Stop::new())
+                .unwrap();
+            let offset = s.offset_regular_counted(0.5, all).unwrap();
+            for (what, (got, examined)) in [("plain", plain), ("offset", offset)] {
+                assert_eq!(got, Regularity::NotCertified, "{what} {a}");
+                assert!(examined < 400, "{what} {a}: {examined}");
+            }
+        }
     }
 
     /// A quarter of the cylinder of radius 5 about `z` (its normal `S_u x S_v` outward):

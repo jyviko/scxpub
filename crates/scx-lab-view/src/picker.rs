@@ -79,7 +79,9 @@ impl Card {
             match p.expect {
                 scx_lab::points::Expect::Known(_) => known += 1,
                 // a truth the pin misses (PF6093): scx is ahead of the pin there too
-                scx_lab::points::Expect::Ahead | scx_lab::points::Expect::Truth(_) => ahead += 1,
+                scx_lab::points::Expect::Ahead
+                | scx_lab::points::Expect::Truth(_)
+                | scx_lab::points::Expect::Refused(_) => ahead += 1,
                 scx_lab::points::Expect::Match => {}
             }
         }
@@ -270,7 +272,7 @@ pub fn values_text(p: &scx_lab::points::TestPoint, defaults: &scx_lab::Point) ->
 }
 
 /// A point's expected standing in a word or two, and whether it is a known failure: `match`,
-/// `ahead`, `truth` (PF6093), `known PF1234`.
+/// `ahead`, `truth` (PF6093), `refused` (PF6665), `known PF1234`.
 #[must_use]
 pub fn status_word(p: &scx_lab::points::TestPoint) -> (String, bool) {
     use scx_lab::points::Expect;
@@ -278,6 +280,7 @@ pub fn status_word(p: &scx_lab::points::TestPoint) -> (String, bool) {
         Expect::Match => ("match".to_string(), false),
         Expect::Ahead => ("ahead".to_string(), false),
         Expect::Truth(_) => ("truth".to_string(), false),
+        Expect::Refused(_) => ("refused".to_string(), false),
         Expect::Known(_) => (
             format!(
                 "known{}",

@@ -32,10 +32,19 @@ pub(crate) fn mid(v: Vec3<Ivl>) -> Vec3 {
 /// what is decided with it is unchanged (row PF2824: a piece is in many pairs, and each asked
 /// its jet and its halves again). The map sits behind an uncontended lock so its holder
 /// stays `Sync`; a held lock makes the value afresh.
+///
+/// It holds at most [`KEPT_BOXES`] values and starts over when full: a survey halves pieces for as
+/// long as its budget lasts, and a map kept for all of them grew to 16 GB on a plane tangent to a
+/// net all along a curve (row PF6774).
+/// perf: a survey past that many pieces makes some of them again.
 #[derive(Debug)]
 pub(crate) struct ByBox<T> {
     kept: Mutex<BTreeMap<BoxKey, Option<T>>>,
 }
+
+/// The most values a [`ByBox`] holds, tens of megabytes of the largest it keeps (a piece with its
+/// range form).
+const KEPT_BOXES: usize = 1 << 15;
 
 /// A piece's surface (0 or 1) and the bits of its uv box's corners ([`ByBox`]).
 type BoxKey = (usize, [u64; 4]);
@@ -67,6 +76,9 @@ impl<T: Copy> ByBox<T> {
         }
         let v = make();
         if let Ok(mut kept) = self.kept.try_lock() {
+            if kept.len() >= KEPT_BOXES {
+                kept.clear();
+            }
             kept.insert(key, v);
         }
         v
@@ -124,5 +136,30 @@ impl<'s, const N: usize> Expansions<'s, N> {
         }
         kept.next = (slot + 1) % KEPT;
         near
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Row PF6774: a survey's memo of its pieces is bounded however many it makes, and answers
+    /// each as made.
+    #[test]
+    fn a_memo_of_pieces_never_holds_more_than_its_bound() {
+        let kept = ByBox::<usize>::default();
+        let whole = |k: usize| {
+            #[allow(clippy::cast_precision_loss)] // small whole numbers
+            let x = k as f64;
+            Extent2d::from_bounds(x, 0.0, x + 1.0, 1.0).unwrap()
+        };
+        for k in 0..=2 * KEPT_BOXES {
+            assert_eq!(kept.get_or(k % 2, &whole(k), || Some(k)), Some(k));
+            assert!(kept.kept.lock().unwrap().len() <= KEPT_BOXES);
+        }
+        // one made since the last start is not made again; one before it is made as it was
+        let last = 2 * KEPT_BOXES;
+        assert_eq!(kept.get_or(last % 2, &whole(last), || None), Some(last));
+        assert_eq!(kept.get_or(0, &whole(0), || Some(0)), Some(0));
     }
 }

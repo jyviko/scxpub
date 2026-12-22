@@ -1342,6 +1342,38 @@ fn judge(
             } else {
                 (side, nearest)
             };
+            // The samples stop at eighths of the piece. Where the piece and the edge are a circle
+            // and a line, a point where the piece may bulge off the edge is one sample more,
+            // placed as they are: a boss's foot circle over a block's edge by a hair more than
+            // the coincidence, split by its seam vertex beside the overhang's top, was within
+            // the reach at every eighth and past it between two of them. The run proof below
+            // allows what the merge holds the seam vertex off by, so the sliver, a face for a
+            // seam anywhere else, was dropped onto the edge (PF4810). The point only adds a
+            // sample: the run proof is still what holds a piece along the edge.
+            // perf: one closed-form point and its place per face, only for a circle's piece along
+            // a line or a line's along a circle.
+            if let Some(p) = bulge_candidate(ops, side, nearest, curve, t, budget, stop)? {
+                let mut inside = true;
+                for of in faces {
+                    let at = on_face(*of, p, read, budget, stop)?;
+                    let acc = acc_at(at);
+                    let placed = match place(ops, ix, *of, at, acc, Want::First, budget, stop)? {
+                        Place::Inside if read.is_none() => {
+                            ruled_to_rim(ops, ix, *of, faces, at, acc, budget, stop)?
+                                .map_or(Place::Inside, Place::Boundary)
+                        }
+                        placed => placed,
+                    };
+                    match placed {
+                        Place::Outside => return Ok(Verdict::Drop),
+                        Place::Inside => {}
+                        Place::Boundary(_) | Place::Near => inside = false,
+                    }
+                }
+                if inside {
+                    return Ok(Verdict::Keep);
+                }
+            }
             // The samples read the piece along the edge; the certificate proves it (the pin's
             // `classify_edge_interval`). Where it does not close, the pin classifies the
             // piece by its midpoint against the face, which reads it on the boundary too: the
@@ -1419,6 +1451,69 @@ fn judge(
             .first()
             .map_or(Ok(Verdict::Drop), |of| Err(undecided(*of))),
     }
+}
+
+/// One more point within the piece of `curve` over `t` to place, where it and `side`'s edge `e`
+/// are a circle and a line: on a circle, the farther from the line of the two points whose
+/// radius is square to it; on a line, the foot of the circle's centre. Where the two are
+/// coplanar that is where the piece bulges furthest off the untrimmed other. For a skew line,
+/// or an edge the point lies past the end of, the farthest point may be elsewhere: this is a
+/// candidate to sample, not an extremum, and bounds nothing. `None` for other kinds, a
+/// circle whose plane the line is square to, and a point at or past the piece's ends, which
+/// the caller has read.
+fn bulge_candidate(
+    ops: Operands<'_>,
+    side: Side,
+    e: EdgeId,
+    curve: &Curve,
+    t: Extent1d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, BooleanError> {
+    let Some(EdgeShape::Curve { curve: edge, .. }) = ops.of(side).edge(e).map(Edge::shape) else {
+        return Ok(None);
+    };
+    let ((Curve::Circle(circle), Curve::Line(line)) | (Curve::Line(line), Curve::Circle(circle))) =
+        (curve, edge)
+    else {
+        return Ok(None);
+    };
+    let Some(along) = line.direction().normalized() else {
+        return Ok(None);
+    };
+    let centre = circle.frame().origin();
+    let to_centre = centre - line.origin();
+    let foot = line.origin() + along.as_vec() * to_centre.dot(along.as_vec());
+    let candidates = if matches!(curve, Curve::Line(_)) {
+        [Some(foot), None]
+    } else {
+        let Some(out) = along
+            .as_vec()
+            .cross(circle.frame().z().as_vec())
+            .normalized()
+        else {
+            return Ok(None);
+        };
+        let reach = out.as_vec() * circle.radius().mm();
+        [Some(centre + reach), Some(centre - reach)]
+    };
+    let off = |p: Point3| (p - line.origin()).cross(along.as_vec()).length();
+    let mut far: Option<Point3> = None;
+    for p in candidates.into_iter().flatten() {
+        let at = curve
+            .invert_within(p, Some(&t), budget, stop)
+            .map_err(|err| curve_failed(err, e, side))?
+            .foot()
+            .at;
+        if at <= t.min() || t.max() <= at {
+            continue;
+        }
+        let q = curve.point(at);
+        if far.is_none_or(|f| off(q) > off(f)) {
+            far = Some(q);
+        }
+    }
+    Ok(far)
 }
 
 /// The point a sample `p` of a piece is placed at against `of`: for a stage-2 span (`read`
@@ -6714,10 +6809,11 @@ fn pairs<'o>(
         // a fact not proved is refused, never traced (`tangent_along`).
         if let Some(&(_, _, side, fact)) = found.tangent.iter().find(|t| (t.0, t.1) == (fa, fb)) {
             budget.charge(1)?;
-            let (plane, net, uv) = match side {
-                Side::A => (sb, &*ta.0, &ua),
-                Side::B => (sa, &*tb.0, &ub),
+            let ((plane, plane_uv), own, read, uv) = match side {
+                Side::A => ((sb, &ub), sa, &ta, &ua),
+                Side::B => ((sa, &ua), sb, &tb, &ub),
             };
+            let read = crate::tangent_along::NetRead::of(own, uv, (&read.0, read.1));
             let contact = match fact {
                 crate::Fact::CrossesAlong { .. } => crate::tangent_along::Contact::Crossing,
                 crate::Fact::TangentAlong { order, .. } => {
@@ -6725,7 +6821,10 @@ fn pairs<'o>(
                 }
                 _ => crate::tangent_along::Contact::TANGENT,
             };
-            match crate::tangent_along::meets_along(plane, net, uv, reach, contact) {
+            let met = read.map_or(crate::tangent_along::Tangent::NoProof, |read| {
+                crate::tangent_along::meets_along(plane, plane_uv, &read, reach, contact)
+            });
+            match met {
                 crate::tangent_along::Tangent::Proved { .. } => continue,
                 // No outcome of the check refutes the fact (PF2753): unsupported, not false.
                 crate::tangent_along::Tangent::NoProof => {
@@ -8309,6 +8408,12 @@ fn sections(
                 })
         })
     });
+    // A corner the curve cuts off is not on it ([`cut_off`]).
+    // perf: one scan of the curve's cuts per oblique cut past the reach, and one of the two
+    // faces' uses where a cut lies either side of it.
+    let hits: Vec<(f64, usize)> = cuts.iter().chain(&widened).copied().collect();
+    let two = of.map(|o| o.face);
+    oblique.retain(|&cut| !cut_off(two, points, &c.curve, reach, cut, &hits));
     // Two points cut only obliquely at one place on the curve (their cuts within the reach of
     // each other along it) are one crossing, not two ends with nothing between them: the curve
     // ends there at the one nearest it (then the lower index), as the pin ends an interval at
@@ -9104,7 +9209,7 @@ fn corner_of(
     touches.iter().find_map(|vt| {
         let mine = of.iter().find(|o| o.side == vt.side)?;
         let other = of.iter().find(|o| o.side != vt.side)?;
-        if other.face.id() != vt.face || vt.at.distance(p) > reach {
+        if !vt.faces.contains(&other.face.id()) || vt.at.distance(p) > reach {
             return None;
         }
         // The edge is a seam of the section's face (both its uses in the face's loops): past
@@ -10947,7 +11052,7 @@ fn through(mine: Of<'_>, on: &[On]) -> Vec<(EdgeId, f64)> {
 /// Whether `q` lies on an edge of one side that ends at a vertex `p` is of that side: the
 /// edge runs from `p` to `q` (PF3434: the stem's end-face edge from its corner, crossing the
 /// lens rim at the wafer corner).
-fn on_edge_from(ops: Operands<'_>, p: &Point, q: &Point) -> bool {
+pub(crate) fn on_edge_from(ops: Operands<'_>, p: &Point, q: &Point) -> bool {
     [Side::A, Side::B]
         .into_iter()
         .zip(p.on.iter().zip(&q.on))
@@ -10963,6 +11068,78 @@ fn on_edge_from(ops: Operands<'_>, p: &Point, q: &Point) -> bool {
                 })
             })
         })
+}
+
+/// Whether `curve`, cut only obliquely at the point `i` at `t`, passes it by and cuts off the
+/// corner of one of the two `faces` there (PF3718): the point stands more than the reach
+/// off the curve, and of `hits`, the curve's cuts at points on it and at points held by their gap,
+/// the nearest either way are on it, one on each of the corner's two edges ([`cuts_off_corner`]).
+/// The curve is then one edge between the two crossings. Cut at the corner too, each half ran to
+/// it and was read along the corner's edge, so a tip past the section stayed in the result (a
+/// wedge's apex 2e-5 past the line where its top crosses the other body's end leaning 0.05, the
+/// crossings 2e-4 either side; `FacesCross`). Within the reach the corner is where the curve
+/// is. Where the crossings are not plainly that corner's the oblique cut stands: so it does
+/// where another hit lies within the reach of the nearest along the curve, for which of the
+/// two came first would hang on the curve's direction, or where another is at `t`. Other oblique cuts are not hits: one
+/// between the two crossings changes nothing here.
+pub(crate) fn cut_off(
+    faces: [Face<'_>; 2],
+    points: [&[Point]; 2],
+    curve: &Curve,
+    reach: f64,
+    (t, i): (f64, usize),
+    hits: &[(f64, usize)],
+) -> bool {
+    let Some(p) = merged(points, i) else {
+        return false;
+    };
+    if p.at.distance(curve.point(t)) <= reach + p.gap {
+        return false;
+    }
+    // Another hit at `t` itself is on neither side: it stands between the two crossings.
+    let centred = |u: f64| u.partial_cmp(&t).is_none_or(core::cmp::Ordering::is_eq);
+    if hits.iter().any(|&(u, j)| j != i && centred(u)) {
+        return false;
+    }
+    // The nearest hit on one side of `t`, where it is on the curve and stands alone.
+    let nearest = |side: fn(f64, f64) -> bool| {
+        let on_side = || hits.iter().filter(|&&(u, j)| j != i && side(u, t));
+        let &(u, j) = on_side().min_by(|x, y| (x.0 - t).abs().total_cmp(&(y.0 - t).abs()))?;
+        let at = curve.point(u);
+        let q = merged(points, j)?;
+        let alone = !on_side().any(|&(w, k)| k != j && curve.point(w).distance(at) <= reach);
+        (alone && q.at.distance(at) <= reach).then_some(q)
+    };
+    let (Some(q), Some(r)) = (nearest(|u, t| u < t), nearest(|u, t| u > t)) else {
+        return false;
+    };
+    faces
+        .into_iter()
+        .zip(&p.on)
+        .zip(q.on.iter().zip(&r.on))
+        .any(|((face, corner), (q, r))| cuts_off_corner(face, corner, [q, r]))
+}
+
+/// Whether a curve crossing at `before` and `after` cuts a corner of `face` off (PF3718): some
+/// use of the face ends at a vertex among `corner`, and of that use's edge and the next one's,
+/// two edges, one crossing is on the one and the other on the other. Two crossings of one edge
+/// cut a stretch of that edge off, not the corner; a crossing on an edge that bounds another
+/// corner at the vertex, on the other body, or on both edges at once says nothing of this one.
+pub(crate) fn cuts_off_corner(face: Face<'_>, corner: &[On], [before, after]: [&[On]; 2]) -> bool {
+    let on = |at: &[On], e: EdgeId| {
+        at.iter()
+            .any(|x| matches!(*x, On::Edge { edge, .. } if edge == e))
+    };
+    let only = |at: &[On], e: EdgeId, not: EdgeId| on(at, e) && !on(at, not);
+    face.loops().flat_map(scx_brep::Loop::uses).any(|u| {
+        let v = u.end().id();
+        if !corner.iter().any(|x| matches!(*x, On::Vertex(w) if w == v)) {
+            return false;
+        }
+        let (e, f) = (u.edge().id(), u.next().edge().id());
+        e != f
+            && (only(before, e, f) && only(after, f, e) || only(before, f, e) && only(after, e, f))
+    })
 }
 
 /// Whether `p` and `q` are both on one edge of one side (PF3458).
@@ -14302,5 +14479,68 @@ mod asked_tests {
         stop.set();
         let stopped = asked.answer(ask(1e-5), &mut budget, &stop, |b| traced(&mut calls, 30, b));
         assert!(matches!(stopped, Err(SsiError::Stopped)), "{stopped:?}");
+    }
+}
+
+/// Row `PF6816`: a seam's crossing of a rim, read as the touch of the seam's start
+/// ([`corner_of`]), ends the section of either of the rim's faces, whichever has the lower
+/// number.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod seam_corner_tests {
+    use scx_brep::Document;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::vector3d::Point3;
+    use scx_surface::Surface;
+
+    use super::{Of, corner_of};
+    use crate::boolean::interfere;
+    use crate::contact::On;
+    use crate::geom::{Operands, Side};
+    use crate::tests::seam_on_rim::{tilted, wedge};
+
+    #[test]
+    fn a_seams_touch_on_a_rim_ends_the_section_of_either_face() {
+        let doc = Document::default();
+        let cylinder = tilted(doc);
+        let wall = cylinder
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        for upper_first in [true, false] {
+            let (wedge, faces) = wedge(upper_first, doc);
+            let ops = Operands {
+                a: &wedge,
+                b: &cylinder,
+            };
+            let met = interfere(ops, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let near: Vec<usize> = (0..met.points.len()).collect();
+            // the seam crosses the rim 5e-5 from its start, on the x axis
+            let crossing = met.touches.first().unwrap().at;
+            assert!(crossing.distance(Point3::new(5e-5, 0.0, 0.0)) < 1e-7);
+            let ends = faces.map(|f| {
+                let of = [
+                    Of {
+                        side: Side::A,
+                        face: wedge.face(f).unwrap(),
+                    },
+                    Of {
+                        side: Side::B,
+                        face: wall,
+                    },
+                ];
+                corner_of([&met.points, &[]], &near, &of, crossing, 1e-6, &met.touches)
+            });
+            let [Some((i, by)), Some((j, _))] = ends else {
+                panic!("upper first {upper_first}: {ends:?}");
+            };
+            assert_eq!(i, j, "upper first {upper_first}");
+            assert!((by - 5e-5).abs() < 2e-6, "upper first {upper_first}: {by}");
+            let on = met.points.get(i).map(|q| q.on[1].as_slice());
+            assert!(
+                matches!(on, Some([On::Vertex(_), ..])),
+                "upper first {upper_first}: {on:?}"
+            );
+        }
     }
 }

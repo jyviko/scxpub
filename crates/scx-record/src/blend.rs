@@ -9,7 +9,10 @@
 //! A support is its surface, its side and its rail, then, where a chamfer held from the edge
 //! rolled on past a seam ([`Support::leads`], format version 21), the faces it rolled off
 //! ([`RolledOff`]; every one since format version 24, row `PF6336`): inputs of its stations,
-//! so a support read without one would be another definition (row `PF5550`). Nothing derived is stored: the exact
+//! so a support read without one would be another definition (row `PF5550`); and, where its
+//! surface stands for an analytic one ([`Support::standing_for`], format version 25, row
+//! `PF6347`), that surface with the scope it was proved over, an input of the exact class, proved
+//! again on read. Nothing derived is stored: the exact
 //! class ([`Blend::exact`]), the offset and the stations are all computed from the
 //! definition, so none can disagree with it.
 //!
@@ -32,9 +35,11 @@ use scx_curve::{Curve, Curve2};
 use scx_num::Length;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
+use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -43,7 +48,7 @@ use scx_surface::blend::{
     NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, SeamVertex, Section, Side, Size,
     SmoothOrder, SpanClaim, Spine, Support, Undecided,
 };
-use scx_surface::{BlendSurface, Procedural, ProceduralError, Surface, SurfaceError};
+use scx_surface::{BlendSurface, Procedural, ProceduralError, StandIn, Surface, SurfaceError};
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::geom::{Record, surface_at};
@@ -62,17 +67,32 @@ tags! {
         FrontLed = 2, "front_led";
         /// [`SideTag::FrontLed`] on the back.
         BackLed = 3, "back_led";
-        /// Format version 24: a list of every face rolled off, with no side of its seam
+        /// Format versions 24 to 27: a list of every face rolled off, with no side of its seam
         /// ([`RolledOff::fin`], row `PF5695`): read from the blend ([`sided`]).
         FrontLeads = 4, "front_leads";
         /// [`SideTag::FrontLeads`] on the back.
         BackLeads = 5, "back_leads";
+        /// Since format version 25: [`SideTag::Front`] on a support standing for an
+        /// analytic surface ([`Support::standing_for`], row `PF6347`), which follows the rail.
+        FrontStanding = 6, "front_standing";
+        /// [`SideTag::FrontStanding`] on the back.
+        BackStanding = 7, "back_standing";
+        /// Format versions 25 to 27: [`SideTag::FrontLeads`] on a support standing for an
+        /// analytic surface, which follows the rail, before the list (row `PF6347`).
+        FrontLeadsStanding = 8, "front_leads_standing";
+        /// [`SideTag::FrontLeadsStanding`] on the back.
+        BackLeadsStanding = 9, "back_leads_standing";
         /// Since format version 28: a list of the faces rolled off, at least one, in the
         /// order [`Support::led_by`] added them (row `PF6336`), each with the leads it was
         /// itself rolled off after ([`put_chain`], row `PF1992`).
         FrontLeadsSided = 10, "front_leads_sided";
         /// [`SideTag::FrontLeadsSided`] on the back.
         BackLeadsSided = 11, "back_leads_sided";
+        /// Since format version 28: [`SideTag::FrontLeadsSided`] on a support standing for an
+        /// analytic surface, which follows the rail, before the list (rows `PF6347`, `PF1992`).
+        FrontLeadsSidedStanding = 12, "front_leads_sided_standing";
+        /// [`SideTag::FrontLeadsSidedStanding`] on the back.
+        BackLeadsSidedStanding = 13, "back_leads_sided_standing";
     }
 }
 
@@ -146,28 +166,48 @@ fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
     WriteError::new(w.at(), WriteCause::NoRecord { record })
 }
 
-/// The surface, the side's tag, then the rail; on a led support
-/// ([`SideTag::FrontLeadsSided`], [`SideTag::BackLeadsSided`]) the list of every face rolled
-/// off after it ([`put_chain`]), in order (row `PF6336`: before, only the first was written, and a link led past both its
-/// ends read back led past one). A lead whose surface or seam has no record refuses with
-/// [`WriteCause::NoRecord`], so a cache replays the operation rather than store
-/// a support without it (row `PF5550`). Format versions 21 to 23 wrote one lead with no count
-/// ([`SideTag::FrontLed`], [`SideTag::BackLed`]), read by [`take_one_lead`], and version 24 a
-/// list ([`SideTag::FrontLeads`], [`SideTag::BackLeads`]), neither with the side of the seam a
-/// lead's face lies on: [`take_support`] says so and [`sided`] reads it from the blend; a
-/// support read alone with such a lead is refused ([`ReadCause::UnsidedLead`]). An empty list
-/// is no writer's spelling and is refused ([`ReadCause::NonCanonical`]).
+/// The surface, the side's tag, then the rail; on a support standing for an analytic surface
+/// ([`Support::standing_for`], format version 25, row `PF6347`) that surface; on a led support
+/// ([`SideTag::FrontLeadsSided`], [`SideTag::BackLeadsSided`] and their standing tags) the list of
+/// every face rolled off after it ([`put_chain`]), in order (row `PF6336`: before, only the first
+/// was written, and a link led past both its ends read back led past one). A lead whose surface or
+/// seam has no record refuses with [`WriteCause::NoRecord`], so a cache replays the operation
+/// rather than store a support without it (row `PF5550`). Format versions 21 to 23 wrote one lead
+/// with no count ([`SideTag::FrontLed`], [`SideTag::BackLed`]), read by [`take_one_lead`], and
+/// versions 24 to 27 a list ([`SideTag::FrontLeads`], [`SideTag::BackLeads`] and, since 25, their
+/// standing tags), none with the side of the seam a lead's face lies on: [`take_support`] says so
+/// and [`sided`] reads it from the blend; a support read alone with such a lead is refused
+/// ([`ReadCause::UnsidedLead`]). An empty list is no writer's spelling and is refused
+/// ([`ReadCause::NonCanonical`]).
+///
+/// The analytic surface is an input of [`Blend::exact`]'s class, so it is written with the
+/// scope it was proved over ([`StandIn`]): the uv box of the support's surface, four numbers
+/// (`u` low, `v` low, `u` high, `v` high), and the accuracy in millimetres. A read never takes
+/// it as written: it is proved again of the surface read, over that box, within that accuracy
+/// and within the approximation tolerance of the model read into ([`Source::resolution`]),
+/// whichever is the smaller ([`StandIn::proved`]), and refused with the cause where it is not
+/// ([`ReadCause::StandIn`]). A record of before format version 25 has none, and its supports
+/// stand for nothing: one of these tags in it is no tag of that version
+/// ([`ReadCause::BadTag`]), whoever wrote it.
 impl Record for Support {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         self.surface().put(w)?;
         let leads = self.leads();
-        w.tag(match (self.side(), leads.is_empty()) {
-            (Side::Front, true) => SideTag::Front,
-            (Side::Back, true) => SideTag::Back,
-            (Side::Front, false) => SideTag::FrontLeadsSided,
-            (Side::Back, false) => SideTag::BackLeadsSided,
+        let claim = self.stand_in();
+        w.tag(match (self.side(), leads.is_empty(), claim.is_some()) {
+            (Side::Front, true, false) => SideTag::Front,
+            (Side::Back, true, false) => SideTag::Back,
+            (Side::Front, false, false) => SideTag::FrontLeadsSided,
+            (Side::Back, false, false) => SideTag::BackLeadsSided,
+            (Side::Front, true, true) => SideTag::FrontStanding,
+            (Side::Back, true, true) => SideTag::BackStanding,
+            (Side::Front, false, true) => SideTag::FrontLeadsSidedStanding,
+            (Side::Back, false, true) => SideTag::BackLeadsSidedStanding,
         });
         self.rail().put(w)?;
+        if let Some(claim) = claim {
+            put_stand_in(w, claim)?;
+        }
         if leads.is_empty() {
             Ok(())
         } else {
@@ -184,23 +224,46 @@ impl Record for Support {
 }
 
 /// A [`Support`], and where its leads are spelled with no side of their seams
-/// ([`RolledOff::fin`]; format versions 21 to 24), the place of the tag that says so: each then
+/// ([`RolledOff::fin`]; format versions 21 to 27), the place of the tag that says so: each then
 /// stands with a side not read from the record, which [`sided`] gives it.
 fn take_support<R: Source>(r: &mut R) -> Result<(Support, Option<usize>), ReadError> {
     let surface = Surface::take(r)?;
     let at = r.at();
-    let (side, led) = match r.tag()? {
-        SideTag::Front => (Side::Front, None),
-        SideTag::Back => (Side::Back, None),
+    let tag: SideTag = r.tag()?;
+    // the side, whether a list of leads follows and with their sides, whether it stands for a
+    // surface
+    let (side, led, standing) = match tag {
+        SideTag::Front => (Side::Front, None, false),
+        SideTag::Back => (Side::Back, None, false),
         SideTag::FrontLed => return take_one_lead(r, surface, Side::Front, at),
         SideTag::BackLed => return take_one_lead(r, surface, Side::Back, at),
-        SideTag::FrontLeads => (Side::Front, Some(false)),
-        SideTag::BackLeads => (Side::Back, Some(false)),
-        SideTag::FrontLeadsSided => (Side::Front, Some(true)),
-        SideTag::BackLeadsSided => (Side::Back, Some(true)),
+        SideTag::FrontLeads => (Side::Front, Some(false), false),
+        SideTag::BackLeads => (Side::Back, Some(false), false),
+        SideTag::FrontStanding => (Side::Front, None, true),
+        SideTag::BackStanding => (Side::Back, None, true),
+        SideTag::FrontLeadsStanding => (Side::Front, Some(false), true),
+        SideTag::BackLeadsStanding => (Side::Back, Some(false), true),
+        SideTag::FrontLeadsSided => (Side::Front, Some(true), false),
+        SideTag::BackLeadsSided => (Side::Back, Some(true), false),
+        SideTag::FrontLeadsSidedStanding => (Side::Front, Some(true), true),
+        SideTag::BackLeadsSidedStanding => (Side::Back, Some(true), true),
     };
+    if standing && r.version().is_some_and(|v| v < STANDING_SINCE) {
+        return Err(ReadError::new(
+            at,
+            ReadCause::BadTag {
+                record: SideTag::RECORD,
+                found: tag.code(),
+            },
+        ));
+    }
     let rail = Curve2::take(r)?;
-    let support = Support::new(Arc::new(surface), side, rail);
+    let support = if standing {
+        let claim = take_stand_in(r, &surface)?;
+        Support::standing_for(Arc::new(surface), side, rail, claim)
+    } else {
+        Support::new(Arc::new(surface), side, rail)
+    };
     let Some(has_sides) = led else {
         return Ok((support, None));
     };
@@ -285,6 +348,63 @@ fn unbounded_run(blend: &Blend) -> [f64; 2] {
             [-1.0, 1.0]
         }
     })
+}
+
+/// The first format version with a support that stands for an analytic surface (row `PF6347`).
+const STANDING_SINCE: u16 = 25;
+
+/// What a support stands for: the analytic surface, the uv box it was proved over and the
+/// accuracy it was proved within.
+fn put_stand_in<S: Sink>(w: &mut S, claim: &StandIn) -> Result<(), WriteError> {
+    claim.surface().put(w)?;
+    let (lo, hi) = (claim.over().min(), claim.over().max());
+    for v in [lo.x, lo.y, hi.x, hi.y] {
+        w.f64(v)?;
+    }
+    w.f64(claim.within().length().mm())
+}
+
+/// The claim [`put_stand_in`] wrote, proved again of `surface` ([`StandIn::proved`]; no
+/// budget: the proof is bounded by its own pieces).
+fn take_stand_in<R: Source>(r: &mut R, surface: &Surface) -> Result<StandIn, ReadError> {
+    let at_claim = r.at();
+    let claimed = Surface::take(r)?;
+    let at = r.at();
+    let [u0, v0, u1, v1] = [r.f64()?, r.f64()?, r.f64()?, r.f64()?];
+    let over = (u0 <= u1 && v0 <= v1)
+        .then(|| Extent2d::from_bounds(u0, v0, u1, v1))
+        .flatten()
+        .ok_or_else(|| ReadError::new(at, ReadCause::BadInterval))?;
+    let at = r.at();
+    let accuracy =
+        |l: Length| Accuracy::new(l).ok_or_else(|| ReadError::new(at, ReadCause::BadAccuracy));
+    let within = accuracy(Length::from_mm(r.f64()?))?;
+    let allowed = accuracy(r.resolution().approx())?;
+    StandIn::proved(
+        surface,
+        claimed,
+        over,
+        within,
+        allowed,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map_err(|e| ReadError::new(at_claim, ReadCause::StandIn(Box::new(e))))
+}
+
+/// Refuses to write a support used where what it stands for was not proved
+/// ([`Blend::stand_ins_hold`]): no reader would take it.
+fn stands<S: Sink>(w: &S, blend: &Blend, range: Option<Extent1d>) -> Result<(), WriteError> {
+    blend
+        .stand_ins_hold(range)
+        .map_err(|_| no_record(w, "stand_in"))
+}
+
+/// [`stands`]'s check of a blend read.
+fn stood(blend: &Blend, range: Option<Extent1d>, at: usize) -> Result<(), ReadError> {
+    blend
+        .stand_ins_hold(range)
+        .map_err(|e| ReadError::new(at, ReadCause::StandIn(Box::new(e))))
 }
 
 /// A support's face rolled off ([`RolledOff`], row `PF5145`): its surface, the seam's curve,
@@ -380,7 +500,7 @@ fn take_chain<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
     inner.ok_or_else(|| ReadError::new(at, ReadCause::Truncated))
 }
 
-/// A face rolled off as format versions 21 to 24 wrote it: as [`put_lead`] with no side of the
+/// A face rolled off as format versions 21 to 27 wrote it: as [`put_lead`] with no side of the
 /// seam, then the seed, then whether it is rolled off past a joint only and, if so, the joint's
 /// spine parameter and whether past means after it. The side it stands with here is not the
 /// record's ([`sided`] sets it).
@@ -636,11 +756,14 @@ impl Record for Blend {
         if !self.spine().is_single() {
             return Err(no_record(w, "blend_spine"));
         }
+        stands(w, self, None)?;
         put_fields(w, self)
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
+        let at = r.at();
         let (blend, unsided) = take_blend(r)?;
+        stood(&blend, None, at)?;
         let run = unbounded_run(&blend);
         Ok(sided(blend, unsided, run))
     }
@@ -875,6 +998,7 @@ fn net_refused(at: usize) -> impl Fn(NetError) -> ReadError {
 /// widened, or sampled.
 pub(crate) fn put_face<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), WriteError> {
     let base = b.base();
+    stands(w, base.blend(), Some(base.along()))?;
     put_fields(w, base.blend())?;
     w.line();
     w.f64(base.tolerance())?;
@@ -1036,6 +1160,7 @@ fn take_parts<R: Source>(
         None
     };
     let net = BlendNet::from_parts(parts).map_err(net_refused(at))?;
+    stood(net.blend(), Some(net.along()), at_blend)?;
     let face = BlendSurface::placed_across(net, &place, flip, across).map_err(surface_at(at))?;
     let p = Procedural::new(face).map_err(face_refused(at))?;
     Ok(Surface::Procedural(Arc::new(p)))

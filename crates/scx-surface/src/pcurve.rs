@@ -5,7 +5,9 @@
 //! [`pcurve_of`] gives a closed form where one exists and refuses with a typed
 //! [`PcurveError`] otherwise; it never fits or approximates (that is the writer's, BR9).
 //! Every answer is checked by lifting: at sample parameters across the interval, the
-//! surface's point at the pcurve's point lies within the tolerance of the curve's point.
+//! surface's point at the pcurve's point lies within the tolerance of the curve's point. A
+//! NURBS curve on a NURBS surface that is no iso line of it is held instead by a bound over the
+//! whole interval (`on_net`, row PF6562).
 //!
 //! | curve on surface | pcurve |
 //! |---|---|
@@ -22,6 +24,7 @@
 //! | such a curve meeting the axis at an end, or whose angle spans a band half a period wide or more about the straight line between its ends' | [`PcurveError::NoClosedForm`] |
 //! | a curve within the tolerance of a NURBS surface's iso curve at every parameter (certified: a side row, or an iso inside the domain) on that surface | [`Line2`]: `t -> (f, t)` or `(t, f)`, at the surface's own parameter |
 //! | a line within the tolerance of a NURBS surface's straight iso curve, at a parameter affine in the surface's (certified the same way, PF1794) | [`Line2`]: `t -> (f, a + s t)` or `(a + s t, f)` |
+//! | a NURBS curve within the tolerance of a NURBS surface over the whole interval, by the bound of `on_net` (nets close to linear in `(u, v)`) | the NURBS curve of its control points carried into `uv` |
 //! | any other curve on a NURBS surface | [`PcurveError::NoClosedForm`] |
 //! | a NURBS curve within the tolerance of a procedural surface's net iso curve (a screw wall's row), as it runs or reversed, lifting onto it through the definition | [`Line2`] on the net's uv, which is the surface's: `t -> (t, f)`, or `(-t, f)` reversed |
 //! | circle about a procedural revolution's axis at a generator parameter that turns to it (a rim: the range's ends, or a line generator's exact root) | [`AngleLine2`] in `u`, the turn parameter's arc map, `v` fixed (row PF1135) |
@@ -70,6 +73,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Frame2, Sense};
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -707,7 +711,7 @@ pub fn pcurve_through(
                 return None;
             };
             let net = (&[p0, p1, p2], &[w0, w1, w2]);
-            let pc = arc_pcurve(c, net, iso.knot_vector(), (axis, f), over, tol)?;
+            let pc = arc_pcurve(c, net, iso.knot_vector(), (axis, f), over, tol)?.pcurve;
             lifted(&pc, curve, surface, &ts, &points, tol).ok()?;
             Some(pc)
         })
@@ -728,9 +732,10 @@ fn span_at(iso: &NurbsCurve<3>, at: f64) -> Option<NurbsCurve<3>> {
 /// How a pcurve [`pcurve_standing`] gives stands to its curve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
-    /// On it at every sample, to the rounding of the points compared.
+    /// On it at every sample (over the whole interval, for a NURBS curve on a NURBS surface
+    /// that is no iso line of it), to the rounding of the points compared.
     Exact,
-    /// Off it at a sample by more than rounding, within `res.approx()`: the form is of a
+    /// Off it at a sample, or by its bound, by more than rounding, within `res.approx()`: the form is of a
     /// curve near this one. How far off it is everywhere is the caller's to certify
     /// ([`pcurve_edge_gap`](crate::pcurve_edge_gap)).
     Near,
@@ -759,7 +764,18 @@ pub fn pcurve_standing(
     let points = ts.map(|t| curve.point(t));
     if let (Curve::Nurbs(c), Surface::Nurbs(s)) = (curve, surface) {
         let periodic = |a: ParamAxis| seamed(s, a);
-        let pc = iso_line(c, s, periodic, points[0], over, tol).ok_or(no_form)?;
+        // the iso line is told first, for its simpler form; any other curve's form holds by its
+        // bound over the whole interval, not by the samples
+        let Some(pc) = iso_line(c, s, periodic, points[0], over, tol) else {
+            let (pc, off) = on_net(c, s, over, tol).ok_or(no_form)?;
+            let exact = off <= lift_rounding(curve, surface, &points);
+            let standing = if exact {
+                Standing::Exact
+            } else {
+                Standing::Near
+            };
+            return Ok((pc, standing));
+        };
         let fit = lifted(&pc, curve, surface, &ts, &points, tol)?;
         return Ok((pc, fit));
     }
@@ -786,7 +802,7 @@ pub fn pcurve_standing(
     // the circle's own angle (row `PF500`). Where it does not hold, the fit takes it, as
     // before.
     if let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface)
-        && let Some(pc) = conic_iso(c, s, over, tol)
+        && let Some(RowArc { pcurve: pc, .. }) = conic_iso(c, s, over, tol)
         && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
     {
         return Ok((pc, fit));
@@ -796,7 +812,7 @@ pub fn pcurve_standing(
     // the exact angle line on those arcs. The layouts are told apart by their knots, so at
     // most one of the two forms is made for a face.
     if let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface)
-        && let Some(pc) = turn_iso(c, s, over, tol)
+        && let Some(RowArc { pcurve: pc, .. }) = turn_iso(c, s, over, tol)
         && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
     {
         return Ok((pc, fit));
@@ -1182,6 +1198,47 @@ fn lift_rounding(curve: &Curve, surface: &Surface, points: &[Point3; SAMPLES]) -
     };
     let size = points.iter().fold(0.0_f64, |m, &p| m.max(big(p)));
     gamma(64) * size.max(from(on_curve)).max(from(on_surface))
+}
+
+/// How far `curve`, a circle, stands from `pc`'s image on the NURBS `surface` over all of
+/// `over`, at most, where `pc` is the form [`pcurve_of`] makes along a control row of the
+/// surface; `None` for any other. That form's row is within `res.approx()` of the circle, not
+/// the circle itself, and the two share a parameter. No search.
+///
+/// The row's points are read from the circle's centre, in radii, against the circle's own arcs
+/// made there ([`scx_nurbs::deviation::distance`]), so the bound does not grow with where the two
+/// lie: a coordinate less the centre's rounds by a unit of the difference. Added to it are the
+/// length of the interval past the row's ends and what the making is rounded by. It is an upper
+/// bound, never zero: a row that is the circle's own reads as rounding.
+///
+/// The making: the stored centre and axes are the circle, whatever their own rounding, and its
+/// arcs are their affine image of a unit circle's, so only the arcs' angles, sines and weights
+/// and the form's own numbers round, under 64 units together of a radian, of the interval's ends
+/// and of the row's knots against their span.
+#[must_use]
+pub fn circle_row_gap(
+    curve: &Curve,
+    pc: &Curve2,
+    surface: &Surface,
+    over: Extent1d,
+    res: Resolution,
+) -> Option<Length> {
+    let (Curve::Circle(c), Surface::Nurbs(s)) = (curve, surface) else {
+        return None;
+    };
+    let tol = res.approx().mm();
+    let row = [conic_iso, turn_iso]
+        .into_iter()
+        .filter_map(|form| form(c, s, over, tol))
+        .find(|row| row.pcurve == *pc)?;
+    let off = row.off_circle(c)?;
+    let knots = row.iso.domain();
+    let (s0, s1) = (knots.min(), knots.max());
+    let made = gamma(64)
+        * (1.0 + over.min().abs().max(over.max().abs()) + (s0.abs() + s1.abs()) / (s1 - s0));
+    // the image and the circle each leave the arcs' end by at most the angle past it
+    let radii = (off + 2.0 * row.past + made) * (1.0 + gamma(8));
+    Some(Length::from_mm(c.radius().mm() * radii))
 }
 
 /// The pcurve of `curve`'s closest-point projection onto `surface` over `over`, for a curve
@@ -1705,7 +1762,7 @@ fn conic_iso(
     surface: &NurbsSurface<3>,
     over: Extent1d,
     tol: f64,
-) -> Option<Curve2> {
+) -> Option<RowArc> {
     let axes: Vec<ParamAxis> = [ParamAxis::U, ParamAxis::V]
         .into_iter()
         .filter(|&a| one_arc(surface, a))
@@ -1773,8 +1830,8 @@ fn turn_iso(
     surface: &NurbsSurface<3>,
     over: Extent1d,
     tol: f64,
-) -> Option<Curve2> {
-    let mut found: Vec<(ParamAxis, usize, Curve2)> = Vec::new();
+) -> Option<RowArc> {
+    let mut found: Vec<(ParamAxis, usize, RowArc)> = Vec::new();
     for axis in [ParamAxis::U, ParamAxis::V] {
         let along = surface.knot_vector(other(axis));
         let Some((arcs, n)) = turn_layout(along) else {
@@ -1795,17 +1852,20 @@ fn turn_iso(
             }
         }
     }
-    match found.as_slice() {
-        [(_, _, pc)] => Some(pc.clone()),
-        [(a, 0, pc), (b, j, _)]
-            if a == b
+    let one = match found.as_slice() {
+        [_] => true,
+        [(a, 0, _), (b, j, _)] => {
+            a == b
                 && surface.period(*a).is_some()
-                && *j + 1 == surface.knot_vector(*a).point_count() =>
-        {
-            Some(pc.clone())
+                && *j + 1 == surface.knot_vector(*a).point_count()
         }
-        _ => None,
-    }
+        _ => false,
+    };
+    found
+        .into_iter()
+        .next()
+        .filter(|_| one)
+        .map(|(_, _, arc)| arc)
 }
 
 /// How far, in radians, a circle's interval may run past the ends of the row's arcs in
@@ -1853,7 +1913,7 @@ fn turn_pcurve(
     (axis, f): (ParamAxis, f64),
     over: Extent1d,
     tol: f64,
-) -> Option<Curve2> {
+) -> Option<RowArc> {
     let (o, fx, sy) = (
         circle.frame().origin(),
         *circle.frame().x(),
@@ -1889,7 +1949,8 @@ fn turn_pcurve(
     let reference = NurbsCurve::new(kv.clone(), pts, Some(ws)).ok()?;
     let (rp, rw): (Vec<[f64; 3]>, Vec<f64>) = row.iter().copied().unzip();
     let iso = NurbsCurve::new(kv.clone(), rp, Some(rw)).ok()?;
-    if scx_nurbs::deviation::distance(&iso, &reference).ok()? > tol {
+    let off = scx_nurbs::deviation::distance(&iso, &reference).ok()?;
+    if off > tol {
         return None;
     }
     // The angle along the row, `s (t - t0)`, from 0 to `n pi/2`: `t0` moved by whole turns so
@@ -1904,6 +1965,10 @@ fn turn_pcurve(
     {
         return None;
     }
+    let past = [over.min(), over.max()]
+        .iter()
+        .map(|&t| (-phi(t, t0)).max(phi(t, t0) - FRAC_PI_2 * n as f64))
+        .fold(0.0, f64::max);
     let (start, sense) = if s > 0.0 {
         (-t0, Sense::Forward)
     } else {
@@ -1913,9 +1978,57 @@ fn turn_pcurve(
         ParamAxis::U => AngleAxis::V,
         ParamAxis::V => AngleAxis::U,
     };
-    AngleLine2::new(arcs, along, start, sense, f, 0.0)
-        .ok()
-        .map(Curve2::AngleLine)
+    let line = AngleLine2::new(arcs, along, start, sense, f, 0.0).ok()?;
+    Some(RowArc {
+        pcurve: Curve2::AngleLine(line),
+        iso,
+        angles: [t0, s * FRAC_PI_4],
+        past,
+    })
+}
+
+/// A circle's pcurve along a control row of a NURBS surface ([`conic_iso`], [`turn_iso`]), and
+/// what its certificate read.
+struct RowArc {
+    pcurve: Curve2,
+    /// The row.
+    iso: NurbsCurve<3>,
+    /// The angle of the row's first point on the circle, and from each of its points to the next
+    /// (half an arc), the way the row runs.
+    angles: [f64; 2],
+    /// How far, in radians, the interval runs past the row's arcs (at most the slack the form
+    /// allows).
+    past: f64,
+}
+
+impl RowArc {
+    /// At most how far, in `circle`'s radii, the row stands from the circle's own standard-form
+    /// arcs at a common parameter, but for the rounding of those arcs ([`circle_row_gap`]): both
+    /// are read from the circle's centre and at weights whose first is one.
+    fn off_circle(&self, circle: &Circle) -> Option<f64> {
+        let frame = circle.frame();
+        let (o, r) = (frame.origin(), circle.radius().mm());
+        let (fx, sy) = (*frame.x(), *frame.y() * circle.sense().sign());
+        let w0 = *self.iso.weights()?.first()?;
+        let row = self.iso.points().iter();
+        let row = row.map(|&p| ((Point3::from(p) - o) / r).to_array());
+        let weights = self.iso.weights()?.iter().map(|w| w / w0);
+        let [t0, step] = self.angles;
+        let half = fmath::cos(step);
+        let (own, own_weights) = (0..self.iso.points().len())
+            .map(|k| {
+                let t = t0 + step * k as f64;
+                let w = if k % 2 == 1 { half } else { 1.0 };
+                let p = (fx * fmath::cos(t) + sy * fmath::sin(t)) / w;
+                (p.to_array(), w)
+            })
+            .unzip();
+        let on = |points, weights| {
+            NurbsCurve::new(self.iso.knot_vector().clone(), points, Some(weights)).ok()
+        };
+        let row = on(row.collect(), weights.collect())?;
+        scx_nurbs::deviation::distance(&row, &on(own, own_weights)?).ok()
+    }
 }
 
 /// Whether the iso curves at a fixed parameter along `axis` are one rational quadratic span
@@ -1934,7 +2047,7 @@ fn arc_pcurve(
     (axis, f): (ParamAxis, f64),
     over: Extent1d,
     tol: f64,
-) -> Option<Curve2> {
+) -> Option<RowArc> {
     let [p0, _, p2] = *pts;
     let [w0, _, w2] = *w;
     let (s0, s1) = (kv.knots().first().copied()?, kv.knots().last().copied()?);
@@ -1985,7 +2098,8 @@ fn arc_pcurve(
         Some(vec![w0, w0 * half, w0]),
     )
     .ok()?;
-    if scx_nurbs::deviation::distance(&iso, &reference).ok()? > tol {
+    let off = scx_nurbs::deviation::distance(&iso, &reference).ok()?;
+    if off > tol {
         return None;
     }
     // The angle's start: whole turns so the interval's middle is nearest the arc's.
@@ -1997,6 +2111,10 @@ fn arc_pcurve(
         return None;
     }
     // The quarter arc's span the same rate would give ([`Arcs::mobius`]).
+    let past = [over.min(), over.max()]
+        .iter()
+        .map(|&t| (t - mid).abs() - 0.5 * extent)
+        .fold(0.0, f64::max);
     let span = (s1 - s0) * fmath::tan(0.125 * PI) / fmath::tan(0.25 * extent);
     let arcs = Arcs::mobius(span).ok()?;
     // `psi = t - mid` running along the iso, or `mid - t` against it.
@@ -2009,9 +2127,13 @@ fn arc_pcurve(
         ParamAxis::U => AngleAxis::V,
         ParamAxis::V => AngleAxis::U,
     };
-    AngleLine2::on_arc(arcs, 0.5 * (s0 + s1), along, start, sense, f)
-        .ok()
-        .map(Curve2::AngleLine)
+    let line = AngleLine2::on_arc(arcs, 0.5 * (s0 + s1), along, start, sense, f).ok()?;
+    Some(RowArc {
+        pcurve: Curve2::AngleLine(line),
+        iso,
+        angles: [t0, 0.5 * sweep],
+        past,
+    })
 }
 
 /// The other parameter direction.
@@ -3302,6 +3424,223 @@ fn tube_circle(
     Some(Curve2::AngleLine(line))
 }
 
+/// How often [`covers`] halves the interval at most: a piece this short has not closed.
+const COVER_HALVINGS: u32 = 40;
+
+/// How many pieces [`covers`] reads at most for each knot span of the curve in the interval;
+/// a curve that needs more has no closed form. A piece's hull stands off its curve by the
+/// square of the piece's length, and so does a curve from a side it touches, so a touch leaves
+/// a few pieces open at each halving and no more. Read (`a_curve_touching_its_box_is_covered_in_few_pieces`):
+/// at most 250 for one span of degree up to 9, and 45 a span for 1001 spans that touch a side each.
+const COVER_PIECES_A_SPAN: usize = 1024;
+
+/// The pcurve of a NURBS curve `C` on the net `S` as it is stored, and a bound on
+/// `|S(p(t)) - C(t)|` over all of `over`, at most `tol`; `None` where the bound does not close
+/// (row PF6562).
+///
+/// `p` is the curve of `C`'s control points `C_k` carried into `uv` by the inverse of a linear
+/// map `A(u, v) = O + u X + v Y` through three corners of the net, on `C`'s own knots and
+/// weights. `A` only proposes `p`; no surface is read as a plane. What is accepted is `S`'s own
+/// distance, in two parts, every step of both in interval arithmetic:
+///
+/// - `|A(p(t)) - C(t)| <= max_k |A(p_k) - C_k|` over the controls of the spans that meet
+///   `over`: both are the same convex combination of their controls, the weights positive;
+/// - `|S - A| <= d = max_ij |S_ij - A(g_i, h_j)|` on the net's domain, `g`, `h` its Greville
+///   parameters: `A` is the B-spline with those controls (linear precision), and the difference
+///   lies in its controls' hull. This is the net's departure from linear, which a curved or
+///   unevenly paced net has too large to pass.
+///
+/// The second part holds only where `p` stays on the net's domain. [`covers`] proves that over
+/// `over`, to an allowance `e` past each side (`tol` in space, for a curve that runs along a
+/// side to rounding). The box's ends are rounded towards the domain ([`allowed`]), so no point it
+/// takes is farther out than the `e` paid for. There the end piece runs on, and de Boor's
+/// algorithm takes at each of its `n` steps a combination whose coefficients sum in size to at
+/// most `1 + 2 e / h`, `h` the shortest span: the part is `d (1 + 2 e / h)^n` for each direction.
+fn on_net(
+    c: &NurbsCurve<3>,
+    s: &NurbsSurface<3>,
+    over: Extent1d,
+    tol: f64,
+) -> Option<(Curve2, f64)> {
+    let all = c.knot_vector().domain();
+    if over.min() < all.min() || over.max() > all.max() {
+        return None;
+    }
+    if c.weights().is_some_and(|w| !w.iter().all(|w| *w > 0.0)) {
+        return None;
+    }
+    let map = near_linear(s, tol)?;
+    // the dual basis of (x, y) in their plane
+    let (x, y) = (map.x, map.y);
+    let (xx, xy, yy) = (x.dot(x), x.dot(y), y.dot(y));
+    let det = xx * yy - xy * xy;
+    if det.is_nan() || det <= 0.0 {
+        return None;
+    }
+    let (dx, dy) = ((x * yy - y * xy) / det, (y * xx - x * xy) / det);
+    let uv: Vec<[f64; 2]> = c
+        .points()
+        .iter()
+        .map(|&p| {
+            let d = Point3::from_array(p) - map.o;
+            [d.dot(dx), d.dot(dy)]
+        })
+        .collect();
+    let (mut off, mut pieces) = (0.0_f64, 0_usize);
+    for (k, w) in c.knots().windows(2).enumerate() {
+        let &[a, b] = w else { continue };
+        if !(a < b && b > over.min() && a < over.max()) {
+            continue;
+        }
+        pieces = pieces.saturating_add(COVER_PIECES_A_SPAN);
+        let held = k.checked_sub(c.degree())?..=k;
+        for (&[u, v], &p) in uv.get(held.clone())?.iter().zip(c.points().get(held)?) {
+            off = off.max(map.miss([Ivl::from(u), Ivl::from(v)], p));
+        }
+    }
+    let weights = c.weights().map(<[f64]>::to_vec);
+    let pc = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(c.knot_vector().clone(), uv, weights).ok()?,
+    ));
+    let mut net = Ivl::from(map.off);
+    let mut chart = [Ivl::whole(); 2];
+    for ((axis, along), side) in [(ParamAxis::U, x), (ParamAxis::V, y)]
+        .into_iter()
+        .zip(&mut chart)
+    {
+        let knots = s.knot_vector(axis);
+        let past = 0.5 * tol / along.length();
+        let breaks: Vec<f64> = knots.breakpoints().map(|(k, _)| k).collect();
+        let least = breaks
+            .windows(2)
+            .filter_map(|w| Some((Ivl::from(*w.get(1)?) - Ivl::from(*w.first()?)).lo))
+            .fold(f64::INFINITY, f64::min);
+        if !(past > 0.0 && least > 0.0 && least.is_finite()) {
+            return None;
+        }
+        let grown = Ivl::from(1.0) + Ivl::from(2.0) * Ivl::from(past) / Ivl::from(least);
+        for _ in 0..knots.degree() {
+            net = net * grown;
+        }
+        let d = knots.domain();
+        *side = allowed(d, past);
+    }
+    let bound = (Ivl::from(off) + net).hi;
+    // a bound that is not a number does not pass either
+    (bound <= tol && covers(&pc, over, chart, &mut pieces)).then_some((pc, bound))
+}
+
+/// `d` and at most `past` beyond each end of it: the ends are rounded towards `d`, never
+/// farther out than `past` (to nearest, `10 - 2.5e-6` stands 2.5000000008e-6 from 10), and
+/// never inside `d`.
+fn allowed(d: Extent1d, past: f64) -> Ivl {
+    let past = Ivl::from(past);
+    let lo = Ivl::from(d.min()).sub_ulp(past).hi.min(d.min());
+    let hi = Ivl::from(d.max()).add_ulp(past).lo.max(d.max());
+    Ivl::new(lo, hi)
+}
+
+/// Whether `pc`'s points over `over` are proved to lie in the box `chart`: the interval is
+/// halved until each piece's enclosure does. Not proved where a piece does not close within
+/// [`COVER_HALVINGS`], or once `left`, the pieces it may still read, has run out.
+fn covers(pc: &Curve2, over: Extent1d, chart: [Ivl; 2], left: &mut usize) -> bool {
+    let within = |x: Ivl, side: Ivl| x.is_finite() && side.lo <= x.lo && x.hi <= side.hi;
+    let apart = |x: Ivl, side: Ivl| x.is_finite() && (x.hi < side.lo || side.hi < x.lo);
+    let mut pieces = vec![(over.min(), over.max(), COVER_HALVINGS)];
+    while let Some((a, b, halvings)) = pieces.pop() {
+        let Some(rest) = left.checked_sub(1) else {
+            return false;
+        };
+        *left = rest;
+        let p = pc.enclose_jet_over(a, b).point;
+        let at = [(p.x, chart[0]), (p.y, chart[1])];
+        if at.iter().all(|&(x, side)| within(x, side)) {
+            continue;
+        }
+        let m = 0.5 * (a + b);
+        if halvings == 0 || !(m > a && m < b) || at.iter().any(|&(x, side)| apart(x, side)) {
+            return false;
+        }
+        pieces.extend([(a, m, halvings - 1), (m, b, halvings - 1)]);
+    }
+    true
+}
+
+/// The map `o + u x + v y`, its numbers exact as they stand, and how far a net stands from it
+/// on the net's domain, at most ([`near_linear`]).
+struct NearLinear {
+    o: Point3,
+    x: Vec3,
+    y: Vec3,
+    off: f64,
+}
+
+impl NearLinear {
+    /// At least the distance from the map's point at `uv` to `p`; infinite where the
+    /// arithmetic does not stay finite.
+    fn miss(&self, [u, v]: [Ivl; 2], p: [f64; 3]) -> f64 {
+        let part = |o: f64, x: f64, y: f64, p: f64| {
+            (Ivl::from(o) + u.times_point(x) + v.times_point(y) - Ivl::from(p)).mag()
+        };
+        let [px, py, pz] = p;
+        norm3_upper([
+            part(self.o.x, self.x.x, self.y.x, px),
+            part(self.o.y, self.x.y, self.y.y, py),
+            part(self.o.z, self.x.z, self.y.z, pz),
+        ])
+    }
+}
+
+/// The linear map through three corners of the unweighted net `s`, with the most any control
+/// point stands off it at its Greville parameters ([`on_net`]); `None` as soon as one stands
+/// off by more than `tol`, which a curved net's first few do.
+fn near_linear(s: &NurbsSurface<3>, tol: f64) -> Option<NearLinear> {
+    if s.weights().is_some() {
+        return None;
+    }
+    let greville = |axis: ParamAxis| {
+        let k = s.knot_vector(axis);
+        let p = k.degree();
+        (0..k.point_count())
+            .map(|i| {
+                let held = k.knots().get(i + 1..=i + p)?;
+                let sum = held.iter().fold(Ivl::from(0.0), |m, &t| m + Ivl::from(t));
+                Some(sum / Ivl::from(p as f64))
+            })
+            .collect::<Option<Vec<Ivl>>>()
+    };
+    let (us, vs) = (greville(ParamAxis::U)?, greville(ParamAxis::V)?);
+    let net = s.points();
+    let (iu, jv) = (us.len().checked_sub(1)?, vs.len().checked_sub(1)?);
+    let corner = |i: usize, j: usize| net.get(i, j).map(|&p| Point3::from_array(p));
+    let (u0, u1) = (us.first()?.mid(), us.last()?.mid());
+    let (v0, v1) = (vs.first()?.mid(), vs.last()?.mid());
+    let p00 = corner(0, 0)?;
+    let x = (corner(iu, 0)? - p00) / (u1 - u0);
+    let y = (corner(0, jv)? - p00) / (v1 - v0);
+    let mut map = NearLinear {
+        o: p00 - x * u0 - y * v0,
+        x,
+        y,
+        off: 0.0,
+    };
+    // perf: the corner the map was not made from is asked first. A net flat almost to its end
+    // is told by it, not by a pass over every control before the last few.
+    if map.miss([*us.last()?, *vs.last()?], *net.get(iu, jv)?) > tol {
+        return None;
+    }
+    for (i, &u) in us.iter().enumerate() {
+        for (j, &v) in vs.iter().enumerate() {
+            let miss = map.miss([u, v], *net.get(i, j)?);
+            if miss.is_nan() || miss > tol {
+                return None;
+            }
+            map.off = map.off.max(miss);
+        }
+    }
+    Some(map)
+}
+
 /// A curve on a plane through the plane's affine uv, `((p - O) . X, (p - O) . Y)`: exact
 /// for every kind, the frame orthonormal.
 fn on_plane(curve: &Curve, plane: &Plane) -> Option<Curve2> {
@@ -3437,6 +3776,98 @@ mod tests {
     }
 
     const TOL: f64 = 1e-9;
+
+    /// Row PF6562 (review 1222hH): the box `on_net` holds a pcurve to stands no farther past a
+    /// net's domain than the allowance its bound pays for, at knots off zero too. Each
+    /// difference below is exact (its operands are within a factor 2 of each other); rounded to
+    /// nearest, the side at 10 stands `2.500000000793534e-6` out.
+    #[test]
+    fn the_room_past_a_domain_is_no_more_than_the_bound_pays_for() {
+        let past = 2.5e-6;
+        assert!(10.0 - (10.0 - past) > past, "to nearest it is farther out");
+        assert!((13.0 + past) - 13.0 > past, "and so at the other end");
+        let mut rng = Rng::new(6562);
+        let mut sides = vec![(10.0, 13.0, past), (-3.0, 1.0, past), (1e6, 2e6, past)];
+        // an allowance under the rounding of the knots, which leaves the domain itself
+        sides.push((1e12, 2e12, past));
+        for _ in 0..1000 {
+            let lo = 2000.0 * rng.next_signed_unit();
+            sides.push((
+                lo,
+                lo + 1.0 + 50.0 * rng.next_f64(),
+                1e-7 + 1e-5 * rng.next_f64(),
+            ));
+        }
+        for (lo, hi, past) in sides {
+            let room = allowed(span(lo, hi), past);
+            assert!(
+                room.lo <= lo && lo - room.lo <= past,
+                "{lo} {past}: {room:?}"
+            );
+            assert!(
+                room.hi >= hi && room.hi - hi <= past,
+                "{hi} {past}: {room:?}"
+            );
+            // and gives up no more than the rounding
+            let ulps = 4.0 * f64::EPSILON * (lo.abs().max(hi.abs()));
+            assert!(lo - room.lo >= past - ulps && room.hi - hi >= past - ulps);
+        }
+    }
+
+    /// Row PF6562 (review 1222hH): the pieces [`covers`] reads on curves that touch the box's
+    /// sides, or stop short of them or pass them by down to rounding: the Chebyshev polynomial
+    /// `T_p`, which touches `+-1` at `p - 1` places inside, and a quadratic spline that touches
+    /// `+-1/2` in the middle of each of its spans, which no halving of the whole falls on.
+    #[test]
+    fn a_curve_touching_its_box_is_covered_in_few_pieces() {
+        let choose =
+            |n: usize, k: usize| (0..k).fold(1.0, |c, i| c * (n - i) as f64 / (i + 1) as f64);
+        let mut cases = Vec::new();
+        for p in 2..=9_usize {
+            let c = (0..=p)
+                .map(|j| {
+                    let s = if (p - j) % 2 == 0 { 1.0 } else { -1.0 };
+                    [s * choose(2 * p, 2 * j) / choose(p, j), 0.0]
+                })
+                .collect();
+            let k = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+            cases.push((p, k, c, 1.0));
+        }
+        for spans in [1_usize, 37, 1001] {
+            let c = (0..spans + 2)
+                .map(|i| [if i % 2 == 0 { 1.0 } else { -1.0 }, 0.0])
+                .collect();
+            let k = (0..spans + 5).map(|i| i as f64 - 2.0).collect();
+            cases.push((2, k, c, 0.5));
+        }
+        for (p, k, c, side) in cases {
+            let knots = KnotVector::new(p, k).unwrap();
+            let (over, spans) = (knots.domain(), knots.breakpoints().count() - 1);
+            let pc = Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, c, None).unwrap()));
+            let most = spans * COVER_PIECES_A_SPAN;
+            // the count is what the bound allows, and a cover cut short is not a proof
+            assert!(!covers(&pc, over, [Ivl::whole(); 2], &mut 0));
+            for e in 2..=17 {
+                let g = fmath::powi(10.0, -e);
+                for gap in [g, 0.0, -g] {
+                    let edge = side + gap;
+                    let mut left = most;
+                    let chart = [Ivl::new(-edge, edge), Ivl::new(-1.0, 1.0)];
+                    let held = covers(&pc, over, chart, &mut left);
+                    let read = most - left;
+                    let few = 60 * spans.max(2) + 10 * p * usize::try_from(e).unwrap();
+                    assert!(read <= few, "{p} {spans} {gap:e}: {read} pieces");
+                    // clear of the sides by more than rounding it closes, past them it does not
+                    if gap >= 1e-12 {
+                        assert!(held, "{p} {spans} {gap:e}: {read} pieces");
+                    }
+                    if gap <= -1e-12 {
+                        assert!(!held, "{p} {spans} {gap:e}: {read} pieces");
+                    }
+                }
+            }
+        }
+    }
 
     /// The truth check: a fine sampling of `over` mapped through the pcurve and then the
     /// surface lands back on the curve at the same parameter, to rounding of the sizes.

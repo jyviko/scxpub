@@ -52,7 +52,6 @@ fn vol(b: &Brep) -> f64 {
 
 /// The block with its hole, and the hole's top rim.
 fn waved() -> (Brep, Vec<EdgeId>) {
-    let doc = Document::default();
     let p = |x: f64, z: f64| Point2::new(x, z);
     // the top's quartic, a half each side of the crest, by its controls: over `s` in `[0, 1]`,
     // `-6 s^2 + 20 s^4` has 0, 0, -1, -3, 14
@@ -65,18 +64,53 @@ fn waved() -> (Brep, Vec<EdgeId>) {
     ];
     let right: Vec<Point2> = falls.iter().rev().map(|&(x, z)| p(x, z)).collect();
     let left: Vec<Point2> = falls.iter().map(|&(x, z)| p(-x, z)).collect();
-    let outline = vec![
+    holed(vec![
         Segment::bezier(&right).unwrap(),
         Segment::bezier(&left).unwrap(),
         Segment::line(p(-14.0, 14.0), p(-14.0, -40.0)),
         Segment::line(p(-14.0, -40.0), p(14.0, -40.0)),
         Segment::line(p(14.0, -40.0), p(14.0, 14.0)),
+    ])
+}
+
+/// The same with a top that hangs over the valley: flat at the crest, down to -0.37 at `x = 7`, up
+/// to vertical at `(13.2, 3.7)` and back to `(10, 9)`.
+fn overhung() -> (Brep, Vec<EdgeId>) {
+    let p = |x: f64, z: f64| Point2::new(x, z);
+    let right = [
+        p(10.0, 9.0),
+        p(16.0, 5.0),
+        p(14.0, -3.0),
+        p(7.0, 0.0),
+        p(0.0, 0.0),
     ];
+    let left = [
+        p(0.0, 0.0),
+        p(-7.0, 0.0),
+        p(-14.0, -3.0),
+        p(-21.0, -3.0),
+        p(-28.0, -3.0),
+    ];
+    holed(vec![
+        Segment::bezier(&right).unwrap(),
+        Segment::bezier(&left).unwrap(),
+        Segment::line(p(-28.0, -3.0), p(-28.0, -40.0)),
+        Segment::line(p(-28.0, -40.0), p(24.0, -40.0)),
+        Segment::line(p(24.0, -40.0), p(24.0, 9.0)),
+        Segment::line(p(24.0, 9.0), p(10.0, 9.0)),
+    ])
+}
+
+/// The block of the outline `outline`, its first segments the top, with its hole, and the
+/// hole's top rim.
+fn holed(outline: Vec<Segment>) -> (Brep, Vec<EdgeId>) {
+    let doc = Document::default();
+    let smooth = vec![false; outline.len()];
     let region = Region::new(outline, vec![], doc.resolution()).unwrap();
     let along = Frame::new(Point3::ORIGIN, Vec3::new(0.0, -1.0, 0.0), Vec3::X).unwrap();
     let block = scx_make::extrude_joined(
         &region,
-        &[vec![false; 5]],
+        &[smooth],
         &along,
         scx_make::Span::new(mm(0.0), mm(70.0)),
         &mut PlainCx::new().cx(&doc),
@@ -199,6 +233,33 @@ fn a_chamfer_whose_chord_comes_out_of_its_own_top_is_refused() {
             };
             let top = body.face(*face).unwrap().surface();
             assert!(!matches!(top, Surface::Cylinder(_)), "{d} {proofs:?}");
+        }
+    }
+}
+
+/// Row `PF6216` (t2 1222aU): what its proof lets through that the feet's tangents did not, this
+/// refusal still catches. On the overhung top a foot 14 or 16 from the edge stands past the
+/// vertical, its tangent turned through the hole wall's: refused before as leaving the wedge, a
+/// question no longer asked of a chamfer held from the edge. Its chord runs over the top's
+/// hollow, by 2.3 and 5.8 in the hole's middle section, as it does at 12, where the foot has not
+/// turned. None is built.
+#[test]
+fn a_foot_turned_past_the_wall_is_no_way_round_the_refusal() {
+    let (body, rim) = overhung();
+    assert_eq!(rim.len(), 3, "{rim:?}");
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for d in [12.0, 14.0, 16.0] {
+            let got = chamfered(&body, &rim, d, proofs).map(|(b, _)| vol(&b));
+            assert!(
+                matches!(
+                    got,
+                    Err(InsertError::Plan(PlanError::Trace {
+                        cause: TraceError::ChordCrosses { .. },
+                        ..
+                    }))
+                ),
+                "{d} {proofs:?}: {got:?}"
+            );
         }
     }
 }

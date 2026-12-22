@@ -1203,6 +1203,54 @@ fn normal_curvature_is_the_closed_forms() {
     }
 }
 
+/// PF6787: a quadric's normal section is the conic [`scx_surface::Surface::quadric_tan`] gives, in
+/// any direction, towards a cone's apex and away: its points lie on the surface.
+#[test]
+fn a_quadric_s_normal_section_is_its_conic() {
+    use scx_num::fmath::{cos, sin, tan};
+    let mm = Length::from_mm;
+    let side = [Approach::Above; 2];
+    // at (2, 0, 0), the surface's `uv`
+    let check = |s: AnySurface, uv: Point2, t: f64, off: &dyn Fn(Point3) -> f64| {
+        assert!((s.quadric_tan().unwrap() - t.abs()).abs() < 1e-15 * (1.0 + t.abs()));
+        let lean = fmath::atan(t);
+        for turn in 0..=36_u32 {
+            let theta = (10.0 * f64::from(turn)).to_radians();
+            let d = Vec3::new(sin(lean) * cos(theta), sin(theta), cos(lean) * cos(theta));
+            let bend = s.normal_curvature(uv, side, d).unwrap();
+            let (k, kappa) = (bend.largest, bend.along.abs());
+            // away from the apex is up the wall where it widens
+            let a = k * t * cos(theta);
+            let b = k * (t * t - 1.0);
+            let inward = Vec3::new(-cos(lean), 0.0, sin(lean));
+            for i in 1..=20_u32 {
+                let x = 0.02 * f64::from(i) / k / t.abs().max(1.0);
+                let half = 1.0 + a * x;
+                // the root that is 0 at the point
+                let z = kappa * x * x / (half + (half * half + b * kappa * x * x).sqrt());
+                let at = Point3::new(2.0, 0.0, 0.0) + d * x + inward * z;
+                assert!(off(at).abs() < 1e-13, "{t} {theta} {x}: {:e}", off(at));
+            }
+        }
+    };
+    let foot = Point2::new(0.0, 0.0);
+    for degrees in [-60.0_f64, -3.0, 0.5, 20.0, 45.0, 75.0] {
+        let half = degrees.to_radians();
+        let t = tan(half);
+        let cone = Cone::new(Frame::WORLD, mm(2.0), half, Sense::Forward).unwrap();
+        check(cone.into(), foot, t, &|p| {
+            fmath::hypot(p.x, p.y) - (2.0 + p.z * t).abs()
+        });
+    }
+    let rod = Cylinder::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap();
+    check(rod.into(), foot, 0.0, &|p| fmath::hypot(p.x, p.y) - 2.0);
+    let ball = Sphere::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap();
+    // a ball's v runs from pole to pole: its equator
+    check(ball.into(), Point2::new(0.0, 0.5), 0.0, &|p| {
+        (p - Point3::ORIGIN).length() - 2.0
+    });
+}
+
 /// Pin #2928 (81 §9): a whole-turn window read from a file, whose ends sit a rounding error
 /// outside a turn (the NIST `ctc_02` face: u -180.0000000000005 to 179.99999999999955
 /// degrees, 360.00000000000006 wide), is a whole turn: the exact image builds, and it lies

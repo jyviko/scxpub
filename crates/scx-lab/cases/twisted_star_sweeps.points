@@ -1,5 +1,5 @@
 points 1
-pin 784a872481
+pin 6fc7c8262c
 
 point sweep_twisted
   note The unrounded design: V = A L = 1206.779667 at any twist, 18 faces.
@@ -22,7 +22,7 @@ point sweep_twisted
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1201.2239473630177,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":1206.779667114643}
+  pin {"area":1201.223947363018,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":1206.779667114643}
   expect match
 
 point sweep_twisted_nurbs
@@ -46,7 +46,7 @@ point sweep_twisted_nurbs
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1201.2239473630177,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":1206.779667114643}
+  pin {"area":1201.223947363018,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":1206.779667114643}
   expect match
 
 point along_90
@@ -70,7 +70,7 @@ point along_90
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1103.649756028913,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1198.805513125257}
+  pin {"area":1103.6497560289135,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1198.805513125259}
   expect match
 
 point along_90_nurbs
@@ -94,7 +94,7 @@ point along_90_nurbs
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1103.6497560289135,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1198.8055131252577}
+  pin {"area":1103.6497560289142,"edges":96,"faces":34,"outcome":"valid","rank":4,"vertices":64,"volume":1198.8055131252618}
   expect match
 
 point tips_90
@@ -118,7 +118,7 @@ point tips_90
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1110.6348699592668,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1198.0954038208256}
+  pin {"area":1110.6348699592672,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1198.095403820826}
   expect match
 
 point tips_90_nurbs
@@ -142,7 +142,7 @@ point tips_90_nurbs
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1110.6348598319207,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1198.0954038208329}
+  pin {"area":1110.6348598317863,"edges":60,"faces":22,"outcome":"valid","rank":4,"vertices":40,"volume":1198.0954038208326}
   expect match
 
 point all_untwisted
@@ -166,7 +166,7 @@ point all_untwisted
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":976.1604812671795,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1203.8659642228006}
+  pin {"area":976.1604812671796,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1203.8659642228006}
   expect match
 
 point all_untwisted_nurbs
@@ -190,7 +190,7 @@ point all_untwisted_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":976.160483828352,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1203.865964222799}
+  pin {"area":976.1604838283522,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1203.8659642227988}
   expect match
 
 point cap_twisted
@@ -264,7 +264,7 @@ point helix_exact
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":5376.884400890636,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":7957.283825412123}
+  pin {"area":5376.8844008906135,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":7957.283825411858}
   expect match
 
 point helix_exact_nurbs
@@ -288,7 +288,7 @@ point helix_exact_nurbs
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":5376.884400890636,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":7957.283825412123}
+  pin {"area":5376.8844008906135,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":7957.283825411858}
   expect match
 
 point design
@@ -313,7 +313,7 @@ point design
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1079.9670890865398,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1196.4520221163505}
+  pin {"area":1079.9670889139315,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1196.4520220985828}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
 
@@ -339,7 +339,7 @@ point design_nurbs
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1079.967089129307,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1196.452022126339}
+  pin {"area":1079.967088902172,"edges":216,"faces":98,"outcome":"valid","rank":4,"vertices":120,"volume":1196.4520221187488}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
 
@@ -365,7 +365,7 @@ point root_vertex
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1197.5309988092797,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.5327974559257}
+  pin {"area":1197.5309987549551,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.532797455882}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
 
@@ -391,7 +391,7 @@ point root_vertex_nurbs
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1197.530981285331,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.5327974558818}
+  pin {"area":1197.5309812103976,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.5327974558086}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
 
@@ -417,7 +417,7 @@ point hole_vertex
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1199.7805326181665,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.7875259259356}
+  pin {"area":1199.780532618564,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.7875259253642}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
 
@@ -443,13 +443,12 @@ point hole_vertex_nurbs
   param turns 0.5
   param twist 90.0
   param w 2.0
-  pin {"area":1199.780507189985,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.787525925197}
+  pin {"area":1199.7805073393376,"edges":58,"faces":22,"outcome":"valid","rank":4,"vertices":38,"volume":1206.7875259280318}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_undecided","node":1,"outcome":"trace_undecided","rank":0,"volume":null}
 
 point lens_on_spline
-  note One lens reaching out in the bow's plane (R19d): scx refuses the sweep, the pin builds.
-  row PF6369
+  note One lens reaching out in the bow's plane (R19d): its sections turn back at the bend, its walls stay clear of each other. V = A L cos(lean) = 538.918367; the sections sweep about 0.2 past the walls, which the body leaves out.
   mode sample
   param L 10.0
   param ang 90.0
@@ -469,13 +468,11 @@ point lens_on_spline
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":524.6226629857997,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":538.9183680051497}
-  expect known
-  scx {"area":null,"kind":"refused","name":"sweep_law","node":0,"outcome":"sweep_law","rank":0,"volume":null}
+  pin {"area":524.6226629857999,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":538.9183680051498}
+  expect match
 
 point lens_on_spline_nurbs
-  note NURBS twin of lens_on_spline: One lens reaching out in the bow's plane (R19d): scx refuses the sweep, the pin builds.
-  row PF6369
+  note NURBS twin of lens_on_spline: One lens reaching out in the bow's plane (R19d): its sections turn back at the bend, its walls stay clear of each other. V = A L cos(lean) = 538.918367; the sections sweep about 0.2 past the walls, which the body leaves out.
   mode sample
   param L 10.0
   param ang 90.0
@@ -495,13 +492,11 @@ point lens_on_spline_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":524.6226629857997,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":538.9183680051497}
-  expect known
-  scx {"area":null,"kind":"refused","name":"sweep_law","node":0,"outcome":"sweep_law","rank":0,"volume":null}
+  pin {"area":524.6226629857999,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":538.9183680051498}
+  expect match
 
 point arc10_untwisted
-  note The tip on the bend's axis (R19e): V = A rp th = 1895.605069; scx refuses the spindle torus.
-  row PF6370
+  note The tip on the bend's axis (R19e): V = A rp th = 1895.605069; the lens arcs' spindle walls close to a pole there.
   mode sample
   param L 10.0
   param ang 90.0
@@ -521,13 +516,11 @@ point arc10_untwisted
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1455.5269113771008,"edges":47,"faces":18,"outcome":"valid","rank":4,"vertices":31,"volume":1895.6050683544483}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"spindle_torus","node":0,"outcome":"spindle_torus","rank":0,"volume":null}
+  pin {"area":1455.5269113771008,"edges":47,"faces":18,"outcome":"valid","rank":4,"vertices":31,"volume":1895.6050683544493}
+  expect match
 
 point arc10_untwisted_nurbs
-  note NURBS twin of arc10_untwisted: The tip on the bend's axis (R19e): V = A rp th = 1895.605069; scx refuses the spindle torus.
-  row PF6370
+  note NURBS twin of arc10_untwisted: The tip on the bend's axis (R19e): V = A rp th = 1895.605069; the lens arcs' spindle walls close to a pole there.
   mode sample
   param L 10.0
   param ang 90.0
@@ -547,13 +540,11 @@ point arc10_untwisted_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1455.5269113771008,"edges":47,"faces":18,"outcome":"valid","rank":4,"vertices":31,"volume":1895.6050683544483}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"spindle_torus","node":0,"outcome":"spindle_torus","rank":0,"volume":null}
+  pin {"area":1455.5269113771008,"edges":47,"faces":18,"outcome":"valid","rank":4,"vertices":31,"volume":1895.6050683544493}
+  expect match
 
 point helix_fitted
-  note The helix as a drawn 3D spline (R19f): scx cuts every wall at each of the 48 spans, 770 faces against 18.
-  row PF6371
+  note The helix as a drawn 3D spline (R19f): V = A L cos(lean), the spline leaving 1.79 degrees off the profile's normal (tests/swept.rs). 50 faces: an edge at the first and last inner fit points, where the walls crease. The pin's lab route refuses it, SolidCraft's builds 18 faces at 7953.381180.
   mode sample
   param L 10.0
   param ang 90.0
@@ -574,12 +565,10 @@ point helix_fitted
   param twist 0.0
   param w 2.0
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":0,"outcome":"NotSolidBecause","rank":0,"volume":null}
-  expect known
-  scx {"area":5336.9340902594095,"edges":1552,"faces":770,"outcome":"differs","rank":2,"vertices":784,"volume":7953.381553285034}
+  expect truth 7953.381606485 tol 0.0003 bug oblique-skin-rounds-joint-crease
 
 point helix_fitted_nurbs
-  note NURBS twin of helix_fitted: The helix as a drawn 3D spline (R19f): scx cuts every wall at each of the 48 spans, 770 faces against 18.
-  row PF6371
+  note NURBS twin of helix_fitted: The helix as a drawn 3D spline (R19f): V = A L cos(lean), the spline leaving 1.79 degrees off the profile's normal (tests/swept.rs). 50 faces: an edge at the first and last inner fit points, where the walls crease. The pin's lab route refuses it, SolidCraft's builds 18 faces at 7953.381180.
   mode sample
   param L 10.0
   param ang 90.0
@@ -600,8 +589,7 @@ point helix_fitted_nurbs
   param twist 0.0
   param w 2.0
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":0,"outcome":"NotSolidBecause","rank":0,"volume":null}
-  expect known
-  scx {"area":5336.9340902594095,"edges":1552,"faces":770,"outcome":"differs","rank":2,"vertices":784,"volume":7953.381553285034}
+  expect truth 7953.381606485 tol 0.0003 bug oblique-skin-rounds-joint-crease
 
 point arc9_untwisted
   note The tip reaches 1 past the bend's axis: V = A rp th + 2 th M, M = 0.134855013 the tip's first moment past the axis (Simpson, tests/swept.rs a_section_past_the_arcs_axis): 1706.468221. The pin counts that part negative.
@@ -624,7 +612,7 @@ point arc9_untwisted
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1337.4942398357507,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":1706.0445615190044}
+  pin {"area":1337.494239835751,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":1706.0445615190042}
   expect truth 1706.468221369 tol 0.000001 bug controlled-sweep-past-arc-axis
 
 point arc9_untwisted_nurbs
@@ -648,5 +636,5 @@ point arc9_untwisted_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1337.4942398357507,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":1706.0445615190044}
+  pin {"area":1337.494239835751,"edges":48,"faces":18,"outcome":"valid","rank":4,"vertices":32,"volume":1706.0445615190042}
   expect truth 1706.468221369 tol 0.000001 bug controlled-sweep-past-arc-axis

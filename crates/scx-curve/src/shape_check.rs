@@ -52,8 +52,11 @@
 //! reparametrised to stop at the end (`C = G o h`, `h'(end) = 0`, as a kinked concave
 //! N x N fill's rib edges, row `PF2421`) has `C'' x C''' = 0` there, so no such growth: its
 //! radius tends to `G`'s, `3 |C''|^3 / |C'' x C''''|` (ruling 12-09), which, read enclosed
-//! above the tolerance, is cleared the same way from twice the stretch the end's own
-//! rounding stands for ([`ShapeCheck::limit_start`]); below it, test 14 fails at the end. The pin passes over only
+//! above the tolerance, is cleared the same way. Where the stored numbers are such a stop
+//! exactly ([`ShapeCheck::stops_straight`]) it is cleared from the end itself. Where they only
+//! round to one it is cleared from twice the stretch the end's own rounding stands for
+//! ([`ShapeCheck::limit_start`]), and test 14 is left undecided at the end, since nothing is
+//! proved of that stretch (row `PF6654`); below the tolerance, test 14 fails at the end. The pin passes over only
 //! the solutions within the stretch: a least of its sampled search in the second stretch
 //! fails there and passes here. The pin's test 4 reads the start
 //! pair's values (an upstream slip; a curve whose last two points coincide fails test 14 at
@@ -701,14 +704,41 @@ impl ShapeCheck {
                         if !here || !stops.get(end).copied().unwrap_or(false) {
                             continue;
                         }
+                        // a straight stop in the stored numbers is a regular curve slowed: its
+                        // radius is proved from the end itself, or its limit is below the
+                        // tolerance, or neither is settled
+                        if self.stops_straight(end) {
+                            let cleared = self.proved_from_stop(end, radius_tol, budget, stop)?;
+                            if cleared.is_some() {
+                                if let Some(slot) = skip.get_mut(end) {
+                                    *slot = cleared;
+                                }
+                            } else if self.tight_stop(end, radius_tol) {
+                                if let Some(v) = fail(ShapeTest::Radius, at, true) {
+                                    return Ok(v);
+                                }
+                            } else {
+                                note(ShapeTest::Radius, Undecided::Touch { at });
+                            }
+                            continue;
+                        }
                         // the radius vanishes at a stopped end (`C''` does not); where it does not
                         // grow as the stretch reads, it is below the tolerance there
-                        // (a reparametrised regular end, `C'' x C''' = 0`: its certified limit,
-                        // [`ShapeCheck::limit_start`])
-                        let from = self
+                        let stretch = self
                             .stretch(end, radius_tol)
-                            .map(|(s, local)| (2.0 * s, local))
-                            .or_else(|| self.limit_start(end, radius_tol));
+                            .map(|(s, local)| (2.0 * s, local));
+                        // an end that only rounds to a straight stop: [`ShapeCheck::limit_start`]
+                        // reads the radius from a little way in and proves nothing before that,
+                        // where a real tight turn can lie, so the end stays open (row `PF6654`)
+                        let from = if stretch.is_some() {
+                            stretch
+                        } else {
+                            let read = self.limit_start(end, radius_tol);
+                            if read.is_some() {
+                                note(ShapeTest::Radius, Undecided::Touch { at });
+                            }
+                            read
+                        };
                         // a planar end's passed stretch is proved to hold no turn of its own
                         // ([`ShapeCheck::grows`]); a tangent end's is the pin's reading, as it was
                         let from = match (from, self.ends.get(end)) {
@@ -899,6 +929,97 @@ impl ShapeCheck {
         let from = 2.0 * by_turn.max(by_speed);
         (from.is_finite() && from > 0.0 && from < d.length())
             .then_some((from, Curve::Nurbs(Arc::new(local))))
+    }
+
+    /// Whether the stored numbers stop the curve at end `end` along a straight line
+    /// ([`stops_straight`](crate::straight_stop::stops_straight), exact). [`EndJet`]'s `A` and
+    /// `A' x A''` are then zero there exactly.
+    fn stops_straight(&self, end: usize) -> bool {
+        crate::straight_stop::stops_straight(&self.curve, end)
+    }
+
+    /// Whether the limit radius at the straight stop at end `end`
+    /// ([`stops_straight`](Self::stops_straight)) is proved below `tol`: `3 |A'|^3 /
+    /// (w^2 |A' x A'''|)` on [`EndJet`], as [`limit_start`](Self::limit_start) reads it.
+    fn tight_stop(&self, end: usize, tol: f64) -> bool {
+        let Some(jet) = EndJet::of(&self.curve, end) else {
+            return false;
+        };
+        let [_, a1, _, a3, ..] = jet.a;
+        let w = jet.w.first().copied().unwrap_or_else(|| Ivl::from(1.0));
+        let len = |v: Vec3<Ivl>| dot(v, v).sqrt();
+        let bend = len(a1);
+        (Ivl::from(3.0) * bend * bend * bend - Ivl::from(tol) * w * w * len(cross_ivl(a1, a3))).hi
+            < 0.0
+    }
+
+    /// How far from the straight stop at end `end` ([`stops_straight`](Self::stops_straight))
+    /// the radius is proved at least `tol`, from the end itself out: nothing is passed over
+    /// unproved. At most the first span. `None` where no first piece is proved (the limit radius
+    /// is not above `tol`, or the enclosures are too wide to say) or [`EndJet`] does not read
+    /// the curve.
+    ///
+    /// [`EndJet`] is read on the stored curve where it is, not moved to the end: `A = w P' -
+    /// w' P` is the same for every origin, and moving the control points rounds them. On its
+    /// [`Series`], `A(end)` and the first two terms of `v` are zero exactly (the second is half
+    /// the end's `A' x A''`), so `A = u e(u)`, `A x A' = u^3 q(u)` and the radius is
+    /// `|e|^3 / (w^2 |q|)`, read by interval Horner. The first piece starts at the end and is
+    /// halved from the first span down until it is proved, at most [`GROWS_HALVINGS`] times;
+    /// then pieces `1/16` longer than their distance from the end, as
+    /// [`cleared`](Self::cleared)'s, until one is not proved. A unit of the budget each.
+    fn proved_from_stop(
+        &self,
+        end: usize,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, PropertyError> {
+        let c = &*self.curve;
+        let Some(jet) = EndJet::of(c, end) else {
+            return Ok(None);
+        };
+        let d = c.domain();
+        let t_end = if end == 0 { d.min() } else { d.max() };
+        let span = distinct_inner(c.knots())
+            .map(|&k| (k - t_end).abs())
+            .fold(d.length(), f64::min);
+        let Series { e, v, omega, .. } = jet.series();
+        let e = e.get(..jet.terms).unwrap_or(&e);
+        let q = v.get(2..2 * jet.terms).unwrap_or(&[]);
+        let mut proved = |x: f64, y: f64| -> Result<bool, PropertyError> {
+            budget.charge(1).map_err(PropertyError::Exhausted)?;
+            stop.check().map_err(|_| PropertyError::Stopped)?;
+            let u = Ivl::new(x, y);
+            let (ev, qv) = (horner(e, u), horner(q, u));
+            let w = omega
+                .iter()
+                .rev()
+                .fold(Ivl::from(0.0), |acc, &c| acc * u + c);
+            let bend = Ivl::from(dot(ev, ev).sqrt().lo);
+            let turn = Ivl::from(dot(qv, qv).sqrt().hi);
+            let w_hi = Ivl::from(w.hi);
+            Ok(bend.lo > 0.0
+                && w.lo > 0.0
+                && turn.hi.is_finite()
+                && (bend * bend * bend - Ivl::from(tol) * w_hi * w_hi * turn).lo >= 0.0)
+        };
+        let mut x = span;
+        let mut halvings = 0;
+        while !proved(0.0, x)? {
+            if halvings >= GROWS_HALVINGS {
+                return Ok(None);
+            }
+            halvings += 1;
+            x *= 0.5;
+        }
+        while x < span {
+            let y = (x * (1.0 + 1.0 / 16.0)).min(span);
+            if !proved(x, y)? {
+                break;
+            }
+            x = y;
+        }
+        Ok(Some(x))
     }
 
     /// Whether the radius grows from the exactly stopped end `end` of `local` (the curve moved
@@ -2443,15 +2564,274 @@ mod tests {
         );
     }
 
+    /// `3 (t^2, e t^3 + k t^4)` stopped at `t = 0`, as a quartic over a span of length `long`.
+    #[derive(Debug, Clone, Copy)]
+    struct Stopped {
+        e: f64,
+        k: f64,
+        long: f64,
+        weights: [f64; 5],
+        at: [f64; 3],
+        reversed: bool,
+    }
+
+    impl Stopped {
+        fn check(self) -> ShapeCheck {
+            // The Bernstein coefficients, whole in x so that a move keeps them exactly.
+            let plane = [
+                [0.0, 0.0],
+                [0.0, 0.0],
+                [0.5, 0.0],
+                [1.5, 0.75 * self.e],
+                [3.0, 3.0 * (self.e + self.k)],
+            ];
+            let [x, y, z] = self.at;
+            let mut points = plane.map(|[a, b]| [a + x, b + y, z]).to_vec();
+            let mut weights = self.weights.to_vec();
+            let mut ends = [EndSupport::FacesTangent, EndSupport::Free];
+            if self.reversed {
+                points.reverse();
+                weights.reverse();
+                ends.reverse();
+            }
+            let mut knots = vec![0.0; 5];
+            knots.extend([self.long; 5]);
+            let knots = KnotVector::new(4, knots).unwrap();
+            ShapeCheck {
+                curve: Arc::new(NurbsCurve::new(knots, points, Some(weights)).unwrap()),
+                ends,
+                res: Resolution::DEFAULT,
+            }
+        }
+    }
+
+    /// The radius tolerance the check reads `check`'s curve against.
+    fn radius_tol(check: &ShapeCheck) -> f64 {
+        let c = &*check.curve;
+        let pts: Vec<Point3> = c.points().iter().map(|&p| Point3::from(p)).collect();
+        let (lo, hi) = polygon_box(&pts);
+        bounded_radius_tol(box_diagonal(c, lo, hi), c.domain().length())
+    }
+
+    /// Row `PF6392` (its review): a real turn beside an end whose first leg is within the
+    /// pin's zero only because the curve is far from the origin is found when sampling. About
+    /// the end the curve is `(t^2 - 2 c t, a t)`, a parabola whose least radius `a^2 / 2 =
+    /// 1.125e-8` is at `t = c`: at the end itself, or inside the first `3e-3` that
+    /// [`ShapeCheck::limit_start`] passes over unproved.
+    #[test]
+    fn a_turn_beside_a_leg_that_only_rounds_to_zero_is_found() {
+        let a = 1.5e-4;
+        for c in [0.0, 5e-5] {
+            for x in [1e8, 0.0] {
+                for reversed in [false, true] {
+                    let mut points = vec![
+                        [x, 0.0, 0.0],
+                        [x - c, 0.5 * a, 0.0],
+                        [x + 1.0 - 2.0 * c, a, 0.0],
+                    ];
+                    let mut ends = [EndSupport::FacesTangent, EndSupport::Free];
+                    if reversed {
+                        points.reverse();
+                        ends.reverse();
+                    }
+                    let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+                    let check = ShapeCheck {
+                        curve: Arc::new(NurbsCurve::new(knots, points, None).unwrap()),
+                        ends,
+                        res: Resolution::DEFAULT,
+                    };
+                    let end = usize::from(reversed);
+                    let what = format!("c {c} x {x} reversed {reversed}");
+                    let from = check.limit_start(end, radius_tol(&check));
+                    assert!(from.is_some_and(|(s, _)| s > 1e-3), "{what}");
+                    // row `PF6654`: proving never passes it
+                    let (v, _) = verdict_in(&check, Proofs::Prove);
+                    let radius = match v {
+                        ShapeVerdict::Fails { test, .. } => test == ShapeTest::Radius,
+                        ShapeVerdict::Undecided { test, .. } => {
+                            x > 0.0 && test == ShapeTest::Radius
+                        }
+                        ShapeVerdict::Passes => false,
+                    };
+                    assert!(radius, "{what}: {v:?}");
+                    let (v, sampled) = verdict_in(&check, Proofs::Sample);
+                    assert!(sampled, "{what}");
+                    let ShapeVerdict::Fails { test, at } = v else {
+                        panic!("{what}: {v:?}");
+                    };
+                    assert_eq!(test, ShapeTest::Radius, "{what}");
+                    let from_end = if reversed { 1.0 - at } else { at };
+                    assert!((from_end - c).abs() < 1e-4, "{what}: {at}");
+                }
+            }
+        }
+    }
+
+    /// Row `PF6392` (its second review): control points in line with a weight whose product
+    /// rounds are not a stop. The evaluated curve is the homogeneous one: here it leaves the end
+    /// at a speed of `3 2^-26` across the line, with a radius of `3.3e-16`. With every weight 1
+    /// the same points are a stop, passed over the whole span, and so are they with weights
+    /// other than 1 past the fourth point.
+    #[test]
+    fn points_in_line_are_a_stop_only_as_they_are_evaluated() {
+        let y = 3.0 * f64::from(1 << 26);
+        let line = |xs: &[f64]| xs.iter().map(|&x| [x, y, 0.0]).collect::<Vec<_>>();
+        let four = line(&[0.0, 0.0, 1.0, 2.0]);
+        let mut five = line(&[0.0, 0.0, 1.0, 2.0, 3.0]);
+        five[4][1] += 1.0;
+        for (points, weights, stops) in [
+            (four.clone(), Some(vec![1.0, 1.3, 1.0, 1.0]), false),
+            (four.clone(), Some(vec![1.0, 1.0, 1.0, 1.3]), false),
+            (four.clone(), Some(vec![2.0; 4]), false),
+            (four.clone(), Some(vec![1.0; 4]), true),
+            (four, None, true),
+            (five.clone(), Some(vec![1.0, 1.0, 1.0, 1.0, 1.3]), true),
+            (five, Some(vec![1.0, 1.0, 1.0, 1.3, 1.0]), false),
+        ] {
+            for reversed in [false, true] {
+                let (mut points, mut weights) = (points.clone(), weights.clone());
+                let mut ends = [EndSupport::FacesTangent, EndSupport::Free];
+                if reversed {
+                    points.reverse();
+                    if let Some(w) = &mut weights {
+                        w.reverse();
+                    }
+                    ends.reverse();
+                }
+                let degree = points.len() - 1;
+                let mut knots = vec![0.0; degree + 1];
+                knots.extend(vec![1.0; degree + 1]);
+                let knots = KnotVector::new(degree, knots).unwrap();
+                let what = format!("{weights:?} reversed {reversed}");
+                let check = ShapeCheck {
+                    curve: Arc::new(NurbsCurve::new(knots, points, weights).unwrap()),
+                    ends,
+                    res: Resolution::DEFAULT,
+                };
+                let end = usize::from(reversed);
+                assert_eq!(check.stops_straight(end), stops, "{what}");
+                assert!(!check.stops_straight(1 - end), "{what}");
+                if stops {
+                    let mut budget = Budget::new(1_000);
+                    let tol = radius_tol(&check);
+                    let past = check.proved_from_stop(end, tol, &mut budget, &Stop::new());
+                    assert!(matches!(past, Ok(Some(x)) if x > 0.0), "{what}: {past:?}");
+                }
+            }
+        }
+    }
+
+    /// Row `PF6392`: an end is read as a regular curve slowed to a stop only where
+    /// `C'' x C''' = 0`. There the curve passes on its limit radius, above the tolerance
+    /// (`k = 0.5`), in both modes, and not below it (`k = 200`, `1000`), whose limit the sampled
+    /// search cannot answer and the sampled arm reads by itself (row `PF6634`). The tolerance is the check's own. With a cubic term across the
+    /// tangent the stop is a cusp, however small the term and whatever the fourth-order term:
+    /// it is not read so. Inside the pin's zero (`1e-12`) the term is taken for rounding, as
+    /// `PF2421` records, and what is passed over is under `1e-12` of the span. Moved, reversed,
+    /// reweighted and over a short span the answers are the same.
+    #[test]
+    fn a_stop_is_a_slowed_curve_only_where_its_turn_vanishes() {
+        let plain = Stopped {
+            e: 0.0,
+            k: 0.5,
+            long: 1.0,
+            weights: [1.0; 5],
+            at: [0.0; 3],
+            reversed: false,
+        };
+        // the four at the stop are 1, as a stop is decided only then
+        let uneven = [1.0, 1.0, 1.0, 1.0, 1.5];
+        for form in [
+            plain,
+            Stopped {
+                weights: uneven,
+                ..plain
+            },
+            Stopped {
+                long: 1.0 / 64.0,
+                ..plain
+            },
+            Stopped {
+                at: [64.0, 0.0, -8.0],
+                ..plain
+            },
+            Stopped {
+                weights: uneven,
+                long: 1.0 / 64.0,
+                at: [64.0, 0.0, -8.0],
+                ..plain
+            },
+        ] {
+            for reversed in [false, true] {
+                for (e, k) in [
+                    (0.0, 0.5),
+                    (0.0, -0.5),
+                    (1e-15, 0.5),
+                    (-1e-15, 0.5),
+                    (0.0, 200.0),
+                    (0.0, 1000.0),
+                    (1e-10, 0.5),
+                    (-1e-10, 0.5),
+                    (1e-10, -0.5),
+                ] {
+                    let s = Stopped {
+                        e,
+                        k,
+                        reversed,
+                        ..form
+                    };
+                    let check = s.check();
+                    let end = usize::from(reversed);
+                    let tol = radius_tol(&check);
+                    let from = check.limit_start(end, tol).map(|(from, _)| from);
+                    assert_eq!(check.stops_straight(end), e == 0.0, "{s:?}");
+                    if e.abs() > 1e-12 {
+                        assert_eq!(from, None, "{s:?}");
+                        continue;
+                    }
+                    let (v, _) = verdict_in(&check, Proofs::Prove);
+                    if k.abs() > 1.0 {
+                        let test = ShapeTest::Radius;
+                        let at = if reversed { form.long } else { 0.0 };
+                        let tight = ShapeVerdict::Fails { test, at };
+                        assert_eq!(v, tight, "{s:?}");
+                        assert_eq!(verdict_in(&check, Proofs::Sample).0, tight, "sampled {s:?}");
+                        // nothing is passed over beside it
+                        let mut budget = Budget::new(1_000);
+                        let past = check.proved_from_stop(end, tol, &mut budget, &Stop::new());
+                        assert!(matches!(past, Ok(None)), "{s:?}: {past:?}");
+                        continue;
+                    }
+                    if e != 0.0 {
+                        // a cusp in the stored numbers, however small: proving leaves it open
+                        // (row `PF6654`) and sampling passes nothing over for it
+                        let test = ShapeTest::Radius;
+                        let open =
+                            matches!(v, ShapeVerdict::Undecided { test: t, .. } if t == test);
+                        assert!(open, "{s:?}: {v:?}");
+                        continue;
+                    }
+                    assert_eq!(v, ShapeVerdict::Passes, "{s:?}");
+                    let (v, _) = verdict_in(&check, Proofs::Sample);
+                    assert_eq!(v, ShapeVerdict::Passes, "sampled {s:?}");
+                    let from = from.unwrap();
+                    assert!(from <= 1e-12 * form.long, "{s:?}: {from:e}");
+                }
+            }
+        }
+    }
+
     /// Row `PF2421` (ruling 12-09): the three rib edges of a kinked concave N x N fill
     /// (`curved_step`'s block on a cylinder of radius 20, the three corner edges only, `K`
     /// chamfered 0.3 and `A`, `B` rounded 0.5), as built: each leaves `fa` or `fb` at zero
     /// speed, a regular curve reparametrised there (`C'' x C''' = 0`). `A`'s and `B`'s are
     /// rational (degrees 9 and 11, their round's arcs), `K`'s the line between `fa` and `fb`
     /// (degree 6, weights within an ulp of 1, stopped at both ends). Before the ruling test
-    /// 14 failed at each stopped end; read by the limit along the curve, each passes.
+    /// 14 failed at each stopped end. Its limit along the curve is above the tolerance, but the
+    /// stored numbers only round to a stop, so proving leaves the end undecided (row `PF6654`:
+    /// a real tight turn can be stored so).
     #[test]
-    fn a_kinked_fills_rib_edges_pass_by_their_limit_radius() {
+    fn a_kinked_fills_rib_edges_are_left_open_when_proving() {
         // (degree, points, weights)
         let ribs: [(usize, Vec<[f64; 3]>, Vec<f64>); 3] = [
             (
@@ -2558,7 +2938,9 @@ mod tests {
             };
             let mut budget = Budget::new(1_000_000);
             let v = check.run(&mut budget, &Stop::new()).unwrap();
-            assert_eq!(v, ShapeVerdict::Passes, "degree {p}");
+            let test = ShapeTest::Radius;
+            let open = matches!(v, ShapeVerdict::Undecided { test: t, .. } if t == test);
+            assert!(open, "degree {p}: {v:?}");
         }
     }
 

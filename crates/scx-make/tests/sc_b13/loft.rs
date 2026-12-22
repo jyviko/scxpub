@@ -9,9 +9,12 @@ use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use scx_boolean::BooleanOp;
 use scx_brep::Brep;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_curve::{Circle, Curve};
 use scx_make::loft::{Loft, Section, loft, loft_capped_loops, loft_centerline};
 use scx_make::{PatchSide, Path, Piece, Span};
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::{UnitVec3, Vec3};
@@ -282,6 +285,58 @@ fn a_loft_between_triangles_sharing_one_corner_is_the_polyhedron_on_them() {
     let det = |p: Vec3, q: Vec3, r: Vec3| p.dot(q.cross(r));
     let want = ((det(a1, a2, b2) + det(a1, b2, b1)) / 6.0).abs();
     assert!(rel(volume(&b), want) < 1e-9, "{} vs {want}", volume(&b));
+}
+
+/// Sections touching at one point inside their one wall: circles of radius 10 on XY and on XY
+/// turned about X, tangent to that axis at the origin (PF3286). Every ruling joins points of
+/// one `x`, so the section across `x` lies between the rays at 0 and `a` from the axis, from
+/// `y0(x)` to `y1(x)` out along both: its area is `1/2 sin a (y1^2 - y0^2)`, and the volume
+/// `sin a` times the disc's area times its centre's distance from the axis, `1000 pi sin a`.
+/// The wall is cut at the touch, wherever round
+/// the circle its curve starts (the touch at a knot of it, or between two), so the body is
+/// two caps and a wall from the start round to the touch and one from it back.
+///
+/// Where the touch lies between knots, the check finds nothing wrong but may leave the walls'
+/// contact beside it undecided (`SsiRefused`, `Unresolved`: at 90 degrees, start 0.3), as it
+/// does for a sheet's walls that meet at a point (PF946); only the touch at a knot is held to
+/// a check with nothing undecided.
+#[test]
+fn a_loft_between_circles_touching_the_hinge_is_cut_at_the_touch() {
+    for start in [0.0, 0.3, 2.0] {
+        let disc = |f: Frame| {
+            let seam = p2(10.0 * f64::cos(start), 10.0 + 10.0 * f64::sin(start));
+            let c = Segment::circle_seamed_at(p2(0.0, 10.0), 10.0, seam, Sense::Forward);
+            Section::new(f, vec![c.unwrap()])
+        };
+        for degrees in [30.0_f64, 45.0, 90.0] {
+            let angle = degrees.to_radians();
+            let what = format!("hinged discs, start {start}, {degrees} degrees");
+            let sections = [disc(super::xy()), disc(tilted(angle))];
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let d = doc();
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+                let m = loft(&sections, &Loft::new(), &mut cx).unwrap();
+                assert_eq!(m.faces.walls.len(), 2, "{what}");
+                assert!(
+                    m.faces.sources.iter().all(|s| s == &[vec![0], vec![0]]),
+                    "{what}: {:?}",
+                    m.faces.sources
+                );
+                let r = scx_check::check(&m.body, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(r.list.is_empty(), "{what}: {:?}", r.list);
+                assert!(
+                    start != 0.0 || r.undecided.is_empty(),
+                    "{what}: {:?}",
+                    r.undecided
+                );
+                let want = 1000.0 * PI * angle.sin();
+                let got = volume(&m.body);
+                assert!(rel(got, want) < 1e-9, "{what}: {got} vs {want}");
+            }
+        }
+    }
 }
 
 /// Whether `e` is an edge of both caps of `m` (PF3059: a collapsed wall's pick carries there).

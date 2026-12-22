@@ -3028,3 +3028,133 @@ fn a_remade_nets_exact_band_is_never_below_the_pieces() {
     }
     assert!(seen > 0);
 }
+
+/// The patch of degree 1 by 2 with rows `x` and `y`, each its three control points.
+fn two_rows(x: [Point3; 3], y: [Point3; 3]) -> Surface {
+    let points = x.into_iter().chain(y).map(Point3::to_array).collect();
+    let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = PointNet::new(2, 3, points).unwrap();
+    Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()))
+}
+
+/// The wall `(10 u, -t, bend (t + t^2) - drop)` turned 0.7 about `(1, 2, 3)` and moved `far` along x;
+/// a flat sheet at `bend` 0.
+fn turned_wall(bend: f64, drop: f64, far: f64) -> Surface {
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let m = Affine::translation(Vec3::new(far, 0.0, 0.0)) * turn;
+    let row = |x: f64| {
+        [[0.0, 0.0], [0.5, 0.5], [1.0, 2.0]]
+            .map(|[t, z]| m.apply(Point3::new(x, -t, bend * z - drop)))
+    };
+    two_rows(row(0.0), row(10.0))
+}
+
+/// Row PF6943: points near a plane make a planar patch only where its normals are nearer the
+/// plane's than the plane. The strip `(10 v, w u, 2 s v (1 - v))` faces along z; the plane
+/// through its centre, its farthest corner and the one farthest off that line leans from z by
+/// `atan(2 s / 3 w)`, 39 degrees at `s = 1.2 w` and 50 at `1.8 w`, both within the fit's slack.
+#[test]
+fn a_planar_patch_faces_along_its_planes_normal() {
+    let w = 1e-11;
+    let strip = |s: f64| {
+        let row = |y: f64| [[0.0, 0.0], [5.0, s], [10.0, 0.0]].map(|[x, z]| Point3::new(x, y, z));
+        two_rows(row(0.0), row(w))
+    };
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let planar = |s: &Surface, e: &Extent2d| Implicit::planar(s, e).is_some();
+    assert!(planar(&strip(1.2 * w), &whole), "39 degrees");
+    assert!(!planar(&strip(1.8 * w), &whole), "50 degrees");
+
+    let across = |r: f64| Extent2d::from_bounds(0.953_125 - r, 0.1, 0.953_125 + r, 0.2).unwrap();
+    for far in [0.0, 2000.0] {
+        // four ulps either side: a planar curve of the wall
+        let wall = turned_wall(1.0, 0.0, far);
+        assert!(!planar(&wall, &across(4.0 * f64::EPSILON)), "far {far}");
+        // a flat sheet, and its strip a millionth of a millimetre wide
+        let sheet = turned_wall(0.0, 0.0, far);
+        assert!(planar(&sheet, &whole), "far {far}");
+        assert!(planar(&sheet, &across(5e-8)), "far {far}");
+    }
+}
+
+/// Row PF6943: the strip of the wall against the sheet it stands on, as the pair check asked
+/// them: they meet at the strip's one point at `t = 0` only. No branch may run on off the wall.
+#[test]
+fn a_strip_of_rounding_width_gives_no_branch_off_its_wall() {
+    use scx_curve::Curve;
+    let r = 4.0 * f64::EPSILON;
+    let thin = Extent2d::from_bounds(0.953_125 - r, 0.0, 0.953_125 + r, 0.2).unwrap();
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for far in [0.0, 2000.0] {
+        let (wall, sheet) = (turned_wall(1.0, 0.0, far), turned_wall(0.0, 0.0, far));
+        let acc = [Accuracy::ZERO; 2];
+        let within = Length::from_mm(1e-5);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let res = Resolution::default();
+        let got = intersect(
+            &wall,
+            &thin,
+            &sheet,
+            &whole,
+            acc,
+            res,
+            within,
+            &mut budget,
+            &stop,
+        );
+        let Ok(traced) = got else {
+            continue;
+        };
+        for br in &traced.branches {
+            let d = br.curve.domain();
+            let curve = Curve::Nurbs(br.curve.clone());
+            for k in 0..=8 {
+                let t = d.min() + d.length() * f64::from(k) / 8.0;
+                let off = (wall.point(br.pcurves[0].point(t)) - curve.point(t)).length();
+                assert!(off <= 1e-5, "far {far}: {off:e} off the wall");
+            }
+        }
+    }
+}
+
+/// Row PF6943: a cell 1e-4 mm wide each way, as a blend's rib asks beside a corner, of the wall
+/// through the sheet at `t = 0.2`: read as before, one branch along that line, on both.
+#[test]
+fn a_small_square_cell_keeps_its_crossing() {
+    use scx_curve::Curve;
+    let cell = Extent2d::from_bounds(0.5, 0.199_95, 0.500_01, 0.200_05).unwrap();
+    let near = Extent2d::from_bounds(0.4, 0.1, 0.6, 0.3).unwrap();
+    for far in [0.0, 2000.0] {
+        let (wall, sheet) = (turned_wall(1.0, 0.24, far), turned_wall(0.0, 0.0, far));
+        assert!(Implicit::planar(&wall, &cell).is_none());
+        assert!(Implicit::planar(&sheet, &cell).is_some());
+        let acc = [Accuracy::ZERO; 2];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (res, within) = (Resolution::default(), Length::from_mm(1e-5));
+        let traced = intersect(
+            &wall,
+            &cell,
+            &sheet,
+            &near,
+            acc,
+            res,
+            within,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        assert_eq!(traced.branches.len(), 1, "far {far}");
+        let br = &traced.branches[0];
+        let (d, curve) = (br.curve.domain(), Curve::Nurbs(br.curve.clone()));
+        let line = [0.5, 0.500_01].map(|u| sheet.point(Point2::new(u, 0.2)));
+        let along = (line[1] - line[0]).normalized().unwrap().as_vec();
+        let ends = (curve.point(d.max()) - curve.point(d.min())).length();
+        assert!((ends - 1e-4).abs() <= 1e-6, "far {far}: {ends:e} long");
+        for k in 0..=8 {
+            let p = curve.point(d.min() + d.length() * f64::from(k) / 8.0);
+            let off = along.cross(p - line[0]).length();
+            assert!(off <= 1e-6, "far {far}: {off:e} off the line");
+        }
+    }
+}

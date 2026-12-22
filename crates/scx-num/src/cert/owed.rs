@@ -195,6 +195,8 @@ owed_kinds! {
     HelixFit = 70, "helix_fit", "solidcore::primitive::api_curves::create_helix", pending;
     SectorSampled = 73, "sector_sampled", "solidcore::topology::edgeuse::p2::is_convex_radial_sector", pending;
     FlatWallFold = 21, "flat_wall_fold", "none", pending;
+    LensBound = 79, "lens_bound", "none", pending;
     CrossingNewton = 75, "crossing_newton", "none", pending;
     HeldRevolutionFit = 74, "held_revolution_fit", "none", pending;
+    EditPairs = 77, "edit_pairs", "solidcore::topology::brep::local_operation::refuse_unsound", pending;
 }

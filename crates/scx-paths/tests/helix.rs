@@ -1575,3 +1575,29 @@ fn a_face_section_ends_by_the_contexts_budget() {
         "{spent:?}"
     );
 }
+
+/// PF6707: a cusp between arcs of radius 1000, its far end drawn 1e-6 off so that the sides may
+/// cross as the numbers have it, lofts to a point with the warning; the exact one says nothing.
+#[test]
+fn a_loop_that_may_cross_lofts_to_a_point_with_a_warning() {
+    use scx_brep::op::{Outcome, WarningKind};
+    let y = 1000.0 - f64::sqrt(1000.0 * 1000.0 - 100.0);
+    let named = |d: f64| -> Vec<[usize; 2]> {
+        let at = Point2::new;
+        let (o, up, down) = (at(0.0, 0.0), at(10.0, y + d), at(10.0, -y));
+        let cusp = [
+            Segment::arc(at(0.0, 1000.0), up, o, Sense::Reversed),
+            Segment::arc(at(0.0, -1000.0), o, down, Sense::Reversed),
+            Segment::line(down, up),
+        ];
+        let made = lofted_with(&cusp, (5.0, 0.0, 10.0)).unwrap();
+        let of = |w: &scx_brep::op::Warning| match w.kind {
+            WarningKind::SectionMayCross { segments, .. } => Some(segments),
+            _ => None,
+        };
+        made.warnings().iter().filter_map(of).collect()
+    };
+    let none: Vec<[usize; 2]> = Vec::new();
+    assert_eq!(named(-1e-6), [[0, 1]]);
+    assert_eq!(named(0.0), none);
+}

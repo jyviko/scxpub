@@ -1652,13 +1652,62 @@ fn refuse_curves_round_bends_in_a_row(
     Ok(())
 }
 
+/// [`Unsupported::WallsBesideAxis`] at the first bend of `bends` between two lines whose
+/// stretches' walls past its axis are within the zone of each other (row `PF5372`).
+///
+/// The stretches' walls through the profile's farthest reach `e` past the axis both touch the
+/// circle of radius `e` about it, at the bend's two ends, and cross `e tan(turn / 2)` from each
+/// place. From there each runs on past the other by that length, and at its end stands
+/// `e (1 - cos turn)` off it. Under the zone the two walls are one place to the union, which
+/// then loses their crossing: it left edges the resolution cannot hold in a body the full check
+/// passes, or failed. Read before anything is built, over the whole range, so what is left out
+/// does not depend on how the union happens to fail. (A turn of a quarter or more parts the
+/// walls by the reach at least, over the zone here: [`super::walls::band`].)
+fn refuse_walls_beside(
+    bends: &[Option<Bend>],
+    joints: &[(Piece, f64)],
+    closed: bool,
+    zone: f64,
+) -> Result<(), MakeError> {
+    let n = joints.len();
+    let line = |i: Option<usize>| {
+        i.and_then(|i| joints.get(i))
+            .is_some_and(|(p, _)| matches!(p, Piece::Line { .. }))
+    };
+    for (i, bend) in bends.iter().enumerate() {
+        let (Some(b), Some((Piece::Arc { angle, .. }, _))) = (bend, joints.get(i)) else {
+            continue;
+        };
+        let (before, after) = if closed {
+            (Some((i + n - 1) % n), Some((i + 1) % n))
+        } else {
+            (i.checked_sub(1), Some(i + 1))
+        };
+        if !(line(before) && line(after)) || angle.abs() >= FRAC_PI_2 {
+            continue;
+        }
+        let past = b.reach - b.radius;
+        let half = fmath::sin(0.5 * angle.abs());
+        let apart = 2.0 * past * half * half;
+        if apart <= zone {
+            return Err(MakeError::Unsupported(Unsupported::WallsBesideAxis {
+                piece: b.piece,
+                reach: past,
+                apart,
+            }));
+        }
+    }
+    Ok(())
+}
+
 /// The plain sweep of `profile`, placed in `plane`, along `path`, a path [`takes`] takes.
 ///
 /// # Errors
 ///
 /// The stretches' plain sweep's, [`revolve`]'s for a side, [`Unsupported::BendCut`] where
 /// the cut is not decided, [`Unsupported::CornerJoin`] where a union fails, [`Unsupported::CornerWallLost`]
-/// where a wall has no face left, or a [`Defect`].
+/// where a wall has no face left, [`Unsupported::WallsBesideAxis`] where two stretches' walls
+/// are one place to the resolution, or a [`Defect`].
 pub(super) fn plain(
     profile: &Region,
     joins: &[Vec<bool>],
@@ -1678,6 +1727,7 @@ pub(super) fn plain(
     // stretch lead (SolidCraft's `swept_run`), each part ranked: 0 a stretch, 1 a bend's side
     // nearer the path, 2 its other side
     refuse_curves_round_bends_in_a_row(profile, &bends, &joints, zone)?;
+    refuse_walls_beside(&bends, &joints, closed, zone)?;
     let mut groups: Vec<Vec<(u8, Part)>> = Vec::new();
     let mut lead: Vec<(u8, Part)> = Vec::new();
     let mut basis = None;

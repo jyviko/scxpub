@@ -130,6 +130,12 @@ impl Perpendicular {
         (p - self.origin).dot(self.x.cross(self.y))
     }
 
+    /// `p`'s distance from the axis.
+    pub(super) fn off_axis(&self, p: Point3) -> f64 {
+        let d = p - self.origin;
+        fmath::hypot(d.dot(self.x), d.dot(self.y))
+    }
+
     /// `p`'s angle about the axis.
     pub(super) fn angle(&self, p: Point3) -> f64 {
         let d = p - self.origin;

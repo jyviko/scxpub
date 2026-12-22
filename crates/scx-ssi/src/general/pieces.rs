@@ -31,7 +31,6 @@
 //! 4. **Side ranges** (row `PF965`), only for a pair of NURBS pieces whose normals may be
 //!    parallel, before its critical solve: `Candidates::apart_square`.
 
-use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
@@ -48,7 +47,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::arc_length::point_rounding;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{AlongPart, BezierPatch, Hull, Hulls, Surface};
+use scx_surface::{AlongPart, Hull, Hulls, Surface};
 
 use super::field;
 use super::implicit::Implicit;
@@ -396,9 +395,6 @@ pub struct Candidates<'s> {
     /// Each surface's hulls and cells over its extent, worked out for this pair or kept from
     /// an earlier one ([`CellStore`]).
     sides: [Arc<SideCells>; 2],
-    /// The same patches (the same spans, in the same order), to be cut to a piece ([`Candidates::apart_square`]): made at the first
-    /// use, which few pairs come to.
-    patches: [OnceCell<Vec<BezierPatch>>; 2],
     /// The coincidence, `coincident(res, acc_a, acc_b)`, in mm.
     tol: f64,
     /// The resolution, in mm: pieces no larger are not halved.
@@ -488,7 +484,6 @@ impl<'s> Candidates<'s> {
         let mut out = Self {
             surfaces: [a, b],
             sides,
-            patches: [OnceCell::new(), OnceCell::new()],
             tol,
             floor: res.zone().mm(),
             extents: [*ae, *be],
@@ -685,18 +680,14 @@ impl<'s> Candidates<'s> {
     /// provably positive.
     fn cut(&self, side: usize, p: &Piece) -> Option<Hull> {
         let (s, hulls) = (self.surfaces.get(side)?, self.hulls(side)?);
-        let (k, _) = hulls.containing(&p.uv)?;
-        let patches = self.patches.get(side)?.get_or_init(|| {
-            self.extents
-                .get(side)
-                .and_then(|e| s.bezier_patches_over(e))
-                .unwrap_or_default()
-        });
+        let (_, hull) = hulls.containing(&p.uv)?;
+        // The one patch the piece is in, not the whole net's: a net of 16000 patches was
+        // decomposed for every ask that came here, to cut a few of them (row PF6367).
+        let patch = s.bezier_patch_holding(&hull.uv())?;
         // `clipped` cuts a line of the net at the rounded share `(t - a) / (b - a)` of the patch's
         // side, off by at most `1.5 eps` of it, and the second cut of a direction carries the first
         // one's error: together under `6 eps` of the larger end. Cutting this much outside `p`
         // keeps all of it.
-        let patch = patches.get(k)?;
         let all = patch.uv()?;
         let slack = |a: f64, b: f64| 16.0 * f64::EPSILON * a.abs().max(b.abs());
         let (lo, hi) = (all.min(), all.max());

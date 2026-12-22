@@ -28,6 +28,7 @@ use scx_check::{Class, Scope};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -38,7 +39,7 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::{Exchange, parse};
 use scx_planar::{Region, Segment};
 use scx_step::write::{Body, Child, Colour, Part, WriteError, WriteOptions, Written, write};
-use scx_step::{Built, Import, Note, ReadOptions, SolidOrSheet, World, import};
+use scx_step::{Built, Import, Note, ProvedTo, ReadOptions, SolidOrSheet, World, import};
 use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
 use scx_tess::{TessSpec, tessellate};
@@ -3853,4 +3854,2350 @@ fn a_bored_ball_with_its_seam_or_a_part_of_it_as_a_bound_imports_whole() {
         assert!(rel(v, 126.0 * PI) < 1e-9, "{what}: volume {v}");
         assert!(rel(a, 123.0 * PI) < 1e-9, "{what}: area {a}");
     }
+}
+
+/// The area of the spheroid `(x^2 + y^2) / 25 + z^2 / 9 = 1` on the side `x <= 3` (row PF5745's
+/// cut ellipsoid, its rim aside), by quadrature. With `p(u, v) = (5 cos v cos u, 5 cos v sin u,
+/// 3 sin v)` the area element is `cos v sqrt(225 cos^2 v + 625 sin^2 v) du dv`, and at latitude
+/// `v` the side `x <= 3` keeps `2 pi` of longitude where `cos v <= 0.6`, else
+/// `2 pi - 2 acos(0.6 / cos v)`. Composite Simpson over the latitudes on each side of the
+/// rim's top, `v0 = acos(0.6)`; inside it `v = v0 sin s`, which makes the `sqrt` at `v0`
+/// smooth.
+fn cut_spheroid_side_area() -> f64 {
+    let element = |v: f64| {
+        let (c, s) = (fmath::cos(v), fmath::sin(v));
+        let kept = if c <= 0.6 {
+            2.0 * PI
+        } else {
+            2.0 * PI - 2.0 * fmath::acos((0.6 / c).min(1.0))
+        };
+        c * (225.0 * c * c + 625.0 * s * s).sqrt() * kept
+    };
+    let simpson = |f: &dyn Fn(f64) -> f64, a: f64, b: f64| {
+        let n = 4000;
+        let h = (b - a) / n as f64;
+        let mut sum = f(a) + f(b);
+        for i in 1..n {
+            sum += f(a + i as f64 * h) * if i % 2 == 1 { 4.0 } else { 2.0 };
+        }
+        sum * h / 3.0
+    };
+    let v0 = fmath::acos(0.6);
+    // Symmetric in v: twice the upper half.
+    let inner = simpson(
+        &|s: f64| element(v0 * fmath::sin(s)) * v0 * fmath::cos(s),
+        0.0,
+        FRAC_PI_2,
+    );
+    let outer = simpson(&element, v0, FRAC_PI_2);
+    2.0 * (inner + outer)
+}
+
+/// Row PF5745's cut ellipsoid (SolidCraft's `cut_ball_with_slit`, squashed to 3/5 along z):
+/// the sphere face a `SURFACE_OF_REVOLUTION` of the ellipse `#8` (semi-axes 5 along x, 3 along
+/// z, frame normal +y, so `(5 cos t, 0, -3 sin t)`) about z, the rim the ellipse of semi-axes 4
+/// and 2.4 in the plane x = 3, the seam the half ellipse from the south pole `#100` to the
+/// north pole `#110` through (-5, 0, 0), written as a bound of its own beside the rim. `bounds`
+/// as `cut_ball_with_slit`'s; `vertex` the rim's vertex `#12`; the whole part turned by the
+/// rotation `(x, y, z) -> (c x + s z, y, c z - s x)` for `(c, s)` (t2 1218zzFT).
+fn cut_ellipsoid(bounds: &str, vertex: [f64; 3], (c, s): (f64, f64)) -> String {
+    let turn = |[x, y, z]: [f64; 3]| [c * x + s * z, y, c * z - s * x];
+    let point = |n: u32, p: [f64; 3]| {
+        let [x, y, z] = turn(p);
+        format!("#{n}=CARTESIAN_POINT('',({x:.17},{y:.17},{z:.17}));")
+    };
+    let direction = |n: u32, p: [f64; 3]| {
+        let [x, y, z] = turn(p);
+        format!("#{n}=DIRECTION('',({x:.17},{y:.17},{z:.17}));")
+    };
+    let text = cut_ball_with_slit(&[FRAC_PI_2, 3.0 * FRAC_PI_2], bounds, false)
+        .replace(
+            "#5=SPHERICAL_SURFACE('',#4,5.)",
+            "#60=AXIS1_PLACEMENT('',#1,#2);\n#5=SURFACE_OF_REVOLUTION('',#8,#60)",
+        )
+        .replace("#8=CIRCLE('',#7,5.)", "#8=ELLIPSE('',#7,5.,3.)")
+        .replace("#11=CIRCLE('',#10,4.)", "#11=ELLIPSE('',#10,4.,2.4)");
+    let lines: Vec<String> = text
+        .lines()
+        .map(|l| match l.split('=').next() {
+            Some("#2") => direction(2, [0.0, 0.0, 1.0]),
+            Some("#3") => direction(3, [1.0, 0.0, 0.0]),
+            Some("#9") => point(9, [3.0, 0.0, 0.0]),
+            Some("#12") => point(12, vertex),
+            Some("#100") => point(100, [0.0, 0.0, -3.0]),
+            Some("#110") => point(110, [0.0, 0.0, 3.0]),
+            _ => l.to_owned(),
+        })
+        .collect();
+    lines.join("\n") + "\n"
+}
+
+/// Row PF5745 (SolidCraft's `a_bored_ball_and_a_cut_ellipsoid_with_their_seam_as_a_bound_import_whole`,
+/// third case, #34295): [`cut_ellipsoid`]. The seam is the face's outer bound (the pin's
+/// `mark_seam_outer` on a surface of revolution), so the ball's side is kept: 3/5 of
+/// `448 pi / 3`; area the spheroid's side by quadrature plus the flat `pi 4 2.4`. Topology as the
+/// sphere's: the seam and the rim, two poles and the rim's vertex. The same solid whichever
+/// bound comes first, wherever the rim's vertex lies (t2 1218zzFE), and turned about y (t2
+/// 1218zzFT: (12, 5)/13, (15, 8)/17 and (40, 9)/41 were refused, LoopOrientation, while the
+/// profile's side was chosen from the drawn seam).
+#[test]
+fn a_cut_ellipsoid_with_its_seam_as_a_bound_imports_whole() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let area = cut_spheroid_side_area() + PI * 4.0 * 2.4;
+    let (rim, on_plane, upright) = ([3.0, 4.0, 0.0], [3.0, 0.0, 2.4], (1.0, 0.0));
+    let mut cases = vec![
+        ("an ellipsoid, its seam a bound", "sc", rim, upright),
+        ("the rim first", "cs", rim, upright),
+        ("the seam marked outer", "Sc", rim, upright),
+        ("the rim marked outer", "sC", rim, upright),
+        (
+            "the rim's vertex on the profile's plane",
+            "sc",
+            on_plane,
+            upright,
+        ),
+        (
+            "the rim's vertex on the profile's plane, the rim first",
+            "cs",
+            on_plane,
+            upright,
+        ),
+    ];
+    for (c, s) in [
+        (4.0, 3.0, 5.0),
+        (12.0, 5.0, 13.0),
+        (15.0, 8.0, 17.0),
+        (40.0, 9.0, 41.0),
+    ]
+    .map(|(c, s, h)| (c / h, s / h))
+    {
+        cases.push(("turned", "sc", rim, (c, s)));
+        cases.push(("turned, the rim first", "cs", rim, (c, s)));
+    }
+    for (what, bounds, vertex, turn) in cases {
+        let what = format!("{what} {turn:?}");
+        let imp = import_with(&cut_ellipsoid(bounds, vertex, turn), &opts);
+        let b = the_solid(&imp, &what);
+        sound(&what, &b.body);
+        let (v, a, _) = measure(&b.body);
+        let volume = 0.6 * 448.0 * PI / 3.0;
+        assert!(rel(v, volume) < 1e-9, "{what}: volume {v} vs {volume}");
+        assert!(rel(a, area) < 1e-8, "{what}: area {a} vs {area}");
+        assert_eq!(topology(&what, &b.body), [2, 4, 3, 1, 1, 2], "{what}");
+    }
+}
+
+/// An import of `text` under `proofs`.
+fn import_under(text: &str, opts: &ReadOptions, proofs: Proofs) -> Import {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let mut settings = Settings::new();
+    settings.proofs = proofs;
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    import(&exchange(text), opts, &mut cx).unwrap()
+}
+
+/// SolidCraft's third case as its importer asks for it: gaps closed, a refused solid kept as
+/// surfaces, proved to the file's uncertainty. One solid of 3/5 of `448 pi / 3`, in either
+/// mode, nothing kept as surfaces, and no note SolidCraft words as a warning its test refuses:
+/// no face turned over (a `TurnedFace` without the whole shell turned back).
+#[test]
+fn a_cut_ellipsoid_with_its_seam_as_a_bound_imports_as_solidcraft_asks() {
+    let opts = ReadOptions::default()
+        .assuming_units(scx_p21::units::Units::default())
+        .closing_gaps()
+        .keeping_refused_as_surfaces()
+        .proving_to(ProvedTo::Source);
+    let text = cut_ellipsoid("sc", [3.0, 4.0, 0.0], (1.0, 0.0));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let what = format!("{proofs:?}");
+        let imp = import_under(&text, &opts, proofs);
+        let b = the_solid(&imp, &what);
+        sound(&what, &b.body);
+        let (v, _, _) = measure(&b.body);
+        assert!(rel(v, 0.6 * 448.0 * PI / 3.0) < 1e-9, "{what}: volume {v}");
+        assert!(
+            !b.notes.iter().any(|n| matches!(
+                n,
+                Note::TurnedFace { .. } | Note::TurnedEdge { .. } | Note::TurnedShell { .. }
+            )),
+            "{what}: {:?}",
+            b.notes
+        );
+        assert!(b.raised.is_empty(), "{what}: {:?}", b.raised);
+    }
+}
+
+/// t2 1218zzFT: [`cut_ellipsoid`]'s face profiled by its ellipse trimmed north to south through
+/// +x (`#37`, the conic's own way, t from -pi/2 to pi/2), whose equator's tangent runs down, so
+/// the surface's own normal points in; the face's sense false keeps the solid's outward face.
+/// The trim's way is kept, so the same solid in either bound order. Controls: the trim from
+/// south to north through -x (t from pi/2 to 3 pi/2, its own normal out) with the face's sense
+/// true, and the north-to-south trim on the ellipse's frame turned half a turn about z (normal
+/// -y, reference -x: `(-5 cos t, 0, -3 sin t)`, so through -x, its own normal in), sense false.
+#[test]
+fn a_cut_ellipsoid_whose_profile_is_trimmed_keeps_the_trims_way() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let area = cut_spheroid_side_area() + PI * 4.0 * 2.4;
+    let trim = |from: u32, to: u32| {
+        format!(
+            "#37=TRIMMED_CURVE('',#8,(#{from}),(#{to}),.T.,.CARTESIAN.);\n\
+             #5=SURFACE_OF_REVOLUTION('',#37,#60)"
+        )
+    };
+    for (what, bounds, from, to, sense, frame) in [
+        ("north to south through +x", "sc", 110, 100, ".F.", false),
+        (
+            "north to south through +x, the rim first",
+            "cs",
+            110,
+            100,
+            ".F.",
+            false,
+        ),
+        ("south to north through -x", "sc", 100, 110, ".T.", false),
+        (
+            "south to north through -x, the rim first",
+            "cs",
+            100,
+            110,
+            ".T.",
+            false,
+        ),
+        (
+            "north to south through -x on the turned frame",
+            "sc",
+            110,
+            100,
+            ".F.",
+            true,
+        ),
+        (
+            "north to south through -x on the turned frame, the rim first",
+            "cs",
+            110,
+            100,
+            ".F.",
+            true,
+        ),
+    ] {
+        let mut text = cut_ellipsoid(bounds, [3.0, 4.0, 0.0], (1.0, 0.0))
+            .replace("#5=SURFACE_OF_REVOLUTION('',#8,#60)", &trim(from, to))
+            .replace(
+                "#33=ADVANCED_FACE('',(#31,#32),#5,.T.)",
+                &format!("#33=ADVANCED_FACE('',(#31,#32),#5,{sense})"),
+            );
+        if frame {
+            // The trim's own ellipse on a frame turned half a turn about z; the seam's stays.
+            text = text
+                .replace("#37=TRIMMED_CURVE('',#8,", "#37=TRIMMED_CURVE('',#73,")
+                .replace(
+                    "#30=EDGE_LOOP",
+                    "#71=DIRECTION('',(0.,-1.,0.));\n#72=DIRECTION('',(-1.,0.,0.));\n\
+                 #74=AXIS2_PLACEMENT_3D('',#1,#71,#72);\n#73=ELLIPSE('',#74,5.,3.);\n#30=EDGE_LOOP",
+                );
+        }
+        assert!(text.contains("#37=TRIMMED_CURVE"), "{what}: no trim");
+        let imp = import_with(&text, &opts);
+        let b = the_solid(&imp, what);
+        sound(what, &b.body);
+        let (v, a, _) = measure(&b.body);
+        let volume = 0.6 * 448.0 * PI / 3.0;
+        assert!(rel(v, volume) < 1e-9, "{what}: volume {v} vs {volume}");
+        assert!(rel(a, area) < 1e-8, "{what}: area {a} vs {area}");
+        assert_eq!(topology(what, &b.body), [2, 4, 3, 1, 1, 2], "{what}");
+    }
+}
+
+/// t2 1218zzGD: a tilted ellipse (semi-axes 5 and 3, reference `(40, 0, 9) / 41` in the plane
+/// `y = 0`) trimmed north pole to south pole through `+x`, turned about `z`, cut by the plane
+/// `z = 0` whose outside points down; the rim's vertex `(RIM_X, 0, 0)`.
+const TILTED_CUT_ELLIPSOID: &str = r"ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('t','',(''),(''),'','hand','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#6=DIRECTION('',(0.,1.,0.));
+#61=DIRECTION('',(0.97560975609756095,0.,0.21951219512195122));
+#7=AXIS2_PLACEMENT_3D('',#1,#6,#61);
+#8=ELLIPSE('',#7,5.,3.);
+#60=AXIS1_PLACEMENT('',#1,#2);
+#100=CARTESIAN_POINT('',(0.,0.,-3.04735634797316157));
+#110=CARTESIAN_POINT('',(0.,0.,3.04735634797316157));
+#37=TRIMMED_CURVE('',#8,(#110),(#100),.T.,.CARTESIAN.);
+#5=SURFACE_OF_REVOLUTION('',#37,#60);
+#11=CIRCLE('',#4,4.79868703504135308);
+#12=CARTESIAN_POINT('',(RIM_X,0.,0.));
+#13=VERTEX_POINT('',#12);
+#14=EDGE_CURVE('',#13,#13,#11,.T.);
+#15=ORIENTED_EDGE('',*,*,#14,.T.);
+#16=EDGE_LOOP('',(#15));
+#17=ORIENTED_EDGE('',*,*,#14,.F.);
+#18=EDGE_LOOP('',(#17));
+#19=FACE_OUTER_BOUND('',#18,.T.);
+#20=PLANE('',#4);
+#21=ADVANCED_FACE('',(#19),#20,.F.);
+#31=FACE_OUTER_BOUND('',#16,.T.);
+#33=ADVANCED_FACE('',(#31),#5,.F.);
+#34=CLOSED_SHELL('',(#33,#21));
+#35=MANIFOLD_SOLID_BREP('Ball',#34);
+#36=SHAPE_REPRESENTATION('',(#35),$);
+ENDSEC;
+END-ISO-10303-21;
+";
+
+/// [`TILTED_CUT_ELLIPSOID`]'s truth: the volume and the centroid's height of the `+x` half's
+/// turn above `z = 0`, by Green's theorem in the meridian plane (`pi` times the integral of
+/// `x^2 dz`, and of `x^2 z dz`, along the arc from the rim to the north pole; the axis and the
+/// cut add nothing; Simpson, 2000 steps, `1e-13`), and the north pole's height
+/// `25215 / (41 sqrt(40729))` (where `200 cos t + 27 sin t = 0`).
+fn tilted_cut_truth() -> (f64, f64, f64) {
+    let (volume, rise) = tilted_cut_part(fmath::atan2(-200.0, 27.0));
+    (volume, rise, 25215.0 / (41.0 * 40729.0_f64.sqrt()))
+}
+
+/// [`tilted_cut_truth`]'s volume and centroid height for the `+x` half's arc from the rim to
+/// its point at `b`: to the north pole above the cut, or past `pi` to the south pole below it.
+fn tilted_cut_part(b: f64) -> (f64, f64) {
+    let x = |t: f64| (200.0 * fmath::cos(t) + 27.0 * fmath::sin(t)) / 41.0;
+    let z = |t: f64| (45.0 * fmath::cos(t) - 120.0 * fmath::sin(t)) / 41.0;
+    let dz = |t: f64| (-45.0 * fmath::sin(t) - 120.0 * fmath::cos(t)) / 41.0;
+    let a = fmath::atan2(45.0, 120.0);
+    let n = 2000_u32;
+    let h = (b - a) / f64::from(n);
+    let simpson = |f: &dyn Fn(f64) -> f64| {
+        let w = |i: u32| match i {
+            0 => 1.0,
+            i if i == n => 1.0,
+            i if i % 2 == 1 => 4.0,
+            _ => 2.0,
+        };
+        (0..=n).map(|i| w(i) * f(a + h * f64::from(i))).sum::<f64>() * h / 3.0
+    };
+    let volume = PI * simpson(&|t| x(t) * x(t) * dz(t));
+    let rise = PI * simpson(&|t| x(t) * x(t) * z(t) * dz(t)) / volume;
+    (volume.abs(), rise)
+}
+
+/// Row PF5745 r6 (t2 1218zzGD): [`TILTED_CUT_ELLIPSOID`] with its rim's vertex at either of
+/// two `x` one ulp apart. Centred on the axis, the ellipse's two halves are equally wide at
+/// `z = 0`, so the rim lies on either half turned; the trim writes the `+x` half, which meets
+/// the axis above the cut at its north pole `25215 / (41 sqrt(40729))` (where
+/// `200 cos t + 27 sin t = 0`). The solid is
+/// that half's turn above the plane: by Green's theorem in the meridian plane (the axis and the
+/// cut add nothing) its volume is `pi` times the integral of `x^2 dz`, and its moment about the
+/// plane `pi` times that of `x^2 z dz`, along the arc from the rim to the north pole (Simpson,
+/// 2000 steps, `1e-13`). Before, the rounded residuals of the rim turned onto each half chose
+/// the `-x` half at one of the two: the same volume, reflected, its pole at `z < 0`. The pin
+/// (6b3886e7c2) builds both upright: volume 189.07642557879149, centroid `z` 1.317933715023781.
+/// The trim written south to north against the basis is the same piece run the other way, its
+/// surface's own normal turned, so the face's sense true.
+#[test]
+fn a_tilted_cut_ellipsoid_keeps_its_written_half_either_side_of_an_ulp() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let (volume, rise, pole) = tilted_cut_truth();
+    for rim in ["4.79868703504135308", "4.79868703504135219"] {
+        for (way, trim, sense) in [
+            ("north to south", "(#110),(#100),.T.", ".F."),
+            (
+                "south to north against the basis",
+                "(#100),(#110),.F.",
+                ".T.",
+            ),
+        ] {
+            let what = format!("rim x {rim}, {way}");
+            let text = TILTED_CUT_ELLIPSOID
+                .replace("RIM_X", rim)
+                .replace("(#110),(#100),.T.", trim)
+                .replace(
+                    "#33=ADVANCED_FACE('',(#31),#5,.F.)",
+                    &format!("#33=ADVANCED_FACE('',(#31),#5,{sense})"),
+                );
+            assert!(text.contains(trim), "{what}: no trim");
+            let imp = import_with(&text, &opts);
+            let b = the_solid(&imp, &what);
+            sound(&what, &b.body);
+            let (v, _, c) = measure(&b.body);
+            assert!(rel(v, volume) < 1e-9, "{what}: volume {v} vs {volume}");
+            assert!(
+                (c[2] - rise).abs() < 1e-9,
+                "{what}: centroid z {} vs {rise}",
+                c[2]
+            );
+            let points: Vec<Point3> = b.body.vertices().map(|v| v.point()).collect();
+            assert!(
+                points
+                    .iter()
+                    .any(|p| (*p - Point3::new(0.0, 0.0, pole)).length() < 1e-9),
+                "{what}: no north pole at +{pole}: {points:?}"
+            );
+            assert!(
+                points.iter().all(|p| p.z > -1e-9),
+                "{what}: a vertex below the cut: {points:?}"
+            );
+        }
+    }
+}
+
+/// [`TILTED_CUT_ELLIPSOID`] mirrored in `z = 0`: every point's and direction's `z` negated.
+/// The plane's normal is its placement's axis, mirrored; a revolution's own normal `du x dv`
+/// is mirrored and turned (its axis and its curve both run the other way), so the mirror of
+/// the solid also turns the revolved face's sense.
+fn mirrored_in_z(text: &str) -> String {
+    text.replace(
+        "#2=DIRECTION('',(0.,0.,1.))",
+        "#2=DIRECTION('',(0.,0.,-1.))",
+    )
+    .replace(
+        "(0.97560975609756095,0.,0.21951219512195122)",
+        "(0.97560975609756095,0.,-0.21951219512195122)",
+    )
+    .replace("(0.,0.,-3.04735634797316157)", "(0.,0.,MINUS)")
+    .replace(
+        "(0.,0.,3.04735634797316157)",
+        "(0.,0.,-3.04735634797316157)",
+    )
+    .replace("(0.,0.,MINUS)", "(0.,0.,3.04735634797316157)")
+}
+
+/// Row PF5745 r7 (t2 1218zzGS): [`TILTED_CUT_ELLIPSOID`] with its surface turning the whole
+/// ellipse (`#8`, no piece written), the rim's vertex at either of two `x` one ulp apart. The
+/// rim lies on either half turned (both are `4.7987` wide at `z = 0`), so the face's boundary
+/// does not tell the halves apart, and the halves are different surfaces (each the other's
+/// mirror in `z = 0`). The half is the one whose shell, as the file writes the faces' sides,
+/// bounds its region from outside: here the `+x` half, the upper solid ([`tilted_cut_truth`]),
+/// at both `x`. Before, the halves were ranked by the rim's rounded residuals, and at `...219`
+/// the `-x` half was turned and the shell turned round to hide it: the solid reflected
+/// (centroid `z` -1.3179, `TurnedShell`). The pin (6b3886e7c2) builds the upper solid at both.
+/// The file mirrored in `z = 0` ([`mirrored_in_z`]: the cap's outward normal up, the ellipse's
+/// reference `(40, 0, -9) / 41`, the revolved face's sense true) is the lower solid, its
+/// centroid and pole negated (the pin: centroid `z` -1.3179337150237802), so a preference for
+/// `+z` cannot pass. With only the face's sense turned, the `-x` half is the one that bounds
+/// from outside: its turn above the cut, the `+x` half's below it mirrored (by the same
+/// quadrature; volume 120.2, centroid `z` +1.018). The pin turns the shell there instead: the
+/// `+x` half's lower part, centroid `z` -1.018, under a cap whose outward normal points down.
+#[test]
+fn a_tilted_cut_ellipsoid_on_its_whole_ellipse_keeps_its_side_either_side_of_an_ulp() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let (volume, rise, pole) = tilted_cut_truth();
+    // The `-x` half's turn above the cut: the `+x` half's below it, mirrored.
+    let (other, below) = tilted_cut_part(fmath::atan2(-200.0, 27.0) + PI);
+    let other_rise = -below;
+    assert!(other_rise > 1.0 && other < volume, "{other} {other_rise}");
+    for rim in ["4.79868703504135308", "4.79868703504135219"] {
+        let whole = TILTED_CUT_ELLIPSOID.replace("RIM_X", rim).replace(
+            "#5=SURFACE_OF_REVOLUTION('',#37,#60)",
+            "#5=SURFACE_OF_REVOLUTION('',#8,#60)",
+        );
+        assert!(whole.contains("('',#8,#60)"), "{rim}: no whole ellipse");
+        for (way, mirror) in [("cap down", false), ("mirrored, cap up", true)] {
+            let what = format!("rim x {rim}, {way}");
+            let text = if mirror {
+                mirrored_in_z(&whole).replace(
+                    "#33=ADVANCED_FACE('',(#31),#5,.F.)",
+                    "#33=ADVANCED_FACE('',(#31),#5,.T.)",
+                )
+            } else {
+                whole.clone()
+            };
+            let up = if mirror { -1.0 } else { 1.0 };
+            let imp = import_with(&text, &opts);
+            let b = the_solid(&imp, &what);
+            sound(&what, &b.body);
+            assert!(
+                !b.notes
+                    .iter()
+                    .any(|n| matches!(n, Note::TurnedShell { .. })),
+                "{what}: {:?}",
+                b.notes
+            );
+            let (v, _, c) = measure(&b.body);
+            assert!(rel(v, volume) < 1e-9, "{what}: volume {v} vs {volume}");
+            assert!(
+                (c[2] - up * rise).abs() < 1e-9,
+                "{what}: centroid z {} vs {}",
+                c[2],
+                up * rise
+            );
+            let points: Vec<Point3> = b.body.vertices().map(|v| v.point()).collect();
+            assert!(
+                points
+                    .iter()
+                    .any(|p| (*p - Point3::new(0.0, 0.0, up * pole)).length() < 1e-9),
+                "{what}: no pole at {}: {points:?}",
+                up * pole
+            );
+            assert!(
+                points.iter().all(|p| up * p.z > -1e-9),
+                "{what}: a vertex past the cut: {points:?}"
+            );
+        }
+        let what = format!("rim x {rim}, the face's sense turned");
+        let turned = whole.replace(
+            "#33=ADVANCED_FACE('',(#31),#5,.F.)",
+            "#33=ADVANCED_FACE('',(#31),#5,.T.)",
+        );
+        assert!(turned.contains("#5,.T.)"), "{what}: no sense");
+        let imp = import_with(&turned, &opts);
+        let b = the_solid(&imp, &what);
+        sound(&what, &b.body);
+        assert!(
+            !b.notes
+                .iter()
+                .any(|n| matches!(n, Note::TurnedShell { .. })),
+            "{what}: {:?}",
+            b.notes
+        );
+        let (v, _, c) = measure(&b.body);
+        assert!(rel(v, other) < 1e-9, "{what}: volume {v} vs {other}");
+        assert!(
+            (c[2] - other_rise).abs() < 1e-9,
+            "{what}: centroid z {} vs {other_rise}",
+            c[2]
+        );
+        let points: Vec<Point3> = b.body.vertices().map(|v| v.point()).collect();
+        assert!(
+            points
+                .iter()
+                .any(|p| (*p - Point3::new(0.0, 0.0, pole)).length() < 1e-9),
+            "{what}: no north pole: {points:?}"
+        );
+        assert!(
+            points.iter().all(|p| p.z > -1e-9),
+            "{what}: a vertex below the cut: {points:?}"
+        );
+    }
+}
+
+/// Row PF5811: row PF5745's cut ellipsoid with its seam drawn on the `+y` meridian (an
+/// ellipse of semi-axes 5 and 3 in the plane `x = 0`), off the generator's plane. The drawn
+/// seam then does not place the turn, which starts where the geometry puts it, on the rim's
+/// side (`+x`): the rim crosses the turn's start, and its pcurve runs on past the net's one
+/// turn, as on the pin's periodic spline. Truth as row PF5745's: the ball's side, 3/5 of
+/// `448 pi / 3`, the spheroid's side by quadrature plus the flat `pi 4 2.4`, the same topology.
+/// The pin (probe a04dce878a) builds both orders: volume 89.6 pi, area 222.036917339010.
+/// [`TILTED_CUT_ELLIPSOID`] on its whole ellipse (`#8`, no piece written), the rim at `rim`.
+fn tilted_whole(rim: &str) -> String {
+    let whole = TILTED_CUT_ELLIPSOID.replace("RIM_X", rim).replace(
+        "#5=SURFACE_OF_REVOLUTION('',#37,#60)",
+        "#5=SURFACE_OF_REVOLUTION('',#8,#60)",
+    );
+    assert!(whole.contains("('',#8,#60)"), "{rim}: no whole ellipse");
+    whole
+}
+
+/// The volume and centroid height of the solid turned from the meridian arc of the ellipse
+/// `x = ax cos t + bx sin t`, `z = az cos t + bz sin t` (centred on the axis, in the `xz`
+/// plane) between its crossing of `z = 0` at `x > 0` and its pole above (Green's theorem in
+/// the meridian plane, as [`tilted_cut_part`]: `pi` times the integrals of `x^2 dz` and
+/// `x^2 z dz`; Simpson, 2000 steps).
+fn upper_part([ax, az, bx, bz]: [f64; 4]) -> (f64, f64) {
+    let x = |t: f64| ax * fmath::cos(t) + bx * fmath::sin(t);
+    let z = |t: f64| az * fmath::cos(t) + bz * fmath::sin(t);
+    let dz = |t: f64| -az * fmath::sin(t) + bz * fmath::cos(t);
+    // `z = 0` at `atan2(az, -bz)` and that plus `pi`; the pole `x = 0` likewise.
+    let rim = [fmath::atan2(az, -bz), fmath::atan2(az, -bz) + PI]
+        .into_iter()
+        .find(|&t| x(t) > 0.0)
+        .unwrap();
+    let pole = [fmath::atan2(ax, -bx), fmath::atan2(ax, -bx) + PI]
+        .into_iter()
+        .map(|t| rim + (t - rim + PI).rem_euclid(2.0 * PI) - PI)
+        .find(|&t| z(t) > 0.0)
+        .unwrap();
+    let n = 2000_u32;
+    let h = (pole - rim) / f64::from(n);
+    let simpson = |f: &dyn Fn(f64) -> f64| {
+        let w = |i: u32| match i {
+            0 => 1.0,
+            i if i == n => 1.0,
+            i if i % 2 == 1 => 4.0,
+            _ => 2.0,
+        };
+        (0..=n)
+            .map(|i| w(i) * f(rim + h * f64::from(i)))
+            .sum::<f64>()
+            * h
+            / 3.0
+    };
+    let volume = PI * simpson(&|t| x(t) * x(t) * dz(t));
+    let rise = PI * simpson(&|t| x(t) * x(t) * z(t) * dz(t)) / volume;
+    (volume.abs(), rise)
+}
+
+/// The one solid of `text`: Full clean, no shell turned; its volume and centroid height.
+#[track_caller]
+fn upright_solid(text: &str, what: &str) -> (f64, f64) {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let imp = import_with(text, &opts);
+    let b = the_solid(&imp, what);
+    sound(what, &b.body);
+    assert!(
+        !b.notes
+            .iter()
+            .any(|n| matches!(n, Note::TurnedShell { .. })),
+        "{what}: {:?}",
+        b.notes
+    );
+    let (v, _, c) = measure(&b.body);
+    (v, c[2])
+}
+
+/// Row PF5745 r8 (t2 1218zzHF, case 1): [`TILTED_CUT_ELLIPSOID`] on its whole ellipse made
+/// upright (`#61` along `+-x`, the ellipse `5 x 3` in the `xz` plane) and cut at its equator
+/// (`#11`'s radius and `#12`'s `x` 5). Negating `#61` only shifts the ellipse's parameter by
+/// `pi`: the same locus, run the same way, the same rim, cap and senses. The cap's outward
+/// normal points down, so both files are the upper half-ellipsoid: volume `(2/3) pi 25 x 3 =
+/// 50 pi`, centroid `z = 3 x 3 / 8 = 1.125`. The two halves sweep one locus, but their
+/// parameterizations give it opposite normals, so the face's sense selects the upper part on
+/// one half and the lower on the other; r7 took the generator's own half and turned the shell
+/// when it disagreed (`-x`: centroid `-1.125`, `TurnedShell`). The half is now the one that
+/// runs from the rim into the region the cap bounds. Also with `#61 = +-(1, 0, 1e-7)` and the
+/// rim at `4.999999999999956` (t2's variant), its truth by quadrature ([`upper_part`]).
+#[test]
+fn an_upright_cut_ellipsoid_is_its_upper_half_whichever_way_its_reference_points() {
+    let fifty_pi = 50.0 * PI;
+    for (x, rim) in [("1.", "5."), ("-1.", "5.")] {
+        let what = format!("#61 = ({x}, 0, 0)");
+        let text = tilted_whole(rim)
+            .replace(
+                "#61=DIRECTION('',(0.97560975609756095,0.,0.21951219512195122))",
+                &format!("#61=DIRECTION('',({x},0.,0.))"),
+            )
+            .replace(
+                "#11=CIRCLE('',#4,4.79868703504135308)",
+                "#11=CIRCLE('',#4,5.)",
+            );
+        assert!(
+            text.contains(&format!("#61=DIRECTION('',({x},0.,0.))")),
+            "{what}: no #61"
+        );
+        let (v, cz) = upright_solid(&text, &what);
+        assert!(rel(v, fifty_pi) < 1e-9, "{what}: volume {v} vs {fifty_pi}");
+        assert!((cz - 1.125).abs() < 1e-9, "{what}: centroid z {cz}");
+    }
+    let rim = "4.999999999999956";
+    for sign in [1.0, -1.0] {
+        let what = format!("#61 = {sign} (1, 0, 1e-7)");
+        let r = if sign > 0.0 {
+            "(1.,0.,1.E-07)"
+        } else {
+            "(-1.,0.,-1.E-07)"
+        };
+        let text = tilted_whole(rim)
+            .replace(
+                "#61=DIRECTION('',(0.97560975609756095,0.,0.21951219512195122))",
+                &format!("#61=DIRECTION('',{r})"),
+            )
+            .replace(
+                "#11=CIRCLE('',#4,4.79868703504135308)",
+                &format!("#11=CIRCLE('',#4,{rim})"),
+            );
+        assert!(text.contains(r), "{what}: no #61");
+        let k = 1.0 / fmath::hypot(1.0, 1e-7);
+        let (xx, xz) = (sign * k, sign * 1e-7 * k);
+        // `y = z x x` for the placement's `z = (0, 1, 0)`: `(xz, 0, -xx)`.
+        let (volume, rise) = upper_part([5.0 * xx, 5.0 * xz, 3.0 * xz, -3.0 * xx]);
+        assert!(rel(volume, fifty_pi) < 1e-6 && (rise - 1.125).abs() < 1e-6);
+        let (v, cz) = upright_solid(&text, &what);
+        assert!(rel(v, volume) < 1e-9, "{what}: volume {v} vs {volume}");
+        assert!(
+            (cz - rise).abs() < 1e-9,
+            "{what}: centroid z {cz} vs {rise}"
+        );
+    }
+}
+
+/// [`upright_solid`] for a rim whose arcs are off one circle within the allowance: the one
+/// solid of two faces, no shell turned, checked Full: Solid, no findings, nothing unchecked,
+/// and exactly the one pair the check leaves undecided there, the cap and the revolved face
+/// (faces 0 and 1, `SsiRefused`, the intersector refusing the procedural operand 1; row
+/// PF6028; t2 1220zzJK, 1220zzJU).
+#[track_caller]
+fn upright_solid_off_one_circle(text: &str, what: &str) -> (f64, f64) {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let imp = import_with(text, &opts);
+    let b = the_solid(&imp, what);
+    assert!(
+        !b.notes
+            .iter()
+            .any(|n| matches!(n, Note::TurnedShell { .. })),
+        "{what}: {:?}",
+        b.notes
+    );
+    let r = run(|cx| scx_check::check(&b.body, cx, Scope::Full)).unwrap();
+    assert!(
+        r.class == Class::Solid
+            && r.list.is_empty()
+            && r.unchecked.is_empty()
+            && matches!(
+                r.undecided.as_slice(),
+                [scx_check::Undecided::SsiRefused {
+                    a,
+                    b,
+                    cause: scx_ssi::SsiError::Procedural { operand: 1 },
+                }] if a.index() == 0 && b.index() == 1
+            ),
+        "{what}: {r:?}"
+    );
+    assert_eq!(b.body.faces().count(), 2, "{what}");
+    let (v, _, c) = measure(&b.body);
+    (v, c[2])
+}
+
+/// [`TILTED_CUT_ELLIPSOID`] on its whole ellipse made upright, `#61 = (x, 0, 0)`, cut at its
+/// equator (`#11`'s radius and `#12`'s `x` 5): the file of
+/// [`an_upright_cut_ellipsoid_is_its_upper_half_whichever_way_its_reference_points`].
+fn upright_whole(x: &str) -> String {
+    let text = tilted_whole("5.")
+        .replace(
+            "#61=DIRECTION('',(0.97560975609756095,0.,0.21951219512195122))",
+            &format!("#61=DIRECTION('',({x},0.,0.))"),
+        )
+        .replace(
+            "#11=CIRCLE('',#4,4.79868703504135308)",
+            "#11=CIRCLE('',#4,5.)",
+        );
+    assert!(
+        text.contains(&format!("#61=DIRECTION('',({x},0.,0.))")) && text.contains("#4,5.)"),
+        "{x}: not upright"
+    );
+    text
+}
+
+/// Row PF5745 r9 (t2 1218zzIA): the upright cut ellipsoid of
+/// [`upright_whole`] with its shell's faces listed cap first, and with its rim split into two
+/// arcs of `#11` (through `(5, 0, 0)` and `(-5, 0, 0)`), on both references: the cap is a
+/// disk whose one loop is the whole rim, used against the revolved face's uses, so each is
+/// the upper half-ellipsoid, `50 pi` with centroid `z = 1.125`, whichever face is read first.
+#[test]
+fn an_upright_cut_ellipsoid_is_its_upper_half_cap_first_and_with_its_rim_in_two_arcs() {
+    let fifty_pi = 50.0 * PI;
+    for x in ["1.", "-1."] {
+        let whole = upright_whole(x);
+        let cap_first = whole.replace(
+            "#34=CLOSED_SHELL('',(#33,#21))",
+            "#34=CLOSED_SHELL('',(#21,#33))",
+        );
+        let split = whole
+            .replace(
+                "#14=EDGE_CURVE('',#13,#13,#11,.T.);",
+                "#14=EDGE_CURVE('',#13,#73,#11,.T.);\n#72=CARTESIAN_POINT('',(-5.,0.,0.));\n\
+                 #73=VERTEX_POINT('',#72);\n#74=EDGE_CURVE('',#73,#13,#11,.T.);\n\
+                 #75=ORIENTED_EDGE('',*,*,#74,.T.);\n#77=ORIENTED_EDGE('',*,*,#74,.F.);",
+            )
+            .replace("#16=EDGE_LOOP('',(#15));", "#16=EDGE_LOOP('',(#15,#75));")
+            .replace("#18=EDGE_LOOP('',(#17));", "#18=EDGE_LOOP('',(#77,#17));");
+        assert!(cap_first.contains("(#21,#33)") && split.contains("(#15,#75)"));
+        let split_cap_first = split.replace(
+            "#34=CLOSED_SHELL('',(#33,#21))",
+            "#34=CLOSED_SHELL('',(#21,#33))",
+        );
+        for (which, text) in [
+            ("cap first", &cap_first),
+            ("rim in two arcs", &split),
+            ("rim in two arcs, cap first", &split_cap_first),
+        ] {
+            let what = format!("#61 = ({x}, 0, 0), {which}");
+            let (v, cz) = upright_solid(text, &what);
+            assert!(rel(v, fifty_pi) < 1e-9, "{what}: volume {v} vs {fifty_pi}");
+            assert!((cz - 1.125).abs() < 1e-9, "{what}: centroid z {cz}");
+        }
+    }
+}
+
+/// Row PF5745 r9 (t2 1218zzIA, the rim's reading): [`upright_whole`] with its rim `#11` written
+/// as a rational quadratic B-spline circle of three `120` degree arcs (middle weights `1/2`)
+/// whose knots `0, 0.1, 0.2, 1` crowd the first two arcs into a fifth of the parameter, so
+/// the first quarter of it runs past `240` degrees (t2 1220zzIS's knots; r9's `0.3, 0.35`
+/// kept the first quarter in the first arc). A rim is read only from a circle the edge's
+/// curve is, so this is either read as that circle (the upper half-ellipsoid, `50 pi`,
+/// centroid `1.125`) or refused (`EitherHalf`); never the other half.
+#[test]
+fn an_upright_cut_ellipsoid_whose_rim_is_a_nonuniform_rational_circle_is_never_its_lower_half() {
+    use scx_step::{BuildError, build, read};
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let s3 = 8.660_254_037_844_386;
+    let h3 = 4.330_127_018_922_193;
+    for x in ["1.", "-1."] {
+        let text = upright_whole(x).replace(
+            "#11=CIRCLE('',#4,5.);",
+            &format!(
+                "#81=CARTESIAN_POINT('',(5.,0.,0.));\n#82=CARTESIAN_POINT('',(5.,{s3},0.));\n\
+                 #83=CARTESIAN_POINT('',(-2.5,{h3},0.));\n#84=CARTESIAN_POINT('',(-10.,0.,0.));\n\
+                 #85=CARTESIAN_POINT('',(-2.5,-{h3},0.));\n#86=CARTESIAN_POINT('',(5.,-{s3},0.));\n\
+                 #11=(BOUNDED_CURVE() B_SPLINE_CURVE(2,(#81,#82,#83,#84,#85,#86,#81),\
+                 .CIRCULAR_ARC.,.T.,.F.) B_SPLINE_CURVE_WITH_KNOTS((3,2,2,3),(0.,0.1,0.2,1.),\
+                 .UNSPECIFIED.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() \
+                 RATIONAL_B_SPLINE_CURVE((1.,0.5,1.,0.5,1.,0.5,1.)) REPRESENTATION_ITEM(''));"
+            ),
+        );
+        assert!(text.contains("(0.,0.1,0.2,1.)"), "{x}: no spline rim");
+        let what = format!("#61 = ({x}, 0, 0), rational rim");
+        let ex = exchange(&text);
+        let r = read(&ex, &opts).unwrap();
+        let doc = Document::default();
+        let settings = Settings::new();
+        let stop = Stop::new();
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match build(&ex, &r.bodies[0], &mut cx) {
+            Err(BuildError::EitherHalf { face, .. }) => assert_eq!(face, 33, "{what}"),
+            Err(e) => panic!("{what}: {e}"),
+            Ok(b) => {
+                let (v, _, c) = measure(&b.body);
+                assert!(rel(v, 50.0 * PI) < 1e-9, "{what}: volume {v}");
+                assert!((c[2] - 1.125).abs() < 1e-9, "{what}: centroid z {}", c[2]);
+            }
+        }
+    }
+}
+
+/// Row PF5745 r10 (t2 1220zzIS, rim order): the two-arc rim of
+/// [`an_upright_cut_ellipsoid_is_its_upper_half_cap_first_and_with_its_rim_in_two_arcs`]
+/// with its second vertex `#72` at `x = -(5 + d)` and its second arc `#74` on its own circle,
+/// centred at `(-d, 0, 0)`, radius `5 + d`, square to the axis and run forward: its first
+/// point is `5 + 2d` off the axis. The rim loop `#16` starts at either arc, the cap's loop
+/// as written. For `d` within the accuracy (`1e-5`) every arc is within it of one common
+/// rim, so each order is the upper half-ellipsoid (to `d`); r9 read the rim from the first
+/// arc only and refused one order at `d = 6e-6` and `9e-6` (t2's table). Off one circle the
+/// Full check leaves the cap's meeting with the revolved face undecided
+/// ([`upright_solid_off_one_circle`]).
+#[test]
+fn an_upright_cut_ellipsoid_whose_rim_arcs_are_near_one_circle_is_its_upper_half_from_either_arc() {
+    let fifty_pi = 50.0 * PI;
+    for d in [0.0, 4e-6, 6e-6, 9e-6] {
+        let text = upright_whole("1.")
+            .replace(
+                "#14=EDGE_CURVE('',#13,#13,#11,.T.);",
+                &format!(
+                    "#14=EDGE_CURVE('',#13,#73,#11,.T.);\n#72=CARTESIAN_POINT('',({x:.12},0.,0.));\n\
+                     #73=VERTEX_POINT('',#72);\n#91=CARTESIAN_POINT('',({o:.12},0.,0.));\n\
+                     #92=AXIS2_PLACEMENT_3D('',#91,#2,#3);\n#93=CIRCLE('',#92,{r:.12});\n\
+                     #74=EDGE_CURVE('',#73,#13,#93,.T.);\n\
+                     #75=ORIENTED_EDGE('',*,*,#74,.T.);\n#77=ORIENTED_EDGE('',*,*,#74,.F.);",
+                    x = -(5.0 + d),
+                    o = -d,
+                    r = 5.0 + d
+                ),
+            )
+            .replace("#18=EDGE_LOOP('',(#17));", "#18=EDGE_LOOP('',(#77,#17));");
+        assert!(text.contains("#93=CIRCLE"), "{d}: no second arc");
+        for order in ["(#15,#75)", "(#75,#15)"] {
+            let what = format!("d {d:e}, rim loop {order}");
+            let file = text.replace(
+                "#16=EDGE_LOOP('',(#15));",
+                &format!("#16=EDGE_LOOP('',{order});"),
+            );
+            assert!(file.contains(order), "{what}");
+            let (v, cz) = if d == 0.0 {
+                upright_solid(&file, &what)
+            } else {
+                upright_solid_off_one_circle(&file, &what)
+            };
+            assert!(rel(v, fifty_pi) < 1e-5, "{what}: volume {v} vs {fifty_pi}");
+            assert!((cz - 1.125).abs() < 1e-5, "{what}: centroid z {cz}");
+        }
+    }
+}
+
+/// Row PF5745 r11 (t2 1220zzJK, a tilted disk): the two-arc rim of
+/// [`an_upright_cut_ellipsoid_is_its_upper_half_cap_first_and_with_its_rim_in_two_arcs`],
+/// both arcs on `#11` (radius 5 about the origin), with `#4` tilted to normal
+/// `(1.4e-6, 0, 1)` (reference `(1, 0, -1.4e-6)`) and the vertices on it (`#12` at
+/// `(5, 0, -7e-6)`, `#72` at `(-5, 0, 7e-6)`); the cap's plane `#20` on the same directions
+/// through `(0, 0, g)`. The arcs lie within `7e-6` of the horizontal common rim. With
+/// `g = 0` the cap holds the whole common circle (`5 x 1.4e-6`), and both starting arcs and
+/// both references are the upper half-ellipsoid. With `g = +-5e-6` the common circle reaches
+/// `1.2e-5` from the plane, past the allowance, and both orders are refused (`EitherHalf`);
+/// r10 asked the plane only at the first arc's point on the common rim and refused one
+/// order or the other (t2's table).
+#[test]
+fn a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_from_either_arc() {
+    use scx_step::{BuildError, build, read};
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    for x in ["1.", "-1."] {
+        for g in ["0.", "5.E-06", "-5.E-06"] {
+            let text = upright_whole(x)
+                .replace(
+                    "#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);",
+                    "#4=AXIS2_PLACEMENT_3D('',#1,#94,#95);\n\
+                     #94=DIRECTION('',(1.4E-06,0.,1.));\n#95=DIRECTION('',(1.,0.,-1.4E-06));",
+                )
+                .replace(
+                    "#12=CARTESIAN_POINT('',(5.,0.,0.));",
+                    "#12=CARTESIAN_POINT('',(5.,0.,-7.E-06));",
+                )
+                .replace(
+                    "#14=EDGE_CURVE('',#13,#13,#11,.T.);",
+                    "#14=EDGE_CURVE('',#13,#73,#11,.T.);\n\
+                     #72=CARTESIAN_POINT('',(-5.,0.,7.E-06));\n#73=VERTEX_POINT('',#72);\n\
+                     #74=EDGE_CURVE('',#73,#13,#11,.T.);\n\
+                     #75=ORIENTED_EDGE('',*,*,#74,.T.);\n#77=ORIENTED_EDGE('',*,*,#74,.F.);",
+                )
+                .replace("#18=EDGE_LOOP('',(#17));", "#18=EDGE_LOOP('',(#77,#17));")
+                .replace(
+                    "#20=PLANE('',#4);",
+                    &format!(
+                        "#20=PLANE('',#97);\n#96=CARTESIAN_POINT('',(0.,0.,{g}));\n\
+                         #97=AXIS2_PLACEMENT_3D('',#96,#94,#95);"
+                    ),
+                );
+            assert!(
+                text.contains("#94,#95);\n#94")
+                    && text.contains("(5.,0.,-7.E-06)")
+                    && text.contains("#73=VERTEX_POINT")
+                    && text.contains("(#77,#17)")
+                    && text.contains("#20=PLANE('',#97)"),
+                "{x} {g}: not tilted"
+            );
+            for order in ["(#15,#75)", "(#75,#15)"] {
+                let what = format!("#61 = ({x}, 0, 0), g {g}, rim loop {order}");
+                let file = text.replace(
+                    "#16=EDGE_LOOP('',(#15));",
+                    &format!("#16=EDGE_LOOP('',{order});"),
+                );
+                assert!(file.contains(order), "{what}");
+                if g == "0." {
+                    let (v, cz) = upright_solid(&file, &what);
+                    assert!(rel(v, 50.0 * PI) < 1e-5, "{what}: volume {v}");
+                    assert!((cz - 1.125).abs() < 1e-5, "{what}: centroid z {cz}");
+                    continue;
+                }
+                let ex = exchange(&file);
+                let r = read(&ex, &opts).unwrap();
+                let doc = Document::default();
+                let settings = Settings::new();
+                let stop = Stop::new();
+                let mut scratch = Scratch::default();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                match build(&ex, &r.bodies[0], &mut cx) {
+                    Err(BuildError::EitherHalf { face, .. }) => assert_eq!(face, 33, "{what}"),
+                    Err(e) => panic!("{what}: {e}"),
+                    Ok(b) => panic!("{what}: built, volume {}", measure(&b.body).0),
+                }
+            }
+        }
+    }
+}
+
+/// Row PF5745 r12 (t2 1220zzJU, the rim's encodings): the tilted rim of
+/// [`a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_from_either_arc`] (`#11` about `#4`,
+/// normal `(1.4e-6, 0, 1)`) and the cap's plane through the origin, written four ways: one
+/// closed edge from `(0, 5, 0)`, one from `(5, 0, -7e-6)`, two arcs split there and at
+/// `(0, -5, 0)`, two arcs split at the diagonals `+-(3.5355, 3.5355, -4.95e-6)`, each loop
+/// from either arc. On the cap tilted the other way (`#97` normal `(-1e-6, 0, 1)`) the rim
+/// reaches `5 x 2.4e-6 = 1.2e-5` off it at `+-x`, past the allowance, so every encoding is
+/// refused (`EitherHalf`); r11 asked only the points its edges gave and built the first and
+/// the fourth. On the cap on `#4`'s own directions every encoding is the upper half, checked
+/// Full: clean for a closed edge; a split rim may leave the cap and revolved-face pair
+/// undecided, the intersector unresolved (row PF6028).
+#[test]
+fn a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_however_its_rim_is_split() {
+    use scx_step::{BuildError, build, read};
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let (dx, dy, dz) = (
+        "3.535533905929273",
+        "3.535533905932738",
+        "4.949747468300982E-06",
+    );
+    let encodings = [
+        ("closed from (0, 5, 0)", "(0.,5.,0.)", None),
+        ("closed from (5, 0, -7e-6)", "(5.,0.,-7.E-06)", None),
+        ("split at +-y", "(0.,5.,0.)", Some("(0.,-5.,0.)".to_owned())),
+        (
+            "split at the diagonals",
+            &*format!("({dx},{dy},-{dz})"),
+            Some(format!("(-{dx},-{dy},{dz})")),
+        ),
+    ];
+    for x in ["1.", "-1."] {
+        for (cap, directions) in [("tilted against", "#98,#99"), ("on the rim's", "#94,#95")] {
+            let base = upright_whole(x)
+                .replace(
+                    "#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);",
+                    "#4=AXIS2_PLACEMENT_3D('',#1,#94,#95);\n\
+                     #94=DIRECTION('',(1.4E-06,0.,1.));\n#95=DIRECTION('',(1.,0.,-1.4E-06));",
+                )
+                .replace(
+                    "#20=PLANE('',#4);",
+                    &format!(
+                        "#20=PLANE('',#97);\n#96=CARTESIAN_POINT('',(0.,0.,0.));\n\
+                         #97=AXIS2_PLACEMENT_3D('',#96,{directions});\n\
+                         #98=DIRECTION('',(-1.E-06,0.,1.));\n#99=DIRECTION('',(1.,0.,1.E-06));"
+                    ),
+                );
+            assert!(base.contains("#94,#95);\n#94") && base.contains("#20=PLANE('',#97)"));
+            for (how, start, other) in &encodings {
+                let text = base.replace(
+                    "#12=CARTESIAN_POINT('',(5.,0.,0.));",
+                    &format!("#12=CARTESIAN_POINT('',{start});"),
+                );
+                assert!(
+                    text.contains(&format!("#12=CARTESIAN_POINT('',{start})")),
+                    "{how}"
+                );
+                let files: Vec<(String, String)> = match other {
+                    None => vec![(String::new(), text)],
+                    Some(other) => {
+                        let split = text
+                            .replace(
+                                "#14=EDGE_CURVE('',#13,#13,#11,.T.);",
+                                &format!(
+                                    "#14=EDGE_CURVE('',#13,#73,#11,.T.);\n\
+                                     #72=CARTESIAN_POINT('',{other});\n\
+                                     #73=VERTEX_POINT('',#72);\n\
+                                     #74=EDGE_CURVE('',#73,#13,#11,.T.);\n\
+                                     #75=ORIENTED_EDGE('',*,*,#74,.T.);\n\
+                                     #77=ORIENTED_EDGE('',*,*,#74,.F.);"
+                                ),
+                            )
+                            .replace("#18=EDGE_LOOP('',(#17));", "#18=EDGE_LOOP('',(#77,#17));");
+                        assert!(split.contains("(#77,#17)"), "{how}");
+                        ["(#15,#75)", "(#75,#15)"]
+                            .into_iter()
+                            .map(|order| {
+                                (
+                                    format!(", rim loop {order}"),
+                                    split.replace(
+                                        "#16=EDGE_LOOP('',(#15));",
+                                        &format!("#16=EDGE_LOOP('',{order});"),
+                                    ),
+                                )
+                            })
+                            .collect()
+                    }
+                };
+                for (order, file) in files {
+                    let what = format!("#61 = ({x}, 0, 0), cap {cap} tilt, {how}{order}");
+                    if directions == "#94,#95" {
+                        // Full: clean for one closed edge; split (at `+-y` or the diagonals), the
+                        // cap and the revolved face's one pair may be left undecided, the
+                        // intersector unresolved at `(0, +-5, 0)` (PF6028).
+                        let imp = import_with(&file, &opts);
+                        let b = the_solid(&imp, &what);
+                        assert!(
+                            !b.notes
+                                .iter()
+                                .any(|n| matches!(n, Note::TurnedShell { .. })),
+                            "{what}: {:?}",
+                            b.notes
+                        );
+                        let r = run(|cx| scx_check::check(&b.body, cx, Scope::Full)).unwrap();
+                        assert!(
+                            r.class == Class::Solid
+                                && r.list.is_empty()
+                                && r.unchecked.is_empty()
+                                && match r.undecided.as_slice() {
+                                    [] => true,
+                                    [
+                                        scx_check::Undecided::SsiRefused {
+                                            a: fa,
+                                            b: fb,
+                                            cause: scx_ssi::SsiError::Unresolved { .. },
+                                        },
+                                    ] =>
+                                        how.starts_with("split")
+                                            && fa.index() == 0
+                                            && fb.index() == 1,
+                                    _ => false,
+                                },
+                            "{what}: {r:?}"
+                        );
+                        let (v, _, c) = measure(&b.body);
+                        let cz = c[2];
+                        assert!(rel(v, 50.0 * PI) < 1e-5, "{what}: volume {v}");
+                        assert!((cz - 1.125).abs() < 1e-5, "{what}: centroid z {cz}");
+                        continue;
+                    }
+                    let ex = exchange(&file);
+                    let r = read(&ex, &opts).unwrap();
+                    let doc = Document::default();
+                    let settings = Settings::new();
+                    let stop = Stop::new();
+                    let mut scratch = Scratch::default();
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    match build(&ex, &r.bodies[0], &mut cx) {
+                        Err(BuildError::EitherHalf { face, .. }) => {
+                            assert_eq!(face, 33, "{what}");
+                        }
+                        Err(e) => panic!("{what}: {e}"),
+                        Ok(b) => panic!("{what}: built, volume {}", measure(&b.body).0),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Row PF5745 r13 (t2 1220zzKN, a rim far from the origin): the tilted rim of
+/// [`a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_however_its_rim_is_split`] with the
+/// whole part moved to `z = 10000` (`#1`, and the cap's `#96`) and the cap tilted
+/// `-5.9999995e-7` (`#98`, `#99`): the rim's whole circle reaches just within the allowance of
+/// the cap, `5 x (1.4e-6 + 6e-7)`. Written as one closed edge from `(0, 5, 10000)`, or split
+/// there and at `(0, -5, 10000)` from either arc, on both references, it is the upper
+/// half-ellipsoid; r12 also asked the plane at the split arcs' middles made in world space,
+/// where `10000 - (10000 - 7e-6)` rounds past the allowance, and refused the split. Written as
+/// one closed edge from its written vertex `(5, 0, 9999.999993)`, whose stored point is past
+/// the allowance off the cap, it is refused (`EitherHalf`).
+#[test]
+fn a_cut_ellipsoid_far_from_the_origin_is_decided_alike_however_its_rim_is_split() {
+    use scx_step::{BuildError, build, read};
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    for x in ["1.", "-1."] {
+        let base = upright_whole(x)
+            .replace(
+                "#1=CARTESIAN_POINT('',(0.,0.,0.));",
+                "#1=CARTESIAN_POINT('',(0.,0.,10000.));",
+            )
+            .replace(
+                "#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);",
+                "#4=AXIS2_PLACEMENT_3D('',#1,#94,#95);\n\
+                 #94=DIRECTION('',(1.4E-06,0.,1.));\n#95=DIRECTION('',(1.,0.,-1.4E-06));",
+            )
+            .replace(
+                "#20=PLANE('',#4);",
+                "#20=PLANE('',#97);\n#96=CARTESIAN_POINT('',(0.,0.,10000.));\n\
+                 #97=AXIS2_PLACEMENT_3D('',#96,#98,#99);\n\
+                 #98=DIRECTION('',(-5.9999995E-07,0.,1.));\n\
+                 #99=DIRECTION('',(1.,0.,5.9999995E-07));",
+            );
+        assert!(
+            base.contains("#1=CARTESIAN_POINT('',(0.,0.,10000.))"),
+            "{x}: not moved"
+        );
+        assert!(
+            base.contains("#97=AXIS2_PLACEMENT_3D('',#96,#98,#99)"),
+            "{x}: no cap"
+        );
+        let from = |start: &str| {
+            let text = base.replace(
+                "#12=CARTESIAN_POINT('',(5.,0.,0.));",
+                &format!("#12=CARTESIAN_POINT('',{start});"),
+            );
+            assert!(
+                text.contains(&format!("#12=CARTESIAN_POINT('',{start})")),
+                "{start}"
+            );
+            text
+        };
+        let closed = from("(0.,5.,10000.)");
+        let split = closed
+            .replace(
+                "#14=EDGE_CURVE('',#13,#13,#11,.T.);",
+                "#14=EDGE_CURVE('',#13,#73,#11,.T.);\n\
+                 #72=CARTESIAN_POINT('',(0.,-5.,10000.));\n#73=VERTEX_POINT('',#72);\n\
+                 #74=EDGE_CURVE('',#73,#13,#11,.T.);\n\
+                 #75=ORIENTED_EDGE('',*,*,#74,.T.);\n#77=ORIENTED_EDGE('',*,*,#74,.F.);",
+            )
+            .replace("#18=EDGE_LOOP('',(#17));", "#18=EDGE_LOOP('',(#77,#17));");
+        assert!(split.contains("(#77,#17)"), "{x}: not split");
+        let mut builds = vec![(format!("#61 = ({x}, 0, 0), closed from +y"), closed)];
+        for order in ["(#15,#75)", "(#75,#15)"] {
+            builds.push((
+                format!("#61 = ({x}, 0, 0), split at +-y, rim loop {order}"),
+                split.replace(
+                    "#16=EDGE_LOOP('',(#15));",
+                    &format!("#16=EDGE_LOOP('',{order});"),
+                ),
+            ));
+        }
+        for (what, file) in &builds {
+            let imp = import_with(file, &opts);
+            let b = the_solid(&imp, what);
+            assert!(
+                !b.notes
+                    .iter()
+                    .any(|n| matches!(n, Note::TurnedShell { .. })),
+                "{what}: {:?}",
+                b.notes
+            );
+            let (v, _, c) = measure(&b.body);
+            assert!(rel(v, 50.0 * PI) < 1e-5, "{what}: volume {v}");
+            assert!(
+                (c[2] - 10001.125).abs() < 1e-5,
+                "{what}: centroid z {}",
+                c[2]
+            );
+        }
+        let what = format!("#61 = ({x}, 0, 0), closed from (5, 0, 9999.999993)");
+        let file = from("(5.,0.,9999.999993)");
+        let ex = exchange(&file);
+        let r = read(&ex, &opts).unwrap();
+        let doc = Document::default();
+        let settings = Settings::new();
+        let stop = Stop::new();
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match build(&ex, &r.bodies[0], &mut cx) {
+            Err(BuildError::EitherHalf { face, .. }) => assert_eq!(face, 33, "{what}"),
+            Err(e) => panic!("{what}: {e}"),
+            Ok(b) => panic!("{what}: built, volume {}", measure(&b.body).0),
+        }
+    }
+}
+
+/// Row PF5745 r14 (t2 1220zzKS, the crossing asked by height and radius): [`upright_whole`]
+/// moved to `y = C` (`#1`, so the axis, the ellipse and the cap), for `C` 0 and 50000, its
+/// rim `#11` of radius `4.9999900000001`, within the allowance `1e-5` of the conic's 5, with
+/// its vertex at `4.999995`. Written as one closed edge from its vertex on `x` or on `y`, or
+/// split there into a quarter and three quarters in either loop order, on both references,
+/// it is the upper half-ellipsoid: the half is asked once, at the common rim's height and
+/// radius over the axis's point, so no vertex's azimuth (whose world `y` rounds at 50000) has
+/// a say. Its control, the rim of radius `5.000012`, past the allowance of the conic though
+/// its vertex at `5.000006` is within it of both, is refused (`EitherHalf`) in every encoding.
+/// The rim `4.99999000001`, `1e-11` inside, builds alike too (t2 1220zzL6).
+#[test]
+fn a_cut_ellipsoid_far_along_y_is_decided_alike_from_either_vertex() {
+    use scx_step::{BuildError, build, read};
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    for x in ["1.", "-1."] {
+        for c in [0.0_f64, 50000.0] {
+            for (radius, at, fits) in [
+                ("4.9999900000001", 4.999995, true),
+                ("4.99999000001", 4.999995, true),
+                ("5.000012", 5.000006, false),
+            ] {
+                let base = upright_whole(x)
+                    .replace(
+                        "#1=CARTESIAN_POINT('',(0.,0.,0.));",
+                        &format!("#1=CARTESIAN_POINT('',(0.,{c:.12},0.));"),
+                    )
+                    .replace(
+                        "#11=CIRCLE('',#4,5.);",
+                        &format!("#11=CIRCLE('',#4,{radius});"),
+                    );
+                assert!(base.contains(&format!("#4,{radius})")), "{x} {c}: radius");
+                let on_x = format!("({at:.12},{c:.12},0.)");
+                let on_y = format!("(0.,{:.12},0.)", c + at);
+                let from = |start: &str| {
+                    let text = base.replace(
+                        "#12=CARTESIAN_POINT('',(5.,0.,0.));",
+                        &format!("#12=CARTESIAN_POINT('',{start});"),
+                    );
+                    assert!(
+                        text.contains(&format!("#12=CARTESIAN_POINT('',{start})")),
+                        "{start}"
+                    );
+                    text
+                };
+                let split = from(&on_x)
+                    .replace(
+                        "#14=EDGE_CURVE('',#13,#13,#11,.T.);",
+                        &format!(
+                            "#14=EDGE_CURVE('',#13,#73,#11,.T.);\n\
+                             #72=CARTESIAN_POINT('',{on_y});\n#73=VERTEX_POINT('',#72);\n\
+                             #74=EDGE_CURVE('',#73,#13,#11,.T.);\n\
+                             #75=ORIENTED_EDGE('',*,*,#74,.T.);\n\
+                             #77=ORIENTED_EDGE('',*,*,#74,.F.);"
+                        ),
+                    )
+                    .replace("#18=EDGE_LOOP('',(#17));", "#18=EDGE_LOOP('',(#77,#17));");
+                assert!(split.contains("(#77,#17)"), "{x} {c}: not split");
+                let mut builds = vec![
+                    (
+                        format!("#61 = ({x}, 0, 0), C {c}, rim {radius} closed from x"),
+                        from(&on_x),
+                    ),
+                    (
+                        format!("#61 = ({x}, 0, 0), C {c}, rim {radius} closed from y"),
+                        from(&on_y),
+                    ),
+                ];
+                for order in ["(#15,#75)", "(#75,#15)"] {
+                    builds.push((
+                        format!("#61 = ({x}, 0, 0), C {c}, rim {radius} split at x, y, {order}"),
+                        split.replace(
+                            "#16=EDGE_LOOP('',(#15));",
+                            &format!("#16=EDGE_LOOP('',{order});"),
+                        ),
+                    ));
+                }
+                for (what, file) in &builds {
+                    if fits {
+                        let imp = import_with(file, &opts);
+                        let b = the_solid(&imp, what);
+                        assert!(
+                            !b.notes
+                                .iter()
+                                .any(|n| matches!(n, Note::TurnedShell { .. })),
+                            "{what}: {:?}",
+                            b.notes
+                        );
+                        let (v, _, m) = measure(&b.body);
+                        assert!(rel(v, 50.0 * PI) < 1e-4, "{what}: volume {v}");
+                        assert!((m[1] - c).abs() < 1e-3, "{what}: centroid y {}", m[1]);
+                        assert!((m[2] - 1.125).abs() < 1e-4, "{what}: centroid z {}", m[2]);
+                        continue;
+                    }
+                    let ex = exchange(file);
+                    let r = read(&ex, &opts).unwrap();
+                    let doc = Document::default();
+                    let settings = Settings::new();
+                    let stop = Stop::new();
+                    let mut scratch = Scratch::default();
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    match build(&ex, &r.bodies[0], &mut cx) {
+                        Err(BuildError::EitherHalf { face, .. }) => assert_eq!(face, 33, "{what}"),
+                        Err(e) => panic!("{what}: {e}"),
+                        Ok(b) => panic!("{what}: built, volume {}", measure(&b.body).0),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Row PF5745 r15 (t2 1220zzKY, the side read relative to the axis): [`upright_whole`] moved
+/// to `x = C` (`#1`, so the axis, the ellipse and the cap), for `C` 0 and 50000, its rim `#11`
+/// of radius 5, written from `X = (C + 5, 0, 0)` or from `Y = (C, 4.9999900000001, 0)`, within
+/// the allowance `1e-5` of the circle and the conic. Closed from either, or split at both
+/// into a quarter and three quarters in either loop order, on both references, it is the
+/// upper half-ellipsoid: centroid `z = +1.125`, its shell not turned. r14 turned `Y` onto each
+/// meridian as a world point, where at `C = 50000` the gap `9.99999990014544e-6` rounds to
+/// `1.0000003385357559e-5`, so neither half held it and, on the `-x` reference, the face was
+/// made on the lower half (`-1.125`, `TurnedShell`, the same volume) without the disk's vote.
+#[test]
+fn a_cut_ellipsoid_far_along_x_is_its_upper_half_from_either_vertex() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    for x in ["1.", "-1."] {
+        for c in [0.0_f64, 50000.0] {
+            let base = upright_whole(x).replace(
+                "#1=CARTESIAN_POINT('',(0.,0.,0.));",
+                &format!("#1=CARTESIAN_POINT('',({c:.1},0.,0.));"),
+            );
+            assert!(
+                base.contains(&format!("#1=CARTESIAN_POINT('',({c:.1},0.,0.))")),
+                "{x} {c}: not moved"
+            );
+            let on_x = format!("({:.1},0.,0.)", c + 5.0);
+            let on_y = format!("({c:.1},4.9999900000001,0.)");
+            let from = |start: &str| {
+                let text = base.replace(
+                    "#12=CARTESIAN_POINT('',(5.,0.,0.));",
+                    &format!("#12=CARTESIAN_POINT('',{start});"),
+                );
+                assert!(
+                    text.contains(&format!("#12=CARTESIAN_POINT('',{start})")),
+                    "{start}"
+                );
+                text
+            };
+            let split = from(&on_x)
+                .replace(
+                    "#14=EDGE_CURVE('',#13,#13,#11,.T.);",
+                    &format!(
+                        "#14=EDGE_CURVE('',#13,#73,#11,.T.);\n\
+                         #72=CARTESIAN_POINT('',{on_y});\n#73=VERTEX_POINT('',#72);\n\
+                         #74=EDGE_CURVE('',#73,#13,#11,.T.);\n\
+                         #75=ORIENTED_EDGE('',*,*,#74,.T.);\n\
+                         #77=ORIENTED_EDGE('',*,*,#74,.F.);"
+                    ),
+                )
+                .replace("#18=EDGE_LOOP('',(#17));", "#18=EDGE_LOOP('',(#77,#17));");
+            assert!(split.contains("(#77,#17)"), "{x} {c}: not split");
+            let mut builds = vec![
+                (
+                    format!("#61 = ({x}, 0, 0), C {c}, closed from X"),
+                    from(&on_x),
+                ),
+                (
+                    format!("#61 = ({x}, 0, 0), C {c}, closed from Y"),
+                    from(&on_y),
+                ),
+            ];
+            for order in ["(#15,#75)", "(#75,#15)"] {
+                builds.push((
+                    format!("#61 = ({x}, 0, 0), C {c}, split at X, Y, {order}"),
+                    split.replace(
+                        "#16=EDGE_LOOP('',(#15));",
+                        &format!("#16=EDGE_LOOP('',{order});"),
+                    ),
+                ));
+            }
+            for (what, file) in &builds {
+                let imp = import_with(file, &opts);
+                let b = the_solid(&imp, what);
+                assert!(
+                    !b.notes
+                        .iter()
+                        .any(|n| matches!(n, Note::TurnedShell { .. })),
+                    "{what}: {:?}",
+                    b.notes
+                );
+                let (v, _, m) = measure(&b.body);
+                assert!(rel(v, 50.0 * PI) < 1e-4, "{what}: volume {v}");
+                assert!((m[0] - c).abs() < 1e-3, "{what}: centroid x {}", m[0]);
+                assert!(m[2] > 0.0, "{what}: the lower half, centroid z {}", m[2]);
+                assert!((m[2] - 1.125).abs() < 1e-4, "{what}: centroid z {}", m[2]);
+            }
+        }
+    }
+}
+
+/// Row PF5745 r16 (t2 1220zzKZ, a tie at the allowance): [`upright_whole`] with `#11` of radius
+/// 5 at `x = C` (`#1`), written from `X = (C + 5, 0, 0)` or from `Y = (C, y, 0)`, `y` within
+/// three units in the last place of `4.99999`, the edge of the allowance `1e-5` of the circle and
+/// the conic. Its meridian `#61` is `+-x`, or turned about `z`: `#6 = (-12, 5, 0)` with `#61 =
+/// (-5, -12, 0)` or `(5, 12, 0)`. Closed from either, or split at both in either loop order,
+/// for `C` 0 and 50000, it is the upper half-ellipsoid: centroid `z = +1.125`, its shell not
+/// turned. r15 read `Y` at `4.99999` on the turned meridian as just past the allowance of both
+/// halves (its vectors round apart by `5e-15`), so the face was made on the half nearer by
+/// rounding, the lower one, without the disk's vote; one place on, `4.999990000000001`, both
+/// halves held it and the disk chose the upper.
+#[test]
+fn a_cut_ellipsoid_is_its_upper_half_wherever_at_the_allowance_its_vertex_lies() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let meridians = [
+        ("+x", "(0.,1.,0.)", "(1.,0.,0.)"),
+        ("-x", "(0.,1.,0.)", "(-1.,0.,0.)"),
+        ("turned", "(-12.,5.,0.)", "(-5.,-12.,0.)"),
+        ("turned back", "(-12.,5.,0.)", "(5.,12.,0.)"),
+    ];
+    let edge = 4.99999_f64;
+    for (name, six, sixty_one) in meridians {
+        let turned = upright_whole("1.")
+            .replace(
+                "#6=DIRECTION('',(0.,1.,0.));",
+                &format!("#6=DIRECTION('',{six});"),
+            )
+            .replace(
+                "#61=DIRECTION('',(1.,0.,0.))",
+                &format!("#61=DIRECTION('',{sixty_one})"),
+            );
+        assert!(
+            turned.contains(&format!("#6=DIRECTION('',{six});"))
+                && turned.contains(&format!("#61=DIRECTION('',{sixty_one})")),
+            "{name}: not turned"
+        );
+        for c in [0.0_f64, 50000.0] {
+            let base = turned.replace(
+                "#1=CARTESIAN_POINT('',(0.,0.,0.));",
+                &format!("#1=CARTESIAN_POINT('',({c:.1},0.,0.));"),
+            );
+            assert!(
+                base.contains(&format!("#1=CARTESIAN_POINT('',({c:.1},0.,0.))")),
+                "{name} {c}: not moved"
+            );
+            for k in -3_i64..=3 {
+                let y = f64::from_bits(edge.to_bits().wrapping_add_signed(k));
+                let on_x = format!("({:.1},0.,0.)", c + 5.0);
+                let on_y = format!("({c:.1},{y:?},0.)");
+                let from = |start: &str| {
+                    let text = base.replace(
+                        "#12=CARTESIAN_POINT('',(5.,0.,0.));",
+                        &format!("#12=CARTESIAN_POINT('',{start});"),
+                    );
+                    assert!(
+                        text.contains(&format!("#12=CARTESIAN_POINT('',{start})")),
+                        "{start}"
+                    );
+                    text
+                };
+                let split = from(&on_x)
+                    .replace(
+                        "#14=EDGE_CURVE('',#13,#13,#11,.T.);",
+                        &format!(
+                            "#14=EDGE_CURVE('',#13,#73,#11,.T.);\n\
+                             #72=CARTESIAN_POINT('',{on_y});\n#73=VERTEX_POINT('',#72);\n\
+                             #74=EDGE_CURVE('',#73,#13,#11,.T.);\n\
+                             #75=ORIENTED_EDGE('',*,*,#74,.T.);\n\
+                             #77=ORIENTED_EDGE('',*,*,#74,.F.);"
+                        ),
+                    )
+                    .replace("#18=EDGE_LOOP('',(#17));", "#18=EDGE_LOOP('',(#77,#17));");
+                assert!(split.contains("(#77,#17)"), "{name} {c}: not split");
+                let mut builds = vec![
+                    (
+                        format!("{name}, C {c}, y {y:?}, closed from X"),
+                        from(&on_x),
+                    ),
+                    (
+                        format!("{name}, C {c}, y {y:?}, closed from Y"),
+                        from(&on_y),
+                    ),
+                ];
+                for order in ["(#15,#75)", "(#75,#15)"] {
+                    builds.push((
+                        format!("{name}, C {c}, y {y:?}, split at X, Y, {order}"),
+                        split.replace(
+                            "#16=EDGE_LOOP('',(#15));",
+                            &format!("#16=EDGE_LOOP('',{order});"),
+                        ),
+                    ));
+                }
+                for (what, file) in &builds {
+                    let imp = import_with(file, &opts);
+                    let b = the_solid(&imp, what);
+                    assert!(
+                        !b.notes
+                            .iter()
+                            .any(|n| matches!(n, Note::TurnedShell { .. })),
+                        "{what}: {:?}",
+                        b.notes
+                    );
+                    let (v, _, m) = measure(&b.body);
+                    assert!(rel(v, 50.0 * PI) < 1e-4, "{what}: volume {v}");
+                    assert!((m[0] - c).abs() < 1e-3, "{what}: centroid x {}", m[0]);
+                    assert!(m[2] > 0.0, "{what}: the lower half, centroid z {}", m[2]);
+                    assert!((m[2] - 1.125).abs() < 1e-4, "{what}: centroid z {}", m[2]);
+                }
+            }
+        }
+    }
+}
+
+/// Row PF5745 r17 (t2 1220zzL1, the axis written far along itself): the axis `#60` placed at
+/// `#90 = (0, 0, C)` for `C` 0, 50000, 20000000 and 200000000, the conic, rim, cap and
+/// senses as written. On [`tilted_whole`] with its cap at `z = h` (`#4` at `#91`), the rim the
+/// circle of radius `R` there, written from `(R, 0, h)` or `1e-6` inside it, is on one half
+/// only (the other's radius there is `256 h / 365`, just past the allowance, away): each
+/// placement is the same clean upper solid, no shell turned, nothing fitted. On
+/// [`upright_whole`], the rim at the conic's equator (radius 5, and `4.9999900000001` from
+/// `4.999995`) is the same upper half-ellipsoid; a rim past the allowance of the conic,
+/// `5.0000100005` from `5.000005` and `5.000012` from `5.000006`, is refused (`EitherHalf`) at
+/// every placement. r16's slack grew with the axis point's distance from the conic.
+#[test]
+fn a_cut_ellipsoid_is_decided_alike_wherever_its_axis_is_written() {
+    use scx_step::{BuildError, build, read};
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let placed = |text: &str, c: &str| {
+        let t = text.replace(
+            "#60=AXIS1_PLACEMENT('',#1,#2);",
+            &format!("#60=AXIS1_PLACEMENT('',#90,#2);\n#90=CARTESIAN_POINT('',(0.,0.,{c}));"),
+        );
+        assert!(t.contains("('',#90,#2)"), "{c}: not placed");
+        t
+    };
+    let tilted = |h: &str, r: &str, at: &str| {
+        let t = tilted_whole(at)
+            .replace(
+                &format!("#12=CARTESIAN_POINT('',({at},0.,0.));"),
+                &format!("#12=CARTESIAN_POINT('',({at},0.,{h}));"),
+            )
+            .replace(
+                "#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);",
+                &format!(
+                    "#4=AXIS2_PLACEMENT_3D('',#91,#2,#3);\n#91=CARTESIAN_POINT('',(0.,0.,{h}));"
+                ),
+            )
+            .replace(
+                "#11=CIRCLE('',#4,4.79868703504135308)",
+                &format!("#11=CIRCLE('',#4,{r})"),
+            );
+        assert!(
+            t.contains(&format!("({at},0.,{h})"))
+                && t.contains("('',#91,#2,#3)")
+                && t.contains(&format!("#4,{r})")),
+            "{h} {r}: not tilted"
+        );
+        t
+    };
+    let upright = |r: &str, at: &str| {
+        let t = upright_whole("1.")
+            .replace("#11=CIRCLE('',#4,5.)", &format!("#11=CIRCLE('',#4,{r})"))
+            .replace(
+                "#12=CARTESIAN_POINT('',(5.,0.,0.));",
+                &format!("#12=CARTESIAN_POINT('',({at},0.,0.));"),
+            );
+        assert!(
+            t.contains(&format!("#4,{r})"))
+                && t.contains(&format!("#12=CARTESIAN_POINT('',({at},0.,0.))")),
+            "{r}: not set"
+        );
+        t
+    };
+    let valid = [
+        (
+            "tilted, rim from (R, 0, h)",
+            tilted(
+                "0.000014259238281250004",
+                "4.798692035491425",
+                "4.798692035491425",
+            ),
+        ),
+        (
+            "tilted, rim from 1e-6 inside",
+            tilted(
+                "0.000015683610189257817",
+                "4.798692534986717",
+                "4.798691534986717",
+            ),
+        ),
+        ("upright, rim 5", upright("5.", "5.")),
+        (
+            "upright, rim 4.9999900000001",
+            upright("4.9999900000001", "4.999995"),
+        ),
+    ];
+    let outside = [
+        (
+            "upright, rim 5.0000100005",
+            upright("5.0000100005", "5.000005"),
+        ),
+        ("upright, rim 5.000012", upright("5.000012", "5.000006")),
+    ];
+    let k = 1.0 / 41.0;
+    let (tv, tz) = upper_part([
+        5.0 * 40.0 * k,
+        5.0 * 9.0 * k,
+        3.0 * 9.0 * k,
+        -3.0 * 40.0 * k,
+    ]);
+    for (name, text) in &valid {
+        let mut first: Option<(f64, f64)> = None;
+        let mut notes0: Option<String> = None;
+        // Only the rim within the allowance of the conic, not on it, has its edge fitted to
+        // the face (as in r14's control).
+        let fitted = name.ends_with("4.9999900000001");
+        for c in ["0.", "50000.", "20000000.", "200000000."] {
+            let what = format!("{name}, axis at z = {c}");
+            let imp = import_with(&placed(text, c), &opts);
+            let b = the_solid(&imp, &what);
+            assert!(
+                !b.notes.iter().any(|n| matches!(n, Note::TurnedShell { .. })
+                    || (!fitted && matches!(n, Note::Fitted { .. }))),
+                "{what}: {:?}",
+                b.notes
+            );
+            let notes = format!(
+                "{:?}",
+                b.notes
+                    .iter()
+                    .map(core::mem::discriminant)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                notes0.get_or_insert_with(|| notes.clone()),
+                &notes,
+                "{what}: {:?}",
+                b.notes
+            );
+            let (v, _, m) = measure(&b.body);
+            let (want_v, want_z) = if name.starts_with("tilted") {
+                (tv, tz)
+            } else {
+                (50.0 * PI, 1.125)
+            };
+            assert!(rel(v, want_v) < 1e-4, "{what}: volume {v} vs {want_v}");
+            assert!(
+                (m[2] - want_z).abs() < 1e-3,
+                "{what}: centroid z {} vs {want_z}",
+                m[2]
+            );
+            let (v0, z0) = *first.get_or_insert((v, m[2]));
+            assert!(
+                rel(v, v0) < 1e-7 && (m[2] - z0).abs() < 1e-7,
+                "{what}: {v}, {} vs {v0}, {z0} at 0",
+                m[2]
+            );
+        }
+    }
+    for (name, text) in &outside {
+        for c in ["0.", "50000.", "20000000.", "200000000."] {
+            let what = format!("{name}, axis at z = {c}");
+            let ex = exchange(&placed(text, c));
+            let r = read(&ex, &opts).unwrap();
+            let doc = Document::default();
+            let settings = Settings::new();
+            let stop = Stop::new();
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            match build(&ex, &r.bodies[0], &mut cx) {
+                Err(BuildError::EitherHalf { face, .. }) => assert_eq!(face, 33, "{what}"),
+                Err(e) => panic!("{what}: {e}"),
+                Ok(b) => panic!("{what}: built, volume {}", measure(&b.body).0),
+            }
+        }
+    }
+}
+
+/// Row PF5745 r18 (t2 1220zzL3, heights and offsets read about the conic's centre): the
+/// axis's point `#90` written along the same axis ever farther, the conic, rim, cap and
+/// senses as written. On [`upright_whole`] with its cap at `z = h` (`#4` at `#91`) and its rim
+/// the circle of radius `R` there from `(X, 0, h)`: the flat `5 x 0.002` spheroid cut at
+/// `h = 0.001`, `R = X = 5 sqrt 3 / 2`, and the `5 x 3` one at `h = 1.500000012` with a rim
+/// `9.995e-6` inside the conic are the same upper solid at each placement; the rim `1.0005e-5`
+/// outside is refused at each. r17 formed the rim's height from the axis's point and took the
+/// conic's centre's height off it, so at `z = 2e8` the flat cut's height came back as
+/// `0.0009999871` (a `1.86e-5` miss) and the `5 x 3` rims swapped. On the same ellipsoid turned
+/// onto the axis `(1, 0, 3)` (`#2`, with `#3` and `#61` `(3, 0, -1)`), its point slid along it
+/// to `(1e7, 0, 3e7)` and beyond, the rim `4.9999900000001` from `(0, 4.999995, 0)` is the
+/// upper half-ellipsoid and the rim `5.0000100005` from `(0, 5.000005, 0)` is refused at each:
+/// r17 projected the conic's centre off the axis by the rounded unit axis, `3.7e-9` off where
+/// it is on it, and found one half off the rim and the other on it.
+#[test]
+fn a_cut_ellipsoid_is_decided_alike_however_far_along_its_axis_its_point_is_written() {
+    use scx_step::{BuildError, build, read};
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let placed = |text: &str, at: &str| {
+        let t = text.replace(
+            "#60=AXIS1_PLACEMENT('',#1,#2);",
+            &format!("#60=AXIS1_PLACEMENT('',#90,#2);\n#90=CARTESIAN_POINT('',{at});"),
+        );
+        assert!(t.contains("('',#90,#2)"), "{at}: not placed");
+        t
+    };
+    let level = |semi: &str, h: &str, r: &str, x: &str| {
+        let t = upright_whole("1.")
+            .replace(
+                "#8=ELLIPSE('',#7,5.,3.);",
+                &format!("#8=ELLIPSE('',#7,5.,{semi});"),
+            )
+            .replace(
+                "#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);",
+                &format!(
+                    "#4=AXIS2_PLACEMENT_3D('',#91,#2,#3);\n#91=CARTESIAN_POINT('',(0.,0.,{h}));"
+                ),
+            )
+            .replace("#11=CIRCLE('',#4,5.)", &format!("#11=CIRCLE('',#4,{r})"))
+            .replace(
+                "#12=CARTESIAN_POINT('',(5.,0.,0.));",
+                &format!("#12=CARTESIAN_POINT('',({x},0.,{h}));"),
+            );
+        assert!(
+            t.contains(&format!("#7,5.,{semi})"))
+                && t.contains("('',#91,#2,#3)")
+                && t.contains(&format!("#4,{r})"))
+                && t.contains(&format!("#12=CARTESIAN_POINT('',({x},0.,{h}))")),
+            "{semi} {h} {r} {x}: not set"
+        );
+        t
+    };
+    let turned = |r: &str, y: &str| {
+        let t = upright_whole("1.")
+            .replace(
+                "#2=DIRECTION('',(0.,0.,1.));",
+                "#2=DIRECTION('',(1.,0.,3.));",
+            )
+            .replace(
+                "#3=DIRECTION('',(1.,0.,0.));",
+                "#3=DIRECTION('',(3.,0.,-1.));",
+            )
+            .replace(
+                "#61=DIRECTION('',(1.,0.,0.))",
+                "#61=DIRECTION('',(3.,0.,-1.))",
+            )
+            .replace("#11=CIRCLE('',#4,5.)", &format!("#11=CIRCLE('',#4,{r})"))
+            .replace(
+                "#12=CARTESIAN_POINT('',(5.,0.,0.));",
+                &format!("#12=CARTESIAN_POINT('',(0.,{y},0.));"),
+            );
+        assert!(
+            t.contains("(1.,0.,3.)")
+                && t.contains("#3=DIRECTION('',(3.,0.,-1.))")
+                && t.contains("#61=DIRECTION('',(3.,0.,-1.))")
+                && t.contains(&format!("#4,{r})"))
+                && t.contains(&format!("(0.,{y},0.)")),
+            "{r} {y}: not turned"
+        );
+        t
+    };
+    let along_z = [
+        "(0.,0.,0.)",
+        "(0.,0.,50000.)",
+        "(0.,0.,20000000.)",
+        "(0.,0.,200000000.)",
+    ];
+    let along_u = [
+        "(0.,0.,0.)",
+        "(50000.,0.,150000.)",
+        "(10000000.,0.,30000000.)",
+        "(66000000.,0.,198000000.)",
+    ];
+    let unit = 1.0 / 10f64.sqrt();
+    // Each: its file, the axis's unit direction, the placements, and the volume and
+    // centroid height along the axis wanted (`None`: refused).
+    type Case<'a> = (
+        &'a str,
+        String,
+        [f64; 3],
+        &'a [&'a str; 4],
+        Option<(f64, f64, f64)>,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "5 x 0.002 cut at h = 0.001",
+            level("0.002", "0.001", "4.330127018922193", "4.330127018922193"),
+            [0.0, 0.0, 1.0],
+            &along_z,
+            // `25 pi ((c - h) - (c^3 - h^3) / 3 c^2)` with `c = 0.002`, and the cap's centroid
+            // `5.625e-7 / 4.1667e-4`.
+            Some((25.0 * PI * (0.001 - 7e-9 / 1.2e-5), 0.00135, 1e-5)),
+        ),
+        (
+            "5 x 3 cut at h = 1.500000012, rim 9.995e-6 inside",
+            level(
+                "3.",
+                "1.500000012",
+                "4.3301170123751875",
+                "4.330122009875188",
+            ),
+            [0.0, 0.0, 1.0],
+            &along_z,
+            // The same, `c = 3`, `h = 1.5`: the cap's centroid `1.265625 / 0.625`.
+            Some((25.0 * PI * (1.5 - (27.0 - 3.375) / 27.0), 2.025, 1e-3)),
+        ),
+        (
+            "5 x 3 cut at h = 1.500000012, rim 1.0005e-5 outside",
+            level(
+                "3.",
+                "1.500000012",
+                "4.330137012375188",
+                "4.330132009875188",
+            ),
+            [0.0, 0.0, 1.0],
+            &along_z,
+            None,
+        ),
+        (
+            "turned onto (1, 0, 3), rim 4.9999900000001",
+            turned("4.9999900000001", "4.999995"),
+            [unit, 0.0, 3.0 * unit],
+            &along_u,
+            Some((50.0 * PI, 1.125, 1e-3)),
+        ),
+        (
+            "turned onto (1, 0, 3), rim 4.99999000001",
+            turned("4.99999000001", "4.999995"),
+            [unit, 0.0, 3.0 * unit],
+            &along_u,
+            Some((50.0 * PI, 1.125, 1e-3)),
+        ),
+        (
+            "turned onto (1, 0, 3), rim 5.0000100005",
+            turned("5.0000100005", "5.000005"),
+            [unit, 0.0, 3.0 * unit],
+            &along_u,
+            None,
+        ),
+    ];
+    for (name, text, axis, placements, want) in &cases {
+        let mut first: Option<(f64, [f64; 3], String)> = None;
+        for at in placements.iter() {
+            let what = format!("{name}, axis's point {at}");
+            let file = placed(text, at);
+            let Some((want_v, want_rise, near)) = want else {
+                let ex = exchange(&file);
+                let r = read(&ex, &opts).unwrap();
+                let doc = Document::default();
+                let settings = Settings::new();
+                let stop = Stop::new();
+                let mut scratch = Scratch::default();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                match build(&ex, &r.bodies[0], &mut cx) {
+                    Err(BuildError::EitherHalf { face, .. }) => assert_eq!(face, 33, "{what}"),
+                    Err(e) => panic!("{what}: {e}"),
+                    Ok(b) => panic!("{what}: built, volume {}", measure(&b.body).0),
+                }
+                continue;
+            };
+            let imp = import_with(&file, &opts);
+            let b = the_solid(&imp, &what);
+            assert!(
+                !b.notes
+                    .iter()
+                    .any(|n| matches!(n, Note::TurnedShell { .. })),
+                "{what}: {:?}",
+                b.notes
+            );
+            let (v, _, m) = measure(&b.body);
+            let rise = m[0] * axis[0] + m[1] * axis[1] + m[2] * axis[2];
+            assert!(rel(v, *want_v) < 1e-4, "{what}: volume {v} vs {want_v}");
+            assert!(
+                (rise - want_rise).abs() < *near,
+                "{what}: centroid {m:?}, {rise} along the axis"
+            );
+            let notes = format!(
+                "{:?}",
+                b.notes
+                    .iter()
+                    .map(core::mem::discriminant)
+                    .collect::<Vec<_>>()
+            );
+            let (v0, m0, n0) = first.get_or_insert_with(|| (v, m, notes.clone()));
+            assert!(
+                rel(v, *v0) < 1e-7 && (0..3).all(|i| (m[i] - m0[i]).abs() < 1e-7),
+                "{what}: {v} {m:?} vs {v0} {m0:?} at the first placement"
+            );
+            assert_eq!(n0, &notes, "{what}: {:?}", b.notes);
+        }
+    }
+}
+
+/// t2 1220zzL4: [`upright_whole`] with the ellipse `500 x 0.002` (and `5 x 0.002`), its rim
+/// at the equator `1.2e-5` (`1.00002e-5`) wider than the whole surface, the rim's vertex
+/// within `6e-6` of each curve, is refused: r18 widened the allowance by its rounding over
+/// the rise and built it. And the ellipsoid turned onto `(1, 0, 3)` with its centre (`#7`) at
+/// `(C, 0, 0)` and the axis's and the rim's point (`#1`) at `(C - 2^-33, 0, 0)`, the rim
+/// `4.999990000111441` from `(C - 2^-33, 4.999995, 0)`, is the same upper half at `C = 0` and
+/// `C = 2^20`: r18 rebuilt the foot of the centre on the axis as a world point, which at
+/// `2^20` rounds `1.2e-11` off the axis, and found one half off the rim.
+#[test]
+fn a_cut_ellipsoid_is_decided_against_the_allowance_and_wherever_it_is_moved() {
+    use scx_step::{BuildError, build, read};
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let refused = |file: &str, what: &str| {
+        let ex = exchange(file);
+        let r = read(&ex, &opts).unwrap();
+        let doc = Document::default();
+        let settings = Settings::new();
+        let stop = Stop::new();
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match build(&ex, &r.bodies[0], &mut cx) {
+            Err(BuildError::EitherHalf { face, .. }) => assert_eq!(face, 33, "{what}"),
+            Err(e) => panic!("{what}: {e}"),
+            Ok(b) => panic!("{what}: built, volume {}", measure(&b.body).0),
+        }
+    };
+    for (semi, r, x) in [
+        ("500.,0.002", "500.000012", "500.000006"),
+        ("5.,0.002", "5.0000100002", "5.000005"),
+    ] {
+        let t = upright_whole("1.")
+            .replace(
+                "#8=ELLIPSE('',#7,5.,3.);",
+                &format!("#8=ELLIPSE('',#7,{semi});"),
+            )
+            .replace("#11=CIRCLE('',#4,5.)", &format!("#11=CIRCLE('',#4,{r})"))
+            .replace(
+                "#12=CARTESIAN_POINT('',(5.,0.,0.));",
+                &format!("#12=CARTESIAN_POINT('',({x},0.,0.));"),
+            );
+        assert!(
+            t.contains(&format!("#7,{semi})"))
+                && t.contains(&format!("#4,{r})"))
+                && t.contains(&format!("#12=CARTESIAN_POINT('',({x},0.,0.))")),
+            "{semi}: not set"
+        );
+        refused(&t, &format!("{semi}, rim {r}"));
+    }
+    let moved = |c: &str, foot: &str| {
+        let t = upright_whole("1.")
+            .replace(
+                "#2=DIRECTION('',(0.,0.,1.));",
+                "#2=DIRECTION('',(1.,0.,3.));",
+            )
+            .replace(
+                "#3=DIRECTION('',(1.,0.,0.));",
+                "#3=DIRECTION('',(3.,0.,-1.));",
+            )
+            .replace(
+                "#61=DIRECTION('',(1.,0.,0.))",
+                "#61=DIRECTION('',(3.,0.,-1.))",
+            )
+            .replace(
+                "#1=CARTESIAN_POINT('',(0.,0.,0.));",
+                &format!("#1=CARTESIAN_POINT('',({foot},0.,0.));"),
+            )
+            .replace(
+                "#7=AXIS2_PLACEMENT_3D('',#1,#6,#61);",
+                &format!(
+                    "#7=AXIS2_PLACEMENT_3D('',#92,#6,#61);\n#92=CARTESIAN_POINT('',({c},0.,0.));"
+                ),
+            )
+            .replace(
+                "#11=CIRCLE('',#4,5.)",
+                "#11=CIRCLE('',#4,4.999990000111441)",
+            )
+            .replace(
+                "#12=CARTESIAN_POINT('',(5.,0.,0.));",
+                &format!("#12=CARTESIAN_POINT('',({foot},4.999995,0.));"),
+            );
+        assert!(
+            t.contains("#2=DIRECTION('',(1.,0.,3.))")
+                && t.contains("#3=DIRECTION('',(3.,0.,-1.))")
+                && t.contains("#61=DIRECTION('',(3.,0.,-1.))")
+                && t.contains(&format!("#1=CARTESIAN_POINT('',({foot},0.,0.))"))
+                && t.contains("('',#92,#6,#61)")
+                && t.contains("#4,4.999990000111441)")
+                && t.contains(&format!("({foot},4.999995,0.)")),
+            "{c}: not moved"
+        );
+        t
+    };
+    let mut first: Option<(f64, f64)> = None;
+    for (c, foot) in [
+        ("0.", "-1.16415321826934814453125E-10"),
+        ("1048576.", "1048575.999999999883584678173065185546875"),
+    ] {
+        let what = format!("centre at x = {c}");
+        let imp = import_with(&moved(c, foot), &opts);
+        let b = the_solid(&imp, &what);
+        let (v, _, m) = measure(&b.body);
+        // The upper half-ellipsoid, `50 pi`, its centroid `9 / 8` along the axis.
+        let unit = 1.0 / 10f64.sqrt();
+        let x: f64 = c.parse().unwrap();
+        let rise = (m[0] - x) * unit + m[2] * 3.0 * unit;
+        assert!(rel(v, 50.0 * PI) < 1e-4, "{what}: volume {v}");
+        assert!(
+            (rise - 1.125).abs() < 1e-3,
+            "{what}: centroid {m:?}, {rise}"
+        );
+        let (v0, r0) = first.get_or_insert((v, rise));
+        assert!(
+            rel(v, *v0) < 1e-6 && (rise - *r0).abs() < 1e-5,
+            "{what}: {v} {rise}"
+        );
+    }
+}
+
+/// [`upright_whole`]'s rim made the hole of a plane: `#19` an inner bound of `#21`, now sense
+/// true (normal `+z`), whose outer bound is a circle of radius 8, closed below by a cylinder
+/// of radius 8 down to `z = -6` (normal outward) and a floor there (normal down), each edge
+/// used both ways by its two faces. The revolved face meets the plane's inner bound as
+/// written whichever half it is on: on one it is a dome over the hole, on the other a recess
+/// under it, and both are solids ([`an_annulus_on_a_whole_ellipse_is_refused`]).
+fn annulus(x: &str, generator: &str) -> String {
+    let text = upright_whole(x)
+        .replace(
+            "#19=FACE_OUTER_BOUND('',#18,.T.);",
+            "#19=FACE_BOUND('',#18,.T.);",
+        )
+        .replace(
+            "#21=ADVANCED_FACE('',(#19),#20,.F.);",
+            "#21=ADVANCED_FACE('',(#49,#19),#20,.T.);\n\
+             #41=CIRCLE('',#4,8.);\n#42=CARTESIAN_POINT('',(8.,0.,0.));\n\
+             #43=VERTEX_POINT('',#42);\n#44=EDGE_CURVE('',#43,#43,#41,.T.);\n\
+             #45=ORIENTED_EDGE('',*,*,#44,.T.);\n#46=ORIENTED_EDGE('',*,*,#44,.F.);\n\
+             #47=EDGE_LOOP('',(#45));\n#48=EDGE_LOOP('',(#46));\n\
+             #49=FACE_OUTER_BOUND('',#47,.T.);\n\
+             #50=CARTESIAN_POINT('',(0.,0.,-6.));\n#51=AXIS2_PLACEMENT_3D('',#50,#2,#3);\n\
+             #52=CIRCLE('',#51,8.);\n#53=CARTESIAN_POINT('',(8.,0.,-6.));\n\
+             #54=VERTEX_POINT('',#53);\n#55=EDGE_CURVE('',#54,#54,#52,.T.);\n\
+             #56=ORIENTED_EDGE('',*,*,#55,.T.);\n#57=ORIENTED_EDGE('',*,*,#55,.F.);\n\
+             #58=EDGE_LOOP('',(#56));\n#59=EDGE_LOOP('',(#57));\n\
+             #62=FACE_BOUND('',#48,.T.);\n#63=FACE_BOUND('',#58,.T.);\n\
+             #64=CYLINDRICAL_SURFACE('',#4,8.);\n\
+             #65=ADVANCED_FACE('',(#62,#63),#64,.T.);\n\
+             #66=FACE_OUTER_BOUND('',#59,.T.);\n#67=PLANE('',#51);\n\
+             #68=ADVANCED_FACE('',(#66),#67,.F.);",
+        )
+        .replace(
+            "#34=CLOSED_SHELL('',(#33,#21))",
+            "#34=CLOSED_SHELL('',(#33,#21,#65,#68))",
+        )
+        .replace(
+            "#100=CARTESIAN_POINT('',(0.,0.,-3.04735634797316157))",
+            "#100=CARTESIAN_POINT('',(0.,0.,-3.))",
+        )
+        .replace(
+            "#110=CARTESIAN_POINT('',(0.,0.,3.04735634797316157))",
+            "#110=CARTESIAN_POINT('',(0.,0.,3.))",
+        )
+        .replace(
+            "#5=SURFACE_OF_REVOLUTION('',#8,#60)",
+            &format!("#5=SURFACE_OF_REVOLUTION('',{generator},#60)"),
+        );
+    assert!(
+        text.contains("(#33,#21,#65,#68)")
+            && text.contains("FACE_BOUND('',#18,.T.)")
+            && text.contains(&format!("('',{generator},#60)")),
+        "annulus {x} on {generator}"
+    );
+    text
+}
+
+/// Row PF5745 r9 (t2 1218zzIA, the annulus): [`annulus`] on the whole ellipse `#8` has two
+/// solids, the cylinder's `384 pi` with the dome's `50 pi` (`434 pi`) or less the recess's
+/// (`334 pi`), and the plane's normal does not choose between them: it has material beyond
+/// the rim, so it is no disk. The whole input is refused (`EitherHalf`); r8 took the recess.
+/// So on both references, with the plane read first, and in every mode. The two written pieces (`#61 = +x`)
+/// are the controls: `#37` from `#110` (`z = 3`) to `#100` (`z = -3`)
+/// runs through `+x` and is the dome, `434 pi` with centroid `z = -2.524769585`; from `#100`
+/// to `#110` through `-x` it is the recess, `334 pi`, centroid `-3.280688623` (t2's).
+#[test]
+fn an_annulus_on_a_whole_ellipse_is_refused() {
+    use scx_step::{BuildError, build, read};
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    for x in ["1.", "-1."] {
+        let whole = annulus(x, "#8");
+        let plane_first = whole.replace("(#33,#21,#65,#68)", "(#21,#65,#68,#33)");
+        assert!(plane_first.contains("(#21,#65,#68,#33)"));
+        for ((which, text), proofs) in [("as written", &whole), ("plane first", &plane_first)]
+            .into_iter()
+            .flat_map(|t| [Proofs::Prove, Proofs::Defer, Proofs::Sample].map(|p| (t, p)))
+        {
+            let what = format!("annulus, #61 = ({x}, 0, 0), {which}, {proofs:?}");
+            let ex = exchange(text);
+            let r = read(&ex, &opts).unwrap();
+            let doc = Document::default();
+            let mut settings = Settings::new();
+            settings.proofs = proofs;
+            let stop = Stop::new();
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            match build(&ex, &r.bodies[0], &mut cx) {
+                Err(BuildError::EitherHalf { face, .. }) => assert_eq!(face, 33, "{what}"),
+                Err(e) => panic!("{what}: {e}"),
+                Ok(b) => panic!("{what}: built, volume {}", measure(&b.body).0),
+            }
+        }
+    }
+    let (cylinder, dome) = (384.0 * PI, 50.0 * PI);
+    for (piece, volume) in [
+        (
+            "TRIMMED_CURVE('',#8,(#110),(#100),.T.,.CARTESIAN.)",
+            cylinder + dome,
+        ),
+        (
+            "TRIMMED_CURVE('',#8,(#100),(#110),.T.,.CARTESIAN.)",
+            cylinder - dome,
+        ),
+    ] {
+        let text = annulus("1.", "#37").replace(
+            "#37=TRIMMED_CURVE('',#8,(#110),(#100),.T.,.CARTESIAN.)",
+            &format!("#37={piece}"),
+        );
+        assert!(text.contains(piece), "{piece}");
+        // The dome adds `50 pi` at `1.125`, the recess takes it away at `-1.125`.
+        let rise = (cylinder * -3.0 + dome * 1.125) / volume;
+        let (v, cz) = upright_solid(&text, piece);
+        assert!(rel(v, volume) < 1e-9, "{piece}: volume {v} vs {volume}");
+        assert!(
+            (cz - rise).abs() < 1e-9,
+            "{piece}: centroid z {cz} vs {rise}"
+        );
+    }
+}
+
+/// The inner shell of t2 1218zzHF's case 3: [`TILTED_CUT_ELLIPSOID`]'s whole-ellipse shell
+/// with ids `+200`, scaled by `1/4` about the origin and moved `+1` along `z`, its revolved
+/// face's sense true, wrapped in an `ORIENTED_CLOSED_SHELL` that reverses it (`#236`).
+const TILTED_CAVITY: &str = r"#201=CARTESIAN_POINT('',(0.,0.,1.));
+#202=DIRECTION('',(0.,0.,1.));
+#203=DIRECTION('',(1.,0.,0.));
+#204=AXIS2_PLACEMENT_3D('',#201,#202,#203);
+#206=DIRECTION('',(0.,1.,0.));
+#261=DIRECTION('',(0.97560975609756095,0.,0.21951219512195122));
+#207=AXIS2_PLACEMENT_3D('',#201,#206,#261);
+#208=ELLIPSE('',#207,1.25,0.75);
+#260=AXIS1_PLACEMENT('',#201,#202);
+#205=SURFACE_OF_REVOLUTION('',#208,#260);
+#211=CIRCLE('',#204,1.1996717587603383);
+#212=CARTESIAN_POINT('',(1.1996717587603383,0.,1.));
+#213=VERTEX_POINT('',#212);
+#214=EDGE_CURVE('',#213,#213,#211,.T.);
+#215=ORIENTED_EDGE('',*,*,#214,.T.);
+#216=EDGE_LOOP('',(#215));
+#217=ORIENTED_EDGE('',*,*,#214,.F.);
+#218=EDGE_LOOP('',(#217));
+#219=FACE_OUTER_BOUND('',#218,.T.);
+#220=PLANE('',#204);
+#221=ADVANCED_FACE('',(#219),#220,.F.);
+#231=FACE_OUTER_BOUND('',#216,.T.);
+#233=ADVANCED_FACE('',(#231),#205,.T.);
+#234=CLOSED_SHELL('',(#233,#221));
+#236=ORIENTED_CLOSED_SHELL('',*,#234,.F.);
+";
+
+/// Row PF5745 r8 (t2 1218zzHF, case 3): [`TILTED_CUT_ELLIPSOID`] on its whole ellipse (the
+/// upper solid, [`tilted_cut_truth`]) with a cavity: its shell scaled by `1/4`, moved up 1,
+/// its revolved face's sense turned and the shell reversed in a `BREP_WITH_VOIDS`
+/// ([`TILTED_CAVITY`]). The cavity is the region its shell bounds as written, before the
+/// reversal: the face's turned sense puts it on the `-x` half, its turn above the cap
+/// (`120.2007604332 / 64`, [`tilted_cut_part`]), while the outer shell keeps the `+x` half.
+/// Each shell is decided on its own; r7's two whole-body builds (every face on one half, or
+/// every face on the other) could not make this mixed choice and refused `EitherHalf`.
+/// Volume `189.0764255788 - 120.2007604332 / 64 = 187.1982886970` (t2's, also by negating
+/// the inner `#261`).
+#[test]
+fn a_cut_ellipsoid_with_a_cut_ellipsoid_cavity_on_the_other_half_imports() {
+    let (outer, _, _) = tilted_cut_truth();
+    let (other, _) = tilted_cut_part(fmath::atan2(-200.0, 27.0) + PI);
+    let volume = outer - other / 64.0;
+    assert!((volume - 187.198_288_697).abs() < 1e-9, "{volume}");
+    for rim in ["4.79868703504135308", "4.79868703504135219"] {
+        let what = format!("rim x {rim}, cavity");
+        let text = tilted_whole(rim).replace(
+            "#35=MANIFOLD_SOLID_BREP('Ball',#34);",
+            &format!("{TILTED_CAVITY}#35=BREP_WITH_VOIDS('Ball',#34,(#236));"),
+        );
+        assert!(text.contains("BREP_WITH_VOIDS"), "{what}");
+        let (v, _) = upright_solid(&text, &what);
+        assert!(rel(v, volume) < 1e-9, "{what}: volume {v} vs {volume}");
+    }
+}
+
+/// Row PF5745 r8 (t2 1218zzHF, case 1): the half of a face on either half is decided once,
+/// before any surface is made on it, so a build under a tight budget is the same whichever
+/// half the generator runs first. [`TILTED_CUT_ELLIPSOID`] on its whole ellipse with the
+/// face's sense true (the `-x` half's upper part), and the same with the ellipse's reference
+/// negated (the halves swapped), each built under Prove at budgets from 1000 doubling to
+/// one that builds: every build is the solid ([`tilted_cut_part`]), or a refusal of the
+/// budget's (never `EitherHalf`, never another solid), and both reach the solid.
+#[test]
+fn a_face_on_either_half_under_a_tight_budget_is_the_same_whichever_half_runs_first() {
+    use scx_num::cert::Proofs;
+    use scx_step::{BuildError, build, read};
+    let (other, below) = tilted_cut_part(fmath::atan2(-200.0, 27.0) + PI);
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let turned = tilted_whole("4.79868703504135308").replace(
+        "#33=ADVANCED_FACE('',(#31),#5,.F.)",
+        "#33=ADVANCED_FACE('',(#31),#5,.T.)",
+    );
+    let swapped = turned.replace(
+        "#61=DIRECTION('',(0.97560975609756095,0.,0.21951219512195122))",
+        "#61=DIRECTION('',(-0.97560975609756095,0.,-0.21951219512195122))",
+    );
+    assert!(turned.contains("#5,.T.)") && swapped.contains("(-0.975"));
+    for (which, text) in [("as written", &turned), ("reference negated", &swapped)] {
+        let ex = exchange(text);
+        let r = read(&ex, &opts).unwrap();
+        let mut budget = 1000_u64;
+        loop {
+            let what = format!("{which}, budget {budget}");
+            let doc = Document::default();
+            let mut settings = Settings::new();
+            settings.proofs = Proofs::Prove;
+            settings.budget = budget;
+            let stop = Stop::new();
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            match build(&ex, &r.bodies[0], &mut cx) {
+                Ok(b) => {
+                    assert!(budget > 1000, "{what}: built at the first budget");
+                    let (v, _, c) = measure(&b.body);
+                    assert!(rel(v, other) < 1e-9, "{what}: volume {v} vs {other}");
+                    assert!((c[2] + below).abs() < 1e-9, "{what}: centroid z {}", c[2]);
+                    break;
+                }
+                Err(e) => {
+                    assert!(!matches!(e, BuildError::EitherHalf { .. }), "{what}: {e}");
+                    assert!(budget < 1 << 40, "{what}: never built: {e}");
+                    budget *= 2;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cut_ellipsoid_whose_rim_crosses_the_turns_start_imports_whole() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let area = cut_spheroid_side_area() + PI * 4.0 * 2.4;
+    for (what, bounds) in [("seam on +y", "sc"), ("seam on +y, the rim first", "cs")] {
+        let text = cut_ellipsoid_seam_on_y(bounds);
+        assert!(text.contains("#70,.T.)"), "{what}: the seam moved");
+        let imp = import_with(&text, &opts);
+        let b = the_solid(&imp, what);
+        sound(what, &b.body);
+        let (v, a, _) = measure(&b.body);
+        let volume = 0.6 * 448.0 * PI / 3.0;
+        assert!(rel(v, volume) < 1e-9, "{what}: volume {v} vs {volume}");
+        assert!(rel(a, area) < 1e-8, "{what}: area {a} vs {area}");
+        assert_eq!(topology(what, &b.body), [2, 4, 3, 1, 1, 2], "{what}");
+    }
+}
+
+/// [`a_cut_ellipsoid_whose_rim_crosses_the_turns_start_imports_whole`]'s part: the cut ellipsoid
+/// with its seam drawn on the generator turned to +y, so the rim crosses the turn's start.
+fn cut_ellipsoid_seam_on_y(bounds: &str) -> String {
+    cut_ball_with_slit(&[FRAC_PI_2, 3.0 * FRAC_PI_2], bounds, false)
+        .replace(
+            "#5=SPHERICAL_SURFACE('',#4,5.)",
+            "#60=AXIS1_PLACEMENT('',#1,#2);\n#5=SURFACE_OF_REVOLUTION('',#8,#60)",
+        )
+        .replace("#8=CIRCLE('',#7,5.)", "#8=ELLIPSE('',#7,5.,3.)")
+        .replace("#11=CIRCLE('',#10,4.)", "#11=ELLIPSE('',#10,4.,2.4)")
+        .replace("5.000000000000000));", "3.));")
+        .replace(
+            "#112=EDGE_CURVE('',#101,#111,#8,.T.)",
+            "#112=EDGE_CURVE('',#101,#111,#70,.T.)",
+        )
+        .replace(
+            "#30=EDGE_LOOP",
+            "#68=DIRECTION('',(1.,0.,0.));\n#69=AXIS2_PLACEMENT_3D('',#1,#68,#6);\n\
+             #70=ELLIPSE('',#69,5.,3.);\n#30=EDGE_LOOP",
+        )
+}
+
+/// The edges of `b` whose gap from a face was left to its fitted pcurve.
+fn left_to_fit(b: &Brep) -> usize {
+    b.edges()
+        .filter(|e| {
+            e.accuracy()
+                .is_some_and(|r| r.basis.deferred() == Some(Owed::StepEdgeGap))
+        })
+        .count()
+}
+
+/// Row PF5824 (`Owed::StepEdgeGap`): under Sample an edge's gap from a procedural face (a
+/// surface of revolution) is left to its fitted pcurve, as the pin takes the trim fit's distance
+/// on import for every face it reads, a revolution on its spline form. The proved search of the
+/// rim across the revolution's turn start was 1.1G instructions of a 1.89G import (pin 0.72G).
+/// The cut ellipsoid, whole and with its seam on +y: the sampled solid is Prove's (volume
+/// `0.6 448 pi / 3`, area, topology, sound), the seam and the rim on the revolution record the
+/// deferral, and none does under Prove.
+#[test]
+fn a_sampled_cut_ellipsoid_leaves_its_revolutions_edge_gaps_to_the_fit() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let area = cut_spheroid_side_area() + PI * 4.0 * 2.4;
+    let volume = 0.6 * 448.0 * PI / 3.0;
+    for (what, text) in [
+        ("whole", cut_ellipsoid("sc", [3.0, 4.0, 0.0], (1.0, 0.0))),
+        ("seam on +y", cut_ellipsoid_seam_on_y("sc")),
+    ] {
+        let [prove, sample] =
+            [Proofs::Prove, Proofs::Sample].map(|p| import_under(&text, &opts, p));
+        let (p, s) = (the_solid(&prove, what), the_solid(&sample, what));
+        for (mode, b) in [("prove", p), ("sample", s)] {
+            sound(what, &b.body);
+            let (v, a, _) = measure(&b.body);
+            assert!(
+                rel(v, volume) < 1e-9,
+                "{what} {mode}: volume {v} vs {volume}"
+            );
+            assert!(rel(a, area) < 1e-8, "{what} {mode}: area {a} vs {area}");
+            assert_eq!(topology(what, &b.body), [2, 4, 3, 1, 1, 2], "{what} {mode}");
+        }
+        assert_eq!(left_to_fit(&p.body), 0, "{what}");
+        assert_eq!(left_to_fit(&s.body), 2, "{what}: the seam and the rim");
+    }
+}
+
+/// Row PF5824's twin: the cut ellipsoid's rim drawn `4e-4` wide of the revolution (its axes
+/// `1e-4` of themselves long). The fit cannot place it within the zone, so the sampled body is
+/// built again with its gaps proved: the rim records the gap Prove gives it, with Prove's raise,
+/// and owes no deferral. A sampled build never keeps an edge off its procedural face.
+#[test]
+fn a_sampled_cut_ellipsoid_proves_a_rim_standing_off_its_revolution() {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let wide = 1.0 + 1e-4;
+    let text = cut_ellipsoid("sc", [3.0, 4.0 * wide, 0.0], (1.0, 0.0)).replace(
+        "#11=ELLIPSE('',#10,4.,2.4)",
+        &format!("#11=ELLIPSE('',#10,{:.17},{:.17})", 4.0 * wide, 2.4 * wide),
+    );
+    assert!(
+        text.contains("#11=ELLIPSE('',#10,4.000"),
+        "the rim was not widened"
+    );
+    let [prove, sample] = [Proofs::Prove, Proofs::Sample].map(|p| import_under(&text, &opts, p));
+    let accuracies = |b: &Built| {
+        let mut a: Vec<f64> = b
+            .body
+            .edges()
+            .filter_map(|e| e.accuracy().map(|r| r.acc.length().mm()))
+            .filter(|&a| a > 0.0)
+            .collect();
+        a.sort_by(f64::total_cmp);
+        a
+    };
+    let raised = |b: &Built| b.raised.iter().map(|r| r.after).collect::<Vec<_>>();
+    let (p, s) = (the_solid(&prove, "prove"), the_solid(&sample, "sample"));
+    assert_eq!(left_to_fit(&s.body), 0);
+    assert_eq!(accuracies(s), accuracies(p));
+    assert_eq!(raised(s), raised(p));
+    let rim = accuracies(p);
+    assert!(
+        rim.iter().any(|&g| (1e-4..=4.1e-4).contains(&g)),
+        "the rim's gap: {rim:?}"
+    );
 }

@@ -549,7 +549,9 @@ fn a_nurbs_support_takes_the_traced_rail() {
     assert_eq!(got.len(), 1);
     let rails = got[0].rails();
     let on_top = rails.iter().find(|r| r.face() == top).unwrap();
-    assert!(!on_top.closed_form());
+    // the top's net is a plane's own, an affine map: the traced rail's pcurve there is exact
+    // (row PF6562)
+    assert!(on_top.closed_form());
     let bound = on_top.bound().unwrap();
     assert!(bound <= TOL, "{bound}");
     // the rail lies on the plane z = 10, a radius in from the front edge, within its bound

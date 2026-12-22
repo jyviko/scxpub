@@ -164,7 +164,7 @@ fn turned_plate() -> Brep {
     run(&solid, &tool, BooleanOp::Subtract).unwrap()
 }
 
-/// Touch below the zone, overlap from it, for `plate` and each offset's `pin`.
+/// Touch below the zone, overlap past it, never a touch at it, for `plate` and each offset's `pin`.
 fn touches_below_the_zone(plate: &Brep, pin: impl Fn(f64) -> Brep) {
     let doc = Document::default();
     for e in OFFSETS {
@@ -178,12 +178,17 @@ fn touches_below_the_zone(plate: &Brep, pin: impl Fn(f64) -> Brep) {
                 "{e}: {got:?}"
             );
         } else if e == ZONE {
-            // One zone wide to the float: the contact search calls it an overlap, the
-            // intersection (where the search cannot decide) a crescent within the zone.
+            // One zone wide to the float: the contact search calls it an overlap. Where the
+            // search cannot decide, the intersection's build proves the crescent neither under
+            // the zone, so gone, nor a solid it can hold, and refuses it; that refusal is no proof
+            // that nothing is shared, so it is not read as a touch (PF6864).
             assert!(
                 matches!(
                     got,
-                    Ok(Interference::Touch { .. } | Interference::Overlap { .. })
+                    Ok(Interference::Overlap { .. })
+                        | Err(BooleanError::Refused(
+                            BooleanRefusal::ThinnerThanResolution { .. }
+                        ))
                 ),
                 "{e}: {got:?}"
             );

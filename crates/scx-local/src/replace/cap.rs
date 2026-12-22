@@ -37,7 +37,8 @@
 //!    largest of those proved gaps: a corner is a side's end, so it is on the plane within
 //!    that bound too.
 //!
-//! Anything else leaves the gap refused as before.
+//! Anything else leaves the gap refused as before, and so does a vertex of three edges whose
+//! faces all cross: pairwise crossings give no reason for a bevel there.
 
 use std::collections::BTreeMap;
 
@@ -186,6 +187,13 @@ impl Work<'_, '_> {
                 _ => return Ok(None),
             };
             runs.insert(id, (curve, running, far));
+        }
+        // Three faces that cross pairwise along their edges need not share a point (the walls of
+        // a three-sided prism do not), but nothing here says the gap is a corner to bevel either:
+        // a surface may just end short of the others (row `PF6187`: a drafted lens's two walls,
+        // cut off flat below their crossing). No cap; with no other junction the gap is refused.
+        if runs.len() == 3 && runs.values().all(|(_, running, _)| !running) {
+            return Ok(None);
         }
         // The passages of the faces' loops through the vertex.
         let mut passages: Vec<Passage> = Vec::new();

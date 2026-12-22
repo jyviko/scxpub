@@ -80,11 +80,14 @@
 //!
 //! Arcs leave each node along the four null directions of the relative form (the difference
 //! of the two second fundamental forms in the common tangent plane: two crossing branches),
-//! node by node; then each unused rim seed, inward (a seed whose curve only grazes a corner,
+//! node by node; then each unused rim seed at an end of its curve, inward, those on the very edge
+//! the curve crosses first (a seed whose curve only grazes a corner,
 //! entering one extent and leaving another within the coincidence, is no arc: it is the
 //! answer's touch there, row PF1073); then each unused seed left, which is on a
 //! closed loop (or, if the march from it reaches an end, on an arc marched both ways and
-//! joined). Each branch is oriented along `n_A x n_B` at its middle chord.
+//! joined). A rim seed more than the coincidence short of the edge its curve leaves by is one of
+//! those left, and so is one not proved within it: an arc started from it inward would lose the
+//! piece behind it (row PF6573). Each branch is oriented along `n_A x n_B` at its middle chord.
 //!
 //! # The answer
 //!
@@ -390,11 +393,19 @@ impl Marched {
 enum Way {
     /// Along this sign of `n_A x n_B`.
     In(f64),
-    /// Neither: the curve enters one extent and leaves another within the coincidence, so
-    /// the seed is its one point within both (a grazed corner).
+    /// Neither: the curve enters one extent and leaves another within the coincidence, the
+    /// whole way from edge to edge, so the seed is its one point within both (a grazed corner).
     Corner,
-    /// No edge the seed is on decides it.
-    Undecided,
+    /// Both: the curve runs on past the coincidence either way before any edge it leaves by, or
+    /// is longer than that between two edges it is nearer to, so the seed is inside an arc, not at
+    /// its end.
+    Inside,
+    /// Neither can be told: the seed is on an edge the curve runs along there.
+    Along,
+}
+
+fn iv(x: f64) -> Ivl {
+    Ivl::from(x)
 }
 
 /// One surface as the march reads it.
@@ -890,6 +901,8 @@ struct SeedRec {
     point: Point3,
     uv: [Point2; 2],
     rim: Option<Rim>,
+    /// On the very edge the curve leaves by there ([`March::at_edge`]).
+    end: bool,
     used: bool,
 }
 
@@ -952,6 +965,9 @@ struct March<'a, 'b> {
     sampled_owed: Vec<Owed>,
     budget: &'b mut Budget,
     stop: &'b Stop,
+    /// The rim seeds the chords of the arc being walked met inside the extents (row PF2811), and
+    /// the seed it is walked both ways from, if it is.
+    met: Vec<usize>,
     /// The steps tried so far, against [`march_tries_bound`].
     tries: u64,
     /// The certificate's vertex terms (`certify::March::ends`), by the vertex's bits: a vertex
@@ -1009,6 +1025,7 @@ impl<'a, 'b> March<'a, 'b> {
             rule: Rule::CERTIFIED,
             budget,
             stop,
+            met: Vec::new(),
             tries: 0,
             ends: BTreeMap::new(),
             strips: BTreeMap::new(),
@@ -1109,8 +1126,9 @@ fn on_share<T>(
     let cap = share.min(budget.remaining());
     let mut own = Budget::new(cap);
     let got = work(&mut own);
-    let spent = own.used().min(cap);
-    budget.charge(spent)?;
+    // A charge that failed on what the caller had left has failed on the caller's budget too.
+    let spent = own.used().min(share);
+    budget.record(spent);
     match got {
         Err(SsiError::Budget(_)) if cap == share => Ok((None, spent)),
         other => other.map(|g| (g, spent)),
@@ -1300,10 +1318,12 @@ pub(crate) fn march(
         let uv = m.clamp(s.uv);
         let st = m.state(uv).ok_or_else(|| stalled(s.point, 0.0))?;
         let rim = m.seed_rim(&st);
+        let end = rim.is_some() && m.at_edge(&st);
         m.seeds.push(SeedRec {
             point: s.point,
             uv,
             rim,
+            end,
             used: at_touch,
         });
     }
@@ -1365,32 +1385,43 @@ pub(crate) fn march(
         }
     }
     // Arcs from the rim, inward; a seed at a grazed corner is a point of the intersection.
+    // The seeds on the edge the curve crosses go first, as the pin starts from its boundary
+    // points before its interior ones. A seed up to `NEAR` coincidences inside that edge (on a
+    // piece's knot line, or where the curve touches another edge) reads as on the rim too, but
+    // an arc started from it would end there, short of the edge: it is left to the walks that
+    // pass it, or to the last loop, which walks it both ways to the edges (row PF6573).
     let mut grazed = Vec::new();
-    for i in 0..m.seeds.len() {
+    let (ends, inside): (Vec<usize>, Vec<usize>) =
+        (0..m.seeds.len()).partition(|&i| m.seeds.get(i).is_some_and(|s| s.end));
+    for i in ends.into_iter().chain(inside) {
         let Some(s) = m.seeds.get(i) else { continue };
         let (Some(rim), false) = (s.rim, s.used) else {
             continue;
         };
         let (point, uv) = (s.point, s.uv);
-        m.use_seed(i);
         let st = m.state(uv).ok_or_else(|| stalled(point, 0.0))?;
         // A start point on a curve already found is not traced (`Owed::TraceOnFoundCurve`'s
         // Sample arm, taken under every rule while its Prove arm is pending; the pin's
         // `is_point_on_curve` test of each start point).
         if m.on_found(&st, &runs)? {
+            m.use_seed(i);
             m.sampled_owed.push(Owed::TraceOnFoundCurve);
             continue;
         }
         match m.inward(&st, point)? {
             Way::In(sign) => {
+                m.use_seed(i);
                 let arcs = m.walk(st, sign, Cut::Rim(rim), Some(i), None, &runs)?;
                 runs.extend(arcs);
             }
-            Way::Corner => grazed.push(Touch {
-                point,
-                uv: if swap { [uv[1], uv[0]] } else { uv },
-            }),
-            Way::Undecided => {}
+            Way::Corner => {
+                m.use_seed(i);
+                grazed.push(Touch {
+                    point,
+                    uv: if swap { [uv[1], uv[0]] } else { uv },
+                });
+            }
+            Way::Inside | Way::Along => {}
         }
     }
     // The seeds left: closed loops (or arcs between nodes, marched both ways).
@@ -1399,7 +1430,7 @@ pub(crate) fn march(
         if s.used {
             continue;
         }
-        let (point, uv) = (s.point, s.uv);
+        let (point, uv, s_rim) = (s.point, s.uv, s.rim.is_some());
         m.use_seed(i);
         let st = m.state(uv).ok_or_else(|| stalled(point, 0.0))?;
         if m.on_found(&st, &runs)? {
@@ -1418,6 +1449,12 @@ pub(crate) fn march(
             m.found_curve_end = true;
             continue;
         }
+        if s_rim && matches!(m.inward(&st, point)?, Way::Along) {
+            return Err(stalled(point, 0.0));
+        }
+        // Both walks are one arc's: the seed itself, and a rim seed the first one met, may be
+        // where the second one ends.
+        m.met = vec![i];
         let fwd = m.walk(st, 1.0, Cut::Start, Some(i), None, &runs)?;
         if fwd.is_empty() {
             // Dropped at its first step, on a curve already found
@@ -1906,6 +1943,22 @@ impl March<'_, '_> {
         }
     }
 
+    /// Whether `st` is on an extent's edge the curve crosses there ([`Self::crossed_edge`]) to
+    /// the edge's rounding, where the survey's seeds on a patch's side are solved
+    /// ([`Self::on_edge`] reads one within [`NEAR`] coincidences). An edge the curve only
+    /// touches there is no end of it.
+    fn at_edge(&self, st: &State) -> bool {
+        (0..2)
+            .flat_map(|k| (0..2).map(move |axis| (k, axis)))
+            .any(|(k, axis)| {
+                let (sd, x) = (self.side(k), coord(&st.uv, k, axis));
+                let round = gamma(4) * sd.lo(axis).abs().max(sd.hi(axis).abs());
+                self.crossed_edge(st, k, axis).is_some_and(|low| {
+                    (x - if low { sd.lo(axis) } else { sd.hi(axis) }).abs() <= round
+                })
+            })
+    }
+
     /// Which rims `st` is on.
     fn rim_of(&self, st: &State) -> Option<Rim> {
         let on = |k| (0..2).any(|axis| self.on_edge(st, k, axis).is_some());
@@ -1997,11 +2050,22 @@ impl March<'_, '_> {
     /// An edge within the seeds' reach may lie ahead of the seed rather than at it: where a
     /// branch crosses from one rim to another in less than that reach, the way in is the one
     /// that runs on for more than the coincidence before any edge. A shorter run is the
-    /// grazed corner: its two ends are one seed (`Seed::same_as`).
+    /// grazed corner: its two ends are one seed (`Seed::same_as`). Where the curve runs on that
+    /// far both ways the seed is no end ([`Way::Inside`], row PF6573).
+    ///
+    /// That the seed is within the coincidence of each end does not put the ends within it of each
+    /// other: a corner is grazed only where the ways to both together are no longer. Else the
+    /// seed is between two ends that are two points, and the walks go to both.
+    ///
+    /// The depth over the speed at the seed only proposes which edges are that near: a patch may
+    /// run faster in its parameter toward the edge than at the seed. An edge ends a side only
+    /// where the way to it is proved within the coincidence ([`Self::leaves_within`]). Where it
+    /// is not, the side counts as running on, and the seed is walked that way as well.
     fn inward(&self, st: &State, at: Point3) -> Result<Way, SsiError> {
         let fr = frame(st).ok_or_else(|| stalled(at, 0.0))?;
-        // How far the curve runs along each sign to an edge it leaves by.
-        let (mut plus, mut minus) = (f64::INFINITY, f64::INFINITY);
+        // How far at most the curve goes along each sign before it leaves the extents, where that
+        // is proved within the coincidence.
+        let (mut plus, mut minus): (Option<f64>, Option<f64>) = (None, None);
         let [va, vb] = fr.vel;
         for (k, v) in [(0, va), (1, vb)] {
             let sd = self.side(k);
@@ -2028,27 +2092,121 @@ impl March<'_, '_> {
                     if depth > 0.0 {
                         continue;
                     }
-                    return Err(stalled(at, 0.0));
+                    return Ok(Way::Along);
                 }
-                let run = depth.max(0.0) / c.abs();
-                if c > 0.0 {
-                    minus = minus.min(run);
+                let least = if c > 0.0 { &mut minus } else { &mut plus };
+                let way = self.leaves_within(st, &fr, (k, axis), low, depth / c.abs());
+                *least = match (*least, way) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+        }
+        Ok(match (plus, minus) {
+            (None, Some(_)) => Way::In(1.0),
+            (Some(_), None) => Way::In(-1.0),
+            (Some(a), Some(b)) if up(a + b) <= self.tol => Way::Corner,
+            (Some(_), Some(_)) | (None, None) => Way::Inside,
+        })
+    }
+
+    /// The most the curve through `st` goes before it leaves the extents, on its way to surface
+    /// `k`'s edge across `axis` (low or high), which the speed at `st` puts `run` along it: `None`
+    /// where it is not proved to within the coincidence. On the edge, or past it, there is no way
+    /// left to go.
+    ///
+    /// The proof takes a length `l` of twice `run`, at most the coincidence, and the uv box of
+    /// what the curve may pass in it, cut at the extents. Along the curve the parameters go as
+    /// `S_v (S_u . N_B) - S_u (S_v . N_B) = N_A x N_B` says (and the like on `B`), for the
+    /// normals `N = S_u x S_v` not normalized: their first partials enclosed over the box, with
+    /// every knot span it meets, bound each parameter's rate per length. Where no parameter can
+    /// get out of the box's other sides in `l`, and the one across the edge falls at least as
+    /// fast as takes it there in `l`, the curve is past the edge, or out by another, by then.
+    /// The curve is the nets' own through the seed's two parameters.
+    ///
+    /// perf: one enclosure of each surface's first partials per seed off its edge that reads
+    /// within the coincidence of it; none for the survey's seeds on the edge itself.
+    fn leaves_within(
+        &self,
+        st: &State,
+        fr: &Frame,
+        (k, axis): (usize, usize),
+        low: bool,
+        run: f64,
+    ) -> Option<f64> {
+        if run <= 0.0 {
+            return Some(0.0);
+        }
+        if run.partial_cmp(&self.tol) != Some(core::cmp::Ordering::Less) {
+            return None;
+        }
+        let l = (2.0 * run).min(self.tol);
+        // The box, each side cut at the extent and the one across the edge from it to `st`.
+        let mut bx = [[Ivl::whole(); 2]; 2];
+        for (j, (b, (e, v))) in bx.iter_mut().zip(st.j.iter().zip(fr.vel)).enumerate() {
+            let sd = self.side(j);
+            for (ax, (i, (s, v))) in b.iter_mut().zip([(e.su, v.x), (e.sv, v.y)]).enumerate() {
+                let x = coord(&st.uv, j, ax);
+                let (lo, hi) = (sd.lo(ax), sd.hi(ax));
+                let r = 2.0 * l * (v.abs() + 1.0 / s.length());
+                *i = if (j, ax) == (k, axis) {
+                    if low {
+                        Ivl::new(lo, x)
+                    } else {
+                        Ivl::new(x, hi)
+                    }
+                } else if sd.seam.get(ax).copied().unwrap_or(false) && (x - r < lo || x + r > hi) {
+                    // The curve goes on across a seam: no side to cut at.
+                    return None;
                 } else {
-                    plus = plus.min(run);
+                    Ivl::new((x - r).max(lo).min(x), (x + r).min(hi).max(x))
+                };
+            }
+        }
+        let (rates, speed) = self.rates_over(bx)?;
+        // No parameter leaves the box in `l` but across the edge or out of the extents.
+        let speed_least = speed.lo;
+        if speed_least.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+            return None;
+        }
+        for (j, (b, w)) in bx.iter().zip(&rates).enumerate() {
+            let sd = self.side(j);
+            for (ax, (i, w)) in b.iter().zip(w).enumerate() {
+                if (j, ax) == (k, axis) {
+                    continue;
+                }
+                let x = iv(coord(&st.uv, j, ax));
+                let far = up(up(w.mag() / speed_least) * l);
+                let holds = |room: Ivl, cut: bool| cut || far <= room.lo;
+                if !holds(x - iv(i.lo), i.lo <= sd.lo(ax))
+                    || !holds(iv(i.hi) - x, i.hi >= sd.hi(ax))
+                {
+                    return None;
                 }
             }
         }
-        Ok(match (plus.is_finite(), minus.is_finite()) {
-            (false, true) => Way::In(1.0),
-            (true, false) => Way::In(-1.0),
-            (false, false) => Way::Undecided,
-            (true, true) => match (plus > self.tol, minus > self.tol) {
-                (true, false) => Way::In(1.0),
-                (false, true) => Way::In(-1.0),
-                (false, false) => Way::Corner,
-                (true, true) => Way::Undecided,
-            },
-        })
+        let w = rates.get(k)?.get(axis)?;
+        let depth = bx
+            .get(k)
+            .and_then(|b| b.get(axis))
+            .map_or(f64::INFINITY, |i| (iv(i.hi) - iv(i.lo)).hi);
+        // The rates' common sign is the walk's, which the seed's own velocity gave.
+        let way = up(up(depth * speed.hi) / w.mig());
+        (way <= l).then_some(way)
+    }
+
+    /// The uv rates of the curve on each surface over the box `bx`, `(S_u, S_v)` parts of
+    /// `N_A x N_B` ([`Self::leaves_within`]), and the length of that vector.
+    fn rates_over(&self, bx: [[Ivl; 2]; 2]) -> Option<([[Ivl; 2]; 2], Ivl)> {
+        let first = |k: usize| certify::firsts(self.side(k).n.as_deref()?, *bx.get(k)?);
+        let ([au, av], [bu, bv]) = (first(0)?, first(1)?);
+        let (na, nb) = (au.cross(av), bu.cross(bv));
+        let neg = |x: Ivl| Ivl::new(-x.hi, -x.lo);
+        let rates = [[neg(av.dot(nb)), au.dot(nb)], [na.dot(bv), neg(na.dot(bu))]];
+        let t = na.cross(nb);
+        let speed = (t.x.square() + t.y.square() + t.z.square()).sqrt();
+        let finite = speed.is_finite() && rates.iter().flatten().all(|r| r.is_finite());
+        finite.then_some((rates, speed))
     }
 
     /// The step bound at a point (module docs).
@@ -3184,8 +3342,9 @@ impl March<'_, '_> {
         let mut steps = 0_usize;
         // The seam the walk was last moved across, until it takes a step inside.
         let mut crossed: Option<(usize, usize)> = None;
-        // The rim seeds this walk's chords met inside the extents (row PF2811).
-        let mut met: Vec<usize> = Vec::new();
+        if start != Cut::Start {
+            self.met.clear();
+        }
         loop {
             if steps >= MAX_WALK_STEPS {
                 return Err(stalled(st.p, last_h.unwrap_or(0.0)));
@@ -3408,7 +3567,7 @@ impl March<'_, '_> {
                     continue;
                 }
                 if s.rim.is_some() {
-                    met.push(i);
+                    self.met.push(i);
                 }
                 self.use_seed(i);
             }
@@ -3536,7 +3695,7 @@ impl March<'_, '_> {
                     // (the seed within `NEAR` coincidences of the chord, the step's end short
                     // of the rim) is this walk's own: the exit at it ends the arc there
                     // (row PF2811: a ridge mitre's ask stalled 3e-5 short of its corner seed).
-                    if s.used && !met.contains(&i) {
+                    if s.used && !self.met.contains(&i) {
                         return Err(stalled(s.point, h));
                     }
                     self.use_seed(i);
@@ -4186,14 +4345,19 @@ impl March<'_, '_> {
         let _ = crossing;
         let closed = run.start == Cut::Start && run.end == Cut::Start;
         let mut vs: Vec<Vert> = Vec::with_capacity(run.verts.len());
-        for v in run.verts {
-            // Points within the resolution are one point.
-            if vs
+        let end = run.verts.len().saturating_sub(1);
+        for (i, v) in run.verts.into_iter().enumerate() {
+            // Points within the resolution are one point: an open run's end where it is one of
+            // them, which an inner vertex beside it does not stand for (row PF6573).
+            let near = vs
                 .last()
-                .is_none_or(|l: &Vert| (v.p - l.p).length() > self.res)
-            {
-                vs.push(v);
+                .is_some_and(|l: &Vert| (v.p - l.p).length() <= self.res);
+            if near && i == end && !closed && vs.len() > 1 {
+                vs.pop();
+            } else if near {
+                continue;
             }
+            vs.push(v);
         }
         if closed && let (Some(&f), true) = (vs.first(), vs.len() > 2) {
             if vs.last().is_some_and(|l| (l.p - f.p).length() > self.res) {
@@ -4561,6 +4725,358 @@ mod seam_close_tests {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod rim_end_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::super::loops::Site;
+    use super::*;
+    use scx_num::fmath;
+    use scx_num::units::Resolution;
+    use scx_nurbs_surface::Net;
+
+    const TOL: f64 = 1e-5;
+
+    /// The bilinear net on `[0, 1] x v` through `at`.
+    fn quad(v: [f64; 2], at: impl Fn(f64, f64) -> [f64; 3]) -> Surface {
+        let kv = |a: f64, b: f64| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let points = vec![at(0.0, v[0]), at(0.0, v[1]), at(1.0, v[0]), at(1.0, v[1])];
+        let net = Net::new(2, 2, points).unwrap();
+        let s = NurbsSurface::new(kv(0.0, 1.0), kv(v[0], v[1]), net, None).unwrap();
+        Surface::Nurbs(Arc::new(s))
+    }
+
+    /// The ends in `x` of the one arc of the floor `z = 0` over `x` in `[0, 1]`, `y` in
+    /// `[y0, 1]`, and the wall `y = line(x)`, from `seeds` in their order, each an `x` and how far
+    /// off the wall it was solved.
+    fn ends(y0: f64, line: impl Fn(f64) -> f64, seeds: &[(f64, f64)], rule: Rule) -> [f64; 2] {
+        let wall = quad([-1.0, 1.0], |u, v| [u, line(u), v]);
+        let got = arcs(y0, &wall, line, seeds, rule).unwrap();
+        assert_eq!(got.len(), 1, "{seeds:?}: {got:?}");
+        got[0]
+    }
+
+    /// [`ends`] of every arc, for any `wall` `(x, line(x), z)`.
+    fn arcs(
+        y0: f64,
+        wall: &Surface,
+        line: impl Fn(f64) -> f64,
+        seeds: &[(f64, f64)],
+        rule: Rule,
+    ) -> Result<Vec<[f64; 2]>, SsiError> {
+        let floor = quad([y0, 1.0], |u, v| [u, v, 0.0]);
+        let ea = Extent2d::from_bounds(0.0, y0, 1.0, 1.0).unwrap();
+        let eb = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
+        let seeds: Vec<Seed> = seeds
+            .iter()
+            .map(|&(x, off)| {
+                let y = line(x) + off;
+                let uv = [Point2::new(x, y), Point2::new(x, 0.0)];
+                Seed::found(Point3::new(x, y, 0.0), uv, Site::Interior)
+            })
+            .collect();
+        arcs_of([&floor, wall], [&ea, &eb], &seeds, rule)
+    }
+
+    /// The ends in `x` of every arc of two surfaces over `extents`, from `seeds`.
+    fn arcs_of(
+        surfaces: [&Surface; 2],
+        extents: [&Extent2d; 2],
+        seeds: &[Seed],
+        rule: Rule,
+    ) -> Result<Vec<[f64; 2]>, SsiError> {
+        let got = march(
+            surfaces,
+            extents,
+            seeds,
+            &[],
+            &[],
+            &[],
+            TOL,
+            Resolution::DEFAULT.approx().mm(),
+            None,
+            None,
+            false,
+            rule,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )?;
+        let ends = |b: &Branch| {
+            let k = b.curve.knots();
+            let at = |t: f64| b.curve.point(t, Approach::Above).unwrap()[0];
+            let mut x = [at(k[0]), at(k[k.len() - 1])];
+            x.sort_by(f64::total_cmp);
+            x
+        };
+        let mut all: Vec<_> = got.branches.iter().map(ends).collect();
+        all.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        Ok(all)
+    }
+
+    /// Row PF6573: a floor and a wall crossing along `x` in `[0, 1]`, one end seeded first two
+    /// coincidences inside the edge and then 1e-9 inside it, and the other end on its edge, 1e-9
+    /// inside it, or two coincidences inside it. Whichever seed the arc is started from, it runs
+    /// from edge to edge. An arc started from the seed two coincidences inside lost those two,
+    /// and used up the seed at the edge on its first span.
+    #[test]
+    fn an_arc_runs_to_the_edges_past_seeds_inside_them() {
+        for low in [true, false] {
+            let at = |depth: f64| if low { depth } else { 1.0 - depth };
+            for off in [0.0, 1e-7] {
+                for far in [1.0, 1.0 - 1e-9, 1.0 - 2.0 * TOL] {
+                    for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
+                        let seeds = [(at(2.0 * TOL), 0.0), (at(1e-9), off), (at(far), 0.0)];
+                        let x = ends(-1.0, |_| 0.0, &seeds, rule);
+                        assert!(
+                            x[0].abs() < 2e-9 && (x[1] - 1.0).abs() < 2e-9,
+                            "{seeds:?}: {x:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same with no seed at either edge, two coincidences short of both: the arc is walked
+    /// both ways from the first seed, and each walk ends on its edge.
+    #[test]
+    fn an_arc_with_no_seed_at_its_ends_is_walked_both_ways_to_the_edges() {
+        for x in [[2.0 * TOL, 1.0 - 2.0 * TOL], [1.0 - 2.0 * TOL, 2.0 * TOL]] {
+            for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
+                let got = ends(-1.0, |_| 0.0, &x.map(|x| (x, 0.0)), rule);
+                assert!(
+                    got[0].abs() < 1e-12 && (got[1] - 1.0).abs() < 1e-12,
+                    "{x:?}: {got:?}"
+                );
+            }
+        }
+    }
+
+    /// The wall leans a twentieth to the floor's edge `y = 0`, which it crosses at `x = 1/2`: a
+    /// seed two coincidences inside the edge is forty from the crossing along the curve, past any
+    /// reach the two could be told one end by.
+    #[test]
+    fn an_arc_across_a_slanted_edge_starts_at_the_edge() {
+        for up in [1.0, -1.0] {
+            let line = |x: f64| 0.05 * up * (x - 0.5);
+            let at = |y: f64| (0.5 + up * 20.0 * y, 0.0);
+            let far = (0.5 + 0.5 * up, 0.0);
+            for (near, rule) in [
+                (vec![at(2.0 * TOL), at(1e-9)], Rule::CERTIFIED),
+                (vec![at(2.0 * TOL), at(1e-9)], Rule::SAMPLED),
+                (vec![at(2.0 * TOL)], Rule::SAMPLED),
+            ] {
+                let seeds: Vec<_> = near.into_iter().chain([far]).collect();
+                let x = ends(0.0, line, &seeds, rule);
+                let want = [0.5_f64.min(far.0), 0.5_f64.max(far.0)];
+                assert!(
+                    (x[0] - want[0]).abs() < 1e-7 && (x[1] - want[1]).abs() < 1e-7,
+                    "{up} {seeds:?}: {x:?}"
+                );
+            }
+        }
+    }
+
+    /// `A(u, v) = (F(u) + sqrt 3 v, v, 0)` and `B(w, s) = (3.25 T - F(w) - sqrt 3 s, 0, s)`
+    /// over `u`, `w` in `[0, 12]`, for the coincidence `T`: two planes crossing along `x` from
+    /// 0 to `3.25 T`, with an end on the low edge of each. `F` rises from 0, unevenly as
+    /// `T (1 + u/2 - max(1 - 2u, 0)^3)`, a cubic with a simple knot at 1/2 (13 times as fast at
+    /// the edge as past the knot), or evenly to the same `7 T`.
+    fn two_planes(even: bool) -> [Surface; 2] {
+        let (ku, x) = if even {
+            (
+                KnotVector::new(1, vec![0.0, 0.0, 12.0, 12.0]).unwrap(),
+                vec![0.0, 7.0],
+            )
+        } else {
+            let ku = vec![0.0, 0.0, 0.0, 0.0, 0.5, 12.0, 12.0, 12.0, 12.0];
+            // the blossoms of `1 + u/2` at the knot triples, less `(1 - 2u)^3`'s, which is 1 at
+            // the first and 0 at every triple that holds the knot
+            let x = vec![
+                0.0,
+                1.0 + 0.25 / 3.0,
+                1.0 + 6.25 / 3.0,
+                1.0 + 12.25 / 3.0,
+                7.0,
+            ];
+            (KnotVector::new(3, ku).unwrap(), x)
+        };
+        let kv = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        let slant = 3.0_f64.sqrt();
+        let net = |at: &dyn Fn(f64, f64) -> [f64; 3]| {
+            let points = x.iter().flat_map(|&f| [-1.0, 1.0].map(|v| at(TOL * f, v)));
+            let net = Net::new(x.len(), 2, points.collect()).unwrap();
+            let s = NurbsSurface::new(ku.clone(), kv.clone(), net, None).unwrap();
+            Surface::Nurbs(Arc::new(s))
+        };
+        [
+            net(&|f, v| [f + slant * v, v, 0.0]),
+            net(&|f, s| [3.25 * TOL - f - slant * s, 0.0, s]),
+        ]
+    }
+
+    /// Row PF6573, t2's control: a seed 1.5 and one 1.75 coincidences from the ends of a segment
+    /// 3.25 long ([`two_planes`]), each on the edges it runs to. The depth over the speed there
+    /// reads half and three quarters of a coincidence, as the curve is 13 times slower in `u` at
+    /// the edge than at the seed: the segment was taken for a grazed corner and lost. The even
+    /// planes are the same two. Sampled, the segment is whole from either seed; proved, it is whole
+    /// on the even planes and refused with its place on the uneven ones, never lost.
+    #[test]
+    fn a_segment_longer_than_the_coincidence_is_not_a_grazed_corner() {
+        // where `x = 1.5 T` and `1.75 T` fall in `u` and in `w`, unevenly and evenly
+        let uneven = [[1.0, 1.5], [1.5, 1.0]];
+        let per = 12.0 / 7.0;
+        let evenly = [[1.5 * per, 1.75 * per], [1.75 * per, 1.5 * per]];
+        for (even, at) in [(false, uneven), (true, evenly)] {
+            let [a, b] = two_planes(even);
+            let e = Extent2d::from_bounds(0.0, -1.0, 12.0, 1.0).unwrap();
+            for flip in [false, true] {
+                let (p, q) = if flip { (&b, &a) } else { (&a, &b) };
+                for picks in [&[0][..], &[1], &[0, 1], &[1, 0]] {
+                    let seeds: Vec<Seed> = picks
+                        .iter()
+                        .map(|&i: &usize| {
+                            let mut uv = at[i].map(|u| Point2::new(u, 0.0));
+                            if flip {
+                                uv.reverse();
+                            }
+                            let x = TOL * [1.5, 1.75][i];
+                            Seed::found(Point3::new(x, 0.0, 0.0), uv, Site::Interior)
+                        })
+                        .collect();
+                    for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
+                        let got = arcs_of([p, q], [&e, &e], &seeds, rule);
+                        let case = format!("even {even}, flip {flip}, {picks:?}, {rule:?}");
+                        // The span test does not close on the uneven planes: Prove refuses the
+                        // segment at a place on it.
+                        if !even && !rule.samples() {
+                            assert!(
+                                matches!(
+                                    got,
+                                    Err(SsiError::Uncertified { at })
+                                        if at.x > 0.0 && at.x < 3.25 * TOL
+                                ),
+                                "{case}: {got:?}"
+                            );
+                            continue;
+                        }
+                        let got = got.unwrap();
+                        assert!(
+                            got.len() == 1
+                                && got[0][0].abs() < 1e-3 * TOL
+                                && (got[0][1] - 3.25 * TOL).abs() < 1e-3 * TOL,
+                            "{case}: {got:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Row PF6573, t2's second control: the planes `z = 0` and `y = 0` over `x` from 0 and up to
+    /// `L`, a crossing between one and four coincidences long, seeded inside it, alone and with its
+    /// ends in any order. A seed can be within the coincidence of both ends where they are not
+    /// within it of each other: read as a grazed corner, the crossing was lost to a touch.
+    #[test]
+    fn a_seed_near_both_ends_of_a_longer_segment_is_not_a_grazed_corner() {
+        let floor = quad([-1.0, 1.0], |u, v| [u, v, 0.0]);
+        let e = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
+        for long in [1.1, 1.5, 1.9, 2.1, 3.25] {
+            let long = long * TOL;
+            let wall = quad([-1.0, 1.0], |w, s| [long - w, 0.0, s]);
+            for flip in [false, true] {
+                let (p, q) = if flip {
+                    (&wall, &floor)
+                } else {
+                    (&floor, &wall)
+                };
+                for picks in [
+                    &[0.5][..],
+                    &[0.4],
+                    &[0.6],
+                    &[0.5, 0.0, 1.0],
+                    &[0.5, 1.0],
+                    &[0.0, 0.5],
+                    &[1.0, 0.5, 0.0],
+                ] {
+                    // Alone and within the coincidence of exactly one end, a seed is a start, and
+                    // where the other end is so near that its exit reads as that start the walk is
+                    // refused at the seed. The survey seeds the farther end then, so no such seed
+                    // is alone. Every arc answered is whole.
+                    let near = |x: f64| x * long <= TOL;
+                    let start = matches!(picks, [f] if near(*f) != near(1.0 - *f));
+                    let seeds: Vec<Seed> = picks
+                        .iter()
+                        .map(|&f: &f64| {
+                            let x = f * long;
+                            let mut uv = [Point2::new(x, 0.0), Point2::new(long - x, 0.0)];
+                            if flip {
+                                uv.reverse();
+                            }
+                            Seed::found(Point3::new(x, 0.0, 0.0), uv, Site::Interior)
+                        })
+                        .collect();
+                    for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
+                        let got = arcs_of([p, q], [&e, &e], &seeds, rule);
+                        let case = format!("{long} flip {flip} {picks:?} {rule:?}: {got:?}");
+                        match got {
+                            Ok(got) => assert!(
+                                got.len() == 1
+                                    && got[0][0].abs() < 1e-3 * TOL
+                                    && (got[0][1] - long).abs() < 1e-3 * TOL,
+                                "{case}"
+                            ),
+                            Err(SsiError::Stalled { at, .. }) => {
+                                let seed = Point3::new(picks[0] * long, 0.0, 0.0);
+                                assert!(start && (at - seed).length() < 1e-3 * TOL, "{case}");
+                            }
+                            Err(e) => panic!("{case}: {e}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The wall `y = (x - 1/2)^4` touches the floor's edge `y = 0` to the fourth order: the seed at
+    /// the touch reads as on an edge its curve runs along.
+    #[test]
+    fn an_arc_past_a_flat_touch_of_an_edge_is_whole_or_refused_there() {
+        let flat = |x: f64| fmath::powi(x - 0.5, 4);
+        let mut points = Vec::new();
+        for i in 0..5 {
+            // the blossom of `(x - 1/2)^4` at 0 `4 - i` times and 1 `i` times
+            let y = fmath::powi(-0.5, 4 - i) * fmath::powi(0.5, i);
+            points.extend([-1.0, 1.0].map(|z| [0.25 * f64::from(i), y, z]));
+        }
+        let kv = |d: usize, a: f64| {
+            KnotVector::new(d, [vec![a; d + 1], vec![1.0; d + 1]].concat()).unwrap()
+        };
+        let net = Net::new(5, 2, points).unwrap();
+        let wall = NurbsSurface::new(kv(4, 0.0), kv(1, -1.0), net, None).unwrap();
+        let wall = Surface::Nurbs(Arc::new(wall));
+        // From the ends the arc passes the touch, whatever the seeds' order. With no other seed the
+        // march cannot tell which way it goes on, and says where.
+        for rule in [Rule::CERTIFIED, Rule::SAMPLED] {
+            for seeds in [
+                &[0.5, 0.0, 1.0][..],
+                &[0.0, 1.0, 0.5],
+                &[1.0, 0.5, 0.0],
+                &[0.5 + 2.0 * TOL, 0.5, 0.0, 1.0],
+            ] {
+                let seeds: Vec<_> = seeds.iter().map(|&x| (x, 0.0)).collect();
+                let got = arcs(0.0, &wall, flat, &seeds, rule).unwrap();
+                assert_eq!(got, [[0.0, 1.0]], "{seeds:?}");
+            }
+            let got = arcs(0.0, &wall, flat, &[(0.5, 0.0)], rule);
+            let there = Point3::new(0.5, 0.0, 0.0);
+            assert!(
+                matches!(got, Err(SsiError::Stalled { at, .. }) if at == there),
+                "{got:?}"
+            );
         }
     }
 }

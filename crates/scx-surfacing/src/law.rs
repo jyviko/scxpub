@@ -37,7 +37,7 @@ use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, BodyqRefusal};
 use scx_boolean::stop::{MetFirst, Stop, StopError, faces_met_first, stop_extension};
-use scx_boolean::{BooleanError, BooleanRefusal, Tool, TrimRefusal, split_faces, trim_by};
+use scx_boolean::{BooleanError, BooleanRefusal, Tool, TrimRefusal, split_faces, trim_to};
 use scx_brep::op::{Cx, Done, Event, OwedMark, Report, settle};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, Operand, Origin, VertexId};
 use scx_make::{MakeError, Refusal};
@@ -469,7 +469,7 @@ const fn folds(e: &LawError) -> bool {
 /// - [`LawRefusal`]: the angle, no edges, an edge between two faces or of a hole, a miss, a
 ///   fold before the target, a strip that does not join along every edge.
 /// - [`LawError::Strip`] as [`ruled_strip_close`] refuses other than by folding.
-/// - [`LawError::Trim`] as [`trim_by`] fails, but by a refusal a strip of another length may not
+/// - [`LawError::Trim`] as [`trim_to`] fails, but by a refusal a strip of another length may not
 ///   meet (the tool does not cut this one, or meets it in a sliver): that is a miss.
 /// - [`LawError::Stitch`] as [`stitch`] refuses.
 pub fn law_up_to(
@@ -540,7 +540,7 @@ fn up_to_tools(
             let trimmed = step(
                 budget,
                 cx,
-                |cx| trim_by(from, tool, &on_edges, cx),
+                |cx| trim_to(from, tool, &on_edges, cx),
                 |cut| cut.report.work,
             );
             let next = match trimmed {

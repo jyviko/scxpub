@@ -50,7 +50,6 @@
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
@@ -64,7 +63,7 @@ use scx_surface::blend::{Section, Side};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::{StandIn, Surface};
 
 use crate::chain::{curve_of, read, rolls_on, runs_on};
 use crate::retried::Retried;
@@ -224,6 +223,9 @@ pub struct Corner {
     /// the part there ([`runs_on_past`]; [`at_smooth`] took every one that keeps it): the
     /// pin's End on the end face then runs the blend on (tangency-labs/solidcore#2656).
     runs_out: bool,
+    /// At an [`EndKind::OnEndFace`] end of one round between two cliffs: the curved end face
+    /// whose surface holds the other side edge ([`crate::free_cap::end_hold`]).
+    hold: Option<crate::free_cap::EndHold>,
 }
 
 impl Corner {
@@ -276,6 +278,12 @@ impl Corner {
         self.sides?
             .iter()
             .find_map(|&(f, same)| (f == support).then_some(same))
+    }
+
+    /// The curved end face that closes the round's end, read once as the plan is made (the
+    /// field's docs).
+    pub(crate) const fn hold(&self) -> Option<crate::free_cap::EndHold> {
+        self.hold
     }
 
     /// Whether both supports' side edges are the same ([`Corner::same_side`]): the round ends
@@ -2475,7 +2483,7 @@ pub struct Plan {
     folded: Vec<crate::tangent_roll::RolledOver>,
     /// The analytic surfaces the NURBS and offset faces beside the asked edges stand for
     /// ([`crate::stand_in`]), read once.
-    analytic: BTreeMap<FaceId, Arc<Surface>>,
+    analytic: BTreeMap<FaceId, StandIn>,
     /// The proof owed where a read the plan made took a refusal as the pin takes it, as
     /// "none" ([`crate::retried`]): a recognition ([`crate::stand_in`], RD14) or a roll-over's
     /// far edge ([`crate::tangent_roll::decide`], RD15), a contact ([`crate::trace::contact`],
@@ -2536,7 +2544,13 @@ impl Plan {
     /// The analytic surface `face` stands for, where it is a NURBS or offset face beside an
     /// asked edge read as one ([`crate::stand_in`]); its own surface otherwise.
     pub(crate) fn surface_of<'s>(&'s self, face: FaceId, own: &'s Surface) -> &'s Surface {
-        self.analytic.get(&face).map_or(own, |s| s)
+        self.analytic.get(&face).map_or(own, StandIn::surface)
+    }
+
+    /// What `face` stands for with the scope that was proved over, where [`Self::surface_of`]
+    /// gives another surface than its own.
+    pub(crate) fn stand_in_of(&self, face: FaceId) -> Option<&StandIn> {
+        self.analytic.get(&face)
     }
 
     /// Row `BL16u`: whether a run of the plan lies on a smooth neighbour of its edge's face
@@ -3438,16 +3452,28 @@ fn plan_body(
                             stop,
                         )) =>
             {
+                // row PF6216: round a closed chain every face of its links is continued, not
+                // only the one along the chain: the sheet is cut by the faces beyond them, and
+                // a rail may run off a face of some links only (a hole's rim chamfered past a
+                // round's lower end: the round's rail runs on on its extended cylinder, as the
+                // wall's runs on below the bottom). Chosen up front from the chain
+                let along = along_the_chain(body, &chain, face);
+                let mut faces = vec![along];
+                if chain.is_closed() {
+                    for l in chain.links() {
+                        for f in body
+                            .edge(l.edge())
+                            .into_iter()
+                            .flat_map(scx_brep::Edge::fins)
+                        {
+                            if !faces.contains(&f.face) {
+                                faces.push(f.face);
+                            }
+                        }
+                    }
+                }
                 traced_past(
-                    body,
-                    &chain,
-                    &a.size,
-                    a.section,
-                    tolerance,
-                    &[along_the_chain(body, &chain, face)],
-                    &rims,
-                    budget,
-                    stop,
+                    body, &chain, &a.size, a.section, tolerance, &faces, &rims, budget, stop,
                 )
             }
             t => t,
@@ -4066,6 +4092,7 @@ fn plan_body(
                         short_seams: Vec::new(),
                         turn_seams: Vec::new(),
                         runs_out: false,
+                        hold: None,
                     });
                     continue;
                 }
@@ -4170,7 +4197,7 @@ fn bridges_in(
     ask_of: &BTreeMap<EdgeId, usize>,
     asks: &[BlendAsk],
     links: &BTreeMap<VertexId, [EdgeId; 2]>,
-    stands: &BTreeMap<FaceId, Arc<Surface>>,
+    stands: &BTreeMap<FaceId, StandIn>,
     tolerance: Length,
 ) -> Vec<crate::tight::Bridge> {
     let mut out = Vec::new();
@@ -4382,6 +4409,16 @@ fn corner_at(
         },
         _ => None,
     };
+    let hold = match (kind, blended.as_slice()) {
+        (CornerKind::End(EndKind::OnEndFace), [e]) => match bend(e) {
+            Some(mine) => {
+                let cliffs = sides.is_some_and(|s| s.iter().all(|&(_, same)| !same));
+                crate::free_cap::end_hold(body, (v, *e), &others, mine, cliffs, budget, stop)?
+            }
+            None => None,
+        },
+        _ => None,
+    };
     Ok(Retried {
         value: Corner {
             vertex: v,
@@ -4392,6 +4429,7 @@ fn corner_at(
             short_seams,
             turn_seams,
             runs_out: runs_out && kind == CornerKind::End(EndKind::OnEndFace),
+            hold,
         },
         retried,
     })

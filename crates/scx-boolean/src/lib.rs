@@ -57,9 +57,11 @@ mod crescent;
 pub mod curve_sweep;
 mod error;
 mod faceface;
+mod filled;
 mod foot_along;
 mod geom;
 mod given;
+mod grazing;
 mod guard;
 mod imprint;
 mod imprint_curves;
@@ -123,7 +125,7 @@ pub use section::{
 };
 pub use split::{Sides, SplitRefusal, SplitUnsupported, Tool, split};
 pub use split_faces::split_faces;
-pub use trim::{TrimRefusal, split_sheet, trim, trim_by};
+pub use trim::{TrimRefusal, split_sheet, trim, trim_by, trim_to};
 pub use trim_dropped::{DroppedRefusal, DroppedUnsupported, Source, trim_by_dropped_curves};
 
 #[cfg(test)]

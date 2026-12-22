@@ -515,24 +515,102 @@ fn the_toilet_rim_chamfer_of_10_2_past_the_wall_height_is_built() {
     past_the_foot(10.2, 20_645.426_405, 9);
 }
 
-/// Row `PF5366`: a chamfer of 10.6, past 10*pi/3 = 10.472 where the foot on the round reaches
-/// the round's bottom edge `(0, 25, 0)` and the hole breaks out: refused, naming the face the
-/// rails run off (the hole's wall, a cylinder r 5), not "the edge is not a line".
+/// The chamfer of size `d` on the rim of [`toilet_holed_first`] (`holed_first`) or [`toilet`]
+/// in proofs mode `proofs`, checked in the same mode: Full clean, at `truth` within 1e-3, with
+/// `faces` faces. A net between two marched rails is owed in either mode.
+fn built_at(
+    holed_first: bool,
+    d: f64,
+    truth: f64,
+    faces: usize,
+    proofs: scx_num::cert::Proofs,
+) -> Brep {
+    let (b, rim) = if holed_first {
+        toilet_holed_first()
+    } else {
+        toilet()
+    };
+    let what = format!("{d} holed first {holed_first} {proofs:?}");
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: rim,
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    let made = blend_with(&b, &[ask], &BlendOptions::default(), &mut cx);
+    let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}")).done.body;
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{what} {report:?}");
+    assert!(report.is_clean(), "{what} {:?}", report.list);
+    let v = vol(&made);
+    assert!((v - truth).abs() < 1e-3, "{what}: {v} {truth}");
+    assert_eq!(made.faces().count(), faces, "{what}");
+    made
+}
+
+/// The pieces of the block's bottom-left edge, `x = z = 0`, left on `body`: their ends' `y`.
+fn bottom_left(body: &Brep) -> Vec<[f64; 2]> {
+    let on = |q: Point3| q.x.abs() < 1e-5 && q.z.abs() < 1e-5;
+    let mut left: Vec<[f64; 2]> = edges(body, on)
+        .into_iter()
+        .map(|e| {
+            let e = body.edge(e).unwrap();
+            let [a, b] = [e.start(), e.end()].map(|v| v.point().y);
+            [a.min(b), a.max(b)]
+        })
+        .collect();
+    left.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    left
+}
+
+/// Row `PF6216` (Brett's case-lab report 4a7dfb07, `hole_rim_over_round`): past `10 pi / 3` =
+/// 10.472 the foot on the round runs out at the round's lower end `(0, 25, 0)` and the hole
+/// breaks out through the block's left edge. The chamfer keeps its law on the round and the
+/// wall carried on below the bottom (D59, as past the wall's foot, row `PF5366`), the bottom
+/// trims it, and the block's bottom-left edge stops at the cut on either side: one closed solid. At the
+/// break-out itself, just past it and far past it. The pin refuses every one.
+///
+/// Truth: a section integrator apart from the kernel (each section traced along both faces by
+/// arc length, its polygon clipped at `z = 0`, Gauss-Legendre round the rim split where a foot
+/// passes `z = 0`, Richardson of 200 and 400 steps), 23154.281738 less the removed 2650.879229,
+/// 2665.541899, 2717.933749 and 3472.056190. It gives the older truths of this file at 9.8
+/// and 10.42 to 3e-5.
+///
+/// The bottom-left edge is cut where the round's foot reaches `z = 0`, so at the station whose
+/// section of the round, the ellipse cut by the plane square to the rim, is `d` long from the rim
+/// to the round's lower end: its `y` there, from the ellipse's arc length by 40 point
+/// Gauss-Legendre and by the traced section, which agree to 1e-9. The two pieces mirror each other
+/// about `y = 25`.
 #[test]
-fn the_toilet_rim_chamfer_past_the_break_out_names_the_wall() {
-    let got = rim_chamfer(10.6);
-    let Err(scx_blend::InsertError::Unrolled {
-        why: scx_blend::RollWhy::RunsOff { face, .. },
-        ..
-    }) = got
-    else {
-        panic!("{got:?}");
-    };
-    let (b, _) = toilet();
-    let Some(Surface::Cylinder(c)) = b.face(face).map(scx_brep::Face::surface) else {
-        panic!("{face:?}");
-    };
-    assert!((c.radius().mm() - 5.0).abs() < 1e-9, "{c:?}");
+fn the_toilet_rim_chamfer_past_the_break_out_cuts_the_bottom_edge_in_two() {
+    use scx_num::cert::Proofs::{Prove, Sample};
+    built_at(
+        true,
+        core::f64::consts::PI * 10.0 / 3.0,
+        20_503.402_509,
+        11,
+        Sample,
+    );
+    for (holed_first, d, truth, y, proofs) in [
+        (true, 10.5, 20_488.739_840, 24.101_621_870, Prove),
+        (false, 10.5, 20_488.739_840, 24.101_621_870, Sample),
+        (false, 10.6, 20_436.347_990, 23.076_314_774, Prove),
+        (true, 12.0, 19_682.225_548, 18.188_262_543, Sample),
+    ] {
+        let made = built_at(holed_first, d, truth, 11, proofs);
+        let left = bottom_left(&made);
+        assert_eq!(left.len(), 2, "{d} {left:?}");
+        let wanted = [[0.0, y], [50.0 - y, 50.0]];
+        for (got, wanted) in left.iter().flatten().zip(wanted.iter().flatten()) {
+            // the vertices stand within the resolution of the edge's true ends
+            assert!((got - wanted).abs() < 1e-5, "{d} {left:?} {wanted}");
+        }
+    }
 }
 
 /// The nets of the held chamfers (`Size::Chords`) on `body`'s faces.
@@ -823,6 +901,40 @@ fn toilet_holed_first() -> (Brep, Vec<EdgeId>) {
     );
     let rim = edges(&rounded, |q| (off_axis(q) - 5.0).abs() < 1e-7 && q.z > 1.0);
     (rounded, rim)
+}
+
+/// Row `PF6115`: the chamfers past the wall's foot (9.8) and past the break-out (10.5) on the
+/// same body with every face stored as its NURBS form, geometry promotion disabled, as on the
+/// analytic faces: the same solid, so the same chamfer. The crease has no closed form for the
+/// rim's arcs there and names the first face it reads, here the hole's wall, as no plane. Under
+/// Sample, as the case lab runs its twins (`hole_rim_over_round`, where the crease names
+/// another face of the rim). The block met from three boxes in this file is still refused at 9.8
+/// by the trim itself, and is not tested. Truths as above. The pin refuses both.
+#[test]
+fn the_toilet_rim_chamfer_builds_on_nurbs_faces() {
+    let doc = Document::default();
+    let (b, rim) = toilet_holed_first();
+    assert_eq!(rim.len(), 3);
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    for (d, truth) in [(9.8, 20_852.627_392), (10.5, 20_488.739_840)] {
+        let settings = Settings::new()
+            .with_proofs(scx_num::cert::Proofs::Sample)
+            .with_geometry_promotion_disabled(true);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: rim.clone(),
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
+            section: Section::Chord,
+        };
+        let made = blend_with(&twin, &[ask], &BlendOptions::default(), &mut cx);
+        let made = made.unwrap_or_else(|e| panic!("{d}: {e:?}")).done.body;
+        let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "{d} {report:?}");
+        assert!(report.is_clean(), "{d} {:?}", report.list);
+        let v = vol(&made);
+        assert!((v - truth).abs() < 1e-3, "{d}: {v} {truth}");
+    }
 }
 
 /// The held chamfer's faces of `body`: each face's blend surface.

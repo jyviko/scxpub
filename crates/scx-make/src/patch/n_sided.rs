@@ -402,19 +402,34 @@ fn build(
     for (j, ((a, _, b), l)) in halves.iter().zip(&inner_curves).enumerate() {
         let [b0, _] = end_derivatives(b)?;
         let [_, a1] = end_derivatives(a)?;
-        let (e, next) = (spoke(j)?, spoke(j + 1)?);
-        let mut twist = onto(j, sub(next, b0))?;
-        // beside a cone or a sphere the twist keeps the lead tangent along the side too
+        let (e, next, before) = (spoke(j)?, spoke(j + 1)?, spoke(j + n - 1)?);
+        // The twists into patch j, toward the next spoke, and into patch j - 1, toward the one
+        // before: each made from its own side's data alone.
+        let mut ahead = onto(j, sub(next, b0))?;
+        let mut behind = onto(j, add(before, a1))?;
+        // beside a cone or a sphere a twist keeps the lead tangent along the side too
         if let (Some(nb), Some(&lead), Some(&p)) = (
             neighbours.and_then(|nbs| nbs.get(j)),
             leads.get(j),
             b.points().first(),
         ) {
-            twist = twist_on(nb, p, b0, lead, twist);
+            ahead = twist_on(nb, p, b0, lead, ahead);
+            behind = twist_on(nb, p, scale(-1.0, a1), lead, behind);
         }
-        let d = hermite(b0, twist, next, scale(lambda, add(e, next)))?;
-        minus.push(across_before(l, &d, beta1, sub(b0, a1))?);
-        plus.push(d);
+        // The cubic into each patch from its own data; the G1 sum gives the other patch a
+        // quartic for it. Each takes the mean of its own cubic and what the other's leaves it,
+        // so the two still sum to `beta L_j'` and the sides taken the other way round make the
+        // same patch (row PF6893).
+        let g = sub(b0, a1);
+        let own = hermite(b0, ahead, next, scale(lambda, add(e, next)))?;
+        let other = hermite(
+            scale(-1.0, a1),
+            behind,
+            before,
+            scale(lambda, add(e, before)),
+        )?;
+        plus.push(mean(&own, &across_before(l, &other, beta1, g)?)?);
+        minus.push(mean(&other, &across_before(l, &own, beta1, g)?)?);
     }
     let mut patches = Vec::with_capacity(n);
     for i in 0..n {
@@ -581,6 +596,34 @@ fn spokes(
         .collect())
 }
 
+/// The mean of the cubic `c` and the quartic `q`, a quartic.
+fn mean(c: &NurbsCurve<4>, q: &NurbsCurve<4>) -> Result<NurbsCurve<4>, PatchError> {
+    let (Ok(c), Ok(q)) = (
+        <&[H; 4]>::try_from(c.points()),
+        <&[H; 5]>::try_from(q.points()),
+    ) else {
+        return Err(defect("a derivative across an inner side"));
+    };
+    bezier(
+        raised(*c)
+            .into_iter()
+            .zip(q)
+            .map(|(a, b)| scale(0.5, add(a, *b)))
+            .collect(),
+    )
+}
+
+/// A cubic's Bezier points raised to degree 4.
+fn raised(p: [H; 4]) -> [H; 5] {
+    [
+        p[0],
+        add(scale(0.25, p[0]), scale(0.75, p[1])),
+        add(scale(0.5, p[1]), scale(0.5, p[2])),
+        add(scale(0.75, p[2]), scale(0.25, p[3])),
+        p[3],
+    ]
+}
+
 /// The derivative across `l` into the patch before it, `beta1 t l'(t) - plus(t) + g H0(t)`,
 /// a quartic: the two cross derivatives sum to `beta l'` (G1), but for `g H0`, which takes
 /// the side's derivative at its middle where its halves' differ (`g` their difference, zero
@@ -608,13 +651,7 @@ fn across_before(
         }
     }
     // less plus, raised to degree 4.
-    let raised = [
-        p[0],
-        add(scale(0.25, p[0]), scale(0.75, p[1])),
-        add(scale(0.5, p[1]), scale(0.5, p[2])),
-        add(scale(0.75, p[2]), scale(0.25, p[3])),
-        p[3],
-    ];
+    let raised = raised(*p);
     // and g H0, raised: (g, g, g/2, 0, 0).
     let gh = [g, g, scale(0.5, g), [0.0; 4], [0.0; 4]];
     for ((o, r), e) in out.iter_mut().zip(raised).zip(gh) {

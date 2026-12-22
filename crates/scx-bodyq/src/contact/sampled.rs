@@ -41,7 +41,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::{Bracket, Short, Surface};
 
-use super::{BoundaryGap, ContactError, Foot, NearSeed, ROUND, Seeds, Witness, onto_edge_at};
+use super::{BoundaryGap, ContactError, Ends, Foot, NearSeed, ROUND, Seeds, Witness, onto_edge_at};
 use crate::error::{BodyqDefect, BodyqError};
 use crate::geom::surface_foot;
 
@@ -284,7 +284,10 @@ fn features<'a>(
         if !seen.insert(edge.id()) {
             continue;
         }
-        let (near, _) = onto_edge_at(edge, p, None, budget, stop)?;
+        let Some((near, _)) = onto_edge_at(edge, p, None, &mut Ends::default(), budget, stop)?
+        else {
+            continue;
+        };
         if near.point.distance(p) <= reach {
             out.push(Feature::Edge(edge));
         }
@@ -339,7 +342,11 @@ fn project(
             }))
         }
         Feature::Edge(edge) => {
-            let (spot, t) = onto_edge_at(edge, p, hint.t, budget, stop)?;
+            let Some((spot, t)) =
+                onto_edge_at(edge, p, hint.t, &mut Ends::default(), budget, stop)?
+            else {
+                return Ok(None);
+            };
             hint.t = t.or(hint.t);
             let super::On::Body(entity) = spot.on else {
                 return Ok(None);

@@ -243,6 +243,7 @@ pub(super) fn guided(
                 held: done.held,
                 limited: None,
             },
+            warnings: plan.warnings.clone(),
         },
     })
 }

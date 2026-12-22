@@ -428,6 +428,11 @@ impl Turns {
 }
 
 impl Tangent {
+    /// Whether the edge has a direction here: its derivative is finite and not 0.
+    fn is_read(self) -> bool {
+        self.unit.length().is_finite()
+    }
+
     /// Whether `self` and `other` are parallel (either sense) to rounding: the sine of the
     /// angle between them within [`ROUNDING`] and both directions' own rounding.
     fn parallel(self, other: Self) -> bool {
@@ -667,8 +672,21 @@ pub(crate) fn rolls_on(
 }
 
 /// Whether edges `a` and `b` touch at their shared vertex `v`: their tangents there are
-/// parallel, by [`Chain::new`]'s joint test, whether `b` runs on from `a` or turns back.
+/// parallel, by [`Chain::new`]'s joint test, whether `b` runs on from `a` or turns back. A
+/// tangent that cannot be read is parallel to none; a caller that acts on `false` asks
+/// [`touch_read`].
 pub(crate) fn touch(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> Result<bool, TraceError> {
+    Ok(touch_read(body, a, b, v)?.unwrap_or(false))
+}
+
+/// [`touch`], or `None` where either edge has no tangent to read at `v` (its first derivative
+/// is 0 there, as at a repeated end control point): neither parallel nor not (row `PF6562`).
+pub(crate) fn touch_read(
+    body: &Brep,
+    a: EdgeId,
+    b: EdgeId,
+    v: VertexId,
+) -> Result<Option<bool>, TraceError> {
     let ea = body.edge(a).ok_or(TraceError::NoEdge { edge: a })?;
     let eb = body.edge(b).ok_or(TraceError::NoEdge { edge: b })?;
     let ta = chain_tangent(
@@ -687,7 +705,7 @@ pub(crate) fn touch(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> Result<bo
         },
         false,
     )?;
-    Ok(ta.parallel(tb))
+    Ok((ta.is_read() && tb.is_read()).then(|| ta.parallel(tb)))
 }
 
 /// The edge read at one of its points: the faces in fin order, each one's foot of the
@@ -2040,6 +2058,120 @@ mod tests {
         };
         let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
         (body, line, arc, joint)
+    }
+
+    /// A bar 10 high whose side `y = 0` meets a boss 20 high of radius 5 about the origin's
+    /// `(0, 3)` at `(4, 0)`, the boss's seam there: the end of the bar's top edge along that side,
+    /// `(v, the edge, the arc the bar's top meets the boss on)`.
+    fn bar_into_a_boss_at_its_seam() -> (Brep, VertexId, EdgeId, EdgeId) {
+        use scx_brep::Document;
+        use scx_num::frame::Frame;
+        let doc = Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let (z, mm) = (Vec3::new(0.0, 0.0, 1.0), Length::from_mm);
+        let f = Frame::new(Point3::new(0.0, 3.0, 0.0), z, Vec3::new(0.8, -0.6, 0.0)).unwrap();
+        let boss = scx_make::cylinder(&f, mm(5.0), mm(20.0), &mut plain.cx(&doc)).unwrap();
+        let size = [mm(20.0), mm(6.0), mm(10.0)];
+        let bar = scx_make::block(&Frame::WORLD, size, &mut plain.cx(&doc)).unwrap();
+        let union = scx_boolean::BooleanOp::Union;
+        let body = scx_boolean::boolean(&boss.body, &bar.body, union, &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let at = Point3::new(4.0, 0.0, 10.0);
+        let v = body
+            .vertices()
+            .find(|v| (v.point() - at).length() < 1e-9)
+            .unwrap()
+            .id();
+        let near = |p: Point3| {
+            body.edges()
+                .filter(|e| e.ends().contains(&v))
+                .find(|e| {
+                    matches!(e.shape(), EdgeShape::Curve { curve, interval }
+                        if (curve.point(interval.mid()) - p).length() < 1e-6)
+                })
+                .unwrap()
+                .id()
+        };
+        let rim = near(Point3::new(12.0, 0.0, 10.0));
+        let arc = near(Point3::new(5.0, 3.0, 10.0));
+        (body, v, rim, arc)
+    }
+
+    /// `body` with the end of `arc`'s curve at `v` a repeated control point: its first
+    /// derivative there is 0, so no tangent is read. The curve is the arc's cubic Hermite in
+    /// [`STEPS`] even spans, with a span [`STALL`] of the interval long beside `v` whose leg at
+    /// `v` has no length: it leaves the arc by no more than that span's length, well within the
+    /// resolution.
+    fn stalled_at(body: &Brep, arc: EdgeId, v: VertexId) -> Brep {
+        use scx_num::extent1d::Extent1d;
+        const STEPS: u32 = 64;
+        const STALL: f64 = 1e-7;
+        let at_start = body.edge(arc).unwrap().start().id() == v;
+        let (exact, [a, b]) = curve_of(body, arc).unwrap();
+        let mut ts: Vec<f64> = (0..STEPS)
+            .map(|k| a + (b - a) * f64::from(k) / f64::from(STEPS))
+            .collect();
+        ts.push(b);
+        if at_start {
+            ts.insert(1, a + (b - a) * STALL);
+        } else {
+            ts.insert(ts.len() - 1, b - (b - a) * STALL);
+        }
+        let (mut points, mut knots) = (vec![exact.point(a)], vec![a; 4]);
+        for w in ts.windows(2) {
+            let (s, t) = (
+                exact.jet::<1>(w[0], Approach::Above),
+                exact.jet::<1>(w[1], Approach::Below),
+            );
+            let leg = (w[1] - w[0]) / 3.0;
+            points.push(s.point + s.d[0] * leg);
+            points.push(t.point - t.d[0] * leg);
+            points.push(t.point);
+            knots.extend([w[1]; 3]);
+        }
+        knots.push(b);
+        let n = points.len();
+        if at_start {
+            points[1] = points[0];
+        } else {
+            points[n - 2] = points[n - 1];
+        }
+        let k = KnotVector::new(3, knots).unwrap();
+        let points = points.into_iter().map(Point3::to_array).collect();
+        let mut draft = body.clone().into_draft();
+        draft.edge_mut(arc).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(NurbsCurve::new(k, points, None).unwrap())),
+            interval: Extent1d::new(a, b).unwrap(),
+        };
+        draft
+            .finish(&scx_brep::Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+    }
+
+    /// Row PF6562 (review 1222dO): a round ending on a boss across the boss's own seam is cut
+    /// by the wall's two sectors where the edges there are read to leave across it. Where a
+    /// side edge's tangent cannot be read (its first control point repeated), nothing says it
+    /// does not leave along the round's edge, so the end is not said to be cut.
+    #[test]
+    fn an_end_whose_side_edge_has_no_tangent_is_not_said_to_be_cut_by_two() {
+        let (body, v, rim, arc) = bar_into_a_boss_at_its_seam();
+        let cut = |b: &Brep| {
+            let supports: Vec<FaceId> = b.edge(rim).unwrap().fins().map(|f| f.face).collect();
+            let others: Vec<EdgeId> = b
+                .vertex(v)
+                .unwrap()
+                .edges()
+                .map(scx_brep::Edge::id)
+                .filter(|&e| e != rim)
+                .collect();
+            crate::corner::cut_by_two(b, &others, supports.try_into().unwrap(), rim, v)
+        };
+        let (_, [f, g]) = cut(&body).unwrap();
+        assert_eq!(f, g, "the one wall, across its seam");
+        assert_eq!(cut(&stalled_at(&body, arc, v)), None);
     }
 
     /// A joint whose faces run on smoothly is smooth though its fitted edge leaves it

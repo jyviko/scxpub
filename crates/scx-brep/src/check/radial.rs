@@ -68,6 +68,8 @@ struct Leaving {
     bend_spread: f64,
     /// The face's largest principal curvature there.
     kmax: f64,
+    /// The face's surface's [`scx_surface::Surface::quadric_tan`].
+    quadric: Option<f64>,
     /// How far the lift may stand from the true edge.
     rho: f64,
 }
@@ -193,6 +195,7 @@ fn leaves(surface: &Surface, uv: Point2, sense: Sense, tan: Vec3, rho: f64) -> O
         bend_spread: 4.0 * kmax * kmax * rho + CURVATURE_SLACK * kmax.max(bend.abs()),
         bend,
         kmax,
+        quadric: surface.quadric_tan(),
         rho,
     })
 }
@@ -222,6 +225,7 @@ fn order(tan: Vec3, leaving: &[Option<Leaving>]) -> Order {
                 [a, &b].map(|v| crate::radial_tie::Leave {
                     bend: v.bend,
                     kmax: v.kmax,
+                    quadric: v.quadric,
                 }),
                 a.rho.max(b.rho),
             );
@@ -284,6 +288,7 @@ mod tests {
             bend,
             bend_spread: CURVATURE_SLACK,
             kmax: bend.abs(),
+            quadric: None,
             rho: 0.0,
         })
     }

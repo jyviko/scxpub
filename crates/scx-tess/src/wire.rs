@@ -188,7 +188,7 @@ pub(crate) fn wire_levels_for(
         let id = e.id();
         let sampled = samples.and_then(|mut samples| {
             if let Some(at) = stations.get(id.index()).filter(|s| !s.is_empty()) {
-                insert_parameters(e, &mut samples, at)?;
+                insert_parameters(e, &mut samples, at, spec.resolution().zone().mm())?;
             }
             let [start, end] = e.ends().map(|v| index.get(v.index()).copied().flatten());
             let (Some(start), Some(end)) = (start, end) else {

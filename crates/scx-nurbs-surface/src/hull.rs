@@ -161,12 +161,8 @@ impl Hulls {
     /// The index and hull of the Bézier patch whose rectangle holds `uv`, if one does.
     #[must_use]
     pub fn containing(&self, uv: &Extent2d) -> Option<(usize, &Hull)> {
-        let find = |t: &[f64], lo: f64, hi: f64| {
-            let i = t.partition_point(|&x| x <= lo).checked_sub(1)?;
-            (hi <= *t.get(i + 1)?).then_some(i)
-        };
-        let iu = find(&self.us, uv.min().x, uv.max().x)?;
-        let iv = find(&self.vs, uv.min().y, uv.max().y)?;
+        let iu = holding(&self.us, uv.min().x, uv.max().x)?;
+        let iv = holding(&self.vs, uv.min().y, uv.max().y)?;
         let k = iu * (self.vs.len() - 1) + iv;
         Some((k, self.cells.get(k)?))
     }
@@ -265,6 +261,13 @@ fn place(us: &[f64], vs: &[f64], p: &Patch) -> Option<usize> {
     let iu = us.binary_search_by(|x| x.total_cmp(&p.lo.x)).ok()?;
     let iv = vs.binary_search_by(|x| x.total_cmp(&p.lo.y)).ok()?;
     Some(iu * (vs.len().checked_sub(1)?) + iv)
+}
+
+/// The span `[t[i], t[i + 1]]` of the knot lines `t` that holds `[lo, hi]`, the later one
+/// where `lo` is a line; `None` where none does.
+fn holding(t: &[f64], lo: f64, hi: f64) -> Option<usize> {
+    let i = t.partition_point(|&x| x <= lo).checked_sub(1)?;
+    (hi <= *t.get(i + 1)?).then_some(i)
 }
 
 /// The spans `[t[i], t[i + 1]]` of the knot lines `t` that meet `[lo, hi]` (closed): a run,
@@ -442,6 +445,18 @@ impl NurbsSurface<3> {
         self.kept_hulls()?.patch(self, at)
     }
 
+    /// The Bézier patch whose knot-span rectangle holds `uv`, as [`Hulls::containing`] finds a
+    /// hull's, blossomed alone on first use and kept ([`NurbsSurface::kept_patch`]). `None`
+    /// where no one rectangle holds `uv`, or as there.
+    #[must_use]
+    pub fn kept_patch_holding(&self, uv: &Extent2d) -> Option<Arc<Patch>> {
+        let kept = self.kept_hulls()?;
+        let [us, vs] = &kept.lines;
+        let iu = holding(us, uv.x_min(), uv.x_max())?;
+        let iv = holding(vs, uv.y_min(), uv.y_max())?;
+        kept.patch(self, iu * vs.len().checked_sub(1)? + iv)
+    }
+
     /// A clone of the surface that shares the hulls it keeps (the grid is set up here first
     /// where it is not yet, so every clone made this way builds each hull once between
     /// them): for a caller that copies the same surface for each of many asks (SD48).
@@ -485,6 +500,7 @@ fn mean_normal(pts: &[[Ivl; 3]], (p, q): (usize, usize)) -> Option<Vec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::vector2d::Point2;
     use scx_nurbs::KnotVector;
 
     use crate::Net;
@@ -533,6 +549,22 @@ mod tests {
         for (i, range) in visited.iter().enumerate() {
             assert_eq!(Some(*range), all.get(i).map(|h| h.range_along(Vec3::X)));
         }
+    }
+
+    /// One patch is made for a box inside one rectangle, the hull's own, and none for a box over
+    /// two (row PF6367).
+    #[test]
+    fn the_patch_holding_a_box_is_made_alone() {
+        let n = four();
+        let uv = |a, b, c, d| Extent2d::from_bounds(a, b, c, d).unwrap();
+        let built = || {
+            let kept = n.kept_hulls().unwrap();
+            kept.patches.iter().filter(|p| p.get().is_some()).count()
+        };
+        let p = n.kept_patch_holding(&uv(0.6, 0.1, 0.9, 0.4)).unwrap();
+        assert_eq!((p.lo, p.hi), (Point2::new(0.5, 0.0), Point2::new(1.0, 0.5)));
+        assert!(n.kept_patch_holding(&uv(0.4, 0.1, 0.9, 0.4)).is_none());
+        assert_eq!(built(), 1);
     }
 
     /// An index is built once for a key and read again after others (row PF4799); past

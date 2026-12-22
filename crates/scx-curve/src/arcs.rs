@@ -43,17 +43,17 @@ const TAN_PI_8: f64 = 0.414_213_562_373_095_05;
 const TURN_ULPS: f64 = 64.0;
 
 /// The most of one arc's length that the rounding of far points ([`Arcs::point_slack`]) may
-/// take past a turn or a break. Past a break the end runs on by the arc before it. The next
-/// arc's formula (the one `cos_sin`, and so the surface's own point, reads there) leaves the
-/// break at the same rate, so the two differ only by their curvature in the parameter:
-/// `0.336 d^2 / r` at an overrun `d`, that is `0.53 (d / span) d`. At this cap that is
-/// `5.3e-4 d`, under `0.034` ulps of the points' coordinates (`d` is at most 64 of them),
-/// and the merged arc's weights stay above `0.828`. The gap reaches one ulp near `3e-2` of
-/// a quarter (domain-review-2). Uncapped, a cylinder r `1e-6` at `1e8` (64 ulps of the coordinates
-/// most of a quarter) merged a sliver of 0.4 rad, 0.47 r off, or turned a weight negative
-/// (domain-review-1, which saw the merge stay at the coordinates' rounding up to about a
-/// thousandth of a quarter). A rounding larger than this against the arc is not a rounding
-/// of it: the box is refused, or opens its own span, as without the points' scale.
+/// take past a turn or a break. Past a break the arc before it runs on to the end's own point
+/// ([`Arcs::run_on_angle`]). The next arc's formula (the one `cos_sin`, and so the surface's
+/// own point, reads there) leaves the break at the same rate, so the two differ only by their
+/// curvature in the parameter: `0.336 d^2 / r` at an overrun `d`, that is `0.53 (d / span) d`.
+/// At this cap that is `5.3e-4 d`, under `0.034` ulps of the points' coordinates (`d` is at
+/// most 64 of them), and the merged arc's weights stay above `0.828`. The gap reaches one ulp
+/// near `3e-2` of a quarter (domain-review-2). Uncapped, a cylinder r `1e-6` at `1e8` (64 ulps
+/// of the coordinates most of a quarter) merged a sliver of 0.4 rad, 0.47 r off, or turned a
+/// weight negative (domain-review-1, which saw the merge stay at the coordinates' rounding up
+/// to about a thousandth of a quarter). A rounding larger than this against the arc is not a
+/// rounding of it: the box is refused, or opens its own span, as without the points' scale.
 const NEAR_ARC_PART: f64 = 1e-3;
 
 /// The cosine and sine of each arc's middle angle, for the four arcs of a turn from angle 0.
@@ -718,19 +718,83 @@ impl Arcs {
     /// [`Arcs::bezier`] for ends that may carry also the rounding of points whose
     /// coordinates are as large as `scale` ([`Arcs::fits_near`]).
     pub fn bezier_near(self, lo: f64, hi: f64, scale: f64) -> (Vec<f64>, Vec<(f64, f64, f64)>) {
+        let (knots, ctrl, _) = self.bezier_run_on(lo, hi, self.near_slack(scale), 0.0);
+        (knots, ctrl)
+    }
+
+    /// [`Arcs::bezier`] for ends that may pass a break by a tolerance: an end whose arc before
+    /// the break, run on to it, stays within the angle `apart` (radians) of `cos_sin` at every
+    /// `t` ([`Arcs::run_on_angle`] of the length it passes the break by) opens no span of its
+    /// own. The run-on arc ends on `cos_sin`'s own point at the end, so with its tangent and its
+    /// normal: what continues past the end leaves from where the circle is, however far it goes.
+    /// Between, it stays on the circle, the angle at a `t` off by at most the third value (both
+    /// ends' together).
+    ///
+    /// A range a whole turn long opens every span: its two ends are one point, which run on by
+    /// two arcs would have two weights, and the image would not close.
+    pub fn bezier_past(
+        self,
+        lo: f64,
+        hi: f64,
+        apart: f64,
+    ) -> (Vec<f64>, Vec<(f64, f64, f64)>, f64) {
+        let whole = hi - lo >= self.length() - self.slack(lo, hi);
+        self.bezier_run_on(lo, hi, 0.0, if whole { 0.0 } else { apart })
+    }
+
+    /// The most an arc run on by `d` past its break, to `cos_sin`'s own point there, is off
+    /// `cos_sin` at the same parameter, in radians; infinite past [`NEAR_ARC_PART`] of the arc.
+    ///
+    /// With `T = tan(pi / 8)` and `s = 2 T d / span`, the next arc's point at `d` is at
+    /// `x = (1 - T + s) / (1 + T - s)` in this arc's `tau`, which is `T + s + c`,
+    /// `c = s^2 / (1 + T - s)` (`T^2 + 2 T = 1`), where the arc's own formula is at `T + s`.
+    /// Taking `tau` affinely to `x` instead moves it by at most `c` anywhere, and the angle
+    /// `2 atan(tau)` by at most `2 c / (1 + T^2)`: `0.83 (d / span)^2`. Past the break the arc's
+    /// own formula is behind `cos_sin` by as much, and the shift ahead, so they do not add.
+    #[must_use]
+    pub fn run_on_angle(self, d: f64) -> f64 {
+        if d <= 0.0 {
+            0.0
+        } else if d <= NEAR_ARC_PART * self.span {
+            2.0 * self.run_on_tau(d) / (1.0 + TAN_PI_8 * TAN_PI_8)
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    /// `c` of [`Arcs::run_on_angle`]: how far past its own `tau` an arc run on by `d` ends.
+    fn run_on_tau(self, d: f64) -> f64 {
+        let s = 2.0 * TAN_PI_8 * d / self.span;
+        s * s / (1.0 + TAN_PI_8 - s)
+    }
+
+    /// The arcs over `[lo, hi]`, an end past a break by at most the length `past`, or by one
+    /// whose [`Arcs::run_on_angle`] is at most `apart`, on the arc before; and those angles' sum.
+    fn bezier_run_on(
+        self,
+        lo: f64,
+        hi: f64,
+        past: f64,
+        apart: f64,
+    ) -> (Vec<f64>, Vec<(f64, f64, f64)>, f64) {
         // The single arc has no break: its one span reaches past any end.
         let edge = |k: i64| match self.sweep {
             Sweep::Mobius if k <= 0 => f64::NEG_INFINITY,
             Sweep::Mobius => f64::INFINITY,
             Sweep::Turn | Sweep::Half => self.start_of(k),
         };
-        let slack = self.slack(lo, hi).max(self.near_slack(scale));
+        let slack = self.slack(lo, hi).max(past);
+        let runs = |d: f64| d <= slack || self.run_on_angle(d) <= apart;
         let mut first = self.piece(lo, Approach::Above).k;
         let mut last = self.piece(hi, Approach::Below).k.max(first);
-        if last > first && hi - edge(last) <= slack {
+        // how far each end's arc runs on past its break
+        let (mut below, mut above) = (0.0, 0.0);
+        if last > first && runs(hi - edge(last)) {
+            above = (hi - edge(last)).max(0.0);
             last -= 1;
         }
-        if last > first && edge(first + 1) - lo <= slack {
+        if last > first && runs(edge(first + 1) - lo) {
+            below = (edge(first + 1) - lo).max(0.0);
             first += 1;
         }
         let spans = usize::try_from(last - first + 1).unwrap_or(1);
@@ -757,11 +821,15 @@ impl Arcs {
             let tb = if k == last { hi } else { b };
             let xa = if ta == a {
                 -TAN_PI_8
+            } else if k == first && below > 0.0 {
+                self.tau(ta, piece) - self.run_on_tau(below)
             } else {
                 self.tau(ta, piece)
             };
             let xb = if tb == b {
                 TAN_PI_8
+            } else if k == last && above > 0.0 {
+                self.tau(tb, piece) + self.run_on_tau(above)
             } else {
                 self.tau(tb, piece)
             };
@@ -786,7 +854,8 @@ impl Arcs {
             }
         }
         knots.extend([hi; 3]);
-        (knots, ctrl)
+        let apart = [below, above].map(|d| self.run_on_angle(d));
+        (knots, ctrl, apart[0] + apart[1])
     }
 
     /// The length of one arc in the parameter.
@@ -1398,6 +1467,72 @@ mod tests {
             Err("the period is not finite".to_owned())
         );
     }
+    /// Row PF5101: ends a tolerance past a break open no span of their own where the arc run on
+    /// to them stays within the angle allowed: it ends on the circle's own point to rounding, and
+    /// is off it between by at most the angle it states (and by about that: it is no loose bound).
+    /// Ends whose arc would be off by more, or past the cap, open one; and so does every end of a
+    /// range a turn long.
+    #[test]
+    fn ends_a_tolerance_past_a_break_open_no_span() {
+        let a = Arcs::turn(1.0);
+        for (over, allowed, runs) in [
+            (3.9e-11, 1e-12, true),
+            (2.4e-4, 1e-6, true),
+            (2.4e-4, 7e-7, false),
+            (1e-6, 1e-12, false),
+            (3.9e-11, 0.0, false),
+            (1e-3, 1.0, false),
+        ] {
+            for (lo, hi) in [
+                (0.25 - over, 0.5 + over),
+                (0.25, 0.5 + over),
+                (0.25 - over, 1.0),
+            ] {
+                let what = format!("{lo} {hi} {allowed}");
+                let (knots, ctrl, apart) = a.bezier_past(lo, hi, allowed);
+                let quarters = if hi > 0.9 { 3 } else { 1 };
+                let ends = usize::from(lo < 0.25) + usize::from(hi > 0.5 && hi < 0.9);
+                let spans = quarters + if runs { 0 } else { ends };
+                assert_eq!(ctrl.len(), 2 * spans + 1, "{what}");
+                assert_eq!((knots[0], knots[knots.len() - 1]), (lo, hi), "{what}");
+                if !runs {
+                    assert_eq!(apart, 0.0, "{what}");
+                }
+                let mut most = 0.0_f64;
+                for (i, c) in ctrl.windows(3).step_by(2).enumerate() {
+                    let (t0, t1) = (knots[2 * i + 2], knots[2 * i + 3]);
+                    for j in 0..=64 {
+                        let f = f64::from(j) / 64.0;
+                        // every second read within the run-on part or as near the break
+                        for f in [f, 1.0 - f * over, f * over] {
+                            let b = [(1.0 - f) * (1.0 - f), 2.0 * f * (1.0 - f), f * f];
+                            let sum = |g: fn(&(f64, f64, f64)) -> f64| {
+                                b.iter().zip(c).map(|(b, p)| b * p.2 * g(p)).sum::<f64>()
+                            };
+                            let w = sum(|_| 1.0);
+                            let t = t0 + (t1 - t0) * f;
+                            let (x, y) = a.cos_sin(t, a.piece(t, Approach::Above));
+                            let off = fmath::hypot(sum(|p| p.0) / w - x, sum(|p| p.1) / w - y);
+                            assert!(off <= apart + 2e-15, "{what}: {off:e} at {t}");
+                            most = most.max(off);
+                            if t == lo || t == hi {
+                                assert!(off < 2e-15, "{what}: {off:e} at the end {t}");
+                            }
+                        }
+                    }
+                }
+                assert!(
+                    apart < 1e-9 || most > 0.4 * apart,
+                    "{what}: {most:e} of {apart:e}"
+                );
+            }
+        }
+        // a turn from just before a break: one weight at both ends
+        let (_, ctrl, apart) = a.bezier_past(0.25 - 1e-6, 1.25 - 1e-6, 1.0);
+        assert_eq!((ctrl.len(), apart), (11, 0.0));
+        assert!((ctrl[0].2 - ctrl[10].2).abs() < 1e-15);
+    }
+
     /// A turn whose ends are rounded a few ulps past its breaks (a face's uv box, 2e-14 past
     /// `4 pi` on a cylinder of radius 2) gives four spans, as the exact turn does, with no
     /// sliver span at either end; the end points are the circle's within rounding.

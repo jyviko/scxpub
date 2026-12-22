@@ -21,9 +21,11 @@ use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::Length;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::hash::Rng;
 use scx_num::math::Affine;
+use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -33,13 +35,13 @@ use scx_record::{
     WriteError, Writer, WrittenBy,
 };
 use scx_surface::blend::{
-    Blend, BlendNet, Fullness, Law, LawRound, Measure, NetError, NetFit, NetParts, PartsCause, Rho,
-    RolledOff, SeamVertex, Section, Side, Size, SmoothOrder, SpanClaim, SpanProof, StationCache,
-    Support, Undecided,
+    Blend, BlendNet, ExactRound, Fullness, Law, LawRound, Measure, NetError, NetFit, NetParts,
+    PartsCause, Rho, RolledOff, SeamVertex, Section, Side, Size, SmoothOrder, SpanClaim, SpanProof,
+    StationCache, Support, Undecided,
 };
 use scx_surface::{
-    BlendSurface, Cone, Cylinder, Definition, Plane, Procedural, ProceduralError, Sphere, Surface,
-    SurfaceError, Torus,
+    BlendSurface, Cone, Cylinder, Definition, Plane, Procedural, ProceduralError, Sphere, StandIn,
+    StandInError, Surface, SurfaceError, Torus,
 };
 
 fn mm(x: f64) -> Length {
@@ -1278,6 +1280,100 @@ fn a_lead_inside_another_supports_surface_is_read_by_the_same_rule() {
     }
 }
 
+/// The held chamfers' supports of `body` that hold a lead.
+fn led_supports(body: &Brep) -> Vec<Support> {
+    let mut led = Vec::new();
+    for f in body.faces() {
+        if let Surface::Procedural(p) = f.surface()
+            && let Definition::Blend(b) = p.definition()
+        {
+            let supports = b.base().blend().supports();
+            led.extend(supports.iter().filter(|s| !s.leads().is_empty()).cloned());
+        }
+    }
+    led
+}
+
+/// Row `PF6768`: bodies as the old code wrote them, a block whose leaning wall meets the top in
+/// a round of 3, its front edge chamfered by 1 across the round. Leaning in by 1.5 the round's
+/// link is led past its start, leaning out by 3 the top's past its far end. Main 7129faf8b3 wrote
+/// them in version 22, whose one lead each way is read whoever is named. Main 9b90592fe9 wrote
+/// them in version 23: refused with no writer stated; with main stated the far lead is read and
+/// the start one refused. What is read is written in the current format and reads back with the
+/// same lead.
+#[test]
+fn bodies_the_old_versions_wrote_read_their_one_lead() {
+    let start = (
+        &include_bytes!("data/led_v22_start.bin")[..],
+        include_str!("data/led_v22_start.txt"),
+        &include_bytes!("data/led_v23_start.bin")[..],
+        include_str!("data/led_v23_start.txt"),
+    );
+    let far = (
+        &include_bytes!("data/led_v22_far.bin")[..],
+        include_str!("data/led_v22_far.txt"),
+        &include_bytes!("data/led_v23_far.bin")[..],
+        include_str!("data/led_v23_far.txt"),
+    );
+    let (doc, limits) = (Document::default(), Limits::default());
+    let read = |bytes: &[u8], text: &str, by: WrittenBy| {
+        [
+            scx_record::decode_written_by(bytes, &doc, limits, by),
+            scx_record::read_text_written_by(text, &doc, limits, by),
+        ]
+    };
+    let one_lead = |body: &Brep, after: bool| {
+        let led = led_supports(body);
+        assert_eq!(led.len(), 1);
+        assert_eq!(led[0].leads().len(), 1);
+        assert_eq!(led[0].leads()[0].on.map(|b| b.is_some()), [after, !after]);
+        let bytes = scx_record::encode(body).unwrap();
+        let again = scx_record::decode(&bytes, &doc, limits).unwrap();
+        assert_eq!(led_supports(&again), led);
+        assert_eq!(scx_record::encode(&again).unwrap(), bytes);
+    };
+    for ((b22, t22, b23, t23), after) in [(start, false), (far, true)] {
+        assert_eq!((b22[4], b23[4]), (22, 23));
+        for by in [WrittenBy::Unstated, WrittenBy::ScxMain] {
+            for body in read(b22, t22, by) {
+                one_lead(&body.unwrap(), after);
+            }
+        }
+        for e in read(b23, t23, WrittenBy::Unstated) {
+            let e = e.unwrap_err();
+            assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{e:?}");
+        }
+        for body in read(b23, t23, WrittenBy::ScxMain) {
+            if after {
+                one_lead(&body.unwrap(), after);
+            } else {
+                let e = body.unwrap_err();
+                assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{e:?}");
+            }
+        }
+    }
+}
+
+/// Row `PF6768`: a support main 9b90592fe9 held with two leads, past its start and past its far
+/// end (a hole's rim, x = 12, chamfered by 4 over a round of 10: scx-blend's
+/// `rim_tangent_chamfer`), as that commit wrote it: the start lead alone. It is refused at its
+/// tag whoever is named, rather than read as a support led past one end.
+#[test]
+fn a_support_version_23_lost_a_lead_of_is_refused() {
+    let bytes = include_bytes!("data/led_v23_two.bin");
+    let text = include_str!("data/led_v23_two.txt");
+    for by in [WrittenBy::Unstated, WrittenBy::ScxMain] {
+        let b = Support::take(&mut Reader::new(bytes).written_by(by)).unwrap_err();
+        let t = Support::take(&mut TextReader::new(text).written_by(by)).unwrap_err();
+        assert!(matches!(b.cause, ReadCause::FirstLeadOnly), "{b:?}");
+        assert!(matches!(t.cause, ReadCause::FirstLeadOnly), "{t:?}");
+    }
+    let mut r = Reader::new(bytes);
+    let surface = Surface::take(&mut r).unwrap();
+    assert_eq!(r.at(), bin(&surface).len());
+    assert!(matches!(bytes[r.at()], 2 | 3));
+}
+
 /// Row `PF5550`: format version 20 wrote a held chamfer (`Size::Chords`, size tag 6) with no
 /// support's lead, so its bytes do not tell a led support from a plain one, nor the
 /// definition its net was built from. Its blend and its face are refused, the net sampled or
@@ -2137,4 +2233,717 @@ fn a_mitre_written_before_the_angle_certificate_reads_as_written() {
         });
         assert!(matches!(got, Err(NetError::NotProved { .. })), "{got:?}");
     }
+}
+
+/// `s`'s exact NURBS image over `u` x `v`, in its own uv.
+fn image(s: &Surface, u: [f64; 2], v: [f64; 2]) -> Surface {
+    let over = Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap();
+    Surface::Nurbs(Arc::new(s.to_nurbs(&over).unwrap()))
+}
+
+/// The approximation tolerance of the default model: what a plan proves its stand-ins within
+/// there, and a reader given no model.
+fn approx() -> Accuracy {
+    Accuracy::new(Resolution::DEFAULT.approx()).unwrap()
+}
+
+/// The claim that the net or procedural surface `s` stands for `quadric`, proved over the
+/// whole of its domain.
+fn stands_for(s: &Surface, quadric: &Surface) -> StandIn {
+    proved(s, quadric, approx(), approx()).unwrap()
+}
+
+fn proved(
+    s: &Surface,
+    quadric: &Surface,
+    within: Accuracy,
+    allowed: Accuracy,
+) -> Result<StandIn, StandInError> {
+    let over = match s {
+        Surface::Nurbs(n) => n.domain(),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Offset(o) => o.over(),
+            _ => Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+        },
+        _ => panic!("an analytic surface stands for itself"),
+    };
+    StandIn::proved(
+        s,
+        quadric.clone(),
+        over,
+        within,
+        allowed,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+}
+
+/// The round, radius `r`, of the edge where the plane `z = h` meets `quadric`, a surface of
+/// revolution about the z axis: the ball's centre runs on the circle of radius `rho` at
+/// height `h - r`, below the plane and on the back of the quadric. The quadric's support is
+/// `wall` (its NURBS image, or itself), standing for `quadric` where `stands`. The wall's
+/// rail is the line through the foot at the spine's middle (`t = pi`), `u` turning once over
+/// the spine's period: in a turn of four quarter arcs it is on the feet's circle at each
+/// quarter, and the foot itself at the middle, where [`Blend::exact`] reads the supports.
+fn quadric_rim(quadric: &Surface, wall: Surface, stands: bool, h: f64, rho: f64, r: f64) -> Blend {
+    use std::f64::consts::PI;
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let spine = Curve::Circle(
+        Circle::new(
+            frame(Point3::new(0.0, 0.0, h - r), z),
+            mm(rho),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let centre = spine.point(PI);
+    let foot = quadric
+        .invert(centre, None, None, &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    let mid = foot.foot().at;
+    // a quarter-arc turn is over [0, 1], the arc-length one (the cylinder's) over 2 pi r
+    let turn = match quadric {
+        Surface::Cylinder(c) => 2.0 * PI * c.radius().mm(),
+        _ => 1.0,
+    };
+    let d = Vec2::new(turn / (2.0 * PI), 0.0);
+    let rail = line_rail(Point2::new(mid.x - PI * d.x, mid.y), d);
+    let wall = if stands {
+        let claim = stands_for(&wall, quadric);
+        Support::standing_for(Arc::new(wall), Side::Back, rail, claim)
+    } else {
+        support(wall, Side::Back, rail)
+    };
+    Blend::new(
+        [
+            support(
+                plane(Point3::new(0.0, 0.0, h), z),
+                Side::Back,
+                circle_rail(rho),
+            ),
+            wall,
+        ],
+        spine,
+        Size::Constant(mm(r)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// The three rims (row `PF6347`): each quadric with the NURBS image that stands for it, the
+/// plane `z = h` and the centres' circle `rho` of a round of radius 1.
+/// - A bore of radius 5 about the z axis (the cylinder reversed) under the top `z = 10`, as
+///   [`bore_rim`]: the ball in the material, `rho = 6`, on the back of both.
+/// - A sphere of radius 10 about the origin cut by `z = 6`: the ball's centre is `9` from
+///   the origin at height 5, `rho = sqrt(56)`.
+/// - A cone of radius 10 at `z = 0` narrowing at slope `1/2` (`rho = 10 - z/2`), cut by
+///   `z = 6`: the centre `1` inside the cone's line at height 5, `rho = 7.5 - sqrt(5)/2`.
+fn quadric_rims(stands: bool) -> Vec<(&'static str, Blend)> {
+    use std::f64::consts::PI;
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let o = Point3::ORIGIN;
+    let bore = Surface::Cylinder(Cylinder::new(frame(o, z), mm(5.0), Sense::Reversed).unwrap());
+    let sphere = Surface::Sphere(Sphere::new(frame(o, z), mm(10.0), Sense::Forward).unwrap());
+    let cone = Surface::Cone(
+        Cone::new(
+            frame(o, z),
+            mm(10.0),
+            scx_num::fmath::atan(-0.5),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    vec![
+        (
+            "cylinder",
+            quadric_rim(
+                &bore,
+                image(&bore, [0.0, 10.0 * PI], [-11.0, 1.0]),
+                stands,
+                10.0,
+                6.0,
+                1.0,
+            ),
+        ),
+        (
+            "sphere",
+            quadric_rim(
+                &sphere,
+                image(&sphere, [0.0, 1.0], [0.5, 0.9]),
+                stands,
+                6.0,
+                56f64.sqrt(),
+                1.0,
+            ),
+        ),
+        (
+            "cone",
+            quadric_rim(
+                &cone,
+                image(&cone, [0.0, 1.0], [0.0, 7.0]),
+                stands,
+                6.0,
+                7.5 - 1.25f64.sqrt(),
+                1.0,
+            ),
+        ),
+    ]
+}
+
+/// Row `PF6347`: a NURBS support standing for the cylinder, sphere or cone it is the image of
+/// ([`Support::standing_for`], the plan's stand-in) keeps that analytic surface through a
+/// record (format version 25), in both encodings, so [`Blend::exact`] gives the class it
+/// gave before the save: the torus about the axis. Before, the record wrote the support's
+/// surface alone, and it read back classed on the NURBS image: no exact class (as the same
+/// rim with plain NURBS supports still is).
+#[test]
+fn a_support_standing_for_a_quadric_keeps_it_and_its_exact_class() {
+    let plain = quadric_rims(false);
+    for (what, rim) in quadric_rims(true) {
+        let wall = &rim.supports()[1];
+        assert!(wall.analytic().is_some(), "{what}");
+        let class = rim.exact();
+        assert!(
+            matches!(class, Some(ExactRound::Torus(_))),
+            "{what}: {class:?}"
+        );
+        let unstood = &plain.iter().find(|(w, _)| *w == what).unwrap().1;
+        assert_eq!(
+            unstood.exact(),
+            None,
+            "{what}: the NURBS image alone is no class"
+        );
+        round_trip(&rim);
+        round_trip(unstood);
+        for back in [
+            from_bin::<Blend>(&bin(&rim)).unwrap(),
+            from_txt::<Blend>(&txt(&rim)).unwrap(),
+        ] {
+            assert_eq!(back.supports()[1].analytic(), wall.analytic(), "{what}");
+            assert_eq!(back.supports()[0].analytic(), None, "{what}");
+            assert_eq!(back.exact(), class, "{what}");
+            assert!(same(&back, &rim), "{what}");
+        }
+        // the standing tag on the wall alone; the plane's tag unchanged
+        let t = txt(&rim);
+        assert_eq!(t.matches("back_standing ").count(), 1, "{what}: {t}");
+    }
+}
+
+/// Row `PF6347`: a led support standing for a quadric (side tags 8 and 9) keeps both the
+/// analytic surface, with its scope, and every lead, in order, on either side.
+#[test]
+fn a_led_support_standing_for_a_quadric_keeps_both() {
+    let leads = held_past_both_ends().supports()[0].leads().to_vec();
+    assert_eq!(leads.len(), 2);
+    for (what, rim) in quadric_rims(true) {
+        let wall = &rim.supports()[1];
+        for side in [Side::Front, Side::Back] {
+            let s = Support::standing_for(
+                wall.shared().clone(),
+                side,
+                wall.rail().clone(),
+                wall.stand_in().unwrap().clone(),
+            )
+            .led_by_all(leads.clone());
+            for back in [
+                from_bin::<Support>(&bin(&s)).unwrap(),
+                from_txt::<Support>(&txt(&s)).unwrap(),
+            ] {
+                assert_eq!(back, s, "{what}");
+                assert_eq!(format!("{back:?}"), format!("{s:?}"), "{what}");
+                assert_eq!(back.leads(), leads, "{what}");
+                assert_eq!(back.stand_in(), wall.stand_in(), "{what}");
+                assert_eq!(bin(&back), bin(&s), "{what}");
+            }
+        }
+    }
+}
+
+/// Rows `PF6347`, `PF6768`: who wrote a record decides nothing of what this version writes, and
+/// nothing of this version is read in an older one. A blend with a support standing for a
+/// quadric, led or not, and one with plain leads, behind this version's header, read back the
+/// same with the writer stated and not. The standing one behind an older header is refused at
+/// its tag either way, as the reader of that version refused it. The one-lead spelling of
+/// versions 21 to 23 is refused in every version since, the writer stated.
+#[test]
+fn the_writer_decides_nothing_of_a_record_written_now() {
+    let headed_now = |blend: &Blend, v: u16| {
+        let mut b = b"SCXB".to_vec();
+        b.extend(v.to_le_bytes());
+        b.extend(bin(blend));
+        (b, format!("SCXB {v} {}", txt(blend)))
+    };
+    let leads = held_past_both_ends().supports()[0].leads().to_vec();
+    let mut standing = Vec::new();
+    for (_, rim) in quadric_rims(true) {
+        let [top, wall] = rim.supports().clone();
+        let led = wall.led_by_all(leads.clone());
+        let led = Blend::new([top, led], rim.spine().clone(), rim.size(), rim.section());
+        standing.extend([rim, led.unwrap()]);
+    }
+    let now = scx_record::FORMAT_VERSION;
+    for blend in standing.iter().chain([&held_past_both_ends()]) {
+        let record = headed_now(blend, now);
+        for back in headed(&record).into_iter().chain(from_main(&record)) {
+            assert_eq!(&back.unwrap(), blend);
+        }
+    }
+    for blend in &standing {
+        let [top, wall] = blend.supports();
+        let tag = 6 + bin(top).len() + bin(wall.surface()).len();
+        for v in 1..25 {
+            let record = headed_now(blend, v);
+            for [b, t] in [headed(&record), from_main(&record)] {
+                let (b, t) = (b.unwrap_err(), t.unwrap_err());
+                assert!(matches!(b.cause, ReadCause::BadTag { .. }), "{v} {b:?}");
+                assert!(matches!(t.cause, ReadCause::BadTag { .. }), "{v} {t:?}");
+                assert_eq!(b.at, tag, "{v}");
+            }
+        }
+    }
+    for v in 24..=now {
+        for e in from_main(&old_blend(&held(Some(true)), v)) {
+            let e = e.unwrap_err();
+            assert!(matches!(e.cause, ReadCause::FirstLeadOnly), "{v} {e:?}");
+        }
+    }
+}
+
+/// The record of a support standing for a surface, in its parts: the fields before the claim,
+/// the claimed surface, the scope and the accuracy.
+struct Claimed {
+    head: (Vec<u8>, String),
+    surface: Surface,
+    over: [f64; 4],
+    within: f64,
+}
+
+impl Claimed {
+    fn of(s: &Support) -> Self {
+        let claim = s.stand_in().unwrap();
+        let (lo, hi) = (claim.over().min(), claim.over().max());
+        let made = Self {
+            head: (Vec::new(), String::new()),
+            surface: claim.surface().clone(),
+            over: [lo.x, lo.y, hi.x, hi.y],
+            within: claim.within().length().mm(),
+        };
+        let (b, t) = made.records();
+        let (all, words) = (bin(s), txt(s));
+        assert!(all.ends_with(&b) && words.ends_with(&t), "{words}");
+        Self {
+            head: (
+                all[..all.len() - b.len()].to_vec(),
+                words[..words.len() - t.len()].to_owned(),
+            ),
+            ..made
+        }
+    }
+
+    fn records(&self) -> (Vec<u8>, String) {
+        let (mut b, mut t) = (Writer::new(), TextWriter::new());
+        self.put(&mut b);
+        self.put(&mut t);
+        let (tail, words) = (b.finish(), t.finish());
+        (
+            [&self.head.0[..], &tail].concat(),
+            format!("{}{words}", self.head.1),
+        )
+    }
+
+    fn put<S: Sink>(&self, w: &mut S) {
+        self.surface.put(w).unwrap();
+        for v in self.over.iter().chain([&self.within]) {
+            w.f64(*v).unwrap();
+        }
+    }
+
+    /// The cause the support is refused for, the same in both encodings, at the claim.
+    fn refused(&self) -> StandInError {
+        let (b, t) = self.records();
+        let (x, y) = (
+            from_bin::<Support>(&b).unwrap_err(),
+            from_txt::<Support>(&t).unwrap_err(),
+        );
+        assert_eq!((x.at, y.at), (self.head.0.len(), self.head.1.len()));
+        assert_eq!((x.name(), y.name()), ("bad_stand_in", "bad_stand_in"));
+        let (ReadCause::StandIn(x), ReadCause::StandIn(y)) = (x.cause, y.cause) else {
+            panic!("not a claim's refusal")
+        };
+        assert_eq!(x, y);
+        *x
+    }
+}
+
+/// The blend `rim` with its wall's record replaced by `wall`'s, read in both encodings.
+fn read_with(rim: &Blend, wall: &Claimed) -> [ReadError; 2] {
+    let own = &rim.supports()[1];
+    let (bytes, claimed) = wall.records();
+    let (all, text) = (bin(rim), txt(rim));
+    let at = bin(&rim.supports()[0]).len();
+    let rest = &all[at + bin(own).len()..];
+    [
+        from_bin::<Blend>(&[&all[..at], &bytes, rest].concat()).unwrap_err(),
+        from_txt::<Blend>(&text.replacen(&words(own), claimed.trim_end(), 1)).unwrap_err(),
+    ]
+}
+
+/// Row `PF6347`: what a support stands for is proved again on read, over the whole of the
+/// scope recorded, never taken as written. The bore of radius 5's net under the plane, its
+/// rail, spine and size untouched, claimed to stand for:
+///
+/// - the cylinder of radius 8: read as written, [`Blend::exact`] was a torus of major radius 9
+///   for 6;
+/// - the plane `x = -5` facing the axis, tangent to the bore all along the line the wall's
+///   foot at the middle station is on, so that station's point and normal agree with it: read
+///   as written, the exact class was a cylinder.
+///
+/// Each is refused by name, the support alone and the blend, in both encodings.
+#[test]
+fn a_claimed_quadric_the_support_is_not_is_refused() {
+    let (_, rim) = quadric_rims(true).swap_remove(0);
+    let wall = &rim.supports()[1];
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let wide = Cylinder::new(frame(Point3::ORIGIN, z), mm(8.0), Sense::Reversed).unwrap();
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let flat = plane(Point3::new(-5.0, 0.0, 9.0), x);
+    // the plane does touch the wall at the station the class is read at, the normals along
+    // one line
+    let foot = wall.rail().point(std::f64::consts::PI);
+    let p = wall.surface().point(foot);
+    assert!((p.x + 5.0).abs() < 1e-9, "{p:?}");
+    let n = Vec3::from(
+        wall.surface()
+            .normal(foot, [Approach::Above; 2])
+            .unwrap(),
+    );
+    assert!(n.cross(x).length() < 1e-9, "{n:?}");
+    let off = StandInError::NotWithin {
+        accuracy: approx().length(),
+    };
+    for surface in [Surface::Cylinder(wide), flat] {
+        let claim = Claimed {
+            surface,
+            ..Claimed::of(wall)
+        };
+        assert_eq!(claim.refused(), off);
+        for e in read_with(&rim, &claim) {
+            assert!(
+                matches!(&e.cause, ReadCause::StandIn(c) if **c == off),
+                "{e:?}"
+            );
+        }
+    }
+}
+
+/// Row `PF6347`: the scope and the accuracy of a claim are not the writer's word either.
+#[test]
+fn a_claim_s_scope_and_accuracy_are_checked() {
+    let (_, rim) = quadric_rims(true).swap_remove(0);
+    let wall = &rim.supports()[1];
+    let own = || Claimed::of(wall);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let bore = |r: f64, sense: Sense| {
+        Surface::Cylinder(Cylinder::new(frame(Point3::ORIGIN, z), mm(r), sense).unwrap())
+    };
+    // as written: read back to the bit
+    let (b, t) = own().records();
+    assert_eq!((b, t), (bin(wall), txt(wall)));
+
+    // an accuracy that would let anything pass is held to the model's
+    let claim = Claimed {
+        surface: bore(8.0, Sense::Reversed),
+        within: 1e3,
+        ..own()
+    };
+    assert_eq!(
+        claim.refused(),
+        StandInError::NotWithin {
+            accuracy: approx().length()
+        }
+    );
+    // the bore's normals the other way
+    let claim = Claimed {
+        surface: bore(5.0, Sense::Forward),
+        ..own()
+    };
+    assert_eq!(claim.refused(), StandInError::Side);
+    // a surface that is no quadric
+    let claim = Claimed {
+        surface: wall.surface().clone(),
+        ..own()
+    };
+    assert_eq!(claim.refused(), StandInError::NotAnalytic);
+    // a box past the end of a NURBS support is of its end piece continued: the bore's goes on up
+    // the bore, so it is that cylinder there too, and not one 1e-3 wider
+    let [u0, v0, u1, v1] = own().over;
+    let past = |r: f64| Claimed {
+        surface: bore(r, Sense::Reversed),
+        over: [u0, v0, u1, v1 + 1.0],
+        ..own()
+    };
+    let read = from_bin::<Support>(&past(5.0).records().0).unwrap();
+    assert_eq!(read.stand_in().unwrap().over().max().y, v1 + 1.0);
+    let e = from_bin::<Support>(&past(5.001).records().0).unwrap_err();
+    assert!(
+        matches!(&e.cause, ReadCause::StandIn(c) if matches!(**c, StandInError::NotWithin { .. })),
+        "{e:?}"
+    );
+    // a box inverted, and an accuracy below zero
+    let mut claim = Claimed {
+        over: [u0, v1, u1, v0],
+        ..own()
+    };
+    let e = from_bin::<Support>(&claim.records().0).unwrap_err();
+    assert!(matches!(e.cause, ReadCause::BadInterval), "{e:?}");
+    claim.over = own().over;
+    claim.within = -1e-6;
+    let e = from_bin::<Support>(&claim.records().0).unwrap_err();
+    assert!(matches!(e.cause, ReadCause::BadAccuracy), "{e:?}");
+
+    // a box that is proved but leaves out the station the class is read at: the support reads,
+    // the blend does not
+    let foot = wall.rail().point(std::f64::consts::PI);
+    let claim = Claimed {
+        over: [u0, v0, u1, f64::midpoint(v0, foot.y)],
+        ..own()
+    };
+    from_bin::<Support>(&claim.records().0).unwrap();
+    for e in read_with(&rim, &claim) {
+        assert!(
+            matches!(&e.cause, ReadCause::StandIn(c) if **c == StandInError::OffScope),
+            "{e:?}"
+        );
+    }
+}
+
+/// A blend whose first support is the net `s` standing for the plane `z = 0` of normal `(0, 0, up)`
+/// over `over`, on `rail`.
+fn on_sheet(s: &Surface, up: f64, over: [f64; 4], rail: Curve2) -> Blend {
+    let o = Point3::ORIGIN;
+    let flat = plane(o, Vec3::new(0.0, 0.0, up));
+    let over = Extent2d::from_bounds(over[0], over[1], over[2], over[3]).unwrap();
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let claim = StandIn::proved(s, flat, over, approx(), approx(), budget, stop).unwrap();
+    let other = line_rail(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0));
+    Blend::new(
+        [
+            Support::standing_for(Arc::new(s.clone()), Side::Front, rail, claim),
+            support(plane(o, Vec3::new(0.0, 1.0, 0.0)), Side::Front, other),
+        ],
+        x_line(o),
+        Size::Constant(mm(0.3)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// Row `PF6347`: a rail on another turn of a closed support is in the claim's scope only where
+/// the period's rounding cannot put it outside. The fan in the plane `z = 0` closed with period
+/// 0.1 runs back on its last fifth; the claim is over `[0, 0.02]`. The rail `u = 1` is a rounding
+/// before the cut (`1` is not ten times the number `0.1`), on the part that runs back: refused
+/// where it is used, on write, and on read. The rail `u = 1.005` is in the scope. A curved rail
+/// is held to a box that holds all of it: a circle whose extent is the scope to the bit is
+/// refused, as that extent may fall short of the circle by a rounding; a scope a little wider
+/// is not.
+#[test]
+fn a_rail_is_off_a_claim_s_scope_where_rounding_may_put_it_there() {
+    let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let ku = KnotVector::new(1, vec![0.0, 0.0, 0.02, 0.04, 0.06, 0.08, 0.1, 0.1]).unwrap();
+    let points = [0.0_f64, 100.0, 200.0, 300.0, 380.0, 0.0]
+        .iter()
+        .flat_map(|t| {
+            let (s, c) = scx_num::fmath::sin_cos(t.to_radians());
+            [[c, s, 0.0], [2.0 * c, 2.0 * s, 0.0]]
+        })
+        .collect();
+    let fan = NurbsSurface::new(ku, kv(), Net::new(6, 2, points).unwrap(), None)
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+    let fan = Surface::Nurbs(Arc::new(fan));
+    let at = |u: f64| {
+        let rail = line_rail(Point2::new(u, 0.0), Vec2::new(0.0, 1.0));
+        on_sheet(&fan, -1.0, [0.0, 0.0, 0.02, 1.0], rail)
+    };
+    let (kept, off) = (at(1.005), at(1.0));
+    let range = Extent1d::new(0.0, 1.0);
+    assert_eq!(kept.stand_ins_hold(range), Ok(()));
+    assert_eq!(off.stand_ins_hold(range), Err(StandInError::OffScope));
+    assert_eq!(off.stand_ins_hold(None), Err(StandInError::OffScope));
+    assert!(off.put(&mut Writer::new()).is_err() && off.put(&mut TextWriter::new()).is_err());
+    let (bytes, text) = (bin(&kept), txt(&kept));
+    assert_eq!(from_bin::<Blend>(&bytes).unwrap(), kept);
+    assert_eq!(from_txt::<Blend>(&text).unwrap(), kept);
+    let [own, moved] = [&kept, &off].map(|b| &b.supports()[0]);
+    let rest = &bytes[bin(own).len()..];
+    for e in [
+        from_bin::<Blend>(&[&bin(moved), rest].concat()).unwrap_err(),
+        from_txt::<Blend>(&text.replacen(&words(own), &words(moved), 1)).unwrap_err(),
+    ] {
+        assert!(
+            matches!(&e.cause, ReadCause::StandIn(c) if **c == StandInError::OffScope),
+            "{e:?}"
+        );
+    }
+
+    let points = vec![
+        [-9.0, -9.0, 0.0],
+        [-9.0, 9.0, 0.0],
+        [9.0, -9.0, 0.0],
+        [9.0, 9.0, 0.0],
+    ];
+    let k = || KnotVector::new(1, vec![-9.0, -9.0, 9.0, 9.0]).unwrap();
+    let sheet = NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap();
+    let sheet = Surface::Nurbs(Arc::new(sheet));
+    let half = [0.0, std::f64::consts::PI];
+    let e = circle_rail(5.0)
+        .extent_over(half[0], half[1], 1e-12)
+        .unwrap();
+    for (by, holds) in [(0.0, false), (1e-10, true)] {
+        let over = [
+            e.min().x - by,
+            e.min().y - by,
+            e.max().x + by,
+            e.max().y + by,
+        ];
+        let blend = on_sheet(&sheet, 1.0, over, circle_rail(5.0));
+        let got = blend.stand_ins_hold(Extent1d::new(half[0], half[1]));
+        assert_eq!(got.is_ok(), holds, "{got:?}");
+    }
+}
+
+/// Row `PF6347`: a claim made in a coarser model holds in a finer one only where the support is
+/// that close. The bore's net claimed to be the cylinder wider by twice the default model's
+/// approximation tolerance, proved within four times it: read into the coarse model it is
+/// kept, to the bit; read into the default model it is refused.
+#[test]
+fn a_claim_of_a_coarser_model_is_proved_to_the_reader_s() {
+    let (_, rim) = quadric_rims(true).swap_remove(0);
+    let wall = &rim.supports()[1];
+    let step = approx().length().mm();
+    let wider = Surface::Cylinder(
+        Cylinder::new(
+            frame(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)),
+            mm(5.0 + 2.0 * step),
+            Sense::Reversed,
+        )
+        .unwrap(),
+    );
+    let coarse = Accuracy::new(mm(4.0 * step)).unwrap();
+    let claim = proved(wall.surface(), &wider, coarse, coarse).unwrap();
+    let s = Support::standing_for(
+        wall.shared().clone(),
+        wall.side(),
+        wall.rail().clone(),
+        claim,
+    );
+    let model = Resolution::new(mm(8.0 * step)).unwrap();
+    let (bytes, words) = (bin(&s), txt(&s));
+    let mut r = Reader::new(&bytes).into_model(model);
+    assert_eq!(Support::take(&mut r).unwrap(), s);
+    let mut r = TextReader::new(&words).into_model(model);
+    assert_eq!(Support::take(&mut r).unwrap(), s);
+    assert_eq!(
+        Claimed::of(&s).refused(),
+        StandInError::NotWithin {
+            accuracy: approx().length()
+        }
+    );
+}
+
+/// Row `PF6347`: the procedural supports a plan reads as quadrics. Each is proved again from its
+/// own definition and reads back to the bit; claimed to be a quadric it is not, it is refused.
+///
+/// - The offset by 1 of the net of the cylinder of radius 4, and of that cylinder itself: the
+///   cylinder of radius 5.
+/// - The segment from `(10, 0, 0)` to `(8, 0, 4)` turned once about the z axis: the cone of
+///   radius 10 at `z = 0` narrowing at slope `1/2`. A cylinder is not it.
+/// - The arc from `(5, 0, 0)` through `(5.1, 0, 2)` to `(5, 0, 4)` turned: a barrel with a
+///   straight chord, no cylinder within a tenth of it.
+#[test]
+fn a_procedural_support_s_claim_is_proved_from_its_definition() {
+    use std::f64::consts::PI;
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let cylinder = |r: f64| {
+        Surface::Cylinder(Cylinder::new(frame(Point3::ORIGIN, z), mm(r), Sense::Forward).unwrap())
+    };
+    let rail = line_rail(Point2::new(0.5, 0.5), Vec2::new(0.1, 0.0));
+    let four = cylinder(4.0);
+    let over = Extent2d::from_bounds(0.0, 0.0, 2.0 * PI, 3.0).unwrap();
+    let offset = |base: Surface| {
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let def = scx_surface::Offset::new(base, mm(1.0), over, 1e-8, budget, stop).unwrap();
+        Surface::Procedural(Arc::new(Procedural::new(def).unwrap()))
+    };
+    let turned = |c: &Curve, range: [f64; 2]| {
+        let range = Extent1d::new(range[0], range[1]).unwrap();
+        let r = scx_surface::Revolution::new(c, range, Point3::ORIGIN, z).unwrap();
+        Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
+    };
+    let (a, b) = (Point3::new(10.0, 0.0, 0.0), Point3::new(8.0, 0.0, 4.0));
+    let line = Curve::Line(Line::new(a, b - a).unwrap());
+    let conic = turned(&line, [0.0, (b - a).length()]);
+    let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let cone = scx_surface::recognize_revolution(&conic, &unit, approx())
+        .unwrap()
+        .surface;
+    let Surface::Cone(k) = &cone else {
+        panic!("{cone:?}")
+    };
+    let (o, slope) = (k.frame().origin(), k.slope() * k.frame().z().as_vec().z);
+    assert!(
+        (slope + 0.5).abs() < 1e-12 && o.x.abs() + o.y.abs() < 1e-12,
+        "{cone:?}"
+    );
+    assert!(
+        (k.radius().mm() - (10.0 - o.z / 2.0)).abs() < 1e-12,
+        "{cone:?}"
+    );
+
+    for (what, s, quadric) in [
+        (
+            "offset net",
+            offset(image(&four, [0.0, 2.0 * PI], [0.0, 3.0])),
+            cylinder(5.0),
+        ),
+        ("offset cylinder", offset(four.clone()), cylinder(5.0)),
+        ("turned line", conic, cone),
+    ] {
+        let claim = stands_for(&s, &quadric);
+        let s = Support::standing_for(Arc::new(s), Side::Front, rail.clone(), claim);
+        for back in [
+            from_bin::<Support>(&bin(&s)).unwrap(),
+            from_txt::<Support>(&txt(&s)).unwrap(),
+        ] {
+            assert_eq!(back, s, "{what}");
+            assert_eq!(format!("{back:?}"), format!("{s:?}"), "{what}");
+        }
+        // the base's own radius, not the offset's; for the cone, its end's
+        let claim = Claimed {
+            surface: cylinder(4.0),
+            ..Claimed::of(&s)
+        };
+        assert_eq!(
+            claim.refused(),
+            StandInError::NotWithin {
+                accuracy: approx().length()
+            },
+            "{what}"
+        );
+    }
+
+    let arc = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = vec![[5.0, 0.0, 0.0], [5.2, 0.0, 2.0], [5.0, 0.0, 4.0]];
+    let barrel = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(arc, points, None).unwrap(),
+    ));
+    let barrel = turned(&barrel, [0.0, 1.0]);
+    assert_eq!(
+        proved(&barrel, &cylinder(5.0), approx(), approx()),
+        Err(StandInError::NotWithin {
+            accuracy: approx().length()
+        })
+    );
 }

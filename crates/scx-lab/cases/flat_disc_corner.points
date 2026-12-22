@@ -1,5 +1,5 @@
 points 1
-pin 54472e42f5
+pin 6fc7c8262c
 
 point unblended
   note The disc with its flat, no round: 2348.919228459, the segment's closed form.
@@ -57,7 +57,7 @@ point acute
   param nurbs off
   param r 1.0
   param s 3.0
-  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":7,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect ahead
 
 point round_2_set_back_4

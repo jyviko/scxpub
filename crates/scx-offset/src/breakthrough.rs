@@ -9,34 +9,40 @@
 //! read on the built offset), the pin merges the offset's faces into one arrangement and keeps
 //! the regions whose winding number is positive (`material_regions_by_winding`).
 //!
-//! **Here.** The same reading decides the route: the gate's crossing of a moved face with a
-//! face that shares no edge with it, every asked face moved into the material (a hole grown)
-//! by one distance, and some asked face not a plane (planes are the winding route of
-//! `crate::planar`). scx has no merge of one self-crossing body; the winding number is
-//! written as a Boolean instead. The offset `S` keeps the body's faces with the asked ones
+//! **Here.** The same reading ([`read`]) decides the route, in the pin's order: on the
+//! stitched body, before its gate, each moved face against each face that shared no edge with
+//! it. The input alone does not decide it: whether two such faces cross depends on where the
+//! moved face's neighbours trim both, which is the stitched body. A crossing takes the winding
+//! route ([`opened`]); everything else goes to the gate, whose refusal is final and starts no
+//! other construction. It is asked of a move of every asked face into the material by one
+//! distance (a hole grown, a chamfer offset into a recess behind it, row PF6377).
+//!
+//! scx has no merge of one self-crossing body; the winding number is written as a Boolean
+//! instead. The offset `S` keeps the body's faces with the asked ones
 //! moved and their neighbours run to them, so as chains `S = ∂F − ∂V'`, where `F` is the
 //! body with the hole filled (its neighbours closed over it) and `V'` the hole's own solid
 //! with the same faces moved (its lids on the neighbours run to them, as in `S`). So
 //! `W(S) = [F] − [V']`, and the regions of positive winding are `F − V'`:
 //! - a cavity (the asked faces are one void's whole shell): `F` is the solid without that
 //!   cavity and `V` the cavity turned solid ([`crate::by_shell`]'s pieces);
-//! - a pocket open through its neighbours: `F` is the body with the asked faces deleted, the
+//! - a pocket open through its neighbours, or a chamfer (the corner it cut off is the hole):
+//!   `F` is the body with the asked faces deleted, the
 //!   neighbours closing the gap (`scx_local::delete_faces`), and `V = F − body`.
 //!
 //! `V` is offset by the opposite distance (it grows) and `F − V'` is the result. A hole that
-//! cannot be filled (the deletion refuses) keeps the gate's refusal.
+//! cannot be filled (the deletion refuses) refuses the move, naming the two faces that cross.
 //!
-//! perf: the route runs only on a move the gate refused; it is a deletion, two Booleans and
-//! the hole's own offset (measured in the PF4854 hand-back).
+//! perf: the reading costs the crossing search of the pairs it asks, which the gate then does
+//! not ask again. A move that breaks through also pays the stitched body, set aside once
+//! read, then a deletion, two Booleans and the hole's own offset.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, Entity, FaceId, Origin};
+use scx_num::error::ErrorKind;
 use scx_num::units::Length;
-use scx_planar::{LoopId, PlanarError, Region};
-use scx_surface::Surface;
 
 use crate::by_shell::{cavities, cavity_solid, outer};
 use crate::error::{OffsetError, OffsetUnsupported};
@@ -58,103 +64,112 @@ fn beside(body: &Brep, face: FaceId) -> BTreeSet<FaceId> {
 }
 
 /// The one distance of `asks` when every face is moved into the material by it.
-fn one_inward(asks: &[(FaceId, Length)]) -> Option<f64> {
+pub(crate) fn one_inward(asks: &[(FaceId, Length)]) -> Option<f64> {
     let d = asks.first()?.1.mm();
     (d.is_finite() && d < 0.0 && asks.iter().all(|&(_, x)| x.mm().to_bits() == d.to_bits()))
         .then_some(d)
 }
 
-/// The gate checks a plane face's loops before it asks pairs of faces. Where the
-/// rim of a hole crosses the outer rim, the refusal therefore names the plane
-/// alone. Read the proved crossing on it: [`crate::join::plane_loops`] emits one
-/// segment per use, in order, and the region names them before any reversal.
-/// The walls across those two uses meet at the crossing.
-fn across_rims(done: &Done<Offset>, f: FaceId) -> Option<[FaceId; 2]> {
-    let face = done.body.face(f)?;
-    let Surface::Plane(pl) = face.surface() else {
-        return None;
-    };
-    let fr = pl.frame();
-    let mut loops =
-        crate::join::plane_loops(face, fr.origin(), fr.x().as_vec(), fr.y().as_vec())?.into_iter();
-    let Err(PlanarError::Crossing { a, b }) =
-        Region::new(loops.next()?, loops.collect(), done.body.resolution())
-    else {
-        return None;
-    };
-    let (LoopId::Outer, LoopId::Hole(i)) = (a.in_loop, b.in_loop) else {
-        return None;
-    };
-    let wall = |k: usize, j: usize| {
-        let u = face.record().loops.get(k)?.uses.get(j)?;
-        let edge = done.body.edge(u.edge)?;
-        if edge.fins().len() != 2 {
-            return None;
-        }
-        let other = edge.fins().find(|fin| fin.face != f)?.face;
-        match offset_origins(&done.changes, Entity::Face(other)).as_slice() {
-            [Origin::Offset(Entity::Face(id))] => Some(*id),
+/// What the stitched body of a move shows of its moved faces ([`read`]).
+pub(crate) enum Read {
+    /// These two faces of it pass through each other, one of them moved, and shared no edge.
+    Through([FaceId; 2]),
+    /// None do. The pairs proved clear of each other, the lower id first, are left out of the
+    /// gate's search; it asks the pairs this one could not settle again.
+    Clear(BTreeSet<(FaceId, FaceId)>),
+}
+
+/// The faces of the body before the move that face `f` of the stitched body stands for.
+fn sources(changes: &Changes, f: FaceId) -> Vec<FaceId> {
+    offset_origins(changes, Entity::Face(f))
+        .into_iter()
+        .filter_map(|o| match o {
+            Origin::Offset(Entity::Face(f)) => Some(f),
             _ => None,
-        }
-    };
-    Some([wall(0, a.segment)?, wall(i + 1, b.segment)?])
+        })
+        .collect()
 }
 
-/// Whether `refused` is the gate's crossing of an asked face with a face that shares no edge
-/// with it (the pin's `detect_breakthrough` on the stitched offset).
-fn breaks_through(
-    body: &Brep,
-    asked: &BTreeSet<FaceId>,
-    done: &Done<Offset>,
-    refused: &OffsetError,
-) -> bool {
-    let OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) = refused else {
-        return false;
-    };
-    let [a, b] = match faces[..] {
-        [a, b] => [a, b],
-        [f] => {
-            let Some([outer, hole]) = across_rims(done, f) else {
-                return false;
-            };
-            return asked.contains(&hole)
-                && !asked.contains(&outer)
-                && body.face(outer).is_some()
-                && !beside(body, hole).contains(&outer);
-        }
-        _ => return false,
-    };
-    (asked.contains(&a) && !beside(body, a).contains(&b))
-        || (asked.contains(&b) && !beside(body, b).contains(&a))
-}
-
-/// The offset of `asks` on `body` read by winding number where the gate refused it as
-/// `refused` and the move breaks through a face it shares no edge with (module docs); `None`
-/// where the route does not apply, and the gate's refusal stands.
+/// Whether a moved face of `done`, the stitched body of the move `asks` of `body`, passes
+/// through a face that shared no edge with it (the pin's `detect_breakthrough`, its boxes and
+/// sampled crossings replaced by the gate's own search of those pairs). `since`: the pairs
+/// the move could have changed ([`scx_check::pairs_since`]), which the caller's gate reads too.
 ///
 /// # Errors
 ///
-/// The refusals of the hole's offset and of the Booleans, once the route is taken.
+/// Cancellation, or the search's budget spent.
+pub(crate) fn read<K>(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    done: &Done<K>,
+    since: &[(FaceId, FaceId)],
+    cx: &mut Cx<'_>,
+) -> Result<Read, OffsetError> {
+    let clear = Read::Clear(BTreeSet::new());
+    if one_inward(asks).is_none() {
+        return Ok(clear);
+    }
+    let near: BTreeMap<FaceId, BTreeSet<FaceId>> =
+        asks.iter().map(|&(f, _)| (f, beside(body, f))).collect();
+    let of: BTreeMap<FaceId, Vec<FaceId>> = done
+        .body
+        .faces()
+        .map(|f| (f.id(), sources(&done.changes, f.id())))
+        .collect();
+    let moved = |f: &FaceId| {
+        of.get(f)
+            .is_some_and(|o| o.iter().any(|o| near.contains_key(o)))
+    };
+    // `a` is `b` or shared an edge with it, one of them moved.
+    let met = |a: &FaceId, b: &FaceId| match (of.get(a), of.get(b)) {
+        (Some(a), Some(b)) => a
+            .iter()
+            .filter_map(|a| near.get(a))
+            .any(|near| b.iter().any(|b| near.contains(b))),
+        _ => false,
+    };
+    let pairs: BTreeSet<(FaceId, FaceId)> = since
+        .iter()
+        .copied()
+        .filter(|(a, b)| (moved(a) || moved(b)) && !met(a, b) && !met(b, a))
+        .collect();
+    if pairs.is_empty() {
+        return Ok(clear);
+    }
+    crate::join::pairs_cross(body, &done.body, pairs, cx)
+}
+
+/// The move `asks` of `body` whose stitched body passes through itself at the faces `through`
+/// ([`read`]), by winding number (module docs).
+///
+/// # Errors
+///
+/// A hole that cannot be filled, and the refusals of its offset and of the Booleans.
 pub(crate) fn opened(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    done: &Done<Offset>,
-    refused: &OffsetError,
+    through: [FaceId; 2],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let refused = || {
+        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+            faces: through.to_vec(),
+        })
+    };
+    let d = one_inward(asks).ok_or_else(refused)?;
+    let asked: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
+    wound(body, &asked, Length::from_mm(-d), cx)?.ok_or_else(refused)
+}
+
+/// The body with the hole of `asked` grown by `out`, by winding number (module docs); `None`
+/// where the hole cannot be filled.
+fn wound(
+    body: &Brep,
+    asked: &BTreeSet<FaceId>,
+    out: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let Some(d) = one_inward(asks) else {
-        return Ok(None);
-    };
-    let asked: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
-    let curved = asked.iter().any(|&f| {
-        body.face(f)
-            .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)))
-    });
-    if !curved || !breaks_through(body, &asked, done, refused) {
-        return Ok(None);
-    }
-    let out = Length::from_mm(-d);
-    if let Some(c) = cavities(body).into_iter().find(|c| c.faces == asked) {
+    if let Some(c) = cavities(body).into_iter().find(|c| c.faces == *asked) {
         let (filled, cut) = outer(body, core::slice::from_ref(&c), cx)?;
         let room = cavity_solid(body, &c, cx)?;
         let every: Vec<(FaceId, Length)> = room.faces().map(|f| (f.id(), out)).collect();
@@ -172,9 +187,17 @@ pub(crate) fn opened(
         .map(Some);
     }
     let picks: Vec<FaceId> = asked.iter().copied().collect();
-    // A pocket its neighbours cannot close over is not read here: the gate's refusal stands.
-    let Ok(filled) = scx_local::delete_faces(body, &picks, cx) else {
-        return Ok(None);
+    // A pocket its neighbours cannot close over has no filled body to cut.
+    // A deletion the budget or the stop ended says nothing of the pocket.
+    let filled = match scx_local::delete_faces(body, &picks, cx) {
+        Ok(filled) => filled,
+        Err(e) => {
+            return match e.kind() {
+                ErrorKind::Exhausted => Err(OffsetError::Exhausted),
+                ErrorKind::Cancelled => Err(OffsetError::Stopped),
+                _ => Ok(None),
+            };
+        }
     };
     let hole =
         solid_boolean(&filled.body, body, BooleanOp::Subtract, cx).map_err(OffsetError::Boolean)?;

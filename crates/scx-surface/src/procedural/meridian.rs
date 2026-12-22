@@ -408,7 +408,17 @@ impl Meridian {
 
     /// `M` at `w` in any [`Trig`] scalar, the source read on the piece `side` picks at a knot.
     pub(crate) fn point<T: Trig>(&self, w: T, side: Approach) -> Point3<T> {
-        let p = Point3::from_array(self.source.point_over(w, side));
+        self.carried(Point3::from_array(self.source.point_over(w, side)))
+    }
+
+    /// `M(w)` for `w` inside `piece`, a stretch between two of the source's knots, read on that
+    /// piece alone ([`NurbsCurve::point_within`]).
+    pub(crate) fn point_within<T: Trig>(&self, w: T, piece: (f64, f64)) -> Point3<T> {
+        self.carried(Point3::from_array(self.source.point_within(w, piece)))
+    }
+
+    /// The source's point `p` carried back into the half-plane.
+    fn carried<T: Trig>(&self, p: Point3<T>) -> Point3<T> {
         let (e, f, k) = self.frame();
         let d = p - self.origin.map(T::lift);
         let (e, f, k) = (e.map(T::lift), f.map(T::lift), k.map(T::lift));

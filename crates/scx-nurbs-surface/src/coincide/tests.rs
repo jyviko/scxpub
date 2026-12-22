@@ -885,6 +885,45 @@ fn the_exact_work_budget_answers_not_certified_once_spent() {
     );
 }
 
+/// PF6371: two pieces of one wall `z = x y`, each keeping the wall's own knots, so the identity
+/// is the map between them. Pieces that meet along an edge pair no area under it, and are
+/// answered without the exact work of decomposing their nets. Pieces that share a sliver,
+/// down to one rounding of the edge, go on to that work; ones that share half are proved to
+/// be one surface there.
+#[test]
+fn two_pieces_of_a_wall_ask_for_exact_work_only_where_they_overlap() {
+    // over `x` in 0 to 1 and `y` in `from` to `to`
+    let piece = |from: f64, to: f64| {
+        make_nurb(
+            1,
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![from, from, to, to],
+            &[
+                vec![[0.0, from, 0.0], [0.0, to, 0.0]],
+                vec![[1.0, from, from], [1.0, to, to]],
+            ],
+        )
+        .expect("piece")
+    };
+    let a = piece(0.0, 1.0);
+    let asks = |a: &Surf, b: &Surf| {
+        let mut work = Work::within(0);
+        assert!(asked(a, b, false, &mut work).is_none());
+        work.spent
+    };
+    let edge = piece(1.0, 2.0);
+    assert!(!asks(&a, &edge) && !asks(&edge, &a), "an edge");
+    assert!(full(&a, &edge, false).is_none(), "an edge");
+    for by in [f64::EPSILON / 2.0, 1e-12, 0.5] {
+        let b = piece(1.0 - by, 2.0);
+        assert!(asks(&a, &b) && asks(&b, &a), "an overlap of {by}");
+    }
+    let half = full(&a, &piece(0.5, 2.0), false).expect("one surface where both are");
+    assert!(half.covers_in_a([0.0, 1.0, 0.5, 1.0]));
+    assert!(!half.covers_in_a([0.0, 1.0, 0.25, 1.0]));
+}
+
 /// The pin's `fp_map_has_point_mismatch` and `fp_cell_clearly_apart`, their witnesses
 /// enclosed: a wall and its copy `1e-3` off are apart at the probes and at a cell's midpoint;
 /// the twin is not, nor is a copy within the pin's tolerance (the exact check decides).

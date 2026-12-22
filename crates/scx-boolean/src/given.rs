@@ -67,6 +67,7 @@ use crate::cells::Rule;
 use crate::error::{BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, recorded};
+use crate::tangent_along::NetRead;
 
 /// An incidence of the two operands a caller states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -189,11 +190,14 @@ impl Fact {
         let (Some(net), Some(plane)) = (own.face(own_face), other.face(face)) else {
             return false;
         };
-        let Some(uv) = net.uv_box() else {
+        let (Some(uv), Some(plane_uv)) = (net.uv_box(), plane.uv_box()) else {
             return false;
         };
         let res = own.resolution();
-        let (read, _) = read_as(net.surface(), &uv, res.zone().mm());
+        let (read, gap) = read_as(net.surface(), &uv, res.zone().mm());
+        let Some(read) = NetRead::of(net.surface(), &uv, (&read, gap)) else {
+            return false;
+        };
         let reach = scx_num::tol::coincidence_reach_3d(
             res,
             scx_num::units::Accuracy::ZERO,
@@ -202,7 +206,7 @@ impl Fact {
         )
         .mm();
         matches!(
-            crate::tangent_along::meets_along(plane.surface(), &read, &uv, reach, contact),
+            crate::tangent_along::meets_along(plane.surface(), &plane_uv, &read, reach, contact),
             crate::tangent_along::Tangent::Proved { .. }
         )
     }

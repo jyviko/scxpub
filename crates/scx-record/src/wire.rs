@@ -10,6 +10,8 @@
 //! empty), so a count larger than the input left is [`Truncated`](ReadCause::Truncated)
 //! before anything is allocated.
 
+use scx_num::units::Resolution;
+
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::{SlotKind, Tag};
 
@@ -18,6 +20,10 @@ use crate::tag::{SlotKind, Tag};
 /// `match` on [`Source::header`]'s answer at the record boundary, never threaded through
 /// field reads; the one field whose old bytes mean different things by version, a led
 /// support's (row PF6768), asks the source ([`Source::version`]).
+///
+/// The reader takes every version from 1 to this one, so a number is taken only by a layout
+/// that lands on main, in the order they land and with none skipped: a skipped one would be
+/// read as the layout before it.
 ///
 /// - 1: the first format.
 /// - 2: adds the screw sweep's surface kind (pin #23522, #23561). A version 1 record is
@@ -100,17 +106,35 @@ use crate::tag::{SlotKind, Tag};
 ///   caller states who wrote it and that proves the lead the only one ([`WrittenBy`]); so are the
 ///   two tags in a record of any other version, or of none stated. A support with no lead
 ///   reads as before.
-/// - 28: (25, 26 and 27 are rows PF6347, PF6359 and PF6251, which land first)
-///   records more of each lead, behind the side tags 10 and 11 (`front_leads_sided`,
-///   `back_leads_sided`), whose list holds a chain per lead: its length, then each lead of it
+/// - 25: records the analytic surface a support stands for (row PF6347: a NURBS or procedural
+///   support the plan proved a quadric, `Support::standing_for`, an input of the blend's exact
+///   class) and the scope it was proved over (a uv box and an accuracy), after the rail, behind
+///   the side tags 6 to 9 (`front_standing`, `back_standing`, `front_leads_standing`,
+///   `back_leads_standing`; a led one's list follows it). The claim is proved again on read
+///   (`ReadCause::StandIn`). Earlier versions wrote none, so their layout is the same, and a
+///   support of theirs reads standing for nothing.
+/// - 26: adds whether a body's closed shells' sides hold (`Brep::sides_hold`, row PF6359):
+///   after the notes list, a `bool`. A body that claims they hold is finished with the
+///   orientation check, so the claim is proved on read; one that does not is finished
+///   without it, as [`Draft::finish_unoriented`](scx_brep::Draft::finish_unoriented) made it,
+///   and reads back claiming nothing. The third version whose body layout differs: an
+///   earlier body has no flag and is read as before, with the orientation check.
+/// - 27: adds the contacts a body's removed features were collapsed into (`Brep::removed_on`, row
+///   PF6251): after the sides flag, a list of each one's index in the removed list, the contact's
+///   kind (a piece of a line, tag 0, the only one) and its figures (the piece's two ends), and the
+///   edges along it. The fourth version whose body layout differs: an earlier body has no list and
+///   reads with none (its features name no contact, and are kept as they are).
+/// - 28: records more of each lead, behind the side tags 10 and 11 (`front_leads_sided`,
+///   `back_leads_sided`) and, on a support standing for a surface, 12 and 13
+///   (`front_leads_sided_standing`, `back_leads_sided_standing`), whose list holds a chain per lead: its length, then each lead of it
 ///   outermost first (row PF1992: `RolledOff::before`, a roll-on piece that rolls on again).
 ///   Each lead of a chain has the side of its seam its face lies on after the seam's interval
 ///   (row PF5695: `RolledOff::fin`, a sense), and after the lead whether its seam ends at a
 ///   vertex a station passes through (row PF5629: `RolledOff::vertex`) and, if so, the
 ///   station's spine parameter and whether the vertex is the seam span's end. The stretch of
 ///   the spine a lead holds on is a bound below and one above, each there or not (row PF1992:
-///   `RolledOff::on`); version 24 wrote one bound and which side of it. Versions
-///   21 to 24 wrote no side: they defined it as away from the spine's point, so it is read from
+///   `RolledOff::on`); versions 24 to 27 wrote one bound and which side of it. Versions
+///   21 to 27 wrote no side: they defined it as away from the spine's point, so it is read from
 ///   the blend (`Blend::with_lead_sides`), and only a support read with no spine is refused
 ///   (`ReadCause::UnsidedLead`). A
 ///   chamfer held from the edge on a link whose faces turn tangent at an end has the size tag 8,
@@ -123,8 +147,11 @@ pub const FORMAT_VERSION: u16 = 28;
 /// held a list of leads and recorded its first alone (row PF6768).
 ///
 /// The caller states it before the read, from what it knows of where the record came from (a
-/// design's own frozen body, say). It is never inferred from the bytes, and is not for reading
-/// again after a refusal.
+/// design's own frozen body, say). It must rest on something other than the record: naming a
+/// writer that is not the record's can read a support with a lead missing, which is another
+/// shape, with no error and no warning. It is never inferred from the bytes. A read that was
+/// refused is never tried again with another writer: the refusal says nothing about who wrote
+/// the record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WrittenBy {
     /// Nothing is known: a one-lead support of version 23 is refused
@@ -296,6 +323,12 @@ fn gap<S: Sink + ?Sized>(sink: &mut S, run: u32) {
 /// Every method either reads its field and moves past it, or fails with the offset of the
 /// field. Nothing is sticky: after a failure the error is the answer and the source is
 /// dropped.
+///
+/// An implementation outside this crate also has to keep what decides an old record's one-lead
+/// support (row PF6768), three methods with no default: [`Source::version`] and
+/// [`Source::set_version`], the version [`Source::header`] read, and [`Source::writer`], who
+/// wrote the record. One that knows no writer answers [`WrittenBy::Unstated`], and one that
+/// keeps no version `None`: both refuse what is not proved.
 pub trait Source {
     /// The offset of the next field, in bytes.
     fn at(&self) -> usize;
@@ -309,6 +342,10 @@ pub trait Source {
     fn writer(&self) -> WrittenBy;
     /// Keep the version [`Source::header`] read, for [`Source::version`].
     fn set_version(&mut self, version: u16);
+    /// The resolution of the model the record is read into: a claim the record makes of how
+    /// near two shapes lie is proved again within its tolerances, not the writer's.
+    /// [`Resolution::DEFAULT`] where the reader was given none.
+    fn resolution(&self) -> Resolution;
     /// Read `magic`, refusing anything else ([`ReadCause::BadMagic`]).
     fn magic(&mut self, magic: Magic) -> Result<(), ReadError>;
     /// Read a byte.

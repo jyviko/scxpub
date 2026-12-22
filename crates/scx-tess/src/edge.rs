@@ -531,11 +531,38 @@ pub(crate) fn sample_edge_for(
     Ok(out)
 }
 
+/// How near two parameters of `curve` over `[lo, hi]` are one place of it but for rounding:
+/// within some tens of units in the last place of the interval's larger end, as a parameter
+/// read back off a chart through a circle's angle (a tangent and its inverse) is, and no more
+/// than `zone` apart along the curve, by its largest speed anywhere there. An edge whose
+/// parameter is far from its origin, where a rounding is a real length, has only equal
+/// parameters one place.
+pub(crate) fn station_slack(curve: &Curve, lo: f64, hi: f64, zone: f64) -> f64 {
+    let [d] = curve.enclose_jet_over(lo, hi).d;
+    let speed = grid::norm([d.x, d.y, d.z]);
+    rounding(lo, hi, STATION_ULPS, speed, zone)
+}
+
+/// [`station_slack`]'s units in the last place.
+const STATION_ULPS: f64 = 256.0;
+
+/// `ulps` units in the last place of the larger end of `[lo, hi]`, or as far as `most` mm is at
+/// the speed `speed` where that is less; 0 for a speed with no bound.
+pub(crate) fn rounding(lo: f64, hi: f64, ulps: f64, speed: f64, most: f64) -> f64 {
+    if !speed.is_finite() {
+        return 0.0;
+    }
+    // Under the quotient by its own rounding and the speed's few.
+    let reach = most / speed * (1.0 - 16.0 * f64::EPSILON);
+    (ulps * f64::EPSILON * lo.abs().max(hi.abs())).min(reach)
+}
+
 /// Adds `parameters` to `out` as samples of `edge` (the pin's `insert_parameters`): each one
 /// not already a sample or an end of the edge's interval, at the curve's point there, in
-/// order. A display guide's station on the edge so becomes a node every face of it shares.
-/// Only adds samples, so the chord, angle and edge-length bounds the counts proved still hold
-/// ([`grade`]'s argument).
+/// order. One within [`station_slack`] of an end, a sample or one just added is that one,
+/// as the segment between would have no length. A display guide's station on the edge so has a
+/// node every face of it shares. Only adds samples, so the chord, angle and edge-length bounds
+/// the counts proved still hold ([`grade`]'s argument).
 ///
 /// # Errors
 ///
@@ -546,6 +573,7 @@ pub(crate) fn insert_parameters(
     edge: Edge<'_>,
     out: &mut EdgeSamples,
     parameters: &[f64],
+    zone: f64,
 ) -> Result<(), TessError> {
     let off = TessError::Refused(TessRefusal::Guide {
         guide: None,
@@ -567,8 +595,21 @@ pub(crate) fn insert_parameters(
         .filter(|t| *t != lo && *t != hi)
         .collect();
     extra.sort_by(f64::total_cmp);
-    extra.dedup();
-    extra.retain(|t| out.params.binary_search_by(|p| p.total_cmp(t)).is_err());
+    let slack = station_slack(curve, lo, hi, zone);
+    let mut last = None;
+    extra.retain(|t| {
+        let next = out.params.partition_point(|p| p < t);
+        let beside = |p: Option<&f64>| p.is_some_and(|p| (p - t).abs() <= slack);
+        let there = beside(Some(&lo))
+            || beside(Some(&hi))
+            || beside(out.params.get(next))
+            || beside(next.checked_sub(1).and_then(|k| out.params.get(k)))
+            || beside(last.as_ref());
+        if !there {
+            last = Some(*t);
+        }
+        !there
+    });
     if extra.is_empty() {
         return Ok(());
     }

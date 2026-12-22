@@ -315,6 +315,27 @@ pub enum Node {
     Loft(crate::loft::Loft),
     /// A profile swept along a path, twisted and scaled ([`crate::swept`], PF6366).
     Swept(crate::swept::Swept),
+    /// An open sheet, a path pulled straight sideways ([`crate::sheet`], PF6665).
+    Sheet(crate::sheet::Sheet),
+    /// A sheet cut where a tool sheet crosses it, the regions picked kept
+    /// ([`crate::sheet::trim`]).
+    Trim {
+        /// The sheet trimmed.
+        body: usize,
+        /// The tool.
+        tool: usize,
+        /// The points whose nearest regions are kept.
+        keep: Vec<[f64; 3]>,
+    },
+    /// A body cut by a tool sheet, one piece kept ([`crate::sheet::split`]).
+    Split {
+        /// The sheet or solid split.
+        body: usize,
+        /// The tool.
+        tool: usize,
+        /// The point the piece kept is at.
+        at: [f64; 3],
+    },
 }
 
 /// Which edges of its body a blend takes, chosen by the faces they bound.
@@ -675,7 +696,7 @@ impl Case {
             .collect()
     }
 
-    /// The primitives (cylinders, spheres, tori and boxes) in `node`'s tree.
+    /// The primitives (cylinders, spheres, tori, boxes, extrusions, lofts, sweeps and sheets) in `node`'s tree.
     #[must_use]
     pub fn primitives(&self, node: usize) -> BTreeSet<usize> {
         let mut out = BTreeSet::new();
@@ -694,11 +715,15 @@ impl Case {
                     | Node::Block { .. }
                     | Node::Tapered(_)
                     | Node::Loft(_)
-                    | Node::Swept(_),
+                    | Node::Swept(_)
+                    | Node::Sheet(_),
                 ) => {
                     out.insert(n);
                 }
                 Some(Node::Boolean { a, b, .. }) => todo.extend([*a, *b]),
+                Some(Node::Trim { body, tool, .. } | Node::Split { body, tool, .. }) => {
+                    todo.extend([*body, *tool]);
+                }
                 Some(Node::Blend { body, .. }) => todo.push(*body),
                 None => {}
             }
@@ -758,7 +783,7 @@ impl Case {
     }
 
     /// The node whose inputs the NURBS switch converts and those inputs, once each in order:
-    /// the shown shape and its operands (a Boolean's two, a blend's body). `None` for a
+    /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a blend's body). `None` for a
     /// primitive shown, or no shape: there is no final operation to run on NURBS inputs.
     #[must_use]
     pub fn final_operation(&self) -> Option<(usize, Vec<usize>)> {
@@ -766,6 +791,10 @@ impl Case {
         let inputs = match self.nodes.get(n)? {
             Node::Boolean { a, b, .. } if a == b => vec![*a],
             Node::Boolean { a, b, .. } => vec![*a, *b],
+            Node::Trim { body, tool, .. } | Node::Split { body, tool, .. } if body == tool => {
+                vec![*body]
+            }
+            Node::Trim { body, tool, .. } | Node::Split { body, tool, .. } => vec![*body, *tool],
             Node::Blend { body, .. } => vec![*body],
             Node::Cylinder { .. }
             | Node::Sphere { .. }
@@ -773,7 +802,8 @@ impl Case {
             | Node::Block { .. }
             | Node::Tapered(_)
             | Node::Loft(_)
-            | Node::Swept(_) => {
+            | Node::Swept(_)
+            | Node::Sheet(_) => {
                 return None;
             }
         };

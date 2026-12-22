@@ -89,6 +89,19 @@ const DIAMETER_PIECES: usize = 16;
 /// Points a curve's diameter is bounded below by.
 const DIAMETER_SAMPLES: usize = 9;
 
+/// What a pair of faces' search says of itself besides its answer (`cross::run_pairs`).
+#[derive(Default)]
+pub(crate) struct PairAsked {
+    /// Its allowance, in mm.
+    pub(crate) allowed: f64,
+    /// It lost an optional proof to a part of its grant (`cross::band::Banded::short`): left
+    /// open, it is open for the grant's limit (`cross::Grant::limit`).
+    pub(crate) short: bool,
+    /// The units its crease proof may spend, set before it is asked (`cross::CREASE_SHARE`), less
+    /// what that has spent.
+    pub(crate) crease: u64,
+}
+
 /// The gaps' findings and what they left undecided.
 #[derive(Default)]
 pub(crate) struct Found {
@@ -97,6 +110,8 @@ pub(crate) struct Found {
     /// The shared regions read as a touch at a vanishing face's vertex ([`VanishingTouch`]):
     /// the face pairs' alone.
     pub(crate) touches: Vec<VanishingTouch>,
+    /// What the pair of faces now asked says of itself besides its answer.
+    pub(crate) asked: PairAsked,
     /// The edges whose gap was taken from a [`Basis::Deferred`] record unproved
     /// ([`DeferredRecords::TakeStated`]), with the proof each owes: one entry per use
     /// record so taken; and (`crate::curves`, row PF4439) the edges whose tests 12 and 14 the

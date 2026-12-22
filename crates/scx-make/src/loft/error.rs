@@ -546,6 +546,16 @@ pub enum LoftRefusal {
         /// The parameters of the skin at the wall's low corner.
         at: [f64; 2],
     },
+    /// Two segments of a closed section cross ([`scx_planar::loop_crossing`]), so the loop
+    /// bounds no one region and the walls over it would pass through each other. The pin does not
+    /// look (`bug:loft-section-crosses-itself`).
+    SectionCrosses {
+        /// Which section.
+        section: usize,
+        /// The two segments as given, the lesser first; the same twice for one that crosses
+        /// itself.
+        segments: [usize; 2],
+    },
     /// The ruled walls between two sections in parallel planes, paired as matched, would fold
     /// through themselves (their normal turns over), from every start of a smooth section (the
     /// pin's `LoftWallsFold`, #27055; sampled, `Owed::WallsFold`).
@@ -810,6 +820,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Seam { .. }) => "loft_section_seam",
             Self::Refused(LoftRefusal::SectionsMeet { .. }) => "loft_sections_meet",
             Self::Refused(LoftRefusal::Folded { .. }) => "loft_wall_folded",
+            Self::Refused(LoftRefusal::SectionCrosses { .. }) => "loft_section_crosses",
             Self::Refused(LoftRefusal::WallsFold { .. }) => "loft_walls_fold",
             Self::Refused(LoftRefusal::Crown { .. }) => "loft_crown",
             Self::Refused(LoftRefusal::ChordsMeet { .. }) => "loft_chords_meet",
@@ -1181,6 +1192,18 @@ impl fmt::Display for LoftError {
                 f,
                 "the chords between the two sections are not shown apart from zero near {at}"
             ),
+            Self::Refused(LoftRefusal::SectionCrosses {
+                section,
+                segments: [a, b],
+            }) => {
+                let section = section + 1;
+                if a == b {
+                    write!(f, "segment {} of section {section} crosses itself", a + 1)
+                } else {
+                    let (a, b) = (a + 1, b + 1);
+                    write!(f, "segments {a} and {b} of section {section} cross")
+                }
+            }
             Self::Refused(LoftRefusal::WallsFold { section }) => write!(
                 f,
                 "the loft's walls would fold through themselves between sections {} and {}",

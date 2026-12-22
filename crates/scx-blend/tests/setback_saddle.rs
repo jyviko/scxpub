@@ -17,8 +17,10 @@
 //! 20, 25 and 25 less its setback 1.5 r, so `(1 - pi/4) r^2 (70 - 4.5 r)` in all; the corner
 //! adds `c r^3`, as every point of the construction (setbacks, rails, the edges' meeting
 //! points, `C*`, the sides and so the patch built from them) is the vertex plus `r` times a
-//! fixed vector. `c` = 0.741623174 is read off r = 2 and holds at r = 1 and 3 to 1e-9 of the
-//! cube, which is the scaling's check.
+//! fixed vector. `c` is a record, no truth: read off r = 1 of the patch whose two derivatives
+//! across each inner side are each the mean of both sides' cubics (row `PF6893`), and it holds at
+//! r = 2 and 3, which is the scaling's check. The mirrored body's corner, its patch's loop
+//! reversed, adds the same.
 
 #![allow(
     clippy::unwrap_used,
@@ -37,9 +39,10 @@ use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::flat_corners;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
@@ -149,20 +152,70 @@ fn concave(body: &Brep) -> [(&'static str, EdgeId, f64); 3] {
     ]
 }
 
-/// The corner's volume over r^3 (module doc).
-const CORNER: f64 = 0.741_623_174;
+/// The corner's volume over r^3, a record of the two-sided mean patch (module doc).
+const CORNER: f64 = 0.741_732_402;
 
 /// The three boxes with the three concave edges rounded at `r`.
 fn rounded(body: &Brep, r: f64) -> Brep {
-    let asks: Vec<BlendAsk> = concave(body)
+    rounded_edges(body, concave(body).map(|(_, e, _)| e), r)
+}
+
+fn rounded_edges(body: &Brep, edges: [EdgeId; 3], r: f64) -> Brep {
+    let asks: Vec<BlendAsk> = edges
         .iter()
-        .map(|&(_, e, _)| BlendAsk {
+        .map(|&e| BlendAsk {
             edges: vec![e],
             size: Size::Radius(mm(r)),
             section: Section::Circle,
         })
         .collect();
     with_cx(|cx| blend(body, &asks, cx)).unwrap().done.body
+}
+
+/// The mirrored body, whose patch's loop runs the other way round, and the edges asked in
+/// reverse: the same volume to the rounding of its integral (row `PF6893`).
+#[test]
+fn a_mirrored_saddle_keeps_the_volume() {
+    let body = three_square();
+    let mirrored = {
+        let mut d = body.edit();
+        d.transform(
+            &Affine::reflection(Point3::ORIGIN, Vec3::X).unwrap(),
+            &Document::default(),
+        )
+        .unwrap();
+        d.finish(&Document::default()).unwrap().0
+    };
+    let at = p(-25.0, 25.0, 20.0);
+    let across = [
+        edge(&mirrored, p(-25.0, 25.0, 0.0), at),
+        edge(&mirrored, p(-25.0, 0.0, 20.0), at),
+        edge(&mirrored, p(-50.0, 25.0, 20.0), at),
+    ];
+    let back = |mut e: [EdgeId; 3]| {
+        e.reverse();
+        e
+    };
+    for r in [1.0, 2.0, 3.0] {
+        let v = vol(&rounded(&body, r));
+        for (what, got) in [
+            ("mirrored", vol(&rounded_edges(&mirrored, across, r))),
+            (
+                "reversed",
+                vol(&rounded_edges(
+                    &body,
+                    back(concave(&body).map(|(_, e, _)| e)),
+                    r,
+                )),
+            ),
+        ] {
+            // the volume's own relative accuracy, 1e-12, at each body
+            assert!(
+                (got - v).abs() <= 2e-12 * v,
+                "{what} r {r}: {got} against {v}"
+            );
+        }
+    }
 }
 
 #[test]

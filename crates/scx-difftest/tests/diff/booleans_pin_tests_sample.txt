@@ -18,8 +18,8 @@ pin_tests/pt-3c337f3d5fcc4ed1#0 built pin=built owed=RunAlongSampled
 pin_tests/pt-3f20c5792e58f85c#0 built pin=built owed=RunAlongSampled
 pin_tests/pt-486f85c06bc022cb#0 built pin=built owed=RunAlongSampled
 pin_tests/pt-4b7e94e88c3e9631#0 built pin=built owed=TraceMargin
-pin_tests/pt-4bb0214b7750f06f#0 built pin=built owed=TraceMargin
-pin_tests/pt-4becf48780ff3b1f#0 built pin=built owed=RunAlongSampled
+pin_tests/pt-4bb0214b7750f06f#0 built pin=built -
+pin_tests/pt-4becf48780ff3b1f#0 built pin=built owed=BoundaryCurve
 pin_tests/pt-4dfb55ab30c09ed2#0 built pin=built -
 pin_tests/pt-53d3b336e0faab60#0 built pin=built -
 pin_tests/pt-5823115ebfc5e488#0 built pin=built owed=RunAlongSampled
@@ -50,7 +50,7 @@ pin_tests/pt-afa020706d5a8d57#0 built pin=built owed=TraceMargin
 pin_tests/pt-b51862d55519b321#0 built pin=built -
 pin_tests/pt-b6d7175b956c5565#0 built pin=built owed=TraceMargin
 pin_tests/pt-baf1329a2eb79b75#0 built pin=built -
-pin_tests/pt-bccda197541be474#0 built pin=built owed=RunAlongSampled
+pin_tests/pt-bccda197541be474#0 built pin=built owed=BoundaryCurve
 pin_tests/pt-be2027c2f69f791b#0 built pin=built owed=RunAlongSampled
 pin_tests/pt-c122474237bb9552#0 built pin=built owed=TraceMargin
 pin_tests/pt-c31d255163383f0e#0 built pin=built owed=BoundaryCurve

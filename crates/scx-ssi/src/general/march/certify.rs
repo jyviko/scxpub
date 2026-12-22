@@ -11,8 +11,8 @@ use super::super::sampled;
 use super::super::traced::{Away, CurveBound, Definitions, Reading};
 use super::{
     Approach, Arc, Certificate, Corr, CutAt, Fix, Hermite, Ivl, Length, March, OnSurface, Point2,
-    Point3, SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, node_reach, set_coord, solve4,
-    span_length, up,
+    Point3, SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, iv, node_reach, set_coord,
+    solve4, span_length, up,
 };
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_nurbs_surface::{About, Expansion, NurbsSurface};
@@ -71,6 +71,12 @@ fn jets<const N: usize>(
 ) -> Option<SurfaceJet<[Ivl; 3], N>> {
     n.partials_over_continued::<N>(uv, continuity, About::Middle)
         .ok()
+}
+
+/// The first partials of `n` over the box `uv` ([`jets`]), every piece it meets.
+pub(super) fn firsts(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Vec3<Ivl>; 2]> {
+    let j = jets::<1>(n, uv, 0)?;
+    Some([part(&j, 1, 0)?, part(&j, 0, 1)?])
 }
 
 /// One surface's first partials over a span's box and over that box widened about its
@@ -231,10 +237,6 @@ fn definitions(vs: &[Vert], spans: &[Span], round: f64) -> Option<Definitions> {
         return None;
     }
     Definitions::of(pieces)
-}
-
-fn iv(x: f64) -> Ivl {
-    Ivl::from(x)
 }
 
 fn iv3(p: Vec3) -> Vec3<Ivl> {

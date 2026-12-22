@@ -77,13 +77,15 @@ pub fn full_valid(what: &str, body: &Brep) {
     assert!(report.list.is_empty(), "{what}: {report:?}");
 }
 
-/// Vertices, edges, faces and shells, the pin's `[vertices, edges, faces, shells]`.
+/// Vertices, edges, faces and shells, the pin's `[vertices, edges, faces, shells]`. The pin's
+/// shells are its solids' boundaries; scx also keeps the shell of the space outside (a plain
+/// block has two), so the solid regions' shells are counted.
 pub fn counts(body: &Brep) -> [usize; 4] {
     [
         body.vertices().count(),
         body.edges().count(),
         body.faces().count(),
-        body.shells().count(),
+        body.shells().filter(|s| s.region().is_solid()).count(),
     ]
 }
 

@@ -52,7 +52,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Report, note_owed};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
@@ -66,10 +66,11 @@ use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{LoopId, Region, Segment, SegmentRef, touching_pairs};
+use scx_planar::{LoopId, PlanarError, Region, Segment, SegmentRef, touching_pairs};
 use scx_ssi::SsiError;
 use scx_surface::{Procedural, SideMargins, Surface};
 
+use crate::breakthrough::Read;
 use crate::error::{
     NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
 };
@@ -719,15 +720,26 @@ fn gated(
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
     };
     let refused = if matches!(offsetting, Offsetting::Faces) {
-        let Err(e) = gate_keeping_contacts(body, &done.body, cx) else {
+        // A hole grown out through a non-neighbour is the filled body less the grown hole (the
+        // pin's breakthrough merge, #32905), read on the stitched body before its gate. A body
+        // of planes alone is the planar route's below, chosen from the input.
+        let clear = if crate::breakthrough::one_inward(asks).is_none()
+            || crate::planar::takes(body, asks)
+        {
+            BTreeSet::new()
+        } else {
+            let since = scx_check::pairs_since(&done.body, body);
+            match crate::breakthrough::read(body, asks, &done, &since, cx)? {
+                Read::Through(through) => {
+                    return crate::breakthrough::opened(body, asks, through, cx)
+                        .map(Gated::unpassed);
+                }
+                Read::Clear(clear) => clear,
+            }
+        };
+        let Err(e) = gate_keeping_contacts(body, &done.body, clear, cx) else {
             return Ok(Gated::passed(done));
         };
-        // A hole grown out through a non-neighbour is the filled body less the
-        // grown hole (the pin's breakthrough merge, #32905). Keep the stitched
-        // body for the crossing the gate can see on a shared plane face.
-        if let Some(opened) = crate::breakthrough::opened(body, asks, &done, &e, cx)? {
-            return Ok(Gated::unpassed(opened));
-        }
         e
     } else {
         match gate_one_loops(done, body, asks, offsetting, &mut budget, cx) {
@@ -1566,15 +1578,116 @@ pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
 /// two faces is a change of topology unless it is a contact `input` already records between
 /// them, kept as it was ([`contact_kept`], t2 1221zzPK on PF6232). The crossing candidates
 /// are all searched as [`gate`] searches them; only the verdict reconciles them with the
-/// recorded contacts.
+/// recorded contacts. The pairs `clear` are already proved not to cross.
 pub(crate) fn gate_keeping_contacts(
     input: &Brep,
     body: &Brep,
+    clear: BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
     loops_hold(body, |_| Ok(()))?;
-    let met = prior_pairs(body, || Ok(()))?;
+    let mut met = prior_pairs(body, || Ok(()))?;
+    met.extend(clear);
     check_pairs(body, Asked::All, met, Some(input), cx)
+}
+
+/// [`gate_keeping_contacts`] on what an edit of `input` could have changed (row PF6377, a
+/// direct edit's local result): the loops of the faces it touched
+/// ([`scx_check::faces_since`]) and the pairs with one of them (`since`,
+/// [`scx_check::pairs_since`]).
+/// A face or a pair the edit left as it was is `input`'s own, so it crosses only if it
+/// crossed there, which this edit did not add (the pin's `failures_beyond` the input's,
+/// `refuse_unsound`). Chosen from the records before any pair is asked.
+///
+/// Only a crossing found refuses. A pair the search cannot settle is no crossing and no proof
+/// of none: the body stands, owing [`Owed::EditPairs`]. A search the caller's budget cut short
+/// has not asked its question, so it ends the edit as [`OffsetError::Exhausted`]
+/// ([`crossings`]). A plane face whose region the certified arithmetic cannot settle is left
+/// to the full check, as a face the planar read does not take is. The pairs `clear` are
+/// already proved not to cross, and [`crate::polygons::beside`] proves the ordinary pairs of
+/// plane faces from their corners.
+// perf: PF6377: the searches of the touched pairs, which the local edit alone did not pay for.
+pub(crate) fn gate_since(
+    input: &Brep,
+    body: &mut Brep,
+    since: &[(FaceId, FaceId)],
+    clear: &BTreeSet<(FaceId, FaceId)>,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    for f in scx_check::faces_since(body, input) {
+        match plane_loops_hold(body, f) {
+            Loops::Undecided => {}
+            read => loop_verdict(f, &read)?,
+        }
+    }
+    let met = prior_pairs(body, || Ok(()))?;
+    let reach = crate::polygons::reach(body);
+    let pairs: BTreeSet<(FaceId, FaceId)> = since
+        .iter()
+        .copied()
+        .filter(|p| !met.contains(p) && !clear.contains(p))
+        .filter(|&(a, b)| !crate::polygons::beside(body, a, b, reach))
+        .collect();
+    let (crossing, open) = crossings(body, Asked::Of(&pairs), BTreeSet::new(), Some(input), cx)?;
+    faces_verdict(&crossing, &[])?;
+    owe_open(&open, body, cx);
+    Ok(())
+}
+
+/// The search of the `pairs` of `body`, the stitched body of a move of `input`, on their own
+/// ([`crate::breakthrough::read`]): the first that crosses, or those proved not to. A pair
+/// [`prior_pairs`] decides is not asked and not returned.
+///
+/// A plane face the move brought to touch itself (a grown pocket's side on the moved side)
+/// refuses here, as the gate refuses it, and is not opened: two faces on one plane meet over an
+/// area and neither is past the other.
+pub(crate) fn pairs_cross(
+    input: &Brep,
+    body: &Brep,
+    mut pairs: BTreeSet<(FaceId, FaceId)>,
+    cx: &mut Cx<'_>,
+) -> Result<Read, OffsetError> {
+    for met in prior_pairs(body, || Ok(()))? {
+        pairs.remove(&met);
+    }
+    let (crossing, open) = crossings(body, Asked::Of(&pairs), BTreeSet::new(), Some(input), cx)?;
+    if let Some(through) = crossing.iter().find_map(|f| match f {
+        Finding::FacesCross { a, b, .. } => Some([*a, *b]),
+        _ => None,
+    }) {
+        for f in scx_check::faces_since(body, input) {
+            if let read @ Loops::Touch(_) = plane_loops_hold(body, f) {
+                loop_verdict(f, &read)?;
+            }
+        }
+        return Ok(Read::Through(through));
+    }
+    for (a, b) in open.iter().filter_map(left_open) {
+        pairs.remove(&(a.min(b), a.max(b)));
+    }
+    Ok(Read::Clear(pairs))
+}
+
+/// The pair of faces `u` leaves open: whether they cross, a crease of theirs whose bends tie
+/// (the pair is then not asked), or an intersection of theirs the intersector refused.
+const fn left_open(u: &Undecided) -> Option<(FaceId, FaceId)> {
+    match *u {
+        Undecided::FacesCross { a, b, .. }
+        | Undecided::SsiRefused { a, b, .. }
+        | Undecided::FacesTangent { a, b, .. } => Some((a, b)),
+        _ => None,
+    }
+}
+
+/// Whether a pair of faces was left undecided, owed on `body` as a whole
+/// ([`scx_brep::op::note_owed`]): recorded on no edge, whose accuracy the pair says nothing of.
+fn owe_open(open: &[Undecided], body: &mut Brep, cx: &mut Cx<'_>) {
+    if open.iter().any(|u| left_open(u).is_some()) {
+        let mark = cx.scratch.owed_mark();
+        cx.scratch.owe(Owed::EditPairs, None);
+        // The operation's own settle warns of the body's notes.
+        let _ = note_owed(body, cx.scratch, mark);
+    }
 }
 
 /// [`gate`] on a body whose faces `kept` are carried over unchanged (surface and loops) from
@@ -1618,6 +1731,8 @@ enum Asked<'a> {
     New(&'a BTreeSet<FaceId>, &'a BTreeSet<FaceId>),
     /// Those not decided by the maker ([`gate_except`]).
     Except(&'a BTreeSet<(FaceId, FaceId)>),
+    /// Those named, each the lower id first ([`gate_since`]).
+    Of(&'a BTreeSet<(FaceId, FaceId)>),
 }
 
 /// [`gate`], asking the pairs `asked` names.
@@ -1658,22 +1773,26 @@ fn loops_hold(
     body: &Brep,
     mut visit: impl FnMut(Face<'_>) -> Result<(), OffsetError>,
 ) -> Result<(), OffsetError> {
-    let changes =
-        |faces: Vec<FaceId>| OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces });
     for face in body.faces() {
         visit(face)?;
-        match plane_loops_hold(body, face.id()) {
-            Loops::Hold => {}
-            Loops::Touch(contact) => {
-                return Err(OffsetError::WallsTouch {
-                    face: face.id(),
-                    contact,
-                });
-            }
-            Loops::Fail => return Err(changes(vec![face.id()])),
-        }
+        loop_verdict(face.id(), &plane_loops_hold(body, face.id()))?;
     }
     Ok(())
+}
+
+/// The refusal of plane face `face`, its loops read as `read`: loops that touch or cross, or
+/// whose region is not settled.
+fn loop_verdict(face: FaceId, read: &Loops) -> Result<(), OffsetError> {
+    match read {
+        Loops::Hold => Ok(()),
+        Loops::Touch(contact) => Err(OffsetError::WallsTouch {
+            face,
+            contact: *contact,
+        }),
+        Loops::Fail | Loops::Undecided => Err(OffsetError::Unsupported(
+            OffsetUnsupported::TopologyChanges { faces: vec![face] },
+        )),
+    }
 }
 
 /// [`gate`]'s second half: no two faces of the pairs `asked` names pass through each other.
@@ -1697,6 +1816,24 @@ fn check_pairs(
     input: Option<&Brep>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
+    let (crossing, undecided) = crossings(body, asked, met, input, cx)?;
+    faces_verdict(&crossing, &undecided)
+}
+
+/// What the search of [`check_pairs`]'s pairs finds: the crossings, less the contacts `input`
+/// records, and the pairs it leaves undecided.
+///
+/// The pairs of [`Asked::Of`] choose a construction or are owed, so a pair of them the
+/// caller's budget left open ([`scx_check::Why::Exhausted`], not a search's own limit) ends
+/// the call as [`OffsetError::Exhausted`] whatever the others gave (docs/01, "Budget and
+/// `Stop`"): nothing is chosen, owed or searched again on it.
+fn crossings(
+    body: &Brep,
+    asked: Asked<'_>,
+    met: BTreeSet<(FaceId, FaceId)>,
+    input: Option<&Brep>,
+    cx: &mut Cx<'_>,
+) -> Result<(Vec<Finding>, Vec<Undecided>), OffsetError> {
     // perf: SD106 (PF1677): with the pairs met at stations left out, #24797 y 45's shells build
     // at 21.5x the pin's op (3170 G against 148 G instructions), most of it this gate's other
     // pairs (a round's offset against a blend part's, about 50 s each).
@@ -1710,7 +1847,7 @@ fn check_pairs(
         _ if !met.is_empty() || matches!(asked, Asked::New(_, copied) if !copied.is_empty()) => {
             let mut decided = met;
             match asked {
-                Asked::All => {}
+                Asked::All | Asked::Of(_) => {}
                 Asked::New(kept, copied) => {
                     within(kept, &mut decided);
                     within(copied, &mut decided);
@@ -1726,6 +1863,7 @@ fn check_pairs(
     };
     // The pairs the sampled arm asks: the proved arm's, below, one by one.
     let keep = |a: FaceId, b: FaceId| match (&decided, asked) {
+        (_, Asked::Of(pairs)) => pairs.contains(&(a, b)),
         (Some(d), _) | (None, Asked::Except(d)) => !unasked(d, a, b),
         (None, Asked::All) => true,
         (None, Asked::New(kept, _)) => !(kept.contains(&a) && kept.contains(&b)),
@@ -1736,6 +1874,7 @@ fn check_pairs(
             (),
             |_, ()| Ok(scx_check::lifts_by_samples(body)),
             |cx, ()| match (&decided, asked) {
+                (_, Asked::Of(pairs)) => scx_check::faces_cross_of(body, pairs, cx),
                 (Some(d), _) | (None, Asked::Except(d)) => {
                     scx_check::faces_cross_except(body, d, cx)
                 }
@@ -1749,18 +1888,29 @@ fn check_pairs(
             _ => OffsetError::Exhausted,
         })?;
     let found = cx.settle(found, None);
-    let list: Vec<Finding> = found
+    let cut = |u: &Undecided| {
+        matches!(
+            u,
+            Undecided::FacesCross {
+                why: scx_check::Why::Exhausted,
+                ..
+            }
+        )
+    };
+    if matches!(asked, Asked::Of(_)) && found.undecided.iter().any(cut) {
+        return Err(OffsetError::Exhausted);
+    }
+    let list = found
         .list
-        .iter()
+        .into_iter()
         .filter(|f| match (input, f) {
             (Some(input), Finding::FacesCross { a, b, witness, .. }) => {
                 !contact_kept(input, body, *a, *b, *witness)
             }
             _ => true,
         })
-        .copied()
         .collect();
-    faces_verdict(&list, &found.undecided)
+    Ok((list, found.undecided))
 }
 
 /// Whether the crossing of faces `a` and `b` of `result` the gate found at `witness` is a
@@ -2149,8 +2299,10 @@ enum Loops {
     /// vertices they share, or run along one another: the pin's `walls_touch`
     /// (`cut_at_crossings_refusing_touch`, solidcore#1442).
     Touch(WallContact),
-    /// They cross, or the read cannot decide.
+    /// They cross.
     Fail,
+    /// The certified arithmetic cannot settle the region.
+    Undecided,
 }
 
 /// Whether the loops of face `f`, if it lies on a plane, make a region in the plane's own
@@ -2177,9 +2329,17 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
     let segs = |mut loops: Vec<Vec<Segment>>| (loops.remove(0), loops);
     let (outer, holes) = segs(loops);
     let res = body.resolution();
-    if Region::new(outer, holes, res).is_ok() || touching_loops_hold(body, f) == Some(true) {
+    if one && crate::polygons::convex_ring(&outer, res.zone().mm()) {
         return Loops::Hold;
     }
+    let read = Region::new(outer, holes, res);
+    if read.is_ok() || touching_loops_hold(body, f) == Some(true) {
+        return Loops::Hold;
+    }
+    let neither = match read {
+        Err(PlanarError::Undecided { .. }) => Loops::Undecided,
+        _ => Loops::Fail,
+    };
     // Read again (the region took them): only a face refused comes here.
     let Some((outer, loops)) =
         plane_loops(face, fr.origin(), fr.x().as_vec(), fr.y().as_vec()).map(segs)
@@ -2218,7 +2378,7 @@ fn plane_loops_hold(body: &Brep, f: FaceId) -> Loops {
         .into_iter()
         .find(|&(a, b)| (one || a.in_loop != b.in_loop) && at_vertex(a, b) != Some(true))
         .and_then(|(a, b)| Some(Loops::Touch(contact_of(seg(a)?, seg(b)?, tol))))
-        .unwrap_or(Loops::Fail)
+        .unwrap_or(neither)
 }
 
 /// Whether segment `x` (`before` and `after` its neighbours in its loop) passes through
@@ -2676,6 +2836,52 @@ mod tests {
             ),
             Ok(())
         );
+    }
+
+    /// Row PF6377: a direct edit's result with a pair its gate cannot settle stands, and says so,
+    /// its edges' records as they were.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_direct_edit_owes_the_pair_its_gate_cannot_settle() {
+        use scx_brep::Document;
+        use scx_brep::op::{PlainCx, WarningKind};
+        use scx_num::frame::Frame;
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let block = scx_make::block(&Frame::WORLD, [1.0; 3].map(Length::from_mm), cx).unwrap();
+        let none = scx_brep::Changes::default();
+        let mut made: Done<Offset> = Done::new(block.body, none, Report::empty(0));
+        let ids: Vec<FaceId> = made.body.faces().map(Face::id).collect();
+        let open = Undecided::FacesCross {
+            a: ids[0],
+            b: ids[1],
+            depth: scx_surface::Bracket::new(0.0, f64::INFINITY).unwrap(),
+            allowed: Length::from_mm(1e-3),
+            why: scx_check::Why::Tangent,
+        };
+        let edges: Vec<String> = made
+            .body
+            .edges()
+            .map(|e| format!("{:?}", e.accuracy()))
+            .collect();
+        let mark = cx.scratch.owed_mark();
+        owe_open(&[], &mut made.body, cx);
+        assert!(made.body.noted().is_empty());
+        owe_open(&[open], &mut made.body, cx);
+        made.settle(cx.scratch, mark);
+        assert!(made.report.warnings.iter().any(|w| matches!(
+            w.kind,
+            WarningKind::Sampled {
+                owed: Owed::EditPairs
+            }
+        )));
+        let after: Vec<String> = made
+            .body
+            .edges()
+            .map(|e| format!("{:?}", e.accuracy()))
+            .collect();
+        assert_eq!(edges, after);
     }
 
     /// Row PF5346: the feature split stands in for the join only for the pin's solid inset

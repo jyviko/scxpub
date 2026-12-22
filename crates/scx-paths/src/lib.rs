@@ -25,6 +25,7 @@ mod pin_stations;
 mod point_path;
 mod project;
 mod space_path;
+mod turned_back;
 
 pub use arc_fit::{MIN_ARC_TURN, arc_leaving, biarc, corner_setback, fit_arcs};
 pub use chord_step::{

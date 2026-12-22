@@ -1,5 +1,5 @@
 points 1
-pin 784a872481
+pin 6fc7c8262c
 
 point unblended
   note The cube and the sphere in common, no blend: 6 planes and 8 sphere triangles (closed form in tests/ext.rs).
@@ -279,7 +279,7 @@ point ball_14_round_0_25
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2157.528549485788,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7673.377659908234}
+  pin {"area":2157.528549485788,"edges":29,"faces":16,"outcome":"valid","rank":4,"vertices":18,"volume":7673.377659908233}
   expect match
 
 point ball_14_round_0_25_nurbs
@@ -401,7 +401,7 @@ point touch_round
   param x 0.0
   param y 0.0
   param z 0.0
-  pin {"area":2153.8631684366715,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7700.9424815082275}
+  pin {"area":2153.8631640537506,"edges":144,"faces":74,"outcome":"valid","rank":4,"vertices":72,"volume":7700.9424815082275}
   expect truth 7712.815612454 tol 0.000001 bug pin-round-at-the-arcs-touch-refused
 
 point touch_round_nurbs
@@ -961,7 +961,7 @@ point offset_xyz_round_0_1
   param x 2.0
   param y 3.0
   param z 4.0
-  pin {"area":2029.3994404026303,"edges":55,"faces":21,"outcome":"valid","rank":4,"vertices":36,"volume":6960.27171708992}
+  pin {"area":2029.39944040263,"edges":55,"faces":21,"outcome":"valid","rank":4,"vertices":36,"volume":6960.27171708992}
   expect match
 
 point offset_xyz_round_0_1_nurbs

@@ -604,6 +604,29 @@ impl Surface {
             .then_some(NormalBend { along, largest })
     }
 
+    /// What gives a quadric's normal sections their conic (row PF6787): the tangent `T` of a
+    /// cone's half angle, 0 for a plane, a cylinder and a sphere. `None` for any other surface.
+    ///
+    /// At a point with largest principal curvature `k`, the section by the plane of the normal
+    /// and a direction whose curvature is `kappa` is, `s` along the direction and `z` along the
+    /// normal to the side it bends to (`kappa >= 0`),
+    ///
+    /// `2 (1 + a s) z + b z^2 = kappa s^2`, `a = k T cos theta`, `b = k (T^2 - 1)`,
+    ///
+    /// `theta` the direction's angle to a cone's ruling away from the apex, so
+    /// `kappa = k sin^2 theta`. For a cone it is `2 u z T + z^2 (T^2 - 1) = y^2` with
+    /// `u = 1 / (k T) + s cos theta` from the apex along the ruling and `y = s sin theta` across
+    /// it. A cylinder is the cone of `T = 0`; a sphere's section is the cylinder's circle
+    /// (`kappa = k`); a plane has `k = 0`.
+    #[must_use]
+    pub fn quadric_tan(&self) -> Option<f64> {
+        match self {
+            Self::Plane(_) | Self::Cylinder(_) | Self::Sphere(_) => Some(0.0),
+            Self::Cone(c) => Some(scx_num::fmath::tan(c.half_angle()).abs()),
+            Self::Torus(_) | Self::Nurbs(_) | Self::Procedural(_) => None,
+        }
+    }
+
     /// The point at each of `uv`, into `out`: `out[i]` is [`Surface::point`]`(uv[i])`, bit
     /// for bit (a NaN is a NaN; Rust leaves its sign and payload open). The kind is matched
     /// once; an analytic kind reads its frame once, and a NURBS surface reuses its basis

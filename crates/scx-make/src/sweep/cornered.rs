@@ -2375,9 +2375,6 @@ fn swept(
         Profile::Region(r) => bent::mirror_symmetric(r, plane, path, zone),
         Profile::Chain(_) => false,
     };
-    // a holed section keeps main's route at a corner a neighbouring run leaves unmitred
-    // (PF3982: holed bars round the 300 degree sector came out short in several shells)
-    let holed = matches!(profile, Profile::Region(r) if !r.holes().is_empty());
     let (mut meet, meet_taken) = match profile {
         Profile::Region(r) if path.corners().next().is_some() => {
             meets_cut(r, plane, path, res, mirror)?
@@ -2795,7 +2792,7 @@ fn swept(
                     c.alone = true;
                 }
                 takes_kept = false;
-            } else if takes_kept && !by_sides && !holed {
+            } else if takes_kept && !by_sides {
                 // Past defined mitres the same leads, crossing in the gap, are swept alone
                 // too, each cut by its mitre, and the run, ending square at both corners, by
                 // both mitres (PF4040: a bar round the sector past 285 degrees; the boxes
@@ -2804,8 +2801,8 @@ fn swept(
                 // its mitre (its `wedge`, unpadded); where no run's does, the runs keep
                 // main's boxes, which take nothing of the body there (`takes_wedge`,
                 // mitre-arc-fix-1: the padded `kept` reaches past the wedge, the sector at
-                // 280 degrees, the wide bars). A holed section keeps main's route, as at a
-                // corner a neighbouring run leaves unmitred (PF3982)
+                // 280 degrees, the wide bars). The outer loop alone decides, a hole's sweep
+                // lying inside its own (PF4155)
                 let takes = |c: &LeadCut, k: &LeadCut| {
                     !prisms_apart(
                         prism(&c.frame, &c.cut, c.height),
@@ -2837,7 +2834,7 @@ fn swept(
                 // a lead swept alone is cut alone (PF3954): its cutter takes nothing of the
                 // run's sweep (PF3982: the sector's radii past 295 degrees, the cutter at one
                 // radius's arc corner reaching the other radius's band)
-                if c.alone && !holed {
+                if c.alone {
                     continue;
                 }
                 let whole_cut = prism(&c.frame, &c.cut, c.height);
@@ -2911,7 +2908,7 @@ fn swept(
                         let unmitred = mitre_cuts
                             .get(j)
                             .is_some_and(|m| m.undefined || known.contains(&m.corner));
-                        if !own && !by_sides && unmitred && !holed {
+                        if !own && !by_sides && unmitred {
                             alone.push(j);
                             continue 'leads;
                         }
@@ -2984,7 +2981,7 @@ fn swept(
         })
     };
     // every run routed up front: a run whose leads' cutters would take a part of the sweep
-    // (or whose own mitre would leave some out, or a holed section) keeps main's boxes, and
+    // (or whose own mitre would leave some out) keeps main's boxes, and
     // then so does every run of the sweep but one swept by sides, so the sweep is main's
     // answer there and not part one way, part the other.
     //
@@ -3022,7 +3019,7 @@ fn swept(
         // keeps the swept points there (PF3722), its neighbour's included
         let found: Vec<usize> = prepared
             .iter()
-            .filter(|r| !r.by_sides && !holed)
+            .filter(|r| !r.by_sides)
             .flat_map(|r| {
                 r.mitre_cuts
                     .iter()
@@ -3043,8 +3040,8 @@ fn swept(
             continue;
         }
         let more = match profile {
-            Profile::Region(r) if !holed => square_meets(r, &planned, &prepared, &meet, res)?,
-            _ => Vec::new(),
+            Profile::Region(r) => square_meets(r, &planned, &prepared, &meet, res)?,
+            Profile::Chain(_) => Vec::new(),
         };
         if more.is_empty() {
             break (planned, prepared);

@@ -84,9 +84,22 @@
 //!   point of the plane that far off the foot lies up to that much times `sin alpha` past the
 //!   extent's heights, where the radius falls by `tan alpha` per unit, and up to that much
 //!   nearer the axis across it);
-//! - further still: traced as before.
+//! - further still, beside a piece that is near by one of those two rules, and apart from it
+//!   ([`far`], PF3990): the near piece is one place with the generator, a `Tangent` line, and
+//!   the far one a crossing of its own, answered with its exact cubic. A rod past both ends of
+//!   a cone crosses it so when it is turned a hair about their ruling: once a few 1e-5 beside
+//!   the ruling and once more round the cone. Traced whole, the pair's section ran down the
+//!   middle of the crescent and not along the ruling, and the crescent was refused as a thin
+//!   wall. The far piece is apart where the least it stands off the generator passes the most
+//!   the near one does by the two places' tolerance and every rounding: no piece that runs
+//!   into the crescent, or on from it, is cut in two by its distance. And the near piece runs
+//!   beside the generator all along it inside both extents, so that the contact there is one
+//!   and not a touch on one stretch and a crossing on the next. A face whose side falls between
+//!   the generator and the near piece holds no run of the generator, so no touch stands for that
+//!   piece beside the far one: the pair is traced;
+//! - further still, with no piece near, or not apart: traced as before.
 //!
-//! A rest past the tolerance, through the apex, or with a crossing not isolated, is
+//! A rest past the tolerance alone, through the apex, or with a crossing not isolated, is
 //! [`Closed::General`]: the general path traces it as before. The pin traces the
 //! whole pair (its quadric intersector has no closed form for it); its generator was a cubic
 //! NURBS, which a blend on that edge could not read as a ruling (`ledger-blend-54`'s probe).
@@ -106,10 +119,16 @@ use super::coaxial::{Form, Revolution};
 use super::section::{self, Found};
 use super::{Intersection, SharedGenerator};
 
+mod far;
+
+/// A piece of the rest inside both extents, from one direction to another ([`rest_spans`]).
+type Span = [[f64; 2]; 2];
+
 /// A cone and a cylinder sharing a generator (module docs): the generator, clipped, where the
 /// rest misses both extents, lies there within the tolerance of the generator (PF3390) or
-/// leaves a crescent parting the walls by no more than it (PF3410). `General` for every
-/// other pair, and where the rest reaches both extents further off.
+/// leaves a crescent parting the walls by no more than it (PF3410), with the exact cubic of
+/// each piece of the rest that stands apart from a near one (PF3990). `General` for every
+/// other pair, and where the rest reaches both extents further off otherwise.
 pub(super) fn shared(
     [ra, rb]: [&Revolution; 2],
     clip: &Clip<'_>,
@@ -126,7 +145,8 @@ pub(super) fn shared(
     let Some(spans) = g.rest_spans(clip) else {
         return Closed::General;
     };
-    let contact = match g.reach(&spans) {
+    let mut apart = Vec::new();
+    let contact = match g.reach(&spans, &clip.runs(g.apex, g.d)) {
         Reach::Missed => g.contact,
         // The rest inside both extents lies within the tolerance of the generator, or parts the
         // walls by no more than it (PF3410, the band reading): the lens between them is
@@ -136,7 +156,18 @@ pub(super) fn shared(
         // Further off, but within the turn bound of a turned cylinder whose rest misses both
         // extents (PF3431): that cylinder lies on one side of the cone, and this one within the
         // slack of it, so the crescent between them parts the walls by no more than the slack.
-        Reach::Off if g.one_sided(clip) => Tangent,
+        Reach::Parted { .. } | Reach::Off if g.one_sided(clip) => Tangent,
+        // Near pieces, one place with the generator as above, and far ones apart from them,
+        // each a crossing of its own (PF3990).
+        Reach::Parted { far, .. } => {
+            for span in far {
+                let Some(piece) = far::piece(&g, [cone, cyl], span, clip, tol) else {
+                    return Closed::General;
+                };
+                apart.push(piece);
+            }
+            Tangent
+        }
         // Further off, and the crescent between them parting the walls by more than the
         // tolerance somewhere (module docs): a crossing the exact route resolves; traced.
         Reach::Off => return Closed::General,
@@ -148,14 +179,24 @@ pub(super) fn shared(
     // The line is the touch, within the slack of both walls: an edge made of it records no
     // more (the build reads the walls leaving it alike across the crescent's widest chord,
     // [`crescent_line`], PF3410).
-    section::clipped(clip, found, tol)
+    let mut answer = section::clipped(clip, found, tol);
+    if let Closed::Solved(Intersection::Pieces { curves, points }) = &mut answer {
+        for piece in apart {
+            match piece {
+                far::Piece::Curve(c) => curves.push(*c),
+                far::Piece::Point(p) => points.push(p),
+            }
+        }
+    }
+    answer
 }
 
 /// The shared generator `(apex, d)` where [`shared`] reads the pair as one touch along it
 /// past its turn bound, the rest inside both extents near it (PF3390, PF3410): the crescent
 /// between them is one place with it, with the most the rest stands off the generator
 /// inside both extents where that is past the slack (the crescent's widest chord), else
-/// zero. The pair's edge-level reading, as `band::holds` is a band's: an edge of either wall
+/// zero. A piece of the rest apart from the crescent (PF3990) is no part of that: an edge
+/// that crosses it meets the other wall there, not at the generator. The pair's edge-level reading, as `band::holds` is a band's: an edge of either wall
 /// meets the other wall over the crescent at no determined place but the generator. `None`
 /// for every other pair.
 pub(super) fn crescent_line(
@@ -170,9 +211,9 @@ pub(super) fn crescent_line(
     };
     let g = class(cone, cyl, tol)?;
     let spans = g.rest_spans(clip)?;
-    let wide = match g.reach(&spans) {
-        Reach::Near(wide) => wide,
-        Reach::Off if g.one_sided(clip) => g.widest(&spans),
+    let wide = match g.reach(&spans, &clip.runs(g.apex, g.d)) {
+        Reach::Parted { .. } | Reach::Off if g.one_sided(clip) => g.widest(&spans),
+        Reach::Near(wide) | Reach::Parted { wide, .. } => wide,
         Reach::Missed | Reach::Off => return None,
     };
     let (off, turn) = rounding(cone, cyl)?;
@@ -219,7 +260,7 @@ fn rounding(cone: &Revolution, cyl: &Revolution) -> Option<([f64; 3], f64)> {
 }
 
 /// Where the rest lies inside both extents, against the generator (PF3390).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Reach {
     /// Nowhere inside both.
     Missed,
@@ -228,7 +269,10 @@ enum Reach {
     /// (PF3410, module docs): with how far the rest stands from the generator at most where
     /// that is past the slack (the crescent's widest chord), else zero.
     Near(f64),
-    /// Further off somewhere, or through the apex.
+    /// In pieces near the generator (`wide` as [`Self::Near`]'s) and pieces `far` off it, every
+    /// far one apart from every near one (PF3990, module docs).
+    Parted { wide: f64, far: Vec<Span> },
+    /// Further off somewhere with no piece near, or not apart from one, or through the apex.
     Off,
 }
 
@@ -348,7 +392,7 @@ impl Generator {
     }
 
     /// [`rest_spans`] of the rest.
-    fn rest_spans(&self, clip: &Clip<'_>) -> Option<Vec<[[f64; 2]; 2]>> {
+    fn rest_spans(&self, clip: &Clip<'_>) -> Option<Vec<Span>> {
         rest_spans(self.apex, &self.num, self.den_poly(), Degree::Cubic, clip)
     }
 
@@ -371,7 +415,7 @@ impl Generator {
 
     /// The most the rest stands off the generator over `spans` ([`Self::rest_spans`]): the
     /// moved cylinder's chord, at most `2 r` (as [`Self::reach`], the apex not excluded).
-    fn widest(&self, spans: &[[[f64; 2]; 2]]) -> f64 {
+    fn widest(&self, spans: &[Span]) -> f64 {
         let [r, mu0, mu1] = self.chord;
         let off = |[c, s]: [f64; 2]| (mu0 * c + mu1 * s) / fmath::hypot(c, s);
         let cross = |[a, b]: [f64; 2], [c, d]: [f64; 2]| a * d - b * c;
@@ -395,12 +439,23 @@ impl Generator {
     /// angle), a `|cos|` of the angle less `psi = atan2(mu_1, mu_0)`. Over a span with no zero
     /// of it (the apex) its most is at an end or at `psi` (or `psi + pi`) inside. A span
     /// further off than the slack is still `Near` where the crescent it leaves parts the walls
-    /// by no more than the slack ([`crescent`], PF3410).
-    fn reach(&self, spans: &[[[f64; 2]; 2]]) -> Reach {
+    /// by no more than the slack ([`crescent`], PF3410). The least over a span is at an end.
+    ///
+    /// Any other span is far, and the rest is [`Reach::Parted`] where there is a near span too
+    /// and the least of the far ones passes the most of the near ones, its true chord also
+    /// where that is within the slack, by more than twice the tolerance (a place of the near
+    /// crescent and one of the far piece are then two places, whatever the class's moves and
+    /// the extents' reading, each within the tolerance) and the chords' own rounding; and only
+    /// where the near spans run beside the generator all along it ([`Self::covered`]): the
+    /// contact along it is one, decided once.
+    fn reach(&self, spans: &[Span], runs: &[[f64; 2]]) -> Reach {
         let [r, mu0, mu1] = self.chord;
         let off = |[c, s]: [f64; 2]| (mu0 * c + mu1 * s) / fmath::hypot(c, s);
         let cross = |[a, b]: [f64; 2], [c, d]: [f64; 2]| a * d - b * c;
-        let mut wide = 0.0_f64;
+        let (mut wide, mut nearest) = (0.0_f64, f64::INFINITY);
+        // The near spans' most, and the far ones.
+        let (mut near, mut far): (Option<f64>, Vec<Span>) = (None, Vec::new());
+        let mut beside: Vec<Span> = Vec::new();
         for &[p, q] in spans {
             let (fp, fq) = (off(p), off(q));
             if fp * fq <= 0.0 {
@@ -418,16 +473,74 @@ impl Generator {
             if most > self.slack {
                 if !crescent(most, r, self.cone, self.tol).is_some_and(|thick| thick <= self.slack)
                 {
-                    return Reach::Off;
+                    nearest = nearest.min(2.0 * r * fp.abs().min(fq.abs()));
+                    far.push([p, q]);
+                    continue;
                 }
                 wide = wide.max(most);
             }
+            near = Some(near.unwrap_or(0.0).max(most));
+            beside.push([p, q]);
         }
-        if spans.is_empty() {
-            Reach::Missed
-        } else {
-            Reach::Near(wide)
+        match near {
+            None if far.is_empty() => Reach::Missed,
+            Some(_) if far.is_empty() => Reach::Near(wide),
+            Some(most)
+                if nearest - most > 2.0 * self.tol + 4.0 * r * gamma(16)
+                    && self.covered(&beside, most, runs) =>
+            {
+                Reach::Parted { wide, far }
+            }
+            _ => Reach::Off,
         }
+    }
+
+    /// Whether the near spans `beside`, at most `wide` off the generator, and its `runs` inside
+    /// both extents stand beside each other: every run beside spans, every span beside a run. Each span is one connected piece, so
+    /// it stands beside at least the runs between its ends'. A side of an extent leaning on the
+    /// generator cuts the two apart by up to `max(tan alpha, 1)` times their distance, and each
+    /// is read to the tolerance: so far a run may pass the spans beside it. That pays for its
+    /// ends and never for the whole of it: a span runs beside it by more than the tolerance, or
+    /// comes within it of a run no longer than that (two faces that meet at one place of the
+    /// generator: a point).
+    fn covered(&self, beside: &[Span], wide: f64, runs: &[[f64; 2]]) -> bool {
+        let [r, mu0, mu1] = self.chord;
+        let [cos, _] = self.cone;
+        let square = cos * cos;
+        let sine = (1.0 - square).max(0.0).sqrt();
+        // The rest's run along the generator, `(P - apex) . d`.
+        let run = |[c, s]: [f64; 2]| {
+            let along = mu0 + if mu1 == 0.0 { 0.0 } else { mu1 * s / c };
+            r * along * (square - (1.0 - square) * c * c / (c * c + s * s)) / (cos * sine)
+        };
+        let mut spans: Vec<[f64; 2]> = beside
+            .iter()
+            .map(|s| s.map(run))
+            .map(|[a, b]| [a.min(b), a.max(b)])
+            .collect();
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let slip = 2.0 * (wide * (sine / cos).max(1.0) + self.tol);
+        let held = |&[a, b]: &[f64; 2]| {
+            runs.iter()
+                .any(|&[lo, hi]| a >= lo - slip && b <= hi + slip)
+        };
+        spans.iter().all(held)
+            && runs.iter().all(|&[lo, hi]| {
+                let mut to = lo;
+                let mut shared = f64::NEG_INFINITY;
+                for &[a, b] in &spans {
+                    shared = shared.max(b.min(hi) - a.max(lo));
+                    if a <= to + slip {
+                        to = to.max(b);
+                    }
+                }
+                let least = if hi - lo > self.tol {
+                    self.tol
+                } else {
+                    -self.tol
+                };
+                shared > least && to + slip >= hi
+            })
     }
 }
 
@@ -463,7 +576,7 @@ pub(super) fn rest_spans(
     den: [f64; 4],
     degree: Degree,
     clip: &Clip<'_>,
-) -> Option<Vec<[[f64; 2]; 2]>> {
+) -> Option<Vec<Span>> {
     // Each cut as its angle `atan t` (for the order) and its direction.
     let mut cuts: Vec<(f64, [f64; 2])> = Vec::new();
     // `den`'s own zeros, where it has any: `d_0 + d_2 t^2` of one sign has none.
@@ -515,7 +628,7 @@ pub(super) fn rest_spans(
     cuts.push((FRAC_PI_2, [0.0, 1.0]));
     cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
     cuts.dedup_by(|b, a| a.0 == b.0);
-    let mut out: Vec<[[f64; 2]; 2]> = Vec::new();
+    let mut out: Vec<Span> = Vec::new();
     let mut open = false;
     for w in cuts.windows(2) {
         let &[(a, da), (b, db)] = w else { continue };
@@ -953,6 +1066,365 @@ mod tests {
                 (0.147_537_911..=0.154).contains(&chord.mm()),
                 "{w}: {chord:?}"
             );
+        }
+    }
+
+    /// A cone from the origin about `z`, radius `r0` and slope `k`, `h` high, and a rod of radius
+    /// `r` along its ruling at the angle 0 from the height `from` to `to`, its axis on the cone's
+    /// inner side turned about the ruling by `w` and then moved `out` along its radius to the
+    /// ruling and `off` along `y`: the walls, each over the whole turn.
+    fn rod_past_both_ends(
+        [r0, k, h, r]: [f64; 4],
+        [from, to]: [f64; 2],
+        w: f64,
+        [out, off]: [f64; 2],
+    ) -> [(Surface, Extent2d); 2] {
+        let s = fmath::hypot(1.0, k);
+        let (d, n) = (
+            Vec3::new(k / s, 0.0, 1.0 / s),
+            Vec3::new(1.0 / s, 0.0, -k / s),
+        );
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        let side = n * fmath::cos(w) + y * fmath::sin(w);
+        let o = Point3::new(r0 + k * from, 0.0, from) - side * (r - out) + y * off;
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let cone = Cone::new(
+            frame.unwrap(),
+            Length::from_mm(r0),
+            fmath::atan(k),
+            Sense::Forward,
+        );
+        let rod = Cylinder::new(
+            Frame::new(o, d, side).unwrap(),
+            Length::from_mm(r),
+            Sense::Forward,
+        );
+        let turn = core::f64::consts::TAU;
+        let cone = Surface::Cone(cone.unwrap());
+        let rod = Surface::Cylinder(rod.unwrap());
+        // `u` and `v` as STEP's: an angle and a height.
+        let over = |s: &Surface, h: f64| {
+            let [lo, hi] = [Point2::new(0.0, 0.0), Point2::new(turn, h)].map(|p| match s {
+                Surface::Cone(c) => c.from_step(p),
+                Surface::Cylinder(c) => c.from_step(p),
+                _ => unreachable!(),
+            });
+            Extent2d::spanning(lo, hi).unwrap()
+        };
+        let (ce, re) = (over(&cone, h), over(&rod, (to - from) * s));
+        [(cone, ce), (rod, re)]
+    }
+
+    /// PF3990: a rod past both ends of a cone, on its inner side, turned a hair about their
+    /// ruling: the walls cross a few 1e-5 to 1e-3 beside the ruling and once more round the cone.
+    /// The answer is the ruling, one touch, and the far crossing its own cubic: from one end of
+    /// the cone round it and back, on both walls to the rounding, at least a millimetre off the ruling, run
+    /// along the product of the normals. The edges' reading of the ruling is as wide as the
+    /// crescent alone. The cylinder moved off the class, inside the tolerance (1e-8 out of its wall, 3e-7 along
+    /// it), says how far its section may stand from the curve, and it stands no farther (its
+    /// points found apart, by Newton steps from the curve's).
+    #[test]
+    fn a_crossing_apart_from_the_crescent_is_its_own_cubic() {
+        let a = Accuracy::new(Length::from_mm(1e-9)).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        // The second rod runs on far enough that its end, square to it, passes the crossing on
+        // the rod's far side too: one far piece.
+        for (pair, top) in [([1.0, 0.3, 5.0, 1.0], 1.1), ([4.0, -0.5, 6.0, 1.0], 1.3)] {
+            let [r0, k, h, r] = pair;
+            for (w, off) in [
+                (3e-6, [0.0; 2]),
+                (-3e-6, [0.0; 2]),
+                (3e-5, [0.0; 2]),
+                (-1e-4, [0.0; 2]),
+                (3e-5, [1e-8, 0.0]),
+                (3e-5, [0.0, 3e-7]),
+            ] {
+                let tag = format!("{pair:?} {w:e} {off:?}");
+                let [(c, ce), (b, be)] = rod_past_both_ends(pair, [-0.1 * h, top * h], w, off);
+                let [out, aside] = off;
+                for (one, two, sign) in [((&c, &ce), (&b, &be), 1.0), ((&b, &be), (&c, &ce), -1.0)]
+                {
+                    let x = intersect(one.0, one.1, two.0, two.1, [a, a], res);
+                    let Some(Intersection::Pieces { curves, points }) = x.as_solved() else {
+                        panic!("{tag}: {x:?}")
+                    };
+                    assert!(points.is_empty(), "{tag}: {points:?}");
+                    let [line, far] = curves.as_slice() else {
+                        panic!("{tag}: {curves:?}")
+                    };
+                    assert!(matches!(line.curve, Curve::Line(_)), "{tag}: {line:?}");
+                    assert_eq!(line.contact, Contact::Tangent, "{tag}");
+                    assert_eq!(far.contact, Contact::Transversal, "{tag}");
+                    let near = far.near.mm();
+                    if off == [0.0; 2] {
+                        // The numbers' rounding alone.
+                        assert!((0.0..=1e-11).contains(&near), "{tag}: {near:e}");
+                    } else {
+                        // Moved along its wall the rod is all but turned about the ruling, and
+                        // the section moves by far less than the rod; out of its wall, by more.
+                        assert!(
+                            near > 0.0 && (out..=1e-5).contains(&near),
+                            "{tag}: {near:e}"
+                        );
+                    }
+                    let Surface::Cylinder(rod) = &b else {
+                        unreachable!()
+                    };
+                    let (f, axis) = (rod.frame(), rod.frame().z().as_vec());
+                    let mut ends = [f64::INFINITY, f64::NEG_INFINITY];
+                    for i in 0..=40 {
+                        let t = far.span.min()
+                            + (far.span.max() - far.span.min()) * f64::from(i) / 40.0;
+                        let p = far.curve.point(t);
+                        let rho = fmath::hypot(p.x, p.y);
+                        let q = p - f.origin();
+                        let away = q - axis * q.dot(axis);
+                        let slack = out + aside + 1e-13 * (1.0 + h);
+                        assert!((rho - r0 - k * p.z).abs() <= slack, "{tag} at {t}");
+                        assert!((away.length() - r).abs() <= slack, "{tag} at {t}");
+                        let to = p - Point3::new(r0, 0.0, 0.0);
+                        let d = Vec3::new(k, 0.0, 1.0) / fmath::hypot(1.0, k);
+                        assert!((to - d * to.dot(d)).length() > 1.0, "{tag} at {t}");
+                        ends = [ends[0].min(p.z), ends[1].max(p.z)];
+                        // Along the normals' product.
+                        let nc = Vec3::new(p.x / rho, p.y / rho, -k);
+                        let run = far
+                            .curve
+                            .tangent_dir(t, scx_nurbs::Approach::Above)
+                            .unwrap()
+                            .as_vec();
+                        assert!(run.dot(nc.cross(away)) * sign > 0.0, "{tag} at {t}");
+                        // The section's own point beside it: both walls' distances met by
+                        // Newton steps along their normals.
+                        let mut x = p;
+                        for _ in 0..8 {
+                            let rho = fmath::hypot(x.x, x.y);
+                            let slant = fmath::hypot(1.0, k);
+                            let n = Vec3::new(x.x / rho, x.y / rho, -k) / slant;
+                            let q = x - f.origin();
+                            let q = q - axis * q.dot(axis);
+                            let m = q / q.length();
+                            let (e, g) = ((rho - r0 - k * x.z) / slant, q.length() - r);
+                            let c = n.dot(m);
+                            let det = 1.0 - c * c;
+                            x = x - n * ((e - c * g) / det) - m * ((g - c * e) / det);
+                        }
+                        let stand = x.distance(p);
+                        assert!(stand <= near + 1e-12 * (1.0 + h), "{tag} at {t}: {stand:e}");
+                    }
+                    // It enters and leaves through one end of the cone, all of it inside.
+                    let [z0, z1] = [far.span.min(), far.span.max()].map(|t| far.curve.point(t).z);
+                    let at_end = |z: f64| z.abs() < 1e-9 || (z - h).abs() < 1e-9;
+                    assert!(at_end(z0) && at_end(z1), "{tag}: {z0} {z1}");
+                    assert!(ends[0] > -1e-9 && ends[1] < h + 1e-9, "{tag}: {ends:?}");
+                }
+                let g =
+                    super::super::crescent_generator((&c, &ce), (&b, &be), Length::from_mm(1e-5))
+                        .unwrap();
+                assert!(g.wide.mm() < 100.0 * w.abs(), "{tag}: {:?}", g.wide);
+            }
+        }
+    }
+
+    /// PF3990: a piece that runs into the ruling, or on from the crescent, is not cut from it:
+    /// the slender cone's rod past both its ends (their curvatures across the ruling are one
+    /// inside the cone's height) is traced whole, and so is a far crossing with no crescent
+    /// beside the ruling (the cone of radius 840 to 360 and a rod of radius 400 on its inner
+    /// side).
+    #[test]
+    fn a_far_piece_not_apart_from_a_near_one_is_traced_whole() {
+        for (pair, at, w) in [
+            ([0.5, -0.05, 9.0, 0.5], [-0.9, 9.9], 3e-6),
+            ([0.5, -0.05, 9.0, 0.5], [-0.9, 9.9], -3e-5),
+            ([840.0, -0.2, 2400.0, 400.0], [200.0, 2300.0], 5e-5),
+        ] {
+            let [(c, ce), (b, be)] = rod_past_both_ends(pair, at, w, [0.0; 2]);
+            let of = |s: &Surface, e: &Extent2d| Revolution::of(s, e).unwrap();
+            let part = |s, e| super::super::clip::Part::of(s, e).unwrap();
+            let clip = super::Clip::new(part(&c, &ce), part(&b, &be), 1e-5);
+            let walls = [&of(&c, &ce), &of(&b, &be)];
+            assert_eq!(
+                super::shared(walls, &clip, 1e-5),
+                super::Closed::General,
+                "{pair:?} {w:e}"
+            );
+            assert_eq!(
+                super::crescent_line(walls, &clip, 1e-5),
+                None,
+                "{pair:?} {w:e}"
+            );
+        }
+    }
+
+    /// PF3990: the contact along the ruling is decided once. The cone's face ends 1e-3 to one side
+    /// of the ruling, and the rod turned by 1e-4 crosses it from about 4.7e-3 beside the ruling at
+    /// the narrow end to 3e-4 at the wide one: where the face ends on the crossing's side only a
+    /// part of the ruling has the crescent beside it, and the pair is traced whole; where it ends
+    /// on the other, all of it has.
+    #[test]
+    fn a_crescent_beside_part_of_the_ruling_is_no_touch_along_it() {
+        for w in [1e-4, -1e-4] {
+            let mut touch = Vec::new();
+            for u in [[-3.0, 1e-3], [-1e-3, 3.0]] {
+                let [(c, _), (b, be)] =
+                    rod_past_both_ends([1.0, 0.3, 5.0, 1.0], [-0.5, 5.5], w, [0.0; 2]);
+                let Surface::Cone(cone) = &c else {
+                    unreachable!()
+                };
+                let [lo, hi] = u.map(|u| Point2::new(u, 0.0));
+                let ce =
+                    Extent2d::spanning(cone.from_step(lo), cone.from_step(Point2::new(hi.x, 5.0)))
+                        .unwrap();
+                let of = |s: &Surface, e: &Extent2d| Revolution::of(s, e).unwrap();
+                let part = |s, e| super::super::clip::Part::of(s, e).unwrap();
+                let clip = super::Clip::new(part(&c, &ce), part(&b, &be), 1e-5);
+                let walls = [&of(&c, &ce), &of(&b, &be)];
+                let solved = super::shared(walls, &clip, 1e-5) != super::Closed::General;
+                assert_eq!(
+                    super::crescent_line(walls, &clip, 1e-5).is_some(),
+                    solved,
+                    "{w:e} {u:?}"
+                );
+                touch.push(solved);
+            }
+            touch.sort_unstable();
+            assert_eq!(touch, [false, true], "{w:e}");
+        }
+    }
+
+    /// The walls of [`rod_past_both_ends`], the cone's face over the angles `u` alone, asked at
+    /// the resolution 1e-5.
+    fn trimmed(u: [f64; 2], w: f64) -> [(Surface, Extent2d); 2] {
+        let [(c, _), rod] = rod_past_both_ends([1.0, 0.3, 5.0, 1.0], [-0.5, 5.5], w, [0.0; 2]);
+        let Surface::Cone(cone) = &c else {
+            unreachable!()
+        };
+        let [lo, hi] = [Point2::new(u[0], 0.0), Point2::new(u[1], 5.0)];
+        let ce = Extent2d::spanning(cone.from_step(lo), cone.from_step(hi)).unwrap();
+        [(c, ce), rod]
+    }
+
+    /// PF3990: the cone's face stops 1e-4 before the ruling on one side and 1.9e-4 on the other,
+    /// so the ruling is in neither piece of the answer and the far crossing is real: at the cone's
+    /// angle `pi` the rod turned by `w` crosses it at the height `(sqrt(1.09) cos w - 1) / 0.3`
+    /// (its circle square to the axis, through the ruling). The answer named the ruling for the
+    /// pair, which the face does not hold, and came out empty. Over the whole turn the far curve
+    /// passes that place.
+    #[test]
+    fn a_crossing_is_not_lost_with_a_ruling_its_face_does_not_hold() {
+        let a = Accuracy::new(Length::from_mm(1e-9)).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        let turn = core::f64::consts::TAU;
+        for w in [1e-4, -1e-4, 3e-5, -3e-5] {
+            let z = (1.09_f64.sqrt() * fmath::cos(w) - 1.0) / 0.3;
+            let at = Point3::new(-1.0 - 0.3 * z, 0.0, z);
+            for (u, whole) in [([0.0, turn], true), ([1e-4, turn - 1.9e-4], false)] {
+                let [(c, ce), (b, be)] = trimmed(u, w);
+                for (one, two) in [((&c, &ce), (&b, &be)), ((&b, &be), (&c, &ce))] {
+                    let x = intersect(one.0, one.1, two.0, two.1, [a, a], res);
+                    if !whole {
+                        assert_eq!(x, super::Closed::General, "{w:e}");
+                        continue;
+                    }
+                    let Some(Intersection::Pieces { curves, points }) = x.as_solved() else {
+                        panic!("{w:e}: {x:?}")
+                    };
+                    assert!(points.is_empty(), "{w:e}: {points:?}");
+                    let [line, far] = curves.as_slice() else {
+                        panic!("{w:e}: {curves:?}")
+                    };
+                    assert!(matches!(line.curve, Curve::Line(_)), "{w:e}: {line:?}");
+                    // The least distance over a fine walk, less than its step's sagitta.
+                    let off = (0..=4000)
+                        .map(|i| {
+                            let t = f64::from(i) / 4000.0;
+                            far.curve.point(t).distance(at)
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    assert!(off <= 5e-3, "{w:e}: {off:e}");
+                }
+                let g =
+                    super::super::crescent_generator((&c, &ce), (&b, &be), Length::from_mm(1e-5));
+                assert_eq!(g.is_some(), whole, "{w:e}");
+            }
+        }
+    }
+
+    /// PF3990: the allowance at a run's ends never pays for a whole run. The crescent runs beside
+    /// the ruling from the cone's one end to its other; a run of the ruling inside that is
+    /// covered, one passing it by less than the allowance too, and a short one just past it is
+    /// not, though the allowance is longer than it; nor is no run.
+    #[test]
+    fn a_short_run_beside_no_crescent_is_not_covered() {
+        let [(c, ce), (b, be)] = trimmed([0.0, core::f64::consts::TAU], 1e-4);
+        let of = |s: &Surface, e: &Extent2d| Revolution::of(s, e).unwrap();
+        let part = |s, e| super::super::clip::Part::of(s, e).unwrap();
+        let clip = super::Clip::new(part(&c, &ce), part(&b, &be), 1e-5);
+        let g = class(&of(&c, &ce), &of(&b, &be), 1e-5).unwrap();
+        let spans = g.rest_spans(&clip).unwrap();
+        let near: Vec<_> = spans
+            .into_iter()
+            .filter(|s| g.widest(core::slice::from_ref(s)) < 0.01)
+            .collect();
+        assert!(!near.is_empty());
+        let wide = g.widest(&near);
+        let runs = clip.runs(g.apex, g.d);
+        let &[[lo, hi]] = runs.as_slice() else {
+            panic!("{runs:?}")
+        };
+        assert!((hi - lo - 5.0 * 1.09_f64.sqrt()).abs() <= 1e-9, "{runs:?}");
+        assert!(g.covered(&near, wide, &runs));
+        assert!(g.covered(&near, wide, &[[lo - wide, hi + wide]]));
+        // The allowance is twice the crescent's width or more, and the spans end within it.
+        assert!(!g.covered(&near, wide, &[[hi + wide, hi + 1.5 * wide]]));
+        assert!(!g.covered(&near, wide, &[[lo, hi], [hi + wide, hi + 1.5 * wide]]));
+        assert!(!g.covered(&near, wide, &[]));
+        // A piece the ruling's length is no point's.
+        assert!(!g.covered(&near, wide, &[[lo, lo + 1e-7]]));
+    }
+
+    /// PF3990: the sine the far piece's error is read over is below the one the stored walls'
+    /// normals part by at every place of the curve, and no less than about half the least.
+    #[test]
+    fn the_sine_along_a_far_piece_is_below_the_walls_own() {
+        for (pair, top) in [([1.0, 0.3, 5.0, 1.0], 1.1), ([4.0, -0.5, 6.0, 1.0], 1.3)] {
+            let [r0, k, h, r] = pair;
+            for off in [[0.0; 2], [1e-8, 0.0], [0.0, 3e-7]] {
+                let [(c, ce), (b, be)] = rod_past_both_ends(pair, [-0.1 * h, top * h], 3e-5, off);
+                let (cone, rod) = (
+                    Revolution::of(&c, &ce).unwrap(),
+                    Revolution::of(&b, &be).unwrap(),
+                );
+                let part = |s, e| super::super::clip::Part::of(s, e).unwrap();
+                let clip = super::Clip::new(part(&c, &ce), part(&b, &be), 1e-5);
+                let g = class(&cone, &rod, 1e-5).unwrap();
+                let spans = g.rest_spans(&clip).unwrap();
+                let far = spans
+                    .into_iter()
+                    .find(|s| g.widest(core::slice::from_ref(s)) > 1.0)
+                    .unwrap();
+                let net = super::far::Net::of(&g, far).unwrap();
+                let told = net.sine([&cone, &rod], 1e-7, 1e-3).unwrap();
+                let curve = Curve::Nurbs(std::sync::Arc::new(net.curve().unwrap()));
+                let least = (0..=2000)
+                    .map(|i| {
+                        let p = curve.point(f64::from(i) / 2000.0);
+                        let n = Vec3::new(p.x, p.y, 0.0) / fmath::hypot(p.x, p.y);
+                        let n = (n - Vec3::new(0.0, 0.0, k)) / fmath::hypot(1.0, k);
+                        let q = p - rod.axes.o;
+                        let q = q - rod.axes.z * q.dot(rod.axes.z);
+                        n.cross(q / q.length()).length()
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                assert!(
+                    told <= least && told >= 0.45 * least,
+                    "{r0} {r} {off:?}: {told:e} {least:e}"
+                );
+            }
         }
     }
 }

@@ -1,5 +1,5 @@
 points 1
-pin 64e7045992
+pin 6fc7c8262c
 
 point wedge_only
   note The wedge, dimple and notch, no blend.
@@ -20,7 +20,7 @@ point round_1
   param edges all
   param nurbs off
   param r 1.0
-  pin {"area":1854.980633917491,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2803.706215233544}
+  pin {"area":1854.9806343623973,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2803.706215233544}
   expect match
 
 point chamfer_1
@@ -42,7 +42,7 @@ point round_0_5
   param edges all
   param nurbs off
   param r 0.5
-  pin {"area":1864.9702860593572,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2812.4545857314456}
+  pin {"area":1864.9702867358321,"edges":39,"faces":14,"outcome":"valid","rank":4,"vertices":27,"volume":2812.454585731445}
   expect match
 
 point curves_round
@@ -84,7 +84,7 @@ point wide_round_1_5
   expect match
 
 point wide_round_2
-  note Brett's case-lab report (12-21): the smaller dimple (R 9.2) rounded 2: the pin builds 17 faces; scx the same under Sample since PF6220 (whatever the order of the picks, PF6256). Under Prove scx refuses it: wide_round_2_prove (PF6279).
+  note Brett's case-lab report (12-21): the smaller dimple (R 9.2) rounded 2: the pin builds 17 faces; scx the same under Sample since PF6220 (whatever the order of the picks, PF6256). Under Prove: wide_round_2_prove (PF6279).
   row PF6220
   mode sample
   param R 9.2
@@ -96,7 +96,7 @@ point wide_round_2
   expect match
 
 point wide_round_2_prove
-  note wide_round_2 under Prove: scx refuses it at the united rounds' NURBS edge (the side round's torus cut by the ceiling plane, the same torus and plane again in the next region: scx-boolean's coincident faces along a NURBS edge); the pin builds 17 faces.
+  note wide_round_2 under Prove: the pin's 17 faces since PF6816; refused before (PF6279; the cause was not traced).
   row PF6279
   mode prove
   param R 9.2
@@ -105,8 +105,7 @@ point wide_round_2_prove
   param nurbs off
   param r 2.0
   pin {"area":1865.0992340841865,"edges":51,"faces":17,"outcome":"valid","rank":4,"vertices":35,"volume":2863.7350530194553}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_crease","node":7,"outcome":"blend_crease","rank":0,"volume":null}
+  expect match
 
 point wide_chamfer_1_5
   note Brett's case-lab report (12-21): the R 9.2 dimple chamfered 1.5; scx builds 15 faces since PF6244. Truth (D59): 2906.582345293 unblended (closed form) less 26.915332, the four turned sections cut by the slope: midpoint grid h 0.0125, slope cells half (dimple_wide.rs); h 0.025 gives 26.913000, so tol 0.003. The pin's chord feet take 26.944898.

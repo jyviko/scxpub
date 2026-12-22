@@ -36,7 +36,9 @@
 //! `e_(j-1) + e_(j+1) = 2 cos(2 pi / n) e_j`), each inner curve a quartic from its middle
 //! that ends at the centre along `-e_j` with no curvature, and the two derivatives across
 //! it sum to `beta(t) L'(t)` with `beta = -2 cos(2 pi / n) t`; the centre's twists close
-//! that relation round the centre for every `n`. In homogeneous coordinates that is
+//! that relation round the centre for every `n`. Each of the two is the mean of its own cubic,
+//! from its patch's side of the middle, and what the other's cubic leaves it, so the patch does
+//! not depend on which way round its sides are given. In homogeneous coordinates the sum is
 //! `D+ + D- = beta L'` with the weights' terms the same multiple, which projects to the two
 //! tangent planes being one along the curve: G1 by construction, where each side is smooth
 //! at its middle.

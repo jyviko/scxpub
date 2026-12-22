@@ -121,7 +121,7 @@ marks a module research 95 already mapped item by item, with the `PF1591` items 
 | `loop_flatten` | 294 | 3 / 294 | 1 | math/loop_flatten.rs | `scx_algo::geom::fit` (plane fit) + new `scx_algo::geom::loop_flatten` | ledger: APP |
 | `rolling_circle` | 292 | 3 / 292 | 1 | feature-cam/rolling_circle.rs | `scx_planar::offset` (a closed path's offset and where it crosses itself) | ledger: APP |
 | `vector` | 589 | 3 / 288 | 9 | math/vector.rs | `scx_num::vector3d`; `Reach`, `reach_along`, `arc_reach_along`, `box_far_distance`: `scx_num::extent3d` | 95: mapped; catch-up's new fns not |
-| `plate_samples` | 208 | 3 / 208 | 1 | math/plate_samples.rs | `scx_frames` (end plate wall scan, with `PF4941`) | ledger: 1 not-ported |
+| `plate_samples` | 208 | 3 / 208 | 1 | math/plate_samples.rs | `scx_frames::end_plate` | as built (PF5076) |
 | `emboss_patch` | 175 | 3 / 175 | 0 | (pin kernel only) | `scx_plastic::emboss` | row `PF4953` (open) |
 | `ellipse_distance` | 1003 | 3 / 1003 | 2 | math/ellipse_distance.rs | `scx_curve::invert::Ellipse` | row `PF4952` (open) |
 | `interval` (+`rounded`, `box3`) | 304+1112+64 | 3 / 354 | 8 | math/interval.rs | `scx_num::interval::Ivl`; ray `Interval`/`ray_bounds`: `scx_num::extent3d::{meets_ray, ray_entry}` | ledger: 43 replaced, 21 ported; main's 183babe244e (rounding near zero) to check |
@@ -133,7 +133,7 @@ marks a module research 95 already mapped item by item, with the `PF1591` items 
 | `view_orientation` | 160 | 2 / 160 | 2 | math/view_orientation.rs; feature-drawing private | `scx_drawing::sight` | as built (PF5075) |
 | `symmetry`, `cage_symmetry` (+`pairing`, `settling`) | 125+176+571+127 | 2 / 125, 1 / 571 | 3+2 | feature-forms private | `scx_forms_model` (the cage is its data) | row `PF4951` (open) |
 | `dimension` | 105 | 2 / 105 | 1 | math/dimension.rs | `scx_drawing::dimension`; `screen_distance`, `screen_unit`, `behind` are one expression each | as built (PF5075) |
-| `plate_layout` (+tests) | 882+491 | 1 / 882 | 1 | feature-frames/plate_layout.rs | `scx_frames::gusset` | ledger: APP |
+| `plate_layout` (+tests) | 882+491 | 1 / 882 | 1 | feature-frames/plate_layout.rs | `scx_frames::joint_plate`, `scx_frames::joint_lines` | as built (PF5076) |
 | `numbered` | 450 | 1 / 4 | 6 | (kernel's own) | `scx_make::loft::section` | ledger: 2 ported |
 | `mass` | 208 | 1 / 67 | 1 | math/mass.rs | `scx_mesh` (closed triangle mesh volume, centre, inertia) | ledger: replaced (`scx_interchange::mesh`, `scx_mass` via a faceted body): give the mesh form one home |
 | `polyline` | 91 | 1 / 91 | 0 | (none) | `scx_algo::geom::polyline` | ledger: APP |
@@ -240,6 +240,7 @@ lines to read. They are judgement, not measurement.
 | S9 | drawing: `drawing_break`, `annotation`, `dimension`, `view_orientation`, `torus_view`, `circle_points` (radial) | `scx_drawing` | ~2,000 | 1-2 each: doc drawing, feature-drawing, engine |
 | S9 as built (PF5075, 12-22) | `scx_drawing::{view_break, text_frame, dimension, dimension_snap, sight, torus_view}`: also the pin's newer `dimension_snap` | research 88 "PF5075 as built" | | |
 | S10 | frames: `plate_layout`, `plate_samples` | `scx_frames` | ~1,600 | 1 + 1: feature-frames |
+| S10 as built (PF5076, 12-22) | `scx_frames::joint_plate` (`plate_outline`, `Plate`, `Strip`), `scx_frames::joint_lines` (`MemberLine`, `joint_point`, `mean_of_meetings`), `scx_frames::end_plate` (`EndPlate::samples`) | research 88 "PF5076 plates as built" | | |
 | S11 | `placement3` | `scx_dxf::place` | ~380 | 1: io `dxf3d.rs` |
 | S11 as built (PF5077, 12-22) | `scx_dxf::{object_frame, arc_pieces, circle_pieces, bulge_middle, WirePlacement}`; `Arc3::extent` in `scx_planar::wire3d` | research 88 "PF5077 as built" | | |
 | S12 | mesh: `mass`, `placed_copy`, `polyline` | `scx_mesh`, `scx_algo::geom::polyline` | ~500 | 1 + 2: geom `mesh.rs`, engine `file.rs`, io `design.rs` |

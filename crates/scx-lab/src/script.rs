@@ -17,6 +17,11 @@
 //!   `box(frame, sx, sy, sz)`;
 //! - `union(a, b)`, `subtract(a, b)`, `intersect(a, b)`, `imprint(a, b)` (`b`'s sections cut into
 //!   `a`'s faces, nothing added or removed);
+//! - `sheet(frame, path, width)`, a `line` or `arc_path` (as `swept` takes) pulled `width` along
+//!   the frame's `+y` into an open sheet; `trim(sheet, tool, [[x, y, z], ...])`, the regions of
+//!   `sheet` nearest the points, cut where the sheet `tool` crosses it; `split(body, tool,
+//!   [x, y, z])`, the piece of a sheet or a solid at the point, cut by the sheet `tool`
+//!   ([`crate::sheet`], PF6665);
 //! - `between(a, b)`: the edges between faces descended from `a` and faces descended from
 //!   `b`, chosen by origin when the blend runs, never by index; either side may be
 //!   `face(primitive, name)`, the faces descended from one named face of a box (`"-x"`,
@@ -827,6 +832,49 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             Ok(st.push(Node::Boolean { op, a, b }))
         });
     }
+    let s = Rc::clone(state);
+    e.register_fn(
+        "sheet",
+        move |at: Place, path: crate::swept::Path, width: Dynamic| -> Fallible<Shape> {
+            let width = finite(num(&width, "sheet width")?, "sheet width")?;
+            let sheet = crate::sheet::Sheet { at, path, width };
+            if sheet.piece().is_none() {
+                return fail(
+                    "sheet: the path is line(..) or arc_path(..) of less than 360 degrees, the width above 0"
+                        .to_string(),
+                );
+            }
+            Ok(s.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Node::Sheet(sheet)))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
+        "trim",
+        move |body: Shape, tool: Shape, keep: Array| -> Fallible<Shape> {
+            let keep = keep
+                .iter()
+                .map(|p| point3(p, "trim point"))
+                .collect::<Fallible<Vec<_>>>()?;
+            if keep.is_empty() {
+                return fail("trim: no point to keep a region by".to_string());
+            }
+            let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+            let (body, tool) = (st.known(body)?, st.known(tool)?);
+            Ok(st.push(Node::Trim { body, tool, keep }))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
+        "split",
+        move |body: Shape, tool: Shape, at: Array| -> Fallible<Shape> {
+            let at = vec3(&at, "split point")?;
+            let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+            let (body, tool) = (st.known(body)?, st.known(tool)?);
+            Ok(st.push(Node::Split { body, tool, at }))
+        },
+    );
     let s = Rc::clone(state);
     e.register_fn(
         "face",

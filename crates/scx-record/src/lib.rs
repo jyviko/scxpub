@@ -42,6 +42,16 @@
 //! [`read_text`] read one back through a [`Draft`](scx_brep::Draft) and its `finish`, so every
 //! decoded body is checked, and a refusal is [`ReadCause::Invalid`] with the finish cause.
 //!
+//! One check is only as strong as the record's own claim: whether the closed shells' sides
+//! hold (each shell facing away from its material). A body that claimed it
+//! ([`Brep::sides_hold`](scx_brep::Brep::sides_hold)) is checked for it on read, and so is a
+//! record of before format version 26, which says nothing; a claim that fails is refused, never
+//! read again without it. A body that claimed nothing reads back claiming nothing, its sides
+//! unchecked: **a successful read may return a body whose shell is inside out, with
+//! `sides_hold()` false**. False says nothing of the sides either way. A caller that needs them
+//! must look at `sides_hold()` before it relies on them, and where it is false finish the body
+//! with the check (`edit().finish`) or decline it.
+//!
 //! # Blends (80 BL20)
 //!
 //! [`Record`] also writes and reads a [`Blend`](scx_surface::blend::Blend): its supports (surface,

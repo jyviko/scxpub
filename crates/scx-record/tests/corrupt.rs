@@ -109,12 +109,18 @@ fn check_error(e: &ReadError, len: usize, ctx: &dyn Fn() -> String) {
 }
 
 /// A decoded body is a finished one: editing it and finishing again, with nothing changed,
-/// succeeds and is the same record.
+/// succeeds and is the same record (finished without the orientation check where the
+/// record makes no claim on its sides, as it was read: a flag flipped to `false` reads a
+/// body that makes none).
 fn still_finishes(b: &Brep, ctx: &dyn Fn() -> String) {
     guarded(ctx, || {
-        let again = b
-            .edit()
-            .finish(&doc())
+        let d = b.edit();
+        let again = if b.sides_hold() {
+            d.finish(&doc())
+        } else {
+            d.finish_unoriented(&doc())
+        };
+        let again = again
             .unwrap_or_else(|u| {
                 panic!("{}: decoded, but does not finish again: {}", ctx(), u.cause)
             })

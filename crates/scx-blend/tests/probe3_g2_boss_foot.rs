@@ -12,6 +12,7 @@
 
 use scx_brep::Brep;
 
+use crate::probe3_a2_support::with_cx;
 use crate::sc::b3::{
     blend, block, cut, cylinder, edge_at, fillet, full_clean, g2_ask, p3, shells, union, vol,
 };
@@ -21,12 +22,7 @@ use crate::sc::b3::{
 fn boss_on_rounded_plate() -> Brep {
     let plate = block([0.0, -10.5, -100.0], [48.5, 0.0, 0.0]);
     let plate = fillet(&plate, &[p3(48.5, -5.25, 0.0)], 16.0).unwrap();
-    let boss = cylinder(
-        [14.388_009_991_673_611, -14.038_301_415_494_109, -24.0],
-        [0.0, 0.0, 1.0],
-        12.903_487_900_563_94,
-        24.0,
-    );
+    let boss = cylinder([BOSS.0[0], BOSS.0[1], -24.0], [0.0, 0.0, 1.0], BOSS.1, 24.0);
     let body = union(&plate, &boss);
     cut(
         &body,
@@ -34,29 +30,32 @@ fn boss_on_rounded_plate() -> Brep {
     )
 }
 
-/// The least and the greatest coordinates of the body's vertices.
-fn vertex_box(b: &Brep) -> ([f64; 3], [f64; 3]) {
-    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for v in b.vertices() {
-        let p = v.point();
-        for (k, c) in [p.x, p.y, p.z].into_iter().enumerate() {
-            lo[k] = lo[k].min(c);
-            hi[k] = hi[k].max(c);
-        }
-    }
-    (lo, hi)
+/// The boss's axis (x, y) and radius.
+const BOSS: ([f64; 2], f64) = (
+    [14.388_009_991_673_611, -14.038_301_415_494_109],
+    12.903_487_900_563_94,
+);
+
+/// How far a side of [`body_box`] may lie from the true box: the search's own tolerance, a
+/// thousandth of the zone (`scx_bodyq::tight_boxes`).
+const BOX_TOL: f64 = 1e-8;
+
+/// The least and the greatest coordinates of the body's points, its faces' and edges' own
+/// extremes among them (the boss's side lies nearest -y between its vertices).
+fn body_box(b: &Brep) -> ([f64; 3], [f64; 3]) {
+    let found = with_cx(|cx| scx_bodyq::tight_body_boxes(b, cx)).unwrap();
+    (found.inner.min().to_array(), found.inner.max().to_array())
 }
 
 /// #28905, the pin's `a_g2_round_at_the_boss_foot_builds_at_each_half_millimetre_from_5_to_9`
 /// (crates/kernel-solidcore/src/blend.rs): the G2 round of the boss's base edge (the edge through
 /// (26.796894836538296, -10.5, -12), whose contact line on the plate's front face runs past
 /// x 32.5 where the face's top edge turns into the r16 corner's arc) at each half millimetre
-/// from 5 to 9. The pin builds each: one shell, the body's faces and one more, inside the body's
-/// box (the pin: its bounding box equals the body's to 1e-9; here the round's vertices lie
-/// inside the body's vertex box), a valid solid (the pin: with its face history), the volume
+/// from 5 to 9. The pin builds each: one shell, the body's faces and one more, its bounding box
+/// the body's (the plate's in x and z and at y 0, and the boss's side at its axis less its
+/// radius: the round adds only between the two), a valid solid (the pin: with its face history), the volume
 /// `BUILT` to 1e-6 relative, growing with the radius. (Before, G2 6, 7.5 and 9 were refused.)
 #[test]
-#[ignore = "PF5029 #28905 G2 5 leaves the pin bbox"]
 fn probe3_g2_round_at_the_boss_foot_builds_from_5_to_9() {
     // (the radius, the pin's body volume with the round)
     const BUILT: [(f64, f64); 9] = [
@@ -72,7 +71,17 @@ fn probe3_g2_round_at_the_boss_foot_builds_from_5_to_9() {
     ];
     let body = boss_on_rounded_plate();
     let faces = body.faces().count();
-    let (lo, hi) = vertex_box(&body);
+    let (lo, hi) = ([0.0, BOSS.0[1] - BOSS.1, -100.0], [48.5, 0.0, 0.0]);
+    let same = |b: &Brep, what: &str| {
+        let (blo, bhi) = body_box(b);
+        for k in 0..3 {
+            assert!(
+                (blo[k] - lo[k]).abs() <= BOX_TOL && (bhi[k] - hi[k]).abs() <= BOX_TOL,
+                "{what}: {blo:?} {bhi:?}, not {lo:?} {hi:?}"
+            );
+        }
+    };
+    same(&body, "the body");
     let mut volumes = Vec::new();
     for (r, want) in BUILT {
         let e = edge_at(&body, p3(26.796_894_836_538_296, -10.5, -12.0));
@@ -82,13 +91,7 @@ fn probe3_g2_round_at_the_boss_foot_builds_from_5_to_9() {
             (1, faces + 1),
             "G2 {r}"
         );
-        let (rlo, rhi) = vertex_box(&round);
-        for k in 0..3 {
-            assert!(
-                rlo[k] >= lo[k] - 1e-9 && rhi[k] <= hi[k] + 1e-9,
-                "G2 {r}: {rlo:?} {rhi:?}"
-            );
-        }
+        same(&round, &format!("G2 {r}"));
         full_clean(&round, &format!("G2 {r}"));
         let v = vol(&round);
         assert!(

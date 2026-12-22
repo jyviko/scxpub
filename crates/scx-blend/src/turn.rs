@@ -43,7 +43,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::math::EFF_ZERO;
+use scx_num::math::{Affine, EFF_ZERO};
 use scx_num::trig::Trig;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
@@ -56,9 +56,9 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::OnSurface;
 use scx_surface::blend::{Blend, ExactRound, NetError, Section, Size};
 use scx_surface::{
-    BlendSurface, Closed, CurveKind, CurveSurfaceHit, Cylinder, Definition, PcurveAim, PcurveError,
-    PcurveFit, PcurveFitError, Plane, Procedural, Surface, SurfaceError, SurfaceKind, fit_pcurve,
-    pcurve_of,
+    Aim, BlendSurface, Closed, CurveKind, CurveSurfaceHit, Cylinder, Definition, GapError,
+    PcurveAim, PcurveError, PcurveFit, PcurveFitError, Plane, Procedural, Short, Surface,
+    SurfaceError, SurfaceKind, circle_row_gap, fit_pcurve, pcurve_edge_gap, pcurve_of,
 };
 
 use crate::corner::{At, CornerError};
@@ -143,6 +143,28 @@ pub(crate) fn nets_side_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool 
             && s.plane_shared(body)
             && s.side.iter().all(|f| body.face(*f).is_some())
     })
+}
+
+/// Whether the turn at `corner` is an analytic chamfer's or chord's and a chord-section
+/// net's on one plane support whose side rails reach the sharp edge apart (row `PF6829`): a
+/// cone cut by a slanted plane that also crosses its base, the cut's edge on the cone and
+/// its straight edge on the base chamfered together. The pin's `FilletXSideFace`
+/// (`adjust_topology_nx2`, `blend/fillet_corner/p3.rs`) whatever the two faces are;
+/// [`net_side_turn`] solves it, as [`chamfer_and_net`] picks it at the solve (row `PF5596`).
+pub(crate) fn chamfer_net_side_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    let Some(s) = sides(body, plan, corner) else {
+        return false;
+    };
+    let net = match &s.exact {
+        [Some(e), None] if chamfer(e) => corner.blended().get(1),
+        [None, Some(e)] if chamfer(e) => corner.blended().first(),
+        _ => return false,
+    };
+    !s.close
+        && s.plane_shared(body)
+        && net
+            .and_then(|e| run_of(plan, *e))
+            .is_some_and(|r| r.blend().section() == Section::Chord)
 }
 
 /// Whether the turn at `corner` of two chamfers or chords with a curved support is solved
@@ -1070,18 +1092,7 @@ pub(crate) fn rib_on_net(
     stop: &Stop,
 ) -> Result<Rib, CornerError> {
     let (net, _) = net_of(f)?;
-    let aim = PcurveAim::within(res.approx().mm());
-    let on_blend = match fit_pcurve(curve, &net, over, aim, res, budget, stop) {
-        Ok(fit) => fit.curve(),
-        Err(PcurveFitError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
-        Err(PcurveFitError::Stopped) => return Err(CornerError::Stopped),
-        Err(_) => {
-            return Err(CornerError::Pcurve(PcurveError::NoClosedForm {
-                curve: CurveKind::of(curve),
-                surface: SurfaceKind::of(&net),
-            }));
-        }
-    };
+    let (on_blend, stands) = held_on_net(&net, curve, over, res, budget, stop)?;
     Ok(Rib {
         grown: None,
         curve: curve.clone(),
@@ -1089,10 +1100,132 @@ pub(crate) fn rib_on_net(
         on_blend,
         on_face: None,
         sampled: None,
-        stands: None,
+        stands: Some(stands),
         standoff: None,
         corner: None,
     })
+}
+
+/// The pcurve of `curve` over `over` on the NURBS surface `net`, as [`rib_on_net`] takes it,
+/// and how far its image stands from the curve, proved over all of `over`: a fit's own bound,
+/// and [`form_stands`]'s for a closed form, which is of a row within the tolerance of the
+/// curve, not only of the curve itself.
+///
+/// # Errors
+///
+/// [`rib_on_net`]'s, but [`CornerError::NotNet`].
+fn held_on_net(
+    net: &Surface,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Curve2, Length), CornerError> {
+    let aim = PcurveAim::within(res.approx().mm());
+    let missed = || {
+        CornerError::Pcurve(PcurveError::NoClosedForm {
+            curve: CurveKind::of(curve),
+            surface: SurfaceKind::of(net),
+        })
+    };
+    match fit_pcurve(curve, net, over, aim, res, budget, stop) {
+        Ok(PcurveFit::Exact(pc)) => {
+            let stands = form_stands(net, &pc, curve, over, res, budget, stop)?;
+            Ok((pc, stands))
+        }
+        // the aim's proofs are `Prove`: the bound is proved span by span
+        Ok(PcurveFit::Fitted(f)) => Ok((f.curve(), Length::from_mm(f.bound))),
+        Err(PcurveFitError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+        Err(PcurveFitError::Stopped) => Err(CornerError::Stopped),
+        Err(_) => Err(missed()),
+    }
+}
+
+/// How far `curve` stands from the image of its closed-form pcurve `pc` on the NURBS surface
+/// `net`, at most, proved over all of `over`: never nothing, as no form here is shown to be of
+/// the curve itself, only of a row within the tolerance of it.
+///
+/// A circle's form is a control row's, bounded from its points ([`circle_row_gap`]). Any other's
+/// is searched ([`pcurve_edge_gap`]), to [`scx_surface::NEAR`] of the tolerance, with both moved
+/// to the curve's middle ([`beside`]). Neither bound grows with the distance from the origin.
+///
+/// # Errors
+///
+/// [`CornerError::Pcurve`] where no finite bound is proved; [`CornerError::Exhausted`] and
+/// [`CornerError::Stopped`].
+// perf: a circle's row is read again for its distance, one more bound of a three-point arc and no
+// search; a line's or a spline's is a copy of the net and one certified gap (row PF6400)
+fn form_stands(
+    net: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Length, CornerError> {
+    if let Some(gap) = circle_row_gap(curve, pc, net, over, res) {
+        return Ok(gap);
+    }
+    let unproved = || {
+        CornerError::Pcurve(PcurveError::NoClosedForm {
+            curve: CurveKind::of(curve),
+            surface: SurfaceKind::of(net),
+        })
+    };
+    let (net, curve, moved) = beside(net, curve, over).ok_or_else(unproved)?;
+    let aim = Aim::Width(scx_surface::NEAR * res.approx().mm());
+    let upper = match pcurve_edge_gap(&net, pc, &curve, &over, aim, budget, stop) {
+        Ok(b) => b.upper(),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(e),
+            ..
+        }) => return Err(CornerError::Exhausted(e)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => return Err(CornerError::Stopped),
+        Err(GapError::Undecided { reached, .. }) => reached.upper(),
+        Err(_) => f64::INFINITY,
+    };
+    let upper = (upper + moved) * (1.0 + f64::EPSILON);
+    if !upper.is_finite() {
+        return Err(unproved());
+    }
+    Ok(Length::from_mm(upper))
+}
+
+/// The NURBS surface `net` and `curve`, a line or a spline, moved together so that the curve's
+/// middle over `over` is the origin, and at most how much the move's rounding changes their
+/// distance at a parameter. Each stored coordinate is moved by one subtraction, which rounds by a
+/// unit of the difference; a point of either is a mean of its control points (their weights are
+/// above zero) or a line's origin and a step the move leaves as it is. So each side moves by at
+/// most `sqrt 3` units of its largest difference. `None` for another kind of curve, or an
+/// overflow.
+fn beside(net: &Surface, curve: &Curve, over: Extent1d) -> Option<(Surface, Curve, f64)> {
+    let to = Point3::ORIGIN - curve.point(f64::midpoint(over.min(), over.max()));
+    let by = Affine::translation(to);
+    let Surface::Nurbs(n) = net else {
+        return None;
+    };
+    let far = |p: Point3| (p + to - Point3::ORIGIN).length();
+    let on_curve = match curve {
+        Curve::Line(l) => far(l.origin()),
+        Curve::Nurbs(c) => c
+            .points()
+            .iter()
+            .fold(0.0, |m: f64, &p| m.max(far(p.into()))),
+        _ => return None,
+    };
+    let on_net = n
+        .points()
+        .points()
+        .iter()
+        .fold(0.0, |m: f64, &p| m.max(far(p.into())));
+    let (net, _) = net.transformed(&by).ok()?;
+    let (curve, _) = curve.transformed(&by).ok()?;
+    Some((net, curve, 2.0 * f64::EPSILON * (on_curve + on_net)))
 }
 
 /// Solves the turn mitre at `v` of two net faces `[a, b]` (the module docs): the nets'
@@ -1736,7 +1869,11 @@ pub(crate) fn net_side_turn(
         let to = scx_surface::grown_by(side_f.surface(), side_box, 10.0 * gap);
         let wide = scx_surface::extend(side_f.surface(), to)
             .map_err(|_| CornerError::SideCutOffFace { face: side_face })?;
-        (wide.surface, to, Some(to))
+        let grown = crate::geom::Grown {
+            over: to,
+            on_own: false,
+        };
+        (wide.surface, to, Some(grown))
     } else {
         let (u, w) = (side_box.x_interval(), side_box.y_interval());
         let (du, dw) = (0.5 * u.length(), 0.5 * w.length());
@@ -3193,7 +3330,7 @@ pub(crate) fn round_of(f: &BlendFace) -> Option<ExactRound> {
     let Definition::Blend(b) = p.definition() else {
         return None;
     };
-    if *b.place() != scx_num::math::Affine::IDENTITY {
+    if *b.place() != Affine::IDENTITY {
         return None;
     }
     b.base()
@@ -6336,6 +6473,173 @@ mod tests {
 
     fn ring(t: &Torus) -> super::Ring {
         super::Ring::of(&scx_surface::blend::ExactRound::Torus(*t)).unwrap()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod held_tests {
+    //! Row `PF6400`: a closed form on a net is of a row near the curve, and says how near.
+
+    use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
+    use std::sync::Arc;
+
+    use scx_curve::{Circle, Curve, Curve2, Line};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::{Length, Resolution};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+
+    /// A blend net's layout, one rational quadratic section by a line: its first row the
+    /// quarter of the circle of radius `r` about `(x, 0, 0)`, turned by `a` about its chord,
+    /// which leaves the two feet where they are.
+    fn turned(x: f64, r: f64, a: f64) -> Surface {
+        let m = f64::midpoint(1.0, fmath::cos(a));
+        let row = |z: f64| {
+            let lift = FRAC_1_SQRT_2 * fmath::sin(a);
+            [[1.0, 0.0, 0.0], [m, m, lift], [0.0, 1.0, 0.0]]
+                .map(|p| [x + r * p[0], r * p[1], z + r * p[2]])
+        };
+        let points: Vec<[f64; 3]> = row(0.0).into_iter().chain(row(1.0)).collect();
+        let weights = [1.0, FRAC_1_SQRT_2, 1.0].repeat(2);
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(
+            u,
+            v,
+            Net::new(2, 3, points).unwrap(),
+            Some(Net::new(2, 3, weights).unwrap()),
+        );
+        Surface::Nurbs(Arc::new(net.unwrap()))
+    }
+
+    fn quarter(x: f64, r: f64) -> (Curve, Extent1d) {
+        let (ex, ez) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let frame = Frame::new(Point3::new(x, 0.0, 0.0), ez, ex).unwrap();
+        let circle = Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
+        (
+            Curve::Circle(circle),
+            Extent1d::new(0.0, FRAC_PI_2).unwrap(),
+        )
+    }
+
+    /// The closed form of `curve` on `net`, and how far it says it stands, in mm.
+    fn held(net: &Surface, curve: &Curve, over: Extent1d) -> (Curve2, f64) {
+        let (res, stop) = (Resolution::DEFAULT, Stop::new());
+        let (pc, off) =
+            super::held_on_net(net, curve, over, res, &mut Budget::unlimited(), &stop).unwrap();
+        (pc, off.mm())
+    }
+
+    /// Where the fixtures stand along x: the lifts are along z, so none of them changes with it.
+    const PLACES: [f64; 6] = [0.0, 40.0, 1e3, 1e6, 1e8, 1e9];
+
+    /// The most a coordinate near `x` is rounded by where a net stores it, three times over for
+    /// a point's.
+    fn stored(x: f64) -> f64 {
+        3.0 * f64::EPSILON * x
+    }
+
+    /// The row's arc turned about the chord of the edge's shares its feet and stands off it
+    /// between them, `r (1 - 1/sqrt 2) sin a` up at the middle, wherever the two lie. The angle
+    /// line is still its pcurve, and comes with a bound of all of that; with no turn the bound
+    /// is rounding.
+    #[test]
+    fn a_row_turned_about_its_feet_says_how_far_it_stands() {
+        for (x, r) in PLACES.iter().flat_map(|&x| [1.0, 2.0, 3.0].map(|r| (x, r))) {
+            let (curve, over) = quarter(x, r);
+            let (pc, off) = held(&turned(x, r, 0.0), &curve, over);
+            assert!(matches!(pc, Curve2::AngleLine(_)), "{pc:?}");
+            let rounding = 1e-12 * r + 4.0 * stored(x);
+            assert!(off <= rounding, "the circle itself at {x}: {off}");
+            for a in [5e-6 / r, 5e-8, 5e-10] {
+                let net = turned(x, r, a);
+                let (pc, off) = held(&net, &curve, over);
+                assert!(matches!(pc, Curve2::AngleLine(_)), "{pc:?}");
+                let up = r * (1.0 - FRAC_1_SQRT_2) * fmath::sin(a);
+                assert!(up <= off, "{x} {r} {a}: {off} under {up}");
+                // the bound is of the control points' differences, over the least weights
+                assert!(off <= 4.0 * up + rounding, "{x} {r} {a}: {off} for {up}");
+                let seen = (0..=256)
+                    .map(|k| {
+                        let t = over.max() * f64::from(k) / 256.0;
+                        let d = net.point(pc.point(t)) - curve.point(t);
+                        // across x alone, where the place rounds nothing
+                        (d.y * d.y + d.z * d.z).sqrt()
+                    })
+                    .fold(0.0, f64::max);
+                assert!(
+                    (seen - up).abs() <= 1e-14 * r,
+                    "{x} {r} {a}: {seen} not {up}"
+                );
+            }
+        }
+    }
+
+    /// A line's and a spline's closed forms on a net say it too: the row is the parabola through
+    /// the edge's ends that rises `h / 2` between them.
+    #[test]
+    fn a_row_bent_between_a_straight_edge_s_ends_says_how_far_it_stands() {
+        let quadratic = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        for x in PLACES {
+            let row = |h: f64| [[x, 0.0, 0.0], [x, 0.5, h], [x, 1.0, 0.0]];
+            let from = Point3::new(x, 0.0, 0.0);
+            let edges = [
+                Curve::Line(Line::new(from, Vec3::new(0.0, 1.0, 0.0)).unwrap()),
+                Curve::Nurbs(Arc::new(
+                    NurbsCurve::new(quadratic(), row(0.0).to_vec(), None).unwrap(),
+                )),
+            ];
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            for (curve, h) in edges
+                .iter()
+                .flat_map(|c| [2e-6, 2e-8, 2e-10].map(|h| (c, h)))
+            {
+                let points = [0.0, 1.0].map(|z| row(h).map(|p| [p[0], p[1], p[2] + z]));
+                let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let points = Net::new(2, 3, points.concat()).unwrap();
+                let net = NurbsSurface::new(u, quadratic(), points, None).unwrap();
+                let (pc, off) = held(&Surface::Nurbs(Arc::new(net)), curve, over);
+                assert!(matches!(pc, Curve2::Line(_)), "{pc:?}");
+                let up = 0.5 * h;
+                assert!(up <= off, "{x} {h}: {off} under {up}");
+                // the search ends within this much of the distance
+                let width = scx_surface::NEAR * Resolution::DEFAULT.approx().mm();
+                assert!(off <= up + width + 1e-12, "{x} {h}: {off} for {up}");
+            }
+        }
+    }
+
+    /// The edge two such faces share records the larger of their distances whichever comes
+    /// first, though their feet are the same and both pcurves are closed forms, and wherever
+    /// they lie.
+    #[test]
+    fn two_rows_on_one_pair_of_feet_record_the_larger_distance_in_either_order() {
+        for (x, turns) in PLACES
+            .iter()
+            .flat_map(|&x| [[1e-6, 5e-6], [1e-10, 5e-10]].map(|t| (x, t)))
+        {
+            let (curve, over) = quarter(x, 1.0);
+            let [small, large] = turns.map(|a| {
+                let off = held(&turned(x, 1.0, a), &curve, over).1;
+                let up = (1.0 - FRAC_1_SQRT_2) * fmath::sin(a);
+                assert!(up <= off, "{x} {a}: {off} under {up}");
+                off
+            });
+            let id = scx_brep::EdgeId::from_raw(0);
+            for pair in [[small, large], [large, small]] {
+                let mut stood = Vec::new();
+                for off in pair {
+                    crate::insert::stand(&mut stood, id, off);
+                }
+                assert_eq!(stood, [(id, small.max(large))]);
+            }
+        }
     }
 }
 

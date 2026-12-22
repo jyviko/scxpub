@@ -32,7 +32,7 @@ use scx_p21::part42::geom;
 use scx_p21::part42::read::Reader;
 use scx_p21::units::Units;
 use scx_p21::{Exchange, parse};
-use scx_surface::{OffsetError, ProceduralError, Surface, SurfaceError};
+use scx_surface::{OffsetError, ProceduralError, RevolvedError, Surface, SurfaceError};
 
 use super::swept::{extrusion, revolution};
 use super::{NotMade, Recognize, cornered};
@@ -1204,4 +1204,57 @@ fn a_hyperbola_profile_past_its_pieces_is_refused() {
             max: 40.0
         }))
     );
+}
+
+/// t2 1220zzL9, 1220zzLF: the circle of radius `r` (normal `+y`) at `(25, 0, z)` about the
+/// axis through the origin along `(7, 0, 24)`, `(35, 0, 120)` or `(175, 0, 600)` is read alike
+/// at every scale of the ratios:
+/// - `r = 24`, `z = 0`, the horn, exactly 24 from the axis: one revolution, and its `0.1`
+///   offset refused as a periodic generator's. r21 read the first ratios as a ring from a
+///   rounded major radius, `24.000000000000004`.
+/// - `r = 1` and `23.999` at `z = 0`, `-2^-454` and `-2^-457`: a ring and its offset ring. The
+///   exact comparison's last term, `49 z^2`, is below `2^-900` there, where r22 gave the ring up.
+#[test]
+fn a_horn_or_ring_is_read_alike_however_its_axis_ratios_are_scaled() {
+    let reach = box_around(Point3::new(25.0, 0.0, 0.0), 60.0);
+    let read = |z: f64, r: f64, scale: f64| {
+        let a = Ax {
+            c: Point3::ORIGIN,
+            v: Vec3::new(7.0, 0.0, 24.0) * scale,
+            x: Vec3::X,
+            y: Vec3::new(0.0, 1.0, 0.0),
+        };
+        let mut w = W::default();
+        let c = Point3::new(25.0, 0.0, z);
+        let k = w.circle(c, Vec3::new(0.0, 1.0, 0.0), Vec3::X, r);
+        let rev = w.revolved(k, &a);
+        let off = w.offset(rev, 0.1);
+        [rev, off].map(|s| made_within(&w.read(s, MM), Some(&reach), 1e-5))
+    };
+    for scale in [1.0, 5.0, 25.0] {
+        let [basis, offset] = read(0.0, 24.0, scale);
+        let (s, bound) = basis.unwrap();
+        assert_eq!((kind(&s), bound), ("procedural", None), "horn x{scale}");
+        assert!(
+            matches!(
+                offset,
+                Err(NotMade::Bad(GeomCause::Offset(OffsetError::Revolved(
+                    RevolvedError::Periodic
+                ))))
+            ),
+            "horn x{scale}: {offset:?}"
+        );
+        for z in [0.0, -(fmath::powi(2.0, -454)), -(fmath::powi(2.0, -457))] {
+            for r in [1.0, 23.999] {
+                for made in read(z, r, scale) {
+                    let (s, bound) = made.unwrap();
+                    assert_eq!(
+                        (kind(&s), bound.map(Length::mm)),
+                        ("torus", Some(0.0)),
+                        "ring z {z:e}, r {r}, x{scale}"
+                    );
+                }
+            }
+        }
+    }
 }

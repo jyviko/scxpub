@@ -53,12 +53,10 @@
 //! an edge beside the strip is looked for at every whole-period move of its pcurve
 //! ([`Strip::meets`]). Read where they are stored, no pcurve met the strip, and an edge
 //! further than the room from the rim was passed over: a wall through a plane was called
-//! clean. Across the closed direction itself the domain's side is a cut and no boundary. There
-//! the height is bounded on the strip's own chart: walking away from the cut the net clears the
-//! plane, so a dip is at most the strip's width times the net's speed. That the dip is then a
-//! contact and no crossing is not proved: a net closes to a tolerance, so its last row may
-//! clear the plane where its first does not, and a small dip alone does not bound how far the
-//! crossing lies from a real edge. Open (row `PF6762`).
+//! clean. Across the closed direction itself the domain's side is a cut and no rim, so nothing
+//! here is read from it (row `PF6762`): a stated period closes a net to a tolerance, so its last
+//! row may clear the plane where its first lies under it, and a ridge along the cut was called
+//! clean though it goes through the plane.
 //!
 //! **Two adjacent rims.** For a tangent side and one end column, let the two near
 //! rows in each other column j be at least `-d_j` and its far rows at least `m_j > 0`.
@@ -786,7 +784,8 @@ fn rough_heights((o, z): (Point3, Vec3), n: &NurbsSurface<3>) -> Option<Vec<Ivl>
 /// control's bound not above 0 and gives no reach. True where the rough heights are missing,
 /// so the exact ones decide.
 fn far_rows_may_clear(n: &NurbsSurface<3>, rough: Option<&[Ivl]>, side: Side) -> bool {
-    rows_may_clear(n, rough, side, n.knot_vector(side.axis).degree(), false)
+    n.period(side.axis).is_none()
+        && rows_may_clear(n, rough, side, n.knot_vector(side.axis).degree(), false)
 }
 
 // A corner may exempt one common end column across all far rows.
@@ -853,7 +852,13 @@ fn within(
         ParamAxis::U => (n.points().nrows(), cols),
         ParamAxis::V => (cols, n.points().nrows()),
     };
-    if p == 0 || !kv.is_clamped() || kv.check_continuous().is_err() || count <= p {
+    // The side of a closed direction is a cut, not a rim (module doc, "Closed directions").
+    if n.period(axis).is_some()
+        || p == 0
+        || !kv.is_clamped()
+        || kv.check_continuous().is_err()
+        || count <= p
+    {
         return None;
     }
     // The height bounds of control `j` of row `k`, `k` counted from the side, times `way`.

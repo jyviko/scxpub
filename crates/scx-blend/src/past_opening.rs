@@ -246,7 +246,7 @@ type Step<T> = Result<Option<T>, InsertError>;
 /// limit, and its report's work is the balance spent.
 pub(crate) struct Meter {
     /// The balance.
-    budget: scx_num::budget::Budget,
+    budget: scx_brep::op::StepBudget,
     /// Whether a defect is the route's answer (the round over an opening, PF6211) rather than
     /// a step giving nothing (the pin's retry past an opening, PF4577, as it was).
     hard: bool,
@@ -268,7 +268,7 @@ impl Meter {
     }
 
     /// The work spent so far.
-    const fn used(&self) -> u64 {
+    fn used(&self) -> u64 {
         self.budget.used()
     }
 

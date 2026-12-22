@@ -230,15 +230,7 @@ fn marked_with(
         None => combine_with(a, b, &Rule::of(op), across, cx).map_err(operands)?,
     };
     if done.body.faces().next().is_none() {
-        refute_empty(
-            a,
-            b,
-            op,
-            opened_whole(&done.body),
-            &mut cx.budget(),
-            cx.stop,
-        )
-        .map_err(operands)?;
+        refute_empty(a, b, op, opened_whole(&done), &mut cx.budget(), cx.stop).map_err(operands)?;
     }
     Ok(done)
 }
@@ -289,19 +281,12 @@ pub(crate) fn proved_with(
     let (done, proof) = crate::merge::merge_for(&[a, b], crate::mouth::Pinch::of(&rule), cx)?
         .into_select_proved(&rule, MergeFaces::KeepOperandEdges, inherit, cx)?;
     if done.body.faces().next().is_none() {
-        refute_empty(
-            a,
-            b,
-            op,
-            opened_whole(&done.body),
-            &mut cx.budget(),
-            cx.stop,
-        )?;
+        refute_empty(a, b, op, opened_whole(&done), &mut cx.budget(), cx.stop)?;
     }
     Ok((done, proof))
 }
 
-/// Whether the empty `body` records a wall it opened ([`scx_brep::op::Removal::Opened`]):
+/// Whether the empty result records or names a wall it opened ([`scx_brep::op::Removal::Opened`]):
 /// the guard removed what the selection left as films proved under the resolution, a body
 /// removed whole ([`crate::guard::sheets_held`], a lost lump, Brett 12-12 `PF3173`). A vertex
 /// of an operand on that film shows its material, which is gone, so the empty result's
@@ -309,10 +294,12 @@ pub(crate) fn proved_with(
 /// (PF3843: a cone hollowed to a wall `w` at its base thinner than the resolution square to
 /// its generators, `w cos a`, whose base corner stands `w`, past the resolution, outside the
 /// inner cone).
-fn opened_whole(body: &Brep) -> bool {
-    body.removed()
-        .iter()
-        .any(|r| r.how == scx_brep::op::Removal::Opened)
+fn opened_whole<C>(done: &Done<C>) -> bool {
+    let how = scx_brep::op::Removal::Opened;
+    let named = scx_brep::op::WarningKind::FeatureRemoved { how };
+    // A lens whose figure is owed is named alone (PF6251).
+    done.body.removed().iter().any(|r| r.how == how)
+        || done.report.warnings.iter().any(|w| w.kind == named)
 }
 
 /// `body` as a manifold result, for a caller that cannot take an edge contact (`BO31c`): an

@@ -203,7 +203,8 @@ impl LocalError {
     /// The kind: [`ErrorKind::Refused`], [`ErrorKind::Unsupported`], [`ErrorKind::Defect`]
     /// or [`ErrorKind::Cancelled`]; [`ErrorKind::Exhausted`] where a stage's budget ran out
     /// (a curve's or surface's [`Exhausted`](scx_num::budget::Exhausted), as a section's
-    /// short charge is carried, row PF6291); a Boolean's own kind for [`LocalError::Boolean`].
+    /// short charge is carried, row PF6291; a body query's, row PF6248, whose stop is
+    /// [`ErrorKind::Cancelled`] too); a Boolean's own kind for [`LocalError::Boolean`].
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
@@ -215,6 +216,12 @@ impl LocalError {
             )
             | Self::RailProjectionExhausted(_)
             | Self::SeamProofExhausted(_) => ErrorKind::Exhausted,
+            Self::Defect(
+                LocalDefect::Tangency(e) | LocalDefect::Query(e) | LocalDefect::Corner(e),
+            ) => match e.kind() {
+                spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
+                _ => ErrorKind::Defect,
+            },
             Self::Defect(_) => ErrorKind::Defect,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Boolean(e) => e.kind(),

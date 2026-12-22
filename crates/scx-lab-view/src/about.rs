@@ -381,6 +381,20 @@ pub fn node_label(case: &Case, i: usize) -> String {
                 profile_about(b)
             )
         }
+        Some(Node::Sheet(s)) => {
+            use scx_lab::swept::Path;
+            let path = match &s.path {
+                Path::Line { length } => format!("line {}", num(*length)),
+                Path::Arc { radius, angle } => {
+                    format!("arc r {}, {} deg", num(*radius), num(*angle))
+                }
+                // a sheet takes no other path (`Sheet::piece`)
+                Path::Helix { .. } | Path::Spline { .. } => "path".to_string(),
+            };
+            format!("sheet {path}, w {}", num(s.width))
+        }
+        Some(Node::Trim { .. }) => "trim".to_string(),
+        Some(Node::Split { .. }) => "split".to_string(),
         Some(Node::Swept(s)) => {
             use scx_lab::swept::Path;
             let path = match &s.path {

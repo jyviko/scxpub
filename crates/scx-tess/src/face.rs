@@ -2247,7 +2247,7 @@ fn grid_face(
     // Display guides: placed as constraints after the crease lines, so a crossing of one
     // splits both, then read back off the triangles.
     if let Some(g) = guides {
-        g.place(mesh, lines, face, s, grid, budget)?;
+        g.place(mesh, lines, face, s, grid, budget, stop)?;
     }
     let from = mesh.triangles.len();
     let side = |c: &Corners, i: usize, j: usize| side_folds(surface, c, i, j);

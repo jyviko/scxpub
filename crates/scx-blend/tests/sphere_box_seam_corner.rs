@@ -995,11 +995,10 @@ fn a_pick_at_the_seam_s_foot_is_read_before_the_join() {
 /// The junction of the 6 x 4 box, turned `turn`, rounded 1 on its NURBS twin with geometry
 /// promotion disabled: the seam-free solid. Built, Full-clean, no face read as a sphere or a
 /// torus, one round per side of the box (the seam parts none), and the mitred closed form's
-/// volume. Beside the ten faces of the analytic body stand four slivers, one per corner: the
-/// side rail of the shallower round of a corner runs on past its side face, whose net ends at
-/// the box's edge, and the gap there is a face of its own on that net continued (the pin's
-/// `bevel_gap_patch`, row `PF4342`). They span the 0.099 between the two rounds' ends on the
-/// box's edge, and are there wherever the seam is.
+/// volume, on the ten faces of the analytic body. The side rail of the shallower round of a corner
+/// runs on past its side face, whose net ends at the box's edge, and the gap there, 0.099 wide,
+/// is built as a face on that net continued (the pin's `bevel_gap_patch`, row `PF4342`); being
+/// flat, it is the side face run on (row `PF6007`; before, four slivers more).
 fn twin_rounds_as_the_seam_free_solid(turn: f64, proofs: Proofs) {
     let analytic = joined(6.0, 4.0, turn, proofs);
     let edges = junction(&analytic);
@@ -1028,7 +1027,7 @@ fn twin_rounds_as_the_seam_free_solid(turn: f64, proofs: Proofs) {
         "turned {turn}, {proofs:?}: a face was promoted"
     );
     let counts = [out.faces().len(), out.edges().len(), out.vertices().len()];
-    assert_eq!(counts, [14, 35, 22], "turned {turn}, {proofs:?}");
+    assert_eq!(counts, [10, 31, 22], "turned {turn}, {proofs:?}");
     let nets = out
         .faces()
         .filter(|f| matches!(f.surface(), Surface::Procedural(_)))

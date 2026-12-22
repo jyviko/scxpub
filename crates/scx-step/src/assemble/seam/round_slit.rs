@@ -36,13 +36,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, FaceRecord, ShellId, VertexId};
+use scx_curve::arcs::Arcs;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::UnitVec3;
 use scx_num::vector3d::Point3;
 use scx_surface::{Sphere, Surface};
 
+use super::about::Perpendicular;
 use super::slit::slit_path;
-use super::{Assembler, Result, Seam, Work, poles, through_pole};
+use super::{Assembler, Result, Seam, Work, poles, revolution, through_pole};
 use crate::import::{BuildError, Note, Waits};
 
 /// The most points along a face's slits tried for the upper pole (the pin's
@@ -222,24 +224,44 @@ impl Assembler<'_> {
         Ok(None)
     }
 
-    /// Make the outer bound of sphere face `fi` its slit that is the sphere's seam (the pin's
-    /// `mark_seam_outer`): a slit from one pole to the other along one half meridian
-    /// ([`Self::half_meridian`]), at an angle about the axis no
-    /// other loop reaches ([`Self::hull`], at the middle of its edge farthest from the axis).
-    /// That slit bounds the face from outside whichever bound the source marks outer or
-    /// writes first, and the other loops are holes in it. Of several such slits the first
-    /// clear one is the seam; where other loops reach every one, the face is left as read.
-    /// A slit the file marks outer that is not a clear seam (no half meridian between the
-    /// poles, or one another loop crosses) encloses nothing: beside an edge loop it is no outer
-    /// bound, and loses the mark ([`Note::SeamMarkLeft`]); it is then an inner slit like any
-    /// other ([`Self::inner_slits`]). So a slit still marked outer at loop 0 beside other
-    /// loops is a verified seam, and the only slit kept.
+    /// Make the outer bound of face `fi` its slit that is its surface's seam (the pin's
+    /// `mark_seam_outer`): on a surface closed at two poles, a sphere or a revolution whose
+    /// generator ends on its axis at both ends (row PF5745), a slit from one pole to the other
+    /// along one half meridian (on a sphere [`Self::half_meridian`], on a revolution
+    /// [`Self::revolution_meridian`]), at an angle about the axis no other loop reaches
+    /// ([`Self::hull_about`], at the middle of its edge farthest from the axis). That slit
+    /// bounds the face from outside whichever bound the source marks outer or writes first, and
+    /// the other loops are holes in it. Of several such slits the first clear one is the seam;
+    /// where other loops reach every one, the face is left as read. A slit the file marks outer
+    /// that is not a clear seam (no half meridian between the poles, or one another loop
+    /// crosses) encloses nothing: beside an edge loop it is no outer bound, and loses the mark
+    /// ([`Note::SeamMarkLeft`]); on a sphere it is then an inner slit like any other
+    /// ([`Self::inner_slits`]). So a slit still marked outer at loop 0 beside other loops is a
+    /// verified seam, and the only slit kept.
     pub(super) fn seam_slit_outer(&mut self, fi: usize, work: &mut Work<'_>) {
         let Some(f) = self.faces.get(fi) else { return };
-        let Surface::Sphere(sphere) = &f.surface else {
+        if f.loops.len() < 2 {
+            return;
+        }
+        // The surface's two poles and the frame about its axis the seam's angle is read in.
+        let surface = f.surface.clone();
+        let ps = poles(&surface);
+        let frame = match (&surface, revolution(&surface)) {
+            (Surface::Sphere(_), _) => Perpendicular::of(&surface),
+            (_, Some(r)) => Frame::toward_first(
+                r.origin(),
+                r.axis().as_vec(),
+                &[UnitVec3::X, UnitVec3::Y, UnitVec3::Z].map(UnitVec3::as_vec),
+            )
+            .zip(surface.domain().u.period())
+            .map(|(frame, period)| Perpendicular::from_frame(&frame, Arcs::turn(period))),
+            _ => None,
+        };
+        let (Some(frame), [south, north]) = (frame, ps.as_slice()) else {
             return;
         };
-        if f.loops.len() < 2 {
+        let [south, north] = [south.point, north.point];
+        if (south - north).length() <= self.allowance() {
             return;
         }
         // The slits (by loop index, with their paths) and the other loops, in one pass.
@@ -255,13 +277,9 @@ impl Assembler<'_> {
             return;
         }
         let first_slit = slits.first().is_some_and(|(li, _)| *li == 0);
-        let (sphere, surface, points) = (*sphere, f.surface.clone(), f.points.clone());
         let (marked, beside) = (f.marked && first_slit, !rest.is_empty());
-        let [south, north] = sphere.poles().map(|p| p.point);
         let none = rest.len();
-        let Some((frame, blocked)) = self.hull(&surface, &rest, &points, [none, none]) else {
-            return;
-        };
+        let blocked = self.hull_about(&frame, &ps, &rest, &f.points, [none, none]);
         let mut seam = None;
         for (li, path) in &slits {
             let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
@@ -279,11 +297,15 @@ impl Assembler<'_> {
             if !((at(a, south) && at(b, north)) || (at(a, north) && at(b, south))) {
                 continue;
             }
-            let Some(radial) = self.half_meridian(path, &sphere, work) else {
-                continue;
+            let far = match &surface {
+                Surface::Sphere(sphere) => self
+                    .half_meridian(path, sphere, work)
+                    .map(|radial| sphere.frame().origin() + radial * sphere.radius().mm()),
+                _ => self
+                    .revolution_meridian(path, &surface)
+                    .and_then(|_| self.farthest_middle(path, &frame)),
             };
-            let far = sphere.frame().origin() + radial * sphere.radius().mm();
-            if blocked.clear(frame.angle(far)) {
+            if far.is_some_and(|p| blocked.clear(frame.angle(p))) {
                 seam = Some(*li);
                 break;
             }
@@ -304,6 +326,21 @@ impl Assembler<'_> {
             }
             None => {}
         }
+    }
+
+    /// The middle of the edge of `path` farthest from `frame`'s axis (the pin's `mark_seam_outer`
+    /// reads a seam's angle there, where rounding near the poles is least).
+    fn farthest_middle(&self, path: &[(EdgeId, Sense)], frame: &Perpendicular) -> Option<Point3> {
+        let mut far: Option<(f64, Point3)> = None;
+        for &(e, _) in path {
+            let x = self.edge_in(e)?;
+            let p = x.curve.point(0.5 * (x.interval.min() + x.interval.max()));
+            let off = frame.off_axis(p);
+            if far.is_none_or(|(d, _)| off > d) {
+                far = Some((off, p));
+            }
+        }
+        far.map(|(_, p)| p)
     }
 
     /// The inner slits of face `fi` (by loop index, ascending) the pin's `drop_inner_slits` leaves out,

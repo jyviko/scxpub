@@ -181,10 +181,13 @@ fn march_joined(
         let Some(u) = unroll::unrolled(n, axis, l) else {
             return Ok(None);
         };
+        let own = n.knot_vector(axis).domain();
+        let own = [own.min(), own.max()];
         let surface = Arc::new(Surface::Nurbs(Arc::new(u)));
-        *s = match s.analytic() {
+        // each copy is the surface itself, so what it stands for holds over the copies too
+        *s = match s.stand_in() {
             Some(a) => {
-                Support::standing_for(surface, s.side(), s.rail().clone(), Arc::new(a.clone()))
+                Support::standing_for(surface, s.side(), s.rail().clone(), a.unrolled(axis, own))
             }
             None => Support::new(surface, s.side(), s.rail().clone()),
         };
@@ -255,6 +258,7 @@ fn march_joined(
     let k0 = tracer
         .first_knot(&station, dir)
         .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+    tracer.held_before(&first.spans, &k0, dir, budget)?;
     let leg = tracer.march(&k0, dir, limit, None, false, budget, stop)?;
     if leg.out || leg.reached != limit || leg.spans.is_empty() {
         return Ok(None);

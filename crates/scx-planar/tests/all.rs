@@ -37,6 +37,7 @@ mod general_segments;
 mod inward_overlap;
 mod join;
 mod loop_corner;
+mod loop_crossing;
 mod loop_lines;
 mod loop_offset;
 mod loose_back;

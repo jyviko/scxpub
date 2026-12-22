@@ -27,7 +27,8 @@
 //! G1 across it ([`creased_at`], test 4 of the surface check, the pin's
 //! `create_faces_from_surface`, which splits its skin at the knots where it is at most G1). A
 //! knot every section is smooth across in the same way (a circle's quarter joints, in every
-//! circle loft) keeps its wall whole. Each face carries its wall's sources.
+//! circle loft) keeps its wall whole. Each face carries its wall's sources. A wall is cut too
+//! where every section touches one point inside it ([`touches`](super::touches), PF3286).
 //!
 //! **A net that turns back across the sections (#23853, #24630).** Where a face's control
 //! net turns back on itself along or across the sections though the skin runs on (sections
@@ -61,7 +62,7 @@
 //! wall closes there on a collapsed edge, and there is no end cap. From one section the skin
 //! is of degree 1 across, so every wall is the exact cone or pyramid face on its segment.
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Warning};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -89,6 +90,7 @@ use super::rails::Crossing;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
 use super::slab::{ChordEnds, SectionPlane, skinned};
+use super::touches::touches;
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
@@ -317,6 +319,16 @@ pub struct LoftFaces {
     pub collapsed: Vec<(usize, EdgeId)>,
     /// How far the skin is from what it was made through.
     pub certificate: LoftCertificate,
+    /// The sections two of whose segments may cross (
+    /// [`SectionMayCross`](scx_brep::op::WarningKind::SectionMayCross)) or were not told apart
+    /// ([`SectionNotChecked`](scx_brep::op::WarningKind::SectionNotChecked)), one a section.
+    pub warnings: Vec<Warning>,
+}
+
+impl crate::Record for LoftFaces {
+    fn warnings(&self) -> &[Warning] {
+        &self.warnings
+    }
 }
 
 /// How far a loft's skin is from its wires and rails.
@@ -380,7 +392,8 @@ pub struct RailSpan {
 /// [`MakeError::Loft`] with a [`LoftError`]: refused for fewer than two sections, a section
 /// open, degenerate or not finite, a square end's weight not finite and above 0, so large
 /// its derivative overflows, or with no side to leave to, or the second section's centre in the first's plane; the pairing's own
-/// refusals (a section that crosses itself); a body inside out both ways round
+/// refusals (a section proved to cross itself, [`LoftRefusal::SectionCrosses`]; one that may is
+/// built with a warning, [`LoftFaces::warnings`]); a body inside out both ways round
 /// ([`LoftRefusal::InsideOut`]); [`LoftError::Exhausted`] or
 /// [`LoftError::Stopped`] by `budget` or `stop`; and the constructor's defects.
 pub fn loft(
@@ -559,7 +572,8 @@ fn loft_within(
 /// the rulings up from shared corners and at the apex (`t = 1`). The face-crossing check
 /// (`scx_check::faces_cross`) leaves those pairs undecided at the apex, so this is not left to
 /// it. Through stations the walls are a skin like [`loft`]'s, and as there (and in the pin) no
-/// crossing check is made. A loop that crosses itself is not looked for, as in the pin.
+/// crossing check is made. A loop proved to cross itself is refused
+/// ([`LoftRefusal::SectionCrosses`]).
 pub fn loft_to_point(
     sections: &[Section],
     apex: Point3,
@@ -617,6 +631,7 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
                 held: Vec::new(),
                 limited: plan.limited,
             },
+            warnings: plan.warnings.clone(),
         },
     })
 }
@@ -664,6 +679,8 @@ pub(super) struct Plan {
     /// What the match owes (`Matched::owed`); the caller with the operation's `Cx` owes each
     /// ([`Plan::owe`]).
     pub(super) owed: Vec<Owed>,
+    /// The match's warnings (`Matched::warnings`), for the loft's faces ([`LoftFaces::warnings`]).
+    pub(super) warnings: Vec<Warning>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
     corners: Vec<usize>,
     /// The walls alone, no caps ([`loft_uncapped`]).
@@ -698,6 +715,31 @@ pub(super) struct Cuts {
 }
 
 impl Cuts {
+    /// Cuts each face where every section touches one point inside it ([`touches`]), and says
+    /// where that is.
+    fn at_touches(
+        &mut self,
+        skin: &NurbsSurface<3>,
+        last: (Point3, Vec3),
+        zone: f64,
+    ) -> Result<Vec<f64>, LoftError> {
+        let faces = self.us.windows(2).zip(&self.of);
+        let (mut us, mut of, mut at) = (Vec::new(), Vec::new(), Vec::new());
+        for (on, &wall) in faces {
+            let &[lo, hi] = on else { continue };
+            us.push(lo);
+            of.push(wall);
+            for t in touches(skin, last, (lo, hi), zone)? {
+                us.push(t);
+                of.push(wall);
+                at.push(t);
+            }
+        }
+        us.extend(self.us.last());
+        (self.us, self.of) = (us, of);
+        Ok(at)
+    }
+
     /// `sources` ([`LoftFaces::sources`], one entry per wall for each section) with one entry
     /// per face: each face names its wall's.
     pub(super) fn sources(&self, sources: &[Vec<Vec<usize>>]) -> Vec<Vec<Vec<usize>>> {
@@ -796,6 +838,7 @@ impl Plan {
             joins,
             crossings,
             owed,
+            warnings,
             ..
         } = matched(sections, to, res, budget, stop)?;
         if let (Some(a), Some(last)) = (apex, placed.last()) {
@@ -874,6 +917,7 @@ impl Plan {
             crossings,
             sources,
             owed,
+            warnings,
             corners: to.corners.to_vec(),
             uncapped: to.uncapped,
             across,
@@ -927,8 +971,17 @@ impl Plan {
         };
         let dom = skin.domain();
         let mut cuts = self.cuts(skin);
+        // The walls pinched to a point where the sections touch (PF3286).
+        let touched = match (flat, self.apex) {
+            (Flat::Solid(zone) | Flat::Uncapped(zone), None) => {
+                cuts.at_touches(skin, (last.origin, last.n), zone)?
+            }
+            _ => Vec::new(),
+        };
         let refined = refined_across(skin, &cuts.us)?;
         let skin = refined.as_ref().unwrap_or(skin);
+        let knotted = knotted_along(skin, &touched)?;
+        let skin = knotted.as_ref().unwrap_or(skin);
         let mut asm = if self.uncapped {
             Assembly::one_sheet(cx.doc)?
         } else {
@@ -1147,6 +1200,24 @@ fn refined_across(
         refined = Some(next);
     }
     Ok(refined)
+}
+
+/// `skin` with each of `at`, inside its domain along the sections, a knot as many times over as
+/// the degree; `None` where each is one. The walls either side of a touch then start on rows of
+/// this net, so what [`snapped_met`] makes one point is one point in both, bit for bit: a cut
+/// made after it takes rows of its own, which lie on the touch only to a rounding (PF3286).
+// perf: a knot insertion a touch, which the walls' cut there is then spared (PF3286).
+fn knotted_along(skin: &NurbsSurface<3>, at: &[f64]) -> Result<Option<NurbsSurface<3>>, LoftError> {
+    let p = skin.degree(ParamAxis::U);
+    let mut knotted: Option<NurbsSurface<3>> = None;
+    for &t in at {
+        let current = knotted.as_ref().unwrap_or(skin);
+        let missing = p.saturating_sub(current.knot_vector(ParamAxis::U).multiplicity(t));
+        if missing > 0 {
+            knotted = Some(current.insert_knot(ParamAxis::U, t, missing)?);
+        }
+    }
+    Ok(knotted)
 }
 
 /// Refuses a square end whose weight is not a finite number above 0

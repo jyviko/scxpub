@@ -22,6 +22,11 @@ const ANGLE_SLACK: f64 = 1e-9 * TAU;
 /// vertex at both ends) on a spline that closes in one turn, or an open one whose arc the
 /// spline sweeps, run the way `same_sense` says. `None` otherwise: the edge stays on the
 /// file's spline, which it is exactly.
+///
+/// A spline that stops at an end, its two control points there one point, stays the spline too
+/// (row `PF6392`; the pin reads its circle): the circle's angle runs as the square of the
+/// spline's parameter there, so on a face written on that parameter the circle has no pcurve
+/// that is smooth at the end, and none can be fitted.
 pub(crate) fn circle_edge(
     curve: &Curve,
     [ps, pe]: [Point3; 2],
@@ -33,6 +38,10 @@ pub(crate) fn circle_edge(
     let Curve::Nurbs(n) = curve else {
         return None;
     };
+    let stops = |ends: Option<&[[f64; 3]; 2]>| ends.is_some_and(|[p, q]| p == q);
+    if stops(n.points().first_chunk()) || stops(n.points().last_chunk()) {
+        return None;
+    }
     let SplineCircle { circle, swept, .. } = spline_circle(n, budget, stop)?;
     if swept.is_nan() || swept > TAU + ANGLE_SLACK {
         return None;

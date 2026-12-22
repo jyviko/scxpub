@@ -61,7 +61,7 @@ use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{PcurveAim, PcurveFitError, Surface, fit_pcurve, pcurve_of};
+use scx_surface::{PcurveAim, PcurveFitError, StandIn, Surface, fit_pcurve, pcurve_of};
 
 use crate::corner::{self, Contact, CornerError, CornerFace, SidesFrom};
 use crate::geom::{BlendFace, FaceEnd};
@@ -405,21 +405,17 @@ pub(crate) fn faces_of(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
 /// `classify_base_quadric`).
 fn standing<'a>(
     body: &'a Brep,
-    stands: &'a BTreeMap<FaceId, Arc<Surface>>,
+    stands: &'a BTreeMap<FaceId, StandIn>,
     f: FaceId,
 ) -> Option<&'a Surface> {
     match stands.get(&f) {
-        Some(s) => Some(s),
+        Some(s) => Some(s.surface()),
         None => Some(body.face(f)?.surface()),
     }
 }
 
 /// The plane face `f` stands for: a point and its unit normal.
-fn plane(
-    body: &Brep,
-    stands: &BTreeMap<FaceId, Arc<Surface>>,
-    f: FaceId,
-) -> Option<(Point3, Vec3)> {
+fn plane(body: &Brep, stands: &BTreeMap<FaceId, StandIn>, f: FaceId) -> Option<(Point3, Vec3)> {
     match standing(body, stands, f)? {
         Surface::Plane(p) => Some((p.frame().origin(), p.frame().z().as_vec())),
         _ => None,
@@ -490,7 +486,7 @@ fn line_leaving(body: &Brep, e: EdgeId, v: VertexId) -> Option<(f64, Vec3)> {
 /// arc is the plan's.
 pub(crate) fn bridge_at(
     body: &Brep,
-    stands: &BTreeMap<FaceId, Arc<Surface>>,
+    stands: &BTreeMap<FaceId, StandIn>,
     edge: EdgeId,
     big: f64,
     profile: Profile,

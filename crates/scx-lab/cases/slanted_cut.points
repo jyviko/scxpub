@@ -1,0 +1,312 @@
+points 1
+pin 6fc7c8262c
+
+point round_across_base
+  note Both edges rounded 0.5: the arc on the wall and the straight edge on the base.
+  row PF6829
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges both
+  param h 3.0
+  param kind cone
+  param nurbs off
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":2136.970021358102,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3505.833813660885}
+  expect match
+
+point round_across_base_nurbs
+  note NURBS twin of round_across_base: Both edges rounded 0.5: the arc on the wall and the straight edge on the base.
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges both
+  param h 3.0
+  param kind cone
+  param nurbs on
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":2136.9700275115333,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3505.833813660887}
+  expect match
+
+point clear_of_base
+  note The cut clear of the base: a whole ellipse, rounded 0.5.
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges both
+  param h 12.0
+  param kind cone
+  param nurbs off
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":3451.4392286466045,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11824.221805804184}
+  expect match
+
+point clear_of_base_nurbs
+  note NURBS twin of clear_of_base: The cut clear of the base: a whole ellipse, rounded 0.5.
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges both
+  param h 12.0
+  param kind cone
+  param nurbs on
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":3451.439323342417,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11824.2218058042}
+  expect match
+
+point cylinder_clear_of_base
+  note A cylinder cut clear of its base: a whole ellipse, rounded 0.5.
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges both
+  param h 12.0
+  param kind cylinder
+  param nurbs off
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":1380.8440714304015,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":3766.1629462812084}
+  expect match
+
+point cylinder_clear_of_base_nurbs
+  note NURBS twin of cylinder_clear_of_base: A cylinder cut clear of its base: a whole ellipse, rounded 0.5.
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges both
+  param h 12.0
+  param kind cylinder
+  param nurbs on
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":1380.8439688513865,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":3766.1629462812084}
+  expect match
+
+point body_across_base
+  note The cut across the base, no blend: 3557.263437 (the disc under the cut, integrated over its height).
+  mode sample
+  param angle 20.0
+  param blend none
+  param edges both
+  param h 3.0
+  param kind cone
+  param nurbs off
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":2342.8501255724054,"edges":7,"faces":4,"outcome":"valid","rank":4,"vertices":5,"volume":3557.2634367219575}
+  expect match
+
+point body_across_base_nurbs
+  note NURBS twin of body_across_base: The cut across the base, no blend: 3557.263437 (the disc under the cut, integrated over its height).
+  mode sample
+  param angle 20.0
+  param blend none
+  param edges both
+  param h 3.0
+  param kind cone
+  param nurbs on
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":2342.8500775962725,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":3557.263436721952}
+  expect match
+
+point round_1_across_base
+  note Both edges rounded 1: 3345.5949 by the rounds' integral. Refused under Sample until 12-22 at 0.5, 1, 1.5 and 2, not at the sizes beside them.
+  row PF6829
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges both
+  param h 3.0
+  param kind cone
+  param nurbs off
+  param r 1.0
+  param seam 0.0
+  param t 0.3
+  pin {"area":1916.3420474406382,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3345.594859996215}
+  expect match
+
+point round_1_across_base_nurbs
+  note NURBS twin of round_1_across_base: Both edges rounded 1: 3345.5949 by the rounds' integral. Refused under Sample until 12-22 at 0.5, 1, 1.5 and 2, not at the sizes beside them.
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges both
+  param h 3.0
+  param kind cone
+  param nurbs on
+  param r 1.0
+  param seam 0.0
+  param t 0.3
+  pin {"area":1916.3420525592132,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3345.594859996217}
+  expect match
+
+point wall_round_alone
+  note The arc on the wall rounded alone, across the base.
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges wall
+  param h 3.0
+  param kind cone
+  param nurbs off
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":2332.5355686060543,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":3554.758437239153}
+  expect match
+
+point wall_round_alone_nurbs
+  note NURBS twin of wall_round_alone: The arc on the wall rounded alone, across the base.
+  mode sample
+  param angle 20.0
+  param blend round
+  param edges wall
+  param h 3.0
+  param kind cone
+  param nurbs on
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":2332.535547599541,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":3554.758437239125}
+  expect match
+
+point straight_chamfer_alone
+  note The straight edge on the base chamfered alone, 0.5.
+  mode sample
+  param angle 20.0
+  param blend chamfer
+  param edges base
+  param h 3.0
+  param kind cone
+  param nurbs off
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":2312.9762511996396,"edges":10,"faces":5,"outcome":"valid","rank":4,"vertices":7,"volume":3556.007406701043}
+  expect match
+
+point straight_chamfer_alone_nurbs
+  note NURBS twin of straight_chamfer_alone: The straight edge on the base chamfered alone, 0.5.
+  mode sample
+  param angle 20.0
+  param blend chamfer
+  param edges base
+  param h 3.0
+  param kind cone
+  param nurbs on
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":2312.975731270022,"edges":10,"faces":5,"outcome":"valid","rank":4,"vertices":7,"volume":3556.0074067010464}
+  expect match
+
+point chamfer_4
+  note Both edges chamfered 4: 3071.5484 by one ball read at the arc's middle. The pin refuses.
+  mode sample
+  param angle 20.0
+  param blend chamfer
+  param edges both
+  param h 3.0
+  param kind cone
+  param nurbs off
+  param r 4.0
+  param seam 0.0
+  param t 0.3
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point chamfer_4_nurbs
+  note NURBS twin of chamfer_4: Both edges chamfered 4: 3071.5484 by one ball read at the arc's middle. The pin refuses.
+  mode sample
+  param angle 20.0
+  param blend chamfer
+  param edges both
+  param h 3.0
+  param kind cone
+  param nurbs on
+  param r 4.0
+  param seam 0.0
+  param t 0.3
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point chamfer_pair
+  note Both edges chamfered 0.5. One ball read at the middle of the arc: 3549.1271, scx. The size held at every station: 3546.7691. The pin reads the size on each piece of the arc, so its body turns with the seam of the cone (docs/12 equal-chamfer-distance-held-at-one-station).
+  row PF1992
+  mode sample
+  param angle 20.0
+  param blend chamfer
+  param edges both
+  param h 3.0
+  param kind cone
+  param nurbs off
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":2296.4744070191527,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3547.8991764464076}
+  expect known
+  scx {"area":2297.8354958319196,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.127089367393}
+
+point chamfer_pair_nurbs
+  note NURBS twin of chamfer_pair: Both edges chamfered 0.5. One ball read at the middle of the arc: 3549.1271, scx. The size held at every station: 3546.7691. The pin reads the size on each piece of the arc, so its body turns with the seam of the cone (docs/12 equal-chamfer-distance-held-at-one-station).
+  row PF1992
+  mode sample
+  param angle 20.0
+  param blend chamfer
+  param edges both
+  param h 3.0
+  param kind cone
+  param nurbs on
+  param r 0.5
+  param seam 0.0
+  param t 0.3
+  pin {"area":2296.4737703158976,"edges":17,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":3547.89917644641}
+  expect known
+  scx {"area":2297.8355170581794,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.1270899047427}
+
+point chamfer_pair_seam_y
+  note chamfer_pair with the seam of the cone turned to +y: the same solid, and the same body in scx; the pin builds another.
+  row PF1992
+  mode sample
+  param angle 20.0
+  param blend chamfer
+  param edges both
+  param h 3.0
+  param kind cone
+  param nurbs off
+  param r 0.5
+  param seam 90.0
+  param t 0.3
+  pin {"area":2295.193301816772,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":3546.662024670356}
+  expect known
+  scx {"area":2297.835495831919,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.1270893673914}
+
+point chamfer_pair_seam_y_nurbs
+  note NURBS twin of chamfer_pair_seam_y: chamfer_pair with the seam of the cone turned to +y: the same solid, and the same body in scx; the pin builds another.
+  row PF1992
+  mode sample
+  param angle 20.0
+  param blend chamfer
+  param edges both
+  param h 3.0
+  param kind cone
+  param nurbs on
+  param r 0.5
+  param seam 90.0
+  param t 0.3
+  pin {"area":2295.1874692870997,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":3546.6620246703583}
+  expect known
+  scx {"area":2297.835517057822,"edges":9,"faces":5,"outcome":"warned","rank":3,"vertices":6,"volume":3549.127089904744}

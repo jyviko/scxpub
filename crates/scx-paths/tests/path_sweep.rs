@@ -20,7 +20,7 @@ use scx_make::{
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -30,7 +30,7 @@ use scx_paths::{
     Caused, PathPiece, PathSeg, PathSweepCause, PathSwept, PointPath, SpaceBezier,
     sweep_point_path, sweep_point_path_open,
 };
-use scx_planar::{Region, Segment};
+use scx_planar::{Polycurve, Region, Segment};
 
 fn doc() -> Document {
     Document::default()
@@ -1448,8 +1448,8 @@ fn shape_laws_round_a_closed_path_of_arcs_are_skinned() {
 }
 
 /// The line `-h..h` along the frame's `x`: an open chain.
-fn strip(h: f64) -> scx_planar::Polycurve {
-    scx_planar::Polycurve::new(
+fn strip(h: f64) -> Polycurve {
+    Polycurve::new(
         vec![Segment::line(Point2::new(-h, 0.0), Point2::new(h, 0.0))],
         doc().resolution(),
     )
@@ -1458,17 +1458,13 @@ fn strip(h: f64) -> scx_planar::Polycurve {
 
 /// `sweep_point_path_open` of `chain` by the plain frame: the body, its basis, and the
 /// sheet's area. The check finds nothing wrong and reads one sheet.
-fn sheet_of(
-    chain: &scx_planar::Polycurve,
-    plane: &Frame,
-    path: &PointPath,
-) -> (Brep, Option<Basis>, f64) {
+fn sheet_of(chain: &Polycurve, plane: &Frame, path: &PointPath) -> (Brep, Option<Basis>, f64) {
     sheet_by(chain, plane, path, &PathFrame::Shaped(Shape::PLAIN))
 }
 
 /// [`sheet_of`] by `frame`.
 fn sheet_by(
-    chain: &scx_planar::Polycurve,
+    chain: &Polycurve,
     plane: &Frame,
     path: &PointPath,
     frame: &PathFrame,
@@ -2099,7 +2095,7 @@ fn an_oblique_profile_is_carried_along_a_coil_seam() {
 }
 
 /// PF2693: an oblique profile whose walls would not cross its plane one way is refused as
-/// the exact sweep refuses one (`LawFault::Crossing`): the coil's radial plane holds the
+/// the bend that folds it (`LawFault::Folds`): the coil's radial plane holds the
 /// helix's tangent (the spans' to rounding), so the bend carries its points back across it. A plane holding a straight
 /// span's tangent is `Refusal::Placement`, as before.
 #[test]
@@ -2113,7 +2109,7 @@ fn an_oblique_profile_that_would_fold_is_refused() {
         matches!(
             e,
             PathSweepCause::Make(MakeError::Refused(Refusal::Law(
-                scx_make::LawFault::Crossing { .. }
+                scx_make::LawFault::Folds { .. }
             )))
         ),
         "{e:?}"
@@ -2458,8 +2454,8 @@ fn turtle_skin(cmds: &[(f64, f64)]) -> PointPath {
 /// hundred to 1,750. They build Full-clean with the carried volume `pi r^2 L a`, as the pin
 /// builds them, and so do they at `r = 0.9915 rho cos 50` (`kappa R / a` 0.9995 by the cubic;
 /// PF4865, refused `MeetsItself` before). At `r = 0.995 rho cos 50` the cubic's sections
-/// really fold (`kappa R / a` 1.003): refused `Crossing` by the fold rule (the pin builds
-/// it, unchecked). cs-review-2's paperclip (a half turn, back 6, a tighter half turn,
+/// turn back (`kappa R / a` 1.003) but its walls keep clear of each other: it builds too, as
+/// the pin's does (PF6369, refused before). cs-review-2's paperclip (a half turn, back 6, a tighter half turn,
 /// forward 12 at `g = 3 r` off the start) runs its return through its own first turn, so it
 /// meets itself whatever the lean, and stays refused (the pin builds it: docs/12).
 #[test]
@@ -2498,7 +2494,7 @@ fn an_oblique_skin_within_thousandths_of_the_fold_limit_is_built() {
         ),
     ];
     for (what, path, rho) in cases {
-        for q in [0.99, 0.9915] {
+        for q in [0.99, 0.9915, 0.995] {
             let r = q * rho * a;
             let body = match sweep(&circle(r), &plane, &path, Shape::PLAIN) {
                 Ok((body, ..)) => body,
@@ -2508,16 +2504,6 @@ fn an_oblique_skin_within_thousandths_of_the_fold_limit_is_built() {
             let want = PI * r * r * length(&path) * a;
             near(volume(&body), want, 1e-6, what);
         }
-        let e = sweep(&circle(0.995 * rho * a), &plane, &path, Shape::PLAIN).unwrap_err();
-        assert!(
-            matches!(
-                e,
-                PathSweepCause::Make(MakeError::Refused(Refusal::Law(
-                    scx_make::LawFault::Crossing { .. }
-                )))
-            ),
-            "{what}: {e:?}"
-        );
     }
     let r = 0.5 * 2.0 * a;
     let g = 3.0 * r;
@@ -2684,6 +2670,180 @@ fn an_oblique_profile_is_cut_where_the_path_s_curvature_jumps() {
             // two caps and a wall per span where it leans; one wall when square
             let walls = if theta > 0.0 { 2 } else { 1 };
             assert_eq!(body.faces().count(), walls + 2, "{what} {theta}");
+        }
+    }
+}
+
+/// PF6371: an oblique skin is cut at a joint only where its walls may turn there by the half
+/// degree under which two faces run on smoothly. A line of 3 run on into a cubic quarter of
+/// radius 5 (handles `h`): the curvature jumps by the quarter's own at its start, `k = 2 (5 -
+/// h) / (3 h^2)` = 0.19571, and a disc of radius `r` leaning `theta` turns its wall by a sine
+/// of at most `b sin(theta) (1 + b / (1 - b)) / (cos(theta) - b)`, `b = k r` (0.5 degrees at
+/// theta 0.8096). Just under it one wall, just over it two; either way the volume is `pi r^2 L
+/// cos(theta)`, Full clean, proved and sampled. Clear of the limit on both sides, a free-form
+/// oval too (four cubics), a wall for each of its four pieces.
+#[test]
+fn an_oblique_skin_is_cut_only_where_its_wall_turns_by_half_a_degree() {
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    let (rho, r) = (5.0_f64, 1.54_f64);
+    let h = 4.0 / 3.0 * fmath::tan(PI / 8.0) * rho;
+    let path = segs(vec![
+        cubic([
+            p3(0.0, 0.0, 0.0),
+            p3(1.0, 0.0, 0.0),
+            p3(2.0, 0.0, 0.0),
+            p3(3.0, 0.0, 0.0),
+        ]),
+        cubic([
+            p3(3.0, 0.0, 0.0),
+            p3(3.0 + h, 0.0, 0.0),
+            p3(3.0 + rho, rho - h, 0.0),
+            p3(3.0 + rho, rho, 0.0),
+        ]),
+    ]);
+    let b = 2.0 * (rho - h) / (3.0 * h * h) * r;
+    let turn = |theta: f64| {
+        let step = b * fmath::sin(theta) * (1.0 + b / (1.0 - b));
+        fmath::asin(step / (fmath::cos(theta) - b)).to_degrees()
+    };
+    // quarters of handle `e` over half axes `r` and `k`: each `r k (1/2 + 3 e / 5 - 3 e^2 / 20)`
+    let (k, e) = (1.5, 0.55);
+    let on = |x: f64, y: f64| Point2::new(r * x, k * y);
+    let quarters = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)]
+        .map(|(x, y)| {
+            Segment::cubic(
+                on(x, y),
+                on(x - e * y, y + e * x),
+                on(e * x - y, x + e * y),
+                on(-y, x),
+            )
+        })
+        .to_vec();
+    let oval = Region::new(quarters, Vec::new(), doc().resolution()).unwrap();
+    // the profile, its area, its pieces, the lean, the walls along the path
+    let disc = (circle(r), PI * r * r, 1);
+    let oval = (oval, 4.0 * r * k * (0.5 + 0.6 * e - 0.15 * e * e), 4);
+    for ((region, area, pieces), theta, walls) in [
+        (&disc, 0.3_f64, 1),
+        (&disc, 0.80, 1),
+        (&disc, 0.82, 2),
+        (&disc, 2.0, 2),
+        (&oval, 0.3, 1),
+        (&oval, 2.0, 2),
+    ] {
+        let th = theta.to_radians();
+        assert_eq!(turn(th) >= 0.5, walls == 2, "{theta}: {}", turn(th));
+        let n = Vec3::new(fmath::cos(th), fmath::sin(th), 0.0);
+        let plane = Frame::new(Point3::ORIGIN, n, Vec3::Z).unwrap();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let d = doc();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            let body = sweep_point_path(
+                region,
+                &plane,
+                &path,
+                &PathFrame::Shaped(Shape::PLAIN),
+                &mut cx,
+                &mut Budget::unlimited(),
+            )
+            .unwrap_or_else(|e| panic!("{theta} {proofs:?}: {e:?}"))
+            .body;
+            // the pin's stations (Sample) also start a new skin where a straight span ends
+            let walls = if proofs == Proofs::Sample { 2 } else { walls };
+            assert_eq!(
+                body.faces().count(),
+                pieces * walls + 2,
+                "{theta} {proofs:?}"
+            );
+            let mut plain = scx_brep::op::PlainCx::new();
+            let report =
+                scx_check::check(&body, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
+            assert!(
+                report.list.is_empty() && report.undecided.is_empty(),
+                "{theta} {proofs:?}: {:?} {:?}",
+                report.list,
+                report.undecided
+            );
+            let want = area * polyline_length(&path) * fmath::cos(th);
+            near(volume(&body), want, 1e-6, &format!("{theta} {proofs:?}"));
+        }
+    }
+}
+
+/// PF6371, t2's review: where a side of the profile runs nearly along the path, the wall turns
+/// much farther at a joint than any point's track does. A rectangle of half sides 1 along `d =
+/// (0.1, 0, sqrt(0.99))` and 0.05 along y, centred on a path that leaves along z: a line of 3,
+/// then a parabola bending towards y at `k`. The wall along `d` has its normal along `d x V`,
+/// of length 0.1 where the point moves at 1, and at `w = 0.8 d + 0.05 y` it turns by
+/// `atan(0.8 k 0.99 / 0.1)` nearly: 2.28 degrees at `k = 0.005`, though the track turns by 0.23;
+/// 0.23 degrees at a tenth of that. So the first is cut there and the second is one skin. The
+/// volume is `A L |n . t|`, the sections' area times the path's length across them.
+#[test]
+fn a_side_nearly_along_the_path_creases_by_its_normals_turn() {
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    let (s, c) = (0.1_f64, 0.99_f64.sqrt());
+    let along = Vec3::new(s, 0.0, c);
+    let normal = along.cross(Vec3::Y);
+    let plane = Frame::new(Point3::ORIGIN, normal, along).unwrap();
+    let on = |x: f64, y: f64| Point2::new(x, y);
+    let corners = [
+        on(-1.0, -0.05),
+        on(1.0, -0.05),
+        on(1.0, 0.05),
+        on(-1.0, 0.05),
+    ];
+    let sides = (0..4)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(sides, Vec::new(), doc().resolution()).unwrap();
+    for (k, walls) in [(0.005_f64, 2), (0.0005, 1)] {
+        // the wall's own turn at that point, from the two velocities
+        let w = along * 0.8 + Vec3::Y * 0.05;
+        let v = Vec3::Z * (1.0 - k * w.y) + Vec3::Y * (k * w.z);
+        let (n1, n2) = (along.cross(Vec3::Z), along.cross(v));
+        let turn = fmath::atan2(n1.cross(n2).length(), n1.dot(n2)).to_degrees();
+        assert_eq!(turn > 0.5, walls == 2, "{turn}");
+        let l = 4.0;
+        let path = segs(vec![
+            cubic([0.0, 1.0, 2.0, 3.0].map(|z| p3(0.0, 0.0, z))),
+            cubic([
+                p3(0.0, 0.0, 3.0),
+                p3(0.0, 0.0, 3.0 + l / 3.0),
+                p3(0.0, k * l * l / 6.0, 3.0 + 2.0 * l / 3.0),
+                p3(0.0, k * l * l / 2.0, 3.0 + l),
+            ]),
+        ]);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{k} {proofs:?}");
+            let d = doc();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            let body = sweep_point_path(
+                &region,
+                &plane,
+                &path,
+                &PathFrame::Shaped(Shape::PLAIN),
+                &mut cx,
+                &mut Budget::unlimited(),
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .body;
+            // the pin's stations (Sample) also start a new skin where a straight span ends
+            let walls = if proofs == Proofs::Sample { 2 } else { walls };
+            assert_eq!(body.faces().count(), 4 * walls + 2, "{what}");
+            let mut plain = scx_brep::op::PlainCx::new();
+            let report =
+                scx_check::check(&body, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
+            assert!(
+                report.list.is_empty() && report.undecided.is_empty(),
+                "{what}: {:?} {:?}",
+                report.list,
+                report.undecided
+            );
+            near(volume(&body), 0.2 * polyline_length(&path) * s, 1e-6, &what);
         }
     }
 }
@@ -2898,12 +3058,12 @@ fn an_oblique_chain_is_cut_where_the_path_s_curvature_jumps() {
     let n = Vec3::new(fmath::cos(theta), fmath::sin(theta), 0.0);
     let plane = Frame::new(Point3::ORIGIN, n, Vec3::Z).unwrap();
     // the profile's local y is its horizontal axis u
-    let band = scx_planar::Polycurve::new(
+    let band = Polycurve::new(
         vec![Segment::line(Point2::new(0.0, -r), Point2::new(0.0, r))],
         doc().resolution(),
     )
     .unwrap();
-    let ring = scx_planar::Polycurve::new(
+    let ring = Polycurve::new(
         vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)],
         doc().resolution(),
     )
@@ -3059,7 +3219,7 @@ fn a_circle_along_three_joined_tangent_3d_arcs_is_a_tube() {
 #[test]
 fn an_l_chain_a_hair_off_holding_the_tangent_is_refused() {
     let chain = |pts: &[(f64, f64)]| {
-        scx_planar::Polycurve::new(
+        Polycurve::new(
             pts.windows(2)
                 .map(|w| Segment::line(Point2::new(w[0].0, w[0].1), Point2::new(w[1].0, w[1].1)))
                 .collect(),
@@ -3084,7 +3244,7 @@ fn an_l_chain_a_hair_off_holding_the_tangent_is_refused() {
         .unwrap(),
     ]);
     let line = PointPath::polyline(vec![p3(0.0, 0.0, 0.0), p3(0.0, 0.0, 5.0)]);
-    let open = |chain: &scx_planar::Polycurve, plane: &Frame, path: &PointPath| {
+    let open = |chain: &Polycurve, plane: &Frame, path: &PointPath| {
         run(|cx| {
             sweep_point_path_open(
                 chain,
@@ -3142,7 +3302,7 @@ fn an_l_chain_a_hair_off_holding_the_tangent_is_refused() {
 #[test]
 fn a_sheet_sweep_with_a_leg_along_its_path_is_refused_hair_off_or_exact() {
     let chain = |pts: &[(f64, f64)]| {
-        scx_planar::Polycurve::new(
+        Polycurve::new(
             pts.windows(2)
                 .map(|w| Segment::line(Point2::new(w[0].0, w[0].1), Point2::new(w[1].0, w[1].1)))
                 .collect(),
@@ -3389,4 +3549,308 @@ fn a_closed_polyline_that_turns_the_profile_is_skinned() {
     solid(&b);
     let length = 30.0 + 10.0 * scx_num::vector3d::sqrt(3.0);
     near(volume(&b), length, 1e-3, "polyline tube");
+}
+
+/// PF6916: round a smooth closed path the pin's stations (Sample) are as uneven as along an open
+/// one, a few long chords on a straight beside many short ones on a bend, and one skin through
+/// them strayed from the sweep by 3.0e-3 (1.1e-5 of the volume). It is cut where the pin's
+/// straight and curved runs meet, a wall a side for each, as the pin cuts it. A stadium of
+/// cubics, two straights of 3 between half turns of radius 5: 16 walls whether it starts where a
+/// straight does or in its middle, where nothing is cut. One skin all round in Prove. Square to
+/// the path, so each body is its area times the path's length, a bore's taken off.
+#[test]
+fn a_skin_round_a_smooth_closed_path_is_cut_where_its_runs_meet() {
+    let rho = 5.0_f64;
+    let h = 4.0 / 3.0 * fmath::tan(PI / 8.0) * rho;
+    let cubic = |c: [Point3; 4]| SpaceBezier::cubic(c).unwrap();
+    let line = |a: Point3, b: Point3| {
+        let d = (b - a) * (1.0 / 3.0);
+        cubic([a, a + d, a + d * 2.0, b])
+    };
+    let quarter = |c: Point3, a: Vec3, b: Vec3| {
+        let (from, to) = (c + a * rho, c + b * rho);
+        cubic([from, from + b * h, to + a * h, to])
+    };
+    let (x, y) = (Vec3::X, Vec3::Y);
+    let (c0, c1) = (p3(0.0, rho, 0.0), p3(3.0, rho, 0.0));
+    let bends = [
+        quarter(c1, -y, x),
+        quarter(c1, x, y),
+        line(p3(3.0, 2.0 * rho, 0.0), p3(0.0, 2.0 * rho, 0.0)),
+        quarter(c0, y, -x),
+        quarter(c0, -x, -y),
+    ];
+    let (a, m, b) = (p3(0.0, 0.0, 0.0), p3(1.5, 0.0, 0.0), p3(3.0, 0.0, 0.0));
+    let whole: Vec<_> = core::iter::once(line(a, b)).chain(bends).collect();
+    let halved: Vec<_> = core::iter::once(line(m, b))
+        .chain(bends)
+        .chain([line(a, m)])
+        .collect();
+    let bore = Segment::circle(Point2::new(0.0, 0.0), 0.5, Sense::Reversed);
+    let bored = Region::new(square(1.2), vec![vec![bore]], doc().resolution()).unwrap();
+    let plain = Region::new(square(1.2), Vec::new(), doc().resolution()).unwrap();
+    for (spans, start, what) in [(whole, a, "from a joint"), (halved, m, "from a middle")] {
+        let path = segs(spans);
+        let plane = Frame::new(start, x, y).unwrap();
+        let length = polyline_length(&path);
+        for (region, area, curves) in [(&plain, 5.76, 4), (&bored, 5.76 - 0.25 * PI, 5)] {
+            for (proofs, runs) in [(Proofs::Prove, 1), (Proofs::Sample, 4)] {
+                let what = format!("{what}, {curves} curves, {proofs:?}");
+                let d = doc();
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+                let body = sweep_point_path(
+                    region,
+                    &plane,
+                    &path,
+                    &PathFrame::Shaped(Shape::PLAIN),
+                    &mut cx,
+                    &mut Budget::unlimited(),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .body;
+                assert_eq!(body.faces().count(), curves * runs, "{what}");
+                full(&body, &what);
+                near(volume(&body), area * length, 1e-6, &what);
+            }
+        }
+    }
+}
+
+/// The lens `|x| <= t`, `|y| <= w` of two arcs, or of the same arcs as rational quadratics,
+/// and its area.
+fn lens(t: f64, w: f64, free: bool) -> (Region, f64) {
+    let radius = (t * t + w * w) / (2.0 * w);
+    let half = fmath::asin(t / radius);
+    let (left, right) = (Point2::new(-t, 0.0), Point2::new(t, 0.0));
+    let arc = |from: Point2, to: Point2, side: f64| {
+        if free {
+            // the tangents at the tips meet on the lens's axis
+            let mid = Point2::new(0.0, side * t * fmath::tan(half));
+            Segment::rational(from, mid, to, fmath::cos(half)).unwrap()
+        } else {
+            let centre = Point2::new(0.0, side * (w - radius));
+            Segment::arc(centre, from, to, Sense::Forward)
+        }
+    };
+    let region = Region::new(
+        vec![arc(left, right, -1.0), arc(right, left, 1.0)],
+        Vec::new(),
+        doc().resolution(),
+    )
+    .unwrap();
+    let area = 2.0 * radius * radius * (half - fmath::sin(half) * fmath::cos(half));
+    (region, area)
+}
+
+/// PF6369: a leaning profile's sections may turn back round a bend without its walls crossing,
+/// and it then builds; a square one's cross, and are refused. A bow of two cubics through (0,
+/// 0, 0), (1, 0, 5), (0, 0, 10), its ends free (`x1 = 1/2`, tightest radius 25/3) or by
+/// neighbour chords (`x1 = 1/3`, 25/4), both tightest half way, the profile on `z = 0` leaning
+/// by `tan g = 3 x1 / 5`. A section crosses its place at `cos g - kappa f`, `f` the reach
+/// towards the centre: a lens of half length `t` in the bow's plane turns back past `rho cos
+/// g` (7.98 and 6.13). Its body is `A L cos g` before and past that, in the pin's 527.057850
+/// and 538.918368 at `t = 10`. So it is at 12; at 25 the tip's walls run through
+/// the body's others, and it is refused. A disc
+/// 8 to the outside of the bend builds at `A (L cos g + 2 * 8 g)`. The same disc to the inside
+/// turns back whole, so its near and far walls cross, and it is refused with the bend named.
+#[test]
+fn a_leaning_profile_builds_until_its_walls_cross() {
+    leaning_profiles(false);
+}
+
+/// The same, every sampled body given the full check too: the rational lens and the profile
+/// facing back are other fitted bodies than the lens of arcs, which alone has it above.
+#[test]
+#[ignore = "PF6925: the full check of each sampled lens, 6 to 28 s: CI's slow tier"]
+fn every_sampled_leaning_profile_passes_the_full_check() {
+    leaning_profiles(true);
+}
+
+fn leaning_profiles(all_full: bool) {
+    for (x1, rho, before, past, pin) in [
+        (0.5_f64, 25.0 / 3.0, 7.95_f64, 8.01_f64, 527.057_850),
+        (1.0 / 3.0, 25.0 / 4.0, 6.1, 6.16, 538.918_368),
+    ] {
+        let at = |x: f64, k: f64| p3(x, 0.0, 5.0 * k / 3.0);
+        let path = segs(vec![
+            SpaceBezier::cubic([at(0.0, 0.0), at(x1, 1.0), at(1.0, 2.0), at(1.0, 3.0)]).unwrap(),
+            SpaceBezier::cubic([at(1.0, 3.0), at(1.0, 4.0), at(x1, 5.0), at(0.0, 6.0)]).unwrap(),
+        ]);
+        let g = fmath::atan2(3.0 * x1, 5.0);
+        let cos = fmath::cos(g);
+        let length = polyline_length(&path);
+        assert!(before < rho * cos && rho * cos < past);
+        let ahead = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let back = Frame::new(Point3::ORIGIN, -Vec3::Z, Vec3::X).unwrap();
+        // square to the path where it starts
+        let t0 = Vec3::new(fmath::sin(g), 0.0, cos);
+        let square = Frame::new(Point3::ORIGIN, t0, Vec3::Y).unwrap();
+        let on = |region: &Region, plane: &Frame, proofs: Proofs| {
+            let d = doc();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            sweep_point_path(
+                region,
+                plane,
+                &path,
+                &PathFrame::Shaped(Shape::PLAIN),
+                &mut cx,
+                &mut Budget::unlimited(),
+            )
+            .map(|made| made.body)
+        };
+        let builds = |region: &Region, plane: &Frame, proofs: Proofs, want: f64, what: &str| {
+            let body = on(region, plane, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            // the full check of a sampled lens takes 6 to 28 s, of a proved one under 1 s: below,
+            // one sampled lens for each path has it
+            if all_full || proofs == Proofs::Prove {
+                full(&body, what);
+            } else {
+                solid(&body);
+            }
+            near(volume(&body), want, 1e-6, what);
+            body
+        };
+        let folds = |region: &Region, proofs: Proofs, shown: Option<bool>, r: f64, what: &str| {
+            // a reach past the bend the path starts with is refused there: a cubic's from its
+            // first three points, 3/2 |d|^3 / |d x e|
+            let (d, e) = (at(x1, 1.0) - at(0.0, 0.0), at(1.0, 2.0) - at(x1, 1.0));
+            let first = 1.5 * d.length_squared() * d.length() / d.cross(e).length();
+            let (rho, place) = if r / cos > first {
+                (first, 0.0)
+            } else {
+                (rho, 0.5)
+            };
+            let e = on(region, &ahead, proofs).unwrap_err();
+            let PathSweepCause::Make(MakeError::Refused(Refusal::Law(scx_make::LawFault::Folds {
+                stop: scx_make::Stop::At(stop),
+                radius,
+                reach,
+                needs,
+                crosses,
+            }))) = e
+            else {
+                panic!("{what}: {e:?}");
+            };
+            near(radius, rho, 1e-6, what);
+            near(reach, r, 1e-6, what);
+            near(needs, r / cos, 1e-6, what);
+            near(stop, place, 1e-3, what);
+            assert!(shown.is_none_or(|s| s == crosses), "{what}: {crosses}");
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for free in [false, true] {
+                for t in [before, past, 10.0, 12.0, 25.0] {
+                    let what = format!("x1 {x1}, reach {t}, free {free}, {proofs:?}");
+                    let (region, area) = lens(t, 2.0, free);
+                    let want = area * length * cos;
+                    if t == 10.0 {
+                        near(want, pin, 1e-7, &what);
+                    }
+                    if t < 25.0 {
+                        let body = builds(&region, &ahead, proofs, want, &what);
+                        if t == 10.0 && !free && proofs == Proofs::Sample && !all_full {
+                            full(&body, &what);
+                        }
+                        if t == 10.0 {
+                            builds(&region, &back, proofs, want, &what);
+                        }
+                    } else {
+                        folds(&region, proofs, None, t, &what);
+                    }
+                }
+                // a disc to one side of the path
+                let disc = |x: f64| {
+                    let (c, r) = (Point2::new(x, 0.0), 1.5);
+                    let loops = if free {
+                        let on = |i: f64, j: f64| Point2::new(x + i * r, j * r);
+                        [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)]
+                            .map(|(i, j)| {
+                                let (from, mid, to) = (on(i, j), on(i - j, j + i), on(-j, i));
+                                Segment::rational(from, mid, to, FRAC_1_SQRT_2).unwrap()
+                            })
+                            .to_vec()
+                    } else {
+                        vec![Segment::circle(c, r, Sense::Forward)]
+                    };
+                    Region::new(loops, Vec::new(), doc().resolution()).unwrap()
+                };
+                let what = format!("x1 {x1}, a disc to one side, free {free}, {proofs:?}");
+                let want = PI * 2.25 * (length * cos + 16.0 * g);
+                builds(&disc(8.0), &ahead, proofs, want, &what);
+                folds(&disc(-8.0), proofs, Some(true), 9.5, &what);
+            }
+            // square to the path: just inside the bend it builds, just past it is refused
+            let what = format!("x1 {x1}, square, {proofs:?}");
+            let inside = PI * (0.98 * rho) * (0.98 * rho) * length;
+            builds(&circle(0.98 * rho), &square, proofs, inside, &what);
+            let e = on(&circle(1.02 * rho), &square, proofs).unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    PathSweepCause::Make(MakeError::Refused(Refusal::TightArc { .. }))
+                ),
+                "{what}: {e:?}"
+            );
+        }
+    }
+}
+
+/// PF6369: an open profile leaning on the bow of [`a_leaning_profile_builds_until_its_walls_cross`]
+/// (`x1 = 1/2`), its first and last lines both rising through the heights 0.2 to 0.9. At `x =
+/// -14` and `-12` their tracks cross in the bend, and the sheet is refused; at `-10` and
+/// `-8.5` they keep clear and it builds, though its sections turn back there past 7.98.
+#[test]
+fn an_open_leaning_profile_s_ends_are_not_one_wall() {
+    let at = |x: f64, k: f64| p3(x, 0.0, 5.0 * k / 3.0);
+    let path = segs(vec![
+        SpaceBezier::cubic([at(0.0, 0.0), at(0.5, 1.0), at(1.0, 2.0), at(1.0, 3.0)]).unwrap(),
+        SpaceBezier::cubic([at(1.0, 3.0), at(1.0, 4.0), at(0.5, 5.0), at(0.0, 6.0)]).unwrap(),
+    ]);
+    let plane = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let hook = |first: f64, last: f64| {
+        let points = [
+            (first, 0.2),
+            (first, 1.5),
+            (0.0, 2.0),
+            (0.0, -1.0),
+            (-6.0, -1.5),
+            (last, 0.0),
+            (last, 0.9),
+        ]
+        .map(|(x, y)| Point2::new(x, y));
+        let lines = points.windows(2).map(|w| Segment::line(w[0], w[1]));
+        Polycurve::new(lines.collect(), doc().resolution()).unwrap()
+    };
+    let open = |chain: &Polycurve, budget: &mut Budget| {
+        let (d, settings) = (doc(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let frame = PathFrame::Shaped(Shape::PLAIN);
+        sweep_point_path_open(chain, &plane, &path, &frame, &mut cx, budget)
+    };
+    let e = open(&hook(-14.0, -12.0), &mut Budget::unlimited()).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PathSweepCause::Make(MakeError::Refused(Refusal::Law(
+                scx_make::LawFault::Folds { .. }
+            )))
+        ),
+        "{e:?}"
+    );
+    let mut budget = Budget::unlimited();
+    let made = open(&hook(-10.0, -8.5), &mut budget).unwrap();
+    let d = doc();
+    let mut plain = scx_brep::op::PlainCx::new();
+    let report = scx_check::check(&made.body, &mut plain.cx(&d), scx_check::Scope::Import).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    assert_eq!(made.body.faces().count(), 6);
+    // the proof is the operation's work: one unit less than it takes ends the operation
+    let mut short = Budget::new(budget.used() - 1);
+    let e = open(&hook(-10.0, -8.5), &mut short).unwrap_err();
+    assert_eq!(e.name(), "property_exhausted", "{e:?}");
 }

@@ -1580,17 +1580,12 @@ fn kind(s: [&Surface; 2], pcurves: &[Curve2; 2], over: &Extent1d) -> Kind {
         if tangent {
             continue;
         }
-        // One tangent frame for both, and the second's bends about the first's normal.
-        let su = a.jet::<1>(ua, [Approach::Above; 2]).get(1, 0);
-        let Some(x) = su.and_then(Vec3::normalized) else {
+        let Some(both) = bends_of(s, [ua, ub], [na, nb]) else {
             continue;
         };
-        let x = x.as_vec();
-        let y = na.cross(x);
-        let sign = if na.dot(nb) < 0.0 { -1.0 } else { 1.0 };
-        match (bends(a, ua, x, y, 1.0), bends(b, ub, x, y, sign)) {
-            (Some(p), Some(q)) if p.agrees(&q) => return Kind::Coincident,
-            (Some(_), Some(_)) => tangent = true,
+        match both {
+            [Some(p), Some(q)] if p.agrees(&q) => return Kind::Coincident,
+            [Some(_), Some(_)] => tangent = true,
             _ => parallel = true,
         }
     }
@@ -1599,6 +1594,31 @@ fn kind(s: [&Surface; 2], pcurves: &[Curve2; 2], over: &Extent1d) -> Kind {
     } else {
         Kind::Crossing
     }
+}
+
+/// The bends of the two surfaces at `uv`, their normals `n` parallel there, in one tangent
+/// frame and about the first's normal; `None` where the first has no tangent along `u`.
+fn bends_of(s: [&Surface; 2], uv: [Point2; 2], n: [Vec3; 2]) -> Option<[Option<Bends>; 2]> {
+    let ([a, b], [ua, ub], [na, nb]) = (s, uv, n);
+    let x = a
+        .jet::<1>(ua, [Approach::Above; 2])
+        .get(1, 0)?
+        .normalized()?
+        .as_vec();
+    let y = na.cross(x);
+    let sign = if na.dot(nb) < 0.0 { -1.0 } else { 1.0 };
+    Some([bends(a, ua, x, y, 1.0), bends(b, ub, x, y, sign)])
+}
+
+/// Whether the surfaces read as one place at `uv` ([`Kind::Coincident`] at one point): normals
+/// parallel and bends that agree, by the pin's limits.
+pub(super) fn is_coincident_at(s: [&Surface; 2], uv: [Point2; 2]) -> bool {
+    let ([a, b], [ua, ub]) = (s, uv);
+    let (Some(na), Some(nb)) = (normal(a, ua), normal(b, ub)) else {
+        return false;
+    };
+    are_parallel(na, nb)
+        && matches!(bends_of(s, uv, [na, nb]), Some([Some(p), Some(q)]) if p.agrees(&q))
 }
 
 /// Whether two unit normals are parallel, either way, to the pin's limit.

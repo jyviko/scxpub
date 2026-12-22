@@ -167,7 +167,33 @@ pub(crate) struct Imprint {
     pub(crate) own_contacts: Vec<EdgeId>,
 }
 
+/// The faces of `pieces` whose uv box holds one of `uvs`, in their order; every one where some
+/// of `uvs` is in no box, as nothing then says which piece that place is on.
+pub(crate) fn boxes_holding(pieces: &[(FaceId, Option<Extent2d>)], uvs: &[Point2]) -> Vec<FaceId> {
+    let holds = |b: &Option<Extent2d>, uv: Point2| b.is_some_and(|b| b.contains_point(uv, 0.0));
+    let all = uvs
+        .iter()
+        .any(|&uv| !pieces.iter().any(|(_, b)| holds(b, uv)));
+    pieces
+        .iter()
+        .filter(|(_, b)| all || uvs.iter().any(|&uv| holds(b, uv)))
+        .map(|&(f, _)| f)
+        .collect()
+}
+
 impl Imprint {
+    /// The pieces of `side`'s operand face `of` that hold its places `uvs` ([`boxes_holding`]).
+    pub(crate) fn holding(&self, side: Side, of: FaceId, uvs: &[Point2]) -> Vec<FaceId> {
+        let pieces: Vec<(FaceId, Option<Extent2d>)> = self
+            .pieces
+            .get(&(side, of))
+            .into_iter()
+            .flatten()
+            .map(|&p| (p, self.draft.face(p).and_then(scx_brep::Face::uv_box)))
+            .collect();
+        boxes_holding(&pieces, uvs)
+    }
+
     /// Records each of [`Imprint::sampled`] the draft still holds as
     /// [`Basis::Sampled`] owing [`Owed::NurbsEdgeFoot`], its accuracy kept (none is zero,
     /// the same reach): the result was built from a point placed on it unproven, as the pin

@@ -7,18 +7,21 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_brep::op::{Removal, Removed};
 use scx_brep::{
-    Brep, Carry, Changes, Document, Edge, EdgeId, EdgeShape, Face, FaceRecord, FaceSide, Touch,
-    TransformError, UseGeom, Vertex, carry,
+    Brep, Carry, Changes, Document, Draft, Edge, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Face,
+    FaceId, FaceRecord, FaceSide, LinePiece, LoopRecord, RegionId, ShellRecord, Touch,
+    TransformError, UseGeom, Vertex, VertexId, VertexRecord, carry,
 };
 use scx_curve::{Curve, Curve2, Line2};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -570,7 +573,7 @@ fn a_reversed_sheet_keeps_a_remade_uses_certificate_only_as_unproven() {
     let b = all_certified(&body(Kind::QuadSheet, 1, 1), bound);
     let face = b.faces().next().unwrap().id();
     let chart = b.faces().next().unwrap().surface().chart().unwrap();
-    let curves: BTreeMap<EdgeId, (Curve, scx_num::extent1d::Extent1d)> = b
+    let curves: BTreeMap<EdgeId, (Curve, Extent1d)> = b
         .edges()
         .filter_map(|e| match e.shape() {
             EdgeShape::Curve { curve, interval } => Some((e.id(), (curve.clone(), *interval))),
@@ -973,7 +976,7 @@ fn patch_certificates_include_stationary_edges_with_or_without_adjacency() {
         let ids = face
             .uses()
             .flat_map(|u| u.edge().ends())
-            .collect::<std::collections::BTreeSet<_>>();
+            .collect::<BTreeSet<_>>();
         if warm {
             assert!(b.vertices().all(|v| v.edges().count() == 3));
         }
@@ -997,4 +1000,537 @@ fn patch_certificates_include_stationary_edges_with_or_without_adjacency() {
             }
         }
     }
+}
+
+/// A triangle on the plane of `frame`, its corners in space and in the plane's uv, its edges
+/// between the corners `sides` names, in the loop's order. The first corner to the one its edge
+/// `resting` ends at is the line `x = y` from 6 to 36, that edge a cubic of seven points that
+/// stops at both ends along it, the fourth shared by the two; the cubic stands at height
+/// `heights[0]` and the vertices at its ends `heights[1]` above their corners, where the other
+/// edges end. Every record is `rec`; with the body, that edge.
+fn resting_triangle(
+    frame: Frame,
+    corners: [([f64; 3], [f64; 2]); 3],
+    sides: [(usize, usize, Sense); 3],
+    resting: usize,
+    heights: [f64; 2],
+    rec: Option<&Arc<Recorded>>,
+) -> (Brep, EdgeId) {
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let [z, rise] = heights;
+    let mut k = 0;
+    let ends = corners.map(|([x, y, up], _)| {
+        let (from, to, _) = sides[resting];
+        let up = if k == from || k == to { up + rise } else { up };
+        k += 1;
+        let mut v = VertexRecord::new(Point3::new(x, y, up));
+        v.accuracy = rec.cloned();
+        d.add_vertex(v).unwrap()
+    });
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let mut edges = Vec::new();
+    let mut uses = Vec::new();
+    for (k, (i, j, sense)) in sides.into_iter().enumerate() {
+        let ((p, a), (q, b)) = (corners[i], corners[j]);
+        let (knots, points, on) = if k == resting {
+            let at = [6.0, 6.0, 12.0, 24.0, 30.0, 36.0, 36.0];
+            let uv = |x: f64| [0, 1].map(|c| a[c] + (b[c] - a[c]) * ((x - 6.0) / 30.0));
+            (
+                KnotVector::new(3, vec![0., 0., 0., 0., 0.5, 0.5, 0.5, 1., 1., 1., 1.]),
+                at.map(|x| [x, x, z]).to_vec(),
+                at.map(uv).to_vec(),
+            )
+        } else {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
+            (knots, vec![p, q], vec![a, b])
+        };
+        let knots = knots.unwrap();
+        let shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(
+                NurbsCurve::new(knots.clone(), points, None).unwrap(),
+            )),
+            interval: unit,
+        };
+        let mut g = EdgeGeom::new(shape, [ends[i], ends[j]]);
+        g.accuracy = rec.cloned();
+        let edge = d.add_edge(g).unwrap();
+        edges.push(edge);
+        let on = NurbsCurve::new(knots, on, None).unwrap();
+        let geom = UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(on)),
+            interval: unit,
+        };
+        let mut u = EdgeUse::new(edge, sense, geom);
+        u.bound = rec.cloned();
+        uses.push(u);
+    }
+    d.add_face(FaceRecord::new(
+        Surface::Plane(Plane::new(frame)),
+        [outside, outside],
+        vec![LoopRecord::new(uses)],
+    ))
+    .unwrap();
+    (d.finish(&doc()).unwrap().0, edges[resting])
+}
+
+/// [`resting_triangle`] on the world's XY plane, `(6, 6), (36, 6), (36, 36)`.
+fn flat_triangle(rec: Option<&Arc<Recorded>>) -> (Brep, EdgeId) {
+    let corners = [[6.0, 6.0], [36.0, 6.0], [36.0, 36.0]].map(|[x, y]| ([x, y, 0.0], [x, y]));
+    let (on, back) = (Sense::Forward, Sense::Reversed);
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    resting_triangle(
+        frame,
+        corners,
+        [(0, 1, on), (1, 2, on), (0, 2, back)],
+        2,
+        [0.0; 2],
+        rec,
+    )
+}
+
+/// [`resting_triangle`] on the upright plane `x = y`, square to which a shift of its resting
+/// edge's x against its y takes the edge off it.
+fn upright_triangle(rec: Option<&Arc<Recorded>>) -> (Brep, EdgeId) {
+    lifted_triangle([0.0; 2], rec)
+}
+
+/// [`upright_triangle`] with the resting edge's curve and the two vertices at its ends at
+/// `heights`, off its pcurve, the other edges (at height 0) and each other.
+fn lifted_triangle(heights: [f64; 2], rec: Option<&Arc<Recorded>>) -> (Brep, EdgeId) {
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(1.0, -1.0, 0.0),
+        Vec3::new(1.0, 1.0, 0.0),
+    );
+    let u = |x: f64| x * std::f64::consts::SQRT_2;
+    let corners = [
+        ([6.0, 6.0, 0.0], [u(6.0), 0.0]),
+        ([36.0, 36.0, 0.0], [u(36.0), 0.0]),
+        ([36.0, 36.0, 30.0], [u(36.0), 30.0]),
+    ];
+    let on = Sense::Forward;
+    resting_triangle(
+        frame.unwrap(),
+        corners,
+        [(0, 1, on), (1, 2, on), (2, 0, on)],
+        0,
+        heights,
+        rec,
+    )
+}
+
+/// Row PF6632: an edge's curve that stops at both ends is put back on its line at each, and
+/// where the two share a control point the curve is left as far as both moved it from its
+/// plane's own image. The use's record covers that at the shared point: the one it had grows by
+/// it, whatever its basis, and a use that was exact and had none gets one. The other sides are
+/// moved by nothing and keep what they had.
+#[test]
+fn a_use_covers_what_both_resting_ends_moved_its_edge_by() {
+    let a = Affine::translation(Vec3::new(10.0 / 3.0, 4.0 / 3.0, 0.0));
+    let measured = Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(1.0e-12)).unwrap(),
+        basis: Basis::Measured,
+    });
+    for before in [None, Some(measured), Some(certified(1.0e-12))] {
+        let (b, side) = flat_triangle(before.as_ref());
+        let m = moved(&b, &a).0;
+        let had = before.as_ref().map_or(0.0, |r| r.acc.length().mm());
+        let face = m.faces().next().unwrap();
+        let mut seen = 0;
+        for u in face.uses() {
+            let what = format!("{before:?}: {:?}", u.bound());
+            if u.edge().id() != side {
+                if !matches!(before.as_ref().map(|r| r.basis), Some(Basis::Certified(_))) {
+                    assert_eq!(u.bound(), before.as_deref(), "{what}");
+                }
+                continue;
+            }
+            let (EdgeShape::Curve { curve, .. }, UseGeom::Pcurve { curve: on, .. }) =
+                (u.edge().shape(), u.geom())
+            else {
+                panic!("{what}");
+            };
+            let gap = (curve.point(0.5) - face.surface().point(on.point(0.5))).length();
+            assert!(gap > 1.5e-14, "the side is no longer moved twice: {gap:e}");
+            let rec = u.bound().unwrap_or_else(|| panic!("{what}"));
+            let grown = rec.acc.length().mm() - had;
+            assert!(grown >= gap && grown < 1.0e-12, "{what}: {gap:e}");
+            if let Some(Basis::Certified(_)) = before.as_ref().map(|r| r.basis) {
+                let Basis::Certified(c) = rec.basis else {
+                    panic!("{what}");
+                };
+                assert!(c.bound.mm() - had >= gap, "{what}: {gap:e}");
+            } else {
+                assert_eq!(rec.basis, Basis::Measured, "{what}");
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, 1);
+    }
+}
+
+/// `2^36` mm.
+const FAR: f64 = 68_719_476_736.0;
+
+/// How far the image `m` of the upright triangle stands at the resting edge `side`: the most its
+/// curve is off the face's plane, and off the vertices at its ends.
+fn side_gaps(m: &Brep, side: EdgeId) -> (f64, f64) {
+    let face = m.faces().next().unwrap();
+    let Surface::Plane(plane) = face.surface() else {
+        panic!("a plane's image is a plane");
+    };
+    let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+    let e = m.edge(side).unwrap();
+    let EdgeShape::Curve { curve, .. } = e.shape() else {
+        panic!("the side has a curve");
+    };
+    let off = |t: f64| (curve.point(t) - o).dot(n).abs();
+    let edge = (0..=16)
+        .map(|i| off(f64::from(i) / 16.0))
+        .fold(0.0, f64::max);
+    let end = |v: Vertex<'_>, t: f64| (curve.point(t) - v.point()).length();
+    (edge, end(e.start(), 0.0).max(end(e.end(), 1.0)))
+}
+
+/// Row PF6862: far out along z a resting end is put back on its line by steps as fine as x's and
+/// y's own numbers: an exact edge stays on its face and its vertices, as near the origin. There
+/// it and they get no record; far out the enclosed gap is as wide as z's numbers, and a record
+/// may say so.
+#[test]
+fn a_bare_edge_far_out_stays_within_the_resolution() {
+    let (b, side) = upright_triangle(None);
+    for z in [0.0, FAR] {
+        let a = Affine::translation(Vec3::new(10.0 / 3.0, 5.0 / 3.0, z));
+        let m = moved(&b, &a).0;
+        let (edge_gap, end_gap) = side_gaps(&m, side);
+        assert!(edge_gap < 1.0e-13, "{z:e}: {edge_gap:e}");
+        assert!(end_gap < 1.0e-13, "{z:e}: {end_gap:e}");
+        if z == 0.0 {
+            assert!(m.edges().all(|e| e.accuracy().is_none()));
+            assert!(m.vertices().all(|v| v.accuracy().is_none()));
+        }
+    }
+}
+
+/// Row PF6632: what the resting edge's curve was moved by to be put back on its line reaches the
+/// records of the edge and of the vertices at its ends, and is added before one that a scale
+/// took under the resolution is dropped. Halved, turned so that the edge runs along z and
+/// shifted there to an odd number of steps, it is moved a whole step of z's numbers, past the
+/// resolution, the vertices not at all. The other edges and the vertex that did not move keep no
+/// record, nor does any near the origin.
+#[test]
+fn a_mended_ends_move_reaches_its_edge_and_its_vertices() {
+    let zone = doc().resolution().zone().mm();
+    let had = 1.2e-5;
+    let before = Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(had)).unwrap(),
+        basis: Basis::Measured,
+    });
+    // x to z, y to x, z to y: exact.
+    let turn = Affine::from_axes(Vec3::Z, Vec3::X, Vec3::Y, Point3::ORIGIN);
+    let half = Affine::uniform_scaling(Point3::ORIGIN, 0.5).unwrap();
+    let step = 1.0 / 65_536.0;
+    for (k, map, rec) in [(1.0, turn, None), (0.5, turn * half, Some(&before))] {
+        let (b, side) = upright_triangle(rec);
+        for z in [0.0, FAR] {
+            let a = Affine::translation(Vec3::new(5.0 / 3.0, 0.0, z + step)) * map;
+            let m = moved(&b, &a).0;
+            let what = format!("scale {k} at {z:e}");
+            let (edge_gap, end_gap) = side_gaps(&m, side);
+            let far = z == FAR;
+            assert_eq!(edge_gap > zone, far, "{what}: {edge_gap:e}");
+            assert_eq!(end_gap > zone, far, "{what}: {end_gap:e}");
+            let e = m.edge(side).unwrap();
+            for (r, gap) in [
+                (e.accuracy(), edge_gap),
+                (e.start().accuracy(), end_gap),
+                (e.end().accuracy(), end_gap),
+            ] {
+                assert_eq!(r.is_some(), far, "{what}: {r:?} for {gap:e}");
+                if let Some(r) = r {
+                    assert_eq!(r.basis, Basis::Measured, "{what}");
+                    // x's own rounding, which a measured record does not count, is under 1e-14
+                    let whole = rec.map_or(0.0, |_| k * had) + gap - 1.0e-14;
+                    assert!(r.acc.length().mm() >= whole, "{what}: {r:?} for {gap:e}");
+                }
+            }
+            let bare = [m.edges().filter(|e| e.accuracy().is_none()).count(), {
+                m.vertices().filter(|v| v.accuracy().is_none()).count()
+            }];
+            assert_eq!(bare, if far { [2, 1] } else { [3, 3] }, "{what}");
+        }
+    }
+}
+
+/// Asserts that the records of the resting edge `side`, of its use and of the vertices at its ends
+/// cover the image's own gaps, no record being the resolution's; and the vertices' gap.
+fn assert_side_covered(m: &Brep, side: EdgeId, what: &str) -> f64 {
+    let zone = doc().resolution().zone().mm();
+    let (edge_gap, end_gap) = side_gaps(m, side);
+    let says = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm());
+    let e = m.edge(side).unwrap();
+    assert!(says(e.accuracy()) >= edge_gap, "{what}: {edge_gap:e}");
+    for v in [e.start(), e.end()] {
+        let got = says(v.accuracy());
+        assert!(got >= end_gap, "{what}: vertex {got:e} for {end_gap:e}");
+    }
+    let EdgeShape::Curve { curve, .. } = e.shape() else {
+        panic!("the side has a curve");
+    };
+    let face = m.faces().next().unwrap();
+    let u = face.uses().find(|u| u.edge().id() == side).unwrap();
+    let UseGeom::Pcurve { curve: on, .. } = u.geom() else {
+        panic!("the side's use has a pcurve");
+    };
+    let bound = says(u.bound());
+    for i in 0..=16 {
+        let t = f64::from(i) / 16.0;
+        let gap = (curve.point(t) - face.surface().point(on.point(t))).length();
+        assert!(bound >= gap, "{what}: use {bound:e} for {gap:e}");
+    }
+    end_gap
+}
+
+/// Row PF6632: far out the map rounds a vertex and the end of its edge's curve to numbers a whole
+/// step apart, more than the resolution though both started inside it. A scale over 1 gives an
+/// entity with no record the resolution's own image, which does not cover that; nor does a
+/// record that was there, scaled. Near the origin the same scale leaves the resolution's image.
+#[test]
+fn a_record_at_a_mended_end_covers_the_maps_rounding() {
+    let had = |mm: f64| {
+        Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: Basis::Measured,
+        })
+    };
+    let step = 1.525e-5;
+    // The heights, the scale, the shift in x and y that takes both ends off their line, and what
+    // was recorded.
+    let small = [1.0e-10, 0.0];
+    for (heights, k, [x, y], before) in [
+        ([6.78e-6, 6.79e-6], 1.125, small, None),
+        ([6.78e-6, 6.79e-6], 1.125, small, Some(had(1.0e-5))),
+        ([7.6e-6, 7.7e-6], 1.0, small, None),
+        ([7.6e-6, 7.7e-6], 1.0, small, Some(had(1.0e-5))),
+        (
+            [1.52e-5, 1.53e-5],
+            0.5,
+            [10.0 / 3.0, 5.0 / 3.0],
+            Some(had(1.6e-5)),
+        ),
+    ] {
+        let (b, side) = lifted_triangle(heights, before.as_ref());
+        let scale = Affine::uniform_scaling(Point3::ORIGIN, k).unwrap();
+        for z in [0.0, FAR] {
+            let a = Affine::translation(Vec3::new(x, y, z)) * scale;
+            let what = format!("{heights:?} {k} {before:?} at {z:e}");
+            let m = moved(&b, &a).0;
+            let end_gap = assert_side_covered(&m, side, &what);
+            assert_eq!(end_gap > step, z == FAR, "{what}: {end_gap:e}");
+            if z == 0.0 && k > 1.0 && before.is_none() {
+                for v in m.vertices() {
+                    let r = v.accuracy().unwrap().acc.length().mm();
+                    assert_eq!(r.to_bits(), (1.0e-5 * k).to_bits(), "{what}: {r:e}");
+                }
+            }
+        }
+    }
+}
+
+const NECK: Removed = Removed {
+    how: Removal::Collapsed,
+    area: 0.3,
+    bound: 3.0e-6,
+};
+
+/// The straight edge `e`, end to end.
+fn piece_of(b: &Brep, e: EdgeId) -> LinePiece {
+    let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+        panic!("{e}: no curve");
+    };
+    LinePiece::of(curve, *interval).unwrap()
+}
+
+/// `b` with [`NECK`] noted along its edge `e`.
+fn with_neck(b: &Brep, e: EdgeId) -> Brep {
+    let mut d = b.edit();
+    d.note_removed_along(NECK, piece_of(b, e), [e]);
+    d.finish(&doc()).unwrap().0
+}
+
+/// PF6251: what a body left out is of the body as it stands. A similarity scales its area by the
+/// square and its volume by the cube of the scale, never less, however near one the scale is, and
+/// its contact with it; a move or a mirror leaves the figures, but for a turn's rounding. A map that stretches one way scales the volume by its
+/// determinant and gives no contact, for nothing says how wide the feature stands then. A zero
+/// bound stays zero, and a figure past the largest number is refused.
+#[test]
+fn what_a_body_left_out_is_scaled_with_it() {
+    let base = body(Kind::Block, 1, 1);
+    let e = base.edges().next().unwrap().id();
+    let mut d = with_neck(&base, e).edit();
+    d.note_removed(Removed {
+        how: Removal::Rounded,
+        area: 2.0,
+        bound: 0.0,
+    });
+    let b = d.finish(&doc()).unwrap().0;
+    let up = |x: f64, exact: f64| exact <= x && x <= exact * (1.0 + 1.0e-13);
+    // The last two are within the roundings a map is a similarity to, and still no isometry.
+    let near = [1.0 + 8.0 * f64::EPSILON, 1.0 - 8.0 * f64::EPSILON];
+    for k in [2.0, 2000.0, 3.0, 0.3].into_iter().chain(near) {
+        let m = moved(&b, &scale(k)).0;
+        let [neck, flat] = m.removed() else {
+            panic!("{:?}", m.removed());
+        };
+        assert!(up(neck.area, NECK.area * k * k), "{k}: {neck:?}");
+        assert!(up(neck.bound, NECK.bound * k * k * k), "{k}: {neck:?}");
+        assert!(up(flat.area, 2.0 * k * k), "{k}: {flat:?}");
+        assert_eq!(flat.bound, 0.0, "{k}");
+        let ends = piece_of(&b, e).ends().map(|p| scale(k).apply(p));
+        assert_eq!(m.removed_on(0).unwrap().ends(), ends, "{k}");
+        assert_eq!(m.removed_along(0).collect::<Vec<_>>(), [e], "{k}");
+        assert!(m.noted().is_empty(), "{k}");
+    }
+    // A move or a mirror in a world plane is an isometry exactly; a turn whose sines and
+    // cosines are rounded is one to that rounding, which the figures take.
+    let shift = Affine::translation(Vec3::new(1.0, 2.0, 3.0));
+    let flip = Affine::reflection(Point3::new(0.5, 1.0, -2.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    for (a, exact) in [
+        (shift, true),
+        (flip, true),
+        (rigid(), false),
+        (mirror(), false),
+    ] {
+        let m = moved(&b, &a).0;
+        for (now, was) in m.removed().iter().zip(b.removed()) {
+            assert!(up(now.area, was.area) && up(now.bound, was.bound), "{a:?}");
+            assert!(!exact || now == was, "{a:?}");
+        }
+        let ends = piece_of(&b, e).ends().map(|p| a.apply(p));
+        assert_eq!(m.removed_on(0).unwrap().ends(), ends);
+    }
+    let axes = [
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.0, 3.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let [x, y, z] = axes;
+    let m = moved(&b, &Affine::from_axes(x, y, z, Point3::new(1.0, 2.0, 3.0))).0;
+    assert!(up(m.removed()[0].bound, 6.0 * NECK.bound), "{m:?}");
+    assert!(m.removed()[0].area >= 6.0 * NECK.area, "{m:?}");
+    assert_eq!(m.removed_on(0), None);
+    assert!(m.noted().is_empty());
+    let huge = b.edit().transform(&scale(1.0e105), &doc()).unwrap_err();
+    assert_eq!(huge, TransformError::RemovedOverflow { feature: 0 });
+    assert_eq!(huge.name(), "transform_overflow");
+}
+
+/// PF6251: a slide of one face of a block, its four neighbours following. A feature on an edge of
+/// the moved face loses its contact, one of its walls gone from the other, and the body owes its
+/// figure. One on an edge the slide makes longer keeps its contact and owes the rest; made shorter,
+/// or away from the slide, it owes nothing. Every face slid at once is the feature moved. A move or
+/// a scale of the whole body in the same draft, before the slide or after it, changes none of that:
+/// it hides no slide, and owes nothing itself.
+#[test]
+fn a_slide_that_moves_part_of_a_contact_owes_its_figure() {
+    let base = body(Kind::Block, 1, 1);
+    let top = base.faces().next().unwrap();
+    let above: BTreeSet<VertexId> = top.uses().flat_map(|u| u.edge().ends()).collect();
+    let held = |e: &Edge<'_>| e.ends().iter().filter(|v| above.contains(v)).count();
+    let of = |n: usize| -> Vec<EdgeId> {
+        let edges = base.edges().filter(|e| held(e) == n);
+        edges.map(Edge::id).collect()
+    };
+    let (foot, standing, rim) = (of(0), of(1), of(2));
+    assert_eq!((foot.len(), standing.len(), rim.len()), (4, 4, 4));
+    // The slide, on a body moved whole by `whole` before it or after it.
+    let slid = |b: &Brep, part: f64, whole: Option<(Affine, bool)>| {
+        let first = whole.filter(|w| w.1).map(|w| w.0);
+        let then = whole.filter(|w| !w.1).map(|w| w.0);
+        // `b` as the slide finds it.
+        let stood = first.map(|a| moved(b, &a).0);
+        let from = b;
+        let b = stood.as_ref().unwrap_or(from);
+        // Whether the edge's curve runs up, to a vertex of the moved face.
+        let runs_up = |e: EdgeId| {
+            let [_, end] = piece_of(b, e).ends();
+            let at = |v: &VertexId| (b.vertex(*v).unwrap().point() - end).length() < 1.0e-9;
+            above.iter().any(at)
+        };
+        let up = piece_of(b, standing[0]).dir();
+        let up = if runs_up(standing[0]) { up } else { -up };
+        let by = part * piece_of(b, standing[0]).length();
+        let mut d = from.edit();
+        if let Some(a) = first {
+            d.transform(&a, &doc()).unwrap();
+        }
+        d.translate_patch(&[top.id()].into(), up * by, &doc())
+            .unwrap();
+        for &e in &standing {
+            let EdgeShape::Curve { interval, .. } = &mut d.edge_mut(e).unwrap().shape else {
+                panic!("{e}: no curve");
+            };
+            let (low, high) = (interval.min(), interval.max());
+            // In the edge's parameter, which need not run by length.
+            let by = part * (high - low);
+            *interval = if runs_up(e) {
+                Extent1d::new(low, high + by)
+            } else {
+                Extent1d::new(low - by, high)
+            }
+            .unwrap();
+        }
+        let sides = b
+            .faces()
+            .filter(|f| f.id() != top.id() && f.uses().any(|u| standing.contains(&u.edge().id())));
+        for f in sides {
+            let loops = f.record().loops.iter();
+            let paths: Vec<_> = loops
+                .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+                .collect();
+            let made = d.exact_loops(f.surface(), &paths, &doc()).unwrap();
+            d.face_mut(f.id()).unwrap().loops = made;
+        }
+        if let Some(a) = then {
+            d.transform(&a, &doc()).unwrap();
+        }
+        d.finish(&doc()).unwrap_or_else(|u| panic!("{}", u.cause)).0
+    };
+    let owes = |b: &Brep| {
+        let owed = Owed::LensBound;
+        b.noted().contains(&Basis::Sampled { owed })
+    };
+    let by = Affine::translation(Vec3::new(1.0, 2.0, 3.0));
+    let maps = [by, rigid(), scale(2.0)].map(|a| [Some((a, false)), Some((a, true))]);
+    let orders = || maps.iter().flatten().copied().chain([None]);
+    for (part, whole) in [0.25, -0.25]
+        .into_iter()
+        .flat_map(|p| orders().map(move |w| (p, w)))
+    {
+        for (e, kept, owed) in [
+            (rim[0], false, true),
+            (standing[0], true, part > 0.0),
+            (foot[0], true, false),
+        ] {
+            let b = with_neck(&base, e);
+            let m = slid(&b, part, whole);
+            let named = format!("{part} {e} {whole:?}");
+            let a = whole.map_or(Affine::IDENTITY, |w| w.0);
+            let alone = moved(&b, &a).0;
+            assert_eq!(m.removed(), alone.removed(), "{named}");
+            let on = kept.then(|| alone.removed_on(0).unwrap());
+            assert_eq!(m.removed_on(0), on, "{named}");
+            assert_eq!(owes(&m), owed, "{named}");
+            assert!(!owes(&alone), "{named}");
+        }
+    }
+    let b = with_neck(&base, rim[0]);
+    let all: BTreeSet<FaceId> = b.faces().map(Face::id).collect();
+    let (mut d, by) = (b.edit(), Vec3::new(1.0, 2.0, 3.0));
+    d.translate_patch(&all, by, &doc()).unwrap();
+    let m = d.finish(&doc()).unwrap().0;
+    let ends = piece_of(&b, rim[0]).ends().map(|p| p + by);
+    assert_eq!(m.removed_on(0).unwrap().ends(), ends);
+    assert!(!owes(&m));
 }

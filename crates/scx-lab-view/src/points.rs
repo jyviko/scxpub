@@ -105,6 +105,7 @@ pub fn status_text(p: &TestPoint) -> String {
             t.volume,
             t.standing(&p.pin)
         ),
+        Expect::Refused(r) => format!("nothing to build ({}): the pin's miss (docs/12)", r.name),
     }
 }
 

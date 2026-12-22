@@ -146,17 +146,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::{
     Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, Fin, LoopRecord, Origin,
     UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_curve::{Circle, Curve, CurveError, Ellipse, Line};
+use scx_num::budget::Exhausted;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
+use scx_surface::sweep_along::SMOOTH_ANGLE;
 use scx_surface::{Cone, Cylinder, Extrusion, Plane, Procedural, Sphere, Surface};
 
 use super::flip::{meet, place, plane, rewire};
@@ -704,7 +707,7 @@ fn ring_support(
 
 impl Work<'_, '_> {
     /// The steps among the changed edges (module docs).
-    pub(super) fn steps(&self, changed: &BTreeSet<EdgeId>) -> Result<Vec<Step>, LocalError> {
+    pub(super) fn steps(&mut self, changed: &BTreeSet<EdgeId>) -> Result<Vec<Step>, LocalError> {
         let body = self.body;
         let mut out: Vec<Step> = Vec::new();
         for &e in changed {
@@ -967,7 +970,7 @@ impl Work<'_, '_> {
     /// The step across the closed circle `circle` over `interval` of edge `e` (module
     /// docs); `None` where the edge is not one.
     fn ring_step(
-        &self,
+        &mut self,
         e: EdgeId,
         curve: &Curve,
         interval: Extent1d,
@@ -1012,6 +1015,7 @@ impl Work<'_, '_> {
             }
             _ => return Ok(None),
         };
+        let mut beside = false;
         let made = match (&o0, &o1, n0, n1) {
             (
                 Surface::Plane(_) | Surface::Torus(_),
@@ -1038,8 +1042,14 @@ impl Work<'_, '_> {
             | (Surface::Cone(_), Surface::Cone(_), Surface::Cone(_), Surface::Cone(_)) => {
                 self.ring_on_revolved(circle, [&o0, &o1], [n0, n1])
             }
-            _ => None,
+            _ => {
+                beside = true;
+                self.ring_beside_open(circle, [f0, f1], [(&o0, n0), (&o1, n1)])
+            }
         };
+        if beside && made.is_some() && !self.smooth_across(e)? {
+            return Ok(None);
+        }
         self.ring_of(e, [f0, f1], v, interval, made)
     }
 
@@ -1216,6 +1226,11 @@ impl Work<'_, '_> {
             self.normal_rail(circle, old[0], new[0])?,
             self.normal_rail(circle, old[1], new[1])?,
         ];
+        self.between(rails)
+    }
+
+    /// The wall of revolution between two circles about one axis; `None` where they are one.
+    fn between(&self, rails: [Circle; 2]) -> Option<([Curve; 2], RingWall)> {
         let (fa, fb) = (*rails[0].frame(), *rails[1].frame());
         let dh = (fb.origin() - fa.origin()).dot(*fa.z());
         let dr = rails[1].radius().mm() - rails[0].radius().mm();
@@ -1230,6 +1245,63 @@ impl Work<'_, '_> {
             RingWall::Cone(fa, rails[0].radius(), scx_num::fmath::atan(dr / dh))
         };
         Some((rails.map(Curve::Circle), wall))
+    }
+
+    /// Whether the two faces of `e` run on into each other across it: the angle between their
+    /// normals, each signed by its face's side of the edge, is proved at most half a degree
+    /// ([`SMOOTH_ANGLE`], the pin's shell tangency) all along. Two faces that leave the edge on
+    /// one side (a cusp) stand at pi there, tangent as their surfaces are: the pin's
+    /// `is_tangent_sector` turns them down by their inward binormals.
+    fn smooth_across(&mut self, e: EdgeId) -> Result<bool, LocalError> {
+        match tangent_all_along(self.body, e, SMOOTH_ANGLE, self.budget, self.stop) {
+            Ok(t) => Ok(matches!(t, Tangency::Tangent { .. })),
+            Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
+            Err(BodyqError::Exhausted { limit }) => {
+                Err(CurveError::Exhausted(Exhausted { limit }).into())
+            }
+            Err(other) => Err(LocalDefect::Tangency(other).into()),
+        }
+    }
+
+    /// A ring between a shell's curved open face and a round or ball wall, on a circle about
+    /// the wall's axis (row PF6248), for two faces that run on into each other there
+    /// ([`Work::smooth_across`], the caller's to ask): the open face keeps the circle, the wall's
+    /// moves along its normal onto its offset, and the wall between them is square to both.
+    /// `sides` are each face's old and new surface. The pin bridges such an edge
+    /// (`edgeuse_offset`'s `shell_tangent_gap`): a round is not continued past its own tangent
+    /// line, and `reach::opening_crossing` decides only a plane's, cone's or cylinder's offset
+    /// run straight on across the edge, so every torus and sphere is bridged. A cone or
+    /// cylinder wall is left to the section of the new surfaces.
+    fn ring_beside_open(
+        &self,
+        circle: &Circle,
+        faces: [FaceId; 2],
+        sides: [(&Surface, &Surface); 2],
+    ) -> Option<([Curve; 2], RingWall)> {
+        let [(oa, na), (ob, nb)] = sides;
+        let [fa, fb] = faces;
+        let opens = |(open, s): (FaceId, &Surface), (wall, round): (FaceId, &Surface)| {
+            self.open.contains(&open)
+                && !self.new.contains_key(&open)
+                && !self.open.contains(&wall)
+                && self.new.contains_key(&wall)
+                && matches!(
+                    s,
+                    Surface::Sphere(_)
+                        | Surface::Torus(_)
+                        | Surface::Cylinder(_)
+                        | Surface::Cone(_)
+                )
+                && matches!(round, Surface::Torus(_) | Surface::Sphere(_))
+        };
+        let rails = if opens((fa, oa), (fb, ob)) {
+            [*circle, self.normal_rail(circle, ob, nb)?]
+        } else if opens((fb, ob), (fa, oa)) {
+            [self.normal_rail(circle, oa, na)?, *circle]
+        } else {
+            return None;
+        };
+        self.between(rails)
     }
 
     /// Whether the spheres `a` and `b` are one sphere: one centre, radius and sense.
@@ -1267,7 +1339,7 @@ impl Work<'_, '_> {
             && a.sense() == b.sense()
     }
 
-    /// The circle `circle` on the sphere or cone `old` moved along its normal onto `new`, the
+    /// The circle `circle` on the sphere, cone or torus `old` moved along its normal onto `new`, the
     /// same surface kind about the same axis (an offset): the sphere's circle scaled about the
     /// centre, the cone's carried along the normal lines through it (they lie in the circle's
     /// meridian planes), closed form. `None` where the circle is not about the surface's
@@ -1314,6 +1386,23 @@ impl Work<'_, '_> {
                 }
                 let d = (b.radius().mm() + b.slope() * vb - r) / den;
                 (frame.origin() + za * (nz * d), r + nd * d)
+            }
+            // The circle about the torus's axis: each point moves along the line from its
+            // tube's centre, which an offset keeps.
+            (Surface::Torus(a), Surface::Torus(b)) => {
+                let (o, z) = (a.frame().origin(), *a.frame().z());
+                let off = frame.origin() - o;
+                let reach = r + a.major().mm() + off.length();
+                if frame.z().cross(z).length() * reach > self.tol
+                    || off.cross(z).length() > self.tol
+                    || b.frame().z().cross(z).length() * reach > self.tol
+                    || b.frame().origin().distance(o) > self.tol
+                    || (b.major().mm() - a.major().mm()).abs() > self.tol
+                {
+                    return None;
+                }
+                let s = b.minor().mm() / a.minor().mm();
+                (o + off * s, a.major().mm() + (r - a.major().mm()) * s)
             }
             _ => return None,
         };

@@ -371,6 +371,10 @@ fn lifts(x: Extent2d, h: Extent2d, periods: [Option<f64>; 2]) -> Option<Vec<(Ext
     Some(out)
 }
 
+/// How far two pieces' enclosures of one cut overlap by rounding, over the cut's size: a pcurve
+/// enclosed over a stretch rounds outward by some tens of ulps, under this.
+const CUT_ROUNDING: f64 = 1024.0 * f64::EPSILON;
+
 /// The tube's boxes for the asks (row `PF1617`): a few boxes inside the union of the pieces'
 /// boxes, made disjoint, from the pieces' boxes and their pcurve enclosures in order.
 ///
@@ -420,12 +424,33 @@ pub(super) fn merged(laid: &[(Extent2d, Extent2d)]) -> Vec<Extent2d> {
                 (best, end) = (b, last);
             }
         }
-        runs.push(best);
+        // Two runs overlap at their shared cut by its enclosures' rounding alone; there the
+        // later one starts where the one before ends (row `PF6943`), or the sweep below lays
+        // that overlap, a few ulps wide, as a box of its own and the intersector is asked on
+        // it. The boxes leave out less, as above.
+        runs.push(runs.last().map_or(best, |&before| met(before, best)));
         k = end;
     }
     // perf: the union laid disjoint by one sweep, about one box a run where cutting each run
     // by those before left up to three (row `SD249`).
     super::super::corner::union_of(&runs)
+}
+
+/// `next`, started where `before` ends on each axis they overlap along by rounding alone:
+/// [`CUT_ROUNDING`] of the cut's size, neither box inside the other's range.
+fn met(before: Extent2d, next: Extent2d) -> Extent2d {
+    [0, 1].into_iter().fold(next, |next, axis| {
+        let ((a, b), (c, d)) = (span(before, axis), span(next, axis));
+        let thin = |lo: f64, hi: f64| lo < hi && hi - lo <= CUT_ROUNDING * lo.abs().max(hi.abs());
+        let along = if a < c && b < d && thin(c, b) {
+            (b, d)
+        } else if c < a && d < b && thin(a, d) {
+            (c, a)
+        } else {
+            return next;
+        };
+        boxed(axis, along, span(next, 1 - axis)).unwrap_or(next)
+    })
 }
 
 /// A narrow tube's width for the piece with pcurve enclosure `e` and cross direction `d`,
@@ -1187,5 +1212,37 @@ mod tests {
         }
         // A run of one piece is its own box.
         assert_eq!(merged(laid.get(..1).unwrap_or_default()).len(), 1);
+    }
+
+    /// Row `PF6943`: enclosures overlapping by an ulp at their shared cut lay no box that wide.
+    #[test]
+    fn boxes_overlapping_by_rounding_meet_at_one_value() {
+        let r = 4.0 * f64::EPSILON;
+        for turned in [false, true] {
+            let laid: Vec<_> = (1..9)
+                .map(|k| {
+                    let (x, y) = (f64::from(k), f64::from(k));
+                    let (e, c) = ([x - r, x + 1.0 + r], [y, y + 1.0]);
+                    let put = |g: f64| {
+                        if turned {
+                            b(c[0] - g, e[0], c[1] + g, e[1])
+                        } else {
+                            b(e[0], c[0] - g, e[1], c[1] + g)
+                        }
+                    };
+                    (put(0.5), put(0.0))
+                })
+                .collect();
+            let m = merged(&laid);
+            assert!(m.len() > 1, "{m:?}");
+            for x in &m {
+                assert!(x.x_length().min(x.y_length()) > 0.1, "{x:?}");
+            }
+            for (_, e) in &laid {
+                for left in left_of(*e, &m) {
+                    assert!(left.x_length().min(left.y_length()) <= 4.0 * r, "{left:?}");
+                }
+            }
+        }
     }
 }

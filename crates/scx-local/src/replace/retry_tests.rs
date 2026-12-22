@@ -18,18 +18,24 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_surface::Cylinder;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 /// The call (its stop, by address) whose runs of [`replace_core`] are counted, the run
 /// (counted from 1) whose section fails and how, and the runs made so far: one call's own,
 /// so the tests running beside it read as they are.
 static ARMED: Mutex<Option<Armed>> = Mutex::new(None);
+/// Held for a whole armed call: one at a time.
+static ONE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug)]
 struct Armed {
     stop: usize,
     forced: Option<(u32, Forced)>,
     runs: u32,
+    /// Whether the call is stopped as its rim scan reads its first rim ([`scanning`]).
+    halt: bool,
+    /// The units its budget had used by then.
+    scan: Option<u64>,
 }
 
 /// How the forced run's section fails.
@@ -66,6 +72,19 @@ pub(super) fn enter(body: &Brep, budget: &mut Budget, stop: &Stop) -> Option<Loc
         },
     };
     Some(section_error(edge.id(), cause))
+}
+
+/// The hook at the start of each rim [`crate::seams`]' scan reads, after the scan's own
+/// counting.
+pub(crate) fn scanning(budget: &Budget, stop: &Stop) {
+    let Ok(mut armed) = ARMED.lock() else { return };
+    let Some(a) = armed.as_mut().filter(|a| a.stop == key(stop)) else {
+        return;
+    };
+    a.scan.get_or_insert_with(|| budget.used());
+    if a.halt {
+        stop.set();
+    }
 }
 
 fn mm(v: f64) -> Length {
@@ -134,19 +153,34 @@ fn run(
     with: &[(FaceId, Surface)],
     forced: Option<(u32, Forced)>,
 ) -> (Result<Done<Replaced>, LocalError>, u32) {
-    let d = Document::default();
     // a limit well past the work, so a run's budget can be charged past it
-    let settings = Settings::new().with_budget(1 << 40);
+    let (made, armed) = armed(body, with, 1 << 40, forced, false);
+    (made, armed.runs)
+}
+
+/// The replacement under a budget of `limit`, and what its hooks saw.
+fn armed(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    limit: u64,
+    forced: Option<(u32, Forced)>,
+    halt: bool,
+) -> (Result<Done<Replaced>, LocalError>, Armed) {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let d = Document::default();
+    let settings = Settings::new().with_budget(limit);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     *ARMED.lock().unwrap() = Some(Armed {
         stop: key(&stop),
         forced,
         runs: 0,
+        halt,
+        scan: None,
     });
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     let made = replace_faces(body, with, &mut cx);
     let armed = ARMED.lock().unwrap().take().unwrap();
-    (made, armed.runs)
+    (made, armed)
 }
 
 /// A short charge in the first run is the call's exhaustion at once: no second run on a
@@ -199,4 +233,77 @@ fn a_section_error_keeps_a_stop_and_a_spent_budget() {
         "{refused:?}"
     );
     assert!(!refused.spent());
+}
+
+/// The cone r 25 to 10, 50 high, notched from the top through its rim by a cylinder r 1.2 whose
+/// seam ends on the notch's arc of the top face, and that face's plane raised 3.9 (row PF5711,
+/// `scx-offset/tests/cone_top_notch.rs`): the seam goes to the arc's new run first.
+fn cone_and_raised_top() -> (Brep, Vec<(FaceId, Surface)>) {
+    let on = |o: [f64; 3], degrees: f64| {
+        let (sin, cos) = scx_num::fmath::sin_cos(degrees.to_radians());
+        Frame::new(
+            Point3::new(o[0], o[1], o[2]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(cos, sin, 0.0),
+        )
+        .unwrap()
+    };
+    let d = Document::default();
+    let mut cx = scx_brep::op::PlainCx::new();
+    let cone = scx_make::cone(
+        &on([0.0; 3], 0.0),
+        [mm(25.0), mm(10.0)],
+        mm(50.0),
+        &mut cx.cx(&d),
+    );
+    let tool = scx_make::cylinder(
+        &on([0.0, 10.0, 40.0], 195.0),
+        mm(1.2),
+        mm(10.0),
+        &mut cx.cx(&d),
+    );
+    let body = scx_boolean::boolean(
+        &cone.unwrap().body,
+        &tool.unwrap().body,
+        scx_boolean::BooleanOp::Subtract,
+        &mut cx.cx(&d),
+    )
+    .unwrap()
+    .body;
+    let top = body
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p) if (p.frame().origin().z - 50.0).abs() < 1e-9)
+        })
+        .unwrap();
+    let Surface::Plane(p) = top.surface() else {
+        unreachable!()
+    };
+    let raised = p.frame().origin() + Vec3::new(0.0, 0.0, 3.9);
+    let raised = Frame::new(raised, p.frame().z().as_vec(), p.frame().x().as_vec()).unwrap();
+    let with = vec![(top.id(), Surface::Plane(scx_surface::Plane::new(raised)))];
+    (body, with)
+}
+
+/// Row PF5711 (t2 1222lD): a budget that runs out once the rim scan has begun, and a stop set
+/// there, are the call's answer: no replacement runs on the seam as it was, and no retry.
+#[test]
+fn a_rim_scan_cut_short_is_the_answer() {
+    let (body, with) = cone_and_raised_top();
+    let (built, whole) = armed(&body, &with, 1 << 40, None, false);
+    built.unwrap_or_else(|e| panic!("the raised top: {e:?}"));
+    assert_eq!(whole.runs, 1, "built on the first run");
+    let begun = whole.scan.expect("the seam's rim is scanned");
+
+    for limit in [begun, begun + 1] {
+        let (short, seen) = armed(&body, &with, limit, None, false);
+        let e = short.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "limit {limit}: {e:?}");
+        assert_eq!((seen.scan, seen.runs), (Some(begun), 0), "limit {limit}");
+    }
+
+    let (stopped, seen) = armed(&body, &with, 1 << 40, None, true);
+    let e = stopped.unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+    assert_eq!((seen.scan, seen.runs), (Some(begun), 0));
 }

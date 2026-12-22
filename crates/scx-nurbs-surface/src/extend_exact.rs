@@ -48,7 +48,8 @@
 //! the normal range (row PF6721: weights of the least subnormal gave ends 1/4 mm off with the
 //! bound 0). A rational net is the same surface at any scale of its homogeneous points, so the
 //! constructions but Natural are made on the points times a power of two that puts the largest
-//! weight in `[1, 2)` ([`Local::scale`]), and the points are scaled back. Where that is not
+//! weight in `[1, 2)`, or as near as `2^1000` or `2^-1000` brings it ([`Local::scale`]), and
+//! the points are scaled back. Where that is not
 //! exact, or the least weight is less than [`LEAST_WEIGHT_RATIO`] of the largest, nothing is
 //! certified: [`Growth::Unproved`].
 //!
@@ -94,8 +95,13 @@ pub const MAX_MIRROR_STEPS: usize = 4096;
 const LEAST_STEP_TRIES: usize = 8;
 
 /// The least ratio of a net's weights the bounds are made for: the constructions multiply at
-/// most four homogeneous coordinates (the mirror's `n . D`), which stay far inside the normal
-/// range, so what they lose to underflow is under any of their relative terms.
+/// most four homogeneous coordinates (the mirror's `n . D`). The scaled weights ([`unit_scaled`])
+/// are between `2^-200` and `2^24`, so a product of four of them is between `2^-800` and `2^96`,
+/// inside the normal range, and what the products lose to underflow is under their relative
+/// terms. The largest weight is scaled into `[1, 2)` where it is between `2^-1000` and `2^1001`,
+/// and the least is then this ratio at the lowest. Past those the power stops at `2^1000` or
+/// `2^-1000`: a largest weight of the least subnormal is scaled to `2^-74`, as every weight in
+/// its net is at least, and one of `2^1023` to `2^23`.
 const LEAST_WEIGHT_RATIO: f64 = f64::from_bits((1023 - 200) << 52);
 
 /// The pin's `EXACT_PRODUCT_FLOOR`: the smallest product magnitude whose fused remainder
@@ -534,7 +540,7 @@ const fn larger(old: f64, new: f64) -> f64 {
 }
 
 /// `rows` times the power of two that puts their largest weight in `[1, 2)` (as near as
-/// `2^1000` brings it), and that power; or as they are and `None`, where a product is not exact
+/// `2^1000` or `2^-1000` brings it, [`LEAST_WEIGHT_RATIO`]), and that power; or as they are and `None`, where a product is not exact
 /// or the weights' ratio is past [`LEAST_WEIGHT_RATIO`].
 fn unit_scaled(rows: Vec<Vec<H>>) -> (Vec<Vec<H>>, Option<f64>) {
     let (least, most) = rows

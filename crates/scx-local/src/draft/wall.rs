@@ -22,22 +22,36 @@
 //! (a smooth outline), has no transverse section with it: their edge is given
 //! ([`given_edges`]), the line through the ruling's point on the neutral plane along both
 //! faces' new ruling there, as an offset's smooth edge is (row `PF81`).
+//!
+//! **Past a crease** (row `PF6187`). Where the wall meets the face beside it at an angle along
+//! a ruling, the two new surfaces meet off the old ruling: past the section's end wherever the
+//! wall moves out. The section is continued there along its end tangent
+//! ([`Continuation::Tangent`]) by [`past_creases`]' margin before the wall is made, so the two
+//! walls run on to their meeting, as the pin extends every face, moved ones too, Ruled by its
+//! `record_extension_reach` before the faces are met. Left at the old end, a lens's two walls
+//! leaning out did not meet, and the corner was closed by a flat bevel. A smooth edge is given
+//! and needs no continuation.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length, Resolution};
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::extend_by::{Continuation, Reach};
+use scx_nurbs::proportion::CurveEnd;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{DraftWall, Fold, NetProof, Procedural, ProceduralError, Surface, SurfaceError};
+use scx_surface::{
+    DraftWall, Fold, MARGIN_ANGLE, NetProof, Procedural, ProceduralError, Surface, SurfaceError,
+};
 
-use super::{DraftRefusal, DraftUnsupported, Move, PULL_ACROSS_PLANE, Pull};
-use crate::error::{LocalDefect, LocalError};
+use super::{DraftRefusal, DraftUnsupported, PULL_ACROSS_PLANE, Pull};
+use crate::error::{LocalDefect, LocalError, LocalRefusal};
 
 /// How far past the face's own span of heights the wall is built, as a fraction of that
 /// span, at each end (the pin's `WALL_MARGIN`).
@@ -133,53 +147,155 @@ impl Lean {
     }
 }
 
-/// The drafted wall of a face on `net` (module docs), its outward sense `out` (+1 where the
-/// net's normal points out of the material): the wall's certified net as the new surface,
-/// how it moved, its lean, and the net's certified bound from the wall (the replace's fit
-/// accuracy, as an offset's net carries its bound from the exact offset, row `PF2557`;
-/// `None` for a bound of 0).
+/// How far a drafted wall's section is continued past its ends: a point of the crease the end
+/// lies at, and the length ([`past_creases`]).
+pub(super) type Past = Vec<(Point3, f64)>;
+
+/// How far the drafted wall of the face `f` is continued past each crease it meets another
+/// face along, a ruling (module docs, "Past a crease"). The feet read are charged to `budget`.
+///
+/// In the plane square to the pull, with `a` and `b` the two faces' outward normals at the
+/// crease (`c = a . b`, `s` the sine between them) and `d` the wall's move at a height, the new
+/// wall's tangent line meets the other's new one `(e - c d) / s` from the moved end, `e` being
+/// `d` for a face drafted too and 0 for one kept. The margin is the larger of the two, so that a
+/// face asked but left undrafted is covered, and the move itself, the pin's `reach + shift`, at
+/// the height of the edge farthest from the neutral plane. The meeting is exact for flat faces
+/// and first order for curved ones, which the move's own length is there to cover: a margin
+/// too short leaves a gap, refused by the replacement. Faces within [`MARGIN_ANGLE`] of tangent
+/// add none, as in the pin.
+pub(super) fn past_creases(
+    body: &Brep,
+    f: FaceId,
+    d: &Pull,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Past, LocalError> {
+    let p = d.dir;
+    let across = p.dot(d.normal);
+    let mut past = Past::new();
+    if across.abs() < PULL_ACROSS_PLANE || d.angle == 0.0 {
+        return Ok(past);
+    }
+    let zone = body.resolution().zone().mm();
+    // The face's outward normal at `x`, square to the pull.
+    let mut outward = |f: FaceId, x: Point3| -> Result<Option<Vec3>, LocalError> {
+        let (Some(face), Some(side)) = (body.face(f), super::out_side(body, f)?) else {
+            return Ok(None);
+        };
+        let s = face.surface();
+        let at = s.invert(x, None, None, budget, stop)?.foot().at;
+        Ok(s.normal(at, [Approach::Above, Approach::Above])
+            .and_then(|n| {
+                let n = n.as_vec() * side;
+                (n - p * n.dot(p)).normalized()
+            })
+            .map(UnitVec3::as_vec))
+    };
+    let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
+    for u in face.uses() {
+        let edge = u.edge();
+        let [Some(v), Some(w)] = edge.geometry().ends.map(|v| body.vertex(v)) else {
+            continue;
+        };
+        let (x, y) = (v.point(), w.point());
+        let along = y - x;
+        if along.length() <= zone || (along - p * along.dot(p)).length() > zone {
+            continue;
+        }
+        let Some(g) = edge.fins().map(|k| k.face).find(|&g| g != f) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (outward(f, x)?, outward(g, x)?) else {
+            continue;
+        };
+        let (c, s) = (a.dot(b), a.cross(b).length());
+        if s <= scx_num::fmath::sin(MARGIN_ANGLE) {
+            continue;
+        }
+        let high = [x, y]
+            .map(|q| ((q - d.origin).dot(d.normal) / across).abs())
+            .into_iter()
+            .fold(0.0_f64, f64::max);
+        let moved = high * scx_num::fmath::tan(d.angle).abs();
+        past.push((x, moved * (1.0 + (1.0 - c).max(c.abs()) / s)));
+    }
+    Ok(past)
+}
+
+/// `section` continued past each end that lies at a crease of `past` (within `zone` across the
+/// pull `p`) by the crease's length, straight along its end tangent, its own range and points
+/// kept. An end whose continuation is refused (a section with no end tangent) stays: the
+/// replacement refuses the gap it leaves.
+fn continued(section: &NurbsCurve<3>, past: &[(Point3, f64)], p: Vec3, zone: f64) -> NurbsCurve<3> {
+    let mut made = section.clone();
+    let (lo, hi) = section.knot_vector().ends();
+    for (u, side, end) in [
+        (lo, Approach::Above, CurveEnd::Start),
+        (hi, Approach::Below, CurveEnd::End),
+    ] {
+        let Ok(at) = section.point(u, side).map(Point3::from) else {
+            continue;
+        };
+        let by = past
+            .iter()
+            .filter(|(x, _)| {
+                let r = *x - at;
+                (r - p * r.dot(p)).length() <= zone
+            })
+            .map(|&(_, by)| by)
+            .fold(0.0_f64, f64::max);
+        if by > 0.0
+            && let Ok(longer) =
+                made.extended_by_length(Reach::Absolute(by), end, Continuation::Tangent)
+        {
+            made = longer;
+        }
+    }
+    made
+}
+
+/// The certified net of `face`'s drafted wall as its new surface, and the net's certified bound
+/// from the wall (the replace's fit accuracy, as an offset's net carries its bound from the
+/// exact offset, row `PF2557`; `None` for a bound of 0).
 ///
 /// # Errors
 ///
-/// [`DraftRefusal::NotSweptAlongPull`] for a net that is not such a sweep,
-/// [`DraftRefusal::PullInNeutralPlane`], [`DraftRefusal::WallFolds`] where the wall folds
-/// over its heights; [`DraftUnsupported::WallUndecided`] where the fold check does not decide
-/// and [`DraftUnsupported::WallNotCertified`] where the net is not certified within its aim;
-/// the wall's other errors as [`LocalDefect::Surface`].
-pub(super) fn wall_draft(
-    net: &NurbsSurface<3>,
-    out: f64,
-    d: &Pull,
+/// [`DraftUnsupported::WallNotCertified`] where the net is not certified within its aim;
+/// [`wall_error`]'s for a wall whose net is not fitted.
+pub(super) fn wall_net(
+    wall: DraftWall,
     face: FaceId,
-    res: Resolution,
-) -> Result<(Surface, Move, Lean, Option<Accuracy>), LocalError> {
-    let (wall, lean) = wall_checked(net, out, d, face, res)?;
+) -> Result<(Surface, Option<Accuracy>), LocalError> {
     let surface = Procedural::new(wall).map_err(|e| wall_error(e, face))?;
     let NetProof::Certified { bound } = surface.proof() else {
         return Err(DraftUnsupported::WallNotCertified { face }.into());
     };
     Ok((
         Surface::Nurbs(Arc::clone(surface.shared_net())),
-        Move::Wall,
-        lean,
         Accuracy::new(Length::from_mm(bound)),
     ))
 }
 
-/// [`wall_draft`] up to its net: the face read as a sweep along the pull and its drafted
-/// wall stated, its fold checked, and the wall's lean; no net is fitted. Whether the face has
-/// a drafted surface at all is decided here (row `PF3130`): what the fit alone refuses
-/// ([`DraftRefusal::WallNet`], [`DraftUnsupported::WallNotCertified`]) is a limit of the net,
-/// not of the wall.
+/// The drafted wall of a face on `net` (module docs), its outward sense `out` (+1 where the
+/// net's normal points out of the material): the face read as a sweep along the pull, its
+/// section continued past the creases of `past` ([`past_creases`]), the wall stated and its fold
+/// checked, and its lean, which keeps the face's own range; no net is fitted ([`wall_net`]).
+/// Whether the face has a drafted surface at all is decided here (row `PF3130`): what the fit
+/// alone refuses ([`DraftRefusal::WallNet`], [`DraftUnsupported::WallNotCertified`]) is a limit
+/// of the net, not of the wall.
 ///
 /// # Errors
 ///
-/// [`wall_draft`]'s, but those of the net's fit.
+/// [`DraftRefusal::NotSweptAlongPull`] for a net that is not such a sweep,
+/// [`DraftRefusal::PullInNeutralPlane`], [`DraftRefusal::WallFolds`] where the wall folds
+/// over its heights; [`DraftUnsupported::WallUndecided`] where the fold check does not decide;
+/// the wall's other errors as [`LocalDefect::Surface`].
 pub(super) fn wall_checked(
     net: &NurbsSurface<3>,
     out: f64,
     d: &Pull,
     face: FaceId,
+    past: &[(Point3, f64)],
     res: Resolution,
 ) -> Result<(DraftWall, Lean), LocalError> {
     let not_swept = || LocalError::from(DraftRefusal::NotSweptAlongPull { face });
@@ -242,9 +358,8 @@ pub(super) fn wall_checked(
     let generator_weights = weights.map(|_| rows.iter().map(|&(_, _, w)| w).collect());
     let knots =
         KnotVector::new(net.degree(across), net.knots(across).to_vec()).map_err(|_| not_swept())?;
-    let generator = Curve::Nurbs(Arc::new(
-        NurbsCurve::new(knots, generator_points, generator_weights).map_err(|_| not_swept())?,
-    ));
+    let section =
+        NurbsCurve::new(knots, generator_points, generator_weights).map_err(|_| not_swept())?;
     let ks = net.knots(across);
     let (Some(&u0), Some(&u1)) = (ks.first(), ks.last()) else {
         return Err(not_swept());
@@ -268,9 +383,12 @@ pub(super) fn wall_checked(
     let sigma = -out * lambda.signum() * if swapped { -1.0 } else { 1.0 };
     let slope = -scx_num::fmath::tan(d.angle) * sigma;
     let folds = |e: ProceduralError| wall_error(e, face);
+    let longer = continued(&section, past, p, zone);
+    let (from, to) = longer.knot_vector().ends();
+    let whole = Extent1d::new(from, to).ok_or_else(not_swept)?;
     let wall = DraftWall::new(
-        &generator,
-        range,
+        &Curve::Nurbs(Arc::new(longer)),
+        whole,
         p,
         slope,
         heights,
@@ -283,7 +401,7 @@ pub(super) fn wall_checked(
     Ok((
         wall,
         Lean::Wall {
-            generator,
+            generator: Curve::Nurbs(Arc::new(section)),
             range,
             slope,
         },

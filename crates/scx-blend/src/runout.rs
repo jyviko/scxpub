@@ -643,6 +643,15 @@ fn crossing_owing(
         // it, row `PF1246`), the side nearest the edge there: the crossing is at the vertex
         // where the rail's point there is on the edge to the reach (checked below, as any)
         None if span == 0.0 && near.0 == 0 => start,
+        // a trace that stopped where its rail meets the edge, the side nearest the edge at the
+        // stop and of one sign by rounding (a held chamfer's feet stand in the plane square to
+        // its edge, so at an end face square to it the trace stops 3e-11 short of the vertex;
+        // row PF1992): the crossing is the stop where the rail's point there is on the edge to
+        // the reach (checked below, as any), and there is none where it is not
+        None if near.0 == SCAN => {
+            touches = false;
+            reached
+        }
         None => {
             return Err(Missed::NoCrossing);
         }
@@ -1026,6 +1035,29 @@ pub(crate) fn end_surface_crossing(
         Err(_) => return Ok(None),
     };
     match on_surface(s, &fs, [a, b], budget, stop) {
+        Ok(t) => Ok(Some(t)),
+        Err(Missed::NoCrossing) => Ok(None),
+        Err(m) => Err(m),
+    }
+}
+
+/// Where rail `k` of `run` crosses end face `f`'s surface, continued past the face, nearest
+/// `vertex` over the span of its trace (row `PF6777`; the pin's `rail_crossing_nearest`); `None`
+/// where it does not.
+pub(crate) fn end_surface_nearest(
+    run: &Run,
+    k: usize,
+    body: &Brep,
+    f: FaceId,
+    (vertex, span): (Point3, [f64; 2]),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
+    let Some(s) = run.blend().supports().get(k) else {
+        return Ok(None);
+    };
+    let fs = continued(body, f, budget, stop)?;
+    match nearest_on_surface(s, &fs, span, vertex, budget, stop) {
         Ok(t) => Ok(Some(t)),
         Err(Missed::NoCrossing) => Ok(None),
         Err(m) => Err(m),

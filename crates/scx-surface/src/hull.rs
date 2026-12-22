@@ -97,6 +97,19 @@ impl Surface {
 }
 
 impl Surface {
+    /// The one patch of [`Surface::bezier_patches`] whose knot-span rectangle holds `uv`, the
+    /// same bits as there, made alone and kept with the net
+    /// ([`NurbsSurface::kept_patch_holding`]): for a caller that reads a few patches of a net of
+    /// thousands. `None` for the analytic kinds and where no one rectangle holds `uv`.
+    #[must_use]
+    pub fn bezier_patch_holding(&self, uv: &Extent2d) -> Option<BezierPatch> {
+        let (n, pad) = net_of(self)?;
+        let patch = Patch::clone(&*n.kept_patch_holding(uv)?);
+        Some(BezierPatch { patch, pad })
+    }
+}
+
+impl Surface {
     /// An interval holding the distance from the axis through `o` across which `x` and `y`
     /// are a unit basis (`hypot((S - o) . x, (S - o) . y)`, `x` and `y` as given) of every
     /// point of a NURBS or procedural surface over `uv` (a face's uv box, which holds the
@@ -466,6 +479,12 @@ mod tests {
             assert_eq!(p.uv(), Some(h.uv()));
             let ph = p.hull().unwrap_or_else(|| panic!("patch hull"));
             assert_eq!(hull_bits(&ph), hull_bits(h));
+            let alone = s
+                .bezier_patch_holding(&h.uv())
+                .unwrap_or_else(|| panic!("patch alone"));
+            assert_eq!(alone.uv(), Some(h.uv()));
+            let ah = alone.hull().unwrap_or_else(|| panic!("hull alone"));
+            assert_eq!(hull_bits(&ah), hull_bits(h));
         }
         // u spans [0.5, 1.25], [1.25, 2], [2, 2.25]; v spans [1, 1.5], [1.5, 3], [3, 3.25].
         assert_eq!((seen, patches.len()), (9, 9));

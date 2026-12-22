@@ -410,10 +410,10 @@ pin_tests/pt-4af23d1219aa8dbc#0 built pin=built -
 pin_tests/pt-4b49c330bc84be52#0 built pin=built -
 pin_tests/pt-4b7e94e88c3e9631#0 built pin=built owed=TraceMargin
 pin_tests/pt-4b9909677875a1f4#0 built pin=built -
-pin_tests/pt-4bb0214b7750f06f#0 built pin=built owed=TraceMargin
+pin_tests/pt-4bb0214b7750f06f#0 built pin=built -
 pin_tests/pt-4bb6f097a4978b95#0 built pin=built -
 pin_tests/pt-4be4d870bee2cf4f#0 built pin=built -
-pin_tests/pt-4becf48780ff3b1f#0 built pin=built owed=RunAlongSampled
+pin_tests/pt-4becf48780ff3b1f#0 built pin=built owed=BoundaryCurve
 pin_tests/pt-4c3bf740316ededf#0 built pin=built -
 pin_tests/pt-4c42a93d421dd264#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-4c5a68c0e4e424b1#0 built pin=built -
@@ -983,7 +983,7 @@ pin_tests/pt-bbb0b2c8e29857dc#0 built pin=built -
 pin_tests/pt-bc34f856ef9e0682#0 built pin=built -
 pin_tests/pt-bc5ff4bd2689fe82#0 built pin=built -
 pin_tests/pt-bcb2c9698aa185d9#0 built pin=built -
-pin_tests/pt-bccda197541be474#0 built pin=built owed=RunAlongSampled
+pin_tests/pt-bccda197541be474#0 built pin=built owed=BoundaryCurve
 pin_tests/pt-bce1ee38ec827d61#0 built pin=built -
 pin_tests/pt-bcf7b98f7c269dd0#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-bd67011eda6e61b6#0 built pin=built -

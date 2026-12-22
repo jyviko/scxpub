@@ -61,6 +61,9 @@ pub(crate) struct PinStations {
     /// begins, as fractions of the path's arc length: the pin skins each run on its own, so
     /// its walls are cut there (PF3665).
     pub cuts: Vec<f64>,
+    /// Whether the last run and the first are of two kinds, one straight and one curved: round
+    /// a closed path the pin's walls are cut at its start too (PF6916).
+    pub turns_at_start: bool,
 }
 
 /// One Bezier span of the joined path: its control points (raised to the path's degree), the
@@ -319,9 +322,9 @@ pub(crate) fn pin_stations(
     let deg = degree.min(SWEEP_DEGREE);
     // the runs: the joined curve's straight and curved runs (`NurbsCurve::linear_runs`, the
     // pin's `linear_segs`), piece `i` its parameters `i` to `i + 1`
-    let runs: Vec<(usize, usize)> = joined(&pieces, degree)?
-        .linear_runs(MODEL_TOL)
-        .ok()?
+    let kinds = joined(&pieces, degree)?.linear_runs(MODEL_TOL).ok()?;
+    let turns_at_start = kinds.first()?.linear != kinds.last()?.linear;
+    let runs: Vec<(usize, usize)> = kinds
         .iter()
         .map(|r| (r.range[0].round() as usize, r.range[1].round() as usize))
         .collect();
@@ -393,6 +396,7 @@ pub(crate) fn pin_stations(
         at,
         coarsened,
         cuts,
+        turns_at_start,
     })
 }
 

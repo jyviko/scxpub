@@ -65,7 +65,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Draft, EdgeShape, Entity, FaceId, Operand, Origin};
+use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin};
 use scx_curve::circle_gap::{conic_terms, distance_range, same_circle};
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
@@ -110,13 +110,13 @@ const fn defect() -> BooleanError {
 
 /// A tool as a body to meet: section's block for a plane, a cylinder's, cone's or sphere's
 /// sheet (the `quadric` module), the sheet itself.
-enum Held<'a> {
+pub(crate) enum Held<'a> {
     Made(Brep),
     Sheet(&'a Brep),
 }
 
 impl Held<'_> {
-    const fn get(&self) -> &Brep {
+    pub(crate) const fn get(&self) -> &Brep {
         match self {
             Held::Made(b) => b,
             Held::Sheet(b) => b,
@@ -126,16 +126,16 @@ impl Held<'_> {
 
 /// A section of one tool on one asked face, its ends in the merged points of all tools.
 #[derive(Debug, Clone)]
-struct Cut {
+pub(crate) struct Cut {
     tool: usize,
-    face: FaceId,
+    pub(crate) face: FaceId,
     /// The tool's face it lies on.
-    tool_face: FaceId,
+    pub(crate) tool_face: FaceId,
     /// Other tools' cuts on the same stretch, merged into this one: each tool and its face.
-    also: Vec<(usize, FaceId)>,
-    curve: Curve,
-    t: Extent1d,
-    contact: Contact,
+    pub(crate) also: Vec<(usize, FaceId)>,
+    pub(crate) curve: Curve,
+    pub(crate) t: Extent1d,
+    pub(crate) contact: Contact,
     ends: Option<[usize; 2]>,
     /// The section's traced pcurve on the face's surface, its certificate's statement, its
     /// sampled record and its distance from a closed form ([`Section`]'s), carried to stage 5
@@ -144,9 +144,12 @@ struct Cut {
     pcurve: Option<Curve2>,
     /// The pcurve's gap where a closed form gave it ([`Section`]'s `gaps`).
     gap: Option<Length>,
-    stated: Option<Stated>,
-    sampled: Option<Arc<Recorded>>,
+    pub(crate) stated: Option<Stated>,
+    pub(crate) sampled: Option<Arc<Recorded>>,
     near: Length,
+    /// The tool's own open boundary edge lying in the face (a wall standing on a floor,
+    /// PF5167): it has no other side, so it is a cut wherever it is ([`crate::grazing`]).
+    pub(crate) open: bool,
 }
 
 /// `faces` of `body` cut where `tools` cross them, in one pass, built in `body.edit()`.
@@ -204,6 +207,108 @@ fn split_faces_on(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
+    let found = cuts_of(body, faces, tools, budget, cx)?;
+    Ok(imprinted(body, faces, &found, budget, cx)?.0)
+}
+
+/// Steps 1 to 3 of [`split_faces`]: the tools as they are met, and the cuts of the asked
+/// faces no step of its own drops.
+pub(crate) struct Sectioned<'a> {
+    pub(crate) held: Vec<Option<Held<'a>>>,
+    points: Vec<Point>,
+    pub(crate) cuts: Vec<Cut>,
+    /// The first cut dropped as stopping short, by tool then face.
+    short: Option<(usize, FaceId)>,
+}
+
+impl Sectioned<'_> {
+    /// The cuts whose `keep` (by index) names a tool's face, as those faces' alone, less those
+    /// left ending inside a face. A cut parted only where a dropped one met it is whole again.
+    pub(crate) fn retain(
+        &mut self,
+        keep: &[Vec<FaceId>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        let mut met: BTreeSet<usize> = BTreeSet::new();
+        let mut left = Vec::with_capacity(self.cuts.len());
+        for (mut c, by) in core::mem::take(&mut self.cuts).into_iter().zip(keep) {
+            let Some(&first) = by.first() else {
+                met.extend(c.ends.into_iter().flatten());
+                continue;
+            };
+            if !by.contains(&c.tool_face) {
+                c.tool_face = first;
+            }
+            let own = c.tool_face;
+            c.also.retain(|a| a.1 != own && by.contains(&a.1));
+            left.push(c);
+        }
+        for k in met {
+            if self.points.get(k).is_some_and(inside_only) {
+                rejoin(&mut left, k);
+            }
+        }
+        let (cuts, short) = pruned(left, &self.points, budget, stop)?;
+        self.cuts = cuts;
+        self.short = self.short.or(short);
+        Ok(())
+    }
+}
+
+/// The two cuts meeting at point `k` made one, where they are two stretches of one section and
+/// no other cut ends there.
+fn rejoin(cuts: &mut Vec<Cut>, k: usize) {
+    let at: Vec<usize> = cuts
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.ends.is_some_and(|e| e.contains(&k)))
+        .map(|(i, _)| i)
+        .collect();
+    let [i, j] = *at.as_slice() else { return };
+    let (Some(a), Some(b)) = (cuts.get(i), cuts.get(j)) else {
+        return;
+    };
+    let (Some([a0, a1]), Some([b0, b1])) = (a.ends, b.ends) else {
+        return;
+    };
+    let one = (a.tool, a.face, a.tool_face, a.contact, a.stated)
+        == (b.tool, b.face, b.tool_face, b.contact, b.stated)
+        && a.also == b.also
+        && a.curve == b.curve
+        && a.pcurve == b.pcurve
+        && a.open == b.open;
+    let ends = if a1 == k && b0 == k && a.t.max() == b.t.min() {
+        [a0, b1]
+    } else if b1 == k && a0 == k && b.t.max() == a.t.min() {
+        [b0, a1]
+    } else {
+        return;
+    };
+    let t = Extent1d::new(a.t.min().min(b.t.min()), a.t.max().max(b.t.max()));
+    // A whole turn's two ends are one point: left in two.
+    let (true, Some(t), true) = (one, t, ends[0] != ends[1]) else {
+        return;
+    };
+    if let Some(a) = cuts.get_mut(i) {
+        a.t = t;
+        a.ends = Some(ends);
+    }
+    cuts.remove(j);
+}
+
+/// Steps 1 to 3 of [`split_faces`].
+///
+/// # Errors
+///
+/// As [`split_faces`].
+pub(crate) fn cuts_of<'a>(
+    body: &Brep,
+    faces: &[FaceId],
+    tools: &[Tool<'a>],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Sectioned<'a>, BooleanError> {
     same_document(body, Operand::from_raw(0), cx)?;
     if faces.is_empty() {
         return Err(refused(SplitRefusal::NoFaces));
@@ -220,7 +325,6 @@ fn split_faces_on(
             return Err(refused(SplitRefusal::FaceTwice(f)));
         }
     }
-    let doc = *cx.doc;
     let held = held(body, tools, cx)?;
     let coin = Operands { a: body, b: body }.coincidence(None, None);
     // 1. Each tool's sections on the asked faces, their ends merged across tools.
@@ -287,6 +391,7 @@ fn split_faces_on(
                 stated: s.stated,
                 sampled: s.sampled,
                 near: s.near,
+                open: false,
             });
         }
         // A tool's own edge lying in an asked face is a cut there too, as the pin's imprint
@@ -311,6 +416,7 @@ fn split_faces_on(
                 continue;
             }
             let edge = h.get().edge(l.edge).ok_or_else(defect)?;
+            let open = surface_face.is_none() && edge.fins().len() < 2;
             let tool_face = match surface_face {
                 Some(f) => f,
                 None => edge.fins().next().map(|f| f.face).ok_or_else(defect)?,
@@ -343,6 +449,7 @@ fn split_faces_on(
                 stated: None,
                 sampled: None,
                 near: Length::ZERO,
+                open,
             });
         }
     }
@@ -353,12 +460,38 @@ fn split_faces_on(
     }
     // 3. What cuts nothing.
     let (cuts, short) = pruned(cuts, &points, budget, cx.stop)?;
+    Ok(Sectioned {
+        held,
+        points,
+        cuts,
+        short,
+    })
+}
+
+/// Steps 4 and 5 of [`split_faces`]: the cuts of `made` imprinted on `body`, and each cut's
+/// edge in the result, in the cuts' order.
+///
+/// # Errors
+///
+/// As [`split_faces`].
+pub(crate) fn imprinted(
+    body: &Brep,
+    faces: &[FaceId],
+    made: &Sectioned<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<NoItems>, Vec<EdgeId>), BooleanError> {
+    let doc = *cx.doc;
+    let (points, cuts, short) = (made.points.clone(), made.cuts.clone(), made.short);
     if cuts.is_empty() {
         if let Some((tool, face)) = short {
             return Err(refused(SplitRefusal::ToolStopsShort { tool, face }));
         }
         let (out, changes) = body.edit().finish(cx.doc).map_err(|_| defect())?;
-        return Ok(Done::new(out, changes, Report::empty(budget.used())));
+        return Ok((
+            Done::new(out, changes, Report::empty(budget.used())),
+            Vec::new(),
+        ));
     }
     // 4. One imprint of every section left, over the points they use.
     let (points, cuts) = compact(points, cuts);
@@ -432,7 +565,8 @@ fn split_faces_on(
     if !any_split && let Some((tool, face)) = short {
         return Err(refused(SplitRefusal::ToolStopsShort { tool, face }));
     }
-    finish_target(m, cx, budget)
+    let edges = m.sections.clone();
+    Ok((finish_target(m, cx, budget)?, edges))
 }
 
 fn operand(tool: usize) -> Operand {

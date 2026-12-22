@@ -24,6 +24,18 @@ pub(crate) fn on_entity(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Entity>, BodyqError> {
+    on_kinds(body, p, true, budget, stop)
+}
+
+/// [`on_entity`], its face asked for only where `faces`: else `None` for a point on a face
+/// alone, and no face's foot is searched.
+pub(crate) fn on_kinds(
+    body: &Brep,
+    p: Point3,
+    faces: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Entity>, BodyqError> {
     let Some(pt) = Extent3d::from_point(p) else {
         return Ok(None);
     };
@@ -38,7 +50,7 @@ pub(crate) fn on_entity(
             continue;
         }
         edges.extend(face.uses().map(|u| u.edge().id()));
-        if on_face.is_some() {
+        if !faces || on_face.is_some() {
             continue;
         }
         let foot = face_foot(face, p, budget, stop)?;

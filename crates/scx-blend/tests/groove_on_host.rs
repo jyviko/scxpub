@@ -160,6 +160,9 @@ fn at_option_f(what: &str, out: &Brep, half: f64, s: f64, want: f64) {
 fn a_slit_torus_has_both_rims_chamfered_at_option_f() {
     torus_at_option_f(8.0, 45.0, 0.3, Proofs::Prove, 69059.89578);
     torus_at_option_f(6.15, 5.0, 1.2, Proofs::Sample, 69036.95441);
+    // just under s* the slit cut under Prove was refused (row PF6816): the two bevels' rails
+    // meet at 0.014 radians on x = 0, and one crossed the other's bevel 4.3e-5 from the corner
+    torus_at_option_f(6.15, 5.0, 1.41, Proofs::Sample, 69019.201669);
     torus_at_option_f(6.15, 5.0, 1.5, Proofs::Sample, 69010.15243);
 }
 

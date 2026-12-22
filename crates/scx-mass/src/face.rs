@@ -742,8 +742,6 @@ impl Peaks {
 struct Cell {
     lo: f64,
     hi: f64,
-    /// `hi` is the face's last line: no part of the face lies above it (PF2015).
-    last: bool,
 }
 
 impl Cell {
@@ -757,12 +755,10 @@ impl Cell {
                 .copied()
                 .unwrap_or(f64::NEG_INFINITY),
             hi: lines.get(i).copied().unwrap_or(f64::INFINITY),
-            last: false,
         }
     }
 
-    /// The cell as [`Self::of`], its upper line marked [`Self::last`] where it is `end`, the
-    /// face's extent's end.
+    /// The cell as [`Self::of`], of a window of a face of extent `(start, end)`.
     ///
     /// The face's extent `(start, end)` may pass its first or last line by a rounding of `u`
     /// alone: a trim that starts on the line and is stored a rounding below it. A window in
@@ -777,24 +773,23 @@ impl Cell {
             (_, Some(&last)) if u >= last && last < end && sliver(last, end) => last.next_down(),
             _ => u,
         };
-        let cell = Self::of(lines, u);
-        let last = cell.hi == end || (end > cell.hi && sliver(cell.hi, end));
-        Self { last, ..cell }
+        Self::of(lines, u)
     }
 
     /// Where and from which side the surface is read for a sample at `u` with rounding `du`.
-    /// Off the cell's upper line by `du` at most, from below, at the line where `u` lies past
-    /// it; within `du` of its lower line, from above, at that line where `u` lies below it;
-    /// elsewhere, and on an inner upper line itself, `u` from above, as every other sample and
-    /// the band cells' ends read it (a farther sample is a crossing the search missed, left as
-    /// it is). On the face's [`Self::last`] line, from below: nothing of the face lies above
-    /// it (PF2015: a trim at a face's last knot, a crease, read from above there, saw `G` jump
-    /// by 6e-6 of itself and never converged). A sample inside the cell keeps its place, so
+    /// Within `du` of the cell's upper line, from below, at the line where `u` lies past it;
+    /// within `du` of its lower line, from above, at that line where `u` lies below it;
+    /// elsewhere `u` from above (a farther sample is a crossing the search missed, left as
+    /// it is). A sample on the upper line itself is the window's end rounded onto it, and the
+    /// window lies below: read from above, where the knot is a crease of the net, `G` jumps
+    /// there and halving never passes it. So at a face's last knot (PF2015: by 6e-6 of itself)
+    /// and at an inner one (PF6898: the join of two trims at a corner, a few roundings long and
+    /// ending on the knot). A sample inside the cell keeps its place, so
     /// the integrand stays smooth along the window; only the side it is read from turns to
     /// the cell's, which on a closed surface keeps a sample a rounding below the period line
     /// on its own copy of the net.
     fn read(self, u: f64, du: f64) -> (f64, Approach) {
-        if (u != self.hi || self.last) && (u - self.hi).abs() <= du {
+        if (u - self.hi).abs() <= du {
             (u.min(self.hi), Approach::Below)
         } else if (u - self.lo).abs() <= du {
             (u.max(self.lo), Approach::Above)
@@ -2201,7 +2196,7 @@ mod tests {
         assert_eq!(lines, vec![1.0, 2.0]);
         let du = point_rounding(Point2::new(start, 0.5), 0.0);
         let cell = Cell::within(&lines, start, (start, 2.0));
-        assert_eq!((cell.lo, cell.hi, cell.last), (1.0, 2.0, true));
+        assert_eq!((cell.lo, cell.hi), (1.0, 2.0));
         let (u, side) = cell.read(start, du);
         assert_eq!((u, side), (1.0, Approach::Above));
         let su = |u, side| {
@@ -2217,7 +2212,7 @@ mod tests {
         let lines = cell_lines(&surface, Dir::U, 0.0, end);
         assert_eq!(lines, vec![0.0, 1.0]);
         let cell = Cell::within(&lines, end, (0.0, end));
-        assert_eq!((cell.lo, cell.hi, cell.last), (0.0, 1.0, true));
+        assert_eq!((cell.lo, cell.hi), (0.0, 1.0));
         assert_eq!(cell.read(end, du), (1.0, Approach::Below));
         // a face that runs well below its first line keeps the cell it is in
         let cell = Cell::within(&[1.0, 2.0], 0.5, (0.0, 2.0));
@@ -2232,15 +2227,14 @@ mod tests {
         let cell = Cell::of(&lines, 0.5);
         assert_eq!((cell.lo, cell.hi), (0.0, 1.0));
         let du = 1e-15;
-        // Past a line, or on the lower: on it, from the cell's side.
+        // Past a line or on it: on it, from the cell's side, whether the face ends there
+        // (PF2015) or runs on past it (PF6898).
         assert_eq!(cell.read(1.0_f64.next_up(), du), (1.0, Approach::Below));
-        // On an inner upper line itself, as the band cells' ends read it; on the face's last
-        // line, from the face's side (PF2015).
-        assert_eq!(cell.read(1.0, du), (1.0, Approach::Above));
-        assert_eq!(
-            Cell::within(&lines, 0.5, (0.0, 1.0)).read(1.0, du),
-            (1.0, Approach::Below)
-        );
+        assert_eq!(cell.read(1.0, du), (1.0, Approach::Below));
+        for end in [1.0, 1.5] {
+            let cell = Cell::within(&lines, 0.5, (0.0, end));
+            assert_eq!(cell.read(1.0, du), (1.0, Approach::Below), "{end}");
+        }
         for u in [-1e-16, 0.0] {
             assert_eq!(cell.read(u, du), (0.0, Approach::Above), "{u:e}");
         }

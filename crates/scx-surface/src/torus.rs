@@ -220,6 +220,42 @@ impl Torus {
         let [ru, rv] = Self::REACHES;
         let u = Dir::new(ParamAxis::U, over.x_interval(), ru)?;
         let v = Dir::new(ParamAxis::V, over.y_interval(), rv)?;
+        self.image(u, v)
+    }
+
+    /// [`Torus::to_nurbs`] for a box whose ends carry a tolerance (a face's box, off its
+    /// pcurves), with how far it is at most off the torus at the same `uv`: an end that passes a
+    /// quarter arc's end by little opens no span of its own, the arc before it running on to it
+    /// ([`scx_curve::Arcs::bezier_past`]), where that keeps the image, and its offset by up to
+    /// `off` along the normal, within `within` of theirs at every `uv`. The box's ends stay the
+    /// torus's own rows there with their normals, so a continuation past them leaves from the
+    /// torus at any reach. The image is on the torus throughout, so what it is off by is along
+    /// it: an angle by the longest circle that way, the normal's turn with it.
+    ///
+    /// A span as short as such an end has its rows apart by little more than their rounding, so
+    /// neither its curvature nor what continues past it can be read off them (row PF5101: a tube
+    /// that ends 6e-10 past its quarter read as folded).
+    ///
+    /// # Errors
+    ///
+    /// As [`Torus::to_nurbs`].
+    pub fn to_nurbs_within(
+        &self,
+        over: &Extent2d,
+        within: f64,
+        off: f64,
+    ) -> Result<(NurbsSurface<3>, f64), SurfaceError> {
+        let tube = self.minor + off.abs();
+        let round = self.major.abs() + tube;
+        // four ends share it
+        let share = |r: f64| 0.25 * within / r;
+        let (u, du) = Dir::past(ParamAxis::U, over.x_interval(), TURN, share(round))?;
+        let (v, dv) = Dir::past(ParamAxis::V, over.y_interval(), TURN, share(tube))?;
+        Ok((self.image(u, v)?, du * round + dv * tube))
+    }
+
+    /// The torus over the directions `u` and `v`.
+    fn image(&self, u: Dir, v: Dir) -> Result<NurbsSurface<3>, SurfaceError> {
         let axes = self.axes();
         build(u, v, true, |cs, (cw, sw)| {
             axes.at(cs, self.major + self.minor * cw, self.minor * sw)

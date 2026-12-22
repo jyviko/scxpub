@@ -96,8 +96,10 @@ pub fn winding(segments: &[Segment], p: Point2) -> Option<i64> {
 /// The signed area the loop encloses, positive counter-clockwise: the shoelace sum of the
 /// chords about the loop's first vertex plus, per arc, the signed circular segment
 /// `r^2 (t - sin t) / 2` of its swept angle `t`, and for a whole circle `pi r^2` in its
-/// sense; with a bound on the rounding of the sum.
-pub(crate) fn signed_area(segments: &[Segment]) -> (f64, f64) {
+/// sense; with a bound on the rounding of the sum. The loop need not be simple: a part it goes
+/// round twice counts twice.
+#[must_use]
+pub fn signed_area(segments: &[Segment]) -> (f64, f64) {
     let Some(o) = segments.first().map(Segment::start) else {
         return (0.0, 0.0);
     };

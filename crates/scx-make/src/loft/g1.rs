@@ -83,7 +83,8 @@ const REFINE_ALONG: usize = 3;
 /// [module](self)'s rules). Not capped: the sections' plane faces close it.
 ///
 /// Segments drawn as one curve ([`Section::with_joins`]) are matched segment by segment, as the
-/// pin's sheet matches them.
+/// pin's sheet matches them. A section two of whose segments may cross is noted for the operation
+/// that runs this one ([`Scratch::note_warning`](scx_brep::op::Scratch::note_warning)).
 ///
 /// # Errors
 ///
@@ -131,9 +132,14 @@ fn planar_g1(
         walls,
         sources,
         owed,
+        warnings,
     } = made?;
     for owed in owed {
         cx.scratch.owe(owed, None);
+    }
+    // The sheet's record is its faces alone: said to the operation that makes it.
+    for w in warnings {
+        cx.scratch.note_warning(w);
     }
     let us: Vec<f64> = (0..=walls).map(|j| j as f64).collect();
     let mut asm = Assembly::one_sheet(&doc)?;
@@ -181,6 +187,8 @@ struct Planned {
     sources: Vec<Vec<SectionCurve>>,
     /// What the match owes (`Matched::owed`).
     owed: Vec<scx_num::cert::Owed>,
+    /// Its warnings (`Matched::warnings`).
+    warnings: Vec<scx_brep::op::Warning>,
 }
 
 fn planned(
@@ -192,7 +200,12 @@ fn planned(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Planned, LoftError> {
-    let Matched { placed, owed, .. } = matched(sections, Holds::default(), res, budget, cx.stop)?;
+    let Matched {
+        placed,
+        owed,
+        warnings,
+        ..
+    } = matched(sections, Holds::default(), res, budget, cx.stop)?;
     let bad = || LoftError::Defect(LoftDefect::Matching);
     let ([pa, pb], [sa, sb]) = (
         [
@@ -251,6 +264,7 @@ fn planned(
         walls,
         sources,
         owed,
+        warnings,
     })
 }
 

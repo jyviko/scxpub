@@ -163,3 +163,33 @@ fn smallest_radius(
     }
     Ok(Some((tolerance / reach).max(narrowest)))
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use scx_num::units::Length;
+
+    /// A step of the blend that runs out of the operation's budget is counted in the scratch
+    /// ([`scx_brep::op::Scratch::overruns`], row `PF4948`); one that has enough is not.
+    #[test]
+    fn a_least_round_out_of_budget_is_counted() {
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let mut own = scx_brep::op::PlainCx::new();
+        let frame = scx_num::frame::Frame::WORLD;
+        let rod = scx_make::cylinder(&frame, mm(5.0), mm(5.0), &mut own.cx(&doc)).unwrap();
+        let of = |limit: u64| {
+            let mut own = scx_brep::op::PlainCx::with_budget(limit);
+            let cx = own.cx(&doc);
+            let rim = rod.body.edges().find(|e| e.start().id() == e.end().id());
+            let read = super::least_round(&rod.body, rim.unwrap().id(), mm(1.0), &cx);
+            (read, cx.scratch.overruns())
+        };
+        let (enough, none) = of(u64::MAX);
+        assert!(enough.is_ok() && none == 0, "{enough:?} {none}");
+        let (short, one) = of(0);
+        let e = short.unwrap_err();
+        assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e:?}");
+        assert_eq!(one, 1);
+    }
+}

@@ -637,15 +637,54 @@ fn a_t_split_top_moved_keeps_its_split() {
 /// (closed form: the rim round's removed ring by Pappus).
 #[test]
 fn a_hole_rim_round_taking_its_side_shells_straight_past_its_tube_end() {
+    rim_round_shells(0.0, &[0.5, 1.0, 1.4]);
+}
+
+/// The same with the hole's seam turned round its axis: the round's face starts at the seam,
+/// so its box round the torus does not start at zero, and the pcurves' enclosures can pass a
+/// whole turn there (SolidCraft's #32441, its hole's seam at 0.0989 of a turn: refused
+/// `NoBox` before the box was the face's own enclosure).
+#[test]
+fn a_hole_rim_round_shells_the_same_wherever_its_seam_lies() {
+    // the last two within a zone of a quarter arc's end, on either side of it
+    for turn in [
+        0.098_937_707_704_096_4,
+        0.3,
+        0.5,
+        0.77,
+        0.25 - 1e-8,
+        0.25 + 1e-8,
+    ] {
+        rim_round_shells(turn, &[0.5, 1.0, 1.4]);
+    }
+}
+
+/// The same with the seam from just outside the zone of a quarter arc's end (1.4e-7 of a turn
+/// here) to a thousandth of a turn from it, on either side: the turn's image then starts or ends
+/// with a span as short as 1e-5 mm, and is a revolution all the same.
+#[test]
+fn a_hole_rim_round_shells_the_same_with_its_seam_near_a_quarter() {
+    for by in [2e-7, 1e-6, 1e-5, 1e-4, 1e-3] {
+        for turn in [0.25 + by, 0.25 - by] {
+            rim_round_shells(turn, &[0.5]);
+        }
+    }
+}
+
+/// The block 40 x 40 x 20 with a hole of radius 5, 3 deep, its seam at `turn` of a turn, its
+/// rim rounded 3 (all of its side), shelled closed at each of `walls`: the closed form each time.
+fn rim_round_shells(turn: f64, walls: &[f64]) {
     let plate = block([-20.0, -20.0, 0.0], [40.0, 40.0, 20.0]);
-    let f = Frame::new(Point3::new(0.0, 0.0, 17.0), Vec3::Z, Vec3::X).unwrap();
+    let (sin, cos) = scx_num::fmath::sin_cos(2.0 * PI * turn);
+    let x = Vec3::new(cos, sin, 0.0);
+    let f = Frame::new(Point3::new(0.0, 0.0, 17.0), Vec3::Z, x).unwrap();
     let cyl = with_cx(|cx| {
         scx_make::cylinder(&f, Length::from_mm(5.0), Length::from_mm(4.0), cx)
             .unwrap()
             .body
     });
     let holed = with_cx(|cx| boolean(&plate, &cyl, BooleanOp::Subtract, cx).unwrap().body);
-    let part = rounded(&holed, &[Point3::new(-5.0, 0.0, 20.0)], 3.0);
+    let part = rounded(&holed, &[Point3::new(-5.0 * cos, -5.0 * sin, 20.0)], 3.0);
     // the ring a rim round of `r` on a hole of radius `a` takes off the hole's mouth (Pappus):
     // the square of side `r` by the mouth (centroid at `a + r / 2`) less the quarter disc
     // about `a + r` (centroid at `a + r - 4 r / 3 pi`), turned round the axis:
@@ -653,14 +692,147 @@ fn a_hole_rim_round_taking_its_side_shells_straight_past_its_tube_end() {
     let rim = |a: f64, r: f64| PI * r * r * ((2.0 - PI / 2.0) * a + (5.0 / 3.0 - PI / 2.0) * r);
     let outer = 40.0 * 40.0 * 20.0 - PI * 25.0 * 3.0 - rim(5.0, 3.0);
     close(vol(&part), outer, "the rounded part");
-    for t in [0.5, 1.0, 1.4] {
+    for &t in walls {
         let side = 40.0 - 2.0 * t;
         let cavity = side * side * (20.0 - 2.0 * t)
             - PI * (5.0 + t) * (5.0 + t) * 3.0
             - rim(5.0 + t, 3.0 - t);
         let shelled = with_cx(|cx| {
             scx_offset::shell(&part, &[], Length::from_mm(-t), Join::Extend, cx)
-                .unwrap()
+                .unwrap_or_else(|e| panic!("seam at {turn}, shelled {t}: {e:?}"))
+                .body
+        });
+        close(
+            vol(&shelled),
+            outer - cavity,
+            &format!("seam at {turn}, shelled {t}"),
+        );
+        let class = with_cx(|cx| scx_check::check(&shelled, cx, Scope::Full).unwrap().class);
+        assert_eq!(class, Class::Solid, "seam at {turn}, shelled {t}");
+    }
+}
+
+/// The volume under the top quarter tube of a round of radius `r` on the mouth of a hole of
+/// radius 5, 3 deep, in the block 20 high (the tube's circle about radius 8, height 17), over the
+/// disc of radius `d` about radius 6.75, down to height `from`: the height
+/// `17 + sqrt(r^2 - (8 - rho)^2)` integrated over the disc in polar coordinates (Simpson along
+/// the radius, equal steps round, both far finer than the test's tolerance).
+fn under_the_round(r: f64, d: f64, from: f64) -> f64 {
+    const N: u32 = 200;
+    let mut sum = 0.0;
+    for i in 0..=N {
+        let s = d * f64::from(i) / f64::from(N);
+        let w = match i {
+            0 | N => 1.0,
+            _ if i % 2 == 1 => 4.0,
+            _ => 2.0,
+        };
+        for k in 0..N {
+            let (_, cos) = scx_num::fmath::sin_cos(2.0 * PI * f64::from(k) / f64::from(N));
+            let rho = (6.75 * 6.75 + s * s + 2.0 * 6.75 * s * cos).sqrt();
+            let height = 17.0 + (r * r - (8.0 - rho) * (8.0 - rho)).sqrt() - from;
+            sum += w * s * height;
+        }
+    }
+    sum * d / f64::from(3 * N) * 2.0 * PI / f64::from(N)
+}
+
+/// Row PF5101: the rim round's face with a pin hole (radius 0.3) through it 0.2 clear of its
+/// seam. The wall 0.5 grows the hole to 0.8 in the cavity, over the seam: the new edge of the
+/// cavity's round and the hole crosses the place where the round's image is cut, one trace, read
+/// a turn on. The volume is the plain rim round's less the pin hole's column in the part, and
+/// the grown one's in the cavity.
+#[test]
+fn a_hole_that_grows_over_the_rim_rounds_seam_crosses_the_images_cut() {
+    let (a, r, t, pin) = (5.0, 3.0, 0.5, 0.3);
+    let rim = |a: f64, r: f64| PI * r * r * ((2.0 - PI / 2.0) * a + (5.0 / 3.0 - PI / 2.0) * r);
+    for turn in [0.0, 0.098_937_707_704_096_4, 0.77] {
+        let (sin, cos) = scx_num::fmath::sin_cos(2.0 * PI * turn);
+        let x = Vec3::new(cos, sin, 0.0);
+        let cylinder = |x0: f64, y0: f64, z: f64, radius: f64, h: f64| {
+            // `x0` along the seam's direction, `y0` across it
+            let o = Point3::new(x0 * cos - y0 * sin, x0 * sin + y0 * cos, z);
+            let f = Frame::new(o, Vec3::Z, x).unwrap();
+            let (radius, h) = (Length::from_mm(radius), Length::from_mm(h));
+            with_cx(|cx| scx_make::cylinder(&f, radius, h, cx).unwrap().body)
+        };
+        let cut =
+            |b: &Brep, c: &Brep| with_cx(|cx| boolean(b, c, BooleanOp::Subtract, cx).unwrap().body);
+        let plate = block([-20.0, -20.0, 0.0], [40.0, 40.0, 20.0]);
+        let holed = cut(&plate, &cylinder(0.0, 0.0, 17.0, a, 4.0));
+        let round = rounded(&holed, &[Point3::new(-a * cos, -a * sin, 20.0)], r);
+        // 0.5 off the seam's half plane, 6.75 from the axis
+        let off = 0.5;
+        let along = (6.75_f64 * 6.75 - off * off).sqrt();
+        let part = cut(&round, &cylinder(along, off, -1.0, pin, 23.0));
+        let outer =
+            40.0 * 40.0 * 20.0 - PI * a * a * 3.0 - rim(a, r) - under_the_round(r, pin, 0.0);
+        close(vol(&part), outer, &format!("seam at {turn}: the part"));
+        let side = 40.0 - 2.0 * t;
+        let cavity = side * side * (20.0 - 2.0 * t)
+            - PI * (a + t) * (a + t) * 3.0
+            - rim(a + t, r - t)
+            - under_the_round(r - t, pin + t, t);
+        let shelled = with_cx(|cx| {
+            scx_offset::shell(&part, &[], Length::from_mm(-t), Join::Extend, cx)
+                .unwrap_or_else(|e| panic!("seam at {turn}: {e:?}"))
+                .body
+        });
+        close(vol(&shelled), outer - cavity, &format!("seam at {turn}"));
+        let class = with_cx(|cx| scx_check::check(&shelled, cx, Scope::Full).unwrap().class);
+        assert_eq!(class, Class::Solid, "seam at {turn}");
+    }
+}
+
+/// Row PF5101: the rim round with the part cut off at `x = x0`, beside the axis: the round's face
+/// is part of a turn, ending on a curve in its own `uv` that runs to the tube's end. The cavity's
+/// round goes on from the tube's end, straight down the hole's moved side to its moved floor. The
+/// volumes are the closed solid's, cut at `x0` and at `x0 + t`: over the ring at `rho` about the
+/// axis the part past the plane is an arc of `2 acos(x0 / rho)`.
+#[test]
+fn a_rim_round_cut_beside_its_axis_shells_straight_past_its_tube_end() {
+    const N: u32 = 2000;
+    let (a, r, x0) = (5.0_f64, 3.0_f64, 1.0_f64);
+    // what the hole (radius `a`, 3 deep) and its rim round (radius `r`) take off past `x0`
+    let hole = |a: f64, r: f64, x0: f64| {
+        let segment = a * a * scx_num::fmath::acos(x0 / a) - x0 * (a * a - x0 * x0).sqrt();
+        // over the round, by the angle on its quarter circle, `rho = a + r - r cos`
+        let mut sum = 0.0;
+        for i in 0..=N {
+            let w = match i {
+                0 | N => 1.0,
+                _ if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            let (sin, cos) = scx_num::fmath::sin_cos(0.5 * PI * f64::from(i) / f64::from(N));
+            let rho = a + r - r * cos;
+            let depth = r * (1.0 - sin);
+            sum += w * depth * 2.0 * rho * scx_num::fmath::acos(x0 / rho) * r * sin;
+        }
+        3.0 * segment + sum * 0.5 * PI / f64::from(3 * N)
+    };
+    let frame = Frame::new(Point3::new(0.0, 0.0, 17.0), Vec3::Z, Vec3::X).unwrap();
+    let cyl = with_cx(|cx| {
+        scx_make::cylinder(&frame, Length::from_mm(a), Length::from_mm(4.0), cx)
+            .unwrap()
+            .body
+    });
+    let cut =
+        |b: &Brep, c: &Brep| with_cx(|cx| boolean(b, c, BooleanOp::Subtract, cx).unwrap().body);
+    let plate = block([-20.0, -20.0, 0.0], [40.0, 40.0, 20.0]);
+    let round = rounded(&cut(&plate, &cyl), &[Point3::new(-a, 0.0, 20.0)], r);
+    let part = cut(
+        &round,
+        &block([-21.0, -21.0, -1.0], [21.0 + x0, 42.0, 22.0]),
+    );
+    let outer = (20.0 - x0) * 40.0 * 20.0 - hole(a, r, x0);
+    close(vol(&part), outer, "the part");
+    for t in [0.5, 1.0, 1.4] {
+        let cavity = (20.0 - x0 - 2.0 * t) * (40.0 - 2.0 * t) * (20.0 - 2.0 * t)
+            - hole(a + t, r - t, x0 + t);
+        let shelled = with_cx(|cx| {
+            scx_offset::shell(&part, &[], Length::from_mm(-t), Join::Extend, cx)
+                .unwrap_or_else(|e| panic!("shelled {t}: {e:?}"))
                 .body
         });
         close(vol(&shelled), outer - cavity, &format!("shelled {t}"));

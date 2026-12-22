@@ -436,6 +436,19 @@ impl<const D: usize> NurbsSurface<D> {
     /// over `N + 1` orders, not `p + 1`). The interval product would have given each such
     /// term `[-1e-300, 1e-300]`-wide noise, never a real value.
     ///
+    /// Past a span. The basis functions of a direction's span sum to 1 as polynomials (their
+    /// derivatives to 0), so about any net entry `P_e` the sum is `P_e + Σ_i N_i (P_i - P_e)`:
+    /// the same value in the reals at every `m`, in the span or past it. The two forms round
+    /// differently. Past an end the functions grow, `k` span lengths out like `k^p` with
+    /// alternating signs (at `k = 1` a clamped Bezier span's first is `2^p` already), and the
+    /// plain sum's terms `N_i P_i` cancel down from that size times the net's distance from the
+    /// origin; about the entry at that end the terms are the size of the net's steps there (row
+    /// `PF6275`: a round's net whose first span is 2e-6 long, read 0.0055 past it, had a point's
+    /// box 0.04 wide). Each term's own subtraction rounds too, so nearer in the second form is
+    /// no better, and can be wider. Which is taken is a choice of conditioning alone: the second
+    /// where `m` lies more than one span length past an end of the direction's span, the plain
+    /// sum elsewhere. It reads `m` and the knots alone, as the memo's key does.
+    ///
     /// Nothing here needs `m` to be the box's middle, or in the box: the series is exact
     /// about any point, and the powers hold `(x - m)^k / k!` for every `x` of whatever box
     /// they are taken over. So `H` at one `m` ([`NurbsSurface::homogeneous`]) serves the
@@ -536,13 +549,48 @@ impl<const D: usize> NurbsSurface<D> {
         };
         // `(f, s)`: an index or order in the first direction, then the second, as `(u, v)`.
         let uv_of = |f: usize, s: usize| if u_first { (f, s) } else { (s, f) };
+        // past a span's end each direction's sum is taken about its net entry at that end
+        // (`piece_in`, "Past a span")
+        let bu = past(self.knots(ParamAxis::U), ku, um).map(|end| if end { p } else { 0 });
+        let bv = past(self.knots(ParamAxis::V), kv, vm).map(|end| if end { q } else { 0 });
+        let (base_f, base_s) = if u_first { (bu, bv) } else { (bv, bu) };
+        let mut kept: Vec<Ivl> = Vec::new();
         let t = work.get_mut(..(first.orders + 1) * st).unwrap_or_default();
         for s in 0..=second.deg {
+            // the second direction's base row first
+            let s = if base_s.is_some_and(|b| b > 0) {
+                second.deg - s
+            } else {
+                s
+            };
             // t[fa] = Σ_f N_fa,f P(f, s), each lane: exact net entries, point products. Each
             // net entry is read once for every order `fa`; each `t[fa]` still takes its terms
             // in the order of `f`, so the sums are the same bits.
             t.fill(IZ);
-            for f in 0..=first.deg {
+            if let Some(f0) = base_f {
+                let entry = |f: usize| {
+                    let (i, j) = uv_of(f, s);
+                    net(i, j)
+                };
+                let (x0, w0) = entry(f0);
+                for f in (0..=first.deg).filter(|&f| f != f0) {
+                    let (x, w) = entry(f);
+                    for (fa, ta) in t.chunks_exact_mut(st).enumerate() {
+                        let n = get(first.n, fa * (first.deg + 1) + f);
+                        let (tx, tw) = ta.split_at_mut(D);
+                        for ((te, &x), &x0) in tx.iter_mut().zip(&x).zip(&x0) {
+                            *te = *te + n * (Ivl::from(x) - Ivl::from(x0));
+                        }
+                        if let Some(te) = tw.first_mut() {
+                            *te = *te + n * (Ivl::from(w) - Ivl::from(w0));
+                        }
+                    }
+                }
+                for (te, x) in t.iter_mut().zip(x0.into_iter().chain([w0])) {
+                    *te = *te + Ivl::from(x);
+                }
+            }
+            for f in (0..=first.deg).filter(|_| base_f.is_none()) {
                 let (i, j) = uv_of(f, s);
                 let (point, w) = net(i, j);
                 for fa in 0..=first.orders {
@@ -558,9 +606,21 @@ impl<const D: usize> NurbsSurface<D> {
                     }
                 }
             }
-            // H(fa, sb) += N_sb,s t[fa].
-            for sb in 0..=second.orders {
-                let n = get(second.n, sb * (second.deg + 1) + s);
+            let base = base_s == Some(s);
+            if base {
+                kept = t.to_vec();
+            } else {
+                for (te, &k) in t.iter_mut().zip(&kept) {
+                    *te = *te - k;
+                }
+            }
+            // H(fa, sb) += N_sb,s t[fa]; the base row's factor is 1 at order 0, 0 past it.
+            for sb in 0..=if base { 0 } else { second.orders } {
+                let n = if base {
+                    Ivl::from(1.0)
+                } else {
+                    get(second.n, sb * (second.deg + 1) + s)
+                };
                 for fa in 0..=first.orders {
                     let (a, b) = uv_of(fa, sb);
                     let at = (a * (q + 1) + b) * st;
@@ -1518,6 +1578,18 @@ impl Mat<'_> {
         if let Some(y) = self.idx(i, j).and_then(|k| self.s.get_mut(k)) {
             *y = x;
         }
+    }
+}
+
+/// The end of the span `[U[span], U[span + 1]]` that `x` lies more than the span's length past:
+/// `Some(false)` its start, `Some(true)` its end, `None` nearer or within it.
+fn past(knots: &[f64], span: usize, x: f64) -> Option<bool> {
+    let (lo, hi) = (knots.get(span)?, knots.get(span + 1)?);
+    let length = hi - lo;
+    if lo - x > length {
+        Some(false)
+    } else {
+        (x - hi > length).then_some(true)
     }
 }
 

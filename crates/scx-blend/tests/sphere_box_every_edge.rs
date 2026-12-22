@@ -216,8 +216,11 @@ fn every_edge_of_a_box_on_a_sphere_rounds_to_the_rolling_ball() {
             (false, ANALYTIC, Proofs::Prove),
             (false, ANALYTIC, Proofs::Sample),
             (true, NET, Proofs::Sample),
+            (true, NET, Proofs::Prove),
         ] {
-            {
+            // the Prove twin at 45 degrees builds, but the check leaves the balls about the
+            // junction round's corners open there and its pairs undecided: row PF6275's rest
+            if !(net && matches!(proofs, Proofs::Prove) && turn != 0.0) {
                 let out = rounded_on(&b, 1.0, true, proofs, net);
                 let v = vol(&out);
                 same_solid(v, TRUTH_6, 80.0);

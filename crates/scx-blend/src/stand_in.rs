@@ -5,6 +5,9 @@
 //! cylinder, cone, sphere or torus it is, so that the exact round's class ([`Blend::exact`])
 //! and the corner's quadrics (`corner::quadric_ball::Quadric::of`) read the same answer.
 //!
+//! Each reading is a [`StandIn`]: the analytic surface with the box and the accuracy it was
+//! proved over ([`StandIn::of`], which a record's reader proves again).
+//!
 //! - **NURBS.** The surface over the face's uv box (clipped to its own domain) is recognised
 //!   ([`scx_surface::recognize`]) within the body's approximation tolerance, the pin's
 //!   recognisers' `1.0` times the tolerance. Only a certified recognition counts: none is
@@ -27,23 +30,20 @@
 //! [`Blend::exact`]: scx_surface::blend::Blend::exact
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, Face, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
-use scx_num::math::Affine;
 use scx_num::units::Accuracy;
-use scx_surface::Definition;
-use scx_surface::{Recognized, Surface, SurfaceError, recognize, recognize_revolution};
+use scx_surface::{StandIn, Surface, SurfaceError};
 
 use crate::PlanError;
 use crate::retried::Retried;
 
 /// Each face beside an asked edge of `edges` with the analytic surface it stands for (module
 /// docs). Each face is read once. Owes [`scx_num::cert::Owed::PinRetry`] where a
-/// recognition's refusal was read as no quadric ([`recognised`], RD14).
+/// recognition's refusal was read as no quadric ([`surface_stands_for`], RD14).
 ///
 /// # Errors
 ///
@@ -53,7 +53,7 @@ pub(crate) fn of_edges(
     edges: &[EdgeId],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Retried<BTreeMap<FaceId, Arc<Surface>>>, PlanError> {
+) -> Result<Retried<BTreeMap<FaceId, StandIn>>, PlanError> {
     let mut found = BTreeMap::new();
     let mut retried = None;
     let Some(acc) = Accuracy::new(body.resolution().approx()) else {
@@ -78,9 +78,11 @@ pub(crate) fn of_edges(
                 // a NURBS plane is the flat pass's (`crate::flat`, rows BL60 and PF835),
                 // which puts it on its plane; standing in for it here would take the corner
                 // past that pass with the face left a net
-                Some(Surface::Plane(_)) if matches!(face.surface(), Surface::Nurbs(_)) => {}
+                Some(s)
+                    if matches!(s.surface(), Surface::Plane(_))
+                        && matches!(face.surface(), Surface::Nurbs(_)) => {}
                 Some(s) => {
-                    found.insert(fin.face, Arc::new(s));
+                    found.insert(fin.face, s);
                 }
                 None => {}
             }
@@ -99,7 +101,7 @@ fn stands_for(
     acc: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Retried<Option<Surface>>, PlanError> {
+) -> Result<Retried<Option<StandIn>>, PlanError> {
     let s = face.surface();
     if !matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
         return Ok(Retried::clean(None));
@@ -120,107 +122,30 @@ fn stands_for(
     }
 }
 
-/// The analytic surface `s` stands for over `over` (module docs): a NURBS surface's
-/// certified recognition, an offset's closed-form offset of its analytic or recognised base
-/// (in the same uv); `None` for any other surface or where none is proved, owing
-/// [`scx_num::cert::Owed::PinRetry`] where that is a recognition's refusal ([`recognised`]).
+/// What `s` stands for over `over` ([`StandIn::of`]), or `None` where none is proved. A
+/// recognition refused other than by the budget or the stop (an `over` the domain does not
+/// hold, a Bernstein form that does not build) is read as no quadric, so the general round's
+/// class is taken: the pin's own swallow (RD14), as its sphere and torus recognisers write it
+/// (`fillet_exact/class.rs`, `is_nurb_surface_sphere_on` / `_torus_on`: `Ok(None) | Err(_)
+/// => {}`), owing [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry). The pin propagates its
+/// plane, cylinder and cone recognisers' refusals; scx's one recogniser cannot tell which
+/// kind refused, so every refusal is read as the pin reads the sphere's and the torus's.
 pub(crate) fn surface_stands_for(
     s: &Surface,
     over: &Extent2d,
     acc: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Retried<Option<Surface>>, PlanError> {
-    match s {
-        Surface::Nurbs(_) => recognised(s, over, acc, budget, stop),
-        Surface::Procedural(p) => {
-            if let Definition::Revolution(_) = p.definition() {
-                return Ok(Retried::clean(revolved(s, over, acc)));
-            }
-            let Definition::Offset(o) = p.definition() else {
-                return Ok(Retried::clean(None));
-            };
-            if *o.place() != Affine::IDENTITY || o.flip() != [false, false] {
-                return Ok(Retried::clean(None));
-            }
-            let base = match o.base() {
-                b @ Surface::Nurbs(_) => recognised(b, over, acc, budget, stop)?,
-                Surface::Procedural(_) => Retried::clean(None),
-                analytic => Retried::clean(Some(analytic.clone())),
-            };
-            Ok(Retried {
-                value: base.value.and_then(|b| offset(&b, o.distance())),
-                retried: base.retried,
-            })
-        }
-        _ => Ok(Retried::clean(None)),
+) -> Result<Retried<Option<StandIn>>, PlanError> {
+    match StandIn::of(s, over, acc, budget, stop) {
+        Ok(found) => Ok(Retried::clean(found)),
+        Err(SurfaceError::Exhausted(e)) => Err(PlanError::Exhausted(e)),
+        Err(SurfaceError::Stopped) => Err(PlanError::Stopped),
+        Err(_) => Ok(Retried {
+            value: None,
+            retried: Some(scx_num::cert::Owed::PinRetry),
+        }),
     }
-}
-
-/// The cone or cylinder the procedural revolution `s` stands for over `over`, read from its
-/// definition where its generator is a straight line ([`recognize_revolution`], row
-/// `PF1766`): its axis is the revolution's own, so a round beside it is coaxial with it as
-/// with the analytic cone. The pin reads the revolution's B-spline image with its cone
-/// recogniser (`quadric_of_surface`'s `bspline_part`, `Cone::is_nurb_surface_cone_on`); the
-/// definition gives the same cone with no fit. `None` for any other generator or where the
-/// bound is beyond `acc`.
-fn revolved(s: &Surface, over: &Extent2d, acc: Accuracy) -> Option<Surface> {
-    recognize_revolution(s, over, acc)
-        .filter(|r| r.deviation <= acc.length())
-        .map(|r| r.surface)
-        .filter(|k| matches!(k, Surface::Cylinder(_) | Surface::Cone(_)))
-}
-
-/// The analytic offset of the analytic `s` by `d`, in closed form; `None` where it is no
-/// surface of the kind (collapsed, past its apex, a spindle torus).
-fn offset(s: &Surface, d: scx_num::units::Length) -> Option<Surface> {
-    Some(match s {
-        Surface::Plane(k) => Surface::Plane(k.offset(d).ok()?.0),
-        Surface::Cylinder(k) => Surface::Cylinder(k.offset(d).ok()?.0),
-        Surface::Cone(k) => Surface::Cone(k.offset(d).ok()?.0),
-        Surface::Sphere(k) => Surface::Sphere(k.offset(d).ok()?.0),
-        Surface::Torus(k) => Surface::Torus(k.offset(d).ok()?.0),
-        _ => return None,
-    })
-}
-
-/// The analytic surface the NURBS `s` is proved within `acc` of over `over`. A recognition
-/// refused other than by the budget or the stop (an `over` the domain does not hold, a
-/// Bernstein form that does not build) is read as no quadric, so the general round's class
-/// is taken: the pin's own swallow (RD14), as its sphere and torus recognisers write it
-/// (`fillet_exact/class.rs`, `is_nurb_surface_sphere_on` / `_torus_on`: `Ok(None) | Err(_)
-/// => {}`), owing [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry). The pin propagates its
-/// plane, cylinder and cone recognisers' refusals; scx's one recogniser cannot tell which
-/// kind refused, so every refusal is read as the pin reads the sphere's and the torus's.
-fn recognised(
-    s: &Surface,
-    over: &Extent2d,
-    acc: Accuracy,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Retried<Option<Surface>>, PlanError> {
-    let found = match recognize(s, over, acc, budget, stop) {
-        Ok(Some(Recognized {
-            surface:
-                surface @ (Surface::Plane(_)
-                | Surface::Cylinder(_)
-                | Surface::Cone(_)
-                | Surface::Sphere(_)
-                | Surface::Torus(_)),
-            deviation,
-            ..
-        })) if deviation <= acc.length() => Some(surface),
-        Err(SurfaceError::Exhausted(e)) => return Err(PlanError::Exhausted(e)),
-        Err(SurfaceError::Stopped) => return Err(PlanError::Stopped),
-        Ok(_) => None,
-        Err(_) => {
-            return Ok(Retried {
-                value: None,
-                retried: Some(scx_num::cert::Owed::PinRetry),
-            });
-        }
-    };
-    Ok(Retried::clean(found))
 }
 
 #[cfg(test)]
@@ -228,6 +153,8 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
+    use std::sync::Arc;
+
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
@@ -273,7 +200,7 @@ mod tests {
             .unwrap()
             .value
             .unwrap();
-        assert!((z_cylinder(&found) - 4.0).abs() < 1e-6);
+        assert!((z_cylinder(found.surface()) - 4.0).abs() < 1e-6);
     }
 
     /// An offset by 1 of a NURBS cylinder of radius 4 stands for the cylinder of radius 5:
@@ -296,7 +223,7 @@ mod tests {
             .unwrap()
             .value
             .unwrap();
-        let r = z_cylinder(&found);
+        let r = z_cylinder(found.surface());
         assert!((r - 5.0).abs() < 1e-6, "{r}");
         for (u, v) in [(0.0, 0.0), (3.0, 1.5), (6.0, 3.0)] {
             let p = off.point(Point2::new(u, v));
@@ -327,7 +254,7 @@ mod tests {
             .unwrap()
             .value
             .unwrap();
-        assert!((z_cylinder(&found) - 3.0).abs() < 1e-12);
+        assert!((z_cylinder(found.surface()) - 3.0).abs() < 1e-12);
         let (base, over) = nurbs_cylinder(4.0);
         let Surface::Nurbs(n) = &base else {
             panic!("not NURBS")

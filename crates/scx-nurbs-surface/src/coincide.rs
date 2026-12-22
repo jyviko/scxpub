@@ -2380,6 +2380,23 @@ fn exact_corners_agree(a: &ExactBezCell, b: &ExactBezCell) -> Option<bool> {
     Some(true)
 }
 
+/// The part of `a`'s domain that `b`'s, carried back by a map to `rect`, shares with it:
+/// `None` where they share no area, and the map pairs no cell.
+fn exact_overlap(dom_a: &[Rational; 4], rect: &[Rational; 4]) -> Option<[Rational; 4]> {
+    let later = |x: &Rational, y: &Rational| -> Option<Rational> {
+        let less = x.checked_cmp(y)? == Ordering::Less;
+        Some(if less { y.clone() } else { x.clone() })
+    };
+    let sooner = |x: &Rational, y: &Rational| -> Option<Rational> {
+        let more = x.checked_cmp(y)? == Ordering::Greater;
+        Some(if more { y.clone() } else { x.clone() })
+    };
+    let (u0, u1) = (later(&dom_a[0], &rect[0])?, sooner(&dom_a[1], &rect[1])?);
+    let (v0, v1) = (later(&dom_a[2], &rect[2])?, sooner(&dom_a[3], &rect[3])?);
+    let some = u0.checked_cmp(&u1)? == Ordering::Less && v0.checked_cmp(&v1)? == Ordering::Less;
+    some.then_some([u0, u1, v0, v1])
+}
+
 fn exact_certify_with_map(
     (a, b): (&RawNet, &RawNet),
     a_ex: &ExactNet,
@@ -2389,29 +2406,7 @@ fn exact_certify_with_map(
     work: &mut Work,
 ) -> Option<Coincidence> {
     let rect_b_in_a = map.pullback_rect(&b_ex.domain)?;
-    let u0 = if a_ex.domain[0].checked_cmp(&rect_b_in_a[0])? == Ordering::Less {
-        rect_b_in_a[0].clone()
-    } else {
-        a_ex.domain[0].clone()
-    };
-    let u1 = if a_ex.domain[1].checked_cmp(&rect_b_in_a[1])? == Ordering::Greater {
-        rect_b_in_a[1].clone()
-    } else {
-        a_ex.domain[1].clone()
-    };
-    let v0 = if a_ex.domain[2].checked_cmp(&rect_b_in_a[2])? == Ordering::Less {
-        rect_b_in_a[2].clone()
-    } else {
-        a_ex.domain[2].clone()
-    };
-    let v1 = if a_ex.domain[3].checked_cmp(&rect_b_in_a[3])? == Ordering::Greater {
-        rect_b_in_a[3].clone()
-    } else {
-        a_ex.domain[3].clone()
-    };
-    if u0.checked_cmp(&u1)? != Ordering::Less || v0.checked_cmp(&v1)? != Ordering::Less {
-        return None;
-    }
+    let [u0, u1, v0, v1] = exact_overlap(&a_ex.domain, &rect_b_in_a)?;
 
     let mut b_remapped_ex = try_vec(b_ex.pieces.len())?;
     for pb in &b_ex.pieces {
@@ -2673,6 +2668,11 @@ fn certify(
     });
     let mut exact_cert = |cand: &ExactAffineMap| -> Option<Coincidence> {
         if exact_pair.is_none() {
+            // A map that pairs no area of the two pairs no cell, whatever the nets: read off the
+            // domains, before the pieces. Two pieces of one wall cut across its length keep its
+            // knots, so the identity takes one's end to the other's start (PF6371: a sweep of 16
+            // walls in 3 pieces, less its hole, built 119 pairs of nets for such maps alone).
+            exact_overlap(&dom_a_ex, &cand.pullback_rect(&dom_b_ex)?)?;
             // Decomposing the nets exactly is exact work too: one unit per piece, before it.
             work.charge(a.pieces().checked_add(b.pieces())?)?;
             let ex_a = ExactNet::from_raw(a)?;

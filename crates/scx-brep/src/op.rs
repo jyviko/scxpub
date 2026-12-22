@@ -14,6 +14,7 @@ use core::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use scx_num::budget::{Budget, Stop};
 pub use scx_num::cert::Proofs;
@@ -109,10 +110,14 @@ impl<'a> Cx<'a> {
         made
     }
 
-    /// A fresh budget of the settings' limit, for one operation.
+    /// A fresh budget of the settings' limit, for one operation or one step of it, counted in
+    /// the scratch where the step runs out of it ([`Scratch::overruns`]), on whichever way out.
     #[must_use]
-    pub const fn budget(&self) -> Budget {
-        self.settings.budget()
+    pub fn budget(&self) -> StepBudget {
+        StepBudget {
+            budget: self.settings.budget(),
+            overruns: Arc::clone(&self.scratch.overruns),
+        }
     }
 
     /// Whether this operation proves the refinement-only bounds it records
@@ -357,13 +362,20 @@ impl PlainCx {
 
     /// Runs `f` on a context over `doc` that polls the caller's `stop`, with a budget of what
     /// `budget` has left, then charges `budget` the work done: for a caller that holds a
-    /// document, a budget and a stop and no context.
-    pub fn metered<R>(
+    /// document, a budget and a stop and no context. Where `f` fails having run out of a step's
+    /// budget ([`Scratch::overruns`]), `budget` is left past its limit: its scratch, and the
+    /// count in it, end here. Where the work noted does not take it there, it is left one unit
+    /// past, which marks it as spent and is a lower bound of the work done, not work to report.
+    ///
+    /// # Errors
+    ///
+    /// `f`'s.
+    pub fn metered<T, E>(
         budget: &mut Budget,
         doc: &Document,
         stop: &Stop,
-        f: impl FnOnce(&mut Cx<'_>) -> R,
-    ) -> R {
+        f: impl FnOnce(&mut Cx<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
         let mut own = Self::with_budget(budget.remaining());
         let made = f(&mut Cx::new(
             doc,
@@ -373,7 +385,40 @@ impl PlainCx {
             &NoTrace,
         ));
         budget.record(own.scratch.charged());
+        if made.is_err() && own.scratch.overruns() > 0 && budget.used() <= budget.limit() {
+            budget.record(budget.remaining().saturating_add(1));
+        }
         made
+    }
+}
+
+/// A step's budget ([`Cx::budget`]), used as the [`Budget`] it holds. Dropped with more
+/// work on it than its limit, it is counted in the scratch it came from.
+#[derive(Debug)]
+pub struct StepBudget {
+    budget: Budget,
+    overruns: Arc<AtomicU64>,
+}
+
+impl core::ops::Deref for StepBudget {
+    type Target = Budget;
+
+    fn deref(&self) -> &Budget {
+        &self.budget
+    }
+}
+
+impl core::ops::DerefMut for StepBudget {
+    fn deref_mut(&mut self) -> &mut Budget {
+        &mut self.budget
+    }
+}
+
+impl Drop for StepBudget {
+    fn drop(&mut self) {
+        if self.budget.used() > self.budget.limit() {
+            self.overruns.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -500,6 +545,8 @@ pub struct Scratch {
     charged: u64,
     /// Work spent that no report carries, summed ([`Scratch::unreported`]).
     unreported: u64,
+    /// The step budgets that ran out ([`Scratch::overruns`]).
+    overruns: Arc<AtomicU64>,
     /// The proofs owed for retries taken and not yet settled on a result ([`Scratch::owe`]).
     owed: Vec<Owing>,
     /// Refinement-only proofs deferred so far ([`Scratch::note_deferred`]): a fill during
@@ -532,6 +579,7 @@ impl core::fmt::Debug for Scratch {
             .field("limits", &self.limits)
             .field("charged", &self.charged)
             .field("unreported", &self.unreported)
+            .field("overruns", &self.overruns)
             .field("owed", &self.owed.len())
             .field("deferrals", &self.deferrals)
             .field("decided", &self.decided.len())
@@ -797,6 +845,14 @@ impl Scratch {
         self.unreported
     }
 
+    /// How many step budgets ([`Cx::budget`]) ran out so far: read before and after a step,
+    /// it tells the operation's budget running out from a limit of the step's own, which
+    /// answers by the same kind of error.
+    #[must_use]
+    pub fn overruns(&self) -> u64 {
+        self.overruns.load(Ordering::Relaxed)
+    }
+
     /// Takes back what [`unreported`](Self::unreported) grew by since it read `since`: a caller
     /// that puts that work in its own report, so that it is counted once.
     pub const fn take_unreported(&mut self, since: u64) -> u64 {
@@ -813,7 +869,7 @@ impl Scratch {
 
     /// An empty memo under `limits`.
     #[must_use]
-    pub const fn with_limits(limits: Limits) -> Self {
+    pub fn with_limits(limits: Limits) -> Self {
         Self {
             memo: BTreeMap::new(),
             limits,
@@ -821,6 +877,7 @@ impl Scratch {
             bytes: 0,
             charged: 0,
             unreported: 0,
+            overruns: Arc::default(),
             owed: Vec::new(),
             deferrals: 0,
             decided: Vec::new(),
@@ -1233,6 +1290,30 @@ pub enum WarningKind {
         /// Why no geometry honours it.
         why: NotHonoured,
     },
+    /// Two segments of a loft's closed section may cross, which could not be decided with the
+    /// numbers they are drawn with (a cusp or a touch drawn to a few digits, or a crossing too
+    /// shallow for them). The loft is built as if they do not, and nothing here says the section
+    /// is simple (row `PF6707`); on the outside region, the body as a whole. Segments proved to
+    /// cross are refused instead, and ones proved to touch are not named.
+    SectionMayCross {
+        /// The section, in loft order.
+        section: usize,
+        /// The two segments as given, the lesser first; the same twice for one against itself.
+        segments: [usize; 2],
+    },
+    /// Whether two segments of a loft's closed section cross was not decided: the search did not
+    /// finish, and found no place where they may
+    /// ([`SectionMayCross`](WarningKind::SectionMayCross) names those). The loft is built as if
+    /// they do not cross (row `PF6707`); on the outside region, the body as a whole. The first
+    /// such pair of a section, and only where no candidate crossing was found. Said whichever way the
+    /// operation proves, for the search is the same: a caller that samples need not show it.
+    SectionNotChecked {
+        /// The section, in loft order.
+        section: usize,
+        /// The two segments as given, the lesser first; the same twice for one against itself,
+        /// or for one whose numbers no search takes.
+        segments: [usize; 2],
+    },
     /// A sweep's path corner, numbered `corner` along the path, built as the union of its
     /// runs (the swept points and the corner's outer wedge), not mitred, where the mitre does
     /// not say how far a run is cut: next to an arc of more than a half turn whose run the
@@ -1543,7 +1624,10 @@ pub enum Removal {
     Closed,
     /// A face no wider than the edges either side of it reach is made one of them, the faces
     /// beside it meeting along it ([`WarningKind::LensDropped`],
-    /// [`WarningKind::StripDropped`], which name it).
+    /// [`WarningKind::StripDropped`], which name it). Also the neck a union's two solids would
+    /// be joined through, thinner than the resolution where their walls overlap: its edges are
+    /// made one point or line, and the solids meet there without being joined (PF3435,
+    /// PF6251).
     Collapsed,
     /// A narrow flat between two picked edges that are one corner, taken whole by the one
     /// round asked across that corner (a blend's rows `PF3962`, `PF4027`, `PF4029`), or by
@@ -1556,7 +1640,8 @@ pub enum Removal {
 
 /// A feature an operation left out ([`Brep::removed`]): as thinner than the resolution, or
 /// taken whole by a round ([`Removal::Rounded`]); how, over how much area, and how far that
-/// may have moved the body's volume from the exact one.
+/// may have moved the body's volume from the exact one. A transform of the whole body scales both
+/// figures with it ([`Draft::transform`](crate::Draft::transform)).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Removed {
     /// How it was left out.
@@ -2218,6 +2303,61 @@ mod tests {
     fn step(body: &Brep, doc: Document) -> Done<()> {
         let (body, changes) = body.edit().finish(&doc).expect("an empty edit finishes");
         Done::new(body, changes, Report::empty(1))
+    }
+
+    /// A step's budget that ran out is counted once, on any way out of the step, on what an
+    /// outer budget had left as on the whole; one spent to its limit is not, nor is a limit the
+    /// step set itself.
+    #[test]
+    fn a_step_budget_that_ran_out_is_counted() {
+        let doc = Document::default();
+        let mut own = PlainCx::with_budget(10);
+        let mut cx = own.cx(&doc);
+        let step = |cx: &Cx<'_>, work: u64| {
+            let mut budget = cx.budget();
+            budget.charge(work)
+        };
+        assert!(step(&cx, 10).is_ok());
+        assert!(Budget::new(7).charge(8).is_err());
+        assert_eq!(cx.scratch.overruns(), 0);
+        assert!(step(&cx, 11).is_err());
+        assert_eq!(cx.scratch.overruns(), 1);
+        let mut left = cx.budget();
+        left.record(6);
+        assert!(cx.metered(&mut left, |cx| step(cx, 5)).is_err());
+        assert_eq!(cx.scratch.overruns(), 2);
+        // on a scratch of its own, whose count ends with it, the outer budget is spent
+        for (work, spent, count) in [(10, false, 2), (11, true, 3)] {
+            let mut outer = cx.budget();
+            let stop = Stop::new();
+            let made = PlainCx::metered(&mut outer, &doc, &stop, |cx| step(cx, work));
+            assert_eq!(made.is_err(), spent);
+            assert_eq!(outer.used() > outer.limit(), spent);
+            drop(outer);
+            assert_eq!(cx.scratch.overruns(), count);
+        }
+        // 6 of 10 spent, then a step that charges `work` on a scratch of its own and notes it
+        // or not: noted work is carried over as it is, and unnoted work leaves one unit past
+        for (work, noted, used) in [
+            (4, true, 10),
+            (5, true, 11),
+            (50, true, 56),
+            (50, false, 11),
+        ] {
+            let mut outer = Budget::new(10);
+            outer.record(6);
+            let stop = Stop::new();
+            let made = PlainCx::metered(&mut outer, &doc, &stop, |cx| {
+                let mut budget = cx.budget();
+                let made = budget.charge(work);
+                if noted {
+                    cx.scratch.note_charged(budget.used());
+                }
+                made
+            });
+            assert_eq!(made.is_err(), work > 4);
+            assert_eq!(outer.used(), used, "{work} {noted}");
+        }
     }
 
     #[test]

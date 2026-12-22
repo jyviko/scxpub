@@ -2,7 +2,10 @@
 //! Return a bevel across the rim of a spherical recess. The extra
 //! material is a trapezoidal prism between the stationary sides,
 //! less the ball. At the intersection of the sides it becomes a
-//! triangular prism and the bevel disappears.
+//! triangular prism and the bevel disappears (row PF6506: also where
+//! the recess lies wholly inside it, a ring in the bevel). A bevel
+//! clear of any recess is not read here: `super::vanish` closes it at
+//! its ridge, and short of that it is the local edit's.
 use super::{Brep, Cx, Done, FaceId, Moved, OffsetError, Surface, Vec3};
 use crate::thin::outward_plane;
 use scx_brep::{FaceSide, Origin, Origins};
@@ -25,6 +28,38 @@ fn closes_at(d: f64, limit: f64, da: f64, dc: f64, zone: f64) -> bool {
     d >= limit || (limit - d <= EPS * limit && (limit - d) * speed <= zone * 1e-6)
 }
 
+/// Whether point `q` of the sphere of recess `g` is where the recess opens through a wall, so
+/// off its face: in front of a plane whose whole circle on the sphere bounds `g`. The
+/// face, in the material behind that wall, has none of the sphere in front of it. Then the
+/// face reaches farthest toward `q` on its boundary.
+fn opens_at(b: &Brep, g: scx_brep::Face<'_>, q: Point3, zone: f64) -> bool {
+    let Surface::Sphere(s) = g.surface() else {
+        return false;
+    };
+    if g.shell(FaceSide::Front).region().is_solid() != (s.sense().sign() > 0.) {
+        return false;
+    }
+    // The arcs of each wall's circle on the ball: whole when they go once round.
+    let mut round = std::collections::BTreeMap::new();
+    for u in g.uses() {
+        let e = u.edge();
+        if let scx_brep::EdgeShape::Curve {
+            curve: scx_curve::Curve::Circle(_),
+            interval,
+        } = e.shape()
+            && let Some(wall) = e.fins().map(|f| f.face).find(|&f| f != g.id())
+        {
+            *round.entry(wall).or_insert(0.) += interval.max() - interval.min();
+        }
+    }
+    round.into_iter().any(|(wall, arc)| {
+        arc >= core::f64::consts::TAU * (1. - EPS)
+            && b.face(wall)
+                .and_then(outward_plane)
+                .is_some_and(|(at, v)| (q - at).dot(v) > zone)
+    })
+}
+
 fn plan(
     b: &Brep,
     id: FaceId,
@@ -35,7 +70,19 @@ fn plan(
 ) -> Option<Patch> {
     let zone = b.resolution().zone().mm();
     let face = b.face(id)?;
-    if face.loops().len() != 1 {
+    // A recess wholly inside the bevel leaves a ring in it. Its other
+    // boundary is one loop.
+    let ring = |l: &scx_brep::Loop<'_>| {
+        l.uses().all(|u| {
+            u.edge().fins().filter(|f| f.face != id).all(|f| {
+                matches!(
+                    b.face(f.face).map(scx_brep::Face::surface),
+                    Some(Surface::Sphere(_))
+                )
+            })
+        })
+    };
+    if face.loops().filter(|l| !ring(l)).count() != 1 {
         return None;
     }
     let mut circle = false;
@@ -173,15 +220,28 @@ fn plan(
         {
             continue;
         }
-        if !matches!(g.surface(), Surface::Plane(_)) {
+        // The box of a recess reaches past the recess itself.
+        let bounded = match g.surface() {
+            Surface::Plane(_) => true,
+            Surface::Sphere(s) => {
+                let pole = s.frame().origin() + n * s.radius().mm();
+                (pole - p).dot(n) < -zone || opens_at(b, g, pole, zone)
+            }
+            _ => false,
+        };
+        if !bounded {
             return None;
         }
         for u in g.uses() {
             tick()?;
-            let scx_brep::EdgeShape::Curve { curve, interval } = u.edge().shape() else {
-                return None;
+            let far = match u.edge().shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => {
+                    scx_curve::circle_gap::distance_range(curve, *interval, p, n)?.1
+                }
+                // A pole of a ball.
+                scx_brep::EdgeShape::Collapsed => (u.start().point() - p).dot(n),
             };
-            if scx_curve::circle_gap::distance_range(curve, *interval, p, n)?.1 >= -zone {
+            if far >= -zone {
                 return None;
             }
         }
@@ -273,7 +333,67 @@ pub(super) fn restore(
 
 #[cfg(test)]
 mod tests {
-    use super::closes_at;
+    use scx_brep::{Brep, Document, FaceId, op::PlainCx};
+    use scx_num::{
+        frame::Frame,
+        units::Length,
+        vector3d::{Point3, Vec3},
+    };
+    use scx_surface::Surface;
+
+    use super::{closes_at, opens_at};
+
+    /// The block 20 x 20 x 20 at the origin less the ball of radius 3 at `at`, and the recess.
+    #[allow(clippy::unwrap_used)]
+    fn recessed(at: [f64; 3]) -> (Brep, FaceId) {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mm = Length::from_mm;
+        let block = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx).unwrap();
+        let at = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+        let ball = scx_make::sphere(&at, mm(3.), cx).unwrap();
+        let cut = scx_boolean::BooleanOp::Subtract;
+        let cut = scx_boolean::boolean(&block.body, &ball.body, cut, cx)
+            .unwrap()
+            .body;
+        let round: Vec<FaceId> = cut
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(round.len(), 1);
+        (cut, round[0])
+    }
+
+    /// The sphere's point past a wall is off the recess only where the wall's whole circle
+    /// bounds it: one arc, or two where the ball's seam splits it. A ball that opens through
+    /// two walls at their edge has part of each circle, and its box is kept. A point the wall
+    /// does not cut off is on the face.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_recess_is_read_on_its_rim_only_where_it_opens_by_a_whole_circle() {
+        let rim = |b: &Brep, id| {
+            let uses = b.face(id).unwrap().uses();
+            uses.filter(|u| u.edge().fins().any(|f| f.face != id))
+                .count()
+        };
+        let read = |b: &Brep, id, q| opens_at(b, b.face(id).unwrap(), q, 1e-5);
+        // out of y = 20 by 1: the seam is on the +x side, clear of the wall
+        let (b, id) = recessed([10., 18., 10.]);
+        assert_eq!(rim(&b, id), 1);
+        assert!(read(&b, id, Point3::new(10., 21., 10.)));
+        assert!(!read(&b, id, Point3::new(10., 15., 10.)));
+        // out of x = 20 by 1: the seam crosses the rim twice
+        let (b, id) = recessed([18., 10., 10.]);
+        assert_eq!(rim(&b, id), 2);
+        assert!(read(&b, id, Point3::new(21., 10., 10.)));
+        assert!(!read(&b, id, Point3::new(15., 10., 10.)));
+        // out of both, over their edge
+        let (b, id) = recessed([18., 18., 10.]);
+        assert!(!read(&b, id, Point3::new(21., 18., 10.)));
+        assert!(!read(&b, id, Point3::new(18., 21., 10.)));
+    }
 
     #[test]
     fn a_small_normal_gap_can_leave_a_wide_bevel() {

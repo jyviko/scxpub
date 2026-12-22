@@ -874,6 +874,7 @@ fn form_opposes(
         return Ok(Some(NormalSide {
             opposed: false,
             owed: Vec::new(),
+            rounded_pole: false,
         }));
     };
     let d = n.domain();

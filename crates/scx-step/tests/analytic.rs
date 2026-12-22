@@ -416,6 +416,20 @@ fn saves(b: &Built) {
     let back = scx_record::decode(&bytes, &Document::default(), scx_record::Limits::DEFAULT)
         .unwrap_or_else(|e| panic!("decode: {e:?}"));
     assert_eq!(scx_record::encode(&back).unwrap(), bytes);
+    // equal bytes alone missed a claim no byte held (row PF6359)
+    assert_eq!(back.sides_hold(), b.body.sides_hold());
+}
+
+/// Row PF6359: a cube read with nothing to turn is the body as assembled, finished with no
+/// claim of its sides, and it saves and reads back making none; a void turned by its volume's
+/// sign is finished with the check, and reads back with its claim
+/// ([`a_void_written_inside_out_is_turned_by_its_volume_sign`]).
+#[test]
+fn an_unturned_cube_saves_making_no_claim_of_its_sides() {
+    let s = built(&cube(BoxStyle::default()));
+    assert!(s.notes.is_empty(), "{:?}", s.notes);
+    assert!(!s.body.sides_hold());
+    saves(&s);
 }
 
 /// [regions, shells, faces, edges, vertices]. A solid's closed shell is two shells, one
@@ -1087,6 +1101,8 @@ fn a_void_written_inside_out_is_turned_by_its_volume_sign() {
     let s = built(&w.file(&[solid]));
     assert_eq!(s.notes, vec![Note::TurnedShell { shell: inner }]);
     near(vol(&s), 1000.0 - 8.0);
+    assert!(s.body.sides_hold());
+    saves(&s);
 }
 
 /// The pin's `a_solid_with_five_voids_is_oriented_without_an_enclosure` (#31145): a six-shell

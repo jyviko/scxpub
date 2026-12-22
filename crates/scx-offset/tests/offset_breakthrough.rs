@@ -217,6 +217,20 @@ fn the_opened_pocket_names_its_ball_as_the_offset_of_the_face_asked() {
     assert!(named, "{:?}", done.changes.faces);
 }
 
+/// A direct edit of the pocket's ball opens the wall as the offset does, and keeps the ball
+/// followed as the face asked.
+#[test]
+fn a_direct_edit_of_the_pocket_opens_the_side_wall() {
+    let c = [9.0, 10.0, 20.0];
+    let body = cut(&tall(), &sphere(c, 3.8));
+    let face = face_at(&body, [c[0], c[1], c[2] - 3.8]);
+    let by = scx_local::Motion::Offset(mm(-0.4));
+    let done = with_cx(|cx| scx_offset::direct::move_faces(&body, &[face], by, cx)).unwrap();
+    sound("direct pocket", &done.body);
+    assert_vol("direct pocket", vol(&done.body), pocket_closed_form(4.2));
+    assert_eq!(done.changes.faces.kept(face).len(), 1);
+}
+
 /// Two through holes widen through the same side of a plate in one offset. The
 /// gate sees the holes cross the top and bottom outlines before it asks pairs
 /// of walls. The third hole, away from the edge, stays at its original radius.

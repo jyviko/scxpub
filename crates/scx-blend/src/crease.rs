@@ -2028,8 +2028,8 @@ fn united(
 /// order, the contact the Boolean proves (the net's rows past the rim's two off the plane).
 /// A Gⁿ section meets them to the nth order, the (n + 1)th between two planes (row PF1753:
 /// its rim row and the n, or n + 1, next lie on the plane), which the Boolean proves as such
-/// (row PF5204); each such fact is stated only
-/// where that proof holds before the Boolean runs ([`Fact::proved_alone`]), so a contact it
+/// (row PF5204). Each fact is stated only
+/// where its proof holds before the Boolean runs ([`Fact::proved_alone`]), so a contact it
 /// does not prove is traced as before, never refused. A chord crosses its supports, and a
 /// conic's net is not known to keep its third row off: neither is stated, and their pairs
 /// are traced as before.
@@ -2043,7 +2043,7 @@ fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> 
     let Definition::Blend(b) = p.definition() else {
         return Incidences::NONE;
     };
-    // the order of contact, and whether each fact is proved before it is stated (a Gⁿ net's):
+    // the order of contact:
     // a Gⁿ section strays from a support by `h^(n+1)`, and by `h^(n+2)` between two planes
     // (scx-surface's `smooth_section_meets_its_supports_with_contact_of_order_n_plus_1`),
     // so its net's rim row and the n (n + 1) next lie on the plane
@@ -2051,9 +2051,9 @@ fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> 
         body.face(f)
             .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
     });
-    let smooth = |n: u8| (if planes { n + 1 } else { n }, true);
-    let (order, checked) = match b.base().blend().section() {
-        Section::Circle => (1, false),
+    let smooth = |n: u8| if planes { n + 1 } else { n };
+    let order = match b.base().blend().section() {
+        Section::Circle => 1,
         Section::Smooth {
             order: SmoothOrder::G2,
             ..
@@ -2069,7 +2069,9 @@ fn tangent_facts(body: &Brep, r: &Round, w: &Brep, round: FaceId, at: &Brep) -> 
         // a chord crosses its supports; a conic's third row is not known off them
         _ => return Incidences::NONE,
     };
-    let stated = |fact: Fact| !checked || fact.proved_alone(w, at);
+    // perf: the proof is made here and again in the Boolean, one pass over the net's control
+    // points and an enclosure of the strip each
+    let stated = |fact: Fact| fact.proved_alone(w, at);
     let zone = at.resolution().zone().mm();
     let mut facts = Vec::new();
     for support in r.faces {

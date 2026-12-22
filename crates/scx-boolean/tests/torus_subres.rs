@@ -34,6 +34,7 @@ use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Removal, Scratch, Settings, Warni
 use scx_brep::{Brep, Document};
 use scx_check::{Contacts, Finding, Scope};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -383,25 +384,35 @@ fn a_ball_less_a_block_whose_rim_dips_under_the_resolution_by_its_seam_builds() 
     }
 }
 
-/// Whether `d` warns `how` and records a removal of that kind with a positive bound.
+/// Whether `d` warns `how`. The lens is a torus's and a plane's, which no proved bound reads:
+/// where named its figure is owed by the body, and no entry claims one (PF6251).
 fn named(d: &Done<NoItems>, how: Removal) -> bool {
-    let warned = d
-        .report
-        .warnings
-        .iter()
-        .any(|w| w.kind == WarningKind::FeatureRemoved { how });
-    let recorded = d
-        .body
-        .removed()
-        .iter()
-        .any(|r| r.how == how && r.bound > 0.0 && r.area > 0.0);
-    assert_eq!(
-        warned,
-        recorded,
-        "{:?} {:?}",
-        d.report.warnings,
-        d.body.removed()
-    );
+    let warnings = &d.report.warnings;
+    let kind = WarningKind::FeatureRemoved { how };
+    let warned = warnings.iter().any(|w| w.kind == kind);
+    let owed = d.body.noted().contains(&Basis::Sampled {
+        owed: Owed::LensBound,
+    });
+    assert_eq!(warned, owed, "{warnings:?} {:?}", d.body.noted());
+    let recorded = d.body.removed().iter().any(|r| r.how == how);
+    assert!(!recorded, "{:?}", d.body.removed());
+    // Whoever reads the volume sees the debt, as made and saved and reloaded.
+    if d.body.faces().next().is_some() {
+        let doc = Document::default();
+        let saved = scx_record::encode(&d.body).unwrap();
+        let back = scx_record::decode(&saved, &doc, scx_record::Limits::default()).unwrap();
+        for b in [&d.body, &back] {
+            let m = scx_mass::mass(
+                b,
+                &scx_mass::MassSpec::new(scx_mass::RelAccuracy::new(1e-6).unwrap()),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(m.removed_owed, warned.then_some(Owed::LensBound));
+        }
+    }
     warned
 }
 

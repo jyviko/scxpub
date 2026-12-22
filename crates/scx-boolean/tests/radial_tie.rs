@@ -54,10 +54,20 @@ fn a_block_tangent_to_a_cylinder_within_the_resolution_keeps_its_order_round_the
         assert_line_kept(&u, &mut cx, &format!("d {d}"));
         scx_check::contract(&u, &mut cx, Contacts::Radial)
             .unwrap_or_else(|e| panic!("d {d}: contract {e:?}"));
-        assert!(u.removed().is_empty(), "d {d}: {:?}", u.removed());
         // The summed volume, within the lens of depth `d` the two share over the height 1.
         let o = d.max(0.0);
         let lens = scx_num::fmath::acos(1.0 - o) - (1.0 - o) * (2.0 * o - o * o).sqrt();
+        // Inside, the neck that lens is collapses into the line, recorded no smaller than it
+        // (PF6251); tangent or outside there is none.
+        if d > 0.0 {
+            let [r] = u.removed() else {
+                panic!("d {d}: {:?}", u.removed());
+            };
+            assert_eq!(r.how, scx_brep::op::Removal::Collapsed, "d {d}");
+            assert!(r.bound >= lens, "d {d}: bound {} < lens {lens}", r.bound);
+        } else {
+            assert!(u.removed().is_empty(), "d {d}: {:?}", u.removed());
+        }
         let sum = core::f64::consts::PI + 1.0;
         let got = scx_mass::volume(
             &u,

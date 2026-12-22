@@ -1415,6 +1415,169 @@ fn a_line_along_a_straight_side_of_degree_two_and_past_it_overlaps_it_there() {
     }
 }
 
+/// A line along a patch's straight side and on past its corner, tangent to the patch there and
+/// at a sharp angle to the side it leaves by (sine 0.447), as the crease a ball's pipe runs
+/// along goes on past the pipe (`PF6357`): one overlap, over the side. The whole patch lies
+/// behind the plane through that corner with normal `(1, 2, 0)`, which the line crosses there.
+#[test]
+fn a_line_past_the_sharp_corner_of_a_patch_it_runs_along_overlaps_the_side_alone() {
+    let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = (0..4_u8)
+        .flat_map(|k| {
+            let k = f64::from(k);
+            [
+                [1.7 * k + 0.8, -1.5, 0.1 * k * (3.0 - k) - 1.5],
+                [1.5 * k + 0.5, -1.0, 0.0],
+                [k, 0.0, 0.0],
+            ]
+        })
+        .collect();
+    let w = [1.0, 0.8, 1.0].repeat(4);
+    let net = NurbsSurface::new(
+        u,
+        v,
+        Net::new(4, 3, points).unwrap(),
+        Some(Net::new(4, 3, w).unwrap()),
+    )
+    .unwrap();
+    let s = Surface::from(net);
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ce = Extent1d::new(0.0, 9.0).unwrap();
+    for (o, d, over) in [
+        ([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 4.0]),
+        ([8.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [5.0, 8.0]),
+    ] {
+        let got = hits(&line(o, d), &ce, &s, &se).unwrap();
+        let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+            panic!("{got:?} from {o:?}");
+        };
+        let [lo, hi] = over;
+        assert!((t.min() - lo).abs() <= 2.0 * TOL, "{t:?}");
+        assert!((t.max() - hi).abs() <= 2.0 * TOL, "{t:?}");
+        // the proofs that spare the search charge for what they read: a unit less is too little
+        let run = |budget: &mut Budget| {
+            intersect_curve(&line(o, d), &ce, &s, &se, zone(), budget, &Stop::new())
+        };
+        let mut free = Budget::unlimited();
+        run(&mut free).unwrap();
+        assert_eq!(run(&mut Budget::new(free.used())).unwrap(), got);
+        let short = run(&mut Budget::new(free.used() - 1)).unwrap_err();
+        assert!(matches!(short, SurfaceError::Exhausted(_)), "{short:?}");
+    }
+}
+
+/// Past the corner of a patch it runs along, a line may meet the patch again before it is proved
+/// clear of it: here 12 tolerances on, where it crosses the sheet's fold, inside the 32 the bound
+/// leaves open (every control point is less than a tolerance ahead of the plane through the
+/// corner, the line at a sine of `1 / sqrt(257)` to it). The crossing is found, or the call says
+/// it is undecided; it is never passed over.
+#[test]
+fn a_line_that_crosses_the_patch_just_past_the_corner_it_ran_along_to_is_not_called_clear() {
+    // in tolerances: the second column is the first moved back along the line, and down
+    let first = [
+        [0.0, 0.0, 0.0],
+        [4.0, -0.25, 0.0],
+        [12.0, 0.125, 5.0],
+        [13.0, 0.125, 0.0],
+        [14.0, 0.125, -5.0],
+    ];
+    let back = |k: usize| {
+        if k < 2 {
+            [2.0, 0.0, 0.0]
+        } else {
+            [2.0, 0.25, 0.0]
+        }
+    };
+    let second: [[f64; 3]; 5] = core::array::from_fn(|k| {
+        let (p, b) = (first[k], back(k));
+        core::array::from_fn(|i| p[i] - b[i])
+    });
+    let points = [first, second]
+        .concat()
+        .iter()
+        .map(|p| p.map(|x| x * TOL))
+        .collect();
+    let net = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+        Net::new(2, 5, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let s = Surface::from(net);
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 2.0).unwrap();
+    // the crossing, half way across the sheet and along its second span
+    let at = s.point(Point2::new(0.5, 1.5));
+    assert!((at - Point3::new(12.0 * TOL, 0.0, 0.0)).length() < 1e-9 * TOL);
+    let ce = Extent1d::new(0.0, 23.0 * TOL).unwrap();
+    for (o, d) in [(-3.0, 1.0), (20.0, -1.0)] {
+        match hits(&line([o * TOL, 0.0, 0.0], [d, 0.0, 0.0]), &ce, &s, &se) {
+            Err(SurfaceError::Undecided { .. }) => {}
+            Ok(got) => {
+                let t = (12.0 - o) * d * TOL;
+                assert!(
+                    got.iter().any(|h| match h {
+                        CurveSurfaceHit::Point { t: at, .. } => (at - t).abs() <= TOL,
+                        CurveSurfaceHit::Overlap { t: over } =>
+                            over.min() - TOL <= t && t <= over.max() + TOL,
+                    }),
+                    "{got:?} from {o}"
+                );
+            }
+            Err(e) => panic!("{e:?} from {o}"),
+        }
+    }
+}
+
+/// Past the corner a line may leave the patch by its tolerance and come back within it: here off it
+/// at 12 tolerances and 0.997 of one from it at 20, by a side that turns on the way, the patch's
+/// rates along it all but against the line. The second contact is found, or the call says it is
+/// undecided; it is never passed over (`PF6357`).
+#[test]
+fn a_line_that_comes_back_within_the_tolerance_past_the_corner_is_not_called_clear() {
+    let ends = [
+        [0.0, 0.0, 0.0],
+        [5.0, -0.25, 0.0],
+        [10.0, -2.0, 2.0],
+        [20.0, -0.997, 0.0],
+        [21.0, -2.0, -2.0],
+    ];
+    let points = ends
+        .map(|[x, y, z]| [x - 100.0, y - 0.05, z])
+        .into_iter()
+        .chain(ends)
+        .map(|p| p.map(|x| x * TOL))
+        .collect();
+    let net = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap(),
+        Net::new(2, 5, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let s = Surface::from(net);
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 4.0).unwrap();
+    let ce = Extent1d::new(0.0, 48.0 * TOL).unwrap();
+    for (o, d) in [(-3.0, 1.0), (45.0, -1.0)] {
+        match hits(&line([o * TOL, 0.0, 0.0], [d, 0.0, 0.0]), &ce, &s, &se) {
+            Err(SurfaceError::Undecided { .. }) => {}
+            Ok(got) => {
+                let t = (20.0 - o) * d * TOL;
+                assert!(
+                    got.iter().any(|h| match h {
+                        CurveSurfaceHit::Point { t: at, .. } => (at - t).abs() <= TOL,
+                        CurveSurfaceHit::Overlap { t: over } =>
+                            over.min() - TOL <= t && t <= over.max() + TOL,
+                    }),
+                    "{got:?} from {o}"
+                );
+            }
+            Err(e) => panic!("{e:?} from {o}"),
+        }
+    }
+}
+
 /// A line a hundred tolerances off the straight side, or across it at a slant, is not read
 /// as lying on it.
 #[test]

@@ -34,7 +34,6 @@
 use core::fmt;
 use std::sync::Arc;
 
-use scx_curve::ParamShift;
 use scx_num::cert::{Basis, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
@@ -262,12 +261,7 @@ impl Draft {
                             edge: u.edge,
                         },
                     ))?;
-                    let image = EdgeImage {
-                        id: u.edge,
-                        shape: g.shape.clone(),
-                        accuracy: g.accuracy.clone(),
-                        shift: ParamShift::NONE,
-                    };
+                    let image = EdgeImage::still(u.edge, g, zone);
                     let reach =
                         |r: Option<&Arc<Recorded>>| r.map_or(zone, |r| r.acc.length().max(zone));
                     let reach: Length = reach(u.bound.as_ref()).max(reach(g.accuracy.as_ref()));

@@ -62,7 +62,7 @@ const KNOWN: &[Known] = &[
     },
     // Input defect (ruled 12-09): #15700's folded cavity; both operands already fail
     // FacesCross (and the cavity RadialOrder) at the fold the result's findings sit on. The
-    // pin refuses it (EmptyRefuted); ops do not check their operands.
+    // pin refuses it (naming the crossing faces since #33403); ops do not check their operands.
     Known {
         case: "booleans_pin_tests:pin_tests/pt-f2061158ed5e4ea8#0",
         kinds: "FacesCross,LoopsCross,RadialOrder",

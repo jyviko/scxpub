@@ -108,7 +108,12 @@ fn lens_named<I>(done: &Done<I>, dipped: bool, tag: &str) {
             "{tag}: {:?}",
             done.report.warnings
         );
-        assert_eq!(done.body.removed().len(), 1, "{tag}");
+        assert_eq!(
+            done.body.removed().len(),
+            1,
+            "{tag}: {:?}",
+            done.body.removed()
+        );
     } else {
         assert!(
             done.report.warnings.is_empty(),

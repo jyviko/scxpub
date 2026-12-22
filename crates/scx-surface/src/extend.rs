@@ -194,6 +194,31 @@ pub fn extend(surface: &Surface, to: Extent2d) -> Result<Extended> {
     }
 }
 
+/// A certified bound on how far [`extend`] of `surface` to `to` is from the surface's exact
+/// continuation ([`NurbsSurface::extended_within`], row PF6348): two continuations of one
+/// surface are within the sum of their bounds of each other. 0 where nothing is continued and
+/// for an analytic kind, its own continuation; `None` for a procedural surface, whose
+/// continued definition carries no bound, and where the net has none.
+///
+/// [`NurbsSurface::extended_within`]: scx_nurbs_surface::NurbsSurface::extended_within
+// perf: the continuation built again for its bound, once per ask past a net's domain
+#[must_use]
+pub fn extended_within(surface: &Surface, to: Extent2d) -> Option<f64> {
+    let n = match surface {
+        Surface::Nurbs(n) => n,
+        Surface::Procedural(_) => return None,
+        _ => return Some(0.0),
+    };
+    // a direction the surface repeats along is not continued, as in `extend`
+    let d = n.domain();
+    let ask = |axis, have: Extent1d, e: Extent1d| if n.period(axis).is_some() { have } else { e };
+    let to = Extent2d::from_intervals(
+        ask(ParamAxis::U, d.x_interval(), to.x_interval()),
+        ask(ParamAxis::V, d.y_interval(), to.y_interval()),
+    );
+    n.extended_within(to).ok().and_then(|(_, by)| by)
+}
+
 /// The stations an edge is read at when an extension margin is sized (the pin's
 /// `EDGE_SAMPLES` intervals: `scx_local`'s local reach, `scx_offset`'s face reach).
 pub const MARGIN_STATIONS: u32 = 8;

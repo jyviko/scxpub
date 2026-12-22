@@ -155,7 +155,7 @@ fn metric(trim: &NurbsCurve<2>, surface: &Surface, mid: f64) -> Option<Metric> {
 
 /// The parameters read on `trim`: each knot from both sides and [`SAMPLES`] points inside
 /// each span between.
-fn readings(trim: &NurbsCurve<2>) -> Vec<(f64, Approach)> {
+fn readings<const D: usize>(trim: &NurbsCurve<D>) -> Vec<(f64, Approach)> {
     let knots: Vec<f64> = trim.knot_vector().breakpoints().map(|(k, _)| k).collect();
     let mut out = Vec::with_capacity(knots.len() * (SAMPLES + 2));
     for (&a, &b) in knots.iter().zip(knots.iter().skip(1)) {
@@ -167,6 +167,58 @@ fn readings(trim: &NurbsCurve<2>) -> Vec<(f64, Approach)> {
         out.push((b, Approach::Below));
     }
     out
+}
+
+/// The parameters, in order, at which an edge on `curve` reads a radius below the check's
+/// tolerance: test 14's readings of the curve itself (at the trims' places: each knot from both
+/// sides and [`SAMPLES`] points inside each span) and test 13's of each trim in `trims` on its
+/// surface, each against the tolerance of its own whole box, no reading passed over as a true
+/// knee ([`crate::knee`]). For a constructor that writes a crossing which turns that tightly: a
+/// piece cut off about the turn is read against its own, smaller box (row PF6383, as PF4052 at
+/// an edge's end). Readings, not a proof that the radius stays above the tolerance between them;
+/// the check still asks each edge it is given.
+///
+/// # Errors
+///
+/// [`CheckError::Exhausted`]: the budget, charged a unit for each reading.
+pub fn sharp_places(
+    curve: &NurbsCurve<3>,
+    trims: &[(&Surface, &NurbsCurve<2>)],
+    budget: &mut Budget,
+) -> Result<Vec<f64>, CheckError> {
+    let mut out = Vec::new();
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in curve.points() {
+        for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
+            *l = l.min(x);
+            *h = h.max(x);
+        }
+    }
+    let v = |[x, y, z]: [f64; 3]| scx_num::vector3d::Vec3::new(x, y, z);
+    let dom = curve.domain();
+    let tol = bounded_radius_tol((v(hi) - v(lo)).length(), dom.max() - dom.min());
+    let at = readings(curve);
+    budget
+        .charge(at.len() as u64)
+        .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
+    for (t, side) in at {
+        if let Ok([_, d1, d2]) = curve.derivs::<3>(t, side)
+            && knee::radius3(v(d1), v(d2)) < tol
+        {
+            out.push(t);
+        }
+    }
+    for (surface, trim) in trims {
+        // asked of each reading below the tolerance, `faults` lists none of them
+        let place = |t, _| {
+            out.push(t);
+            true
+        };
+        faults(trim, trim, surface, |_| true, place, budget)?;
+    }
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    Ok(out)
 }
 
 /// The radius of curvature of a plane curve with derivatives `d1`, `d2`; infinite where it

@@ -1398,7 +1398,7 @@ fn build(
     asks: &[BlendAsk],
     plans: &[RunOut],
     route: Route,
-    mut budget: Budget,
+    mut budget: scx_brep::op::StepBudget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     let mark = cx.scratch.owed_mark();

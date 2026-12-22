@@ -1182,10 +1182,29 @@ pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave
             // a crowded end's free cap (rows BL14i, BL38a)
             Some(CornerKind::End(EndKind::OnEndFace)) => {
                 matches!(crate::free_cap::free_cap(body, plan, v, edge), Ok(Some(_)))
+                    // the rail on the support that runs on, clipped by the one curved end
+                    // face's surface (row PF6777): that rail's leave alone
+                    || clipped(plan, chain, run, leave, v)
             }
             _ => false,
         }
     })
+}
+
+/// Whether `leave` of the chain's run `run`, at the end `v`, is the running rail's that the
+/// construction ends at the held end face's surface ([`crate::free_cap::running_rail`]).
+fn clipped(plan: &Plan, chain: usize, run: usize, leave: &Leave, v: VertexId) -> bool {
+    let Some(planned) = plan.chains().get(chain) else {
+        return false;
+    };
+    let (Some(r), Some(leaves)) = (
+        planned.trace().and_then(|t| t.runs().get(run)),
+        planned.leaves().get(run),
+    ) else {
+        return false;
+    };
+    crate::free_cap::running_rail(plan, r, leaves, (v, leave.end()))
+        .is_some_and(|(_, rail)| rail == leave.rail())
 }
 
 /// Whether `leave` of the chain's run `run` is past a concave N x N corner (row `PT67h`, the

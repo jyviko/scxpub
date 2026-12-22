@@ -17,6 +17,7 @@
 //! - [`nurbs`] reports the NURBS switch's conversions (PF5895).
 //! - [`law`] holds a variable round's radius law and the closed-form gate on its rails
 //!   (PF6354).
+//! - [`sheet`] makes open sheets and trims and splits by them (PF6665).
 //! - [`json`] writes the results: keys sorted, floats shortest, no clock.
 //!
 //! Nothing in the kernel depends on this crate (layers.txt `[lab]`); it is its own workspace.
@@ -36,6 +37,7 @@ pub mod pin;
 pub mod points;
 pub mod run;
 pub mod script;
+pub mod sheet;
 pub mod split;
 pub mod sweep;
 pub mod swept;

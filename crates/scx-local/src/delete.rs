@@ -671,7 +671,7 @@ fn closed_facing(
         );
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
-    let mut budget: Budget = cx.budget();
+    let mut budget = cx.budget();
     let mut work = planning(body, (res, tol), &mut budget, cx.stop, distances);
     work.grown = (strict && !reach.is_empty()).then(BTreeMap::new);
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for
@@ -5553,14 +5553,7 @@ fn collapse(
     let before = stack.then(|| (plan.clone(), work.wide.clone()));
     let closed = collapse_runs(work, faces, (runs, stack, end), given, plan);
     match closed {
-        Err(
-            LocalError::Stopped
-            | LocalError::Defect(
-                LocalDefect::Curve(CurveError::Exhausted(_))
-                | LocalDefect::Surface(SurfaceError::Exhausted(_)),
-            )
-            | LocalError::Boolean(_),
-        ) => closed,
+        Err(ref e) if e.spent() || matches!(e, LocalError::Boolean(_)) => closed,
         Err(_) if stack => {
             if let Some((p, w)) = before {
                 *plan = p;

@@ -12,7 +12,10 @@ use scx_curve::Curve;
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::part42::geom::{self, Trim, TrimPreference};
-use scx_surface::{Surface, SweptCurve, SweptError, extruded, parameter_of, revolved};
+use scx_surface::{
+    RevolvedHalf, Surface, SweptCurve, SweptError, extruded, parameter_of, revolved,
+    revolved_halves,
+};
 
 use super::{NotMade, Recognize, curve, point, surface_err, vec};
 use crate::import::{GeomCause, Waits};
@@ -162,6 +165,59 @@ pub(crate) fn revolution(
         other => other?,
     };
     let acc = rec.accuracy.length();
+    revolved(&g, c, v, acc, reach, corners, rec.budget, rec.stop)
+        .map_err(|e| made(&e, Waits::Revolution))
+}
+
+/// The halves of a whole revolved circle or ellipse a face may lie on ([`halves`]): the
+/// generator, the axis's point and direction, and the two halves, the one [`revolution`]
+/// turns first.
+#[derive(Clone, Debug)]
+pub(crate) struct Halves {
+    pub g: SweptCurve,
+    pub c: Point3,
+    pub v: Vec3,
+    pub pair: [RevolvedHalf; 2],
+}
+
+/// Where a face on the `SURFACE_OF_REVOLUTION` of `profile` about `axis`, its corners
+/// `corners`, lies on either half of a whole circle or ellipse that meets the axis (its
+/// boundary does not say which, [`revolved_halves`]): the two halves (row PF5745).
+pub(crate) fn halves(
+    profile: &geom::Curve,
+    axis: &geom::Axis1,
+    accuracy: Length,
+    corners: &[Point3],
+) -> Option<Halves> {
+    let c = point(axis.origin);
+    let v = axis.direction.map_or(Vec3::Z, vec);
+    let g = generator(profile).ok()?;
+    let halves = revolved_halves(&g, c, v, corners, accuracy.mm())?;
+    Some(Halves {
+        g,
+        c,
+        v,
+        pair: halves,
+    })
+}
+
+/// [`revolution`] on the half of its whole circle or ellipse round the parameter `mid` (a
+/// [`RevolvedHalf::mid`] of [`halves`]), taken for the profile's written piece.
+pub(crate) fn revolution_on(
+    profile: &geom::Curve,
+    axis: &geom::Axis1,
+    rec: &mut Recognize<'_>,
+    reach: Option<&Extent3d>,
+    corners: &[Point3],
+    mid: f64,
+) -> Made {
+    let v = axis.direction.map_or(Vec3::Z, vec);
+    let acc = rec.accuracy.length();
+    let mut g = generator(profile)?;
+    g.mid = Some(mid);
+    // The axis as written, its point and ratios: [`scx_surface::revolved`] turns a conic
+    // about the foot of its centre and reads its side from these (t2 1220zzL3, 1220zzL6).
+    let c = point(axis.origin);
     revolved(&g, c, v, acc, reach, corners, rec.budget, rec.stop)
         .map_err(|e| made(&e, Waits::Revolution))
 }

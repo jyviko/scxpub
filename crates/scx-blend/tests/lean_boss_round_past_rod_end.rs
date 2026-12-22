@@ -39,17 +39,21 @@
     clippy::panic
 )]
 
+use std::sync::Arc;
+
 use scx_blend::{BlendAsk, InsertError, Overflow, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Finding, Scope};
+use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
@@ -225,6 +229,17 @@ fn either_side_of_the_dip_s_lower_transition_builds() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// Row `PF6383`: just below that transition, at 29.8694463 and 29.86944632, the arcs' knees turn
+/// at 2.4e-5 and 1.1e-5 mm, under the check's radius tolerance on the whole arc.
+#[test]
+fn just_below_the_dip_s_lower_transition_builds() {
+    let failed = rounds(&[
+        (29.869_446_3, 20.405_083_821_065, 0.016_432_625_049, 1),
+        (29.869_446_32, 20.405_083_821_036, 0.016_432_625_072, 1),
+    ]);
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// Row `PF6104` topology iii near its upper transition, lean 30.312363 (rb 0.49), where the
 /// crescent on the plane between the crease from the rail on `b` and `b`'s ellipse closes up:
 /// it narrows much faster than its ends close in (its middle 1.5e-5 mm wide at lean 30.3,
@@ -272,4 +287,142 @@ fn a_crescent_narrower_than_the_resolution_is_refused() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The tightest turn of `c` over `over`: its parameter and radius, mm.
+fn tightest(c: &NurbsCurve<3>, over: [f64; 2]) -> (f64, f64) {
+    let v = |d: [f64; 3]| Vec3::new(d[0], d[1], d[2]);
+    let mut best = (f64::NAN, f64::INFINITY);
+    let mut within = over;
+    // a scan, then two about the least reading
+    for _ in 0..3 {
+        let step = (within[1] - within[0]) / 4000.0;
+        for i in 0..=4000 {
+            let t = (within[0] + step * f64::from(i)).clamp(over[0], over[1]);
+            let [_, d1, d2] = c.derivs::<3>(t, Approach::Below).unwrap();
+            let (d1, d2) = (v(d1), v(d2));
+            let r = d1.length() * d1.length() * d1.length() / d1.cross(d2).length();
+            if r < best.1 {
+                best = (t, r);
+            }
+        }
+        within = [best.0 - 2.0 * step, best.0 + 2.0 * step];
+    }
+    best
+}
+
+/// `body` with edge `id`'s curve replaced by `c`, its record kept.
+fn with_curve(body: &Brep, id: EdgeId, c: NurbsCurve<3>) -> Brep {
+    let mut draft = body.edit();
+    let EdgeShape::Curve { curve, .. } = &mut draft.edge_mut(id).unwrap().shape else {
+        panic!("a curve edge");
+    };
+    *curve = Curve::Nurbs(Arc::new(c));
+    let doc = Document::with_resolution(body.resolution());
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// A piece of the crease that holds a knee: its edge, curve, tightest parameter and radius
+/// there, and its recorded accuracy, mm.
+type Knee = (EdgeId, Arc<NurbsCurve<3>>, f64, f64, f64);
+
+/// The round at `lean` built in Prove, and the crease's edges that turn under 1e-4 mm.
+fn knees(lean: f64) -> (Brep, Vec<Knee>) {
+    let body = joined(lean);
+    let ask = BlendAsk {
+        edges: joint(&body, lean),
+        size: Size::Radius(mm(0.1)),
+        section: Section::Circle,
+    };
+    let got = within(Proofs::Prove, |cx| blend(&body, &[ask], cx))
+        .unwrap()
+        .done
+        .body;
+    let arcs: Vec<Knee> = got
+        .edges()
+        .filter_map(|e| {
+            let EdgeShape::Curve {
+                curve: Curve::Nurbs(c),
+                interval,
+            } = e.shape()
+            else {
+                return None;
+            };
+            let rec = e.accuracy()?;
+            if !scx_check::reads_knees(&rec.basis) {
+                return None;
+            }
+            let (t, r) = tightest(c, [interval.min(), interval.max()]);
+            (r < 1e-4).then(|| (e.id(), Arc::clone(c), t, r, rec.acc.length().mm()))
+        })
+        .collect();
+    (got, arcs)
+}
+
+/// Row `PF6383`: below the transition each of the crease's two arcs, mirror images across
+/// `y = 0`, has its knee inside it. At 29.869 the knee is 3.2e-3 mm, over the check's tolerance
+/// on the whole arc, and the arc is one edge. At 29.8694463 and 29.86944632 the knees are under it
+/// (a ten-thousandth of the arc's box, 3e-5 mm) and are edges of their own, which pass the
+/// check's radius tests as they stand: no reading is excused as the crossing's own knee
+/// (`Findings::knees`). A kink pressed into such a piece within half its accuracy fails Full.
+#[test]
+fn a_crease_s_tight_turn_is_an_edge_of_its_own() {
+    let count = |b: &Brep| b.edges().count();
+    let (whole, arcs) = knees(29.869);
+    assert!(arcs.is_empty(), "29.869: {arcs:?}");
+    for lean in [29.869_446_3, 29.869_446_32] {
+        let (got, turns) = knees(lean);
+        assert_eq!(
+            count(&got),
+            count(&whole) + 4,
+            "{lean}: two cuts on each arc"
+        );
+        assert_eq!(turns.len(), 2, "{lean}: {turns:?}");
+        let y = |k: &Knee| Curve::Nurbs(Arc::clone(&k.1)).point(k.2).y;
+        assert!(y(&turns[0]) * y(&turns[1]) < 0.0, "{lean}: one either side");
+        let full = |b: &Brep| {
+            within(Proofs::Prove, |cx| {
+                scx_check::check(b, cx, Scope::Full).unwrap()
+            })
+        };
+        let report = full(&got);
+        assert!(report.is_clean(), "{lean}: {report:?}");
+        assert!(report.knees.is_empty(), "{lean}: {:?}", report.knees);
+        for (id, c, t, r, acc) in &turns {
+            assert!(*r < 3e-5, "{lean} {id:?}: {r}");
+            // a span a fiftieth of the knee's radius either side of it, its middle point
+            // pressed toward the knee's centre by half the accuracy
+            let [at, d1, d2] = c.derivs::<3>(*t, Approach::Below).unwrap();
+            let v = |d: [f64; 3]| Vec3::new(d[0], d[1], d[2]);
+            let (d1, d2) = (v(d1), v(d2));
+            let d = 0.02 * r / d1.length();
+            let mut k = (**c).clone();
+            for u in [t - d, *t, t + d] {
+                k = k.insert_knot(u, k.degree()).unwrap();
+            }
+            let square = d2 - d1 * (d2.dot(d1) / d1.dot(d1));
+            let press = square / square.length() * (0.5 * acc);
+            let off = |p: &[f64; 3]| (v(*p) - v(at)).length();
+            let mut pts = k.points().to_vec();
+            let i = (0..pts.len())
+                .min_by(|&a, &b| off(&pts[a]).total_cmp(&off(&pts[b])))
+                .unwrap();
+            let q = v(pts[i]) + press;
+            pts[i] = [q.x, q.y, q.z];
+            let kinked = NurbsCurve::new(
+                KnotVector::new(k.degree(), k.knots().to_vec()).unwrap(),
+                pts,
+                k.weights().map(<[f64]>::to_vec),
+            )
+            .unwrap();
+            let f = full(&with_curve(&got, *id, kinked));
+            assert!(
+                f.list
+                    .iter()
+                    .any(|x| matches!(x, Finding::CurveShape { edge, .. } if edge == id)),
+                "{lean} {id:?}: {:?}",
+                f.list
+            );
+        }
+    }
 }

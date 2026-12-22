@@ -300,3 +300,58 @@ fn a_nurbs_face_by_a_nurbs_tube_tangent_at_a_crossing_and_a_plane() {
         &[half, half, half, half, rest, rest],
     );
 }
+
+/// A sheet standing on its straight side `y = z = 0`, `x` from 0 to 10, as a ball's pipe on the crease it
+/// was rolled over: `y = 2 v`, `z = 2 v (1 - v) a + 5 v^2` with `a` from `next[0]` to `next[1]` along x.
+fn beside(next: [f64; 2]) -> Brep {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let points = [(0.0, next[0]), (10.0, next[1])]
+        .into_iter()
+        .flat_map(|(x, a)| [[x, 0.0, 0.0], [x, 1.0, a], [x, 2.0, 5.0]])
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        Net::new(2, 3, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let loops = box_loops(&n.domain()).unwrap();
+    let on = Surface::Nurbs(Arc::new(n.clone()));
+    let doc = Document::default();
+    iso_sheet(&on, &n, loops, true, &mut Budget::unlimited(), doc)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn a_pipe_beside_a_plane_is_not_cut_and_one_that_dips_through_it_is() {
+    // PF6891. Tangent to z = 0 at x = 0 and clear of it on the way to x = 10: nothing to cut.
+    let z0 = plane([0.0; 3], [0.0, 0.0, 1.0]);
+    let clear = beside([0.0, 3.0]);
+    let f = faces(&clear);
+    let done = run(|cx| split_faces(&clear, &f, &[Tool::Surface(&z0)], cx)).unwrap();
+    assert_eq!(piece_areas(&done, f[0]).len(), 1);
+    // With a = 4 u - 1 it is under the plane where v (5 - 2 a) < -2 a, u < 1/4: that piece's area by
+    // the midpoint rule on S = (10 u, 2 v, z).
+    let dips = beside([-1.0, 3.0]);
+    let f = faces(&dips);
+    let done = run(|cx| split_faces(&dips, &f, &[Tool::Surface(&z0)], cx)).unwrap();
+    let n = 2000;
+    let mut under = 0.0;
+    for i in 0..n {
+        let u = 0.25 * (f64::from(i) + 0.5) / f64::from(n);
+        let a = 4.0 * u - 1.0;
+        let top = -2.0 * a / (5.0 - 2.0 * a);
+        for j in 0..200 {
+            let v = top * (f64::from(j) + 0.5) / 200.0;
+            let (zu, zv) = (8.0 * v * (1.0 - v), 2.0 * a * (1.0 - 2.0 * v) + 10.0 * v);
+            let cell = 0.25 / f64::from(n) * top / 200.0;
+            under += cell * (4.0 * zu * zu + 100.0 * zv * zv + 400.0).sqrt();
+        }
+    }
+    let got = piece_areas(&done, f[0]);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!((got[0] - under).abs() < 1e-4, "{got:?}, {under}");
+}

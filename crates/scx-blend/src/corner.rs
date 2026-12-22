@@ -299,6 +299,10 @@ pub enum SetbackWhy {
     AskedSetback,
     /// Rounds of both convexities meet.
     MixedConvexity,
+    /// No end surface could be established for the two side edges the round ends between: both
+    /// lean off the plane square to the edge, at least one is a curve, and no end face's surface
+    /// was found to hold the other's (row `PF6777`). It does not prove that none exists.
+    NoEndSurface,
     /// The end face does not cut both rails: the round's end needs a cap.
     CapNeedsFill,
     /// A round's size is not one radius: a chord width, or a law varying along the edge
@@ -335,6 +339,7 @@ impl fmt::Display for SetbackWhy {
             Self::Crowded => "the vertex has more edges than the closed form takes",
             Self::AskedSetback => "a setback was asked at the corner",
             Self::MixedConvexity => "rounds of both convexities meet",
+            Self::NoEndSurface => "could not establish an end surface for these side edges",
             Self::CapNeedsFill => "the end face does not cut both rails",
             Self::SizeNotRadius => "a round's size is not one radius",
             Self::Section => "a round's section is not a circle",
@@ -1300,21 +1305,11 @@ fn auto_route(
                 let faces: Vec<FaceId> = body.edge(*e)?.fins().map(|f| f.face).collect();
                 faces.try_into().ok()
             };
-            // two end faces (row BL14h): the round is cut by each, the geometry step's
-            // One face across its own seam (row PF5293) is taken as two end faces only
-            // where the round meets that face across the vertex. At a cusp, where a side
-            // edge leaves along the round's edge, the turn stays refused
-            // (`bug:turned-over-chamfers-at-a-seam-built-together`: the pin builds a wrong
-            // corner there).
+            // two end faces (row BL14h), or one across its own seam (row PF5293): the round
+            // is cut by each, the geometry step's
             let two = match blended {
                 [e] => supports(e)
-                    .and_then(|s| two_end_faces(body, corner.others(), s))
-                    .is_some_and(|(x, [f, g])| {
-                        f != g
-                            || !corner.others().iter().any(|&o| {
-                                o != x && crate::chain::touch(body, *e, o, v).unwrap_or(true)
-                            })
-                    }),
+                    .is_some_and(|s| cut_by_two(body, corner.others(), s, *e, v).is_some()),
                 _ => false,
             };
             // a crowded end whose sides are lines through the feet: the free cap (row BL14i),
@@ -1333,7 +1328,12 @@ fn auto_route(
                 }
                 _ => false,
             };
-            if corner.others().len() == 2 || two || plane() || free() {
+            // faces between two end faces, the end on one curved one's surface (row PF6777)
+            let held = || matches!(corner.hold(), Some(crate::free_cap::EndHold::Crowded(_)));
+            // both side edges lean and one is a curve: nothing closes the end (row PF6777)
+            if corner.hold() == Some(crate::free_cap::EndHold::Nothing) {
+                via(event, SetbackWhy::NoEndSurface)
+            } else if corner.others().len() == 2 || two || plane() || held() || free() {
                 CornerRoute::Built(event)
             } else {
                 via(event, SetbackWhy::Crowded)
@@ -2023,7 +2023,8 @@ fn all_chords(plan: &Plan, asks: &[BlendAsk], blended: &[EdgeId]) -> bool {
 /// their supports lying on one surface, end on the seam they share and a cut each
 /// ([`crate::turn::stepped`], row `PF528`); on one curved support with their side rails
 /// apart, the analytic one is cut by the net's side face, a plane (row `PF962`) or curved (row
-/// `PF1192`). The rest (a turn on
+/// `PF1192`); on one plane support with their side rails apart, the deeper is cut by the
+/// other's side face ([`crate::turn::chamfer_net_side_turn`], row `PF6829`). The rest (a turn on
 /// curved supports whose rails reach the sharp edge apart, a law's ruled chord, three or more on curved supports, a crowded
 /// vertex other than the facet's above, skew crossings under the facet, a mitre whose ridges leave the vertex's cone) are
 /// row `BL22b`'s, or the vertex blend's where a setback is asked.
@@ -2126,7 +2127,8 @@ fn chord_corner(
             sharp != 1
                 || !(crate::turn::chord_turn(body, plan, corner)
                     || crate::turn::chamfer_side_turn(body, plan, corner)
-                    || crate::turn::nets_side_turn(body, plan, corner))
+                    || crate::turn::nets_side_turn(body, plan, corner)
+                    || crate::turn::chamfer_net_side_turn(body, plan, corner))
         } else {
             sharp == 1 && !chord_turn_reaches(body, plan, asks, corner)
         })
@@ -3187,6 +3189,22 @@ pub(crate) fn planned_of(plan: &Plan, e: EdgeId) -> Option<&crate::Planned> {
         .find(|c| c.chain().links().iter().any(|l| l.edge() == e))
 }
 
+/// The faces of `run`'s rails at its end `end`. Row PF2402: where a rail crossed a split of its
+/// own surface, the end faces are read round from the face across it, which the rail ends on.
+pub(crate) fn split_faces(plan: &Plan, run: &Run, end: usize) -> [FaceId; 2] {
+    let e = run.edge();
+    let mut faces = run.faces();
+    let planned = planned_of(plan, e);
+    for (j, slot) in faces.iter_mut().enumerate() {
+        if let Some(c) = planned.and_then(|p| p.split_cross(e, j))
+            && c.end == end
+        {
+            *slot = c.onto;
+        }
+    }
+    faces
+}
+
 pub(crate) fn bend_of(plan: &Plan, e: EdgeId) -> Option<Bend> {
     planned_of(plan, e).map(crate::Planned::bend)
 }
@@ -3468,7 +3486,9 @@ impl Spoke {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum SpokeKind {
     /// The edge leans away from the round: the spoke is a new line on the support from the
-    /// foot to the vertex (on a cylinder along the round, its arc in the cap's plane).
+    /// foot to the vertex (on a cylinder along the round, its arc in the cap's plane). Also
+    /// where the edge runs away to the other side of the round's edge, the support running on
+    /// past the vertex (row `PF6777`).
     Lean,
     /// The edge is a line from the vertex through the foot and on past it: it is split at
     /// the foot, and its piece to the vertex is the spoke, between the cap and its other
@@ -3569,7 +3589,7 @@ pub(crate) enum CapOn {
     /// The plane through the vertex with this unit normal, on the side the edge runs out: a
     /// curved end face's tangent plane, no face of the body
     /// ([`crate::free_cap::on_tangent_plane`], row `PF6378`), or the plane of the two rails'
-    /// supports' side edges ([`crate::free_cap::side_line_plane`], row `PF6385`). A straight
+    /// supports' side edges (`side_lines` of [`crate::free_cap`], row `PF6385`). A straight
     /// edge's only.
     Tangent(Vec3),
 }
@@ -4689,7 +4709,12 @@ pub(crate) fn cap_by(
             }
         // At a step the end wall may run straight away from the foot.
         // Its continuation to the foot is a new spoke, like a lean.
+        // On an end face's plane, a support that runs on past the vertex, its edge there away
+        // from the round: the plane cuts it in a new line on the round's side (row PF6777).
         } else if lean > LEAN
+            || (matches!(cap_on, CapOn::End(_))
+                && crate::free_cap::into_support(body, face, e, v)
+                    .is_some_and(|into| tau.dot(into) < -LEAN))
             || (next_rule == Next::Landing
                 && line
                 && tau.dot(w) < 0.0
@@ -5348,6 +5373,28 @@ pub(crate) fn two_end_faces(
         (&[f, g], &[x]) => Some((x, [f, g])),
         _ => None,
     }
+}
+
+/// [`two_end_faces`] where the end of the round of `e` at `v` is cut by each of the two. One
+/// face across its own seam (row `PF5293`) is taken as two only where the round meets that face
+/// across the vertex: at a cusp, where a side edge leaves along `e`, the turn is refused with
+/// the seam in place (`bug:turned-over-chamfers-at-a-seam-built-together`: the pin builds a
+/// wrong corner there). An edge there with no tangent to read is not known to leave across
+/// `e`, so the end is not said to be cut (row `PF6562`).
+pub(crate) fn cut_by_two(
+    body: &Brep,
+    others: &[EdgeId],
+    supports: [FaceId; 2],
+    e: EdgeId,
+    v: VertexId,
+) -> Option<(EdgeId, [FaceId; 2])> {
+    two_end_faces(body, others, supports).filter(|&(x, [f, g])| {
+        f != g
+            || others
+                .iter()
+                .filter(|&&o| o != x)
+                .all(|&o| matches!(crate::chain::touch_read(body, e, o, v), Ok(Some(false))))
+    })
 }
 
 /// The end faces `[F, G]` the rails leave onto and the edges between them, where faces stand

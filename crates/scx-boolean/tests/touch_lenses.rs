@@ -21,17 +21,19 @@
 //!   of the form `n_a n_a^T / r_a + n_b n_b^T / r_b` (`n` each rod's normal across its axis in
 //!   the tangent plane), of determinant `sin^2(30) / (r_a r_b)`, so of area
 //!   `2 pi h sqrt(r_a r_b) / sin 30`. Stage 4 refused it `Unresolved` before.
-//! - A torus (10, 3) and a ball r 2 dipping into its outer equator from outside: the torus's
-//!   curvatures there are `1 / 3` along the tube and `1 / 13` around the axis, so the
-//!   footprint is `2 pi h / sqrt(k1 k2)` with `k1 = 1 / 2 + 1 / 3`, `k2 = 1 / 2 + 1 / 13`. And
-//!   into its inner equator from the hole (PF2875), where the torus curves away around the
-//!   axis: `k2 = 1 / 2 - 1 / 7`. There the ball's seam and the torus's seam meridian both run
+//! - A torus (10, 3) and a ball r 2 dipping into its outer equator from outside: no proved
+//!   bound reads a torus's lens, so it is named, its figure owed ([`Owed::LensBound`]) and no
+//!   entry claims one (PF6251). And into its inner equator from the hole (PF2875). There the ball's seam and the torus's seam meridian both run
 //!   through the touch, which stage 4 dropped as their stage-3 point, losing the lens unread.
+//! - Two balls, equal or not (PF6251): the lens is a cap on each, `h1 = s (2 r2 - s) / 2 d`
+//!   high on the first, of area `2 pi r1 h1` exactly. The record is no smaller than the lesser
+//!   cap, and on equal balls, where the second-order figure is that cap itself, no smaller by
+//!   the rounding of `s` either.
 //! - Alone, with no first lump to keep the result's solid, a lens of crossed rods at any
 //!   angle, or of the ball at the torus's inner equator, is all the intersection is: gone
 //!   (Brett 12-12, PF3173; refused `ThinnerThanResolution` under the 12-10 ruling's (c) until
-//!   then), so the intersection is empty, the lens named and recorded with a bound covering
-//!   its volume, to second order half its footprint times `h`; apart by a hair, the
+//!   then), so the intersection is empty, the lens named and, of rods, recorded with a bound
+//!   covering its volume, to second order half its footprint times `h`; apart by a hair, the
 //!   intersection is empty and nothing is named. United or one less the other, the
 //!   inner-equator ball builds the closed forms' volumes.
 //! - Standing `h` apart (no lens), or overlapping past the resolution (the lens built),
@@ -48,6 +50,7 @@ use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -141,6 +144,31 @@ fn one_lens(done: &Done<NoItems>, area: f64, rel: f64, lost: f64, tag: &str) {
     );
 }
 
+/// A lens left out of a pair no proved bound reads (a torus): named `Opened` on its faces, no
+/// entry claiming a figure for it, and the figure owed by the body (PF6251).
+fn lens_owed(done: &Done<NoItems>, tag: &str) {
+    let how = Removal::Opened;
+    let named = WarningKind::FeatureRemoved { how };
+    let warnings = &done.report.warnings;
+    assert!(
+        warnings.iter().any(|w| w.kind == named),
+        "{tag}: {warnings:?}"
+    );
+    assert!(
+        done.body.removed().is_empty(),
+        "{tag}: {:?}",
+        done.body.removed()
+    );
+    let owed = Basis::Sampled {
+        owed: Owed::LensBound,
+    };
+    assert!(
+        done.body.noted().contains(&owed),
+        "{tag}: {:?}",
+        done.body.noted()
+    );
+}
+
 #[test]
 fn a_lens_left_out_at_a_ball_dipping_into_a_plate_is_recorded() {
     let plate = block(
@@ -196,7 +224,7 @@ fn a_lens_left_out_between_crossed_cylinders_is_recorded() {
 }
 
 #[test]
-fn a_lens_left_out_where_a_ball_dips_into_a_torus_is_recorded() {
+fn a_lens_left_out_where_a_ball_dips_into_a_torus_is_owed() {
     let ring = ring();
     let rb = 2.0;
     let inner_v = 4.0 / 3.0 * PI;
@@ -205,12 +233,10 @@ fn a_lens_left_out_where_a_ball_dips_into_a_torus_is_recorded() {
             &ball([-10.0, 0.0, 0.0], 1.0),
             &ball([13.0 + rb - h, 0.0, 0.0], rb),
         );
-        let (k1, k2) = (1.0 / rb + 1.0 / 3.0, 1.0 / rb + 1.0 / 13.0);
-        let area = 2.0 * PI * h / (k1 * k2).sqrt();
         let done = run(&ring, &tool, BooleanOp::Intersect);
         let v = volume(&done.body);
         assert!((v - inner_v).abs() <= 1e-9 * inner_v, "{h}: {v}");
-        one_lens(&done, area, 1e-6, 0.5 * area * h, &format!("torus {h}"));
+        lens_owed(&done, &format!("torus {h}"));
     }
 }
 
@@ -290,7 +316,7 @@ fn ring() -> Brep {
 }
 
 #[test]
-fn a_lens_left_out_where_a_ball_dips_into_a_torus_from_its_hole_is_recorded() {
+fn a_lens_left_out_where_a_ball_dips_into_a_torus_from_its_hole_is_owed() {
     let rb = 2.0;
     let inner_v = 4.0 / 3.0 * PI;
     for h in [1e-6, 5e-6] {
@@ -298,23 +324,28 @@ fn a_lens_left_out_where_a_ball_dips_into_a_torus_from_its_hole_is_recorded() {
             &ball([-10.0, 0.0, 0.0], 1.0),
             &ball([7.0 - rb + h, 0.0, 0.0], rb),
         );
-        let (k1, k2) = (1.0 / rb + 1.0 / 3.0, 1.0 / rb - 1.0 / 7.0);
-        let area = 2.0 * PI * h / (k1 * k2).sqrt();
         let done = run(&ring(), &tool, BooleanOp::Intersect);
         let v = volume(&done.body);
         assert!((v - inner_v).abs() <= 1e-9 * inner_v, "{h}: {v}");
-        one_lens(&done, area, 1e-6, 0.5 * area * h, &format!("inner {h}"));
+        lens_owed(&done, &format!("inner {h}"));
     }
 }
 
-/// `a ∩ b` is a lens alone, gone (PF3173): empty, named, recorded over `lost`.
-fn lens_gone(a: &Brep, b: &Brep, lost: f64, tag: &str) {
+/// `a ∩ b` is a lens alone, gone (PF3173): empty, named, recorded over `lost`, or its figure
+/// owed where that is `None`.
+fn lens_gone(a: &Brep, b: &Brep, lost: Option<f64>, tag: &str) {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done =
         boolean(a, b, BooleanOp::Intersect, &mut cx).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
-    crate::x::gone(&done, lost, tag);
+    if let Some(lost) = lost {
+        crate::x::gone(&done, lost, tag);
+        return;
+    }
+    assert_eq!(done.body.faces().count(), 0, "{tag}: faces");
+    assert!(done.body.regions().all(|r| !r.is_solid()), "{tag}: a solid");
+    lens_owed(&done, tag);
 }
 
 #[test]
@@ -330,7 +361,12 @@ fn a_lens_alone_is_gone_at_any_crossing_or_from_the_hole() {
             if h > 0.0 {
                 // The footprint `2 pi h sqrt(ra rb) / sin t`, the lens half that times `h`.
                 let area = 2.0 * PI * h * (ra * rb).sqrt() / t.sin();
-                lens_gone(&part, &tool, 0.5 * area * h, &format!("rods {deg} {h}"));
+                lens_gone(
+                    &part,
+                    &tool,
+                    Some(0.5 * area * h),
+                    &format!("rods {deg} {h}"),
+                );
             } else {
                 let done = run_raw(&part, &tool);
                 assert_eq!(done, 0, "rods {deg} {h}");
@@ -351,9 +387,7 @@ fn a_lens_alone_is_gone_at_any_crossing_or_from_the_hole() {
             .body;
             let tag = format!("inner {x:?} {h}");
             if h > 0.0 {
-                let (k1, k2) = (1.0 / rb + 1.0 / 3.0, 1.0 / rb - 1.0 / 7.0);
-                let area = 2.0 * PI * h / (k1 * k2).sqrt();
-                lens_gone(&ring(), &b, 0.5 * area * h, &tag);
+                lens_gone(&ring(), &b, None, &tag);
             } else {
                 assert_eq!(run_raw(&ring(), &b), 0, "{tag}");
             }
@@ -366,6 +400,61 @@ fn a_lens_alone_is_gone_at_any_crossing_or_from_the_hole() {
             assert!((less - torus_v).abs() <= 1e-9 * torus_v, "{tag}: {less}");
         }
     }
+}
+
+/// The record of a lens two balls share is no smaller than the lesser of its two caps, both
+/// exact (PF6251), nor larger by more than the depth over the radius and the rounding of the
+/// depth. Along each axis and a slanted line, so the depth is read with and without rounding.
+#[test]
+fn a_lens_of_two_balls_is_recorded_no_smaller_than_its_cap() {
+    let mut under: Vec<String> = Vec::new();
+    for (r1, r2) in [(5.0_f64, 5.0_f64), (2.0, 2.0), (5.0, 2.0), (2.0, 5.0)] {
+        for h in [1e-6, 3e-6, 7e-6, 9.9e-6] {
+            for along in [
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.6, 0.0, 0.8],
+                [0.48, 0.6, 0.64],
+            ] {
+                let far = r1 + r2 - h;
+                let c: [f64; 3] = along.map(|x: f64| x * far);
+                // The distance the balls really stand at: `far` rounded into the coordinates.
+                let d = if along.contains(&1.0) {
+                    far
+                } else {
+                    (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
+                };
+                let s = (r1 + r2) - d;
+                let cap = |r: f64, other: f64| 2.0 * PI * r * s * (2.0 * other - s) / (2.0 * d);
+                let least = cap(r1, r2).min(cap(r2, r1));
+                let doc = Document::default();
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let (a, b) = (ball([0.0; 3], r1), ball(c, r2));
+                let done = boolean(&a, &b, BooleanOp::Intersect, &mut cx).unwrap();
+                let tag = format!("r {r1} {r2} h {h:e} along {along:?}");
+                let [r] = done.body.removed() else {
+                    panic!("{tag}: {:?}", done.body.removed());
+                };
+                // `s` is known to the rounding of `d`, off the axes.
+                let known = if along.contains(&1.0) {
+                    1e-15
+                } else {
+                    4e-15 / s
+                };
+                if r.area < least * (1.0 - known) {
+                    under.push(format!("{tag}: {:e} under", 1.0 - r.area / least));
+                }
+                assert!(
+                    r.area <= least * (1.0 + 2.0 * s / r1.min(r2) + 1e-6),
+                    "{tag}: area {} against {least}",
+                    r.area
+                );
+                assert!(0.5 * least * s <= r.bound, "{tag}: bound {}", r.bound);
+            }
+        }
+    }
+    assert!(under.is_empty(), "{} under: {under:#?}", under.len());
 }
 
 /// The faces of an intersection that may be empty (no contract: an empty body breaks it).

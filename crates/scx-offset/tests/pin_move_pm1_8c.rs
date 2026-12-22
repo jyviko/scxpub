@@ -1774,3 +1774,67 @@ fn a_side_leant_past_a_boss_end_over_its_seam_builds_as_with_the_seam_below() {
         assert!(rel(vol(&drafted), truth) < 1e-9, "{deg}: {}", vol(&drafted));
     }
 }
+
+/// The control of the lens on an edge that stands on both sides of the old side's plane (row
+/// PF5711): a block `20 x 20 x 10` and a boss r 4 along x through its top and its side x = 20,
+/// from x = 10, its axis at z = 8, its end cut aslant on x = 21.2 - 0.45 (z - 8). That end's
+/// rim is in front of the side up to z = 10.67 and behind its plane past that, over the
+/// block's top, where the side has no face. The side moved out by `d` passes a little more of
+/// the rim there and cuts nothing away: the body does not depend on where the boss's seam lies.
+///
+/// By hand, with s = z - 8 and the disc's part past the top, s > 2, of area `a`: past the top
+/// the boss runs from x = 10 to its end, below it from x = 20 + d, and the end's slant takes
+/// opposite moments of the two parts.
+#[test]
+fn a_side_moved_beside_a_rim_on_both_sides_of_it_builds_wherever_the_seam_lies() {
+    let end = Frame::new(
+        Point3::new(21.2 + 0.45 * 20.0, 30.0, 8.0 - 20.0),
+        Vec3::new(1.0, 0.0, 0.45),
+        Vec3::new(-0.45, 0.0, 1.0),
+    )
+    .unwrap();
+    let past = with_cx(|cx| {
+        scx_make::block(&end, [50.0, 50.0, 20.0].map(mm), cx)
+            .unwrap()
+            .body
+    });
+    for seam in (0..12).map(|i| f64::from(i) * 30.0) {
+        let (y, z) = sin_cos(seam.to_radians());
+        let on = Frame::new(
+            Point3::new(10.0, 10.0, 8.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, y, z),
+        )
+        .unwrap();
+        let boss = op(&cylinder(&on, 4.0, 20.0), &past, BooleanOp::Subtract).unwrap();
+        let b = op(
+            &block([0.0; 3], [20.0, 20.0, 10.0]),
+            &boss,
+            BooleanOp::Union,
+        )
+        .unwrap();
+        let side = plane_face(&b, [20.0, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap();
+        for d in [0.1, 0.2] {
+            let case = format!("seam {seam}, moved {d}");
+            let on = Frame::new(
+                Point3::new(20.0 + d, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            )
+            .unwrap();
+            let with = [(side, Surface::Plane(scx_surface::Plane::new(on)))];
+            let made = with_cx(|cx| scx_local::replace_faces(&b, &with, cx))
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                .body;
+            assert_eq!(class(&made), Class::Solid, "{case}");
+            assert_eq!(made.faces().count(), b.faces().count(), "{case}");
+            let a = 16.0 * PI / 3.0 - 2.0 * 12.0_f64.sqrt();
+            let truth = 4000.0 + 200.0 * d + 11.2 * a + (1.2 - d) * (16.0 * PI - a);
+            assert!(
+                rel(vol(&made), truth) < 1e-9,
+                "{case}: {} want {truth}",
+                vol(&made)
+            );
+        }
+    }
+}

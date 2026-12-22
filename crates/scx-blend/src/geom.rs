@@ -110,9 +110,9 @@ use scx_surface::blend::{
 };
 use scx_surface::{
     Aim, BlendSurface, Closed, Contact, CurveKind, CurveSurfaceHit, Definition, GapError, NetProof,
-    PcurveAim, PcurveError, PcurveFitError, Plane, Procedural, ProceduralError, Short, Surface,
-    SurfaceError, SurfaceKind, TOL_GAP_GAIN, knot_span_sample_params, pcurve_edge_gap, pcurve_of,
-    pcurve_of_projection, pcurve_through, spline_pcurve,
+    PcurveAim, PcurveError, PcurveFitError, Plane, Procedural, ProceduralError, Short, Standing,
+    Surface, SurfaceError, SurfaceKind, TOL_GAP_GAIN, knot_span_sample_params, pcurve_edge_gap,
+    pcurve_of, pcurve_of_projection, pcurve_standing, pcurve_through, spline_pcurve,
 };
 
 use crate::closed::{Pole, constant2, constant3};
@@ -577,15 +577,70 @@ impl FaceRail {
         self.closed_form
     }
 
-    /// A certified upper bound on the distance from the curve to the lift of the support's
-    /// pcurve at the same parameter: `0` for a closed form (one lifted again where the rail
-    /// was run on carries its certified gap over the new span, above 0), the traced rail's bound plus the
-    /// net's for a traced one on a net, the certified gap of a projection (row `EC2c`),
-    /// `None` where the net is not certified.
+    /// The distance from the curve to the lift of the support's pcurve at the same parameter,
+    /// to be read with [`BlendFace::sampled`]: where that is `None` a certified upper bound,
+    /// else an estimate that owes what the basis names (under Prove itself certified, on a net
+    /// that is not).
+    ///
+    /// `0` can mean "not measured": a closed form on a net that is not sampled states `0`, its
+    /// use's gap being the insert's to measure. Otherwise a closed form gives `0` where it is
+    /// on its curve to rounding, and its gap where it is only near it, on an analytic round or
+    /// a sampled net (row PF6788); one lifted again where the rail was run on, its certified
+    /// gap over the new span; a traced rail on a net, its bound plus the net's; a projection,
+    /// its certified gap (row `EC2c`). `None` where the net is not certified.
     #[must_use]
     pub const fn bound(&self) -> Option<f64> {
         self.bound
     }
+}
+
+/// The box an end face's surface is continued over for a rib past the face (row `PT10c`), and
+/// the surface the rib was made on (row PF6348). The face may take on another continuation
+/// than the rib's, over a larger box where another rib grew the face too. Each is within a
+/// certified bound of the surface's exact continuation ([`scx_surface::extended_within`]), so
+/// within the two bounds' sum of the other.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Grown {
+    /// The box.
+    pub(crate) over: Extent2d,
+    /// The rib was made on the face's own surface, read past its domain, not on that surface
+    /// continued to `over` ([`scx_surface::extend`]).
+    pub(crate) on_own: bool,
+}
+
+impl Grown {
+    /// How far the surface the rib was made on is, at most, from the one the face takes on,
+    /// `own` continued to `to`: what the rib's bounds do not hold; infinite where a net's
+    /// continuation has no bound. A procedural surface's carries none and adds none: a rib on
+    /// one is marched, its accuracy sampled and owed.
+    pub(crate) fn owed(&self, own: &Surface, to: Extent2d) -> f64 {
+        if matches!(own, Surface::Procedural(_)) {
+            return 0.0;
+        }
+        let from = |b: Extent2d| scx_surface::extended_within(own, b).unwrap_or(f64::INFINITY);
+        if self.on_own {
+            from(to)
+        } else if self.over == to {
+            0.0
+        } else {
+            from(self.over) + from(to)
+        }
+    }
+}
+
+/// The box an end face takes its own surface over once a rib asks for `b`, `had` the box earlier
+/// ribs grew it to: the box of both, so every cut on the face lies in its domain, where the
+/// bounds of [`Grown::owed`] hold; `None` where `had` holds `b`, within the pin's `EFF_ZERO`.
+/// The pin's (`add_extended_original_surface_with_map`, `fillet_corner/p1.rs`, row `PF4391`) is
+/// `b` alone, the later one, where `had` does not hold it.
+pub(crate) fn grown_box(b: Extent2d, had: Option<Extent2d>) -> Option<Extent2d> {
+    let Some(had) = had else { return Some(b) };
+    let tol = EFF_ZERO;
+    let past = b.x_min() < had.x_min() - tol
+        || b.y_min() < had.y_min() - tol
+        || b.x_max() > had.x_max() + tol
+        || b.y_max() > had.y_max() + tol;
+    past.then(|| b.union(had))
 }
 
 /// An end rib: the curve a blend face ends on, from rail 0's end to rail 1's (in either
@@ -605,7 +660,7 @@ pub struct Rib {
     /// The box the end face's surface is continued over where the cut ran past the face
     /// (row `PT10c`): the face takes on the continued surface with this rib (an analytic one
     /// is its own continuation); `None` for a cut within the face.
-    pub(crate) grown: Option<Extent2d>,
+    pub(crate) grown: Option<Grown>,
     /// A traced cut's pcurves' certified distance from its curve, the larger of the two
     /// (row `PF1562`): the general intersector's residual of each pcurve on its surface
     /// ([`scx_ssi::general::Certificate::on_surface`]), or for a chart's inverse the chart's
@@ -3192,20 +3247,7 @@ fn ready(
     let edge = body.edge(e).ok_or(GeomError::Empty { edge: e })?;
     let verts = (edge.start().id(), edge.end().id());
     let leave = |j: usize, end: usize| leaves.iter().find(|l| l.rail() == j && l.end() == end);
-    // row PF2402: at an end where a rail crossed a split of its own surface, the end faces
-    // are read round from the face across it, which the rail ends on
-    let split_faces = |end: usize| {
-        let mut faces = run.faces();
-        let planned = crate::corner::planned_of(plan, e);
-        for (j, slot) in faces.iter_mut().enumerate() {
-            if let Some(c) = planned.and_then(|p| p.split_cross(e, j))
-                && c.end == end
-            {
-                *slot = c.onto;
-            }
-        }
-        faces
-    };
+    let split_faces = |end: usize| crate::corner::split_faces(plan, run, end);
     // each rail's run: from where it leaves (the certified window's middle), else the middle
     // of the trace's bracket where it met its face's boundary, else the traced end
     let mut runs = run.rails();
@@ -3762,6 +3804,54 @@ fn ready(
             )?;
         }
     }
+    // a round closed by one curved end face where the other support runs on past the vertex (row
+    // PF6777): that support's rail ends where it crosses the end face's surface, continued
+    // beside the vertex, not at its leave further on (the pin's `rail_crossing_nearest`)
+    for (end, v) in [(0, verts.0), (1, verts.1)] {
+        let Some((h, k)) = crate::free_cap::running_rail(plan, run, leaves, (v, end)) else {
+            continue;
+        };
+        let refused = GeomError::RunOut {
+            edge: e,
+            face: h.face,
+        };
+        let (Some(&span), Some(at)) = (runs.get(k), body.vertex(v)) else {
+            return Err(refused);
+        };
+        let t = crate::runout::end_surface_nearest(
+            run,
+            k,
+            body,
+            h.face,
+            (at.point(), span),
+            budget,
+            stop,
+        )
+        .map_err(|m| match m {
+            crate::runout::Missed::Exhausted(x) => GeomError::Exhausted(x),
+            crate::runout::Missed::Stopped => GeomError::Stopped,
+            _ => refused,
+        })?
+        .ok_or(refused)?;
+        // past the leave the rail is off its support: the surface does not cut it there
+        let kept = leave(k, end).is_some_and(|l| {
+            let [a, b] = l.t();
+            if end == 0 { t > a.max(b) } else { t < a.min(b) }
+        });
+        if !kept {
+            return Err(refused);
+        }
+        // the crossing is the scan's: a pair of them within one cell is not seen
+        if let Some(slot) = owed.get_mut(k).and_then(|r| r.get_mut(end)) {
+            *slot = Some(Owed::RailEnd);
+        }
+        if let Some(slot) = runs.get_mut(k).and_then(|r| r.get_mut(end)) {
+            *slot = t;
+        }
+        if let Some(slot) = crossed_past.get_mut(end) {
+            *slot = true;
+        }
+    }
     for (end, tb) in turned.iter().enumerate() {
         if let Some(tb) = tb {
             if let Some(slot) = runs.get_mut(tb.rail).and_then(|r| r.get_mut(end)) {
@@ -3851,7 +3941,7 @@ fn ready(
         if plain && law_varies(blend) && run.exact().is_some() {
             return Ok(EndAt::Corner(v));
         }
-        if plain && law_varies(blend) && law_corner_at(body, plan, v) {
+        if plain && law_varies(blend) && law_corner_at(body, plan, v, res) {
             return match crate::law_corner::net_kind(body, plan, v, res) {
                 Some(_) => Ok(EndAt::Corner(v)),
                 None => Err(GeomError::RollingBallLaw { edge: e }),
@@ -3898,6 +3988,14 @@ fn ready(
             },
             (Some(a), Some(b), ..) if on_end => match two() {
                 Some((x, fg)) if fg == [a.onto(), b.onto()] => EndAt::Cuts(v, Chain::two(fg, x)),
+                // faces between the end faces, one curved surface closing the round (row
+                // PF6777), where both rails leave onto the faces the end was read by
+                _ if let Some(crate::free_cap::EndHold::Crowded(h)) =
+                    plan.corner(v).and_then(crate::Corner::hold)
+                    && h.takes(split_faces(end), [a.onto(), b.onto()]) =>
+                {
+                    EndAt::Cut(v, h.face)
+                }
                 // a rail run past its end face onto the face beyond (rows BL16-cove, PF953):
                 // the cut crosses that face too
                 _ => match plan.end_others(v).and_then(|c| {
@@ -4010,7 +4108,7 @@ fn ready(
                         && kind == Some(CornerKind::Join(JoinKind::Plain))
                         && match at {
                             EndAt::Corner(v) => {
-                                run.exact().is_some() || law_corner_at(body, plan, *v)
+                                run.exact().is_some() || law_corner_at(body, plan, *v, res)
                             }
                             _ => false,
                         })
@@ -4954,7 +5052,7 @@ fn cut_span(ends: &[FaceEnd; 2], wide: Extent1d, tol: f64, leader: Leader) -> Ex
 /// Whether every shared edge of the end faces' `chain` at end `end` lies wholly past the
 /// rails' ends along the spine (row `PF2359`): strictly ahead of the plane square to `spine`
 /// at `t` (the rails' farthest end there) on the end's side, or on it within `tol`, by a
-/// segment's ends, a NURBS curve's control points (its hull), else its box's corners over its
+/// segment's ends, a NURBS curve's control points over its own interval (its hull), else its box's corners over its
 /// own interval. The
 /// round then crosses the chain only on its continuation past the end (the octahedron's upper chamfer `x + z = 8`, ending on the equator chamfers' ridge
 /// `x = 8, y = 0`, which runs from `sqrt 2` to `3 sqrt 2` past its rails' ends). `false`
@@ -4980,28 +5078,39 @@ fn chain_past(body: &Brep, spine: &Spine, t: f64, end: usize, chain: &Chain, tol
         else {
             return false;
         };
-        match curve {
-            // a segment lies past the plane where both its ends do
-            Curve::Line(_) => [interval.min(), interval.max()]
-                .into_iter()
-                .all(|t| past(curve.point(t))),
-            // a NURBS curve with positive weights lies in its control points' hull
-            Curve::Nurbs(n) if n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) => n
-                .points()
-                .iter()
-                .all(|&[x, y, z]| past(Point3::new(x, y, z))),
-            _ => {
-                let b = curve.enclose_over(interval.min(), interval.max());
-                [b.x.lo, b.x.hi].into_iter().all(|cx| {
-                    [b.y.lo, b.y.hi].into_iter().all(|cy| {
-                        [b.z.lo, b.z.hi]
-                            .into_iter()
-                            .all(|cz| past(Point3::new(cx, cy, cz)))
-                    })
-                })
-            }
-        }
+        edge_past(curve, *interval, past)
     })
+}
+
+/// Whether the edge on `curve` over `interval` is shown to be `past` a plane all along it
+/// ([`chain_past`]): `past` tells it of a point, and holds between points it holds at.
+fn edge_past(curve: &Curve, interval: Extent1d, past: impl Fn(Point3) -> bool) -> bool {
+    match curve {
+        // a segment lies past the plane where both its ends do
+        Curve::Line(_) => [interval.min(), interval.max()]
+            .into_iter()
+            .all(|t| past(curve.point(t))),
+        // a NURBS curve with positive weights lies in its control points' hull, read over
+        // the edge's own interval: the curve's points beyond it are not the edge's (a net
+        // sphere's meridian ending at a corner below the pole, row `PF6613`)
+        Curve::Nurbs(n) if n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) => {
+            n.trimmed(interval).is_ok_and(|n| {
+                n.points()
+                    .iter()
+                    .all(|&[x, y, z]| past(Point3::new(x, y, z)))
+            })
+        }
+        _ => {
+            let b = curve.enclose_over(interval.min(), interval.max());
+            [b.x.lo, b.x.hi].into_iter().all(|cx| {
+                [b.y.lo, b.y.hi].into_iter().all(|cy| {
+                    [b.z.lo, b.z.hi]
+                        .into_iter()
+                        .all(|cz| past(Point3::new(cx, cy, cz)))
+                })
+            })
+        }
+    }
 }
 
 /// `run` traced on past its `end` ([`crate::trace::past_end`]), and the net's span `wide`
@@ -5185,6 +5294,15 @@ struct SharedNet {
     floor: Option<f64>,
     /// A walled net's plane foot as its fit gave it ([`BlendNet::walled_foot`]).
     foot: Option<Arc<NurbsCurve<3>>>,
+}
+
+/// The rails of a face on a [`SharedNet`] ([`Ctx::net_rails`]).
+struct NetRails {
+    rails: [FaceRail; 2],
+    /// Each rail's `v` on the net (row PF6113: a joint section's foot at that `v` is on it).
+    rail_vs: Vec<f64>,
+    /// What both rails' bounds owe ([`BlendFace::sampled`]).
+    sampled: Option<Basis>,
 }
 
 /// The stations at a net's knots, solved once for both rails where a rail's pcurve is
@@ -5893,11 +6011,21 @@ impl Ctx<'_> {
         // a closed chamfer's support is the pin's net of its offset face (research 88
         // `PF960`): the rail's pcurve is read on the face's exact offset, not the net
         let k = self.run.faces().iter().position(|&f| f == face);
-        if let Some(swap) = k.and_then(|k| self.run.swapped().get(k).copied().flatten()) {
+        if let Some(swap) = self.swap(face) {
             return self.on_offset(s.rail(), face, curve, over, traced, swap);
         }
         if let Ok(pc) = pcurve_of(curve, s.surface(), over, self.res) {
-            return Ok((pc, true, Some(0.0)));
+            // the closed form is the curve's projection, held to the approximation tolerance:
+            // the net's row need not lie on the support. On a sampled net the use is recorded
+            // from here, so its gap is read here (row PF6788); on any other the use goes
+            // unrecorded to the insert's look between the samples, which measures it
+            // (`Insert::owe_between`)
+            let gap = if sampled {
+                self.closed_gap(s.surface(), &pc, curve, over, traced, face, budget)?
+            } else {
+                0.0
+            };
+            return Ok((pc, true, Some(gap)));
         }
         // the pin's uv curve under a net (`FilletSection::build` with `replace_rails`): the
         // Hermite of the stations' feet on the net's own knots, so the pcurve and the net's
@@ -5965,6 +6093,47 @@ impl Ctx<'_> {
             Err(e) => Err(e),
         };
         self.placed(face, reach, got)
+    }
+
+    /// How far the net support standing in for `face` lies off it, where one does (a closed
+    /// chamfer's, research 88 `PF960`).
+    fn swap(&self, face: FaceId) -> Option<f64> {
+        let k = self.run.faces().iter().position(|&f| f == face)?;
+        self.run.swapped().get(k).copied().flatten()
+    }
+
+    /// Whether [`Self::on_support`] gives a net rail `curve` its closed form on `s`, so that
+    /// it needs no bound of the net's.
+    fn closes_on(&self, s: &Support, face: FaceId, curve: &Curve, over: Extent1d) -> bool {
+        self.swap(face).is_none() && pcurve_of(curve, s.surface(), over, self.res).is_ok()
+    }
+
+    /// The same-parameter gap of a closed form `pc` to a sampled net's row `curve` on `surface`,
+    /// by the two arms a traced rail's is read by ([`Self::on_support`]): an estimate under Sample
+    /// and Defer ([`sampled_gap`] with the pin's gain, recorded with the net's sampled basis);
+    /// measured under Prove, and where a station reads it past the reach ([`enclosed`]). The
+    /// gap is recorded, not judged: one past the reach is stated as it is.
+    // perf: one point pair per knot span half and even station of the rail; under Prove one
+    // certified gap search (row PF6788)
+    #[allow(clippy::too_many_arguments)]
+    fn closed_gap(
+        &self,
+        surface: &Surface,
+        pc: &Curve2,
+        curve: &Curve,
+        over: Extent1d,
+        traced: Option<f64>,
+        face: FaceId,
+        budget: &mut Budget,
+    ) -> Result<f64, GeomError> {
+        let reach = traced.unwrap_or(0.0) + self.tol;
+        if !matches!(self.proofs, Proofs::Prove)
+            && let Some(gap) = sampled_gap(surface, pc, curve, over, reach)
+        {
+            return Ok(TOL_GAP_GAIN * gap);
+        }
+        enclosed(surface, pc, curve, over, reach, budget, self.stop)
+            .map_err(|e| self.off(face, reach, e))
     }
 
     /// The feet at the net's exact station `t` (row PF5616) and their derivative read on
@@ -6107,16 +6276,21 @@ impl Ctx<'_> {
         reach: f64,
         got: Result<(Curve2, f64), Off>,
     ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
-        match got {
-            Ok((pc, gap)) => Ok((pc, false, Some(gap))),
-            Err(Off::Gap(at_least)) => Err(GeomError::RailOff {
+        got.map(|(pc, gap)| (pc, false, Some(gap)))
+            .map_err(|e| self.off(face, reach, e))
+    }
+
+    /// The refusal of a rail on `face` whose gap was not proved within `reach`.
+    fn off(&self, face: FaceId, reach: f64, why: Off) -> GeomError {
+        match why {
+            Off::Gap(at_least) => GeomError::RailOff {
                 edge: self.edge(),
                 face,
                 reach,
                 at_least,
-            }),
-            Err(Off::Exhausted(e)) => Err(GeomError::Exhausted(e)),
-            Err(Off::Stopped) => Err(GeomError::Stopped),
+            },
+            Off::Exhausted(e) => GeomError::Exhausted(e),
+            Off::Stopped => GeomError::Stopped,
         }
     }
 
@@ -6136,8 +6310,19 @@ impl Ctx<'_> {
         budget: &mut Budget,
     ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
         budget.charge(1)?;
-        if let Ok(pc) = pcurve_of(curve, s.surface(), over, self.res) {
-            return Ok((pc, true, Some(0.0)));
+        if let Ok((pc, standing)) = pcurve_standing(curve, s.surface(), over, self.res) {
+            let gap = match standing {
+                Standing::Exact => 0.0,
+                // the form of a curve near this one, within the approximation tolerance
+                // perf: one certified gap search, only where the samples show a gap past
+                // rounding (row PF6788)
+                Standing::Near => {
+                    let reach = self.run.bound() + self.tol;
+                    enclosed(s.surface(), &pc, curve, over, reach, budget, self.stop)
+                        .map_err(|e| self.off(face, reach, e))?
+                }
+            };
+            return Ok((pc, true, Some(gap)));
         }
         // a still ball's circle inside a NURBS round's domain (row PF896): the iso curve the
         // run's own pcurve is
@@ -7006,6 +7191,7 @@ impl Ctx<'_> {
                 self.march(),
                 None,
                 None,
+                None,
                 budget,
             )? {
                 return Ok(self.past_domain(f, rib));
@@ -7077,10 +7263,14 @@ impl Ctx<'_> {
             let hi = if o.max() > d.max() { p.max() } else { d.max() };
             Extent1d::new(lo, hi).unwrap_or(d)
         };
-        let grown = Some(Extent2d::from_intervals(
-            keep(ou, du, pad.x_interval()),
-            keep(ov, dv, pad.y_interval()),
-        ));
+        // the rib was made on the face's own surface, read past its domain
+        let grown = Some(Grown {
+            over: Extent2d::from_intervals(
+                keep(ou, du, pad.x_interval()),
+                keep(ov, dv, pad.y_interval()),
+            ),
+            on_own: true,
+        });
         Rib { grown, ..rib }
     }
 
@@ -8813,6 +9003,19 @@ impl Ctx<'_> {
         let face = self.body.face(f).ok_or(general)?;
         let raw = face.uv_box().ok_or(general)?;
         let end = self.end_box(face.surface(), raw, p, self.rib_reach(), budget)?;
+        // an end face the blend uncovers more of: the rib may stand past the face's old box
+        // between rail ends that lie in it (row PF6102), so both the cut and the march run in
+        // the box taken past it
+        let wide = match at {
+            Some(v) if self.uncovers(f, v, p, budget)? => {
+                self.uncovered_box((surface, re), face.surface(), raw, p, budget)?
+            }
+            _ => None,
+        };
+        let end = match wide {
+            Some(w) => Some(widened(w, end)),
+            None => end,
+        };
         // a face the cut runs past takes on its continued surface: an edge of it at the
         // round's end vertex that a rail end lies past the far end of cannot be re-ended
         // there, which is known before the cut
@@ -8846,7 +9049,18 @@ impl Ctx<'_> {
         if let Some(touch) = touch {
             let past = past.as_ref().map(|(s, g)| (s.as_ref(), *g));
             return self
-                .marched_rib(surface, re, f, p, on, march, past, Some(touch), budget)?
+                .marched_rib(
+                    surface,
+                    re,
+                    f,
+                    p,
+                    on,
+                    march,
+                    past,
+                    Some(touch),
+                    wide,
+                    budget,
+                )?
                 .ok_or_else(|| GeomError::RibTrace {
                     edge: self.edge(),
                     face: f,
@@ -8868,7 +9082,7 @@ impl Ctx<'_> {
             let (edge, face) = (self.edge(), f);
             let past = Some((s.as_ref(), *g));
             return self
-                .marched_rib(surface, re, f, p, on, march, past, None, budget)?
+                .marched_rib(surface, re, f, p, on, march, past, None, wide, budget)?
                 .ok_or(GeomError::RibTrace {
                     edge,
                     face,
@@ -8886,7 +9100,9 @@ impl Ctx<'_> {
                 Err(GeomError::RibNeedsGeneral { .. }) => {}
                 found => return found,
             }
-            if let Some(rib) = self.marched_rib(surface, re, f, p, on, march, None, None, budget)? {
+            if let Some(rib) =
+                self.marched_rib(surface, re, f, p, on, march, None, None, wide, budget)?
+            {
                 return Ok(rib);
             }
         }
@@ -8899,7 +9115,7 @@ impl Ctx<'_> {
             Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
                 if past.is_none() && !touch =>
             {
-                self.marched_rib(surface, re, f, p, on, march, None, None, budget)?
+                self.marched_rib(surface, re, f, p, on, march, None, None, wide, budget)?
                     .ok_or(refused)
             }
             found => found,
@@ -9238,8 +9454,9 @@ impl Ctx<'_> {
         p: [Point3; 2],
         on: OnFace,
         march: March,
-        past: Option<(Option<&Surface>, Option<Extent2d>)>,
+        past: Option<(Option<&Surface>, Option<Grown>)>,
         touch: Option<Touch>,
+        wide: Option<Extent2d>,
         budget: &mut Budget,
     ) -> Result<Option<Rib>, GeomError> {
         let Some(face) = self.body.face(f) else {
@@ -9256,10 +9473,12 @@ impl Ctx<'_> {
         // `fillet_drafted_plane_meets_drafted_cylinder`), as the pin's two-point march
         // (`calc_fillet_int_side_face`) takes it. So is a rib marched on the end face's
         // continuation (`past`, row PF5807): a rail end lies off the face, so the rib does,
-        // as the certified cut over the same box ([`Self::cut_through`]) may.
+        // as the certified cut over the same box ([`Self::cut_through`]) may. An end face the
+        // blend uncovers more of is held to `wide`, its box taken past the old one
+        // ([`Self::uncovered_box`], row PF6102).
         let in_box =
             if on == OnFace::Within && past.is_none() && matches!(surface, Surface::Nurbs(_)) {
-                let Some(b) = face.uv_box() else {
+                let Some(b) = wide.or_else(|| face.uv_box()) else {
                     return Ok(None);
                 };
                 Some(b)
@@ -9631,6 +9850,7 @@ impl Ctx<'_> {
                 Ok(i) => i.into_foot(),
                 Err(cause) => return off(cause),
             };
+            let past = past_side(fs, foot.at, q);
             foot.at = nearest_turn(fs, foot.at, raw.mid());
             *slot = foot.at;
             if foot.distance > reach {
@@ -9656,6 +9876,11 @@ impl Ctx<'_> {
                 };
                 to = to.union(b);
                 far = true;
+            } else if bounded {
+                // the foot on a bounded surface stops at its domain's side, where an unbounded
+                // one's runs past it: read past it by the rail end's own step
+                slot.x += past.x;
+                slot.y += past.y;
             }
         }
         let inside = |a: Point2| {
@@ -9703,9 +9928,170 @@ impl Ctx<'_> {
         Ok(Some(EndBox {
             surface: on,
             over,
-            grown: Some(grown),
+            grown: Some(Grown {
+                over: grown,
+                on_own: false,
+            }),
             off: far,
         }))
+    }
+
+    /// Whether the blend uncovers more of end face `f` at its end vertex `v` (row PF6102): the
+    /// blend is convex and both side edges there, `f`'s with the blend's two faces, are
+    /// concave, so the material it takes stood on `f` (a post's upright edge ending on the
+    /// surface the post stands on). `p`, the rail ends, whose distance the bends are read at.
+    /// Never on a plane: its rib, a line or an arc bulging toward the vertex, stays in the box
+    /// that holds the rail ends and the vertex. An edge not read or not found, or a smooth
+    /// one, is no such end, and the face's own box holds.
+    fn uncovers(
+        &self,
+        f: FaceId,
+        v: VertexId,
+        p: [Point3; 2],
+        budget: &mut Budget,
+    ) -> Result<bool, GeomError> {
+        let flat = |s: &Surface| matches!(s, Surface::Plane(_));
+        let (Some(face), Some(vertex)) = (self.body.face(f), self.body.vertex(v)) else {
+            return Ok(false);
+        };
+        if self.fills || flat(face.surface()) {
+            return Ok(false);
+        }
+        let size = (p[1] - p[0]).length();
+        for g in self.run.faces() {
+            let Some(side) = vertex.edges().find(|x| {
+                x.id() != self.edge()
+                    && x.fins().any(|h| h.face == g)
+                    && x.fins().any(|h| h.face == f)
+            }) else {
+                return Ok(false);
+            };
+            match crate::plan::character(self.body, side.id(), size, budget, self.stop) {
+                Ok(crate::plan::Character::Sharp(crate::Bend::Concave)) => {}
+                Err(crate::PlanError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                Err(crate::PlanError::Stopped) => return Err(GeomError::Stopped),
+                Ok(_) | Err(_) => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
+    /// The box an end face's cut runs in where the blend uncovers more of the face
+    /// ([`Self::uncovers`], row PF6102): the face's uv box `raw` and every point of `fs` the
+    /// blend itself can meet. On a curved end face the rib bows out of `raw` between two feet
+    /// inside it, but it lies on the blend `surface` over `re`, so in that piece's certified
+    /// box: the parameters of `fs` start at its whole bounded domain, one turn about `raw`, or
+    /// (a cylinder's or cone's ruling, whose speed is constant) as far as the blend is from the
+    /// feet of the rail ends `p`, and each side is brought in while the strip it gives up is
+    /// certified clear of the blend's box. It never passes a domain's side, a pole there
+    /// included, nor takes in a second turn: a net that ends short of the rib (a cone's twin
+    /// stops at its face's edge) is not run on for it, and a rib that runs over a pole is cut
+    /// there, no piece holding both
+    /// its ends, and the end is refused. `None` where a box or a foot is not read.
+    fn uncovered_box(
+        &self,
+        (surface, re): (&Surface, &Extent2d),
+        fs: &Surface,
+        raw: Extent2d,
+        p: [Point3; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<Extent2d>, GeomError> {
+        let Some(blend) = surface.box_over(*re) else {
+            return Ok(None);
+        };
+        let d = fs.domain();
+        let open = |d: &ParamDomain| !matches!(d, ParamDomain::Bounded(_)) && d.period().is_none();
+        // along a cylinder's or cone's ruling, the only open parameter of a curved kind, a
+        // point `s` away in space is at most `s` over the speed away in the parameter
+        let mut along = [raw.x_interval(), raw.y_interval()];
+        if open(&d.u) || open(&d.v) {
+            let reach = |q: Point3| {
+                let (lo, hi) = (blend.min(), blend.max());
+                let far = |x: f64, lo: f64, hi: f64| (x - lo).abs().max((hi - x).abs());
+                Vec3::new(
+                    far(q.x, lo.x, hi.x),
+                    far(q.y, lo.y, hi.y),
+                    far(q.z, lo.z, hi.z),
+                )
+                .length()
+            };
+            for q in p {
+                let foot = match fs.invert(q, None, None, budget, self.stop) {
+                    Ok(i) => i.into_foot(),
+                    Err(SurfaceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                    Err(SurfaceError::Stopped) => return Err(GeomError::Stopped),
+                    Err(_) => return Ok(None),
+                };
+                let jet = fs.jet::<1>(foot.at, [Approach::Above; 2]);
+                let far = reach(q) + foot.distance;
+                for (slot, x, s) in [(0, foot.at.x, jet.get(1, 0)), (1, foot.at.y, jet.get(0, 1))] {
+                    let by = far / s.map_or(0.0, Vec3::length);
+                    let (Some(slot), Some(e)) =
+                        (along.get_mut(slot), Extent1d::new(x - by, x + by))
+                    else {
+                        return Ok(None);
+                    };
+                    *slot = slot.union(e);
+                }
+            }
+        }
+        let most = |d: &ParamDomain, raw: Extent1d, along: Extent1d| match d {
+            ParamDomain::Bounded(x) => x.union(raw),
+            ParamDomain::AtLeast { from, .. } => {
+                Extent1d::new(along.min().max(*from), along.max()).unwrap_or(raw)
+            }
+            ParamDomain::AtMost { to, .. } => {
+                Extent1d::new(along.min(), along.max().min(*to)).unwrap_or(raw)
+            }
+            _ => match d.period() {
+                Some(turn) if raw.length() < turn => {
+                    let half = 0.5 * (turn - raw.length());
+                    Extent1d::new(raw.min() - half, raw.max() + half).unwrap_or(raw)
+                }
+                Some(_) => raw,
+                None => along,
+            },
+        };
+        let [au, av] = along;
+        let (u, v) = (
+            most(&d.u, raw.x_interval(), au),
+            most(&d.v, raw.y_interval(), av),
+        );
+        let mut sides = [u.min(), v.min(), u.max(), v.max()];
+        // each side in by a half, a quarter, ... of the box: within 1/64 of its width
+        for k in 0..4_usize {
+            let width = if k % 2 == 0 { u.length() } else { v.length() };
+            let mut step = 0.5 * width;
+            for _ in 0..6 {
+                budget.charge(1)?;
+                let mut strip = sides;
+                let (Some(&at), Some(&held)) = (
+                    sides.get(k),
+                    [raw.x_min(), raw.y_min(), raw.x_max(), raw.y_max()].get(k),
+                ) else {
+                    return Ok(None);
+                };
+                // never past `raw`'s own side
+                let to = if k < 2 {
+                    (at + step).min(held)
+                } else {
+                    (at - step).max(held)
+                };
+                if let Some(far) = strip.get_mut((k + 2) % 4) {
+                    *far = to;
+                }
+                let [x0, y0, x1, y1] = strip;
+                let clear = Extent2d::from_bounds(x0, y0, x1, y1)
+                    .and_then(|s| fs.box_over(s))
+                    .is_some_and(|b| b.intersect(blend).is_none());
+                if clear && let Some(side) = sides.get_mut(k) {
+                    *side = to;
+                }
+                step *= 0.5;
+            }
+        }
+        let [x0, y0, x1, y1] = sides;
+        Ok(Extent2d::from_bounds(x0, y0, x1, y1))
     }
 
     /// The arc of a cut piece between its feet `over` that runs over the round (row `BL41`).
@@ -10321,33 +10707,19 @@ impl Ctx<'_> {
         })
     }
 
-    /// A face on the shared net `n` (built over `wide`), its rails over `overs` and its ends
-    /// at `along`'s: [`Ctx::on_net`]'s face, on a net another face may hold too (row
-    /// `PF2489`). `group`, the span of the group's members' own parts where the face is one of
-    /// a group's faces, the net over the group (`wide`, which runs on past the group's own ends
-    /// where a member's run does, row PF1008).
-    #[allow(clippy::too_many_arguments)]
-    fn on_shared(
+    /// The two rails of a face on the shared net `n`, over `overs`, and the one basis both
+    /// their bounds are read under ([`BlendFace::sampled`]).
+    fn net_rails(
         &self,
         n: &SharedNet,
-        wide: Extent1d,
-        along: Extent1d,
         overs: [Extent1d; 2],
-        (ends, caps): ([EndAt; 2], [Option<CrestAt>; 2]),
-        group: Option<Extent1d>,
         budget: &mut Budget,
-    ) -> Result<BlendFace, GeomError> {
-        let e = self.edge();
-        let orient = GeomError::Orient { edge: e };
-        let (net_bound, floor, leader, proof) = (n.net_bound, n.floor, n.leader, n.proof);
-        let mut sampled = n.sampled;
-        let surface = n.surface.clone();
-        let grid = &n.grid;
+    ) -> Result<NetRails, GeomError> {
+        let orient = GeomError::Orient { edge: self.edge() };
+        let (surface, grid, leader) = (&n.surface, &n.grid, n.leader);
         let d = grid.domain();
         let (vmin, vmax) = (d.y_interval().min(), d.y_interval().max());
-        let traced = net_bound.map(|b| b + self.run.bound());
-        let mut rails = Vec::with_capacity(2);
-        // each rail's `v` on the net (row PF6113: a joint section's foot at that `v` is on it)
+        let mut read = Vec::with_capacity(2);
         let mut rail_vs = Vec::with_capacity(2);
         let sides = self
             .blend
@@ -10415,7 +10787,30 @@ impl Ctx<'_> {
                     Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).map_err(|_| orient)?;
                 (curve, copied, Curve2::Line(line))
             };
-            let (mut on_support, mut closed_form, mut bound) = self.on_support(
+            read.push((s, face, over, curve, copied, on_blend));
+        }
+        // the face's one basis is settled before either rail's gap is read: a net kept at the
+        // floor is sampled for both its rails if one of them needs its bound, whichever is
+        // read first. Settled at the second rail, the first's closed form had been stated 0 as
+        // on a certified net (row PF6788)
+        // perf: a closed form looked for twice a rail, only on a net kept at the floor
+        let (net_bound, sampled) = match (n.net_bound, n.floor) {
+            (None, Some(f))
+                if read
+                    .iter()
+                    .any(|(s, face, over, curve, ..)| !self.closes_on(s, *face, curve, *over)) =>
+            {
+                let at_floor = Basis::Sampled {
+                    owed: Owed::NetSpanFloor,
+                };
+                (Some(f), Some(at_floor))
+            }
+            _ => (n.net_bound, n.sampled),
+        };
+        let traced = net_bound.map(|b| b + self.run.bound());
+        let mut rails = Vec::with_capacity(2);
+        for (s, face, over, curve, copied, on_blend) in read {
+            let (on_support, closed_form, bound) = self.on_support(
                 s,
                 face,
                 &curve,
@@ -10425,18 +10820,6 @@ impl Ctx<'_> {
                 &mut feet,
                 budget,
             )?;
-            if bound.is_none()
-                && let Some(f) = floor
-            {
-                let at = Some(f + self.run.bound());
-                (on_support, closed_form, bound) =
-                    self.on_support(s, face, &curve, over, at, true, &mut feet, budget)?;
-                if bound.is_some() {
-                    sampled = Some(Basis::Sampled {
-                        owed: Owed::NetSpanFloor,
-                    });
-                }
-            }
             rails.push(FaceRail {
                 face,
                 curve,
@@ -10448,7 +10831,41 @@ impl Ctx<'_> {
                 pole: false,
             });
         }
-        let mut rails: [FaceRail; 2] = rails.try_into().map_err(|_| orient)?;
+        Ok(NetRails {
+            rails: rails.try_into().map_err(|_| orient)?,
+            rail_vs,
+            sampled,
+        })
+    }
+
+    /// A face on the shared net `n` (built over `wide`), its rails over `overs` and its ends
+    /// at `along`'s: [`Ctx::on_net`]'s face, on a net another face may hold too (row
+    /// `PF2489`). `group`, the span of the group's members' own parts where the face is one of
+    /// a group's faces, the net over the group (`wide`, which runs on past the group's own ends
+    /// where a member's run does, row PF1008).
+    #[allow(clippy::too_many_arguments)]
+    fn on_shared(
+        &self,
+        n: &SharedNet,
+        wide: Extent1d,
+        along: Extent1d,
+        overs: [Extent1d; 2],
+        (ends, caps): ([EndAt; 2], [Option<CrestAt>; 2]),
+        group: Option<Extent1d>,
+        budget: &mut Budget,
+    ) -> Result<BlendFace, GeomError> {
+        let e = self.edge();
+        let orient = GeomError::Orient { edge: e };
+        let (leader, proof) = (n.leader, n.proof);
+        let surface = n.surface.clone();
+        let grid = &n.grid;
+        let d = grid.domain();
+        let (vmin, vmax) = (d.y_interval().min(), d.y_interval().max());
+        let NetRails {
+            mut rails,
+            rail_vs,
+            sampled,
+        } = self.net_rails(n, overs, budget)?;
         // an end whose one face's surface cuts a rail before the other face is reached, as on
         // a round (row PF823, PF820's on a net): judged on the net's exact form, that rail
         // then ends there
@@ -10776,7 +11193,7 @@ impl Ctx<'_> {
         // the cuts past the run's own span lie on the net run on there (row PF1008): it is
         // bounded there too, or the face is not, as a net not certified where a face keeps it
         let mut rails = rails;
-        if sampled.is_none() && net_bound.is_some() && wide != along {
+        if sampled.is_none() && n.net_bound.is_some() && wide != along {
             let cut = cut_span(&ends, wide, self.tol, leader);
             let base = match &surface {
                 Surface::Procedural(p) => match p.definition() {
@@ -10905,6 +11322,7 @@ impl Ctx<'_> {
             };
             let Some(within) = cut
                 .grown
+                .map(|g| g.over)
                 .or_else(|| face.uv_box().as_ref().and_then(padded))
             else {
                 return Ok(None);
@@ -11178,6 +11596,8 @@ fn projected(
 /// A certified upper bound on `pc`'s same-parameter gap to `curve` on `surface` over `over`
 /// ([`pcurve_edge_gap`]), enclosed to [`scx_surface::NEAR`] of `reach`: the gap of a rail
 /// whose net is sampled, past the reach its trace gave it (row PF5231), recorded as it is.
+/// `reach` sets how finely the gap is measured and is no limit on it: any finite bound is
+/// given, one above `reach` too, and only a gap that cannot be enclosed is an error.
 // perf: one certified gap search to a width of NEAR * reach, only where the rail's gap was
 // proved past its reach (row PF5231)
 fn enclosed(
@@ -11244,7 +11664,7 @@ const GAP_STATIONS: u32 = 64;
 
 /// The largest same-parameter distance between `pc` on `surface` and `curve`, read at
 /// [`GAP_STATIONS`] even stations over `over` and at the ends and centre of every knot span of
-/// either curve there (the pin's sampled check, research 80 `SE1j`, read at the stations of
+/// either curve there, though not at the knots of `surface` (the pin's sampled check, research 80 `SE1j`, read at the stations of
 /// its edge-face gap, [`knot_span_sample_params`]: row PF5231, where two traced Hermites
 /// bulge apart between nodes 3e-7 apart, their gap zero at the nodes); `None` past `reach` or
 /// where a station cannot be read, so the caller proves or refuses.
@@ -11385,9 +11805,12 @@ fn law_varies(blend: &Blend) -> bool {
 
 /// Whether the rolling-ball law of the two rounds at the plain join `v` has a corner there:
 /// their radii's slopes along the edges, each away from `v`, do not cancel (the pin's
-/// `corner_parameters` test, a share of their size). A touch circle reads the radius and its
-/// slope alone, so where they cancel the two pieces' circles are one. Unread: a corner.
-fn law_corner_at(body: &Brep, plan: &Plan, v: VertexId) -> bool {
+/// `corner_parameters` test, a share of their size), or they cancel but the ball's centre
+/// runs at another speed on either side. A touch circle's plane is square to the centre's
+/// velocity, so a changing radius has two circles where the edge's curvature jumps (a line
+/// into an arc: the centre runs at `1` and at `1 - r / R` of the edge's speed), read off the
+/// runs ([`crate::law_corner::net_kind`]). Unread: a corner.
+fn law_corner_at(body: &Brep, plan: &Plan, v: VertexId, res: Resolution) -> bool {
     let slope = |e: EdgeId| -> Option<f64> {
         let (run, _) = plan.chains().iter().find_map(|c| c.run_ending(e, v))?;
         let edge = body.edge(e)?;
@@ -11409,10 +11832,27 @@ fn law_corner_at(body: &Brep, plan: &Plan, v: VertexId) -> bool {
     };
     match plan.corner(v).map(crate::Corner::blended) {
         Some(&[a, b]) => match (slope(a), slope(b)) {
-            (Some(x), Some(y)) => (x + y).abs() > LAW_SLOPE_SHARE * (1.0 + x.abs() + y.abs()),
+            (Some(x), Some(y)) => slopes_corner(x, y).unwrap_or_else(|| {
+                crate::law_corner::net_kind(body, plan, v, res)
+                    != Some(crate::law_corner::Kind::Matching)
+            }),
             _ => true,
         },
         _ => true,
+    }
+}
+
+/// Whether two slopes of a law at a break, each away from it, make a corner there, the same
+/// either way round: they do where they do not cancel, and do not where neither moves the
+/// radius. `None` where they cancel and the radius moves: the touch circles decide.
+fn slopes_corner(x: f64, y: f64) -> Option<bool> {
+    let share = LAW_SLOPE_SHARE * (1.0 + x.abs() + y.abs());
+    if (x + y).abs() > share {
+        Some(true)
+    } else if x.abs().max(y.abs()) > share {
+        None
+    } else {
+        Some(false)
     }
 }
 
@@ -12211,6 +12651,33 @@ fn nearest_turn(surface: &Surface, at: Point2, to: Point2) -> Point2 {
     )
 }
 
+/// The step in uv from foot `at` of `q` on a bounded `surface` to `q`, out past each side of
+/// the domain the foot stops at (row PF6348); zero in a direction the foot is not stopped in,
+/// or past whose side `q` lies by no more than the rounding of its coordinates. A cut that
+/// meets the side at a tangent (a round's cut by a cylinder, tangent to its rim at a run-out
+/// rail's end) and is traced only to the side stops short of `q` by the root of that step:
+/// 3.2e-10 past the side, 2.0e-5 along the cut.
+fn past_side(surface: &Surface, at: Point2, q: Point3) -> Point2 {
+    let d = surface.domain();
+    let r = q - surface.point(at);
+    let size = q.x.abs().max(q.y.abs()).max(q.z.abs());
+    let noise = scx_num::tol::rounding_of_copies(size).mm();
+    let jet = surface.jet::<1>(at, [Approach::Above; 2]);
+    let step = |along: Option<Vec3>, t: f64, dom: ParamDomain| {
+        let (ParamDomain::Bounded(e), Some(along)) = (dom, along) else {
+            return 0.0;
+        };
+        let speed = along.length();
+        let by = r.dot(along) / speed;
+        let out = (t <= e.min() && by < -noise) || (t >= e.max() && by > noise);
+        if out { by / speed } else { 0.0 }
+    };
+    Point2::new(
+        step(jet.get(1, 0), at.x, d.u),
+        step(jet.get(0, 1), at.y, d.v),
+    )
+}
+
 /// Whether `at` falls in `b`, up to whole periods of a periodic direction.
 fn in_box(at: Point2, b: &Extent2d, periods: [Option<f64>; 2]) -> bool {
     let fits = |t: f64, e: Extent1d, p: Option<f64>| match p {
@@ -12588,7 +13055,7 @@ struct EndBox {
     over: Extent2d,
     /// The box the face's surface was continued over (an analytic one is its own
     /// continuation), which the face takes on with its rib.
-    grown: Option<Extent2d>,
+    grown: Option<Grown>,
     /// A rail end lies off the face's bounded surface's domain.
     off: bool,
 }
@@ -12612,6 +13079,23 @@ const TOUCH: f64 = 1e-5;
 /// A rib's bounded domains on the round and its end surface, and its rail ends with their
 /// feet on each ([`Ctx::rib_feet`]).
 type RibFeet = ([Option<Extent2d>; 2], [(Point3, [Point2; 2]); 2]);
+
+/// `end` with its cut traced over `over` too, a box within the end face's own domain
+/// ([`Ctx::uncovered_box`]): the surface is never run on for it.
+fn widened(over: Extent2d, end: Option<EndBox>) -> EndBox {
+    match end {
+        Some(e) => EndBox {
+            over: e.over.union(over),
+            ..e
+        },
+        None => EndBox {
+            surface: None,
+            over,
+            grown: None,
+            off: false,
+        },
+    }
+}
 
 /// The box `b` taken to the points `feet` on `s`, each periodic parameter taken to its turn
 /// nearest the box's middle (row PF3215).
@@ -12927,13 +13411,14 @@ impl scx_brep::Located for GeomError {
 #[cfg(test)]
 mod tests {
     use super::{
-        FaceRail, Leg, Lift, Off, Projected, ends_meet, in_face_box, leaves_at, lift_over,
-        nearest_run, padded, padded_in_period, pcurve_of, pcurves_meet, projected, to_feet,
-        within_reach,
+        FaceRail, Grown, Leg, Lift, Off, Projected, ends_meet, grown_box, in_face_box, leaves_at,
+        lift_over, nearest_run, padded, padded_in_period, pcurve_of, pcurves_meet, projected,
+        slopes_corner, to_feet, within_reach,
     };
     use scx_curve::{Circle, Curve, Curve2, Line, Line2};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Length, Resolution};
     use scx_num::vector2d::{Point2, Vec2};
@@ -12943,6 +13428,41 @@ mod tests {
 
     const TOL: f64 = 1e-5;
     const REACH: f64 = 1e-4;
+
+    /// Row `PF6613`: an edge that is the upper half of a net quarter circle of radius 50 lies
+    /// within 35.36 of its axis, whatever the curve does below the edge; the whole quarter does
+    /// not.
+    #[test]
+    fn an_edge_is_past_a_plane_by_its_own_stretch_of_its_curve() {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[50.0, 0.0, 0.0], [50.0, 0.0, 50.0], [0.0, 0.0, 50.0]];
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let arc = NurbsCurve::new(knots, points, Some(vec![1.0, half, 1.0])).unwrap();
+        let arc = Curve::Nurbs(std::sync::Arc::new(arc));
+        let within = |lo: f64, x: f64| {
+            super::edge_past(&arc, Extent1d::new(lo, 1.0).unwrap(), |p: Point3| p.x < x)
+        };
+        assert!(within(0.5, 35.36));
+        assert!(!within(0.5, 35.35));
+        assert!(!within(0.0, 35.36));
+    }
+
+    /// Slopes about the share's size, 0.75 and 1.25 of it, that cancel to half of it: one is
+    /// inside the share and one is not, and the circles are read whichever comes first.
+    #[test]
+    fn a_law_corners_slopes_are_read_the_same_either_way_round() {
+        let k = super::LAW_SLOPE_SHARE;
+        for (x, y, want) in [
+            (0.75 * k, -1.25 * k, None),
+            (0.25 * k, -0.5 * k, Some(false)),
+            (0.75 * k, 1.25 * k, Some(true)),
+            (0.02, -0.02, None),
+            (0.02, 0.01, Some(true)),
+        ] {
+            assert_eq!(slopes_corner(x, y), want, "{x} {y}");
+            assert_eq!(slopes_corner(y, x), want, "{y} {x}");
+        }
+    }
 
     /// Row PF5970: a rail's pcurve on the round (the row `v = 1`) and a cut's crossing it at
     /// one degree, the shallow meeting at `case_32`'s groove tip, meet at their one common point
@@ -14192,6 +14712,197 @@ mod tests {
                 !turn_within(near, far, allowed, &mut budget).unwrap(),
                 "s = {s:e}"
             );
+        }
+    }
+
+    /// Row PF6788: a net kept at the bisection floor has one basis for both its rails. A post
+    /// of 5 and an arm of 3 crossing it, rounded 1, whose rails' closed forms stand 1.2e-7 and
+    /// 2.0e-7 off under Sample and near 1e-10 under Prove; one rail is read on its face's offset, which needs the net's bound, so the
+    /// face is sampled. The other's record holds its gap whether it is read first or second:
+    /// read first, it had been stated 0.
+    #[test]
+    fn a_floor_net_s_closed_form_rail_records_its_gap_in_either_order() {
+        use super::{Ctx, NetBy, NetFit};
+        use scx_brep::Document;
+        use scx_brep::op::PlainCx;
+        use scx_num::cert::{Basis, Owed, Proofs};
+        use scx_num::units::Length;
+        use scx_surface::blend::Section;
+
+        let mm = Length::from_mm;
+        let doc = Document::default();
+        let make = |at: Frame, r: f64, h: f64| {
+            scx_make::cylinder(&at, mm(r), mm(h), &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
+        };
+        let low = Point3::new(0.0, 0.0, -10.0);
+        let post = make(Frame::new(low, Vec3::Z, Vec3::X).unwrap(), 5.0, 20.0);
+        let arm = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+        let body = scx_boolean::boolean(
+            &post,
+            &make(arm, 3.0, 14.0),
+            scx_boolean::BooleanOp::Union,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let q = Point3::new(4.0, 3.0, 0.0);
+        let edge = body
+            .edges()
+            .find(|e| {
+                let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                (0..=64)
+                    .map(|i| interval.min() + interval.length() * f64::from(i) / 64.0)
+                    .any(|t| (curve.point(t) - q).length() < 0.2)
+            })
+            .unwrap()
+            .id();
+        let res = doc.resolution();
+        let tol = res.approx().mm();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let ask = crate::BlendAsk {
+                edges: vec![edge],
+                size: crate::Size::Radius(mm(1.0)),
+                section: Section::Circle,
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let plan = crate::plan::plan_under(&body, &[ask], mm(tol), &mut budget, &stop, proofs)
+                .unwrap();
+            let traced = &plan.chains()[0].trace().unwrap().runs()[0];
+            for bounded in 0..2_usize {
+                let mut swapped = [None; 2];
+                swapped[bounded] = Some(0.0);
+                let run = traced.clone().with_swapped(swapped);
+                let ts = run.spans().iter().flat_map(scx_surface::blend::RailSpan::t);
+                let (lo, hi) = ts.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| {
+                    (a.min(t), b.max(t))
+                });
+                let along = Extent1d::new(lo, hi).unwrap();
+                let ctx = Ctx {
+                    body: &body,
+                    run: &run,
+                    busy: &[],
+                    crossed: [false; 2],
+                    mixed: [false; 2],
+                    fills: true,
+                    blend: run.blend(),
+                    tol,
+                    fit: NetFit::Exact,
+                    net: NetBy::Fit,
+                    proofs,
+                    res,
+                    stop: &stop,
+                };
+                let mut n = ctx
+                    .shared_net(along, along, along.mid(), &mut budget, &stop)
+                    .unwrap();
+                (n.net_bound, n.sampled, n.floor) = (None, None, Some(tol));
+                let got = ctx.net_rails(&n, [along; 2], &mut budget).unwrap();
+                let floor = Basis::Sampled {
+                    owed: Owed::NetSpanFloor,
+                };
+                assert_eq!(got.sampled, Some(floor), "{proofs:?}, {bounded}");
+                let rail = &got.rails[1 - bounded];
+                assert!(rail.closed_form(), "{proofs:?}, {bounded}");
+                let surface = body.face(rail.face()).unwrap().surface();
+                let far = (0..=997_u32)
+                    .map(|i| lo + (hi - lo) * f64::from(i) / 997.0)
+                    .map(|t| {
+                        let on = surface.point(rail.on_support().point(t));
+                        (on - rail.curve().point(t)).length()
+                    })
+                    .fold(0.0, f64::max);
+                let b = rail.bound().unwrap();
+                // a proved net is the finer: 1e-10 off, where rounding is under 1e-13
+                let shows = if matches!(proofs, Proofs::Prove) {
+                    1e-11
+                } else {
+                    1e-8
+                };
+                assert!(
+                    far > shows,
+                    "{proofs:?}, {bounded}: {far:e} off tests nothing"
+                );
+                assert!(
+                    far <= b,
+                    "{proofs:?}, {bounded}: {far:e} off, {b:e} recorded"
+                );
+                // no rail needs the net's bound: both closed forms, on a net not sampled
+                let run = traced.clone().with_swapped([None; 2]);
+                let free = Ctx { run: &run, ..ctx };
+                let got = free.net_rails(&n, [along; 2], &mut budget).unwrap();
+                assert_eq!(got.sampled, None);
+                assert_eq!(got.rails.map(|r| r.bound()), [Some(0.0); 2]);
+            }
+        }
+    }
+
+    /// Row PF6348: one face cut past its low `u` side by one rib and past its high `v` side by
+    /// another, each cut outside the other rib's box, in either order. The face's box holds
+    /// both cuts (the later box alone, the pin's, leaves the first out), and each cut, made on
+    /// the surface continued to its own rib's box, is within what its rib owes of the surface
+    /// the face takes on.
+    #[test]
+    fn a_face_grown_past_two_sides_holds_the_cuts_of_both() {
+        let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for i in 0..3_u8 {
+            for j in 0..3_u8 {
+                let (x, y) = (f64::from(i), f64::from(j));
+                points.push([7.0 * x, 5.0 * y + 0.3 * x, 0.7 * x * x - 0.9 * y * y]);
+                weights.push([1.0, 0.9, 1.1][usize::from(i)] * [1.0, 0.95, 1.05][usize::from(j)]);
+            }
+        }
+        let own = Surface::Nurbs(std::sync::Arc::new(
+            scx_nurbs_surface::NurbsSurface::new(
+                knots(),
+                knots(),
+                scx_nurbs_surface::Net::new(3, 3, points).unwrap(),
+                Some(scx_nurbs_surface::Net::new(3, 3, weights).unwrap()),
+            )
+            .unwrap(),
+        ));
+        let holds = |e: Extent2d, p: Point2| {
+            e.x_interval().contains_value(p.x, 0.0) && e.y_interval().contains_value(p.y, 0.0)
+        };
+        let ribs = [
+            (
+                Extent2d::from_bounds(-0.3, 0.0, 1.0, 1.0).unwrap(),
+                Point2::new(-0.2, 0.4),
+            ),
+            (
+                Extent2d::from_bounds(0.0, 0.0, 1.0, 1.35).unwrap(),
+                Point2::new(0.6, 1.3),
+            ),
+        ];
+        for order in [[0, 1], [1, 0]] {
+            let mut had = None;
+            for k in order {
+                had = grown_box(ribs[k].0, had).or(had);
+            }
+            let to = had.unwrap();
+            assert_eq!(to, Extent2d::from_bounds(-0.3, 0.0, 1.0, 1.35).unwrap());
+            assert!(!holds(ribs[order[1]].0, ribs[order[0]].1));
+            let installed = scx_surface::extend(&own, to).unwrap().surface;
+            for (over, at) in ribs {
+                assert!(holds(to, at), "{at:?}");
+                let made = scx_surface::extend(&own, over).unwrap().surface;
+                let owed = Grown {
+                    over,
+                    on_own: false,
+                }
+                .owed(&own, to);
+                // the two continuations' own bounds, neither of them 0 or missing
+                let parts = [over, to].map(|b| scx_surface::extended_within(&own, b).unwrap());
+                assert!(parts.iter().all(|&p| p > 0.0), "{parts:?}");
+                assert_eq!(owed, parts[0] + parts[1]);
+                let gap = made.point(at).distance(installed.point(at));
+                assert!(gap <= owed, "{at:?}: {gap:e} over {owed:e}");
+                assert_eq!(grown_box(over, had), None);
+            }
         }
     }
 }

@@ -122,7 +122,7 @@ pub(crate) use revolved::revolution_offset;
 pub use revolved::{
     MAX_PIECES as MAX_REVOLVED_PIECES, NetRevolution, PLANE as REVOLVED_PLANE,
     RECOGNISED as REVOLVED_RECOGNISED, RevolvedError, RevolvedOffset, collapses_everywhere,
-    net_revolution, offset_revolved, revolution_axis,
+    continued_along_meridian, net_revolution, offset_revolved, revolution_axis,
 };
 pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};
@@ -738,6 +738,17 @@ impl Profile {
             Shape::Closed(c) => c.point(t, near),
             Shape::Nurbs(n) => Point3::from_array(n.point_over(t, side)),
             Shape::Meridian(m) => m.point(t, side),
+        }
+    }
+
+    /// [`Profile::point`] for `t` inside `piece`, a stretch between two of the generator's
+    /// breaks: read on that piece alone, its ends' knots included; undefined where a knot lies
+    /// inside it ([`NurbsCurve::point_within`]).
+    fn point_within<T: Trig>(&self, t: T, piece: (f64, f64)) -> Point3<T> {
+        match &self.shape {
+            Shape::Closed(c) => c.point(t, 0.5 * (piece.0 + piece.1)),
+            Shape::Nurbs(n) => Point3::from_array(n.point_within(t, piece)),
+            Shape::Meridian(m) => m.point_within(t, piece),
         }
     }
 

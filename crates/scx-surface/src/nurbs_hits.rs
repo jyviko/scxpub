@@ -133,6 +133,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
 
+pub use flat::net_normal;
+
 use crate::error::SurfaceError;
 use crate::hull::Hulls;
 use crate::intersect::{Contact, CurveSurfaceHit};
@@ -569,7 +571,12 @@ fn intersect_in(
     if let Some(hits) = flat::along_flat_patch(c, ce, n, &clip, tol, budget, stop)? {
         return Ok((hits, false));
     }
-    let along = rim::along_straight_side(c, ce, n, &clip, tol);
+    let mut work = rim::Work {
+        budget: &mut *budget,
+        stop,
+    };
+    let sides = rim::along_straight_side(c, ce, n, &clip, tol, &mut work)?;
+    let along: Vec<Extent1d> = sides.iter().map(|a| a.t).collect();
     if along.is_empty() {
         return searched(c, ce, s, n, clip, tol, fine, ranged, budget, stop);
     }
@@ -577,9 +584,20 @@ fn intersect_in(
     // as before, in up to one more piece than it was.
     let mut hits: Vec<CurveSurfaceHit> = Vec::new();
     let mut from = ce.min();
+    // the line before the one bound and after the other is proved off the patch, or in the one
+    // contact with the stretch
+    let first = sides
+        .iter()
+        .filter_map(|a| a.clear[0])
+        .fold(ce.min(), f64::max);
+    let last = sides
+        .iter()
+        .filter_map(|a| a.clear[1])
+        .fold(ce.max(), f64::min);
     for piece in along.iter().map(|t| Some(*t)).chain([None]) {
         let to = piece.map_or_else(|| ce.max(), |t| t.min());
-        if let Some(rest) = Extent1d::new(from, to).filter(|r| r.length() > 0.0) {
+        let (lo, hi) = (from.max(first), to.min(last));
+        if let Some(rest) = Extent1d::new(lo, hi).filter(|r| r.length() > 0.0) {
             hits.extend(searched(c, &rest, s, n, clip, tol, fine, ranged, budget, stop)?.0);
         }
         if let Some(t) = piece {
@@ -2121,6 +2139,33 @@ impl<'a> Search<'a> {
         self.foot_tight(job, k, ts)
     }
 
+    /// A box about `y` with room for the operator's own rounding, and the box in it that holds
+    /// the foot in `y` of every `t` in `ts`, where that foot is already proved to be the only one
+    /// in `y` for a `t` range holding `ts`; `None` where the test proves none.
+    ///
+    /// `y` is a proved foot box grown by a rounding. Where the curve runs along a parameter line it
+    /// is as narrow across it as that proof's rounding, and Krawczyk's image, whose width there is
+    /// the enclosures' rounding over `ts`, is never strictly inside it, however small `ts` is cut
+    /// (row `PF6918`). The room is the hull of `y` and that image, grown each way by the image's
+    /// width. The same certified test over it, with no looser terms, proves one foot in the room for
+    /// each `t` in `ts`. The room holds `y`, and `y` holds a foot of each: so that one foot is
+    /// `y`'s, and no other patch's or sheet's. Refinement, not a retry (rf2 ruling, 12-05): one box,
+    /// stated up front from the image already taken.
+    fn foot_roomy(&self, job: &Job, y: [Ivl; 2], ts: Ivl) -> Option<([Ivl; 2], [Ivl; 2])> {
+        let image = self.foot_image(job, y, ts)?;
+        if !finite(&image) || !meets(&image, &y) {
+            return None;
+        }
+        let [ku, kv] = image;
+        let [yu, yv] = y;
+        let room = |k: Ivl, y: Ivl| {
+            let (h, pad) = (k.hull(y), Ivl::from(width(k)));
+            (Ivl::from(h.lo) - pad).hull(Ivl::from(h.hi) + pad)
+        };
+        let room = [room(ku, yu), room(kv, yv)];
+        Some((room, self.foot_tight(job, room, ts)?))
+    }
+
     /// A tight box about the foot in `y` of the point at `t`, from `hint`.
     ///
     /// Three boxes, in a fixed order, each holding the foot the caller proved in `y`: the box
@@ -2891,9 +2936,13 @@ impl<'a> Search<'a> {
         let mut stack = vec![(t0, y)];
         while let Some((t, y)) = stack.pop() {
             self.tick(budget)?;
-            let Some(k) = self
+            // perf: one more image and proof for a piece whose box proves nothing, in place of
+            // its halves' (row PF6918)
+            let Some((y, k)) = self
                 .foot_tight(job, y, t)
                 .or_else(|| self.foot_known(job, y, t))
+                .map(|k| (y, k))
+                .or_else(|| self.foot_roomy(job, y, t))
             else {
                 // proved over `t0`, so over `t`: the operator's own looseness
                 let [lo, hi] = halves(t).ok_or_else(|| Halt::Undecided(t.mid()))?;
@@ -4971,5 +5020,42 @@ mod tests {
         // the rows the same, the knots not clamped (a uniform, periodic-style vector)
         let uniform = vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
         assert_eq!(seam_periods(&tube(0.0, 1.0, uniform)), [None, None]);
+    }
+
+    /// A foot box as narrow across the curve as a rounding proves no piece's foot, however short
+    /// the piece, and the box with room for the operator's rounding proves it (row `PF6918`): a
+    /// flat net off the origin, `(10 + u, 10 + v, 10)`, and a line in it along `u`, whose feet all
+    /// have one `v`.
+    #[test]
+    fn a_foot_box_narrower_than_the_rounding_is_given_room() {
+        use scx_curve::Line;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 10.0, 10.0, 10.0]).unwrap();
+        let at = [10.0, 15.0, 20.0];
+        let points = at.iter().flat_map(|&x| at.map(|y| [x, y, 10.0])).collect();
+        let n = NurbsSurface::new(knots(), knots(), Net::new(3, 3, points).unwrap(), None).unwrap();
+        let s = Surface::from(n.clone());
+        let hulls = s.hulls().unwrap();
+        let line = Line::new(Point3::new(10.0, 13.3, 10.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let c = Curve::Line(line);
+        let ce = Extent1d::new(1.0, 9.0).unwrap();
+        let clip = Extent2d::from_bounds(0.0, 0.0, 10.0, 10.0).unwrap();
+        let stop = Stop::new();
+        let search = Search::new(&c, &ce, &n, &hulls, clip, 2e-5, &stop).unwrap();
+        let job = *search.patches.jobs.first().unwrap();
+        // the foot of `t` is `(t, v)`, `v` exact: the difference of two near numbers
+        let v = 13.3 - 10.0;
+        let y = [Ivl::new(1.0, 9.0), Ivl::new(v - 1e-15, v + 1e-15)];
+        for long in [1e-1, 1e-3, 1e-9, 1e-14] {
+            let ts = Ivl::new(4.0, 4.0 + long);
+            assert_eq!(search.foot_tight(&job, y, ts), None, "{long}");
+            assert_eq!(search.foot_known(&job, y, ts), None, "{long}");
+            let (room, k) = search.foot_roomy(&job, y, ts).unwrap();
+            assert!(within(&y, &room), "{long}: {room:?}");
+            assert!(within(&k, &room), "{long}: {k:?}");
+            assert!(within(&[ts, Ivl::from(v)], &k), "{long}: {k:?}");
+            assert!(width(k[1]) < 1e-12, "{long}: {k:?}");
+        }
     }
 }

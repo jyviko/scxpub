@@ -1,5 +1,5 @@
 points 1
-pin 64e7045992
+pin 6fc7c8262c
 
 point bores_only
   note Two bores, B radius 5.5, no blend.
@@ -31,7 +31,7 @@ point rb4_round1
   param nurbs off
   param r 1.0
   param rb 4.0
-  pin {"area":2948.3314535955064,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":5294.820518872668}
+  pin {"area":2948.3314525134815,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":5294.820518872666}
   expect match
 
 point rb4_round1_nurbs
@@ -42,7 +42,7 @@ point rb4_round1_nurbs
   param nurbs on
   param r 1.0
   param rb 4.0
-  pin {"area":2948.3316763078083,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":5294.82051887267}
+  pin {"area":2948.331675225784,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":5294.820518872668}
   expect match
 
 point rb5_5_round1
@@ -53,7 +53,7 @@ point rb5_5_round1
   param nurbs off
   param r 1.0
   param rb 5.5
-  pin {"area":2891.172918438634,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":4833.568642321547}
+  pin {"area":2891.17291153586,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":4833.568642321548}
   expect match
 
 point rb5_5_round1_nurbs
@@ -64,7 +64,7 @@ point rb5_5_round1_nurbs
   param nurbs on
   param r 1.0
   param rb 5.5
-  pin {"area":2891.1732021826724,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":4833.568642321549}
+  pin {"area":2891.1731952798978,"edges":25,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":4833.568642321551}
   expect match
 
 point equal_round0_5

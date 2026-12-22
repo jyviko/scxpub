@@ -90,6 +90,7 @@ mod sampled_gap;
 mod shape_check;
 mod sharp_ends;
 mod span;
+mod straight_stop;
 mod tangent;
 
 pub use angle_line::{AngleAxis, AngleLine2, AngleWave2, RationalSpan};

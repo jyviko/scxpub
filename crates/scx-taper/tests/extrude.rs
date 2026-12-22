@@ -1516,10 +1516,10 @@ fn check_seams(
 /// numbers, not `Curve::point`: both seams on the line's plane `y = z t` and the cone
 /// `r = 20 - z t`, ends on their vertices, to the zone. The top's rim from the stored circle
 /// and cone in the frame's coordinates (not the cone's apex, 7.6e12 mm out): at height 10,
-/// radius `20 - 10 t`, on the cone's own radius there. A solid, nothing undecided, the full
-/// check clean on the plain frame; on the tilted frame (the control) clean or the one
-/// crossing PF6120 is open for, the cone against its top cap (the checker's bracket, not a
-/// measured depth).
+/// radius `20 - 10 t`, on the cone's own radius there. A solid, nothing found, the full
+/// check clean on the plain frame; on the tilted frame (the control) clean or the one pair
+/// PF6120 is open for left undecided, the cone against its top cap: they meet in the rim
+/// alone, and the crossing reported there had no witness on both faces (PF6943).
 #[test]
 fn a_tiny_draft_on_a_half_disc_keeps_its_seams_on_their_walls() {
     let t = fmath::tan(1.5e-10_f64.to_radians());
@@ -1592,15 +1592,15 @@ fn a_tiny_draft_on_a_half_disc_keeps_its_seams_on_their_walls() {
         let doc = Document::default();
         let r = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
         assert_eq!(r.class, Class::Solid);
-        assert!(r.undecided.is_empty(), "{r:?}");
-        let pf6120 = |f: &scx_check::Finding| match f {
-            scx_check::Finding::FacesCross { a, b, .. } => {
+        let pf6120 = |u: &scx_check::Undecided| match u {
+            scx_check::Undecided::FacesCross { a, b, .. } => {
                 (*a, *b) == (cone_face.id(), cap) || (*a, *b) == (cap, cone_face.id())
             }
             _ => false,
         };
+        assert!(r.list.is_empty(), "{r:?}");
         assert!(
-            r.is_clean() || (k == 1 && r.list.len() == 1 && pf6120(&r.list[0])),
+            r.is_clean() || (k == 1 && r.undecided.len() == 1 && r.undecided.iter().all(pf6120)),
             "{r:?}"
         );
         let (lines, parabolas) = check_seams(

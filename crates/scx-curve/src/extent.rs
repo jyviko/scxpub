@@ -24,6 +24,7 @@
 //! depth, that side is the largest enclosure left (a certified overshoot, never a silent
 //! cut); where an enclosure is not finite after every halving, the answer is `None`.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -32,6 +33,8 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::curve::{Curve, Curve2};
+use crate::error::CurveError;
+use crate::property::piece_units;
 
 /// The most halvings of one cell before its enclosure is taken as it is.
 const MAX_DEPTH: u32 = 60;
@@ -274,8 +277,29 @@ impl Curve {
     /// never a point that is not proved extreme to rounding.
     #[must_use]
     pub fn ends_along(&self, lo: f64, hi: f64, d: Vec3) -> Option<[Point3; 2]> {
+        self.ends_along_within(lo, hi, d, &mut Budget::unlimited(), &Stop::new())
+            .ok()
+            .flatten()
+    }
+
+    /// [`Curve::ends_along`] under the caller's `budget` and `stop`: every cell the search
+    /// encloses is charged what an enclosure costs at the curve's degree (as the property
+    /// searches charge a piece) and polls the stop. A closed form charges nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] or [`CurveError::Stopped`] inside the search; `Ok(None)` is
+    /// [`Curve::ends_along`]'s own `None`.
+    pub fn ends_along_within(
+        &self,
+        lo: f64,
+        hi: f64,
+        d: Vec3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[Point3; 2]>, CurveError> {
         if !(lo.is_finite() && hi.is_finite() && lo <= hi && d.is_finite()) || d == Vec3::ZERO {
-            return None;
+            return Ok(None);
         }
         let first = self.point(lo);
         let mut ends = Along::new(first, d);
@@ -312,17 +336,28 @@ impl Curve {
             None if lo == hi => {}
             None => {
                 for sign in [-1.0, 1.0] {
-                    self.search_along(lo, hi, sign, &mut ends)?;
+                    if !self.search_along(lo, hi, sign, &mut ends, budget, stop)? {
+                        return Ok(None);
+                    }
                 }
             }
         }
-        Some([ends.least.1, ends.most.1])
+        Ok(Some([ends.least.1, ends.most.1]))
     }
 
     /// The search of [`Curve::ends_along`] for the side `sign` (`-1` least, `1` farthest),
-    /// each point it evaluates taken into `ends`. `None` past the cell cap or where an
+    /// each point it evaluates taken into `ends`. `false` past the cell cap or where an
     /// enclosure stays infinite at a cell too small to halve.
-    fn search_along(&self, lo: f64, hi: f64, sign: f64, ends: &mut Along) -> Option<()> {
+    fn search_along(
+        &self,
+        lo: f64,
+        hi: f64,
+        sign: f64,
+        ends: &mut Along,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CurveError> {
+        let units = piece_units(self);
         let (r, d) = (ends.from, ends.d);
         let di = Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z));
         let mut cells = 0u32;
@@ -330,8 +365,10 @@ impl Curve {
         while let Some((a, b, depth)) = stack.pop() {
             cells += 1;
             if cells > MAX_ALONG_CELLS {
-                return None;
+                return Ok(false);
             }
+            budget.charge(units)?;
+            stop.check()?;
             let j = self.enclose_jet_over(a, b);
             let p = j.point;
             let rel = Vec3::new(
@@ -344,7 +381,7 @@ impl Curve {
             let can_split = depth < MAX_DEPTH && a < m && m < b;
             if !e.is_finite() {
                 if !can_split {
-                    return None;
+                    return Ok(false);
                 }
                 ends.include(self.point(m));
                 stack.push((m, b, depth + 1));
@@ -370,7 +407,7 @@ impl Curve {
             stack.push((m, b, depth + 1));
             stack.push((a, m, depth + 1));
         }
-        Some(())
+        Ok(true)
     }
 }
 
@@ -592,6 +629,50 @@ mod tests {
                 "{low:?} .. {high:?}"
             );
         }
+    }
+
+    /// Every cell of the search is charged and polls the stop: a budget one unit short runs
+    /// out, the exact one answers as [`Curve::ends_along`] does, and a set stop ends it. A
+    /// closed form charges nothing.
+    #[test]
+    fn a_metered_search_charges_its_cells() {
+        let n = NurbsCurve::<3>::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 3.0, 0.0],
+                [2.0, -3.0, 0.0],
+                [3.0, 0.0, 0.0],
+            ],
+            None,
+        )
+        .unwrap();
+        let (c, y, stop) = (Curve::from(n), Vec3::new(0.0, 1.0, 0.0), Stop::new());
+        let read = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let got = c.ends_along_within(0.0, 1.0, y, &mut budget, stop);
+            (got, budget.used())
+        };
+        let (whole, used) = read(u64::MAX, &stop);
+        assert!(used > 2, "{used}");
+        assert_eq!(whole.unwrap(), c.ends_along(0.0, 1.0, y));
+        assert!(read(used, &stop).0.is_ok());
+        assert!(matches!(
+            read(used - 1, &stop).0,
+            Err(CurveError::Exhausted(_))
+        ));
+        let set = Stop::new();
+        set.set();
+        assert!(matches!(read(u64::MAX, &set).0, Err(CurveError::Stopped)));
+        let line = Curve::Line(
+            crate::line::Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 2.0, 0.0)).unwrap(),
+        );
+        let mut none = Budget::new(0);
+        assert!(
+            line.ends_along_within(0.0, 1.0, y, &mut none, &stop)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

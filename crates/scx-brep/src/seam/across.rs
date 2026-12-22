@@ -43,10 +43,8 @@ const ROOT_STEPS: u32 = 120;
 
 /// Where `curve` over `over` crosses the ruling half-plane of `frame`: the plane through the
 /// axis square to `y`, on the side of `x`, farther than `reach` from the axis. Each crossing
-/// is proved single on its stretch (a certified count of 1 with the ends on opposite sides),
-/// its parameter found by bisection. Sorted. `None` where a stretch's count is not proved
-/// (a tangency, or a curve the count cannot enclose), a crossing lies at a stretch's end, or
-/// one stands within `reach` of the axis.
+/// is proved single on its stretch ([`plane_crossings_at`]). Sorted. `None` where that proves
+/// nothing, or a crossing stands within `reach` of the axis.
 pub fn crossings(
     curve: &Curve,
     over: Extent1d,
@@ -54,8 +52,34 @@ pub fn crossings(
     reach: f64,
 ) -> Option<Vec<(f64, bool)>> {
     let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
-    let off = |t: f64| (curve.point(t) - o).dot(y);
     let side = |t: f64| (curve.point(t) - o).dot(x);
+    // A stretch wholly behind the axis holds none of the ruling.
+    let behind = |iv: Extent1d| side(iv.min()) < 0.0 && curve.plane_crossings(iv, o, x) == Some(0);
+    let mut out = Vec::new();
+    for (t, up) in plane_crossings_at(curve, over, o, y, behind)? {
+        let s = side(t);
+        if s > reach {
+            out.push((t, up));
+        } else if s >= -reach {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// Where `curve` over `over` crosses the plane through `at` square to `n`, and whether towards
+/// `n`, but for the stretches `skip` names. Each crossing is proved single on its stretch (a
+/// certified count of 1 with the ends on opposite sides), its parameter found by bisection.
+/// Sorted. `None` where a stretch's count is not proved (a tangency, or a curve the count
+/// cannot enclose), or a crossing lies at a stretch's end.
+pub fn plane_crossings_at(
+    curve: &Curve,
+    over: Extent1d,
+    at: Point3,
+    n: Vec3,
+    skip: impl Fn(Extent1d) -> bool,
+) -> Option<Vec<(f64, bool)>> {
+    let off = |t: f64| (curve.point(t) - at).dot(n);
     let mut out: Vec<(f64, bool)> = Vec::new();
     let mut left = vec![(over, 0_u32)];
     let mut searched = 0_usize;
@@ -65,12 +89,8 @@ pub fn crossings(
             return None;
         }
         let (a, b) = (iv.min(), iv.max());
-        let count = curve.plane_crossings(iv, o, y);
-        if count == Some(0) {
-            continue;
-        }
-        // A stretch wholly behind the axis holds none of the ruling.
-        if side(a) < 0.0 && curve.plane_crossings(iv, o, x) == Some(0) {
+        let count = curve.plane_crossings(iv, at, n);
+        if count == Some(0) || skip(iv) {
             continue;
         }
         if count == Some(1) {
@@ -78,15 +98,8 @@ pub fn crossings(
             if fa == 0.0 || fb == 0.0 {
                 return None;
             }
-            if (fa > 0.0) == (fb > 0.0) {
-                continue;
-            }
-            let t = root(off, a, b, fa > 0.0);
-            let s = side(t);
-            if s > reach {
-                out.push((t, fb > 0.0));
-            } else if s >= -reach {
-                return None;
+            if (fa > 0.0) != (fb > 0.0) {
+                out.push((root(off, a, b, fa > 0.0), fb > 0.0));
             }
             continue;
         }

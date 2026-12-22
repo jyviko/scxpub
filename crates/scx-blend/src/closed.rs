@@ -98,8 +98,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, ExactRound, Section, Size as DefSize, StationCache, Support};
 use scx_surface::{
-    Aim, Contact, CurveSurfaceHit, GapError, Short, Sphere, Surface, SurfaceError, curve_curve_gap,
-    intersect_curve, pcurve_edge_gap, pcurve_of, pcurve_through,
+    Aim, Contact, CurveSurfaceHit, GapError, Short, Sphere, StandIn, Surface, SurfaceError,
+    curve_curve_gap, intersect_curve, pcurve_edge_gap, pcurve_of, pcurve_through,
 };
 
 use crate::leave::{self, Candidate};
@@ -166,7 +166,7 @@ pub(crate) struct Rims<'a> {
     settles: bool,
     /// The analytic surfaces the plan's NURBS and offset faces stand for
     /// ([`crate::stand_in`]).
-    analytic: BTreeMap<FaceId, Arc<Surface>>,
+    analytic: BTreeMap<FaceId, StandIn>,
     /// Each edge's first still ball read by a face's curvature, with its question and walk,
     /// for the stations after to take where theirs walk alike ([`still::Shared`], row
     /// `PF2412`).
@@ -289,14 +289,14 @@ impl<'a> Rims<'a> {
 
     /// These rims with the analytic surfaces the plan's faces stand for
     /// ([`crate::stand_in`]).
-    pub(crate) fn standing(mut self, analytic: BTreeMap<FaceId, Arc<Surface>>) -> Self {
+    pub(crate) fn standing(mut self, analytic: BTreeMap<FaceId, StandIn>) -> Self {
         self.analytic = analytic;
         self
     }
 
     /// The analytic surface `face` stands for, where it is a NURBS or offset face the plan
     /// read as one ([`crate::stand_in`]).
-    pub(crate) fn analytic(&self, face: FaceId) -> Option<&Arc<Surface>> {
+    pub(crate) fn analytic(&self, face: FaceId) -> Option<&StandIn> {
         self.analytic.get(&face)
     }
 

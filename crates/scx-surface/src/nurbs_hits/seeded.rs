@@ -31,8 +31,13 @@
 //!   the curve whose middle lies within `tol` of the surface are one run. A run of more than one
 //!   root that reaches the curve's ends at both ends is an overlap, any
 //!   other a touch at its nearest root; a lone root at the curve's end is a crossing there, any
-//!   other a crossing where the curve's side of the surface differs at the middles to its
-//!   neighbours (or the curve's ends), a touch where it does not.
+//!   other a crossing where the curve's side of the surface differs either side of it, a touch
+//!   where it does not. Each side is read where the curve's slope against the surface on that side
+//!   of the root takes it twice `tol` off, or at the middle to the neighbour there (or the
+//!   curve's end) where that is nearer, as for a touch, whose slope is none; at the next
+//!   parameter where the step rounds away. Where a side is not established (no parameter
+//!   between, no foot or normal, a distance no larger than its rounding), the call is left to
+//!   the certified search.
 //!
 //! [`Owed::CurveSurfaceSeeds`]: scx_num::cert::Owed::CurveSurfaceSeeds
 
@@ -76,6 +81,17 @@ pub(crate) struct Root {
     pub(crate) t: f64,
     pub(crate) uv: Point2,
     pub(crate) gap: f64,
+}
+
+/// The roots as [`Search::read_roots`] reads them.
+#[derive(Debug)]
+enum Reading {
+    /// Every root is one of these hits.
+    Hits(Vec<CurveSurfaceHit>),
+    /// A run of roots lies on a side line of the extent, which its caller explains.
+    SideRun,
+    /// The curve's side of the surface is not established beside some root.
+    Undecided,
 }
 
 /// The patch's clip and the piece of `t` a local solve stays in.
@@ -294,7 +310,8 @@ impl Local<'_> {
 impl Search<'_> {
     /// Every place the curve meets the surface, by the pin's seeds and Newton (module docs),
     /// under the arm's licence, with whether stretches of the curve's drop are among them
-    /// (`Owed::CoincidentRange`, as [`Self::stretches`] owes); `None` where a run of roots on
+    /// (`Owed::CoincidentRange`, as [`Self::stretches`] owes); `None` where the curve's sides
+    /// of the surface beside a root are not established, or where a run of roots on
     /// a side line of the extent, away from the curve's ends, is explained neither by a
     /// stretch along the side nor by the curve's drop, a call the certified search answers.
     /// The drop's meetings are asked under `proofs`.
@@ -364,25 +381,28 @@ impl Search<'_> {
         }
         // The roots a stretch along a side holds are that stretch.
         self.outside(&mut roots, &along);
-        let (mut hits, dropped) = if let Some(hits) = self.read_roots(roots.clone(), budget)? {
-            (hits, false)
-        } else {
-            // A run of roots on a side line that no stretch along the side explains. The pin's
-            // combining (`global_curve_intersect_combine_solutions`) reads a run of touching
-            // roots at a coincident point as a coincidence, and replaces the solutions by the
-            // curve's drop onto the surface (`drop_and_trim_curve`), keeping the other roots:
-            // a profile circle along a spindle torus's seam meridian between its apexes (row
-            // PF4388). The drop is [`Self::stretches`].
-            let drop = self.stretches(proofs, budget)?;
-            if drop.is_empty() {
-                return Ok(None);
+        let (mut hits, dropped) = match self.read_roots(roots.clone(), budget)? {
+            Reading::Hits(hits) => (hits, false),
+            // perf: such a call pays the seeds and then the certified search (PF6294).
+            Reading::Undecided => return Ok(None),
+            Reading::SideRun => {
+                // A run of roots on a side line that no stretch along the side explains. The pin's
+                // combining (`global_curve_intersect_combine_solutions`) reads a run of touching
+                // roots at a coincident point as a coincidence, and replaces the solutions by the
+                // curve's drop onto the surface (`drop_and_trim_curve`), keeping the other roots:
+                // a profile circle along a spindle torus's seam meridian between its apexes (row
+                // PF4388). The drop is [`Self::stretches`].
+                let drop = self.stretches(proofs, budget)?;
+                if drop.is_empty() {
+                    return Ok(None);
+                }
+                self.outside(&mut roots, &drop);
+                let Reading::Hits(hits) = self.read_roots(roots, budget)? else {
+                    return Ok(None);
+                };
+                along.extend(drop);
+                (hits, true)
             }
-            self.outside(&mut roots, &drop);
-            let Some(hits) = self.read_roots(roots, budget)? else {
-                return Ok(None);
-            };
-            along.extend(drop);
-            (hits, true)
         };
         hits.extend(along.into_iter().map(|t| CurveSurfaceHit::Overlap { t }));
         hits.sort_by(order);
@@ -658,12 +678,44 @@ impl Search<'_> {
     }
 
     /// The curve's signed distance at `t` from the surface along its normal at the foot found
-    /// from `uv`: `None` where no foot or normal is had.
+    /// from `uv`: `None` where no foot or normal is had, or the distance is no larger than the
+    /// rounding of the two points it is between (a few ulps of their coordinates), whose sign
+    /// says nothing.
     fn side_at(&self, t: f64, uv: Point2) -> Option<f64> {
+        /// Ulps of the points' largest coordinate.
+        const ROUNDING: f64 = 16.0 * f64::EPSILON;
         let foot = self.float_foot(t, uv.to_array())?;
         let (n, _) = self.float_normal(foot)?;
         let s = self.surface_point(Point2::new(foot[0], foot[1]))?;
-        Some((self.c.point(t) - s).dot(n))
+        let p = self.c.point(t);
+        let big = [p.x, p.y, p.z, s.x, s.y, s.z]
+            .into_iter()
+            .fold(0.0_f64, |m, x| m.max(x.abs()));
+        let d = (p - s).dot(n);
+        (d.is_finite() && d.abs() > ROUNDING * big).then_some(d)
+    }
+
+    /// The parameter `side` of `r` its side of the surface is read at: where the curve's slope
+    /// against the surface there takes it twice `tol` off, no farther than `limit` (its middle
+    /// to the next run, or the curve's end); the next parameter where that step rounds away.
+    /// `None` where no parameter lies between `r` and `limit`.
+    fn beside(&self, r: &Root, side: Approach, limit: f64) -> Option<f64> {
+        let slope = self
+            .float_normal(r.uv.to_array())
+            .map_or(0.0, |(n, _)| self.c.jet::<1>(r.t, side).d[0].dot(n));
+        // Infinite where the curve runs along the tangent plane: then the limit.
+        let off = 2.0 * self.tol / slope.abs();
+        let off = if off.is_finite() { off } else { f64::INFINITY };
+        match side {
+            Approach::Below => {
+                let t = (r.t - off).max(limit).min(r.t.next_down());
+                (limit <= t).then_some(t)
+            }
+            Approach::Above => {
+                let t = (r.t + off).min(limit).max(r.t.next_up());
+                (t <= limit).then_some(t)
+            }
+        }
     }
 
     /// Whether `uv` lies within `tol` of a side line of the extent that is no seam
@@ -703,11 +755,7 @@ impl Search<'_> {
 
     /// The pin's combining of the roots, read as the certified answer reads its runs (module
     /// docs).
-    fn read_roots(
-        &self,
-        mut roots: Vec<Root>,
-        budget: &mut Budget,
-    ) -> Result<Option<Vec<CurveSurfaceHit>>, Halt> {
+    fn read_roots(&self, mut roots: Vec<Root>, budget: &mut Budget) -> Result<Reading, Halt> {
         roots.retain(|r| r.t.is_finite() && r.uv.x.is_finite() && r.uv.y.is_finite());
         roots.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.gap.total_cmp(&b.gap)));
         // Roots within `tol` of each other in space are one, the nearer kept.
@@ -756,7 +804,7 @@ impl Search<'_> {
                     .iter()
                     .any(|r| !self.at_end(r.t) && !self.edge_lines_at(r.uv).is_empty())
                 {
-                    return Ok(None);
+                    return Ok(Reading::SideRun);
                 }
                 let (lo, hi) = (at_lo(first), at_hi(last));
                 if lo && hi {
@@ -777,27 +825,62 @@ impl Search<'_> {
                 hits.extend(self.point_hit(r.t, r.uv, Contact::Crossing));
                 continue;
             }
-            // The curve's side of the surface half way to each neighbouring run, or at the
-            // curve's ends.
+            // The curve's side of the surface beside the root, each way: where its slope there
+            // takes it off the surface, no farther than half way to the neighbouring run or the
+            // curve's end. Half way alone may be far past the extent, where the curve has come
+            // back to the side it left (a bore's rim across a thread's flank, PF6294). A closed
+            // curve's first and last runs are neighbours across its start (the same place read at
+            // both ends of the turn is no neighbour of itself).
+            let apart = |q: &Root| {
+                let d = self.c.point(q.t) - self.c.point(r.t);
+                d.length() > self.tol
+            };
+            let around =
+                |q: Option<&Root>, turn: f64| self.closed.then(|| q.map_or(r.t, |q| q.t) + turn);
             let before = i
                 .checked_sub(1)
-                .and_then(|j| runs.get(j))
-                .and_then(|p| p.last())
-                .map_or(lo_end, |p| 0.5 * (p.t + r.t));
+                .and_then(|j| runs.get(j)?.last())
+                .map(|p| p.t)
+                .or_else(|| {
+                    around(
+                        runs.iter()
+                            .rev()
+                            .filter_map(|n| n.last())
+                            .find(|q| apart(q)),
+                        -TAU,
+                    )
+                })
+                .map_or(lo_end, |t| 0.5 * (t + r.t));
             let after = runs
                 .get(i + 1)
                 .and_then(|n| n.first())
-                .map_or(hi_end, |n| 0.5 * (n.t + r.t));
+                .map(|n| n.t)
+                .or_else(|| {
+                    around(
+                        runs.iter().filter_map(|n| n.first()).find(|q| apart(q)),
+                        TAU,
+                    )
+                })
+                .map_or(hi_end, |t| 0.5 * (t + r.t));
             self.tick(budget)?;
-            let contact = match (self.side_at(before, r.uv), self.side_at(after, r.uv)) {
-                (Some(a), Some(b)) if (a > 0.0) == (b > 0.0) => Contact::Tangent,
-                _ => Contact::Crossing,
+            let read = |side, limit| {
+                self.beside(r, side, limit)
+                    .and_then(|t| self.side_at(t, r.uv))
+            };
+            let (Some(a), Some(b)) = (read(Approach::Below, before), read(Approach::Above, after))
+            else {
+                return Ok(Reading::Undecided);
+            };
+            let contact = if (a > 0.0) == (b > 0.0) {
+                Contact::Tangent
+            } else {
+                Contact::Crossing
             };
             hits.extend(self.point_hit(r.t, r.uv, contact));
         }
         hits.sort_by(order);
         dedup(&mut hits, self.tol);
-        Ok(Some(hits))
+        Ok(Reading::Hits(hits))
     }
 }
 
@@ -872,10 +955,13 @@ mod tests {
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Length, Resolution};
+    use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
 
+    use super::super::Search;
+    use super::{Reading, Root};
     use crate::intersect::{
         Contact, CurveSurfaceHit, intersect_curve_ranged, intersect_curve_ranged_seeded,
     };
@@ -1102,6 +1188,209 @@ mod tests {
                 assert!((*gp - *wp).length() <= near, "{i}: {g:?} want {w:?}");
             }
         }
+    }
+
+    /// Row PF6294: a curve that passes down through a flat sheet once and, past the sheet's
+    /// side, comes back up over its plane crosses it there: half way to the curve's end it is
+    /// on the side it came from, which read the crossing as a touch.
+    #[test]
+    fn a_crossing_is_one_though_the_curve_comes_back_past_the_extent() {
+        let s = sheet(0.0);
+        let se = Extent2d::from_bounds(0.0, 0.0, 8.0, 8.0).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-6)).unwrap();
+        let c = cubic(
+            [
+                (0.0, 1.0),
+                (2.0, 0.5),
+                (4.0, 0.03),
+                (8.0, -0.5),
+                (14.0, 0.5),
+                (18.0, 3.0),
+                (22.0, 8.0),
+                (26.0, 12.0),
+            ]
+            .map(|(x, z)| [x, 4.0, z])
+            .to_vec(),
+        );
+        let got = seeded(&c, &s, &se, res);
+        let [CurveSurfaceHit::Point { point, contact, .. }] = got.as_slice() else {
+            panic!("one crossing wanted: {got:?}");
+        };
+        assert_eq!(*contact, Contact::Crossing);
+        assert!(point.z.abs() <= 1e-6 && point.x < 8.0, "{point:?}");
+    }
+
+    /// A spline of `degree` with one span, `z` over `[t0 - half, t0 + half]` above the flat
+    /// sheet, `x` from `4 - run` to `4 + run`; for degree 1, a knot in the middle where three
+    /// points are given.
+    fn over(degree: usize, z: &[f64], t0: f64, half: f64, run: f64) -> (Curve, Extent1d) {
+        let n = z.len();
+        let points = z
+            .iter()
+            .enumerate()
+            .map(|(i, &z)| {
+                let k = 2.0 * i as f64 / (n - 1) as f64 - 1.0;
+                [4.0 + run * k, 4.0, z]
+            })
+            .collect();
+        let mut knots = vec![t0 - half; degree + 1];
+        knots.extend(vec![t0; n - degree - 1]);
+        knots.extend(vec![t0 + half; degree + 1]);
+        let k = KnotVector::new(degree, knots).unwrap();
+        let ce = Extent1d::new(t0 - half, t0 + half).unwrap();
+        (Curve::from(NurbsCurve::new(k, points, None).unwrap()), ce)
+    }
+
+    /// The reading of the one root `t` of `c` with the flat sheet: `None` where undecided.
+    fn lone((c, ce): &(Curve, Extent1d), t: f64) -> Option<Contact> {
+        let s = sheet(0.0);
+        let Surface::Nurbs(n) = &s else { panic!() };
+        let hulls = s.hulls().unwrap();
+        let clip = Extent2d::from_bounds(0.0, 0.0, 8.0, 8.0).unwrap();
+        let stop = Stop::new();
+        let search = Search::new(c, ce, n, &hulls, clip, 1e-6, &stop).unwrap();
+        let foot = search.float_foot(t, [4.0, 4.0]).unwrap();
+        let uv = Point2::new(foot[0], foot[1]);
+        let gap = search.gap(uv, t);
+        assert!(gap <= 1e-6, "no root at {t}: {gap}");
+        match search
+            .read_roots(vec![Root { t, uv, gap }], &mut Budget::unlimited())
+            .unwrap()
+        {
+            Reading::Hits(hits) => match hits.as_slice() {
+                [CurveSurfaceHit::Point { contact, .. }] => Some(*contact),
+                _ => panic!("one point wanted: {hits:?}"),
+            },
+            Reading::Undecided => None,
+            Reading::SideRun => panic!("no run"),
+        }
+    }
+
+    /// Row PF6294: a steep crossing at a parameter so large that the step to twice the
+    /// tolerance off (2e-11) is under half its ulp (1.2e-10 at 1e6): the sides are read at the
+    /// next parameters, not twice at the root, wherever the origin is and whichever way the
+    /// curve runs.
+    #[test]
+    fn a_steep_crossing_at_a_large_parameter_is_no_touch() {
+        for t0 in [0.0, 1.0, 1e3, 1e6, -1e6, 1e6 + 0.5, 3e7] {
+            for up in [1.0, -1.0] {
+                let z = up * 1e5 / 64.0;
+                let c = over(1, &[-z, z], t0, 1.0 / 64.0, 0.0);
+                assert_eq!(lone(&c, t0), Some(Contact::Crossing), "{t0} {up}");
+            }
+        }
+    }
+
+    /// A touch whose root is a little off it, so the curve has a slope there: within the
+    /// tolerance of the sheet, on one side of it all along.
+    #[test]
+    fn a_grazing_touch_read_from_beside_it_is_a_touch() {
+        for up in [1.0, -1.0] {
+            for t0 in [0.0, 1e3] {
+                // z = up (t - t0)^2, its Bezier points over [t0 - 1/2, t0 + 1/2].
+                let c = over(2, &[0.25 * up, -0.25 * up, 0.25 * up], t0, 0.5, 2.0);
+                for off in [0.0, 1e-5, -1e-5, 5e-4, -5e-4, 9.9e-4, -9.9e-4] {
+                    let got = lone(&c, t0 + off);
+                    assert_eq!(got, Some(Contact::Tangent), "{up} {t0} {off}");
+                }
+            }
+        }
+    }
+
+    /// A corner of the curve on the sheet, steep on one side and shallow on the other, both
+    /// ways round: a touch where both sides are above, a crossing where they are not. With one
+    /// side lying in the sheet no side is established there, and nothing is claimed.
+    #[test]
+    fn a_corner_on_the_sheet_is_read_by_the_slope_of_each_side() {
+        for (steep, shallow) in [(1.0, 1e-3), (1e3, 1e-4)] {
+            for up in [1.0, -1.0] {
+                let z = |a: f64, b: f64| over(1, &[up * a, 0.0, up * b], 0.0, 1.0, 1.0);
+                for (a, b) in [(steep, shallow), (shallow, steep)] {
+                    assert_eq!(lone(&z(a, b), 0.0), Some(Contact::Tangent), "{up} {a} {b}");
+                    assert_eq!(
+                        lone(&z(a, -b), 0.0),
+                        Some(Contact::Crossing),
+                        "{up} {a} -{b}"
+                    );
+                }
+                assert_eq!(lone(&z(steep, 0.0), 0.0), None, "{up} flat after");
+                assert_eq!(lone(&z(0.0, steep), 0.0), None, "{up} flat before");
+            }
+        }
+    }
+
+    /// A circle that starts where it crosses the sheet: its sides there are read across its
+    /// start.
+    #[test]
+    fn a_circle_crossing_at_its_start_crosses_twice() {
+        let s = sheet(0.0);
+        let se = Extent2d::from_bounds(0.0, 0.0, 8.0, 8.0).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-6)).unwrap();
+        let frame = Frame::new(
+            Point3::new(4.0, 4.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::X,
+        )
+        .unwrap();
+        let c = Circle::new(frame, Length::from_mm(2.0), Sense::Forward).unwrap();
+        let ce = Extent1d::new(0.0, TAU).unwrap();
+        let got = seeded(&(Curve::from(c), ce), &s, &se, res);
+        assert_eq!(got.len(), 2, "{got:?}");
+        for h in &got {
+            assert!(
+                matches!(
+                    h,
+                    CurveSurfaceHit::Point {
+                        contact: Contact::Crossing,
+                        ..
+                    }
+                ),
+                "{got:?}"
+            );
+        }
+    }
+
+    /// Two crossings with a dip of 0.1 between them stay two, though past the sheet's side the curve
+    /// comes back through its plane.
+    #[test]
+    fn two_crossings_stay_two_though_the_curve_comes_back_past_the_extent() {
+        let s = sheet(0.0);
+        let se = Extent2d::from_bounds(0.0, 0.0, 8.0, 8.0).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-6)).unwrap();
+        let c = cubic(
+            [
+                (0.0, 1.0),
+                (1.5, 0.4),
+                (2.5, 0.1),
+                (3.5, -0.2),
+                (4.5, 0.1),
+                (6.5, 0.5),
+                (12.0, -0.5),
+                (16.0, -1.0),
+            ]
+            .map(|(x, z)| [x, 4.0, z])
+            .to_vec(),
+        );
+        let got = seeded(&c, &s, &se, res);
+        let [
+            CurveSurfaceHit::Point {
+                t: t0,
+                point: p0,
+                contact: Contact::Crossing,
+                ..
+            },
+            CurveSurfaceHit::Point {
+                t: t1,
+                point: p1,
+                contact: Contact::Crossing,
+                ..
+            },
+        ] = got.as_slice()
+        else {
+            panic!("two crossings wanted: {got:?}");
+        };
+        assert!((p1.x - p0.x) > 0.5, "{p0:?} {p1:?}");
+        assert!(c.0.point(0.5 * (t0 + t1)).z < -1e-2, "{got:?}");
     }
 
     /// Row PF2834: a root on a side line of the extent is read by the pin's boundary-iso step

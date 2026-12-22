@@ -412,6 +412,13 @@ pub(crate) fn ring(
             crate::insert::cover_ends(&mut draft, doc.resolution().zone().mm(), v);
         }
     }
+    // the pieces' own edges, a dip's with them (its conic's never turn so)
+    for n in &notched {
+        let dip = n.dip.iter().flat_map(|d| d.far.pieces);
+        for id in n.creases.iter().map(|x| x.0).chain(dip) {
+            cut_turn(&mut draft, id, doc.resolution(), budget, cx.stop)?;
+        }
+    }
     let Ok((done, changes)) = draft.finish(&doc) else {
         return Err(unrolled(RollWhy::NotExact));
     };
@@ -426,6 +433,132 @@ pub(crate) fn ring(
         blend: crate::MadeBlend::Rolled(blend.clone()),
     }];
     Ok(Some((done, changes, made, Vec::new())))
+}
+
+/// The halvings [`cut_turn`] tries, past which a piece's end is the turn's own to rounding (the
+/// bits of an `f64`'s fraction).
+const TURN_HALVINGS: u32 = 53;
+
+/// Cuts the crease `edge` either side of a turn tighter than the check's radius tests allow
+/// ([`scx_check::sharp_places`]), the turn left as an edge of its own (row PF6383): where the
+/// round crosses the plane nearly tangent, the crossing is a hyperbola whose radius goes to
+/// nothing at the transition (1.1e-5 mm at lean 29.86944632), and the tests read it against a
+/// ten-thousandth of the whole edge's box. The turn is the crossing's own, but its curvature
+/// at one place, fitted, is not the crossing's within any bound the record gives, so the
+/// check cannot pass it as a true knee; on a piece with a box of its own it meets the tests as
+/// any edge does. It is the rule for a rib that bends so at its end (row PF4052,
+/// `scx_curve::bend_pieces`), here for a turn inside the edge.
+///
+/// The piece runs from the first sharp reading to the last, and on either side a half, a
+/// quarter and so on of the way to the edge's end: the longest with no sharp reading on it nor
+/// on what is left. The curve and its trims are the same, so each piece keeps the crease's
+/// record. A crease with no sharp reading is left whole, as is one no such cut serves (each
+/// piece must be longer than the check's least edge), for the check to judge.
+///
+/// # Errors
+///
+/// The budget and the stop.
+// perf: a crease with no sharp reading costs its readings once (ten each knot span, three
+// curves), so as many as its fit has spans: 397470 on the two arcs at lean 29.869 of a Sample
+// union, whose fits have 6612 and 6637 spans where a proved one's have 249 and 244 (row
+// PF6383). One with a turn costs that again for each halving, one or two of them in every case
+// measured
+fn cut_turn(
+    draft: &mut Draft,
+    edge: EdgeId,
+    res: scx_num::Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    let Some(e) = draft.edge(edge) else {
+        return Ok(());
+    };
+    let Some(EdgeShape::Curve {
+        curve: Curve::Nurbs(c),
+        interval,
+    }) = e.shape()
+    else {
+        return Ok(());
+    };
+    let (c, whole) = (Arc::clone(c), *interval);
+    let vertex = e.ends()[0];
+    // the check's least edge length: the edge's recorded accuracy, at least the zone
+    let least = e
+        .accuracy()
+        .map_or(0.0, |r| r.acc.length().mm())
+        .max(res.zone().mm());
+    let trims: Vec<(Surface, Curve2)> = e
+        .uses()
+        .flatten()
+        .filter_map(|u| match u.geom() {
+            UseGeom::Pcurve { curve, .. } => Some((u.face().surface().clone(), curve.clone())),
+            UseGeom::Point(_) => None,
+        })
+        .collect();
+    // the sharp readings of the piece over `over`; `None` where it cannot be cut
+    let sharp = |over: Extent1d, budget: &mut Budget| -> Result<Option<Vec<f64>>, InsertError> {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        let Ok(piece) = c.trimmed(over) else {
+            return Ok(None);
+        };
+        let mut on = Vec::with_capacity(trims.len());
+        for (s, t) in &trims {
+            match t.restrict(over) {
+                Ok(Curve2::Nurbs(n)) => on.push((s, n)),
+                Ok(_) => {}
+                Err(_) => return Ok(None),
+            }
+        }
+        let on: Vec<_> = on.iter().map(|(s, n)| (*s, &**n)).collect();
+        match scx_check::sharp_places(&piece, &on, budget) {
+            Ok(at) => Ok(Some(at)),
+            Err(scx_check::CheckError::Exhausted { limit }) => {
+                Err(InsertError::Exhausted(scx_num::budget::Exhausted { limit }))
+            }
+            Err(_) => Err(InsertError::Stopped),
+        }
+    };
+    let Some(at) = sharp(whole, budget)? else {
+        return Ok(());
+    };
+    let [Some(&first), Some(&last)] = [at.first(), at.last()] else {
+        return Ok(());
+    };
+    let (lo, hi) = (whole.min(), whole.max());
+    let mut way = 1.0;
+    for _ in 0..TURN_HALVINGS {
+        way *= 0.5;
+        let (a, b) = (first - way * (first - lo), last + way * (hi - last));
+        let mut parts = Vec::with_capacity(3);
+        for (x, y) in [(lo, a), (a, b), (b, hi)] {
+            // a turn at the crease's end leaves nothing beyond it
+            if x == y {
+                continue;
+            }
+            let Some(over) = Extent1d::new(x, y) else {
+                return Ok(());
+            };
+            parts.push((over, scx_curve::ParamShift::NONE));
+        }
+        let long = |o: &Extent1d| {
+            let p = |t| Curve::Nurbs(Arc::clone(&c)).point(t);
+            (p(o.max()) - p(o.min())).length() > least
+        };
+        if !parts.iter().all(|p| long(&p.0)) {
+            return Ok(());
+        }
+        let mut clear = true;
+        for (over, _) in &parts {
+            clear = clear && sharp(*over, budget)?.is_some_and(|at| at.is_empty());
+        }
+        if clear {
+            return draft
+                .split_edge_into(edge, &parts)
+                .map(|_| ())
+                .map_err(|_| InsertError::Rib { vertex });
+        }
+    }
+    Ok(())
 }
 
 /// Rail 0's pieces left on its support once the creases take its runs past the support's
@@ -2442,16 +2575,16 @@ mod tests {
     use crate::Size;
 
     /// Row `PF6104`'s case: cylinder `a` (radius 1, length 6, along `x`) united with `b`
-    /// (radius 0.49) leaning 30.5 degrees from `x` towards `z`, and the ask of a round of 0.1
+    /// (radius 0.49) leaning `lean` degrees from `x` towards `z`, and the ask of a round of 0.1
     /// on their joint.
-    fn case() -> (Brep, [BlendAsk; 1]) {
+    fn case(lean: f64) -> (Brep, [BlendAsk; 1]) {
         let doc = Document::default();
         let mm = Length::from_mm;
         let fa = Frame::new(Point3::new(-3.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
         let a = scx_testkit::bodies::made::cylinder(&fa, mm(1.0), mm(6.0), &doc)
             .unwrap()
             .body;
-        let t = 30.5_f64.to_radians();
+        let t = lean.to_radians();
         let d = Vec3::new(scx_num::fmath::cos(t), 0.0, scx_num::fmath::sin(t));
         let fb = Frame::new(Point3::new(0.0, 0.0, 0.0), d, Vec3::X).unwrap();
         let b = scx_testkit::bodies::made::cylinder(
@@ -2490,11 +2623,13 @@ mod tests {
         (body, [ask])
     }
 
-    /// The crease's trace keeps the op's spent budget and its stop: neither is reported as
-    /// the trace's refusal (`Unrolled`, `NotExact`), which a geometric miss is.
-    #[test]
-    fn the_crease_trace_keeps_a_spent_budget_and_a_stop() {
-        let (body, asks) = case();
+    /// [`creases`] on one case, run on a budget and a stop.
+    type Run<'a> = dyn Fn(&mut Budget, &Stop) -> Result<Vec<Crease>, InsertError> + 'a;
+
+    /// [`creases`] on [`case`] at `lean`, given to `f` to run on its own budget and stop. Its
+    /// refusal here is [`InsertError::Crease`].
+    fn with_creases(lean: f64, f: impl FnOnce(&Run<'_>)) {
+        let (body, asks) = case(lean);
         let doc = Document::default();
         let tol = doc.resolution().approx();
         let fresh = Stop::new();
@@ -2533,21 +2668,58 @@ mod tests {
             let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
             creases(&body, &t, &sheet, round_id, face, &refused, budget, &mut cx)
         };
-        // the geometry: one crease, on the disc, across the round's seam
-        let found = run(&mut Budget::unlimited(), &fresh).unwrap();
-        assert_eq!(found.len(), 1);
-        assert!(found[0].seam.is_some());
-        // a spent budget
-        assert!(matches!(
-            run(&mut Budget::new(0), &fresh),
-            Err(InsertError::Exhausted(_))
-        ));
-        // a stop
-        let stopped = Stop::new();
-        stopped.set();
-        assert!(matches!(
-            run(&mut Budget::unlimited(), &stopped),
-            Err(InsertError::Stopped)
-        ));
+        f(&run);
+    }
+
+    /// The crease's trace keeps the op's spent budget and its stop: neither is reported as
+    /// the trace's refusal (`Unrolled`, `NotExact`), which a geometric miss is.
+    #[test]
+    fn the_crease_trace_keeps_a_spent_budget_and_a_stop() {
+        with_creases(30.5, |run| {
+            // the geometry: one crease, on the disc, across the round's seam
+            let found = run(&mut Budget::unlimited(), &Stop::new()).unwrap();
+            assert_eq!(found.len(), 1);
+            assert!(found[0].seam.is_some());
+            // a spent budget
+            assert!(matches!(
+                run(&mut Budget::new(0), &Stop::new()),
+                Err(InsertError::Exhausted(_))
+            ));
+            // a stop
+            let stopped = Stop::new();
+            stopped.set();
+            assert!(matches!(
+                run(&mut Budget::unlimited(), &stopped),
+                Err(InsertError::Stopped)
+            ));
+        });
+    }
+
+    /// At lean 30.31 the dip's crescent is no face at the resolution and the crease is refused
+    /// ([`stands_apart`]): only on a budget its searches fit in. Every smaller limit tried, down
+    /// from one unit short, is answered as spent, never as that refusal.
+    #[test]
+    fn a_budget_short_of_the_crescent_s_searches_is_spent_not_a_refusal() {
+        with_creases(30.31, |run| {
+            let mut whole = Budget::unlimited();
+            assert!(matches!(
+                run(&mut whole, &Stop::new()),
+                Err(InsertError::Crease { .. })
+            ));
+            let used = whole.used();
+            assert!(used > 100, "{used}");
+            let mut fits = Budget::new(used);
+            assert!(matches!(
+                run(&mut fits, &Stop::new()),
+                Err(InsertError::Crease { .. })
+            ));
+            for short in (1..=20).chain((40..=used).step_by(100)) {
+                let got = run(&mut Budget::new(used - short), &Stop::new());
+                assert!(
+                    matches!(got, Err(InsertError::Exhausted(_))),
+                    "{short} short of {used}"
+                );
+            }
+        });
     }
 }

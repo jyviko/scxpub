@@ -42,6 +42,8 @@ scx-mass = { path = "../scx-mass" }
 # narrowed.rs makes its prisms from planar regions.
 scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
+# own_edges.rs meshes a patch's faces with guides from its rim.
+scx-tess = { path = "../scx-tess" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]

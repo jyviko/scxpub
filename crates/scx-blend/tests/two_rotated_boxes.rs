@@ -28,6 +28,7 @@ use scx_check::{Scope, Undecided};
 use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
@@ -289,8 +290,9 @@ fn the_convex_crossings_least_on_the_nurbs_twin_is_the_planes() {
 
 /// The volume of the join at the exact angle with every edge rounded r 1 (Sample and Prove
 /// alike), measured once the closed-form checks of [`both_rounded`] passed: a regression
-/// record, not a truth (t2 1221zzRT).
-const BOTH_VOLUME: f64 = 9915.502028371806;
+/// record, not a truth (t2 1221zzRT), of the patch whose two derivatives across each inner side
+/// are each the mean of both sides' cubics (row `PF6893`). The pin builds no solid here.
+const BOTH_VOLUME: f64 = 9915.52295148687;
 
 /// A line edge of the join between two planes: its faces' planes, each a point of it and its
 /// unit outward normal, and the edge's unit direction, their normals' cross product.
@@ -561,11 +563,12 @@ fn every_edge_rounded_sets_each_crossing_back_past_both_its_crossings() {
 }
 
 /// Rows `PF5994`, `PF6121`: the volumes at the exact angle, r 1, and at Brett's point
-/// (-1e-4 deg, r 0.87) stay as they were before drafted corners were built. A record of the
-/// construction, no truth.
+/// (-1e-4 deg, r 0.87). A record of the two-sided mean patch (row `PF6893`), no truth: the pin
+/// refuses both (`NotSolidBecause`, `BlendFailed`). What holds of any right patch is
+/// [`mirrored_or_picked_in_reverse_it_keeps_its_volume`].
 #[test]
 fn every_edge_rounded_keeps_its_volume_at_two_points() {
-    let points = [(0.0, 1.0, BOTH_VOLUME), (-1e-4, 0.87, 9_942.695_167_648)];
+    let points = [(0.0, 1.0, BOTH_VOLUME), (-1e-4, 0.87, 9_942.708_945_625)];
     let off_by = points.map(|(off, r, kept)| {
         let x = all_blended(&joined(exact_deg() + off), r, Proofs::Sample, false)
             .unwrap_or_else(|e| panic!("off {off:e} r {r}: {e}"));
@@ -574,6 +577,29 @@ fn every_edge_rounded_keeps_its_volume_at_two_points() {
         got - kept
     });
     assert!(off_by.iter().all(|d| d.abs() <= 1e-6), "{off_by:?}");
+}
+
+/// Row `PF6893`: the mirrored join, every crossing's loop run the other way round, and the
+/// edges picked in reverse are the same body to the rounding of the mirrored coordinates.
+#[test]
+fn mirrored_or_picked_in_reverse_it_keeps_its_volume() {
+    let b = joined(exact_deg());
+    let mirrored = {
+        let across = Affine::reflection(Point3::new(10.0, 10.0, 10.0), Vec3::X).unwrap();
+        let mut d = b.edit();
+        d.transform(&across, &Document::default()).unwrap();
+        d.finish(&Document::default()).unwrap().0
+    };
+    let made = |b: &Brep, reversed: bool| {
+        vol(&all_blended(b, 1.0, Proofs::Sample, reversed).unwrap_or_else(|e| panic!("{e}")))
+    };
+    let v = made(&b, false);
+    for (what, got) in [
+        ("mirrored", made(&mirrored, false)),
+        ("reversed", made(&b, true)),
+    ] {
+        assert!((got - v).abs() <= 1e-7, "{what}: {got} against {v}");
+    }
 }
 
 /// Row `PF5994`: the same under Prove, in the reverse pick order, at Brett's point (-1e-4 deg,

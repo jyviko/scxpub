@@ -618,10 +618,17 @@ impl<'s> Survey<'s> {
                 (r, _) => r?,
             };
             for mut plan in plans {
-                plan.seeds.retain(|s| {
-                    !out.iter()
-                        .any(|p| p.seeds.iter().any(|o| o.same_as(s, tol)))
-                });
+                // A seed is left out only for one that is kept. Left out for another of its pair
+                // that then goes for one of an earlier pair, a curve's end was lost to a seed
+                // up to two coincidences from it (row PF6573).
+                let mut kept: Vec<Seed> = Vec::with_capacity(plan.seeds.len());
+                for s in plan.seeds {
+                    let mut known = out.iter().flat_map(|p| &p.seeds).chain(&kept);
+                    if !known.any(|o| o.same_as(&s, tol)) {
+                        kept.push(s);
+                    }
+                }
+                plan.seeds = kept;
                 if let Loops::Critical { points, .. } = &mut plan.loops {
                     points.retain(|c| {
                         !out.iter().any(|p| match &p.loops {
@@ -1685,8 +1692,9 @@ impl<'s> Survey<'s> {
         Ok(Some((u, depth)))
     }
 
-    /// The seeds on the pieces' edges, in order (module docs); under [`Seeding::Sampled`] on
-    /// the edges along the extents' rims only.
+    /// The seeds on the pieces' edges, in order (module docs), one place once for each edge it is
+    /// on ([`Self::planned`] keeps one); under [`Seeding::Sampled`] on the edges along the
+    /// extents' rims only.
     #[allow(clippy::too_many_arguments)]
     fn edges(
         &self,
@@ -1775,9 +1783,7 @@ impl<'s> Survey<'s> {
                         continue;
                     }
                     let s = sys.seed(&r, surface, Site::Edge { surface, side });
-                    if let Some(s) = s.filter(|s| !out.iter().any(|o| o.same_as(s, tol))) {
-                        out.push(s);
-                    }
+                    out.extend(s);
                 }
             }
         }

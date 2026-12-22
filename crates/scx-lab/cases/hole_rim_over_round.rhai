@@ -17,16 +17,18 @@
 // BUILD.
 //
 // How large d may be (hole-rim-range-1, 12-20). A chamfer's foot runs d along each face's
-// section (D59) and the hole's wall is continued below the bottom, so the wall never limits
-// it; the chain on the other side does: top, round, left face (10 - R tall) and its end at
-// the bottom edge, or the top's edge at the front and back faces. Each section has its own
-// room; past it there is no foot, the hole breaks out, and the expected outcome is a refusal
-// of the size. Expected local limits at y = 25: R 10, hx 10: 10 pi / 3 = 10.471976 (the
-// round's lower end); R 8: 8 (pi/2 - asin(3/8)) + 2 = 11.491196; R 6: 6 (pi/2 - asin(1/6))
-// + 4 = 12.420089: a chamfer up to these is expected to build, past them to be refused. At
-// hx 20 the front and back sections have 25 - 5 = 20, so 20 is the slider's common
-// exploration limit; other sections can be longer (at hx 20, R 10, the left one at y = 25
-// runs 5 on the flat top, then along the round, so d 12 puts its foot 7 down the round).
+// section (D59) and the hole's wall is continued below the bottom, so the wall never
+// limits it; on the other side the chain is top, round, left face (10 - R tall) and its
+// end at the bottom edge, or the top's edge at the front and back faces. Each section has
+// its own room; past it the hole breaks out: the last face is continued too, the bottom
+// trims the chamfer, which cuts the block's bottom-left edge in two: one closed solid (row
+// PF6216; built at R 10, not yet where the foot crosses onto the left face). Local limits
+// at y = 25: R 10, hx 10: 10 pi / 3 = 10.471976 (the round's lower end); R 8: 8 (pi/2 -
+// asin(3/8)) + 2 = 11.491196; R 6: 6 (pi/2 - asin(1/6)) + 4 = 12.420089: a chamfer is
+// whole up to these, and breaks out past them. At hx 20 the front and back sections have
+// 25 - 5 = 20, so 20 is the slider's common exploration limit; other sections can be
+// longer (at hx 20, R 10, the left one at y = 25 runs 5 on the flat top, then along the
+// round, so d 12 puts its foot 7 down the round).
 // A round's ball touches the wall and the chain: at hx = R = 10 its centre at y = 25 is
 // (5 - d, sqrt(75 - 30 d)), so two-point contact holds to d = 2.5 (the ball dips below the
 // bottom past (sqrt(1200) - 30) / 2 = 2.3205), but the regular envelope folds first: the
@@ -37,16 +39,16 @@
 // refuses are suspect (PF6114).
 //
 // Expected (closed form, distance along each face): d 8: 21698.958397 mm^3; d 9: 21250.603204;
-// d 10: 20749.4388; d 10 pi / 3: 20503.439849 (truths of PF5366, n 40, nr 64). The pin builds d 8 to its own setback law
-// (21705.536770) and refuses d 9 and up; scx builds the truths at d 8 and 9 and refuses d 10
-// and up (PF5366).
+// d 10: 20749.4388 (truths of PF5366, n 40, nr 64); d 10 pi / 3: 20503.402509; d 10.5:
+// 20488.739840; d 12: 19682.225548 (PF6216). The pin builds d 8 to its own setback law
+// (21705.536770) and refuses d 9 and up; scx builds the truths, d 10 alone refused (PF5548).
 
 describe("hole_rim_over_round", "A hole's rim chamfered where it runs over an earlier round of the block's edge, up to and through the block's bottom");
 
 let R  = param("R", 10.0, #{ min: 4.0, max: 10.0, unit: "mm" });
 let hx = param("hx", 10.0, #{ min: 6.0, max: 20.0, unit: "mm" });
 // d's cap is a common exploration limit, 20 (the front and back sections at hx 20, derived
-// above); each section's own room is the expected limit, past which the blend is refused.
+// above).
 let d  = param("d", 8.0, #{ min: 0.5, max: 20.0, unit: "mm" });
 let second = choice("second", "chamfer", ["none", "chamfer", "round"]);
 

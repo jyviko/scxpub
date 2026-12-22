@@ -471,7 +471,7 @@ fn within(net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Option<(Point2, Poin
 }
 
 /// The upper bound of an interval vector's length.
-fn norm(v: [Ivl; 3]) -> f64 {
+pub(crate) fn norm(v: [Ivl; 3]) -> f64 {
     let s: f64 = v.iter().map(|c| c.mag() * c.mag()).sum();
     sqrt(s) * (1.0 + 4.0 * f64::EPSILON)
 }

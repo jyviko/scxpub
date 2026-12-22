@@ -2335,7 +2335,7 @@ fn refusal(edge: EdgeId, cause: PcurveError, re: f64) -> PcurveWriteError {
 /// The certified gap of a projected pcurve from its edge's curve, to `width`; a search
 /// ended by the budget or the precision floor gives the bracket it reached, which is still
 /// certified, while a stop or a bracket with no finite upper end is the error.
-fn certified_gap(
+pub(crate) fn certified_gap(
     surface: &Surface,
     pc: &Curve2,
     curve: &Curve,
@@ -2565,7 +2565,7 @@ fn standing_off_under(
 }
 
 /// The points a use's gap search evaluates at most.
-fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
+pub(crate) fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
     /// Points evaluated at most, besides `PER_KNOT`. Over the corpora the median search takes
     /// 29 and the longest 1028, a spline's as well: its spans are bounded in closed form. A
     /// search that runs out gives no bound.
@@ -4671,7 +4671,9 @@ pub enum FitCause {
 }
 
 impl FitCause {
-    fn from_fit(e: &PcurveFitError) -> Self {
+    /// The cause of the fit's refusal `e`.
+    #[must_use]
+    pub fn from_fit(e: &PcurveFitError) -> Self {
         match *e {
             PcurveFitError::EmptyInterval { at } => Self::EmptyInterval { at },
             PcurveFitError::Aim { within } => Self::Aim { within },

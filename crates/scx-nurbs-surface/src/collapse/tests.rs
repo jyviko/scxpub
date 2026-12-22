@@ -629,3 +629,89 @@ fn the_fork_keeps_the_certified_limit_where_it_answers() {
         assert_eq!(read.owed(), None);
     }
 }
+
+/// A row is one point exactly only where its homogeneous points are proportional as numbers
+/// (row `PF6347`): equal points with no weights, or with weights whose products are exact. A row
+/// spread by one rounding is collapsed at reach 0 and not one point, along either direction and at
+/// either end; so is a weighted row whose products were rounded.
+#[test]
+fn one_point_exactly_allows_no_rounding() {
+    let e = f64::EPSILON;
+    let rows = |spread: f64, w: f64, z: f64| {
+        vec![
+            vec![([0.0, 0.0, z], 1.0), ([spread, 0.0, z], w)],
+            vec![([0.0, 1.0, z], 1.0), ([1.0, 1.0, z], w)],
+        ]
+    };
+    for (rows, exact) in [
+        (rows(0.0, 1.0, 1.0), true),
+        (rows(0.0, 0.75, 1.0), true),
+        (rows(0.0, MID, 4.0), true),
+        (rows(e, 1.0, 1.0), false),
+        (rows(e, 0.75, 1.0), false),
+        // `0.1 w` is rounded, so the net's own homogeneous row is not one point
+        (rows(0.0, MID, 0.1), false),
+    ] {
+        let s = spline([1, 1], &rows);
+        assert_eq!(s.collapse([0.0, 0.5], 0.0).unwrap(), Collapse::V);
+        assert_eq!(s.one_point_exactly(ParamAxis::V, 0.0), exact, "{rows:?}");
+        assert!(!s.one_point_exactly(ParamAxis::V, 1.0));
+        assert!(!s.one_point_exactly(ParamAxis::V, 0.5));
+        assert!(!s.one_point_exactly(ParamAxis::U, 0.0));
+    }
+}
+
+/// The row read is the one the domain's own span ends on (row `PF6347`): with one more knot
+/// before a clamped start, or past a clamped end, the first knots that fill a row's inner ones
+/// belong to a row no point is drawn from. A dummy row that is one point beside a real one spread
+/// by a rounding is no pole, and a spread dummy beside a real pole takes nothing from it, along
+/// either direction and at either end.
+#[test]
+fn one_point_exactly_reads_the_row_the_surface_is_drawn_from() {
+    let e = f64::EPSILON;
+    let (point, long) = ([[0.0, 0.0, 1.0]; 2], [[0.0, 0.0, 1.0], [-e, 0.0, 1.0]]);
+    let far = [[0.0, 1.0, 1.0], [1.0, 1.0, 1.0]];
+    for (dummy, real, exact) in [
+        (point, long, false),
+        (long, point, true),
+        (point, point, true),
+    ] {
+        for at_end in [false, true] {
+            let mut rows = [dummy, real, far];
+            let mut knots = vec![-1.0, 0.0, 0.0, 1.0, 1.0];
+            let mut at = 0.0;
+            if at_end {
+                rows.reverse();
+                knots = knots.iter().rev().map(|k| 1.0 - k).collect();
+                at = 1.0;
+            }
+            // the rows across `v`, then across `u`
+            let across_v: Vec<Vec<_>> = (0..2)
+                .map(|i| rows.iter().map(|r| (r[i], 1.0)).collect())
+                .collect();
+            let across_u: Vec<Vec<_>> = rows
+                .iter()
+                .map(|r| r.iter().map(|&p| (p, 1.0)).collect())
+                .collect();
+            let what = format!("{dummy:?} {real:?} {at_end}");
+            let s = net([1, 1], [clamped(1, 2), knots.clone()], &across_v);
+            assert_eq!(s.one_point_exactly(ParamAxis::U, at), exact, "{what}");
+            assert!(!s.one_point_exactly(ParamAxis::U, 1.0 - at), "{what}");
+            let s = net([1, 1], [knots, clamped(1, 2)], &across_u);
+            assert_eq!(s.one_point_exactly(ParamAxis::V, at), exact, "{what}");
+            assert!(!s.one_point_exactly(ParamAxis::V, 1.0 - at), "{what}");
+        }
+    }
+    // inside, a knot as repeated as the degree, the most a surface takes there, has one row, read
+    // from both sides
+    let near = [[0.0, -1.0, 1.0], [1.0, -1.0, 1.0]];
+    let read = |rows: &[[[f64; 3]; 2]], knots: Vec<f64>| {
+        let rows: Vec<Vec<_>> = rows
+            .iter()
+            .map(|r| r.iter().map(|&p| (p, 1.0)).collect())
+            .collect();
+        net([1, 1], [knots, clamped(1, 2)], &rows).one_point_exactly(ParamAxis::V, 0.5)
+    };
+    assert!(read(&[near, point, far], vec![0.0, 0.0, 0.5, 1.0, 1.0]));
+    assert!(!read(&[near, long, far], vec![0.0, 0.0, 0.5, 1.0, 1.0]));
+}

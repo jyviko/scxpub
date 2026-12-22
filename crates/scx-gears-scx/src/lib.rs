@@ -97,7 +97,7 @@ impl Kernel for Scx {
     }
 
     fn budget(cx: &Cx<'_>) -> Budget {
-        cx.budget()
+        *cx.budget()
     }
 
     fn stop<'s>(cx: &'s Cx<'_>) -> &'s Stop {

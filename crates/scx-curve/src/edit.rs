@@ -26,6 +26,7 @@ use crate::angle_line::{AngleLine2, AngleWave2};
 use crate::curve::{Curve, Curve2};
 use crate::error::{CurveError, Degenerate, Part};
 use crate::line::Line2;
+use crate::straight_stop;
 
 /// How a transformed curve's parameter relates to the original's: the image of the point
 /// at `t` is at `(t + by) / stretch` on the image.
@@ -152,17 +153,25 @@ fn restrict_nurbs<const N: usize>(
 /// The NURBS curve mapped by `a`: each control point mapped, the knots and weights kept,
 /// which is the image exactly up to one rounding of each point (a NURBS curve is an
 /// affine combination of its points).
-fn transform_nurbs(c: &NurbsCurve<3>, a: &Affine) -> crate::Result<NurbsCurve<3>> {
+///
+/// Each control point is rounded on its own. An end where the curve stops along a straight line
+/// is put back on one ([`straight_stop`], row `PF6632`); with the image, how far that moved any
+/// point of it at its parameter.
+fn transform_nurbs(c: &NurbsCurve<3>, a: &Affine) -> crate::Result<(NurbsCurve<3>, f64)> {
     if !a.is_finite() {
         return Err(CurveError::NotFinite(Part::Map));
     }
-    let points = c
+    let mut points: Vec<[f64; 3]> = c
         .points()
         .iter()
         .map(|&p| a.apply(Point3::from(p)).to_array())
         .collect();
+    let moved = straight_stop::restore(c, &mut points, a);
     let weights = c.weights().map(<[f64]>::to_vec);
-    Ok(NurbsCurve::new(c.knot_vector().clone(), points, weights)?)
+    Ok((
+        NurbsCurve::new(c.knot_vector().clone(), points, weights)?,
+        moved,
+    ))
 }
 
 impl Curve {
@@ -227,8 +236,24 @@ impl Curve {
             Self::Ellipse(e) => e.transformed(a).map(|(e, s)| (e.into(), s)),
             Self::Parabola(c) => c.transformed(a).map(|(c, s)| (c.into(), s)),
             Self::Hyperbola(c) => c.transformed(a).map(|(c, s)| (c.into(), s)),
-            Self::Nurbs(n) => Ok((transform_nurbs(n, a)?.into(), ParamShift::NONE)),
+            Self::Nurbs(n) => Ok((transform_nurbs(n, a)?.0.into(), ParamShift::NONE)),
         }
+    }
+
+    /// [`transformed`](Self::transformed), with how far the image was moved past the map's own
+    /// rounding of each control point (mm, any point at its parameter): more than 0 only for a
+    /// NURBS curve that stops at an end along a straight line, whose control points there are
+    /// put back on one line (row `PF6632`).
+    ///
+    /// # Errors
+    ///
+    /// As [`transformed`](Self::transformed).
+    pub fn transformed_within(&self, a: &Affine) -> crate::Result<(Self, ParamShift, f64)> {
+        if let Self::Nurbs(n) = self {
+            let (image, moved) = transform_nurbs(n, a)?;
+            return Ok((image.into(), ParamShift::NONE, moved));
+        }
+        self.transformed(a).map(|(c, s)| (c, s, 0.0))
     }
 }
 

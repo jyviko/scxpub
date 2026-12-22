@@ -235,6 +235,31 @@ fn a_stretch_ends_where_the_side_leaves_the_patch() {
     );
 }
 
+/// The same with the wall running one to nine floor lengths past the floor's end (row
+/// `PF6275`): the pieces of its side are then read by either form of the floor net's sums,
+/// the plain one near the floor and the one about its end entry past the first length.
+#[test]
+fn a_stretch_ends_where_the_side_leaves_the_patch_however_far_it_runs_on() {
+    for to in [20.0, 31.0, 40.0, 57.0, 100.0] {
+        each(
+            |f| {
+                [
+                    wall(f, [2.0, to], [0.0, 3.0]),
+                    floor(f, [0.0, 10.0], [-5.0, 5.0], 0.0),
+                ]
+            },
+            |f, _, first, r| {
+                let [s] = &r.stretches[..] else {
+                    panic!("{to}: {r:?}");
+                };
+                assert_eq!(s.on, (first, Side::VLow));
+                assert_eq!(s.ends.map(|e| e.corner), [true, false]);
+                assert!(near(s.ends[1].point, place(f, [10.0, 0.0, 0.0]), 2.0 * TOL));
+            },
+        );
+    }
+}
+
 /// A wall on a parabola `y = x^2 - 1` over `-2..2`, beside a floor with `y >= 0`: its foot is
 /// on the floor twice, from each corner to `x = -1` and `x = 1`.
 #[test]

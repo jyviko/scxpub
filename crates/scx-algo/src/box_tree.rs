@@ -745,6 +745,24 @@ impl<B: Bounds> BoxTree<B> {
     /// are distinct.
     #[must_use]
     pub fn self_pairs(&self, tol: f64) -> Vec<(usize, usize)> {
+        match self.self_pairs_until(tol, || Ok::<(), core::convert::Infallible>(())) {
+            Ok(pairs) => pairs,
+            Err(never) => match never {},
+        }
+    }
+
+    /// [`self_pairs`](Self::self_pairs), given up where `go_on` fails: it is asked before each
+    /// step of the join, which finds no more pairs than two leaves hold, and once for each pair
+    /// found, so a caller that counts its calls bounds the pairs held.
+    ///
+    /// # Errors
+    ///
+    /// What `go_on` fails with.
+    pub fn self_pairs_until<E>(
+        &self,
+        tol: f64,
+        mut go_on: impl FnMut() -> Result<(), E>,
+    ) -> Result<Vec<(usize, usize)>, E> {
         let mut out = Vec::new();
         // `(k, k)` is node `k` against itself; `(ka, kb)` with `ka != kb`, two disjoint sets.
         let mut stack: Vec<(usize, usize)> = if self.nodes.is_empty() {
@@ -753,6 +771,7 @@ impl<B: Bounds> BoxTree<B> {
             vec![(0, 0)]
         };
         while let Some((ka, kb)) = stack.pop() {
+            go_on()?;
             let (Some(na), Some(nb)) = (self.nodes.get(ka), self.nodes.get(kb)) else {
                 continue;
             };
@@ -770,7 +789,7 @@ impl<B: Bounds> BoxTree<B> {
                     let items = self.items(na);
                     for (p, &i) in items.iter().enumerate() {
                         for &j in items.get(p + 1..).unwrap_or(&[]) {
-                            self.push_self_pair(&mut out, i, j, tol);
+                            self.push_self_pair(&mut out, i, j, tol, &mut go_on)?;
                         }
                     }
                 }
@@ -785,7 +804,7 @@ impl<B: Bounds> BoxTree<B> {
                 (None, None) => {
                     for &i in self.items(na) {
                         for &j in self.items(nb) {
-                            self.push_self_pair(&mut out, i, j, tol);
+                            self.push_self_pair(&mut out, i, j, tol, &mut go_on)?;
                         }
                     }
                     continue;
@@ -807,15 +826,16 @@ impl<B: Bounds> BoxTree<B> {
         }
         // Pairs with an unplaced item, one by one.
         for (p, &u) in self.unplaced.iter().enumerate() {
+            go_on()?;
             for &j in &self.order {
-                self.push_self_pair(&mut out, u, j, tol);
+                self.push_self_pair(&mut out, u, j, tol, &mut go_on)?;
             }
             for &v in self.unplaced.get(p + 1..).unwrap_or(&[]) {
-                self.push_self_pair(&mut out, u, v, tol);
+                self.push_self_pair(&mut out, u, v, tol, &mut go_on)?;
             }
         }
         out.sort_unstable();
-        out
+        Ok(out)
     }
 
     /// The groups of items joined by chains of the pairs [`BoxTree::self_pairs`] reports
@@ -974,12 +994,21 @@ impl<B: Bounds> BoxTree<B> {
     }
 
     /// Pushes the distinct items `i` and `j` as `(lower, higher)` if the lower's box is not
-    /// disjoint from the higher's.
-    fn push_self_pair(&self, out: &mut Vec<(usize, usize)>, i: usize, j: usize, tol: f64) {
+    /// disjoint from the higher's, `go_on` asked first.
+    fn push_self_pair<E>(
+        &self,
+        out: &mut Vec<(usize, usize)>,
+        i: usize,
+        j: usize,
+        tol: f64,
+        go_on: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<(), E> {
         let (i, j) = if i < j { (i, j) } else { (j, i) };
         if self.boxes.get(i).is_some_and(|bi| self.met_by(j, bi, tol)) {
+            go_on()?;
             out.push((i, j));
         }
+        Ok(())
     }
 }
 
@@ -1163,6 +1192,30 @@ mod tests {
                 assert_same_self_pairs(&flat, &what);
             }
         }
+    }
+
+    /// The self-join asks before each pair it holds, and gives up where told to: 3,000 equal
+    /// boxes have 4,498,500 pairs.
+    #[test]
+    fn a_self_join_is_given_up_when_told() {
+        let one = Extent1d::new(0.0, 1.0).unwrap();
+        for limit in [0, 1, 100] {
+            let mut asked = 0;
+            let go_on = || {
+                asked += 1;
+                if asked > limit { Err(asked) } else { Ok(()) }
+            };
+            let got = BoxTree::new(&vec![one; 3000]).self_pairs_until(0.0, go_on);
+            assert_eq!(got, Err(limit + 1));
+        }
+        let mut asked = 0;
+        let go_on = || {
+            asked += 1;
+            Ok::<(), ()>(())
+        };
+        let pairs = BoxTree::new(&[one; 40]).self_pairs_until(0.0, go_on);
+        assert_eq!(pairs.unwrap().len(), 780);
+        assert!(asked >= 780, "{asked}");
     }
 
     /// The groups by a union over every pair `self_pairs` lists.

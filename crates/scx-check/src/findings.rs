@@ -427,18 +427,21 @@ pub enum Finding {
         allowed: Length,
     },
     /// Under [`Scope::Full`]: two faces of shells that share neither of them meet where no
-    /// vertex or edge of the body holds the contact (`PF1120`, [`crate::cross`]): a point of
-    /// their intersection, a tangent curve or point of contact included, lies within
-    /// `allowed` of both faces and further than that past the reach of every vertex the two
-    /// share. Shells of one body meet only on topology they share (a point loop's vertex, a
-    /// vertex of two regions, BO25); a void touching its solid's skin inside a face, at a
-    /// point or along a curve, is a pinch no record holds.
+    /// vertex or edge of the body holds the contact (`PF1120`, [`crate::cross`]). Faces that
+    /// share no vertex: the least distance between them, each closed and trimmed, is within
+    /// `allowed` (`PF6524`). Faces that share one: a point of their intersection, a tangent
+    /// curve or point of contact included, lies within `allowed` of both faces and further than
+    /// that past the reach of every vertex the two share. Shells of one body meet only on
+    /// topology they share (a point loop's vertex, a vertex of two regions, BO25); a void
+    /// touching its solid's skin inside a face, at a point or along a curve, is a pinch no
+    /// record holds.
     ShellsTouch {
         /// The lower face.
         a: FaceId,
         /// The higher face.
         b: FaceId,
-        /// A point of the contact.
+        /// A point of the contact: of the lower face, within `allowed` of the other, where
+        /// the two share no vertex.
         witness: Point3,
         /// Coincidence for the pair, as [`Finding::FacesCross`]'s.
         allowed: Length,
@@ -628,8 +631,12 @@ pub enum TrimFault {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Why {
-    /// The item's share of the budget ran out (74 R6).
+    /// The item's share of the caller's budget ran out (74 R6): more budget may settle it.
     Exhausted,
+    /// A pair of faces' search reached a limit of its own (the work one pair may spend, the
+    /// pieces it holds, the branches a solve takes) with budget left: more budget does not
+    /// settle it.
+    Ceiling,
     /// The pieces that keep the bracket open cannot be cut finer in floating point.
     Precision,
     /// The bracket closed to within [`gaps::NEAR`] of the allowance and still holds it: the
@@ -658,6 +665,7 @@ impl core::fmt::Display for Why {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::Exhausted => "the budget ran out",
+            Self::Ceiling => "the search reached its own limit with budget left",
             Self::Precision => "the pieces that keep the bracket open cannot be cut finer",
             Self::AtAllowance => "the gap is the allowance, to the width the bracket closed to",
             Self::Enclosure => "the enclosure cannot be made tighter by its own cuts",
@@ -837,7 +845,9 @@ pub enum Undecided {
         /// The higher face.
         b: FaceId,
         /// The intersector's refusal (never its budget or its stop: those are
-        /// [`Why::Exhausted`] and [`CheckError::Cancelled`]).
+        /// [`Why::Exhausted`] and [`CheckError::Cancelled`]). Nor any refusal of a pair that
+        /// lost a proof to the work it was granted: that pair is [`Undecided::FacesCross`] with
+        /// [`Why::Exhausted`], or [`Why::Ceiling`] where the caller's share was the larger.
         cause: SsiError,
     },
     /// Two faces that share `edge` and leave it in one direction with bends that tie (the
@@ -1073,6 +1083,19 @@ pub fn pairs_since(body: &Brep, base: &Brep) -> Vec<(FaceId, FaceId)> {
     split_since(body, body.changed_since(base).as_ref(), false).0
 }
 
+/// The faces of `body` the edit from `base` could have moved, in id order: a face that
+/// differs ([`Brep::changed_since`]), or one at an edge or at the edges of a vertex that
+/// differs. Every other face is `base`'s, its loops and the records round them bit for bit.
+/// Every face when the two bodies have different resolutions. Each of [`pairs_since`]'s
+/// pairs has one of these.
+#[must_use]
+pub fn faces_since(body: &Brep, base: &Brep) -> Vec<FaceId> {
+    match body.changed_since(base) {
+        Some(since) => crate::touched_faces(body, &since),
+        None => body.faces().map(scx_brep::Face::id).collect(),
+    }
+}
+
 /// A proved check only needs pairs touching a changed face. Where
 /// skipped pairs must be reported as owed, partition the full set.
 fn split_since(body: &Brep, since: Option<&Since>, owes: bool) -> (Vec<FacePair>, Vec<FacePair>) {
@@ -1112,6 +1135,67 @@ pub fn faces_cross_since(
         let (class, _) = classify(body);
         let pairs = pairs_since(body, base);
         let crossed = cross::run_pairs(body, &pairs, true, budget, cx.stop)?;
+        let mut list = crossed.list;
+        let mut undecided = crossed.undecided;
+        list.sort_by_key(gaps::finding_key);
+        undecided.sort_by_key(gaps::undecided_key);
+        Ok(Findings {
+            list,
+            undecided,
+            class,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees: Vec::new(),
+            vanishing_touches: crossed.touches,
+            unchecked: Vec::new(),
+        })
+    })
+}
+
+/// [`faces_cross`] on the pairs of `body` in `pairs` (each asked the lower id first) and no
+/// other: for a caller that chose them up front ([`pairs_since`], less the pairs its own
+/// construction decided). Reads only; the work is charged to a fresh budget of `cx`'s
+/// settings as [`faces_cross`] charges it.
+///
+/// # Errors
+///
+/// As [`faces_cross`].
+pub fn faces_cross_of(
+    body: &Brep,
+    pairs: &BTreeSet<FacePair>,
+    cx: &mut Cx<'_>,
+) -> Result<Findings, CheckError> {
+    faces_cross_of_capped(body, pairs, cross::PAIR_WORK, cx)
+}
+
+/// [`faces_cross_of`] with the most work one pair may spend given: for the tests, which reach
+/// that limit on bodies whose pairs take far less than the check's own.
+///
+/// # Errors
+///
+/// As [`faces_cross_of`].
+#[doc(hidden)]
+pub fn faces_cross_of_capped(
+    body: &Brep,
+    pairs: &BTreeSet<FacePair>,
+    cap: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Findings, CheckError> {
+    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+    charged(cx, |cx, budget| {
+        let (class, _) = classify(body);
+        let pairs: Vec<FacePair> = pairs.iter().copied().collect();
+        let crossed = cross::run_pairs_capped(
+            body,
+            &pairs,
+            false,
+            March::PROVED,
+            gaps::Lifts::SEARCHED,
+            cap,
+            budget,
+            cx.stop,
+        )?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -2238,6 +2322,7 @@ impl scx_brep::Located for Why {
         match self {
             Self::TangentCorner { vertex } => vertex.loci(),
             Self::Exhausted
+            | Self::Ceiling
             | Self::Precision
             | Self::AtAllowance
             | Self::Enclosure

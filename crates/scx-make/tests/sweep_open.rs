@@ -1883,6 +1883,90 @@ fn a_framed_chain_s_walls_round_the_quarter_turn_are_banded_on_their_definitions
     }
 }
 
+/// Row PF6377: two walls read on their definitions (a twisted sweep's, each net said to be
+/// within more than half the allowance, so that nothing read on the nets settles their crease)
+/// are decided by the band along it alone. Where the check's budget ends while that band is being
+/// proved the pair is out of budget, not refused by the intersector as a pair with no band is:
+/// with the band's work paid for there is nothing to report. Where the check's own limit on one
+/// pair ends it instead, the caller's share being that or more, the pair is at a ceiling of the
+/// search, and only what it was granted is charged.
+#[test]
+fn a_band_lost_to_the_budget_leaves_the_pair_out_of_budget_not_refused() {
+    use scx_check::{Undecided, Why};
+    use scx_num::math::Affine;
+    use scx_surface::{Definition, Procedural, Surface};
+    use std::{collections::BTreeSet, sync::Arc};
+    let shape = Shape {
+        twist: 0.3,
+        ..Shape::PLAIN
+    };
+    let made = sweep_open(
+        &chain(&[[0.0, 0.0], [0.0, 2.0], [1.5, 2.0]]),
+        &xy(),
+        &path(&[quarter()]),
+        &PathFrame::Shaped(shape),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let walls: Vec<_> = made.body.faces().map(scx_brep::Face::id).collect();
+    let &[a, b] = walls.as_slice() else {
+        panic!("{walls:?}")
+    };
+    let mut draft = made.body.clone().into_draft();
+    let mut bounds = Vec::new();
+    for f in [a, b] {
+        let Surface::Procedural(p) = made.body.face(f).unwrap().surface() else {
+            panic!("a wall not procedural")
+        };
+        let Definition::Sweep(s) = p.definition() else {
+            panic!("a wall not a sweep")
+        };
+        // The same net, its bound stated with slack.
+        let loose =
+            Procedural::placed_path(s.clone(), Affine::IDENTITY, p.net().clone(), 8e-6).unwrap();
+        bounds.push(loose.bound());
+        draft.face_mut(f).unwrap().surface = Surface::Procedural(Arc::new(loose));
+    }
+    let body = draft.finish(&doc()).map_err(|u| u.cause).unwrap().0;
+    // The allowance is 1e-5, and a net is read a pad off at each end.
+    assert!(bounds.iter().all(|&p| 2.0 * p >= 1e-5), "{bounds:?}");
+    let pair = BTreeSet::from([(a.min(b), a.max(b))]);
+    let capped = |cap, limit| {
+        let doc = doc();
+        let mut cx = PlainCx::with_budget(limit);
+        scx_check::faces_cross_of_capped(&body, &pair, cap, &mut cx.cx(&doc)).unwrap()
+    };
+    let whole = {
+        let doc = doc();
+        scx_check::faces_cross_of(&body, &pair, &mut PlainCx::with_budget(1 << 32).cx(&doc))
+            .unwrap()
+    };
+    assert!(
+        whole.list.is_empty() && whole.undecided.is_empty(),
+        "{whole:?}"
+    );
+    let work = whole.spent.work;
+    assert_eq!(capped(work, work), whole);
+    for least in [0, work / 4, work / 2, work - 1] {
+        for (cap, limit, limited_by) in [
+            (work, least, Why::Exhausted),
+            (least + 1, least, Why::Exhausted),
+            (least, least, Why::Ceiling),
+            (least, least + 1, Why::Ceiling),
+            (least, u64::MAX, Why::Ceiling),
+        ] {
+            let cut = capped(cap, limit);
+            let what = format!("cap {cap}, budget {limit} of {work}: {cut:?}");
+            assert!(cut.list.is_empty(), "{what}");
+            assert!(cut.spent.work <= least, "{what}");
+            let [Undecided::FacesCross { why, .. }] = cut.undecided[..] else {
+                panic!("{what}")
+            };
+            assert_eq!(why, limited_by, "{what}");
+        }
+    }
+}
+
 /// PF2674 (SolidCraft's `planar_surface_sweep_rail_in_moved_component_recomputes_and_matches_fresh`):
 /// a whole circle of radius 10 swept 40 along `z` (up or down), its seam on a rail running in
 /// from 10 out to 5 out. By [`RailFit::Scale`] each section is the circle scaled about the

@@ -50,12 +50,13 @@ fn is_torus_about_z(s: &Surface, z: f64, major: f64, minor: f64) -> bool {
 ///
 /// The pin: after the R3, `[14, 21, 9, 1]` (vertices, edges, faces, shells) and the seam at
 /// `(0, -29, 13)` borders the torus (major 26, minor 3, centre height 13); the R1 is not
-/// dropped; one solid; then `[17, 25, 10, 1]`; the Full check is valid; the volume added is
+/// dropped; one solid; then `[17, 25, 10, 1]` (scx `[16, 24, 10, 1]`: the end edge's old end
+/// vertex, which the pin leaves on the bore's rail as a point splitting one edge in two, is
+/// not kept; the surfaces and the volume are the same); the Full check is valid; the volume added is
 /// between `10 * 0.27748172181` and `13 * 0.27748172181`; exactly one cylindrical R1 face; the
 /// seam at `(0, -29, 13)` still has two faces, one the bore cylinder, and the other, the end
 /// face, shares an edge with the R1 face and lies wholly on the torus.
 #[test]
-#[ignore = "PF5030 #30477 2 shells vs pin 1"]
 fn probe3_small_tab_side_round_ends_on_its_earlier_round() {
     let end_round = 3.0;
     let body = tube_with_tab();
@@ -84,10 +85,10 @@ fn probe3_small_tab_side_round_ends_on_its_earlier_round() {
     );
     let radius = 1.0;
     let made = round(&body, &[side], radius).unwrap_or_else(|e| panic!("r {radius}: {e:?}"));
-    // The bottom corner becomes two rail ends. At the top the old seam vertex stays and two
-    // rail ends are added; the new rails, end ribs and seam continuation replace the straight
-    // edge and add one face.
-    assert_eq!(counts(&made), [17, 25, 10, 1]);
+    // The bottom corner becomes two rail ends, and so does the top one, the old seam vertex
+    // gone with it; the new rails, end ribs and seam continuation replace the straight edge
+    // and add one face. V - E + F stays 2, as before the round.
+    assert_eq!(counts(&made), [16, 24, 10, 1]);
     full_valid("side round", &made);
 
     // The section between the bore and the R1 arc spans at least 10 and at most 13 mm up the tab.

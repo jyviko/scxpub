@@ -11,16 +11,24 @@
 //!   tables, the features the body's operations left out as thinner than the resolution
 //!   ([`Brep::removed`], from version 15): each one's way out, area and volume bound, in
 //!   order; then the sampled decisions and retries its operations took ([`Brep::noted`], from
-//!   version 18), each its kind and owed proof, once.
+//!   version 18), each its kind and owed proof, once; then whether its closed shells' sides
+//!   hold ([`Brep::sides_hold`], from version 26); last, the contacts some of the features left
+//!   out were collapsed into ([`Brep::removed_on`], from version 27): each one's index in that
+//!   list, its kind and figures (a piece of a line, its two ends) and the edges along it
+//!   ([`Brep::removed_along`]), in the order of the features.
 //! - **What is not.** Cells, which are rebuilt on demand; the face list of a shell and the
 //!   edges of a vertex, which views find; the resolution, which is the reader's
 //!   [`Document`]'s, as at every `finish`.
 //! - **Reading checks everything.** The tables are read whole, the input must end there,
-//!   and then the draft is finished. A body `finish` refuses is
+//!   and then the draft is finished: with the orientation check where the record says the
+//!   sides hold (so the claim is proved, never trusted), and without it
+//!   ([`Draft::finish_unoriented`]) where it says they are unknown, as the body was made; a
+//!   record before version 26 says nothing and is checked. A body `finish` refuses is
 //!   [`ReadCause::Invalid`] with its cause, so every decoded body is a valid one, and a
 //!   dangling id or a loop off its edges keeps its typed cause. No record can name a
 //!   pending curve, so bytes never reach the `MissingCurve` defect (63 D8). A removed
-//!   feature's area or bound below 0 is [`ReadCause::BadRemoved`].
+//!   feature's area or bound below 0 is [`ReadCause::BadRemoved`], as is an edge it names that
+//!   the body does not have.
 //!
 //! The fins are stored, not left to [`Draft::add_face`]: their order is the radial order, a
 //! constructor input the faces do not fix (BR10 accepts any cyclic shift, and the sides
@@ -37,7 +45,8 @@ use std::sync::Arc;
 use scx_brep::op::{Removal, Removed};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, EntityKind, FaceId, FaceRecord,
-    Fin, LoopRecord, RegionId, ShellId, ShellRecord, TableFull, UseGeom, VertexId, VertexRecord,
+    Fin, LinePiece, LoopRecord, RegionId, ShellId, ShellRecord, TableFull, UseGeom, VertexId,
+    VertexRecord,
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, MAX_READS, Method, Owed, Reads, Recorded};
@@ -116,6 +125,10 @@ pub fn write_text(body: &Brep) -> Result<String, WriteError> {
 
 /// The body a binary record holds, finished in `doc`.
 ///
+/// The body may be inside out where [`Brep::sides_hold`] is false: the record made no claim of
+/// its sides, and none was checked. A caller that needs oriented sides checks that state first,
+/// and finishes the body with the check or declines it (the crate's docs, Bodies).
+///
 /// # Errors
 ///
 /// [`ReadError`] when the bytes are not a body record, when a value does not build (its
@@ -127,6 +140,10 @@ pub fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, Read
 
 /// [`decode`] of a record the caller knows was written by `by` ([`WrittenBy`]).
 ///
+/// A false `by` can read another shape than the one written, silently: it must rest on what
+/// the caller knows of the record from elsewhere, stated once, before the read. Never call
+/// this because [`decode`] refused, nor again with another writer.
+///
 /// # Errors
 ///
 /// As [`decode`].
@@ -136,10 +153,18 @@ pub fn decode_written_by(
     limits: Limits,
     by: WrittenBy,
 ) -> Result<Brep, ReadError> {
-    take_body(Reader::new(bytes).written_by(by), bytes.len(), *doc, limits)
+    take_body(
+        Reader::new(bytes)
+            .into_model(doc.resolution())
+            .written_by(by),
+        bytes.len(),
+        *doc,
+        limits,
+    )
 }
 
-/// The body a text record holds, finished in `doc`.
+/// The body a text record holds, finished in `doc`; as from [`decode`], its sides may be
+/// unchecked ([`Brep::sides_hold`] false).
 ///
 /// # Errors
 ///
@@ -149,6 +174,10 @@ pub fn read_text(text: &str, doc: &Document, limits: Limits) -> Result<Brep, Rea
 }
 
 /// [`read_text`] of a record the caller knows was written by `by` ([`WrittenBy`]).
+///
+/// A false `by` can read another shape than the one written, silently: it must rest on what
+/// the caller knows of the record from elsewhere, stated once, before the read. Never call
+/// this because [`read_text`] refused, nor again with another writer.
 ///
 /// # Errors
 ///
@@ -160,7 +189,9 @@ pub fn read_text_written_by(
     by: WrittenBy,
 ) -> Result<Brep, ReadError> {
     take_body(
-        TextReader::new(text).written_by(by),
+        TextReader::new(text)
+            .into_model(doc.resolution())
+            .written_by(by),
         text.len(),
         *doc,
         limits,
@@ -192,6 +223,14 @@ tags! {
         Closed = 1, "closed";
         Collapsed = 2, "collapsed";
         Rounded = 3, "rounded";
+    }
+}
+
+tags! {
+    /// What a removed feature was collapsed into on the wire ([`Brep::removed_on`]): the kind
+    /// comes before its figures, so another kind of contact is a new tag.
+    enum ContactKind: "contact" {
+        LinePiece = 0, "line_piece";
     }
 }
 
@@ -311,6 +350,26 @@ fn put_body<S: Sink>(b: &Brep, w: &mut S) -> Result<(), WriteError> {
     w.list(b.noted(), |w, n| {
         w.line();
         put_note(w, *n)
+    })?;
+    w.line();
+    w.bool(b.sides_hold());
+    w.line();
+    let along: Vec<(u32, LinePiece)> = (0u32..)
+        .zip(b.removed())
+        .filter_map(|(i, _)| Some((i, b.removed_on(i as usize)?)))
+        .collect();
+    w.list(&along, |w, (i, piece)| {
+        w.line();
+        w.u32(*i);
+        w.tag(ContactKind::LinePiece);
+        for p in piece.ends() {
+            put_point3(w, p)?;
+        }
+        let edges: Vec<EdgeId> = b.removed_along(*i as usize).collect();
+        w.list(&edges, |w, e| {
+            w.u32(e.raw());
+            Ok(())
+        })
     })
 }
 
@@ -423,6 +482,10 @@ fn put_point3<S: Sink>(w: &mut S, p: Point3) -> Result<(), WriteError> {
     put_all(w, &[p.x, p.y, p.z])
 }
 
+fn take_point3<R: Source>(r: &mut R) -> Result<Point3, ReadError> {
+    Ok(Point3::new(r.f64()?, r.f64()?, r.f64()?))
+}
+
 fn put_interval<S: Sink>(w: &mut S, e: Extent1d) -> Result<(), WriteError> {
     put_all(w, &[e.min(), e.max()])
 }
@@ -502,7 +565,9 @@ fn take_body<R: Source>(
     // add a kind's tag (version 4 a tag inside a net). Version 15 adds the list after the
     // vertices; a body of an earlier version left nothing out that it knew of, so it reads
     // with none. Version 18 adds the list of notes after it ([`Brep::noted`]); an earlier
-    // body reads with none (its notes are on its records, where it kept them). A version whose layout differs gets its own arm here, at the record
+    // body reads with none (its notes are on its records, where it kept them). Version 27 adds
+    // the contacts the removed features were collapsed into ([`Brep::removed_on`]); an earlier
+    // body reads with none. A version whose layout differs gets its own arm here, at the record
     // boundary (63 §7.2).
     let version = r.header(BODY)?;
     let regions = r.slots(limits.slots.saturating_sub(1), |r, _| r.bool())?;
@@ -530,6 +595,45 @@ fn take_body<R: Source>(
     } else {
         Vec::new()
     };
+    // An earlier body has no flag and is checked, as it always was read.
+    let sides_hold = if version >= ORIENTED_SINCE {
+        r.line();
+        r.bool()?
+    } else {
+        true
+    };
+    let mut along: Vec<(u32, LinePiece, Vec<EdgeId>)> = Vec::new();
+    if version >= ALONG_SINCE {
+        r.line();
+        let has = |e: EdgeId| edges.get(e.raw() as usize).is_some_and(Option::is_some);
+        let list = r.list(|r| {
+            r.line();
+            let at = r.at();
+            let bad = || ReadError::new(at, ReadCause::BadRemoved);
+            let feature = r.u32()?;
+            let ends = match r.tag()? {
+                ContactKind::LinePiece => [take_point3(r)?, take_point3(r)?],
+            };
+            let named = r.list(|r| r.u32().map(EdgeId::from_raw))?;
+            // A feature, a piece of a line and edges the body has.
+            let piece = LinePiece::new(ends).ok_or_else(bad)?;
+            if removed.get(feature as usize).is_none()
+                || named.is_empty()
+                || !named.iter().all(|&e| has(e))
+            {
+                return Err(bad());
+            }
+            Ok((at, (feature, piece, named)))
+        })?;
+        for (at, x) in list {
+            // Ascending, each once, as they are written.
+            if along.last().is_some_and(|last| last.0 >= x.0) || !x.2.is_sorted_by(|p, q| p < q) {
+                let record = "removed_along";
+                return Err(ReadError::new(at, ReadCause::NonCanonical { record }));
+            }
+            along.push(x);
+        }
+    }
     r.finish()?;
     // each note once: a repeat is a second spelling of the same body
     for (i, &(at, n)) in noted.iter().enumerate() {
@@ -576,13 +680,28 @@ fn take_body<R: Source>(
         d.add_vertex(v).map(drop)
     })
     .map_err(full)?;
-    for x in removed {
-        d.note_removed(x);
+    for (i, x) in (0u32..).zip(removed) {
+        // Ascending by feature, as they were read.
+        match along.binary_search_by_key(&i, |a| a.0) {
+            Ok(at) => {
+                if let Some((_, piece, edges)) = along.get(at) {
+                    d.note_removed_along(x, *piece, edges.iter().copied());
+                }
+            }
+            Err(_) => d.note_removed(x),
+        }
     }
     for (_, n) in noted {
         d.note(n);
     }
-    match d.finish(&doc) {
+    // A claim that the sides hold is proved here, as by any `finish`; a body that makes none
+    // is checked for everything else and keeps making none.
+    let finished = if sides_hold {
+        d.finish(&doc)
+    } else {
+        d.finish_unoriented(&doc)
+    };
+    match finished {
         Ok((body, _)) => Ok(body),
         Err(unfinished) => Err(ReadError::new(
             end,
@@ -677,7 +796,7 @@ fn take_edge<R: Source>(r: &mut R) -> Result<EdgeEntry, ReadError> {
 }
 
 fn take_vertex<R: Source>(r: &mut R) -> Result<VertexRecord, ReadError> {
-    let mut v = VertexRecord::new(Point3::new(r.f64()?, r.f64()?, r.f64()?));
+    let mut v = VertexRecord::new(take_point3(r)?);
     v.accuracy = take_recorded(r)?;
     Ok(v)
 }
@@ -687,6 +806,12 @@ const REMOVED_SINCE: u16 = 15;
 
 /// The first format version that stores [`Brep::noted`].
 const NOTED_SINCE: u16 = 18;
+
+/// The first format version that stores [`Brep::sides_hold`].
+const ORIENTED_SINCE: u16 = 26;
+
+/// The first format version that stores [`Brep::removed_on`] and [`Brep::removed_along`].
+const ALONG_SINCE: u16 = 27;
 
 /// A note of [`Brep::noted`] and where it starts in the input.
 fn take_note<R: Source>(r: &mut R) -> Result<(usize, Basis), ReadError> {

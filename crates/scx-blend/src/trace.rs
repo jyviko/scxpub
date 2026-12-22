@@ -154,6 +154,10 @@ const CONTRACTION: f64 = 0.15;
 /// close to it on either side (row `PF100`).
 const CONTRACTED: f64 = 390.0;
 
+/// The share of its step at the first section whose chord is not clear that a march past it may
+/// come down to: below it the sections are closing ([`Tracer::march`]).
+const CLOSING: f64 = 1.0 / 1024.0;
+
 /// The most spans one leg of the march takes: a leg that needs more stops with
 /// [`TraceError::Stalled`]. Where the rails' system turns ill-conditioned the step rule's
 /// contraction limit shrinks the step toward a point the march may never pass (the fillets
@@ -454,6 +458,13 @@ impl Run {
     #[must_use]
     pub const fn swapped(&self) -> [Option<f64>; 2] {
         self.swapped
+    }
+
+    /// The run as if its supports stood off their faces by `swapped` ([`Run::swapped`]).
+    #[cfg(test)]
+    pub(crate) const fn with_swapped(mut self, swapped: [Option<f64>; 2]) -> Self {
+        self.swapped = swapped;
+        self
     }
 
     /// Per support, whether it is its face's own NURBS surface continued past the face's
@@ -4190,6 +4201,9 @@ struct Leg {
     /// beyond; here the roll-on past that exit does ([`roll_on`]). The leg is handed over to
     /// it, not run out: its other rail ends as one the march carried to its end.
     handed: bool,
+    /// Row PF6216: the spine's stretch from the leg's first knot whose knots, the first one
+    /// aside, [`Tracer::chords_clear`] read.
+    clear: [f64; 2],
 }
 
 /// How one rail's exit search read its feet along a span (ruling 12-09 on grazing touches):
@@ -4405,7 +4419,12 @@ struct Tracer<'a> {
 /// op's 8.8 G on `pt-e80367ff40f5f541` under Sample went to those halvings' control hulls).
 /// Kept per face record, so a tracer made for other faces or another body reads its own.
 #[derive(Default, Clone)]
-struct Sides<'a>(Arc<std::sync::Mutex<Vec<scx_brep::CellSides<'a>>>>);
+struct Sides<'a> {
+    cells: Arc<std::sync::Mutex<Vec<scx_brep::CellSides<'a>>>>,
+    /// How far past the edge's start and end the wedge of a chamfer held from it is proved
+    /// ([`Tracer::held_past_ends`]): each span goes on from the last one's end.
+    past: Arc<std::sync::Mutex<[Option<crate::wedge::PastEnd>; 2]>>,
+}
 
 impl<'a> Sides<'a> {
     /// `ask` of `face`'s kept queries.
@@ -4415,7 +4434,7 @@ impl<'a> Sides<'a> {
         ask: impl FnOnce(&mut scx_brep::CellSides<'a>) -> T,
     ) -> T {
         let mut all = self
-            .0
+            .cells
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(s) = all.iter_mut().find(|s| s.is_of(face)) {
@@ -4490,8 +4509,6 @@ fn held_past_end(
     [ta, tb]: [f64; 2],
     ran_on: [Option<EdgeId>; 2],
     faces: [FaceId; 2],
-    budget: &mut Budget,
-    stop: &Stop,
 ) -> Result<[Vec<scx_surface::blend::RolledOff>; 2], TraceError> {
     let mut leads = [Vec::new(), Vec::new()];
     for (end, n) in ran_on.into_iter().enumerate() {
@@ -4522,11 +4539,18 @@ fn held_past_end(
                 edge: e,
                 face: beside,
             })?;
-            budget.charge(1)?;
-            let inv = face
-                .surface()
-                .invert(v.point(), None, None, budget, stop)
-                .map_err(|_| TraceError::NoFoot {
+            // the vertex's parameters on it are the next edge's own there: a face that comes
+            // back near the vertex has a nearer point elsewhere (t2 1221zzWL)
+            let (_, [na, nb]) = curve_of(body, n)?;
+            let there = if next.start().id() == v.id() { na } else { nb };
+            let seed = next
+                .uses()
+                .find(|u| u.face().id() == beside)
+                .and_then(|u| match u.geom() {
+                    scx_brep::record::UseGeom::Pcurve { curve, .. } => Some(curve.point(there)),
+                    scx_brep::record::UseGeom::Point(_) => None,
+                })
+                .ok_or(TraceError::NoFoot {
                     edge: e,
                     face: beside,
                 })?;
@@ -4536,7 +4560,7 @@ fn held_past_end(
                     seam: curve.clone(),
                     span,
                     fin: crate::chain::fin_sense(body, seam, beside)?,
-                    seed: inv.foot().at,
+                    seed,
                     on: if end == 0 {
                         [None, Some(ta)]
                     } else {
@@ -5389,7 +5413,7 @@ fn run<R: Reach>(
             if ran_on.iter().all(Option::is_none)
                 && reading.faces.iter().all(|f| rims.onto(e, *f).is_none()) =>
         {
-            let stand_in = |f: FaceId| rims.analytic(f).map(|a| &**a);
+            let stand_in = |f: FaceId| rims.analytic(f).map(scx_surface::StandIn::surface);
             crate::chamfer_section::held_constant(body, e, &reading, asked, stand_in, budget, stop)?
         }
         _ => None,
@@ -5767,6 +5791,12 @@ fn run<R: Reach>(
         let from_edge = held_law
             || (m.chain_bend != crate::chain::ChainBend::Straight
                 && (spined.iter().any(|s| *s) || crate::chamfer_section::held_from_edge(body, e)));
+        if from_edge {
+            // perf: this proof and the one past the edge's ends (`Tracer::held_past_ends`) are
+            // new work, in place of `Tracer::in_wedge` on every span; its cost is in docs/research
+            // 88, `PF6216 as built`
+            crate::wedge::keeps_side(body, e, budget, stop)?;
+        }
         size = if from_edge {
             DefSize::Chords(held)
         } else {
@@ -5778,7 +5808,7 @@ fn run<R: Reach>(
         // over both ([`scx_surface::blend::RolledOff::on`]), so the two links' feet meet on
         // the seam at the one section they both reach
         let leads = if from_edge {
-            held_past_end(body, e, [ta, tb], ran_on, reading.faces, budget, stop)?
+            held_past_end(body, e, [ta, tb], ran_on, reading.faces)?
         } else {
             [Vec::new(), Vec::new()]
         };
@@ -8755,6 +8785,7 @@ fn march_run<R: Reach>(
                     exit_past_end: false,
                     valleys: Vec::new(),
                     handed: false,
+                    clear: [close.t()[1]; 2],
                 };
                 let i = usize::from(d < 0.0);
                 let (limit, join, plain) = (
@@ -8833,7 +8864,8 @@ fn march_run<R: Reach>(
     .narrowing_to(tracer.blend.narrows());
     // beside the edge itself no foot has rolled off a face ([`held_past_end`])
     let feet_on = (reading.faces, [None; 2]);
-    chord_clear(&blend, feet_on, &spans, rails, tracer, budget, stop)?;
+    let read = [bwd.clear, fwd.clear];
+    chord_clear(&blend, feet_on, &spans, (rails, read), tracer, budget, stop)?;
     let exact = blend.exact();
     let grown = room::grown(tracer.body, e, reading.faces, &blend, [reach, along_reach]);
     let periods = room::periods(&blend);
@@ -8897,8 +8929,9 @@ fn march_run<R: Reach>(
 
 /// Row `PF6641`: that the chord of a chamfer held from the edge ([`DefSize::Chords`]) is clear of
 /// both faces' sections short of its feet ([`chord_clear_at`]), at every knot of `spans` where
-/// both rails run (`rails`) beside the edge itself, and at the two ends of that stretch. A run past the edge's end is not asked:
-/// what the body keeps of it lies beside the next link, whose own run is asked there.
+/// both rails run (`rails`) beside the edge itself, and at the two ends of that stretch, but for
+/// those its marches read as they went (`read`, [`Leg::clear`]). A run past the edge's end is not
+/// asked: what the body keeps of it lies beside the next link, whose own run is asked there.
 ///
 /// perf: two sections read once more at each knot (ten points each), beside the dozen or more
 /// Newton reads there.
@@ -8910,7 +8943,7 @@ fn chord_clear(
     blend: &Blend,
     feet_on: ([FaceId; 2], [Option<FaceId>; 2]),
     spans: &[RailSpan],
-    rails: [[f64; 2]; 2],
+    (rails, read): ([[f64; 2]; 2], [[f64; 2]; 2]),
     tracer: &Tracer<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -8957,6 +8990,7 @@ fn chord_clear(
     let above = (narrowed.iter().rev())
         .take_while(|n| from_hi && **n)
         .count();
+    let done = |&[from, to]: &[f64; 2], t: f64| t != from && (t - from) * (to - t) >= 0.0;
     let into = |k: usize| k < below || k + above >= knots.len();
     for (k, (t, uv)) in knots.iter().copied().enumerate() {
         if narrowed.get(k) == Some(&true) && !into(k) {
@@ -8967,6 +9001,9 @@ fn chord_clear(
                 t,
                 fits: None,
             });
+        }
+        if read.iter().any(|r| done(r, t)) {
+            continue;
         }
         match chord_clear_at(blend, tracer.edge, feet_on, (t, uv), tol, budget, stop) {
             Err(TraceError::ChordCrosses { edge, face, t, .. }) => {
@@ -9072,6 +9109,50 @@ fn chord_clear_at(
         t,
         fits: None,
     })
+}
+
+/// Another lead is read part way ([`one_lead`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Switches;
+
+/// The face rolled off, of `leads`, that a section reads past `joint` out to `to`
+/// ([`scx_surface::blend::Support::lead_at`]: the first that holds), `None` where it reads none.
+/// [`Switches`] where it is not the same one throughout: which one holds changes only where a
+/// lead begins or ends, so it is read at each such parameter inside the stretch, at `to`, and on
+/// each open cell between two of them: the first lead that holds on the whole cell, read from
+/// where the leads begin and end, since a cell of neighbouring numbers has no number inside it.
+fn one_lead(
+    leads: &[scx_surface::blend::RolledOff],
+    joint: f64,
+    to: f64,
+) -> Result<Option<&scx_surface::blend::RolledOff>, Switches> {
+    let at = |t: f64| leads.iter().position(|l| l.holds(t));
+    let (lo, hi) = (joint.min(to), joint.max(to));
+    let mut cuts: Vec<f64> = leads
+        .iter()
+        .flat_map(|l| l.on.into_iter().flatten())
+        .filter(|j| lo < *j && *j < hi)
+        .collect();
+    let first = at(to);
+    if cuts.iter().any(|&j| at(j) != first) {
+        return Err(Switches);
+    }
+    cuts.extend([lo, hi]);
+    cuts.sort_by(f64::total_cmp);
+    let on_cell = |a: f64, b: f64| {
+        leads.iter().position(|l| {
+            let [lo, hi] = l.on;
+            lo.is_none_or(|j| j <= a) && hi.is_none_or(|j| j >= b)
+        })
+    };
+    let between = |w: &[f64]| match w {
+        [a, b] if a < b => on_cell(*a, *b) == first,
+        _ => true,
+    };
+    cuts.windows(2)
+        .all(between)
+        .then(|| first.and_then(|k| leads.get(k)))
+        .ok_or(Switches)
 }
 
 /// Row PF5338: the valleys of `run` with those of `leg`, which runs on past its end `end`,
@@ -12026,10 +12107,52 @@ impl<'a> Tracer<'a> {
                 .is_some_and(scx_surface::blend::RolledOff::throughout)
     }
 
-    /// The march from `k0` along `dir` to `limit`, or until both rails have left their
-    /// faces, or until a rail measured over the face it rolled off leaves its face
-    /// ([`Tracer::led_off`]; not toward a free end). The valleys' change-overs it passes are its leg's
-    /// (`Leg::valleys`, row PF5338).
+    /// The blend a march reads its chords on ([`Tracer::chords_clear`]): the whole supports.
+    /// `None` where it reads none: no chord can meet its faces ([`Blend::held_along`]), or this
+    /// is a roll-on piece, whose chords its caller reads, which knows the face rolled off.
+    fn chords_read(&self) -> Option<Blend> {
+        (self.blend.held_along() && !(0..2).any(|j| self.led_off(j))).then(|| self.blend.whole())
+    }
+
+    /// Row `PF6216`: [`chord_clear_at`] at the start of each span of `leg` from the one at `read`
+    /// on, beside the edge itself; `leg.clear` and `read` move on past them. Called while both
+    /// rails are proved on their faces, so that no later exit cuts the leg back before a knot
+    /// read here. A span's end is not read: a valley's change-over may still move it.
+    ///
+    /// The march asks as it goes, not once it has ended: past a section whose chord is not clear
+    /// its sections may close on a point the march only creeps to. It goes on past the first such
+    /// section, so that [`chord_clear`], which reads the knots left, names the size that fits
+    /// every one (row `PF1992`), but no farther than they stay open ([`Tracer::march`]).
+    fn chords_clear(
+        &self,
+        whole: &Blend,
+        leg: &mut Leg,
+        read: &mut usize,
+        dir: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), TraceError> {
+        for span in leg.spans.get(*read..).unwrap_or_default() {
+            let [t0, t1] = span.t();
+            let [[p0, .., p1], [q0, .., q1]] = span.controls();
+            let (t, uv) = if dir > 0.0 {
+                (t0, [p0, q0])
+            } else {
+                (t1, [p1, q1])
+            };
+            if self.inside_edge(t) {
+                // beside the edge itself no foot has rolled off a face
+                let feet_on = (self.faces, [None; 2]);
+                chord_clear_at(whole, self.edge, feet_on, (t, uv), self.tol, budget, stop)?;
+                leg.clear = [leg.clear[0], t];
+            }
+            *read += 1;
+        }
+        Ok(())
+    }
+
+    /// [`Tracer::march_on`], refused at the first section whose chord is not clear
+    /// ([`Tracer::chords_clear`]) where the march past it fails, stalls or closes.
     #[allow(clippy::too_many_arguments)]
     fn march(
         &self,
@@ -12038,6 +12161,32 @@ impl<'a> Tracer<'a> {
         limit: f64,
         join: Option<VertexId>,
         plain: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Leg, TraceError> {
+        let mut crossed = None;
+        let leg = self.march_on(k0, dir, limit, join, plain, &mut crossed, budget, stop);
+        match (leg, crossed) {
+            (Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)), _) => Err(e),
+            (Err(_), Some(crossed)) => Err(crossed),
+            (Ok(leg), Some(crossed)) if leg.stall.is_some() => Err(crossed),
+            (leg, _) => leg,
+        }
+    }
+
+    /// The march from `k0` along `dir` to `limit`, or until both rails have left their
+    /// faces, or until a rail measured over the face it rolled off leaves its face
+    /// ([`Tracer::led_off`]; not toward a free end). The valleys' change-overs it passes are its leg's
+    /// (`Leg::valleys`, row PF5338).
+    #[allow(clippy::too_many_arguments)]
+    fn march_on(
+        &self,
+        k0: &RailKnot,
+        dir: f64,
+        limit: f64,
+        join: Option<VertexId>,
+        plain: bool,
+        crossed: &mut Option<TraceError>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Leg, TraceError> {
@@ -12063,7 +12212,13 @@ impl<'a> Tracer<'a> {
             exit_past_end: false,
             valleys: Vec::new(),
             handed: false,
+            clear: [k0.t(); 2],
         };
+        // row `PF6216`: the blend the chords are read on and the spans whose starts are read
+        let chords = self.chords_read();
+        let mut read = 1;
+        // the march's step past the first section whose chord is not clear
+        let mut open_step: Option<f64> = None;
         // row `PF1087` (a): the leg creeps toward a limit point past the edge's end
         let mut creeps = false;
         // the step's cap while a knot line refuses it, and how often it has been halved
@@ -12090,6 +12245,16 @@ impl<'a> Tracer<'a> {
                     .is_some_and(|cut| cut.past(cur.near().feet[0], cur.near().feet[1]))
             {
                 break;
+            }
+            if crossed.is_none()
+                && let Some(whole) = &chords
+                && open == [true; 2]
+                && held.iter().all(Option::is_none)
+            {
+                match self.chords_clear(whole, &mut leg, &mut read, dir, budget, stop) {
+                    Err(e @ TraceError::ChordCrosses { .. }) => *crossed = Some(e),
+                    clear => clear?,
+                }
             }
             // past a knot of the spine the next piece's derivatives (the trace the caller
             // samples too, its difference read on that side: row PF4411; the pin's other
@@ -12154,6 +12319,11 @@ impl<'a> Tracer<'a> {
                     stop,
                 )?;
                 continue;
+            }
+            if let Some(e) = crossed.as_ref()
+                && h < CLOSING * *open_step.get_or_insert(h)
+            {
+                return Err(*e);
             }
             if leg.spans.len() >= MAX_SPANS || creeps {
                 // a rail has already left its face toward an end the plan settles by its
@@ -13098,11 +13268,17 @@ impl<'a> Tracer<'a> {
         // the pin's does (research 80 `SE1j`); a certified one aims its step. A knot past a
         // support's own domain whose station the proof does not read (row PF4119) is halved
         // the same way, within the same tries, as the certified march shortens a step its
-        // proof does not read: the same test at each length, no looser terms
+        // proof does not read: the same test at each length, no looser terms.
+        // The wedge past the edge's end is asked of the span kept (row `PF6216`): it reads the
+        // feet as far round as the span's deviation, and says nothing of the sections over a
+        // span too long (a chamfer of 0.01 whose first span past the end strays 0.014)
         let mut t1 = t1;
         for _ in 0..SAMPLED_HALVINGS {
-            match self.knot_at_once(cur, t1, budget) {
-                Ok((knot, span)) if worst(&span) <= self.tol => return Ok((knot, span)),
+            match self.knot_unheld(cur, t1, budget) {
+                Ok((knot, span)) if worst(&span) <= self.tol => {
+                    self.held(&span, budget)?;
+                    return Ok((knot, span));
+                }
                 Ok(_) => {}
                 Err(TraceError::Station { .. }) if self.past_domains(cur, t1) => {}
                 Err(err) => return Err(err),
@@ -13205,8 +13381,9 @@ impl<'a> Tracer<'a> {
         // a later span whose bound is wider than the span, and by how much: the answer where
         // cutting it brings the two no nearer
         let mut wide: Option<(Tried, f64)> = None;
-        // a longer try's proof that the wedge turns over ahead: the answer where no shorter
-        // span is proved to stay in the wedge
+        // a longer try's proof that the wedge turns over ahead: the answer in place of a
+        // refusal that leaves the wedge unsettled ([`TraceError::LeavesWedge`] with no turn). A
+        // later refusal of another kind (no foot, no box) is still the answer as it is
         let mut turned = None;
         let ends = |tried: Tried, turned: Option<TraceError>| match (&tried, turned) {
             (Err(TraceError::LeavesWedge { turns: false, .. }), Some(turn)) => Err(turn),
@@ -13335,6 +13512,27 @@ impl<'a> Tracer<'a> {
         t1: f64,
         budget: &mut Budget,
     ) -> Result<(RailKnot, RailSpan), TraceError> {
+        let (knot, span) = self.knot_unheld(cur, t1, budget)?;
+        self.held(&span, budget)?;
+        Ok((knot, span))
+    }
+
+    /// The wedge of a chamfer held from the edge past the edge's ends, over `span`
+    /// ([`Tracer::held_past_ends`]).
+    fn held(&self, span: &RailSpan, budget: &mut Budget) -> Result<(), TraceError> {
+        match self.blend.size() {
+            DefSize::Chords(_) => self.held_past_ends(span, span.t(), budget),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Tracer::knot_at_once`] without [`Tracer::held`].
+    fn knot_unheld(
+        &self,
+        cur: &RailKnot,
+        t1: f64,
+        budget: &mut Budget,
+    ) -> Result<(RailKnot, RailSpan), TraceError> {
         budget.charge(1)?;
         let (seed, side) = (self.blend.seed_toward(cur, t1), arriving(t1 - cur.t()));
         let station = |cause| TraceError::Station {
@@ -13385,30 +13583,221 @@ impl<'a> Tracer<'a> {
         .map_err(rail)?;
         budget.charge(2)?;
         let span = self.span(cur, &knot).map_err(rail)?;
-        match self.blend.size() {
-            DefSize::Setbacks(_) => {
-                budget.charge(2)?;
-                self.in_wedge(&span)?;
-            }
-            // row PF5703 (Brett's ruling D75): into an end where its faces turn tangent a
-            // chamfer held from the edge is limited by the wedge at each station (the station's
-            // taper), so it never leaves it there; elsewhere a chord that meets a face is
-            // refused once the run is traced ([`chord_clear`]). Here only a wedge that turns
-            // over (the edge's convexity changes) is refused
-            DefSize::Chords(_) => {
-                budget.charge(2)?;
-                if self.wedge_turns(&span) {
-                    let t = span.t();
-                    return Err(TraceError::LeavesWedge {
-                        edge: self.edge,
-                        t: [t[0].min(t[1]), t[0].max(t[1])],
-                        turns: true,
-                    });
-                }
-            }
-            _ => {}
+        if matches!(self.blend.size(), DefSize::Setbacks(_)) {
+            budget.charge(2)?;
+            self.in_wedge(&span)?;
         }
         Ok((knot, span))
+    }
+
+    /// The wedge past the edge's end proved over the spans of `run` from there to `k0`, the knot
+    /// this trace goes on from outward along `dir`, inside that run or at its end
+    /// ([`Tracer::held_past_ends`]): a run marched on from its end, or a piece rolled on from one,
+    /// has no proof of its own to go on from.
+    ///
+    /// The proof reads the feet of those spans on this trace's supports, so they must be this
+    /// trace's own sections: the last one read ends at `k0`, with the same feet there
+    /// ([`Tracer::ends_at`]).
+    ///
+    /// perf: those spans' proof read again, once per trace that goes on past an edge's end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Tracer::held_past_ends`]; [`TraceError::LeavesWedge`], not `turns`, where the spans do
+    /// not end at `k0`.
+    fn held_before(
+        &self,
+        run: &[RailSpan],
+        k0: &RailKnot,
+        dir: f64,
+        budget: &mut Budget,
+    ) -> Result<(), TraceError> {
+        if !matches!(self.blend.size(), DefSize::Chords(_)) {
+            return Ok(());
+        }
+        let start = k0.t();
+        let [ta, tb] = self.edge_t;
+        let part = |span: &RailSpan| {
+            let [a, b] = span.t();
+            let (lo, hi) = if dir > 0.0 {
+                (a.max(ta.max(tb)), b.min(start))
+            } else {
+                (a.max(start), b.min(ta.min(tb)))
+            };
+            (lo < hi).then_some([lo, hi])
+        };
+        let mut parts: Vec<_> = run.iter().filter_map(|s| Some((s, part(s)?))).collect();
+        if dir < 0.0 {
+            parts.reverse();
+        }
+        if let Some(&(span, t)) = parts.last()
+            && !self.ends_at(span, t, k0, dir)
+        {
+            return Err(TraceError::LeavesWedge {
+                edge: self.edge,
+                t,
+                turns: false,
+            });
+        }
+        for (span, t) in parts {
+            self.held_past_ends(span, t, budget)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the part `t` of `span` ends at the knot `k0`, outward along `dir`, with each foot
+    /// the wedge's proof reads there within the span's bound, or the tolerance, of the knot's. A
+    /// foot rolled off another face is not read ([`crate::wedge::Start::holds`]).
+    fn ends_at(&self, span: &RailSpan, t: [f64; 2], k0: &RailKnot, dir: f64) -> bool {
+        let start = k0.t();
+        let [a, b] = span.t();
+        if (if dir > 0.0 { t[1] } else { t[0] }) != start {
+            return false;
+        }
+        let share = (start - a) / (b - a);
+        let [u0, v0, u1, v1] = k0.x();
+        let feet = [Point2::new(u0, v0), Point2::new(u1, v1)];
+        let near = worst(span).max(self.tol);
+        let sides = self.blend.supports().iter().zip(span.controls()).zip(feet);
+        sides.into_iter().all(|((s, controls), foot)| {
+            if s.lead_at(start).is_some() {
+                return true;
+            }
+            let mut row = controls.to_vec();
+            while row.len() > 1 {
+                let next = row.iter().zip(row.iter().skip(1));
+                row = next
+                    .map(|(&p, &q)| if share == 1.0 { q } else { p + (q - p) * share })
+                    .collect();
+            }
+            let on = |uv: Point2| s.surface().jet::<0>(uv, ABOVE).get(0, 0);
+            let read = row.first().and_then(|&uv| on(uv));
+            read.zip(on(foot))
+                .is_some_and(|(p, q)| (p - q).length() <= near)
+        })
+    }
+
+    /// Proves the wedge of a chamfer held from the edge ([`DefSize::Chords`]) over the part of
+    /// the stretch `t` of `span` that runs past an end of the edge ([`crate::wedge::PastEnd`]): on the edge
+    /// itself it is proved once, before the trace ([`crate::wedge::keeps_side`]). Each end is
+    /// followed outward from the edge, so a span is read from where the march has proved it.
+    fn held_past_ends(
+        &self,
+        span: &RailSpan,
+        t: [f64; 2],
+        budget: &mut Budget,
+    ) -> Result<(), TraceError> {
+        // the march reads its stop before every span; within one the budget bounds the work
+        let stop = &Stop::new();
+        let (lo, hi) = (t[0].min(t[1]), t[0].max(t[1]));
+        let [ta, tb] = self.edge_t;
+        let mut kept = self
+            .sides
+            .past
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let spine = self.blend.spine();
+        let [s0, s1] = self.blend.supports();
+        let feet = |k: usize, part: [f64; 2]| {
+            crate::wedge::feet_over(span, [s0.surface(), s1.surface()], k, part)
+        };
+        let (first, last) = (ta.min(tb), ta.max(tb));
+        // per end: the span from its end nearer the edge outward
+        let ends = [
+            (first, [hi.min(first), lo], false),
+            (last, [lo.max(last), hi], true),
+        ];
+        for (kept, (joint, [near, to], after)) in kept.iter_mut().zip(ends) {
+            if if after { to <= joint } else { to >= joint } {
+                continue;
+            }
+            let (starts, swapped) = self.starts_past(joint, to)?;
+            let end = match kept {
+                Some(end) if end.starts_on(&starts) => end,
+                // followed from the edge's end, so only from a span that begins there
+                _ if near == joint => kept.insert(crate::wedge::PastEnd::new(
+                    self.body,
+                    self.edge,
+                    spine,
+                    (joint, after),
+                    (starts, swapped),
+                    &feet,
+                    budget,
+                )?),
+                _ => {
+                    return Err(TraceError::LeavesWedge {
+                        edge: self.edge,
+                        t: [lo, hi],
+                        turns: false,
+                    });
+                }
+            };
+            end.reach(spine, [near, to], &feet, budget, stop)?;
+        }
+        Ok(())
+    }
+
+    /// The faces the sections past the edge's end at `joint` start on out to `to`, in this
+    /// trace's order, and whether that is the edge's uses' order swapped.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::LeavesWedge`] where a side's start is not one face's from `joint` to `to`
+    /// ([`one_lead`]), or not on a face known there: the edge's own, or the next link's rolled
+    /// off at `joint`.
+    fn starts_past(
+        &self,
+        joint: f64,
+        to: f64,
+    ) -> Result<([crate::wedge::Start; 2], bool), TraceError> {
+        let missing = || TraceError::NoEdge { edge: self.edge };
+        let edge = self.body.edge(self.edge).ok_or_else(missing)?;
+        let mut own = edge.uses().map(scx_brep::Use::face);
+        let (Some(f0), Some(f1)) = (own.next(), own.next()) else {
+            return Err(missing());
+        };
+        // the trace's sides against the edge's uses: a side swapped for a neighbour's face
+        // (its slot kept) is told by the other one
+        let same = !(self.faces[0] == f1.id() || self.faces[1] == f0.id())
+            || self.faces == [f0.id(), f1.id()];
+        let faces = if same { [f0, f1] } else { [f1, f0] };
+        let unread = || TraceError::LeavesWedge {
+            edge: self.edge,
+            t: [joint.min(to), joint.max(to)],
+            turns: false,
+        };
+        let whole = self.blend.whole_supports();
+        let start = |k: usize| {
+            let (Some(s), Some(face)) = (whole.get(k), faces.get(k)) else {
+                return Err(missing());
+            };
+            let lead = one_lead(s.leads(), joint, to).map_err(|Switches| unread())?;
+            match lead {
+                Some(l) if l.on.get(usize::from(to < joint)) == Some(&Some(joint)) => Ok(crate::wedge::Start {
+                    surface: Arc::clone(&l.surface),
+                    led: Some(l.seed),
+                    holds: true,
+                }),
+                // a roll-on piece: the section starts on the edge's own face, the first one
+                // rolled off
+                Some(l) if l.throughout() => {
+                    let first = core::iter::successors(Some(l), |l| l.before.as_deref()).last();
+                    Ok(crate::wedge::Start {
+                        surface: Arc::clone(&first.unwrap_or(l).surface),
+                        led: None,
+                        holds: true,
+                    })
+                }
+                // the section runs on the support itself from the spine's point
+                None if self.faces.get(k) == Some(&face.id()) => Ok(crate::wedge::Start {
+                    surface: Arc::clone(s.shared()),
+                    led: None,
+                    holds: false,
+                }),
+                _ => Err(unread()),
+            }
+        };
+        Ok(([start(0)?, start(1)?], !same))
     }
 
     /// Proves that a chamfer of held setbacks stays in the wedge over `span` (research 80
@@ -13424,6 +13813,14 @@ impl<'a> Tracer<'a> {
     /// tangent lines at the feet meet; that point is the wedge's corner while the lines
     /// cross the way the edge's own do, and is past the chord once they have turned through
     /// parallel, which is where this product passes zero.
+    ///
+    /// Not asked of a chamfer held from the edge ([`DefSize::Chords`], row `PF6216`): each of
+    /// its feet lies the distance asked along its own face from the edge, and no corner is
+    /// read from the feet's tangents, so those may turn through parallel with the section
+    /// whole (a hole's rim over a round of radius 10, chamfered past `10 pi / 3`: the round's
+    /// tangent at the foot is parallel to the hole's wall where the foot reaches the round's
+    /// lower end). What such a chamfer does need, that the wedge at the edge itself does not
+    /// turn over, is proved of the edge once, before the trace ([`crate::wedge::keeps_side`]).
     fn in_wedge(&self, span: &RailSpan) -> Result<(), TraceError> {
         let t = span.t();
         let (lo, hi) = if t[0] <= t[1] {
@@ -13485,7 +13882,7 @@ impl<'a> Tracer<'a> {
                 Approach::Below
             };
             let tan = self.blend.spine().jet_over::<1>(Ivl::new(at, at), side).d[0];
-            wedge_sign(n0, n1, tan)
+            crate::wedge::wedge_sign(n0, n1, tan)
         };
         let [a, b] = t;
         matches!(
@@ -14100,20 +14497,7 @@ impl<'a> Tracer<'a> {
 /// supports' normals at the feet and the spine's tangent keep the section's wedge turned
 /// one way (`Tracer::in_wedge`).
 fn wedge_kept(n0: Vec3<Ivl>, n1: Vec3<Ivl>, tan: Vec3<Ivl>) -> bool {
-    wedge_sign(n0, n1, tan).is_some()
-}
-
-/// The sign of `(n0 x n1) . tan` where the enclosure proves one (`true` above zero), `None`
-/// where it holds zero.
-fn wedge_sign(n0: Vec3<Ivl>, n1: Vec3<Ivl>, tan: Vec3<Ivl>) -> Option<bool> {
-    let d = n0.cross(n1).dot(tan);
-    if d.lo > 0.0 {
-        Some(true)
-    } else if d.hi < 0.0 {
-        Some(false)
-    } else {
-        None
-    }
+    crate::wedge::wedge_sign(n0, n1, tan).is_some()
 }
 
 /// `at` moved by whole periods of `domain` to the turn nearest `to`; a direction without a
@@ -14292,6 +14676,247 @@ mod tests {
         set.set();
         let stopped = at([Some(off), None], &mut all, &set);
         assert_eq!(stopped, Err(TraceError::Stopped));
+    }
+
+    /// Row `PF6216`: a chamfer held from an edge between a round (r 10 about `x`) and a plane, its
+    /// spine running on past the edge's end off both. Where the spine is off a face the section
+    /// starts beside it, where the foot's distance says. A trace that goes on from such a run's end
+    /// proves the stretch behind it from that run's spans, and has the starts the march proved. The
+    /// spans of a run of twice the size would give other starts: they are refused, as they do not
+    /// end at the feet the trace goes on from, and so are the run's own cut short of them.
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn the_wedge_behind_a_trace_is_read_from_its_own_runs_feet() {
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::op::PlainCx;
+        use scx_num::frame::Frame;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let along = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let rod = scx_make::cylinder(&along, mm(10.0), mm(10.0), &mut PlainCx::new().cx(&doc));
+        let low = Frame::new(Point3::new(-5.0, -30.0, -20.0), Vec3::Z, Vec3::X).unwrap();
+        let size = [mm(30.0), mm(30.0), mm(40.0)];
+        let half = scx_make::block(&low, size, &mut PlainCx::new().cx(&doc));
+        let body = boolean(
+            &rod.unwrap().body,
+            &half.unwrap().body,
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        // the edge along x at the top of the flat `y = 0`
+        let top = |p: Point3| p.y.abs() < 1e-6 && (p.z - 10.0).abs() < 1e-6;
+        let edge = body
+            .edges()
+            .find(|e| top(e.start().point()) && top(e.end().point()))
+            .unwrap();
+        let (curve, [ta, tb]) = curve_of(&body, edge.id()).unwrap();
+        // on as far again past its end, rising off the round and leaning off the flat
+        let tc = tb + (tb - ta);
+        let at =
+            |t: f64| curve.point(ta) + (curve.point(tb) - curve.point(ta)) * ((t - ta) / (tb - ta));
+        let knots = KnotVector::new(2, vec![ta, ta, ta, tb, tc, tc, tc]).unwrap();
+        let points = [
+            at(ta),
+            at(0.5 * (ta + tb)),
+            at(0.5 * (tb + tc)),
+            at(tc) + Vec3::new(0.0, -2.0, 2.0),
+        ];
+        let points = points.map(|p| [p.x, p.y, p.z]).to_vec();
+        let spine = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let faces: Vec<_> = edge.uses().map(scx_brep::Use::face).collect();
+        let [f0, f1] = [&faces[0], &faces[1]];
+        let (tm, limit) = (0.5 * (ta + tb), tb + 0.4 * (tb - ta));
+        let stop = Stop::new();
+        let tracer = |d: f64| {
+            let support = |f: &scx_brep::Face<'_>| {
+                let rail = placeholder(Point2::new(0.0, 0.0)).unwrap();
+                Support::new(Arc::new(f.surface().clone()), Side::Front, rail)
+            };
+            Tracer {
+                sides: Sides::default(),
+                body: &body,
+                edge: edge.id(),
+                faces: [f0.id(), f1.id()],
+                blend: Blend::new(
+                    [support(f0), support(f1)],
+                    spine.clone(),
+                    DefSize::Chords([mm(d); 2]),
+                    Section::Chord,
+                )
+                .unwrap(),
+                edge_t: [ta, tb],
+                tol: 1e-6,
+                scale: d,
+                entry: None,
+                vanish: [None, None],
+                zeros: [None, None],
+                runs_out: [false; 2],
+                settles: false,
+                past: [true, true],
+                unrolled: [None, None],
+                swapped: [None, None],
+                ruled: [false; 2],
+                continued: [false; 2],
+                sampled: None,
+                exits: None,
+                exit_past_end: None,
+                proofs: Proofs::Sample,
+                grown: None,
+                planned: None,
+                far_edge: [None; 2],
+                free_end: false,
+            }
+        };
+        // each foot about its distance along its own face, square to the edge
+        let run = |d: f64| {
+            let t = tracer(d);
+            let seeds = [f0, f1].map(|f| {
+                let c = at(tm);
+                let foot = match f.surface() {
+                    Surface::Plane(_) => c - Vec3::Z * d,
+                    _ => Point3::new(
+                        c.x,
+                        10.0 * fmath::sin(d / 10.0),
+                        10.0 * fmath::cos(d / 10.0),
+                    ),
+                };
+                let inv = f
+                    .surface()
+                    .invert(foot, None, None, &mut Budget::unlimited(), &stop);
+                inv.unwrap().foot().at
+            });
+            let first = t.blend.station_from(tm, seeds).unwrap();
+            let k0 = t.rail_knot(&first, Approach::Above).unwrap();
+            let budget = &mut Budget::unlimited();
+            let leg = t
+                .march(&k0, 1.0, limit, None, false, budget, &stop)
+                .unwrap();
+            assert_eq!(leg.reached, limit);
+            (t, leg.spans)
+        };
+        let proved = |t: &Tracer<'_>| {
+            let past = t.sides.past.lock().unwrap();
+            past[1]
+                .as_ref()
+                .and_then(crate::wedge::PastEnd::proved_out_to)
+        };
+        let (marched, own) = run(2.0);
+        let (_, other) = run(4.0);
+        let (to, starts) = proved(&marched).unwrap();
+        assert_eq!(to, limit);
+        // the trace that goes on from the end of the first run
+        let on = || {
+            let t = tracer(2.0);
+            let seeds = own.last().unwrap().controls().map(|[.., z]| z);
+            let k0 = t.rail_knot(
+                &t.blend.station_from(limit, seeds).unwrap(),
+                Approach::Above,
+            );
+            (t, k0.unwrap())
+        };
+        let budget = &mut Budget::unlimited();
+        let meet = |a: [[Ivl; 2]; 2], b: [[Ivl; 2]; 2]| {
+            let mut pairs = a.as_flattened().iter().zip(b.as_flattened());
+            pairs.all(|(a, b)| a.lo <= b.hi && b.lo <= a.hi)
+        };
+        let (t, k0) = on();
+        t.held_before(&own, &k0, 1.0, budget).unwrap();
+        let (to, again) = proved(&t).unwrap();
+        assert_eq!(to, limit);
+        assert!(meet(again, starts), "{again:?} {starts:?}");
+        // the other run's feet, read as this one's, start the sections elsewhere
+        let (t, k0) = on();
+        for span in &other {
+            t.held_past_ends(span, span.t(), budget).unwrap();
+        }
+        let (to, wrong) = proved(&t).unwrap();
+        assert_eq!(to, limit);
+        assert!(!meet(wrong, starts), "{wrong:?} {starts:?}");
+        // so they are refused, and nothing is proved from them
+        let (t, k0_again) = on();
+        assert_eq!(k0.t(), k0_again.t());
+        let refused = |got| matches!(got, Err(TraceError::LeavesWedge { turns: false, .. }));
+        assert!(refused(t.held_before(&other, &k0, 1.0, budget)));
+        assert!(proved(&t).is_none());
+        let short = &own[..own.len() - 1];
+        assert!(short.last().unwrap().t()[1] > tb);
+        assert!(refused(t.held_before(short, &k0, 1.0, budget)));
+    }
+
+    /// Row `PF6216` (t2 1222aU): past an end the sections start on one face as far as they are
+    /// followed, the first lead that holds as the station reads it. A lead from the other end does
+    /// not hold there; one that begins farther out is declined past its joint, not before; one
+    /// listed after another is never read where the other holds, and one listed before it takes
+    /// over where it begins; one that ends inside is declined past there. Either way along the
+    /// spine.
+    #[test]
+    fn past_an_end_one_lead_holds_throughout_or_none_is_read() {
+        use scx_curve::Line;
+        use scx_num::frame::Frame;
+        use scx_surface::Plane;
+        use scx_surface::blend::RolledOff;
+
+        let lead = |seed: f64, past: Option<(f64, bool)>| RolledOff {
+            surface: Arc::new(Surface::Plane(Plane::new(
+                Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+            ))),
+            seam: Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap()),
+            span: [-1.0, 1.0],
+            fin: scx_num::frame::Sense::Forward,
+            seed: Point2::new(seed, 0.0),
+            on: match past {
+                None => [None; 2],
+                Some((t, true)) => [Some(t), None],
+                Some((t, false)) => [None, Some(t)],
+            },
+            vertex: None,
+            before: None,
+        };
+        // along the spine, and the mirror of it about 0
+        for (dir, up) in [(1.0, true), (-1.0, false)] {
+            let read = |leads: &[RolledOff], to: f64| {
+                one_lead(leads, dir * 2.0, dir * to).map(|l| l.map(|l| l.seed.x))
+            };
+            let past = |seed: f64, t: f64| lead(seed, Some((dir * t, up)));
+            let until = |seed: f64, t: f64| lead(seed, Some((dir * t, !up)));
+            assert_eq!(read(&[], 9.0), Ok(None));
+            assert_eq!(read(&[past(1.0, 2.0)], 9.0), Ok(Some(1.0)));
+            // the other end's
+            let both = [until(5.0, 0.0), past(1.0, 2.0)];
+            assert_eq!(read(&both, 9.0), Ok(Some(1.0)));
+            assert_eq!(read(&[until(5.0, 0.0)], 9.0), Ok(None));
+            // begins inside
+            assert_eq!(read(&[past(1.0, 4.0)], 3.0), Ok(None));
+            assert_eq!(read(&[past(1.0, 4.0)], 4.0), Ok(None));
+            assert_eq!(read(&[past(1.0, 4.0)], 9.0), Err(Switches));
+            // the first in the list is the one read
+            let later = [past(1.0, 2.0), past(3.0, 4.0)];
+            assert_eq!(read(&later, 9.0), Ok(Some(1.0)));
+            let before = [past(3.0, 4.0), past(1.0, 2.0)];
+            assert_eq!(read(&before, 3.0), Ok(Some(1.0)));
+            assert_eq!(read(&before, 9.0), Err(Switches));
+            // ends inside
+            assert_eq!(read(&[until(5.0, 4.0)], 3.0), Ok(Some(5.0)));
+            assert_eq!(read(&[until(5.0, 4.0)], 9.0), Err(Switches));
+            // one that holds everywhere, first or not
+            let always = [lead(7.0, None), past(1.0, 2.0)];
+            assert_eq!(read(&always, 9.0), Ok(Some(7.0)));
+            let hidden = [past(1.0, 2.0), lead(7.0, None)];
+            assert_eq!(read(&hidden, 9.0), Ok(Some(1.0)));
+            // one that holds on the whole stretch but not at its end, where no number lies between
+            let joint = 1.0_f64.next_up();
+            let to = joint.next_up();
+            assert_eq!(0.5 * (joint + to), to);
+            let narrow = |leads: &[RolledOff]| {
+                one_lead(leads, dir * joint, dir * to).map(|l| l.map(|l| l.seed.x))
+            };
+            assert_eq!(narrow(&[until(5.0, to), past(1.0, joint)]), Err(Switches));
+            assert_eq!(narrow(&[past(1.0, joint), until(5.0, to)]), Ok(Some(1.0)));
+        }
     }
 
     /// Row `PF101`: across seams, a link joined at one end only is tried a quarter in from its
@@ -16754,6 +17379,7 @@ mod tests {
             exit_past_end: false,
             valleys: Vec::new(),
             handed: false,
+            clear: [0.0; 2],
         };
         let refused = || TraceError::Stalled {
             edge: e,

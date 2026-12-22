@@ -2252,10 +2252,39 @@ fn drop_pole_cuts(spine: &Spine, knots: &mut Vec<Knot>, joint: [bool; 2]) {
     };
     let n = knots.len();
     if joint[1] && drop(knots, n.saturating_sub(2), n.saturating_sub(1)) {
-        knots.remove(n - 2);
+        drop_beside(spine, knots, n - 2, n - 1);
     }
     if joint[0] && drop(knots, 1, 0) {
-        knots.remove(1);
+        drop_beside(spine, knots, 1, 0);
+    }
+}
+
+/// Drops the span end `at` beside the end `end` of a region's span ends `knots`. `end` keeps
+/// its own parameter and section. Where `at` is a knot of the spine, the span it ended now runs
+/// on over the sliver to `end`, so `end` borrows the side the dropped knot read for that span,
+/// not the sliver piece's: the pin's rule that a Hermite span reads the derivatives of its own
+/// pieces (`FilletSection`'s `solve_before`, 3bc54a4; its leader has no knot beside the end).
+/// Read on the sliver's piece, the span would stand off its sections by the derivative's jump
+/// times its length, which no halving brings under the allowance.
+///
+/// This is a heuristic of the sampled fit. It is triggered by the two ends standing within
+/// [`INNER_POLE_ZONE`] of each other at either rail, and that alone bounds neither the other
+/// rail's distance nor the derivative's change between them; the fit's samples judge the span.
+/// Found by reading beside row PF6437; that row's case drops no knot
+/// ([`crate::blend::Spine`]'s break read is its cause).
+fn drop_beside(spine: &Spine, knots: &mut Vec<Knot>, at: usize, end: usize) {
+    let gone = knots.remove(at);
+    if !breaks::at_spine_knot(spine, gone.t) {
+        return;
+    }
+    // `end`'s place once `at` is gone
+    let last = end > at;
+    if let Some(k) = knots.get_mut(if last { end - 1 } else { end }) {
+        if last {
+            k.before = Some(gone.below().clone());
+        } else {
+            k.after = gone.after;
+        }
     }
 }
 
@@ -2328,10 +2357,10 @@ fn drop_end_slivers(spine: &Spine, knots: &mut Vec<Knot>, outer: [bool; 2], how:
     };
     let n = knots.len();
     if outer[1] && n >= 2 && sliver(knots, n - 2, n - 1) {
-        knots.remove(n - 2);
+        drop_beside(spine, knots, n - 2, n - 1);
     }
     if outer[0] && sliver(knots, 1, 0) {
-        knots.remove(1);
+        drop_beside(spine, knots, 1, 0);
     }
 }
 
@@ -4795,7 +4824,8 @@ fn build_led(
         done.iter().map(|s| (s.t, s.rows.as_slice())),
     )?;
     Ok(BlendNet {
-        blend: blend.clone(),
+        // what its supports stand for is proved wherever its own rails run (row PF6347)
+        blend: blend.stood_over(along),
         along,
         tolerance,
         fit: NetFit::Exact,

@@ -18482,3 +18482,21 @@ The pin moves from SolidCraft 54472e42f5 to 4ea5c83307, whose `solidcore/` is th
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 113 bodies changed (33 ported rows turn partial; 4 ported, 18 partial, 45 replaced, 2 not-needed and 3 duplicate rows noted), 200 rows added unmapped, 5 gone.
 
 **Tests.** 142 `#[test]` functions under `solidcore/` (132 added, 9 changed, 1 removed) and 638 in SolidCraft outside it (486 added, 141 changed, 11 removed): 66 kernel geometry, 572 app only.
+
+## repin-c27 as built (pin 6fc7c8262c, 12-22)
+
+The pin moves from SolidCraft 4ea5c83307 to 6fc7c8262c, whose `solidcore/` is the public mirror at 8a5c09f255 (tree c0818c5af9). 34 first-parent PRs touch `solidcore/` in the range (+23473/-1902).
+
+**Rows.** P: PF6989 offset, shell and draft (#33153, #35224, #35793, #33053, #33076, #36366, #36335), PF6990 blend (#34346, #32846, #33646, #36266, #36336), PF6991 swept volume (#34882), PF6992 loft (#34991, #36339), PF6993 mesh (#36353, #34285), PF6994 boolean and primitives (#33403, #33897, #34655, #30548), PF6995 local and STEP (#36407, #36456, #36265), PF6996 (33 tests). L: PF6997 (#36261), PF4857 (#34902). C: PF6998 (#32409). Q: PF6999, scx's speed on the cases of #32446, #34851, #33893 and #35384. No scx code: #33687 (the pin's error classes), #35056 (a file moved into solidcore), #35957 (dependency table). The dispositions come from reading the PRs, not from running scx on each.
+
+**Re-record and cases.** `scx-pin-record`'s `record --all` against the new pin changes 22 answers. `sync-pin-cases` adds and changes no case.
+- 20 volumes (9 in `booleans_pin_tests`, 2 in `fillets`, 9 in `fillets_pin_tests`) move in their last digits, by at most 1.2e-14 of the volume (pt-670b4cd96d030d79). No cause was traced.
+- `booleans_pin_tests` pt-8bd54e39d4d67077 and pt-f2061158ed5e4ea8 are refused as before, with another reason: #33403 names the two crossing faces of the operand where the pin named a vertex the empty result left out. scx refuses to open the first body, and builds the second with the operand's own fold in the result, a known input defect (PF2248).
+
+**Error names.** #33687 gives `setback_too_short` its code 135 and moves causes between classes.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 218 bodies changed (30 ported rows turn partial; the other rows are noted), 382 rows added unmapped, 9 gone.
+
+**Tests.** 188 `#[test]` functions under `solidcore/` (141 added, 47 changed) and 333 in SolidCraft outside it (209 added, 117 changed, 7 removed): 75 kernel geometry, 258 app only.
+
+**The lab.** Its 26 points files (851 points) are recorded at the new pin. No outcome, count or name changes, so no expectation or twin changes. Six volumes of `groove_tip_in_sphere` move by at most 2.1e-16 of themselves, and the area of `box_sphere_cap` `touch_round` by 4.4e-6 mm² (2153.863168437 to 2153.863164054) at the same volume; the cause was not traced.

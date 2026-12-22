@@ -234,6 +234,29 @@ fn one_wing_straight_and_one_in() {
     ends_on_the_wings_edges([10.0, 0.0], 2.0);
 }
 
+/// Row `PF6926`: on the NURBS twins the round's ends on the slanting faces are decided beside the
+/// edges they meet along, not swept along them. The search for crossing faces took 8 to 17 million
+/// units there, one pair at its limit but for the last bits, and takes under a hundred
+/// thousand; the bound lies between, well clear of both.
+#[test]
+fn a_round_s_slanting_ends_are_searched_in_bounded_work() {
+    const WORK: u64 = 500_000;
+    for (deg, r) in [([-10.0, 0.0], 2.0), ([-10.0, 0.0], 1.0), ([0.0, -5.0], 3.0)] {
+        let twin = scx_bodyq::nurbs_twin(&wings(deg, false), &[]).unwrap().body;
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let x = run_in(&twin, &ask(&twin, r), &BlendOptions::default(), proofs).unwrap();
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let found = scx_check::faces_cross(&x, &mut cx).unwrap();
+            let work = found.spent.work;
+            assert!(work < WORK, "{deg:?} r {r} {proofs:?}: {work}");
+            assert!(found.list.is_empty(), "{:?}", found.list);
+            assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+        }
+    }
+}
+
 /// The first wing's lower edge cut off at `x = 7`, short of the rail (at 8.56): the round is
 /// refused at that end, no square end put there instead.
 #[test]

@@ -41,6 +41,7 @@ mod spiral;
 mod stations;
 mod strip;
 mod tangent;
+mod touches;
 mod two_rails;
 mod wall_fold;
 mod warp;

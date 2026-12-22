@@ -559,6 +559,86 @@ fn rim_round(r4: f64, d: f64) -> Result<(Brep, f64), scx_blend::InsertError> {
     Ok((got, off))
 }
 
+/// The boss's seam stands on x = -36 where the body has a vertex anyway, (-36, -90, 10),
+/// and splits nothing (row `PF6562`): the edges that end there are the seam up to the boss's
+/// top, the boss's corner with the side x = -36 down to the bottom, the foot round's circle
+/// on the boss, the last link's two rails and its collapsed rib, each between the faces named;
+/// and the boss's bottom arc runs whole from (-72, -90, 0) to (-36, -90, 0), no vertex at
+/// (-54, -108, 0), where the seam stood when it was turned.
+fn boss_seam_stays_at_the_side(b: &Brep, case: &str) {
+    use scx_surface::Surface;
+    let near = |p: Point3, q: [f64; 3]| (p - Point3::from_array(q)).length() < 1e-6;
+    let on_boss = |o: Point3| (o.x + 54.0).abs() < 1e-9 && (o.y + 90.0).abs() < 1e-9;
+    let name = |f: scx_brep::FaceId| match b.face(f).unwrap().surface() {
+        Surface::Cylinder(c)
+            if (c.radius().mm() - 18.0).abs() < 1e-9 && on_boss(c.frame().origin()) =>
+        {
+            "boss"
+        }
+        Surface::Torus(t)
+            if (t.major().mm() - 23.0).abs() < 1e-9 && on_boss(t.frame().origin()) =>
+        {
+            "foot"
+        }
+        Surface::Procedural(_) => "link",
+        Surface::Plane(p) => {
+            let (o, z) = (p.frame().origin(), *p.frame().z());
+            let holds = |q: [f64; 3]| (Point3::from_array(q) - o).dot(z).abs() < 1e-9;
+            if z.x.abs() > 0.999 && holds([-36.0, -90.0, 0.0]) {
+                "side"
+            } else if z.z.abs() > 0.999 && holds([0.0, 0.0, 0.0]) {
+                "bottom"
+            } else {
+                "plane"
+            }
+        }
+        _ => "other",
+    };
+    let corner = [-36.0, -90.0, 10.0];
+    let (mut at, mut arcs) = (Vec::new(), Vec::new());
+    for e in b.edges() {
+        let ends = e.ends().map(|v| b.vertex(v).unwrap().point());
+        let mut on: Vec<&str> = e.fins().map(|f| name(f.face)).collect();
+        on.sort_unstable();
+        let far = match e.shape() {
+            EdgeShape::Collapsed => "collapsed",
+            _ if ends.iter().any(|&p| near(p, [-36.0, -90.0, 20.0])) => "up",
+            _ if ends.iter().any(|&p| near(p, [-36.0, -90.0, 0.0])) => "down",
+            _ if ends.iter().any(|&p| near(p, [-72.0, -90.0, 10.0])) => "round",
+            EdgeShape::Curve { .. } => "on",
+        };
+        if ends.iter().any(|&p| near(p, corner)) {
+            at.push((on.clone(), far));
+        }
+        if on == ["boss", "bottom"] {
+            arcs.push(ends);
+        }
+    }
+    at.sort_unstable();
+    let want = [
+        (vec!["boss", "boss"], "up"),
+        (vec!["boss", "foot"], "round"),
+        (vec!["boss", "side"], "down"),
+        (vec!["foot", "link"], "on"),
+        (vec!["link"], "collapsed"),
+        (vec!["link", "side"], "on"),
+    ];
+    assert_eq!(at, want, "{case}: the edges at (-36, -90, 10)");
+    let [ends] = arcs[..] else {
+        panic!("{case}: the boss's bottom arc is one edge: {arcs:?}");
+    };
+    for q in [[-72.0, -90.0, 0.0], [-36.0, -90.0, 0.0]] {
+        assert!(ends.iter().any(|&p| near(p, q)), "{case}: {ends:?}");
+    }
+    assert!(
+        b.vertices().all(|v| !near(v.point(), [-54.0, -108.0, 0.0])
+            && !near(v.point(), [-54.0, -108.0, 5.0])
+            && !near(v.point(), [-54.0, -108.0, 10.0])
+            && !near(v.point(), [-54.0, -108.0, 20.0])),
+        "{case}: a vertex where the seam was turned to"
+    );
+}
+
 /// The pin's #15767 case 2 (`a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it`,
 /// row `PF1495`): where the top's contact of the ball rounding the rim at V = (-36, -65 - r4)
 /// lies inside the foot round's contact circle, `(18 - d)^2 + (25 - r4)^2 < 23^2`, the round's
@@ -569,12 +649,12 @@ fn rim_round(r4: f64, d: f64) -> Result<(Brep, f64), scx_blend::InsertError> {
 /// pin's 16 faces, taking off the pin's volume (its blend, measured
 /// on the pin's own model of the same part, `vol(before) - vol(after)`) within 1e-4: both
 /// trace the rails on the foot round, which the pin's test checks at 1e-4 of the closed form.
-/// Two edges and a vertex more than the pin's 16 faces, 37 edges and 23 vertices, both from
-/// how the parts are made, not the blend: [`arm_boss_foot_corner`]'s boss has its seam at
-/// (-54, -108), splitting the base circle there (the pin's model has it on the line x = -36,
-/// at vertices it has anyway), and the W-down link's face ends at its width's zero at
-/// (-36, -90, 10) on a collapsed rib (scx's end of a rib of no length; the pin closes the
-/// triangle at the vertex). At (9, 2.5) the W-down link's exit search comes within 2e-7 of that
+/// One edge more than the pin's 16 faces, 37 edges and 23 vertices: the W-down link's face ends
+/// at its width's zero at (-36, -90, 10) on a collapsed rib (scx's end of a rib of no length; the
+/// pin closes the triangle at the vertex). The boss's seam is on the line x = -36, at vertices
+/// the body has anyway, as in the pin's model: the foot round's end there is cut by the boss's
+/// two sectors with the seam in place, so it is not turned (row `PF6562`; it was, to
+/// (-54, -108), where it split the base circle). At (9, 2.5) the W-down link's exit search comes within 2e-7 of that
 /// zero width, where the station is not decided: the leg closes from its last knot, as a step
 /// refused toward a vanishing end does (blend-cases10, from the pin's closing at the tangent point).
 #[test]
@@ -599,9 +679,10 @@ fn a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it() {
                 got.edges().count(),
                 got.vertices().count()
             ],
-            [16, 39, 24],
+            [16, 38, 23],
             "{case}"
         );
+        boss_seam_stays_at_the_side(&got, &case);
         assert!(
             (off - pin).abs() < 1e-4,
             "{case}: took off {off}, the pin {pin}"
@@ -616,8 +697,8 @@ fn a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it() {
 /// from its end section at V (a joined end: the pin traces each edge from its end sections,
 /// `c3_trace_start`), and the roll-on piece carries the rail on the foot round. Built, a solid,
 /// taking off the pin's volume (measured on the pin's own model, `vol(before) - vol(after)`)
-/// within 1e-4, with the pin's face count (15); two edges and a vertex more than the pin's 34 and
-/// 21, from the boss's seam and the collapsed rib at (-36, -90, 10), as in
+/// within 1e-4, with the pin's face count (15); one edge more than the pin's 34 and
+/// 21, the collapsed rib at (-36, -90, 10), as in
 /// [`a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it`]. (8, 2.5), just outside
 /// the circle, closes its W-down leg from the last knot as (9, 2.5) there.
 #[test]
@@ -640,9 +721,10 @@ fn a_rim_round_partly_on_the_top_rolls_onto_the_foot_round_partway() {
                 got.edges().count(),
                 got.vertices().count()
             ],
-            [15, 36, 22],
+            [15, 35, 21],
             "{case}"
         );
+        boss_seam_stays_at_the_side(&got, &case);
         assert!(
             (off - pin).abs() < 1e-4,
             "{case}: took off {off}, the pin {pin}"

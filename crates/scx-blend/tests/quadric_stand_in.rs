@@ -185,3 +185,92 @@ fn a_top_round_beside_a_nurbs_cylinder_is_the_exact_torus() {
         assert!((a.frame().origin() - n.frame().origin()).length() < 1e-6);
     });
 }
+
+/// Row `PF6347`: the top's arc edge rounded with a conic section (rho 0.5) beside the NURBS
+/// quarter cylinder: no exact class, so the face is the trace's net, its blend's wall
+/// support standing for the cylinder the plan proved ([`Support::standing_for`]). The body's
+/// record keeps that cylinder (format version 25): read back, every blend face's supports
+/// are the ones built, the cylinder included, and so their exact class ([`Blend::exact`]);
+/// the body is the body built, Full clean, written again to the same bytes. Before, the
+/// support read back as its NURBS surface alone.
+///
+/// [`Support::standing_for`]: scx_surface::blend::Support::standing_for
+/// [`Blend::exact`]: scx_surface::blend::Blend::exact
+#[test]
+fn a_conic_round_beside_a_nurbs_cylinder_reads_back_standing_for_it() {
+    let nurbs = with_nurbs_wall(&line_and_arc());
+    let c = Point3::new(10.0 + 5.0 * FRAC_1_SQRT_2, 5.0 - 5.0 * FRAC_1_SQRT_2, H);
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: vec![edge_at(&nurbs, c)],
+        size: Size::Radius(mm(1.0)),
+        section: Section::Conic(scx_surface::blend::Rho::new(0.5).unwrap()),
+    };
+    let made = blend(&nurbs, &[ask], &mut cx).unwrap().done.body;
+    let nets = |b: &Brep| -> Vec<scx_surface::blend::BlendNet> {
+        b.faces()
+            .filter_map(|f| match f.surface() {
+                Surface::Procedural(p) => match p.definition() {
+                    scx_surface::Definition::Blend(b) => Some(b.base().clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    let built = nets(&made);
+    let standing: Vec<_> = built
+        .iter()
+        .flat_map(|n| n.blend().supports().iter().filter_map(|s| s.analytic()))
+        .collect();
+    assert!(
+        !standing.is_empty() && standing.iter().all(|a| matches!(a, Surface::Cylinder(_))),
+        "no support stands for the cylinder: {standing:?}"
+    );
+    let bytes = scx_record::encode(&made).unwrap();
+    let back = scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap();
+    assert_eq!(scx_record::encode(&back).unwrap(), bytes);
+    let read = nets(&back);
+    assert_eq!(built.len(), read.len());
+    for (n, r) in built.iter().zip(&read) {
+        assert_eq!(n.blend().supports(), r.blend().supports());
+        for (s, t) in n.blend().supports().iter().zip(r.blend().supports()) {
+            assert_eq!(s.stand_in(), t.stand_in());
+        }
+        assert_eq!(n.blend().exact(), r.blend().exact());
+    }
+    assert_eq!(made.faces().count(), back.faces().count());
+    assert_eq!(made.edges().count(), back.edges().count());
+    assert_eq!(made.vertices().count(), back.vertices().count());
+    let (v, w) = (vol(&made), vol(&back));
+    assert!((v - w).abs() <= 1e-9 * v, "{v} -> {w}");
+    let report = scx_check::check(&back, &mut cx, Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(report.is_clean(), "{report:?}");
+
+    // row PF6347: the body with the cylinder its wall stands for made a tenth wider, nothing
+    // else touched, is refused, not read with the claim as written
+    let record = |s: &Surface| {
+        let mut w = scx_record::Writer::new();
+        scx_record::Record::put(s, &mut w).unwrap();
+        w.finish()
+    };
+    let Some(Surface::Cylinder(k)) = standing.first() else {
+        panic!("no cylinder")
+    };
+    let wider = scx_surface::Cylinder::new(*k.frame(), mm(k.radius().mm() + 0.1), k.sense());
+    let (own, wider) = (
+        record(&Surface::Cylinder(*k)),
+        record(&Surface::Cylinder(wider.unwrap())),
+    );
+    let mut edited = bytes;
+    let at = edited.windows(own.len()).position(|w| w == own).unwrap();
+    edited[at..at + own.len()].copy_from_slice(&wider);
+    let e = scx_record::decode(&edited, &doc, scx_record::Limits::default()).unwrap_err();
+    assert!(
+        matches!(e.cause, scx_record::ReadCause::StandIn(_)),
+        "{e:?}"
+    );
+}

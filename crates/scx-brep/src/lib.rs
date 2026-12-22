@@ -37,6 +37,7 @@ pub mod finish;
 pub mod id;
 mod inner;
 pub mod iso_face;
+mod line_piece;
 pub mod locus;
 mod made;
 pub mod need;
@@ -73,6 +74,7 @@ pub use draft::{
 pub use error::{Absent, TableFull};
 pub use finish::{FinishCause, GeometryCause, OrientationCause, StructureCause, Unfinished};
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
+pub use line_piece::LinePiece;
 pub use locus::{Located, Locus};
 pub use part::{Contact, PartError, RegionContact, compound};
 pub use pcurve::{

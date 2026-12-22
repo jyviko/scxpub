@@ -11,6 +11,7 @@ use scx_brep::{EdgeId, Entity, FaceId, Operand, RegionId, VertexId};
 use scx_mass::{MassError, MassUnsupported};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
+use scx_num::vector3d::Point3;
 use scx_ssi::SsiError;
 use scx_surface::{SurfaceError, SurfaceKind};
 
@@ -407,6 +408,16 @@ pub enum BooleanUnsupported {
         /// The faces.
         faces: [FaceId; 2],
     },
+    /// A trim's or a sheet split's tool stays near the target beside a line they share, and
+    /// neither that it goes past the target by more than their coincidence nor that it does
+    /// not is proved, so the line is neither a cut nor a touch for sure (PF6582). The
+    /// target's face, then the tool's, and the middle of that line.
+    TouchDepth {
+        /// The faces.
+        faces: [FaceId; 2],
+        /// A point of the line.
+        at: Point3,
+    },
     /// A section that passes a pole of one of its faces' surfaces (a sphere's, a cone's
     /// apex, a closed torus's) within the pole zone, the use's reach plus the edge's, but
     /// not through the pole's vertex: the body's check reads every point of a pcurve that
@@ -721,6 +732,7 @@ impl BooleanError {
                     vec![(*operand, (*vertex).into())]
                 }
                 BooleanUnsupported::TouchSpread { faces }
+                | BooleanUnsupported::TouchDepth { faces, .. }
                 | BooleanUnsupported::SectionBesidePole { faces }
                 | BooleanUnsupported::LoopNotClosed { faces } => pair(*faces),
                 BooleanUnsupported::NonManifold { .. }
@@ -813,6 +825,7 @@ impl BooleanError {
             Self::Refused(BooleanRefusal::Split(_)) => "split_refused",
             Self::Unsupported(BooleanUnsupported::Split(_)) => "split_unsupported",
             Self::Refused(BooleanRefusal::Interference(_)) => "interference_refused",
+            Self::Refused(BooleanRefusal::Trim(TrimRefusal::OnlyTouches)) => "trim_only_touches",
             Self::Refused(BooleanRefusal::Trim(_)) => "trim_refused",
             Self::Refused(BooleanRefusal::Dropped(_)) => "dropped_refused",
             Self::Unsupported(BooleanUnsupported::Dropped(_)) => "dropped_unsupported",
@@ -822,6 +835,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::NonManifold { .. }) => "non_manifold",
             Self::Unsupported(BooleanUnsupported::Nesting) => "nesting",
             Self::Unsupported(BooleanUnsupported::TouchSpread { .. }) => "touch_spread",
+            Self::Unsupported(BooleanUnsupported::TouchDepth { .. }) => "touch_depth",
             Self::Unsupported(BooleanUnsupported::SectionBesidePole { .. }) => {
                 "section_beside_pole"
             }
@@ -1093,6 +1107,9 @@ impl fmt::Display for BooleanError {
                 TrimRefusal::NoPicks => f.write_str("no point to keep a region by"),
                 TrimRefusal::NotFinite(i) => write!(f, "point {i} is not finite"),
                 TrimRefusal::DoesNotCut => f.write_str("the tool does not cut the sheet"),
+                TrimRefusal::OnlyTouches => {
+                    f.write_str("the tool only touches the sheet, without passing through it")
+                }
                 TrimRefusal::AmbiguousPick(i) => write!(
                     f,
                     "point {i} is as near one region as another: pick inside the region to keep"
@@ -1211,6 +1228,11 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::Nesting) => {
                 f.write_str("the result's surfaces nest in a way not placed yet")
             }
+            Self::Unsupported(BooleanUnsupported::TouchDepth { faces: [a, b], at }) => write!(
+                f,
+                "operand 0 {a} and operand 1 {b}: how far the tool dips past the target at ({}, {}, {}) is not proved",
+                at.x, at.y, at.z
+            ),
             Self::Unsupported(BooleanUnsupported::TouchSpread { faces: [a, b] }) => write!(
                 f,
                 "operand 0 {a} and operand 1 {b}: a touch spread over more than the coincidence is not built yet"
@@ -1388,6 +1410,7 @@ impl scx_brep::Located for BooleanUnsupported {
             Self::Split(c0) => c0.loci(),
             Self::Interference(c0) => c0.loci(),
             Self::TouchSpread { faces }
+            | Self::TouchDepth { faces, .. }
             | Self::SectionBesidePole { faces }
             | Self::LoopNotClosed { faces } => faces.loci(),
             Self::Mass(c0) => c0.loci(),

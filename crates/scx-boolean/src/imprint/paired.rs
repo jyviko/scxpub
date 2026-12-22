@@ -541,9 +541,9 @@ impl Build<'_> {
             let Some(bend) = surface.normal_curvature(uv, [Approach::Above; 2], u.as_vec()) else {
                 return Ok(None);
             };
-            leaves.push((u.as_vec(), bend.along, bend.largest));
+            leaves.push((u.as_vec(), bend.along, bend.largest, surface.quadric_tan()));
         }
-        let [(uk, bk, kk), (ul, bl, kl)] = leaves[..] else {
+        let [(uk, bk, kk, qk), (ul, bl, kl, ql)] = leaves[..] else {
             return Ok(None);
         };
         let Some((nf, _, _)) = self.normal_at(keep.on, p, budget, stop)? else {
@@ -574,8 +574,12 @@ impl Build<'_> {
         let closing_here = angle * (bl - bk) < 0.0;
         let inside = (uk.dot(out) < 0.0) == closing_here;
         let kept = pinch.is_none_or(|c| c.keeps_walls(keep.other.0, inside));
-        let x = Leave { bend: bk, kmax: kk };
-        let y = Leave { bend: bl, kmax: kl };
+        let leave = |bend, kmax, quadric| Leave {
+            bend,
+            kmax,
+            quadric,
+        };
+        let (x, y) = (leave(bk, kk, qk), leave(bl, kl, ql));
         let tied = gap <= spread || lens_tied(gap + spread, [x, y], rho);
         Ok((tied || !kept).then_some(Leaving {
             angle,

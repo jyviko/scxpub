@@ -30,7 +30,9 @@
 //!   line on one surface (a middle pin's wall, split along both its lines) merged again, so
 //!   each line lies inside a face or on its seam, as on a solid of its own (a cylinder's
 //!   wall, and a plane's faces beside a plane-cylinder line, PF3528). The operand's
-//!   records of what it left out go with the first part only, so the result lists them once.
+//!   records of what it left out go with the first part only, so the result lists them once;
+//!   the record of a neck collapsed into such a line ([`Brep::removed_on`]) goes where the
+//!   steps' result is proved to hold what the neck filled ([`settle_necks`]).
 //!   An operand's own line inside a step's operand joins nothing either
 //!   ([`crate::mouth::sole_links`]): a solid that only lines join to the rest stays apart in
 //!   every order.
@@ -41,16 +43,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, MergeFaces, Report};
+use scx_brep::op::{Cx, Done, MergeFaces, Removed, Report};
 use scx_brep::{
-    Brep, Changes, EdgeId, Entity, EntityChanges, FaceId, FaceSide, Operand, Origin, Origins,
-    RegionId, Tracked,
+    Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceSide, LinePiece, Operand,
+    Origin, Origins, RegionId, Tracked,
 };
+use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent3d::Extent3d;
+use scx_num::vector3d::Point3;
+use scx_surface::Surface;
 
 use crate::boolean::{BooleanOp, NoItems, combine_with};
 use crate::cells::Rule;
 use crate::error::{BooleanDefect, BooleanError};
+use crate::filled::Lens;
 
 /// The solid region a face bounds; `None` for a face with solid on both sides or neither.
 pub(crate) fn solid_of(body: &Brep, f: FaceId) -> Option<RegionId> {
@@ -76,7 +83,7 @@ fn lined(body: &Brep) -> (BTreeSet<RegionId>, BTreeSet<EdgeId>) {
         if regions.len() != 2 {
             continue;
         }
-        let surfaces: Vec<&scx_surface::Surface> = faces
+        let surfaces: Vec<&Surface> = faces
             .iter()
             .filter_map(|&f| body.face(f).map(scx_brep::Face::surface))
             .collect();
@@ -133,6 +140,204 @@ struct Part {
     took: Took,
 }
 
+/// A neck an operand collapsed into its own line ([`Brep::removed_on`]), where the line is
+/// taken apart: its record, the operand's `index`th, and the contact it answers for. `from` is
+/// that operand, whose walls tell where the neck ended.
+struct Neck<'a> {
+    from: &'a Brep,
+    index: usize,
+    record: Removed,
+    piece: LinePiece,
+}
+
+/// The necks `body` collapsed into the lines it is taken apart at: those whose record names
+/// such a line. A record that names none (which contact it answers for is not known) is not
+/// here: it is carried as it is.
+fn necks(body: &Brep) -> Vec<Neck<'_>> {
+    if (0..body.removed().len()).all(|i| body.removed_on(i).is_none()) {
+        return Vec::new();
+    }
+    let (_, lines) = lined(body);
+    let mut out = Vec::new();
+    for (index, &record) in body.removed().iter().enumerate() {
+        let Some(piece) = body.removed_on(index) else {
+            continue;
+        };
+        if body.removed_along(index).any(|e| lines.contains(&e)) {
+            out.push(Neck {
+                from: body,
+                index,
+                record,
+                piece,
+            });
+        }
+    }
+    out
+}
+
+/// A contact a record keeps, and the result's edges along it.
+type At = (LinePiece, Vec<EdgeId>);
+
+/// What of a neck's record a step's result still answers for.
+enum Left {
+    /// Nothing: the result's solid holds the whole neck.
+    Nothing,
+    /// What may be missing at the neck's ends alone: a part of the record's own figures.
+    Ends(Removed),
+    /// The whole record.
+    Whole,
+}
+
+/// What of `n`'s record `body`, the last step's result, answers for ([`settle_necks`]).
+fn left_of(
+    n: &Neck<'_>,
+    body: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Left, BooleanError> {
+    let (r, up) = (n.record, 1.0 + gamma(8));
+    let zone = body.resolution().zone().mm();
+    let lens = Lens::of(&r, &n.piece, zone);
+    let Some(open) = lens.open(body, budget, stop)? else {
+        return Ok(Left::Whole);
+    };
+    if !lens.stops(n.from, budget, stop)? {
+        return Ok(Left::Whole);
+    }
+    if open <= 0.0 {
+        return Ok(Left::Nothing);
+    }
+    // The area bounds the neck's side on a wall over its whole run, no shorter than the piece.
+    let area = r.area / n.piece.length() * open * up;
+    let bound = r.bound * (area / r.area) * up;
+    Ok(if area < r.area && bound < r.bound {
+        Left::Ends(Removed {
+            how: r.how,
+            area,
+            bound,
+        })
+    } else {
+        Left::Whole
+    })
+}
+
+/// The two walls that meet along the contact of `body`'s `i`th removed feature: the surfaces of
+/// the faces at its edges, where they are two.
+fn walls(body: &Brep, i: usize) -> Option<[&Surface; 2]> {
+    let mut out: Vec<&Surface> = Vec::new();
+    for e in body.removed_along(i) {
+        for fin in body.edge(e)?.fins() {
+            let s = body.face(fin.face)?.surface();
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    <[&Surface; 2]>::try_from(out).ok()
+}
+
+/// Whether `body`'s `i`th removed feature is `n`'s neck, or a part of it, read again: between
+/// the same two walls, at a contact each end of which lies on `n`'s piece but for rounding:
+/// neither past its ends nor beside its line (both are straight, so all between lies on it).
+///
+/// Proof that `n`'s record then bounds it: the lens between two walls is one region about their
+/// contact, and `n`'s figures are of the whole of it, read over the walls' full height; a union
+/// only takes from the walls, unless the contact grows with them.
+fn same_contact(n: &Neck<'_>, body: &Brep, i: usize) -> bool {
+    let Some(piece) = body.removed_on(i) else {
+        return false;
+    };
+    let (Some([a, b]), Some([p, q])) = (walls(n.from, n.index), walls(body, i)) else {
+        return false;
+    };
+    if !((a == p && b == q) || (a == q && b == p)) {
+        return false;
+    }
+    let ([from, _], dir, length) = (n.piece.ends(), n.piece.dir(), n.piece.length());
+    piece.ends().into_iter().all(|x| {
+        let (v, o) = (x - from, Point3::new(0.0, 0.0, 0.0));
+        let off = gamma(64) * ((x - o).length() + (from - o).length() + length);
+        let s = v.dot(dir);
+        -off <= s && s <= length + off && (v - dir * s).length() <= off
+    })
+}
+
+/// `body`, the last step's result, answering for the necks `held` its operands collapsed into
+/// lines the steps read again (PF6251). A neck's record goes only where the result's solid is
+/// proved to hold all the neck filled ([`crate::filled`]: the steps joined the line's sides).
+/// Where it holds all but the neck's ends (a filler flush with them), a record of the ends
+/// alone takes its place, its figures their part of the neck's, with no contact. Else the
+/// record stays whole with its bound, on the edges still along the contact between the neck's own
+/// two walls, or with no place where none is or the walls are not known: another edge of four
+/// fins on that line, between other walls, is not its contact.
+///
+/// A step may read the operand's own contact again and record it as new. Where a record stays
+/// whole, such a one goes ([`same_contact`]), so the neck is listed once, by the bound of all
+/// of it. The place alone does not make two records one: two may lie on one piece of a line from
+/// different walls (a pair of rods and the same pair a hair off), and both stay. So do two not
+/// proved the same: the sum is a bound all the same.
+///
+/// The work is charged to `budget`, what the steps left of the operation's.
+///
+/// perf: nothing without such a neck; else, for each, a pass over the result's faces, two over
+/// its operand's where the first proves it filled, one over the result's edges where the record
+/// stays whole, and the result finished again where anything stays.
+fn settle_necks(
+    body: Brep,
+    held: &[Neck<'_>],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Brep, BooleanError> {
+    let reach = body.resolution().zone().mm();
+    let mut stay: Vec<(Removed, Option<At>)> = Vec::new();
+    let mut again: BTreeSet<usize> = BTreeSet::new();
+    for n in held {
+        match left_of(n, &body, budget, cx.stop)? {
+            Left::Nothing => {}
+            Left::Ends(r) => stay.push((r, None)),
+            Left::Whole => {
+                let own = walls(n.from, n.index);
+                let between = |e: &scx_brep::Edge<'_>| {
+                    own.is_some_and(|walls| {
+                        walls.iter().all(|&w| {
+                            let mut at = e.fins().filter_map(|f| body.face(f.face));
+                            at.any(|f| f.surface() == w)
+                        })
+                    })
+                };
+                let on = |e: &scx_brep::Edge<'_>| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => {
+                        e.fins().len() >= 4
+                            && n.piece.shared(curve, *interval, reach).is_some()
+                            && between(e)
+                    }
+                    EdgeShape::Collapsed => false,
+                };
+                budget.charge(body.edges().len() as u64)?;
+                budget.charge(body.removed().len() as u64)?;
+                again.extend((0..body.removed().len()).filter(|&i| same_contact(n, &body, i)));
+                let there = body.edges().filter(on).map(scx_brep::Edge::id).collect();
+                stay.push((n.record, Some((n.piece, there))));
+            }
+        }
+    }
+    if stay.is_empty() {
+        return Ok(body);
+    }
+    let mut draft = body.edit();
+    draft.retain_removed(|i| !again.contains(&i));
+    for (r, at) in stay {
+        match at {
+            Some((piece, there)) => draft.note_removed_along(r, piece, there),
+            None => draft.note_removed(r),
+        }
+    }
+    draft
+        .finish_sides_carried(cx.doc, &[&body])
+        .map(|(b, _)| b)
+        .map_err(|_| BooleanError::Defect(BooleanDefect::Build))
+}
+
 /// The whole's entities each survivor of a part's merges (a face or an edge) took in.
 type Took = BTreeMap<Entity, Vec<Entity>>;
 
@@ -154,8 +359,14 @@ fn took<I: Tracked + Into<Entity>>(
 /// merge again, as one face: a line is a pair of the union's two operands again only where
 /// it lies inside a face or on its seam (crevice-review-2 FIX 2: three pins in a row); a
 /// plane's faces either side of a plane-cylinder line stay apart (crevice-review-3 FIX 1). The
-/// features `body` left out are carried by the rest alone (FIX 3: once in the result).
-fn split(body: &Brep, out: &[RegionId], cx: &Cx<'_>) -> Result<Vec<Part>, BooleanError> {
+/// features `body` left out are carried by the rest alone (FIX 3: once in the result), less
+/// `held`, the necks collapsed into those lines, which the steps read again.
+fn split(
+    body: &Brep,
+    out: &[RegionId],
+    held: &[Neck<'_>],
+    cx: &Cx<'_>,
+) -> Result<Vec<Part>, BooleanError> {
     let defect = || BooleanError::Defect(BooleanDefect::Build);
     let taken: BTreeSet<RegionId> = out.iter().copied().collect();
     let (_, lines) = lined(body);
@@ -171,9 +382,7 @@ fn split(body: &Brep, out: &[RegionId], cx: &Cx<'_>) -> Result<Vec<Part>, Boolea
     {
         let faces = by.get(&key).ok_or_else(defect)?;
         let mut draft = crate::stop::without_draft(body, faces);
-        if i > 0 {
-            draft.forget_removed();
-        }
+        draft.retain_removed(|r| i == 0 && held.iter().all(|h| h.index != r));
         // A face split along a line, a cylinder's wall or a plane beside a plane-cylinder
         // line, is merged again (PF3528). crevice-review-3 FIX 1 kept the plane's two faces
         // while the next step's build refused the merged plane (`Defect(Build)`, the mouth
@@ -317,16 +526,23 @@ fn steps(
     let rule = Rule::of(BooleanOp::Union);
     let limit = cx.settings.budget;
     let one = Operand::from_raw(1);
+    // What runs out of what is left ran out of the operation's budget.
+    let whole_limit = |e| match e {
+        BooleanError::Exhausted { .. } => BooleanError::Exhausted { limit },
+        other => other,
+    };
     // perf: one union per part where the other operand could join a line's sides (PF3407):
     // two pins united, then a block they stand on, 3.73M (four fins left) to 55.60M
     // instructions (pin 51.51M); a block on one pin only, 4.87M to 16.64M (pin 44.15M) (88,
     // PF3407 as built).
+    let held_a = pa.map_or_else(Vec::new, |_| necks(a));
+    let held_b = pb.map_or_else(Vec::new, |_| necks(b));
     let mut a_parts = match pa {
-        Some(out) => split(a, out, cx)?,
+        Some(out) => split(a, out, &held_a, cx)?,
         None => Vec::new(),
     };
     let b_parts = match pb {
-        Some(out) => split(b, out, cx)?,
+        Some(out) => split(b, out, &held_b, cx)?,
         None => Vec::new(),
     };
     let (mut body, mut changes) = if a_parts.is_empty() {
@@ -356,10 +572,7 @@ fn steps(
             let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
             combine_with(left, tool, &rule, across, &mut step)
         }
-        .map_err(|e| match e {
-            BooleanError::Exhausted { .. } => BooleanError::Exhausted { limit },
-            other => other,
-        })?;
+        .map_err(whole_limit)?;
         let Done {
             body: made,
             changes: step,
@@ -382,5 +595,9 @@ fn steps(
         return Err(BooleanError::Defect(BooleanDefect::Build));
     };
     let changes = settled(changes, &body);
+    let held: Vec<Neck<'_>> = held_a.into_iter().chain(held_b).collect();
+    let mut budget = Budget::new(limit.saturating_sub(report.work));
+    let body = settle_necks(body, &held, &mut budget, cx).map_err(whole_limit)?;
+    report.work = report.work.saturating_add(budget.used());
     Ok(Done::new(body, changes, report))
 }

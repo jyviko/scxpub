@@ -31,6 +31,7 @@
 //! estimate takes and the certificate does not is left, so the result may keep a knot the
 //! pin's drops; its points are the same.
 
+use scx_num::certified::gamma;
 use scx_num::dense::least_squares;
 use scx_num::extent2d::Extent2d;
 use scx_num::matrix::Matrix;
@@ -268,7 +269,8 @@ impl<const D: usize> NurbsSurface<D> {
     /// ruled extension, but each old side's knot is kept at its full multiplicity, so the
     /// base's control net is unchanged: inside the old domain the result is the base itself
     /// (to rounding), not the base within [`EXTEND_REMOVAL`]. Across the old side it is `C1`
-    /// (the ruled span's tangent rows), as the pin's two surfaces meet there.
+    /// (the ruled span's tangent rows), as the pin's two surfaces meet there. A `to` inside the
+    /// domain gives the surface, cloned.
     ///
     /// # Errors
     ///
@@ -280,10 +282,15 @@ impl<const D: usize> NurbsSurface<D> {
     /// [`NurbsSurface::extended_over`], each old side's knot kept as `seam` says.
     fn extend_over(&self, to: Extent2d, continuity: SideContinuity, seam: Seam) -> Result<Self> {
         let mut s = self.clone();
-        for (axis, want) in [
+        let mut kinks = [Vec::new(), Vec::new()];
+        let mut ran_on = false;
+        for ((axis, want), kinks) in [
             (ParamAxis::U, to.x_interval()),
             (ParamAxis::V, to.y_interval()),
-        ] {
+        ]
+        .into_iter()
+        .zip(&mut kinks)
+        {
             if s.period(axis).is_some() {
                 continue;
             }
@@ -299,7 +306,11 @@ impl<const D: usize> NurbsSurface<D> {
                 } else {
                     lo - step
                 };
+                if s.ruled_strip_kinks(axis, false) {
+                    kinks.push(lo);
+                }
                 s = s.extend_side(min_side, at, continuity, seam)?;
+                ran_on = true;
                 lo = at;
             }
             while want.max() > hi {
@@ -309,11 +320,52 @@ impl<const D: usize> NurbsSurface<D> {
                 } else {
                     hi + step
                 };
+                if s.ruled_strip_kinks(axis, true) {
+                    kinks.push(hi);
+                }
                 s = s.extend_side(max_side, at, continuity, seam)?;
+                ran_on = true;
                 hi = at;
             }
         }
+        if ran_on && continuity == SideContinuity::Ruled {
+            s.set_run_on(self, kinks);
+        }
         Ok(s)
+    }
+
+    /// Whether the weights of a ruled strip set on past the `last` (else first) end along
+    /// `axis` leave it at another slope than the surface's there. The strip is linear in the
+    /// homogeneous points, its tangent plane the surface's; with `c` a line's ratio of the
+    /// second row's weight to the end row's and `cb` the largest, its slope differs by
+    /// `w (cb - 1) (1 / e + p / h)`, `e` its width and `h` the end span
+    /// ([`ruled_far_row`]; of one ratio, the far row has the second row's weights). So the
+    /// ratio decides for every width, and at 1 the strip carries the homogeneous tangent on.
+    /// Off 1 by more than rounding, or not a number, it kinks: the second partials step there.
+    fn ruled_strip_kinks(&self, axis: ParamAxis, last: bool) -> bool {
+        let Some(w) = self.weights() else {
+            return false;
+        };
+        let n = self.knot_vector(axis).point_count();
+        let lines = self.knot_vector(match axis {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        });
+        let row = |i: usize, j: usize| {
+            let i = if last { n.checked_sub(i + 1)? } else { i };
+            match axis {
+                ParamAxis::U => w.get(i, j),
+                ParamAxis::V => w.get(j, i),
+            }
+            .copied()
+        };
+        let ratio = (0..lines.point_count())
+            .map(|j| row(1, j).zip(row(0, j)).map_or(f64::NAN, |(i, b)| i / b))
+            .reduce(|m, c| if c.is_nan() || c > m { c } else { m })
+            .unwrap_or(f64::NAN);
+        // the rounding a net's weight is held to ([`scx_nurbs::KnotVector::held`])
+        let rounding = gamma(20 * (self.degree(axis) + 1));
+        ratio.is_nan() || (ratio - 1.0).abs() > rounding
     }
 }
 

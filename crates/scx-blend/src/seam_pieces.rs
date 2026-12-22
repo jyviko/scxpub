@@ -44,7 +44,8 @@
 //! **A seam that ends where an asked edge ends** (row `PF915`, [`off_crowded_ends`]). The
 //! vertex then has one edge more than the solid needs there, and the blend's end would be
 //! refused as crowded or as running out. Which ends are turned is decided before the blend
-//! ([`seam_end_to_turn`]): a seam on no face of the asked edge (face identity), a seam that runs
+//! ([`seam_end_to_turn`]): a seam on no face of the asked edge (face identity) unless the end is
+//! cut by its face's two sectors with the seam between them (row `PF5293`), a seam that runs
 //! on from the asked edge, or a seam on the edge's cylinder where the round has no whole
 //! section at the vertex (the pin's
 //! `section_is_whole`, #19505: its contact on the end plane is on that face's boundary). The
@@ -61,11 +62,10 @@
 
 use std::collections::BTreeMap;
 
-use scx_bodyq::PointClass;
 use scx_brep::op::Cx;
 use scx_brep::seam::{
-    Hull, Region, SeamRoom, SeamSplit, Turned, cut_frame, join_across_seam, or_left, seam_room,
-    seam_room_beside, seam_split, turn_back, turn_seam, turn_seam_through,
+    Hull, Region, SeamRoom, SeamSplit, Turned, cut_frame, join_across_seam, or_left, period_band,
+    seam_room, seam_room_beside, seam_split, turn_back, turn_seam, turn_seam_through,
 };
 use scx_brep::{
     Brep, Changes, Draft, Edge, EdgeId, EdgeJoin, EdgeShape, Entity, FaceId, Origin, VertexId,
@@ -203,18 +203,20 @@ fn mapped(draft: Draft, joins: &[EdgeJoin], asks: &[BlendAsk], cx: &Cx<'_>) -> O
 /// and the blend runs on the body as given:
 ///
 /// - the seam is on no face of the edge: it stands beside the blend's end, one edge more than
-///   the solid needs there, and that end is refused as crowded with it in place. Face identity
-///   only;
+///   the solid needs there, and that end is refused as crowded with it in place. Not where the
+///   end is cut by its face's two sectors, the seam between them ([`cut_across_seam`], row
+///   `PF5293`): nothing is refused there, and the seam stays, as the pin leaves it;
 /// - the seam is on a face of the edge and runs on from the edge at the vertex (within
 ///   `PARALLEL_ANGLE_RAD`, [`crate::runout`]'s `runs_on`): the round's end has no end face's
 ///   edge on that support for the seam to run on from, the pin's seam side (#2843), and is
 ///   refused as running out with it in place (a fin's root round whose side lies in a tube's
 ///   seam plane, #19505);
-/// - the seam is on the edge's face `C`, a cylinder, and the round has no whole section at the
-///   vertex (the pin's `rollover::section_is_whole`, #19505): the ask is a ball of constant
-///   radius `r`, the edge's other face `E` is a plane square to `C`'s axis (within
-///   `PARALLEL_ANGLE_RAD`), and the round's contact on `E`, `r` from the vertex along `C`'s
-///   outward normal, is on `E`'s boundary: [`classify_point`](scx_bodyq::classify_point) puts it
+/// - the seam is on the edge's face `C`, and the round has no whole section at the vertex (the
+///   pin's `rollover::section_is_whole`, #19505): the ask is a ball of constant radius `r`, the
+///   edge's other face `E` stands square to `C` at the vertex (their normals there, within
+///   `PARALLEL_ANGLE_RAD`: read from the surfaces as stored, so a cylinder on a plane and their
+///   exact NURBS images answer alike, row PF6562), and the round's contact on `E`, `r` from the
+///   vertex along `C`'s outward normal, is on `E`'s boundary: [`edge_or_vertex_at`](scx_bodyq::edge_or_vertex_at) puts it
 ///   on an edge or vertex of `E`, within coincidence. Such an end runs out at the seam (a fin
 ///   whose side lies in a tube's seam plane, #19505; a half-round foot whose ends lie on the
 ///   block's front plane). A contact inside `E` or off it keeps the seam: the blend builds
@@ -243,6 +245,9 @@ pub(crate) fn seam_end_to_turn(
                     continue;
                 }
                 let Some(&c) = seams.iter().find(|f| own.contains(f)) else {
+                    if cut_across_seam(body, asks, v) {
+                        continue;
+                    }
                     return Ok(Some(v));
                 };
                 // the seam runs on from the edge itself: the round's end there has no end face
@@ -258,9 +263,30 @@ pub(crate) fn seam_end_to_turn(
     Ok(None)
 }
 
-/// Whether the round `ask` of the edge with faces `own`, at its end `v` where cylinder `c`'s
-/// seam ends, has a whole section there ([`seam_end_to_turn`]). Anything but a constant ball
-/// between a cylinder and a plane square to its axis is whole: the pin asks no more.
+/// Whether the one asked edge that ends at `v` ends on one closed face across that face's own
+/// seam, cut by its two sectors with the seam in place ([`crate::corner::cut_by_two`], the
+/// corner's own test of it), whatever the face's surface kind. Topology and one tangent test.
+fn cut_across_seam(body: &Brep, asks: &[BlendAsk], v: VertexId) -> bool {
+    let asked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
+    let around = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
+    let (ours, others): (Vec<EdgeId>, Vec<EdgeId>) = around.map(Edge::id).partition(|&e| asked(e));
+    let &[e] = ours.as_slice() else {
+        return false;
+    };
+    let faces: Vec<FaceId> = body
+        .edge(e)
+        .into_iter()
+        .flat_map(|e| e.fins().map(|f| f.face))
+        .collect();
+    let Ok(supports) = <[FaceId; 2]>::try_from(faces) else {
+        return false;
+    };
+    crate::corner::cut_by_two(body, &others, supports, e, v).is_some_and(|(_, [f, g])| f == g)
+}
+
+/// Whether the round `ask` of the edge with faces `own`, at its end `v` where the closed face
+/// `c`'s seam ends, has a whole section there ([`seam_end_to_turn`]). Anything but a constant
+/// ball between two faces square to each other at `v` is whole.
 fn whole_section(
     body: &Brep,
     ask: &BlendAsk,
@@ -276,23 +302,22 @@ fn whole_section(
     let Some(&e) = own.iter().find(|&&f| f != c) else {
         return Ok(true);
     };
-    let (Some(cf), Some(ef), Some(at)) = (body.face(c), body.face(e), body.vertex(v)) else {
+    let Some(at) = body.vertex(v) else {
         return Ok(true);
     };
-    let (Surface::Cylinder(cyl), Surface::Plane(plane)) = (cf.surface(), ef.surface()) else {
-        return Ok(true);
-    };
-    let axis = Vec3::from(cyl.frame().z());
-    let normal = Vec3::from(plane.frame().z());
-    if axis.dot(normal).abs() < fmath::cos(PARALLEL_ANGLE_RAD) {
-        return Ok(true);
-    }
     let p = at.point();
-    let class = scx_bodyq::face_uv(body, c, p, budget, cx.stop).and_then(|foot| {
-        let Some(out) = scx_bodyq::outward_normal(body, c, foot.uv)? else {
+    let normal =
+        |f, budget: &mut Budget| scx_bodyq::outward_normal_near(body, f, p, budget, cx.stop);
+    let normals = normal(c, budget).and_then(|out| Ok((out, normal(e, budget)?)));
+    let class = normals.and_then(|n| {
+        let (Some(out), Some(other)) = n else {
             return Ok(None);
         };
-        scx_bodyq::classify_point(body, p + out * r.mm(), budget, cx.stop).map(Some)
+        if out.dot(other).abs() > fmath::sin(PARALLEL_ANGLE_RAD) {
+            return Ok(None);
+        }
+        // only the edges are asked for: no face is searched and no ray fired
+        scx_bodyq::edge_or_vertex_at(body, p + out * r.mm(), budget, cx.stop).map(Some)
     });
     let class = match class {
         Ok(Some(class)) => class,
@@ -309,8 +334,8 @@ fn whole_section(
     };
     let on_e = |x: EdgeId| body.edge(x).is_some_and(|x| x.fins().any(|f| f.face == e));
     let on_rim = match class {
-        PointClass::On(Entity::Edge(x)) => on_e(x),
-        PointClass::On(Entity::Vertex(w)) => body
+        Some(Entity::Edge(x)) => on_e(x),
+        Some(Entity::Vertex(w)) => body
             .vertex(w)
             .is_some_and(|w| w.edges().any(|x| on_e(x.id()))),
         _ => false,
@@ -346,7 +371,10 @@ pub(crate) fn off_crowded_ends(
         .filter_map(|&e| body.edge(e));
     for v in ends.flat_map(Edge::ends) {
         // an end that has no seam has three edges
-        if v != vertex && body.vertex(v).is_some_and(|v| v.edges().count() > 3) {
+        if v != vertex
+            && body.vertex(v).is_some_and(|v| v.edges().count() > 3)
+            && !cut_across_seam(body, asks, v)
+        {
             for f in own_seams(body, v) {
                 if !seams.contains(&f) {
                     seams.push(f);
@@ -1339,16 +1367,38 @@ fn own_seams(body: &Brep, v: VertexId) -> Vec<FaceId> {
     out
 }
 
-/// The hull on `face`'s [`cut_frame`] of the band of `asks` ([`off_crowded_ends`]).
+/// The hull on `face`'s [`cut_frame`], or in turns of its period for a closed B-spline
+/// ([`period_band`], whose widths are sampled: they choose the seam's place and prove no
+/// clearance), of the band of `asks` ([`off_crowded_ends`]).
 fn band(body: &Brep, face: FaceId, asks: &[BlendAsk], cx: &Cx<'_>) -> Option<Hull> {
     let f = body.face(face)?;
-    let (frame, spread) = or_left(cut_frame(body, face), cx.trace).ok()?;
     let uses = || f.record().loops.iter().flat_map(|l| &l.uses);
     let corners: Vec<VertexId> = uses()
         .filter_map(|u| body.edge(u.edge))
         .flat_map(Edge::ends)
         .collect();
     let zone = body.resolution().zone().mm();
+    // a closed B-spline has no axis to turn about: its band is in turns of its period
+    let Ok((frame, spread)) = or_left(cut_frame(body, face), cx.trace) else {
+        let (mut on, mut ends) = (Vec::new(), Vec::new());
+        for a in asks {
+            let reach = zone + a.size.scale().mm();
+            for e in a.edges.iter().filter_map(|&e| body.edge(e)) {
+                let [s, t] = e.ends();
+                if !uses().any(|u| u.edge == e.id()) {
+                    ends.extend(
+                        [s, t]
+                            .into_iter()
+                            .filter(|v| corners.contains(v))
+                            .map(|v| (v, reach)),
+                    );
+                } else if s != t {
+                    on.push((e.id(), reach));
+                }
+            }
+        }
+        return period_band(body, face, &on, &ends);
+    };
     let mut hull = Hull::new();
     for a in asks {
         let reach = zone + a.size.scale().mm() + spread.mm();

@@ -352,6 +352,14 @@ pub fn twin_point(base: &TestPoint, t: &TwinRun, owners: &Owners) -> Result<Test
     }
     let row = owner("expect");
     let expect = match &t.agreement {
+        // the base's refusal is the twin's too: nothing is to be built at either
+        _ if matches!(&base.expect, Expect::Refused(r) if r.holds(&t.scx[1])) => {
+            base.expect.clone()
+        }
+        // a known failure's twin with an owner is one too, where the pin fails alike as well
+        _ if row.is_some() && matches!(&base.expect, Expect::Known(_)) => {
+            Expect::Known(t.scx[1].clone())
+        }
         Agreement::Match => Expect::Match,
         Agreement::Ahead => Expect::Ahead,
         Agreement::Differ(w) => {

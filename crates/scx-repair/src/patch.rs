@@ -28,17 +28,19 @@
 //! n-sided patch's refusals (one or two sides, a
 //! parabola or a hyperbola) are [`PatchCause::Patch`]. Neighbours are not
 //! extended, as in the pin. The patch is joined in place, not stitched: its corners are the
-//! hole's vertices (each within the zone, the constructor's corner moves included); each
-//! hole edge takes the patch's side curve, its iso-curve to one rounding, so the patch's
-//! pcurves stay exact; an n-sided patch's halves replace the edge, its middle a new vertex;
-//! and each neighbour's pcurves are written again on the new curves. A neighbour the writer
-//! cannot put a NURBS curve on (a NURBS face, until BR9) is [`PatchCause::Pcurve`]. A patch
-//! that runs the hole the wrong way is turned over first ([`scx_brep::Draft::reverse_sheet`]).
+//! hole's vertices (each within the zone, the constructor's corner moves included); the
+//! patch is bounded by the hole's own edges, as the pin's fill is (row PF6637): each keeps its
+//! curve, its parameter and its id, cut where the sheet has a vertex inside it (an n-sided
+//! patch's middle, the quarters of a loop of one edge), the cut's pieces on the same curve.
+//! Nothing round the hole is written again. The patch's face is held to each edge by a pcurve
+//! in the edge's parameter (the `rim` module), its distance from the edge certified and
+//! recorded: past the fill's tolerance it refuses ([`PatchCause::OffFill`]), past the edge's
+//! reach it raises the edge, `Measured`, in `report.raised`. A patch that runs the hole the
+//! wrong way is turned over first ([`scx_brep::Draft::reverse_sheet`]).
 //!
 //! **Closed.** A body every hole of which closes is oriented as a solid by the stitch
 //! ([`scx_stitch::stitch`] of the one sheet, which joins nothing). The hole edges, faces
-//! and vertices keep their ids; an n-sided patch's halves replace their edge; the patch's
-//! entities are new.
+//! and vertices keep their ids (a cut edge its first piece's); the patch's entities are new.
 //!
 //! **G1.** MK11 makes the patch G0 to its curves; the tangent planes across each edge
 //! between a patch and its neighbour are then measured and, where they are near, proved:
@@ -127,7 +129,7 @@
 //! points or crowned by the matched or general fill), its faces outside on both sides. The
 //! loop runs from its lowest edge, the edge's own way (the pin runs from the last edge
 //! picked). The result is the sheet; its changes remove the body's faces and its other
-//! edges and vertices, keep or replace the loop's edges as a hole's, and make the patch's
+//! edges and vertices, keep or cut the loop's edges as a hole's, and make the patch's
 //! faces. G1 and G2 read the one face beside each edge, which a rim edge has not: refused
 //! ([`PatchCause::NotOpen`]), as the pin refuses them. [`patch_on_face`] closes a hole, so
 //! its rim must be open.
@@ -148,6 +150,7 @@
 //! the whole body's tolerance to the allowance). The loop placed, the cap closes the body as
 //! any patch does. No joins are measured, as for a plane fill.
 
+mod rim;
 mod tangency;
 
 use scx_algo::geom::ball::Ball;
@@ -160,7 +163,7 @@ use scx_brep::op::{
 };
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Given,
-    LoopRecord, Origin, RegionId, ShellRecord, UseGeom, VertexId,
+    LoopRecord, RegionId, ShellRecord, UseGeom, VertexId,
 };
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_forms::fill::linkage::surface_jet;
@@ -414,7 +417,7 @@ pub fn patch_holes(
 /// edges): picks that are one loop of the body's edges but not all open (the rim of a
 /// solid, or edges between two sheet faces) are not a hole of the body, so the body is not
 /// closed in place: the result is the patch alone, a sheet whose edges are the loop's (kept
-/// or replaced as a hole's are) and whose faces are new, the body's faces and its other
+/// or cut as a hole's are) and whose faces are new, the body's faces and its other
 /// edges and vertices removed (see the [module](self)). The loop runs from its lowest edge
 /// the edge's own way. Only G0 is filled there, with or without points or a crown, as the
 /// pin fills it: G1 and G2 need the one face beside each edge, so a rim edge asked them is
@@ -1164,17 +1167,7 @@ fn place(
     // fill where it lays the loop out (PF1799), else refused.
     // A crown (G1 or higher, `patch_loop`) takes the general fill wherever it lays the loop out.
     if continuity != Continuity::G0 || !points.is_empty() {
-        if let Some(placed) = place_matched(
-            body,
-            t,
-            runs,
-            face_sides,
-            rim.is_some(),
-            asked,
-            doc,
-            budget,
-            stop,
-        )? {
+        if let Some(placed) = place_matched(body, t, runs, face_sides, asked, doc, budget, stop)? {
             return Ok(placed);
         }
         if !points.is_empty() {
@@ -1216,17 +1209,7 @@ fn place(
     // field over its plane is refused, as the pin refuses it (a plane is taken above,
     // whatever the crown).
     if crown != 0.0 {
-        return match place_matched(
-            body,
-            t,
-            runs,
-            face_sides,
-            rim.is_some(),
-            asked,
-            doc,
-            budget,
-            stop,
-        )? {
+        return match place_matched(body, t, runs, face_sides, asked, doc, budget, stop)? {
             Some(placed) => Ok(placed),
             None => Err(Fail::Item(PatchCause::Patch {
                 edges,
@@ -1255,17 +1238,7 @@ fn place(
     let mut owed = Vec::new();
     if plain && four.is_none() {
         owed.push(Owed::HeightFieldRoute);
-        match place_matched(
-            body,
-            t,
-            runs,
-            face_sides,
-            rim.is_some(),
-            asked,
-            doc,
-            budget,
-            stop,
-        ) {
+        match place_matched(body, t, runs, face_sides, asked, doc, budget, stop) {
             Ok(Some(mut placed)) => {
                 placed.owed = owed;
                 return Ok(placed);
@@ -1310,7 +1283,7 @@ fn place(
         }
         Err(cause) => return Err(Fail::Item(PatchCause::Patch { edges, cause })),
     };
-    let faces = join_in(
+    let joined = join_in(
         body,
         t,
         &Sheet {
@@ -1319,7 +1292,7 @@ fn place(
             inner: &inner,
             pieces: None,
             face_sides,
-            alone: rim.is_some(),
+            within: zone.mm(),
         },
         doc,
         budget,
@@ -1327,10 +1300,10 @@ fn place(
     )?;
     Ok(Placed {
         fill,
-        faces: faces.0,
-        inner: faces.1,
+        faces: joined.faces,
+        inner: joined.inner,
         jumps,
-        raised: Vec::new(),
+        raised: joined.raised,
         matched: None,
         iso: None,
         owed,
@@ -1502,16 +1475,15 @@ fn corners(sides: &[MatchSide<'_>]) -> Result<Vec<bool>, Fail> {
 /// fill); where it does not, the pin's isoparametric fill ([`scx_make::iso_fill`], PF1799
 /// through points, PF1910 at G1 without) on a loop it lays out (three or more corners, its
 /// sides running corner to corner over one edge or several, or a loop of fewer than three
-/// corners in four pieces), else `None`, for the caller's tangent n-sided patch or refusal. On a height field this fill meets the pin's angle (its
-/// `a_five_sided_window_fills_g1` holds under 0.1 degree). `alone` for a rim's patch
-/// (row PF2701, as [`place`]'s `rim`).
+/// corners in four pieces), else `None`, for the caller's tangent n-sided patch or refusal.
+/// On a height field this fill meets the pin's angle (its `a_five_sided_window_fills_g1`
+/// holds under 0.1 degree).
 #[allow(clippy::too_many_arguments)]
 fn place_matched(
     body: &Brep,
     t: &mut Draft,
     runs: &[Run],
     face_sides: [scx_brep::ShellId; 2],
-    alone: bool,
     asked: Asked<'_>,
     doc: Document,
     budget: &mut Budget,
@@ -1663,9 +1635,9 @@ fn place_matched(
         // G1 with no points on a loop no height field takes goes here too (row PF1910): the
         // pin's `patch_edges_report` sends every spec but the plain G0 one to `general_fill`.
         // perf: new work where the tangent n-sided patch refused (PF1910), instructions per
-        // patch_edges against the pin's patch_edges_report: box top 1.32e8 against 0.72e8
-        // (1.83x), hexagon 4.72e8 against 2.05e8 (2.31x), cylinder end ring 4.26e9 against
-        // 1.42e9 (2.99x).
+        // patch_edges against the pin's patch_edges_report: box top 1.25e8 against 0.72e8
+        // (1.74x), cylinder end ring 1.64e9 against 1.42e9 (1.15x); hexagon, not measured
+        // since the edges stay the body's own (PF6637), 4.72e8 against 2.05e8 (2.31x).
         // The pin's pieces (`kernel::fill::loop_pieces`): a loop of one edge in four equal
         // pieces of its parameter, of two edges in two each.
         let per = match n {
@@ -1776,7 +1748,7 @@ fn place_matched(
                 .map(|c| c.iter().flatten().copied().collect::<Vec<_>>())
                 .collect::<Vec<_>>()
         });
-        let faces = join_in(
+        let joined = join_in(
             body,
             t,
             &Sheet {
@@ -1785,7 +1757,7 @@ fn place_matched(
                 inner: &[],
                 pieces: by_run,
                 face_sides,
-                alone,
+                within: tol.max(zone.mm()),
             },
             doc,
             budget,
@@ -1793,10 +1765,10 @@ fn place_matched(
         )?;
         return Ok(Some(Placed {
             fill: Fill::Iso,
-            faces: faces.0,
-            inner: faces.1,
+            faces: joined.faces,
+            inner: joined.inner,
             jumps: Vec::new(),
-            raised: Vec::new(),
+            raised: joined.raised,
             matched: None,
             iso: Some(achieved),
             owed,
@@ -1895,49 +1867,14 @@ fn place_matched(
                 within: tol,
             }));
         }
-        let cert = Cert {
-            claim: Claim::PcurveOnSurface,
-            bound: Length::from_mm(need),
-            method: Method::Interval,
-            reads: Reads::NONE,
-        };
-        let bound = Accuracy::new(cert.bound).map(|acc| {
-            std::sync::Arc::new(Recorded {
-                acc,
-                basis: Basis::Certified(cert),
-            })
-        });
         given.push(Given {
             edge: r.edge,
             sense: r.sense,
             pcurve,
             interval: *interval,
-            bound,
+            bound: certified_gap(need),
         });
-        // A reach: the recorded accuracy, at least the zone (finish's rule).
-        let before = edge
-            .accuracy()
-            .map(|x| x.acc)
-            .filter(|a| a.length().mm() > zone.mm())
-            .or_else(|| Accuracy::new(zone))
-            .ok_or_else(defect)?;
-        if need <= before.length().mm()
-            || raised
-                .iter()
-                .any(|x: &Raise| x.entity == Entity::Edge(r.edge))
-        {
-            continue;
-        }
-        let rec = crate::hold::measured(need).ok_or_else(defect)?;
-        raised.push(Raise {
-            entity: Entity::Edge(r.edge),
-            before,
-            after: rec.acc,
-        });
-        scx_brep::op::rewrite(
-            &mut t.edge_mut(r.edge).ok_or_else(defect)?.accuracy,
-            Some(rec),
-        );
+        raise_to(t, Entity::Edge(r.edge), need, doc.resolution(), &mut raised)?;
     }
     let seq = vec![runs.iter().map(|r| (r.edge, r.sense)).collect::<Vec<_>>()];
     let (loops, _) = t
@@ -2077,39 +2014,13 @@ fn place_on(
     let projected = t
         .write_pcurves_projecting(face, &doc, on.within, budget, stop)
         .map_err(|cause| pcurve_fail(stop, &edges, cause))?;
-    // A reach: the recorded accuracy, at least the zone (finish's rule).
-    let zone = doc.resolution().zone();
     let mut raised = Vec::new();
     for p in projected {
         let need = p.gap.upper();
         if !at_most(need, on.within.mm()) {
             return Err(off(p.edge, need));
         }
-        let before = body
-            .edge(p.edge)
-            .ok_or_else(defect)?
-            .accuracy()
-            .map(|r| r.acc)
-            .filter(|a| a.length().mm() > zone.mm())
-            .or_else(|| Accuracy::new(zone))
-            .ok_or_else(defect)?;
-        if need <= before.length().mm()
-            || raised
-                .iter()
-                .any(|r: &Raise| r.entity == Entity::Edge(p.edge))
-        {
-            continue;
-        }
-        let rec = crate::hold::measured(need).ok_or_else(defect)?;
-        raised.push(Raise {
-            entity: Entity::Edge(p.edge),
-            before,
-            after: rec.acc,
-        });
-        scx_brep::op::rewrite(
-            &mut t.edge_mut(p.edge).ok_or_else(defect)?.accuracy,
-            Some(rec),
-        );
+        raise_to(t, Entity::Edge(p.edge), need, doc.resolution(), &mut raised)?;
     }
     Ok(Placed {
         fill: Fill::Support,
@@ -2164,9 +2075,9 @@ struct Sheet<'a> {
     /// they are found from the hole's corners.
     pieces: Option<Vec<Vec<EdgeId>>>,
     face_sides: [scx_brep::ShellId; 2],
-    /// A rim's patch, made alone (row PF2701): the draft's loop edges have no face round
-    /// them to rejoin.
-    alone: bool,
+    /// How far (millimetres) the sheet may stand off the hole's edges: the fill's tolerance,
+    /// at least the zone.
+    within: f64,
 }
 
 /// Each border edge of the patch sheet with the hole's run it lies on.
@@ -2330,8 +2241,67 @@ fn piece_borders(m: &Brep, pieces: &[Vec<EdgeId>]) -> Result<Vec<Border>, Fail> 
     Ok(out)
 }
 
-/// MK11's sheet joined into `t` at the hole (module docs): its faces and inner joins in the
-/// draft's ids.
+/// The record of a pcurve's certified distance `mm` from its edge.
+fn certified_gap(mm: f64) -> Option<std::sync::Arc<Recorded>> {
+    let bound = Length::from_mm(mm);
+    let cert = Cert {
+        claim: Claim::PcurveOnSurface,
+        bound,
+        method: Method::Interval,
+        reads: Reads::NONE,
+    };
+    Accuracy::new(bound).map(|acc| {
+        std::sync::Arc::new(Recorded {
+            acc,
+            basis: Basis::Certified(cert),
+        })
+    })
+}
+
+/// Raises the draft's `entity` (an edge or a vertex) to `need`, `Measured`, where that is past
+/// its reach: its recorded accuracy, at least the zone (finish's rule).
+fn raise_to(
+    t: &mut Draft,
+    entity: Entity,
+    need: f64,
+    res: Resolution,
+    raised: &mut Vec<Raise>,
+) -> Result<(), Fail> {
+    let slot = match entity {
+        Entity::Edge(e) => &mut t.edge_mut(e).ok_or_else(defect)?.accuracy,
+        Entity::Vertex(v) => &mut t.vertex_mut(v).ok_or_else(defect)?.accuracy,
+        _ => return Err(defect()),
+    };
+    let zone = res.zone();
+    let before = slot
+        .as_ref()
+        .map(|x| x.acc)
+        .filter(|a| a.length().mm() > zone.mm())
+        .or_else(|| Accuracy::new(zone))
+        .ok_or_else(defect)?;
+    if need <= before.length().mm() {
+        return Ok(());
+    }
+    let rec = crate::hold::measured(need).ok_or_else(defect)?;
+    raised.push(Raise {
+        entity,
+        before,
+        after: rec.acc,
+    });
+    scx_brep::op::rewrite(slot, Some(rec));
+    Ok(())
+}
+
+/// A sheet joined into the draft ([`join_in`]), in the draft's ids.
+struct Joined {
+    faces: Vec<FaceId>,
+    /// The sheet's inner joins.
+    inner: Vec<Join>,
+    /// The hole's edges and cuts raised to their distances from the sheet.
+    raised: Vec<Raise>,
+}
+
+/// MK11's sheet joined into `t` at the hole (module docs).
 fn join_in(
     body: &Brep,
     t: &mut Draft,
@@ -2339,9 +2309,18 @@ fn join_in(
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<FaceId>, Vec<Join>), Fail> {
+) -> Result<Joined, Fail> {
     let res = doc.resolution();
     let edges: Vec<EdgeId> = s.runs.iter().map(|r| r.edge).collect();
+    // The pin's `refuse_flat_corners`: a patch with no normal at a corner fails the check, and
+    // the closing stitch with it.
+    if let Some(at) = s
+        .brep
+        .faces()
+        .find_map(|f| scx_surface::flat_corners(f.surface()).first().copied())
+    {
+        return Err(Fail::Item(PatchCause::FlatCorner { edges, at }));
+    }
     let (corner, mut border) = match &s.pieces {
         Some(p) => (
             corner_vertices(body, s, &s.brep, res)?,
@@ -2366,8 +2345,119 @@ fn join_in(
     if border.iter().any(|b| !b.with) {
         return Err(defect());
     }
-    // The sheet's vertices: the corners the hole's, the others new.
+    // The sheet's vertices: the corners the hole's.
     let mut vs = corner;
+    let mut raised: Vec<Raise> = Vec::new();
+    // Each border edge's use on the patch's face: the hole's own edge, or its piece.
+    let mut on_hole: BTreeMap<EdgeId, EdgeUse> = BTreeMap::new();
+    for (i, r) in s.runs.iter().enumerate() {
+        let mut mine: Vec<EdgeId> = border
+            .iter()
+            .filter(|b| b.run == i)
+            .map(|b| b.edge)
+            .collect();
+        let ends = |e: EdgeId| m.edge(e).map(scx_brep::Edge::ends).ok_or_else(defect);
+        // An n-sided patch's halves come in the sheet's order: the run's way, the one at the
+        // run's start first.
+        if s.pieces.is_none()
+            && let [a, b] = mine.as_slice()
+            && !ends(*a)?.iter().any(|v| vs.get(v) == Some(&r.start))
+        {
+            mine = vec![*b, *a];
+        }
+        let edge = body.edge(r.edge).ok_or_else(defect)?;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Err(defect());
+        };
+        // The sheet's vertices between the pieces, and where the edge passes them.
+        let mut cuts = Vec::with_capacity(mine.len());
+        for w in mine.windows(2) {
+            let [a, b] = w else { return Err(defect()) };
+            let (a, b) = (ends(*a)?, ends(*b)?);
+            let v = a.into_iter().find(|v| b.contains(v)).ok_or_else(defect)?;
+            let p = m.vertex(v).ok_or_else(defect)?.point();
+            let foot = curve
+                .invert_within(p, Some(interval), budget, stop)
+                .map(|i| curve.foot_within(interval, p, i))
+                .map_err(|e| match e {
+                    scx_curve::CurveError::Stopped => Fail::Error(RepairError::Cancelled),
+                    scx_curve::CurveError::Exhausted(_) => {
+                        Fail::Error(RepairError::Exhausted { item: 0, work: 0 })
+                    }
+                    _ => defect(),
+                })?;
+            cuts.push((v, foot));
+        }
+        // The hole's edge is cut there, its curve and the pcurves round the hole as they are:
+        // it keeps its first piece, the others are new (PF2315).
+        if r.sense == Sense::Reversed {
+            cuts.reverse();
+            mine.reverse();
+        }
+        let mut at = r.edge;
+        let mut pieces = vec![at];
+        for (v, foot) in cuts {
+            let (cut, next) = t.split_edge(at, foot.at).map_err(|_| defect())?;
+            vs.insert(v, cut);
+            // The sheet's inner edges end where the sheet has the vertex.
+            raise_to(t, Entity::Vertex(cut), foot.distance, res, &mut raised)?;
+            pieces.push(next);
+            at = next;
+        }
+        for (one, x) in mine.into_iter().zip(pieces) {
+            let e = m.edge(one).ok_or_else(defect)?;
+            let u = e.uses().next().ok_or_else(defect)?;
+            let (EdgeShape::Curve { curve: c, interval }, UseGeom::Pcurve { curve: pc, .. }) =
+                (e.shape(), u.geom())
+            else {
+                return Err(defect());
+            };
+            // The use runs as the hole does, so its ends are the piece's in the run's sense.
+            let mut uv = [interval.min(), interval.max()].map(|x| pc.point(x));
+            if u.sense() != r.sense {
+                uv.reverse();
+            }
+            let Some(EdgeShape::Curve {
+                curve,
+                interval: on,
+            }) = t.edge(x).and_then(|g| g.shape().cloned())
+            else {
+                return Err(defect());
+            };
+            let side = rim::SheetSide {
+                surface: u.face().surface(),
+                curve: c,
+                interval: *interval,
+                pcurve: pc,
+            };
+            let (pcurve, gap) = rim::pcurve_on((r.edge, &curve, on), &side, uv, res, budget, stop)
+                .map_err(|off| match off {
+                    rim::Off::Stopped => Fail::Error(RepairError::Cancelled),
+                    rim::Off::Exhausted => Fail::Error(RepairError::Exhausted { item: 0, work: 0 }),
+                    rim::Off::Pcurve(cause) => pcurve_fail(stop, &edges, cause),
+                })?;
+            if !at_most(gap, s.within) {
+                return Err(Fail::Item(PatchCause::OffFill {
+                    edges,
+                    edge: r.edge,
+                    gap,
+                    within: s.within,
+                }));
+            }
+            raise_to(t, Entity::Edge(x), gap, res, &mut raised)?;
+            let mut own = EdgeUse::new(
+                x,
+                r.sense,
+                UseGeom::Pcurve {
+                    curve: pcurve,
+                    interval: on,
+                },
+            );
+            own.bound = certified_gap(gap);
+            on_hole.insert(one, own);
+        }
+    }
+    // The others new.
     for v in m.vertices() {
         if let btree_map::Entry::Vacant(slot) = vs.entry(v.id()) {
             slot.insert(t.add_vertex(v.record().clone()).map_err(|_| defect())?);
@@ -2380,169 +2470,13 @@ fn join_in(
         ])
     };
     let mut es: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
-    let mut touched: BTreeSet<FaceId> = BTreeSet::new();
-    for (i, r) in s.runs.iter().enumerate() {
-        // The face round the hole, whose loop takes the patch's edges; none round a rim.
-        let round = if s.alone {
-            None
-        } else {
-            let f = body
-                .edge(r.edge)
-                .and_then(|e| e.fins().next())
-                .ok_or_else(defect)?
-                .face;
-            touched.insert(f);
-            Some(f)
-        };
-        let mine: Vec<&Border> = border.iter().filter(|b| b.run == i).collect();
-        let old = body.edge(r.edge).ok_or_else(defect)?.ends();
-        let placeholder = UseGeom::Point(Point2::new(0.0, 0.0));
-        if s.pieces.is_some() {
-            // The pieces replace the hole's edge, round the face the other way: from the
-            // run's end back to its start.
-            let mut at = r.end;
-            let mut uses = Vec::with_capacity(mine.len());
-            for b in mine.iter().rev() {
-                let mut g = m.edge(b.edge).ok_or_else(defect)?.geometry().clone();
-                g.ends = map_ends(g.ends)?;
-                let [p, q] = g.ends;
-                let (sense, next) = if q == at {
-                    (Sense::Reversed, p)
-                } else if p == at {
-                    (Sense::Forward, q)
-                } else {
-                    return Err(defect());
-                };
-                let x = t.add_edge(g).map_err(|_| defect())?;
-                // Each piece lies on the hole's edge: a piece of it (PF2315).
-                t.derive(x, Origin::Edge(r.edge)).map_err(|_| defect())?;
-                es.insert(b.edge, x);
-                uses.push(EdgeUse::new(x, sense, placeholder.clone()));
-                at = next;
-                // A vertex between two pieces is new, on the hole's edge.
-                if at != r.start {
-                    t.derive(at, Origin::Edge(r.edge)).map_err(|_| defect())?;
-                }
-            }
-            if at != r.start {
-                return Err(defect());
-            }
-            if let Some(round) = round {
-                let found = t
-                    .edit_face(round, |f| {
-                        for l in &mut f.loops {
-                            if let Some(at) = l.uses.iter().position(|u| u.edge == r.edge) {
-                                l.uses.splice(at..=at, uses.iter().cloned());
-                                return true;
-                            }
-                        }
-                        false
-                    })
-                    .ok_or_else(defect)?;
-                if !found {
-                    return Err(defect());
-                }
-            }
-            t.remove_edge(r.edge).ok_or_else(defect)?;
-        } else if let [one] = mine.as_slice() {
-            // The hole's edge takes the side's curve and direction.
-            let g = m.edge(one.edge).ok_or_else(defect)?.geometry();
-            let ends = map_ends(g.ends)?;
-            let flip = ends != old;
-            let h = t.edge_mut(r.edge).ok_or_else(defect)?;
-            h.shape = g.shape.clone();
-            h.ends = ends;
-            h.accuracy.clone_from(&g.accuracy);
-            if let Some(round) = round {
-                t.edit_face(round, |f| {
-                    for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
-                        if u.edge == r.edge {
-                            if flip {
-                                u.sense = u.sense.reversed();
-                            }
-                            u.geom = placeholder.clone();
-                        }
-                    }
-                })
-                .ok_or_else(defect)?;
-            }
-            es.insert(one.edge, r.edge);
-        } else if let [a, b] = mine.as_slice() {
-            // The halves replace the hole's edge, round the face the other way: from the
-            // run's end to the middle, then to its start.
-            let mut halves = Vec::with_capacity(2);
-            for b in [a, b] {
-                let g = m.edge(b.edge).ok_or_else(defect)?.geometry();
-                let mut g = g.clone();
-                g.ends = map_ends(g.ends)?;
-                let ends = g.ends;
-                let x = t.add_edge(g).map_err(|_| defect())?;
-                // Each half lies on the hole's edge: a piece of it (PF2315).
-                t.derive(x, Origin::Edge(r.edge)).map_err(|_| defect())?;
-                es.insert(b.edge, x);
-                halves.push((x, ends));
-            }
-            halves.sort_by_key(|(_, ends)| !ends.contains(&r.end));
-            // The middle, the halves' shared end, is new, on the hole's edge.
-            let middle = halves.first().and_then(|(_, [p, q])| {
-                [*p, *q].into_iter().find(|v| *v != r.end && *v != r.start)
-            });
-            if let Some(v) = middle {
-                t.derive(v, Origin::Edge(r.edge)).map_err(|_| defect())?;
-            }
-            let uses: Vec<EdgeUse> = halves
-                .iter()
-                .enumerate()
-                .map(|(k, (x, ends))| {
-                    // The first leaves the run's end, the second arrives at its start.
-                    let forward = if k == 0 {
-                        ends[0] == r.end
-                    } else {
-                        ends[1] == r.start
-                    };
-                    let sense = if forward {
-                        Sense::Forward
-                    } else {
-                        Sense::Reversed
-                    };
-                    EdgeUse::new(*x, sense, placeholder.clone())
-                })
-                .collect();
-            if let Some(round) = round {
-                let found = t
-                    .edit_face(round, |f| {
-                        for l in &mut f.loops {
-                            if let Some(at) = l.uses.iter().position(|u| u.edge == r.edge) {
-                                l.uses.splice(at..=at, uses.iter().cloned());
-                                return true;
-                            }
-                        }
-                        false
-                    })
-                    .ok_or_else(defect)?;
-                if !found {
-                    return Err(defect());
-                }
-            }
-            t.remove_edge(r.edge).ok_or_else(defect)?;
-        } else {
-            return Err(defect());
-        }
-    }
     // The inner edges, new.
-    for e in m.edges() {
-        if let btree_map::Entry::Vacant(slot) = es.entry(e.id()) {
-            let mut g = e.geometry().clone();
-            g.ends = map_ends(g.ends)?;
-            slot.insert(t.add_edge(g).map_err(|_| defect())?);
-        }
+    for e in m.edges().filter(|e| !on_hole.contains_key(&e.id())) {
+        let mut g = e.geometry().clone();
+        g.ends = map_ends(g.ends)?;
+        es.insert(e.id(), t.add_edge(g).map_err(|_| defect())?);
     }
-    // The neighbours' pcurves on the new curves.
-    for f in touched {
-        t.write_pcurves_projecting(f, &doc, doc.resolution().zone(), budget, stop)
-            .map_err(|cause| pcurve_fail(stop, &edges, cause))?;
-    }
-    // The patch's faces, their pcurves exact.
+    // The patch's faces: exact on their inner edges, on the hole's as proved above.
     let mut fs: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     let mut faces = Vec::new();
     for f in m.faces() {
@@ -2551,7 +2485,11 @@ fn join_in(
         for l in &rec.loops {
             let mut l = l.clone();
             for u in &mut l.uses {
-                u.edge = *es.get(&u.edge).ok_or_else(defect)?;
+                if let Some(own) = on_hole.get(&u.edge) {
+                    *u = own.clone();
+                } else {
+                    u.edge = *es.get(&u.edge).ok_or_else(defect)?;
+                }
             }
             loops.push(l);
         }
@@ -2573,7 +2511,11 @@ fn join_in(
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(defect)?;
-    Ok((faces, inner))
+    Ok(Joined {
+        faces,
+        inner,
+        raised,
+    })
 }
 
 /// Whether the loop's corners (each side's start, run in its sense) turn one way about their

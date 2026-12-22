@@ -1,5 +1,5 @@
 points 1
-pin 64e7045992
+pin 6fc7c8262c
 
 point rounded
   note The block's top-left edge rounded 10, the hole through; no second blend.
@@ -57,7 +57,7 @@ point rim_round_small
   param hx 10.0
   param nurbs off
   param second round
-  pin {"area":6877.5899332333265,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23151.572285776732}
+  pin {"area":6877.5899332333265,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23151.57228577672}
   expect match
 
 point rim_round_small_nurbs
@@ -196,8 +196,8 @@ point through_10_nurbs
   expect match
 
 point through_max
-  note Chamfer 10 pi / 3, the foot at the round's lower end: expected 20503.439849 mm3 (PF5366's truth); both refuse (beyond the pin: PF6095).
-  row PF6095
+  note Chamfer 10 pi / 3, the foot at the round's lower end: scx builds it at 20503.402509 mm3 (a section integrator apart from the kernel; row PF6216). The pin refuses NoRoom.
+  row PF6216
   mode sample
   param R 10.0
   param d 10.471975511965976
@@ -205,10 +205,11 @@ point through_max
   param nurbs off
   param second chamfer
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point through_max_nurbs
-  note NURBS twin of through_max: Chamfer 10 pi / 3, the foot at the round's lower end: expected 20503.439849 mm3 (PF5366's truth); both refuse (beyond the pin: PF6095).
+  note NURBS twin of through_max (chamfer 10 pi / 3): scx builds it (expected 20503.402509 mm3, as from the analytic faces; row PF6115: the rim on NURBS faces takes the same sheet trim, whichever face the crease names first); the pin refuses BlendFailed.
+  row PF6115
   mode sample
   param R 10.0
   param d 10.471975511965976
@@ -216,7 +217,7 @@ point through_max_nurbs
   param nurbs on
   param second chamfer
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point rim_round_2
   note The whole rim rounded 2 over the earlier round: both build.
@@ -226,7 +227,7 @@ point rim_round_2
   param hx 10.0
   param nurbs off
   param second round
-  pin {"area":6840.734080430312,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23092.68912641329}
+  pin {"area":6840.7340790874705,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23092.689126413286}
   expect match
 
 point rim_round_2_nurbs
@@ -237,7 +238,7 @@ point rim_round_2_nurbs
   param hx 10.0
   param nurbs on
   param second round
-  pin {"area":6840.734026893718,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23092.689126413297}
+  pin {"area":6840.734025550874,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23092.689126413297}
   expect match
 
 point rim_round_2_3
@@ -248,7 +249,7 @@ point rim_round_2_3
   param hx 10.0
   param nurbs off
   param second round
-  pin {"area":6831.644438091927,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23062.731629475733}
+  pin {"area":6831.64443538484,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23062.731629475737}
   expect match
 
 point rim_round_2_3_nurbs
@@ -259,7 +260,7 @@ point rim_round_2_3_nurbs
   param hx 10.0
   param nurbs on
   param second round
-  pin {"area":6831.6443842961935,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23062.731629475737}
+  pin {"area":6831.644381919752,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23062.731629475733}
   expect match
 
 point rim_round_2_4
@@ -288,7 +289,7 @@ point rim_round_2_4_nurbs
   scx {"area":null,"kind":"refused","name":"trace_ball_folds","node":8,"outcome":"trace_ball_folds","rank":0,"volume":null}
 
 point past_break_out
-  note Chamfer 10.5, past the break-out at 10 pi / 3 = 10.471976. Expected to build (Brett's ruling, row PF6216, not PF6215; it replaces PF6116's refusal): near y = 25 the round runs out at the block's bottom-left edge before the foot is reached, so the chamfer stops there with an open edge, clipped by the bottom and left faces. The pin refuses NoRoom; scx refuses blend_unrolled (RunsOff).
+  note Chamfer 10.5, past the break-out at 10 pi / 3 = 10.471976: near y = 25 the foot runs past the round's lower end, so the chamfer is cut by the bottom and the block's bottom-left edge is cut in two there, one closed solid (PF6216; it replaces PF6116's refusal). scx builds it at 20488.739840 mm3 (a section integrator apart from the kernel). The pin refuses NoRoom.
   row PF6216
   mode sample
   param R 10.0
@@ -297,11 +298,10 @@ point past_break_out
   param nurbs off
   param second chamfer
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect ahead
 
 point past_break_out_nurbs
-  note NURBS twin of past_break_out (chamfer 10.5, past the break-out; expected to build with an open edge, PF6216): the pin refuses BlendFailed; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115); flattening no longer runs on the twin.
+  note NURBS twin of past_break_out (chamfer 10.5): scx builds it (expected 20488.739840 mm3, as from the analytic faces; row PF6115: the rim on NURBS faces takes the same sheet trim, whichever face the crease names first); the pin refuses BlendFailed.
   row PF6115
   mode sample
   param R 10.0
@@ -310,8 +310,7 @@ point past_break_out_nurbs
   param nurbs on
   param second chamfer
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
+  expect ahead
 
 point left_face_past_end
   note R 8, chamfer 11.6: past the chain's end at y = 25 (8 (pi/2 - asin(3/8)) down the round + 2 down the left face = 11.491196), so a refusal of the size is expected. The pin refuses NoRoom; scx refuses blend_unrolled, reported unsupported where a typed too-large refusal is due (PF6116).
@@ -377,7 +376,7 @@ point chamfer_9_8
   expect ahead
 
 point chamfer_9_8_nurbs
-  note NURBS twin of chamfer_9_8 (chamfer 9.8, expected to build): the pin refuses NoRoom; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115); flattening no longer runs on the twin.
+  note NURBS twin of chamfer_9_8 (chamfer 9.8): scx builds it (expected 20852.627392 mm3, as from the analytic faces; row PF6115: the rim on NURBS faces takes the same sheet trim, whichever face the crease names first); the pin refuses NoRoom.
   row PF6115
   mode sample
   param R 10.0
@@ -386,10 +385,7 @@ point chamfer_9_8_nurbs
   param nurbs on
   param second chamfer
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6115 verdict right=analytic
-  equivalence required the chamfer exists at its D59 truth 20852.627418 on either input: the NURBS images are the same faces, so a refusal of them is no answer
+  expect ahead
 
 point chamfer_9_9
   note Chamfer 9.9 (report 4a7dfb07): expected to build, as at 9.8; scx builds it (PF6215; before, the same wrong leave at (0, 39.7, 0) refused blend_unrolled). The pin refuses NoRoom.
@@ -404,7 +400,7 @@ point chamfer_9_9
   expect ahead
 
 point chamfer_9_9_nurbs
-  note NURBS twin of chamfer_9_9 (chamfer 9.9, expected to build): the pin refuses NoRoom; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115); flattening no longer runs on the twin.
+  note NURBS twin of chamfer_9_9 (chamfer 9.9): scx builds it as from the analytic faces (row PF6115: the rim on NURBS faces takes the same sheet trim, whichever face the crease names first); the pin refuses NoRoom.
   row PF6115
   mode sample
   param R 10.0
@@ -413,10 +409,7 @@ point chamfer_9_9_nurbs
   param nurbs on
   param second chamfer
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6115 verdict right=analytic
-  equivalence required the chamfer exists at its D59 truth 20801.185543 on either input: the NURBS images are the same faces, so a refusal of them is no answer
+  expect ahead
 
 point chamfer_10_2
   note Chamfer 10.2 (report 4a7dfb07): expected to build at 20645.426405 mm3 (PF5366's section integral, Richardson of n 20 / 40); scx builds it Full clean at that volume in both modes (PF6214: each held face carries its section from the bottom up only; before, the round link's surface folded below the bottom, outside the face); the pin refuses NoRoom.
@@ -431,7 +424,7 @@ point chamfer_10_2
   expect ahead
 
 point chamfer_10_2_nurbs
-  note NURBS twin of chamfer_10_2 (chamfer 10.2, expected to build): the pin refuses BlendFailed; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115); flattening no longer runs on the twin.
+  note NURBS twin of chamfer_10_2 (chamfer 10.2): scx builds it (expected 20645.426405 mm3, as from the analytic faces; row PF6115: the rim on NURBS faces takes the same sheet trim, whichever face the crease names first); the pin refuses BlendFailed.
   row PF6115
   mode sample
   param R 10.0
@@ -440,10 +433,7 @@ point chamfer_10_2_nurbs
   param nurbs on
   param second chamfer
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6115 verdict right=analytic
-  equivalence required the shape exists on either input: the chamfer is expected to build from the NURBS images as from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point chamfer_10_4
   note Chamfer 10.4 (report 4a7dfb07): expected to build at 20541.038213 mm3 (PF5366's section integral, Richardson of n 20 / 40); scx builds it Full clean at that volume in both modes (PF6214: each held face carries its section from the bottom up only; before, the round link's surface folded below the bottom, outside the face); the pin refuses NoRoom.
@@ -458,7 +448,7 @@ point chamfer_10_4
   expect ahead
 
 point chamfer_10_4_nurbs
-  note NURBS twin of chamfer_10_4 (chamfer 10.4, expected to build): the pin refuses BlendFailed; with geometry promotion disabled (PF6194) scx refuses blend_unrolled at node 8. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_flatten at node 8 (PF6115); flattening no longer runs on the twin.
+  note NURBS twin of chamfer_10_4 (chamfer 10.4): scx builds it as from the analytic faces (row PF6115: the rim on NURBS faces takes the same sheet trim, whichever face the crease names first); the pin refuses BlendFailed.
   row PF6115
   mode sample
   param R 10.0
@@ -467,10 +457,7 @@ point chamfer_10_4_nurbs
   param nurbs on
   param second chamfer
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":8,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6115 verdict right=analytic
-  equivalence required the shape exists on either input: the chamfer is expected to build from the NURBS images as from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point hx_12_chamfer_8_1
   note Brett's lab report 625b469b: hx 12, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59).

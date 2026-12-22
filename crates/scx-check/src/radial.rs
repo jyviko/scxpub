@@ -250,6 +250,7 @@ impl<'a> Edgewise<'a> {
                 let leave = scx_brep::radial_tie::Leave {
                     bend: f64::NAN,
                     kmax: f64::NAN,
+                    quadric: None,
                 };
                 (surface.stalled_turn(uv, rho)? + 0.5 * TIED, leave)
             } else {
@@ -257,6 +258,7 @@ impl<'a> Edgewise<'a> {
                 let leave = scx_brep::radial_tie::Leave {
                     bend: k.along * sense,
                     kmax: k.largest,
+                    quadric: surface.quadric_tan(),
                 };
                 (2.0 * k.largest * rho + 0.5 * TIED, leave)
             };

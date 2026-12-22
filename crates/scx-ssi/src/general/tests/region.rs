@@ -10,12 +10,14 @@ use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
-use super::super::{SharedRegion, Traced, intersect_sampled};
+use super::super::rims::Cut;
+use super::super::{SharedRegion, Traced, intersect_sampled, same_place};
 use super::{acc, frame, mm};
 use crate::SsiError;
 
@@ -105,7 +107,7 @@ fn arch(f: &Frame, [a, b]: [f64; 2], y: [f64; 2], rise: [f64; 4]) -> Patch {
 }
 
 /// The points given with a region.
-fn beside(t: &Traced) -> &[[scx_num::vector2d::Point2; 2]] {
+fn beside(t: &Traced) -> &[[Point2; 2]] {
     match &t.coincident[..] {
         [SharedRegion::InBothFaces(at)] => at,
         c => panic!("{c:?}"),
@@ -374,4 +376,290 @@ fn a_patch_cut_from_a_sheet_shares_a_region_with_it() {
         assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
         assert_eq!(t.coincident.len(), 1, "{t:?}");
     }
+}
+
+/// The degree-7 sheet of [`a_patch_cut_from_a_sheet_shares_a_region_with_it`] over `0..1` by
+/// `0..5`, and its piece over `0.99..0.999_999_76` by `0.5..4.5` refitted ([`refitted`]).
+fn sheet_and_refit(nudge: impl Fn(usize, usize) -> f64) -> [Patch; 2] {
+    let ae = Extent2d::from_bounds(0.0, 0.0, 1.0, 5.0).unwrap();
+    let be = Extent2d::from_bounds(0.99, 0.5, 0.999_999_76, 4.5).unwrap();
+    refitted(ae, be, nudge)
+}
+
+/// That sheet over `ae`, and its piece over `be` refitted: the piece's own net with each inner
+/// control point's height moved by `nudge(i, j)` (row PF4990, the notch's wall fitted apart
+/// from the folded flap's).
+fn refitted(ae: Extent2d, be: Extent2d, nudge: impl Fn(usize, usize) -> f64) -> [Patch; 2] {
+    let section: [[f64; 2]; 8] = [
+        [0.0, 0.0],
+        [1.5, 0.8],
+        [3.0, -0.6],
+        [4.5, 1.1],
+        [6.0, -0.4],
+        [7.5, 0.9],
+        [9.0, -0.2],
+        [10.0, 0.5],
+    ];
+    let mut points = Vec::new();
+    for [x, z] in section {
+        for j in 0..4 {
+            points.push([x, 5.0 * f64::from(j) / 3.0, z]);
+        }
+    }
+    let sheet = NurbsSurface::new(
+        KnotVector::new(7, [[0.0; 8], [1.0; 8]].concat()).unwrap(),
+        KnotVector::new(3, [[0.0; 4], [5.0; 4]].concat()).unwrap(),
+        Net::new(8, 4, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let cut = sheet.restrict(&be).unwrap();
+    let (rows, cols) = (cut.points().nrows(), cut.points().ncols());
+    let moved: Vec<[f64; 3]> = cut
+        .points()
+        .points()
+        .iter()
+        .enumerate()
+        .map(|(k, p)| {
+            let (i, j) = (k / cols, k % cols);
+            let inner = i > 0 && i + 1 < rows && j > 0 && j + 1 < cols;
+            let dz = if inner { nudge(i, j) } else { 0.0 };
+            [p[0], p[1], p[2] + dz]
+        })
+        .collect();
+    let refit = NurbsSurface::new(
+        cut.knot_vector(scx_nurbs_surface::ParamAxis::U).clone(),
+        cut.knot_vector(scx_nurbs_surface::ParamAxis::V).clone(),
+        Net::new(rows, cols, moved).unwrap(),
+        None,
+    )
+    .unwrap();
+    [
+        (Surface::Nurbs(Arc::new(sheet)), ae),
+        (Surface::Nurbs(Arc::new(refit)), be),
+    ]
+}
+
+/// The pair asked in both orders.
+fn both_orders(pair: &[Patch; 2]) -> [Result<(Traced, Option<Owed>), SsiError>; 2] {
+    let [a, b] = pair;
+    [[a, b], [b, a]].map(|[p, q]| {
+        intersect_sampled(
+            &p.0,
+            &p.1,
+            &q.0,
+            &q.1,
+            [Accuracy::new(mm(TOL)).unwrap(); 2],
+            Resolution::new(mm(TOL)).unwrap(),
+            mm(1e-3),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    })
+}
+
+/// A refit of a piece of a sheet whose control heights stand `1e-8` off the sheet's, up and
+/// down by turns (row PF4990): its normals part from the sheet's by more than the pin's shape
+/// test allows at this size, but the certified proof beside the stretch has them one place.
+/// One region, in both orders.
+#[test]
+fn a_refit_a_hair_from_its_sheet_shares_a_region_with_it() {
+    let pair = sheet_and_refit(|i, j| if (i + j) % 2 == 0 { 1e-8 } else { -1e-8 });
+    for got in both_orders(&pair) {
+        let (t, owed) = got.unwrap();
+        assert_eq!(owed, Some(Owed::CoincidentPatches));
+        assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
+        assert_eq!(t.coincident.len(), 1, "{t:?}");
+    }
+}
+
+/// The record's layout (row PF4990: the notch starts a thousandth outside the sheet): the
+/// refit runs `1e-3` past the sheet's side `v = 1`, so three of its sides lie on the sheet and
+/// the sheet's side closes the region. Each of the four is proved on its own, one by one: a
+/// point on every side, at one place on both patches, in both orders.
+#[test]
+fn a_refit_past_the_sheets_side_shares_a_region_beside_each_of_its_three_stretches() {
+    let ae = Extent2d::from_bounds(0.0, 1.0, 1.0, 5.0).unwrap();
+    let be = Extent2d::from_bounds(0.9, 0.999, 0.95, 4.5).unwrap();
+    let pair = refitted(ae, be, |i, j| if (i + j) % 2 == 0 { 1e-8 } else { -1e-8 });
+    let [sheet, refit] = &pair;
+    for (k, got) in both_orders(&pair).into_iter().enumerate() {
+        let (t, owed) = got.unwrap();
+        assert_eq!(owed, Some(Owed::CoincidentPatches));
+        assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
+        let mut on = [0; 4];
+        for &pair in beside(&t) {
+            let [s, r] = if k == 0 { pair } else { [pair[1], pair[0]] };
+            assert!((sheet.0.point(s) - refit.0.point(r)).length() < TOL);
+            let sides = [
+                r.x - be.x_min(),
+                r.x - be.x_max(),
+                r.y - be.y_max(),
+                s.y - ae.y_min(),
+            ];
+            for (n, d) in on.iter_mut().zip(sides) {
+                *n += usize::from(d.abs() < 1e-12);
+            }
+        }
+        assert_eq!(on, [1; 4], "order {k}: {t:?}");
+    }
+}
+
+/// The control: the refit's inner heights moved `1e-4` (a hundred times the resolution), or
+/// one inner control point alone by `1e-5` (a bulge in the piece the proof reads): no shared
+/// region, in either order.
+#[test]
+fn a_refit_that_stands_off_its_sheet_shares_nothing() {
+    for pair in [
+        sheet_and_refit(|_, _| 1e-4),
+        sheet_and_refit(|i, j| if (i, j) == (3, 1) { 1e-5 } else { 0.0 }),
+    ] {
+        for got in both_orders(&pair) {
+            match got {
+                Ok((t, _)) => assert!(t.coincident.is_empty(), "{t:?}"),
+                // The refit's sides run a hair off the sheet: where the search cannot tell a
+                // touch from a crossing there it says so, at the place. Nothing else may
+                // end it.
+                Err(SsiError::Unresolved { .. }) => {}
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+    }
+}
+
+/// One plane, no normal distance anywhere: the unit square of `z = 0`, and a piece over it
+/// whose side `v = 0` bows past the square's own between its corners, which lie on it (row
+/// PF4990, the review's example). The bow is a tangential gap only, and its strip is covered
+/// by the square only where it is within the limit: at `1e-7` the piece is one place with the
+/// square, at `1e-4` it is not, and neither is the piece moved `1e-4` along the plane.
+#[test]
+fn a_side_bowed_past_the_other_patch_in_one_plane_is_not_covered() {
+    let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    // Quadratic in u, linear in v; the bow's middle is half its control point's.
+    let patch = |bow: f64, dx: f64| {
+        let mut net = Vec::new();
+        for (x, y) in [(0.0, 0.0), (0.5, -2.0 * bow), (1.0, 0.0)] {
+            net.push([x + dx, y, 0.0]);
+            net.push([x + dx, 1.0, 0.0]);
+        }
+        let n = NurbsSurface::new(
+            KnotVector::new(2, [[0.0; 3], [1.0; 3]].concat()).unwrap(),
+            KnotVector::new(1, [[0.0; 2], [1.0; 2]].concat()).unwrap(),
+            Net::new(3, 2, net).unwrap(),
+            None,
+        )
+        .unwrap();
+        Surface::Nurbs(Arc::new(n))
+    };
+    let square = patch(0.0, 0.0);
+    for (bow, dx, want) in [(1e-7, 0.0, true), (1e-4, 0.0, false), (0.0, 1e-4, false)] {
+        let a = patch(bow, dx);
+        let feet = |p: Point2, _: Point2| {
+            let at = a.point(p);
+            Some(unit.clamp_point(Point2::new(at.x, at.y)))
+        };
+        let got = same_place::one_place(
+            [&a, &square],
+            &unit,
+            &unit,
+            Point2::new(0.0, 0.0),
+            TOL,
+            &feet,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert_eq!(got.ok(), Some(want), "bow {bow}, moved {dx}");
+    }
+}
+
+/// The proof is metered from its first foot: a budget of a few units ends it before the grid
+/// is built, and a stop set before it does.
+#[test]
+fn the_proof_of_one_place_is_charged_from_its_first_foot() {
+    let [(a, piece), _] = sheet_and_refit(|_, _| 0.0);
+    let feet = |p: Point2, _: Point2| Some(p);
+    let run = |budget: &mut Budget, stop: &Stop| {
+        same_place::one_place(
+            [&a, &a],
+            &piece,
+            &piece,
+            Point2::new(0.0, 0.0),
+            TOL,
+            &feet,
+            budget,
+            stop,
+        )
+    };
+    assert!(matches!(
+        run(&mut Budget::new(3), &Stop::new()),
+        Err(Cut::End(SsiError::Budget(_)))
+    ));
+    let stop = Stop::new();
+    stop.set();
+    assert!(matches!(
+        run(&mut Budget::unlimited(), &stop),
+        Err(Cut::End(SsiError::Stopped))
+    ));
+}
+
+/// The unit square of `z = 0` from `x = x0`, over `[0, 1]` each way, with `n` even spans a side.
+fn flat(x0: f64, n: u32) -> Surface {
+    let at: Vec<f64> = (0..=n).map(|k| f64::from(k) / f64::from(n)).collect();
+    let knots = || {
+        let ends = [vec![0.0], at.clone(), vec![1.0]].concat();
+        KnotVector::new(1, ends).unwrap()
+    };
+    let net = at
+        .iter()
+        .flat_map(|&x| at.iter().map(move |&y| [x0 + x, y, 0.0]))
+        .collect();
+    let m = at.len();
+    let s = NurbsSurface::new(knots(), knots(), Net::new(m, m, net).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(s))
+}
+
+/// One cell of the first patch over 400 spans of the second is charged for each of them: the
+/// cell's 16 feet and itself are 17 units, and a budget of 100 ends inside the cell.
+#[test]
+fn a_cell_over_many_spans_is_charged_for_each() {
+    let (a, b) = (flat(0.0, 1), flat(0.0, 20));
+    let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let run = |budget: &mut Budget| {
+        same_place::one_place(
+            [&a, &b],
+            &unit,
+            &unit,
+            Point2::new(0.0, 0.0),
+            TOL,
+            &|p, _| Some(p),
+            budget,
+            &Stop::new(),
+        )
+    };
+    assert_eq!(run(&mut Budget::new(1000)).ok(), Some(true));
+    assert!(matches!(
+        run(&mut Budget::new(100)),
+        Err(Cut::End(SsiError::Budget(_)))
+    ));
+}
+
+/// Feet past the second patch's own knots are on no span of it, and are not proved by the
+/// polynomial of the last one carried on: the first patch moved half its width off the second
+/// is not one place with it, whatever extent it is given.
+#[test]
+fn feet_past_the_other_patchs_knots_prove_nothing() {
+    let (a, b) = (flat(0.5, 1), flat(0.0, 2));
+    let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let wide = Extent2d::from_bounds(0.0, 0.0, 2.0, 1.0).unwrap();
+    let got = same_place::one_place(
+        [&a, &b],
+        &unit,
+        &wide,
+        Point2::new(0.5, 0.0),
+        TOL,
+        &|p, _| Some(Point2::new(p.x + 0.5, p.y)),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    assert_eq!(got.ok(), Some(false));
 }

@@ -303,8 +303,8 @@ fn named_said(named: usize, found: usize) -> String {
 }
 
 /// The inputs of the node of `case` that was not made (`failed.node`), built under `mode`
-/// and merged into one scene: a blend's body (its whole input), a Boolean's body and its tool
-/// (tinted [`TOOL_TINT`]); with a line saying what is shown. The entities the kernel's error
+/// and merged into one scene: a blend's body (its whole input), a Boolean's, a trim's or a split's body and
+/// its tool (tinted [`TOOL_TINT`]); with a line saying what is shown. The entities the kernel's error
 /// names ([`NotMade::entities`], row `PF5779`) are marked [`crate::scene::NAMED`]. `None`
 /// for a primitive, or where no input could be built.
 pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene, String)> {
@@ -331,6 +331,9 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
             ));
         }
         Node::Boolean { a, b, .. } => vec![(*a, "body", None), (*b, "tool", Some(TOOL_TINT))],
+        Node::Trim { body, tool, .. } | Node::Split { body, tool, .. } => {
+            vec![(*body, "body", None), (*tool, "tool", Some(TOOL_TINT))]
+        }
         _ => return None,
     };
     let mut parts = Vec::new();

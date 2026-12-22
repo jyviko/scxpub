@@ -13,6 +13,9 @@
 //! | `box(frame, size)` | `make_box([0; 3], size)` then the frame |
 //! | `loft(frame_a, profile_a, frame_b, profile_b, #{ leave, strength })` | `crate::loft::make`: the sections matched by `sweep::match_loft_section_runs`, lofted by `sweep::loft_leaving` (or `sweep::loft` with both ends free), degree 1, capped |
 //! | `union` / `subtract` / `intersect` | `boolean::boolean` (an empty result is not made, `Empty`) |
+//! | `sheet(frame, path, width)` | `crate::sheet::make`: `sweep::extrude` of the path's curve, no caps |
+//! | `trim(sheet, tool, points)` | `trim::trim_sheet` |
+//! | `split(body, tool, point)` | `crate::sheet::split`: `trim::split_sheet` for a sheet, `split::split_body_by_sheet` for a solid, the piece at the point |
 //! | `round` / `chamfer` of `between(a, b)` or `in_plane(a, point, normal)` | one `blend_ordered` of every selection's edges, `Blend::Round` / `Blend::Chamfer`, one size, `Corners::Filled`, default options but `edge_overflow` |
 //! | `loft_seams(a)` | the record edges from a corner of the loft's first profile to a point off its plane (the same rule as scx's) |
 //! | options `#{ overflow: "keep_edges" / "roll_past" }` | `BlendOptions::edge_overflow`, `EdgeOverflow::KeepEdges` / `RollPast` (the default `KeepEdges`, as scx's) |
@@ -789,6 +792,17 @@ fn build(
         // built in world coordinates: placed by the identity
         Some(Node::Loft(l)) => primitive(i, &IDENTITY, Names::None, || crate::loft::make(l)),
         Some(Node::Swept(s)) => primitive(i, &IDENTITY, Names::None, || crate::swept::make(s)),
+        Some(Node::Sheet(s)) => primitive(i, &IDENTITY, Names::None, || crate::sheet::make(s)),
+        Some(Node::Trim { body, tool, keep }) => {
+            let (a, b) = (get(*body)?, get(*tool)?);
+            ops::trim::trim_sheet(&a, &b, keep).map_err(|e| pin_error(i, &e))
+        }
+        Some(Node::Split { body, tool, at }) => {
+            let (a, b) = (get(*body)?, get(*tool)?);
+            crate::sheet::split(&a, &b, *at)
+                .map_err(|e| pin_error(i, &e))?
+                .ok_or_else(|| lab_refusal(i, "lab_piece_undecided"))
+        }
         Some(Node::Boolean {
             op: Op::Imprint,
             a,
@@ -1036,6 +1050,9 @@ fn needed(case: &Case) -> BTreeSet<usize> {
         }
         match case.nodes.get(n) {
             Some(Node::Boolean { a, b, .. }) => todo.extend([*a, *b]),
+            Some(Node::Trim { body, tool, .. } | Node::Split { body, tool, .. }) => {
+                todo.extend([*body, *tool]);
+            }
             Some(Node::Blend { body, .. }) => todo.push(*body),
             _ => {}
         }

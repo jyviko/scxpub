@@ -16,6 +16,8 @@
 
 use core::fmt::{self, Write as _};
 
+use scx_num::units::Resolution;
+
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::Tag;
 use crate::wire::{Magic, Sink, Source, WrittenBy};
@@ -120,6 +122,7 @@ pub struct TextReader<'a> {
     sep: u8,
     version: Option<u16>,
     by: WrittenBy,
+    resolution: Resolution,
 }
 
 impl<'a> TextReader<'a> {
@@ -132,6 +135,7 @@ impl<'a> TextReader<'a> {
             sep: b' ',
             version: None,
             by: WrittenBy::Unstated,
+            resolution: Resolution::DEFAULT,
         }
     }
 
@@ -139,6 +143,13 @@ impl<'a> TextReader<'a> {
     #[must_use]
     pub const fn written_by(mut self, by: WrittenBy) -> Self {
         self.by = by;
+        self
+    }
+
+    /// The same reader, reading into a model of `resolution` ([`Source::resolution`]).
+    #[must_use]
+    pub const fn into_model(mut self, resolution: Resolution) -> Self {
+        self.resolution = resolution;
         self
     }
 
@@ -231,6 +242,10 @@ impl Source for TextReader<'_> {
 
     fn set_version(&mut self, version: u16) {
         self.version = Some(version);
+    }
+
+    fn resolution(&self) -> Resolution {
+        self.resolution
     }
 
     fn magic(&mut self, magic: Magic) -> Result<(), ReadError> {

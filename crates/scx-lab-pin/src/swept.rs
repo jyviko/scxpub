@@ -25,70 +25,72 @@ use solidcore_ops::sweep::{Curve, SweepFrame};
 /// The pin's curves of `profile` placed in `f`'s `x, y` plane, `None` where
 /// [`Profile::pieces`] makes none.
 fn curves(profile: &Profile, f: &Frame) -> Option<Vec<Curve>> {
+    Some(placed(profile.pieces()?, f))
+}
+
+/// The pin's curves of `pieces` placed in `f`'s `x, y` plane.
+pub fn placed(pieces: Vec<Piece>, f: &Frame) -> Vec<Curve> {
     let w = |p: [f64; 2]| f.to_world(Point3::new(p[0], p[1], 0.0)).to_array();
     let (x, z) = (f.x().as_vec().to_array(), f.z().as_vec().to_array());
     let minus_z = z.map(|c| -c);
-    Some(
-        profile
-            .pieces()?
-            .into_iter()
-            .map(|piece| match piece {
-                Piece::Line { start, end } => Curve::Line {
-                    start: w(start),
-                    end: w(end),
-                },
-                Piece::Arc {
-                    centre,
-                    radius,
-                    from,
-                    to,
-                    clockwise: false,
-                    ..
-                } => Curve::Arc {
-                    center: w(centre),
-                    axis: z,
-                    reference: x,
-                    radius,
-                    start: from,
-                    end: to,
-                },
-                // clockwise: the same arc about -z, its angles negated
-                Piece::Arc {
-                    centre,
-                    radius,
-                    from,
-                    to,
-                    clockwise: true,
-                    ..
-                } => Curve::Arc {
-                    center: w(centre),
-                    axis: minus_z,
-                    reference: x,
-                    radius,
-                    start: -from,
-                    end: -to,
-                },
-                Piece::Cubic { start, c1, c2, end } => Curve::Nurbs {
-                    degree: 3,
-                    points: [start, c1, c2, end]
-                        .map(|q| {
-                            let [a, b, c] = w(q);
-                            [a, b, c, 1.0]
-                        })
-                        .to_vec(),
-                    knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
-                },
-                Piece::Circle { centre, radius } => Curve::Arc {
-                    center: w(centre),
-                    axis: z,
-                    reference: x,
-                    radius,
-                    start: 0.0,
-                    end: 2.0 * core::f64::consts::PI,
-                },
-            })
-            .collect(),
-    )
+    pieces
+        .into_iter()
+        .map(|piece| match piece {
+            Piece::Line { start, end } => Curve::Line {
+                start: w(start),
+                end: w(end),
+            },
+            Piece::Arc {
+                centre,
+                radius,
+                from,
+                to,
+                clockwise: false,
+                ..
+            } => Curve::Arc {
+                center: w(centre),
+                axis: z,
+                reference: x,
+                radius,
+                start: from,
+                end: to,
+            },
+            // clockwise: the same arc about -z, its angles negated
+            Piece::Arc {
+                centre,
+                radius,
+                from,
+                to,
+                clockwise: true,
+                ..
+            } => Curve::Arc {
+                center: w(centre),
+                axis: minus_z,
+                reference: x,
+                radius,
+                start: -from,
+                end: -to,
+            },
+            Piece::Cubic { start, c1, c2, end } => Curve::Nurbs {
+                degree: 3,
+                points: [start, c1, c2, end]
+                    .map(|q| {
+                        let [a, b, c] = w(q);
+                        [a, b, c, 1.0]
+                    })
+                    .to_vec(),
+                knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            },
+            Piece::Circle { centre, radius } => Curve::Arc {
+                center: w(centre),
+                axis: z,
+                reference: x,
+                radius,
+                start: 0.0,
+                end: 2.0 * core::f64::consts::PI,
+            },
+        })
+        .collect()
 }
 
 /// `axis` and `angle` with the angle made positive (the axis turned round with it).

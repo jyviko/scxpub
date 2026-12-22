@@ -24,3 +24,6 @@ variable_fillets
 twisted_star_sweeps
 angled_corner_block
 flat_disc_corner
+trim_touch
+slanted_cut
+boss_over_edge

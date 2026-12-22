@@ -235,6 +235,41 @@ fn a_cut_balls_cap_moved_past_the_sphere_names_how_far_it_could_go() {
     assert!(made.is_ok(), "{made:?}");
 }
 
+/// A slab 20 x 20 x 8 whose side is a cylinder r 10 lying in its bottom plane. 2 up the top is
+/// tangent to it, and that builds: the text names the limit without calling it refused. Past it
+/// the two do not meet.
+#[test]
+fn a_slab_raised_to_its_round_sides_top_builds_and_past_it_is_refused() {
+    let d = Document::default();
+    let mut cx = PlainCx::new();
+    let size = [20.0, 20.0, 20.0].map(mm);
+    let slab = scx_make::block(&at([0.0; 3]), size, &mut cx.cx(&d)).unwrap();
+    let lying = Frame::new(
+        Point3::new(20.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let side = scx_make::cylinder(&lying, mm(10.0), mm(20.0), &mut cx.cx(&d)).unwrap();
+    let size = [60.0, 40.0, 8.0].map(mm);
+    let keep = scx_make::block(&at([-5.0, -5.0, 0.0]), size, &mut cx.cx(&d)).unwrap();
+    let b = op(&slab.body, &side.body, BooleanOp::Union);
+    let b = op(&b, &keep.body, BooleanOp::Intersect);
+    let top = plane_at(&b, 8.0);
+    let up = |by: f64| with_cx(|cx| offset_faces(&b, &[(top, mm(by))], Join::Extend, cx));
+    let made = up(2.0).unwrap().body;
+    // the block to the axis and a quarter of the cylinder
+    let want = 4000.0 + 500.0 * PI;
+    assert!((vol(&made) - want).abs() < 1e-6, "{}", vol(&made));
+    assert_eq!(class(&made), Class::Solid);
+    let e = up(3.0).unwrap_err();
+    assert!(
+        e.to_string()
+            .ends_with("a move of less than 2 mm stays short of that"),
+        "{e}"
+    );
+}
+
 /// The pin's `a_cones_top_moved_past_its_rim_notch_is_refused_with_the_room` (#32148): a cone
 /// r 25 to 10 over 50 with a notch r 1.2 in its top rim, the notch's axis on the top rim. The
 /// top plane cuts both in circles, which part where 25 - 0.3 z = 10 - 1.2, at z = 54: a move

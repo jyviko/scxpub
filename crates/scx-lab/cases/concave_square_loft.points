@@ -1,5 +1,5 @@
 points 1
-pin 040be9a512
+pin 6fc7c8262c
 
 point loft_unsplit
   note The unsplit loft (4 walls): both kernels 5278.116014, 6 faces 12 edges. The split loft is another solid (PF6127).
@@ -119,7 +119,7 @@ point near_cusp_seams_nurbs
   expect match
 
 point seams_top
-  note Seams then the top rim r1: both refuse (scx trace_undecided, the pin CornerUnsupported at the rim).
+  note Seams then the top rim r1: both refuse (scx trace_undecided, the pin NoRoom).
   row PF6129
   mode sample
   param a0 15.0
@@ -135,11 +135,11 @@ point seams_top
   param split on
   param start 0.0
   param top 1.0
-  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":2,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":2,"outcome":"NoRoom","rank":0,"volume":null}
   expect match
 
 point seams_top_nurbs
-  note NURBS twin of seams_top: Seams then the top rim r1: both refuse (scx trace_undecided, the pin CornerUnsupported at the rim).
+  note NURBS twin of seams_top: Seams then the top rim r1: both refuse (scx trace_undecided, the pin NoRoom).
   mode sample
   param a0 15.0
   param a1 30.0
@@ -154,7 +154,7 @@ point seams_top_nurbs
   param split on
   param start 0.0
   param top 1.0
-  pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":2,"outcome":"CornerUnsupported","rank":0,"volume":null}
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":2,"outcome":"NoRoom","rank":0,"volume":null}
   expect match
 
 point rims
@@ -173,7 +173,7 @@ point rims
   param split off
   param start 0.0
   param top 1.0
-  pin {"area":1757.1177002126965,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":5265.867932894566}
+  pin {"area":1757.1176961726414,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":5265.867932894565}
   expect match
 
 point rims_nurbs
@@ -192,7 +192,7 @@ point rims_nurbs
   param split off
   param start 0.0
   param top 1.0
-  pin {"area":1757.11769383995,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":5265.867928537458}
+  pin {"area":1757.1176897998948,"edges":28,"faces":14,"outcome":"valid","rank":4,"vertices":16,"volume":5265.86792853746}
   expect match
 
 point loft
@@ -238,7 +238,7 @@ point loft_nurbs
   scx {"area":1782.1931125282551,"edges":24,"faces":10,"outcome":"clean","rank":4,"vertices":16,"volume":5105.401227435682}
 
 point design
-  note Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 rounds on 8 walls: 14 faces, 32 edges); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215111 (the split loft, PF6127).
+  note Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 rounds on 8 walls: 14 faces, 32 edges); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF6127).
   row PF6130
   mode sample
   param a0 15.0
@@ -254,12 +254,12 @@ point design
   param split on
   param start 0.0
   param top 0.0
-  pin {"area":1638.3617663146242,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5033.215110511007}
+  pin {"area":1638.3617856800784,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5033.215147306429}
   expect known
   scx {"area":1625.326462440895,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.1910332095395}
 
 point design_nurbs
-  note NURBS twin of design: Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 rounds on 8 walls: 14 faces, 32 edges); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215111 (the split loft, PF6127).
+  note NURBS twin of design: Brett's design as saved (split, seams r2). scx 4974.191033 with 36 edges against 32 (4 rounds on 8 walls: 14 faces, 32 edges); SolidCraft's pin route 4974.152090 (drop); the lab's pin route 5033.215147 (the split loft, PF6127).
   row PF6130
   mode sample
   param a0 15.0
@@ -275,12 +275,12 @@ point design_nurbs
   param split on
   param start 0.0
   param top 0.0
-  pin {"area":1638.3616609536443,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5033.2151105111425}
+  pin {"area":1638.3616715159524,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5033.21514730656}
   expect known
   scx {"area":1625.326462440895,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":4974.191033209539}
 
 point seams_unsplit
-  note The simplest gate: unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779839 (as SolidCraft's, drop; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
+  note The simplest gate: unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779856 (SolidCraft's 5168.779839; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
   row PF6126
   mode sample
   param a0 15.0
@@ -296,12 +296,12 @@ point seams_unsplit
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1650.4794887499177,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839306992}
+  pin {"area":1650.4794971242488,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263702}
   expect known
   scx {"area":1650.4802037521135,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739739}
 
 point seams_unsplit_nurbs
-  note NURBS twin of seams_unsplit: The simplest gate: unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779839 (as SolidCraft's, drop; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
+  note NURBS twin of seams_unsplit: The simplest gate: unsplit, seams r2, loop from -y. Truth 5168.781118873 (an integral from the wall's net, PF6184). Pin 5168.779856 (SolidCraft's 5168.779839; its rounds lie inside the ball's path, docs/12 round-fit-inside-rolling-ball). scx builds 5168.781108 but its check finds two TrimShape faults and 24 edges against 20.
   row PF6126
   mode sample
   param a0 15.0
@@ -317,7 +317,7 @@ point seams_unsplit_nurbs
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1650.4793943689256,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839307163}
+  pin {"area":1650.4793896781252,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263864}
   expect known
   scx {"area":1650.4802037521133,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739737}
 
@@ -338,7 +338,7 @@ point seams_from_x
   param split off
   param start 1.0
   param top 0.0
-  pin {"area":1650.4794887499188,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839306993}
+  pin {"area":1650.4794971242497,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263702}
   expect known
   scx {"area":1650.4802037524553,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739739}
 
@@ -359,7 +359,7 @@ point seams_from_x_nurbs
   param split off
   param start 1.0
   param top 0.0
-  pin {"area":1650.4793943689263,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798393071635}
+  pin {"area":1650.4793896781257,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263864}
   expect known
   scx {"area":1650.4802037524553,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739738}
 
@@ -380,7 +380,7 @@ point seams_from_x_cw
   param split off
   param start 1.0
   param top 0.0
-  pin {"area":1650.4794887499188,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839306993}
+  pin {"area":1650.4794971242497,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263702}
   expect known
   scx {"area":1650.4802037518812,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739739}
 
@@ -401,7 +401,7 @@ point seams_from_x_cw_nurbs
   param split off
   param start 1.0
   param top 0.0
-  pin {"area":1650.4793943689263,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798393071635}
+  pin {"area":1650.4793896781257,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263864}
   expect known
   scx {"area":1650.480203751881,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
 
@@ -422,7 +422,7 @@ point seams_from_y_cw
   param split off
   param start 2.0
   param top 0.0
-  pin {"area":1650.4794887499183,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839306996}
+  pin {"area":1650.4794971242488,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798562637045}
   expect known
   scx {"area":1650.4802037516263,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739735}
 
@@ -443,7 +443,7 @@ point seams_from_y_cw_nurbs
   param split off
   param start 2.0
   param top 0.0
-  pin {"area":1650.479394368925,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798393071635}
+  pin {"area":1650.4793896781255,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798562638645}
   expect known
   scx {"area":1650.4802037516265,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":5168.781107739737}
 
@@ -464,7 +464,7 @@ point seams_from_mx
   param split off
   param start 3.0
   param top 0.0
-  pin {"area":1650.479488749918,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839306991}
+  pin {"area":1650.4794971242484,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.7798562637}
   expect known
   scx {"area":1650.4802037522343,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
 
@@ -485,12 +485,12 @@ point seams_from_mx_nurbs
   param split off
   param start 3.0
   param top 0.0
-  pin {"area":1650.4793943689253,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779839307161}
+  pin {"area":1650.4793896781255,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":5168.779856263861}
   expect known
   scx {"area":1650.4802037522343,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":5168.781107739738}
 
 point leave_first
-  note Only the base leaves at its angle: pin 4212.091820 (drop's 4212.091820); scx's check finds eight TrimShape faults.
+  note Only the base leaves at its angle: pin 4212.091813 (drop's 4212.091820); scx's check finds eight TrimShape faults.
   row PF6126
   mode sample
   param a0 15.0
@@ -506,12 +506,12 @@ point leave_first
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1500.8151502740936,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4212.09182032151}
+  pin {"area":1500.8151456099743,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4212.091813370679}
   expect known
   scx {"area":1500.8153277145689,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":4212.091973282039}
 
 point leave_first_nurbs
-  note NURBS twin of leave_first: Only the base leaves at its angle: pin 4212.091820 (drop's 4212.091820); scx's check finds eight TrimShape faults.
+  note NURBS twin of leave_first: Only the base leaves at its angle: pin 4212.091813 (drop's 4212.091820); scx's check finds eight TrimShape faults.
   row PF6126
   mode sample
   param a0 15.0
@@ -527,12 +527,12 @@ point leave_first_nurbs
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1500.815057970155,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4212.091820321674}
+  pin {"area":1500.8150453925582,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":4212.091813370867}
   expect known
   scx {"area":1500.815327714569,"edges":24,"faces":10,"outcome":"invalid","rank":1,"vertices":12,"volume":4212.09197328204}
 
 point seams_base
-  note Seams then the base outline r1: scx refuses (trace_rail), the pin builds 5159.908923.
+  note Seams then the base outline r1: scx refuses (trace_rail), the pin builds 5159.908940.
   row PF6129
   mode sample
   param a0 15.0
@@ -548,12 +548,12 @@ point seams_base
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1632.528404830525,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5159.908923447418}
+  pin {"area":1632.528413841226,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5159.908940397211}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 
 point seams_base_nurbs
-  note NURBS twin of seams_base: Seams then the base outline r1: scx refuses (trace_rail), the pin builds 5159.908923.
+  note NURBS twin of seams_base: Seams then the base outline r1: scx refuses (trace_rail), the pin builds 5159.908940.
   row PF6129
   mode sample
   param a0 15.0
@@ -569,12 +569,12 @@ point seams_base_nurbs
   param split off
   param start 0.0
   param top 0.0
-  pin {"area":1632.5283512939138,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5159.908923447416}
+  pin {"area":1632.5283603046148,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":5159.908940397211}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 
 point design_base
-  note The design with the base outline r1: scx refuses (trace_rail), the pin builds 5022.586729.
+  note The design with the base outline r1: scx refuses (trace_rail), the pin builds 5022.586770.
   row PF6129
   mode sample
   param a0 15.0
@@ -590,12 +590,12 @@ point design_base
   param split on
   param start 0.0
   param top 0.0
-  pin {"area":1616.7372669475312,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.586728852248}
+  pin {"area":1616.7372940943392,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.586769686871}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 
 point design_base_nurbs
-  note NURBS twin of design_base: The design with the base outline r1: scx refuses (trace_rail), the pin builds 5022.586729.
+  note NURBS twin of design_base: The design with the base outline r1: scx refuses (trace_rail), the pin builds 5022.586770.
   row PF6129
   mode sample
   param a0 15.0
@@ -611,7 +611,7 @@ point design_base_nurbs
   param split on
   param start 0.0
   param top 0.0
-  pin {"area":1616.7372083476664,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.586728852249}
+  pin {"area":1616.7372354945248,"edges":56,"faces":26,"outcome":"valid","rank":4,"vertices":32,"volume":5022.58676968687}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_rail","node":2,"outcome":"trace_rail","rank":0,"volume":null}
 

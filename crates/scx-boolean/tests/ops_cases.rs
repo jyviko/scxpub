@@ -238,9 +238,10 @@ fn proved(body: &Brep, what: &str) {
 
 /// A union of two free solids touching along a line within the resolution, the line the sole
 /// link between them (PF3404, by PF3356's rule): two solids sharing the line's edge of four
-/// fins (D5), valid under the radial contract, nothing removed, the volumes' sum `sum`
-/// within `lens` (the sliver an overlap inside the coincidence shares, read as a touch) and
-/// 2e-9 of itself.
+/// fins (D5), valid under the radial contract, the volumes' sum `sum` within `lens` (the sliver
+/// an overlap inside the coincidence shares, read as a touch) and 2e-9 of itself. Where they
+/// overlap (`lens` past 0) the neck that joined them is gone, recorded once as collapsed with a
+/// bound that holds it (PF6251); an exact touch removes nothing.
 fn at_line(body: &Brep, sum: f64, lens: f64, what: &str) {
     assert_eq!(solids(body), 2, "{what}: solids");
     assert_eq!(
@@ -255,7 +256,14 @@ fn at_line(body: &Brep, sum: f64, lens: f64, what: &str) {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     scx_check::contract(body, &mut cx, Contacts::Radial)
         .unwrap_or_else(|e| panic!("{what}: contract {e:?}"));
-    assert!(body.removed().is_empty(), "{what}: {:?}", body.removed());
+    match body.removed() {
+        [] => assert!(lens == 0.0, "{what}: the neck went unrecorded"),
+        [r] => assert!(
+            r.how == Removal::Collapsed && 0.0 < lens && lens <= r.bound,
+            "{what}: {r:?} for a lens of {lens}"
+        ),
+        more => panic!("{what}: {more:?}"),
+    }
     let v = volume(body);
     assert!(
         (v - sum).abs() <= lens + 2e-9 * sum,

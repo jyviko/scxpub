@@ -1621,12 +1621,15 @@ impl<'a> InverseSource<'a> {
         // A procedural face's net holds its bound inside its box only: a foot past the box
         // (a curve along the box's edge, a rounding off it) is taken on the edge. In a
         // coordinate in which the net records a period, only where the edge is a foot too
-        // (under half a period off, its point within `tol` of the curve's): otherwise the
-        // foot was moved by whole periods to the walk's copy as the curve runs on across the
-        // seam, the same point of the net, and is kept (PF3016: a section round a coil's tube,
-        // walked down from the seam, was held on the seam at every sample and jumped half a
-        // turn).
-        // perf: one surface point, only where a periodic coordinate is past the box.
+        // (under half a period off, its point as near the curve's as the foot's, to the
+        // rounding of a point): otherwise the foot was moved by whole periods to the walk's
+        // copy as the curve runs on across the seam, the same point of the net, and is kept
+        // (PF3016: a section round a coil's tube, walked down from the seam, was held on the
+        // seam at every sample and jumped half a turn; PF5811: a cut ellipsoid's rim across
+        // its turn's start was held on the seam by up to `tol` and never fitted within the
+        // aim). The pin's form of a placed revolution is periodic and its trims run on across
+        // its start the same.
+        // perf: two surface points, only where a periodic coordinate is past the box.
         Ok(if matches!(self.surface, Surface::Procedural(_)) {
             let edge = Point2::new(
                 uv.x.clamp(self.domain[0].min(), self.domain[0].max()),
@@ -1639,7 +1642,9 @@ impl<'a> InverseSource<'a> {
                     } else {
                         Point2::new(uv.x, at)
                     };
-                    self.surface.point(e).distance(q) <= self.tol
+                    let foot = self.surface.point(uv).distance(q);
+                    let rounding = 64.0 * f64::EPSILON * q.to_vec().length().max(1.0);
+                    self.surface.point(e).distance(q) <= foot + rounding
                 };
                 x != at
                     && n.period(axis)

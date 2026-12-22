@@ -798,6 +798,20 @@ impl<'a> Clip<'a> {
         }
     }
 
+    /// The runs of the line `o + s d`, `d` a unit, inside both extents, as [`Self::clip`] keeps
+    /// them: one that has no length is a point.
+    pub(super) fn runs(&self, o: Point3, d: Vec3) -> Vec<[f64; 2]> {
+        let shape = Shape::Line { o, d };
+        let mut sides = Vec::new();
+        self.a.region.sides(&mut sides);
+        self.b.region.sides(&mut sides);
+        let mut cuts = Vec::new();
+        for side in &sides {
+            shape.crossings(side, &mut cuts);
+        }
+        self.spans(&shape, cuts)
+    }
+
     /// The pieces of `raws` inside both extents, onto `curves` and `points`. `None` when a
     /// curve kind refuses its data (not reached for the shapes the sections build).
     pub(super) fn clip(

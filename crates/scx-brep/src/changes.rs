@@ -734,6 +734,21 @@ impl Log {
         self.faces.list.clone()
     }
 
+    /// [`Log::written_faces`], borrowed.
+    pub(crate) fn faces_were(&self) -> &[(FaceId, Arc<FaceRecord>)] {
+        &self.faces.list
+    }
+
+    /// The edge as the draft started with it, where it was written since.
+    pub(crate) fn edge_was(&self, id: EdgeId) -> Option<&EdgeGeom> {
+        self.edges.list.iter().find(|x| x.0 == id).map(|x| &x.1)
+    }
+
+    /// Whether `entity` took another in by a merge.
+    pub(crate) fn took_in(&self, entity: Entity) -> bool {
+        self.heirs.values().any(|&x| x == entity)
+    }
+
     /// Before the first write to a face the draft started with: keeps the record.
     pub(crate) fn face_written(&mut self, id: FaceId, face: &Arc<FaceRecord>) {
         if id.index() < self.start.faces {

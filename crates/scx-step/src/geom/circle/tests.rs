@@ -13,10 +13,11 @@ use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, TAU};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_p21::part42::geom::{self, CurveForm, KnotSpec, Logical};
 
-use super::{SplineCircle, spline_circle};
+use super::{SplineCircle, circle_edge, spline_circle};
 
 /// The reader's spline of a `B_SPLINE_CURVE_WITH_KNOTS` (rational with `weights`).
 fn spline(
@@ -308,4 +309,39 @@ fn a_circle_written_with_unclamped_knots_is_a_circle() {
         circle_of(&make(1.0)).is_none(),
         "a spline off its circle is a circle"
     );
+}
+
+/// A quarter circle run as `q = t` and as `q = t^2` (`q` the tangent of half the angle) are
+/// the same arc. The first's edge is the circle's; the second stops at its start, two control
+/// points there one point, and its edge stays the spline, whichever end is the stopped one.
+#[test]
+fn an_arc_that_stops_at_an_end_stays_its_spline() {
+    let arc = |degree: usize, points: Vec<[f64; 3]>, weights: Vec<f64>| {
+        let m = degree + 1;
+        spline(degree, points, Some(weights), vec![0.0, 1.0], vec![m, m])
+    };
+    let (from, to) = ([2.0, 0.0, 0.0], [0.0, 2.0, 0.0]);
+    let even = arc(2, vec![from, [2.0, 2.0, 0.0], to], vec![1.0, 1.0, 2.0]);
+    let mut points = vec![from, from, [2.0, 2.0 / 3.0, 0.0], [2.0, 2.0, 0.0], to];
+    let mut weights = vec![1.0, 1.0, 1.0, 1.0, 2.0];
+    let stopped = arc(4, points.clone(), weights.clone());
+    points.reverse();
+    weights.reverse();
+    let reversed = arc(4, points, weights);
+    let edge = |n: &NurbsCurve<3>, ends: [[f64; 3]; 2]| {
+        circle_edge(
+            &Curve::Nurbs(n.clone().into()),
+            ends.map(Point3::from_array),
+            true,
+            false,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    assert!(matches!(edge(&even, [from, to]), Some(Curve::Circle(_))));
+    for (n, ends) in [(&stopped, [from, to]), (&reversed, [to, from])] {
+        let c = circle_of(n).unwrap();
+        assert!((c.swept - FRAC_PI_2).abs() < 1e-12, "{}", c.swept);
+        assert!(edge(n, ends).is_none());
+    }
 }

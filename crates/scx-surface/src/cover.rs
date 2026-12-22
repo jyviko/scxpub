@@ -31,7 +31,9 @@ use scx_nurbs::Approach;
 use crate::Surface;
 use crate::error::SurfaceError;
 
+mod along;
 mod grow;
+pub use along::ContinuedAlong;
 pub use grow::{GrownCover, Growth};
 
 /// The grid's points a side, corners included (the pin's `NUM_SAMPLES`).

@@ -144,6 +144,66 @@ fn an_arc_sweep_is_pappus() {
     }
 }
 
+/// A tip on the bend's axis (rp 10, PF6370): its two walls close to one vertex there, so the
+/// body has an edge and a vertex less than the clear bend's, Pappus's volume, and no finding,
+/// proved and sampled.
+/// The pin counts 47 edges: here each of the tip's two walls also has its side closed to the
+/// pole, an edge of no length.
+#[test]
+fn a_tip_on_the_arcs_axis_turns_in_place() {
+    let want = section_area(&star(10.0, 2.0, 6.0)) * 10.0 * PI / 2.0;
+    let point = at(&[
+        ("edges", text("none")),
+        ("path", text("arc")),
+        ("rp", num(10.0)),
+    ]);
+    let r = run(
+        &load(CASE, &point).unwrap_or_default(),
+        &[Mode::Sample, Mode::Prove],
+    );
+    assert_eq!(r.modes.len(), 2);
+    for m in &r.modes {
+        let v = volume(m);
+        assert!((v - want).abs() <= 1e-9 * want, "{v} against {want}: {m:?}");
+        assert_eq!(m.counts, Some([18, 49, 31]), "{m:?}");
+        assert!(
+            m.unmet.is_empty() && m.findings.is_empty() && m.undecided == 0,
+            "{m:?}"
+        );
+    }
+}
+
+/// One lens leaning on the bow (R19d, PF6369): it reaches 10 where the bow bends to a radius of
+/// 6.25, so its sections turn back at the tip, but its walls keep clear of each other. The body
+/// is what they enclose, V = A L cos(lean) = 538.918367, as the pin's. One wall for each of the
+/// section's four arcs, none cut half way, where the bow's curvature does not jump; the pin
+/// joins the two arcs of a side (4 faces).
+#[test]
+fn a_lens_that_turns_back_on_the_bow_builds() {
+    for nurbs in ["off", "on"] {
+        let point = at(&[
+            ("edges", text("none")),
+            ("path", text("spline")),
+            ("section", text("lens")),
+            ("nurbs", text(nurbs)),
+        ]);
+        let r = run(
+            &load(CASE, &point).unwrap_or_default(),
+            &[Mode::Sample, Mode::Prove],
+        );
+        assert_eq!(r.modes.len(), 2);
+        for m in &r.modes {
+            let v = volume(m);
+            assert!((v - 538.918_367).abs() <= 1e-4, "{v}: {m:?}");
+            assert_eq!(m.counts, Some([6, 12, 8]), "{m:?}");
+            assert!(
+                m.unmet.is_empty() && m.findings.is_empty() && m.undecided == 0,
+                "{m:?}"
+            );
+        }
+    }
+}
+
 /// Past the bend's axis (rp 9 under tips at 10) the untwisted sweep is the swept set, the tip's
 /// far part on the axis's other side, not the plain Pappus figure (docs/12
 /// `controlled-sweep-past-arc-axis`); twisted, the walls cross and scx refuses.
@@ -185,6 +245,72 @@ fn a_section_past_the_arcs_axis_is_the_swept_set_or_refused() {
     let twisted = arc(90.0);
     let name = twisted.not_made.map(|e| e.name);
     assert_eq!(name.as_deref(), Some("tight_arc"));
+}
+
+/// The helix as the drawn 3D spline through its points (PF6371): the spline leaves the origin
+/// along its first chord, 1.79 degrees off the profile's normal, and the profile is carried
+/// rigidly from where it lies, so V = A L cos(lean). Its walls turn by about 0.06 degrees at
+/// the fit points between, no edge; at the first and the last inner one, beside the end spans
+/// that bend up to twice as hard, they crease by degrees: 3 walls a side and 2 caps, not a wall a
+/// span. An eighth of a turn, 12 spans, and the one lens of four arcs, which meets the hard end
+/// spans as the design's half turn of the whole star does (50 faces, 770 before): that is the
+/// point `helix_fitted`.
+#[test]
+fn a_fitted_helix_is_cut_only_where_its_walls_crease() {
+    let (rh, c) = (20.0_f64, 40.0 / (2.0 * PI));
+    let s = rh.hypot(c);
+    let n = 12_u32;
+    let fit: Vec<_> = (0..=n)
+        .map(|i| {
+            let th = 0.25 * PI * f64::from(i) / f64::from(n);
+            scx_num::vector3d::Point3::new(
+                rh * th.cos() - rh,
+                (c * rh * th.sin() - rh * c * th) / s,
+                (rh * rh * th.sin() + c * c * th) / s,
+            )
+        })
+        .collect();
+    // the drawn spline's length by fine chords, its lean by its first chord
+    let length: f64 = scx_paths::catmull_rom::beziers(&fit)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(scx_paths::SpaceBezier::cubic)
+        .map(|b| {
+            let m = 4000_u32;
+            let at = |k: u32| b.point(f64::from(k) / f64::from(m));
+            (0..m)
+                .filter_map(|k| Some(at(k)?.distance(at(k + 1)?)))
+                .sum::<f64>()
+        })
+        .sum();
+    let first = fit[1] - fit[0];
+    // the lens: two caps of the circle of radius 26 through its tips, 10 out and 2 up
+    let half = (10.0_f64 / 26.0).asin();
+    let area = 2.0 * 26.0 * 26.0 * (half - half.sin() * half.cos());
+    let want = area * length * first.z / first.length();
+    for nurbs in ["off", "on"] {
+        let point = at(&[
+            ("edges", text("none")),
+            ("path", text("helix_fit")),
+            ("turns", num(0.125)),
+            ("section", text("lens")),
+            ("nurbs", text(nurbs)),
+        ]);
+        let r = run(
+            &load(CASE, &point).unwrap_or_default(),
+            &[Mode::Sample, Mode::Prove],
+        );
+        assert_eq!(r.modes.len(), 2);
+        for m in &r.modes {
+            let v = volume(m);
+            assert!((v - want).abs() <= 3e-4, "{v} against {want}: {m:?}");
+            assert_eq!(m.counts.map(|c| c[0]), Some(14), "{m:?}");
+            assert!(
+                m.unmet.is_empty() && m.findings.is_empty() && m.undecided == 0,
+                "{m:?}"
+            );
+        }
+    }
 }
 
 /// The node the case shows when it rounds: its last.

@@ -200,10 +200,17 @@ pub struct ApexLoft {
     /// `Some(Basis::Sampled { owed: Owed::ApexCrossing })` where the walls meet at the apex in
     /// a way the crossing check cannot decide (the body is exact; its proof is owed).
     pub basis: Option<Basis>,
+    /// The loft's warnings: a loop two of whose segments may cross
+    /// ([`WarningKind::SectionMayCross`](scx_brep::op::WarningKind::SectionMayCross)) or were not
+    /// told apart ([`WarningKind::SectionNotChecked`](scx_brep::op::WarningKind::SectionNotChecked)).
+    pub warnings: Vec<scx_brep::op::Warning>,
 }
 
-/// Roles only: nothing to say ([`scx_make::Record`]).
-impl scx_make::Record for ApexLoft {}
+impl scx_make::Record for ApexLoft {
+    fn warnings(&self) -> &[scx_brep::op::Warning] {
+        &self.warnings
+    }
+}
 
 /// A solid from the planar loop `segments` of `plane` (lines and arcs, in its coordinates) to
 /// `apex`, off the plane: a pyramid, or a cone for a circle. The base faces away from the apex.
@@ -258,6 +265,8 @@ pub fn loft_to_point(
                     base: Some(faces.base),
                     walls: faces.walls,
                     basis,
+                    // A loop proved convex.
+                    warnings: Vec::new(),
                 },
             })
         }
@@ -271,6 +280,7 @@ pub fn loft_to_point(
                     base: faces.start,
                     walls: faces.walls,
                     basis: None,
+                    warnings: faces.warnings,
                 },
             })
         }
@@ -456,6 +466,7 @@ pub fn loft_to_point_with_rails(
             base: faces.start,
             walls: faces.walls,
             basis,
+            warnings: faces.warnings,
         },
     })
 }

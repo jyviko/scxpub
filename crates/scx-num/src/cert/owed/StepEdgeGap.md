@@ -1,5 +1,6 @@
-A STEP import's edge gap from a spline face under `Proofs::Defer` and `Proofs::Sample` (rows
-PF3501, SD147). Under Prove the import's gaps step proves each edge's curve against each face's
+A STEP import's edge gap from a spline or procedural face under `Proofs::Defer` and
+`Proofs::Sample` (rows PF3501, SD147; procedural faces, such as a revolution the pin reads on its
+spline form, row PF5824). Under Prove the import's gaps step proves each edge's curve against each face's
 whole surface (`OnSurface::prove_then`), to raise the edge where it stands off past the zone; on
 a spline face that search is most of the import (26 of 61 ms on SolidCraft's spindle pin end,
 all within the zone). The pin measures no such gap on import: it fits the face's trims and takes

@@ -1,5 +1,5 @@
 points 1
-pin 64e7045992
+pin 6fc7c8262c
 
 point unblended
   note The disc with its through bite, no round.
@@ -85,7 +85,7 @@ point small_round
   param nurbs off
   param overflow roll_past
   param r 5.0
-  pin {"area":21225.458552957854,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":152528.81067111716}
+  pin {"area":21225.458553095435,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":6,"volume":152528.81067111713}
   expect match
 
 point keep_edges_spindle

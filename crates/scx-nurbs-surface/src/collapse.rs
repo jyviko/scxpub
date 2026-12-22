@@ -16,6 +16,10 @@
 //! [`NurbsSurface::collapsed`] asks one direction (over the iso-line's whole range or a part,
 //! a trimmed face's), [`NurbsSurface::collapse`] both, as a [`Collapse`].
 //!
+//! To rounding is not exactly: a line within its rounding of a point may still move, and the
+//! partial along it is then not zero. A proof that drops that partial asks
+//! [`NurbsSurface::one_point_exactly`], which compares the control points as numbers.
+//!
 //! At a pole `S_u × S_v` vanishes, but along a line of parameters `uv + t dir`, `t > 0`, the
 //! normal has a limit: with `D = dir_u ∂/∂u + dir_v ∂/∂v`,
 //! `S_u × S_v = Σ_k t^k N_k / k!`, `N_k = Σ_m C(k, m) D^m S_u × D^(k−m) S_v`, and the normal
@@ -44,6 +48,7 @@
 
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, above, gamma};
+use scx_num::eft::two_prod;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_SQ;
 use scx_nurbs::{Approach, MAX_DEGREE};
@@ -439,6 +444,64 @@ impl<const D: usize> NurbsSurface<D> {
         self.side_collapsed(side, reach)
     }
 
+    /// Whether the iso-line along `axis` at the parameter `at` across it is proved to be one point,
+    /// as numbers: no rounding is allowed for, unlike [`Self::collapsed`] at reach 0. Then the
+    /// partials along the line are exactly zero on it.
+    ///
+    /// Proved where the line's control points are a row of the net itself: at a clamped end, or
+    /// at a knot across `axis` as often repeated as the degree. That row is the one of the
+    /// domain's own spans that end at `at`, the spans the line is evaluated on: knots repeated
+    /// before the first of them (or past the last) belong to rows the line does not read. `false`
+    /// where the spans on the two sides of `at` read two rows. The row is one point if and only
+    /// if its homogeneous points `(w P, w)` are proportional, `w_0 X_i = w_i X_0`, which the exact
+    /// products settle (the weights are positive). `false` for any other line, and where a
+    /// product leaves the range its error is exact in.
+    #[must_use]
+    pub fn one_point_exactly(&self, axis: ParamAxis, at: f64) -> bool {
+        let across = self.knot_vector(other(axis));
+        let (p, n) = (across.degree(), across.point_count());
+        let k = across.knots();
+        // the row whose basis function is one at `at`, every other zero, on each nonempty span
+        // of the domain that ends there: `at` fills the row's inner knots, the span's own among them
+        #[allow(clippy::float_cmp)] // a row of the net is met at the knot itself
+        let row_of = |span: usize| -> Option<Option<usize>> {
+            let (lo, hi) = (*k.get(span)?, *k.get(span + 1)?);
+            if !(lo < hi && (lo == at || hi == at)) {
+                return None;
+            }
+            let row = if lo == at { span - p } else { span };
+            let inner = k.get(row + 1..=row + p)?;
+            Some((!inner.is_empty() && inner.iter().all(|&x| x == at)).then_some(row))
+        };
+        let mut rows = (p..n).filter_map(row_of);
+        let Some(Some(row)) = rows.next() else {
+            return false;
+        };
+        if rows.any(|r| r != Some(row)) {
+            return false;
+        }
+        let homogeneous = |j: usize| -> Option<([f64; D], f64)> {
+            let (i, j) = match axis {
+                ParamAxis::U => (j, row),
+                ParamAxis::V => (row, j),
+            };
+            match self.weighted_points().zip(self.weights()) {
+                Some((wp, w)) => Some((*wp.get(i, j)?, *w.get(i, j)?)),
+                None => Some((*self.points().get(i, j)?, 1.0)),
+            }
+        };
+        let Some((x0, w0)) = homogeneous(0) else {
+            return false;
+        };
+        (1..self.knot_vector(axis).point_count()).all(|j| {
+            homogeneous(j).is_some_and(|(x, w)| {
+                x.iter()
+                    .zip(x0)
+                    .all(|(&x, x0)| same_product([x, w0], [x0, w]))
+            })
+        })
+    }
+
     /// [`Self::boundary_collapsed`], worked out.
     fn side_collapsed(&self, side: Boundary, reach: f64) -> Result<bool> {
         let (lo, hi) = (self.domain().min(), self.domain().max());
@@ -449,6 +512,21 @@ impl<const D: usize> NurbsSurface<D> {
         };
         self.collapsed(side.along(), at, reach, None)
     }
+}
+
+/// Whether `a b = c d` as real numbers. `false` where a product is so large or so small that its
+/// rounding error may not be a number of the format.
+#[allow(clippy::float_cmp)] // the two parts of an exact product are compared as numbers
+fn same_product([a, b]: [f64; 2], [c, d]: [f64; 2]) -> bool {
+    let exact = |a: f64, b: f64| {
+        let (p, e) = two_prod(a, b);
+        let whole = a == 0.0 || b == 0.0 || (1e-280..=1e280).contains(&p.abs());
+        whole.then_some((p, e))
+    };
+    // the rounded product and its error are one pair for one real number
+    exact(a, b)
+        .zip(exact(c, d))
+        .is_some_and(|((p, e), (q, f))| p == q && e == f)
 }
 
 /// The highest order of partial the pole normal reads.

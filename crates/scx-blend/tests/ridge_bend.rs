@@ -169,3 +169,15 @@ fn far_bends_keep_the_corner() {
         }
     }
 }
+
+/// A ridge bent sideways one way and the other are mirror images, so the corner changes the
+/// volume alike (row `PF6893`: 3.006134 against 3.008668 mm^3 at 10 degrees, `r` 1, its patch
+/// made from one way round).
+#[test]
+fn mirrored_bends_take_the_same_corner() {
+    for r in [1.0, 2.0] {
+        let [a, b] = [-10.0, 10.0]
+            .map(|deg| rounded(&bent(Bent::Sideways, deg), r, Proofs::Sample, false).1);
+        assert!((a - b).abs() < 1e-8, "r {r}: {a} against {b}");
+    }
+}

@@ -123,6 +123,14 @@
 //!   stretches' normals (about its first one's, out to the farthest one's plus its own turn)
 //!   and its box, so a pair of long parts whose planes stay apart settles whole, however
 //!   finely the skin's stations cut the path (PF3664).
+//!   A piece cut from a span reads its own normal, or no cut would narrow the cone (PF6371): the
+//!   start's, turned by the least rotation taking the span's start tangent to the piece's. The
+//!   frame `M' = kappa B x M` carries the tangent too, so it differs from that rotation only by
+//!   a turn `h` about the tangent. With the tangent at `rho` from the start's on the sphere,
+//!   going round it by `dphi`, `dh = (1 - cos rho) dphi` and `sin rho |dphi| <= ds`, so `|dh| <=
+//!   tan(rho / 2) ds <= s ds` for `rho <= s <= 2`: `|h| <= L^2 / 2` over a span turning at most
+//!   `L = kappa` times its length. The stations' frames, off it by what the next one's normal
+//!   is off the span's end so turned, are read by adding that, as in the bent window.
 //!
 //! - **Runs on** (PF4127; the square plain sweep only,
 //!   [`Stretches::clear_where_it_comes_back`]). Two parts joined by a stretch of path whose
@@ -887,19 +895,32 @@ impl Stretch {
                 let (head, _) = split(n, &h, t1);
                 let (_, tail) = split(n, &head, if t1 > 0.0 { t0 / t1 } else { 0.0 });
                 let length = polygon(n, &tail);
-                // in a plane, the frame turns with the tangent (module docs, "Bent window"):
-                // the piece's normal is the start's turned as far as the tangent, and it turns
-                // over the piece at most its curvature times its length; else the piece keeps
-                // the whole span's turn bound
-                let planar = self.bend.and_then(|axis| {
-                    let (t_start, e0) = start_tangent(n, &h)?;
+                // the frame turns with the tangent: in a plane about its normal (module docs,
+                // "Bent window"), in space by the least turn within a bound (module docs,
+                // "Planes apart"). The piece's normal is the start's turned as far as the
+                // tangent, and it turns over the piece at most its curvature times its length
+                let with_tangent = start_tangent(n, &h).and_then(|(t_start, e0)| {
                     let (t_here, e1) = start_tangent(n, &tail)?;
-                    let phi = signed(axis, t_start, t_here);
-                    let turn =
-                        self.kappa * length * (1.0 + gamma(8)) + self.slack + e0 + e1 + gamma(16);
-                    Some((Rotation::about(axis, phi).apply(self.normal), turn))
+                    let (normal, slack) = if let Some(axis) = self.bend {
+                        let phi = signed(axis, t_start, t_here);
+                        let normal = Rotation::about(axis, phi).apply(self.normal);
+                        (normal, self.slack)
+                    } else {
+                        // perf: two least turns a cut of a span of a path in space
+                        let (t_end, e2) = end_tangent(n, &h)?;
+                        let whole = self.kappa * self.length * (1.0 + gamma(8));
+                        if whole.is_nan() || whole > 2.0 {
+                            return None;
+                        }
+                        let off = angle(least_turn(t_start, t_end, self.normal), self.to?);
+                        let twist = 0.5 * whole * whole;
+                        let normal = least_turn(t_start, t_here, self.normal);
+                        (normal, off + twist + e2 + gamma(32))
+                    };
+                    let turn = self.kappa * length * (1.0 + gamma(8)) + slack + e0 + e1 + gamma(16);
+                    Some((normal, turn))
                 });
-                match planar {
+                match with_tangent {
                     Some((normal, turn)) if turn < self.turn => {
                         (Course::Span { n, h: tail }, normal, turn, length)
                     }
@@ -973,6 +994,13 @@ fn end_tangent(n: usize, h: &[H; MOST_CTRL]) -> Option<(Vec3, f64)> {
 /// The angle between two vectors (radians, `0` to `pi`).
 fn angle(a: Vec3, b: Vec3) -> f64 {
     fmath::atan2(a.cross(b).length(), a.dot(b))
+}
+
+/// `v` turned as the least rotation taking `a`'s direction to `b`'s does.
+fn least_turn(a: Vec3, b: Vec3, v: Vec3) -> Vec3 {
+    a.cross(b)
+        .normalized()
+        .map_or(v, |axis| Rotation::about(axis, angle(a, b)).apply(v))
 }
 
 /// The signed angle (right-handed about the unit `axis`) from `a` to `b`, both square to it.

@@ -16,8 +16,8 @@ use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document};
-use scx_check::Contacts;
+use scx_brep::{Brep, Document, Face};
+use scx_check::{Contacts, Undecided};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -74,18 +74,38 @@ fn passes(body: &Brep, label: &str) {
         .unwrap_or_else(|e| panic!("{label}: contract {e:?}"));
 }
 
+/// Holds `body` to the full check with no finding, and nothing undecided but whether two edges
+/// of the boss's underside past the side lie within the coincidence of each other.
+fn clean_but_for_the_sliver_s_pair(body: &Brep, label: &str) {
+    let doc = Document::default();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{label}: {:?}", found.list);
+    let under = body.faces().find(is_underside).unwrap().id();
+    let bounds = |e| body.edge(e).unwrap().fins().any(|x| x.face == under);
+    for u in &found.undecided {
+        assert!(
+            matches!(u, Undecided::EdgesWithinCoincidence { a, b, .. } if bounds(*a) && bounds(*b)),
+            "{label}: {u:?}"
+        );
+    }
+}
+
 /// The faces on a plane facing down at the block's top (z = 25): the boss's underside past
 /// the side.
 fn undersides(body: &Brep) -> usize {
-    body.faces()
-        .filter(|f| match f.surface() {
-            Surface::Plane(p) => {
-                let n = p.frame().z().as_vec();
-                n.z < -0.5 && (p.frame().origin().z - 25.0).abs() < 1e-9
-            }
-            _ => false,
-        })
-        .count()
+    body.faces().filter(is_underside).count()
+}
+
+fn is_underside(f: &Face<'_>) -> bool {
+    match f.surface() {
+        Surface::Plane(p) => {
+            let n = p.frame().z().as_vec();
+            n.z < -0.5 && (p.frame().origin().z - 25.0).abs() < 1e-9
+        }
+        _ => false,
+    }
 }
 
 fn volume(body: &Brep) -> f64 {
@@ -129,6 +149,35 @@ fn a_boss_over_the_edge_at_or_past_the_resolution_keeps_its_sliver() {
             "over {over:e}"
         );
         passes(&done.body, &format!("over {over:e}"));
+    }
+}
+
+/// The sliver does not depend on where the foot circle's seam falls (PF4810): with the seam
+/// vertex on the overhang, beside its top, no eighth of either arc stands past the
+/// tolerance, and the sliver was read onto the block's edge, `over` off the boss's wall
+/// (`EdgeOffFace`). At `1.0001e-5` the full check cannot tell the sliver's depth from the
+/// coincidence (its edges `1.00001` of it apart): it has no finding, and may leave only that pair
+/// undecided.
+#[test]
+fn an_overhang_past_the_resolution_keeps_its_sliver_with_the_seam_beside_its_top() {
+    let want = 60.0 * 40.0 * 25.0 + PI * 25.0 * 10.0;
+    for (seam, over) in [
+        (1e-3, 1.001e-5),
+        (-1e-3, 1.001e-5),
+        (5e-4, 1.001e-5),
+        (1e-3, 1.0001e-5),
+        (0.6131, 1.0001e-5),
+    ] {
+        let body = union_scaled(1.0, 5.0, 10.0, seam, over).body;
+        let at = format!("seam {seam:e}, over {over:e}");
+        assert_eq!(body.faces().count(), 9, "{at}");
+        assert_eq!(undersides(&body), 1, "{at}");
+        assert!((volume(&body) - want).abs() <= 1e-6, "{at}");
+        if over > 1.0005e-5 {
+            passes(&body, &at);
+        } else {
+            clean_but_for_the_sliver_s_pair(&body, &at);
+        }
     }
 }
 

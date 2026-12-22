@@ -537,6 +537,88 @@ fn compact_preserves_every_live_id_that_fits() {
     out.edit().finish_checking_all(&doc).unwrap();
 }
 
+/// The contact a removed feature names ([`Brep::removed_on`], PF6251) stays as it was read, and
+/// its edges are the body's own that lie along it, after each way their ids change: a
+/// renumbering, a removed edge, a move, an operand's edge built anew in another body, by its
+/// origin, and a merge into a longer edge. An edge beside the contact on its line is not its.
+#[test]
+fn a_removed_feature_s_contact_follows_the_body() {
+    let neck = op::Removed {
+        how: op::Removal::Collapsed,
+        area: 1.0,
+        bound: 1e-5,
+    };
+    let doc = Document::default();
+    let named = |b: &Brep, i| b.removed_along(i).collect::<Vec<_>>();
+    let line = |d: &mut Draft, from: f64, to: f64| {
+        let l = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let ends = [from, to].map(|x| {
+            let at = VertexRecord::new(Point3::new(x, 0.0, 0.0));
+            d.add_vertex(at).unwrap()
+        });
+        let shape = EdgeShape::Curve {
+            curve: Curve::Line(l),
+            interval: Extent1d::new(from, to).unwrap(),
+        };
+        d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+    };
+    let piece =
+        |from: f64, to: f64| LinePiece::new([from, to].map(|x| Point3::new(x, 0.0, 0.0))).unwrap();
+    let mut d = Draft::new();
+    let edges = [(0.0, 1.0), (1.0, 2.0), (2.0, 3.0)].map(|(p, q)| line(&mut d, p, q));
+    d.remove_edge(edges[0]).unwrap();
+    d.note_removed(neck);
+    d.note_removed_along(neck, piece(1.0, 3.0), [edges[2], edges[1]]);
+    d.note_removed_along(neck, piece(1.0, 2.0), [edges[2], edges[1]]);
+    d.note_removed_along(neck, piece(5.0, 6.0), [edges[2]]);
+    let (body, _) = d.finish_references_only(doc).unwrap();
+    assert_eq!(body.removed_on(0), None);
+    assert_eq!(body.removed_on(1), Some(piece(1.0, 3.0)));
+    assert_eq!(named(&body, 1), [edges[1], edges[2]]);
+    assert_eq!(named(&body, 2), [edges[1]]);
+    assert_eq!(body.removed_on(3), None);
+    let (dense, map) = body.compact();
+    assert_eq!(dense.removed_on(1), Some(piece(1.0, 3.0)));
+    assert_eq!(
+        named(&dense, 1),
+        [edges[1], edges[2]].map(|e| map.edge(e).unwrap())
+    );
+
+    let mut d = body.edit();
+    let up = scx_num::math::Affine::translation(Vec3::new(0.0, 0.0, 4.0));
+    d.transform(&up, &doc).unwrap();
+    let (moved, _) = d.finish_references_only(doc).unwrap();
+    let ends = moved.removed_on(1).unwrap().ends();
+    assert_eq!(ends, [1.0, 3.0].map(|x| Point3::new(x, 0.0, 4.0)));
+    assert_eq!(named(&moved, 1), [edges[1], edges[2]]);
+
+    let mut d = body.edit();
+    d.remove_edge(edges[1]).unwrap();
+    d.retain_removed(|i| i == 1 || i == 2);
+    let (cut, _) = d.finish_references_only(doc).unwrap();
+    assert_eq!(cut.removed().len(), 2);
+    assert_eq!(cut.removed_on(0), Some(piece(1.0, 3.0)));
+    assert_eq!(named(&cut, 0), [edges[2]]);
+    assert_eq!(cut.removed_on(1), None);
+
+    // An operand's edges built anew as one, twice as long: the contact stays its own length.
+    let mut d = Draft::new();
+    let new = line(&mut d, 1.0, 5.0);
+    let one = Operand::from_raw(1);
+    for e in [edges[1], edges[2]] {
+        d.derive(new, Origin::Operand(one, Entity::Edge(e)))
+            .unwrap();
+    }
+    d.note_removed(neck);
+    d.carry_operand(&body, one);
+    let (made, _) = d.finish_references_only(doc).unwrap();
+    assert_eq!(made.removed().len(), 5);
+    assert_eq!(made.removed_on(2), Some(piece(1.0, 3.0)));
+    assert_eq!(named(&made, 2), [new]);
+    assert_eq!(made.removed_on(3), Some(piece(1.0, 2.0)));
+    assert!([0, 1, 4].iter().all(|&i| made.removed_on(i).is_none()));
+}
+
 #[test]
 fn compact_renumbers_densely_in_order() {
     let mut s = sheet();
@@ -611,4 +693,125 @@ fn record_sizes_stay_small() {
     assert!(size_of::<EdgeGeom>() <= size_of::<EdgeShape>() + 24 + 16 + 16);
     assert_eq!(size_of::<Fin>(), 8);
     assert_eq!(size_of::<EdgeAdj>(), 24);
+}
+
+/// PF6251: a contact is an edge's while both its walls are at it. Noted between two surfaces, it
+/// goes where one of them is replaced, and the body owes the feature's figure; another face's
+/// surface is nothing to it. A move of the whole body in the same draft, before that edit or after
+/// it, hides none of it, and one of a body whose contact edge took another in, which may be how it
+/// grew or may not, leaves the contact and owes the figure. A third face at the edge is no wall of it,
+/// through a move and after it. Noted at an edge of three surfaces it names none, for which two are
+/// its walls is not known, and none once an edit leaves two of them, moved or not.
+#[test]
+fn a_contact_needs_the_two_walls_it_was_noted_at() {
+    use scx_num::cert::{Basis, Owed};
+    let doc = Document::default();
+    let neck = op::Removed {
+        how: op::Removal::Collapsed,
+        area: 1.0,
+        bound: 1e-5,
+    };
+    let at = |z: f64| {
+        let on = Frame::new(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        Surface::Plane(Plane::new(on.unwrap()))
+    };
+    // `n` faces at one straight edge, each on its own plane, and one more at a second edge.
+    let made = |n: u32, then: &dyn Fn(&mut Draft, &[FaceId])| {
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let ends = [0.0, 4.0].map(|x| {
+            let p = VertexRecord::new(Point3::new(x, 0.0, 0.0));
+            d.add_vertex(p).unwrap()
+        });
+        let (curve, interval) = line(4.0);
+        let shape = EdgeShape::Curve { curve, interval };
+        let e = [(); 2].map(|()| d.add_edge(EdgeGeom::new(shape.clone(), ends)).unwrap());
+        let faces: Vec<FaceId> = (0..=n)
+            .map(|i| {
+                let geom = UseGeom::Point(Point2::new(0.0, 0.0));
+                let on = EdgeUse::new(e[usize::from(i == n)], Sense::Forward, geom);
+                let loops = vec![LoopRecord::new(vec![on])];
+                let face = FaceRecord::new(at(f64::from(i)), [shell, shell], loops);
+                d.add_face(face).unwrap()
+            })
+            .collect();
+        let piece = LinePiece::new([0.0, 4.0].map(|x| Point3::new(x, 0.0, 0.0))).unwrap();
+        d.note_removed_along(neck, piece, [e[0]]);
+        then(&mut d, &faces);
+        (d.finish_references_only(doc).unwrap().0, piece, faces)
+    };
+    let owed = Basis::Sampled {
+        owed: Owed::LensBound,
+    };
+    let (body, piece, faces) = made(2, &|_, _| ());
+    assert_eq!(body.removed_on(0), Some(piece));
+    let up = Vec3::new(0.0, 0.0, 20.0);
+    let raised = LinePiece::new(piece.ends().map(|p| p + up)).unwrap();
+    let up = scx_num::math::Affine::translation(up);
+    for (i, kept) in [(0, false), (1, false), (2, true)] {
+        // The body moved: not at all, before the edit, after it.
+        for (before, after) in [(false, false), (true, false), (false, true)] {
+            let mut d = body.edit();
+            if before {
+                d.transform(&up, &doc).unwrap();
+            }
+            d.face_mut(faces[i]).unwrap().surface = at(9.0);
+            if after {
+                d.transform(&up, &doc).unwrap();
+            }
+            let (got, _) = d.finish_references_only(doc).unwrap();
+            let named = format!("{i} {before} {after}");
+            let on = if before || after { raised } else { piece };
+            assert_eq!(got.removed(), [neck], "{named}");
+            assert_eq!(got.removed_on(0), kept.then_some(on), "{named}");
+            assert_eq!(got.noted().contains(&owed), !kept, "{named}");
+        }
+    }
+    let [along, beside] = [0, 2].map(|i| body.face(faces[i]).unwrap().uses().next().unwrap());
+    let [along, beside] = [along, beside].map(|u| u.edge().id());
+    for whole in [false, true] {
+        let mut d = body.edit();
+        d.remove_face(faces[2]).unwrap();
+        d.merge_edge(beside, along).unwrap();
+        if whole {
+            d.transform(&up, &doc).unwrap();
+        }
+        let (got, _) = d.finish_references_only(doc).unwrap();
+        assert_eq!(got.removed_on(0), (!whole).then_some(piece));
+        assert_eq!(got.noted().contains(&owed), whole);
+    }
+    // A third face at the contact's edge, then a move, then a wall or that face gone, then a move.
+    for (gone, kept) in [(None, true), (Some(0), false), (Some(3), true)] {
+        let mut d = body.edit();
+        let beside = d.face(faces[0]).unwrap().record().clone();
+        let third = FaceRecord::new(at(7.0), beside.sides, beside.loops.clone());
+        let mut faces = faces.clone();
+        faces.push(d.add_face(third).unwrap());
+        d.transform(&up, &doc).unwrap();
+        if let Some(i) = gone {
+            d.remove_face(faces[i]).unwrap();
+        }
+        d.transform(&up.inverse().unwrap(), &doc).unwrap();
+        let (got, _) = d.finish_references_only(doc).unwrap();
+        assert_eq!(got.removed(), [neck], "{gone:?}");
+        assert_eq!(got.removed_on(0), kept.then_some(piece), "{gone:?}");
+        assert_eq!(got.noted().contains(&owed), !kept, "{gone:?}");
+    }
+    for (gone, moved) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (body, _, _) = made(3, &|d, faces| {
+            if gone {
+                d.remove_face(faces[2]).unwrap();
+            }
+            if moved {
+                d.transform(&up, &doc).unwrap();
+            }
+        });
+        assert_eq!(body.removed(), [neck], "{gone} {moved}");
+        assert_eq!(body.removed_on(0), None, "{gone} {moved}");
+        assert!(body.noted().is_empty(), "{gone} {moved}");
+    }
 }

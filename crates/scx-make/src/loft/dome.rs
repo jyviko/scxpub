@@ -139,6 +139,7 @@ fn tangent(section: &Section, apex: Point3, cx: &mut Cx<'_>) -> Result<Made<Loft
                 held: Vec::new(),
                 limited: None,
             },
+            warnings: plan.warnings,
         },
     })
 }

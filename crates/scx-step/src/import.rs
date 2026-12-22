@@ -189,6 +189,17 @@ pub enum BuildError {
         /// The shell.
         shell: u64,
     },
+    /// A solid's shell one of whose faces lies on either half of a whole revolved circle or
+    /// ellipse meeting its axis (its boundary does not say which half, and the halves are
+    /// different surfaces), where the shell bounds its region from outside as written on both
+    /// halves or on neither: two different solids, or only a turned shell's mirror solid, and
+    /// the file does not say which (row PF5745, t2 1218zzGS).
+    EitherHalf {
+        /// The shell.
+        shell: u64,
+        /// The face.
+        face: u64,
+    },
     /// The records do not make a valid body.
     Unfinished(FinishCause),
     /// Closing gaps (SP4): the stitch of the faces refused or could not finish, as for a
@@ -230,6 +241,7 @@ impl BuildError {
             Self::Degenerate { .. }
             | Self::NotOrientable { .. }
             | Self::Flat { .. }
+            | Self::EitherHalf { .. }
             | Self::Unfinished(_)
             | Self::PastPatch { .. }
             | Self::GapPastBody { .. } => ErrorKind::Refused,
@@ -266,6 +278,7 @@ impl BuildError {
             Self::Pcurve { cause, .. } => cause.name(),
             Self::NotOrientable { .. } => "step_not_orientable",
             Self::Flat { .. } => "step_flat_shell",
+            Self::EitherHalf { .. } => "step_either_half",
             Self::Unfinished(c) => c.name(),
             Self::Mass { cause, .. } => cause.name(),
             Self::Check(e) => e.name(),
@@ -317,6 +330,10 @@ impl fmt::Display for BuildError {
             Self::Pcurve { face, cause } => write!(f, "face #{face}: {cause}"),
             Self::NotOrientable { shell } => write!(f, "shell #{shell} is not orientable"),
             Self::Flat { shell } => write!(f, "shell #{shell} bounds no volume"),
+            Self::EitherHalf { shell, face } => write!(
+                f,
+                "face #{face} lies on either half of its revolved profile, and shell #{shell} does not say which"
+            ),
             Self::Unfinished(c) => write!(f, "the body is not valid: {c}"),
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
             Self::Check(e) => write!(f, "{e}"),
@@ -448,10 +465,23 @@ impl fmt::Display for Apart {
 #[non_exhaustive]
 pub enum Note {
     /// The face's `same_sense` disagreed with its loops (its outer loop runs clockwise about
-    /// the normal it names): the loops are kept and the normal taken from them.
+    /// the normal it names): the loops are kept and the normal taken from them. Or its loop
+    /// passes both poles of its surface, and the faces beside it show that its bound is written
+    /// the wrong way round: the bound is turned (row PF6038).
     TurnedFace {
         /// The face.
         face: u64,
+    },
+    /// The face's loop passes both poles of its surface, so it is one of the two faces between
+    /// its two meridians, and the faces beside it contradict it without showing which: either
+    /// fits the file with one mistake in it. The narrower was taken, which is not certain to be
+    /// what was meant (row PF6038; at half a turn neither is narrower, and the loop is
+    /// followed). A face the file does settle is a [`Note::TurnedFace`].
+    NarrowerLune {
+        /// The face.
+        face: u64,
+        /// Whether that turned the face over; else it is the face as written.
+        turned: bool,
     },
     /// The edge's `same_sense` disagreed with its vertices on a curve that does not close:
     /// the vertices are kept and the edge runs the way they say.
@@ -742,6 +772,14 @@ pub enum Note {
         /// The face.
         face: u64,
     },
+    /// An inner bound of the face, its outer bound marked, ran the way the outer one runs
+    /// (its `FACE_BOUND` orientation wrong: alone it bounds a region in uv): it is run the
+    /// other way, its uses and their curves the same (the pin's `face_pcurves`, its "inner
+    /// loops written the way their outer loop runs turned round", row PF5811).
+    InnerLoopTurned {
+        /// The face.
+        face: u64,
+    },
     /// The face is a shallow step's floor whose walls the file leaves out, bounding it by the
     /// edges of the face above it, which lie past what any raise covers off it: each wall is
     /// built again along the floor's normal and the floor takes the edges moved onto it (the
@@ -973,6 +1011,7 @@ impl scx_brep::Located for BuildError {
             | Self::PastPatch { .. }
             | Self::NotOrientable { .. }
             | Self::Flat { .. }
+            | Self::EitherHalf { .. }
             | Self::Check(..)
             | Self::TableFull(..)
             | Self::Exhausted(..)

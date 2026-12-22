@@ -81,6 +81,25 @@ pub(crate) fn admit(axis: ParamAxis, ext: Extent1d, reach: Reach) -> Result<(), 
 }
 
 impl Dir {
+    /// The direction `axis` over `ext` along `arcs`, an end past a break on the arc before it
+    /// where that stays within the angle `apart` ([`Arcs::bezier_past`]); and the angle it is
+    /// off by at most.
+    pub(crate) fn past(
+        axis: ParamAxis,
+        ext: Extent1d,
+        arcs: Arcs,
+        apart: f64,
+    ) -> Result<(Self, f64), SurfaceError> {
+        admit(axis, ext, Reach::Arcs(arcs))?;
+        let (knots, ctrl, off) = arcs.bezier_past(ext.min(), ext.max(), apart);
+        let dir = Self {
+            degree: 2,
+            knots,
+            ctrl,
+        };
+        Ok((dir, off))
+    }
+
     /// The direction `axis` over `ext`, refused where it leaves `reach` ([`admit`]).
     pub(crate) fn new(axis: ParamAxis, ext: Extent1d, reach: Reach) -> Result<Self, SurfaceError> {
         admit(axis, ext, reach)?;

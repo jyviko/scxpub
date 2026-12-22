@@ -40,7 +40,7 @@ use scx_num::predicates::cross_is_zero;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section as Profile;
-use scx_surface::{Definition, Surface};
+use scx_surface::{Definition, StandIn, Surface};
 
 use crate::TraceError;
 use crate::chain::{Measured, Reading, curvature_vector};
@@ -645,7 +645,7 @@ fn link(
         r,
         wedge,
         size,
-        |f| rims.analytic(f).map(|a| &**a),
+        |f| rims.analytic(f).map(StandIn::surface),
         budget,
         stop,
     )

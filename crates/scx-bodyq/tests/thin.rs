@@ -275,6 +275,24 @@ fn a_spent_budget_gives_what_was_found() {
     }
 }
 
+/// Wherever the budget runs out, also while a search still queues its rims, the answer is what was
+/// found and that the budget ran out, never a body without a boundary.
+#[test]
+fn any_budget_too_small_is_a_short_answer() {
+    let s = slotted();
+    let mut full = budget();
+    let all = thin_places(&s.body, mm(5.0), &mut full, &Stop::new()).unwrap();
+    for units in 0..full.used() {
+        match thin_places(&s.body, mm(5.0), &mut Budget::new(units), &Stop::new()) {
+            Err(ThinError::Short(cut)) => {
+                assert!(matches!(cut.why, Short::Exhausted(_)), "{units}: {cut:?}");
+                assert_eq!(cut.found[..], all[..cut.found.len()], "{units}");
+            }
+            r => panic!("{units} of {}: {r:?}", full.used()),
+        }
+    }
+}
+
 #[test]
 fn bad_lengths_are_refused() {
     let s = slab([1.0, 1.0, 1.0]);

@@ -9,6 +9,8 @@
 //! iostream, with sticky state bits to test and `clear()`, and `Option` per extracted field;
 //! here each read returns `Result` and is chained with `?`.
 
+use scx_num::units::Resolution;
+
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::Tag;
 use crate::wire::{Magic, Sink, Source, WrittenBy};
@@ -80,6 +82,7 @@ pub struct Reader<'a> {
     pos: usize,
     version: Option<u16>,
     by: WrittenBy,
+    resolution: Resolution,
 }
 
 impl<'a> Reader<'a> {
@@ -91,6 +94,7 @@ impl<'a> Reader<'a> {
             pos: 0,
             version: None,
             by: WrittenBy::Unstated,
+            resolution: Resolution::DEFAULT,
         }
     }
 
@@ -98,6 +102,13 @@ impl<'a> Reader<'a> {
     #[must_use]
     pub const fn written_by(mut self, by: WrittenBy) -> Self {
         self.by = by;
+        self
+    }
+
+    /// The same reader, reading into a model of `resolution` ([`Source::resolution`]).
+    #[must_use]
+    pub const fn into_model(mut self, resolution: Resolution) -> Self {
+        self.resolution = resolution;
         self
     }
 
@@ -133,6 +144,10 @@ impl Source for Reader<'_> {
 
     fn set_version(&mut self, version: u16) {
         self.version = Some(version);
+    }
+
+    fn resolution(&self) -> Resolution {
+        self.resolution
     }
 
     fn magic(&mut self, magic: Magic) -> Result<(), ReadError> {

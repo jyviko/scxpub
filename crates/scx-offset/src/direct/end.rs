@@ -157,7 +157,7 @@ fn section(
     target: &Surface,
     behind: bool,
     cx: &mut Cx<'_>,
-    mut budget: scx_num::budget::Budget,
+    mut budget: scx_brep::op::StepBudget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     let cut = super::stage(
         cx,

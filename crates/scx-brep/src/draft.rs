@@ -31,10 +31,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_curve::Curve;
-use scx_num::cert::Basis;
+use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
+use scx_surface::Surface;
 
 use crate::body::BodyCells;
 use crate::brep::Brep;
@@ -45,11 +46,12 @@ use crate::document::Document;
 use crate::error::{Absent, TableFull};
 use crate::finish::Unfinished;
 use crate::id::{EdgeId, Entity, EntityKind, FaceId, RegionId, ShellId, VertexId};
+use crate::line_piece::LinePiece;
 use crate::op::Removed;
 use crate::record::{
     EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, Fin, RegionRecord, ShellRecord, VertexRecord,
 };
-use crate::tables::Tables;
+use crate::tables::{Along, Tables, surfaces_at};
 use crate::touched::Touched;
 use crate::view::{At, Drafting, Edge, Face, Region, Shell, Vertex};
 
@@ -98,6 +100,122 @@ impl Default for Draft {
     }
 }
 
+/// Reads the contacts the features left out were collapsed into on the finished body's edges
+/// ([`Brep::removed_along`]): an edge still there is itself, one merged is its survivor, one
+/// cut or built anew is its pieces, and of these the edges that share a part of the contact
+/// within `reach`, both its walls still at them, are its. `carried` are operands' edges
+/// ([`Draft::carry_operand`]). A contact whose walls the edit took apart, or gave another
+/// surface, is dropped: its feature stays, of no known place.
+///
+/// perf: nothing for a body no feature of which names a contact; else, for each edge named, a
+/// pass over the edges' changes.
+fn settle_along(t: &mut Tables, changes: &Changes, reach: f64) {
+    let Some(left) = &mut t.left_out else {
+        return;
+    };
+    let carried = core::mem::take(&mut left.carried);
+    if left.along().is_empty() && carried.is_empty() {
+        return;
+    }
+    let became = |own: Origin, whole: Option<EdgeId>| {
+        let made = changes.edges.created.iter();
+        let made = made.filter(move |(_, o)| o.iter().any(|&x| x == own));
+        let merged = changes.edges.merged.iter().filter(move |m| {
+            m.taken.contains(&own) || whole.is_some_and(|e| m.absorbed.contains(&e))
+        });
+        made.map(|x| x.0).chain(merged.map(|m| m.survivor))
+    };
+    let (edges, faces, adjacency) = (&t.edges, &t.faces, &t.adjacency);
+    let on = |x: &Along, e: EdgeId| match edges.get(e).map(|g| &g.shape) {
+        Some(EdgeShape::Curve { curve, interval }) => {
+            x.piece.shared(curve, *interval, reach).is_some()
+                && x.supported(&surfaces_at(&[e], adjacency, faces))
+        }
+        _ => false,
+    };
+    let read = |x: &Along, now: &dyn Fn(EdgeId) -> Vec<EdgeId>| Along {
+        feature: x.feature,
+        piece: x.piece,
+        edges: (x.edges.iter().flat_map(|&e| now(e)))
+            .filter(|&e| on(x, e))
+            .collect(),
+        walls: x.walls.clone(),
+        stood: None,
+    };
+    let own = left.along().iter().map(|x| {
+        read(x, &|e| {
+            let now = became(Origin::Edge(e), Some(e));
+            core::iter::once(e).chain(now).collect()
+        })
+    });
+    let theirs = carried.iter().map(|(k, x)| {
+        read(x, &|e| {
+            let onto = changes.edges.coincident.iter();
+            let onto = onto.filter(|c| c.operand == *k && c.entity == e);
+            let now = became(Origin::Operand(*k, Entity::Edge(e)), None);
+            onto.map(|c| c.onto).chain(now).collect()
+        })
+    });
+    let all = own.chain(theirs).collect();
+    left.set_along(all);
+}
+
+/// Notes that the body owes a feature's figure ([`Owed::LensBound`]) where the edit left its
+/// bound behind ([`outgrown`]).
+fn owe_outgrown(t: &mut Tables, log: &Log, reach: f64) {
+    if t.along().iter().any(|x| outgrown(x, t, log, reach)) {
+        t.note(LENS_OWED);
+    }
+}
+
+/// Whether the edit left the bound of the feature at contact `x` behind: a bound is of the walls it
+/// was read on, and the edit gave one of them another surface in its place, or made an edge along
+/// the contact longer (a merge takes in an edge of its own, and makes none) by more than `reach`,
+/// what a vertex may be off. The edges and faces are read against what the draft started with, or,
+/// where the contact was moved whole since, against that as it was moved ([`Stood`]).
+///
+/// perf: for each edge named, a pass over the edges and faces written.
+fn outgrown(x: &Along, t: &Tables, log: &Log, reach: f64) -> bool {
+    let differs = |f: FaceId, was: &Surface| t.faces.get(f).is_some_and(|now| now.surface != *was);
+    let longer = |e: EdgeId| {
+        let grown = length_was(x, e, log)
+            .zip(t.edges.get(e).and_then(length))
+            .is_some_and(|(was, now)| now > was + reach);
+        grown && !log.took_in(e.into())
+    };
+    x.edges.iter().any(|&e| longer(e))
+        || match &x.stood {
+            Some(stood) => stood.faces.iter().any(|(f, was)| differs(*f, was)),
+            None => log.faces_were().iter().any(|(f, was)| {
+                let mut uses = was.loops.iter().flat_map(|l| &l.uses);
+                differs(*f, &was.surface) && uses.any(|u| x.edges.contains(&u.edge))
+            }),
+        }
+}
+
+/// How long contact `x`'s edge `e` was when its feature's bound was last known to hold: as the
+/// draft started with it, or as that was moved since. `None` for one not written since, one made
+/// since, and one that is no straight piece.
+fn length_was(x: &Along, e: EdgeId, log: &Log) -> Option<f64> {
+    match &x.stood {
+        Some(stood) => stood.lengths.iter().find(|l| l.0 == e).map(|l| l.1),
+        None => log.edge_was(e).and_then(length),
+    }
+}
+
+/// The length of a straight edge.
+fn length(g: &EdgeGeom) -> Option<f64> {
+    match &g.shape {
+        EdgeShape::Curve { curve, interval } => LinePiece::of(curve, *interval).map(|p| p.length()),
+        EdgeShape::Collapsed => None,
+    }
+}
+
+/// What a body owes whose edit left a feature's bound behind ([`owe_outgrown`]).
+const LENS_OWED: Basis = Basis::Sampled {
+    owed: Owed::LensBound,
+};
+
 impl Draft {
     /// An empty draft: the outside region alone.
     #[must_use]
@@ -138,7 +256,7 @@ impl Draft {
                 edges: t.edges.vacated(),
                 adjacency: t.adjacency.vacated(),
                 vertices: t.vertices.vacated(),
-                removed: t.removed.clone(),
+                left_out: t.left_out.clone(),
                 noted: t.noted.clone(),
             },
             log,
@@ -227,9 +345,11 @@ impl Draft {
             Ok(dirty) => {
                 let seed = self.touched.seed(dirty);
                 let written = self.log.written_faces();
-                let changes = self.log.changes(&self.t);
                 let mut t = self.t;
+                owe_outgrown(&mut t, &self.log, res.zone().mm());
+                let changes = self.log.changes(&t);
                 crate::made::carry(&mut t, &written, &changes);
+                settle_along(&mut t, &changes, res.zone().mm());
                 let held = sides.hold();
                 Ok((Brep::from_tables_seeded(t, res, seed, held), changes))
             }
@@ -272,9 +392,11 @@ impl Draft {
         match check::run(&self.t, &self.pending, res, check) {
             Ok(()) => {
                 let written = self.log.written_faces();
-                let changes = self.log.changes(&self.t);
                 let mut t = self.t;
+                owe_outgrown(&mut t, &self.log, res.zone().mm());
+                let changes = self.log.changes(&t);
                 crate::made::carry(&mut t, &written, &changes);
+                settle_along(&mut t, &changes, res.zone().mm());
                 Ok((Brep::from_tables(t, res, sides.hold()), changes))
             }
             Err(cause) => Err(Box::new(Unfinished { draft: self, cause })),
@@ -294,8 +416,11 @@ impl Draft {
         };
         match checked {
             Ok(()) => {
-                let changes = self.log.changes(&self.t);
-                Ok((Brep::from_tables(self.t, doc.resolution(), true), changes))
+                let mut t = self.t;
+                owe_outgrown(&mut t, &self.log, doc.resolution().zone().mm());
+                let changes = self.log.changes(&t);
+                settle_along(&mut t, &changes, doc.resolution().zone().mm());
+                Ok((Brep::from_tables(t, doc.resolution(), true), changes))
             }
             Err(cause) => Err(Box::new(Unfinished { draft: self, cause })),
         }
@@ -774,21 +899,73 @@ impl Draft {
     /// ([`Brep::removed`]).
     #[must_use]
     pub fn removed(&self) -> &[Removed] {
-        &self.t.removed
+        self.t.removed()
     }
 
     /// Records that the operation building this draft left `r` out: the finished body carries
     /// it ([`Brep::removed`]). An operation that reads a second body (a Boolean's tool) adds
     /// that body's list too, so its result answers for both.
     pub fn note_removed(&mut self, r: Removed) {
-        self.t.removed.push(r);
+        self.t.leaving_out().removed.push(r);
     }
 
-    /// Forgets the features left out so far: the draft is one part of a body taken apart,
-    /// and another part answers for them, so a result made from all the parts lists each
-    /// once.
-    pub fn forget_removed(&mut self) {
-        self.t.removed.clear();
+    /// [`Draft::note_removed`] of a feature collapsed into the contact `piece`
+    /// ([`Brep::removed_on`]), which the draft's `edges` lie along ([`Brep::removed_along`]).
+    /// The faces at the edges are its two walls, on two surfaces between them: the contact stays an
+    /// edge's while both are at it. With no edge, or on more surfaces (which two are the walls is
+    /// not known), the feature is noted alone.
+    pub fn note_removed_along(
+        &mut self,
+        r: Removed,
+        piece: LinePiece,
+        edges: impl IntoIterator<Item = EdgeId>,
+    ) {
+        let edges: Vec<EdgeId> = edges.into_iter().collect();
+        let walls = surfaces_at(&edges, &self.t.adjacency, &self.t.faces);
+        let left = self.t.leaving_out();
+        let feature = left.removed.len();
+        left.removed.push(r);
+        // Which two are the walls is not known, and no later edit tells: one that takes the others
+        // away leaves two surfaces the figure was not read between.
+        if !walls.is_empty() && walls.len() != 2 {
+            return;
+        }
+        left.push_along(Along {
+            feature,
+            piece,
+            edges,
+            walls,
+            stood: None,
+        });
+    }
+
+    /// Forgets the features left out so far but those `keep` holds of, by their index in
+    /// [`Draft::removed`]: the draft is one part of a body taken apart, and another part, or a
+    /// later step, answers for the rest, so a result made from all the parts lists each once.
+    pub fn retain_removed(&mut self, keep: impl Fn(usize) -> bool) {
+        let Some(left) = &mut self.t.left_out else {
+            return;
+        };
+        let mut to = Vec::with_capacity(left.removed.len());
+        let mut kept = Vec::new();
+        for (i, &r) in left.removed.iter().enumerate() {
+            to.push(keep(i).then_some(kept.len()));
+            if keep(i) {
+                kept.push(r);
+            }
+        }
+        let at = |x: &Along| {
+            Some(Along {
+                feature: to.get(x.feature).copied().flatten()?,
+                ..x.clone()
+            })
+        };
+        left.removed = kept;
+        let along = left.along().iter().filter_map(at).collect();
+        left.set_along(along);
+        left.carried = (left.carried.iter())
+            .filter_map(|(k, x)| Some((*k, at(x)?)))
+            .collect();
     }
 
     /// Records every feature `body` left out ([`Brep::removed`]), in its order, after those
@@ -797,9 +974,34 @@ impl Draft {
     /// draft of another operand) reads `body`, so its result answers for them too (PF2821,
     /// PF3476).
     pub fn carry(&mut self, body: &Brep) {
-        self.t.removed.extend_from_slice(body.removed());
+        if !body.removed().is_empty() {
+            let left = self.t.leaving_out();
+            left.removed.extend_from_slice(body.removed());
+        }
         for &n in body.noted() {
             self.t.note(n);
+        }
+    }
+
+    /// [`Draft::carry`] of operand `k`, whose edges the draft's log names as that operand's:
+    /// a feature collapsed into one of them ([`Brep::removed_along`]) is, in the finished
+    /// body, collapsed into what that edge became.
+    pub fn carry_operand(&mut self, body: &Brep, k: Operand) {
+        let first = self.t.removed().len();
+        self.carry(body);
+        let along = body.tables().along();
+        if !along.is_empty() {
+            let along = along.iter().map(|x| {
+                let feature = first + x.feature;
+                (
+                    k,
+                    Along {
+                        feature,
+                        ..x.clone()
+                    },
+                )
+            });
+            self.t.leaving_out().carried.extend(along);
         }
     }
 

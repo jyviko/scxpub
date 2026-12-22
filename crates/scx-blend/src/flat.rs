@@ -46,7 +46,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Plane, Recognized, Surface, SurfaceError, recognize};
+use scx_surface::{Plane, RecognizeKinds, Recognized, Surface, SurfaceError, recognize_kinds};
 
 use crate::{CornerRoute, InsertError, Plan, SetbackWhy};
 
@@ -117,7 +117,7 @@ fn plane_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Plane>, Halt> {
-    match recognize(s, over, acc, budget, stop) {
+    match recognize_kinds(s, over, acc, RecognizeKinds::Plane, budget, stop) {
         Ok(Some(Recognized {
             surface: Surface::Plane(p),
             deviation,
@@ -438,7 +438,7 @@ pub(crate) fn flattens(route: &CornerRoute) -> bool {
             ..
         } | CornerRoute::ViaSetback {
             event: crate::CornerEvent::End(crate::EndKind::OnEndFace),
-            why: SetbackWhy::Crowded,
+            why: SetbackWhy::Crowded | SetbackWhy::NoEndSurface,
             ..
         } | CornerRoute::Unsupported {
             event: crate::CornerEvent::Turn(_) | crate::CornerEvent::Join(crate::JoinKind::Cliff),

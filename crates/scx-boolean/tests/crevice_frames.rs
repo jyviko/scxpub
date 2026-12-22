@@ -334,8 +334,10 @@ fn a_pin_and_its_beside_block_united_last_close_both_crevices_in_every_frame() {
 /// Two cylinders standing side by side, touching along a line (`p1` of radius 1.5 and `p2`
 /// of radius 1), and a block `B` whose bottom face stands `g` (+-5e-6, half the zone) off
 /// `p2`'s side and cuts into `p1` (PF3558). `p2` is joined to the rest by its lines only, so
-/// by the sole-link rule every order is two solids with the lines' four-fin edges, nothing
-/// removed, and the exact volume. Main refused five orders at `g` 5e-6 and three at -5e-6 in
+/// by the sole-link rule every order is two solids with the lines' four-fin edges and the exact
+/// volume. Off `p2` nothing is removed; sunk into it the neck between the two is, recorded once
+/// as collapsed with a bound that holds it (PF6251), and the touch of `p1` and `p2`, exact,
+/// is not. Main refused five orders at `g` 5e-6 and three at -5e-6 in
 /// the far frame (`Unsupported(Pcurve)`): `p2`'s line, the tolerance itself under the block's
 /// face, read within it at every sample but off it from its lifted projection, which the
 /// pcurve writer sent to a spline fit that could not come within the tolerance.
@@ -374,7 +376,16 @@ fn two_touching_cylinders_under_a_block_keep_their_lines_far_off() {
                     2,
                     "{what}"
                 );
-                assert!(body.removed().is_empty(), "{what}");
+                match body.removed() {
+                    [] => assert!(g > 0.0, "{what}: the neck went unrecorded"),
+                    [r] => assert!(
+                        g < 0.0
+                            && r.how == Removal::Collapsed
+                            && 2.0 * seg(1.0, 1.0 + g) <= r.bound,
+                        "{what}: {r:?}"
+                    ),
+                    more => panic!("{what}: {more:?}"),
+                }
                 contract(&body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
                 let full = contract(&body, Contacts::Refused).unwrap_err();
                 assert!(full.contains("NonManifoldEdge"), "{what}: {full}");

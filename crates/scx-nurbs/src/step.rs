@@ -52,6 +52,57 @@ impl Held {
     }
 }
 
+/// The largest size a derivative of order `r` that is zero (or a step that is) can have by
+/// rounding on spans of lengths `spans`, for points of at most `size` (module docs).
+fn limit(held: Held, spans: &[f64], degree: usize, r: usize, size: f64) -> f64 {
+    let terms: f64 = spans
+        .iter()
+        .map(|h| (0..r).fold(1.0, |m, k| m * (2.0 * degree.saturating_sub(k) as f64 / h)))
+        .sum();
+    gamma(held.operations) * held.growth * terms * size
+}
+
+/// The derivative of order `r` of the polygon `point` on the basis `b`.
+fn derivative<const N: usize>(
+    b: &BasisJet<N>,
+    r: usize,
+    point: impl Fn(usize) -> Option<f64>,
+) -> Option<f64> {
+    b.row(r)?
+        .iter()
+        .enumerate()
+        .try_fold(0.0, |s, (j, n)| Some(s + n * point(b.first() + j)?))
+}
+
+/// An end of the domain read from inside ([`KnotVector::at_end`]).
+#[derive(Debug, Clone)]
+pub struct AtEnd<const N: usize> {
+    inside: BasisJet<N>,
+    span: f64,
+    degree: usize,
+    held: Held,
+}
+
+impl<const N: usize> AtEnd<N> {
+    /// Whether a derivative of order `from` to `N` of the polygon `point` is there at the end,
+    /// larger than one that is zero can come out by rounding (module docs, `line` as
+    /// [`Across::rounding`]'s); a sum that is not finite is.
+    #[must_use]
+    pub fn bends(
+        &self,
+        from: usize,
+        point: impl Fn(usize) -> Option<f64>,
+        size: f64,
+        line: Option<Held>,
+    ) -> bool {
+        let held = line.map_or(self.held, |l| self.held.and(l));
+        (from..=N).any(|r| {
+            let d = derivative(&self.inside, r, &point).map_or(f64::NAN, f64::abs);
+            d.is_nan() || d > limit(held, &[self.span], self.degree, r, size)
+        })
+    }
+}
+
 /// An inner knot read from both sides ([`KnotVector::across`]).
 #[derive(Debug, Clone)]
 pub struct Across<const N: usize> {
@@ -100,6 +151,44 @@ impl KnotVector {
         }))
     }
 
+    /// The end of the domain at its `last` (else first) knot from inside, to derivatives of
+    /// order `N`; `None` for a knot vector with no span.
+    ///
+    /// # Errors
+    ///
+    /// As [`KnotVector::basis_jet`].
+    pub fn at_end<const N: usize>(&self, last: bool) -> Result<Option<AtEnd<N>>> {
+        let (low, high) = self.ends();
+        let u = self.knots();
+        let (t, side) = if last {
+            (high, Approach::Below)
+        } else {
+            (low, Approach::Above)
+        };
+        let near = if last {
+            u.partition_point(|&k| k < t).checked_sub(1)
+        } else {
+            Some(u.partition_point(|&k| k <= t))
+        };
+        let Some(&next) = near.and_then(|i| u.get(i)) else {
+            return Ok(None);
+        };
+        let inside = self.basis_jet::<N>(t, side)?;
+        let first = self.held(inside.first());
+        let held = (inside.first()..=inside.first() + self.degree())
+            .map(|i| self.held(i))
+            .fold(first, |m, h| Held {
+                operations: m.operations,
+                growth: m.growth.max(h.growth),
+            });
+        Ok(Some(AtEnd {
+            inside,
+            span: (t - next).abs(),
+            degree: self.degree(),
+            held,
+        }))
+    }
+
     /// The rounding control point `i` may have as one of a continuation (module docs): `e / h`
     /// is the largest ratio of two neighbouring spans its function reaches or touches.
     #[must_use]
@@ -137,16 +226,7 @@ impl<const N: usize> Across<N> {
     #[must_use]
     pub fn rounding(&self, r: usize, size: f64, line: Option<Held>) -> f64 {
         let held = line.map_or(self.held, |l| self.held.and(l));
-        let terms: f64 = self
-            .spans
-            .iter()
-            .map(|h| {
-                (0..r).fold(1.0, |m, k| {
-                    m * (2.0 * self.degree.saturating_sub(k) as f64 / h)
-                })
-            })
-            .sum();
-        gamma(held.operations) * held.growth * terms * size
+        limit(held, &self.spans, self.degree, r, size)
     }
 
     /// Whether a derivative of order 1 to `N` of the polygon `point` steps at the knot by more
@@ -158,15 +238,9 @@ impl<const N: usize> Across<N> {
         size: f64,
         line: Option<Held>,
     ) -> bool {
-        let sum = |b: &BasisJet<N>, r: usize| -> Option<f64> {
-            b.row(r)?
-                .iter()
-                .enumerate()
-                .try_fold(0.0, |s, (j, n)| Some(s + n * point(b.first() + j)?))
-        };
         (1..=N).any(|r| {
-            let step = sum(&self.above, r)
-                .zip(sum(&self.below, r))
+            let step = derivative(&self.above, r, &point)
+                .zip(derivative(&self.below, r, &point))
                 .map_or(f64::NAN, |(a, b)| (a - b).abs());
             step.is_nan() || step > self.rounding(r, size, line)
         })

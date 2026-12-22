@@ -7,6 +7,8 @@
 //! - [`on_analytic`]: a NURBS surface and a plane, cylinder, cone, sphere or torus
 //!   ([`Analytic`]). SU7's recognition certificate, shared: [`crate::recognize`] proves its
 //!   candidates with it.
+//! - [`offset_excess`]: how much farther the offset of a surface may lie from the offset of the
+//!   analytic one than the surface does (row `PF6442`).
 //! - [`on_circle`]: a NURBS curve and a [`Circle`].
 //! - [`turn_about_axis`]: whether a NURBS curve turns one way about an axis throughout.
 //! - [`arc_sweep`]: the angle a NURBS curve that turns one way sweeps about an axis.
@@ -26,6 +28,7 @@ mod kind;
 mod span;
 #[cfg(test)]
 mod tests;
+mod tilt;
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::certified::gamma;
@@ -37,6 +40,7 @@ pub use circle::{Turn, arc_sweep, on_circle, turn_about_axis};
 pub use kind::{Analytic, on_analytic};
 pub(crate) use kind::{Local, Placed, prove};
 pub use span::{Node, SpanBound, SpanCertificate, span_bound};
+pub(crate) use tilt::offset_excess;
 
 use crate::error::SurfaceError;
 use crate::nurbs_invert::{Hb, spans, up};

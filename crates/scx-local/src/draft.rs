@@ -95,6 +95,7 @@ use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::{Cx, Done, NotHonoured, Rad, Report, Undrafted, Warning, WarningKind};
 use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, UvSide, VertexId};
 use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -109,8 +110,8 @@ use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
 use scx_ssi::general::Implicit;
 use scx_ssi::general::axial;
 use scx_surface::{
-    Closed, Cone, CurveSurfaceHit, Cylinder, Plane, ProceduralError, Surface, SurfaceError,
-    intersect_curve,
+    Closed, Cone, CurveSurfaceHit, Cylinder, DraftWall, Plane, ProceduralError, Surface,
+    SurfaceError, intersect_curve,
 };
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
@@ -477,15 +478,37 @@ pub fn draft_faces(
         angle,
         tol: body.resolution().xsect().mm(),
     };
-    let (each, unhonoured) = picked(body, faces, &draft, Depth::Made, cx)?;
-    let mut done = draft_made(
-        body,
-        &each.kept,
-        each.made,
-        (neutral, pull, angle),
-        &draft,
-        cx,
-    )?;
+    let mut budget = cx.budget();
+    let read = picked(body, faces, &draft, &mut budget, cx.stop).and_then(|(each, warnings)| {
+        let kept: Vec<FaceId> = each.iter().map(|(f, _)| *f).collect();
+        // Every crease before any net is fitted.
+        let past = each
+            .iter()
+            .filter(|(_, s)| matches!(s, Stated::Wall(_)))
+            .map(|&(f, _)| {
+                Ok((
+                    f,
+                    wall::past_creases(body, f, &draft, &mut budget, cx.stop)?,
+                ))
+            })
+            .collect::<Result<_, LocalError>>()?;
+        Ok((made_each(body, each, &draft, &past)?, kept, warnings))
+    });
+    // What the picks and the creases cost is charged however the draft ends, and the rest is
+    // built on what is left.
+    let spent = budget.used();
+    cx.scratch.note_charged(spent);
+    let done = read.and_then(|(made, kept, warnings)| {
+        let done = cx.metered(&mut budget, |cx| {
+            draft_made(body, &kept, made, (neutral, pull, angle), &draft, cx)
+        })?;
+        Ok((done, warnings))
+    });
+    if done.is_err() {
+        cx.scratch.note_unreported(spent);
+    }
+    let (mut done, unhonoured) = done?;
+    done.report.work = done.report.work.saturating_add(spent);
     if !unhonoured.is_empty() {
         let warnings = &mut done.report.warnings;
         warnings.extend(unhonoured);
@@ -545,9 +568,14 @@ pub fn draft_picks(
         angle,
         tol: body.resolution().xsect().mm(),
     };
-    let (each, warnings) = picked(body, faces, &draft, Depth::Read, cx)?;
+    let mut budget = cx.budget();
+    let read = picked(body, faces, &draft, &mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    // No report carries it, whether or not the picks are taken.
+    cx.scratch.note_unreported(budget.used());
+    let (each, warnings) = read?;
     Ok(DraftPicks {
-        kept: each.kept,
+        kept: each.into_iter().map(|(f, _)| f).collect(),
         warnings,
     })
 }
@@ -682,47 +710,39 @@ type Made = (
 /// A face asked that has no drafted surface: its refusal asked alone, and why.
 type NoDraft = (FaceId, DraftRefusal, Undrafted);
 
-/// How far [`made_each`] goes with a face that drafts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Depth {
-    /// Its new surface is made: a drafted wall's net fitted.
-    Made,
-    /// Only whether it drafts is read: a drafted wall is stated and its fold checked, its net
-    /// not fitted ([`wall::wall_checked`]), so it has no entry in [`Each::made`].
-    Read,
+/// A face that drafts, as stated from the face and the draft alone: nothing is fitted and no
+/// face beside it is read.
+enum Stated {
+    /// Its new surface and how it moved, with its rulings' lean where it has one.
+    Moved(Box<(Surface, Move, Option<wall::Lean>)>),
+    /// A drafted wall, its fold checked: its net is fitted once it is continued past its
+    /// creases ([`made_each`]).
+    Wall(Box<(DraftWall, wall::Lean)>),
 }
 
-/// What [`made_each`] reads of the faces asked.
-struct Each {
-    /// The faces that draft, in the order asked.
-    kept: Vec<FaceId>,
-    /// Their new surfaces ([`Made`]); at [`Depth::Read`] none for a drafted wall.
-    made: Made,
-    /// The faces with no draft.
-    not: Vec<NoDraft>,
-}
+/// The faces that draft, in the order asked.
+type Kept = Vec<(FaceId, Stated)>;
 
-/// Each of `faces` with its new surface under the draft `draft` ([`Made`], to `depth`), and
-/// the faces that have none, each decided once from the face and the draft alone; caller
-/// errors and faces not handled yet are refused at once.
-fn made_each(
-    body: &Brep,
-    faces: &[FaceId],
-    draft: &Pull,
-    depth: Depth,
-) -> Result<Each, LocalError> {
+/// The faces that draft and those with no draft.
+type Picked = (Kept, Vec<NoDraft>);
+
+/// Each of `faces` under the draft `draft`, each decided once from the face and the draft
+/// alone; caller errors (a face not of the body or asked twice, looked for in all of them
+/// first) and faces not handled yet are refused at once.
+fn stated_each(body: &Brep, faces: &[FaceId], draft: &Pull) -> Result<Picked, LocalError> {
     let mut seen = BTreeSet::new();
-    let mut with = Vec::with_capacity(faces.len());
-    let mut moves = Vec::with_capacity(faces.len());
-    let mut leans = BTreeMap::new();
-    let mut fits = BTreeMap::new();
+    for &f in faces {
+        if body.face(f).is_none() {
+            return Err(LocalRefusal::NoFace(f).into());
+        }
+        if !seen.insert(f) {
+            return Err(ReplaceRefusal::Repeated { face: f }.into());
+        }
+    }
     let mut kept = Vec::with_capacity(faces.len());
     let mut not = Vec::new();
     for &f in faces {
         let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
-        if !seen.insert(f) {
-            return Err(ReplaceRefusal::Repeated { face: f }.into());
-        }
         let out = out_sign(body, f)?;
         // The face's own draft, or the refusal that says it has none (`undrafted`); any other
         // refusal is the whole draft's.
@@ -733,16 +753,15 @@ fn made_each(
         let made = match face.surface() {
             Surface::Plane(p) => match plane_draft(p, out, draft, f) {
                 Ok((s, mv)) => {
-                    if let Surface::Plane(q) = &s
-                        && let Some(lean) = wall::Lean::plane(
+                    let lean = match &s {
+                        Surface::Plane(q) => wall::Lean::plane(
                             q.frame().x().as_vec(),
                             q.frame().z().as_vec(),
                             draft.dir,
-                        )
-                    {
-                        leans.insert(f, lean);
-                    }
-                    Ok(Ok(Some((s, mv))))
+                        ),
+                        _ => None,
+                    };
+                    Ok(Ok(Stated::Moved(Box::new((s, mv, lean)))))
                 }
                 Err(r) => none(r),
             },
@@ -754,7 +773,7 @@ fn made_each(
                     sense: c.sense(),
                 };
                 match cone_draft(&axial, out, draft, f) {
-                    Ok(m) => Ok(Ok(Some(round_lean(m, &mut leans, f)))),
+                    Ok(m) => Ok(Ok(round_lean(m))),
                     Err(r) => none(r),
                 }
             }
@@ -766,7 +785,7 @@ fn made_each(
                     sense: c.sense(),
                 };
                 match cone_draft(&axial, out, draft, f) {
-                    Ok(m) => Ok(Ok(Some(round_lean(m, &mut leans, f)))),
+                    Ok(m) => Ok(Ok(round_lean(m))),
                     Err(r) => none(r),
                 }
             }
@@ -774,21 +793,8 @@ fn made_each(
                 none(DraftRefusal::NotPlaneOrCone { face: f })
             }
             Surface::Nurbs(n) => {
-                let res = body.resolution();
-                let wall = match depth {
-                    Depth::Made => {
-                        wall::wall_draft(n, out, draft, f, res).map(|(s, mv, lean, fit)| {
-                            leans.insert(f, lean);
-                            if let Some(fit) = fit {
-                                fits.insert(f, fit);
-                            }
-                            Some((s, mv))
-                        })
-                    }
-                    Depth::Read => wall::wall_checked(n, out, draft, f, res).map(|_| None),
-                };
-                match wall {
-                    Ok(m) => Ok(Ok(m)),
+                match wall::wall_checked(n, out, draft, f, &[], body.resolution()) {
+                    Ok(wall) => Ok(Ok(Stated::Wall(Box::new(wall)))),
                     Err(LocalError::Refused(LocalRefusal::Draft(r))) => none(r),
                     Err(e) => Err(e),
                 }
@@ -796,24 +802,59 @@ fn made_each(
             _ => Err(DraftUnsupported::NotAnalytic { face: f }.into()),
         }?;
         match made {
-            Ok(m) => {
-                kept.push(f);
-                if let Some((surface, mv)) = m {
-                    with.push((f, surface));
-                    moves.push((f, mv));
-                }
-            }
+            Ok(m) => kept.push((f, m)),
             Err(n) => not.push(n),
         }
     }
-    Ok(Each {
-        kept,
-        made: (with, moves, leans, fits),
-        not,
-    })
+    Ok((kept, not))
 }
 
-/// [`made_each`], with the faces that have no draft left out and each named by a warning
+/// The new surfaces of the faces that draft ([`stated_each`]): a drafted wall is continued past
+/// its creases by `past` ([`wall::past_creases`]) and its net fitted. A refusal here is the
+/// whole draft's: what the continuation adds is straight and never folds, so whether the face
+/// drafts did not depend on it.
+fn made_each(
+    body: &Brep,
+    stated: Kept,
+    draft: &Pull,
+    past: &BTreeMap<FaceId, wall::Past>,
+) -> Result<Made, LocalError> {
+    let mut with = Vec::with_capacity(stated.len());
+    let mut moves = Vec::with_capacity(stated.len());
+    let mut leans = BTreeMap::new();
+    let mut fits = BTreeMap::new();
+    for (f, s) in stated {
+        let (surface, mv, lean) = match s {
+            Stated::Moved(own) => *own,
+            Stated::Wall(own) => {
+                let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
+                let past = past.get(&f).map_or(&[][..], Vec::as_slice);
+                let (wall, lean) = match face.surface() {
+                    // perf: a wall with a crease is stated, its fold checked, once more, over
+                    // the continued section.
+                    Surface::Nurbs(n) if !past.is_empty() => {
+                        let out = out_sign(body, f)?;
+                        wall::wall_checked(n, out, draft, f, past, body.resolution())?
+                    }
+                    _ => *own,
+                };
+                let (surface, fit) = wall::wall_net(wall, f)?;
+                if let Some(fit) = fit {
+                    fits.insert(f, fit);
+                }
+                (surface, Move::Wall, Some(lean))
+            }
+        };
+        if let Some(lean) = lean {
+            leans.insert(f, lean);
+        }
+        with.push((f, surface));
+        moves.push((f, mv));
+    }
+    Ok((with, moves, leans, fits))
+}
+
+/// [`stated_each`], with the faces that have no draft left out and each named by a warning
 /// (module docs, "A face with no draft among others"); refused, as alone, by the first face
 /// asked with no draft where none drafts or where it meets a face that drafts across an edge
 /// with no point proved a crease; [`LocalDefect::Tangency`] where that proof fails on a
@@ -822,20 +863,18 @@ fn picked(
     body: &Brep,
     faces: &[FaceId],
     draft: &Pull,
-    depth: Depth,
-    cx: &mut Cx<'_>,
-) -> Result<(Each, Vec<Warning>), LocalError> {
-    let mut each = made_each(body, faces, draft, depth)?;
-    let not = core::mem::take(&mut each.not);
-    let mut warnings = straightened(&each.made.1, draft.angle);
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Kept, Vec<Warning>), LocalError> {
+    let (kept, not) = stated_each(body, faces, draft)?;
+    let mut warnings = straightened(&kept, draft.angle);
     let Some(&(_, first, _)) = not.first() else {
-        return Ok((each, warnings));
+        return Ok((kept, warnings));
     };
-    if each.kept.is_empty() {
+    if kept.is_empty() {
         return Err(first.into());
     }
-    let drafts: BTreeSet<FaceId> = each.kept.iter().copied().collect();
-    let mut budget = cx.budget();
+    let drafts: BTreeSet<FaceId> = kept.iter().map(|(f, _)| *f).collect();
     warnings.reserve(not.len());
     for (f, refusal, why) in not {
         let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
@@ -852,7 +891,7 @@ fn picked(
             // A crease is read where the faces' angle is refuted below `TANGENT_ANGLE` at one
             // point of the edge (`NotTangent`); an edge tangent over only part of its length
             // passes as one.
-            match tangent_all_along(body, e, TANGENT_ANGLE, &mut budget, cx.stop) {
+            match tangent_all_along(body, e, TANGENT_ANGLE, budget, stop) {
                 Ok(Tangency::NotTangent { .. }) => {}
                 // Tangent, or undecided (at the asked angle to rounding, the budget run out,
                 // or a face the proof cannot read yet): not read as a crease, so one wall,
@@ -872,34 +911,40 @@ fn picked(
             },
         });
     }
-    Ok((each, warnings))
+    Ok((kept, warnings))
 }
 
-/// A [`WarningKind::DraftStraightened`] warning on each already tilted plane among `moves`
+/// A [`WarningKind::DraftStraightened`] warning on each already tilted plane among `stated`
 /// that a zero `angle` sets parallel to the pull (row `PF5888`): the zero read as upright is
 /// an assumption made for the user, so the face is named with its tilt before. None at any
 /// other angle, nor on a face that already holds the pull.
-fn straightened(moves: &[(FaceId, Move)], angle: f64) -> Vec<Warning> {
+fn straightened(stated: &[(FaceId, Stated)], angle: f64) -> Vec<Warning> {
     if angle != 0.0 {
         return Vec::new();
     }
-    moves
+    stated
         .iter()
-        .filter_map(|(f, mv)| match mv {
-            Move::Tilted { tilt } => Some(Warning {
+        .filter_map(|(f, s)| {
+            let Stated::Moved(own) = s else {
+                return None;
+            };
+            let Move::Tilted { tilt } = own.1 else {
+                return None;
+            };
+            Some(Warning {
                 entity: Entity::Face(*f),
                 kind: WarningKind::DraftStraightened {
-                    tilt: Rad::new(*tilt),
+                    tilt: Rad::new(tilt),
                 },
-            }),
-            _ => None,
+            })
         })
         .collect()
 }
 
 /// The new surface of each of `faces` under the draft [`draft_faces`] makes with the same
 /// arguments, in the order asked: what each drafted face moves onto, before the body is
-/// closed around them.
+/// closed around them. A drafted wall is given over the face's own section, not continued past
+/// its creases as [`draft_faces`] continues it to meet the faces beside it.
 ///
 /// # Errors
 ///
@@ -927,30 +972,25 @@ pub fn draft_surfaces(
         angle,
         tol: body.resolution().xsect().mm(),
     };
-    let each = made_each(body, faces, &draft, Depth::Made)?;
-    match each.not.first() {
+    let (stated, not) = stated_each(body, faces, &draft)?;
+    match not.first() {
         Some(&(_, refusal, _)) => Err(refusal.into()),
-        None => Ok(each.made.0),
+        None => Ok(made_each(body, stated, &draft, &BTreeMap::new())?.0),
     }
 }
 
-/// A drafted cylinder's or cone's surface and move, its lean recorded for the edges beside a
-/// drafted wall (`wall`).
-fn round_lean(
-    (surface, mv): (Surface, Move),
-    leans: &mut BTreeMap<FaceId, wall::Lean>,
-    f: FaceId,
-) -> (Surface, Move) {
+/// A drafted cylinder or cone, stated with its lean for the edges beside a drafted wall
+/// (`wall`).
+fn round_lean((surface, mv): (Surface, Move)) -> Stated {
     let lean = match &surface {
         Surface::Cylinder(c) => Some((*c.frame(), c.sense(), 0.0)),
         Surface::Cone(c) => Some((*c.frame(), c.sense(), c.slope())),
         _ => None,
     };
-    if let Some((frame, sense, k)) = lean {
-        let axis = frame.z().as_vec() * sense.sign();
-        leans.insert(f, wall::Lean::round(frame.origin(), axis, k));
-    }
-    (surface, mv)
+    let lean = lean.map(|(frame, sense, k)| {
+        wall::Lean::round(frame.origin(), frame.z().as_vec() * sense.sign(), k)
+    });
+    Stated::Moved(Box::new((surface, mv, lean)))
 }
 
 /// The draft's neutral plane, pull and angle.

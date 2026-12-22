@@ -15,6 +15,7 @@ use scx_make::PatchError;
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::error::ErrorKind;
 use scx_num::units::{Length, Resolution};
+use scx_num::vector3d::Point3;
 use scx_surface::{Bracket, GapError, SurfaceError};
 
 /// Why a repair did not finish.
@@ -113,9 +114,7 @@ pub enum PatchCause {
         /// The constructor's cause.
         cause: PatchError,
     },
-    /// A face's pcurves of the hole's edges could not be written: the plane face's, or for
-    /// MK11's patch a neighbour's, whose edges take the patch's sides (a neighbour on a NURBS
-    /// surface has no exact pcurve of a curve yet, BR9).
+    /// The patch's pcurves of the hole's edges could not be written.
     Pcurve {
         /// The hole's edges.
         edges: Vec<EdgeId>,
@@ -164,7 +163,7 @@ pub enum PatchCause {
         /// The allowance asked.
         within: Length,
     },
-    /// A matched G2 fill ([`crate::Fill::Matched`]) leaves a hole edge farther from its
+    /// A fill (any but a plane or a support) leaves a hole edge farther from its
     /// surface than the fill's own tolerance (the pin's `face_tolerance`), by the pcurve
     /// writer's certified bound.
     OffFill {
@@ -176,6 +175,15 @@ pub enum PatchCause {
         gap: f64,
         /// The fill's tolerance (millimetres).
         within: f64,
+    },
+    /// The patch's two directions run parallel at a corner, so it has no normal there (the pin's
+    /// `refuse_flat_corners`, #27709): two edges of the loop meet tangent there and the loop
+    /// turns back (a cusp).
+    FlatCorner {
+        /// The hole's edges.
+        edges: Vec<EdgeId>,
+        /// The corner.
+        at: Point3,
     },
     /// A cap's allowance is not a finite length above zero.
     Within {
@@ -224,6 +232,7 @@ impl PatchCause {
             | Self::SupportFace { .. }
             | Self::OffSupport { .. }
             | Self::OffFill { .. }
+            | Self::FlatCorner { .. }
             | Self::Within { .. }
             | Self::Crown { .. }
             | Self::EnclosesNoVolume { .. } => ErrorKind::Refused,
@@ -244,6 +253,7 @@ impl PatchCause {
             Self::SupportFace { .. } => "support_face",
             Self::OffSupport { .. } => "off_support",
             Self::OffFill { .. } => "off_fill",
+            Self::FlatCorner { .. } => "flat_corner",
             Self::Within { .. } => "within",
             Self::Crown { .. } => "crown",
             Self::CrownAtG0 { .. } => "crown_at_g0",
@@ -262,6 +272,7 @@ impl PatchCause {
             | Self::Neighbour { edges, .. }
             | Self::OffSupport { edges, .. }
             | Self::OffFill { edges, .. }
+            | Self::FlatCorner { edges, .. }
             | Self::EnclosesNoVolume { edges } => edges,
             Self::NotOpen { edge } => core::slice::from_ref(edge),
             Self::NoEdges
@@ -1346,7 +1357,13 @@ impl fmt::Display for PatchCause {
                 edge, gap, within, ..
             } => write!(
                 f,
-                "{edge}: {gap:e} mm off the matched fill, past its tolerance {within:e} mm"
+                "{edge}: {gap:e} mm off the fill, past its tolerance {within:e} mm"
+            ),
+            Self::FlatCorner { at, .. } => write!(
+                f,
+                "the patch's two directions run parallel at its corner at ({:.3}, {:.3}, {:.3}): \
+                 the loop turns back where two of its edges meet tangent",
+                at.x, at.y, at.z
             ),
             Self::Within { within } => write!(
                 f,
@@ -1508,7 +1525,9 @@ impl scx_brep::Located for PatchCause {
             Self::Patch { edges, cause } => [edges.loci(), cause.loci()].concat(),
             Self::Pcurve { edges, cause } => [edges.loci(), cause.loci()].concat(),
             Self::NotOpen { edge } => edge.loci(),
-            Self::NotOneLoop { edges } | Self::EnclosesNoVolume { edges } => edges.loci(),
+            Self::NotOneLoop { edges }
+            | Self::EnclosesNoVolume { edges }
+            | Self::FlatCorner { edges, .. } => edges.loci(),
             Self::Neighbour { edges, face } => [edges.loci(), face.loci()].concat(),
             Self::SupportFace { face } => face.loci(),
             Self::OffSupport { edges, edge, .. } | Self::OffFill { edges, edge, .. } => {

@@ -140,6 +140,22 @@ pub struct NurbsSurface<const D: usize> {
     /// opened from a pin record's exact round), read only by its offset; every new surface
     /// is built without one, and a clone shares it.
     canal: Option<Arc<crate::canal::Canal>>,
+    /// The surface this one is outside its domain the ruled run-on of
+    /// ([`NurbsSurface::extended_over`] by [`crate::SideContinuity::Ruled`]), read only by
+    /// [`NurbsSurface::steps`]; every other new surface is built without one, and a clone
+    /// shares it.
+    ruled_from: Option<Arc<RuledFrom<D>>>,
+}
+
+/// How a surface was run on ruled ([`NurbsSurface::extended_over`]), in one call or in several:
+/// one surface and a list of knots however many, never a chain of the surfaces between.
+pub(crate) struct RuledFrom<const D: usize> {
+    /// The surface the first of them ran on from, itself no run-on.
+    pub(crate) own: Arc<NurbsSurface<D>>,
+    /// The knots along u and along v where a strip was set on at a slope of the weights other
+    /// than the one there ([`NurbsSurface::extended_over`] sets on several for a long way), of
+    /// every call: at most one for each strip of the net.
+    pub(crate) kinks: [Vec<f64>; 2],
 }
 
 /// A knot line of one direction as a range reads it ([`NurbsSurface::knot_lines`]).
@@ -168,7 +184,7 @@ impl<const D: usize> PartialEq for NurbsSurface<D> {
 // it had them.
 #[expect(
     clippy::missing_fields_in_debug,
-    reason = "the patch tree, the hulls, the middles and the pole sides are caches, and the canal a proof about the net, not the surface"
+    reason = "the patch tree, the hulls, the middles and the pole sides are caches, the canal a proof about the net, and the surface run on from how the net was made, not the surface"
 )]
 impl<const D: usize> fmt::Debug for NurbsSurface<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -224,6 +240,7 @@ impl<const D: usize> NurbsSurface<D> {
             middles: OnceLock::new(),
             pole_sides: Default::default(),
             canal: None,
+            ruled_from: None,
         })
     }
 
@@ -254,6 +271,7 @@ impl<const D: usize> NurbsSurface<D> {
             middles: OnceLock::new(),
             pole_sides: Default::default(),
             canal: None,
+            ruled_from: None,
         })
     }
 
@@ -277,6 +295,7 @@ impl<const D: usize> NurbsSurface<D> {
             middles: OnceLock::new(),
             pole_sides: Default::default(),
             canal: None,
+            ruled_from: None,
         }
     }
 
@@ -315,6 +334,34 @@ impl<const D: usize> NurbsSurface<D> {
             )
             .with_periods_of(self.period)
         })
+    }
+
+    /// The surface this one runs on from, ruled past its domain, and its strips' joints.
+    /// Where this one was run on from a run-on, the first's: that surface and all the joints.
+    pub(crate) fn ruled_from(&self) -> Option<&RuledFrom<D>> {
+        self.ruled_from.as_deref()
+    }
+
+    /// Keeps that this surface is `before` run on ruled past its domain, its strips kinking at
+    /// `kinks`: what `before` keeps itself with those added, or `before` where it is no run-on.
+    pub(crate) fn set_run_on(&mut self, before: &Self, kinks: [Vec<f64>; 2]) {
+        let from = match before.ruled_from() {
+            None => RuledFrom {
+                own: Arc::new(before.clone()),
+                kinks,
+            },
+            Some(first) => {
+                let mut all = first.kinks.clone();
+                for (all, new) in all.iter_mut().zip(kinks) {
+                    all.extend(new);
+                }
+                RuledFrom {
+                    own: Arc::clone(&first.own),
+                    kinks: all,
+                }
+            }
+        };
+        self.ruled_from = Some(Arc::new(from));
     }
 
     /// The proved canal ([`NurbsSurface::canal`]).
@@ -579,6 +626,7 @@ impl<const D: usize> NurbsSurface<D> {
                 middles: OnceLock::new(),
                 pole_sides: Default::default(),
                 canal: None,
+                ruled_from: None,
             })
         })
     }

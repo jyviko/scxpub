@@ -166,7 +166,7 @@ impl<const D: usize> NurbsCurve<D> {
         jet: ([T; D], [[T; D]; K]),
         derivs: bool,
     ) -> ([T; D], [[T; D]; K]) {
-        let (mut point, mut d) = jet;
+        let (point, mut d) = jet;
         let Some(&first) = d.first() else {
             return (point, d);
         };
@@ -176,13 +176,6 @@ impl<const D: usize> NurbsCurve<D> {
         let (lo, hi) = u.ends();
         let m = 0.5 * lo + 0.5 * hi;
         let dt = u - T::lift(m);
-        let meet = |x: &mut T, c: T, dx: T| {
-            let (a, b) = (c + dx * dt).ends();
-            let (pl, ph) = x.ends();
-            if a <= ph && b >= pl {
-                *x = x.clip(a, b);
-            }
-        };
         // The centred form of order `k` is as wide as `C^(k+1)`'s size times `u`'s width at
         // least: where no order's basis enclosure is wider than that, it cannot narrow one, and
         // the middle's jet is not taken.
@@ -213,7 +206,7 @@ impl<const D: usize> NurbsCurve<D> {
                 };
                 if let Some(slot) = d.get_mut(k) {
                     for ((x, c), dx) in slot.iter_mut().zip(at).zip(next) {
-                        meet(x, c, dx);
+                        meet(x, c + dx * dt);
                     }
                 }
             }
@@ -221,10 +214,7 @@ impl<const D: usize> NurbsCurve<D> {
         // the point from the first derivative as read (not met above), so it is the same
         // whatever `K`
         let mid = self.point_over(T::lift(m), side);
-        for ((x, c), dx) in point.iter_mut().zip(mid).zip(first) {
-            meet(x, c, dx);
-        }
-        (point, d)
+        (centred_on(u, T::lift(m), point, mid, first), d)
     }
 
     /// The most times a knot of the domain's inside in `[lo, hi]` is held (0 for none).
@@ -309,6 +299,40 @@ impl<const D: usize> NurbsCurve<D> {
         } else {
             self.jet_span::<T, FULL, K>(u, span)
         }
+    }
+
+    /// `C(u)` for `u` inside `[lo, hi]`, a stretch within one span of the knots:
+    /// [`NurbsCurve::point_over`]'s enclosure read on that span alone, its centre too, where an
+    /// end of `u` at a knot does not bring in the next span. A scalar carrying derivatives keeps
+    /// this span's, where `point_over` joins both sides' (row PF6875: a parametric speed that
+    /// jumps at a knot).
+    ///
+    /// The span is the one above `lo`, and must be the one below `hi`: a point between them,
+    /// rounded, may be either end and name a neighbour. [`Ranged::undefined`] for a stretch
+    /// across a knot, one of no length, or a `u` reaching out of it.
+    #[must_use]
+    pub fn point_within<T: Ranged>(&self, u: T, (lo, hi): (f64, f64)) -> [T; D] {
+        let undefined = [T::undefined(); D];
+        let (a, b) = u.ends();
+        if !(lo < hi && lo <= a && b <= hi) {
+            return undefined;
+        }
+        let ks = self.knot_vector();
+        let span = ks.span_of(lo, Approach::Above);
+        if span != ks.span_of(hi, Approach::Below) {
+            return undefined;
+        }
+        let Some((point, [d1])) = self.jet_on_piece::<T, 1>(span, u) else {
+            return undefined;
+        };
+        if a == b {
+            return point;
+        }
+        let m = T::lift(0.5 * a + 0.5 * b);
+        let Some((mid, _)) = self.jet_on_piece::<T, 1>(span, m) else {
+            return undefined;
+        };
+        centred_on(u, m, point, mid, d1)
     }
 
     /// `eval` on every piece `u` meets, each with `u` clipped to it, joined; on the one piece
@@ -702,6 +726,32 @@ fn moved<T: Ranged, const D: usize>(mut c: [T; D], o: Option<[f64; D]>) -> [T; D
         }
     }
     c
+}
+
+/// `x` narrowed to its part inside `to`, an enclosure of the same value: as it was where the two
+/// do not meet.
+fn meet<T: Ranged>(x: &mut T, to: T) {
+    let (a, b) = to.ends();
+    let (pl, ph) = x.ends();
+    if a <= ph && b >= pl {
+        *x = x.clip(a, b);
+    }
+}
+
+/// The enclosure `point` of `C(u)` met with the centred form `mid + d1 (u - m)`: `mid` is
+/// `C(m)`, `m` a parameter in `u`, and `d1` encloses `C'(u)` ([`NurbsCurve::centred`]).
+fn centred_on<T: Ranged, const D: usize>(
+    u: T,
+    m: T,
+    mut point: [T; D],
+    mid: [T; D],
+    d1: [T; D],
+) -> [T; D] {
+    let dt = u - m;
+    for ((x, c), dx) in point.iter_mut().zip(mid).zip(d1) {
+        meet(x, c + dx * dt);
+    }
+    point
 }
 
 fn join<T: Ranged, const D: usize>(mut a: [T; D], b: [T; D]) -> [T; D] {

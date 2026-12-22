@@ -40,7 +40,7 @@ use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, SetBack, Size, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean_marked};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Carry, EdgeId, Entity, FaceId, VertexId, carry};
 pub use scx_check::Scope;
 use scx_mass::RelAccuracy;
@@ -371,6 +371,20 @@ impl Made {
             warnings: BTreeSet::new(),
             rounds: BTreeSet::new(),
         }
+    }
+
+    /// What an operation made of `a` (operand 0) and the tool `b` (operand 1).
+    fn cut(done: Done<scx_boolean::NoItems>, a: &Self, b: &Self) -> Self {
+        let tags = carry(&done.changes.faces, &a.tags, &[&a.tags, &b.tags], &Origins);
+        let (owed, warnings) = debt_of(&done.report.warnings);
+        Self {
+            owed,
+            warnings,
+            body: done.body,
+            tags,
+            rounds: BTreeSet::new(),
+        }
+        .live()
     }
 
     fn live(mut self) -> Self {
@@ -782,6 +796,15 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
         }
         Some(Node::Loft(l)) => crate::loft::build(l, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Swept(s)) => crate::swept::build(s, i, cx).map(|b| Made::new(b, i, &[])),
+        Some(Node::Sheet(s)) => crate::sheet::build(s, i, cx).map(|b| Made::new(b, i, &[])),
+        Some(Node::Trim { body, tool, keep }) => {
+            let (a, b) = (get(*body)?, get(*tool)?);
+            crate::sheet::trim(&a.body, &b.body, keep, i, cx).map(|done| Made::cut(done, a, b))
+        }
+        Some(Node::Split { body, tool, at }) => {
+            let (a, b) = (get(*body)?, get(*tool)?);
+            crate::sheet::split(&a.body, &b.body, *at, i, cx).map(|done| Made::cut(done, a, b))
+        }
         Some(Node::Boolean {
             op: Op::Imprint,
             a,
@@ -790,16 +813,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             let (a, b) = (get(*a)?, get(*b)?);
             let done = scx_boolean::imprint(&a.body, &b.body, scx_boolean::Imprint::Edges, cx)
                 .map_err(|e| not_made!(i, e, no_entities))?;
-            let tags = carry(&done.changes.faces, &a.tags, &[&a.tags, &b.tags], &Origins);
-            let (owed, warnings) = debt_of(&done.report.warnings);
-            Ok(Made {
-                owed,
-                warnings,
-                body: done.body,
-                tags,
-                rounds: BTreeSet::new(),
-            }
-            .live())
+            Ok(Made::cut(done, a, b))
         }
         Some(Node::Boolean { op, a, b }) => {
             let nodes = [*a, *b];
@@ -823,16 +837,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 };
                 not_made!(i, f.error, named)
             })?;
-            let tags = carry(&done.changes.faces, &a.tags, &[&a.tags, &b.tags], &Origins);
-            let (owed, warnings) = debt_of(&done.report.warnings);
-            Ok(Made {
-                owed,
-                warnings,
-                body: done.body,
-                tags,
-                rounds: BTreeSet::new(),
-            }
-            .live())
+            Ok(Made::cut(done, a, b))
         }
         Some(Node::Blend {
             body,
@@ -1291,6 +1296,9 @@ fn needed(case: &Case) -> BTreeSet<usize> {
         }
         match case.nodes.get(n) {
             Some(Node::Boolean { a, b, .. }) => todo.extend([*a, *b]),
+            Some(Node::Trim { body, tool, .. } | Node::Split { body, tool, .. }) => {
+                todo.extend([*body, *tool]);
+            }
             Some(Node::Blend { body, .. }) => todo.push(*body),
             _ => {}
         }

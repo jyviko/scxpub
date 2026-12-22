@@ -284,7 +284,9 @@ pub enum TraceError {
     /// which orients the section's wedge, is not certified constant over the span. Where it
     /// turns, the supports' tangent lines in the section meet on the far side of the chord
     /// and the feet have left the wedge; the setbacks are then measured from a point that
-    /// is not the corner, and the chord can cut the faces.
+    /// is not the corner, and the chord can cut the faces. A chamfer held from the edge
+    /// ([`Size::Chords`](scx_surface::blend::Size::Chords)) asks it of the edge's own points,
+    /// not of its feet (row PF6216).
     LeavesWedge {
         /// The edge.
         edge: EdgeId,

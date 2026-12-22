@@ -5,6 +5,7 @@
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Entity, Face, FaceSide};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{MassError, MassRefusal, MassUnsupported};
@@ -57,7 +58,9 @@ fn body_reference(body: &Brep, about: Option<Point3>) -> Result<Point3, MassErro
     }
 }
 
-/// The volume enclosed by the solid regions, with its error estimate.
+/// The volume enclosed by the solid regions, with its error estimate: the integration's own.
+/// What the operations that made the body left out of it is [`Mass::removed`] and
+/// [`Mass::removed_owed`], or the body's own `Brep::removed` and `Brep::noted`.
 ///
 /// `scratch` holds the memo of face integrals (the `memo` module): a face integrated
 /// before with the same bits is read from it, its recorded work charged, with the same
@@ -291,6 +294,8 @@ pub fn mass(
             area_first: Vec3::new(sum_err[1], sum_err[2], sum_err[3]),
         },
         removed: removed_bound(body),
+        removed_owed: (body.noted().iter())
+            .find_map(|n| n.owed().filter(|&o| o == Owed::LensBound)),
         owed,
     })
 }

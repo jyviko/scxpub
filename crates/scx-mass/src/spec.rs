@@ -140,7 +140,14 @@ pub struct Mass {
     /// (`Removal::Rounded`) adds nothing, its result being exact. It is separate from [`Mass::error`], the
     /// integration's own error: the exact volume lies within `error.volume + removed` of
     /// `volume`. It bounds the volume only; the moments are not widened.
+    /// Where [`Mass::removed_owed`] names a debt it is the sum of the figures there are, no
+    /// bound on the volume.
     pub removed: f64,
+    /// [`Owed::LensBound`] where an operation left out a lens no proved bound reads, or an edit
+    /// moved a part of what stands at one that has a bound (PF6251, PF6834): it is no part of [`Mass::removed`], so `volume` has no proved distance from the
+    /// exact body's. The body keeps the note through edits and when saved and reloaded
+    /// (`Brep::noted`).
+    pub removed_owed: Option<Owed>,
     /// As [`Estimate::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
     /// retry (PF1222).
     pub owed: Option<Owed>,

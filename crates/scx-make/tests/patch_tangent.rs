@@ -607,3 +607,81 @@ fn a_side_beside_a_sphere_that_is_not_one_low_piece_is_refused() {
         }
     }
 }
+
+/// The same loop taken the other way round, each side run backward, makes the same patch (row
+/// `PF6893`): face `i`, between sides `i` and `i + 1`, is the reversed loop's face `n - 2 - i`
+/// with its parameters `(1 - v, 1 - u)`. Three rounds set back by unequal lengths, so no
+/// symmetry of the hole hides a difference; tangent to the neighbours and plain.
+#[test]
+fn a_loop_taken_the_other_way_round_makes_the_same_patch() {
+    let (r, [sx, sy, sz]) = (1.0, [1.5, 2.0, 3.0]);
+    let (x, y, z) = (v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, 0.0, 1.0));
+    let arc = |o: Point3, a: Vec3, b: Vec3| {
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = [o + a * r, o + (a + b) * r, o + b * r].map(Point3::to_array);
+        let w = vec![1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0];
+        (k, pts.to_vec(), Some(w))
+    };
+    let parabola = |a: Point3, b: Point3, c: Point3| {
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        (k, [a, b, c].map(Point3::to_array).to_vec(), None)
+    };
+    let raw = [
+        arc(p(-sx, -r, -r), y, z),
+        parabola(p(-sx, -r, 0.0), p(-r, -r, 0.0), p(-r, -sy, 0.0)),
+        arc(p(-r, -sy, -r), z, x),
+        parabola(p(0.0, -sy, -r), p(0.0, -r, -r), p(0.0, -r, -sz)),
+        arc(p(-r, -r, -sz), x, y),
+        parabola(p(-r, 0.0, -sz), p(-r, 0.0, -r), p(-sx, 0.0, -r)),
+    ];
+    let side_of = |back: bool| {
+        let raw = &raw;
+        move |i: usize| {
+            let (k, mut pts, w) = raw[i].clone();
+            if back {
+                pts.reverse();
+            }
+            PatchSide::new(
+                Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, w).unwrap())),
+                Extent1d::new(0.0, 1.0).unwrap(),
+            )
+        }
+    };
+    let (_, on) = corner(r, 2.0);
+    let ahead: Vec<_> = (0..6).map(side_of(false)).collect();
+    let back: Vec<_> = (0..6).rev().map(side_of(true)).collect();
+    let on_back: Vec<_> = on.iter().rev().copied().collect();
+    let faces_of = |body: &Brep, faces: &[FaceId]| -> Vec<_> {
+        faces.iter().map(|&f| nurbs_of(body, f)).collect()
+    };
+    let same = |one: &[NurbsSurface<3>], two: &[NurbsSurface<3>], what: &str| {
+        for i in 0..6 {
+            let (a, b) = (&one[i], &two[(6 + 4 - i) % 6]);
+            for j in 0..=8 {
+                for k in 0..=8 {
+                    let (s, t) = (f64::from(j) / 8.0, f64::from(k) / 8.0);
+                    let gap = point_normal(a, s, t)
+                        .0
+                        .distance(point_normal(b, 1.0 - t, 1.0 - s).0);
+                    assert!(gap <= 1e-13, "{what}: face {i} at {s} {t}: {gap:e}");
+                }
+            }
+        }
+    };
+    let (a, b) = (
+        tangent(&ahead, &on).unwrap(),
+        tangent(&back, &on_back).unwrap(),
+    );
+    same(
+        &faces_of(&a.body, &a.faces.fill.faces),
+        &faces_of(&b.body, &b.faces.fill.faces),
+        "tangent",
+    );
+    let plain = |s: &[PatchSide]| n_sided(s, &mut PlainCx::new().cx(&doc())).unwrap();
+    let (a, b) = (plain(&ahead), plain(&back));
+    same(
+        &faces_of(&a.body, &a.faces.faces),
+        &faces_of(&b.body, &b.faces.faces),
+        "plain",
+    );
+}

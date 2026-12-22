@@ -116,6 +116,65 @@ impl Implicit {
     }
 }
 
+/// The most cells [`leans_under`] reads: a bound on the work, not a tolerance. A patch not
+/// decided within them is not taken as planar.
+const LEAN_CELLS: usize = 256;
+
+/// Whether every normal of `s` over `e` is proved within 45 degrees of the third axis of
+/// `axes`, on one side of the plane of the other two: with the partials read along the axes,
+/// `S_u = (a, b, p)` and `S_v = (c, d, q)`, the normal's part along the third is `a d - b c`
+/// and the rest at most `|p| |(c, d)| + |q| |(a, b)|`. Each is enclosed over the patch
+/// ([`Surface::along_form`], the surface's own partials, not the clipped net's differences,
+/// which are rounding on a strip a few ulps wide), and over quarters where that does not
+/// settle a cell.
+fn leans_under(s: &Surface, e: Extent2d, axes: [Vec3; 3]) -> bool {
+    let mut up = None;
+    let mut read = 0;
+    let mut cells = vec![e];
+    while let Some(cell) = cells.pop() {
+        read += 1;
+        let Some(form) = s.along_form(cell).filter(|_| read <= LEAN_CELLS) else {
+            return false;
+        };
+        let [Some(x), Some(y), Some(z)] = axes.map(|d| form.along(d)) else {
+            return false;
+        };
+        let j = x.du * y.dv - y.du * x.dv;
+        let size = |p: Ivl, q: Ivl| (p * p + q * q).sqrt();
+        let lean =
+            Ivl::from(z.du.mag()) * size(x.dv, y.dv) + Ivl::from(z.dv.mag()) * size(x.du, y.du);
+        let least = j.lo.max(-j.hi);
+        if least > 0.0 && lean.hi <= least {
+            if *up.get_or_insert(j.lo > 0.0) != (j.lo > 0.0) {
+                return false;
+            }
+            continue;
+        }
+        let (u, v) = (
+            0.5 * (cell.x_min() + cell.x_max()),
+            0.5 * (cell.y_min() + cell.y_max()),
+        );
+        let (us, vs) = (
+            [cell.x_min(), u, cell.x_max()],
+            [cell.y_min(), v, cell.y_max()],
+        );
+        for us in us.windows(2) {
+            for vs in vs.windows(2) {
+                let (&[u0, u1], &[v0, v1]) = (us, vs) else {
+                    return false;
+                };
+                let Some(part) =
+                    Extent2d::from_bounds(u0, v0, u1, v1).filter(|_| u0 < u1 && v0 < v1)
+                else {
+                    return false;
+                };
+                cells.push(part);
+            }
+        }
+    }
+    true
+}
+
 impl Implicit {
     /// The form of an analytic kind; `None` for a NURBS surface (no form is proved for one)
     /// or a frame too far from orthonormal for [`Self::shift`]'s bound (`eta` above
@@ -187,6 +246,16 @@ impl Implicit {
     /// `None` too for a patch with a side collapsed to a point (the field path finds a field
     /// side's pole from its period, which a NURBS patch has not: `algebraic::wraps`), and
     /// where the control points span no plane.
+    ///
+    /// `None` as well unless every normal of the patch is proved nearer the plane's normal than
+    /// the plane ([`leans_under`], row PF6943). Points near a plane say where the patch lies,
+    /// not which way it faces: a wall's strip a few ulps wide is a planar curve, and the plane
+    /// holding it stands across the wall. That form's zero set leaves the wall at once, and a
+    /// branch traced on it carried a bound of 6e-7 mm at 0.07 mm from the wall. With the
+    /// normals bounded so, where a point of the plane has its nearest point of the patch inside
+    /// the patch, the step between them is along the patch's normal there, and its part along
+    /// the plane's normal is at most the slack: the point lies within `slack / cos 45`, under
+    /// `1.5 slack`, of the patch.
     ///
     /// Taken up front as the field side's form for a pair of NURBS patches
     /// (the field path's `field_side`, row PF2114), whose answer on it owes nothing; and by a blend rail's crossing of a flat NURBS face across a boundary edge,
@@ -262,7 +331,7 @@ impl Implicit {
         let norm = Ivl::from(1.0) - Ivl::from(eta);
         let slack = (Ivl::from(off) / norm).hi;
         let flat = slack.is_finite() && norm.lo > 0.0 && slack <= PROOF * length && eta <= 1e-6;
-        if !flat || super::algebraic::wraps(s, e, slack) {
+        if !flat || !leans_under(s, *e, [x, y, z]) || super::algebraic::wraps(s, e, slack) {
             return None;
         }
         Some(Self {

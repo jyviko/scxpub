@@ -149,7 +149,7 @@ mod kept;
 mod nodes;
 mod reach;
 #[cfg(test)]
-mod retry_tests;
+pub(crate) mod retry_tests;
 mod saddle_end;
 mod split;
 mod step;
@@ -556,7 +556,8 @@ impl Fit {
 /// tangent to a flat open face and
 /// apart from it once moved is stepped to it, whether its round grows or shrinks: the pin
 /// bridges such an edge (`edgeuse_offset`'s `shell_tangent_gap`), as no wall's offset run
-/// straight on meets a flat open face (`reach::opening_crossing`).
+/// straight on meets a flat open face (`reach::opening_crossing`). A round or ball wall tangent
+/// to a curved open face along a circle about both is stepped the same way (row PF6248).
 ///
 /// `records` are the records of given edges whose curves the caller took by a sampled
 /// method (an offset's tangent-ended crease met at stations, row `PF1511`): each such edge is
@@ -974,7 +975,7 @@ fn replace_placed(
     // (the pin's `clear_sphere_poles`); the placement is kept.
     let placed = crate::seams::poles::clear(body, with, replaced, cx);
     let body = placed.as_ref().map_or(body, |(b, _)| b);
-    let first = match crate::seams::clear(body, with, replaced, cx) {
+    let first = match crate::seams::clear(body, with, replaced, cx)? {
         None => replace_parting(body, with, known, cx),
         Some(cleared) => replace_parting(&cleared.body, with, known, cx)
             .map(|(done, touched)| (crate::seams::back(cleared, done, cx), touched)),
@@ -1020,7 +1021,7 @@ fn seams_turned_clear(
     known: &mut Known,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Parted>, LocalError> {
-    let Some((cleared, aligned)) = crate::seams::clear_moving(body, with, replaced, cx) else {
+    let Some((cleared, aligned)) = crate::seams::clear_moving(body, with, replaced, cx)? else {
         return Ok(None);
     };
     let (done, touched) = match replace_parting(&cleared.body, &aligned, known, cx) {
@@ -6688,6 +6689,7 @@ mod reach_extent_tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_num::error::ErrorKind;
     use scx_num::frame::Frame;
     use scx_num::vector3d::Vec3;
 
@@ -6758,6 +6760,204 @@ mod reach_extent_tests {
         }
         assert_eq!(cylinder_far(walls.iter(), &points), Some(want));
         assert_eq!(cylinder_far(walls.iter().rev(), &points), Some(want));
+    }
+
+    /// A solid of revolution with a torus wall to move beside a face to open (row PF6248).
+    struct Ringed {
+        body: Brep,
+        ring: EdgeId,
+        open: FaceId,
+        moved: (FaceId, Surface),
+    }
+
+    /// The solid of revolution of `profile`, its ring at `at` (r, z), its face of kind `open`,
+    /// and its torus moved `t` into the material.
+    fn ringed(
+        profile: Vec<scx_planar::Segment>,
+        at: [f64; 2],
+        open: fn(&Surface) -> bool,
+        t: f64,
+    ) -> Ringed {
+        let doc = Document::default();
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let region = Region::new(profile, vec![], doc.resolution()).unwrap();
+        let mut plain = PlainCx::new();
+        let body = scx_make::revolve(&region, &frame, scx_make::Turn::Full, &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let rings: Vec<EdgeId> = body
+            .edges()
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } => {
+                    (c.radius().mm() - at[0]).abs() < 1e-9
+                        && (c.frame().origin().to_vec().length() - at[1].abs()).abs() < 1e-9
+                }
+                _ => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert_eq!(rings.len(), 1, "one ring there");
+        let face = |is: fn(&Surface) -> bool| {
+            let mut f = body.faces().filter(|f| is(f.surface()));
+            let one = f.next().unwrap();
+            assert!(f.next().is_none(), "one face of the kind");
+            (one.id(), one.surface().clone())
+        };
+        let (wall, tube) = face(|s| matches!(s, Surface::Torus(_)));
+        let Surface::Torus(tube) = tube else {
+            unreachable!()
+        };
+        let moved = scx_surface::Torus::new(
+            *tube.frame(),
+            tube.major(),
+            Length::from_mm(tube.minor().mm() + t),
+            tube.sense(),
+        )
+        .unwrap();
+        let open = face(open).0;
+        Ringed {
+            ring: rings[0],
+            open,
+            moved: (wall, Surface::Torus(moved)),
+            body,
+        }
+    }
+
+    /// The steps at the ring of [`ringed`], its open face a shell's.
+    fn ring_steps(
+        profile: Vec<scx_planar::Segment>,
+        at: [f64; 2],
+        open: fn(&Surface) -> bool,
+        t: f64,
+    ) -> usize {
+        let r = ringed(profile, at, open, t);
+        let res = Document::default().resolution();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = Work {
+            body: &r.body,
+            new: BTreeMap::from([r.moved]),
+            res,
+            tol: res.xsect().mm(),
+            budget: &mut budget,
+            stop: &stop,
+            calls: 0,
+            carry: None,
+            given: BTreeMap::new(),
+            images: BTreeMap::new(),
+            wide: BTreeMap::new(),
+            no_wide: false,
+            owed: Vec::new(),
+            feet: Feet::default(),
+            sampled: None,
+            fits: BTreeMap::new(),
+            definitions: Vec::new(),
+            reaches: BTreeMap::new(),
+            proposed: None,
+            grown: None,
+            riding: BTreeMap::new(),
+            noded: Vec::new(),
+            node_runs: Vec::new(),
+            held: crate::delete::Held::WORLD,
+            open: BTreeSet::from([r.open]),
+            inverts: false,
+            cut: BTreeSet::new(),
+            distances: crate::delete::Distances::Automatic,
+        };
+        work.steps(&BTreeSet::from([r.ring])).unwrap().len()
+    }
+
+    /// A bore of radius 1e-4 under a mouth rounded 0.02, `degrees` off tangent at their ring:
+    /// the profile and the ring's (r, z).
+    fn tiny_ring(degrees: f64) -> (Vec<scx_planar::Segment>, [f64; 2]) {
+        use scx_planar::Segment;
+        let (bore, round) = (1e-4, 0.02);
+        let p = Point2::new;
+        let (sin, cos) = scx_num::fmath::sincosd(degrees);
+        let centre = p(bore + round * cos, round * sin);
+        let top = centre.y + round;
+        let profile = vec![
+            Segment::line(p(bore, -1.0), p(1.0, -1.0)),
+            Segment::line(p(1.0, -1.0), p(1.0, top)),
+            Segment::line(p(1.0, top), p(centre.x, top)),
+            Segment::arc(centre, p(centre.x, top), p(bore, 0.0), Sense::Forward),
+            Segment::line(p(bore, 0.0), p(bore, -1.0)),
+        ];
+        (profile, [bore, 0.0])
+    }
+
+    /// The bore's wall: the plate's rim is a cylinder too, told apart by its radius.
+    fn is_bore(s: &Surface) -> bool {
+        matches!(s, Surface::Cylinder(c) if c.radius().mm() < 0.5)
+    }
+
+    /// Row PF6248: how small a ring is says nothing of the crease along it. A bore of radius
+    /// 1e-4 opened under a mouth rounded 0.02: tangent, the round's wall is a step; 5 degrees
+    /// off it, where the two normals part by only 9e-6 over the radius, it is none.
+    #[test]
+    fn a_crease_round_a_tiny_ring_is_no_step() {
+        for (degrees, want) in [(0.0, 1), (5.0, 0)] {
+            let (profile, at) = tiny_ring(degrees);
+            assert_eq!(
+                ring_steps(profile, at, is_bore, -0.005),
+                want,
+                "{degrees} degrees"
+            );
+        }
+    }
+
+    /// The tiny ring's budget spent in the tangency proof across it is the operation's
+    /// ([`ErrorKind::Exhausted`]), not a defect a retry could stand in for (row PF6248).
+    #[test]
+    fn a_budget_spent_on_a_tiny_rings_tangency_is_exhausted() {
+        for degrees in [0.0, 5.0] {
+            let (profile, at) = tiny_ring(degrees);
+            let r = ringed(profile, at, is_bore, -0.005);
+            for limit in [0, 1, 2] {
+                let doc = Document::default();
+                let mut plain = PlainCx::with_budget(limit);
+                let e = replace_faces_opened(
+                    &r.body,
+                    std::slice::from_ref(&r.moved),
+                    (BTreeMap::new(), BTreeMap::new()),
+                    (BTreeMap::new(), Vec::new(), BTreeMap::new()),
+                    BTreeMap::new(),
+                    Offsetting::Body {
+                        open: &BTreeSet::from([r.open]),
+                        inset: true,
+                    },
+                    &mut plain.cx(&doc),
+                )
+                .unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{degrees}, {limit}: {e:?}");
+                assert!(e.spent(), "{degrees}, {limit}: {e:?}");
+            }
+        }
+    }
+
+    /// Row PF6248: a ball of 10 and a tube of 2 inside it, tangent at 45 degrees and both
+    /// trimmed back on one side of the ring: a cusp, not a round running on into the ball.
+    #[test]
+    fn a_ball_and_a_tube_leaving_a_ring_on_one_side_are_no_step() {
+        use scx_planar::Segment;
+        let p = Point2::new;
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let (k, tip) = (8.0 * h, p(10.0 * h, 10.0 * h));
+        let profile = vec![
+            Segment::arc(p(k, k), tip, p(k, k - 2.0), Sense::Reversed),
+            Segment::line(p(k, k - 2.0), p(k, 0.0)),
+            Segment::line(p(k, 0.0), p(10.0, 0.0)),
+            Segment::arc(p(0.0, 0.0), p(10.0, 0.0), tip, Sense::Forward),
+        ];
+        let open = |s: &Surface| matches!(s, Surface::Sphere(_));
+        assert_eq!(ring_steps(profile, [tip.x, tip.y], open, 0.5), 0);
     }
 
     /// Row PF4379: a face the caller gives a margin has its section sought over its box grown

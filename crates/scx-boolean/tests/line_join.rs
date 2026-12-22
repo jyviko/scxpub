@@ -26,9 +26,9 @@
 )]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::Removal;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape};
+use scx_brep::op::{Removal, Removed, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, LinePiece};
 use scx_check::Contacts;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -412,9 +412,11 @@ fn two_free_cylinders_a_hair_under_the_resolution_apart_keep_their_line() {
 }
 
 /// Checks a union `body` of two free solids touching along a line (PF3356): two solids
-/// sharing the line's edge of four fins, valid under `Contacts::Radial`, nothing removed,
-/// their volumes' sum `sum` within `lens` (the sliver an overlap under the tolerance shares,
-/// read as a touch).
+/// sharing the line's edge of four fins, valid under `Contacts::Radial`, their volumes' sum
+/// `sum` within `lens` (the sliver an overlap under the tolerance shares, read as a touch).
+/// An overlap (`lens` past 0) is the neck between the two solids the line stands for,
+/// collapsed into it: recorded as such with a bound no less than the lens (PF6251); a touch
+/// or a gap removes nothing.
 fn assert_at_line(body: &Brep, sum: f64, lens: f64, what: &str) {
     assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 2, "{what}");
     assert_eq!(
@@ -423,12 +425,29 @@ fn assert_at_line(body: &Brep, sum: f64, lens: f64, what: &str) {
         "{what}: edges of four fins"
     );
     contract(body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
-    assert!(body.removed().is_empty(), "{what}");
+    assert_neck(body, lens, what);
     let got = volume(body);
     assert!(
         (got - sum).abs() <= lens + 1e-9 * sum,
         "{what}: volume {got} against {sum}, lens {lens}"
     );
+}
+
+/// Checks what `body` records of the neck a union's touch line stands for (PF6251): where
+/// the two solids overlap (`lens` past 0) the neck collapsed into the line, every record so
+/// and their bounds summing to no less than the lens; else nothing removed.
+fn assert_neck(body: &Brep, lens: f64, what: &str) {
+    let removed = body.removed();
+    if lens > 0.0 {
+        assert!(
+            !removed.is_empty() && removed.iter().all(|r| r.how == Removal::Collapsed),
+            "{what}: {removed:?}"
+        );
+        let bound: f64 = removed.iter().map(|r| r.bound).sum();
+        assert!(bound >= lens, "{what}: bound {bound} < lens {lens}");
+    } else {
+        assert!(removed.is_empty(), "{what}: {removed:?}");
+    }
 }
 
 /// The volume two equal circles of radius `r`, centres `d` apart, share over height `h`: two
@@ -517,6 +536,7 @@ fn acid_4_s_two_cylinders_overlapping_by_the_resolution_cross() {
                 .unwrap_or_else(|e| panic!("{what}: {e:?}"))
                 .body;
             assert_crossed(&body, want, lens, q, &what);
+            assert!(body.removed().is_empty(), "{what}: {:?}", body.removed());
         }
     }
     // The stated closed form for the acid pair itself.
@@ -561,6 +581,707 @@ fn acid_4_s_overlaps_about_the_resolution_touch_under_it_and_cross_past_it() {
                     assert_crossed(&body, sum - lens, lens, q, &what);
                 } else {
                     assert_at_line(&body, sum, lens, &what);
+                }
+            }
+        }
+    }
+}
+
+/// Acid-4's rods sunk into one another under the zone (PF6251), `0.999` and half of it: the
+/// touch line stands for a lens past what the operands cannot tell apart, gone (Brett's 12-12
+/// sub-resolution ruling) and never silently. The union's two solids meet along the line, the
+/// neck between them collapsed into it; each difference is its operand whole, the groove the
+/// other would cut unmade (the 12-14 PF4056 ruling, as the pin answers); each names the faces
+/// beside the line ([`WarningKind::FeatureRemoved`]) and records a bound no less than the
+/// lens's closed form. An exact touch (the walls the float apart, `d = 10`) removes nothing
+/// and names nothing. Both orders.
+#[test]
+fn acid_4_s_rods_sunk_under_the_resolution_name_the_lens_they_lose() {
+    let doc = Document::default();
+    let at = |x: f64| {
+        made::cylinder(
+            &frame([x, 0.0, -30.0]),
+            Length::from_mm(5.0),
+            Length::from_mm(60.0),
+            &doc,
+        )
+        .unwrap()
+        .body
+    };
+    let whole = core::f64::consts::PI * 25.0 * 60.0;
+    for depth in [0.999e-5, 0.5e-5, 0.0] {
+        let (a, b) = (at(26.0), at(36.0 - depth));
+        let d = 36.0 - depth - 26.0;
+        let lens = if d < 10.0 {
+            equal_lens(5.0, d, 60.0)
+        } else {
+            0.0
+        };
+        for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
+            for (op, how) in [
+                (BooleanOp::Union, Removal::Collapsed),
+                (BooleanOp::Subtract, Removal::Closed),
+            ] {
+                let what = format!("overlap {:e} {op:?} {order}", 10.0 - d);
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done = boolean(x, y, op, &mut cx).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let body = &done.body;
+                let named = done
+                    .report
+                    .warnings
+                    .iter()
+                    .filter(
+                        |w| matches!(w.kind, WarningKind::FeatureRemoved { how: h } if h == how),
+                    )
+                    .count();
+                let removed = body.removed();
+                let bound: f64 = removed.iter().map(|r| r.bound).sum();
+                if lens > 0.0 {
+                    assert!(named > 0, "{what}: {:?}", done.report.warnings);
+                    assert!(removed.iter().all(|r| r.how == how), "{what}: {removed:?}");
+                    assert!(bound >= lens, "{what}: bound {bound} < lens {lens}");
+                } else {
+                    assert_eq!(named, 0, "{what}: {:?}", done.report.warnings);
+                    assert!(removed.is_empty(), "{what}: {removed:?}");
+                }
+                let got = volume(body);
+                if op == BooleanOp::Union {
+                    assert_at_line(body, 2.0 * whole, lens, &what);
+                } else {
+                    // The operand whole, within the rounding of the mass.
+                    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
+                    contract(body, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert!(
+                        (got - whole).abs() <= 1e-9 * whole,
+                        "{what}: {got} against {whole}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Checks the one record of `body`: a neck collapsed, its area no less than `area` and its
+/// bound no less than `volume`, the lens's own, and the area no more than `loose` times it.
+fn assert_bounds(body: &Brep, area: f64, volume: f64, loose: f64, what: &str) {
+    let [r] = body.removed() else {
+        panic!("{what}: {:?}", body.removed());
+    };
+    assert_eq!(r.how, Removal::Collapsed, "{what}");
+    assert!(
+        area <= r.area && r.area <= loose * area,
+        "{what}: area {} against {area}",
+        r.area
+    );
+    assert!(volume <= r.bound, "{what}: {} against {volume}", r.bound);
+}
+
+/// A record bounds the whole lens, not the line's piece of it (PF6251): one rod's top is
+/// slanted 45 degrees down towards the other, so its wall stands higher either side of the
+/// touch line than on it and the lens runs past the line's end. With `p` half the lens's arc
+/// about the rod's axis, its side on the slanted rod is `2 r (p h + r (p - sin p))`, `h` the
+/// line's length. The record reads the rod's whole height, `h + 2 r`. Both orders.
+#[test]
+fn a_neck_past_a_slanted_caps_end_is_bounded_whole() {
+    let doc = Document::default();
+    let (r, h) = (5.0, 20.0);
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    // The half space over the plane `z = h - (x - r)`.
+    let over = made::block(
+        &Frame::new(
+            Point3::new(r - 30.0 * half, -30.0, h + 30.0 * half),
+            Vec3::new(half, 0.0, half),
+            Vec3::new(half, 0.0, -half),
+        )
+        .unwrap(),
+        [60.0; 3].map(Length::from_mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let slanted = run(&rod(0.0, r, 0.0, 40.0, doc), &over, BooleanOp::Subtract);
+    for depth in [0.5e-5, 0.2e-5] {
+        let d = 10.0 - depth;
+        let other = rod(d, r, -10.0, 60.0, doc);
+        let q = ((r - 0.5 * d) * (r + 0.5 * d)).sqrt();
+        let p = scx_num::fmath::atan2(q, 0.5 * d);
+        let area = 2.0 * r * (p * h + r * (p - q / r));
+        for (x, y, order) in [(&slanted, &other, "a b"), (&other, &slanted, "b a")] {
+            let what = format!("overlap {depth:e} {order}");
+            // The volume: the square-ended lens, at least.
+            assert_bounds(&union(x, y), area, equal_lens(r, d, h), 1.51, &what);
+        }
+    }
+}
+
+/// A record bounds a lens whose depth varies along its line (PF6251): one rod leans by
+/// `4e-6` over its height, the overlap running from `5e-6` to `9e-6`. The lens's area and
+/// volume are its sections' summed along the height (midpoints; the arc is concave and the
+/// segment convex in the depth, so each sum is within `1e-6` of itself). Both orders.
+#[test]
+fn a_neck_deepening_along_its_line_is_bounded_whole() {
+    let doc = Document::default();
+    let (r, h, lean) = (5.0, 60.0, 4e-6 / 60.0);
+    let (top, foot) = (9e-6, 5e-6);
+    let straight = rod(0.0, r, 0.0, h, doc);
+    let leaning = made::cylinder(
+        &Frame::new(
+            Point3::new(10.0 - foot, 0.0, 0.0),
+            Vec3::new(-lean, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, lean),
+        )
+        .unwrap(),
+        Length::from_mm(r),
+        Length::from_mm(h),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let n = 2000;
+    let (mut area, mut volume) = (0.0, 0.0);
+    for i in 0..n {
+        let s = foot + (top - foot) * (f64::from(i) + 0.5) / f64::from(n);
+        let d = 10.0 - s;
+        let q = ((r - 0.5 * d) * (r + 0.5 * d)).sqrt();
+        let dz = h / f64::from(n);
+        area += 2.0 * r * scx_num::fmath::atan2(q, 0.5 * d) * dz;
+        volume += equal_lens(r, d, dz);
+    }
+    for (x, y, order) in [(&straight, &leaning, "a b"), (&leaning, &straight, "b a")] {
+        let body = union(x, y);
+        assert_bounds(
+            &body,
+            area * (1.0 - 1e-6),
+            volume * (1.0 - 1e-6),
+            1.5,
+            order,
+        );
+    }
+}
+
+/// The area of the lens's side on one of two rods of radius `r`, `depth` into one another over
+/// `h` of a common line.
+fn side_area(r: f64, depth: f64, h: f64) -> f64 {
+    let d = 2.0 * r - depth;
+    let q = ((r - 0.5 * d) * (r + 0.5 * d)).sqrt();
+    2.0 * r * scx_num::fmath::atan2(q, 0.5 * d) * h
+}
+
+/// A rod of radius 3 over the valley between rods 1 and 2 of [`row`], clear of both, whose box
+/// meets both of theirs: a union with it takes the row apart at its lines and reads each again.
+fn over_the_valley(doc: Document) -> Brep {
+    let on = frame([5.0, 7.0, 0.0]);
+    made::cylinder(&on, Length::from_mm(3.0), Length::from_mm(20.0), &doc)
+        .unwrap()
+        .body
+}
+
+/// The `i`th of a row of rods of radius 5 and height 20 along x, each `depth` into the next.
+fn row(i: u8, depth: f64, doc: Document) -> Brep {
+    rod(f64::from(i) * (10.0 - depth), 5.0, 0.0, 20.0, doc)
+}
+
+/// `body` with `r` noted, collapsed into the line `along`, or into none named.
+fn noted(body: &Brep, r: Removed, along: Option<EdgeId>, doc: Document) -> Brep {
+    let mut d = body.edit();
+    match along {
+        Some(e) => d.note_removed_along(r, piece_of(body, e), [e]),
+        None => d.note_removed(r),
+    }
+    d.finish(&doc).unwrap().0
+}
+
+/// The straight edge `e` of `body`, end to end.
+fn piece_of(body: &Brep, e: EdgeId) -> LinePiece {
+    let EdgeShape::Curve { curve, interval } = body.edge(e).unwrap().shape() else {
+        panic!("{e}: no curve");
+    };
+    LinePiece::of(curve, *interval).unwrap()
+}
+
+/// The edges of four fins of `body`.
+fn lines(body: &Brep) -> Vec<EdgeId> {
+    let four = body.edges().filter(|e| e.fins().len() == 4);
+    four.map(scx_brep::Edge::id).collect()
+}
+
+/// A union that takes an operand apart at its lines replaces the record of a line it reads
+/// again, by the contact it came from and once (PF6251). Two rods touching exactly record
+/// nothing, before and after a third body is united over their valley. A small neck the
+/// operand records elsewhere, naming no line, stays as it is, though the exact line's own
+/// figure (the rounding's) is near its area. A neck recorded on the line itself, which the step
+/// reads as exact, stays with its bound. Both orders.
+#[test]
+fn an_exact_line_read_again_keeps_the_necks_recorded_beside_it() {
+    let doc = Document::default();
+    let clear = over_the_valley(doc);
+    let pair = union(&row(0, 0.0, doc), &row(1, 0.0, doc));
+    assert!(pair.removed().is_empty(), "{:?}", pair.removed());
+    let line = lines(&pair);
+    assert_eq!(line.len(), 1);
+    // The areas an exact line's own rounding gives, a half of it, and a neck's of 5e-6.
+    for area in [1e-6, 5e-7, 1e-4, side_area(5.0, 5e-6, 20.0)] {
+        let small = Removed {
+            how: Removal::Collapsed,
+            area,
+            bound: area * 1e-5,
+        };
+        for along in [None, Some(line[0])] {
+            let held = noted(&pair, small, along, doc);
+            for (x, y, order) in [(&held, &clear, "a b"), (&clear, &held, "b a")] {
+                let what = format!("area {area:e} on {along:?} {order}");
+                let body = union(x, y);
+                assert_eq!(body.removed(), [small], "{what}");
+                assert_eq!(lines(&body).len(), 1, "{what}");
+                let named = body.removed_along(0).count();
+                assert_eq!(named, along.iter().count(), "{what}");
+            }
+        }
+    }
+    for (x, y) in [(&pair, &clear), (&clear, &pair)] {
+        let body = union(x, y);
+        assert!(body.removed().is_empty(), "{:?}", body.removed());
+    }
+}
+
+/// Two necks of one area, one of them read again (PF6251): two rods 5e-6 into each other
+/// record the neck on their line; the body records another of the very same figures that names
+/// no line. United with a rod over the valley, the line's record is replaced by the step's and
+/// the other stays: two, never one or three. So is a body saved and reloaded. Both orders.
+#[test]
+fn of_two_equal_necks_only_the_one_read_again_is_replaced() {
+    let doc = Document::default();
+    let depth = 5e-6;
+    let clear = over_the_valley(doc);
+    let pair = union(&row(0, depth, doc), &row(1, depth, doc));
+    let area = side_area(5.0, depth, 20.0);
+    assert_bounds(
+        &pair,
+        area,
+        equal_lens(5.0, 10.0 - depth, 20.0),
+        1.5,
+        "pair",
+    );
+    assert_eq!(pair.removed_along(0).collect::<Vec<_>>(), lines(&pair));
+    let own = pair.removed()[0];
+    let held = noted(&pair, own, None, doc);
+    let limits = scx_record::Limits::default();
+    let saved = scx_record::encode(&held).unwrap();
+    let back = scx_record::decode(&saved, &doc, limits).unwrap();
+    for (held, what) in [(&held, "made"), (&back, "reloaded")] {
+        for (x, y, order) in [(held, &clear, "a b"), (&clear, held, "b a")] {
+            let body = union(x, y);
+            let what = format!("{what} {order}: {:?}", body.removed());
+            assert_eq!(body.removed().len(), 2, "{what}");
+            assert!(body.removed().iter().all(|r| r.area >= area), "{what}");
+            assert!(body.removed().contains(&own), "{what}");
+            let named = (0..2).filter(|&i| body.removed_along(i).next().is_some());
+            assert_eq!(named.count(), 1, "{what}");
+        }
+    }
+}
+
+/// `body`'s records of what may be missing at a filled neck's ends: those that name no contact.
+fn ends_alone(body: &Brep) -> Vec<Removed> {
+    let all = body.removed().iter().enumerate();
+    all.filter(|&(i, _)| body.removed_on(i).is_none())
+        .map(|(_, &r)| r)
+        .collect()
+}
+
+/// `body`'s record of each neck that names a contact: that contact, on `on`'s z, and its area.
+fn necks_at(body: &Brep, on: &Frame, what: &str) -> Vec<([f64; 2], f64)> {
+    let mut out: Vec<([f64; 2], f64)> = Vec::new();
+    for (i, r) in body.removed().iter().enumerate() {
+        assert_eq!(r.how, Removal::Collapsed, "{what}");
+        let Some(piece) = body.removed_on(i) else {
+            continue;
+        };
+        let named: Vec<EdgeId> = body.removed_along(i).collect();
+        assert!(!named.is_empty(), "{what}");
+        for e in named {
+            let on = piece.shared_with(&piece_of(body, e), 1e-5);
+            assert!(on.is_some(), "{what}: edge {e} off its contact");
+        }
+        let [p, q] = piece.ends().map(|p| on.to_local(p).z);
+        out.push(([p.min(q), p.max(q)], r.area));
+    }
+    out.sort_by(|x, y| x.0[0].total_cmp(&y.0[0]));
+    out
+}
+
+/// Checks `body`'s necks against `want`: each contact's ends along z and its depth, no other.
+fn assert_necks(body: &Brep, want: &[([f64; 2], f64)], what: &str) {
+    let got = necks_at(body, &frame([0.0; 3]), what);
+    assert_eq!(got.len(), want.len(), "{what}: {got:?}");
+    for ((at, area), (span, depth)) in got.iter().zip(want) {
+        let off = (at[0] - span[0]).abs().max((at[1] - span[1]).abs());
+        assert!(off <= 1e-9, "{what}: {at:?} against {span:?}");
+        let least = side_area(5.0, *depth, span[1] - span[0]);
+        // The bound reads the rods' whole height, 10, whatever is left of the line.
+        let most = 1.5 * side_area(5.0, *depth, 10.0);
+        assert!(
+            least <= *area && *area <= most,
+            "{what}: {area} against {least}"
+        );
+    }
+}
+
+/// Two pairs of rods in two height bands, `[0, 10]` and `[20, 30]`, their contacts on one
+/// generator, one rod of each pair in each operand: each sunk by its own depth, or touching
+/// exactly.
+fn bands(low: f64, high: f64, turned: bool, doc: Document) -> Brep {
+    let two = |x: [f64; 2]| {
+        let [p, q] = [
+            rod(x[0], 5.0, 0.0, 10.0, doc),
+            rod(x[1], 5.0, 20.0, 10.0, doc),
+        ];
+        if turned { union(&q, &p) } else { union(&p, &q) }
+    };
+    let (a, b) = (two([0.0; 2]), two([10.0 - low, 10.0 - high]));
+    if turned { union(&b, &a) } else { union(&a, &b) }
+}
+
+/// Two contacts on one generator are two (PF6251, t2's height bands): each record names its own
+/// band's contact and edge alone, whichever pair is sunk and by how much. A block over one
+/// band fills that contact. Past its rods' ends all its record goes; flush with them the filler
+/// is not proved to hold the last of it, and a record of the ends alone, a fiftieth of its
+/// bound at most, takes its place. The other's stays, read again. So on the body as made and saved and reloaded; both operand and height orders.
+#[test]
+fn two_contacts_on_one_generator_keep_their_own_records() {
+    let doc = Document::default();
+    let spans = [[0.0, 10.0], [20.0, 30.0]];
+    for depths in [[5e-6, 0.0], [0.0, 5e-6], [8e-6, 3e-6], [3e-6, 8e-6]] {
+        let want = |but: Option<usize>| -> Vec<([f64; 2], f64)> {
+            let all = spans.into_iter().zip(depths).enumerate();
+            all.filter(|&(i, (_, d))| d > 0.0 && Some(i) != but)
+                .map(|(_, x)| x)
+                .collect()
+        };
+        for turned in [false, true] {
+            let what = format!("{depths:?} turned {turned}");
+            let made = bands(depths[0], depths[1], turned, doc);
+            assert_eq!(lines(&made).len(), 2, "{what}");
+            assert_necks(&made, &want(None), &what);
+            let saved = scx_record::encode(&made).unwrap();
+            let limits = scx_record::Limits::default();
+            let back = scx_record::decode(&saved, &doc, limits).unwrap();
+            for (body, how) in [(&made, "made"), (&back, "reloaded")] {
+                assert_necks(body, &want(None), &format!("{what} {how}"));
+                for (i, span) in spans.into_iter().enumerate() {
+                    let flush = slab([2.0, -2.0, span[0]], [6.0, 4.0, 10.0], doc);
+                    let past = slab([2.0, -2.0, span[0] - 1.0], [6.0, 4.0, 12.0], doc);
+                    for (x, y, order) in [
+                        (body, &flush, "a b"),
+                        (&flush, body, "b a"),
+                        (body, &past, "a b past"),
+                        (&past, body, "b a past"),
+                    ] {
+                        let what = format!("{what} {how} over {span:?} {order}");
+                        let got = union(x, y);
+                        assert_eq!(lines(&got).len(), 1, "{what}");
+                        let solids = got.regions().filter(|r| r.is_solid()).count();
+                        assert_eq!(solids, 3, "{what}");
+                        assert_necks(&got, &want(Some(i)), &what);
+                        let ends = ends_alone(&got);
+                        let left = usize::from(depths[i] > 0.0 && !order.ends_with("past"));
+                        assert_eq!(ends.len(), left, "{what}: {ends:?}");
+                        let own = 1.5 * side_area(5.0, depths[i], 10.0) * 1e-5;
+                        assert!(
+                            ends.iter().all(|r| r.bound <= 0.02 * own),
+                            "{what}: {ends:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A record goes only where all its contact is answered for (PF6251): two rods 5e-6 into each
+/// other, a block over the lower half of their line. The lower half is in the solid; the upper
+/// is read again no deeper than the line's own edge records, so nothing new is known of it. The
+/// operand's record stays whole, its bound still one, on the edge left: the upper half alone.
+/// So does the same record on two rods that touch exactly. Both orders.
+#[test]
+fn a_neck_half_filled_keeps_its_whole_record() {
+    let doc = Document::default();
+    let over = slab([2.0, -2.0, 0.0], [6.0, 4.0, 5.0], doc);
+    let pair = |depth: f64| {
+        union(
+            &rod(0.0, 5.0, 0.0, 10.0, doc),
+            &rod(10.0 - depth, 5.0, 0.0, 10.0, doc),
+        )
+    };
+    let sunk = pair(5e-6);
+    let own = sunk.removed()[0];
+    let exact = pair(0.0);
+    let exact = noted(&exact, own, Some(lines(&exact)[0]), doc);
+    for (held, how) in [(&sunk, "sunk"), (&exact, "exact")] {
+        for (x, y, order) in [(held, &over, "a b"), (&over, held, "b a")] {
+            let what = format!("{how} {order}");
+            let got = union(x, y);
+            assert_eq!(got.removed(), [own], "{what}");
+            let on = necks_at(&got, &frame([0.0; 3]), &what)[0].0;
+            assert_eq!(on, [0.0, 10.0], "{what}");
+            let left = lines(&got);
+            assert_eq!(got.removed_along(0).collect::<Vec<_>>(), left, "{what}");
+            assert_eq!(left.len(), 1, "{what}");
+            let mut ends = piece_of(&got, left[0]).ends().map(|p| p.z);
+            ends.sort_by(f64::total_cmp);
+            assert_eq!(ends, [5.0, 10.0], "{what}");
+        }
+    }
+}
+
+/// A neck filled but for a gap keeps what the gap loses (PF6251, t2's `[0, 4]` and
+/// `[4 + g, 10]`): two blocks over the line of two rods 5e-6 into each other, one after the
+/// other. A gap past the resolution leaves the whole record; under it (the blocks then meet)
+/// the figures left are no less than the lens over the gap. Both orders of the blocks.
+#[test]
+fn a_neck_filled_but_for_a_gap_answers_for_the_gap() {
+    let doc = Document::default();
+    let sunk = union(
+        &rod(0.0, 5.0, 0.0, 10.0, doc),
+        &rod(10.0 - 5e-6, 5.0, 0.0, 10.0, doc),
+    );
+    let own = sunk.removed()[0];
+    for g in [0.5e-5, 3e-5, 0.1] {
+        let low = slab([2.0, -2.0, 0.0], [6.0, 4.0, 4.0], doc);
+        let high = slab([2.0, -2.0, 4.0 + g], [6.0, 4.0, 6.0 - g], doc);
+        for (one, two, order) in [(&low, &high, "up"), (&high, &low, "down")] {
+            let what = format!("gap {g:e} {order}");
+            let got = union(&union(&sunk, one), two);
+            let necks = got.removed().iter().filter(|r| r.how == Removal::Collapsed);
+            let bound: f64 = necks.map(|r| r.bound).sum();
+            let lost = equal_lens(5.0, 10.0 - 5e-6, g);
+            assert!(bound >= lost, "{what}: {bound} against {lost}");
+            if g > 1e-5 {
+                assert!(got.removed().contains(&own), "{what}: {:?}", got.removed());
+            }
+        }
+    }
+}
+
+/// Two necks on one piece of a line from different walls each keep their record (PF6251): two
+/// rods 8e-6 into each other, and the same two moved to 3e-6. Each operand has a record of its
+/// own on the line. Neither answers for the other, whichever is deeper. Both orders.
+#[test]
+fn necks_of_different_walls_on_one_line_each_keep_their_record() {
+    let doc = Document::default();
+    let pair = |depth: f64| {
+        union(
+            &rod(0.5 * depth, 5.0, 0.0, 10.0, doc),
+            &rod(10.0 - 0.5 * depth, 5.0, 0.0, 10.0, doc),
+        )
+    };
+    let (deep, thin) = (pair(8e-6), pair(3e-6));
+    for (x, y, order) in [(&deep, &thin, "deep first"), (&thin, &deep, "thin first")] {
+        let got = union(x, y);
+        for own in [x, y].map(|b| b.removed()[0]) {
+            assert!(
+                got.removed().contains(&own),
+                "{order}: {own:?} of {:?}",
+                got.removed()
+            );
+        }
+    }
+}
+
+/// The x of the axes of the cylinders at the edges `body`'s `i`th removed feature names, ascending,
+/// each once.
+fn axes_at(body: &Brep, i: usize) -> Vec<f64> {
+    let faces = body
+        .removed_along(i)
+        .flat_map(|e| body.edge(e).unwrap().fins().map(|f| f.face));
+    let mut out: Vec<f64> = faces
+        .filter_map(|f| match body.face(f).unwrap().surface() {
+            scx_surface::Surface::Cylinder(c) => Some(c.frame().origin().x),
+            _ => None,
+        })
+        .collect();
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    out
+}
+
+/// PF6251: the two necks of different walls on one line, taken apart again and again, each time
+/// from the saved body: a rod over the valley, which fills neither. Both records stay every
+/// time, so the bound is no less than the two necks' own, and one that names a contact names
+/// edges between its own two rods alone. Both orders.
+#[test]
+fn necks_of_different_walls_read_again_from_a_saved_body_name_only_their_own() {
+    let doc = Document::default();
+    let at = |depth: f64| [0.5 * depth, 10.0 - 0.5 * depth];
+    let pair = |depth: f64| {
+        let [p, q] = at(depth).map(|x| rod(x, 5.0, 0.0, 10.0, doc));
+        union(&p, &q)
+    };
+    let (deep, thin) = (pair(8e-6), pair(3e-6));
+    let own = [(deep.removed()[0], at(8e-6)), (thin.removed()[0], at(3e-6))];
+    let reload = |b: &Brep| {
+        let saved = scx_record::encode(b).unwrap();
+        scx_record::decode(&saved, &doc, scx_record::Limits::default()).unwrap()
+    };
+    let clear = over_the_valley(doc);
+    for (x, y, order) in [(&deep, &thin, "deep first"), (&thin, &deep, "thin first")] {
+        let mut body = union(x, y);
+        for turn in 0..3 {
+            let what = format!("{order} {turn}: {:?}", body.removed());
+            let total: f64 = body.removed().iter().map(|r| r.bound).sum();
+            assert!(total >= own[0].0.bound + own[1].0.bound, "{what}");
+            for (r, axes) in &own {
+                let i = body.removed().iter().position(|x| x == r).expect(&what);
+                let named = axes_at(&body, i);
+                assert!(named.is_empty() || named == axes, "{what}: {named:?}");
+            }
+            body = union(&reload(&body), &clear);
+        }
+    }
+}
+
+/// PF6251: two rods 5e-6 into each other, scaled and saved. The record is of the lens as it then
+/// stands. A block over the line three times as wide as the figures gave before the scale does not
+/// take the record away: the lens is twice that wide now, and half a width past it is not proved to
+/// hold all of it. One far past it does. Both orders. (That a block the lens stands out of does not
+/// hold it is `filled`'s own test: the union with such a sliver is a defect, records or none.)
+#[test]
+fn a_neck_scaled_with_its_body_is_filled_only_by_what_holds_it_now() {
+    let doc = Document::default();
+    let depth = 5e-6;
+    let pair = union(&row(0, depth, doc), &row(1, depth, doc));
+    for s in [2.0, 2000.0] {
+        let up = scx_num::math::Affine::uniform_scaling(Point3::new(0.0, 0.0, 0.0), s).unwrap();
+        let mut d = pair.edit();
+        d.transform(&up, &doc).unwrap();
+        let scaled = d.finish(&doc).unwrap().0;
+        let saved = scx_record::encode(&scaled).unwrap();
+        let back = scx_record::decode(&saved, &doc, scx_record::Limits::default()).unwrap();
+        let chord = s * (5.0 * depth).sqrt();
+        for (held, how) in [(&scaled, "made"), (&back, "reloaded")] {
+            let what = format!("{s} {how}");
+            let area = s * s * side_area(5.0, depth, 20.0);
+            let lens = s * s * s * equal_lens(5.0, 10.0 - depth, 20.0);
+            assert_bounds(held, area, lens, 1.5, &what);
+            assert!(held.removed_on(0).is_some(), "{what}");
+            let own = held.removed()[0];
+            for (half, holds) in [(1.5 * chord, false), (2.0 * s, true)] {
+                let over = slab([2.0 * s, -half, -s], [6.0 * s, 2.0 * half, 22.0 * s], doc);
+                for (x, y, order) in [(held, &over, "a b"), (&over, held, "b a")] {
+                    let what = format!("{what} half {half} {order}");
+                    let got = union(x, y);
+                    let kept = got.removed().contains(&own);
+                    assert_eq!(kept, !holds, "{what}: {:?}", got.removed());
+                }
+            }
+        }
+    }
+}
+
+/// The work of answering for an operand's necks is the union's (PF6251): it is in the report,
+/// a budget of just that much is enough, and one unit less runs out of the operation's limit.
+/// Two rods 5e-6 into each other under a block that fills their line.
+#[test]
+fn the_work_of_a_filled_neck_is_the_union_s() {
+    let doc = Document::default();
+    let sunk = union(
+        &rod(0.0, 5.0, 0.0, 10.0, doc),
+        &rod(10.0 - 5e-6, 5.0, 0.0, 10.0, doc),
+    );
+    let bare = {
+        let mut d = sunk.edit();
+        d.retain_removed(|_| false);
+        d.finish(&doc).unwrap().0
+    };
+    let over = slab([2.0, -2.0, -1.0], [6.0, 4.0, 12.0], doc);
+    let with = |a: &Brep, limit: u64| {
+        let (settings, mut scratch) = (Settings::new().with_budget(limit), Scratch::new());
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        boolean(a, &over, BooleanOp::Union, &mut cx)
+    };
+    let limit = Settings::new().budget().limit();
+    let work = with(&sunk, limit).unwrap().report.work;
+    let least = with(&bare, limit).unwrap().report.work;
+    assert!(work > least, "{work} against {least}");
+    assert_eq!(with(&sunk, work).unwrap().report.work, work);
+    let out = with(&sunk, work - 1).unwrap_err();
+    assert!(
+        matches!(out, scx_boolean::BooleanError::Exhausted { limit } if limit == work - 1),
+        "{out:?}"
+    );
+}
+
+/// Three rods in a row, each into the next, united in every order and then with a rod over the
+/// first valley, which takes the row apart and reads both lines again (PF6251): the result
+/// records two necks, each on its own line and of its own depth, whatever the order; three rods
+/// touching exactly record none. Upright and 20 long, and 100 long about (1, 1, 1), the row
+/// along (1, -1, 0): there the box of either line holds the other's middle, 10 away, and the
+/// deeper neck's record must not hide the lesser.
+#[test]
+fn three_rods_in_a_row_record_each_neck_once_in_every_order() {
+    let doc = Document::default();
+    let up = frame([0.0; 3]);
+    let slanted = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 1.0, 1.0),
+        Vec3::new(1.0, -1.0, 0.0),
+    )
+    .unwrap();
+    for (on, h, depths) in [
+        (&up, 20.0, [5e-6, 5e-6]),
+        (&up, 20.0, [0.0, 0.0]),
+        (&slanted, 100.0, [8e-6, 3e-6]),
+        (&slanted, 100.0, [3e-6, 8e-6]),
+        (&slanted, 100.0, [0.0, 0.0]),
+    ] {
+        let along = |x: f64, y: f64, r: f64| {
+            let at = Frame::new(
+                on.to_world(Point3::new(x, y, 0.0)),
+                on.z().as_vec(),
+                on.x().as_vec(),
+            )
+            .unwrap();
+            made::cylinder(&at, Length::from_mm(r), Length::from_mm(h), &doc)
+                .unwrap()
+                .body
+        };
+        let far = [0.0, 10.0 - depths[0], 20.0 - depths[0] - depths[1]];
+        let clear = along(5.0, 7.0, 3.0);
+        for [i, j, k] in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let at = |i: usize| along(far[i], 0.0, 5.0);
+            let two = union(&at(i), &at(j));
+            for (rods, side) in [(union(&two, &at(k)), "a"), (union(&at(k), &two), "b")] {
+                let last = [union(&rods, &clear), union(&clear, &rods)];
+                for (n, body) in core::iter::once(&rods).chain(&last).enumerate() {
+                    let removed = body.removed();
+                    let what = format!("{h} {depths:?} {i}{j}{k} {side} {n}: {removed:?}");
+                    let lines = lines(body);
+                    assert_eq!(lines.len(), 2, "{what}");
+                    if depths == [0.0; 2] {
+                        assert!(removed.is_empty(), "{what}");
+                        continue;
+                    }
+                    assert_eq!(removed.len(), 2, "{what}");
+                    let mut named = Vec::new();
+                    for (i, r) in removed.iter().enumerate() {
+                        let piece = body.removed_on(i).unwrap();
+                        assert!((piece.length() - h).abs() <= 1e-9 * h, "{what}");
+                        let x = on.to_local(piece.at(0.5 * h)).x;
+                        let area = side_area(5.0, depths[usize::from(x > 10.0)], h);
+                        assert!(area <= r.area && r.area <= 1.5 * area, "{what}: {area}");
+                        named.extend(body.removed_along(i));
+                    }
+                    named.sort_unstable();
+                    assert_eq!(named, lines, "{what}");
                 }
             }
         }

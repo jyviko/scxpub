@@ -71,7 +71,7 @@ use core::f64::consts::{PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, StepBudget};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::{Circle, Curve, Curve2, Line};
 use scx_num::budget::Budget;
@@ -501,7 +501,7 @@ impl Axial {
 struct Reader<'b, 'c, 'd> {
     body: &'b Brep,
     zone: f64,
-    budget: Budget,
+    budget: StepBudget,
     cx: &'c mut Cx<'d>,
     local: BTreeMap<FaceId, Local>,
     tangent: BTreeMap<EdgeId, Result<(), NotAFillet>>,

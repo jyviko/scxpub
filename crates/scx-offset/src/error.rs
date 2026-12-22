@@ -331,6 +331,10 @@ pub enum NetWhy {
     /// its offset reads as no torus about the round's axis, or moved along the axis onto the
     /// cap it does not fit the cap.
     OffCap,
+    /// A torus face taken on its exact image over a whole turn round the axis (row `PF5101`): the
+    /// face's loops run past the turn by more than the zone (a seam that leans round the axis),
+    /// or the net does not close, so a part of the face has no place on it.
+    Turn,
 }
 
 /// Why a blend is not carried through an offset ([`OffsetUnsupported::Blend`]).
@@ -960,6 +964,7 @@ impl fmt::Display for OffsetError {
                 "faces {a} and {b} of the offset could not be shown not to cross: {}",
                 match why {
                     Why::Exhausted => "the search's share of the budget ran out",
+                    Why::Ceiling => "the search reached its own limit",
                     Why::Precision => "the search cannot cut finer in floating point",
                     Why::AtAllowance => "their depth is the allowance, to the search's width",
                     Why::Enclosure => "a boundary could not be enclosed",
@@ -1026,7 +1031,7 @@ impl fmt::Display for OffsetError {
             ),
             Self::PastSide { largest, .. } => write!(
                 f,
-                "a face moves past where its neighbouring face ends: it can move at most {}",
+                "a face moves past where its neighbouring face ends: a move of less than {} mm stays short of that",
                 largest.mm()
             ),
             Self::MissesWall { clear, .. } => write!(

@@ -16,6 +16,7 @@ use scx_num::vector3d::Point3;
 use crate::body::{BodyCells, FaceTree, Seed};
 use crate::draft::Draft;
 use crate::id::{EdgeId, Entity, FaceId, IdMap, RegionId, ShellId, VertexId};
+use crate::line_piece::LinePiece;
 use crate::op::{Removed, owing};
 use crate::record::{EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, ShellRecord};
 use crate::table::{Id, Table};
@@ -145,7 +146,7 @@ impl Brep {
         let face = |f| Finished::look(map.face(f));
         let edge = |e| Finished::look(map.edge(e));
         let vertex = |v| Finished::look(map.vertex(v));
-        let t = Tables {
+        let mut t = Tables {
             regions: rebuilt(preserve, &self.t.regions, Clone::clone),
             shells: rebuilt(preserve, &self.t.shells, |s: &ShellRecord| {
                 let mut s = s.clone();
@@ -181,9 +182,14 @@ impl Brep {
                 a
             }),
             vertices: rebuilt(preserve, &self.t.vertices, Clone::clone),
-            removed: self.t.removed.clone(),
+            left_out: self.t.left_out.clone(),
             noted: self.t.noted.clone(),
         };
+        if let Some(left) = &mut t.left_out {
+            for x in left.along_mut() {
+                x.edges.iter_mut().for_each(|e| *e = edge(*e));
+            }
+        }
         (Self::from_tables(t, self.resolution, self.oriented), map)
     }
 
@@ -240,7 +246,33 @@ impl Brep {
     /// [`Draft::carry`]: crate::Draft::carry
     #[must_use]
     pub fn removed(&self) -> &[Removed] {
-        &self.t.removed
+        self.t.removed()
+    }
+
+    /// The contact the `i`th of [`Brep::removed`] was collapsed into (row PF6251: a neck between
+    /// two solids, into the line they meet along), as the operation that left it out read it:
+    /// the bounded piece of the line, so an operation that takes the line apart can tell whether
+    /// it filled that contact, and drop its record and no other. It moves with the body and no edit makes it longer. `None`
+    /// where the feature names no contact, or no edge along it is left with both the walls it was
+    /// noted between, or the body was stretched one way since: where it came from, or how wide it
+    /// stands, is not known, and it is kept as it is. Saved and reloaded with the body (`scx-record`,
+    /// format 27).
+    #[must_use]
+    pub fn removed_on(&self, i: usize) -> Option<LinePiece> {
+        let mut along = self.t.along().iter();
+        along.find(|x| x.feature == i).map(|x| x.piece)
+    }
+
+    /// The edges of this body along the contact of [`Brep::removed_on`], ascending: at least one
+    /// where there is a contact. Each runs along some of it, and may run past it: the ids follow
+    /// the edges through an edit (a merge's survivor, a split's pieces) and from an operand
+    /// carried by [`Draft::carry_operand`], and an edge that no longer shares a part of the
+    /// contact is not named.
+    ///
+    /// [`Draft::carry_operand`]: crate::Draft::carry_operand
+    pub fn removed_along(&self, i: usize) -> impl Iterator<Item = EdgeId> + '_ {
+        let along = self.t.along().iter().filter(move |x| x.feature == i);
+        along.flat_map(|x| x.edges.iter().copied())
     }
 
     /// The sampled decisions and retries the operations making this body took, each once, in

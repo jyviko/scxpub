@@ -89,6 +89,7 @@ use crate::edge_reach::{Found, Framed, Over, PIECES, lowest_over};
 use crate::fill_past_rim::{Ruling, SQUARE, frame_square_to, seen};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::past_opening::{edge_middle, edges_through, faces_at, faces_of, op, prism, then};
+use crate::short_box::{Stretch, clear_of, short_of, spread, stretches};
 use crate::{BlendAsk, BlendOptions, CornerAt, EdgeOverflow, SetBack, Size, WallFoot};
 
 /// How far past a picked edge, in blend sizes, a wall's foot can be for the blend to run into
@@ -153,6 +154,8 @@ pub(crate) struct WallColumn {
     /// judged contact ([`Reached`]) is matched against.
     face: FaceId,
     feet: Vec<EdgeId>,
+    /// The walls of the run whose feet end a picked edge.
+    ends: Vec<EndWall>,
     /// A wall not ruled along the face's normal, carried on as its own solid: the column
     /// is then the box below and above together (`outer`, over `[-above, below]`)
     /// intersected with that solid (row PF5612, coordinator ruling 12-19, t2's 1218zzCB).
@@ -171,6 +174,93 @@ struct Leaning {
     /// Whether the walls' material is their half-spaces' common part, not their union (the
     /// pin's `convex`).
     convex: bool,
+}
+
+/// A wall whose foot ends a picked edge. It ends the blend in either wall-foot setting: past the
+/// edge's end, what lies on its material's side is given back, to past the part (the blend runs on
+/// there with the wall gone, along an edge that was not picked). Beside the edge it
+/// is given back within the run's own walls alone, for past them the wall is not there (rows
+/// PF6714, PF6516, PF6587).
+#[derive(Debug, Clone)]
+struct EndWall {
+    /// The region of the face within which the wall's material lies.
+    outline: Vec<Segment>,
+    /// That region with all the blend can run on over past the edge's end ([`run_on`]); `None`
+    /// where the region holds that already.
+    past: Option<Vec<Segment>>,
+    /// The wall's plane where it leans, as [`Leaning::walls`].
+    plane: Option<(Point3, Vec3)>,
+    /// The picked edge, its end on the wall, and its unit direction out of it there.
+    pick: EdgeId,
+    beyond: (Point3, Vec3),
+}
+
+impl EndWall {
+    /// The wall across the foot `g`, that ends the edge `pick`, its material in the box `near` of
+    /// `frame`; `None` where the two share no vertex.
+    fn new(
+        body: &Brep,
+        [g, pick]: [EdgeId; 2],
+        near: &[Point2; 4],
+        plane: Option<(Point3, Vec3)>,
+        frame: &Frame,
+    ) -> Option<Self> {
+        let of_foot = ends(body, g)?;
+        let v = ends(body, pick)?
+            .into_iter()
+            .find(|v| of_foot.contains(v))?;
+        let beyond = (body.vertex(v)?.point(), -leaving(body, pick, v)?);
+        let straight = matches!(
+            body.edge(pick)?.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        );
+        let past = run_on(
+            near,
+            body.bounding_box()?.corners(),
+            beyond,
+            straight,
+            frame,
+        );
+        Some(Self {
+            outline: outline_of(near),
+            past: (past != *near).then(|| outline_of(&past)),
+            plane,
+            pick,
+            beyond,
+        })
+    }
+
+    /// The region within which the wall's material past the edge's end is given back.
+    fn past_outline(&self) -> &[Segment] {
+        self.past.as_ref().unwrap_or(&self.outline)
+    }
+
+    /// The wall's material within `column`, all of it or `past` the edge's end alone.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn solid(
+        &self,
+        column: &WallColumn,
+        past: bool,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Brep>, InsertError> {
+        let beyond = past.then_some(self.beyond);
+        let walls = Leaning {
+            walls: self.plane.into_iter().chain(beyond).collect(),
+            convex: true,
+        };
+        let outline = if past {
+            self.past_outline()
+        } else {
+            &self.outline
+        };
+        leaning_solid(column, outline, &walls, cx)
+    }
 }
 
 /// A wall whose foot a column carries on as the wall's own solid (row PF5612): a cone, over
@@ -524,6 +614,12 @@ fn edge_point(body: &Brep, e: EdgeId, s: f64) -> Option<Point3> {
 
 /// Whether the face between edges `a` and `b` closes to a point at their shared vertex: their
 /// directions leaving it make an acute angle (row PF5420).
+///
+/// A resolution choice, no bound on rounding: the shorter edge's chord, laid along its direction
+/// at the vertex, must reach along the other's direction by more than the body's zone. Where it
+/// reaches less, no end of a straight edge is resolved off the square, and the angle is a right
+/// one (one written in a turned part differs from it by its last bits, row PF6714). On a curved
+/// edge it reads the tangent at the vertex alone.
 fn closes_to_point(body: &Brep, a: EdgeId, b: EdgeId) -> bool {
     let (Some([a0, a1]), Some(eb)) = (ends(body, a), ends(body, b)) else {
         return false;
@@ -536,7 +632,14 @@ fn closes_to_point(body: &Brep, a: EdgeId, b: EdgeId) -> bool {
         return false;
     };
     match (leaving(body, a, v), leaving(body, b, v)) {
-        (Some(da), Some(db)) => da.dot(db) > 0.0,
+        (Some(da), Some(db)) => {
+            let across = |[p, q]: [VertexId; 2]| {
+                let (p, q) = (body.vertex(p), body.vertex(q));
+                p.zip(q).map_or(0.0, |(p, q)| p.point().distance(q.point()))
+            };
+            let short = across([a0, a1]).min(across(eb));
+            da.dot(db) * short > body.resolution().zone().mm()
+        }
         _ => false,
     }
 }
@@ -921,39 +1024,8 @@ fn box_around(pieces: &[Segment], grow: f64) -> Option<[Point2; 4]> {
         hy = hy.max(p.y + r);
     };
     for piece in pieces {
-        match *piece {
-            Segment::Line { start, end } => {
-                take(start, 0.0);
-                take(end, 0.0);
-            }
-            Segment::Arc { centre, start, .. } => take(centre, start.distance(centre)),
-            Segment::Circle { centre, radius, .. } => take(centre, radius),
-            // within its control points' box
-            Segment::Cubic { start, c1, c2, end } => {
-                for p in [start, c1, c2, end] {
-                    take(p, 0.0);
-                }
-            }
-            Segment::Conic {
-                start, apex, end, ..
-            } => {
-                for p in [start, apex, end] {
-                    take(p, 0.0);
-                }
-            }
-            Segment::Bezier(ref b) => {
-                for &p in b.controls() {
-                    take(p, 0.0);
-                }
-            }
-            // within its larger axis's circle
-            Segment::Ellipse {
-                centre,
-                major,
-                ratio,
-                ..
-            } => take(centre, major.length() * ratio.max(1.0)),
-            _ => return None,
+        if !spread(piece, &mut take) {
+            return None;
         }
     }
     if ![lx, ly, hx, hy].iter().all(|t| t.is_finite()) {
@@ -965,6 +1037,55 @@ fn box_around(pieces: &[Segment], grow: f64) -> Option<[Point2; 4]> {
         Point2::new(hx + grow, hy + grow),
         Point2::new(lx - grow, hy + grow),
     ])
+}
+
+/// The rectangle of `corners`, corner to corner, as an outline.
+fn outline_of(&[c0, c1, c2, c3]: &[Point2; 4]) -> Vec<Segment> {
+    vec![
+        Segment::line(c0, c1),
+        Segment::line(c1, c2),
+        Segment::line(c2, c3),
+        Segment::line(c3, c0),
+    ]
+}
+
+/// The box `near` of `frame` (counter-clockwise from its least corner) carried on along a picked
+/// edge's own line past its end `beyond` (the end and the unit direction out of it), by all that
+/// the part, whose box has the corners `part`, extends that way; for an edge that is not
+/// `straight`, which may run on anywhere in the part, grown to hold all of it (row PF6714: a box
+/// of a few sizes past the wall's own feet left the edge beyond it blended).
+fn run_on(
+    near: &[Point2; 4],
+    part: [Point3; 8],
+    (from, out): (Point3, Vec3),
+    straight: bool,
+    frame: &Frame,
+) -> [Point2; 4] {
+    let [lo, _, hi, _] = *near;
+    let (mut lx, mut ly, mut hx, mut hy) = (lo.x, lo.y, hi.x, hi.y);
+    let mut take = |p: Point2| {
+        (lx, ly) = (lx.min(p.x), ly.min(p.y));
+        (hx, hy) = (hx.max(p.x), hy.max(p.y));
+    };
+    if straight {
+        let far = part
+            .iter()
+            .map(|&c| (c - from).dot(out))
+            .fold(0.0, f64::max);
+        let way = seen(frame, from + out * far) - seen(frame, from);
+        take(lo + way);
+        take(hi + way);
+    } else {
+        for c in part {
+            take(seen(frame, c));
+        }
+    }
+    [
+        Point2::new(lx, ly),
+        Point2::new(hx, ly),
+        Point2::new(hx, hy),
+        Point2::new(lx, hy),
+    ]
 }
 
 /// A wall's foot on the face and the planar wall standing on it.
@@ -1054,7 +1175,7 @@ fn leaning_walls(
     ))
 }
 
-/// The column above the face of a run of leaning walls: the box `outer` from the face to
+/// The column above the face of a run of leaning walls: the region `outline` from the face to
 /// `above` in, cut to the walls' material. `None` where a prism or a Boolean gives nothing.
 ///
 /// # Errors
@@ -1062,12 +1183,13 @@ fn leaning_walls(
 /// A spent budget or a stop.
 fn leaning_solid(
     column: &WallColumn,
+    outline: &[Segment],
     leaning: &Leaning,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
     let Some(slab) = prism(
         &column.frame,
-        column.outer.clone(),
+        outline.to_vec(),
         Vec::new(),
         [-column.above, 0.0],
         cx,
@@ -1178,6 +1300,64 @@ fn nearest_by(
         }
     }
     Ok(near)
+}
+
+/// The whole of the foot `g` seen in `frame`; `None` where it is not read.
+fn whole_foot(body: &Brep, g: EdgeId, frame: &Frame) -> Option<Vec<Stretch>> {
+    let EdgeShape::Curve { curve, interval } = body.edge(g)?.shape() else {
+        return None;
+    };
+    stretches(curve, *interval, frame)
+}
+
+/// The runs of a face, each with its pieces, whose boxes below leave the walls `end_walls` a pick
+/// ends on standing (the pick's way, the foot, the whole of it). With such a foot cut away the
+/// pick would run on past its end, under that wall and out beyond it, and the blend with it
+/// (row PF6714). A box that is not clear of the foot is cut short of it, and a run whose box
+/// cannot be is not planned.
+///
+/// A foot in a planned run is that column's to give back and is no other box's to keep. A run
+/// left out plans its feet no more, so the rest are read again without it.
+fn clear_of_end_walls(
+    mut runs: Vec<(WallColumn, Vec<Segment>)>,
+    end_walls: &[(Vec2, EdgeId, Option<Vec<Stretch>>)],
+) -> Vec<WallColumn> {
+    loop {
+        let planned = |g: EdgeId| runs.iter().any(|(c, _)| c.feet.contains(&g));
+        let outlines: Vec<Option<Vec<Segment>>> = runs
+            .iter()
+            .map(|(c, pieces)| {
+                let mut outline = c.below_outline.clone();
+                for (along, g, foot) in end_walls {
+                    if planned(*g) {
+                        continue;
+                    }
+                    let foot = foot.as_deref()?;
+                    if !clear_of(&outline, foot, c.tolerance) {
+                        outline = short_of(&outline, pieces, foot, *along, c.tolerance)?;
+                    }
+                }
+                Some(outline)
+            })
+            .collect();
+        if outlines.iter().all(Option::is_some) {
+            return runs
+                .into_iter()
+                .zip(outlines)
+                .filter_map(|((column, _), outline)| {
+                    Some(WallColumn {
+                        below_outline: outline?,
+                        ..column
+                    })
+                })
+                .collect();
+        }
+        runs = runs
+            .into_iter()
+            .zip(outlines)
+            .filter_map(|(run, outline)| outline.map(|_| run))
+            .collect();
+    }
 }
 
 /// Each wall loop a convex blend of `size` on the edges `picked` runs into, as the columns
@@ -1343,6 +1523,7 @@ fn plan(
                     tolerance,
                     face: f,
                     feet: vec![g],
+                    ends: Vec::new(),
                     carried: Some(c),
                     leaning: None,
                 });
@@ -1352,6 +1533,8 @@ fn plan(
             } else {
                 chains(body, &feet).unwrap_or_default()
             };
+            // the face's runs that can be planned, each with its pieces
+            let mut boxed: Vec<(WallColumn, Vec<Segment>)> = Vec::new();
             // the runs with a leaning wall (row PF6516): its feet and the square planar ones
             // that close no loop
             let mut open = slanted.clone();
@@ -1375,15 +1558,11 @@ fn plan(
                 let Some((walls, outline)) = leaning_walls(body, &run, up, &frame, size) else {
                     continue;
                 };
-                let Some([c0, c1, c2, c3]) = box_around(&outline, GROW * size) else {
+                let Some(corners) = box_around(&outline, GROW * size) else {
                     continue;
                 };
-                let rect = vec![
-                    Segment::line(c0, c1),
-                    Segment::line(c1, c2),
-                    Segment::line(c2, c3),
-                    Segment::line(c3, c0),
-                ];
+                let [c0, _, c2, _] = corners;
+                let rect = outline_of(&corners);
                 // the box below holds walls only, as the loops' (below): up to two sizes short
                 // of the lowest picked edge over it, none where that leaves nothing
                 let off_face = picked.iter().filter(|q| !on_face.contains(q));
@@ -1401,8 +1580,19 @@ fn plan(
                     }
                     Some(_) => continue,
                 };
+                let mut ends = Vec::new();
+                for (&g, &wall) in feet.iter().zip(&walls.walls) {
+                    for &q in &on_face {
+                        if [false, true]
+                            .map(|ahead| beside(&uses, q, ahead))
+                            .contains(&Some(g))
+                        {
+                            ends.extend(EndWall::new(body, [g, q], &corners, Some(wall), &frame));
+                        }
+                    }
+                }
                 leant.extend(&feet);
-                columns.push(WallColumn {
+                let column = WallColumn {
                     frame,
                     outer: rect.clone(),
                     holes: Vec::new(),
@@ -1412,9 +1602,44 @@ fn plan(
                     tolerance,
                     face: f,
                     feet,
+                    ends,
                     carried: None,
                     leaning: Some(walls),
-                });
+                };
+                boxed.push((column, outline));
+            }
+            // the walls the face's picks end on, each as the pick's own way, its foot, and the
+            // whole of that foot (`None` where it is not read, which nothing is clear of)
+            let mut end_walls: Vec<(Vec2, EdgeId, Option<Vec<Stretch>>)> = Vec::new();
+            for &q in &on_face {
+                for ahead in [false, true] {
+                    let Some(g) = beside(&uses, q, ahead) else {
+                        continue;
+                    };
+                    if (found.is_empty() && boxed.is_empty()) || picked.contains(&g) {
+                        continue;
+                    }
+                    let mut budget = cx.budget();
+                    let concave = concave_edge(body, g, size, &mut budget, cx);
+                    cx.scratch.note_charged(budget.used());
+                    // a bend that is not read may be a wall's
+                    if concave? == Some(false) {
+                        continue;
+                    }
+                    // a wall a pick runs on is blended itself: taken away with the box, as its
+                    // foot is no wall's (above)
+                    let mut next_blended = false;
+                    for w in faces_of(body, g) {
+                        next_blended |= w != f && blended(body, w, g, picked, size, cx)?;
+                    }
+                    if next_blended {
+                        continue;
+                    }
+                    let along = edge_point(body, q, 0.0)
+                        .zip(edge_point(body, q, 1.0))
+                        .map_or(Vec2::ZERO, |(a, b)| seen(&frame, b) - seen(&frame, a));
+                    end_walls.push((along, g, whole_foot(body, g, &frame)));
+                }
             }
             for Chain {
                 edges: chain,
@@ -1519,6 +1744,7 @@ fn plan(
                     Segment::line(c2, c3),
                     Segment::line(c3, c0),
                 ];
+                let run_pieces = pieces.clone();
                 let (outer, holes) = if closed {
                     let Some(turn) = turning(body, &chain, &frame) else {
                         continue;
@@ -1571,20 +1797,25 @@ fn plan(
                 } else {
                     (rect, below)
                 };
-                columns.push(WallColumn {
-                    frame,
-                    outer,
-                    holes,
-                    below,
-                    above: ABOVE * size,
-                    below_outline,
-                    tolerance,
-                    face: f,
-                    feet: run,
-                    carried: None,
-                    leaning: None,
-                });
+                boxed.push((
+                    WallColumn {
+                        frame,
+                        outer,
+                        holes,
+                        below,
+                        above: ABOVE * size,
+                        below_outline,
+                        tolerance,
+                        face: f,
+                        feet: run,
+                        ends: Vec::new(),
+                        carried: None,
+                        leaning: None,
+                    },
+                    run_pieces,
+                ));
             }
+            columns.extend(clear_of_end_walls(boxed, &end_walls));
         }
     }
     Ok(columns)
@@ -2749,7 +2980,7 @@ pub(crate) fn blend_into_walls(
         cuts = Some(then(cuts, cut.changes, &cut.body));
         without = cut.body;
         let above = match &column.leaning {
-            Some(leaning) => leaning_solid(column, leaning, cx)?,
+            Some(leaning) => leaning_solid(column, &column.outer, leaning, cx)?,
             None => prism(
                 &column.frame,
                 column.outer.clone(),
@@ -2763,15 +2994,58 @@ pub(crate) fn blend_into_walls(
         };
         // under [`WallFoot::CutUnder`] the part's material within the column below the face
         // is not given back: the blend cuts under the wall's foot, the wall standing whole
-        // over it (row PF5612, Brett D69; PF5590's prototype)
+        // over it (row PF5612, Brett D69; PF5590's prototype), but that of a wall that ends a
+        // picked edge ([`EndWall`]), given back in either setting. Each with its region and the
+        // one pick it is for, where that is not every pick the column protects
+        let mut returns: Vec<(&[Segment], Brep, Option<EdgeId>)> = Vec::new();
+        let alone = column.feet.len() == 1;
         if opts.wall_foot == WallFoot::Stop {
-            let Some(at) = Boxed::of_outline(&column.frame, &column.outer, [-column.above, 0.0])
-            else {
+            returns.push((&column.outer, above.clone(), None));
+        }
+        for end in &column.ends {
+            if opts.wall_foot == WallFoot::CutUnder {
+                let Some(wall) = end.solid(column, false, cx)? else {
+                    return Ok(None);
+                };
+                let within = if alone {
+                    wall
+                } else {
+                    match op(&wall, &above, BooleanOp::Intersect, cx)? {
+                        Some(done) => done.body,
+                        None => return Ok(None),
+                    }
+                };
+                returns.push((&end.outline, within, None));
+            }
+            // a run of one foot gives its whole region back above, which may end short of the
+            // part: a wall across the part has its far side's foot on another face
+            if !alone || end.past.is_some() {
+                let Some(past) = end.solid(column, true, cx)? else {
+                    return Ok(None);
+                };
+                returns.push((end.past_outline(), past, Some(end.pick)));
+            }
+        }
+        for (outline, solid, own) in returns {
+            if solid.faces().len() == 0 {
+                continue;
+            }
+            let Some(at) = Boxed::of_outline(&column.frame, outline, [-column.above, 0.0]) else {
                 return Ok(None);
             };
-            let Some(returned) =
-                less_others(above.clone(), &at, &others, &protected, tolerance, cx)?
-            else {
+            let split = own.map(|own| {
+                let of = |want: bool| -> Vec<Boxed> {
+                    let mine = cut_bands.iter().zip(&picked);
+                    mine.filter(|&(_, &e)| (e == own) == want)
+                        .map(|(b, _)| *b)
+                        .collect()
+                };
+                (of(true), of(false))
+            });
+            let (protected, others) = split
+                .as_ref()
+                .map_or((&protected, &others), |(p, o)| (p, o));
+            let Some(returned) = less_others(solid, &at, others, protected, tolerance, cx)? else {
                 return Ok(None);
             };
             // the other bands may take the whole column: nothing of it is given back
@@ -2930,11 +3204,12 @@ pub(crate) fn blend_into_walls(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::{
-        BodyqError, Carried, Gave, InsertError, Near, Over, Segment, faces_of, given,
-        leaning_walls, lowest_over, lowest_pick, nearest_by, within,
+        BodyqError, Carried, Gave, InsertError, Near, Over, Segment, closes_to_point, faces_of,
+        given, leaning_walls, lowest_over, lowest_pick, nearest_by, within,
     };
+    use crate::past_opening::prism;
     use scx_bodyq::{BodyqDefect, BodyqUnsupported};
-    use scx_brep::op::PlainCx;
+    use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
     use scx_brep::{Brep, Document, Edge, EdgeId, Entity};
     use scx_curve::{Curve, Line};
     use scx_num::budget::{Budget, Stop};
@@ -2995,7 +3270,7 @@ mod tests {
     fn a_search_along_an_edge_ends_at_a_stop_and_charges_a_spent_one() {
         let (body, long) = long_edge();
         let doc = Document::default();
-        let search = |cx: &mut scx_brep::op::Cx<'_>| {
+        let search = |cx: &mut Cx<'_>| {
             let [lo, hi] = [Point2::new(-5.0, -5.0), Point2::new(5.0, 5.0)];
             let over = Over::Box([lo, hi]);
             lowest_pick(&body, [long].iter(), &Frame::WORLD, over, 1e-5, cx)
@@ -3172,6 +3447,61 @@ mod tests {
     fn a_foot_across_another_walls_plane_plans_no_column() {
         assert_eq!(third_foot_to([-20.0, -10.0]), None);
         assert_eq!(third_foot_to([-20.0, 5.0]), Some(true));
+    }
+
+    /// Row PF6714: a corner whose shorter side, 10 long, leans over the other by half the zone is a
+    /// right one, and by two zones an acute one, however the part is turned. Leaning away it is
+    /// neither.
+    #[test]
+    fn a_corner_is_acute_where_it_leans_by_more_than_the_zone() {
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let zone = doc.resolution().zone().mm();
+        for turn in [0.0_f64, 0.4, 1.1, 2.0, 3.0, 4.5] {
+            let (c, s) = (scx_num::fmath::cos(turn), scx_num::fmath::sin(turn));
+            for (lean, acute) in [
+                (0.0, false),
+                (0.5, false),
+                (2.0, true),
+                (1e5, true),
+                (-2.0, false),
+            ] {
+                let ring = [
+                    [0.0, 0.0],
+                    [20.0, 0.0],
+                    [20.0 - lean * zone, 10.0],
+                    [0.0, 10.0],
+                ]
+                .map(|[x, y]: [f64; 2]| Point2::new(c * x - s * y, s * x + c * y));
+                let [p, q, r, t] = ring;
+                let outer = [[p, q], [q, r], [r, t], [t, p]].map(|[a, b]| Segment::line(a, b));
+                let frame = Frame::new(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap();
+                let body = prism(&frame, outer.to_vec(), Vec::new(), [0.0, 5.0], &mut cx)
+                    .unwrap()
+                    .unwrap();
+                let side = |a: Point2, b: Point2| {
+                    let mid = Point3::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y), 0.0);
+                    body.edges()
+                        .find(|e| {
+                            let [u, v] = [e.start().point(), e.end().point()];
+                            (u + (v - u) * 0.5 - mid).length() < 1e-9
+                        })
+                        .unwrap()
+                        .id()
+                };
+                let (long, short) = (side(p, q), side(q, r));
+                for [a, b] in [[long, short], [short, long]] {
+                    let got = closes_to_point(&body, a, b);
+                    assert_eq!(got, acute, "{lean} zones, turned {turn}");
+                }
+            }
+        }
     }
 
     /// t2's 1218zzAE: a refused given-back intersection is the route not taken (the chosen

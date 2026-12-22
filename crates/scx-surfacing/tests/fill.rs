@@ -199,6 +199,17 @@ fn worst(joins: &[scx_repair::Join]) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// Every one of `joins` proved within [`G1_ANGLE`]: a sampled angle is not a proof.
+fn proved(joins: &[scx_repair::Join]) {
+    assert!(!joins.is_empty());
+    for j in joins {
+        assert!(
+            matches!(j.tangency, Tangency::Within { angle } if angle <= G1_ANGLE),
+            "{j:?}"
+        );
+    }
+}
+
 /// The ball corner's hole through scx-repair's `patch_loop` at each order it fills.
 #[test]
 fn the_ball_corner_at_g0_g1_and_g2() {
@@ -1166,9 +1177,39 @@ fn a_cylinder_end_g2_passes_through_4_guides_in_a_ring() {
     assert!((v - 6_677.384_369_336_3).abs() <= 5e-3, "{v}");
 }
 
+/// The largest angle between the two faces' normals at 63 stations inside each of `joins` (a
+/// pole at an end has no normal).
+fn turned(body: &Brep, joins: &[repair::Join]) -> f64 {
+    let mut worst = 0.0f64;
+    for j in joins {
+        let e = body.edge(j.edge).unwrap();
+        let EdgeShape::Curve { interval, .. } = e.shape() else {
+            panic!("{j:?}");
+        };
+        for i in 1..64 {
+            let t = interval.min() + interval.length() * f64::from(i) / 64.0;
+            let n: Vec<Vec3> = e
+                .uses()
+                .map(|u| {
+                    let scx_brep::UseGeom::Pcurve { curve, .. } = u.geom() else {
+                        panic!("{j:?}");
+                    };
+                    let side = [scx_nurbs::Approach::Above; 2];
+                    let s = u.face().surface();
+                    s.normal(curve.point(t), side).unwrap().as_vec()
+                })
+                .collect();
+            let sine = n[0].cross(n[1]).length();
+            worst = worst.max(scx_num::fmath::atan2(sine, n[0].dot(n[1]).abs()));
+        }
+    }
+    worst
+}
+
 /// `spec` with its crown on the hole picked by `at` of `b`: the general fill (`Fill::Iso`,
-/// `faces` faces), the body closed. The hole and the body's volume.
-fn crowned(b: &Brep, at: &[Point3], spec: &PatchSpec, faces: usize) -> (repair::Hole, f64) {
+/// `faces` faces), the body closed. The hole, the body's volume and the largest angle measured
+/// across the hole's edges.
+fn crowned(b: &Brep, at: &[Point3], spec: &PatchSpec, faces: usize) -> (repair::Hole, f64, f64) {
     let p = with_cx(|cx| patch_edges(b, at, spec, cx)).unwrap();
     let s = p.body.solid().unwrap().body.body().clone();
     assert!(open_edges(&s).is_empty());
@@ -1181,7 +1222,8 @@ fn crowned(b: &Brep, at: &[Point3], spec: &PatchSpec, faces: usize) -> (repair::
         worst(&p.hole.joins),
         worst(&p.hole.inner)
     );
-    (p.hole, v)
+    let wall = turned(&s, &p.hole.joins);
+    (p.hole, v, wall)
 }
 
 /// The Form Surface box top crowned at G1 with no guide (row PF1848): the pin's general fill
@@ -1198,7 +1240,7 @@ fn a_box_top_crowned_at_g1_is_the_pins_general_fill_crowned() {
             crown,
             ..PatchSpec::default()
         };
-        let (_, v) = crowned(&b, &at, &spec, 1);
+        let (_, v, _) = crowned(&b, &at, &spec, 1);
         assert!(
             (v - pin).abs() <= 1e-9 * pin,
             "{crown}: {v} vs the pin's {pin}"
@@ -1241,7 +1283,7 @@ fn a_cylinder_end_crowned_is_the_pins_ring_crowned() {
             crown,
             ..PatchSpec::default()
         };
-        let (hole, v) = crowned(&b, &at, &spec, 5);
+        let (hole, v, wall) = crowned(&b, &at, &spec, 5);
         // The faces across are read from the exact cylinder here, the pin's from its own
         // forms, as uncrowned (a few parts in a million).
         assert!(
@@ -1249,8 +1291,9 @@ fn a_cylinder_end_crowned_is_the_pins_ring_crowned() {
             "{g:?} {crown}: {v} vs {volume}"
         );
         // The wall is held as uncrowned: the crown keeps the rows the sides hold.
-        let wall = worst(&hole.joins);
+        // Measured, and every edge proved (the proof stops at the first bound under G1's).
         assert!(wall <= 1e-3, "{g:?} {crown}: {wall}");
+        proved(&hole.joins);
         let kink = worst(&hole.inner);
         assert!(kink > G1_ANGLE, "{g:?} {crown}: {kink}");
         assert!(
@@ -1537,7 +1580,7 @@ fn a_triangle_top_crowned_at_g1_is_the_pins_pole_crowned() {
     for turn in 0..3 {
         let mut at = at.clone();
         at.rotate_left(turn);
-        let (h, v) = crowned(&b, &at, &spec, 1);
+        let (h, v, _) = crowned(&b, &at, &spec, 1);
         assert!((v - pin).abs() <= 1e-6 * pin, "{v} vs the pin's {pin}");
         assert_eq!(h.edges.len(), 3);
     }

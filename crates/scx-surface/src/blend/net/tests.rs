@@ -20,6 +20,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
+use super::super::spine::{Piece, Spine};
 use super::super::{
     Blend, Fullness, KnotLine, Law, LawRound, Measure, Section, Side, Size, SmoothOrder, Support,
 };
@@ -53,7 +54,7 @@ fn edge_rail() -> Curve2 {
 
 /// The round of the edge between `z = 0` and `y = 0` with the spine `spine`: its surface is
 /// the cylinder of radius `r` about the line `(x, r, r)`.
-fn square(r: f64, section: Section, spine: Curve) -> Blend {
+fn square(r: f64, section: Section, spine: impl Into<Spine>) -> Blend {
     let o = Point3::ORIGIN;
     Blend::new(
         [
@@ -2814,6 +2815,162 @@ fn a_run_ending_a_rounding_past_a_spines_knot_leaves_no_sliver() {
             assert_eq!(super::end_sliver(b.spine(), &kept, outer), None);
         }
     }
+}
+
+/// Row PF6437: a run ending one rounding past a knot of the spine where the spine's
+/// derivatives jump, or beginning one before it, is fitted by samples as the run ending at the
+/// knot itself: the end whose sliver to the knot is dropped reads the span's own piece's
+/// derivative. Read on the sliver's piece, the span stood off its sections by the jump times
+/// its length, each halving only halved the estimate, and the deferred fit refused
+/// ([`NetError::Stalled`]). The truth is the certified net
+/// over the run cut at the knot, bounded on that one piece.
+#[test]
+fn a_run_ending_a_rounding_past_a_spines_knot_reads_its_own_piece() {
+    let stop = Stop::new();
+    for m in [2, 3] {
+        let b = square(1.0, Section::Circle, knotted(m));
+        for (along, cut) in [
+            (run(1.0_f64.next_down(), 1.8), run(1.0, 1.8)),
+            (run(0.2, 1.0_f64.next_up()), run(0.2, 1.0)),
+        ] {
+            let tol = 1e-7;
+            let made = b
+                .to_nurbs_deferred(
+                    along,
+                    &[],
+                    &[],
+                    tol,
+                    NetFit::Exact,
+                    &mut Budget::unlimited(),
+                    &stop,
+                )
+                .unwrap_or_else(|e| panic!("multiplicity {m}, {along:?}: {e:?}"));
+            let truth = net(&b, cut, tol);
+            for i in 0..=64 {
+                let t = cut.min() + (cut.max() - cut.min()) * f64::from(i) / 64.0;
+                for j in 0..=8 {
+                    let at = [t, f64::from(j) / 8.0];
+                    let [p, q] = [&made, &truth]
+                        .map(|n| Point3::from_array(n.net().point(at, ABOVE).unwrap()));
+                    // each net within `tol` of the blend at the station
+                    let d = (p - q).length();
+                    assert!(d <= 2.0 * tol, "multiplicity {m}, {along:?} at {at:?}: {d}");
+                }
+            }
+        }
+    }
+}
+
+/// [`square`]'s blend on a line joined at `joint` by [`knotted`]`(2)`, whose double knot is at
+/// its parameter 1, read at `scale` times the spine's speed (backwards where negative). The
+/// line only holds the spine up to the joint; no station here is on it.
+fn joined_knotted(joint: f64, scale: f64) -> Blend {
+    let piece = Piece {
+        curve: knotted(2),
+        joint,
+        at: if scale > 0.0 { 0.0 } else { 2.0 },
+        scale,
+        gap: 0.0,
+    };
+    let start = piece.curve.point(piece.at);
+    let d = Vec3::new(scale, 0.0, 0.0);
+    let line = Curve::Line(Line::new(start - d * joint, d).unwrap());
+    let spine = Spine::from_pieces(line, Vec::new(), vec![piece]).unwrap();
+    square(1.0, Section::Circle, spine)
+}
+
+/// Row PF6437 (t2, 1221zzYO): every break a joined spine returns over a run is found again
+/// where it is asked about by itself, whatever the map's inverse rounds to; the net's knot there
+/// keeps both sides, each the piece's own; and a knot dropped beside a joint hands the end the
+/// side of the span that runs on. The truth is the same knot of the piece as its own spine.
+#[test]
+fn a_joined_spines_break_is_a_knot_of_the_net_from_both_sides() {
+    let alone = square(1.0, Section::Circle, knotted(2));
+    let mut memo = super::SectionMemo::new();
+    let k = super::knot(&alone, alone.layout(), 1.0, &mut memo, super::How::Sampled).unwrap();
+    let (below, above) = (k.below().dq.clone(), k.after.dq.clone());
+    let off = |a: &[[f64; 4]], b: &[[f64; 4]], by: f64| {
+        a.iter()
+            .flatten()
+            .zip(b.iter().flatten())
+            .map(|(x, y)| (x - by * y).abs())
+            .fold(0.0, f64::max)
+    };
+    let jump = off(&below, &above, 1.0);
+    assert!(jump > 1e-2, "the piece's sides differ: {jump}");
+
+    // the first is t2's: the inverse of the break's upper neighbour is the knot itself
+    let mut maps = vec![(1.0, 1.5), (1.0, -1.5)];
+    for i in 1..60 {
+        let (joint, scale) = (f64::from(i) * 0.153_711, 0.4 + f64::from(i) * 0.037);
+        maps.extend([(joint, scale), (joint, -scale)]);
+    }
+    let mut hidden = [0, 0];
+    for (joint, scale) in maps {
+        let what = format!("joint {joint}, scale {scale}");
+        let b = joined_knotted(joint, scale);
+        let breaks = b.spine().breaks(joint, f64::INFINITY);
+        assert_eq!(breaks.len(), 1, "{what}: {breaks:?}");
+        let t = breaks[0];
+        assert!(b.at_spine_knot(t), "{what}: {t}");
+        // the piece's far end is no break (its near one is the joint)
+        let far_end = b.spine().after()[0].t(if scale > 0.0 { 2.0 } else { 0.0 });
+        assert!(!b.at_spine_knot(far_end), "{what}");
+        // the maps where the neighbours' inverses do not stand either side of the knot
+        let p = &b.spine().after()[0];
+        let (u0, u1) = (p.u(t.next_down()), p.u(t.next_up()));
+        if !(u0.min(u1) < 1.0 && 1.0 < u0.max(u1)) {
+            hidden[usize::from(scale < 0.0)] += 1;
+        }
+
+        let want = if scale > 0.0 {
+            [&below, &above]
+        } else {
+            [&above, &below]
+        };
+        for how in [super::How::Sampled, super::How::Certified] {
+            let mut memo = super::SectionMemo::new();
+            let k = super::knot(&b, b.layout(), t, &mut memo, how).unwrap();
+            let before = k.before.clone().expect("the side below the knot");
+            let tol = 1e-7 * (1.0 + scale.abs());
+            let far = [
+                off(&before.dq, want[0], scale),
+                off(&k.after.dq, want[1], scale),
+            ];
+            assert!(far[0] <= tol && far[1] <= tol, "{what} {how:?}: {far:?}");
+            if how == super::How::Certified {
+                continue;
+            }
+            // a sliver past the knot dropped beside a joint, above the region and below it
+            let far_end = |t| {
+                let mut far = k.clone();
+                far.t = t;
+                for q in &mut far.q {
+                    q[0] += 1.0;
+                }
+                far
+            };
+            for up in [true, false] {
+                let past = if up { t.next_up() } else { t.next_down() };
+                let mut memo = super::SectionMemo::new();
+                let end = super::knot(&b, b.layout(), past, &mut memo, how).unwrap();
+                let mut knots = if up {
+                    vec![far_end(t - 0.1), k.clone(), end.clone()]
+                } else {
+                    vec![end.clone(), k.clone(), far_end(t + 0.1)]
+                };
+                super::drop_pole_cuts(b.spine(), &mut knots, [!up, up]);
+                assert_eq!(knots.len(), 2, "{what} up {up}");
+                let kept = &knots[usize::from(up)];
+                assert_eq!((kept.t, &kept.q), (past, &end.q), "{what} up {up}");
+                let side = if up { kept.below() } else { &kept.after };
+                let own = if up { &before } else { &k.after };
+                assert_eq!(side, own, "{what} up {up}");
+            }
+        }
+    }
+    // the maps the test is about are among them, in both directions of travel
+    assert!(hidden[0] > 0 && hidden[1] > 0, "{hidden:?}");
 }
 
 /// A cylinder's rim (radius 10, top at 10) under the two-distance conic (row `SD32`, the

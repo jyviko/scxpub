@@ -71,22 +71,27 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::sync::Arc;
+
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::matrix::Matrix;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Boundary, Net, NurbsSurface, ParamAxis};
 
 use crate::balance::{Balance, scaled};
 
-use crate::certificate::{Analytic, Local, Placed, Proof, prove};
+use crate::certificate::{Analytic, Local, Placed, Proof, offset_excess, on_analytic, prove};
 use crate::common::Axes;
 use crate::cone::Cone;
 use crate::cylinder::Cylinder;
@@ -94,6 +99,7 @@ use crate::error::SurfaceError;
 use crate::nurbs_invert::up;
 use crate::plane::Plane;
 use crate::sphere::Sphere;
+use crate::stand_in::StandInError;
 use crate::surface::Surface;
 use crate::torus::Torus;
 
@@ -130,6 +136,9 @@ pub struct Recognized {
     /// [`Owed::UnreadSpan`]): empty unless a stated exception of [`agree`] applied. Each
     /// is a piece or span of the extent whose sign against the given normals is not proved.
     pub owed: Vec<Owed>,
+    /// Whether the side is not proved within a rounding of an end the given surface is drawn to a
+    /// point at by rounding alone ([`NormalSide::rounded_pole`]).
+    pub rounded_pole: bool,
 }
 
 /// A kind's sizes as a file writes them, including those the kind refuses.
@@ -180,6 +189,7 @@ pub fn recognize_written(
         surface,
         deviation: Length::ZERO,
         owed: Vec::new(),
+        rounded_pole: false,
     };
     match *written {
         Written::Cone {
@@ -207,6 +217,7 @@ pub fn recognize_written(
                     surface: Surface::Sphere(sphere),
                     deviation: major,
                     owed: Vec::new(),
+                    rounded_pole: false,
                 });
             }
             Torus::new(frame, major, minor, sense).map(|t| exact(Surface::Torus(t)))
@@ -313,21 +324,17 @@ pub fn recognize_kinds(
     let found = match &restricted {
         Surface::Cone(c) => Some(cone(c, over, acc)),
         Surface::Nurbs(n) => match level(n) {
-            Some(l) => nurbs(
-                &Surface::Nurbs(l.clone()),
-                &l,
-                over,
-                acc,
-                kinds,
-                budget,
-                stop,
-            )?,
-            None => nurbs(&restricted, n, over, acc, kinds, budget, stop)?,
+            Some(l) => {
+                let whole = Surface::Nurbs(l.clone());
+                nurbs([&whole, &whole], &l, over, acc, kinds, budget, stop)?
+            }
+            None => nurbs([&restricted, surface], n, over, acc, kinds, budget, stop)?,
         },
         _ => Some(Recognized {
             surface: restricted,
             deviation: Length::ZERO,
             owed: Vec::new(),
+            rounded_pole: false,
         }),
     };
     Ok(found.filter(|r| kinds.holds_surface(&r.surface)))
@@ -428,7 +435,7 @@ pub fn candidates(
 /// along that direction no longer crushed toward one end, so the samples spread over it and
 /// the certificate reads a level weight form. `None` where nothing changes: a polynomial or
 /// periodic surface, level weights, or a scaling that would not be exact.
-fn level(n: &NurbsSurface<3>) -> Option<std::sync::Arc<NurbsSurface<3>>> {
+fn level(n: &NurbsSurface<3>) -> Option<Arc<NurbsSurface<3>>> {
     let weights = n.weights()?;
     if n.period(ParamAxis::U).is_some() || n.period(ParamAxis::V).is_some() {
         return None;
@@ -453,7 +460,7 @@ fn level(n: &NurbsSurface<3>) -> Option<std::sync::Arc<NurbsSurface<3>>> {
         Some(w),
     )
     .ok()
-    .map(std::sync::Arc::new)
+    .map(Arc::new)
 }
 
 /// The normalisation of `n`'s control box: its centre and diagonal; `None` for a box of no
@@ -495,6 +502,7 @@ fn cone(c: &Cone, over: &Extent2d, acc: f64) -> Recognized {
                 surface: Surface::Plane(Plane::new(frame)),
                 deviation: Length::from_mm(plane_dev),
                 owed: Vec::new(),
+                rounded_pole: false,
             };
         }
     }
@@ -511,12 +519,14 @@ fn cone(c: &Cone, over: &Extent2d, acc: f64) -> Recognized {
             surface: Surface::Cylinder(cyl),
             deviation: Length::from_mm(cyl_dev),
             owed: Vec::new(),
+            rounded_pole: false,
         };
     }
     Recognized {
         surface: Surface::Cone(*c),
         deviation: Length::ZERO,
         owed: Vec::new(),
+        rounded_pole: false,
     }
 }
 
@@ -641,7 +651,7 @@ pub fn recognize_revolution(
         return None;
     }
     // a leaf read with no budget of its own: the sign proof is bounded by its splits
-    let (surface, owed) = oriented(
+    let (surface, side) = oriented(
         built,
         &local,
         surface,
@@ -653,7 +663,8 @@ pub fn recognize_revolution(
     Some(Recognized {
         surface,
         deviation: Length::from_mm(deviation),
-        owed,
+        owed: side.owed,
+        rounded_pole: side.rounded_pole,
     })
 }
 
@@ -702,8 +713,14 @@ impl Norm {
     }
 }
 
+/// The simplest kind the net `n` is proved to be over `over`: `whole` is `n` as a surface,
+/// `given` the surface `n` was cut from (`n` itself where its weights were levelled, which moves
+/// its points along their lines of parameters). The normals' side is read on `given`: where `over` ends
+/// a few roundings past one of its knots, the cut leaves a sliver span whose own tangents are
+/// rounding over rounding, and on `given` that sliver is a corner of a whole span (row
+/// `PF6007`).
 fn nurbs(
-    whole: &Surface,
+    [whole, given]: [&Surface; 2],
     n: &NurbsSurface<3>,
     over: &Extent2d,
     acc: f64,
@@ -753,10 +770,10 @@ fn nurbs(
             {
                 // a candidate whose normals are not proved to take one side is refused
                 // (row `PF2065`), as one the certificate does not prove
-                let Some((surface, owed)) = oriented(
+                let Some((surface, side)) = oriented(
                     built.surface,
                     &built.placed.local,
-                    whole,
+                    given,
                     over,
                     budget,
                     stop,
@@ -767,7 +784,8 @@ fn nurbs(
                 return Ok(Some(Recognized {
                     surface,
                     deviation: Length::from_mm(deviation),
-                    owed,
+                    owed: side.owed,
+                    rounded_pole: side.rounded_pole,
                 }));
             }
             if refined {
@@ -1457,8 +1475,345 @@ pub fn normals_oppose(
         agree::opposed(given, over, forward, budget, stop)?.map(|side| NormalSide {
             opposed: side.opposed != turned,
             owed: side.owed,
+            rounded_pole: side.rounded_pole,
         }),
     )
+}
+
+/// The boxes of `n`'s own copy that hold its points over `over`: along a periodic direction a box
+/// past the domain is taken back by whole periods, each end rounded outward, and is two where it
+/// runs across the cut or the whole copy where it is a period long; along a bounded one it is as
+/// given, past the domain or not.
+///
+/// The copy it starts on is the first it may be: the quotient is enclosed and its low end taken, so
+/// where rounding cannot tell a start at the cut from one just before it, the box starts before it
+/// and holds both sides. A part of a box thinner than its parameters are read to is widened
+/// into the copy ([`THIN`] of a period): more is proved, not less.
+fn on_own_copy(n: &NurbsSurface<3>, over: &Extent2d) -> Vec<Extent2d> {
+    let d = n.domain();
+    let windows = |axis, want: Extent1d, have: Extent1d| -> Vec<Extent1d> {
+        let (lo, hi, a, b) = (want.min(), want.max(), have.min(), have.max());
+        let period = match n.period(axis) {
+            Some(p) if p > 0.0 && !(a <= lo && hi <= b) => p,
+            _ => return vec![want],
+        };
+        let turns = ((Ivl::from(lo) - Ivl::from(a)) / Ivl::from(period))
+            .lo
+            .floor();
+        let m = Ivl::from(turns) * Ivl::from(period);
+        let (lo, hi) = ((Ivl::from(lo) - m).lo.max(a), (Ivl::from(hi) - m).hi);
+        let next = (Ivl::from(hi) - Ivl::from(period)).hi;
+        let thin = THIN * period;
+        if !(hi - lo < period - 2.0 * thin) {
+            return vec![have];
+        }
+        let mut out = Vec::with_capacity(2);
+        if lo < b {
+            out.extend(Extent1d::new(lo.min(b - thin), hi.max(lo + thin).min(b)));
+        }
+        if next >= a {
+            out.extend(Extent1d::new(a, next.max(a + thin)));
+        }
+        if out.is_empty() { vec![have] } else { out }
+    };
+    let us = windows(ParamAxis::U, over.x_interval(), d.x_interval());
+    let vs = windows(ParamAxis::V, over.y_interval(), d.y_interval());
+    us.iter()
+        .flat_map(|&u| vs.iter().map(move |&v| Extent2d::from_intervals(u, v)))
+        .collect()
+}
+
+/// The least part of a period a box is read over ([`on_own_copy`]).
+const THIN: f64 = 1.0 / (1_u64 << 26) as f64;
+
+/// `over` drawn in from the ends where no side of `surface`'s normals can be claimed
+/// ([`agree::clear_of_poles`]): the points it is drawn to by rounding alone, and with `apex` every point
+/// it is drawn to.
+pub(crate) fn clear_of_poles(surface: &Surface, over: &Extent2d, apex: bool) -> Extent2d {
+    agree::clear_of_poles(surface, over, apex)
+}
+
+/// A net cut from a surface's ([`cut_to`]).
+struct Cut {
+    net: Arc<NurbsSurface<3>>,
+    /// A bound of how far each homogeneous coordinate of the net is from the exact cut's.
+    error: f64,
+    /// A bound of how far each point of the net is from the surface's own.
+    moved: f64,
+}
+
+/// `n` cut to `over`, its end pieces continued past the bounded ends `over` passes, with a bound
+/// of how far a point of the net built lies from the same point of the exact surface.
+///
+/// The bound `e` is carried on the homogeneous coordinates: the continuation's
+/// ([`NurbsSurface::extended_bounded`]), then through each cut, a knot inserted at most `degree`
+/// times by means `a x + (1 - a) y`, `0 <= a <= 1` (a de Boor level's rounding,
+/// `scx_nurbs::extend`'s), then the quotient and the product by a weight a rational net is written
+/// again with ([`level`], whose weights are exact scalings). A coordinate of a point is a mean of the
+/// net's, so within `e` too, and for `p = X / w` the point built and `p0 = X0 / w0` the exact one
+/// `p0 - p = ((X0 - X) - p (w0 - w)) / w0`, no longer than `e sqrt 3 (1 + c) / (w - e)` for `c` the
+/// largest coordinate of `p`. Rounded outward.
+fn cut_to(n: &Arc<NurbsSurface<3>>, over: &Extent2d) -> Result<Cut, StandInError> {
+    let d = n.domain();
+    let to = d.union(*over);
+    let (whole, mut e) = if to == d {
+        (Arc::clone(n), 0.0)
+    } else {
+        let (whole, e) = n.extended_bounded(to).map_err(SurfaceError::Nurbs)?;
+        (Arc::new(whole), e)
+    };
+    let largest = |net: &Net<[f64; 3]>| {
+        net.points()
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |m, x| m.max(x.abs()))
+    };
+    let mut size = whole.weights().map_or(1.0, |w| {
+        w.points().iter().fold(0.0_f64, |m, x| m.max(x.abs()))
+    });
+    size = size.max(largest(
+        whole.weighted_points().unwrap_or_else(|| whole.points()),
+    ));
+    let ends = [
+        (ParamAxis::U, to.min().x < over.min().x),
+        (ParamAxis::U, over.max().x < to.max().x),
+        (ParamAxis::V, to.min().y < over.min().y),
+        (ParamAxis::V, over.max().y < to.max().y),
+    ];
+    let levels = ends
+        .iter()
+        .filter(|(_, cut)| *cut)
+        .map(|&(axis, _)| whole.degree(axis))
+        .sum();
+    for _ in 0..levels {
+        size = up(size + e);
+        let grown = 1.0 + gamma(4);
+        e = up((grown * e + gamma(12) * (grown + 1.0) * size) * grown);
+    }
+    if whole.weights().is_some() {
+        e = up(e + gamma(4) * up(size + e));
+    }
+    let Surface::Nurbs(cut) = Surface::Nurbs(whole).restrict(*over)? else {
+        return Err(StandInError::NoStandIn);
+    };
+    let least = cut.weights().map_or(1.0, |w| {
+        w.points().iter().copied().fold(f64::INFINITY, f64::min)
+    });
+    if !(least > e) {
+        return Err(StandInError::OutsideDomain);
+    }
+    let one = Ivl::from(1.0);
+    let moved = (Ivl::from(e) * Ivl::from(3.0).sqrt() * (one + Ivl::from(largest(cut.points())))
+        / (Ivl::from(least) - Ivl::from(e)))
+    .hi;
+    if moved.is_finite() {
+        Ok(Cut {
+            net: cut,
+            error: e,
+            moved,
+        })
+    } else {
+        Err(StandInError::OutsideDomain)
+    }
+}
+
+/// What is left of `accuracy` for a proof on a net within `moved` of its surface: rounded down,
+/// `None` where nothing is.
+fn less(accuracy: Accuracy, moved: f64) -> Option<Accuracy> {
+    let left = (Ivl::from(accuracy.length().mm()) - Ivl::from(moved)).lo;
+    Accuracy::new(Length::from_mm(if moved > 0.0 {
+        left
+    } else {
+        accuracy.length().mm()
+    }))
+}
+
+/// `accuracy` less the rounding of the nets a claim of `surface` over `over` is proved on
+/// ([`on_quadric`]): what a surface found for such a claim is to be found within. `None` where
+/// nothing is left or a net does not build.
+pub(crate) fn left_over(
+    surface: &Surface,
+    over: &Extent2d,
+    accuracy: Accuracy,
+) -> Option<Accuracy> {
+    let Surface::Nurbs(own) = surface else {
+        return Some(accuracy);
+    };
+    let mut most = 0.0_f64;
+    for w in on_own_copy(own, over) {
+        most = most.max(cut_to(own, &w).ok()?.moved);
+    }
+    less(accuracy, most)
+}
+
+/// Whether the normals of the NURBS `surface` are proved to take `exact`'s own side over the
+/// whole of `over` ([`normals_oppose`]). Read off `surface` itself, not a net cut or continued from
+/// it: the enclosures of its two partials and of its points ([`Surface::normal_over`],
+/// [`Surface::box_over`]) are outward interval forms of its own pieces' polynomials, past the domain
+/// its end pieces' (the polynomials [`Surface::point`] reads there), so the signed product clears
+/// zero for the surface a claim is of. A distance alone does not carry the side over: a net a
+/// rounding away may turn where the surface's tangent is nearly nothing (row `PF6347`). Every piece
+/// is proved: a box that reaches a point where the kind has no normal ([`Owed::SingularPiece`], a
+/// cone's apex), a span too thin to read ([`Owed::UnreadSpan`]) or a point the surface is drawn to by
+/// rounding alone ([`NormalSide::rounded_pole`]) is refused; a plan claims a box clear of them
+/// ([`clear_of_poles`]).
+///
+/// # Errors
+///
+/// [`StandInError::Side`] where it is not proved, and [`normals_oppose`]'s.
+pub(crate) fn on_side(
+    surface: &Surface,
+    exact: &Surface,
+    over: &Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), StandInError> {
+    let Surface::Nurbs(own) = surface else {
+        return Err(StandInError::NoStandIn);
+    };
+    for w in on_own_copy(own, over) {
+        match normals_oppose(exact, surface, &w, budget, stop)? {
+            Some(side) if !side.opposed && side.owed.is_empty() && !side.rounded_pole => {}
+            _ => return Err(StandInError::Side),
+        }
+    }
+    Ok(())
+}
+
+/// Whether the NURBS `surface` over `over` is proved to be the analytic `exact` within
+/// `accuracy`: every point within it ([`crate::certificate::on_analytic`], on the net [`recognize`]
+/// reads, its weights levelled, whose rounding is taken off the accuracy: [`cut_to`]) and the normals
+/// on `exact`'s own side over the whole box ([`on_side`]). Past its domain the surface is its
+/// end pieces continued. What [`recognize`] proves of a candidate it found, of one it is given
+/// ([`crate::StandIn::proved`]). The bound proved of the surface, the net's rounding counted.
+///
+/// # Errors
+///
+/// [`StandInError::NotWithin`] or [`StandInError::Side`] where one is not proved, and
+/// [`recognize`]'s refusals ([`StandInError::Surface`]).
+pub(crate) fn on_quadric(
+    surface: &Surface,
+    exact: &Surface,
+    over: &Extent2d,
+    accuracy: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Length, StandInError> {
+    let kind = Analytic::of(exact).ok_or(StandInError::NotAnalytic)?;
+    let Surface::Nurbs(own) = surface else {
+        return Err(StandInError::NoStandIn);
+    };
+    let off = StandInError::NotWithin {
+        accuracy: accuracy.length(),
+    };
+    let mut most = Length::ZERO;
+    for w in on_own_copy(own, over) {
+        let cut = cut_to(own, &w)?;
+        let left = less(accuracy, cut.moved).ok_or_else(|| off.clone())?;
+        let n = level(&cut.net).unwrap_or(cut.net);
+        let Proof::Proved { bound } = on_analytic(&n, &kind, left, budget, stop)? else {
+            return Err(off);
+        };
+        most = most.max(Length::from_mm(up(bound.mm() + cut.moved)));
+    }
+    on_side(surface, exact, over, budget, stop)?;
+    Ok(most)
+}
+
+/// Whether the offset by `d` of the NURBS `base` over `over` is proved within `accuracy` of the
+/// offset by `d` of the analytic `exact`, `base` being proved within `deviation` of it with its
+/// normals on its side: the deviation and what the angle between the two normals adds
+/// ([`offset_excess`], row `PF6442`). The angle is the base's own: it is read off a net cut to the
+/// box, each of whose coordinates carries its bound from the exact cut's ([`cut_to`]) through the
+/// tangents and their product. A box that reaches a side drawn to a point by rounding alone is not
+/// proved: the base may lean there by any angle.
+///
+/// # Errors
+///
+/// [`recognize`]'s.
+#[allow(clippy::too_many_arguments)] // the claim's two surfaces, its scope and its two bounds
+pub(crate) fn offset_on_quadric(
+    base: &Surface,
+    exact: &Surface,
+    over: &Extent2d,
+    d: Length,
+    deviation: Length,
+    accuracy: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let forward = match exact {
+        Surface::Plane(_) => true,
+        Surface::Cylinder(k) => k.sense() == Sense::Forward,
+        Surface::Cone(k) => k.sense() == Sense::Forward,
+        Surface::Sphere(k) => k.sense() == Sense::Forward,
+        Surface::Torus(k) => k.sense() == Sense::Forward,
+        _ => return Ok(false),
+    };
+    let (Some(kind), Surface::Nurbs(own)) = (Analytic::of(exact), base) else {
+        return Ok(false);
+    };
+    let (d, deviation) = (d.mm(), deviation.mm());
+    let room = (Ivl::from(accuracy.length().mm()) - Ivl::from(deviation)).lo;
+    let outward = (d > 0.0) == forward;
+    let ends = own.domain();
+    // the sides of the base drawn to a point, read off its own rows
+    let sides = [
+        (Boundary::UMin, ends.min().x),
+        (Boundary::UMax, ends.max().x),
+        (Boundary::VMin, ends.min().y),
+        (Boundary::VMax, ends.max().y),
+    ];
+    let point = sides.map(|(side, _)| own.boundary_collapsed(side, 0.0).unwrap_or(false));
+    let exact = sides.map(|(side, at)| own.one_point_exactly(side.along(), at));
+    for w in on_own_copy(own, over) {
+        let cut = match cut_to(own, &w) {
+            Ok(cut) => cut,
+            Err(StandInError::Surface(e)) => return Err(*e),
+            Err(_) => return Ok(false),
+        };
+        // a levelled weight is its own times a power of two, and its row's error with it
+        let (n, error) = match level(&cut.net) {
+            Some(l) => {
+                let most = l.weights().zip(cut.net.weights()).map_or(1.0, |(l, w)| {
+                    l.points()
+                        .iter()
+                        .zip(w.points())
+                        .fold(1.0_f64, |m, (l, w)| m.max(l / w))
+                });
+                (l, up(cut.error * most))
+            }
+            None => (cut.net, cut.error),
+        };
+        #[allow(clippy::float_cmp)] // a box that reaches the side ends at the knot itself
+        let reached = [
+            w.min().x == ends.min().x,
+            w.max().x == ends.max().x,
+            w.min().y == ends.min().y,
+            w.max().y == ends.max().y,
+        ];
+        let mut poles = [false; 4];
+        for (((pole, reached), point), exact) in poles.iter_mut().zip(reached).zip(point).zip(exact)
+        {
+            if reached && point && !exact {
+                return Ok(false);
+            }
+            *pole = reached && exact;
+        }
+        let excess = offset_excess(
+            (&n, error, poles),
+            &kind.placed(),
+            deviation,
+            (d, outward),
+            room,
+            budget,
+            stop,
+        )?;
+        if excess.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `built`'s surface (with what the proof left unread), reversed where the given surface's
@@ -1470,25 +1825,24 @@ fn oriented(
     over: &Extent2d,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Surface, Vec<Owed>)>, SurfaceError> {
+) -> Result<Option<(Surface, NormalSide)>, SurfaceError> {
     let Some(forward) = agree::Forward::of(&built, local) else {
         return Ok(None);
     };
     let Some(side) = agree::opposed(given, over, forward, budget, stop)? else {
         return Ok(None);
     };
-    let owed = side.owed;
     if !side.opposed {
-        return Ok(Some((built, owed)));
+        return Ok(Some((built, side)));
     }
     Ok(match built {
         // The plane's normal is its frame's z: the frame turned over, x kept.
         Surface::Plane(k) => {
             let f = k.frame();
             Frame::new(f.origin(), f.z().as_vec() * -1.0, f.x().as_vec())
-                .map(|f| (Surface::Plane(Plane::new(f)), owed))
+                .map(|f| (Surface::Plane(Plane::new(f)), side))
         }
-        other => Some((other.reversed(ParamAxis::U).0, owed)),
+        other => Some((other.reversed(ParamAxis::U).0, side)),
     })
 }
 

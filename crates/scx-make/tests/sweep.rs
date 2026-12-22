@@ -8278,6 +8278,113 @@ fn a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
     }
 }
 
+/// PF6821 (PF4065): a closed arch, its half turn of radius 2 and its base straight, by (2, -1)
+/// (a reflex V into the arch) or by (2, -8), under the bar `[-2.5, 2.5]`. The arch is 4 wide and
+/// the bar reaches 2.5 in from each side, so the body is the whole of the mitred outline: the
+/// half disc of radius 4.5 and the strip 9 wide under it, down to the base's offset by 2.5.
+/// The pin builds 97.904741, 86.068716 and 114.524976 (docs/12 `arch-under-a-wide-bar-short`).
+#[test]
+fn a_bar_wider_than_the_arch_it_goes_round_fills_it() {
+    let disc = 81.0 * PI / 8.0;
+    for (via, want) in [
+        (None, disc + 76.5),
+        (
+            Some(-1.0),
+            disc + 9.0 * (6.0 + 2.5 * 7.25_f64.sqrt()) + 5.625,
+        ),
+        (Some(-8.0), disc + 9.0 * (6.0 + 2.5 * 2.0_f64.sqrt()) - 2.25),
+    ] {
+        let (foot, far) = (p3(0.0, 0.0, -6.0), p3(4.0, 0.0, -6.0));
+        let mut pieces = vec![
+            line(foot, Point3::ORIGIN),
+            Piece::Arc {
+                centre: p3(2.0, 0.0, 0.0),
+                axis: unit(0.0, 1.0, 0.0),
+                start: Point3::ORIGIN,
+                angle: PI,
+            },
+            line(p3(4.0, 0.0, 0.0), far),
+        ];
+        match via {
+            None => pieces.push(line(far, foot)),
+            Some(z) => pieces.extend([line(far, p3(2.0, 0.0, z)), line(p3(2.0, 0.0, z), foot)]),
+        }
+        let what = format!("base by {via:?}");
+        let m = sweep(
+            &region(&[polygon(&[[-2.5, 0.0], [2.5, 0.0], [2.5, 1.0], [-2.5, 1.0]])]),
+            &at_start(&pieces),
+            &path(&pieces),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        let got = measure_to(&m.body, 1e-9).unwrap().volume;
+        assert!((got - want).abs() <= 1e-6, "{what}: volume {got} vs {want}");
+        assert_full(&m.body, &what);
+    }
+}
+
+/// PF4155: the sector of PF4040 under the bar `[-1, 4.5]` with the hole `[0.5, 3]` by
+/// `[0.3, 0.7]`. A holed bar kept main's boxes, which take each arc corner's wedge from the
+/// other lead: 196.2585 at 296 degrees with no warning, as an earlier pin gave (the pin now
+/// refuses it). The outer loop decides the route, as for the plain bar. The truth is the
+/// mitre-trimmed body by scanline integration of each layer's bands.
+#[test]
+fn a_holed_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
+    let mut wrong = Vec::new();
+    for (deg, want) in [
+        (280.0_f64, 206.063),
+        (283.0, 206.622),
+        (290.0, 207.643),
+        (296.0, 208.109),
+        (300.0, 208.158),
+        (302.5, 208.056),
+    ] {
+        let (radius, phi) = (5.0_f64, f64::to_radians(deg));
+        let start = p3(radius, 0.0, 0.0);
+        let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+        let sector = vec![
+            line(Point3::ORIGIN, start),
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: unit(0.0, -1.0, 0.0),
+                start,
+                angle: phi,
+            },
+            line(end, Point3::ORIGIN),
+        ];
+        for s in 0..sector.len() {
+            let mut pieces = sector.clone();
+            pieces.rotate_left(s);
+            let what = format!("{deg} degrees, from piece {s}");
+            let made = sweep(
+                &region(&[
+                    polygon(&[[-1.0, 0.0], [4.5, 0.0], [4.5, 1.0], [-1.0, 1.0]]),
+                    polygon(&[[0.5, 0.3], [0.5, 0.7], [3.0, 0.7], [3.0, 0.3]]),
+                ]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            );
+            let m = match made {
+                Ok(m) => m,
+                Err(e) => {
+                    wrong.push(format!("{what}: {e:?}"));
+                    continue;
+                }
+            };
+            let got = measure_to(&m.body, 1e-9).unwrap().volume;
+            if (got - want).abs() > 5e-3 {
+                wrong.push(format!("{what}: volume {got} vs {want}"));
+                continue;
+            }
+            assert_full(&m.body, &what);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// PF4040 fix round (mitre-arc-fix-1): the leads of a run past defined mitres may reach each
 /// other's padded part while the boxes take nothing of the body: the sector at 280 degrees
 /// under `[-1, 4.5]` (4.5 on the loop's outside), and at 270 degrees under the wide bar
@@ -8851,6 +8958,105 @@ fn a_bend_capped_at_one_end_turns_in_place_wherever_the_step_is_under_the_zone()
             assert!(
                 (mass.volume - truth).abs() <= 1e-9,
                 "{what}: volume {} vs {truth}",
+                mass.volume
+            );
+        }
+    }
+}
+
+/// The 6 x 6 square reaching `e` past the axis of a bend of `radius` turning `theta` between
+/// two stretches of 10, swept, and the truth: the near side's sector and the stretches, less the
+/// kite both stretches cover past the axis (sides `e` and `e tan(theta / 2)`),
+/// `6 (theta 6^2 / 2 + 20 (6 + e) - e^2 tan(theta / 2))`.
+fn square_between_stretches(
+    radius: f64,
+    theta: f64,
+    e: f64,
+) -> (Result<scx_make::Made<SweepFaces>, MakeError>, f64) {
+    let (a, b) = (radius - 6.0, radius + e);
+    let sq = polygon(&[[a, -3.0], [b, -3.0], [b, 3.0], [a, 3.0]]);
+    let (s, c) = fmath::sin_cos(theta);
+    let end = p3(radius - radius * c, 0.0, 10.0 + radius * s);
+    let pieces = [
+        line(Point3::ORIGIN, p3(0.0, 0.0, 10.0)),
+        Piece::Arc {
+            centre: p3(radius, 0.0, 10.0),
+            axis: unit(0.0, 1.0, 0.0),
+            start: p3(0.0, 0.0, 10.0),
+            angle: theta,
+        },
+        line(end, p3(end.x + 10.0 * s, 0.0, end.z + 10.0 * c)),
+    ];
+    let made = sweep(
+        &region(&[sq]),
+        &plain(),
+        &path(&pieces),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    );
+    let truth = 6.0 * (18.0 * theta + 20.0 * (6.0 + e) - e * e * fmath::tan(0.5 * theta));
+    (made, truth)
+}
+
+/// PF5372: past the axis of a bend between two stretches the stretches' walls stand
+/// `e (1 - cos theta)` apart at the bend's ends. Under the zone (1e-5) their union has no
+/// answer to the resolution: at radius 1000, 0.05 rad and `e = 3e-4` it was a body with two
+/// testkit violations, elsewhere a defect. Now every reach there is refused by one name, and
+/// from the zone on the body is the truth, clean, nothing removed.
+#[test]
+fn a_bends_walls_within_the_resolution_past_its_axis_are_refused_by_name() {
+    for (radius, theta, near, clear) in [
+        (
+            1000.0,
+            0.05,
+            &[1.5e-4, 3e-4, 4.5e-4, 1e-3, 5e-3][..],
+            &[1e-2, 0.1][..],
+        ),
+        (
+            50.0,
+            0.05,
+            &[2e-5, 3e-4, 4.5e-4, 5e-3][..],
+            &[1e-2, 0.1][..],
+        ),
+        (
+            2.0,
+            0.2,
+            &[2e-5, 1e-4, 2e-4, 4.5e-4][..],
+            &[6e-4, 8e-4, 1e-2][..],
+        ),
+        (1000.0, 0.2, &[1.5e-4, 4.5e-4][..], &[6e-4, 1e-2][..]),
+    ] {
+        for &e in near {
+            let what = format!("radius {radius}, theta {theta}, e = {e:e}");
+            let (made, _) = square_between_stretches(radius, theta, e);
+            let Err(MakeError::Unsupported(Unsupported::WallsBesideAxis {
+                piece,
+                reach,
+                apart,
+            })) = made
+            else {
+                panic!("{what}: {made:?}");
+            };
+            assert_eq!(piece, 1, "{what}");
+            assert!((reach - e).abs() < 1e-9, "{what}: {reach}");
+            let want = e * (1.0 - fmath::cos(theta));
+            assert!(
+                (apart - want).abs() < 1e-9 && apart <= 1e-5,
+                "{what}: {apart}"
+            );
+        }
+        for &e in clear {
+            let what = format!("radius {radius}, theta {theta}, e = {e:e}");
+            let (made, truth) = square_between_stretches(radius, theta, e);
+            let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+            assert_full(&m.body, &what);
+            let bad = violations(&m.body.edit(), Tolerance::default());
+            assert!(bad.is_empty(), "{what}: {bad:?}");
+            assert!(m.body.removed().is_empty(), "{what}");
+            let mass = measure_to(&m.body, 1e-13).unwrap();
+            assert!(
+                (mass.volume - truth).abs() <= 1e-9,
+                "{what}: {} vs {truth}",
                 mass.volume
             );
         }

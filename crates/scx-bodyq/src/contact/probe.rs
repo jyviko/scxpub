@@ -96,8 +96,8 @@ impl Found {
 /// [`BodyqRefusal::Tolerance`] for an aim that is not finite and positive where it must be,
 /// [`BodyqRefusal::EmptyBody`] for no faces and no edges, [`BodyqRefusal::NoEntity`] for a
 /// face or edge the body does not have, [`BodyqRefusal::OutOfRange`] for a range that is not
-/// a finite stretch of the curve's domain, [`BodyqRefusal::NotFinite`] for a curve whose
-/// points over it are not finite, and the projections' own errors.
+/// a finite stretch of the curve's domain, [`BodyqRefusal::NotFinite`] for a curve or a listed
+/// edge whose points over it are not finite, and the projections' own errors.
 #[allow(clippy::too_many_arguments)]
 pub fn curve_contact(
     curve: &Curve,
@@ -137,26 +137,30 @@ pub fn curve_contact(
             EdgeShape::Curve { curve, interval } => Some((curve, interval.min(), interval.max())),
             EdgeShape::Collapsed => None,
         };
-        if let Some(p) = piece(Of::Edge(edge), span) {
-            tops_b.push(Part::Piece(p));
-        }
+        // (an edge left out would be one the answer says nothing of)
+        let p = piece(Of::Edge(edge), span).ok_or(BodyqError::Refused(BodyqRefusal::NotFinite))?;
+        tops_b.push(Part::Piece(p));
     }
     // the faces' edges, less those asked for already
-    let rims_b: Vec<Part<'_>> = rims(body, Some(faces))
-        .into_iter()
-        .filter(|p| match p {
-            Part::Piece(super::Piece {
-                of: Of::Edge(e), ..
-            }) => listed.binary_search(&e.id()).is_err(),
-            _ => true,
-        })
-        .collect();
+    let rims_b = || {
+        let all = rims(body, Some(faces))?;
+        let rest = all
+            .into_iter()
+            .filter(|p| match p {
+                Part::Piece(super::Piece {
+                    of: Of::Edge(e), ..
+                }) => listed.binary_search(&e.id()).is_err(),
+                _ => true,
+            })
+            .collect();
+        Some(rest)
+    };
     search(
         None,
         body,
         &[Part::Piece(probe)],
         &tops_b,
-        &[],
+        &|| Some(Vec::new()),
         &rims_b,
         aim,
         budget,

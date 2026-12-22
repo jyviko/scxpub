@@ -1597,3 +1597,157 @@ fn a_table_asked_again_survives_the_cap() {
     let held = m.held.lock().unwrap();
     assert!(held.at.len() <= MIDDLES_CAP && held.old_at.len() <= MIDDLES_CAP);
 }
+
+/// A net whose first span is `h = 3 2^-20` long, read up to 2,900 span lengths before it (row
+/// `PF6275`): the surface is `(10 + u, 10 + v, 10 + u^2)` exactly (every control point is a
+/// double, the weights turn along `v` only), its continuation too. A point's box holds the true
+/// point and is a few roundings (1e-14) of the terms summed wide: about the end's entry they are
+/// `h k^3`, 7e4 at `k = 2900` spans past the end, so within 1e-8. Summed about the origin they
+/// are `10 k^3`, 2.4e11, and the box was up to 1e-2 wide. The mirrored
+/// net holds the same past its last span.
+#[test]
+fn a_point_far_past_a_short_end_span_is_read_to_the_nets_rounding() {
+    let third = scx_num::fmath::powi(2.0, -20);
+    let h = 3.0 * third;
+    let at = |u: f64, uu: f64| [10.0 + u, 10.0 + uu];
+    // the blossoms of u and u^2 at the knots of each point: (a + b + c) / 3 and
+    // (ab + bc + ca) / 3
+    // four points hold the first span; the knot of multiplicity 3 at h starts a second piece on
+    // three more, never read
+    let near = [
+        at(0.0, 0.0),
+        at(third, 0.0),
+        at(2.0 * third, h * third),
+        at(h, h * h),
+        at(0.25, 0.0),
+        at(0.5, 0.0),
+        at(1.0, 0.0),
+    ];
+    let knots = vec![0.0, 0.0, 0.0, 0.0, h, h, h, 1.0, 1.0, 1.0, 1.0];
+    for mirrored in [false, true] {
+        for rational in [false, true] {
+            let sign = if mirrored { -1.0 } else { 1.0 };
+            let mut order: Vec<usize> = (0..near.len()).collect();
+            let mut ku: Vec<f64> = knots.iter().map(|k| sign * k).collect();
+            if mirrored {
+                order.reverse();
+                ku.reverse();
+            }
+            let vs = [0.0, 0.5, 1.0];
+            let ws = [1.0, if rational { 0.5 } else { 1.0 }, 1.0];
+            let (mut points, mut weights) = (Vec::new(), Vec::new());
+            for &i in &order {
+                for (v, w) in vs.iter().zip(ws) {
+                    points.push([near[i][0], near[i][1], 10.0 + v]);
+                    weights.push(w);
+                }
+            }
+            let s = NurbsSurface::new(
+                KnotVector::new(3, ku).unwrap(),
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                Net::new(near.len(), 3, points).unwrap(),
+                rational.then(|| Net::new(near.len(), 3, weights).unwrap()),
+            )
+            .unwrap();
+            let span = if mirrored { 6 } else { 3 };
+            for k in [1.0, 60.0, 2900.0] {
+                let u = -k * h;
+                let j = s
+                    .partials_over_piece::<1>(
+                        [span, 2],
+                        [Ivl::from(sign * u), Ivl::from(0.0)],
+                        About::Middle,
+                    )
+                    .unwrap();
+                let truth = [10.0 + u, 10.0 + u * u, 10.0];
+                for (x, t) in j.point().iter().zip(truth) {
+                    // the truth itself rounds once
+                    assert!(x.lo <= t + 4e-15 && t - 4e-15 <= x.hi, "{k}: {x:?} {t}");
+                    assert!(x.hi - x.lo < 1e-8, "{mirrored} {rational} {k}: {x:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Past an end of the end spans of either direction or of both, on each side of the change of
+/// form at one span length ([`past`]), the piece's enclosure holds the exact partials of the end
+/// piece continued, the mixed one with them, over a point and over a box
+/// about it (row `PF6275`).
+#[test]
+fn both_forms_hold_the_exact_partials_past_either_end_or_both() {
+    // how far past the end, in span lengths: within, at and just past the change, and far
+    //
+    // The width allowed a point's box: `k` lengths out, a direction's functions of degree `p` sum
+    // in size to at most `(1 + 2k)^p`, 7^2 and 7^3 here at three, 1.7e4 together, so on a net of size
+    // 10 (1000 when far) one rounding of a term is up to 1.9e-11 (1.9e-9). Some ten of them make a
+    // sum: 2e-10 read for the point, and up to 6.9e-10 for the partials, whose functions are
+    // larger by the short spans (7.3e-8 when far). 1e-9 and 1e-7 are those widths rounded up: a
+    // check that neither form cancels worse than its terms' size, not a derived bound.
+    let steps = [-0.5, 0.25, 1.0, 1.0 + 2.0 * f64::EPSILON, 1.5, 3.0];
+    for (rational, far, least) in [(false, false, 576), (false, true, 576), (true, false, 100)] {
+        let d = data(rational, far);
+        let (s, t) = (build(&d), d.exact().unwrap());
+        // each direction's first and last span, with its ends
+        let us = [(2, 0.0, 0.5, -1.0), (3, 0.5, 1.0, 1.0)];
+        let vs = [(3, 0.0, 0.25, -1.0), (4, 0.25, 1.0, 1.0)];
+        let at = |(_, a, b, way): (usize, f64, f64, f64), k: f64| {
+            (if way < 0.0 { a } else { b }) + way * k * (b - a)
+        };
+        let mut read = 0;
+        for pu in us {
+            for pv in vs {
+                for ku in steps {
+                    for kv in steps {
+                        let (u, v) = (at(pu, ku), at(pv, kv));
+                        for w in [0.0, 1e-3] {
+                            for about in [About::Origin, About::Middle] {
+                                let uv = [Ivl::new(u - w, u + w), Ivl::new(v - w, v + w)];
+                                // the weight continued may pass zero
+                                let Ok(j) = s.partials_over_piece::<2>([pu.0, pv.0], uv, about)
+                                else {
+                                    assert!(rational);
+                                    continue;
+                                };
+                                read += 1;
+                                let side = |way: f64| {
+                                    if way < 0.0 {
+                                        tk::Side::Above
+                                    } else {
+                                        tk::Side::Below
+                                    }
+                                };
+                                for x in [uv[0].lo, uv[0].hi] {
+                                    for y in [uv[1].lo, uv[1].hi] {
+                                        let want =
+                                            t.derivs((x, y), (side(pu.3), side(pv.3)), 2).unwrap();
+                                        for (a, b) in
+                                            [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)]
+                                        {
+                                            let truth = &want.get(a, b).unwrap().exact;
+                                            let g = j.get(a, b).unwrap();
+                                            for e in 0..3 {
+                                                assert!(
+                                                    holds(g[e], &truth[e]),
+                                                    "{rational} ({ku}, {kv}) ({a},{b})[{e}]: {:?} {}",
+                                                    g[e],
+                                                    truth[e].to_f64()
+                                                );
+                                                if w == 0.0 && !rational {
+                                                    let size = if far { 1e-7 } else { 1e-9 };
+                                                    assert!(g[e].hi - g[e].lo < size, "{:?}", g[e]);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // two ends each way, six steps each way, two widths and two points about
+        assert!(read >= least, "{rational}: {read}");
+    }
+}

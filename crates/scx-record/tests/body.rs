@@ -14,10 +14,12 @@
 )]
 
 use scx_brep::op::{Removal, Removed};
-use scx_brep::{Brep, EdgeId, FinishCause, GeometryCause, StructureCause, VertexId};
+use scx_brep::{
+    Brep, Draft, EdgeId, EdgeShape, FinishCause, GeometryCause, LinePiece, StructureCause, VertexId,
+};
 use scx_num::error::ErrorKind;
 use scx_num::hash::Rng;
-use scx_record::{Limits, ReadCause, ReadError, decode, encode, write_text};
+use scx_record::{Limits, ReadCause, ReadError, WrittenBy, decode, encode, write_text};
 use scx_testkit::bodies::Kind;
 
 mod common;
@@ -46,10 +48,11 @@ fn deleted_slots_and_recorded_accuracy_round_trip() {
         assert!(b.vertex_slots() > b.vertices().len() + 4);
         round_trip(&b, &format!("gapped {seed}"));
         // A gap in the middle of the vertex table and two at its end, as words, then the
-        // empty removed list and the empty list of notes.
+        // empty removed list, the empty list of notes the sides, which hold, and
+        // the empty list of contacts.
         let text = write_text(&b).unwrap();
         let lone = text.find("\ngap 2\nlive 1000 -0 2.5 ").expect(&text);
-        assert!(text[lone..].ends_with("\ngap 3\n0\n0\n"), "{text}");
+        assert!(text[lone..].ends_with("\ngap 3\n0\n0\ntrue\n0\n"), "{text}");
     }
 }
 
@@ -246,9 +249,10 @@ fn a_body_finish_refuses_keeps_its_cause() {
         })
     );
 
-    // A vertex moved off its edges' ends: a geometry cause. The last two lines are the empty
-    // removed list and the empty list of notes; the one before them the last vertex.
-    let last = text.lines().count() - 3;
+    // A vertex moved off its edges' ends: a geometry cause. The last four lines are the empty
+    // removed list, the empty list of notes, the sides' flag and the empty list of contacts; the
+    // one before them the last vertex.
+    let last = text.lines().count() - 5;
     let moved = with_word(&text, last, 1, "0.25");
     assert!(matches!(
         invalid(dec_text(&moved)),
@@ -421,7 +425,7 @@ fn removed_features_round_trip_in_order() {
         assert!(
             text.ends_with(
                 "\n5\nopened 16 0.00016\nclosed 25.000000000000004 0.00025\n\
-                 collapsed 0 0.000000003\nrounded 0.75 0\nopened 0.5 -0\n0\n"
+                 collapsed 0 0.000000003\nrounded 0.75 0\nopened 0.5 -0\n0\ntrue\n0\n"
             ),
             "{text}"
         );
@@ -451,7 +455,7 @@ fn a_record_before_the_removed_list_reads_with_none() {
     let b = body(Kind::Holed, 1, 1);
     assert!(b.removed().is_empty());
     let bytes = encode(&b).unwrap();
-    assert!(bytes.ends_with(&0u32.to_le_bytes()));
+    assert!(bytes.ends_with(&[0, 0, 0, 0, 1, 0, 0, 0, 0]));
     for v in [1, 14] {
         let back = dec(&common::as_version(&bytes, v)).unwrap();
         assert!(back.removed().is_empty());
@@ -462,7 +466,7 @@ fn a_record_before_the_removed_list_reads_with_none() {
     }
     // Version 15's list is not optional, and an older record does not take one.
     let mut cut = bytes.clone();
-    cut.truncate(cut.len() - 4);
+    cut.truncate(flag(&cut) - 4);
     assert_eq!(dec(&cut).unwrap_err().cause, ReadCause::Truncated);
     let mut old = bytes.clone();
     old[4..6].copy_from_slice(&14u16.to_le_bytes());
@@ -499,8 +503,9 @@ fn a_removed_feature_that_bounds_nothing_is_refused() {
         "{e:?}"
     );
     let bytes = encode(&b).unwrap();
-    // The last record: tag, area, bound (1 + 8 + 8 bytes), before the empty list of notes.
-    let tag = bytes.len() - 4 - 17;
+    // The last record: tag, area, bound (1 + 8 + 8 bytes), before the empty list of notes,
+    // the sides' flag and the empty list of contacts.
+    let tag = bytes.len() - 4 - 1 - 4 - 17;
     let mut x = bytes.clone();
     x[tag] = 4;
     assert_eq!(
@@ -513,10 +518,136 @@ fn a_removed_feature_that_bounds_nothing_is_refused() {
     let mut x = bytes.clone();
     x[tag + 1..tag + 9].copy_from_slice(&f64::NAN.to_le_bytes());
     assert_eq!(dec(&x).unwrap_err().cause, ReadCause::NonFinite);
-    let list = bytes.len() - 4 - 5 * 17 - 4;
+    let list = bytes.len() - 4 - 1 - 4 - 5 * 17 - 4;
     assert_eq!(bytes[list..list + 4], 5u32.to_le_bytes());
     for len in list..bytes.len() {
         assert!(dec(&bytes[..len]).is_err(), "truncated at {len}");
+    }
+}
+
+/// The contact a removed feature was collapsed into ([`Brep::removed_on`], PF6251) and the edges
+/// along it round-trip in both encodings, as a list after the notes (the feature, the
+/// contact's kind and two ends, the edges: a line each); a record of version 24 has no list and reads
+/// with none. A line naming a feature or an edge the body does not have, no edge, or a contact
+/// of no length is refused (`bad_removed`), and one out of order is a second spelling
+/// (`non_canonical`).
+#[test]
+fn the_contact_a_removed_feature_names_round_trips() {
+    let base = with_removed(&body(Kind::Block, 1, 1));
+    let edges: Vec<_> = base
+        .edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                Some((e.id(), LinePiece::of(curve, *interval)?))
+            }
+            EdgeShape::Collapsed => None,
+        })
+        .take(2)
+        .collect();
+    let [(e0, p0), (e1, p1)] = [edges[0], edges[1]];
+    let mut d = base.edit();
+    let neck = Removed {
+        how: Removal::Collapsed,
+        area: 2.0,
+        bound: 2e-5,
+    };
+    d.note_removed_along(neck, p0, [e0]);
+    d.note_removed_along(neck, p1, [e1]);
+    let b = d.finish(&doc()).unwrap().0;
+    round_trip(&b, "along");
+    let back = dec(&encode(&b).unwrap()).unwrap();
+    for b in [&b, &back] {
+        assert_eq!(b.removed_on(5), Some(p0));
+        assert_eq!(b.removed_along(5).collect::<Vec<_>>(), [e0]);
+        assert_eq!(b.removed_on(6), Some(p1));
+        assert_eq!(b.removed_along(6).collect::<Vec<_>>(), [e1]);
+        assert_eq!(b.removed_on(0), None);
+    }
+    let text = write_text(&b).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let (head, tail) = lines.split_at(lines.len() - 3);
+    let head = head.join("\n");
+    let &[count, first, second] = tail else {
+        panic!("{tail:?}");
+    };
+    assert_eq!(count, "2");
+    let tokens: Vec<&str> = first.split(' ').collect();
+    assert_eq!(tokens.len(), 10, "{first}");
+    assert_eq!(tokens[..2], ["5", "line_piece"]);
+    assert_eq!(tokens[8..], ["1".to_owned(), e0.raw().to_string()]);
+    let at = format!("line_piece {}", tokens[2..5].join(" "));
+    let point = tokens[2..5].join(" ");
+    let ends = tokens[1..8].join(" ");
+    let (e0, e1) = (e0.raw(), e1.raw());
+    let (low, high) = (e0.min(e1), e0.max(e1));
+    // Version 26 ends with the flag, version 25 before it: neither has the list.
+    for (v, end) in [(26, "\ntrue"), (25, "")] {
+        let old = head.strip_suffix("\ntrue").unwrap().replacen(
+            &format!("SCXB {} ", scx_record::FORMAT_VERSION),
+            &format!("SCXB {v} "),
+            1,
+        );
+        let old = dec_text(&format!("{old}{end}\n")).unwrap();
+        assert_eq!(old.removed(), b.removed(), "{v}");
+        assert_eq!(old.removed_on(5), None, "{v}");
+        assert!(old.sides_hold(), "{v}");
+    }
+    let twice = ReadCause::NonCanonical {
+        record: "removed_along",
+    };
+    for (list, cause) in [
+        (format!("1\n7 {ends} 1 {e0}"), ReadCause::BadRemoved),
+        (format!("1\n5 {ends} 1 4000"), ReadCause::BadRemoved),
+        (format!("1\n5 {ends} 0"), ReadCause::BadRemoved),
+        (format!("1\n5 {at} {point} 1 {e0}"), ReadCause::BadRemoved),
+        (format!("2\n{second}\n{first}"), twice.clone()),
+        (format!("2\n{first}\n{first}"), twice.clone()),
+        (format!("1\n5 {ends} 2 {high} {low}"), twice.clone()),
+        (format!("1\n5 {ends} 2 {low} {low}"), twice),
+    ] {
+        assert_eq!(
+            dec_text(&format!("{head}\n{list}\n")).unwrap_err().cause,
+            cause,
+            "{list}"
+        );
+    }
+
+    // A kind this reader does not know is refused where it stands, in both encodings.
+    let arc = format!("{head}\n1\n5 arc {point} {point} 1 {e0}\n");
+    let e = dec_text(&arc).unwrap_err();
+    assert!(matches!(e.cause, ReadCause::BadToken { .. }), "{e:?}");
+    assert_eq!(e.at, head.len() + "\n1\n5 ".len());
+    let bytes = encode(&b).unwrap();
+    // The list: a count, then 4 + 1 + 48 + 4 + 4 bytes each, the kind the fifth.
+    let list = bytes.len() - 2 * 61 - 4;
+    for at in [list + 8, list + 8 + 61] {
+        assert_eq!(bytes[at], 0);
+        let mut other = bytes.clone();
+        other[at] = 1;
+        let e = dec(&other).unwrap_err();
+        let cause = ReadCause::BadTag {
+            record: "contact",
+            found: 1,
+        };
+        assert_eq!((e.at, e.cause), (at, cause));
+    }
+    // Cut anywhere in the list, it is truncated, never read as a body of an older layout.
+    for end in list..bytes.len() {
+        let e = dec(&bytes[..end]).unwrap_err();
+        assert_eq!(e.cause, ReadCause::Truncated, "{end}");
+    }
+    // The old layout, whose version has no list, in binary as in text; with the list left on it
+    // is not that version's.
+    for (v, end) in [(26_u16, list), (25, list - 1)] {
+        let mut old = bytes[..end].to_vec();
+        old[4..6].copy_from_slice(&v.to_le_bytes());
+        let old = dec(&old).unwrap();
+        assert_eq!(old.removed(), b.removed(), "{v}");
+        assert_eq!(old.removed_on(5), None, "{v}");
+        assert!(old.sides_hold(), "{v}");
+        let mut left = bytes.clone();
+        left[4..6].copy_from_slice(&v.to_le_bytes());
+        assert_eq!(dec(&left).unwrap_err().cause, ReadCause::Trailing, "{v}");
     }
 }
 
@@ -559,7 +690,7 @@ fn notes_round_trip_in_order() {
         let text = write_text(&b).unwrap();
         assert!(
             text.ends_with(&format!(
-                "opened 0.5 -0\n3\nsampled {}\ndecided {}\ndecided {}\n",
+                "opened 0.5 -0\n3\nsampled {}\ndecided {}\ndecided {}\ntrue\n0\n",
                 Owed::PinRetry.record_word(),
                 Owed::MarchCert.record_word(),
                 Owed::WallsOrder.record_word()
@@ -574,7 +705,7 @@ fn notes_round_trip_in_order() {
     assert_eq!(encode(&back).unwrap(), bytes);
     // version 18's list is not optional, and version 17 takes none
     let mut cut = bytes.clone();
-    cut.truncate(cut.len() - 4);
+    cut.truncate(flag(&cut) - 4);
     assert_eq!(dec(&cut).unwrap_err().cause, ReadCause::Truncated);
     let mut old = bytes.clone();
     old[4..6].copy_from_slice(&17u16.to_le_bytes());
@@ -608,8 +739,9 @@ fn a_repeated_or_unknown_note_is_refused() {
         "{e:?}"
     );
     let bytes = encode(&b).unwrap();
-    // three notes of two tag bytes each after the list's count
-    let list = bytes.len() - 3 * 2 - 4;
+    // three notes of two tag bytes each after the list's count, then the sides' flag and the
+    // empty list of contacts
+    let list = bytes.len() - 4 - 1 - 3 * 2 - 4;
     assert_eq!(bytes[list..list + 4], 3u32.to_le_bytes());
     let mut x = bytes.clone();
     x[list + 4] = 2;
@@ -622,5 +754,192 @@ fn a_repeated_or_unknown_note_is_refused() {
     );
     for len in list..bytes.len() {
         assert!(dec(&bytes[..len]).is_err(), "truncated at {len}");
+    }
+}
+
+// ---- sides (PF6359) ------------------------------------------------------------------------
+
+/// `b`'s draft with every face's sides swapped: the same geometry, set inside out.
+fn inside_out(b: &Brep) -> Draft {
+    let mut d = b.edit();
+    let ids: Vec<_> = d.faces().map(|f| f.id()).collect();
+    for id in ids {
+        d.face_mut(id).unwrap().sides.swap(0, 1);
+    }
+    d
+}
+
+/// Where the sides' flag stands in `bytes`, a record that names no contact: before the empty list
+/// of contacts, four bytes.
+fn flag(bytes: &[u8]) -> usize {
+    assert_eq!(bytes[bytes.len() - 4..], [0; 4]);
+    bytes.len() - 5
+}
+
+/// The text record `text` of a body that names no contact and makes no claim on its sides, its
+/// flag `word` instead.
+fn with_flag(text: &str, word: &str) -> String {
+    format!("{}{word}\n0\n", text.strip_suffix("false\n0\n").unwrap())
+}
+
+fn is_orientation(c: &FinishCause) -> bool {
+    matches!(c, FinishCause::Orientation(_))
+}
+
+/// Whether a body's closed shells' sides hold (`Brep::sides_hold`) round-trips in both
+/// encodings, as the word before the empty list of contacts (`true` or `false`): a body `finish` checked holds
+/// them and reads back holding them; the same body finished unoriented, and its inside-out
+/// twin (every face's sides swapped, which `finish` refuses), read back to the bit and make
+/// no claim. Read as written, the twin's next edit is checked whole and refused as inside
+/// out, as before it was written.
+#[test]
+fn whether_the_sides_hold_round_trips() {
+    for kind in [Kind::Block, Kind::Cylinder, Kind::Holed] {
+        let what = kind.name();
+        let held = body(kind, 1, 1);
+        assert!(held.sides_hold(), "{what}");
+        let (loose, _) = held.edit().finish_unoriented(&doc()).unwrap();
+        assert!(!loose.sides_hold(), "{what}");
+        let refused = inside_out(&held).finish(&doc()).unwrap_err();
+        assert!(is_orientation(&refused.cause), "{what}: {}", refused.cause);
+        let (twin, _) = inside_out(&held).finish_unoriented(&doc()).unwrap();
+        for (b, hold) in [(&held, true), (&loose, false), (&twin, false)] {
+            round_trip(b, what);
+            let bytes = encode(b).unwrap();
+            assert_eq!(bytes[flag(&bytes)], u8::from(hold), "{what}");
+            assert_eq!(dec(&bytes).unwrap().sides_hold(), hold, "{what}");
+            let text = write_text(b).unwrap();
+            assert!(text.ends_with(&format!("\n{hold}\n0\n")), "{what}: {text}");
+            assert_eq!(dec_text(&text).unwrap().sides_hold(), hold, "{what} text");
+        }
+        let back = dec(&encode(&twin).unwrap()).unwrap();
+        let again = back.edit().finish(&doc()).unwrap_err();
+        assert!(is_orientation(&again.cause), "{what}: {}", again.cause);
+    }
+}
+
+/// A record that claims the sides hold is proved on read, never trusted: the inside-out
+/// twin with its flag set to `true` is refused as inside out (`invalid`, at the record's
+/// end), in both encodings, and so is its record as version 25 wrote it (no flag: read with
+/// the check, as it always was). A flag that is neither `true` nor `false` is refused, and
+/// the flag is not optional.
+#[test]
+fn a_claim_that_the_sides_hold_is_proved_on_read() {
+    let held = body(Kind::Block, 1, 1);
+    let (twin, _) = inside_out(&held).finish_unoriented(&doc()).unwrap();
+    let bytes = encode(&twin).unwrap();
+    let at = flag(&bytes);
+    assert_eq!(bytes[at], 0);
+    let mut claims = bytes.clone();
+    claims[at] = 1;
+    let e = dec(&claims).unwrap_err();
+    assert_eq!(e.at, claims.len(), "{e:?}");
+    assert!(is_orientation(&invalid(Err(e))));
+    let text = write_text(&twin).unwrap();
+    let claims_text = with_flag(&text, "true");
+    assert!(is_orientation(&invalid(dec_text(&claims_text))));
+    let mut old = bytes[..at].to_vec();
+    old[4..6].copy_from_slice(&25u16.to_le_bytes());
+    assert!(is_orientation(&invalid(dec(&old))));
+    // Version 26 has the flag and no list: the twin's reads, claiming nothing.
+    let mut old = bytes[..=at].to_vec();
+    old[4..6].copy_from_slice(&26u16.to_le_bytes());
+    assert!(!dec(&old).unwrap().sides_hold());
+    old[at] = 1;
+    assert!(is_orientation(&invalid(dec(&old))));
+    let old_text = common::as_version_text(&claims_text, 25);
+    assert!(is_orientation(&invalid(dec_text(&old_text))));
+    // The held body as version 25 wrote it reads, checked, holding its sides.
+    let back = dec(&common::as_version(&encode(&held).unwrap(), 25)).unwrap();
+    assert!(back.sides_hold());
+    let mut bad = bytes.clone();
+    bad[at] = 2;
+    let e = dec(&bad).unwrap_err();
+    let cause = ReadCause::BadTag {
+        record: "bool",
+        found: 2,
+    };
+    assert_eq!((e.at, e.cause), (at, cause));
+    let e = dec_text(&with_flag(&text, "maybe")).unwrap_err();
+    assert!(
+        matches!(e.cause, ReadCause::BadToken { expected: "bool" }),
+        "{e:?}"
+    );
+    // Cut before the flag, or anywhere in the list after it, it is truncated.
+    for end in at..bytes.len() {
+        let e = dec(&bytes[..end]).unwrap_err();
+        assert_eq!(e.cause, ReadCause::Truncated, "{end}");
+    }
+}
+
+/// Records version 26 wrote (its own writer's output, `tests/data/body_v26_*`): a block with five
+/// removed features and three notes, its sides held, and the block set inside out, claiming
+/// nothing. Each encoding reads with its flag and names no contact. This version writes the
+/// same bytes after the version's, then the empty list of contacts.
+#[test]
+fn a_record_of_version_26_reads_with_its_flag_and_no_contact() {
+    let held: [&[u8]; 2] = [
+        include_bytes!("data/body_v26_held.bin"),
+        include_bytes!("data/body_v26_held.txt"),
+    ];
+    let turned: [&[u8]; 2] = [
+        include_bytes!("data/body_v26_turned.bin"),
+        include_bytes!("data/body_v26_turned.txt"),
+    ];
+    for (files, hold) in [(held, true), (turned, false)] {
+        let [bytes, text] = files;
+        let text = std::str::from_utf8(text).unwrap();
+        assert_eq!(bytes[4..6], 26u16.to_le_bytes());
+        let rest = text.strip_prefix("SCXB 26 ").unwrap();
+        for b in [dec(bytes).unwrap(), dec_text(text).unwrap()] {
+            assert_eq!(b.sides_hold(), hold);
+            assert_eq!(b.removed().len(), if hold { 5 } else { 0 });
+            assert_eq!(b.noted(), if hold { &NOTES[..] } else { &[] });
+            assert!((0..b.removed().len()).all(|i| b.removed_on(i).is_none()));
+            let now = encode(&b).unwrap();
+            assert_eq!(now[..4], bytes[..4]);
+            assert_eq!(now[4..6], scx_record::FORMAT_VERSION.to_le_bytes());
+            assert_eq!(now[6..bytes.len()], bytes[6..]);
+            assert_eq!(now[bytes.len()..], [0; 4]);
+            let version = scx_record::FORMAT_VERSION;
+            assert_eq!(write_text(&b).unwrap(), format!("SCXB {version} {rest}0\n"));
+        }
+    }
+}
+
+/// Rows `PF6359`, `PF6768`: who wrote a record decides nothing of a body's sides. A body whose
+/// sides hold and one that claims nothing read the same with the writer stated and not; the
+/// inside-out twin that claims them is refused either way, in both encodings, and so is its
+/// record as version 25 wrote it.
+#[test]
+fn the_writer_decides_nothing_of_a_bodys_sides() {
+    let read = |bytes: &[u8], text: &str| {
+        [WrittenBy::Unstated, WrittenBy::ScxMain].map(|by| {
+            [
+                scx_record::decode_written_by(bytes, &doc(), Limits::default(), by),
+                scx_record::read_text_written_by(text, &doc(), Limits::default(), by),
+            ]
+        })
+    };
+    let held = body(Kind::Block, 1, 1);
+    let (twin, _) = inside_out(&held).finish_unoriented(&doc()).unwrap();
+    for (b, hold) in [(&held, true), (&twin, false)] {
+        let (bytes, text) = (encode(b).unwrap(), write_text(b).unwrap());
+        for back in read(&bytes, &text).into_iter().flatten() {
+            let back = back.unwrap();
+            assert_eq!(back.sides_hold(), hold);
+            assert_eq!(encode(&back).unwrap(), bytes);
+        }
+    }
+    let mut claims = encode(&twin).unwrap();
+    let at = flag(&claims);
+    claims[at] = 1;
+    let claims_text = with_flag(&write_text(&twin).unwrap(), "true");
+    let old = common::as_version(&claims, 25);
+    let old_text = common::as_version_text(&claims_text, 25);
+    for (bytes, text) in [(claims, claims_text), (old, old_text)] {
+        for back in read(&bytes, &text).into_iter().flatten() {
+            assert!(is_orientation(&invalid(back)));
+        }
     }
 }

@@ -299,9 +299,7 @@ fn from_surface(e: OffsetError, d: f64) -> OffsetSurfaceError {
                 at: radius.copysign(d),
             }
         }
-        OffsetError::Revolved(e) => {
-            from_revolved(e, d).unwrap_or(OffsetSurfaceError::Surface(OffsetError::Revolved(e)))
-        }
+        OffsetError::Revolved(e) => refused(e, d),
         e => OffsetSurfaceError::Surface(e),
     }
 }
@@ -738,6 +736,32 @@ pub(crate) fn revolved(
     }
 }
 
+/// A net read as a revolution, continued along its meridian for its offset to be made of, with
+/// the margins left for the offset itself ([`scx_surface::continued_along_meridian`], row
+/// PF5863); `None` for any other net.
+///
+/// # Errors
+///
+/// Every refusal of the continuation ([`refused`]): without it the offset would be continued
+/// past its fit, with nothing said of how far off it runs.
+pub(crate) fn continued(
+    n: &Arc<scx_nurbs_surface::NurbsSurface<3>>,
+    d: Length,
+    (fb, margins): (Extent2d, scx_surface::SideMargins),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Surface, scx_surface::SideMargins)>, OffsetSurfaceError> {
+    match scx_surface::continued_along_meridian(n, fb, margins, d.mm(), budget, stop) {
+        Ok(made) => Ok(made),
+        Err(e) => Err(refused(e, d.mm())),
+    }
+}
+
+/// A revolution's refusal as this crate's own cause, or as it is.
+fn refused(e: RevolvedError, d: f64) -> OffsetSurfaceError {
+    from_revolved(e, d).unwrap_or(OffsetSurfaceError::Surface(OffsetError::Revolved(e)))
+}
+
 /// A screw sweep's offset as the screw of its offset generator, on the source's stations and
 /// `uv` (`scx_surface::offset_screwed`, the pin's `ScrewOffsetSection`, row PF3907): a
 /// procedural screw sweep as it is, a NURBS net where it reads as one (the gap between the net
@@ -810,4 +834,47 @@ pub(crate) fn clamped(b: Extent2d, domain: &UvDomain) -> Option<Extent2d> {
         side(b.x_interval(), &domain.u)?,
         side(b.y_interval(), &domain.v)?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_num::frame::Sense;
+    use scx_surface::{Cylinder, SideMargins};
+
+    /// Row PF5863: where a revolution's meridian cannot be continued, for want of budget, for a
+    /// stop or for a net refused, the face has no offset: it is never the fitted offset that is
+    /// continued in its place.
+    #[test]
+    fn a_meridian_not_continued_is_refused() {
+        let wall = Cylinder::new(Frame::WORLD, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let quarter = Extent2d::from_bounds(0.0, 0.0, 0.5 * core::f64::consts::PI, 10.0).unwrap();
+        let n = Arc::new(wall.to_nurbs(&quarter).unwrap());
+        let run = |budget: &mut Budget, stop: &Stop| {
+            let over = (n.domain(), SideMargins::all(1.0));
+            continued(&n, Length::from_mm(-1.0), over, budget, stop)
+        };
+        let (_, rest) = run(&mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!((rest.v_min, rest.v_max), (0.0, 0.0));
+        let r = run(&mut Budget::new(0), &Stop::new());
+        let spent = OffsetSurfaceError::Surface(OffsetError::Revolved(RevolvedError::Exhausted));
+        assert_eq!(r.unwrap_err(), spent);
+        let stop = Stop::new();
+        stop.set();
+        let r = run(&mut Budget::unlimited(), &stop);
+        assert_eq!(r.unwrap_err(), OffsetSurfaceError::Stopped);
+        let net = RevolvedError::Net(scx_nurbs_surface::NurbsSurfaceError::BadNet(
+            scx_nurbs_surface::NetCause::Size {
+                len: 0,
+                rows: 1,
+                cols: 1,
+            },
+        ));
+        assert_eq!(
+            refused(net, -1.0),
+            OffsetSurfaceError::Surface(OffsetError::Revolved(net))
+        );
+    }
 }

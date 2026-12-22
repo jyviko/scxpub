@@ -851,14 +851,26 @@ fn check_degenerate(l: &Pending, res: f64) -> Result<(), PlanarError> {
 /// box spans the same `x`, a comb on its side). Every box is finite (the numbers are checked
 /// first); were one not, every pair is a candidate.
 pub(crate) fn candidate_pairs(boxes: &[[f64; 4]]) -> Vec<(usize, usize)> {
+    match candidate_pairs_until(boxes, || Ok::<(), core::convert::Infallible>(())) {
+        Ok(pairs) => pairs,
+        Err(never) => match never {},
+    }
+}
+
+/// [`candidate_pairs`], given up where `go_on` fails: it is asked at least once for each pair.
+fn candidate_pairs_until<E>(
+    boxes: &[[f64; 4]],
+    mut go_on: impl FnMut() -> Result<(), E>,
+) -> Result<Vec<(usize, usize)>, E> {
     let extents: Option<Vec<Extent2d>> = boxes
         .iter()
         .map(|b| Extent2d::from_bounds(b[0], b[2], b[1], b[3]))
         .collect();
     match extents {
-        Some(e) => BoxTree::new(&e).self_pairs(0.0),
+        Some(e) => BoxTree::new(&e).self_pairs_until(0.0, go_on),
         None => (0..boxes.len())
             .flat_map(|i| (i + 1..boxes.len()).map(move |j| (i, j)))
+            .map(|pair| go_on().map(|()| pair))
             .collect(),
     }
 }
@@ -909,11 +921,27 @@ pub fn touching_pairs(
 }
 
 /// Every pair of segments not proved apart, with its contact, the lesser reference first.
-fn contacts(
+pub(crate) fn contacts(
     loops: &[Pending],
     res: f64,
     pinches: &[Point2],
 ) -> Vec<(Contact, SegmentRef, SegmentRef)> {
+    match contacts_until(loops, res, pinches, || {
+        Ok::<(), core::convert::Infallible>(())
+    }) {
+        Ok(found) => found,
+        Err(never) => match never {},
+    }
+}
+
+/// [`contacts`], given up where `go_on` fails: it is asked at every segment, at every pair of
+/// boxes as it is found and again before its contact.
+pub(crate) fn contacts_until<E>(
+    loops: &[Pending],
+    res: f64,
+    pinches: &[Point2],
+    mut go_on: impl FnMut() -> Result<(), E>,
+) -> Result<Vec<(Contact, SegmentRef, SegmentRef)>, E> {
     // Every segment, flattened, with its reference, its shape and its box.
     let mut refs = Vec::new();
     let mut shapes = Vec::new();
@@ -923,6 +951,7 @@ fn contacts(
     for l in loops {
         lens.push(l.segments.len());
         for (i, s) in l.segments.iter().enumerate() {
+            go_on()?;
             let shape = Shape::new(s);
             refs.push(SegmentRef {
                 in_loop: l.id,
@@ -939,7 +968,8 @@ fn contacts(
         }
     }
     let mut found = Vec::new();
-    for (i, j) in candidate_pairs(&boxes) {
+    for (i, j) in candidate_pairs_until(&boxes, &mut go_on)? {
+        go_on()?;
         let (Some(&ra), Some(&rb), Some((sa, ga)), Some((sb, gb))) =
             (refs.get(i), refs.get(j), shapes.get(i), shapes.get(j))
         else {
@@ -973,7 +1003,7 @@ fn contacts(
             found.push((Contact::Touching, at(0), at(1)));
         }
     }
-    found
+    Ok(found)
 }
 
 /// Whether `l` is a closed loop of two lines or arcs on the same two joints that lies within

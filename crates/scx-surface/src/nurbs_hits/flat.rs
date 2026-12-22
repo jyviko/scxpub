@@ -152,6 +152,18 @@ pub(super) fn along_flat_patch(
     Ok(Some(hits))
 }
 
+/// The unit normal of the plane through the corners of `n`'s net where they lie in one: across
+/// its two diagonals. `None` where those are parallel (a net closed on itself, or run to a line).
+/// It says nothing of how near the net lies to that plane.
+#[must_use]
+pub fn net_normal(n: &NurbsSurface<3>) -> Option<Vec3> {
+    let net = n.points();
+    let (r, k) = (net.nrows().checked_sub(1)?, net.ncols().checked_sub(1)?);
+    let corner = |i, j| net.get(i, j).map(|&p| Point3::from(p));
+    let (p00, p01, p10, p11) = (corner(0, 0)?, corner(0, k)?, corner(r, 0)?, corner(r, k)?);
+    Some(*(p11 - p00).cross(p01 - p10).normalized()?)
+}
+
 /// The unit normal of a plane that `l` over `ce` and `n`'s control points lie within `h` and
 /// `H` of, `h + H <= tol` (intervals); `None` where they do not, or a weight is not positive.
 /// The line's ends are asked first and the points in order up to the first too far off, so a
@@ -160,10 +172,8 @@ fn flat_normal(l: &Line, ce: &Extent1d, n: &NurbsSurface<3>, tol: f64) -> Option
     // Room for the rounding of the normal's length.
     const SLACK: f64 = 1.0 + 8.0 * f64::EPSILON;
     let net = n.points();
-    let (r, k) = (net.nrows().checked_sub(1)?, net.ncols().checked_sub(1)?);
-    let corner = |i, j| net.get(i, j).map(|&p| Point3::from(p));
-    let (p00, p01, p10, p11) = (corner(0, 0)?, corner(0, k)?, corner(r, 0)?, corner(r, k)?);
-    let m = *(p11 - p00).cross(p01 - p10).normalized()?;
+    let p00 = Point3::from(*net.get(0, 0)?);
+    let m = net_normal(n)?;
     let mi: V3 = [m.x, m.y, m.z].map(Ivl::from);
     let base: V3 = [p00.x, p00.y, p00.z].map(Ivl::from);
     let height = |p: V3| dot(mi, sub(p, base)).mag() * SLACK;

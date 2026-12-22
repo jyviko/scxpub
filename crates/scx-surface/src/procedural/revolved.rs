@@ -114,7 +114,18 @@
 //! rational sums factor into the row's circle times the column's curve. Its offset is the net
 //! of the same construction on the offset meridian `G~`: the u knots, the reference row and
 //! the row weights kept, the v knots the fit's. The net is recognised within
-//! [`RECOGNISED`] of its size, and that much is added to the bound.
+//! [`RECOGNISED`] of its size, and how far it really is from the revolution is added to the
+//! bound.
+//!
+//! **A net's normals** (row PF5101). That slack holds the net's points, not its normals: on a
+//! span as short as `l` a point's displacement `e` turns the normal by `e / l`. The offset
+//! goes along the net's own normals, so how far those stand from the revolution's is bounded
+//! span by span from the net's points and weights as they are ([`normals`]), and `|d|` times
+//! that, with how far the points really are, is the reading's part of the bound. A net for
+//! which it is more than a quarter of the asked bound ([`TURNED`]), or is not found, is offset
+//! as any other net, not here; a meridian's arcs for which it is, are fitted. Decided before
+//! anything is fitted. A pole's row has to be one point: beside points a rounding apart the
+//! net's own normal is anything, however small the rounding.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -125,6 +136,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::trig::{Ranged, Trig};
@@ -136,7 +148,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use super::dual::D1;
 use super::{Definition, FRAC_1_SQRT_2, Procedural, ProceduralError, Profile, Revolution};
-use crate::{Surface, Torus};
+use crate::{SideMargins, Surface, Torus, extend_by_side_margins};
 
 /// The pieces the regularity checks bisect the generator's range into before the offset is
 /// [`RevolvedError::Undecided`].
@@ -156,6 +168,12 @@ const SQUARE: f64 = 1.0e-9;
 /// The degree of the fitted meridian.
 const DEGREE: usize = 3;
 
+/// How much of the asked bound a net's, or a meridian's arcs', distance from what it is read as
+/// may each take, its points' and its turned normals' (module docs, "A net's normals"). The
+/// whole is held against the asked bound at the end ([`held`]). Only spans so short that a
+/// point's slack over their length counts take much of it.
+const TURNED: f64 = 0.25;
+
 /// A revolution's offset ([`offset_revolved`]).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -171,7 +189,8 @@ pub struct RevolvedOffset {
     pub origin: Point3,
     /// The axis: `u` turns right-handed about it.
     pub axis: Vec3,
-    /// The bound of the gap between the surface and the exact offset at the same `uv`; under
+    /// The bound of the gap between the surface and the exact offset at the same `uv`, a net's
+    /// being that of the surface of its points and weights ([`normals`], "A pole"); under
     /// [`Proofs::Defer`] the meridian fit's part of it is the fit's sampled estimate, not a
     /// bound ([`Self::deferred`]).
     pub bound: f64,
@@ -236,11 +255,12 @@ pub enum RevolvedError {
     /// The meridian's fit failed. A context frame: the cause through
     /// [`std::error::Error::source`].
     Fit(FitError),
-    /// The meridian's fit stopped past its aim. `Exhausted`.
+    /// The meridian's fit stopped past its aim, or the offset's whole bound is past the one
+    /// asked. `Exhausted`.
     NotWithin {
-        /// The fit's bound when it stopped.
+        /// The fit's bound when it stopped, or the whole.
         bound: f64,
-        /// Why the search stopped.
+        /// Why the search stopped: `Within` where the fit held its aim and the whole does not.
         ended: Ended,
     },
     /// The offset revolution could not be built. A context frame.
@@ -342,7 +362,8 @@ impl std::error::Error for RevolvedError {
 /// The offset of `surface` by `d` along its natural normal, as the revolution of its offset
 /// meridian within `within` (module docs): `None` where the surface is not a revolution (a
 /// procedural [`Revolution`], or a NURBS net read as one, its turn along `u` or else along
-/// `v`).
+/// `v`), or is a net whose own normals are not proved near enough the revolution's for `d`
+/// (module docs, "A net's normals"): its offset is any other net's.
 ///
 /// The work charged is one unit per piece of the regularity checks plus the fit's.
 /// `proofs` is the caller's: under [`Proofs::Defer`] the meridian's fit takes its sampled
@@ -371,7 +392,7 @@ pub fn offset_revolved(
         },
         Surface::Nurbs(n) => {
             if let Some(r) = NurbsRevolution::of(n) {
-                return r.offset(n, d, within, proofs, budget, stop).map(Some);
+                return r.offset(n, d, within, proofs, budget, stop);
             }
             // A net whose turn runs along `v` (the pin's `swap_uv`; `derive_revolution` reads
             // `u`, then `v`): read swapped, whose normal is the other way, so offset by `-d`,
@@ -380,7 +401,7 @@ pub fn offset_revolved(
             let t = n.swapped();
             match NurbsRevolution::of(&t) {
                 Some(r) => r.offset(&t, -d, within, proofs, budget, stop).map(|o| {
-                    Some(RevolvedOffset {
+                    o.map(|o| RevolvedOffset {
                         surface: match o.surface {
                             Surface::Nurbs(m) => Surface::Nurbs(Arc::new(m.swapped())),
                             other => other,
@@ -395,6 +416,158 @@ pub fn offset_revolved(
         }
         _ => Ok(None),
     }
+}
+
+/// `n`, a net [`offset_revolved`] reads as a revolution, continued along its meridian past the
+/// face's box `fb` by `margins` ([`extend_by_side_margins`]), for the offset by `d` to be made
+/// of (row PF5863); with it the margins left, those past the sides its turn ends at, for the
+/// offset itself: its rows are circular arcs, whose own continuation is the circle. `None`
+/// where `n` is read as no revolution.
+///
+/// The offset meridian is a fit, and a fit says nothing past the range it was made over:
+/// continued there by its own polynomial it left the exact offset by up to eight times the
+/// zone with nothing recorded. The generator is the exact curve, so it is continued first and
+/// its offset fitted, and bounded, over all of it.
+///
+/// Past an end the continuation runs only as far as the offset is proved regular (`λ > 0`, both
+/// the generator and its offset clear of the axis; module docs), walked outwards in steps
+/// halved where the enclosure does not prove them, down to `2^-10` of the way: past a fold the
+/// offset is no surface to continue onto. An edge that needs more finds the net ends short.
+///
+/// The work charged is one unit a step.
+///
+/// # Errors
+///
+/// [`RevolvedError::Exhausted`] and [`RevolvedError::Stopped`] from `budget` and `stop`;
+/// [`RevolvedError::Built`] and [`RevolvedError::Net`] for a net that is refused.
+pub fn continued_along_meridian(
+    n: &Arc<NurbsSurface<3>>,
+    fb: Extent2d,
+    margins: SideMargins,
+    d: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Surface, SideMargins)>, RevolvedError> {
+    let none = SideMargins::default();
+    let along_v = SideMargins {
+        v_min: margins.v_min,
+        v_max: margins.v_max,
+        ..none
+    };
+    let along_u = SideMargins {
+        u_min: margins.u_min,
+        u_max: margins.u_max,
+        ..none
+    };
+    // The source read, and whether its turn runs along `v` (read swapped, its normal the other
+    // way, as [`offset_revolved`] reads it).
+    let (read, turns_v) = match NurbsRevolution::of(n) {
+        Some(r) => (r, false),
+        None => match NurbsRevolution::of(&n.swapped()) {
+            Some(r) => (r, true),
+            None => return Ok(None),
+        },
+    };
+    let (meridian, turn) = if turns_v {
+        (along_u, along_v)
+    } else {
+        (along_v, along_u)
+    };
+    let source = Surface::Nurbs(Arc::clone(n));
+    let (grown, _) = extend_by_side_margins(&source, fb, meridian);
+    let Surface::Nurbs(g) = &grown else {
+        return Ok(Some((source, turn)));
+    };
+    let of = |e: Extent2d| {
+        if turns_v {
+            e.x_interval()
+        } else {
+            e.y_interval()
+        }
+    };
+    let (have, to) = (of(n.domain()), of(g.domain()));
+    let as_read = |m: &NurbsSurface<3>| {
+        if turns_v {
+            NurbsRevolution::of(&m.swapped())
+        } else {
+            NurbsRevolution::of(m)
+        }
+    };
+    let Some(profile) = as_read(g).filter(|_| to != have) else {
+        return Ok(Some((source, turn)));
+    };
+    let r = profile.revolution()?;
+    let along = [if turns_v { -d } else { d }, 0.0].map(|d| Meridian::bare(&r, &read, d));
+    let clear = |a: f64, b: f64| along.iter().all(|m| m.clear(a, b));
+    let kept = Extent1d::new(
+        reach(clear, have.min(), to.min(), budget, stop)?,
+        reach(clear, have.max(), to.max(), budget, stop)?,
+    );
+    let Some(kept) = kept.filter(|k| *k != have) else {
+        return Ok(Some((source, turn)));
+    };
+    let made = if kept == to {
+        Arc::clone(g)
+    } else {
+        let whole = g.domain();
+        let cut = if turns_v {
+            Extent2d::from_bounds(kept.min(), whole.y_min(), kept.max(), whole.y_max())
+        } else {
+            Extent2d::from_bounds(whole.x_min(), kept.min(), whole.x_max(), kept.max())
+        };
+        let Some(cut) = cut else {
+            return Ok(Some((source, turn)));
+        };
+        Arc::new(g.restrict(&cut).map_err(RevolvedError::Net)?)
+    };
+    // The offset reads the generator's half-plane off its controls ([`Meridian::new`]), which
+    // may pass the axis where the curve itself does not: no continuation there.
+    let clear = as_read(&made).is_some_and(|r| {
+        r.profile
+            .points()
+            .iter()
+            .all(|p| (Point3::from_array(*p) - read.centre).dot(read.x) >= 0.0)
+    });
+    let base = if clear { Surface::Nurbs(made) } else { source };
+    Ok(Some((base, turn)))
+}
+
+/// How often a step outwards is halved ([`reach`]): down to `2^-10` of the way.
+const HALVINGS: u32 = 10;
+
+/// How far from `from` towards `to` every stretch walked is `clear` (its least and greatest
+/// parameter): the end of the last one that is, `from` where none is. Every step taken moves
+/// strictly on, and no more than [`HALVINGS`] are halved, so it ends whatever the floats: a step
+/// too small to leave the parameter it starts from ends it there.
+fn reach(
+    clear: impl Fn(f64, f64) -> bool,
+    from: f64,
+    to: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, RevolvedError> {
+    let (mut at, mut step, mut halved) = (from, to - from, 0);
+    while at != to {
+        stop.check().map_err(|_| RevolvedError::Stopped)?;
+        budget.charge(1).map_err(|_| RevolvedError::Exhausted)?;
+        let next = if (to - at).abs() <= step.abs() {
+            to
+        } else {
+            at + step
+        };
+        if next == at {
+            break;
+        }
+        if clear(at.min(next), at.max(next)) {
+            at = next;
+        } else if halved == HALVINGS {
+            break;
+        } else {
+            halved += 1;
+            step *= 0.5;
+        }
+    }
+    Ok(at)
 }
 
 /// The axis of `surface` if it is a revolution turning along `u` that [`offset_revolved`]
@@ -526,6 +699,7 @@ pub fn collapses_everywhere(
         return Ok(None);
     }
     let made;
+    let mut read = None;
     let r = match surface {
         Surface::Procedural(p) => match p.definition() {
             Definition::Revolution(r) => r,
@@ -534,6 +708,7 @@ pub fn collapses_everywhere(
         Surface::Nurbs(n) => match NurbsRevolution::of(n) {
             Some(nr) => {
                 made = nr.revolution()?;
+                read = Some((nr, n));
                 &made
             }
             None => return Ok(None),
@@ -541,6 +716,16 @@ pub fn collapses_everywhere(
         _ => return Ok(None),
     };
     match Meridian::new(r, widened) {
+        // A net whose own offset may be past `tol` from the revolution's is not decided by the
+        // revolution.
+        Ok(m)
+            if read.is_some_and(|(nr, n)| {
+                !nr.normals_off(n, &m)
+                    .is_some_and(|off| off.at(widened) <= tol.abs())
+            }) =>
+        {
+            Ok(None)
+        }
         Ok(m) => m.everywhere(budget, stop),
         // A generator this offset does not read has no meridian to decide on.
         Err(
@@ -564,6 +749,7 @@ pub(crate) fn revolution_offset(
 ) -> Result<RevolvedOffset, RevolvedError> {
     let meridian = Meridian::new(r, d)?;
     let (curve, bound, deferred, circle) = meridian.fitted(within, proofs, budget, stop)?;
+    let bound = held(bound, within)?;
     let torus = circle.and_then(|c| c.torus(r.origin, r.axis.as_vec()));
     let curve = Arc::new(curve);
     let made = Revolution::new(
@@ -583,6 +769,20 @@ pub(crate) fn revolution_offset(
         deferred,
         torus,
     })
+}
+
+/// `bound`, an offset's whole, where it is within what was asked: the parts each hold a share of
+/// it ([`TURNED`], a tenth for the fit), but for a cut's gap and the meridian's own distance off
+/// its half-plane, which have none.
+fn held(bound: f64, within: f64) -> Result<f64, RevolvedError> {
+    if bound <= within {
+        Ok(bound)
+    } else {
+        Err(RevolvedError::NotWithin {
+            bound,
+            ended: Ended::Within,
+        })
+    }
 }
 
 // ------------------------------------------------------------------ meridian
@@ -609,6 +809,22 @@ struct Meridian<'a> {
 }
 
 impl<'a> Meridian<'a> {
+    /// `r`'s generator moved by `d` in the half-plane of the net `read`, for its regularity on
+    /// a stretch ([`Meridian::clear`]) alone: no end is read as a pole and nothing is cut.
+    fn bare(r: &'a Revolution, read: &NurbsRevolution, d: f64) -> Self {
+        Self {
+            profile: &r.profile,
+            origin: read.centre,
+            x: read.x,
+            t: read.z.cross(read.x),
+            d,
+            poles: [None, None],
+            range: r.profile.range,
+            cut_gap: 0.0,
+            breaks: Vec::new(),
+        }
+    }
+
     /// The source for `r`'s offset by `d`, its half-plane and poles checked.
     fn new(r: &'a Revolution, d: f64) -> Result<Self, RevolvedError> {
         let profile = &r.profile;
@@ -667,7 +883,7 @@ impl<'a> Meridian<'a> {
                 // generator's side kept, its end a pole (the pin's
                 // `generatrix_side_between_crossings`, solidcraft#28696, which cuts at every
                 // crossing not at an end and keeps the one stretch on the generatrix's side).
-                if m.factors(end, end).1 < 0.0 {
+                if m.factors(end, m.piece_at(end, side)).1 < 0.0 {
                     m.cut_at_axis(k == 1)?;
                 }
                 continue;
@@ -718,7 +934,7 @@ impl<'a> Meridian<'a> {
         } else {
             (range.min(), 1.0)
         };
-        let rho = |s: f64| self.factors(s, s).1;
+        let rho = |s: f64, piece: (f64, f64)| self.factors(s, piece).1;
         // The pieces between breaks as `(near, far)` from the apex, the nearest last (popped
         // first).
         let mut stack: Vec<(f64, f64)> = self
@@ -731,16 +947,16 @@ impl<'a> Meridian<'a> {
         }
         let mut pieces = stack.len();
         // `ρ~` rises leaving the apex over every piece the walk passes.
-        let far = loop {
+        let (near, far) = loop {
             let Some((near, far)) = stack.pop() else {
                 return Err(RevolvedError::CrossesAxis { at: end });
             };
             let (a, b) = if high { (far, near) } else { (near, far) };
             let mid = 0.5 * (a + b);
-            let (lam, _, slope) = self.factors(Ivl::new(a, b), mid);
+            let (lam, _, slope) = self.factors(Ivl::new(a, b), (a, b));
             if lam.is_positive() && (slope * Ivl::from(sense)).is_positive() {
-                if rho(far) > 0.0 {
-                    break far;
+                if rho(far, (a, b)) > 0.0 {
+                    break (near, far);
                 }
                 continue;
             }
@@ -751,34 +967,42 @@ impl<'a> Meridian<'a> {
             stack.push((mid, far));
             stack.push((near, mid));
         };
-        // Bisection to adjacent floats: `inside` keeps `ρ~ <= 0`, `outside` `ρ~ > 0`.
-        let (mut inside, mut outside) = (end, far);
+        // Bisection to adjacent floats over the last piece walked, where the crossing is (`ρ~`
+        // is not positive at the far end of any before it), read on that piece alone: `inside`
+        // keeps `ρ~ <= 0`, `outside` `ρ~ > 0`.
+        let last = if high { (far, near) } else { (near, far) };
+        let (mut inside, mut outside) = (near, far);
         loop {
             let mid = 0.5 * (inside + outside);
             if mid == inside || mid == outside {
                 break;
             }
-            if rho(mid) > 0.0 {
+            if rho(mid, last) > 0.0 {
                 outside = mid;
             } else {
                 inside = mid;
             }
         }
         // The cut at the side whose `ρ~` is nearer zero, the apex itself never.
-        let cut = if inside != end && rho(inside).abs() <= rho(outside).abs() {
+        let cut = if inside != end && rho(inside, last).abs() <= rho(outside, last).abs() {
             inside
         } else {
             outside
         };
-        let gap = rho(cut).abs();
         self.range = if high {
             Extent1d::new(range.min(), cut)
         } else {
             Extent1d::new(cut, range.max())
         }
         .ok_or(RevolvedError::CrossesAxis { at: cut })?;
-        self.cut_gap = gap;
-        let moved = Point3::from_array(self.offset_point(cut));
+        // The kept part's own end: its gap from the axis and its point are read on its side.
+        let kept = if high {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        self.cut_gap = self.factors(cut, self.piece_at(cut, kept)).1.abs();
+        let moved = Point3::from_array(self.offset_point(cut, kept));
         let z = self.x.cross(self.t);
         let pole = self.origin + z * (moved - self.origin).dot(z);
         if let Some(slot) = self.poles.get_mut(usize::from(high)) {
@@ -787,9 +1011,10 @@ impl<'a> Meridian<'a> {
         Ok(())
     }
 
-    /// The offset's point at `s`, in `f64`, read off the generator (no pole put on the axis).
-    fn offset_point(&self, s: f64) -> [f64; 3] {
-        let g = self.profile.point_on(D1::u(s), s, Approach::Above);
+    /// The offset's point at `s`, in `f64`, read off the generator (no pole put on the axis),
+    /// the span at a break picked by `side`.
+    fn offset_point(&self, s: f64, side: Approach) -> [f64; 3] {
+        let g = self.profile.point_on(D1::u(s), s, side);
         let p = g.map(|c| c.v).to_vec();
         let n = self.t.cross(g.map(|c| c.du).to_vec());
         (p + n * (self.d / n.length())).to_array()
@@ -827,7 +1052,7 @@ impl<'a> Meridian<'a> {
         self.regular(within, budget, stop)?;
         // A circle's arc offsets to the concentric arc (module docs, "A circle"), as the pin
         // offsets a torus to a torus and a circle generator to a circle: decided up front.
-        if let Some((curve, bound, circle)) = self.concentric()? {
+        if let Some((curve, bound, circle)) = self.concentric(within)? {
             return Ok((curve, bound, None, Some(circle)));
         }
         let range = self.range;
@@ -870,14 +1095,15 @@ impl<'a> Meridian<'a> {
     /// rational quadratic net scaled about its circle's centre by `1 + σ d / r`, weights and
     /// knots kept, with the gap the circle's reading allows. Decided from the geometry before
     /// anything is fitted, never after: `None` where the generator is no chain of rational
-    /// quadratic arcs of one circle over the whole range ([`one_circle`]), or the offset has a
-    /// pole or a range cut at the axis (those take the fit).
+    /// quadratic arcs of one circle over the whole range ([`one_circle`]), the arcs' own normals
+    /// are not proved to keep the offset within its share of the bound ([`TURNED`]), or the offset has a pole or a
+    /// range cut at the axis (those take the fit).
     ///
     /// # Errors
     ///
     /// [`RevolvedError::Collapses`] where the scale is not positive (the offset passes the
     /// circle's centre; [`Meridian::regular`] refuses that first); the scaled net refused.
-    fn concentric(&self) -> Result<Option<(NurbsCurve<3>, f64, Tube)>, RevolvedError> {
+    fn concentric(&self, within: f64) -> Result<Option<(NurbsCurve<3>, f64, Tube)>, RevolvedError> {
         if self.cut_gap != 0.0 || self.poles.iter().any(Option::is_some) {
             return Ok(None);
         }
@@ -897,8 +1123,14 @@ impl<'a> Meridian<'a> {
             .fold(0.0_f64, f64::max)
             .max(f64::MIN_POSITIVE);
         let slack = RECOGNISED * size;
-        let Some((centre, _, r)) = one_circle(&pts, ws, slack) else {
+        let Some((centre, axis, r)) = one_circle(&pts, ws, slack) else {
             return Ok(None);
+        };
+        // The offset goes along the arcs' own normals, which a short arc's points turn by far
+        // more than they are off the circle ([`normals`]).
+        let bound = match normals::circle_off(&pts, ws, (centre, axis, r), size) {
+            Some(off) if off.at(self.d) <= within * TURNED => off.at(self.d),
+            _ => return Ok(None),
         };
         // The offset's normal at the start, `t x g'`, along the radius out (σ = 1) or in.
         let (start, dg) = self.slope(self.range.min(), Approach::Above);
@@ -916,12 +1148,6 @@ impl<'a> Meridian<'a> {
             .collect();
         let curve = NurbsCurve::new(g.knot_vector().clone(), scaled, Some(ws.to_vec()))
             .map_err(|e| RevolvedError::Fit(FitError::Nurbs(e)))?;
-        // The reading's gap, as a net read as a revolution carries its own (`NurbsRevolution`):
-        // a point moved by `slack`, or a weight by `RECOGNISED` of itself, moves the arc's
-        // points by at most that much of its size, moved again by the scale `k`; the normal,
-        // turned by at most that over the radius, moves the offset by `|d|` times that.
-        let gap = slack + 2.0 * RECOGNISED * size;
-        let bound = gap * (k + self.d.abs() / r);
         // The normal `t x g'` is `S_u x S_v`: out of the tube is a torus's forward sense.
         let sense = if out > 0.0 {
             Sense::Forward
@@ -989,6 +1215,18 @@ impl<'a> Meridian<'a> {
             .collect()
     }
 
+    /// The piece between two breaks the range leaves `s` by on `side`; one of no length, on
+    /// which nothing is defined, where the range has none there.
+    fn piece_at(&self, s: f64, side: Approach) -> (f64, f64) {
+        self.pieces()
+            .into_iter()
+            .find(|&(a, b)| match side {
+                Approach::Above => a <= s && s < b,
+                Approach::Below => a < s && s <= b,
+            })
+            .unwrap_or((s, s))
+    }
+
     /// `λ < 0` on every piece (module docs): the largest radius of curvature on the offset's
     /// side, `|d| / (1 - λ)` at the top of `λ`'s enclosure, or `None` where a piece is proved
     /// `λ > 0`, a piece's middle has `λ >= 0`, or a piece is left undecided.
@@ -999,13 +1237,13 @@ impl<'a> Meridian<'a> {
         while let Some((a, b)) = queue.pop_front() {
             stop.check().map_err(|_| RevolvedError::Stopped)?;
             budget.charge(1).map_err(|_| RevolvedError::Exhausted)?;
-            let (lam, _, _) = self.factors(Ivl::new(a, b), 0.5 * (a + b));
+            let (lam, _, _) = self.factors(Ivl::new(a, b), (a, b));
             if lam.hi < 0.0 {
                 radius = radius.max(self.d.abs() / (1.0 - lam.hi));
                 continue;
             }
             let mid = 0.5 * (a + b);
-            let (at_mid, _, _) = self.factors(mid, mid);
+            let (at_mid, _, _) = self.factors(mid, (a, b));
             #[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN is no proof either
             if lam.is_positive() || !(at_mid < 0.0) || pieces >= MAX_PIECES || !(a < mid && mid < b)
             {
@@ -1020,7 +1258,7 @@ impl<'a> Meridian<'a> {
 
     /// Whether the piece `[a, b]` is proved regular: `λ > 0` and the radius condition.
     fn clear(&self, a: f64, b: f64) -> bool {
-        let (lam, rho, slope) = self.factors(Ivl::new(a, b), 0.5 * (a + b));
+        let (lam, rho, slope) = self.factors(Ivl::new(a, b), (a, b));
         lam.is_positive() && self.radius_holds(a, b, rho, slope)
     }
 
@@ -1040,8 +1278,9 @@ impl<'a> Meridian<'a> {
     /// At the middle of a piece that is not proved: a fold, a parallel through the axis or no
     /// tangent there is the refusal.
     fn at_point(&self, mid: f64, a: f64, b: f64) -> Result<(), RevolvedError> {
-        let (lam, rho, slope) = self.factors(mid, mid);
-        let (_, dg) = self.slope(mid, Approach::Above);
+        let (lam, rho, slope) = self.factors(mid, (a, b));
+        let dg = self.profile.point_within(D1::u(mid), (a, b));
+        let dg = dg.map(|c| c.du).to_vec();
         if !dg.length().positive() {
             return Err(RevolvedError::NoTangent { at: mid });
         }
@@ -1060,10 +1299,11 @@ impl<'a> Meridian<'a> {
     }
 
     /// `(λ, ρ~, ρ')` over `s` (module docs), the generator read in a dual of a dual for its
-    /// first two derivatives.
-    fn factors<T: Trig>(&self, s: T, near: f64) -> (T, T, T) {
+    /// first two derivatives, on the span of the knots `piece` lies in alone: `s` is inside
+    /// `piece`, and nothing is defined where a break lies inside that ([`Meridian::pieces`]).
+    fn factors<T: Trig>(&self, s: T, piece: (f64, f64)) -> (T, T, T) {
         let x = D1::u(D1::u(s));
-        let g = self.profile.point_on(x, near, Approach::Above);
+        let g = self.profile.point_within(x, piece);
         let p = g.map(|c| c.v.v).to_vec();
         let g1 = g.map(|c| c.v.du).to_vec();
         let g2 = g.map(|c| c.du.du).to_vec();
@@ -1249,7 +1489,8 @@ impl NurbsRevolution {
         .map_err(RevolvedError::Built)
     }
 
-    /// The offset net (module docs).
+    /// The offset net (module docs); `None` where the normals of `n`, the net this was read
+    /// from, are not proved to keep the offset within their share of the bound ([`TURNED`]).
     fn offset(
         &self,
         n: &NurbsSurface<3>,
@@ -1258,24 +1499,35 @@ impl NurbsRevolution {
         proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<RevolvedOffset, RevolvedError> {
+    ) -> Result<Option<RevolvedOffset>, RevolvedError> {
         let r = self.revolution()?;
-        let (g, bound, deferred, circle) =
-            Meridian::new(&r, d)?.fitted(within, proofs, budget, stop)?;
+        let meridian = Meridian::new(&r, d)?;
+        let read = match self.normals_off(n, &meridian) {
+            Some(off) if off.at(d) <= within * TURNED => off.at(d),
+            _ => return Ok(None),
+        };
+        let poles = meridian.poles.map(|p| p.is_some());
+        let (g, bound, deferred, circle) = meridian.fitted(within, proofs, budget, stop)?;
         let x = self.x;
         let t = self.z.cross(x);
         let mut off_plane = 0.0_f64;
+        let last = g.points().len().saturating_sub(1);
         let cols: Vec<(f64, f64, f64)> = g
             .points()
             .iter()
+            .enumerate()
             .zip(
                 g.weights()
                     .map_or_else(|| vec![1.0; g.points().len()], <[f64]>::to_vec),
             )
-            .map(|(p, w)| {
+            .map(|((j, p), w)| {
                 let q = Point3::from_array(*p) - self.centre;
                 off_plane = off_plane.max(q.dot(t).abs());
-                (q.dot(self.z), q.dot(x) / self.radius, w)
+                // a pole is one point in every row, not a ring as small as a rounding, whose
+                // normals beside it are anything ([`normals`])
+                let pole = (j == 0 && poles[0]) || (j == last && poles[1]);
+                let out = if pole { 0.0 } else { q.dot(x) / self.radius };
+                (q.dot(self.z), out, w)
             })
             .collect();
         let (rows, ncols) = (self.rows.len(), cols.len());
@@ -1312,15 +1564,16 @@ impl NurbsRevolution {
             .collect();
         let meridian = NurbsCurve::new(g.knot_vector().clone(), first, Some(first_w))
             .map_err(|e| RevolvedError::Fit(FitError::Nurbs(e)))?;
-        Ok(RevolvedOffset {
+        let bound = held(bound + off_plane + read, within)?;
+        Ok(Some(RevolvedOffset {
             surface: Surface::Nurbs(Arc::new(surface)),
             meridian: Arc::new(meridian),
             origin: self.centre,
             axis: self.z,
-            bound: bound + off_plane + self.slack,
+            bound,
             deferred,
             torus: circle.and_then(|c| c.torus(self.centre, self.z)),
-        })
+        }))
     }
 }
 
@@ -1375,36 +1628,58 @@ impl Tube {
 
 /// A chain of rational quadratic segments (`pts` of an odd count, each even point a
 /// segment's end, `ws` their weights, all positive) read as arcs of one circle within `slack`
-/// (each segment's centre, equal legs, ends on the radius and points in the circle's plane)
-/// and [`RECOGNISED`] (each middle weight, normalised, against its arc's half-angle cosine):
-/// the circle's centre, the axis it turns right-handed about and its radius (the first
-/// segment's); `None` for anything else. A reading of the points as they are: nothing is
-/// fitted or sampled.
+/// (each segment's ends on the radius, its points in the circle's plane and its middle point
+/// where the circle's tangents at its ends meet) and [`RECOGNISED`] (each middle weight,
+/// normalised, against its arc's half-angle cosine): the circle's centre, the axis it turns
+/// right-handed about and its radius; `None` for anything else. A reading of the points as
+/// they are: nothing is fitted or sampled.
+///
+/// The circle is the longest segment's (the first of those as long to `slack`), and every other
+/// is held against it, however short: the centre read off an arc of length `l` is off by about
+/// `8 (r / l)^2` of its points' rounding (its height over the chord is `l^2 / 8 r`), where its
+/// points stand against a known circle to their rounding alone. Row PF5101: a turn's image from
+/// a millionth of a turn beside a quarter has a span 5e-5 long at radius 8, whose own centre is
+/// off by 1e-4, and the whole net was no revolution.
 fn one_circle(pts: &[Point3], ws: &[f64], slack: f64) -> Option<(Point3, Vec3, f64)> {
-    let [first, second, third, ..] = *pts else {
-        return None;
-    };
-    if pts.len() % 2 == 0 || ws.len() != pts.len() || !ws.iter().all(|w| w.positive()) {
+    if pts.len() < 3
+        || pts.len() % 2 == 0
+        || ws.len() != pts.len()
+        || !ws.iter().all(|w| w.positive())
+    {
         return None;
     }
-    let (centre, z) = arc_centre(first, second, third)?;
-    let radius = (first - centre).length();
+    let mut longest = (f64::NEG_INFINITY, None);
+    for seg in pts.windows(3).step_by(2) {
+        let &[p0, p1, p2] = seg else {
+            return None;
+        };
+        let chord = (p2 - p0).length();
+        if chord > longest.0 + slack {
+            longest = (chord, Some((p0, p1, p2)));
+        }
+    }
+    let (p0, p1, p2) = longest.1?;
+    let (centre, z) = arc_centre(p0, p1, p2)?;
+    let radius = (p0 - centre).length();
     for (seg, w) in pts.windows(3).step_by(2).zip(ws.windows(3).step_by(2)) {
         let (&[p0, p1, p2], &[o0, o1, o2]) = (seg, w) else {
             return None;
         };
-        let (c, zk) = arc_centre(p0, p1, p2)?;
-        let (l0, l1) = ((p1 - p0).length(), (p2 - p1).length());
-        let cos = 0.5 * (p2 - p0).length() / (0.5 * (l0 + l1));
+        let (r0, r1, r2) = (p0 - centre, p1 - centre, p2 - centre);
+        // the chord's middle, `cos` of half the sweep of the radius from the centre; the
+        // tangents at the ends meet on its line, at the radius over that `cos`
+        let mid = (r0 + r2) * 0.5;
+        let m2 = mid.length_squared();
+        if !m2.positive() {
+            return None;
+        }
+        let cos = mid.length() / radius;
         let wn = o1 / (o0 * o2).sqrt();
-        let ok = (c - centre).length() <= slack
-            && zk.dot(z) > 0.0
-            && (l0 - l1).abs() <= slack
-            && ((p0 - centre).length() - radius).abs() <= slack
-            && ((p2 - centre).length() - radius).abs() <= slack
-            && [p0, p1, p2]
-                .iter()
-                .all(|&p| (p - centre).dot(z).abs() <= slack)
+        let ok = r0.cross(r2).dot(z) > 0.0
+            && (r1 - mid * (radius * radius / m2)).length() <= slack
+            && (r0.length() - radius).abs() <= slack
+            && (r2.length() - radius).abs() <= slack
+            && [r0, r1, r2].iter().all(|r| r.dot(z).abs() <= slack)
             && (wn - cos).abs() <= RECOGNISED;
         if !ok {
             return None;
@@ -1432,6 +1707,8 @@ fn arc_centre(p0: Point3, p1: Point3, p2: Point3) -> Option<(Point3, Vec3)> {
     let z = (p0 - c).cross(p1 - p0).normalized()?.as_vec();
     Some((c, z))
 }
+
+mod normals;
 
 #[cfg(test)]
 mod tests;

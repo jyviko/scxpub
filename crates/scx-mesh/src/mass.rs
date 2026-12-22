@@ -346,6 +346,7 @@ impl Sums {
                 area_first: z.area_first.map(|size| error(size, 1.0 / 6.0, cube)),
             },
             removed: 0.0,
+            removed_owed: None,
             owed: None,
         };
         // The fifth power is the largest; the products of inertia are within the squares.

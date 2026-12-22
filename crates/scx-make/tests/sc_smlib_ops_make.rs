@@ -486,12 +486,11 @@ fn a_sheet_lofted_through_two_zigzags_of_4097_pieces_has_a_strip_for_each() {
 
 /// SolidCraft's `a_surface_ending_on_a_tool_uses_its_exact_boundary`: a strip of the cylinder of
 /// radius 5, half a radian either side of its line at `x = 5`, and the plane `x = 5`, which
-/// touches it along that line. The touch line is a cut, as it is for the pin's `trim_sheet` and
-/// `split_sheet`: a pick either side keeps that half, half of the strip's area of 50, and a pick
-/// on the line keeps neither for sure. SolidCraft keeps the whole strip because it reads for
-/// itself that the strip has nothing on the plane's far side, and does not trim.
+/// touches it along that line. It does not pass through the strip, so it does not cut it,
+/// wherever the pick is (PF6582); the pin's `trim_sheet` keeps half (docs/12
+/// `trim-cuts-at-a-touch`). SolidCraft keeps the whole strip.
 #[test]
-fn a_plane_that_touches_a_cylinders_strip_parts_it_along_the_touch() {
+fn a_plane_that_touches_a_cylinders_strip_does_not_cut_it() {
     let (s, c) = (5.0 * fmath::sin(0.5), 5.0 * fmath::cos(0.5));
     let arc = Segment::arc(Point2::ORIGIN, p2(c, -s), p2(c, s), Sense::Forward);
     let strip = scx_make::extrude_sheet(
@@ -508,19 +507,16 @@ fn a_plane_that_touches_a_cylinders_strip_parts_it_along_the_touch() {
         let tool = Tool::Surface(&plane);
         trim_by(&strip, tool, &[pick], &mut PlainCx::new().cx(&doc()))
     };
-    for a in [0.3, -0.3] {
-        let half = kept(a).unwrap().body;
-        assert_eq!(half.faces().len(), 1);
-        near(measure(&half).area, 25.0, 1e-12);
+    for a in [0.3, -0.3, 0.0] {
+        let got = kept(a);
+        assert!(
+            matches!(
+                got,
+                Err(BooleanError::Refused(BooleanRefusal::Trim(
+                    TrimRefusal::OnlyTouches
+                )))
+            ),
+            "{got:?}"
+        );
     }
-    let on = kept(0.0);
-    assert!(
-        matches!(
-            on,
-            Err(BooleanError::Refused(BooleanRefusal::Trim(
-                TrimRefusal::AmbiguousPick(0)
-            )))
-        ),
-        "{on:?}"
-    );
 }

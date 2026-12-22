@@ -138,36 +138,6 @@ struct Gap {
 
 /// The known gaps under Sample.
 const SAMPLE_KNOWN: &[Gap] = &[
-    Gap {
-        suite: "fillets",
-        key: "cov-fillet-exact-cylinders-touching-at-a-point-r1#3",
-        lands: "unsupported - pin=built geom_net",
-        row: "PF6437",
-    },
-    Gap {
-        suite: "rig",
-        key: "fillets/cov-fillet-exact-cylinders-touching-at-a-point-r1",
-        lands: "unsupported #3 blend_dropping geom_net rig=pass",
-        row: "PF6437",
-    },
-    Gap {
-        suite: "rig",
-        key: "fillets/cov-fillet-exact-cylinders-touching-at-a-point-r1#3",
-        lands: "blend_dropping unsupported geom_net pin=built",
-        row: "PF6437",
-    },
-    Gap {
-        suite: "rig",
-        key: "shell/15513-thicken-two-span-loft-sheet-bent-seam-250",
-        lands: "failed #3 thicken offset_defect rig=none",
-        row: "PF6438",
-    },
-    Gap {
-        suite: "rig",
-        key: "shell/15513-thicken-two-span-loft-sheet-bent-seam-250#3",
-        lands: "thicken failed offset_defect pin=built",
-        row: "PF6438",
-    },
     // The same body as Prove's, its volume 3.5e-5 mm3 (1.4e-9 of it) off a truth held to 1e-9:
     // the net round's sampled fit. Judging a Sample value by the body's own estimate is the row.
     Gap {

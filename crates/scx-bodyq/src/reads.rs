@@ -45,7 +45,7 @@ use scx_surface::{Contact, CurveSurfaceHit, Surface, intersect_curve, read_as};
 
 use crate::classify::PointClass;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
-use crate::geom::{ABOVE, coincidence, edge_foot, face_foot, recorded};
+use crate::geom::{ABOVE, coincidence, edge_foot, face_foot, recorded, surface_foot};
 use crate::reach::{Near, finite, finite_point, unit3};
 
 fn face_of(body: &Brep, id: FaceId) -> Result<Face<'_>, BodyqError> {
@@ -252,6 +252,26 @@ pub fn outward_normal(body: &Brep, face: FaceId, uv: Point2) -> Result<Option<Ve
     }
     let sign = if front { -1.0 } else { 1.0 };
     Ok(f.surface().normal(uv, ABOVE).map(|n| n.as_vec() * sign))
+}
+
+/// [`outward_normal`] at the nearest point of `face`'s surface to `p`: at [`face_uv`]'s uv.
+///
+/// perf: where that uv lies against the face's loops is not asked, which is the dear part at a
+/// point on them, as a vertex is (row PF6562).
+///
+/// # Errors
+///
+/// As [`face_uv`] and [`outward_normal`].
+pub fn outward_normal_near(
+    body: &Brep,
+    face: FaceId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, BodyqError> {
+    finite_point(p)?;
+    let (uv, _, _) = surface_foot(face_of(body, face)?, p, budget, stop)?;
+    outward_normal(body, face, uv)
 }
 
 /// A proved interval `[lo, hi]` (radians, within `0..=PI`) of the angle between `direction`

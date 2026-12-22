@@ -17,7 +17,7 @@ use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made;
 
-use crate::sc::{block, chamfer, cut, edge_at, mm, refused, sound, union, vol};
+use crate::sc::{block, chamfer, chamfer_cut_under, cut, edge_at, mm, refused, sound, union, vol};
 
 /// A block x -30..60, y 0..30, z 0..20 with an overhang `out` deep (y -out..0) over x -30..40
 /// above the plane P, `z = x t - y`: for x in 0..40 the side shows a wedge between the bottom
@@ -107,6 +107,21 @@ fn a_chamfer_beside_a_wedge_under_an_overhang_stops_on_the_overhangs_plane() {
             [30.0, 0.0, 0.0],
             takes,
         );
+    }
+}
+
+/// Rows `PF6516` and `PF6714`: cut under the walls' feet it takes the same. The overhang ends the chamfered edge, and
+/// a wall that does ends the blend in either setting, a leaning one on its own plane.
+#[test]
+fn a_chamfer_cut_under_walls_still_stops_on_the_overhang_that_ends_its_edge() {
+    for (t, takes) in UNDER {
+        let (what, body) = (format!("t {t}"), overhung_block(t, 5.0));
+        let edge = edge_at(&body, [30.0, 0.0, 0.0]);
+        let out =
+            chamfer_cut_under(&body, &[edge], 1.0).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        sound(&what, &out);
+        let got = vol(&body) - vol(&out);
+        assert!((got - takes).abs() < 1e-7, "{what}: {got}, not {takes}");
     }
 }
 

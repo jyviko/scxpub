@@ -23,14 +23,15 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::{Extent3d, Hull3d};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::error::{Counted, Limit};
 use scx_p21::part42::read::Reader;
 use scx_p21::{Exchange, P21Error};
 use scx_stitch::open_edges;
-use scx_surface::Surface;
+use scx_surface::{Crossing, Surface};
 
 use crate::assemble::{
     Assembled, Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec, allowance, along,
@@ -42,7 +43,8 @@ use crate::import::{
 };
 use crate::skeleton::{boolean, get, reference, refs, wrong};
 use crate::{
-    FacePlan, GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, SolidOrSheet, StepError, read,
+    FacePlan, GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole, SolidOrSheet,
+    StepError, read,
 };
 
 mod curveless;
@@ -114,16 +116,17 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
         });
         (built, spline)
     };
-    // Under Defer and Sample a spline face's edges keep the gaps their fitted pcurves show
-    // (`Owed::StepEdgeGap`, row SD147). An edge that stands off its face past the zone is not
-    // placed so: the build is refused, or its check finds the edge off. Such a body is built
-    // again with every gap proved, as under Prove, so a sampled build never keeps an edge off
-    // its face. A stop is never built again.
+    // Under Defer and Sample a spline or procedural face's edges keep the gaps their fitted
+    // pcurves show (`Owed::StepEdgeGap`, rows SD147, PF5824). An edge that stands off its
+    // face past the zone is not placed so: the build is refused, or its check finds the edge
+    // off. Such a body is built again with every gap proved, as under Prove, so a sampled
+    // build never keeps an edge off its face. A stop is never built again.
     let proofs = cx.settings.proofs;
     match made(proofs, cx, work) {
         (Ok(b), _) if b.findings.list.is_empty() => Ok(b),
         (Err(e), _) if e.kind() == ErrorKind::Cancelled || cx.stop.is_set() => Err(e),
-        // perf: a second build, of a refused or faulted spline body under Defer or Sample only
+        // perf: a second build, of a refused or faulted spline or procedural body (PF5824)
+        // under Defer or Sample only
         (_, true) if !cx.proves() => made(Proofs::Prove, cx, work).0,
         (first, _) => first,
     }
@@ -400,6 +403,7 @@ fn as_surfaces(
         BuildError::Unfinished(_)
             | BuildError::NotOrientable { .. }
             | BuildError::Flat { .. }
+            | BuildError::EitherHalf { .. }
             | BuildError::Mass { .. }
             | BuildError::Stitch(_)
     );
@@ -518,7 +522,9 @@ fn left_out_rounds<T>(
 fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
     let e = match *why {
         BuildError::Pending { entity, .. } | BuildError::Geometry { entity, .. } => entity,
-        BuildError::Pcurve { face, .. } | BuildError::PastPatch { face, .. } => face,
+        BuildError::Pcurve { face, .. }
+        | BuildError::PastPatch { face, .. }
+        | BuildError::EitherHalf { face, .. } => face,
         _ => return None,
     };
     body.shells
@@ -877,13 +883,40 @@ fn run_under(
                 .iter()
                 .filter(|p| !b.joins.dropped.contains(&p.entity))
                 .collect();
+            // A face on either half of a whole revolved conic waits until its shell is
+            // read; its half is then decided with the shell's other faces, before it is made
+            // or the shell turned (row PF5745). The others are added as read.
+            let mut seen = Vec::new();
+            let mut waiting = Vec::new();
             for plan in kept {
                 let mut rec = geom::Recognize {
                     accuracy,
                     budget: &mut *work,
                     stop: cx.stop,
                 };
-                let f = b.face(plan, k, &mut rec)?;
+                match b.face(plan, k, &mut rec)? {
+                    Read::Made(f) => {
+                        seen.push(Seen::of(f.entity, &f.bounds, Some(&f.surface), f.natural));
+                        b.asm.add_face(f);
+                    }
+                    Read::Either(either) => {
+                        let (part, _) = &*either;
+                        seen.push(Seen::of(part.id, &part.loops, None, part.natural));
+                        waiting.push(either);
+                    }
+                }
+            }
+            let mids = waiting
+                .iter()
+                .map(|w| b.half(&seen, &w.0, &w.1, shell))
+                .collect::<Result<Vec<_>>>()?;
+            for (either, mid) in waiting.into_iter().zip(mids) {
+                let mut rec = geom::Recognize {
+                    accuracy,
+                    budget: &mut *work,
+                    stop: cx.stop,
+                };
+                let f = b.surfaced(either.0, mid, &mut rec)?;
                 b.asm.add_face(f);
             }
         }
@@ -1522,7 +1555,7 @@ impl Reading<'_> {
         plan: &FacePlan,
         shell: usize,
         rec: &mut geom::Recognize<'_>,
-    ) -> Result<FaceSpec> {
+    ) -> Result<Read> {
         let (id, surface) = (plan.entity, plan.surface);
         let e = get(self.ex, id)?;
         let p = e
@@ -1689,6 +1722,48 @@ impl Reading<'_> {
         } else {
             None
         };
+        let natural = (plan.same_sense != plan.reversed) != turned;
+        // A face on either half of a whole revolved conic: its half is decided with its
+        // shell's other faces ([`Reading::half`]), before its surface is made.
+        let either = geom::halves(read, rec.accuracy.length(), &corners)
+            .map(|h| self.either(h, &loops, natural, rec.accuracy.length()));
+        let part = Part {
+            id,
+            surface,
+            trimmed,
+            shell,
+            natural,
+            loops,
+            points,
+            corners,
+            reach,
+        };
+        match either {
+            Some(either) => Ok(Read::Either(Box::new((part, either)))),
+            None => self.surfaced(part, None, rec).map(Read::Made),
+        }
+    }
+
+    /// The face `part`'s surface made (on the half of its whole revolved conic round `mid`
+    /// where given), and the face.
+    fn surfaced(
+        &mut self,
+        part: Part,
+        mid: Option<f64>,
+        rec: &mut geom::Recognize<'_>,
+    ) -> Result<FaceSpec> {
+        let Part {
+            id,
+            surface,
+            trimmed,
+            shell,
+            natural,
+            loops,
+            points,
+            corners,
+            reach,
+        } = part;
+        let (read, _) = geom::untrimmed(&trimmed);
         // A spindle torus is the part its face is on: made once the face's edges are read.
         // The face's bound, for a face on a cone that may be its cylinder ([`geom::face_surface`]).
         let bound = |frame: &Frame| geom::round_cone::FaceBound {
@@ -1701,7 +1776,10 @@ impl Reading<'_> {
                 .collect(),
             points: points.iter().map(|&v| self.asm.vertex_point(v)).collect(),
         };
-        let alone = match geom::face_surface(read, rec, &corners, reach.as_ref(), bound) {
+        let on = mid.and_then(|m| geom::cornered_on(read, rec, &corners, reach.as_ref(), m));
+        let alone = match on
+            .unwrap_or_else(|| geom::face_surface(read, rec, &corners, reach.as_ref(), bound))
+        {
             Err(n) if geom::sided(read) => Err(n),
             m => Ok(m.map_err(|n| made(surface, n))?),
         };
@@ -1736,11 +1814,409 @@ impl Reading<'_> {
             entity: id,
             shell,
             surface: surf,
-            natural: (plan.same_sense != plan.reversed) != turned,
+            natural,
             bounds: loops,
             points,
         })
     }
+
+    /// What decides the half of a face on either half `h` of a whole revolved conic, its
+    /// bounds `loops`, its normal the surface's where `natural` (t2 1218zzHF and 1218zzIA,
+    /// row PF5745).
+    ///
+    /// The seam: an edge the bounds use twice, the two uses opposed, lying on one meridian
+    /// (its points in one half-plane through the axis). The rim: every other use, each a
+    /// circle read as one ([`Reading::rim_arc`]): centred on the axis, square to it, off it,
+    /// all at one height and radius, every one turning the same way about the axis. Any
+    /// other use, or a rim that does not agree with itself, and the halves say nothing.
+    ///
+    /// A half's surface normal is `(v x w) x g'` (ISO 10303-42's `S_u x S_v`, `u` the turn,
+    /// `w` the point off the axis's origin, `g'` the generator's tangent there), and the
+    /// rim's positive tangent is `s (v x w)`, `s` the way the bound runs it about `v`; the
+    /// way into the face from the rim, the normal crossed with that tangent, is then
+    /// `s |v x w|^2 g'` with the face's sense. Where the half crosses the rim's plane once
+    /// between its poles, the face runs from the rim along the axis's way where
+    /// `g' . v`, `s` and the sense agree; elsewhere the half says nothing.
+    fn either(&self, h: geom::Halves, loops: &[BoundSpec], natural: bool, acc: Length) -> Either {
+        let acc = acc.mm();
+        let geom::Halves {
+            g,
+            c,
+            v,
+            pair: halves,
+        } = h;
+        // The axis as written (`u`, its ratios) and its unit direction.
+        let u = v;
+        let v = v.normalized().map_or(v, scx_num::math::UnitVec3::as_vec);
+        // Everything below is read about the conic's centre and its offset `fo` from the
+        // axis, taken from the written point and ratios: no length is the axis's point's
+        // distance, however far along the axis it is written (t2 1220zzL3), and no foot is
+        // made in world space, whose rounding would move the axis (t2 1220zzL4).
+        let (centre, fo) = scx_surface::conic_centre(&g)
+            .and_then(|o| Some((o, scx_surface::axis_offset(o, c, u)?)))
+            .unwrap_or((c, Vec3::ZERO));
+        let uses: Vec<(EdgeId, Sense)> =
+            loops.iter().flat_map(|l| l.uses.iter().copied()).collect();
+        let count = |e: EdgeId| uses.iter().filter(|&&(o, _)| o == e).count();
+        // An edge used twice: a seam where its uses are opposed and it lies on a meridian.
+        let twice: BTreeSet<EdgeId> = uses
+            .iter()
+            .map(|&(e, _)| e)
+            .filter(|&e| count(e) == 2)
+            .collect();
+        let seams: BTreeSet<EdgeId> = twice
+            .iter()
+            .copied()
+            .filter(|&e| {
+                let senses: BTreeSet<bool> = uses
+                    .iter()
+                    .filter(|&&(o, _)| o == e)
+                    .map(|&(_, s)| s == Sense::Forward)
+                    .collect();
+                senses.len() == 2 && self.meridian(e, (c, u), v, acc)
+            })
+            .collect();
+        let mut rim: Vec<(EdgeId, Sense)> = Vec::new();
+        let mut arcs = Vec::new();
+        let mut whole = twice.len() == seams.len();
+        for &(e, sense) in uses.iter().filter(|&&(e, _)| !seams.contains(&e)) {
+            match (count(e), self.rim_arc(e, sense, (centre, fo), v, acc)) {
+                (1, Some(arc)) => {
+                    rim.push((e, sense));
+                    arcs.push(arc);
+                }
+                _ => whole = false,
+            }
+        }
+        // The common rim: the band of heights and radii every arc reaches (its circle's own,
+        // widened by its centre's offset from the axis and its tilt), at most twice the
+        // accuracy across, and its middle; one way. No arc is read before another
+        // (t2 1220zzIS).
+        let band = |lo: fn(&RimArc) -> f64, hi: fn(&RimArc) -> f64| {
+            arcs.iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), a| {
+                    (l.min(lo(a)), h.max(hi(a)))
+                })
+        };
+        let (h_lo, h_hi) = band(|a| a.height - a.tilt, |a| a.height + a.tilt);
+        let (r_lo, r_hi) = band(|a| a.radius - a.off - a.tilt, |a| a.radius + a.off);
+        let ways: BTreeSet<bool> = arcs.iter().map(|a| a.way).collect();
+        let one = whole
+            && !arcs.is_empty()
+            && h_hi - h_lo <= 2.0 * acc
+            && r_hi - r_lo <= 2.0 * acc
+            && ways.len() == 1;
+        let (height, radius) = (0.5 * (h_lo + h_hi), 0.5 * (r_lo + r_hi));
+        let s = ways.contains(&true);
+        // Each half asked once, at the common rim's height over the conic's centre and radius:
+        // no point is made on the rim, so no arc's azimuth has a say (t2 1220zzKS).
+        let crossings = halves.map(|half| half.crossing(&g, c, u, height, radius, acc));
+        let heads = crossings.map(|x| match x {
+            Crossing::At(rise) if one => Some((rise == s) == natural),
+            _ => None,
+        });
+        // A half the rim's circle is off past the allowance: the rim is not on it (t2
+        // 1220zzL1).
+        let off = crossings.map(|x| one && x == Crossing::Off);
+        // The common rim's height over the axis's point, where its arcs agree.
+        let level = one.then_some(height);
+        Either {
+            mids: halves.map(|half| half.mid()),
+            heads,
+            off,
+            rim,
+            level,
+            radius: r_hi,
+            axis: (centre, fo, v),
+            seam: !seams.is_empty(),
+        }
+    }
+
+    /// The use `sense` of edge `e` as an arc of the rim of a face on a whole revolved conic
+    /// about the axis along unit `v` through the foot of the conic's centre `centre`, `fo`
+    /// from it ([`Reading::either`]): its curve a circle
+    /// centred on the axis, square to it within `acc` over its radius, off it, and the way
+    /// the use turns about `v` from the circle's own sense (its angle running with the
+    /// edge's interval from its first vertex to its second). `None` for any other curve.
+    fn rim_arc(
+        &self,
+        e: EdgeId,
+        sense: Sense,
+        (centre, fo): (Point3, Vec3),
+        v: Vec3,
+        acc: f64,
+    ) -> Option<RimArc> {
+        let (curve, run) = self.asm.edge_run(e)?;
+        let Curve::Circle(k) = curve else {
+            return None;
+        };
+        let f = k.frame();
+        let (o, z) = (f.origin(), f.z().as_vec());
+        let radius = k.radius().mm();
+        // The circle's centre from the foot of the conic's centre, differenced where both are
+        // written: its height over the conic's centre and its offset from the axis.
+        let w = (o - centre) + fo;
+        let off = (w - v * w.dot(v)).length();
+        let tilt = z.cross(v).length() * radius;
+        let sweep = run.length();
+        let turns = z.dot(v);
+        if !(radius > acc && off <= acc && tilt <= acc && sweep > 0.0 && turns != 0.0) {
+            return None;
+        }
+        // The angle grows anticlockwise about the circle's z where it runs forward.
+        let up = (turns > 0.0) == (k.sense() == Sense::Forward);
+        Some(RimArc {
+            height: w.dot(v),
+            radius,
+            off,
+            tilt,
+            way: up == (sense == Sense::Forward),
+        })
+    }
+
+    /// Whether edge `e` lies on one meridian of the axis through `c` along the written ratios
+    /// `u` (unit `v`), each control point's offset from it [`scx_surface::axis_offset`]'s, within
+    /// `acc`: its curve over its interval enclosed by its NURBS form's control polygon (weights
+    /// positive), every control point within `acc` of the half-plane through the axis and the
+    /// one farthest off it (the half-plane widened by a ball is convex, so the curve is too).
+    /// Probes of the curve cannot show this (t2 1220zzIS, 1220zzJK).
+    fn meridian(&self, e: EdgeId, (c, u): (Point3, Vec3), v: Vec3, acc: f64) -> bool {
+        let Some(form) = self
+            .asm
+            .edge_run(e)
+            .and_then(|(curve, run)| curve.nurbs_form(run).ok())
+        else {
+            return false;
+        };
+        let k = &form.curve;
+        if k.weights().is_some_and(|w| w.iter().any(|&w| w <= 0.0)) {
+            return false;
+        }
+        let off: Vec<Vec3> = k
+            .points()
+            .iter()
+            .map(|&[x, y, z]| scx_surface::axis_offset(Point3::new(x, y, z), c, u))
+            .collect::<Option<_>>()
+            .unwrap_or_default();
+        let Some(dir) = off
+            .iter()
+            .max_by(|p, q| p.length().total_cmp(&q.length()))
+            .filter(|r| r.length() > acc)
+            .and_then(|r| r.normalized())
+        else {
+            return false;
+        };
+        let dir = dir.as_vec();
+        let Some(n) = v.cross(dir).normalized() else {
+            return false;
+        };
+        let n = n.as_vec();
+        // Within `acc` of the half-plane: across it, and behind the axis (t2 1220zzJK).
+        off.iter()
+            .all(|r| fmath::hypot(r.dot(n), r.dot(dir).min(0.0)) <= acc)
+    }
+
+    /// The half a face `part` of `shell` on either half of a whole revolved conic is made on
+    /// (`None` for a seamed face whose seam decides: the half its boundary reads), the
+    /// shell's faces summed up in `faces`. A face is decided by its rim's disk: the one other
+    /// face using the rim's edges, a plane holding the rim. The disk's outward normal, turned
+    /// for a shell the file reverses and again for a void (whose region is the cavity), points
+    /// away from the region the shell bounds; the face runs from the rim into that region, so
+    /// against that normal along the axis. Exactly one half doing so is the face's, where the
+    /// other says the opposite or is off the rim's circle past the allowance; both, or
+    /// neither, or a half that says nothing, and no seam, is refused
+    /// ([`BuildError::EitherHalf`]): the file does not say which. Each face is decided by
+    /// its own disk, each shell (a void too) on its own, so no choice waits on another's
+    /// (t2 1218zzHF, row PF5745).
+    fn half(
+        &self,
+        faces: &[Seen],
+        part: &Part,
+        e: &Either,
+        shell: &ShellPlan,
+    ) -> Result<Option<f64>> {
+        let region_up = self
+            .disk(faces, part.id, e)
+            .map(|n_up| (n_up != shell.reversed) != (shell.role == ShellRole::Void));
+        // A sheet bounds no region, nor does an open shell of a surface model.
+        let sheet =
+            shell.role == ShellRole::Sheet || (shell.role == ShellRole::Model && !shell.closed);
+        let along = region_up.filter(|_| !sheet).map(|up| !up);
+        let on: Vec<f64> = e
+            .heads
+            .iter()
+            .zip(e.mids)
+            .filter(|&(&h, _)| along.is_some() && h == along)
+            .map(|(_, m)| m)
+            .collect();
+        match (e.heads, on.as_slice()) {
+            ([Some(_), Some(_)], &[m]) => Ok(Some(m)),
+            // One half crosses the rim where the disk says, the other is off the rim's circle
+            // past the allowance: the rim is on the first only (t2 1220zzL1).
+            ([Some(_), None], &[m]) if e.off[1] => Ok(Some(m)),
+            ([None, Some(_)], &[m]) if e.off[0] => Ok(Some(m)),
+            _ if e.seam => Ok(None),
+            _ => Err(BuildError::EitherHalf {
+                shell: shell.entity,
+                face: part.id,
+            }),
+        }
+    }
+
+    /// The rim's disk of the face `id` ([`Reading::half`]): whether its outward normal, as
+    /// the file writes it in its shell, points the axis's way. The disk is the one other face
+    /// of the shell using any of the rim's edges: a plane holding the rim's vertices, each arc's
+    /// whole circle ([`circle_off_plane`]) and the whole common circle, bounded by one loop that is the whole rim, each of its edges used once and
+    /// against the face's use (t2 1218zzIA). `None` otherwise: a plane with a hole the rim
+    /// bounds (an annulus) has material beyond the rim, so its normal does not say which
+    /// half closes it.
+    fn disk(&self, faces: &[Seen], id: u64, e: &Either) -> Option<bool> {
+        let (centre, fo, v) = e.axis;
+        let level = e.level?;
+        let on_rim = |x: EdgeId| e.rim.iter().any(|&(r, _)| r == x);
+        let mut disk = None;
+        for f in faces {
+            if f.entity == id || !f.loops.iter().flatten().any(|&(x, _)| on_rim(x)) {
+                continue;
+            }
+            if disk.is_some() {
+                return None;
+            }
+            disk = Some(f);
+        }
+        let f = disk?;
+        let [l] = f.loops.as_slice() else {
+            return None;
+        };
+        let matched = l.len() == e.rim.len()
+            && e.rim.iter().all(|&(x, s)| {
+                let mut on = l.iter().filter(|&&(y, _)| y == x);
+                matches!((on.next(), on.next()), (Some(&(_, t)), None) if t != s)
+            });
+        let (o, n) = f.plane?;
+        let acc = self.asm.allowance();
+        // The whole common circle within the allowance of the plane, its greatest radius
+        // taken: no point of it is a witness the others are not (t2 1220zzJK).
+        // The circle's centre is `level` along the axis from its foot `centre - fo`, read
+        // from the conic's centre so no foot is made in world space (t2 1220zzL4).
+        let square = ((centre - o).dot(n) - fo.dot(n) + level * v.dot(n)).abs()
+            + e.radius * n.cross(v).length()
+            <= acc;
+        // The rim's written vertices, and each arc's whole circle in its own frame; no point
+        // made on a curve in world space, whose rounding where the rim is split could decide
+        // (t2 1220zzKN).
+        let holds = e.rim.iter().all(|&(x, _)| {
+            self.asm
+                .edge_ends(x)
+                .is_some_and(|ends| ends.iter().all(|&p| (p - o).dot(n).abs() <= acc))
+        }) && e.rim.iter().all(|&(x, _)| {
+            self.asm
+                .edge_run(x)
+                .is_some_and(|(curve, _)| circle_off_plane(curve, o, n) <= acc)
+        });
+        let way = n.dot(v);
+        (matched && square && holds && way != 0.0).then_some((way > 0.0) == f.natural)
+    }
+}
+
+/// The farthest a circle `curve` reaches off the plane through `o` with unit normal `n`, over
+/// its whole turn in its own frame: its distance `A + B cos t + D sin t` is at most
+/// `|A| + hypot(B, D)`, its rounding covered. A rim's arcs bounded so, the disk's test does
+/// not hang on where the rim is split, which points an edge gives (t2 1220zzJU). Infinite
+/// for any other curve.
+fn circle_off_plane(curve: &Curve, o: Point3, n: Vec3) -> f64 {
+    let Curve::Circle(k) = curve else {
+        return f64::INFINITY;
+    };
+    let f = k.frame();
+    let r = k.radius().mm();
+    let w = f.origin() - o;
+    let reach = w.dot(n).abs() + r * fmath::hypot(f.x().as_vec().dot(n), f.y().as_vec().dot(n));
+    reach + 8.0 * f64::EPSILON * (w.length() + r)
+}
+
+/// What [`Reading::disk`] reads of each face of a shell: its key, its bounds' uses, its
+/// plane (a point and the unit normal) where it is on one, and whether its normal is the
+/// surface's.
+struct Seen {
+    entity: u64,
+    loops: Vec<Vec<(EdgeId, Sense)>>,
+    plane: Option<(Point3, Vec3)>,
+    natural: bool,
+}
+
+impl Seen {
+    fn of(entity: u64, bounds: &[BoundSpec], surface: Option<&Surface>, natural: bool) -> Self {
+        let uv = scx_num::vector2d::Point2::ORIGIN;
+        Self {
+            entity,
+            loops: bounds.iter().map(|l| l.uses.clone()).collect(),
+            plane: match surface {
+                Some(Surface::Plane(p)) => Some((p.point(uv), p.normal(uv).as_vec())),
+                _ => None,
+            },
+            natural,
+        }
+    }
+}
+
+/// A face read ([`Reading::face`]): made, or on either half of a whole revolved conic and
+/// made once its shell has decided the half ([`Reading::half`]).
+enum Read {
+    Made(FaceSpec),
+    Either(Box<(Part, Either)>),
+}
+
+/// A face read up to its surface.
+struct Part {
+    id: u64,
+    /// Its surface entity.
+    surface: u64,
+    /// Its surface as the file writes it.
+    trimmed: std::sync::Arc<scx_p21::part42::geom::Surface>,
+    shell: usize,
+    natural: bool,
+    loops: Vec<BoundSpec>,
+    points: Vec<VertexId>,
+    corners: Vec<Point3>,
+    reach: Option<Extent3d>,
+}
+
+/// What decides the half of a face on either half of a whole revolved conic
+/// ([`Reading::either`]).
+struct Either {
+    /// Each half's middle, for the generator's written piece.
+    mids: [f64; 2],
+    /// For each half, whether the face runs from its rim the axis's way; `None` where that
+    /// half says nothing.
+    heads: [Option<bool>; 2],
+    /// Whether the rim's circle is off each half past the allowance (`Crossing::Off`).
+    off: [bool; 2],
+    /// The rim's uses, in the face's bounds.
+    rim: Vec<(EdgeId, Sense)>,
+    /// The common rim's height over the conic's centre along the axis (so over `axis.0`, its
+    /// foot), where its arcs agree on one circle and way.
+    level: Option<f64>,
+    /// The rim's greatest radius.
+    radius: f64,
+    /// The conic's centre, its offset from the axis (the centre less its foot on the axis)
+    /// and the axis's unit direction.
+    axis: (Point3, Vec3, Vec3),
+    /// Whether the face's bounds use an edge twice, opposed, on a meridian (a seam).
+    seam: bool,
+}
+
+/// An arc of a rim ([`Reading::rim_arc`]): its circle's height along the axis over the
+/// conic's centre and radius, how
+/// far off them the arc may reach, and whether its use turns anticlockwise about the axis.
+struct RimArc {
+    height: f64,
+    radius: f64,
+    /// Its centre's distance from the axis.
+    off: f64,
+    /// How far its tilt off square to the axis takes it along the axis, at most.
+    tilt: f64,
+    way: bool,
 }
 
 #[cfg(test)]

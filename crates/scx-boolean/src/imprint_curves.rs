@@ -341,7 +341,7 @@ pub(crate) fn imprint_kept(
     (points, feet): (Vec<Point>, std::collections::BTreeSet<(Side, EdgeId)>),
     kept: &[Piece],
     cx: &mut Cx<'_>,
-    mut budget: Budget,
+    mut budget: scx_brep::op::StepBudget,
 ) -> Result<Imprinted, BooleanError> {
     let refuse = |c| BooleanError::Refused(BooleanRefusal::Cut(c));
     let mut degree: BTreeMap<usize, usize> = BTreeMap::new();

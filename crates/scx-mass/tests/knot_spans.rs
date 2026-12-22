@@ -20,15 +20,22 @@
 use std::sync::Arc;
 
 use scx_brep::op::Scratch;
+use scx_brep::record::UseGeom;
 use scx_brep::{Brep, Document, FaceId, FaceSide};
+use scx_curve::Curve2;
 use scx_mass::{MassSpec, RelAccuracy, area, face_area, mass, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_planar::{Region, Segment};
 use scx_surface::Surface;
+use scx_testkit::bodies::made::{Span, extrude};
 use scx_testkit::bodies::{Kind, generate};
 
 /// The bump's height.
@@ -339,5 +346,129 @@ fn a_net_ending_in_a_short_span_holds_its_accuracy() {
             "1e-{e}: miss {miss:e}, stated {:e}",
             v.error
         );
+    }
+}
+
+/// PF6898: a triangular prism whose top is a flat net running twice as fast past the corner's
+/// `u`: `S_u` jumps at an inner knot of the face, and two of its trims meet on that knot, one
+/// ending `ulps` floats below it, as a corner solved in place does. The closing path between
+/// them is as long as those floats, so some of its samples round onto the knot; read from the
+/// span above, where `S_u x S_v` is twice as large, they made the outer rule meet a jump no
+/// halving passes, and the body had no volume at any accuracy.
+fn cornered_on_a_knot(frame: &Frame, ulps: u32) -> Brep {
+    let doc = Document::default();
+    let corners = [[0.0, 0.0], [3.0, 0.4], [1.0, 1.0]].map(|[x, y]| Point2::new(x, y));
+    let sides = (0..3)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 3]))
+        .collect();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(2.0));
+    let made = extrude(&region, frame, span, &doc).unwrap();
+    let id = made.faces.end;
+    let mut d = made.body.into_draft();
+    let rec = d.face_mut(id).unwrap();
+    let flat = rec.surface.clone();
+    let ends = |g: &UseGeom| {
+        let UseGeom::Pcurve { curve, interval } = g else {
+            panic!("a side of the triangle has a pcurve");
+        };
+        let (a, b) = (interval.min(), interval.max());
+        ([a, b], [curve.point(a), curve.point(b)])
+    };
+    // the corners' places along the top's own x, in order: the net's knots 0, 1 and 2
+    let uses = &rec.loops[0].uses;
+    let mut xs: Vec<f64> = uses
+        .iter()
+        .flat_map(|u| ends(&u.geom).1)
+        .map(|p| p.x)
+        .collect();
+    xs.sort_by(f64::total_cmp);
+    let (lo, mid, hi) = (xs[0], xs[2], xs[5]);
+    assert!(mid - lo > 0.1 && hi - mid > 0.1 && (hi - mid - (mid - lo)).abs() > 0.1);
+    let onto = |x: f64| {
+        if (x - mid).abs() < 1e-9 {
+            1.0
+        } else if x < mid {
+            (x - lo) / (mid - lo)
+        } else {
+            1.0 + (x - mid) / (hi - mid)
+        }
+    };
+    let ys: Vec<f64> = uses
+        .iter()
+        .flat_map(|u| ends(&u.geom).1)
+        .map(|p| p.y)
+        .collect();
+    let y0 = ys.iter().copied().fold(f64::INFINITY, f64::min);
+    let y1 = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mut points = Vec::new();
+    for x in [lo, mid, hi] {
+        for y in [y0, y1] {
+            let p = flat.point(Point2::new(x, y));
+            points.push([p.x, p.y, p.z]);
+        }
+    }
+    let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let kv = KnotVector::new(1, vec![y0, y0, y1, y1]).unwrap();
+    let net = NurbsSurface::new(ku, kv, Net::new(3, 2, points).unwrap(), None).unwrap();
+    let below = (0..ulps).fold(1.0_f64, |u, _| u.next_down());
+    for u in &mut rec.loops[0].uses {
+        let ([a, b], [p, q]) = ends(&u.geom);
+        let (mut from, mut to) = ([onto(p.x), p.y], [onto(q.x), q.y]);
+        // the side below the knot ends short of it
+        if from[0].max(to[0]) <= 1.0 {
+            for end in [&mut from, &mut to] {
+                if end[0] == 1.0 {
+                    end[0] = below;
+                }
+            }
+        }
+        let (knots, places) = if from[0].min(to[0]) < 1.0 && from[0].max(to[0]) > 1.0 {
+            // the side over the knot turns there
+            let s = (mid - p.x) / (q.x - p.x);
+            let over = [1.0, p.y + s * (q.y - p.y)];
+            (vec![a, a, a + s * (b - a), b, b], vec![from, over, to])
+        } else {
+            (vec![a, a, b, b], vec![from, to])
+        };
+        let curve = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), places, None).unwrap();
+        u.geom = UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(curve)),
+            interval: Extent1d::new(a, b).unwrap(),
+        };
+    }
+    rec.surface = Surface::Nurbs(Arc::new(net));
+    rec.made_over = None;
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// PF6898: the triangle's area `1.3` by the height `2`, in place and turned and moved, its
+/// corner on the knot or up to four floats below it, at every accuracy.
+#[test]
+fn a_corner_a_rounding_short_of_an_inner_crease_has_its_volume() {
+    let turned = Frame::new(
+        Point3::new(7.3, -11.9, 4.1),
+        Vec3::new(1.0, 2.0, 2.0),
+        Vec3::new(2.0, 1.0, -2.0),
+    )
+    .unwrap();
+    for (place, frame) in [("in place", &Frame::WORLD), ("turned", &turned)] {
+        for ulps in 0..=4 {
+            let b = cornered_on_a_knot(frame, ulps);
+            for acc in [1e-6, 1e-9, 1e-12] {
+                let v = volume(
+                    &b,
+                    RelAccuracy::new(acc).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("{place}, {ulps} floats short, {acc:e}: {e:?}"));
+                assert!(
+                    (v.value - 2.6).abs() <= v.error.max(1e-13) && v.error <= 10.0 * acc * 2.6,
+                    "{place}, {ulps} floats short, {acc:e}: {v:?}"
+                );
+            }
+        }
     }
 }

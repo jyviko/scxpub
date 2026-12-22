@@ -276,6 +276,23 @@ pub enum LawFault {
         /// Where.
         stop: Stop,
     },
+    /// The path bends too tightly for a profile not square to it: carried round the bend the
+    /// profile's far side turns back, and the walls it sweeps cross there or are not shown to
+    /// keep clear of each other (PF6369; walls shown clear build). A profile reaching
+    /// `reach` towards the bend's centre, its plane's normal at an angle of cosine `c` to the
+    /// path, does not turn back round a radius of curvature over `reach / c`.
+    Folds {
+        /// Where on the path the bend is tightest, of the stretch that folds first.
+        stop: Stop,
+        /// The path's radius of curvature there (mm).
+        radius: f64,
+        /// How far the profile reaches from the path towards the bend's centre (mm).
+        reach: f64,
+        /// The radius the profile needs, leaning as it does (mm): over `radius`.
+        needs: f64,
+        /// Whether its walls are shown to cross; else they are not shown to keep clear.
+        crosses: bool,
+    },
     /// The path runs along the orientation's direction, within the least sine asked.
     AlongDirection {
         /// Where.
@@ -314,6 +331,7 @@ impl LawFault {
             Self::LeastCrossing(_) => "least_crossing",
             Self::LeastSine(_) => "least_sine",
             Self::Crossing { .. } => "crossing",
+            Self::Folds { .. } => "folds",
             Self::AlongDirection { .. } => "along_direction",
             Self::Rail { .. } => "rail",
             Self::RailsMeet { .. } => "rails_meet",
@@ -338,6 +356,23 @@ impl fmt::Display for LawFault {
                 f,
                 "the path crosses the parallel profile's plane by no more than the least angle at {stop}"
             ),
+            Self::Folds {
+                stop,
+                radius,
+                reach,
+                needs,
+                crosses,
+            } => {
+                let found = if *crosses {
+                    "its walls cross each other"
+                } else {
+                    "its walls could not be shown to keep clear of each other"
+                };
+                write!(
+                    f,
+                    "the path bends to a radius of {radius} mm at {stop}, and the profile reaches {reach} mm towards the bend's centre: it turns back there, and {found}; round a radius over {needs} mm it would not turn back"
+                )
+            }
             Self::AlongDirection { stop } => {
                 write!(
                     f,
@@ -1769,7 +1804,7 @@ fn screwed(
 ///   closed path that doubles back where it closes; [`Unsupported::HelixPiece`], [`Unsupported::CornerOnArc`],
 ///   [`Unsupported::Segment`] for a profile segment of a kind with no exact NURBS form, and
 ///   [`Unsupported::SpindleTorus`] for a profile arc whose circle crosses an arc piece's
-///   axis outside it and that ends on the axis; a [`Defect`](crate::Defect) when the body does not finish, or
+///   axis outside it in a section that is not rigid; a [`Defect`](crate::Defect) when the body does not finish, or
 ///   [`MakeError::Full`].
 /// - Rails or a helix piece along a smooth open path: those of [`placements`] at every
 ///   station, [`Refusal::Placement`], a shape's [`Refusal::Law`] between the stations,

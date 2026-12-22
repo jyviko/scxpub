@@ -41,25 +41,34 @@
 //! Such a piece is `1 / 4^8` of its knot span at most and never arises for a plane, whose
 //! normal is one vector. The second is [`Owed::UnreadSpan`]: a knot span no wider than the
 //! rounding of its parameter range (a face's box rounded outward past a net's end) is a line
-//! of the parameter plane, not a piece, and is not read while a wider span exists on its
-//! axis: its enclosures are not finite.
+//! of the parameter plane, not a piece, and does not settle the side while a wider span exists
+//! on its axis: in a net cut there its enclosures are not finite. It is read last, and owes nothing
+//! where its sign is the others'.
 //!
-//! On a piece along a side of the extent that is one point exactly ([`Surface::collapse`] at
-//! reach 0: a pole, where `S_u x S_v` vanishes), the normal's direction is read from the
-//! mean-value form instead: with `S_u = 0` on the side `v = v0`, `S_u(u, v) = (v - v0)
-//! S_uv(u, t)` for a `t` in the piece, so `S_u x S_v` is `(v - v0)` times a vector of
-//! `S_uv x S_v`'s box ([`Surface::swept_jet_over`]); along `u = u0`, `(u - u0)` times one of
-//! `S_u x S_uv`'s.
+//! Beside a side drawn to a point (a pole, where `S_u x S_v` vanishes), the normal's direction is
+//! read from the mean-value form instead: from the line `v = v0` along that side,
+//! `S_u(u, v) = S_u(u, v0) + (v - v0) S_uv(u, t)` for a `t` between, so `S_u x S_v` is `(v - v0)` times a
+//! vector of `(S_uv + S_u(., v0) / (v - v0)) x S_v`'s box ([`Surface::swept_jet_over`]); beside
+//! `u = u0` the same with `S_v` and `S_u x`. Which lines are read so is asked at reach 0
+//! ([`Surface::collapse`]: one point to its rounding), and the term left on the line is kept:
+//!
+//! - it is zero where the line is proved one point as numbers
+//!   ([`NurbsSurface::one_point_exactly`](scx_nurbs_surface::NurbsSurface::one_point_exactly));
+//! - else, off the line, it is enclosed, and is as small as the rounding over the distance;
+//! - else, on the line, nothing bounds it: a net whose pole row is spread by a rounding may
+//!   turn in a strip that narrow. The piece takes the sign the other two have, and the answer says so
+//!   ([`NormalSide::rounded_pole`]): a claim of the whole extent does not hold on it.
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs_surface::{Collapse, ParamAxis};
+use scx_nurbs_surface::ParamAxis;
 
 use crate::certificate::Local;
 use crate::error::SurfaceError;
@@ -190,6 +199,10 @@ pub struct NormalSide {
     pub opposed: bool,
     /// [`Owed::SingularPiece`] and [`Owed::UnreadSpan`], each where its exception applied.
     pub owed: Vec<Owed>,
+    /// Whether the extent ends on a line that is one point to rounding only, not proved one as
+    /// numbers, and a piece on it took its sign as if it were (module docs): the side is not proved
+    /// within a rounding of that line.
+    pub rounded_pole: bool,
 }
 
 /// The [`NormalSide`] of the given surface's normals over `over` against `forward`, or `None`
@@ -237,31 +250,35 @@ pub(super) fn opposed(
     let mut stack: Vec<(Extent2d, [usize; 2], Option<[f64; 2]>)> = Vec::new();
     let us = cuts(lo.x, hi.x, net.map(|n| n.knots(ParamAxis::U)));
     let vs = cuts(lo.y, hi.y, net.map(|n| n.knots(ParamAxis::V)));
-    let mut unread = false;
-    let mut keep = |cs: Vec<[f64; 2]>, lo: f64, hi: f64| {
-        let wides: Vec<[f64; 2]> = cs.iter().copied().filter(|c| wide(c, lo, hi)).collect();
-        if wides.is_empty() {
-            return cs;
-        }
-        unread |= wides.len() < cs.len();
-        wides
+    // each span with whether it is a piece, all of them where none is wide
+    let keep = |cs: Vec<[f64; 2]>, lo: f64, hi: f64| -> Vec<([f64; 2], bool)> {
+        let any = cs.iter().any(|c| wide(c, lo, hi));
+        cs.into_iter()
+            .map(|c| (c, !any || wide(&c, lo, hi)))
+            .collect()
     };
     let (xs, ys) = (keep(us, lo.x, hi.x), keep(vs, lo.y, hi.y));
-    for x in xs {
-        for y in &ys {
+    let mut thin = Vec::new();
+    for &(x, across) in &xs {
+        for &(y, along) in &ys {
             if let Some(r) = Extent2d::from_bounds(x[0], y[0], x[1], y[1]) {
-                stack.push((r, [0, 0], lengths(&r)));
+                if across && along {
+                    stack.push((r, [0, 0], lengths(&r)));
+                } else {
+                    thin.push(r);
+                }
             }
         }
     }
     let mut side: Option<bool> = None;
-    let mut singular = false;
+    let (mut singular, mut rounded_pole) = (false, false);
     while let Some((r, splits, len)) = stack.pop() {
         stop.check().map_err(|_| SurfaceError::Stopped)?;
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
         let last = splits.iter().all(|&k| k >= ANGLE_SPLITS);
         match piece_sign(given, &r, forward, &poles) {
-            Piece::Sign(neg) => {
+            Piece::Sign(neg, rounded) => {
+                rounded_pole |= rounded;
                 if side.is_some_and(|s| s != neg) {
                     return Ok(None);
                 }
@@ -273,45 +290,123 @@ pub(super) fn opposed(
             Piece::Singular | Piece::Undecided => stack.extend(split(r, splits, len)),
         }
     }
+    let unread = side.is_some_and(|neg| {
+        !thin.iter().all(
+            |r| matches!(piece_sign(given, r, forward, &poles), Piece::Sign(s, false) if s == neg),
+        )
+    });
     let owed = [(unread, Owed::UnreadSpan), (singular, Owed::SingularPiece)]
         .into_iter()
         .filter_map(|(applied, kind)| applied.then_some(kind))
         .collect();
-    Ok(side.map(|opposed| NormalSide { opposed, owed }))
+    Ok(side.map(|opposed| NormalSide {
+        opposed,
+        owed,
+        rounded_pole,
+    }))
 }
 
-/// The sides of the extent that are one point exactly: `v` low and high (the iso-line along
-/// `u` collapsed), `u` low and high.
-struct Poles {
-    over: Extent2d,
-    v: [bool; 2],
-    u: [bool; 2],
+/// A line of the parameter plane drawn to a point, beside an end of the extent.
+#[derive(Clone, Copy)]
+struct PoleLine {
+    /// The direction the line runs along.
+    along: ParamAxis,
+    /// The other parameter's value on it.
+    at: f64,
+    /// Whether the extent lies above it (its low end), or below.
+    low: bool,
+    /// Whether it is proved one point as numbers, not to rounding alone.
+    exact: bool,
 }
+
+/// The lines beside the extent's ends that are one point to rounding.
+struct Poles(Vec<PoleLine>);
+
+/// The part of an extent's side a claim is kept from a pole by ([`clear_of_poles`]): a last
+/// piece's part of the extent's area.
+const STRIP: f64 = 1.0 / (1_u64 << (2 * ANGLE_SPLITS)) as f64;
+
+/// The same for a cone's own apex: four last pieces wide, so that a last piece is at most a quarter
+/// as long as its distance from the apex and the cone's normal is narrow over it.
+const APEX_STRIP: f64 = 4.0 / (1_u64 << ANGLE_SPLITS) as f64;
 
 impl Poles {
     fn of(given: &Surface, over: &Extent2d) -> Self {
-        let (lo, hi, m) = (over.min(), over.max(), over.mid());
-        let at = |uv: Point2| given.collapse(uv, 0.0).ok();
-        let along_u = |c: Option<Collapse>| matches!(c, Some(Collapse::U | Collapse::Both));
-        let along_v = |c: Option<Collapse>| matches!(c, Some(Collapse::V | Collapse::Both));
-        Self {
-            over: *over,
-            v: [
-                along_u(at(Point2::new(m.x, lo.y))),
-                along_u(at(Point2::new(m.x, hi.y))),
-            ],
-            u: [
-                along_v(at(Point2::new(lo.x, m.y))),
-                along_v(at(Point2::new(hi.x, m.y))),
-            ],
+        let (lo, hi) = (over.min(), over.max());
+        // a side is one point past the domain where it is in it (its row of control points is
+        // one point), but is only asked for there
+        let within = |t: f64, d: ParamDomain| match d {
+            ParamDomain::Bounded(e) => t.clamp(e.min(), e.max()),
+            _ => t,
+        };
+        let (d, m) = (given.domain(), over.mid());
+        let m = Point2::new(within(m.x, d.u), within(m.y, d.v));
+        // an extent that stops a strip short of the domain's end is beside that end's line
+        let line = |end: f64, size: f64, own: ParamDomain, low: bool| match own {
+            ParamDomain::Bounded(e) => {
+                let to = if low { e.min() } else { e.max() };
+                let short = if low { end - to } else { to - end };
+                if short > 0.0 && short <= 2.0 * STRIP * size {
+                    to
+                } else {
+                    end
+                }
+            }
+            _ => end,
+        };
+        let (w, h) = (hi.x - lo.x, hi.y - lo.y);
+        let ends = [
+            (ParamAxis::U, line(lo.y, h, d.v, true), true),
+            (ParamAxis::U, line(hi.y, h, d.v, false), false),
+            (ParamAxis::V, line(lo.x, w, d.u, true), true),
+            (ParamAxis::V, line(hi.x, w, d.u, false), false),
+        ];
+        Self(
+            ends.into_iter()
+                .filter(|&(along, at, _)| {
+                    let uv = match along {
+                        ParamAxis::U => Point2::new(m.x, at),
+                        ParamAxis::V => Point2::new(at, m.y),
+                    };
+                    given.collapse(uv, 0.0).is_ok_and(|c| c.along(along))
+                })
+                .map(|(along, at, low)| PoleLine {
+                    along,
+                    at,
+                    low,
+                    exact: matches!(given, Surface::Nurbs(n) if n.one_point_exactly(along, at)),
+                })
+                .collect(),
+        )
+    }
+}
+
+/// `over` drawn in by a strip ([`STRIP`], [`APEX_STRIP`]) from each end where `given` is drawn to a point no claim of
+/// the side can reach: one that is a point to rounding only, whose normals may turn within that
+/// rounding, or, with `apex`, any (a cone's own apex, where the cone has no normal).
+pub(super) fn clear_of_poles(given: &Surface, over: &Extent2d, apex: bool) -> Extent2d {
+    let (mut lo, mut hi) = (over.min(), over.max());
+    let strip = if apex { APEX_STRIP } else { STRIP };
+    let (w, h) = ((hi.x - lo.x) * strip, (hi.y - lo.y) * strip);
+    for l in Poles::of(given, over).0 {
+        if l.exact && !apex {
+            continue;
+        }
+        match (l.along, l.low) {
+            (ParamAxis::U, true) => lo.y = lo.y.max(l.at + h),
+            (ParamAxis::U, false) => hi.y = hi.y.min(l.at - h),
+            (ParamAxis::V, true) => lo.x = lo.x.max(l.at + w),
+            (ParamAxis::V, false) => hi.x = hi.x.min(l.at - w),
         }
     }
+    Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap_or(*over)
 }
 
 /// What a piece's enclosures settle.
 enum Piece {
-    /// The given normal's sign against the field throughout (`true`: negative).
-    Sign(bool),
+    /// The given normal's sign against the field throughout (`true`: negative), and whether it
+    /// is read on a line that is one point to rounding only ([`NormalSide::rounded_pole`]).
+    Sign(bool, bool),
     /// Not settled, the field's box holding the zero vector.
     Singular,
     /// Not settled otherwise.
@@ -326,8 +421,8 @@ fn piece_sign(given: &Surface, r: &Extent2d, forward: Forward, poles: &Poles) ->
     let p = boxed(b);
     let f = forward.over(p);
     let n = given.normal_direction_over(*r);
-    if let Some(neg) = normal_sign(given, r, f, n, poles) {
-        return Piece::Sign(neg);
+    if let Some((neg, rounded)) = normal_sign(given, r, f, n, poles) {
+        return Piece::Sign(neg, rounded);
     }
     // a torus piece whose box about the world axes is wider than the tube: its field read
     // about the axis turned to the piece (module docs), met with the first
@@ -340,8 +435,8 @@ fn piece_sign(given: &Surface, r: &Extent2d, forward: Forward, poles: &Poles) ->
             (Some(a), Some(b)) => meet(a, b),
             (a, b) => a.or(b),
         };
-        if let Some(neg) = turned.and_then(|t| normal_sign(given, r, t, n, poles)) {
-            return Piece::Sign(neg);
+        if let Some((neg, rounded)) = turned.and_then(|t| normal_sign(given, r, t, n, poles)) {
+            return Piece::Sign(neg, rounded);
         }
     }
     // the singular set is read from the box about the world axes, as before the turned box
@@ -441,14 +536,15 @@ fn meet(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Option<Vec3<Ivl>> {
 }
 
 /// The sign of the given normal over `r` against the field's box `f`, or `None`; `n` is
-/// [`Surface::normal_direction_over`] over `r`.
+/// [`Surface::normal_direction_over`] over `r`. With it, whether it is read on a line that is one
+/// point to rounding only.
 fn normal_sign(
     given: &Surface,
     r: &Extent2d,
     f: Vec3<Ivl>,
     n: Option<Vec3<Ivl>>,
     poles: &Poles,
-) -> Option<bool> {
+) -> Option<(bool, bool)> {
     let sign = |n: Vec3<Ivl>| {
         let d = n.dot(f);
         if d.lo > 0.0 {
@@ -460,32 +556,63 @@ fn normal_sign(
         }
     };
     if let Some(s) = n.and_then(sign) {
-        return Some(s);
+        return Some((s, false));
     }
-    // along a pole side: the mean-value form (module docs); a piece on two is not read
+    // beside a pole's line: the mean-value form (module docs), for a piece nearer it than
+    // its own size; a piece beside two is not read
     let (lo, hi) = (r.min(), r.max());
-    let (olo, ohi) = (poles.over.min(), poles.over.max());
-    let on = [
-        poles.v[0] && lo.y == olo.y,
-        poles.v[1] && hi.y == ohi.y,
-        poles.u[0] && lo.x == olo.x,
-        poles.u[1] && hi.x == ohi.x,
-    ];
-    let which = match on {
-        [true, false, false, false] => 0,
-        [false, true, false, false] => 1,
-        [false, false, true, false] => 2,
-        [false, false, false, true] => 3,
-        _ => return None,
+    let beside = |l: &&PoleLine| {
+        let (a, b) = match l.along {
+            ParamAxis::U => (lo.y, hi.y),
+            ParamAxis::V => (lo.x, hi.x),
+        };
+        let gap = if l.low { a - l.at } else { l.at - b };
+        (0.0..b - a).contains(&gap)
     };
-    let j = given.swept_jet_over(*r)?;
-    let n = match which {
-        0 => j.suv.cross(j.sv),
-        1 => j.sv.cross(j.suv),
-        2 => j.su.cross(j.suv),
-        _ => j.suv.cross(j.su),
+    let mut near = poles.0.iter().filter(beside);
+    let (Some(l), None) = (near.next(), near.next()) else {
+        return None;
     };
-    sign(n)
+    // the piece run on to the line, and the line's part beside it
+    let at = l.at;
+    let (whole, line, far) = match (l.along, l.low) {
+        (ParamAxis::U, true) => ([lo.x, at, hi.x, hi.y], [lo.x, at, hi.x, at], [lo.y, hi.y]),
+        (ParamAxis::U, false) => ([lo.x, lo.y, hi.x, at], [lo.x, at, hi.x, at], [hi.y, lo.y]),
+        (ParamAxis::V, true) => ([at, lo.y, hi.x, hi.y], [at, lo.y, at, hi.y], [lo.x, hi.x]),
+        (ParamAxis::V, false) => ([lo.x, lo.y, at, hi.y], [at, lo.y, at, hi.y], [hi.x, lo.x]),
+    };
+    let jet = |[a, b, c, d]: [f64; 4]| given.swept_jet_over(Extent2d::from_bounds(a, b, c, d)?);
+    let j = jet(whole)?;
+    // the partial along the line over the distance from it
+    let by = if l.low {
+        j.suv
+    } else {
+        j.suv * Ivl::from(-1.0)
+    };
+    let [near_end, far_end] = far.map(|t| {
+        let t = Ivl::from(t) - Ivl::from(at);
+        if l.low { t } else { t * Ivl::from(-1.0) }
+    });
+    let on_line = far.first() == Some(&at);
+    let by = if l.exact || on_line {
+        by
+    } else {
+        if !(near_end.lo > 0.0) {
+            return None;
+        }
+        let j = jet(line)?;
+        let left = match l.along {
+            ParamAxis::U => j.su,
+            ParamAxis::V => j.sv,
+        };
+        let t = Ivl::new(near_end.lo, far_end.hi);
+        by + left.map(|x| x / t)
+    };
+    let n = match l.along {
+        ParamAxis::U => by.cross(j.sv),
+        ParamAxis::V => j.su.cross(by),
+    };
+    sign(n).map(|neg| (neg, on_line && !l.exact))
 }
 
 /// Whether the box `f` comes no farther from the zero vector than it is wide: the

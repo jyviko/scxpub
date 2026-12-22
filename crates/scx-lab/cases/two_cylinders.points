@@ -1,5 +1,5 @@
 points 1
-pin 6b3886e7c2
+pin 6fc7c8262c
 
 point square_union
   note Two cylinders crossing square, united, no blend.
@@ -20,7 +20,7 @@ point square_union_nurbs
   param nurbs on
   param rb 0.5
   param size 0.1
-  pin {"area":50.444948661915774,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":20.4457304176448}
+  pin {"area":50.444948661915774,"edges":6,"faces":5,"outcome":"valid","rank":4,"vertices":4,"volume":20.445730417644796}
   expect match
 
 point square_round
@@ -31,7 +31,7 @@ point square_round
   param nurbs off
   param rb 0.5
   param size 0.1
-  pin {"area":50.37215324560008,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.449686478031754}
+  pin {"area":50.372152911418134,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.4496864780316}
   expect match
 
 point square_round_nurbs
@@ -42,7 +42,7 @@ point square_round_nurbs
   param nurbs on
   param rb 0.5
   param size 0.1
-  pin {"area":50.37214040461034,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.449686478031758}
+  pin {"area":50.3721400704284,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.44968647803159}
   expect match
 
 point lean60_chamfer
@@ -53,7 +53,7 @@ point lean60_chamfer
   param nurbs off
   param rb 0.5
   param size 0.1
-  pin {"area":50.26430385811486,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.454172089518654}
+  pin {"area":50.26430337584082,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.454172089518444}
   expect match
 
 point lean60_chamfer_nurbs
@@ -64,7 +64,7 @@ point lean60_chamfer_nurbs
   param nurbs on
   param rb 0.5
   param size 0.1
-  pin {"area":50.264291017125124,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.45417208951865}
+  pin {"area":50.26429053485108,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.454172089518448}
   expect match
 
 point lean15_round
@@ -75,7 +75,7 @@ point lean15_round
   param nurbs off
   param rb 0.5
   param size 0.05
-  pin {"area":53.08845086408209,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":21.14751262725276}
+  pin {"area":53.08845085515726,"edges":18,"faces":8,"outcome":"valid","rank":4,"vertices":12,"volume":21.147512627252762}
   expect match
 
 point lean15_round_nurbs
@@ -86,7 +86,7 @@ point lean15_round_nurbs
   param nurbs on
   param rb 0.5
   param size 0.05
-  pin {"area":53.088439716083066,"edges":21,"faces":10,"outcome":"valid","rank":4,"vertices":13,"volume":21.147512627252755}
+  pin {"area":53.08843970715825,"edges":21,"faces":10,"outcome":"valid","rank":4,"vertices":13,"volume":21.147512627252773}
   expect match
 
 point tangent_walls_round

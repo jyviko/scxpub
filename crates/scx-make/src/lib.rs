@@ -34,6 +34,7 @@ mod blend;
 mod blended_revolve;
 mod block;
 mod cavity;
+mod circle_hull;
 mod cone;
 mod cylinder;
 mod editable;
@@ -86,6 +87,10 @@ pub use blend::{
 pub use blended_revolve::{BlendedFault, BlendedRevolveFaces, blended_revolve};
 pub use block::{BlockFaces, block};
 pub use cavity::{CavityFaces, CavityFault, block_with_cavity};
+pub use circle_hull::{
+    CircleHullFaces, CircleHullRefusal, CircleHullShape, HullCap, HullFit, HullGroup, HullPanel,
+    HullTurn, hull_of_circles,
+};
 pub use cone::{ConeFaces, cone};
 pub use cylinder::{CylinderFaces, cylinder};
 pub use editable::{Editable, EditableError, EditableUnsupported, editable_sheet};
@@ -221,6 +226,7 @@ says_nothing!(
     BlendedRevolveFaces,
     BlockFaces,
     CavityFaces,
+    CircleHullFaces,
     Chart,
     ConeFaces,
     CoonsFaces,
@@ -253,7 +259,6 @@ says_nothing!(
     loft::ApexFaces,
     loft::HullFaces,
     loft::LoftCapped,
-    loft::LoftFaces,
     loft::LoftSheet,
     loft::RailSheet,
     loft::SpaceLoft,

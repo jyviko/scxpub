@@ -38,7 +38,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{Region, Segment};
-use scx_repair::Fill;
+use scx_repair::{Fill, PatchCause, RepairCause, RepairError};
 use scx_stitch::{Want, stitch};
 use scx_surface::Surface;
 use scx_surfacing::FeatureError;
@@ -476,8 +476,8 @@ fn cusp_loop(n: usize, lift: f64) -> (Brep, Vec<Point3>, Vec<Point3>) {
 /// (#27709): a loop of four or five arcs meeting tangent at cusps. In the plane z = 0 it is
 /// that plane, one face on the loop's own edges, closing the walls Full-clean. Lifted out of
 /// the plane, SolidCraft refuses it naming a cusp (its patches' directions run parallel
-/// there); scx must refuse it or give a sheet that passes the Full check, plain and through
-/// a point.
+/// there); scx refuses four cusps so too, and must refuse the others or give a sheet that
+/// passes the Full check.
 #[test]
 fn a_loop_of_cusps_is_its_plane_in_plane_and_never_a_bad_patch_out_of_it() {
     for n in [4, 5] {
@@ -504,7 +504,24 @@ fn a_loop_of_cusps_is_its_plane_in_plane_and_never_a_bad_patch_out_of_it() {
             ("plain", PatchSpec::default()),
             ("through a point", through),
         ] {
-            match with_cx(|cx| patch_edges(&walls, &rim, &spec, cx)) {
+            let got = with_cx(|cx| patch_edges(&walls, &rim, &spec, cx));
+            if n == 4 && name == "plain" {
+                // The Coons patch's sides leave each cusp along one line: refused naming one, as
+                // SolidCraft refuses it. A sheet is no answer here.
+                let Err(FeatureError::Op {
+                    cause:
+                        FillCause::Patch(RepairError::Cause(RepairCause::Patch(
+                            PatchCause::FlatCorner { at, .. },
+                        ))),
+                    ..
+                }) = &got
+                else {
+                    panic!("{got:?}");
+                };
+                assert!(cusps.iter().any(|q| (*q - *at).length() < 1e-6), "{at:?}");
+                continue;
+            }
+            match got {
                 Err(e) => eprintln!("{n} cusps, {name}: refused {e:?} (cusps {cusps:?})"),
                 Ok(p) => {
                     let b = p.body.body();

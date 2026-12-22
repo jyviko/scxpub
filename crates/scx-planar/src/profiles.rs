@@ -619,6 +619,10 @@ pub(crate) fn exact_loop_on(
 /// - a run ending at its piece's end (a vertex) where the next starts on the zone cut the
 ///   vertex made in it, short of the vertex: the next is carried to the vertex over a short
 ///   part ([`Lead`], [`led`]), and the other way round;
+/// - two runs each ending at its own piece's end, the two vertices past the zone and within
+///   `reach` of each other (two drawings of nearly one curve that part slowly, each with a joint
+///   there: the rims of a rolled sheet's two sides unrolled, PF5100): the later run is carried
+///   to the earlier one's vertex the same way. Within the zone the region closes the two;
 /// - a line between two runs, from where one crossed it to the vertex the other ends at, the
 ///   vertex within `reach` (and more than `zone`) of the first's curve and the line's middle
 ///   too: the first run ends at the vertex's foot instead and the line runs from there to the
@@ -640,7 +644,13 @@ fn glue_vertices(items: &mut [Item], zone: f64, reach: f64) -> Vec<[Option<Lead>
         if r.piece == t.piece || v == w || dist(v, w) > reach {
             continue;
         }
-        if at_end(r.b) && !at_end(t.a) && cubic(&t) {
+        // Each run at its own piece's end: two vertices, one of each drawing. Within the zone
+        // the region closes them as one; past it the later run is carried.
+        let both = at_end(r.b) && at_end(t.a);
+        if both && dist(v, w) <= zone {
+            continue;
+        }
+        if at_end(r.b) && cubic(&t) {
             if let Some([start, _]) = leads.get_mut(j) {
                 *start = Some(Lead {
                     to: v,
@@ -649,7 +659,6 @@ fn glue_vertices(items: &mut [Item], zone: f64, reach: f64) -> Vec<[Option<Lead>
                 });
             }
         } else if at_end(t.a)
-            && !at_end(r.b)
             && cubic(&r)
             && let Some([_, end]) = leads.get_mut(i)
         {
@@ -772,57 +781,93 @@ fn moved_ends(items: &[Item], (zone, reach): (f64, f64), leads: &mut [[Option<Le
 /// ends: clear of the zone, so the rest of the run is proved apart from that curve.
 const LEAD_CLEAR: f64 = 1.1;
 
+/// The length of the control polygon of `r`'s curve from `s` to `k`: no less than the curve's
+/// own there, and no more over a part of the range than over the whole.
+fn polygon_length(seg: &Segment, s: f64, k: f64) -> f64 {
+    match part(seg, s, k) {
+        Segment::Cubic { start, c1, c2, end } => dist(start, c1) + dist(c1, c2) + dist(c2, end),
+        // Only cubics are carried.
+        _ => f64::INFINITY,
+    }
+}
+
 /// `r` as its exact curve into `out` ([`halves`]), a short first or last part of it carried
 /// to the vertex its end is glued to ([`Lead`]): the gap closed over that part alone, not
 /// along the whole run, as [`Region::new`]'s closing does (the end moved with its handle,
 /// which shifts a long curve's whole length and the area along it). The part runs from the
-/// end to where the run first lies `LEAD_CLEAR` zones from the other curve, its length
-/// doubled from four gaps until it does, at most half the run; the rest of the run, not a
-/// neighbour of the other curve, is then proved apart from it. Where no such part is found
-/// the run is left whole, for the region to close as before. The part turns by about the
-/// gap over its length and moves about half the gap times its length of area.
+/// end to where the run first lies `LEAD_CLEAR` zones from the other curve, its length (its
+/// control polygon's, whatever the curve's speed there) doubled from four gaps until it does,
+/// at most half the run's parameters; the rest of the run, not a neighbour of the other curve,
+/// is then proved apart from it. The part turns by about the gap over its length and moves
+/// about half the gap times its length of area.
+///
+/// Where no such part is found, a gap within the zone is left for the region to close. Past
+/// the zone, what is left of the run is carried whole where its control polygon is no longer
+/// than the gap: it is the step from one curve to the other, as where two drawings' joints lie
+/// a little apart along the curve too (PF5100). A longer run is left where it is, and the
+/// region refuses it as open.
 fn led(r: &Run, leads: &[Option<Lead>; 2], zone: f64, out: &mut Vec<Segment>) {
+    let gap = |s: f64, lead: &Lead| dist(lead.to, at(&r.seg, s));
     // The parameter from `s` toward `toward` where the run is clear of the lead's curve.
     let clear = |s: f64, toward: f64, lead: &Lead| -> Option<f64> {
-        let speed = r.seg.derivative_at(s).length();
-        let gap = dist(lead.to, at(&r.seg, s));
-        if speed.is_nan() || speed <= 0.0 || gap == 0.0 {
+        let gap = gap(s, lead);
+        let half = s + 0.5 * (toward - s);
+        let most = polygon_length(&r.seg, s, half);
+        if gap == 0.0 || !most.is_finite() {
             return None;
         }
-        let half = 0.5 * (toward - s).abs();
         let mut len = 4.0 * gap;
         let mut near = lead.at;
-        loop {
-            let ds = len / speed;
-            if ds > half {
-                return None;
+        let mut from = s;
+        while len <= most {
+            // Where the polygon from `s` is `len` long: it only grows with the part.
+            let (mut lo, mut hi) = (from, half);
+            loop {
+                let mid = lo + 0.5 * (hi - lo);
+                if mid == lo || mid == hi {
+                    break;
+                }
+                if polygon_length(&r.seg, s, mid) < len {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
             }
-            let k = s + (toward - s).signum() * ds;
-            let p = at(&r.seg, k);
+            let p = at(&r.seg, hi);
             near = nearest(&lead.seg, p, near);
             if dist(at(&lead.seg, near), p) >= LEAD_CLEAR * zone {
-                return Some(k);
+                return Some(hi);
             }
+            from = hi;
             len *= 2.0;
         }
+        None
     };
     let (mut a, mut b) = (r.a, r.b);
     let mut head = None;
     let mut tail = None;
-    if let Some(lead) = leads[0]
-        && let Some(k) = clear(r.a, r.b, &lead)
+    if let Some(lead) = &leads[0]
+        && let Some(k) = clear(r.a, r.b, lead)
     {
         head = Some(moved(part(&r.seg, r.a, k), Some(lead.to), None));
         a = k;
     }
-    if let Some(lead) = leads[1]
-        && let Some(k) = clear(r.b, a, &lead)
+    if let Some(lead) = &leads[1]
+        && let Some(k) = clear(r.b, a, lead)
     {
         tail = Some(moved(part(&r.seg, k, r.b), None, Some(lead.to)));
         b = k;
     }
+    // An end not carried over a part: carried with all that is left, where that is the step.
+    let left = polygon_length(&r.seg, a, b);
+    let whole = |cut: &Option<Segment>, lead: &Option<Lead>, s: f64| {
+        let lead = lead.as_ref().filter(|_| cut.is_none())?;
+        let gap = gap(s, lead);
+        (gap > zone && left <= gap).then_some(lead.to)
+    };
+    let (start, end) = (whole(&head, &leads[0], r.a), whole(&tail, &leads[1], r.b));
     out.extend(head);
-    halves(part(&r.seg, a, b), HALVINGS, out);
+    halves(moved(part(&r.seg, a, b), start, end), HALVINGS, out);
     out.extend(tail);
 }
 
@@ -1382,7 +1427,12 @@ fn bridges(edges: &[Kept]) -> Vec<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Point2, Segment, part};
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
+
+    use super::{
+        Item, Lead, Point2, Run, Segment, at, dist, glue_vertices, led, moved_ends, part,
+        polygon_length,
+    };
 
     fn hyperbola() -> Segment {
         let p = |x, y| Point2::new(x, y);
@@ -1428,5 +1478,132 @@ mod tests {
         assert_eq!(p.degree(), 5);
         assert!((q.point_at(0.0) - b.point_at(0.75)).length() < 1e-13);
         assert!((q.point_at(1.0) - b.point_at(0.25)).length() < 1e-13);
+    }
+
+    const ZONE: f64 = 1e-5;
+    const REACH: f64 = 2e-5;
+    /// A gap between the two.
+    const GAP: f64 = 1.5e-5;
+
+    fn p(x: f64, y: f64) -> Point2 {
+        Point2::new(x, y)
+    }
+
+    fn run(piece: usize, seg: Segment, (a, b): (f64, f64)) -> Item {
+        Item::Run(Run { piece, seg, a, b })
+    }
+
+    /// Each item's segments once the vertices are glued.
+    fn restored(mut items: Vec<Item>) -> Vec<Vec<Segment>> {
+        let mut leads = glue_vertices(&mut items, ZONE, REACH);
+        moved_ends(&items, (ZONE, REACH), &mut leads);
+        let of = |(it, leads): (&Item, &[Option<Lead>; 2])| {
+            let mut out = Vec::new();
+            match it {
+                Item::Plain(s) => out.push(*s),
+                Item::Run(r) => led(r, leads, ZONE, &mut out),
+            }
+            out
+        };
+        items.iter().zip(&leads).map(of).collect()
+    }
+
+    /// `got` runs from `ends[0]` to `ends[1]` without a gap, and leaves `seg` only within a
+    /// tenth of a millimetre of its ends: a run a hundred long is not moved along.
+    fn held(got: &[Segment], seg: &Segment, ends: [Point2; 2]) {
+        let (first, last) = (got.first().unwrap(), got.last().unwrap());
+        assert_eq!([first.start(), last.end()], ends);
+        for w in got.windows(2) {
+            assert!(dist(w[0].end(), w[1].start()) < 1e-12);
+        }
+        let curve: Vec<Point2> = (0..=20_000)
+            .map(|i| at(seg, f64::from(i) / 20_000.0))
+            .collect();
+        for q in got
+            .iter()
+            .flat_map(|g| (0..=64).map(|i| at(g, f64::from(i) / 64.0)))
+        {
+            if ends.iter().all(|e| dist(q, *e) > 0.1) {
+                let off = curve.windows(2).map(|w| {
+                    let (d, e) = (w[1] - w[0], q - w[0]);
+                    let t = (e.dot(d) / d.dot(d)).clamp(0.0, 1.0);
+                    (e - d * t).length()
+                });
+                let off = off.fold(f64::INFINITY, f64::min);
+                assert!(off < 1e-7, "{q:?} {off:e}");
+            }
+        }
+    }
+
+    /// A curve a hundred long whose parameter starts slowly (a handle of 2e-5) is carried over
+    /// a short part all the same, never whole: next to another curve, next to a line, at
+    /// either end, at both, and run either way.
+    #[test]
+    fn a_long_run_that_starts_slowly_is_carried_over_a_short_part_only() {
+        let from = Segment::cubic(p(-3.0, GAP), p(-2.0, GAP + 0.1), p(-1.0, GAP), p(0.0, GAP));
+        let slow = Segment::cubic(p(0.0, 0.0), p(2e-5, 0.0), p(50.0, 0.2), p(100.0, 0.0));
+        let back = Segment::cubic(p(100.0, 0.0), p(50.0, 0.2), p(2e-5, 0.0), p(0.0, 0.0));
+        for (seg, over) in [(slow, (0.0, 1.0)), (back, (1.0, 0.0))] {
+            // After another drawing's curve.
+            let got = restored(vec![run(0, from, (0.0, 1.0)), run(1, seg, over)]);
+            held(&got[1], &slow, [p(0.0, GAP), p(100.0, 0.0)]);
+            // After a line.
+            let line = Item::Plain(Segment::line(p(-3.0, GAP), p(0.0, GAP)));
+            let got = restored(vec![line, run(1, seg, over)]);
+            held(&got[1], &slow, [p(0.0, GAP), p(100.0, 0.0)]);
+            // Before one.
+            let line = Item::Plain(Segment::line(p(0.0, GAP), p(-3.0, GAP)));
+            let got = restored(vec![run(1, seg, (over.1, over.0)), line]);
+            held(&got[0], &slow, [p(100.0, 0.0), p(0.0, GAP)]);
+        }
+        // Slow at both ends, a line off each.
+        let both = Segment::cubic(
+            p(0.0, 0.0),
+            p(2e-5, 0.0),
+            p(100.0 - 2e-5, 0.0),
+            p(100.0, 0.0),
+        );
+        let got = restored(vec![
+            Item::Plain(Segment::line(p(-3.0, GAP), p(0.0, GAP))),
+            run(1, both, (0.0, 1.0)),
+            Item::Plain(Segment::line(p(100.0, GAP), p(103.0, GAP))),
+        ]);
+        held(&got[1], &both, [p(0.0, GAP), p(100.0, GAP)]);
+    }
+
+    /// The step from one curve to the other, a run shorter than the gap, is carried whole; a
+    /// long run beside the other curve all along, no part of it clear, is left where it is.
+    #[test]
+    fn only_a_run_no_longer_than_the_gap_is_carried_whole() {
+        let lead = |to: f64, x: f64| {
+            let seg = Segment::line(p(0.0, to), p(x, to));
+            Some(Lead {
+                to: p(0.0, to),
+                seg,
+                at: 0.0,
+            })
+        };
+        let flat =
+            |x: f64| Segment::cubic(p(0.0, 0.0), p(x / 3.0, 0.0), p(x / 1.5, 0.0), p(x, 0.0));
+        let carried = |x: f64, lead: Option<Lead>| {
+            let r = Run {
+                piece: 1,
+                seg: flat(x),
+                a: 0.0,
+                b: 1.0,
+            };
+            let mut out = Vec::new();
+            led(&r, &[lead, None], ZONE, &mut out);
+            out[0].start()
+        };
+        let step = 6.8e-6;
+        assert!(polygon_length(&flat(step), 0.0, 1.0) < GAP);
+        assert_eq!(p(0.0, GAP), carried(step, lead(GAP, step)));
+        // 1.05 zones off all along: past the zone, and nowhere clear.
+        let near = 1.05 * ZONE;
+        assert_eq!(p(0.0, 0.0), carried(100.0, lead(near, 100.0)));
+        // Just longer than the gap, and just shorter.
+        assert_eq!(p(0.0, 0.0), carried(1.01 * near, lead(near, 1.0)));
+        assert_eq!(p(0.0, near), carried(0.99 * near, lead(near, 1.0)));
     }
 }

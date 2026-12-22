@@ -12,6 +12,11 @@
 # A change only to the case lab or its viewer runs a light lane instead of the kernel's jobs: see
 # `gate`'s lane step and .github/scripts/ci_lane.py (docs/02-testing.md 8a, "Lanes"). The same step
 # decides the case lab's jobs in the full lane: always on the merge gates, elsewhere by the paths.
+#
+# `lint` goes first: the jobs on big runners and `xplat` wait for it and do not start when it failed (12-22: in a
+# quarter of the failed runs lint had failed first, with everything else already running). Where lint is
+# not needed (a light lane, or main's tree already passed) it is skipped, and a skipped lint holds nothing back.
+# `form-twin` and `sample-census`, asked for by name, and `bench-compile` do not wait.
 name: ci
 on:
   push:
@@ -140,8 +145,8 @@ jobs:
       - run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' # the lane rules
 
   tests:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.light != 'true' }}
+    needs: [gate, lint]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -184,8 +189,8 @@ jobs:
         run: cargo xtask warm-target seal --target target
 
   xplat:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
+    needs: [gate, lint]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
     name: xplat (${{ matrix.name }})
     runs-on: ${{ vars.CI_RUNNER && matrix.github || matrix.os }} # `github`: the runner of a fork without Blacksmith
     strategy:
@@ -220,8 +225,8 @@ jobs:
         run: cargo nextest run --target ${{ matrix.target }} -p scx-epoch --lib
 
   difftest:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.light != 'true' }}
+    needs: [gate, lint]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -275,8 +280,8 @@ jobs:
   # its wall alone, so parts on more runners would not shorten it (docs/02-testing.md 8.2).
   # It mounts `difftest`'s build disk and never writes it.
   rig:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
+    needs: [gate, lint]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.passed != 'true' && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -370,8 +375,8 @@ jobs:
   # their critical path. In the light lane `lab` it is the run, with `lint-static` and, when the
   # viewer may be touched, `lab-view`.
   lab:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.lab != 'false' }}
+    needs: [gate, lint]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.lab != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 90 || 45 }}
     steps:
@@ -411,8 +416,8 @@ jobs:
   # the lab job, so the lab's own build never needs the pin; on the gates and where the changed
   # paths reach it (`pin` of the lane step), never on main or in a light lane.
   lab-pin:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.pin != 'false' }}
+    needs: [gate, lint]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.pin != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -434,8 +439,8 @@ jobs:
   # (cargo reads its manifests even with the feature off), the browser build links the pin into
   # its worker, and the build without it (`--no-default-features`) is checked too.
   lab-view:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.view != 'false' }}
+    needs: [gate, lint]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.view != 'false' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 90 || 30 }}
     steps:
@@ -495,8 +500,8 @@ jobs:
       - run: cargo xtask lint-static
 
   fast:
-    needs: gate
-    if: ${{ !cancelled() && needs.gate.outputs.light != 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci/gate-') || contains(github.ref, 'fast-mode')) }}
+    needs: [gate, lint]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.light != 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci/gate-') || contains(github.ref, 'fast-mode')) }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
     steps:
@@ -618,7 +623,7 @@ jobs:
       - if: steps.has.outputs.yes == 'true'
         run: cargo clippy --manifest-path crates/scx-pin-record/Cargo.toml --all-targets -- -D warnings
       - if: steps.has.outputs.yes == 'true'
-        run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-4ea5c83307 --check # the copied test inputs still match the pin
+        run: cargo xtask sync-pin-cases --pin ../sc-wt/scx-pin-6fc7c8262c --check # the copied test inputs still match the pin
       - name: Seal the build directory
         if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
         run: cargo xtask warm-target seal --target target

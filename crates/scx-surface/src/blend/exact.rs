@@ -51,6 +51,8 @@
 //! support `0` ([`Side::Back`]).
 
 use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -60,11 +62,13 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use std::sync::Arc;
 
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 
 use super::{Blend, Law, LawRound, Measure, Section, Side, Size, Support};
 use crate::invert::Closest;
-use crate::{Cone, Cylinder, Plane, Procedural, Sphere, SpindlePart, Surface, Torus, TorusPart};
+use crate::{
+    Cone, Cylinder, Plane, Procedural, Sphere, SpindlePart, StandInError, Surface, Torus, TorusPart,
+};
 use scx_num::invert::Foot;
 
 /// How close to zero, relative to the problem's scale (lengths) or to one (directions), a
@@ -737,11 +741,110 @@ fn kind(s: &Surface) -> Option<(Kind, f64)> {
 /// The spine parameter the supports are read at: the domain's middle, or its one end.
 fn seed_param(blend: &Blend) -> f64 {
     // a joined spine (row `PF2406`): the middle of its run from end to end
-    match (blend.spine.single(), blend.spine.ends()) {
+    let seed = match (blend.spine.single(), blend.spine.ends()) {
         (Some(own), _) => spine_seed(own),
         (None, [Some(a), Some(b)]) => (a + b) / 2.0,
         (None, _) => spine_seed(blend.spine.own()),
+    };
+    // a line's or a circle's own middle may be far from the run traced along it. An analytic
+    // support has a class anywhere; one standing for it ([`Support::standing_for`]) is only
+    // near it where its rail runs, so the class is read there (row `PF6347`)
+    let run = blend
+        .supports
+        .iter()
+        .filter(|s| s.stand_in().is_some())
+        .filter_map(|s| match s.rail().domain() {
+            ParamDomain::Bounded(e) => Some((e.min(), e.max())),
+            _ => None,
+        })
+        .reduce(|(a, b), (c, d)| (a.max(c), b.min(d)));
+    match run {
+        Some((a, b)) if a <= b && !(a <= seed && seed <= b) => f64::midpoint(a, b),
+        _ => seed,
     }
+}
+
+impl Blend {
+    /// This blend with each support's claim ([`Support::standing_for`]) proved over all its
+    /// rail uses over `range` ([`Blend::stand_ins_hold`]): a rail runs on past the face the
+    /// claim was read over where the ball rolls past the face's end, and past a NURBS surface's own
+    /// end, where its end piece is continued, so a claim that does not reach there is proved
+    /// again over its box joined with the rail's ([`StandIn::over_too`]).
+    /// One not proved there stays as it was, and does not hold (row `PF6347`).
+    ///
+    /// [`StandIn::over_too`]: crate::StandIn::over_too
+    pub(crate) fn stood_over(&self, range: Extent1d) -> Self {
+        let mut out = self.clone();
+        if self.stand_ins_hold(Some(range)).is_ok() {
+            return out;
+        }
+        let seed = seed_param(self);
+        for s in &mut out.supports {
+            let Some(claim) = s.stand_in() else { continue };
+            let tol = claim_rounding(s);
+            let used = [[seed; 2], [range.min(), range.max()]].map(|r| rail_box(s, r, tol));
+            let [Some(a), Some(b)] = used else { continue };
+            if let Ok(wider) = claim.over_too(s.surface(), &[a, b], tol) {
+                s.stand_in = Some(Arc::new(wider));
+            }
+        }
+        out
+    }
+
+    /// Whether each support standing for an analytic surface ([`Support::standing_for`]) is
+    /// used only where that was proved ([`StandIn::over`]): its rail's point at the station the
+    /// class is read at ([`Blend::exact`]), and its rail over `range` (a face's own spine
+    /// range) where one is given. A closed direction of the support is read modulo its period,
+    /// with the rounding of that ([`StandIn::holds`]), and the rail as a box that holds all of it
+    /// ([`rail_box`]).
+    ///
+    /// [`StandIn::over`]: crate::StandIn::over
+    ///
+    /// # Errors
+    ///
+    /// [`StandInError::OffScope`].
+    pub fn stand_ins_hold(&self, range: Option<Extent1d>) -> Result<(), StandInError> {
+        let seed = seed_param(self);
+        for s in &self.supports {
+            let Some(claim) = s.stand_in() else { continue };
+            let slack = claim_rounding(s);
+            let used = |r: [f64; 2]| {
+                rail_box(s, r, slack).is_some_and(|e| claim.holds(s.surface(), &e, slack))
+            };
+            if !used([seed; 2]) || range.is_some_and(|r| !used([r.min(), r.max()])) {
+                return Err(StandInError::OffScope);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A box that holds `s`'s rail over the spine range `[lo, hi]`, no more than `tol` larger than its
+/// extent on any side. A line's coordinates are monotone, so its ends as evaluated bound every
+/// point evaluated between them, and one station is its own point; any other curve's extent may
+/// fall short of an extreme between the ends by what it is read to
+/// ([`Curve2::extent_over`]) and by a rounding, and is grown by more than both.
+fn rail_box(s: &Support, [lo, hi]: [f64; 2], tol: f64) -> Option<Extent2d> {
+    let e = s.rail().extent_over(lo, hi, 0.25 * tol)?;
+    if lo >= hi || matches!(s.rail(), Curve2::Line(_)) {
+        return Some(e);
+    }
+    let (a, b, by) = (e.min(), e.max(), 0.5 * tol);
+    Extent2d::from_bounds(a.x - by, a.y - by, b.x + by, b.y + by)
+}
+
+/// The accuracy the extent of `s`'s rail is read to against its claim's scope: rounding of the
+/// rail's size at its ends. Of the rail alone, so a scope grown to the extent is met by the same
+/// extent read again.
+fn claim_rounding(s: &Support) -> f64 {
+    let size = match s.rail().domain() {
+        ParamDomain::Bounded(e) => [e.min(), e.max()]
+            .map(|t| s.rail().point(t))
+            .iter()
+            .fold(1.0_f64, |m, p| m.max(p.x.abs()).max(p.y.abs())),
+        _ => 1.0,
+    };
+    ROUNDING * size
 }
 
 fn spine_seed(spine: &Curve) -> f64 {

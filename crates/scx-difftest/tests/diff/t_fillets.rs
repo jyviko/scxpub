@@ -4591,3 +4591,26 @@ fn a_loft_rims_chamfer_ends_on_its_caps_under_sample() {
         );
     }
 }
+
+/// Row PF6437: two pipes touching at a point, their edge's links rounded 1 on one joined
+/// spine. The spine at a knot of a joined link read the piece before it from both sides, and
+/// Sample (as Defer) refused the round (`geom_net`, its net's estimate stalled) where Prove
+/// and the pin build it. It builds under each mode, contract kept, with the case's analytic
+/// volume within the case's tolerance.
+#[test]
+fn touching_pipes_links_round_under_every_mode() {
+    use scx_brep::op::Proofs;
+    let cs = calls_of(|n| n == "cov-fillet-exact-cylinders-touching-at-a-point-r1");
+    let c = cs.iter().find(|c| c.index == 3).expect("the case's round");
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let v = scx_built_under(c, proofs, |body, _, _, _, cx, input| {
+            keeps_contract(&body, input, cx).unwrap_or_else(|e| panic!("{proofs:?}: {e}"));
+            scx_volume(&body).expect("a volume")
+        })
+        .unwrap_or_else(|l| panic!("{proofs:?}: {} {}", l.category(), l.why()));
+        // the pipes' cut union by the integral and the round by the flux of the position (the
+        // case's own derivation, `touching_pipes`' `ANALYTIC`)
+        let want = 13_442.703_130_586_538;
+        assert!((v - want).abs() <= 1e-6 * want, "{proofs:?}: {v}");
+    }
+}

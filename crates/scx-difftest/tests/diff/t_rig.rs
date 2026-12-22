@@ -1922,6 +1922,45 @@ fn tilted_thread_offset_expands_both_lands_with_a_fixed_cap() {
     );
 }
 
+/// Row PF6438: a sheet lofted between two splines, its two faces meeting in a seam bent by up
+/// to 0.048 degrees, thickened 250. Sample (as Defer) refused the layer, where Prove and the
+/// pin build it: the faces' offsets are fitted on bases run on ruled past each side, and the
+/// fit did not see their second partials step at the old ends. It builds under each mode
+/// with the case's faces, edges and vertices, no check fails on it, and its volume is the
+/// case's analytic one (Steiner's formula with the wedge at the seam).
+#[test]
+fn a_bent_seam_sheet_thickens_under_every_mode() {
+    use scx_brep::op::Proofs;
+    let path = crate::pin_cases::kernel_cases()
+        .join("shell/15513-thicken-two-span-loft-sheet-bent-seam-250.json");
+    let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let recs = records(path.parent().unwrap(), &case);
+    let doc = Document::default();
+    let opened = scx_rig::record::open(&tree(&recs["b1"]).unwrap(), &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|l| panic!("b1 opens: {}", l.why()));
+    let params = tree(&case["calls"][3]["params"]).unwrap();
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = scx_rig::ops::run_all(
+            "thicken",
+            &params,
+            &[Operand::opened(&opened.body, &opened.index)],
+            &mut cx,
+        )
+        .unwrap_or_else(|l| panic!("{proofs:?}: {}", land_text(&l)));
+        assert_eq!(made.bodies.len(), 1, "{proofs:?}");
+        let b = &made.bodies[0];
+        let count = [b.faces().count(), b.edges().count(), b.vertices().count()];
+        assert_eq!(count, [10, 20, 12], "{proofs:?}");
+        let verdict = scx_rig::check::verdict(b, &mut PlainCx::new().cx(&doc)).unwrap();
+        assert!(verdict.passes(), "{proofs:?}: {verdict:?}");
+        let (v, want) = (scx_volume(b).unwrap(), 281_958_824_449.069_9);
+        assert!((v - want).abs() <= 1e-7 * want, "{proofs:?}: {v} vs {want}");
+    }
+}
+
 /// A [`ResultTruth`] is read only past the result gates (review 1218zzGO): a result with the
 /// ruling's volume that fails the check lands `check-fails`, a missing result `input no result
 /// built`, and a result short of the stated body count `built unchecked bodies untraced`; only

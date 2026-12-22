@@ -46,7 +46,13 @@
 //! and figures) is written in the point's note. It holds only while scx's valid body is within
 //! T of V; the pin's distance from V is reported and never fails the point, and the pin
 //! reaching V is reported as the time to review the docs/12 entry (one volume does not
-//! retire an entry that names other cases). `scx-lab points adopt`
+//! retire an entry that names other cases).
+//!
+//! A `refused` point (PF6665) is for where nothing is to be built and the pin builds something:
+//! `expect refused KIND NAME at NODE bug SLUG`, KIND and NAME the kernel's error that says so (a
+//! trim by a tool that only touches the sheet) and NODE the step it is met at, as in a known
+//! failure's `scx` line; SLUG the docs/12 entry of the pin's body. It holds only while scx stops
+//! at that step by that error (PF6902). `scx-lab points adopt`
 //! never rewrites V or T: a known point becomes a truth point by hand, from a derivation. The writer ([`PointFile::to_text`]) is canonical: parsing
 //! its text gives the file back and writing that gives the text back.
 
@@ -282,6 +288,9 @@ pub enum Expect {
     /// pin's miss is reported, never failed; the pin reaching the truth is reported too, so
     /// the docs/12 entry is due for review.
     Truth(Truth),
+    /// Nothing is to be built: scx refuses, by the name that says why, where the pin builds a
+    /// body (a docs/12 entry, PF6665).
+    Refused(Refused),
 }
 
 impl Expect {
@@ -293,16 +302,89 @@ impl Expect {
             Self::Ahead => "ahead",
             Self::Known(_) => "known",
             Self::Truth(_) => "truth",
+            Self::Refused(_) => "refused",
         }
     }
 
-    /// Its line in the file after `expect `: the word, and a truth's figures.
+    /// Its line in the file after `expect `: the word, and a truth's or a refusal's words.
     #[must_use]
     pub fn line(&self) -> String {
         match self {
             Self::Truth(t) => format!("truth {}", t.words()),
+            Self::Refused(r) => format!("refused {}", r.words()),
             _ => self.word().to_string(),
         }
+    }
+}
+
+/// A refusal a point expects of scx (PF6665): the kernel's own name for why nothing is built,
+/// and the docs/12 entry of the body the pin builds instead. In the file:
+/// `expect refused KIND NAME at NODE bug SLUG`, written by hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    /// The error's kind ("refused", "unsupported", ...).
+    pub kind: String,
+    /// The refusal's name.
+    pub name: String,
+    /// The node that refuses.
+    pub node: usize,
+    /// The docs/12 slug of the pin's body.
+    pub bug: String,
+}
+
+impl Refused {
+    /// Its words after `expect refused `.
+    #[must_use]
+    pub fn words(&self) -> String {
+        format!("{} bug {}", self.error(), self.bug)
+    }
+
+    /// The error it is and where: `KIND NAME at NODE`.
+    fn error(&self) -> String {
+        format!("{} {} at {}", self.kind, self.name, self.node)
+    }
+
+    /// The words after `expect refused `: `KIND NAME at NODE bug SLUG`, NAME a kernel's (not `lab_*`, the
+    /// lab's own).
+    fn parse(rest: &str) -> Option<Self> {
+        let w: Vec<&str> = rest.split_whitespace().collect();
+        let [kind, name, "at", node, "bug", slug] = w.as_slice() else {
+            return None;
+        };
+        // As it is written back: no sign, no leading zero.
+        let at = node.parse::<usize>().ok()?;
+        let ok = at.to_string() == *node && plain(kind) && plain(name) && plain_slug(slug);
+        (ok && !name.starts_with("lab_")).then(|| Self {
+            kind: (*kind).to_string(),
+            name: (*name).to_string(),
+            node: at,
+            bug: (*slug).to_string(),
+        })
+    }
+
+    /// Whether `a` is this refusal: the same error, of the same kind, at the same node.
+    #[must_use]
+    pub fn holds(&self, a: &Answer) -> bool {
+        a.not_made.as_ref().is_some_and(|(node, kind, name)| {
+            *node == self.node && *kind == self.kind && *name == self.name
+        })
+    }
+
+    /// The comparison in one line: what scx and the pin did and, where the pin makes no valid
+    /// body either, that the docs/12 entry is due for review.
+    #[must_use]
+    pub fn report(&self, scx: &Answer, pin: &Answer) -> String {
+        format!(
+            "nothing to build ({}): scx {}, the pin {}{}",
+            self.error(),
+            describe(scx),
+            describe(pin),
+            if pin.valid() {
+                format!(" (docs/12 {})", self.bug)
+            } else {
+                format!("; the pin builds no body now: review docs/12 {}", self.bug)
+            }
+        )
     }
 }
 
@@ -687,12 +769,21 @@ impl Draft {
                     )
                 })?)
             }
+            (Some(w), None) if w.starts_with("refused ") => {
+                Expect::Refused(Refused::parse(&w["refused ".len()..]).ok_or_else(|| {
+                    at(
+                        "`expect refused KIND NAME at NODE bug SLUG`: the kernel's error and the \
+                        node it is met at, as in a `scx` line, SLUG the \
+                        docs/12 entry of the pin's body",
+                    )
+                })?)
+            }
             (Some(_), Some(_)) => {
                 return Err(at("a scx line is for a known failure only"));
             }
             (Some(w), _) => {
                 return Err(at(&format!(
-                    "expect {w}: match, ahead, known or truth V tol T bug SLUG"
+                    "expect {w}: match, ahead, known or truth V tol T bug SLUG, or refused KIND NAME at NODE bug SLUG"
                 )));
             }
             (None, _) => return Err(at("no expect line")),
@@ -1409,6 +1500,13 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
                 Status::Regressed(format!("scx left the truth: {}", t.report(answer, &p.pin)))
             }
         }
+        Expect::Refused(r) => {
+            if r.holds(answer) {
+                Status::Holds
+            } else {
+                Status::Regressed(r.report(answer, &p.pin))
+            }
+        }
     }
 }
 
@@ -1419,6 +1517,7 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
 pub fn remark(p: &TestPoint, answer: &Answer) -> Option<String> {
     match &p.expect {
         Expect::Truth(t) => Some(t.report(answer, &p.pin)),
+        Expect::Refused(r) => Some(r.report(answer, &p.pin)),
         _ => None,
     }
 }

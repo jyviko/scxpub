@@ -8,7 +8,7 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::near::nearest_region;
-use crate::on::on_entity;
+use crate::on::{on_entity, on_kinds};
 use crate::rays::{Cast, RAYS, cast, cast_sampled};
 
 /// Where a point lies against a body.
@@ -113,6 +113,31 @@ pub fn ray_region_sampled(
         Cast::Clean(r) => Some(r.unwrap_or_else(|| body.outside().id())),
         Cast::Unclean => None,
     })
+}
+
+/// The vertex or edge of `body` that `p` is on, as [`classify_point`] gives it in
+/// [`PointClass::On`]; `None` for a point on a face alone, or off the boundary.
+///
+/// perf: a caller that asks only for the edges searches no face and fires no ray (row PF6562:
+/// over a body of NURBS faces each of these is a search of every face it may meet).
+///
+/// # Errors
+///
+/// [`BodyqError`] for a point that is not finite, and as [`classify_point`]'s boundary step.
+pub fn edge_or_vertex_at(
+    body: &Brep,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Entity>, BodyqError> {
+    if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+        return Err(BodyqError::Refused(BodyqRefusal::NotFinite));
+    }
+    stop.check()?;
+    match body.bounding_box() {
+        Some(b) if !b.contains_point(p, 0.0) => Ok(None),
+        _ => on_kinds(body, p, false, budget, stop),
+    }
 }
 
 /// [`classify_point`] with the rays `rays` tried in order before the fallback.

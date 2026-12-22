@@ -54,7 +54,7 @@ use super::loops::{Seed, Side, Site, Survey};
 use super::march::{Along, Rule, march};
 use super::net::{Net, up};
 use super::pieces::PiecePair;
-use super::region::Region;
+use super::region::{Region, may_share};
 use super::rim_point::{Class, classify};
 use super::rims::{
     ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, normal,
@@ -70,14 +70,16 @@ use super::{Known, key, settled};
 use crate::error::SsiError;
 
 /// Where `s[0]` over `e[0]` meets `s[1]` over `e[1]`, from their sides first (module docs).
-/// `None` where this gives no answer. Either order of the operands gives the same bits.
+/// `None` where this gives no answer, unless the patches are known to share a region: then
+/// they are refused at a point of it. Either order of the operands gives the same bits.
 ///
 /// `kept` is what [`rim_stretch`] read of the same pair, so the sides are not searched twice
 /// (row PF3007); `None` reads them here.
 ///
 /// # Errors
 ///
-/// [`SsiError::Budget`] when `budget` runs out, [`SsiError::Stopped`] when `stop` is set.
+/// [`SsiError::Budget`] when `budget` runs out, [`SsiError::Stopped`] when `stop` is set,
+/// [`SsiError::Unresolved`] where a shared region's answer cannot be built.
 pub(super) fn trace(
     [a, b]: [&Surface; 2],
     [ae, be]: [&Extent2d; 2],
@@ -90,17 +92,33 @@ pub(super) fn trace(
     let tol = coincident(res, acc[0], acc[1]).mm();
     let Sides { images, found } = kept.unwrap_or_else(|| Sides::imaged([a, b], [ae, be]));
     let pair = Pair::of([a, b], &images, [ae, be], acc, res, tol, Rule::CERTIFIED);
-    let found = match found {
-        Found::Read(found) => found,
-        Found::Unread => pair.rims(budget, stop)?,
+    let (found, apart) = match found {
+        Found::Apart(found) => (Some(found), true),
+        Found::Read(found) => (found, false),
+        Found::Unread => (pair.rims(budget, stop)?, false),
     };
     let Some(found) = found else {
         return Ok(None);
     };
-    match pair.answer(found, budget, stop) {
-        Ok((t, owed)) => Ok(Some((widened(t, images.map(|i| i.map(|(_, d)| d))), owed))),
-        Err(Cut::Undecided) => Ok(None),
-        Err(Cut::End(e)) => Err(e),
+    let region = if apart {
+        None
+    } else {
+        match pair.region(&found, budget, stop) {
+            Ok(region) => region,
+            Err(Cut::Undecided) => return Ok(None),
+            Err(Cut::End(e)) => return Err(e),
+        }
+    };
+    let shared = region.as_ref().map(Region::witness);
+    match (pair.answer_beside(found, region, budget, stop), shared) {
+        (Ok((t, owed)), _) => Ok(Some((widened(t, images.map(|i| i.map(|(_, d)| d))), owed))),
+        // Known to share a region: no later search of the pair answers it.
+        (Err(Cut::Undecided), Some(at)) => Err(SsiError::Unresolved {
+            at,
+            size: res.zone(),
+        }),
+        (Err(Cut::Undecided), None) => Ok(None),
+        (Err(Cut::End(e)), _) => Err(e),
     }
 }
 
@@ -156,6 +174,8 @@ pub(super) struct Sides {
 enum Found {
     Unread,
     Read(Option<Rims>),
+    /// Searched, and decided to bound no region the patches share ([`Region::of`]).
+    Apart(Rims),
 }
 
 impl Sides {
@@ -164,6 +184,19 @@ impl Sides {
         Self {
             images: [(a, ae), (b, be)].map(|(s, e)| image(s, e)),
             found: Found::Unread,
+        }
+    }
+
+    /// What was `built` of the images, as an answer of the pair; `at` where that was left
+    /// undecided.
+    fn read(self, built: Result<(Traced, Owed), Cut>, at: Point3) -> Result<Reading, SsiError> {
+        match built {
+            Ok((t, owed)) => Ok(Ok((
+                widened(t, self.images.map(|i| i.map(|(_, d)| d))),
+                owed,
+            ))),
+            Err(Cut::Undecided) => Ok(Err(at)),
+            Err(Cut::End(e)) => Err(e),
         }
     }
 }
@@ -214,6 +247,50 @@ pub(super) fn rim_stretch(
     let tol = coincident(res, acc[0], acc[1]).mm();
     let mut sides = Sides::imaged([a, b], [ae, be]);
     let pair = Pair::of([a, b], &sides.images, [ae, be], acc, res, tol, rule);
+    // Two patches that are one place over a region are asked for it before any search, as the
+    // pin asks its `CoincidenceCheck` first (row PF6628): over the region the critical points
+    // of the pair fill curves and areas, which the survey halves without end (a notch's top 1e-8
+    // off a sheet's wall, cut by the wall's seam: over 60 s, or a refusal once it reached one it
+    // could not decide). Chosen up front, by a side's point inside the other patch
+    // ([`may_share`]), for patches that are NURBS as given, whose region is proved
+    // ([`Region::of`]); a closed form's image keeps the search first, which answers pairs of
+    // spheres that the sides' answer leaves unresolved.
+    //
+    // The decision comes first and the building after it, each once: a region found is built
+    // from, or the pair is refused at the region's own point, since the survey has no answer
+    // for it; a pair decided to have none is answered from its rim stretch, or goes to the
+    // survey with that decision kept for [`trace`].
+    // perf: such a pair's sides are read here rather than after the survey, and are not read
+    // again; one with no region (a side touching along the other to second order) pays them
+    // before a survey that might have answered without.
+    if pair.own && may_share(pair.s, pair.e, tol) {
+        let Some(found) = pair.rims(budget, stop)? else {
+            sides.found = Found::Read(None);
+            return Ok(Err(sides));
+        };
+        let region = match pair.region(&found, budget, stop) {
+            Ok(region) => region,
+            Err(Cut::Undecided) => {
+                // The sides give no answer: known here, so not asked again after the survey.
+                let at = pair.touching(&found);
+                sides.found = Found::Read(None);
+                return Ok(match at {
+                    Some(at) => Ok(Err(at)),
+                    None => Err(sides),
+                });
+            }
+            Err(Cut::End(e)) => return Err(e),
+        };
+        let at = region
+            .as_ref()
+            .map_or_else(|| pair.touching(&found), |r| Some(r.witness()));
+        let Some(at) = at else {
+            sides.found = Found::Apart(found);
+            return Ok(Err(sides));
+        };
+        let built = pair.answer_beside(found, region, budget, stop);
+        return Ok(Ok(sides.read(built, at)?));
+    }
     let Some(on) = sides_touch(pair.s, pair.e, tol, budget, stop)? else {
         return Ok(Err(sides));
     };
@@ -245,11 +322,8 @@ pub(super) fn rim_stretch(
     let Some(found) = found else {
         return Ok(Ok(Err(at)));
     };
-    Ok(Ok(match pair.answer(found, budget, stop) {
-        Ok((t, owed)) => Ok((widened(t, sides.images.map(|i| i.map(|(_, d)| d))), owed)),
-        Err(Cut::Undecided) => Err(at),
-        Err(Cut::End(e)) => return Err(e),
-    }))
+    let built = pair.answer(found, budget, stop);
+    Ok(Ok(sides.read(built, at)?))
 }
 
 /// A closed-form surface over `e` as its exact NURBS image in the same uv
@@ -335,6 +409,10 @@ struct Pair<'s> {
     swap: bool,
     /// The march's rule: the arm of `DecisionSite::MarchCert` the pair is asked under.
     rule: Rule,
+    /// Both surfaces were NURBS as given, before any closed form became its image: a region
+    /// they share is asked by the certified proof ([`Region::of`], row PF4990). Read from the
+    /// kinds given, so the same in either order.
+    own: bool,
 }
 
 impl<'s> Pair<'s> {
@@ -349,6 +427,7 @@ impl<'s> Pair<'s> {
         tol: f64,
         rule: Rule,
     ) -> Self {
+        let own = matches!((a, b), (Surface::Nurbs(_), Surface::Nurbs(_)));
         let [a, b] =
             [(a, &images[0]), (b, &images[1])].map(|(s, i)| i.as_ref().map_or(s, |(n, _)| n));
         let swap = key(b, be) < key(a, ae);
@@ -361,6 +440,7 @@ impl<'s> Pair<'s> {
             tol,
             swap,
             rule,
+            own,
         }
     }
 }
@@ -451,16 +531,41 @@ impl Pair<'_> {
             })
     }
 
-    fn answer(
+    /// The region the patches share beside `found`'s stretches ([`Region::of`]).
+    fn region(
+        &self,
+        found: &Rims,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Region<'_>>, Cut> {
+        Region::of(
+            self.s,
+            self.e,
+            &found.stretches,
+            self.res,
+            self.own,
+            budget,
+            stop,
+        )
+    }
+
+    /// The answer from the sides `found`, the region beside them decided here.
+    fn answer(&self, found: Rims, budget: &mut Budget, stop: &Stop) -> Result<(Traced, Owed), Cut> {
+        let region = self.region(&found, budget, stop)?;
+        self.answer_beside(found, region, budget, stop)
+    }
+
+    /// The answer from the sides `found` and the `region` read beside them.
+    fn answer_beside(
         &self,
         mut found: Rims,
+        region: Option<Region<'_>>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Traced, Owed), Cut> {
         let tol = self.tol;
         // Every stretch is left out of the search; those round a shared region are no curves.
         let beside = found.stretches.clone();
-        let region = Region::of(self.s, self.e, &found.stretches, self.res, budget, stop)?;
         if let Some(r) = &region {
             found.stretches = r.others(found.stretches);
         }
@@ -1461,4 +1566,154 @@ pub(super) fn runs_near(
         stack.extend([(m, b), (a, m)]);
     }
     Ok(None)
+}
+
+/// A region decided and its answer built, each once ([`rim_stretch`], row PF6628).
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::cast_precision_loss)]
+mod once_tests {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net as Points, NurbsSurface};
+
+    use super::super::intersect_sampled;
+    use super::*;
+
+    const TOL: f64 = 1e-6;
+
+    /// The patch of degree `d` along u (simple inner knots a unit apart) and of degree 1 along
+    /// `y`, whose `n` rows of control points are at `[x, z] = at(i, y)` on the two ends of `y`.
+    fn patch(
+        d: usize,
+        n: usize,
+        y: [f64; 2],
+        at: impl Fn(usize, f64) -> [f64; 2],
+    ) -> (Surface, Extent2d) {
+        let spans = n - d;
+        let mut ku = vec![0.0; d];
+        ku.extend((0..=spans).map(|i| i as f64));
+        ku.extend(vec![spans as f64; d]);
+        let points = (0..n)
+            .flat_map(|i| y.map(|y| (i, y)))
+            .map(|(i, y)| {
+                let [x, z] = at(i, y);
+                [x, y, z]
+            })
+            .collect();
+        let s = NurbsSurface::new(
+            KnotVector::new(d, ku).unwrap(),
+            KnotVector::new(1, vec![y[0], y[0], y[1], y[1]]).unwrap(),
+            Points::new(n, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let e = Extent2d::from_bounds(0.0, y[0], spans as f64, y[1]).unwrap();
+        (Surface::Nurbs(Arc::new(s)), e)
+    }
+
+    /// A sheet over the floor `z = 0`, `[0, 4]` each way: it lies on the floor from `x = 2` out
+    /// and turns up and over. With `dips` it comes down to touch the floor from above along a
+    /// line inside both patches. With `to_rim` it goes on over the floor's side `x = 0` and
+    /// ends along that side, rising from it on one side of `y = 2.5` and falling on the other:
+    /// a crossing stretch on both rims with a touch on it.
+    fn sheet(dips: bool, to_rim: bool) -> (Surface, Extent2d) {
+        let mut rows = vec![
+            [2.0, 0.0],
+            [3.0, 0.0],
+            [4.0, 0.0],
+            [5.0, 0.0],
+            [6.0, 0.0],
+            [8.0, 1.0],
+            [8.0, 4.0],
+            [4.0, 6.0],
+        ];
+        if dips {
+            // `(2 + 4 (-1) + 2) / 6 = 0` at the knot, with no slope there.
+            rows.extend([[1.5, 2.0], [1.0, -1.0], [0.5, 2.0]]);
+        }
+        rows.extend([[0.4, 4.0], [0.3, 6.0]]);
+        let free = rows.len();
+        if to_rim {
+            rows.extend([[-1.0, 6.0], [-1.0, 0.0], [0.0, 0.0]]);
+        }
+        patch(3, rows.len(), [1.0, 6.0], |i, y| {
+            let [x, z] = rows[i];
+            if i == free + 1 {
+                [x, y - 2.5]
+            } else if i == free + 2 {
+                [x, z]
+            } else {
+                [x + 0.2 * y, z]
+            }
+        })
+    }
+
+    /// The pair shares a region in every case. Where the sheet dips to the floor again the
+    /// answer beside the region cannot be decided: the pair is refused at a point of the region
+    /// for the units of one reading of the sides, one decision and one attempt, with and
+    /// without a rim stretch with a touch, and never goes to the survey (`rim_stretch` hands a
+    /// pair over by `Err`). Where it does not dip the same steps give the answer.
+    #[test]
+    fn a_region_whose_answer_is_undecided_is_tried_once_and_refused() {
+        let res = Resolution::new(Length::from_mm(TOL)).unwrap();
+        let acc = [Accuracy::new(Length::from_mm(TOL)).unwrap(); 2];
+        let tol = coincident(res, acc[0], acc[1]).mm();
+        let stop = Stop::new();
+        let floor = patch(1, 2, [0.0, 4.0], |i, _| [4.0 * i as f64, 0.0]);
+        for (dips, to_rim, turned) in [
+            (true, false, false),
+            (true, false, true),
+            (true, true, false),
+            (true, true, true),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            let case = format!("dips {dips}, to the rim {to_rim}, turned {turned}");
+            let other = sheet(dips, to_rim);
+            let [a, b] = ordered(usize::from(turned), [&floor, &other]);
+            let (s, e) = ([&a.0, &b.0], [&a.1, &b.1]);
+            let images = Sides::imaged(s, e).images;
+            let pair = Pair::of(s, &images, e, acc, res, tol, Rule::CERTIFIED);
+            assert!(pair.own && may_share(pair.s, pair.e, tol), "{case}");
+
+            let mut once = Budget::unlimited();
+            let found = pair.rims(&mut once, &stop).unwrap().unwrap();
+            assert_eq!(pair.touching(&found).is_some(), to_rim, "{case}");
+            let region = pair.region(&found, &mut once, &stop).ok().flatten();
+            let region = region.unwrap_or_else(|| panic!("no region: {case}"));
+            let at = region.witness();
+            let built = pair.answer_beside(found, Some(region), &mut once, &stop);
+            assert_eq!(matches!(built, Err(Cut::Undecided)), dips, "{case}");
+            assert_eq!(built.is_ok(), !dips, "{case}");
+
+            let mut used = Budget::unlimited();
+            let got = rim_stretch(s, e, acc, res, Rule::CERTIFIED, &mut used, &stop).unwrap();
+            let Ok(got) = got else {
+                panic!("sent to the survey: {case}");
+            };
+            assert_eq!(used.used(), once.used(), "{case}");
+            assert_eq!(got.err(), dips.then_some(at), "{case}");
+
+            let whole = intersect_sampled(
+                s[0],
+                e[0],
+                s[1],
+                e[1],
+                acc,
+                res,
+                Length::from_mm(1e-3),
+                &mut Budget::unlimited(),
+                &stop,
+            );
+            match whole {
+                Ok((t, owed)) => {
+                    assert!(!dips && !t.coincident.is_empty(), "{case}");
+                    assert_eq!(owed, Some(Owed::CoincidentPatches), "{case}");
+                }
+                Err(SsiError::Unresolved { at: p, .. }) => {
+                    assert!(dips && (p - at).length() < TOL, "{case}: {p:?}");
+                }
+                Err(x) => panic!("{case}: {x:?}"),
+            }
+        }
+    }
 }

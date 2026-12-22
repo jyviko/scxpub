@@ -133,7 +133,9 @@ fn volume(body: &Brep) -> f64 {
 /// the common part add up to the tube.
 #[test]
 fn a_thread_running_out_of_an_end_face_keeps_its_vertices_on_the_rim() {
-    keeps_its_vertices_on_the_rim(&tube(), Proofs::Prove);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        keeps_its_vertices_on_the_rim(&tube(), proofs);
+    }
 }
 
 /// A rim with an accuracy of its own places the crossings all the same: one rule for every
@@ -141,7 +143,9 @@ fn a_thread_running_out_of_an_end_face_keeps_its_vertices_on_the_rim() {
 #[test]
 fn a_rim_with_a_recorded_accuracy_still_places_the_threads_crossings() {
     let a = recorded_rims(&tube());
-    keeps_its_vertices_on_the_rim(&a, Proofs::Prove);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        keeps_its_vertices_on_the_rim(&a, proofs);
+    }
 }
 
 /// `body`, each of its circles on the end plane recording an accuracy of 1e-7.

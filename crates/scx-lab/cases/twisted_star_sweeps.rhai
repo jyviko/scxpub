@@ -15,7 +15,9 @@
 //
 // Parameters:
 //   t, w, rc  tip radius, lens half-width (the tip sharper as w drops), disc radius
-//   section   star / lens: the lens along x alone (no roots or hole; R19d, PF6369)
+//   section   star / lens: the lens along x alone (no roots or hole; R19d, PF6369). On the spline
+//             its sections turn back at the bend; the body is what its walls enclose, about 0.2 of
+//             538.9 less than all the sections sweep (PF6675)
 //   hole      on / off: the curved-square hole (a second loop with concave corners)
 //   path      line (L along z) / arc (rp, ang: bending toward +x) / helix (rh, pitch, turns:
 //             exact, leaving the origin along z) / helix_fit (the same helix as the drawn 3D
@@ -34,7 +36,8 @@
 //   the disc (5.798016865), middle = lens ∩ lens (15.611436256).
 //   line: V = A L (1 + s + s^2)/3, any twist (the section turns about its centroid on the axis):
 //   1206.779667 at L 10; s 2: 2815.819224.
-//   arc:  V = A rp th (1 + s + s^2)/3 while rp > t (Pappus). rp < t, twist 0: the tip past the
+//   arc:  V = A rp th (1 + s + s^2)/3 while rp >= t (Pappus; rp = t: the tip
+//   turns in place on the axis, a pole of its two spindle walls). rp < t, twist 0: the tip past the
 //   axis sweeps out on the far side, so V = Pappus + 2 th M, M = integral over x > rp of (x - rp)
 //   (the pin gives Pappus: that piece counted negative). rp < t twisted: the body meets itself;
 //   scx refuses (correct), the pin builds the Pappus value self-overlapping.
@@ -130,6 +133,10 @@ let body = swept(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), secti
 let sides = if shape == "lens" { 4 } else if hole == "on" { 16 } else { 12 };
 if path == "arc" && rp <= t {
     // the section reaches the bend's axis: what passes it sweeps out a piece of its own
+    expect(body, #{ check: "clean" });
+} else if path == "helix_fit" && twist == 0.0 {
+    // an edge across the walls where the fit spline's end spans, bending up to twice as hard as
+    // the helix, crease them (PF6371): as many as this path and section have
     expect(body, #{ check: "clean" });
 } else {
     expect(body, #{ check: "clean", faces: sides + 2, edges: 3 * sides });

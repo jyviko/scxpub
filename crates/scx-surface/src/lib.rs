@@ -160,6 +160,7 @@ pub mod spine_skin;
 mod spline_circle;
 mod spline_seam;
 mod stall;
+mod stand_in;
 mod surface;
 pub mod sweep_along;
 mod swept_quadric;
@@ -187,7 +188,7 @@ pub use axial::{
 };
 pub use closed::Closed;
 pub use cone::Cone;
-pub use cover::{COVER_SAMPLES, Cover, GrownCover, Growth};
+pub use cover::{COVER_SAMPLES, ContinuedAlong, Cover, GrownCover, Growth};
 pub use cylinder::Cylinder;
 pub use drop_fit::{DropFitError, fit_drop};
 pub use drop_trace::trace_drop;
@@ -199,7 +200,7 @@ pub use extend::{
     MARGIN_BASIS, MARGIN_STATIONS, SideGrown, SideMargins, continuation_for, extend,
     extend_by_distance, extend_by_distance_at, extend_by_margin, extend_by_side_margins,
     extend_offset_by_distance, extend_ruled_by_margin, extend_ruled_past, extend_sides,
-    extend_sides_over, extend_sides_over_by, grown_by, grown_by_sides,
+    extend_sides_over, extend_sides_over_by, extended_within, grown_by, grown_by_sides,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
@@ -235,14 +236,15 @@ pub use meet::{Meet, MeetError, points_meet};
 pub use meet_curvature::meet_curvature;
 pub use net_crossing::{NetCrossing, NetRoot, net_crossing, net_root};
 pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
+pub use nurbs_hits::net_normal;
 pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
-    Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, flat_projection,
-    is_chart_image, is_projection, near_form, pcurve_of, pcurve_of_projection, pcurve_standing,
-    pcurve_through, phased_helix, phased_row, rounding_covers_radius, row_on_wall, row_path,
-    ruling_past_apex, samples_bound_a_turn, spline_off_plane, standing_of, standing_rounding,
-    twin_pcurve,
+    Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, circle_row_gap,
+    flat_projection, is_chart_image, is_projection, near_form, pcurve_of, pcurve_of_projection,
+    pcurve_standing, pcurve_through, phased_helix, phased_row, rounding_covers_radius, row_on_wall,
+    row_path, ruling_past_apex, samples_bound_a_turn, spline_off_plane, standing_of,
+    standing_rounding, twin_pcurve,
 };
 pub use pieces::FormPiece;
 pub use plane::Plane;
@@ -253,9 +255,9 @@ pub use procedural::{
     OFFSET_FIT_RELATIVE, Offset, OffsetProof, OffsetWritten, PathMotion, Place, Procedural,
     ProceduralError, REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, Rail, RailPiece, Revolution,
     RevolvedError, RevolvedOffset, SCREW_RECOGNISED, Screw, ScrewLine, ScrewedError, ScrewedOffset,
-    SectionFault, Separator, Sweep, WholeBox, as_screw, collapses_everywhere, controls_in_meridian,
-    fit_floor, meridian_rail, net_revolution, net_screw, offset_revolved, offset_screwed,
-    revolution_axis, same_revolution, screw_line,
+    SectionFault, Separator, Sweep, WholeBox, as_screw, collapses_everywhere,
+    continued_along_meridian, controls_in_meridian, fit_floor, meridian_rail, net_revolution,
+    net_screw, offset_revolved, offset_screwed, revolution_axis, same_revolution, screw_line,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as};
@@ -272,8 +274,12 @@ pub use sphere::Sphere;
 pub use spindle::{SpindlePart, SpindleView, TorusPart};
 pub use spline_circle::{SplineCircle, spline_circle};
 pub use stall::Stall;
+pub use stand_in::{StandIn, StandInError};
 pub use surface::{IsoU, NormalBend, Surface, SurfaceJets, principal_mean_and_gap};
-pub use swept_quadric::{Swept, SweptCurve, SweptError, extruded, parameter_of, revolved};
+pub use swept_quadric::{
+    Crossing, RevolvedHalf, Swept, SweptCurve, SweptError, axis_offset, conic_centre, extruded,
+    parameter_of, revolved, revolved_halves,
+};
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use torus::Torus;
 pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, certify_stretch};

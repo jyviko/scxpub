@@ -468,3 +468,102 @@ fn a_revolution_box_a_hair_past_the_seam_is_read_through_its_net() {
     assert!(matches!(read.as_ref(), Surface::Procedural(_)), "{read:?}");
     assert_eq!(bound, 0.0);
 }
+
+/// Row PF6733: a box that runs past its surface's seam by a strip narrower than the zone is read
+/// through the net cut back to the knots, and the strip's width is charged to the gap. A line
+/// through the strip still meets the read there, whether or not the caller uses the gap: at the
+/// strip's far end and in its middle, at widths from a thousandth of what the read takes up to
+/// half the zone, past either end of the period. The hit is the line's own crossing of the
+/// surface, at a parameter within the gap of the true one.
+fn line_through_the_strip_is_met(s: &Surface, what: &str, period: f64, v: f64, over: Extent1d) {
+    let res = scx_num::units::Resolution::default();
+    let zone = res.zone().mm();
+    let at = |u: f64| s.point(Point2::new(u, v));
+    let speed = at(1e-4 * period).distance(at(0.0)) / (1e-4 * period);
+    let mut missed = Vec::new();
+    let mut read_through = 0;
+    for part in [0.001, 0.01, 0.1, 0.3, 0.45] {
+        let hair = part * zone / speed;
+        for (end, u0, u1) in [
+            (-1.0, -hair, 0.5 * period),
+            (1.0, 0.5 * period, period + hair),
+        ] {
+            let se = Extent2d::from_bounds(u0, over.min(), u1, over.max()).unwrap();
+            let (read, gap) = scx_surface::read_as(s, &se, zone);
+            let Surface::Nurbs(net) = read.as_ref() else {
+                continue;
+            };
+            read_through += 1;
+            let marked = net.period(scx_nurbs_surface::ParamAxis::U).is_some();
+            for along in [0.5, 0.99] {
+                let u = if end < 0.0 {
+                    -along * hair
+                } else {
+                    period + along * hair
+                };
+                let q = at(u);
+                let across = at(u + 0.5 * period);
+                let from = across + (q - across) * 0.5;
+                let line = Curve::Line(scx_curve::Line::through(from, q).unwrap());
+                let ce = Extent1d::new(0.0, 1.5 * from.distance(q)).unwrap();
+                let hits = scx_surface::intersect_curve(
+                    &line,
+                    &ce,
+                    read.as_ref(),
+                    &se,
+                    res,
+                    &mut scx_num::budget::Budget::unlimited(),
+                    &scx_num::budget::Stop::new(),
+                )
+                .unwrap();
+                let off = 1e-9 + gap;
+                let met = hits.iter().any(|h| match h {
+                    scx_surface::CurveSurfaceHit::Point { point, uv, .. } => {
+                        point.distance(q) <= off && (uv.x - u).abs() * speed <= 1.01 * off
+                    }
+                    scx_surface::CurveSurfaceHit::Overlap { .. } => false,
+                });
+                if !met {
+                    missed.push(format!(
+                        "{what} {part} {end} {along} marked {marked} gap {gap:e} u {u:e}: {q:?} {hits:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        read_through >= 6,
+        "{what}: read through its net {read_through} times"
+    );
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// [`line_through_the_strip_is_met`] on a revolution, whose net closes exactly and is marked so.
+#[test]
+fn a_line_through_the_strip_past_a_revolutions_seam_meets_the_read() {
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    let s = revolved(&quarter_circle(3.0), whole, Point3::ORIGIN, Vec3::Z);
+    line_through_the_strip_is_met(&s, "revolution", 1.0, 0.5, whole);
+}
+
+/// [`line_through_the_strip_is_met`] on a round wall wound round a cylinder, whose net is a fit.
+#[test]
+fn a_line_through_the_strip_past_a_wrapped_walls_seam_meets_the_read() {
+    // a cylinder's `u` is a length round it
+    let turn = core::f64::consts::TAU * 2.0;
+    let at = Frame::new(Point3::new(0.0, 40.0, 3.0), Vec3::Y, Vec3::X).unwrap();
+    let base = Cylinder::new(at, Length::from_mm(2.0), Sense::Forward).unwrap();
+    let about = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::Y).unwrap();
+    let bend = scx_surface::Bend::new(about, Length::from_mm(40.0)).unwrap();
+    let wall = scx_surface::InVolume::new(
+        Surface::Cylinder(base),
+        scx_surface::VolumeMap::Bend(bend),
+        Extent2d::from_bounds(0.0, 0.0, turn, 0.2).unwrap(),
+        1e-6,
+        &mut scx_num::budget::Budget::unlimited(),
+        &scx_num::budget::Stop::new(),
+    )
+    .unwrap();
+    let s = Surface::from(Procedural::new(wall).unwrap());
+    line_through_the_strip_is_met(&s, "wrapped", turn, 0.1, Extent1d::new(0.0, 0.2).unwrap());
+}

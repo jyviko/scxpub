@@ -25,6 +25,19 @@
 //! `pass` passes over (a true knee) is read past to the next answer. The other tests are the
 //! certified ones of both modes.
 //!
+//! At a regular curve slowed to a stop the search's least is the rounding of its own reading
+//! beside the end. Where the stored control points themselves are such a stop
+//! ([`ShapeCheck::stops_straight`], decided exactly) an answer beside the end is passed over as
+//! far as the radius is proved past the tolerance, from the end itself out
+//! ([`ShapeCheck::proved_from_stop`]; row `PF6392`: the oloid's rims). Any other stop keeps its
+//! finding: the certified arm's reading of one that only rounds to a stop
+//! ([`ShapeCheck::limit_start`], row `PF2421`) passes a first piece it does not prove, and a
+//! real tight turn can lie inside it.
+//!
+//! The search has no value at a stop itself, so it misses a straight stop whose limit radius is
+//! below the tolerance; that limit is read enclosed at the end ([`ShapeCheck::tight_stop`], row
+//! `PF6634`).
+//!
 //! Every answer is a sample: a least between guesses that no Brent search reaches is missed.
 //! The edge owes `Owed::SampledCurveMinimum`; a re-run under `Proofs::Prove` proves it.
 
@@ -152,12 +165,34 @@ pub(super) fn tests_12_14(
     } else {
         least(licence, &curve, Least::Radius, sep, budget, stop)?
     };
+    // The objective has no value at a stop, so the search cannot answer there: a straight stop
+    // whose limit radius is proved below the tolerance is read by itself (row `PF6634`).
+    if !radius_clears {
+        for (end, at) in [lo_t, hi_t].into_iter().enumerate() {
+            if tests.stops.get(end) == Some(&true)
+                && check.stops_straight(end)
+                && check.tight_stop(end, tests.radius_tol)
+            {
+                if let Some(v) = fail(ShapeTest::Radius, at, true) {
+                    return Ok(Some(v));
+                }
+                // listed: the pin reports one problem
+                if tests.every {
+                    return Ok(None);
+                }
+            }
+        }
+    }
     // Test 14: the first answer not inside a zero-speed end's stretch. The stretches are read
     // only where an answer is below the tolerance (perf: `grows` is a certified search).
     let mut stretch = [None; 2];
     if radii.first().is_some_and(|&(_, r)| r < tests.radius_tol) {
         for (end, slot) in stretch.iter_mut().enumerate() {
             if !tests.stops.get(end).copied().unwrap_or(false) {
+                continue;
+            }
+            if check.stops_straight(end) {
+                *slot = check.proved_from_stop(end, tests.radius_tol, budget, stop)?;
                 continue;
             }
             let Some((s, local)) = check.stretch(end, tests.radius_tol) else {

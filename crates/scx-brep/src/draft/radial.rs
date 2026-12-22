@@ -140,6 +140,8 @@ struct Leaving {
     bend: f64,
     /// The face's largest principal curvature, which bounds how far `bend` can move.
     kmax: f64,
+    /// The face's surface's [`scx_surface::Surface::quadric_tan`].
+    quadric: Option<f64>,
 }
 
 impl Draft {
@@ -233,6 +235,7 @@ impl Draft {
                     angle,
                     bend: bend.along * sense,
                     kmax: bend.largest,
+                    quadric: surface.quadric_tan(),
                 });
             }
         }
@@ -286,6 +289,7 @@ impl Draft {
                             [l, m].map(|v| crate::radial_tie::Leave {
                                 bend: v.bend,
                                 kmax: v.kmax,
+                                quadric: v.quadric,
                             }),
                             rho,
                         )

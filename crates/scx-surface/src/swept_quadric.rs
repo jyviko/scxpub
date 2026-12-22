@@ -40,12 +40,13 @@ use scx_curve::{Boosts, Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::Clamp;
 use scx_num::error::ErrorKind;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
-use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_num::{eft, fmath};
 use scx_nurbs::Approach;
 
 use crate::spline_circle::{SplineCircle, spline_circle};
@@ -67,6 +68,9 @@ pub enum SweptError {
     Curve(CurveError),
     /// The surface's constructor refuses its numbers, or its inversion did not finish.
     Surface(SurfaceError),
+    /// A revolved circle or ellipse that meets its axis: the face's boundary lies on the
+    /// other half of the profile from the piece the file writes (row PF5745).
+    Side,
 }
 
 impl SweptError {
@@ -75,7 +79,7 @@ impl SweptError {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Unbounded => ErrorKind::Unsupported,
-            Self::Placement => ErrorKind::Refused,
+            Self::Placement | Self::Side => ErrorKind::Refused,
             Self::Curve(e) => e.kind(),
             Self::Surface(e) => e.kind(),
         }
@@ -87,6 +91,7 @@ impl SweptError {
         match self {
             Self::Unbounded => "swept_unbounded",
             Self::Placement => "swept_placement",
+            Self::Side => "swept_side",
             Self::Curve(e) => e.name(),
             Self::Surface(e) => e.name(),
         }
@@ -102,6 +107,9 @@ impl fmt::Display for SweptError {
             Self::Placement => {
                 f.write_str("the swept surface's axis, vector or curve has no direction")
             }
+            Self::Side => f.write_str(
+                "the revolved face's boundary lies on the other side of the axis from its profile",
+            ),
             Self::Curve(e) => write!(f, "{e}"),
             Self::Surface(e) => write!(f, "{e}"),
         }
@@ -173,8 +181,7 @@ pub fn revolved(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Made {
-    let v = axis.normalized().ok_or(SweptError::Placement)?.as_vec();
-    if !origin.is_finite() {
+    if axis.normalized().is_none() || !origin.is_finite() {
         return Err(SweptError::Placement);
     }
     let rec = &mut Rec {
@@ -182,14 +189,15 @@ pub fn revolved(
         budget,
         stop,
     };
+    let written = (origin, axis);
     // A rational spline that is exactly a circle sweeps what that circle sweeps, where that is
     // a quadric (the pin's `canonical`, PF1123); otherwise the spline is swept as written.
     if let Some((k, bound)) = circle_generator(g, rec)
-        && let Ok(made) = revolve(&k, origin, v, rec, None, &[])
+        && let Ok(made) = revolve(&k, written, rec, None, &[])
     {
         return Ok(with_bound(made, bound));
     }
-    revolve(g, origin, v, rec, reach, corners)
+    revolve(g, written, rec, reach, corners)
 }
 
 /// The surface the generator `g` sweeps along the vector `a` (mm), ISO 10303-42's
@@ -239,6 +247,19 @@ const POINTS: f64 = 1e-6;
 
 /// `d`, or 0 where it is within rounding of `scale` (a bound that rounding alone keeps
 /// from 0 must not stop an exact surface counting as exact, as an offset of it needs).
+///
+/// What this covers, and only this: the storage rounding of a recognised quadric's own
+/// frame and dimensions, `FLAT` (16 units in the last place) of the scale of the numbers
+/// stored. A sphere's or torus's frame is a point and a unit direction in `f64`: its centre
+/// cannot in general be put exactly on the written axis (the foot of a circle's centre
+/// rounds to the coordinates' last place), as its unit direction cannot be exactly the
+/// written ratios' (never counted). Either moves the surface by that rounding of where it
+/// is stored, which is the representation's, not a deviation of the shape; counted, no
+/// oblique torus or sphere would be exact and its closed-form offset would wait. It decides
+/// nothing: whether a circle sweeps a sphere, a ring or a spindle, and its radii, come from
+/// [`axis_offset`] of its centre against the written axis, before any frame is stored
+/// (t2 1220zzL7). A procedural revolution evaluated about a foot far from the written point
+/// is not covered: its displacement is carried unsnapped ([`revolve`]).
 fn snapped(d: f64, scale: f64) -> f64 {
     if d <= FLAT * scale { 0.0 } else { d }
 }
@@ -553,6 +574,540 @@ fn open_revolved(
     open_range(g, lo, hi)
 }
 
+/// A side's arc `(lo, hi)` on the generator, and where the face's boundary lies on both
+/// halves of the conic (its piece unwritten), both halves' arcs, the side's first.
+type SideArc = ((f64, f64), Option<[(f64, f64); 2]>);
+
+/// The centre of the circle or ellipse `g` (`None` for another curve): heights along a
+/// revolved conic's axis are read over it ([`RevolvedHalf::crossing`]).
+#[must_use]
+pub fn conic_centre(g: &SweptCurve) -> Option<Point3> {
+    conic(&g.curve).map(|(f, _, _)| f.origin())
+}
+
+/// The offset of `p` from the axis through `c` along the written ratios `u` (any length):
+/// the part of `p - c` square to `u`, `((u x d) x u) / (u . u)`. `u` is first scaled by a
+/// power of two to a largest part of one (exactly), `d = p - c` is kept exactly as two
+/// parts ([`eft::two_sum`]) and each product sum is compensated ([`dot2`]). The offset is
+/// then good to a few units in its own last place plus an absolute part of about
+/// `16 eps^2 |p - c|`, the rounding of the compensated sums before they cancel: a projection
+/// by the rounded unit axis has `eps |p - c|` instead (t2 1220zzL3, 1220zzL4). Ratios of any
+/// finite size, subnormal ones too, are scaled first. Where the parts of `p - c` are below
+/// about `1e-290` the products underflow and the compensation is lost: the absolute part then
+/// grows by up to `32` of the smallest subnormal, a few `1e-322` (t2 1220zzL6). For points
+/// whose parts are below `1e150` in size (STEP's numbers are far smaller); `None` for a zero
+/// or non-finite `u`, or where the arithmetic overflows.
+#[must_use]
+pub fn axis_offset(p: Point3, c: Point3, u: Vec3) -> Option<Vec3> {
+    let big = u.x.abs().max(u.y.abs()).max(u.z.abs());
+    if !(big > 0.0 && big.is_finite()) {
+        return None;
+    }
+    // Subnormal ratios first made normal by `2^64` (exact).
+    let (u, big) = if big < f64::MIN_POSITIVE {
+        let up = f64::from_bits((1023 + 64) << 52);
+        (u * up, big * up)
+    } else {
+        (u, big)
+    };
+    // The power of two that takes `big` into [1, 2), so the scaling is exact and `u . u`
+    // lies in [1, 12].
+    let exponent = ((big.to_bits() >> 52) & 0x7ff) as i64 - 1023;
+    let u = u * f64::from_bits(((1023 - exponent).max(1) as u64) << 52);
+    let [(hx, lx), (hy, ly), (hz, lz)] =
+        [(p.x, c.x), (p.y, c.y), (p.z, c.z)].map(|(p, c)| eft::two_sum(p, -c));
+    let w = Vec3::new(
+        dot2(&[(u.y, hz), (u.y, lz), (-u.z, hy), (-u.z, ly)]),
+        dot2(&[(u.z, hx), (u.z, lx), (-u.x, hz), (-u.x, lz)]),
+        dot2(&[(u.x, hy), (u.x, ly), (-u.y, hx), (-u.y, lx)]),
+    );
+    let uu = dot2(&[(u.x, u.x), (u.y, u.y), (u.z, u.z)]);
+    let r = Vec3::new(
+        dot2(&[(w.y, u.z), (-w.z, u.y)]),
+        dot2(&[(w.z, u.x), (-w.x, u.z)]),
+        dot2(&[(w.x, u.y), (-w.y, u.x)]),
+    ) * (1.0 / uu);
+    (uu > 0.0 && r.is_finite()).then_some(r)
+}
+
+/// `made` about a foot `slip` off the written axis: each point turned moves by at most twice
+/// that (`|(I - R) s|`), added to the bound unless it is the storage rounding of a frame of
+/// numbers of size `stored` ([`snapped`]).
+fn framed(made: (Surface, Option<Length>), slip: f64, stored: f64) -> (Surface, Option<Length>) {
+    let moved = snapped(2.0 * slip, stored);
+    if moved > 0.0 {
+        with_bound(made, moved)
+    } else {
+        made
+    }
+}
+
+/// `u x (p - c)` exactly ([`Expansion`]: its terms carry their own exponents, so no product
+/// overflows or underflows). `None` for a coordinate that is not finite.
+fn cross_exact(p: Point3, c: Point3, u: Vec3) -> Option<[Expansion; 3]> {
+    if !(p.to_vec().is_finite() && c.to_vec().is_finite() && u.is_finite()) {
+        return None;
+    }
+    let d = [(p.x, c.x), (p.y, c.y), (p.z, c.z)].map(|(p, c)| Expansion::difference(p, c));
+    let [dx, dy, dz] = &d;
+    let minor = |a: f64, y: &Expansion, b: f64, x: &Expansion| {
+        y.mul(&Expansion::of(a)).sub(&x.mul(&Expansion::of(b)))
+    };
+    Some([
+        minor(u.y, dz, u.z, dy),
+        minor(u.z, dx, u.x, dz),
+        minor(u.x, dy, u.y, dx),
+    ])
+}
+
+/// Whether `p` lies exactly on the line through `c` along `u`: `u x (p - c)` is exactly
+/// zero ([`cross_exact`]).
+fn on_line(p: Point3, c: Point3, u: Vec3) -> bool {
+    cross_exact(p, c, u).is_some_and(|w| w.iter().all(|x| x.sign() == 0))
+}
+
+/// How the distance of `p` from the axis through `c` along `u` compares with `r`, exactly:
+/// the sign of `|u x (p - c)|^2 - r^2 |u|^2`, the same for any scale of `u` (t2 1220zzLF).
+/// `None` only for a number that is not finite. A circle is a ring's only where this is
+/// `Greater` and meets the axis twice only where it is `Less` (t2 1220zzL9): equality, a
+/// horn, is never decided by a rounded length.
+fn beyond(p: Point3, c: Point3, u: Vec3, r: f64) -> Option<core::cmp::Ordering> {
+    if !r.is_finite() {
+        return None;
+    }
+    let square = |[x, y, z]: &[Expansion; 3]| x.mul(x).add(&y.mul(y)).add(&z.mul(z));
+    let far = square(&cross_exact(p, c, u)?);
+    let ru = [u.x, u.y, u.z].map(|x| Expansion::of(x).mul(&Expansion::of(r)));
+    Some(far.sub(&square(&ru)).sign().cmp(&0))
+}
+
+/// `sum a b` as if in twice the working precision, then rounded (Ogita, Rump and Oishi's
+/// `Dot2`).
+fn dot2(terms: &[(f64, f64)]) -> f64 {
+    let (mut s, mut e) = (0.0, 0.0);
+    for &(a, b) in terms {
+        let (p, pe) = eft::two_prod(a, b);
+        let (t, te) = eft::two_sum(s, p);
+        s = t;
+        e += pe + te;
+    }
+    s + e
+}
+
+/// How far the rounding of a few products and sums of vectors of length up to `scale` may
+/// take a distance computed from them: 64 units in the last place of `scale`, far below any
+/// allowance (t2 1220zzKZ).
+fn rounding(scale: f64) -> f64 {
+    64.0 * f64::EPSILON * scale
+}
+
+/// The arc of the circle or ellipse `g` on the face's side of the axis through `c` along unit
+/// `v`, from where it meets the axis to where it meets it again (the pin's `conic_side_arc`, as
+/// `revolution_of` reads the side), run the conic's own way, and whether the face's boundary
+/// lies on both halves of the conic (an unwritten side the boundary leaves open). Only for a
+/// conic in a plane through the axis, within `acc` over its height, whose arc ends on the axis
+/// within `acc`: a conic off that plane keeps its whole turn (it never meets the axis however
+/// its offset along one way reads; t2 1218zzFE, placement-free since 1218zzFH).
+///
+/// The side `e`: where the file writes the piece used (`g.mid`, a trimmed profile), the radial
+/// way of the generator at its middle, kept (the pin's arc is the one round the trimmed range,
+/// `conic_side_arc`'s `near`). The face's boundary then only has to agree: its farthest corner
+/// from the axis turned onto the profile's plane off that arc by more than `acc`, and turned
+/// onto the other side on the conic, is a boundary on the other half and refuses
+/// ([`SweptError::Side`]).
+///
+/// A whole generator (no piece written) has its side read from the face's boundary, as the
+/// pin's `revolution_of` reads it, but only where the boundary tells the halves apart: the
+/// half whose arc holds every corner turned onto it within `acc`, where one does and the
+/// other does not. Where both hold them (a symmetric conic, or a tilted ellipse centred on
+/// the axis whose face is bounded at its centre's height, where the two halves are equally
+/// wide), the boundary says nothing and the side is the generator's own, the farthest of
+/// the pin's [`PROBES`], and both halves' arcs are given, for the caller to decide from the
+/// face's senses and its neighbours ([`revolved_halves`]). A symmetric conic is no
+/// exception: its halves sweep one locus, but their parameterizations give it opposite
+/// normals, so a face's senses select opposite parts of it (t2 1218zzHF). Comparing the two
+/// turnings' rounded residuals there chose a half by the last bit of a vertex: a reflected
+/// solid (t2 1218zzGS, row PF5745).
+/// Where neither half holds them, the nearer turning of the farthest corner (the pin's
+/// reading).
+///
+/// The conic's offset along `e` is `s0 + m cos(t - phi)`, zero at `phi +- acos(-s0 / m)`, the
+/// copy of `phi` nearest the side's parameter taken. `None` where the conic does not cross the
+/// axis's line along `e` (or only touches it). Where the turn starts is not chosen here: the
+/// face's bounds may cross it (the pin's form is periodic; rows PF5811, PF5745), and its inner
+/// bounds are run the way its outer bound says.
+fn side_arc(
+    g: &SweptCurve,
+    (c, u): (Point3, Vec3),
+    corners: &[Point3],
+    acc: f64,
+) -> Result<Option<SideArc>, SweptError> {
+    let Some((f, a, b)) = conic(&g.curve) else {
+        return Ok(None);
+    };
+    // A circle no nearer the written axis than its radius, exactly ([`beyond`]), never meets
+    // it but at a touch: a horn or a ring keeps its whole turn, however the ratios are
+    // scaled; no rounded ratio at the pole decides (t2 1220zzL9).
+    if let Curve::Circle(k) = &g.curve
+        && beyond(f.origin(), c, u, k.radius().mm()) != Some(core::cmp::Ordering::Less)
+    {
+        return Ok(None);
+    }
+    let Some(v) = u.normalized().map(UnitVec3::as_vec) else {
+        return Ok(None);
+    };
+    // Everything below is read relative to the foot of the conic's centre on the axis: the
+    // centre `fo`, its points, the corners (from the centre, so differenced where they are
+    // written) and the corners turned onto a meridian. No point is made in world space,
+    // whose rounding far from the origin could decide (t2 1220zzKY), and no length is the
+    // axis's point's distance, however far along the axis it is written (t2 1220zzL1): the
+    // centre's offset from the axis is [`axis_offset`]'s, from the axis's written ratios
+    // (t2 1220zzL3).
+    let radial = |w: Vec3| w - v * w.dot(v);
+    let Some(fo) = axis_offset(f.origin(), c, u) else {
+        return Ok(None);
+    };
+    // In a plane through the axis: the axis's points level with the conic (within its larger
+    // semi-axis `r` of its centre's height) within the allowance of the conic's plane, at most
+    // `|radial(fo - c) . n| + r |n . v|` off it. Read in the conic's own place about the axis,
+    // so the same for any origin along the axis.
+    let Some(n) = a.cross(b).normalized() else {
+        return Ok(None);
+    };
+    let n = n.as_vec();
+    let r = a.length().max(b.length());
+    if (fo.dot(n)).abs() + r * (n.dot(v)).abs() > acc {
+        return Ok(None);
+    }
+    // The conic's point at `t` and the angle of `w`'s direction in its own affine frame
+    // ([`parameter_of`]), both relative to `c`.
+    let point = |t: f64| fo + a * fmath::cos(t) + b * fmath::sin(t);
+    let angle = |w: Vec3| {
+        let w = w - fo;
+        fmath::atan2(w.dot(b) / b.dot(b), w.dot(a) / a.dot(a))
+    };
+    let (probe, e0) = g
+        .mid
+        .as_ref()
+        .map_or(&PROBES[..], core::slice::from_ref)
+        .iter()
+        .map(|&t| (t, radial(point(t))))
+        .fold((0.0, Vec3::ZERO), |best, (t, r)| {
+            if r.length() > best.1.length() {
+                (t, r)
+            } else {
+                best
+            }
+        });
+    let Some(e0) = e0.normalized() else {
+        return Ok(None);
+    };
+    let e0 = e0.as_vec();
+    // The arc on the side `e`, its middle the copy of `phi` nearest `near`.
+    let arc = |e: Vec3, near: f64| {
+        let (s0, ca, cb) = (fo.dot(e), a.dot(e), b.dot(e));
+        let m = fmath::hypot(ca, cb);
+        let ratio = -s0 / m;
+        if !(m > 0.0 && (-1.0..=1.0).contains(&ratio)) {
+            return None;
+        }
+        let half = fmath::acos(ratio);
+        let phi = fmath::atan2(cb, ca);
+        let centre = phi + ((near - phi) / TAU).round() * TAU;
+        (centre.is_finite() && half > 0.0).then_some((centre - half, centre + half))
+    };
+    // How far `p` is from the arc `(lo, hi)`: from its point at the same angle where that
+    // lies on the arc, else from the nearer pole.
+    let off_arc = |(lo, hi): (f64, f64), p: Vec3| {
+        let to_pole = (point(lo) - p).length().min((point(hi) - p).length());
+        let t = lo + (angle(p) - lo).rem_euclid(TAU);
+        if t <= hi {
+            (point(t) - p).length()
+        } else {
+            to_pole
+        }
+    };
+    // Each corner as its height over the foot and its radius; the farthest from the axis.
+    let meridian: Vec<(f64, f64)> = corners
+        .iter()
+        .map(|&q| {
+            let w = (q - f.origin()) + fo;
+            (w.dot(v), radial(w).length())
+        })
+        .collect();
+    let far = meridian
+        .iter()
+        .copied()
+        .fold(None, |best: Option<(f64, f64)>, (h, r)| match best {
+            Some((_, d)) if d >= r => best,
+            _ => Some((h, r)),
+        });
+    let at = |side: Vec3, (h, r): (f64, f64)| v * h + side * r;
+    // The parameter of the farthest corner turned onto `side`, else the probe's.
+    let landed = |side: Vec3| far.map_or(probe, |f| angle(at(side, f)));
+    // How far the rounding of the vectors above may take a distance from them: a corner
+    // within the allowance and this of a side is not excluded by it, so a comparison left
+    // unresolved at the allowance never picks a half; both are given, and the face's shell
+    // decides ([`revolved_halves`], t2 1220zzKZ).
+    let slack = rounding(
+        fo.length()
+            + r
+            + meridian
+                .iter()
+                .map(|&(h, d)| h.abs() + d)
+                .fold(0.0, f64::max),
+    );
+    // Whether the arc on `side` may hold every corner turned onto it: no corner is farther
+    // from it than the allowance by more than the rounding.
+    let holds = |side: Vec3| {
+        !meridian.is_empty()
+            && arc(side, landed(side)).is_some_and(|s| {
+                meridian
+                    .iter()
+                    .all(|&m| off_arc(s, at(side, m)) <= acc + slack)
+            })
+    };
+    let (t_ref, either) = match g.mid {
+        Some(_) => (probe, None),
+        None => match (holds(e0), holds(-e0)) {
+            // Both halves hold the boundary: both arcs are given ([`revolved_halves`]).
+            (true, true) => (
+                landed(e0),
+                arc(e0, landed(e0))
+                    .zip(arc(-e0, landed(-e0)))
+                    .map(|(p, q)| [p, q]),
+            ),
+            (true, false) => (landed(e0), None),
+            (false, true) => (landed(-e0), None),
+            (false, false) => {
+                let nearer = far.and_then(|f| {
+                    [e0, -e0]
+                        .into_iter()
+                        .map(|side| {
+                            let p = at(side, f);
+                            let t = angle(p);
+                            (t, (point(t) - p).length())
+                        })
+                        .fold(None, |best: Option<(f64, f64)>, (t, d)| match best {
+                            Some((_, b)) if b <= d => best,
+                            _ => Some((t, d)),
+                        })
+                });
+                (nearer.map_or(probe, |(t, _)| t), None)
+            }
+        },
+    };
+    let e = radial(point(t_ref))
+        .normalized()
+        .map_or(e0, UnitVec3::as_vec);
+    let Some((lo, hi)) = arc(e, t_ref) else {
+        return Ok(None);
+    };
+    let on_axis = |t: f64| radial(point(t)).length() <= acc;
+    if !(on_axis(lo) && on_axis(hi)) {
+        return Ok(None);
+    }
+    // A written piece's side, against the boundary: the farthest corner turned onto the
+    // profile's plane on this side lies on the arc, or turned onto the other side it does not
+    // lie on the conic.
+    if let (Some(_), Some(f)) = (g.mid, far) {
+        let on_conic = |p: Vec3| (point(angle(p)) - p).length() <= acc;
+        if off_arc((lo, hi), at(e, f)) > acc && on_conic(at(-e, f)) {
+            return Err(SweptError::Side);
+        }
+    }
+    Ok(Some(((lo, hi), either)))
+}
+
+/// A half of a whole circle or ellipse that meets its axis, from pole to pole, run the
+/// conic's own way: one of the two [`revolved_halves`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RevolvedHalf {
+    lo: f64,
+    hi: f64,
+}
+
+impl RevolvedHalf {
+    /// The parameter of its middle: `g` with this for its written piece (`SweptCurve::mid`)
+    /// turns this half ([`revolved`]).
+    #[must_use]
+    pub fn mid(&self) -> f64 {
+        0.5 * (self.lo + self.hi)
+    }
+
+    /// Where this half crosses the plane square to the axis through `c` along the written
+    /// ratios `u` at `height` along the axis over the conic's centre ([`conic_centre`]),
+    /// against the circle of `radius` about the axis there: [`Crossing::At`] with whether the
+    /// generator runs the way of the axis, where it crosses once between its poles, plainly
+    /// across the plane, within `acc` of the circle however the rounding fell;
+    /// [`Crossing::Off`] where it crosses so but off the circle by more than `acc` however it
+    /// fell, or where no point of the whole surface is that far from the axis (the rim is not
+    /// on this half); [`Crossing::Unknown`] otherwise.
+    ///
+    /// The plane meets the conic `f + a cos t + b sin t` where `(a.v) cos t + (b.v) sin t`
+    /// is the height over `f`: at most two angles `psi +- acos(height / m)`; this half holds
+    /// those between its poles. The rim is given by its height over the conic's centre and its
+    /// radius, and the conic is read about the foot of its centre on the axis
+    /// ([`axis_offset`]), so no point is made far from it, no azimuth has a say (t2
+    /// 1220zzKS), and nothing is the axis's point's distance (t2 1220zzL1, 1220zzL3). Both
+    /// angles are enclosed, each by its height's miss (with the rounding of the conic's own
+    /// size) over a lower bound of the rise across the enclosure, not its value at the angle
+    /// found, the rise bounded down and its change bounded up past their rounding. One must
+    /// lie plainly on this half's side of the axis (its middle's) and the other plainly on
+    /// the other's, read from the sign of the point's offset over the enclosure, not from the
+    /// stored poles; and the distance from the axis is bounded over the enclosure with the
+    /// rounding of the conic's own size: whatever that leaves unsettled says nothing (t2
+    /// 1220zzL4, 1220zzL6). The rounding is never allowance: `At` and `Off` hold however it
+    /// fell.
+    #[must_use]
+    pub fn crossing(
+        &self,
+        g: &SweptCurve,
+        c: Point3,
+        u: Vec3,
+        height: f64,
+        radius: f64,
+        acc: f64,
+    ) -> Crossing {
+        let Some(v) = u.normalized().map(UnitVec3::as_vec) else {
+            return Crossing::Unknown;
+        };
+        let Some((f, a, b)) = conic(&g.curve) else {
+            return Crossing::Unknown;
+        };
+        let Some(fr) = axis_offset(f.origin(), c, u) else {
+            return Crossing::Unknown;
+        };
+        let radial = |w: Vec3| w - v * w.dot(v);
+        let point = |t: f64| fr + a * fmath::cos(t) + b * fmath::sin(t);
+        let (av, bv) = (a.dot(v), b.dot(v));
+        // `|a| + |b|` bounds the conic's reach from its centre and its curvature `|w''|`,
+        // orthogonal or not.
+        let size = a.length() + b.length();
+        let eps = f64::EPSILON;
+        // The offset's own absolute part ([`axis_offset`]).
+        let tiny = 16.0 * eps * eps * (f.origin() - c).length();
+        // The rounding of a point of the conic from the foot and of its distance from the
+        // axis, its own size's: `a` and `b` as stored (one unit in the last place each),
+        // `cos` and `sin` (one each), the two products and two sums (four), the projection
+        // on the unit axis, itself unit within two, and the length (six): under 16 units of
+        // `|fr| + |a| + |b|`, with one of `radius` for the difference, which is exact where
+        // the two are within a factor of two of each other (Sterbenz).
+        let er = 16.0 * eps * (fr.length() + size) + eps * radius + tiny;
+        // The rounding of the height's miss, its value read with it.
+        let eh = rounding(fr.length() + size + height.abs()) + tiny;
+        // The rounding of `a . v`, `b . v` and so of the rise and of `m`.
+        let es = 16.0 * eps * size;
+        // No point of the whole surface is as far from the axis as the rim: off both halves.
+        let widest = radial(fr).length() + fmath::hypot(radial(a).length(), radial(b).length());
+        if radius - widest > acc + er {
+            return Crossing::Off;
+        }
+        let m = fmath::hypot(av, bv);
+        let ratio = height / m;
+        if !(m > 0.0 && ratio.abs() < 1.0) {
+            return Crossing::Unknown;
+        }
+        // This half's side of the axis: its middle's radial direction, which turns by at
+        // most `tilt` with the rounding of that offset (nothing where it is not plainly off
+        // the axis).
+        let middle = radial(point(self.mid()));
+        let Some(side) = middle.normalized().map(UnitVec3::as_vec) else {
+            return Crossing::Unknown;
+        };
+        if middle.length() <= 4.0 * er {
+            return Crossing::Unknown;
+        }
+        let tilt = 2.0 * er / middle.length() + 4.0 * eps;
+        // Each of the two angles where the plane meets the conic, enclosed: the height's
+        // miss there `r` (rounding added) and the rise `|h'|` (bounded down) give the root
+        // within `d = 2 r / |h'|` wherever `m d` (`m` bounded up, `|h''| <= m`) is at most
+        // half the rise, so the rise holds its sign across and the root is simple. Each
+        // root's side is the sign of its point's offset along `side` over that, not its
+        // angle against the stored poles: one plainly on this side, the other plainly on
+        // the other.
+        let (psi, half) = (fmath::atan2(bv, av), fmath::acos(ratio));
+        let roots = [psi - half, psi + half].map(|t| {
+            let (cos, sin) = (fmath::cos(t), fmath::sin(t));
+            let rise = bv * cos - av * sin;
+            let low = rise.abs() - es;
+            let d = 2.0 * ((av * cos + bv * sin - height).abs() + eh) / low;
+            if !(low > 0.0 && (m + es) * d <= 0.5 * low) {
+                return None;
+            }
+            // The point and its slope both taken square to the axis before the side is
+            // read, so no height times the side's own tilt off square has a say (t2
+            // 1220zzL7); the side's turn, the slope's rounding and the curvature bounded.
+            let off = radial(point(t));
+            let at = off.dot(side);
+            let slope = radial(b * cos - a * sin).dot(side).abs() + es;
+            let spread = er + off.length() * tilt + slope * d + 0.5 * size * d * d;
+            let on = if at > spread {
+                Some(true)
+            } else if at < -spread {
+                Some(false)
+            } else {
+                None
+            };
+            Some((t, rise, d, on?))
+        });
+        let ([Some((t, rise, d, true)), Some((_, _, _, false))]
+        | [Some((_, _, _, false)), Some((t, rise, d, true))]) = roots
+        else {
+            return Crossing::Unknown;
+        };
+        // The conic's distance from the axis there, from the foot, and how far it may be
+        // from the distance at the root: the slope's radial part over `d`, the curvature
+        // over `d^2 / 2`, and the rounding.
+        let (cos, sin) = (fmath::cos(t), fmath::sin(t));
+        let slope = radial(b * cos - a * sin).length() + es;
+        let spread = er + slope * d + 0.5 * size * d * d;
+        let miss = (radial(point(t)).length() - radius).abs();
+        // Decided against the allowance itself: within it or beyond it however the
+        // rounding fell, else nothing (t2 1220zzL4).
+        if miss + spread <= acc {
+            Crossing::At(rise > 0.0)
+        } else if miss - spread > acc {
+            Crossing::Off
+        } else {
+            Crossing::Unknown
+        }
+    }
+}
+
+/// Where a [`RevolvedHalf`] crosses a rim's plane ([`RevolvedHalf::crossing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Crossing {
+    /// Once, on the rim's circle within the allowance: whether the generator runs the way
+    /// of the axis there.
+    At(bool),
+    /// Once, off the rim's circle by more than the allowance: the rim is not on this half.
+    Off,
+    /// Not once between the poles, or along the plane: the half says nothing.
+    Unknown,
+}
+
+/// The two halves of the circle or ellipse `g` that a face of the surface [`revolved`] makes
+/// turning `g` about the axis through `c` along `v`, its corners `corners`, allowance `acc`
+/// mm, may lie on: where `g` meets the axis, its piece is unwritten (`mid` `None`), and the
+/// face's boundary lies on both halves within `acc` (it does not say which half is turned).
+/// The half [`revolved`] turns first. The halves' parameterizations give their surfaces
+/// opposite normals where they meet (a symmetric conic's halves sweep one locus), so the
+/// face's senses select a different part on each: the caller decides from the face's
+/// neighbours, then gives the half's [`RevolvedHalf::mid`] as the written piece (row
+/// PF5745, t2 1218zzHF). `None` where the boundary tells the halves apart or nothing does.
+#[must_use]
+pub fn revolved_halves(
+    g: &SweptCurve,
+    c: Point3,
+    v: Vec3,
+    corners: &[Point3],
+    acc: f64,
+) -> Option<[RevolvedHalf; 2]> {
+    let (_, halves) = side_arc(g, (c, v), corners, acc).ok().flatten()?;
+    halves.map(|h| h.map(|(lo, hi)| RevolvedHalf { lo, hi }))
+}
+
 /// The parameter of `g` at its point nearest `p` (for a conic, the angle of `p`'s direction
 /// in the conic's own affine frame).
 pub fn parameter_of(g: &Curve, p: Point3) -> Option<f64> {
@@ -659,15 +1214,20 @@ fn with_bound((s, d): (Surface, Option<Length>), bound: f64) -> (Surface, Option
     (s, Some(Length::from_mm(d)))
 }
 
-/// [`revolved`] of the generator `g` about the axis through `c` along unit `v`.
+/// [`revolved`] of the generator `g` about the axis through `c` along the written ratios
+/// `u`. A conic's offset from the axis, its side and its dimensions are read from these
+/// ([`axis_offset`], [`side_arc`]), never from a foot made in world space, so that point's
+/// rounding decides nothing: not the side (t2 1220zzL6), not sphere, ring or spindle
+/// (t2 1220zzL7).
 fn revolve(
     g: &SweptCurve,
-    c: Point3,
-    v: Vec3,
+    written: (Point3, Vec3),
     rec: &mut Rec<'_>,
     reach: Option<&Extent3d>,
     corners: &[Point3],
 ) -> Made {
+    let (c, u) = written;
+    let v = u.normalized().ok_or(SweptError::Placement)?.as_vec();
     // A NURBS generator (a B-spline, a polyline) sweeps no quadric here (one that is a circle
     // was taken above): its whole turn, exactly, the pin's placed revolution of the whole
     // spline (`topology::swept::revolution_of`, `whole`).
@@ -759,8 +1319,23 @@ fn revolve(
             procedural(Revolution::new(&g.curve, range, c, v).map_err(refused)?)
         }
         Curve::Circle(_) | Curve::Ellipse(_) => {
-            let Some((f, _, _)) = conic(&g.curve) else {
+            let Some((f, a, b)) = conic(&g.curve) else {
                 return Err(SweptError::Unbounded);
+            };
+            // The centre's offset from the axis as written, and its foot there: a world point,
+            // so off the written axis by its rounding `slip`, bounded above; zero only where
+            // the foot is proved exactly on the written line ([`on_line`]; t2 1220zzL7).
+            let o = f.origin();
+            let w = axis_offset(o, c, u).ok_or(SweptError::Placement)?;
+            let centre = o - w;
+            let slip = if on_line(centre, c, u) {
+                0.0
+            } else {
+                axis_offset(centre, c, u)
+                    .ok_or(SweptError::Placement)?
+                    .length()
+                    * (1.0 + 8.0 * f64::EPSILON)
+                    + 16.0 * f64::EPSILON * f64::EPSILON * (centre - c).length()
             };
             let n = f.z().as_vec();
             if n.cross(v).length() <= FLAT {
@@ -771,12 +1346,13 @@ fn revolve(
             }
             if let Curve::Circle(k) = &g.curve {
                 let r = k.radius().mm();
-                let w = radial(f.origin() - c);
                 let big = w.length();
-                let centre = foot(f.origin());
+                // The size of the numbers the quadric's frame and radii are stored as.
+                let stored = centre.x.abs().max(centre.y.abs()).max(centre.z.abs()) + big + r;
                 if big <= acc {
                     // Turning about a line through the sphere's centre keeps it; a centre
-                    // `big` off the axis moves every point at most `big` from that sphere.
+                    // `big` off the axis moves every point at most `big` from the sphere about
+                    // its foot, that foot's slip carried (twice it) as for the torus.
                     let frame =
                         Frame::new(centre, v, default_ref(v)).ok_or(SweptError::Placement)?;
                     let s = oriented(
@@ -785,7 +1361,8 @@ fn revolve(
                         iso,
                         rec,
                     )?;
-                    return recognized(s, big, (f.origin() - c).length().max(r));
+                    let made = recognized(s, big, r)?;
+                    return Ok(framed(made, slip, stored));
                 }
                 // A circle whose plane holds the axis sweeps the torus; one turned from that
                 // plane by `gamma` about its centre is within the chord `2 r sin(gamma / 2)`
@@ -793,7 +1370,13 @@ fn revolve(
                 let m = v.cross(w) * (1.0 / big);
                 let side = if n.dot(m) < 0.0 { -1.0 } else { 1.0 };
                 let chord = r * (n - m * side).length();
-                if chord <= acc && big > r {
+                // A ring only where the centre is proved strictly farther from the written
+                // axis than the radius ([`beyond`]), and its major radius as stored is
+                // too; a horn (equality) or a spindle is no ring (t2 1220zzL9).
+                if chord <= acc
+                    && big > r
+                    && beyond(o, c, u, r) == Some(core::cmp::Ordering::Greater)
+                {
                     let frame = Frame::new(centre, v, w).ok_or(SweptError::Placement)?;
                     let s = oriented(
                         |sense| Torus::new(frame, mm(big), mm(r), sense).map(Surface::Torus),
@@ -801,16 +1384,42 @@ fn revolve(
                         iso,
                         rec,
                     )?;
-                    return recognized(s, chord, r);
+                    // About the foot: its slip, twice it (`|(I - R) s|`), the frame's storage
+                    // rounding ([`snapped`]) where it is within that.
+                    let made = recognized(s, chord, r)?;
+                    return Ok(framed(made, slip, stored));
                 }
             }
-            // Any other conic: its whole turn (the box only says the caller can use it).
             if reach.is_none() {
                 return Err(SweptError::Unbounded);
             }
-            let turn = Extent1d::new(0.0, TAU)
-                .ok_or_else(|| refused(ProceduralError::Range { min: 0.0, max: TAU }))?;
-            procedural(Revolution::new(&g.curve, turn, c, v).map_err(refused)?)
+            // A conic that meets the axis: its arc on the face's side, pole to pole (the pin's
+            // `conic_side_arc`, row PF5745); turned whole it covers the surface twice, once
+            // each way round. Any other conic: its whole turn (the box only says the caller
+            // can use it).
+            let range = match side_arc(g, written, corners, rec.acc)? {
+                Some(((lo, hi), _)) => Extent1d::new(lo, hi),
+                None => Extent1d::new(0.0, TAU),
+            }
+            .ok_or_else(|| refused(ProceduralError::Range { min: 0.0, max: TAU }))?;
+            // Evaluated about the written point, exactly the written line, unless that is
+            // farther from the conic than its own reach, where points about it would cancel
+            // (t2 1220zzL3): then about the foot, its slip carried as the bound, twice it
+            // (`|(I - R) s|`, t2 1220zzL6, 1220zzL7).
+            let reach_of = w.length() + a.length() + b.length();
+            if (o - c).length() <= 2.0 * reach_of {
+                procedural(Revolution::new(&g.curve, range, c, v).map_err(refused)?)
+            } else {
+                procedural(Revolution::new(&g.curve, range, centre, v).map_err(refused)?).map(
+                    |made| {
+                        if slip > 0.0 {
+                            with_bound(made, 2.0 * slip)
+                        } else {
+                            made
+                        }
+                    },
+                )
+            }
         }
         // A parabola or hyperbola: its exact NURBS form over the piece the face needs,
         // revolved as a NURBS generator is (the pin's `bounded`, `revolved`).
@@ -926,4 +1535,42 @@ fn extrude_whole(curve: &Curve, dom: Extent1d, a: Vec3, bx: &Extent3d) -> Made {
     let v = Extent1d::new(v0, v1)
         .ok_or_else(|| refused(ProceduralError::Range { min: v0, max: v1 }))?;
     exact(Extrusion::new(curve, dom, a, v).map_err(refused)?)
+}
+
+#[cfg(test)]
+mod exact_tests {
+    use super::*;
+
+    /// t2 1220zzL9, 1220zzLF: the signs are exact whatever the scale of the axis's ratios.
+    /// The circle at `(25, 0, 0)` is exactly 24 from the axis through the origin along
+    /// `(7, 0, 24) 2^k`, also where the squares pass the doubles' range (`k = 501`, `510`) or
+    /// fall below `2^-900` (`k = -501`). `(0.25, 0, 0)` is off the line along
+    /// `(1, 2^-1074, 0)` by a product, `2^-1076`, that no double holds.
+    #[test]
+    fn a_side_of_the_axis_is_exact_at_every_scale_of_its_ratios() {
+        use core::cmp::Ordering::{Equal, Greater, Less};
+        let tiny = Vec3::new(1.0, f64::from_bits(1), 0.0);
+        assert!(!on_line(Point3::new(0.25, 0.0, 0.0), Point3::ORIGIN, tiny));
+        let at = Point3::new(25.0, 0.0, 0.0);
+        for ratios in [Vec3::new(7.0, 0.0, 24.0), Vec3::new(35.0, 0.0, 120.0)] {
+            for k in [0, 501, 510, -501] {
+                let u = ratios * fmath::powi(2.0, k);
+                assert!(on_line(Point3::ORIGIN + ratios * 2.0, Point3::ORIGIN, u));
+                for (r, want) in [
+                    (1.0, Greater),
+                    (23.999, Greater),
+                    (24.0_f64.next_down(), Greater),
+                    (24.0, Equal),
+                    (24.0_f64.next_up(), Less),
+                    (24.001, Less),
+                ] {
+                    let got = beyond(at, Point3::ORIGIN, u, r);
+                    assert_eq!(got, Some(want), "{ratios:?} 2^{k}, r {r}");
+                }
+            }
+        }
+        let nan = Vec3::new(f64::NAN, 0.0, 1.0);
+        assert!(!on_line(Point3::ORIGIN, Point3::ORIGIN, nan));
+        assert_eq!(beyond(at, Point3::ORIGIN, nan, 1.0), None);
+    }
 }

@@ -608,25 +608,37 @@ impl Assembler<'_> {
         surface: &Surface,
         [south, north]: [Pole; 2],
     ) -> Result<Option<Vec<(EdgeId, Sense)>>> {
+        let Some((u, [va, vb])) = self.revolution_meridian(path, surface) else {
+            return Ok(None);
+        };
+        self.run_to_poles(entity, path, surface, [south, north], u, [va, vb])
+    }
+
+    /// The meridian `u` of revolution `surface` that holds the whole of `path` (the pin's
+    /// `on_meridian` on `Kind::Revolved`, read in closed form), and the `v` the path leaves its
+    /// start at and arrives at its end at: every edge's pcurve a line along `v` (the generator
+    /// turned, [`pcurve_of`]) on one meridian `u`, its middle within the allowance of that
+    /// meridian's point there. `None` when an edge is off the meridian or its pcurve is not one.
+    pub(super) fn revolution_meridian(
+        &self,
+        path: &[(EdgeId, Sense)],
+        surface: &Surface,
+    ) -> Option<(f64, [f64; 2])> {
         let (res, reach) = (self.doc.resolution(), self.allowance());
         let mut u0: Option<f64> = None;
         // The `v` the path leaves its start at and arrives at its end at.
         let (mut va, mut vb) = (None, None);
         for (i, &(e, sense)) in path.iter().enumerate() {
-            let Some(x) = self.edge_in(e) else {
-                return Ok(None);
-            };
-            let Ok(pc) = pcurve_of(&x.curve, surface, x.interval, res) else {
-                return Ok(None);
-            };
+            let x = self.edge_in(e)?;
+            let pc = pcurve_of(&x.curve, surface, x.interval, res).ok()?;
             let (lo, hi) = (x.interval.min(), x.interval.max());
             let (a, b, m) = (pc.point(lo), pc.point(hi), pc.point(0.5 * (lo + hi)));
             if a.x != b.x || a.x != m.x {
-                return Ok(None);
+                return None;
             }
             let u = *u0.get_or_insert(a.x);
             if (surface.point(with(m, 0, u)) - surface.point(m)).length() > reach {
-                return Ok(None);
+                return None;
             }
             let (from, to) = if sense == Sense::Forward {
                 (a.y, b.y)
@@ -638,10 +650,7 @@ impl Assembler<'_> {
             }
             vb = Some(to);
         }
-        let (Some(u), Some(va), Some(vb)) = (u0, va, vb) else {
-            return Ok(None);
-        };
-        self.run_to_poles(entity, path, surface, [south, north], u, [va, vb])
+        Some((u0?, [va?, vb?]))
     }
 
     /// A slit along a meridian of a NURBS surface closed round `u` alone with a pole at each

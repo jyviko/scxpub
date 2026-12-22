@@ -185,6 +185,18 @@ impl AngleLine2 {
         self.start + self.sense.sign() * t
     }
 
+    /// The `t` whose point has `p`'s coordinate along [`Self::axis`], in closed form: the
+    /// inverse of [`Self::point`], up to rounding, for a `p` on the line. The other coordinate
+    /// is not read.
+    #[must_use]
+    pub fn parameter(&self, p: Point2) -> f64 {
+        let along = match self.axis {
+            AngleAxis::U => p.x,
+            AngleAxis::V => p.y,
+        };
+        (self.arcs.angle(along - self.offset) - self.start) * self.sense.sign()
+    }
+
     /// Every `t` on a turn; on the half turn the `t` whose angle is in `[-pi/2, pi/2]`.
     #[must_use]
     pub fn domain(&self) -> ParamDomain {
@@ -677,7 +689,26 @@ mod tests {
                 let want = c.arcs().parameter(c.angle(t));
                 assert!((a - want).abs() < 1e-14 * (1.0 + want.abs()), "{c:?} {t}");
                 assert!((c.arcs().angle(a) - c.angle(t)).abs() < 1e-14 * (1.0 + t.abs()));
+                assert!(
+                    (c.parameter(p) - t).abs() < 1e-14 * (1.0 + t.abs()),
+                    "{c:?} {t}"
+                );
                 assert_eq!(b, 1.5 - 0.25 * t);
+            }
+        }
+    }
+
+    /// A single arc's line, its middle off the origin, on each axis and in each sense.
+    #[test]
+    fn an_arc_line_gives_back_its_parameter() {
+        let arcs = Arcs::mobius(1.0).unwrap();
+        for axis in [AngleAxis::U, AngleAxis::V] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let c = AngleLine2::on_arc(arcs, 0.5, axis, 0.3, sense, 2.0).unwrap();
+                for t in [-0.9, -0.2, 0.0, 0.4, 1.1] {
+                    let back = c.parameter(c.point(t));
+                    assert!((back - t).abs() < 1e-14, "{c:?} {t}: {back}");
+                }
             }
         }
     }

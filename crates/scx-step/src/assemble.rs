@@ -89,9 +89,10 @@ mod sampled {
     use scx_num::cert::{Licence, Unproved};
 
     /// The Sample arm of the bound site `StepEdgeGap` ([`super::Assembler::gaps`], row SD147):
-    /// the edge's gap from a spline face is not searched (`false`: no proof runs), left to the
-    /// face's fitted pcurve, as the pin takes the trim fit's distance for the edge's raise on
-    /// import (`sampled_trim_raise_distance`, `Kernel::with_sampled_trim_raise`).
+    /// the edge's gap from a spline or procedural face is not searched (`false`: no proof
+    /// runs), left to the face's fitted pcurve, as the pin takes the trim fit's distance for
+    /// the edge's raise on import (`sampled_trim_raise_distance`,
+    /// `Kernel::with_sampled_trim_raise`).
     #[allow(clippy::unnecessary_wraps)] // the shape a fork's sampled arm returns (L7)
     pub(super) const fn left_to_fit(
         lic: &Licence<'_>,
@@ -163,6 +164,13 @@ mod touching;
 mod walls;
 
 type Result<T> = core::result::Result<T, BuildError>;
+
+/// Whether a face on `surface` has an inner loop written the way its outer one runs turned
+/// round (the pin's `face_pcurves` `can_turn`: a plane, a cylinder, a cone, a spline, and a
+/// procedural surface, which the pin reads on its spline form).
+fn turns_inner(surface: &Surface) -> bool {
+    !matches!(surface, Surface::Sphere(_) | Surface::Torus(_))
+}
 
 /// `uses` run the other way: reversed in order, each sense turned.
 pub(crate) fn reversed(uses: &[(EdgeId, Sense)]) -> Vec<(EdgeId, Sense)> {
@@ -325,7 +333,7 @@ pub struct Assembled {
     /// pieces' copies of the line and refuses the shell (`ShellNotConnected`) unless that
     /// links them.
     pub pieces: Vec<(u64, Vec<FaceId>)>,
-    /// Whether an edge's gap from a spline face was left to its fitted pcurve
+    /// Whether an edge's gap from a spline or procedural face was left to its fitted pcurve
     /// ([`Owed::StepEdgeGap`], [`Assembler::under`]): a build so made that is refused, or
     /// whose check finds a fault, is made again with every gap proved.
     pub left_to_fit: bool,
@@ -380,7 +388,7 @@ pub struct Assembler<'a> {
     proved_to: ProvedTo,
     /// The mode of the sites the assembly forks ([`Assembler::under`]): Prove unless asked.
     mode: Proofs,
-    /// Whether an edge's gap from a spline face was left to its fitted pcurve
+    /// Whether an edge's gap from a spline or procedural face was left to its fitted pcurve
     /// ([`Assembled::left_to_fit`]).
     left_to_fit: bool,
     /// The plan shells some of whose faces parity turned from the file's sides
@@ -524,8 +532,9 @@ impl<'a> Assembler<'a> {
     }
 
     /// This assembly with its forked sites under `proofs` (row SD147): under Defer and
-    /// Sample an edge's gap from a spline face is left to its fitted pcurve
-    /// ([`Owed::StepEdgeGap`], [`Self::gaps`]), whose bound is deferred too (row PF2830).
+    /// Sample an edge's gap from a spline or procedural face (row PF5824) is left to its
+    /// fitted pcurve ([`Owed::StepEdgeGap`], [`Self::gaps`]), whose bound is deferred too
+    /// (row PF2830).
     #[must_use]
     pub(crate) const fn under(mut self, proofs: Proofs) -> Self {
         self.mode = proofs;
@@ -545,12 +554,12 @@ impl<'a> Assembler<'a> {
         self
     }
 
-    /// Whether a face of the body is a spline's (where [`Self::gaps`] leaves an edge's gap to
-    /// the fit under Defer and Sample).
+    /// Whether a face of the body is a spline's or a procedural surface's (where
+    /// [`Self::gaps`] leaves an edge's gap to the fit under Defer and Sample, row PF5824).
     pub(crate) fn has_spline_face(&self) -> bool {
         self.faces
             .iter()
-            .any(|f| matches!(f.surface, Surface::Nurbs(_)))
+            .any(|f| matches!(f.surface, Surface::Nurbs(_) | Surface::Procedural(_)))
     }
 
     /// The body's size: the diagonal of the box of its edges (and of the whole body's
@@ -638,13 +647,17 @@ impl<'a> Assembler<'a> {
         points
     }
 
+    /// The edge's written vertices' points, its first then its second; `None` for an edge the
+    /// assembler does not hold or a vertex without a point.
+    pub fn edge_ends(&self, edge: EdgeId) -> Option<[Point3; 2]> {
+        let e = self.edges.by_id(edge)?;
+        Some([self.vertex_point(e.ends[0])?, self.vertex_point(e.ends[1])?])
+    }
+
     /// The curve the edge was read on and its interval on it, the curve running from the
     /// edge's first vertex to its second over the interval.
     pub fn edge_run(&self, edge: EdgeId) -> Option<(&Curve, Extent1d)> {
-        self.edges
-            .iter()
-            .find(|e| e.id == edge)
-            .map(|e| (&e.curve, e.interval))
+        self.edges.by_id(edge).map(|e| (&e.curve, e.interval))
     }
 
     /// A box certified to hold every point of the edge: its curve's enclosure over its
@@ -1171,6 +1184,9 @@ impl<'a> Assembler<'a> {
         // left out) gets those walls back, before anything is measured on its edges.
         self.walls(budget, cx.stop)?;
         self.split_at_poles()?;
+        // Which side of its loop a face between two poles is on, by the faces beside it, before
+        // its seams and gaps are read on it.
+        self.settle_lunes();
         self.seams(budget, cx.stop)?;
         self.gaps(budget, cx.stop)?;
         self.pole_meridians(budget, cx.stop)?;
@@ -1388,9 +1404,10 @@ impl<'a> Assembler<'a> {
             .collect();
         // Each edge's gap past the zone against each face that uses it. The bound site
         // StepEdgeGap's fork (row SD147): under Defer and Sample an edge's gap from a spline
-        // face is left to the face's fitted pcurve, as the pin takes the trim fit's distance
-        // for the edge's raise on import (`Kernel::with_sampled_trim_raise`); the edge records
-        // the deferral. An edge the fit cannot then place refuses the build, which
+        // or procedural face is left to the face's fitted pcurve, as the pin takes the trim
+        // fit's distance for the edge's raise on import (`Kernel::with_sampled_trim_raise`,
+        // on every face it reads, a revolution on its spline form, row PF5824); the edge
+        // records the deferral. An edge the fit cannot then place refuses the build, which
         // `scx_step::build` runs again with the gap proved.
         let proofs = self.mode;
         let mut found: Vec<Vec<(usize, Option<f64>)>> = Vec::with_capacity(edges.len());
@@ -1408,7 +1425,12 @@ impl<'a> Assembler<'a> {
                     BoundSite::StepEdgeGap,
                     &mut (),
                     (),
-                    |(), ()| Ok::<_, core::convert::Infallible>(matches!(s, Surface::Nurbs(_))),
+                    |(), ()| {
+                        Ok::<_, core::convert::Infallible>(matches!(
+                            s,
+                            Surface::Nurbs(_) | Surface::Procedural(_)
+                        ))
+                    },
                     |(), ()| Ok(true),
                     |(), lic, ()| sampled::left_to_fit(lic),
                 );
@@ -2301,6 +2323,32 @@ impl<'a> Assembler<'a> {
                     &mut fit,
                 )?;
                 self.notes.push(Note::TurnedFace { face: f.entity });
+            }
+            // An inner bound beside a marked outer one that runs the way the outer runs (alone
+            // it bounds a region) is run the other way (the pin's `face_pcurves`: on a face
+            // whose loops close in uv, each loop but the outer runs clockwise). The pin turns
+            // on a plane, a cylinder, a cone and a spline, a revolution there on its spline
+            // form; a sphere's or a torus's loops are left as read (row PF5811).
+            // Its uses and their pcurves are the same, each run the other way.
+            if f.marked && records.len() > 1 && turns_inner(&f.surface) {
+                let mut turned = false;
+                for (k, r) in records.iter_mut().enumerate().skip(1) {
+                    let alone = FaceRecord::new(f.surface.clone(), sides, vec![r.clone()])
+                        .is_bounded_region();
+                    if alone == Some(true)
+                        && let Some(l) = f.loops.get_mut(k)
+                    {
+                        *l = reversed(l);
+                        r.uses.reverse();
+                        for u in &mut r.uses {
+                            u.sense = u.sense.reversed();
+                        }
+                        turned = true;
+                    }
+                }
+                if turned {
+                    self.notes.push(Note::InnerLoopTurned { face: f.entity });
+                }
             }
             // A use a hair past a closed direction's seam, beside uses that end on it, is
             // put on the seam (the pin's `onto_seam`), its certified gap recorded; past the

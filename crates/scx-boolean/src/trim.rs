@@ -11,8 +11,11 @@
 //!    in one region: a join of the target's own faces stays a join unless the tool crosses
 //!    it. A tool that crosses nothing, or whose cut lines all have one region on both sides
 //!    (a cut that does not go round: a slit, or a line along a closed tube), does not cut
-//!    ([`TrimRefusal::DoesNotCut`]). A line where the tool only touches a face (a plane
-//!    tangent to a cylinder) is a cut line, as in the pin.
+//!    ([`TrimRefusal::DoesNotCut`]). A line where the tool only touches the target (a plane
+//!    tangent to a cylinder), or dips past it and back by no more than their coincidence, is
+//!    no cut line and leaves no edge ([`crate::grazing`], PF6582); where nothing else parts
+//!    the target the ask is refused ([`TrimRefusal::OnlyTouches`]). The pin cuts there
+//!    (docs/12 `trim-cuts-at-a-touch`).
 //! 3. **Picks.** Each point picks the region of the face nearest it, the distance to the
 //!    face as it is trimmed ([`scx_bodyq::pick_at`]). A point whose second-nearest region is
 //!    within the coincidence of the two faces of its nearest (a point on a cut, or one as
@@ -38,8 +41,9 @@ use scx_num::vector3d::Point3;
 use crate::boolean::{NoItems, same_document};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::accuracy_near;
+use crate::grazing;
 use crate::split::{SplitRefusal, Tool};
-use crate::split_faces::split_faces;
+use crate::split_faces::{cuts_of, imprinted};
 
 /// Why a trim is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +59,9 @@ pub enum TrimRefusal {
     /// The tool does not cut the target: it crosses no face, or every cut line has one
     /// region on both sides.
     DoesNotCut,
+    /// The tool only touches the target: every line that would part it is one the tool rests
+    /// on from one side, or bounds a dip no deeper than the coincidence of the two (PF6582).
+    OnlyTouches,
     /// Point `i` is as near one region as another, within the coincidence of the faces
     /// nearest it (it lies on a cut, or level with one): it picks no region for sure.
     AmbiguousPick(usize),
@@ -131,14 +138,41 @@ pub fn trim_by(
     keep: &[Point3],
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    cx.own_budget(|budget, cx| trim_by_on(target, tool, keep, budget, cx))
+    cx.own_budget(|budget, cx| trim_by_on(target, tool, keep, Touch::Passes, budget, cx))
 }
 
-/// [`trim_by`] on `budget`.
+/// `target` stopped at `tool`: [`trim_by`] for a target made to run up to the tool, such as a
+/// strip extended to it. What a target comes to it stops at, so a line where the tool only
+/// touches it is an end of it too, where a trim, which asks what the tool parts, has none.
+///
+/// # Errors
+///
+/// As [`trim_by`], but for [`TrimRefusal::OnlyTouches`] and
+/// [`BooleanUnsupported::TouchDepth`]: every line stops the target, however deep the tool goes.
+pub fn trim_to(
+    target: &Brep,
+    tool: Tool<'_>,
+    keep: &[Point3],
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
+    cx.own_budget(|budget, cx| trim_by_on(target, tool, keep, Touch::Stops, budget, cx))
+}
+
+/// What a line the tool only touches the target along is to it.
+#[derive(Clone, Copy, PartialEq)]
+enum Touch {
+    /// Nothing: the target passes it whole ([`trim`], [`trim_by`], [`split_sheet`]).
+    Passes,
+    /// An end of the target ([`trim_to`]).
+    Stops,
+}
+
+/// [`trim_by`] and [`trim_to`] on `budget`.
 fn trim_by_on(
     target: &Brep,
     tool: Tool<'_>,
     keep: &[Point3],
+    touch: Touch,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
@@ -158,7 +192,7 @@ fn trim_by_on(
     if let Some(i) = keep.iter().position(|p| !p.is_finite()) {
         return Err(refused(TrimRefusal::NotFinite(i)));
     }
-    let (cut, region) = cut_regions(target, tool, budget, cx)?;
+    let (cut, region) = cut_regions(target, tool, touch, budget, cx)?;
     let body = &cut.body;
     // 3. Picks.
     let kept = picked_regions(body, &region, keep, budget, cx)?;
@@ -194,7 +228,9 @@ fn trim_by_on(
 /// # Errors
 ///
 /// - [`TrimRefusal`] (as [`BooleanRefusal::Trim`]): a target with no face or a tool that is
-///   not a sheet ([`TrimRefusal::NotSheet`]), a tool that does not cut the target.
+///   not a sheet ([`TrimRefusal::NotSheet`]), a tool that does not cut the target or only
+///   touches it.
+/// - [`BooleanUnsupported::TouchDepth`]: how far the tool dips past the target is not proved.
 /// - [`BooleanRefusal::OtherDocument`] for an operand of another resolution than `cx.doc`'s.
 /// - As [`split_faces`](crate::split_faces) otherwise.
 pub fn split_sheet(
@@ -227,6 +263,7 @@ fn split_sheet_on(
             sheet: tool,
             facing,
         },
+        Touch::Passes,
         budget,
         cx,
     )?;
@@ -255,34 +292,68 @@ type CutRegions = (Done<NoItems>, BTreeMap<FaceId, usize>);
 fn cut_regions(
     target: &Brep,
     tool: Tool<'_>,
+    touch: Touch,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<CutRegions, BooleanError> {
     let faces: Vec<FaceId> = target.faces().map(scx_brep::Face::id).collect();
-    // 1. The cut.
-    let cut = split_faces(target, &faces, &[tool], cx).map_err(|e| match e {
+    let stops_short = |e| match e {
         BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::ToolStopsShort { .. })) => {
             refused(TrimRefusal::DoesNotCut)
         }
         e => e,
-    })?;
-    budget.charge(cut.report.work)?;
+    };
+    // 1. The cut.
+    let mut found = cuts_of(target, &faces, &[tool], budget, cx).map_err(stops_short)?;
+    let (mut cut, edges) = imprinted(target, &faces, &found, budget, cx).map_err(stops_short)?;
+    let parted = regions_of(&cut)?;
+    if touch == Touch::Stops {
+        return Ok((cut, parted));
+    }
+    // perf: where a cut is dropped as a touch and others stay, the cuts left are imprinted
+    // afresh, a second stage 5 over sections found once; the pieces the first left are what
+    // the touches are read on (PF6582).
+    let keep = grazing::crossing(&cut.body, &edges, &found, budget, cx)?;
+    // Whole: every face of every cut passes through. A line one face crosses at and another
+    // only touches along stays, without the other in its lineage.
+    let whole = keep
+        .iter()
+        .zip(&found.cuts)
+        .all(|(k, c)| k.len() == 1 + c.also.len());
+    let region = if whole {
+        parted
+    } else {
+        if keep.iter().all(Vec::is_empty) {
+            return Err(refused(TrimRefusal::OnlyTouches));
+        }
+        found.retain(&keep, budget, cx.stop)?;
+        cut = imprinted(target, &faces, &found, budget, cx)
+            .map_err(stops_short)?
+            .0;
+        regions_of(&cut)?
+    };
+    Ok((cut, region))
+}
+
+/// Step 2: each face's region of the cut target.
+///
+/// # Errors
+///
+/// [`TrimRefusal::DoesNotCut`] where no cut line has two regions beside it.
+fn regions_of(cut: &Done<NoItems>) -> Result<BTreeMap<FaceId, usize>, BooleanError> {
     let body = &cut.body;
     let lines = cut_lines(body, &cut.changes);
-    if lines.is_empty() {
-        return Err(refused(TrimRefusal::DoesNotCut));
-    }
-    // 2. Regions.
     let region = regions(body, &lines);
     let separates = lines.iter().any(|&e| {
         let mut fins = body.edge(e).into_iter().flat_map(scx_brep::Edge::fins);
         let first = fins.next().and_then(|f| region.get(&f.face));
         fins.any(|f| region.get(&f.face) != first)
     });
-    if !separates {
-        return Err(refused(TrimRefusal::DoesNotCut));
+    if separates {
+        Ok(region)
+    } else {
+        Err(refused(TrimRefusal::DoesNotCut))
     }
-    Ok((cut, region))
 }
 
 /// The regions (by number) the points in `keep` pick: each point the region of the face nearest
@@ -398,6 +469,27 @@ pub(crate) fn regions(body: &Brep, lines: &BTreeSet<EdgeId>) -> BTreeMap<FaceId,
         .enumerate()
         .map(|(i, &f)| (f, find(&mut root, i)))
         .collect()
+}
+
+/// Numbers joined into sets, each named by its lowest.
+pub(crate) struct Joined(Vec<usize>);
+
+impl Joined {
+    pub(crate) fn new(len: usize) -> Self {
+        Self((0..len).collect())
+    }
+
+    /// The set of `i`.
+    pub(crate) fn of(&mut self, i: usize) -> usize {
+        find(&mut self.0, i)
+    }
+
+    pub(crate) fn join(&mut self, i: usize, j: usize) {
+        let (a, b) = (self.of(i), self.of(j));
+        if let Some(slot) = self.0.get_mut(a.max(b)) {
+            *slot = a.min(b);
+        }
+    }
 }
 
 fn find(root: &mut [usize], mut i: usize) -> usize {

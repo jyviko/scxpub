@@ -557,7 +557,7 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 
 | Job | What |
 |---|---|
-| `lint` | `cargo xtask lint` (conflicts, fmt, clippy `-D warnings`, layers, the own workspaces' lints, headers), then `clippy --workspace --all-targets -D warnings`, which adds `scx-difftest` |
+| `lint` | `cargo xtask lint` (conflicts, fmt, clippy `-D warnings`, layers, the own workspaces' lints, headers), then `clippy --workspace --all-targets -D warnings`, which adds `scx-difftest`. The formatting check runs in up to four parts and the checks that only read files up to four at a time; `XTASK_JOBS=1` or `2` lowers that. Every check that fails is named |
 | `tests` | `cargo xtask tests` on one 32 vCPU Blacksmith runner: every library and test kit, xtask's tests and the doctests, exactly what `cargo xtask fast` tests |
 | `xplat` | the golden hash tests (`fmath_pin`, `xplat_pin`) and `scx-num`'s unit tests on `wasm32-wasip1` under wasmtime and on aarch64 (a native arm64 Blacksmith runner). Both legs are hard checks |
 | `difftest` | on one 32 vCPU Blacksmith runner, `cargo nextest run -p scx-difftest`, the full pin comparison, then the ignored nurbs and SSI-truth sweeps (`--run-ignored only`) |
@@ -615,6 +615,14 @@ rules unit-tested in `lint` (`test_ci_lane.py`, and the step itself in `test_lan
 
 Any doubt (no base, an API error, 300 files or more) is the full lane.
 
+**Lint first.** `tests`, `difftest`, `rig`, `xplat`, `fast` and the case lab's jobs start only once `lint` has passed or was
+not needed (skipped in a light lane, and on main when the same tree already passed). When it fails they are skipped, and the
+run ends as a failure that names lint. A good run, a merge gate too, takes longer by the time lint takes (about 6 minutes on 12-22).
+
+**Experiments.** A branch that only prints a value or tries one idea does not take a full run: `ci-probe.sh NAME -- test -p CRATE ...`
+runs one test or one scx-lab command on it ("Probes" below). `ci-run.sh` refuses names that say look, print, probe, debug,
+dump, trace, control and the like, unless `WHOLE=1` says that the whole suite is the question.
+
 In the full lane the same step decides the case lab's three jobs (`lab`, `lab-view`, `lab-pin`):
 
 | Run | Lab jobs |
@@ -661,8 +669,8 @@ starts after ordinary requests and is best effort: it can still hold a runner a 
 and never writes it.
 
 The pin is rebuilt in CI by `.github/scripts/pin.sh`: a one-commit repository at
-`../sc-wt/scx-pin-4ea5c83307` holding the public mirror tangency-labs/solidcore at a commit whose tree is
-the pin's `solidcore/` tree (`cb774f4621`). Its commit hash differs from the pin's, so the build scripts of
+`../sc-wt/scx-pin-6fc7c8262c` holding the public mirror tangency-labs/solidcore at a commit whose tree is
+the pin's `solidcore/` tree (`c0818c5af9`). Its commit hash differs from the pin's, so the build scripts of
 `scx-bench` and the recorder accept either the pin commit or that tree. No build of the workspace needs it
 (80 QK14: the crates that link it are their own workspaces, and the difftest reads recorded answers
 and two derived copies of pin sources). Only `bench-compile` checks it out. The derivation records in file

@@ -318,7 +318,7 @@ pub fn emptied_rounds(
     let mut rounds = Vec::new();
     // one budget for the whole query, every round's plans drawing on it (a round never
     // starts afresh: the last round, the one that finds nothing more, is paid for too)
-    let mut budget: Budget = cx.budget();
+    let mut budget = cx.budget();
     for _ in 0..3 {
         let more = emptied(body, &set, &mut budget, cx)?;
         if more.is_empty() || set.len() + more.len() >= n {

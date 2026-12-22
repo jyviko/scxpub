@@ -74,7 +74,7 @@ const SWEEP_REACH: f64 = 100.0;
 /// `new_domain.expand_relative(0.02)` in `cover_coincident_surface_inner` ("since we created
 /// the new domain just by dropping points, as opposed to dropping boundary curves, we should
 /// expand it a bit").
-const FEET_MARGIN: f64 = 0.02;
+pub(super) const FEET_MARGIN: f64 = 0.02;
 /// The scale of a closed end's gap: `1000 EFF_ZERO (1 + |p|max)` (the pin's default
 /// closure tolerance, as [`closes`]'s `Tol::Scaled`).
 const CLOSURE_UNITS: f64 = 1000.0;

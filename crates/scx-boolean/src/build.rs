@@ -37,8 +37,8 @@ use scx_brep::op::{MergeFaces, Raise, Removal, Removed, Trace, Warning, WarningK
 use scx_brep::pcurve::{moved_by_periods, pole_segment};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
-    FaceSide, Fin, FitCause, KeptUses, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
-    ShellRecord, UseGeom, UvSide, VertexId, turns_past_check,
+    FaceSide, Fin, FitCause, KeptUses, LinePiece, LoopRecord, Origin, PcurveWriteError, RegionId,
+    ShellId, ShellRecord, UseGeom, UvSide, VertexId, turns_past_check,
 };
 use scx_curve::Curve;
 use scx_curve::circle_gap::{arc_gap, same_circle};
@@ -833,22 +833,7 @@ fn selected(
     for lens in crate::removed::lenses(ops, ff, rule, labels, budget, stop)? {
         let mut named = Vec::new();
         for ((side, of), uv) in [Side::A, Side::B].into_iter().zip(lens.faces).zip(lens.uv) {
-            let pieces = m.pieces.get(&(side, of)).map_or(&[][..], Vec::as_slice);
-            let holding: Vec<FaceId> = pieces
-                .iter()
-                .copied()
-                .filter(|&p| {
-                    m.draft
-                        .face(p)
-                        .and_then(scx_brep::Face::uv_box)
-                        .is_some_and(|b| b.contains_point(uv, 0.0))
-                })
-                .collect();
-            named.extend(if holding.is_empty() {
-                pieces.to_vec()
-            } else {
-                holding
-            });
+            named.extend(m.holding(side, of, &[uv]));
         }
         lenses.push((lens, named));
     }
@@ -871,27 +856,28 @@ fn selected(
     // faces. Its pieces are read here, before the selection removes any; it is recorded
     // below, after the others, and only where no other record already holds its place
     // (`shortened_at`).
-    let touches = ff
-        .vertex_touches
+    // PF6816: crossings read as one end's touch are one removal, naming the pieces that hold
+    // any of them ([`crate::points::end_cuts`]).
+    let cuts = crate::points::end_cuts(&ff.vertex_touches);
+    let touches = cuts.iter().map(|c| (c.side, c.edge, c.at.as_slice(), None));
+    let shortened = ff
+        .shortened
         .iter()
-        .filter(|t| t.removes)
-        .map(|t| (t.side, t.edge, t.at, None));
-    let shortened = ff.shortened.iter().map(|t| (t.side, t.edge, t.at, Some(t)));
-    // The edges a touch above records the sliver along, each with the sliver's place (the
-    // edge from the crossing to the vertex), and the face pairs whose removal is recorded
-    // below (each side's operand face) with its place: what a shortened edge's piece may
-    // already be recorded by (PF3794: only where that place is within the piece's reach).
-    let touched: Vec<((Side, EdgeId), Place)> = ff
-        .vertex_touches
+        .map(|t| (t.side, t.edge, core::slice::from_ref(&t.at), Some(t)));
+    // The edges a touch above records the sliver along, each with the place of every crossing
+    // the record covers (the edge from the crossing to the vertex), and the face pairs whose
+    // removal is recorded below (each side's operand face) with its place: what a shortened
+    // edge's piece may already be recorded by (PF3794: only where that place is within the
+    // piece's reach).
+    let touched: Vec<((Side, EdgeId), Place)> = cuts
         .iter()
-        .filter(|t| t.removes)
-        .map(|t| {
-            let v = ops
-                .of(t.side)
-                .vertex(t.vertex)
-                .map_or(t.at, scx_brep::Vertex::point);
-            let mid = t.at + (v - t.at) * 0.5;
-            ((t.side, t.edge), Place::Ball(mid, 0.5 * t.at.distance(v)))
+        .flat_map(|c| {
+            let v = ops.of(c.side).vertex(c.vertex);
+            c.at.iter().map(move |&at| {
+                let v = v.map_or(at, scx_brep::Vertex::point);
+                let mid = at + (v - at) * 0.5;
+                ((c.side, c.edge), Place::Ball(mid, 0.5 * at.distance(v)))
+            })
         })
         .collect();
     // PF4210: a wedge's record holds its pairs of faces (`wedge`).
@@ -931,23 +917,11 @@ fn selected(
             if short.is_none() {
                 area += area_of(side, of, &face);
             }
-            let (uv, _, _) = crate::geom::surface_foot(face, side, at, budget, stop)?;
-            let pieces = m.pieces.get(&(side, of)).map_or(&[][..], Vec::as_slice);
-            let holding: Vec<FaceId> = pieces
-                .iter()
-                .copied()
-                .filter(|&p| {
-                    m.draft
-                        .face(p)
-                        .and_then(scx_brep::Face::uv_box)
-                        .is_some_and(|b| b.contains_point(uv, 0.0))
-                })
-                .collect();
-            named.extend(if holding.is_empty() {
-                pieces.to_vec()
-            } else {
-                holding
-            });
+            let mut uvs = Vec::with_capacity(at.len());
+            for &p in at {
+                uvs.push(crate::geom::surface_foot(face, side, p, budget, stop)?.0);
+            }
+            named.extend(m.holding(side, of, &uvs));
         }
         if let Some(short) = short {
             shortened_at.push((short, faces, named));
@@ -981,22 +955,7 @@ fn selected(
                 continue;
             };
             let (uv, _, _) = crate::geom::surface_foot(face, side, at, budget, stop)?;
-            let pieces = m.pieces.get(&(side, of)).map_or(&[][..], Vec::as_slice);
-            let holding: Vec<FaceId> = pieces
-                .iter()
-                .copied()
-                .filter(|&p| {
-                    m.draft
-                        .face(p)
-                        .and_then(scx_brep::Face::uv_box)
-                        .is_some_and(|b| b.contains_point(uv, 0.0))
-                })
-                .collect();
-            named.extend(if holding.is_empty() {
-                pieces.to_vec()
-            } else {
-                holding
-            });
+            named.extend(m.holding(side, of, &[uv]));
         }
         recorded.push((faces, Place::Ball(at, gap)));
         corner_slivers.push((area, named));
@@ -1528,17 +1487,32 @@ fn selected(
     );
     let films = thin.films;
     // PF2819: the guard passed, so each lens found above is left out of the result.
+    let mut necks: Vec<(Removed, LinePiece, [FaceId; 2])> = Vec::new();
     for (lens, named) in lenses {
+        // PF6251: a lens with no proved figure is named, and the result owes the figure.
+        if lens.bound.is_none() {
+            m.draft.note(Basis::Sampled {
+                owed: Owed::LensBound,
+            });
+        }
         recorded.push((lens.faces, Place::Pieces(named.clone())));
         warnings.extend(named.into_iter().map(|p| Warning {
             entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved { how: lens.how },
         }));
-        m.draft.note_removed(Removed {
-            how: lens.how,
-            area: lens.area,
-            bound: lens.area * ops.a.resolution().zone().mm(),
-        });
+        if let Some((area, depth)) = lens.bound {
+            let r = Removed {
+                how: lens.how,
+                area,
+                bound: area * depth.max(ops.a.resolution().zone().mm()),
+            };
+            // PF6251: a neck is noted with the edges it is collapsed into, once they are the
+            // result's (below).
+            match lens.line {
+                Some(line) => necks.push((r, line, lens.faces)),
+                None => m.draft.note_removed(r),
+            }
+        }
     }
     // PF3173 (Brett 12-12, sub-resolution geometry is gone): each pair at which the guard
     // read a solid lost, thinner than the resolution with no kept face of its kind, is left
@@ -1935,7 +1909,7 @@ fn selected(
     };
     // The tool's features left out on its way, and its sampled decisions and retries, are
     // the result's too (`a`'s come with its draft).
-    m.draft.carry(ops.b);
+    m.draft.carry_operand(ops.b, Side::B.operand());
     if cellular {
         let solid: BTreeMap<FaceId, [bool; 2]> = kept
             .iter()
@@ -1989,6 +1963,41 @@ fn selected(
         // PF5460: a cylinder's seam ending on a smooth section the cut left is taken off it,
         // the section one edge ([`seam_off`]); last, once no stage reads the draft's ids.
         seam_off::turn_off_curves(&mut m, doc, &warnings, &raised, budget, stop, trace)?;
+    }
+    // PF6251: each neck a union collapsed is recorded with the contact it was read at and the
+    // edges of four fins that share a part of it, on a piece of each of the contact's two faces
+    // ([`crate::rejoin`] reads some again). With no such edge it is recorded alone.
+    // perf: a pass over the kept faces and the edges for each neck.
+    let reach = ops.a.resolution().zone().mm();
+    for (r, line, [fa, fb]) in necks {
+        let pieces = |side: Side, of: FaceId| -> BTreeSet<FaceId> {
+            let own = kept.iter().filter(|(_, k)| (k.side, k.of) == (side, of));
+            let taken = absorbed.iter().filter(|(_, x)| (x.1, x.2) == (side, of));
+            (own.map(|(&f, _)| f))
+                .chain(taken.map(|(_, x)| x.0))
+                .map(|mut f| {
+                    while let Some(&g) = collapsed.get(&f) {
+                        f = g;
+                    }
+                    f
+                })
+                .collect()
+        };
+        let sides = [pieces(Side::A, fa), pieces(Side::B, fb)];
+        let along: Vec<EdgeId> = m
+            .draft
+            .edges()
+            .filter(|e| e.fins().len() >= 4)
+            .filter(|e| match e.shape() {
+                Some(EdgeShape::Curve { curve, interval }) => {
+                    line.shared(curve, *interval, reach).is_some()
+                }
+                _ => false,
+            })
+            .filter(|e| (sides.iter()).all(|on| e.fins().any(|f| on.contains(&f.face))))
+            .map(scx_brep::Edge::id)
+            .collect();
+        m.draft.note_removed_along(r, line, along);
     }
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this

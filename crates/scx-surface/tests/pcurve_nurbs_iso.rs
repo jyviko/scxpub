@@ -627,3 +627,148 @@ fn a_line_at_another_pace_along_a_straight_row_is_the_affine_line() {
         }
     }
 }
+
+/// A net of degree `(2, 1)` whose map is affine over `[2, 5] x [-1, 3]`: its control points at
+/// their Greville parameters, `lift` the last one's height off the plane.
+fn skew_net(o: Point3, x: Vec3, y: Vec3, lift: f64) -> Surface {
+    let ku = KnotVector::new(2, vec![2.0, 2.0, 2.0, 3.0, 5.0, 5.0, 5.0]).unwrap();
+    let kv = KnotVector::new(1, vec![-1.0, -1.0, 3.0, 3.0]).unwrap();
+    let mut pts = Vec::new();
+    for u in [2.0, 2.5, 4.0, 5.0] {
+        for v in [-1.0, 3.0] {
+            pts.push((o + x * u + y * v).to_array());
+        }
+    }
+    let last = pts.last_mut().unwrap();
+    *last = (Point3::from_array(*last) + x.cross(y) * lift).to_array();
+    let net = Net::new(4, 2, pts).unwrap();
+    Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()))
+}
+
+/// Row PF6562: a rational arc drawn in `uv` and carried to a skew flat net by its affine map
+/// has that arc as its pcurve, near the origin and far off it; on the net with one corner
+/// lifted, or carried off the plane by more than the tolerance, it has no closed form.
+#[test]
+fn a_rational_arc_on_a_skew_flat_net_is_its_image_under_the_affine_map() {
+    let (x, y) = (Vec3::new(2.0, 0.5, 0.0), Vec3::new(-0.5, 1.0, 0.25));
+    // a quarter of the circle about (3, 0) of radius 1.5, in uv
+    let uv = [[4.5, 0.0], [4.5, 1.5], [3.0, 1.5]];
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    for o in [Point3::ORIGIN, Point3::new(1000.0, -700.0, 300.0)] {
+        let arc = |off: f64| {
+            let n = x.cross(y) * off;
+            let pts = uv.map(|[u, v]| (o + x * u + y * v + n).to_array());
+            let w = Some(vec![1.0, FRAC_1_SQRT_2, 1.0]);
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(k.clone(), pts.to_vec(), w).unwrap(),
+            ))
+        };
+        let flat = skew_net(o, x, y, 0.0);
+        let pc = pcurve_of(&arc(0.0), &flat, over, res()).unwrap();
+        for i in 0..=16 {
+            let p = pc.point(f64::from(i) / 16.0);
+            let r = (p - Point2::new(3.0, 0.0)).length();
+            assert!((r - 1.5).abs() < 1e-11, "{o:?} {i}: {r}");
+            assert!(p.x >= 3.0 - 1e-11 && p.y >= -1e-11, "{o:?} {i}: {p:?}");
+        }
+        for (c, s) in [
+            (arc(0.0), skew_net(o, x, y, 0.1)),
+            (arc(1e-5), flat.clone()),
+        ] {
+            let r = pcurve_of(&c, &s, over, res());
+            assert!(matches!(r, Err(PcurveError::NoClosedForm { .. })), "{r:?}");
+        }
+    }
+}
+
+/// The unit square as an unweighted bilinear net, `(u, v, 0)` moved by `at`.
+fn unit_square(at: Vec3) -> Surface {
+    let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
+        .map(|[u, v]| (Point3::new(u, v, 0.0) + at).to_array());
+    let net = Net::new(2, 2, pts.to_vec()).unwrap();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(k.clone(), k, net, None).unwrap(),
+    ))
+}
+
+/// The polyline through `pts` moved by `at`, one corner at each of `ts`, which are its knots.
+fn polyline(ts: &[f64], pts: &[[f64; 3]], at: Vec3) -> Curve {
+    let mut knots = vec![ts[0]];
+    knots.extend_from_slice(ts);
+    knots.push(ts[ts.len() - 1]);
+    let pts = pts
+        .iter()
+        .map(|&p| (Point3::from_array(p) + at).to_array())
+        .collect();
+    let k = KnotVector::new(1, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+}
+
+/// Row PF6562 (review 1222dO): a polyline in the plane of a flat net but for one control
+/// 0.01 mm off it, between two of the nine samples the lifting check reads: every sample
+/// lifts onto it exactly and the gap at `t = 1/16` is 0.01 mm, so it has no closed form, at
+/// the origin and far off it, for the control moved to either side. The same polyline with
+/// that control moved within the plane has its exact pcurve, at that corner too.
+#[test]
+fn a_spike_between_the_samples_has_no_closed_form_on_a_flat_net() {
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let ts = [0.0, 0.0625, 0.125, 1.0];
+    for at in [Vec3::new(0.0, 0.0, 0.0), Vec3::new(1000.0, -700.0, 300.0)] {
+        let face = unit_square(at);
+        let line = |off: [f64; 3]| {
+            let mut pts = ts.map(|t| [t, 0.25 + 0.5 * t, 0.0]);
+            for (x, d) in pts[1].iter_mut().zip(off) {
+                *x += d;
+            }
+            polyline(&ts, &pts, at)
+        };
+        for z in [0.01, -0.01, 2e-5] {
+            let r = pcurve_of(&line([0.0, 0.0, z]), &face, over, res());
+            assert!(
+                matches!(r, Err(PcurveError::NoClosedForm { .. })),
+                "{at:?} {z}: {r:?}"
+            );
+        }
+        let pc = pcurve_of(&line([0.01, 0.05, 0.0]), &face, over, res()).unwrap();
+        let p = pc.point(0.0625);
+        let off = (p - Point2::new(0.0725, 0.33125)).length();
+        assert!(off < 1e-11, "{at:?}: {p:?}");
+    }
+}
+
+/// Row PF6562 (review 1222dO): a polyline in a flat net's plane that leaves the net between
+/// two samples has no closed form there, since the net says nothing of what lies past its
+/// sides; an arc that touches two sides from within has one, though its middle control point
+/// is past one of them.
+#[test]
+fn a_curve_leaving_a_flat_net_has_no_closed_form_and_one_touching_its_sides_has() {
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let at = Vec3::new(0.0, 0.0, 0.0);
+    let ts = [0.0, 0.0625, 0.125, 1.0];
+    let out = [
+        [0.02, 0.25, 0.0],
+        [-0.05, 0.3, 0.0],
+        [0.02, 0.35, 0.0],
+        [0.9, 0.6, 0.0],
+    ];
+    let r = pcurve_of(&polyline(&ts, &out, at), &unit_square(at), over, res());
+    assert!(matches!(r, Err(PcurveError::NoClosedForm { .. })), "{r:?}");
+
+    // the quarter turn about the square's centre that touches the side x = 1 at its middle
+    let h = 0.5 * FRAC_1_SQRT_2;
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [0.5 + h, 0.5 - h, 0.0],
+        [0.5 + 2.0 * h, 0.5, 0.0],
+        [0.5 + h, 0.5 + h, 0.0],
+    ];
+    let w = Some(vec![1.0, FRAC_1_SQRT_2, 1.0]);
+    let arc = Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, w).unwrap()));
+    let pc = pcurve_of(&arc, &unit_square(at), over, res()).unwrap();
+    for i in 0..=16 {
+        let r = (pc.point(f64::from(i) / 16.0) - Point2::new(0.5, 0.5)).length();
+        assert!((r - 0.5).abs() < 1e-14, "{i}: {r}");
+    }
+}

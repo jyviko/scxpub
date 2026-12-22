@@ -29,8 +29,11 @@
 //     at 1.1, +22.969413 at 1.5), or rolls past it, the cube cutting the torus (+11.742318, +24.179879);
 //     past 25/14 it refuses naming that; the pin refuses past 35/34 (PF6362, D98);
 //   after the upper rim's round 1, whose torus contact at the face middle is at tube angle 120 deg:
-//     the junction round's is there at r = 0.5 exactly (0.5 builds pinched, PF6363; 0.501 refuses, PF6364);
-//   rims and junction in one round: the two contacts meet at r = 0.6687369 (PF6364);
+//     the junction round's is there at r = 0.5 exactly (0.5 builds pinched, PF6363); past it the ball
+//     rolls on over the rim's round, to 29/22 (6548.500836 at r 1; PF6364). The pin refuses;
+//   rims and junction in one round: the two contacts meet at r = 0.6687369; past it the
+//     junction goes first and the rim's ball rolls on its round, to 35/34 (6549.563931 at r 1; PF6364).
+//     The two orders differ because the second round gives way to the first. The pin refuses;
 //   chamfer, one circle, d along each face's arc (D59): +30.109640 at d 1, largest d 1.0054365; the
 //     pin measures d as a chord: +30.178212, largest 1.0037434 (docs/12 chamfer-section-chord-setback).
 //

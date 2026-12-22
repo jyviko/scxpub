@@ -38,8 +38,9 @@
 //! When the search proves neither (two boundaries that meet with no vertex or probe inside
 //! both and no separating plane, as a frustum seated in a countersink), the regularised
 //! intersection decides: stages 1 to 6 build it as [`boolean`](crate::boolean) does, and
-//! the interiors overlap when it has material. Material thinner than the coincidence is
-//! none there, as in every Boolean, so the answer agrees with the search's allowance.
+//! the interiors overlap when it has material. Material proved thinner than the coincidence is
+//! none there, as in every Boolean, so the answer agrees with the search's allowance; where
+//! the build refuses, so does this (PF6864).
 //!
 //! **Work.** The search's units (one per pair split, cell or piece, projection and range
 //! read); `flush_contact`'s on the touching path; the Boolean's stages where the search
@@ -144,7 +145,7 @@ pub enum InterferenceUnsupported {
 ///   coincidence, interiors no test decides, a flush pair not settled, or a query that
 ///   does not answer.
 /// - [`BooleanError::Exhausted`] or [`BooleanError::Cancelled`]; stage 2's own errors on the
-///   undecided path; [`BooleanDefect::Query`] for a query that failed on valid bodies.
+///   undecided path, its refusals among them; [`BooleanDefect::Query`] for a query that failed on valid bodies.
 pub fn interference(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Interference, BooleanError> {
     for (side, body) in Side::BOTH.into_iter().zip([a, b]) {
         same_document(body, side.operand(), cx)?;
@@ -255,14 +256,13 @@ const fn query(e: BodyqError) -> BooleanError {
 /// not say: the regularised intersection built by stages 1 to 6, as [`boolean`] builds it,
 /// has material. Material thinner than the coincidence is none, as in every Boolean.
 ///
-/// Where the intersection is refused [`ThinnerThanResolution`], the answer is no: the guard
-/// refuses only a solid sliver thinner than the resolution that no kept face bounds
-/// elsewhere, and an intersection's solid cells are of one kind, so it keeps no material
-/// past the coincidence (PF2681: a chamfered pin a hair off its hole). Every other error,
-/// refusals included, stays the error.
+/// The build's every refusal is this one's too (PF6864). Material it proves thinner than the
+/// resolution it builds without (PF3173: a chamfered pin a hair off its hole, PF2681), so
+/// where it refuses [`ThinnerThanResolution`] it has proved nothing gone: the material may be
+/// as deep as the resolution, or the piece it could not hold only a part of what is shared.
 ///
 /// [`boolean`]: crate::boolean
-/// [`ThinnerThanResolution`]: BooleanRefusal::ThinnerThanResolution
+/// [`ThinnerThanResolution`]: crate::BooleanRefusal::ThinnerThanResolution
 fn shared(
     ops: Operands<'_>,
     doc: Document,
@@ -270,16 +270,7 @@ fn shared(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    none_thinner(intersection_has_material(ops, doc, promotes, budget, stop))
-}
-
-/// A refusal of material thinner than the resolution as no material; every other answer as
-/// it is.
-fn none_thinner(built: Result<bool, BooleanError>) -> Result<bool, BooleanError> {
-    match built {
-        Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })) => Ok(false),
-        other => other,
-    }
+    intersection_has_material(ops, doc, promotes, budget, stop)
 }
 
 /// Whether the regularised intersection built by stages 1 to 6 has a solid region.
@@ -523,29 +514,6 @@ impl scx_brep::Located for InterferenceUnsupported {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_material_thinner_than_the_resolution_counts_as_none() {
-        let thin = BooleanRefusal::ThinnerThanResolution {
-            faces: [FaceId::from_raw(9), FaceId::from_raw(0)],
-        };
-        assert!(matches!(
-            none_thinner(Err(BooleanError::Refused(thin))),
-            Ok(false)
-        ));
-        // any other refusal, and any other error, stays itself: never a touch
-        let short = BooleanError::Refused(BooleanRefusal::ShorterThanResolution);
-        assert!(matches!(
-            none_thinner(Err(short)),
-            Err(BooleanError::Refused(BooleanRefusal::ShorterThanResolution))
-        ));
-        assert!(matches!(
-            none_thinner(Err(BooleanError::Cancelled)),
-            Err(BooleanError::Cancelled)
-        ));
-        assert!(matches!(none_thinner(Ok(true)), Ok(true)));
-        assert!(matches!(none_thinner(Ok(false)), Ok(false)));
-    }
 
     /// The undecided path's build is the caller's: with promotion disabled it skips the
     /// analytic recognition pass (PF4669), by default it reaches it (PF6194). Two NURBS

@@ -166,6 +166,7 @@ pub(super) fn flat(plan: &Plan, cx: &mut Cx<'_>) -> Result<Option<Made<LoftFaces
                 held: Vec::new(),
                 limited: None,
             },
+            warnings: plan.warnings.clone(),
         },
     }))
 }
