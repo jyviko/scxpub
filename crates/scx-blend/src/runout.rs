@@ -643,15 +643,6 @@ fn crossing_owing(
         // it, row `PF1246`), the side nearest the edge there: the crossing is at the vertex
         // where the rail's point there is on the edge to the reach (checked below, as any)
         None if span == 0.0 && near.0 == 0 => start,
-        // a trace that stopped where its rail meets the edge, the side nearest the edge at the
-        // stop and of one sign by rounding (a held chamfer's feet stand in the plane square to
-        // its edge, so at an end face square to it the trace stops 3e-11 short of the vertex;
-        // row PF1992): the crossing is the stop where the rail's point there is on the edge to
-        // the reach (checked below, as any), and there is none where it is not
-        None if near.0 == SCAN => {
-            touches = false;
-            reached
-        }
         None => {
             return Err(Missed::NoCrossing);
         }
