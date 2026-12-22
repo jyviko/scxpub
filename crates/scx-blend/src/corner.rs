@@ -1824,6 +1824,63 @@ fn concave_face_corner(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
     found
 }
 
+/// The natural unit normal of `face`'s net `s` at its vertex `v`, read at the parameter where
+/// the face's own trim turns there, from the side of a knot or a domain's end the face lies
+/// on: the wedge between the two images' tangents. `None` where the trim passes `v` other than
+/// once, its two images end apart (at a seam or a pole), or the
+/// wedge runs along a crease of the net.
+fn net_normal_at(face: scx_brep::Face<'_>, s: &Surface, v: VertexId) -> Option<Vec3> {
+    let mut uses = face.uses().filter(|u| u.end().id() == v);
+    let (u, None) = (uses.next()?, uses.next()) else {
+        return None;
+    };
+    // the image's end at `v` and the direction into it from there
+    let end = |u: &scx_brep::Use<'_>, at_end: bool| {
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            return None;
+        };
+        let last = at_end == (u.sense() == Sense::Forward);
+        let (t, side) = if last {
+            (interval.max(), Approach::Below)
+        } else {
+            (interval.min(), Approach::Above)
+        };
+        let j = curve.jet::<1>(t, side);
+        let [d] = j.d;
+        let d = if last { d * -1.0 } else { d };
+        let len = d.length();
+        (len > 0.0 && len.is_finite()).then(|| (j.point, d * (1.0 / len)))
+    };
+    let ((p, a), (q, b)) = (end(&u, true)?, end(&u.next(), false)?);
+    // one parameter: its two readings are one point to the rounding of a pcurve
+    let apart = |x: f64, y: f64| (x - y).abs() > 1e-9 * x.abs().max(y.abs()).max(1.0);
+    if apart(p.x, q.x) || apart(p.y, q.y) {
+        return None;
+    }
+    // into the face: along the wedge's middle at a corner turning the loop's way, off it past
+    // a half turn
+    let turn = b.x * a.y - b.y * a.x;
+    let into = (a + b) * turn.signum();
+    // where the wedge runs along a parameter's line neither side of it is the face's own: both
+    // must read one normal
+    let sides = |x: f64| match x {
+        x if x > 0.0 => [Approach::Above; 2],
+        x if x < 0.0 => [Approach::Below; 2],
+        _ => [Approach::Below, Approach::Above],
+    };
+    let mut found: Option<Vec3> = None;
+    for u in sides(into.x) {
+        for w in sides(into.y) {
+            let n = s.normal(p, [u, w])?.as_vec();
+            if found.is_some_and(|m| (m - n).length() > 1e-9) {
+                return None;
+            }
+            found = Some(n);
+        }
+    }
+    found
+}
+
 /// The sine of the pin's fillet tangency, 10 degrees (`edge_refusals::DEFAULT_TANGENCY`),
 /// which its Mixed corner ([`mixed_rounds`]) and its End at a smooth vertex (the crease trim's
 /// `smooth`) read.
