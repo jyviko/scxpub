@@ -3,7 +3,7 @@
 //! against the partner's trimmed piece, not its surface ([`crate::film`]). The pieces are the
 //! tops of slabs whose tops are nets; the Boolean is `scx-make`'s `tests/refit_wall_notch.rs`.
 
-use scx_bodyq::twin::nurbs_twin_of;
+use scx_bodyq::nurbs_twin_of;
 use scx_brep::{Brep, Document, Draft, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -34,7 +34,7 @@ fn slab(width: f64, z: f64, holes: Vec<Vec<Segment>>) -> (Brep, FaceId) {
     )
     .unwrap();
     let span = Span::new(Length::from_mm(z - 1.0), Length::from_mm(z));
-    let body = extrude(&region, &frame, span, &doc).unwrap();
+    let body = extrude(&region, &frame, span, &doc).unwrap().body;
     let top = body
         .faces()
         .find(|f| {
@@ -117,7 +117,8 @@ fn a_closed_wall_is_not_matched_by_its_rim() {
         Length::from_mm(2.0),
         &doc,
     )
-    .unwrap();
+    .unwrap()
+    .body;
     let wall = rod
         .faces()
         .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
