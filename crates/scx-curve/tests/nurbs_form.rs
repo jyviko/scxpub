@@ -19,13 +19,19 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_curve::nurbs_form::FormMap;
-use scx_curve::{Circle, Curve, CurveError, Degenerate, Ellipse, Hyperbola, Line, Parabola};
+use scx_curve::{
+    Circle, Curve, Curve2, CurveError, Degenerate, Ellipse, Hyperbola, Hyperbola2, Line, Parabola,
+    Parabola2,
+};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::{Frame, Sense};
+use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::arc_length::{ArcLengthError, AtLength};
+use scx_testkit::dd::{self, Dd};
 
 fn tilted() -> Frame {
     Frame::new(
@@ -558,4 +564,202 @@ fn a_flat_ellipse_s_length_bracket_still_holds_its_perimeter() {
     let br = c.length_bracket(ext(0.0, TAU), 1e-6).unwrap();
     assert!(br.short.is_none() && br.width() <= 1e-6, "{br:?}");
     assert!(br.lower <= truth && truth <= br.upper, "{br:?} vs {truth}");
+}
+
+/// A conic's exact control data over `[lo, hi]` in its own axes, in double-double: the ends,
+/// the corner and its weight. The parabola's `(F t^2, 2 F t)` is its blossom; the hyperbola's
+/// `(a cosh t, b sinh t)` with middle `m` and half extent `h` has the corner `(a cosh m, b sinh
+/// m) / cosh h` and the weight `cosh h`. `lies_on` proves the data right without them.
+struct Exact {
+    points: [[Dd; 2]; 3],
+    weight: Dd,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Open {
+    Parabola { f: f64 },
+    Hyperbola { a: f64, b: f64 },
+}
+
+impl Open {
+    fn exact(self, lo: f64, hi: f64) -> Exact {
+        let (l, r) = (Dd::new(lo), Dd::new(hi));
+        match self {
+            Self::Parabola { f } => {
+                let at = |s: Dd, t: Dd| [s * t * f, (s + t) * f];
+                Exact {
+                    points: [at(l, l), at(l, r), at(r, r)],
+                    weight: Dd::new(1.0),
+                }
+            }
+            Self::Hyperbola { a, b } => {
+                let at = |t: Dd| {
+                    let (sh, ch) = dd::sinh_cosh(t);
+                    [ch * a, sh * b]
+                };
+                let (_, weight) = dd::sinh_cosh((r - l) * 0.5);
+                let [x, y] = at((l + r) * 0.5);
+                Exact {
+                    points: [at(l), [x / weight, y / weight], at(r)],
+                    weight,
+                }
+            }
+        }
+    }
+
+    /// The conic's equation on the whole arc of `e`: its five Bernstein coefficients (each a
+    /// sum of products of the control data) are zero to double-double, so it is zero at every
+    /// parameter, not at chosen ones.
+    fn lies_on(self, e: &Exact) {
+        let w = [Dd::new(1.0), e.weight, Dd::new(1.0)];
+        let x: [Dd; 3] = core::array::from_fn(|i| e.points[i][0] * w[i]);
+        let y: [Dd; 3] = core::array::from_fn(|i| e.points[i][1] * w[i]);
+        let mul = |p: [Dd; 3], q: [Dd; 3]| {
+            [
+                p[0] * q[0],
+                (p[0] * q[1] + p[1] * q[0]) * 0.5,
+                (p[0] * q[2] + p[1] * q[1] * 4.0 + p[2] * q[0]) / 6.0,
+                (p[1] * q[2] + p[2] * q[1]) * 0.5,
+                p[2] * q[2],
+            ]
+        };
+        let (left, right) = match self {
+            // `4 F x w = y^2`
+            Self::Parabola { f } => (mul(x.map(|v| v * (4.0 * f)), w), mul(y, y)),
+            // `(x / a)^2 = (y / b)^2 + w^2`
+            Self::Hyperbola { a, b } => {
+                let (x, y) = (x.map(|v| v / a), y.map(|v| v / b));
+                let (yy, ww) = (mul(y, y), mul(w, w));
+                (mul(x, x), core::array::from_fn(|i| yy[i] + ww[i]))
+            }
+        };
+        let size = left.iter().fold(1.0_f64, |m, v| m.max(v.hi.abs()));
+        for (l, r) in left.iter().zip(right) {
+            assert!((*l - r).abs().hi <= 1e-28 * size, "{self:?} {l:?} {r:?}");
+        }
+    }
+}
+
+/// How far any point of a form with the control points `got` and the middle weight `weight`
+/// can be from the point of the exact arc at the same parameter, enclosed over the whole arc.
+/// With `B` the Bernstein polynomials and `W` the form's denominator the difference is `(sum
+/// B_i w_i (Q_i - C_i) + B_1 (w - w*) (C_1 - E)) / W`: at most the largest control point's
+/// error, plus the weight's relative error times the corner's distance to the farther end (the
+/// arc `E` is inside its control triangle).
+fn off_by<const D: usize>(
+    e: &Exact,
+    origin: [f64; D],
+    axes: [[f64; D]; 2],
+    got: &[[f64; D]],
+    weight: f64,
+) -> f64 {
+    let place = |[x, y]: [Dd; 2]| -> [Dd; D] {
+        core::array::from_fn(|i| x * axes[0][i] + y * axes[1][i] + Dd::new(origin[i]))
+    };
+    let norm = |v: [Dd; D]| v.iter().map(|c| c.hi * c.hi).sum::<f64>().sqrt();
+    let want = e.points.map(place);
+    assert_eq!(got.len(), 3);
+    let data = (0..3)
+        .map(|k| norm(core::array::from_fn(|i| want[k][i] - Dd::new(got[k][i]))))
+        .fold(0.0, f64::max);
+    let reach = [0, 2]
+        .map(|k| norm(core::array::from_fn(|i| want[1][i] - want[k][i])))
+        .into_iter()
+        .fold(0.0, f64::max);
+    // the reference's own error (2^-100 of its terms) is far inside this factor
+    (data + (Dd::new(weight) - e.weight).abs().hi / weight * reach) * (1.0 + 1e-9)
+}
+
+/// PF7103: a parabola's and a hyperbola's form is the arc itself, in space and in the plane:
+/// at every parameter (an enclosure over the arc, [`off_by`], not chosen places) within the
+/// rounding of its control data, for arcs from a wide one to one 1e-14 long in the parameter,
+/// out on the branch where it is nearly its asymptote, and with the conic 2000 and 1e6 from
+/// the origin. The bound is the one derived at `Hyperbola::corner`: `gamma(14 + 2 h)` of the
+/// terms a coordinate adds, and the weight's `gamma(4 + h)`. No arc is refused. (Found from
+/// the two end tangents' intersection, the corner was up to 116 mm off or missing.)
+#[test]
+fn an_open_conic_s_form_is_the_conic_over_the_whole_arc() {
+    for conic in [
+        Open::Parabola { f: 2.5 },
+        Open::Parabola { f: 1e-3 },
+        Open::Parabola { f: 400.0 },
+        Open::Hyperbola { a: 2.0, b: 1.5 },
+        Open::Hyperbola { a: 1e-3, b: 5.0 },
+        Open::Hyperbola { a: 300.0, b: 40.0 },
+    ] {
+        for m in [0.0, 0.3, -2.1, 6.0] {
+            for k in 0..=14 {
+                let half = 2.0 * 10f64.powi(-k);
+                let (lo, hi) = (m - half, m + half);
+                let e = conic.exact(lo, hi);
+                conic.lies_on(&e);
+                for far in [0.0, 2000.0, 1e6] {
+                    for sense in [Sense::Forward, Sense::Reversed] {
+                        form_is_the_arc(conic, &e, [lo, hi], far, sense);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One arc of the test above, in space and in the plane.
+fn form_is_the_arc(conic: Open, e: &Exact, [lo, hi]: [f64; 2], far: f64, sense: Sense) {
+    let over = ext(lo, hi);
+    let origin = [far, -0.5 * far, 3.0];
+    let f = Frame::new(
+        Point3::from_array(origin),
+        Vec3::new(0.3, -0.4, 1.0),
+        Vec3::new(1.0, 0.2, 0.1),
+    )
+    .unwrap();
+    let f2 = Frame2::new(Point2::new(far, -0.5 * far), Vec2::new(0.6, 0.8)).unwrap();
+    let (c, c2, terms, h): (Curve, Curve2, f64, usize) = match conic {
+        Open::Parabola { f: p } => (
+            Parabola::new(f, mm(p), sense).unwrap().into(),
+            Curve2::Parabola(Parabola2::new(f2, mm(p), sense).unwrap()),
+            [lo, hi]
+                .map(|t| p * t * t + 2.0 * p * t.abs())
+                .into_iter()
+                .fold(0.0, f64::max),
+            0,
+        ),
+        Open::Hyperbola { a, b } => (
+            Hyperbola::new(f, mm(a), mm(b), sense).unwrap().into(),
+            Curve2::Hyperbola(Hyperbola2::new(f2, mm(a), mm(b), sense).unwrap()),
+            (a + b) * lo.abs().max(hi.abs()).cosh(),
+            (0.5 * (hi - lo)).ceil() as usize,
+        ),
+    };
+    let reach = [0, 2]
+        .map(|k| {
+            let d = |i: usize| (e.points[1][i] - e.points[k][i]).hi;
+            d(0).hypot(d(1))
+        })
+        .into_iter()
+        .fold(0.0, f64::max);
+    let bound = 3.0_f64.sqrt() * gamma(14 + 2 * h) * (far.max(3.0) + terms) + gamma(4 + h) * reach;
+
+    let form = c
+        .nurbs_form(over)
+        .unwrap_or_else(|x| panic!("{c:?} {over:?}: {x:?}"));
+    let (x, y) = (f.x().as_vec(), f.y().as_vec() * sense.sign());
+    let n = &form.curve;
+    let w = n.weights().map_or(1.0, |w| w[1]);
+    let off = off_by(e, origin, [x.to_array(), y.to_array()], n.points(), w);
+    assert!(off <= bound, "{c:?} {over:?}: {off:e} past {bound:e}");
+
+    let n = c2
+        .nurbs_over(over)
+        .unwrap_or_else(|| panic!("{c2:?} {over:?}"));
+    let (x, y) = (f2.x().as_vec(), f2.y().as_vec() * sense.sign());
+    let w = n.weights().map_or(1.0, |w| w[1]);
+    let off = off_by(
+        e,
+        [far, -0.5 * far],
+        [[x.x, x.y], [y.x, y.y]],
+        n.points(),
+        w,
+    );
+    assert!(off <= bound, "{c2:?} {over:?}: {off:e} past {bound:e}");
 }

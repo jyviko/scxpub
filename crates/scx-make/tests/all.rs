@@ -10,6 +10,7 @@ mod circle_hull;
 mod circle_seam;
 mod closed_form;
 mod closed_solids;
+mod cone_slit_edge;
 mod coons_bicubic;
 mod cut_across_net_seam;
 mod direct_calls;

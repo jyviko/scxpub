@@ -16,7 +16,8 @@
 //!   one frame has the same parameter at the same angle. An ellipse is the circle's form
 //!   scaled by its semi-axes, exact because its parameter is the eccentric angle.
 //! - **Parabola:** the quadratic Bezier through the ends, its middle control point where the
-//!   end tangents meet. The parabola is quadratic in its parameter, so the form is exact on
+//!   end tangents meet, from the parameters in closed form (as the hyperbola's; the pin
+//!   intersects the two tangents, which loses it as the arc gets straight: PF7103). The parabola is quadratic in its parameter, so the form is exact on
 //!   the same parameter.
 //! - **Hyperbola:** the rational quadratic Bezier through the ends, its middle control point
 //!   where the end tangents meet and its middle weight `cosh h` (`h` half the extent), which
@@ -39,9 +40,8 @@ use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Frame2};
-use scx_num::jet::CurveJet2;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Point3;
 use scx_nurbs::arc_length::{ArcLengthError, AtLength, point_rounding};
 use scx_nurbs::length::{LengthBracket, LengthError};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -570,53 +570,36 @@ fn conic_form(
     ))
 }
 
-/// Where the tangent lines `p + a u` and `q + b v` meet, as `p + a u` (the end tangents of a
-/// conic arc, which lie in its plane and meet for an arc short of the turn).
-fn tangents_meet(p: Point3, a: Vec3, q: Point3, b: Vec3) -> Option<Point3> {
-    // Least squares in the plane: `a u - b v = q - p`.
-    let d = q - p;
-    let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
-    let (ad, bd) = (a.dot(d), b.dot(d));
-    let det = aa * bb - ab * ab;
-    let u = (ad * bb - bd * ab) / det;
-    (det > 0.0 && u.is_finite()).then(|| p + a * u)
-}
-
 /// The parabola over `[lo, hi]`: the quadratic Bezier through its ends whose middle point is
-/// where the end tangents meet (the pin's `Parabola::make_nurb`).
+/// where the end tangents meet (the pin's `Parabola::make_nurb`), from the parameters
+/// (`Parabola::corner`): intersecting the two tangents loses it as the arc gets straight.
 fn parabola_form(p: &Parabola, lo: f64, hi: f64) -> crate::Result<NurbsCurve<3>> {
-    let (s, e) = (
-        p.jet::<1>(lo, Approach::Above),
-        p.jet::<1>(hi, Approach::Below),
-    );
-    let mid = tangents_meet(s.point, s.d[0], e.point, e.d[0])
-        .ok_or(CurveError::Degenerate(Degenerate::Extent { at: lo }))?;
+    let (mid, _) = p.corner(lo, hi);
     let k = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi])?;
     Ok(NurbsCurve::new(
         k,
-        vec![s.point.to_array(), mid.to_array(), e.point.to_array()],
+        vec![
+            p.point(lo).to_array(),
+            mid.to_array(),
+            p.point(hi).to_array(),
+        ],
         None,
     )?)
 }
 
 /// The hyperbola over `[lo, hi]`: the rational quadratic Bezier through its ends whose middle
 /// point is where the end tangents meet, with middle weight `cosh h`, `h` half the extent (the
-/// pin's `Hyperbola::make_nurb`).
+/// pin's `Hyperbola::make_nurb`), both from the parameters (`Hyperbola::corner`).
 fn hyperbola_form(h: &Hyperbola, lo: f64, hi: f64) -> crate::Result<NurbsCurve<3>> {
-    let (s, e) = (
-        h.jet::<1>(lo, Approach::Above),
-        h.jet::<1>(hi, Approach::Below),
-    );
-    let w = fmath::cosh(0.5 * (hi - lo));
-    if !(s.point.is_finite() && e.point.is_finite() && w.is_finite()) {
+    let (s, e) = (h.point(lo), h.point(hi));
+    let (mid, w) = h.corner(lo, hi);
+    if !(s.is_finite() && e.is_finite() && w.is_finite()) {
         return Err(CurveError::NotFinite(crate::error::Part::Origin));
     }
-    let mid = tangents_meet(s.point, s.d[0], e.point, e.d[0])
-        .ok_or(CurveError::Degenerate(Degenerate::Extent { at: lo }))?;
     let k = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi])?;
     Ok(NurbsCurve::new(
         k,
-        vec![s.point.to_array(), mid.to_array(), e.point.to_array()],
+        vec![s.to_array(), mid.to_array(), e.to_array()],
         Some(vec![1.0, w, 1.0]),
     )?)
 }
@@ -659,18 +642,13 @@ impl Curve2 {
                 lo,
                 hi,
             ),
-            Self::Parabola(p) => quadratic2(
-                p.jet::<1>(lo, Approach::Above),
-                p.jet::<1>(hi, Approach::Below),
-                1.0,
-                [lo, hi],
-            ),
-            Self::Hyperbola(h) => quadratic2(
-                h.jet::<1>(lo, Approach::Above),
-                h.jet::<1>(hi, Approach::Below),
-                fmath::cosh(0.5 * (hi - lo)),
-                [lo, hi],
-            ),
+            Self::Parabola(p) => {
+                quadratic2([p.point(lo), p.corner(lo, hi).0, p.point(hi)], 1.0, over)
+            }
+            Self::Hyperbola(h) => {
+                let (mid, w) = h.corner(lo, hi);
+                quadratic2([h.point(lo), mid, h.point(hi)], w, over)
+            }
             Self::Nurbs(_) => match self.restrict(over).ok()? {
                 Self::Nurbs(n) => Some(Arc::unwrap_or_clone(n)),
                 _ => None,
@@ -698,33 +676,16 @@ fn conic2(frame: &Frame2, [rx, ry]: [f64; 2], lo: f64, hi: f64) -> Option<NurbsC
     NurbsCurve::new(KnotVector::new(2, knots).ok()?, points, Some(weights)).ok()
 }
 
-/// The rational quadratic through the ends `s` and `e` whose middle point is where their
-/// tangents meet, with middle weight `w` ([`parabola_form`], [`hyperbola_form`] in the plane).
-fn quadratic2(
-    s: CurveJet2<1>,
-    e: CurveJet2<1>,
-    w: f64,
-    [lo, hi]: [f64; 2],
-) -> Option<NurbsCurve<2>> {
-    let lift = |p: Point2| Point3::new(p.x, p.y, 0.0);
-    let (sd, ed) = (s.d[0], e.d[0]);
-    let mid = tangents_meet(
-        lift(s.point),
-        Vec3::new(sd.x, sd.y, 0.0),
-        lift(e.point),
-        Vec3::new(ed.x, ed.y, 0.0),
-    )?;
-    if !(s.point.is_finite() && e.point.is_finite() && w.is_finite()) {
+/// The rational quadratic of the control points `points` over `over`, the middle one's weight
+/// `w` ([`parabola_form`], [`hyperbola_form`] in the plane).
+fn quadratic2(points: [Point2; 3], w: f64, over: Extent1d) -> Option<NurbsCurve<2>> {
+    if !(points.iter().all(|p| p.is_finite()) && w.is_finite()) {
         return None;
     }
+    let (lo, hi) = (over.min(), over.max());
     let k = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).ok()?;
     let weights = (w != 1.0).then(|| vec![1.0, w, 1.0]);
-    NurbsCurve::new(
-        k,
-        vec![s.point.to_array(), [mid.x, mid.y], e.point.to_array()],
-        weights,
-    )
-    .ok()
+    NurbsCurve::new(k, points.iter().map(|p| p.to_array()).collect(), weights).ok()
 }
 
 #[cfg(test)]
@@ -735,6 +696,7 @@ mod tests {
     use crate::Circle;
     use scx_num::frame::Sense;
     use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
 
     fn frame() -> Frame {
         Frame::new(

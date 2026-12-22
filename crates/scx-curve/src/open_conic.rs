@@ -80,9 +80,11 @@ pub struct Hyperbola2 {
 
 /// The accessors and evaluation every open conic shares: `$frame` is its frame type,
 /// `$p` and `$j` its point and jet, `$eval`, `$jet` and `$fill` the evaluators it hands its
-/// sizes (`a`, signed `b`).
+/// sizes (`a`, signed `b`), and `$corner` its arc's corner in its axes.
 macro_rules! common {
-    ($ty:ident, $frame:ty, $p:ident, $j:ident, $eval:ident, $jet:ident, $fill:ident) => {
+    (
+        $ty:ident, $frame:ty, $p:ident, $j:ident, $eval:ident, $jet:ident, $fill:ident, $corner:ident
+    ) => {
         impl $ty {
             /// The origin and axes.
             #[must_use]
@@ -138,6 +140,21 @@ macro_rules! common {
                 $fill(&self.frame, a, b, ts, out);
             }
 
+            /// The middle control point of the arc over `[lo, hi]`, where its end tangents
+            /// meet, and its weight, the ends' being 1: from the parameters
+            /// ([`para_corner`], [`hyp_corner`]: the error is bounded there), at any
+            /// distance from the origin and however straight the arc.
+            pub(crate) fn corner(&self, lo: f64, hi: f64) -> ($p, f64) {
+                let (a, b) = self.sizes();
+                let ((cx, cy), w) = $corner(a, b, lo, hi);
+                let (o, x, y) = (
+                    self.frame.origin(),
+                    self.frame.x().as_vec(),
+                    self.frame.y().as_vec(),
+                );
+                (o + x * cx + y * cy, w)
+            }
+
             /// The same curve run the other way, `C'(t) = C(-t)`: the sense reversed, the
             /// rest kept. Exact: `C'(t)` has `C(-t)`'s bits (`t^2` and `cosh` are even and
             /// `sinh` odd to the bit).
@@ -153,16 +170,30 @@ macro_rules! common {
 }
 
 common!(
-    Parabola, Frame, Point3, CurveJet, para3, para_jet3, para_fill3
+    Parabola,
+    Frame,
+    Point3,
+    CurveJet,
+    para3,
+    para_jet3,
+    para_fill3,
+    para_corner
 );
 common!(
-    Parabola2, Frame2, Point2, CurveJet2, para2, para_jet2, para_fill2
+    Parabola2,
+    Frame2,
+    Point2,
+    CurveJet2,
+    para2,
+    para_jet2,
+    para_fill2,
+    para_corner
 );
 common!(
-    Hyperbola, Frame, Point3, CurveJet, hyp3, hyp_jet3, hyp_fill3
+    Hyperbola, Frame, Point3, CurveJet, hyp3, hyp_jet3, hyp_fill3, hyp_corner
 );
 common!(
-    Hyperbola2, Frame2, Point2, CurveJet2, hyp2, hyp_jet2, hyp_fill2
+    Hyperbola2, Frame2, Point2, CurveJet2, hyp2, hyp_jet2, hyp_fill2, hyp_corner
 );
 
 impl Parabola {
@@ -398,6 +429,30 @@ fn hyp_coeffs<T: Trig>(k: usize, a: T, b: T, sh: T, ch: T) -> (T, T) {
     } else {
         (a * sh, b * ch)
     }
+}
+
+/// Where the tangents of `(a t^2, b t)` at `lo` and `hi` meet, `(a lo hi, b (lo + hi) / 2)` (the
+/// blossom of a quadratic), and its weight 1. With `lo` and `hi` as given, each coordinate is
+/// within `gamma(2)` of itself; placed in a frame at `O`, each coordinate of the point is
+/// within `gamma(5) (|O| + |x| + |y|)`, as a point of the curve is.
+fn para_corner(a: f64, b: f64, lo: f64, hi: f64) -> ((f64, f64), f64) {
+    ((a * (lo * hi), b * (0.5 * lo + 0.5 * hi)), 1.0)
+}
+
+/// Where the tangents of `(a cosh t, b sinh t)` at `lo` and `hi` meet, and its weight
+/// `w = cosh h`, `h = (hi - lo) / 2`: `(a cosh m, b sinh m) / w` for the middle `m`.
+///
+/// It is computed as the mean of the ends over `w^2` (`cosh lo + cosh hi = 2 cosh m cosh h`,
+/// and `sinh` likewise): `m` itself, rounded, would move the point by `|m|` roundings. With
+/// `sinh` and `cosh` within `gamma(2)`, `h` rounded once moves `w` by `gamma(3 + h)` of itself,
+/// so `x` is within `gamma(11 + 2 h)` of itself and `y` within that of `|b| cosh m / w` (the
+/// ends' `sinh` may cancel); placed in a frame at `O`, each coordinate of the point is within
+/// `gamma(14 + 2 h) (|O| + (a + |b|) cosh m / w)`. Finite wherever the arc's ends are.
+fn hyp_corner(a: f64, b: f64, lo: f64, hi: f64) -> ((f64, f64), f64) {
+    let ((s0, c0), (s1, c1)) = (fmath::sinh_cosh(lo), fmath::sinh_cosh(hi));
+    let w = fmath::cosh(0.5 * (hi - lo));
+    let mean = |r: f64, p: f64, q: f64| (0.5 * (r * p) + 0.5 * (r * q)) / w / w;
+    ((mean(a, c0, c1), mean(b, s0, s1)), w)
 }
 
 macro_rules! evaluators {
