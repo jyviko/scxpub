@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::seam::{Hull, cut_frame, or_left};
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_curve::{Circle, Curve};
 use scx_num::budget::Budget;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
@@ -299,7 +299,7 @@ impl Wall<'_> {
 
     /// The surface of `f` after the replacement.
     fn after(&self, f: FaceId) -> Option<&Surface> {
-        let kept = || self.body.face(f).map(|f| f.surface());
+        let kept = || self.body.face(f).map(Face::surface);
         self.asked.get(&f).copied().or_else(kept)
     }
 
