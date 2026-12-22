@@ -148926,5 +148926,7 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   (`certify_offset_regular`) counts it too, at `within` 0.
 - A net planar to the zone is asked `planar_fold` in place of `certify_unfolded` in test 5: at s = 1.5 the normal touches zero and at
   1.501 the top turns back by 1.1e-7, no fold, which a proof about the normal cannot clear.
-- Users: `nurbs_health` tests 3 and 5 (the Full check, `scx-paths`' fold test, a procedural surface's health), a loft's leave
-  (`loft/leave.rs`) and a loft's slab (`loft/slab.rs`), each at half the zone; `Offset`'s regularity through `certify_offset_regular`.
+- Users: `nurbs_health` tests 3 and 5 (the Full check, `scx-paths`' fold test, a procedural surface's health) at half the zone, where
+  not proving it only keeps a flag. A loft's leave (`loft/leave.rs`) and slab (`loft/slab.rs`) refuse on it, so they ask the stored
+  surface, as before, and `planar_fold` too where it is planar: at half the zone the near-cusp lofts of PF6128 were refused.
+  `Offset`'s regularity through `certify_offset_regular`.
