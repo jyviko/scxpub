@@ -5538,6 +5538,24 @@ fn run<R: Reach>(
             *uv = seed;
         }
     }
+    // row PF1992: past an end where a wall of a held chamfer is ruled on, its spine is the
+    // wall's own side there, the edge's tangent line; the edge's curve carried on leaves the
+    // wall, and its sections would be held from a point off both faces
+    let spine = if held_asked.is_some() && matches!(at.size, DefSize::Chords(_)) {
+        let ends = ruled_ends(
+            body,
+            e,
+            &supports,
+            reading.faces,
+            ruled,
+            [ta, tb],
+            &spine,
+            tol,
+        );
+        straight_past(spine.clone(), [ta, tb], ends)
+    } else {
+        spine.clone()
+    };
     let [mut s0, mut s1] =
         <[Support; 2]>::try_from(supports).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
     let mut size = at.size;
@@ -6997,6 +7015,89 @@ fn ruled_past(
         }
     }
     Ok(Some(x))
+}
+
+/// Row `PF1992`: which ends of edge `e` (`[ta, tb]`, on `spine`) a support goes on past by its
+/// face's ruled extension ([`ruled_past`], `ruled`) with the edge its own side: there the
+/// support's side is the edge's tangent line. The edge runs along one side of the face's net
+/// ([`edge_side`]); an end is at the nearer end of that side, within `tol`, and is run past
+/// where the support's domain grew there.
+#[allow(clippy::too_many_arguments)]
+fn ruled_ends(
+    body: &Brep,
+    e: EdgeId,
+    supports: &[Support],
+    faces: [FaceId; 2],
+    ruled: [bool; 2],
+    [ta, tb]: [f64; 2],
+    spine: &Spine,
+    tol: f64,
+) -> [bool; 2] {
+    let mut out = [false; 2];
+    for ((s, face), ruled) in supports.iter().zip(faces).zip(ruled) {
+        if !ruled {
+            continue;
+        }
+        let Some((axis, at)) = edge_side(body, face, e) else {
+            continue;
+        };
+        let Some(net) = body.face(face).map(|f| f.surface()) else {
+            continue;
+        };
+        let (Surface::Nurbs(own), Surface::Nurbs(grown)) = (net, s.surface()) else {
+            continue;
+        };
+        let (was, now) = (own.domain(), grown.domain());
+        // the side's ends on the face's net, and whether the support goes on past each
+        let sides = if axis == 0 {
+            let [lo, hi] = [was.min().y, was.max().y];
+            [
+                (Point2::new(at, lo), now.min().y < lo),
+                (Point2::new(at, hi), now.max().y > hi),
+            ]
+        } else {
+            let [lo, hi] = [was.min().x, was.max().x];
+            [
+                (Point2::new(lo, at), now.min().x < lo),
+                (Point2::new(hi, at), now.max().x > hi),
+            ]
+        };
+        for (slot, t) in out.iter_mut().zip([ta, tb]) {
+            let p = spine.point(t);
+            *slot |= sides
+                .iter()
+                .any(|(uv, grown)| *grown && net.point(*uv).distance(p) <= tol);
+        }
+    }
+    out
+}
+
+/// Row `PF1992`: `spine` carried on past each of its own ends `ends` marks by its tangent line
+/// there, at its speed. An end already run on along the next link's edge keeps that, and one
+/// with no speed its own curve: it has no such line to read.
+fn straight_past(spine: Spine, [ta, tb]: [f64; 2], ends: [bool; 2]) -> Spine {
+    let mut out = spine;
+    for (i, (t, on)) in [ta, tb].into_iter().zip(ends).enumerate() {
+        let after = i == 1;
+        let taken = if after { out.after() } else { out.before() };
+        if !on || !taken.is_empty() || (out.is_single() && matches!(out.own(), Curve::Line(_))) {
+            continue;
+        }
+        let side = if after {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let jet = out.jet::<1>(t, side);
+        let Ok(line) = scx_curve::Line::new(jet.point, jet.d[0]) else {
+            continue;
+        };
+        // the line is read forwards along the spine on both sides of it
+        if let Ok(joined) = (out.clone()).joined(after, t, Curve::Line(line), 0.0, after, 0.0) {
+            out = joined;
+        }
+    }
+    out
 }
 
 /// Row `PF5521`: the sweep `p` (`surface`, of `face`, beside edge `e`) carried past its domain by its
