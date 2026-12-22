@@ -2495,6 +2495,103 @@ fn a_curve_within_tol_past_the_side_but_not_proved_on_it_is_never_none() {
     }
 }
 
+/// A curve whose nearest point is `least` tolerances from the face is hit where that is within
+/// one and missed where it is not, and no hit runs farther from the face than the search reads
+/// a distance to, a 64th of `tol` past it (row PF2812).
+fn hit_as_near(
+    (c, ce): &(Curve, Extent1d),
+    (s, se): &(Surface, Extent2d),
+    to: &dyn Fn(Point3) -> f64,
+    say: &str,
+) {
+    let least = (0..=4000)
+        .map(|i| ce.min() + (ce.max() - ce.min()) * f64::from(i) / 4000.0)
+        .map(|t| to(c.point(t)))
+        .fold(f64::INFINITY, f64::min)
+        / TOL;
+    let got = hits(c, ce, s, se).unwrap_or_else(|e| panic!("{say}: {least} from it, {e:?}"));
+    assert_eq!(
+        got.is_empty(),
+        least > 1.0,
+        "{say}: {least} from it, {got:?}"
+    );
+    let far = farthest(c, &got, to);
+    assert!(
+        far <= 1.0 + 1.0 / 64.0,
+        "{say}: a hit {far} from it, {got:?}"
+    );
+}
+
+/// A line in the plane of a flat patch past its corner, square to the diagonal: `a tol` past
+/// both sides it is `a sqrt 2 tol` from the corner. Its feet pass both sides, and at
+/// `a = 0.5` and `0.7` they were dropped unread, the answer none (row PF2812). Raised `b tol`
+/// off the plane the distance is the root of the squares.
+#[test]
+fn a_line_past_a_corner_of_a_patch_is_hit_where_it_is_near_it() {
+    for (su, sv) in [(2.0, 2.0), (2.0, 200.0), (200.0, 2.0)] {
+        let face = flat(su, sv, 0.5, 0.5);
+        let (xm, ym) = (su / 2.0, sv / 2.0);
+        for (a, b) in [(0.5, 0.0), (0.7, 0.0), (0.5, 0.6), (0.9, 0.0), (0.7, 0.5)] {
+            let (x, y, z) = (xm + a * TOL, ym + a * TOL, b * TOL);
+            let c = straight([x - 0.01, y + 0.01, z], [x + 0.01, y - 0.01, z]);
+            let to = |p: Point3| to_rect(p, xm, ym);
+            hit_as_near(&c, &face, &to, &format!("{su} by {sv}, {a}, {b}"));
+        }
+    }
+}
+
+/// Curves by a side: along it and on past its end (a miss before), and out of the face across
+/// it half a tolerance off the plane, whose hit ran to 1.077 `tol` (row PF2812).
+#[test]
+fn a_curve_past_a_side_is_hit_as_far_as_it_is_near_the_face() {
+    for fast in [0.02, 2.0, 100.0] {
+        let face = flat(2.0, fast, 0.5, 1.0);
+        let to = |p: Point3| to_rect(p, 1.0, fast);
+        for (a, b) in [(0.7, 0.7), (0.9, 0.5)] {
+            let (x, z) = (1.0 + a * TOL, b * TOL);
+            let c = straight([x, 0.9 * fast, z], [x, 0.9 * fast + 0.1, z]);
+            hit_as_near(&c, &face, &to, &format!("{fast} along, {a}, {b}"));
+        }
+        let c = straight(
+            [0.5, 0.3 * fast, 0.5 * TOL],
+            [1.5, 0.3 * fast + 0.3, 0.5 * TOL],
+        );
+        hit_as_near(&c, &face, &to, &format!("{fast} out"));
+    }
+}
+
+/// Along the side `x = 1` of the sheared patch `x = 2 u`, `y = 2 u + v / 50`. `|S_u|` is
+/// `2 sqrt 2` but a unit of `u` moves off the side by 2 only, and the nearest point of the side
+/// is not at the foot's own `v`: 0.99 `tol` off was a miss, 1.109 `tol` a hit (row PF2812).
+#[test]
+fn a_curve_along_a_side_of_a_sheared_patch_is_hit_where_it_is_near_it() {
+    let clamped = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 0.02, 0.0],
+        [2.0, 2.0, 0.0],
+        [2.0, 2.02, 0.0],
+    ];
+    let n = NurbsSurface::new(clamped(), clamped(), Net::new(2, 2, net).unwrap(), None).unwrap();
+    let face = (
+        Surface::from(n),
+        Extent2d::from_bounds(0.0, 0.0, 0.5, 1.0).unwrap(),
+    );
+    // the curve keeps clear of the side's ends
+    let to = |p: Point3| fmath::hypot((p.x - 1.0).max(0.0), p.z);
+    for (a, b) in [
+        (0.5, 0.0),
+        (0.99, 0.0),
+        (0.7, 0.7),
+        (0.5, 0.99),
+        (1.01, 0.0),
+    ] {
+        let x = 1.0 + a * TOL;
+        let c = straight([x, 1.004, b * TOL], [x, 1.016, b * TOL]);
+        hit_as_near(&c, &face, &to, &format!("{a}, {b}"));
+    }
+}
+
 /// A line whose end stands `1e-9` off the bilinear patch `z = x y / 10` over the unit square
 /// and which leaves it at the slope `rise` meets it there and nowhere else: its height over the
 /// patch is `1e-9 + rise s` a distance `s` along `x` from the end, never zero. The hit's `uv`
