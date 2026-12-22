@@ -2,18 +2,21 @@
 //! Row `PF6936`: the top of the box 2 by 3 by 1, refitted as a bicubic of one span, with its
 //! inner control point `(2/3, 1, 1)` moved by `-s` in the top's own plane. The top folds over
 //! `x = 0` from `s = 1.5` on (`scx-make`'s `face_folds` has the closed form), by 1.1e-7 at
-//! 1.501 and 1.1e-5 at 1.51; the full check names it once that is past the zone.
+//! 1.501 and 1.1e-5 at 1.51; the edit is refused by that name once that is past
+//! the zone. The same top as a sheet, which no edit refuses, shows what the check says of it.
 
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
-use scx_check::{Finding, Scope, Undecided};
-use scx_local::{face_net, move_face_cvs, rebuild_face};
+use scx_check::{Finding, Scope};
+use scx_local::{LocalError, LocalRefusal, NetRefusal, face_net, move_face_cvs, rebuild_face};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::Net;
+use scx_surface::Flaw;
 
 #[test]
-fn a_box_top_that_folds_in_its_plane_is_found() {
+fn a_box_top_moved_until_it_folds_in_its_plane_is_refused() {
     let doc = Document::default();
     let mut plain = PlainCx::new();
     let cx = &mut plain.cx(&doc);
@@ -44,36 +47,51 @@ fn a_box_top_that_folds_in_its_plane_is_found() {
         (2.0, true),
         (4.67, true),
     ] {
-        let moved = move_face_cvs(&body, top, &[(inner, [2.0 / 3.0 - s, 1.0, 1.0])], cx).unwrap();
-        let found = scx_check::check(&moved.body, cx, Scope::Full).unwrap();
-        let folds = |f: &Finding| matches!(f, Finding::FaceFolds { face, .. } if *face == top);
+        // the top is refitted, flat to rounding: the check names the fold and keeps the net's own
+        // flag there too (`PF7028`)
+        let mut cvs = points.points().to_vec();
+        *cvs.get_mut(inner.0 * points.ncols() + inner.1).unwrap() = [2.0 / 3.0 - s, 1.0, 1.0];
+        let cvs = Net::new(points.nrows(), points.ncols(), cvs).unwrap();
+        let alone = scx_make::nurbs_sheet(net.with_points(cvs).unwrap(), None, cx).unwrap();
+        let said = scx_check::check(&alone.body, cx, Scope::Full).unwrap();
+        let named = |f: &Finding| matches!(f, Finding::FaceFolds { .. });
+        let flagged = |f: &Finding| {
+            matches!(
+                f,
+                Finding::SurfaceFlaw {
+                    flaw: Flaw::Folds,
+                    ..
+                }
+            )
+        };
         assert_eq!(
-            found.list.iter().any(folds),
-            folded,
-            "s {s}: {:?}",
-            found.list
+            [
+                said.list.iter().any(named),
+                said.list.iter().any(flagged),
+                said.undecided.is_empty()
+            ],
+            [folded, folded, true],
+            "s {s}: {said:?}"
         );
-        // the top is refitted, flat to rounding: the net's own flag is kept there too (`PF7028`)
-        let flagged = |f: &Finding| matches!(f, Finding::SurfaceFlaw { face, flaw: scx_surface::Flaw::Folds, .. } if *face == top);
-        assert_eq!(
-            found.list.iter().any(flagged),
-            folded,
-            "s {s}: {:?}",
-            found.list
-        );
-        let open = |u: &Undecided| matches!(u, Undecided::FaceFolds { .. });
+        let moved = move_face_cvs(&body, top, &[(inner, [2.0 / 3.0 - s, 1.0, 1.0])], cx);
+        if folded {
+            assert!(
+                matches!(
+                    moved,
+                    Err(LocalError::Refused(LocalRefusal::Net(
+                        NetRefusal::FaceFolds { face }
+                    ))) if face == top
+                ),
+                "s {s}: {moved:?}"
+            );
+            continue;
+        }
+        let found = scx_check::check(&moved.unwrap().body, cx, Scope::Full).unwrap();
         assert!(
-            !found.undecided.iter().any(open),
-            "s {s}: {:?}",
+            found.is_clean(),
+            "s {s}: {:?} {:?}",
+            found.list,
             found.undecided
         );
-        if !folded {
-            assert!(
-                found.is_clean(),
-                "s {s}: {:?} {:?}",
-                found.list,
-                found.undecided
-            );
-        }
     }
 }

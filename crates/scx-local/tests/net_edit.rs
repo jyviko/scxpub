@@ -1162,6 +1162,16 @@ fn cubic_top(b: &Brep, top: FaceId, cx: &mut Cx<'_>) -> (Brep, [f64; 3], f64) {
     (b, at, if at[0] < 1.0 { -1.0 } else { 1.0 })
 }
 
+/// Whether an edit is refused because a face of its solid would fold over itself.
+fn folds<T>(r: &Result<T, LocalError>) -> bool {
+    matches!(
+        r,
+        Err(LocalError::Refused(LocalRefusal::Net(
+            NetRefusal::FaceFolds { .. }
+        )))
+    )
+}
+
 /// Whether an edit is refused because two faces of its solid would pass through each other.
 fn crosses<T>(r: &Result<T, LocalError>) -> bool {
     matches!(
@@ -1217,6 +1227,11 @@ fn a_box_top_pushed_out_through_its_wall_is_refused() {
         for (z, s) in [(0.5, 1.505), (0.5, 2.0), (-1.0, 1.505), (-1.0, 2.0)] {
             let through = move_face_cvs(&b, top, &[((1, 1), [x + out * s, y, z])], cx);
             assert!(crosses(&through), "z {z} s {s}: {through:?}");
+        }
+        // In its own plane the top crosses no other face: it folds.
+        for s in [1.51, 1.55, 1.7, 2.0] {
+            let folded = move_face_cvs(&b, top, &[((1, 1), [x + out * s, y, 1.0])], cx);
+            assert!(folds(&folded), "s {s}: {folded:?}");
         }
     });
 }
