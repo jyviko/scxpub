@@ -491,7 +491,9 @@ pub(super) fn rounds(
     let mut out = vec![[None; 2]; items.len()];
     let round = |i: usize| {
         let it = items.get(i)?;
-        let free = matches!(built.get(i), Some(None)) && it.run.closed().is_none();
+        // a closed-form run that stands at a pole keeps its own build
+        let free =
+            matches!(built.get(i), Some(None)) && it.run.closed().is_none_or(|c| c.pole.is_none());
         match &it.ready.exact {
             // a spindle band is on the exact net of its own revolution
             Some((r, _)) if free && !matches!(r, ExactRound::Spindle(_)) => Some(r.clone()),
