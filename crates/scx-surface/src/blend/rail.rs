@@ -1770,7 +1770,9 @@ impl Blend {
     /// `t`, the spine read from `side`, in `f64` with no proof: the middle of the station's
     /// series at the point where its box test holds there ([`Blend::rail_knot`]'s derivative,
     /// without the knot's contraction probe), else differences of feet solved [`SAMPLED_STEP`]
-    /// away, as [`Blend::rail_knot_sampled`] reads them (one-sided by a turning spine knot). What a rail's
+    /// away, as [`Blend::rail_knot_sampled`] reads them (one-sided by a turning spine knot),
+    /// always for a chamfer held along its sections, whose series is not its feet's
+    /// ([`Blend::rail_knot`], row `PF6732`). What a rail's
     /// pcurve laid on a net's knots reads at each (the pin's uv curves on the net's stations,
     /// row PF2940); the pcurve's gap is measured after, so nothing here is claimed.
     ///
@@ -1789,8 +1791,9 @@ impl Blend {
             Ok([p.x, p.y, q.x, q.y])
         };
         let x = near(t, seed)?;
-        let series = station::over_met(self, Ivl::from(t), side, x)
-            .ok()
+        let series = (!self.held_along())
+            .then(|| station::over_met(self, Ivl::from(t), side, x).ok())
+            .flatten()
             .and_then(|ov| feet_coefficients(self, Ivl::from(t), x, &ov, side, 2).ok())
             .map(|c| -> [f64; 4] {
                 core::array::from_fn(|i| {
@@ -1889,6 +1892,9 @@ impl Blend {
         let f = self.feet_from(t, seed)?;
         let [p, q] = f.uv;
         let mut x = [p.x, p.y, q.x, q.y];
+        if self.held_along() {
+            return self.feet_sides_sampled(t, x, read);
+        }
         let mut near = breaks::knots_near(self, x);
         // an identified contact names the line its unknown is read against where `t` lies in
         // its window: the line, not the foot's place on it, which the enclosures below decide
@@ -2077,6 +2083,46 @@ impl Blend {
         })
     }
 
+    /// [`Blend::feet_sides_bounded`] for a chamfer held along its sections
+    /// ([`Blend::held_along`], row `PF6732`): the station's equations hold the sections'
+    /// lengths still along `t`, so their derivative is not the feet's, and each side is read
+    /// by one-sided differences of the feet solved [`SAMPLED_STEP`] and twice it away on that
+    /// side ([`breaks::one_sided`]). Nothing is enclosed (no width, no distance of the node):
+    /// the run's rails owe their bound already, `Owed::ChamferAlong`.
+    fn feet_sides_sampled(
+        &self,
+        t: f64,
+        x: [f64; 4],
+        read: [bool; 2],
+    ) -> Result<StationSides, StationError> {
+        let d = SAMPLED_STEP * (1.0 + t.abs());
+        let [p, q] = [
+            Point2::new(at4(x, 0), at4(x, 1)),
+            Point2::new(at4(x, 2), at4(x, 3)),
+        ];
+        let near = |u: f64| self.feet_from(u, [p, q]).map(|f| feet_x(&f));
+        let combine = |rows: &[(&[f64; 4], f64)], h: f64| -> [f64; 4] {
+            core::array::from_fn(|i| rows.iter().map(|(r, c)| c * at4(**r, i)).sum::<f64>() / h)
+        };
+        let side = |s: f64| {
+            near(t + s * d).map(|n| {
+                let far = near(t + 2.0 * s * d).ok();
+                breaks::one_sided(&x, &n, far.as_ref(), s * d, combine)
+            })
+        };
+        let sides = match read {
+            [true, false] => side(-1.0).map(|b| [b, b])?,
+            [false, true] => side(1.0).map(|a| [a, a])?,
+            _ => [side(-1.0)?, side(1.0)?],
+        };
+        Ok(StationSides {
+            x,
+            sides,
+            moved: [0.0; 4],
+            spread: [[0.0; 4]; 2],
+        })
+    }
+
     /// The feet's derivative along `t` at `t` (feet `x` there) by differences of the feet
     /// `near` solves at [`SAMPLED_STEP`] steps, in `f64` with no proof: central differences
     /// either side, but one-sided where a spine knot the feet turn at
@@ -2127,12 +2173,20 @@ impl Blend {
     /// read from `side`: from below for the end of a span, from above for the start of one
     /// (they differ at a spine's interior knot only).
     ///
+    /// A chamfer held along its faces' sections ([`Blend::held_along`]) has no such series:
+    /// the station's system holds its sections' lengths still along the spine, so the series'
+    /// derivative leaves out how those lengths change with `t` and is not the feet's. Its knot
+    /// is the sampled one ([`Blend::rail_knot_sampled`]) whoever asks (row `PF6732`).
+    ///
     /// # Errors
     ///
     /// [`RailError::NoBox`] or [`RailError::NoSeries`] where the series at the point is not
     /// reached; [`RailError::KnotLine`] where the proof's box met a NURBS support's interior
     /// knot line.
     pub fn rail_knot(&self, s: &Station, side: Approach) -> Result<RailKnot, RailError> {
+        if self.held_along() {
+            return self.rail_knot_sampled(s, side);
+        }
         let (t, x) = (s.t(), station_x(s));
         self.knot_over(s, side, station::over_met(self, Ivl::from(t), side, x))
     }
@@ -2151,6 +2205,10 @@ impl Blend {
         seed: [Point2; 2],
         side: Approach,
     ) -> Result<(Station, Result<RailKnot, RailError>), StationError> {
+        if self.held_along() {
+            let st = self.station_from(t, seed)?;
+            return Ok((st, self.rail_knot_sampled(&st, side)));
+        }
         let [p, q] = seed;
         let (st, over) = station::solve_over(self, t, [p.x, p.y, q.x, q.y])?;
         let over = if side == Approach::Above || station::reads_alike(self, t) {

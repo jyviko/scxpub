@@ -9614,8 +9614,10 @@ impl Ctx<'_> {
     /// cross to first order (row PF5537, [`Owed::TraceAlongKnot`]), traced sampled because the caller samples (row PF3742,
     /// [`Owed::SampledTrace`]), up to a closing piece on a net support (row PF840,
     /// [`Self::vanishes_on_a_net`], [`Owed::VanishingNet`]), or a chamfer held along a face's
-    /// sections ([`Self::held_along`], [`Owed::ChamferAlong`]). Each is read from the run and
-    /// its supports, before any net is built.
+    /// sections ([`Blend::held_along`], rows `PF5145`, `PF5550`, ruling D59: each foot stands its
+    /// distance along its face's section, a length read by quadrature with no enclosure;
+    /// [`Owed::ChamferAlong`], which its rails owe too, row `PF6732`). Each is read from the
+    /// run and its supports, before any net is built.
     fn sampled_net(&self) -> Option<Owed> {
         // each kind spelled out, so the sampled ledger finds its site
         match self.run.sampled() {
@@ -9623,20 +9625,10 @@ impl Ctx<'_> {
             Some(Owed::TraceAlongKnot) => Some(Owed::TraceAlongKnot),
             // a decision site's kind (only the fork's sampled arm writes one on a run)
             Some(owed) if owed.site().is_some() => Some(owed),
+            Some(Owed::ChamferAlong) => Some(Owed::ChamferAlong),
             Some(_) => Some(Owed::TraceAtSeam),
-            None if self.held_along() => Some(Owed::ChamferAlong),
             None => self.vanishes_on_a_net().then_some(Owed::VanishingNet),
         }
-    }
-
-    /// Whether the run is a chamfer held along its sections ([`Blend::held_along`]: a
-    /// support that is no plane or a foot rolled off another face, rows `PF5145`, `PF5550`,
-    /// ruling D59): each foot stands its distance along its face's section, a length read by
-    /// quadrature with no enclosure, so the net is sampled in every mode whatever its march
-    /// proved of the stations (each proved with the length read at Newton's feet). The march
-    /// itself is the run's own route: the mark is not a route.
-    fn held_along(&self) -> bool {
-        self.blend.held_along()
     }
 
     /// Whether the run ends in a closing piece (research 80 `BL52d`), crosses no rail joint,

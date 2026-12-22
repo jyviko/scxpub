@@ -982,8 +982,10 @@ fn march_piece(
             }
             r
         },
+        // the run's own mark: a held chamfer's piece owes its own sections' lengths, read
+        // from its own blend
         sampled: run
-            .sampled()
+            .sampled
             .or_else(|| on_round.then_some(Owed::TraceOnRound)),
         exits: run.exits(),
         exit_past_end: None,

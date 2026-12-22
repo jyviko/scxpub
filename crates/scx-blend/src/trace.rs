@@ -443,11 +443,13 @@ impl Run {
     /// samples (row PF3742, a decision site: its faces record `Basis::Decided`), also in place
     /// of [`Owed::TraceAtSeam`] where the run has an end where its faces meet tangentially (row
     /// PF6047). Such a run's
-    /// net is built by the pin's sampled fit and recorded as owing this. `None` for a
-    /// certified trace.
+    /// net is built by the pin's sampled fit and recorded as owing this. A chamfer held along
+    /// its faces' sections and sampled for none of these owes [`Owed::ChamferAlong`], its rails'
+    /// spans measured and not proved (row `PF6732`). `None` for a certified trace.
     #[must_use]
-    pub const fn sampled(&self) -> Option<Owed> {
-        self.sampled
+    pub fn sampled(&self) -> Option<Owed> {
+        let held = || self.blend.held_along().then_some(Owed::ChamferAlong);
+        self.sampled.or_else(held)
     }
 
     /// The proofs the plan traced this run under ([`closed::Rims::proofs`]): the decision
@@ -10002,8 +10004,21 @@ impl<'a> Tracer<'a> {
     /// rails' own ([`Tracer::contracted`], row `BB1b`). Its knots and spans are solved and
     /// measured in `f64` ([`Blend::rail_knot_sampled`], [`Blend::rail_span_sampled`]), and
     /// its face is recorded as owing [`Run::sampled`].
+    ///
+    /// A chamfer held along its faces' sections ([`Blend::held_along`]) is sampled too, read
+    /// from the blend: the station's series holds the sections' lengths still along the spine,
+    /// so a certified rail had the wrong slope at each knot and a bound that did not hold it
+    /// (row `PF6732`). Its run owes [`Owed::ChamferAlong`] ([`Run::sampled`]).
     fn sampled(&self) -> bool {
-        self.sampled.is_some()
+        self.sampled.is_some() || self.blend.held_along()
+    }
+
+    /// Whether a sampled march reads each piece of the spine by itself, ending a span at every
+    /// knot the feet turn at (row PF4411): the trace the caller samples, and a chamfer held
+    /// along its sections, as its certified march did. The pin's other sampled traces step
+    /// across.
+    fn stops_at_spine_knots(&self) -> bool {
+        self.knots_by_newton() || self.blend.held_along()
     }
 
     /// Whether a seam ball may bound two cylinders' meeting ([`seam_ball::ends`], row
@@ -11048,7 +11063,7 @@ impl<'a> Tracer<'a> {
             // past a knot of the spine the next piece's derivatives (the trace the caller
             // samples too, its difference read on that side: row PF4411; the pin's other
             // sampled traces step across as they did)
-            if (!here.sampled() || here.knots_by_newton())
+            if (!here.sampled() || here.stops_at_spine_knots())
                 && cur.side() == arriving(dir)
                 && here.blend.at_spine_knot(cur.t())
             {
@@ -11193,7 +11208,7 @@ impl<'a> Tracer<'a> {
             // roll-on piece past its edge's end crept to a stall about the knot), the
             // formula lines it reads across as anywhere (research 80 `SE1j`)
             let asked = (t1 - cur.t()).abs();
-            let t1 = if here.knots_by_newton() {
+            let t1 = if here.stops_at_spine_knots() {
                 here.towards_spine_knot(cur.t(), t1, limit, true)
             } else if here.sampled() {
                 t1
