@@ -146606,6 +146606,7 @@ Test: `a_packer_in_two_parts_is_told_from_one_the_plates_notch_splits`. sampled:
 
 
 
+
 ## PF6707 as built (12-22, area-loft-cross-1 to -4): a loft of a section proved to cross itself is refused
 - Before: no section test existed. The row's refusal at sag 4.143 came from the corner's leave (`LoftRefusal::LeaveAlongSide`, a corner
   nearly closed), which stops applying once the corner is open again the other way round, so 4.16 and 4.2 were built. With free ends
@@ -148943,3 +148944,104 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   not proving it only keeps a flag. A loft's leave (`loft/leave.rs`) and slab (`loft/slab.rs`) refuse on it, so they ask the stored
   surface, as before, and `planar_fold` too where it is planar: at half the zone the near-cusp lofts of PF6128 were refused.
   `Offset`'s regularity through `certify_offset_regular`.
+
+## PF6447 as built (12-22, with PF6166): a rail along part of its face's far edge, on NURBS faces
+- Fault: a round exactly as wide as its face rests its rail on the face's far edge. Where the rail is shorter than that
+  edge (a notch over a lip), a NURBS face kept the edge whole with the rail on top of it: `EdgesOverlap`, the volume
+  right. On main the lab's `none_f2_30_nurbs` is invalid in both modes and `f1_5_f2_30_nurbs` under Prove; half a zone
+  short of 30 is invalid too.
+- Fix (`Insert::rest_on_edges`, `rest_on`, `rest_cut`): one insertion pass over the surviving open rails of every
+  surface, planes included, before the loops are consumed. A rail and an old edge of its face proved one over a shared
+  run are cut where the run ends, each at the other's vertex. The insert's `unfold` and `part` then make the run one
+  edge between the round and the face across; `lies_on_itself` refuses (`Strip`) if a pair with the same ends is left.
+- Proof (`runs_as_one`): `curve_curve_gap` both ways, each within the model's zone of the other. One way alone passes an
+  edge that leaves the rail and comes back beside itself. A rail proved farther than the zone somewhere is no run. Any
+  other answer (a bracket that straddles the zone, a rail on the edge but not the edge on the rail, a search with no
+  bracket) is refused, `RestUnsettled`, naming the face, the edge and the blended edge, with the bracket or the
+  search's own cause and its kind; a spent budget and a stop are passed on. Nothing is built another way after it.
+- Cuts: every run is read on the edges as they are before any is cut, over all faces; then each edge is cut from its far
+  end back, so it keeps its first piece's name and parameters. An old edge may carry several rails and a rail several
+  old edges, in any order; cuts within the zone of each other are one, at one vertex.
+  Where a rail is cut inside its run (two old edges met there), parting the face on one piece leaves the next turning
+  back at the cut, so the parted pieces are unfolded again.
+- Not read: curves that leave each other where neither ends (a tangent contact), and a run of at most a few zones. The
+  Full check is the guard there.
+- Pin route: its fillet merge takes edges on one curve between the same two vertices as one
+  (`InsertionGeometry::face_coincident_edge`, `find_coincident_edge`, a sampled distance). scx's test of the run is proved.
+- Two stages. A plane's straight rail can settle the round's end before it is built (`trace::rest`), and the crease trim
+  then ends it; coincident pieces still in the draft, on any surface, need the insert's topological join. Neither runs
+  because the other refused. Each was tried alone for both kinds of face, full CI:
+  - The insert alone for planes: refuses what main builds. With only the faces no other asked edge meets given to it,
+    8 scx-blend tests fail (basin_walls three, over_ledge `a_ledge_round_as_wide_as_the_base`, overflow
+    `a_wall_and_ledge_round_at_a_step_with_only_the_ledge_past_its_face`, boss_chamfer_position, b5 pocket,
+    sc_kernel_chamfers), mostly `Strip`, and 3 corpus cases go worse (1080 sloped basin #3, `pt-ca0b7f0239432661#0`,
+    sc-call `blend_with-1386c661cda0`). With every plane face given to it, 20 scx-blend tests fail, 8 of them short_edge_mitre.
+  - The plane reading for NURBS faces too: the one-lip and two-lip twins refuse (`blend_unrolled`, row BL16), and no
+    other test gains. With the insert's pass kept beside it the result is the same.
+  - Where both build, the bodies are one: same counts, volume and vertices (tests/rail_rests_on_edge.rs).
+- Strips: within one zone the rail is the edge, past it not; "The size decides" below. At 2 zones scx and the pin close the strip on both kinds of face
+  (the insert's vertex reach, as on main); at 3 the pin closes it and scx keeps it; at 5 both keep it.
+- Tests: scx-blend rail_rests_on_edge.rs (one lip, two lips, 29.9, 5 zones and half a zone short, plane against NURBS;
+  two rails on one far edge asked in either order, one rail on two far edges, a strip of the zone itself and the next
+  size down, a strip not told from the zone refused at a slanting wall; a far edge bowed past the zone inside the run, and
+  within it; a join at the zone beside another join; both modes, promotion on and off); `asked_rail`'s
+  own; insert.rs `rest_tests` (a run found in its own merge only, every use bounded, the ask deciding, the proof at, under and past the zone, a detour, a stop, a spent budget). Lab: `none_f2_30_nurbs` known -> match; new `f1_5_f2_30_prove`, `none_f2_30_prove`
+  and their `_nurbs` twins.
+- The size decides (`asked_rail::stands`). Between two plane faces the ask itself gives the rail: a line beside the edge, at the
+  setback asked, or `r tan(b/2)` for a ball (`r` where the faces are square). Whether that line lies within the zone of the
+  far edge is read exactly (`Expansion`), or, at a wedge that is not square, on an enclosure a few roundings wide. The curves
+  built are then held to the ask within a thousandth of the zone, the width at which their gap search ends. One test for
+  both kinds of face (the trace's plane reading asks it too) and both proof modes.
+  - Both edges are proved lines first, by their control points (`Curve::line_within`), and the rail built is bounded against
+    the line asked for over the whole run: its ends off that line, in the face's plane and across it, and its control points
+    off its own chord. Two points of a far edge pass a bow between them: ends 0.9995 of the zone off the rail and the middle
+    1.0005 were joined. That bow is the design's, so the curves are measured there, and the edge stays whole. An edge
+    exactly on its line, parallel to the blended one, is read to the last bit; one on it to a rounding widens the distance.
+  - A NURBS face's plane is read from the patch the face lies on (`flat::proved_patch`), not from its net's corners, which a
+    span no face reaches can move: exactly, from the control points that make the patch, where they are coplanar to the last
+    bit; else as an enclosure over three corners of the patch, each within the rounding of its proof, so that a strip it does
+    not decide stays open. A face that ends on a knot has a uv box a few roundings past it. That side is put on the knot
+    only where every pcurve of the face's loops is proved on the near side of it, on the stored numbers (`flat::trimmed`: a
+    line by its two ends, a NURBS pcurve by its control points, a rational one by its homogeneous points `q_i - knot w_i`,
+    since it can cross a knot all its rounded points are on; another kind by its enclosure; a closed direction is left
+    alone). Nearness to the knot is no proof: a face two steps of 2^-53 past one can be 2 mm off the plane. Otherwise the
+    box is kept whole, and where that is not proved flat the ask is not read and the curves are measured.
+  - Why: at r 29.99999 (one zone short) the rail built on NURBS faces lies 1.1e-14 mm inside the zone under Sample and
+    2.8e-15 past it, at one point, under Prove. Read off the curves the two modes gave two bodies, or a refusal
+    for both. `30 - r`, exactly, is 3.8e-16 inside: the rail is the edge. One double less and the far edge stays whole.
+  - The one edge then stands the zone off the round, and a rounding more: it records that gap, certified, as its accuracy
+    (`record_at_zone`), and the check reads it there (`PF3159`). Only the edge that run became does (`ZoneRun`, carried
+    through the cuts and merges), not another fold, bridge or run of the insert. Every use left to the edge has to be
+    bounded, and by no more than the zone and two thousandths of it (the fit's share and the width the gap is read to) or
+    what the edge had recorded already; else the round is refused, `RestUnsettled`. A debt the edge had it still owes. A face a round uses up to within the insert's reach is off
+    it as before (`PF3138`), whatever the zone says.
+  - Still refused (`RestUnsettled`): a strip whose enclosure holds the zone (a wedge that is not square, a band some 1e-14
+    wide), and curves the ask does not give (curved faces or edges, a law, a chamfer by offsets or by an angle) whose gap is
+    the zone to 1 part in 1000.
+- Against the pin on NURBS faces, both modes: at one zone (r 29.99999) all 20 edges are proved the pin's and the volumes agree to
+  3e-11; main left one 20 mm edge apart. The lab's script expects that body from one zone short of the width up to it, and the
+  strip's from five zones (row PF6868; it expected the strip at every size under the width). At two zones (r 29.99998) one 20 mm edge is apart from the pin's on both kinds of face, as on main; counts are
+  the pin's. scx keeps the far edge whole there (tested), Full clean. Not changed here.
+- Cost (op only, instructions:u in millions, release, best of 3; main 219b67d46c / this / pin 4ea5c83307; measured
+  before the rebase onto bb6c80adab and before `trimmed`, not on the final tip). Boxes are
+  compared first, so feet and the proof run only where two share more than a corner:
+
+  | case | Sample | Prove |
+  |---|---|---|
+  | r 30, NURBS (fixed) | 251.2 / 257.8 / 215.7 | 308.1 / 315.7 / 341.9 |
+  | r 29.99999 (one zone), NURBS (row PF6867; main fbf66b2657) | 253.9 / 264.2 / 215.8 | 319.6 / 324.5 / 1119.8 |
+  | r 29.9, NURBS | 229.8 / 229.9 / 233.5 | 291.8 / 292.2 / 986.7 |
+  | r 9, NURBS | 202.4 / 202.5 / 239.2 | 306.3 / 306.4 / 3793.9 |
+  | r 30, planes | 29.8 / 33.6 / 79.8 | 27.4 / 29.3 / 98.8 |
+  | r 29.99999, planes | 26.5 / 30.2 / 85.3 | 24.1 / 26.0 / 99.9 |
+  | r 29.9, planes | 2.89 / 2.90 / 49.2 | 4.03 / 4.05 / 49.2 |
+  | r 9, planes | 2.88 / 2.89 / 49.4 | 3.91 / 3.93 / 49.5 |
+  | plate with 36 square holes, a top edge, r 2, NURBS | 217.8 / 215.7 / 2515.9 | 1411.3 / 1438.9 / 4243.4 |
+  | the same on planes | 14.3 / 14.6 / 1166.7 | 26.6 / 26.2 / 1186.9 |
+
+- At one zone the two gap searches between the rail and the far edge were nine tenths of the round (1186.8 M under Sample,
+  3847.1 M under Prove): they bracket a gap at the very distance they ask about. Two straight runs are now bounded by their
+  ends (`straight_gap`), and searched only where that does not decide (row PF6867).
+- sampled: none. retries: none. slow-downs: a strip of the zone itself on NURBS faces, 4% over main under Sample (1.22 times
+  the pin) and 2% under Prove (0.29 of the pin's). Elsewhere: 2.6% on the fixed case, 13% on planes at r 30 (2.4 times under the pin),
+  2.0% on the plate's NURBS twin under Prove, up to 0.8% on rounds it does not change.

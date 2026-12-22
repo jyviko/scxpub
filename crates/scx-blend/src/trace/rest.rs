@@ -38,6 +38,13 @@
 //!
 //! Read for a straight edge and its rail on a plane, against the plane's other edges, within
 //! the model's zone; a circular rail on a circular edge is not read.
+//!
+//! Only on a plane: the crease trim that then ends the round does not build it on a NURBS
+//! face (`blend_unrolled`), where the insert makes the rail and the edge one instead
+//! (`Insert::rest_on_edges`, row `PF6447`). The insert does not take the planes' cases over
+//! either: a chamfer or round resting all along its face's far edge leaves it a strip on
+//! itself (88 `PF6447` as built). Where both build, they build the same body
+//! (`tests/rail_rests_on_edge.rs`).
 
 use scx_brep::EdgeShape;
 use scx_curve::{Curve, CurveError, Inversion};
@@ -51,13 +58,14 @@ use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::{NEAR, Surface, SurfaceError};
 
 use super::Tracer;
 use crate::TraceError;
+use crate::asked_rail::{self, Asked, Built};
 use crate::chain::{curve_of, read, tangent};
 use crate::far_edge::{Left, Wedge};
-use crate::flat::line_of;
+use crate::flat::{Halt, line_of};
 
 /// What [`rests`] reads of a round's two rails.
 #[derive(Default)]
@@ -75,12 +83,15 @@ pub(super) struct Rest {
 /// zone of another sharp straight edge of its face over a length more than the zone, or
 /// touches a sharp curved edge of its face bending into the face ([`touches`]). `runs_to`:
 /// the points on the spine the trace runs on to past the edge's start and end ([`used_up`]).
+/// `size` is the ask's: at the zone it decides, as in the insert ([`asked_rail::stands`]).
 ///
 /// The stretch is the part of the rail that the other edge runs beside; past the end of either
 /// there is nothing to rest on. Both are straight, so their distance over the stretch is
 /// largest at one of its two ends, and the two ends decide it.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn rests(
     tracer: &Tracer<'_>,
+    size: &crate::Size,
     middle: &crate::chain::Reading,
     feet: [Point3; 2],
     rims: &crate::closed::Rims<'_>,
@@ -203,7 +214,41 @@ pub(super) fn rests(
                 let (p, q) = (a.dot(d), b.dot(d));
                 let (lo, hi) = (p.min(q).max(from), p.max(q).min(to));
                 let off = |s: f64| (a + (b - a) * ((s - p) / (q - p)) - d * s).length();
-                hi - lo > zone && off(lo).max(off(hi)) <= near
+                let measured = off(lo).max(off(hi));
+                // the part of the edge the rail runs beside, on the edge's parameter, which a
+                // line runs along evenly
+                let on = |s: f64| interval.min() + interval.length() * ((s - p) / (q - p));
+                let run = Extent1d::new(on(lo).min(on(hi)), on(lo).max(on(hi)))
+                    .filter(|_| curve.as_line().is_some());
+                let asked = if let Some(run) = run
+                    && hi - lo > zone
+                    && near == zone
+                    && measured <= zone * (1.0 + NEAR)
+                {
+                    asked_rail::stands(
+                        body,
+                        (tracer.edge, *face),
+                        size,
+                        Built::Foot(foot),
+                        (curve, run),
+                        budget,
+                        stop,
+                    )
+                    .map_err(|h| match h {
+                        Halt::Exhausted(e) => TraceError::Exhausted(e),
+                        Halt::Stopped => TraceError::Stopped,
+                    })?
+                } else {
+                    None
+                };
+                hi - lo > zone
+                    && match asked {
+                        Some(Asked::Within) => true,
+                        // a face used up to within the reach is off it all the same (PF3138)
+                        Some(Asked::Past) => used_up && measured <= reach,
+                        // the insert asks again, and refuses what it cannot settle
+                        Some(Asked::Open(_)) | None => measured <= near,
+                    }
             } else {
                 touches(
                     curve,

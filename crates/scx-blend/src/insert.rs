@@ -70,7 +70,7 @@
 use core::f64::consts::TAU;
 use core::fmt;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use scx_boolean::{BooleanError, BooleanOp, boolean};
@@ -92,6 +92,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::round_up;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -100,15 +101,17 @@ use scx_ssi::SsiError;
 use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{
-    Aim, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface, SurfaceError,
-    curve_curve_gap, pcurve_gap_under, pcurve_of, spline_pcurve, standing_rounding,
+    Aim, Bracket, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface,
+    SurfaceError, curve_curve_gap, pcurve_gap_under, pcurve_of, spline_pcurve, standing_rounding,
     vertex_curve_gap,
 };
 
+use crate::asked_rail::{self, Asked, Built};
 use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind, TakenWhole};
 use crate::crease::CreaseError;
 use crate::far_edge::Wedge;
 use crate::fill::{CornerFill, FillError, corner_fill};
+use crate::flat::Halt;
 use crate::geom::chain_faces;
 use crate::keep_features::KeepError;
 use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, SeamsHeld, plan_overflow};
@@ -998,6 +1001,20 @@ pub enum InsertError {
         /// The support.
         face: FaceId,
     },
+    /// A round's rail may run along another edge of its support (row `PF6447`), and whether
+    /// the two are one within the model's zone is not proved. Joined, they could lose a strip
+    /// of the face that is there; left, they could be a strip of no width.
+    RestUnsettled {
+        /// The support.
+        face: FaceId,
+        /// The edge the rail may run along.
+        edge: EdgeId,
+        /// The blended edge whose rail it is.
+        of: EdgeId,
+        /// The bracket on the gap between the two that leaves it open, or why the search
+        /// gave none.
+        gap: Result<Bracket, GapError>,
+    },
     /// Whether two edges of a support lie on one curve (the strip or ring between them of
     /// no width) is not decided: their certified distance straddles the reach (research 80,
     /// `EC2b`). Sampled feet would guess.
@@ -1164,6 +1181,7 @@ impl InsertError {
             | Self::Ring { .. }
             | Self::Strip { .. }
             | Self::OneCurve { .. }
+            | Self::RestUnsettled { gap: Ok(_), .. }
             | Self::Unbounded { .. }
             | Self::AtSeam { .. }
             | Self::PastFace { .. }
@@ -1198,6 +1216,7 @@ impl InsertError {
             | Self::SeamCrossed { .. }
             | Self::SeamUnresolved { .. } => ErrorKind::Unsupported,
             Self::RollRefused { why, .. } => why.kind(),
+            Self::RestUnsettled { gap: Err(e), .. } => e.kind(),
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
@@ -1298,6 +1317,7 @@ impl InsertError {
             Self::Ring { .. } => "blend_ring",
             Self::Strip { .. } => "blend_strip",
             Self::OneCurve { .. } => "blend_one_curve",
+            Self::RestUnsettled { .. } => "blend_rest_unsettled",
             Self::Rib { .. } => "blend_rib",
             Self::Loop { .. } => "blend_loop",
             Self::LoopSense { .. } => "blend_loop_sense",
@@ -1675,6 +1695,22 @@ impl fmt::Display for InsertError {
                 f,
                 "the face is left a strip of no width between two rails that run together"
             ),
+            Self::RestUnsettled { gap, .. } => {
+                write!(
+                    f,
+                    "the round's rail may run along another edge of the face, and whether the \
+                     two are one edge is not settled: "
+                )?;
+                match gap {
+                    Ok(g) => write!(
+                        f,
+                        "the gap between them is {} to {} mm",
+                        g.lower(),
+                        g.upper()
+                    ),
+                    Err(e) => write!(f, "{e}"),
+                }
+            }
             Self::OneCurve { .. } => write!(
                 f,
                 "whether two edges of the face lie on one curve is not decided \
@@ -8384,6 +8420,344 @@ fn one_point_within(apart: f64, own: f64, whole: f64) -> f64 {
     apart.max(own).min(whole)
 }
 
+/// Where a rail and an old edge may start or stop running together ([`Insert::rest_marks`]):
+/// the parameters on the two, the vertex there, and which of them is to be cut at it, or the
+/// other's own end vertex there.
+#[derive(Debug, Clone, Copy)]
+struct RestMark {
+    on_rail: f64,
+    on_edge: f64,
+    vertex: VertexId,
+    at: RestAt,
+}
+
+/// What a [`RestMark`] asks for where the run it ends is proved.
+#[derive(Debug, Clone, Copy)]
+enum RestAt {
+    /// Both end here: the edge's own end vertex, the rail's (`vertex`) or one within the zone.
+    Both(VertexId),
+    /// The rail ends here, inside the old edge.
+    CutEdge,
+    /// The old edge ends here, inside the rail.
+    CutRail,
+}
+
+/// An edge as [`Insert::rest_on`] reads it: its curve, its interval, and each end's vertex,
+/// point and parameter.
+struct RestEdge {
+    curve: Curve,
+    over: Extent1d,
+    ends: [(VertexId, Point3, f64); 2],
+}
+
+impl RestEdge {
+    /// The parts of the edge between parameters `a` and `b`: one, or on a closed edge with
+    /// either at its vertex, the one on each side of the vertex.
+    fn between(&self, a: f64, b: f64) -> Vec<Extent1d> {
+        let (lo, hi) = (self.over.min(), self.over.max());
+        let closed = self.ends[0].0 == self.ends[1].0;
+        let places = |t: f64| {
+            if closed && (t == lo || t == hi) {
+                vec![lo, hi]
+            } else {
+                vec![t]
+            }
+        };
+        let mut out = Vec::new();
+        for s in places(a) {
+            for t in places(b) {
+                if s != t {
+                    out.extend(Extent1d::new(s.min(t), s.max(t)));
+                }
+            }
+        }
+        out.dedup();
+        out
+    }
+}
+
+/// The pieces of a cut edge in `over`, a run of it as it was before: `pieces` holds each one
+/// and its middle, on the uncut edge's parameter. Two cuts within the zone of each other are
+/// made as one, so a piece may start or end a little outside the run; its middle does not.
+fn pieces_over(pieces: &[(EdgeId, f64)], over: Extent1d) -> Pieces {
+    let inside = |t: f64| over.min() < t && t < over.max();
+    pieces
+        .iter()
+        .filter(|(_, mid)| inside(*mid))
+        .map(|(e, _)| *e)
+        .collect()
+}
+
+/// What vertex `v` became by the merges `into` ([`Insert::rest_join`]).
+fn joined_into(into: &BTreeMap<VertexId, VertexId>, mut v: VertexId) -> VertexId {
+    while let Some(&k) = into.get(&v) {
+        v = k;
+    }
+    v
+}
+
+/// Every cut and join the runs of one insert ask for ([`Insert::rest_on_edges`]), at
+/// parameters of the edges as they are before any of them is cut.
+#[derive(Debug, Default)]
+struct RestCuts {
+    cuts: BTreeMap<EdgeId, Vec<(f64, VertexId)>>,
+    joins: Vec<[VertexId; 2]>,
+    /// The runs that are one at the zone itself ([`RestRun::AtZone`]).
+    at_zone: Vec<ZoneRun<(EdgeId, Extent1d)>>,
+}
+
+/// A rail and an old edge made one the zone itself apart (row `PF6447`, [`RestRun::AtZone`]),
+/// over one run. `P` is what is known of the run on each: the uncut edge and the parameters it takes of
+/// it ([`RestCuts`]), then the pieces it became ([`Insert::rest_cut`]).
+#[derive(Debug, Clone)]
+struct ZoneRun<P> {
+    /// The support the two are edges of.
+    face: FaceId,
+    /// The blended edge whose rail it is.
+    of: EdgeId,
+    /// The old edge, as the body names it.
+    edge: EdgeId,
+    /// The rail's part of the run and the old edge's.
+    on: [P; 2],
+}
+
+/// The pieces of a run's rail or old edge, one unless a cut lies inside the run.
+type Pieces = Vec<EdgeId>;
+
+impl ZoneRun<Pieces> {
+    /// Whether the two edges `pair` are this run's: a piece of its rail and one of its edge.
+    /// Any other pair made one (a fold, a bridge, another run) is none of its business.
+    fn is_of(&self, [p, q]: [EdgeId; 2]) -> bool {
+        let [rail, edge] = &self.on;
+        (rail.contains(&p) && edge.contains(&q)) || (rail.contains(&q) && edge.contains(&p))
+    }
+
+    /// Edge `e` was cut, `piece` its new part.
+    fn cut(&mut self, e: EdgeId, piece: EdgeId) {
+        for on in &mut self.on {
+            if on.contains(&e) {
+                on.push(piece);
+            }
+        }
+    }
+
+    /// Edge `gone` became `keep`.
+    fn merged(&mut self, gone: EdgeId, keep: EdgeId) {
+        for on in &mut self.on {
+            if on.contains(&keep) {
+                on.retain(|e| *e != gone);
+            }
+            for e in on.iter_mut().filter(|e| **e == gone) {
+                *e = keep;
+            }
+        }
+    }
+}
+
+/// How an edge stands to the surface of one of its uses ([`Insert::stand_on`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stand {
+    /// Proved within the zone of it.
+    Within,
+    /// Not within it, to a certified bracket [`scx_surface::NEAR`] of the zone wide.
+    Past(Bracket),
+    /// No bound: the bracket reached, or why there is none.
+    Unsettled(Result<Bracket, GapError>),
+}
+
+/// `upper` as an edge's accuracy, a certified bound on its distance from its surfaces.
+fn stands_at(upper: f64) -> Option<Recorded> {
+    let bound = Length::from_mm(upper);
+    Some(Recorded {
+        acc: Accuracy::new(bound)?,
+        basis: Basis::Certified(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    })
+}
+
+/// The accuracy an edge made one with a rail at the zone records (row `PF6447`), `uses` how
+/// it stands on the surface of each use left to it and `had` the accuracy it has: `None` where
+/// that stays. Every use has to be bounded, one use's bound being no word on another. The
+/// edge is off its round by the zone, by the rail's own fit
+/// ([`scx_surface::NEAR`] of the zone, [`runs_as_one`]) and by the width a gap is read to (the
+/// same share); a gap past that is not the join's, and only a record the edge brought may hold
+/// it. What `had` owes is owed on.
+///
+/// # Errors
+///
+/// The gap of a use that is not bounded, or past what the join and `had` account for.
+fn zone_record(
+    uses: &[Stand],
+    had: Option<&Recorded>,
+    zone: f64,
+) -> Result<Option<Recorded>, Result<Bracket, GapError>> {
+    let recorded = had.map_or(0.0, |r| r.acc.length().mm());
+    let allowed = recorded.max(zone * (1.0 + 2.0 * scx_surface::NEAR));
+    let mut most = 0.0_f64;
+    for u in uses {
+        match *u {
+            Stand::Within => {}
+            Stand::Past(g) if g.upper() <= allowed => most = most.max(g.upper()),
+            Stand::Past(g) => return Err(Ok(g)),
+            Stand::Unsettled(why) => return Err(why),
+        }
+    }
+    if most <= recorded.max(zone) {
+        return Ok(None);
+    }
+    Ok(stands_at(most).map(|r| Recorded {
+        basis: had.map_or(r.basis, |h| r.basis.join(h.basis)),
+        ..r
+    }))
+}
+
+impl RestCuts {
+    /// Notes the run between `ends` of rail `r` and old edge `o`.
+    fn note(&mut self, [r, o]: [EdgeId; 2], ends: [RestMark; 2]) {
+        for m in ends {
+            match m.at {
+                RestAt::Both(w) if w == m.vertex => {}
+                RestAt::Both(w) => self.joins.push([m.vertex, w]),
+                RestAt::CutEdge => self.cut(o, m.on_edge, m.vertex),
+                RestAt::CutRail => self.cut(r, m.on_rail, m.vertex),
+            }
+        }
+    }
+
+    fn cut(&mut self, e: EdgeId, t: f64, v: VertexId) {
+        self.cuts.entry(e).or_default().push((t, v));
+    }
+}
+
+/// How a rail and an old edge stand over the run between two marks ([`runs_as_one`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RestRun {
+    /// Each lies within the zone of the other.
+    One,
+    /// One by the ask, the curves built the zone apart to [`scx_surface::NEAR`] of it, not
+    /// proved within it.
+    AtZone,
+    /// A point of the rail is proved farther than the zone from the edge.
+    Apart,
+    /// Neither is proved: the bracket that leaves it open, or why there is none.
+    Unsettled(Result<Bracket, GapError>),
+}
+
+/// Whether `rail` and `edge`, each over the run they may share, are one within `zone`: every
+/// point of the rail within it of the edge, and every point of the edge within it of the rail
+/// (an edge that leaves the rail and comes back beside itself passes the first alone). A rail
+/// proved on an edge that is not proved on it is unsettled, not apart: the two do run
+/// together, and are not one edge.
+///
+/// `asked`, how the rail as asked for stands to the edge ([`asked_rail::stands`]), decides
+/// where it is read: the curves then only show that the rail built is the one asked for, each
+/// within the zone of the other up to [`scx_surface::NEAR`] of it.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+fn runs_as_one(
+    rail: (&Curve, &Extent1d),
+    edge: (&Curve, &Extent1d),
+    zone: f64,
+    asked: Option<Asked>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<RestRun, InsertError> {
+    let within = match asked {
+        Some(Asked::Past) => return Ok(RestRun::Apart),
+        Some(Asked::Open(gap)) => return Ok(RestRun::Unsettled(Ok(gap))),
+        Some(Asked::Within) => true,
+        None => false,
+    };
+    // perf: between two straight runs, ends beside ends, the bound the two searches would
+    // find is read off the four ends: at the zone itself a search is 5 to 10 times the rest
+    // of the round (row PF6867). Where the bound does not decide they are measured
+    if let Some(most) = straight_gap(rail, edge, zone) {
+        if most <= zone {
+            return Ok(RestRun::One);
+        }
+        if within && most <= zone * (1.0 + scx_surface::NEAR) {
+            return Ok(RestRun::AtZone);
+        }
+    }
+    let mut run = RestRun::One;
+    for (a, b, first) in [(rail, edge, true), (edge, rail, false)] {
+        let g = match curve_curve_gap(a.0, a.1, b.0, b.1, Aim::near(zone), budget, stop) {
+            // a bracket that cannot be cut finer decides what it decides
+            Ok(g)
+            | Err(GapError::Undecided {
+                reached: g,
+                why: Short::Precision,
+            }) => g,
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => return Err(InsertError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(InsertError::Stopped),
+            Err(e) => return Ok(RestRun::Unsettled(Err(e))),
+        };
+        match g.exceeds(zone) {
+            Some(false) => {}
+            _ if within && g.upper() <= zone * (1.0 + scx_surface::NEAR) => run = RestRun::AtZone,
+            Some(true) if first && !within => return Ok(RestRun::Apart),
+            _ => return Ok(RestRun::Unsettled(Ok(g))),
+        }
+    }
+    Ok(run)
+}
+
+/// An upper bound on how far any point of either of two curves, each over its run, is from
+/// the other, where both are straight to `off`, an eighth of [`scx_surface::NEAR`] of the
+/// zone; `None` where either is not proved so.
+///
+/// A curve [`Curve::line_within`] proves straight runs one way between its ends within `off` of
+/// their line, so every point of it is within `2 off` of the chord and every point of the
+/// chord within `off` of it. Points at one share of two chords are no farther apart than the
+/// chords' ends, paired in either order. So `3 off` and the farther pair of ends bound both
+/// distances; a fourth `off` (some 1e-9 mm) is above the roundings of the points read.
+fn straight_gap(
+    (rail, on_r): (&Curve, &Extent1d),
+    (edge, on_e): (&Curve, &Extent1d),
+    zone: f64,
+) -> Option<f64> {
+    let off = 0.125 * scx_surface::NEAR * zone;
+    rail.line_within(*on_r, off)?;
+    edge.line_within(*on_e, off)?;
+    let ends = |c: &Curve, on: &Extent1d| [on.min(), on.max()].map(|t| c.point(t));
+    let ([a, b], [p, q]) = (ends(rail, on_r), ends(edge, on_e));
+    let size = [a, b, p, q]
+        .iter()
+        .flat_map(|x| [x.x, x.y, x.z])
+        .fold(0.0_f64, |m, c| m.max(c.abs()));
+    if 4.0 * rounding_of_copies(size).mm() > off {
+        return None;
+    }
+    let most = |p: Point3, q: Point3| (a - p).length().max((b - q).length());
+    Some(most(p, q).min(most(q, p)) + 4.0 * off)
+}
+
+/// Whether two curves over `run` are proved apart by [`runs_as_one`], no ask read.
+#[cfg(test)]
+pub(crate) fn apart_at(
+    rail: &Curve,
+    edge: &Curve,
+    run: Extent1d,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    let read = runs_as_one((rail, &run), (edge, &run), zone, None, budget, stop);
+    matches!(read, Ok(RestRun::Apart))
+}
+
 /// How near two new vertices at one old vertex are one (and a new edge's curve to a vertex
 /// it ends at): four times the plan's tolerance `tol` and the runs' largest `bound`. One
 /// test with [`crate::geom`]'s rib reach, so geom's "a rail end at a side edge's far vertex"
@@ -13568,6 +13942,7 @@ fn once_routed(
         draft: &mut draft,
         body,
         plan,
+        asks,
         rolls: &rolls,
         cleared: Cleared::default(),
         reach,
@@ -13581,6 +13956,7 @@ fn once_routed(
         gone: Vec::new(),
         railed: Vec::new(),
         rests: Mutex::new(Vec::new()),
+        at_zone: Vec::new(),
         pieces: Vec::new(),
         collapsed: Vec::new(),
         kept: Vec::new(),
@@ -14571,6 +14947,8 @@ struct Insert<'a> {
     /// ([`crate::chain::side_chain`]) read its topology.
     body: &'a Brep,
     plan: &'a Plan,
+    /// The asks the plan was made from.
+    asks: &'a [BlendAsk],
     rolls: &'a OverflowPlan,
     /// What the rolls cut before the rails were written (row `PF1871`): the far edges cut at
     /// open ends, and the pieces consumed.
@@ -14603,6 +14981,10 @@ struct Insert<'a> {
     /// What the evidence owes that told a rail from the edge beside it (row `PF6410`,
     /// [`Insert::rail_apart`]), each kind once: noted on the operation for the pass that is made.
     rests: Mutex<Vec<Owed>>,
+    /// The runs a rail is made one with an edge the zone itself from it (row `PF6447`,
+    /// [`RestRun::AtZone`]): the edge each becomes records how far it stands off its faces
+    /// ([`Insert::record_at_zone`]).
+    at_zone: Vec<ZoneRun<Pieces>>,
     /// Each edge split where a rail touches it or it touches an edge (row `PF3143`), with
     /// the piece split off ([`Insert::touch_edges_across`]).
     pieces: Vec<(EdgeId, EdgeId)>,
@@ -16192,6 +16574,18 @@ impl Insert<'_> {
         new_edges.extend(extended.iter().map(|x| x.edge));
         new_edges.extend(lens_edges);
         new_edges.extend(gap_edges);
+        // a rail along part of an old edge of its face (row PF6447): both cut where the run
+        // ends, so the folds and partings below find one edge on the same two vertices
+        let (rested, rest_pieces) = {
+            let mut on: Vec<(EdgeId, EdgeId)> = Vec::new();
+            for (faces, chain) in all.iter().zip(&rails) {
+                for (f, sides) in faces.iter().zip(chain) {
+                    on.extend(sides.iter().flatten().map(|p| (p.0, f.edge())));
+                }
+            }
+            self.rest_on_edges(&on, &corners, &mut new_edges, budget)?
+        };
+        self.bared.extend(&rested);
         self.consume(&corners, &mut touched, &mut new_edges, budget)?;
         self.rings(&corners, &mut touched, &mut new_edges, budget)?;
         touched.retain(|f| !self.gone.contains(f));
@@ -16208,6 +16602,7 @@ impl Insert<'_> {
             .flatten()
             .flatten()
             .map(|p| p.0)
+            .chain(rest_pieces)
             .collect();
         self.touch_edges_across(&rail_edges, &mut touched, &mut new_edges, budget)?;
         for face in touched {
@@ -16215,7 +16610,15 @@ impl Insert<'_> {
         }
         let mut beside = Vec::new();
         let mut parted = Vec::new();
-        for face in along(&knots) {
+        let rested: Vec<FaceId> = rested
+            .into_iter()
+            .filter(|f| !self.gone.contains(f))
+            .collect();
+        let mut turning = along(&knots);
+        turning.extend(&rested);
+        turning.sort_unstable();
+        turning.dedup();
+        for face in turning {
             // row PF4355: two rails split at both crossings of a lens, their loops pinched
             // at the first, turn back along each other at it: one edge between the two
             let mut turns: Vec<VertexId> = knots
@@ -16223,14 +16626,28 @@ impl Insert<'_> {
                 .filter(|k| k.along && k.support == face)
                 .map(|k| k.vertex)
                 .collect();
+            if rested.contains(&face) {
+                turns.extend(self.loop_vertices(face));
+            }
             self.unfold(face, &mut turns, &mut beside, &mut new_edges, budget)?;
+            let first_new = parted.len();
             self.part(face, &mut beside, &mut new_edges, &mut parted, budget)?;
+            if rested.contains(&face) {
+                // a rail cut inside its run (two old edges met there): the parting on one
+                // piece leaves the next turning back at the cut, in either face
+                let pieces = parted.get(first_new..).unwrap_or_default().to_vec();
+                for f in core::iter::once(face).chain(pieces) {
+                    let mut turns = self.loop_vertices(f);
+                    self.unfold(f, &mut turns, &mut beside, &mut new_edges, budget)?;
+                }
+            }
         }
         beside.sort_unstable();
         beside.dedup();
         for face in beside {
             self.fit_face(face, &new_edges)?;
         }
+        parted.extend(&rested);
         self.lies_on_itself(&knots, &parted, budget)?;
         for (id, face, (c, r), [on_blend, on_face]) in side_cuts {
             let blend = ids.get(c).and_then(|x| x.get(r)).copied();
@@ -16793,45 +17210,54 @@ impl Insert<'_> {
         surface: &Surface,
         budget: &mut Budget,
     ) -> Result<Option<Arc<Recorded>>, InsertError> {
-        let zone = self.res.zone().mm();
-        if r.bound().is_none_or(|b| b <= zone) {
+        if r.bound().is_none_or(|b| b <= self.res.zone().mm()) {
             return Ok(None);
         }
-        let over = r.over();
-        let carry = |b: scx_surface::Bracket| b.exceeds(zone) != Some(false);
+        Ok(match self.stand_on(written, &r.over(), surface, budget)? {
+            Stand::Past(g) => stands_at(g.upper()).map(Arc::new),
+            Stand::Within | Stand::Unsettled(_) => None,
+        })
+    }
+
+    /// How an edge on `curve` over `over` stands to `surface`: their certified gap, to
+    /// [`scx_surface::NEAR`] of the zone where it is not proved within the zone.
+    fn stand_on(
+        &self,
+        curve: &Curve,
+        over: &Extent1d,
+        surface: &Surface,
+        budget: &mut Budget,
+    ) -> Result<Stand, InsertError> {
+        let zone = self.res.zone().mm();
+        let carry = |b: Bracket| b.exceeds(zone) != Some(false);
         let then = Aim::Width(scx_surface::NEAR * zone);
-        let gap = match scx_surface::curve_surface_gap_then(
-            written,
-            &over,
-            surface,
-            Aim::near(zone),
-            then,
-            carry,
-            budget,
-            self.stop,
-        ) {
-            Ok((_, Some(b))) if b.upper().is_finite() => Some((
-                b.upper(),
-                Basis::Certified(Cert {
-                    claim: Claim::CurveOnSurfaces,
-                    bound: Length::from_mm(b.upper()),
-                    method: Method::Interval,
-                    reads: Reads::NONE,
-                }),
-            )),
-            Err(GapError::Undecided {
-                why: Short::Exhausted(e),
-                ..
-            }) => return Err(InsertError::Exhausted(e)),
-            Err(GapError::Undecided {
-                why: Short::Stopped,
-                ..
-            }) => return Err(InsertError::Stopped),
-            _ => None,
-        };
-        Ok(gap.and_then(|(g, basis)| {
-            Accuracy::new(Length::from_mm(g)).map(|acc| Arc::new(Recorded { acc, basis }))
-        }))
+        Ok(
+            match scx_surface::curve_surface_gap_then(
+                curve,
+                over,
+                surface,
+                Aim::near(zone),
+                then,
+                carry,
+                budget,
+                self.stop,
+            ) {
+                // carried on only where the first bracket is not within the zone
+                Ok((_, None)) => Stand::Within,
+                Ok((_, Some(b))) if b.exceeds(zone) == Some(false) => Stand::Within,
+                Ok((_, Some(b))) if b.upper().is_finite() => Stand::Past(b),
+                Ok((_, Some(b))) => Stand::Unsettled(Ok(b)),
+                Err(GapError::Undecided {
+                    why: Short::Exhausted(e),
+                    ..
+                }) => return Err(InsertError::Exhausted(e)),
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => return Err(InsertError::Stopped),
+                Err(e) => Stand::Unsettled(Err(e)),
+            },
+        )
     }
 
     /// Each face's rails as edges, and each support's use of the edge replaced by its rail's.
@@ -18038,6 +18464,10 @@ impl Insert<'_> {
             }
             self.pieces.push((r, nr));
             self.pieces.push((e, ne));
+            for run in &mut self.at_zone {
+                run.cut(rp, nr);
+                run.cut(ep, ne);
+            }
             new_edges.push(nr);
             self.merge_vertex(vr, ve)?;
             if !proved {
@@ -25356,6 +25786,413 @@ impl Insert<'_> {
         Ok(())
     }
 
+    /// Every vertex `face`'s loops pass.
+    fn loop_vertices(&self, face: FaceId) -> Vec<VertexId> {
+        self.draft
+            .face(face)
+            .map(scx_brep::Face::record)
+            .into_iter()
+            .flat_map(|rec| self.use_ends(rec))
+            .flatten()
+            .flatten()
+            .flatten()
+            .collect()
+    }
+
+    /// Row PF6447: the rails (`rails`) that run along part of an old edge of their face, each
+    /// proved within the model's zone of the edge over the whole run they share: a strip of the
+    /// face wider than the zone is face, and is kept (as [`crate::trace`] reads a plane's). The two are cut
+    /// where the run ends, a cut's vertex the other's, so each has a piece on the same two
+    /// vertices, and the face is answered: what it keeps between the two has no width, and
+    /// [`Insert::unfold`] (the run at one end of the edge) or [`Insert::part`] (inside it)
+    /// makes the two pieces one edge between the round and the face across.
+    ///
+    /// A round exactly as wide as its face rests its rail on the face's far edge. Where the
+    /// rail is shorter than that edge (a notch over a lip: the rail stops on the lip's plane)
+    /// the edge was left whole with the rail on top of it: a spike of the face
+    /// (`EdgesOverlap`). The trace reads such a round as off a plane face before it is built
+    /// (`trace::rest`); this reads the edges as they are, on any surface.
+    ///
+    /// The pin's route: its merge of the fillet's faces cuts both bodies' edges at each
+    /// other's vertices and takes edges on one curve between them as one
+    /// (`InsertionGeometry::face_coincident_edge`).
+    ///
+    /// Every run is read on the edges as they are before any is cut, and the cuts are then made
+    /// from each edge's far end back ([`Insert::rest_cut`]): an old edge may carry several
+    /// rails, one of its faces' or both's, and a rail several old edges, in any order.
+    ///
+    /// A run is read between the ends of the two that lie on the other. Curves that leave each
+    /// other where neither ends (a rail tangent to an edge is within the zone of it for a
+    /// while) are not read here. A closed rail is [`Insert::rings`]'s; two rails that run
+    /// together are the knots'.
+    ///
+    /// `rails` are the open rails, each with the blended edge it is of; `corners` the corner
+    /// vertices the insert removes. Gives the faces a rail rests on an edge of, and the rails'
+    /// new pieces (also pushed on `new_edges`).
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::RestUnsettled`] where a rail may run along an edge and whether the two
+    /// are one is not proved; [`InsertError::Trim`] where a cut fails; a spent budget, a stop.
+    fn rest_on_edges(
+        &mut self,
+        rails: &[(EdgeId, EdgeId)],
+        corners: &[VertexId],
+        new_edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<(Vec<FaceId>, Vec<EdgeId>), InsertError> {
+        let mut by_face: BTreeMap<FaceId, Vec<(EdgeId, EdgeId)>> = BTreeMap::new();
+        for &(r, of) in rails {
+            let Some(e) = self.draft.edge(r) else {
+                continue;
+            };
+            let [a, b] = e.ends();
+            if a == b {
+                continue;
+            }
+            for f in e.fins() {
+                let on = by_face.entry(f.face).or_default();
+                if !on.contains(&(r, of)) {
+                    on.push((r, of));
+                }
+            }
+        }
+        let made: BTreeSet<EdgeId> = new_edges.iter().copied().collect();
+        let boxed = |draft: &Draft, e: EdgeId| match draft.edge(e).map(|x| &x.geometry().shape) {
+            Some(EdgeShape::Curve { curve, interval }) => {
+                Some(curve.enclose_over(interval.min(), interval.max()))
+            }
+            _ => None,
+        };
+        let zone = self.body.resolution().zone().mm();
+        let mut out = Vec::new();
+        let mut asked = RestCuts::default();
+        for (face, rails) in by_face {
+            // perf: one enclosure an edge and a comparison a pair; feet and the proof only
+            // where two boxes share more than a corner. The enclosures hold the curves, so a
+            // pair passed over runs together over no more than a few zones
+            let mut old: Vec<EdgeId> = self
+                .draft
+                .face(face)
+                .map(scx_brep::Face::record)
+                .into_iter()
+                .flat_map(|rec| &rec.loops)
+                .flat_map(|l| l.uses.iter().map(|u| u.edge))
+                .filter(|e| !made.contains(e))
+                .collect();
+            old.sort_unstable();
+            old.dedup();
+            let old: Vec<_> = old
+                .into_iter()
+                .filter_map(|e| boxed(self.draft, e).map(|b| (e, b)))
+                .collect();
+            let mut rests = false;
+            for (r, of) in rails {
+                let Some(rb) = boxed(self.draft, r) else {
+                    continue;
+                };
+                for (o, ob) in &old {
+                    // how far the two boxes, each grown by the zone, run together
+                    let shared = [(rb.x, ob.x), (rb.y, ob.y), (rb.z, ob.z)]
+                        .map(|(a, b)| a.hi.min(b.hi) - a.lo.max(b.lo) + 2.0 * zone);
+                    if shared.iter().any(|s| !(*s >= 0.0))
+                        || shared.iter().all(|s| *s <= 4.0 * zone)
+                    {
+                        continue;
+                    }
+                    budget.charge(1)?;
+                    rests |= self.rest_on(face, [r, *o], of, &mut asked, budget)?;
+                }
+            }
+            if rests {
+                out.push(face);
+            }
+        }
+        let pieces = self.rest_cut(asked, corners, rails)?;
+        new_edges.extend(&pieces);
+        Ok((out, pieces))
+    }
+
+    /// [`Insert::rest_on_edges`] of one rail `r` (of the blended edge `of`) and one old edge
+    /// `o` of `face`: whether they run together, each run's cuts noted in `asked`.
+    fn rest_on(
+        &self,
+        face: FaceId,
+        [r, o]: [EdgeId; 2],
+        of: EdgeId,
+        asked: &mut RestCuts,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let zone = self.body.resolution().zone().mm();
+        // a point this near is read on to the proof, which decides at the zone: a pair at
+        // the zone itself is unsettled there, not passed over here
+        let near = zone * (1.0 + scx_surface::NEAR);
+        let (Some(rail), Some(edge)) = (self.rest_edge(r), self.rest_edge(o)) else {
+            return Ok(false);
+        };
+        let marks = self.rest_marks(&rail, &edge, near, budget)?;
+        let mut rests = false;
+        for w in marks.windows(2) {
+            let [a, b] = w else { continue };
+            // the same two ends already: the folds' and the strips' own case
+            if matches!((a.at, b.at), (RestAt::Both(_), RestAt::Both(_))) {
+                continue;
+            }
+            // a run no longer than one vertex
+            let bx = rail.curve.enclose_over(a.on_rail, b.on_rail);
+            if [bx.x, bx.y, bx.z].iter().all(|i| i.hi - i.lo <= zone) {
+                continue;
+            }
+            let Some(on_r) = Extent1d::new(a.on_rail, b.on_rail) else {
+                continue;
+            };
+            // perf: two edges that only touch at both ends are out at the run's middle
+            let mid = rail.curve.point(on_r.mid());
+            let mut run = None;
+            for on_o in edge.between(a.on_edge, b.on_edge) {
+                if piece_distance(&edge.curve, &on_o, mid, budget, self.stop)?
+                    .is_none_or(|d| d <= near)
+                {
+                    run = Some(on_o);
+                    break;
+                }
+            }
+            let Some(on_o) = run else {
+                continue;
+            };
+            let by_ask = match corner::ask_of(self.plan, self.asks, of) {
+                Some(ask) => asked_rail::stands(
+                    self.body,
+                    (of, face),
+                    &ask.size,
+                    Built::Rail(&rail.curve, on_r),
+                    (&edge.curve, on_o),
+                    budget,
+                    self.stop,
+                )
+                .map_err(|h| match h {
+                    Halt::Exhausted(e) => InsertError::Exhausted(e),
+                    Halt::Stopped => InsertError::Stopped,
+                })?,
+                None => None,
+            };
+            match runs_as_one(
+                (&rail.curve, &on_r),
+                (&edge.curve, &on_o),
+                zone,
+                by_ask,
+                budget,
+                self.stop,
+            )? {
+                RestRun::One => {}
+                RestRun::AtZone => asked.at_zone.push(ZoneRun {
+                    face,
+                    of,
+                    edge: o,
+                    on: [(r, on_r), (o, on_o)],
+                }),
+                RestRun::Apart => continue,
+                RestRun::Unsettled(gap) => {
+                    return Err(InsertError::RestUnsettled {
+                        face,
+                        edge: o,
+                        of,
+                        gap,
+                    });
+                }
+            }
+            asked.note([r, o], [*a, *b]);
+            rests = true;
+        }
+        Ok(rests)
+    }
+
+    /// Edge `e`'s curve, interval and ends, for [`Insert::rest_on`]; `None` where it is
+    /// collapsed.
+    fn rest_edge(&self, e: EdgeId) -> Option<RestEdge> {
+        let x = self.draft.edge(e)?;
+        let EdgeShape::Curve { curve, interval } = &x.geometry().shape else {
+            return None;
+        };
+        let [a, b] = x.ends();
+        let at = |v: VertexId| self.draft.vertex(v).map(scx_brep::Vertex::point);
+        Some(RestEdge {
+            curve: curve.clone(),
+            over: *interval,
+            ends: [(a, at(a)?, interval.min()), (b, at(b)?, interval.max())],
+        })
+    }
+
+    /// The ends of `rail` and `edge` within `near` of the other, in the rail's order.
+    fn rest_marks(
+        &self,
+        rail: &RestEdge,
+        edge: &RestEdge,
+        near: f64,
+        budget: &mut Budget,
+    ) -> Result<Vec<RestMark>, InsertError> {
+        let mut marks: Vec<RestMark> = Vec::new();
+        for (v, p, s) in rail.ends {
+            if let Some((w, _, t)) = edge
+                .ends
+                .iter()
+                .find(|(w, q, _)| *w == v || (*q - p).length() <= near)
+            {
+                marks.push(RestMark {
+                    on_rail: s,
+                    on_edge: *t,
+                    vertex: v,
+                    at: RestAt::Both(*w),
+                });
+            } else if let Some(Inversion::Inside(foot)) =
+                invert_on(&edge.curve, &edge.over, p, budget, self.stop)?
+                && (edge.curve.point(foot.at) - p).length() <= near
+            {
+                marks.push(RestMark {
+                    on_rail: s,
+                    on_edge: foot.at,
+                    vertex: v,
+                    at: RestAt::CutEdge,
+                });
+            }
+        }
+        let [start, end] = edge.ends;
+        // a closed edge's one vertex is one mark
+        let ends = [Some(start), (end.0 != start.0).then_some(end)];
+        for (w, q, t) in ends.into_iter().flatten() {
+            if rail
+                .ends
+                .iter()
+                .any(|(v, p, _)| *v == w || (*p - q).length() <= near)
+            {
+                continue;
+            }
+            if let Some(Inversion::Inside(foot)) =
+                invert_on(&rail.curve, &rail.over, q, budget, self.stop)?
+                && (rail.curve.point(foot.at) - q).length() <= near
+            {
+                marks.push(RestMark {
+                    on_rail: foot.at,
+                    on_edge: t,
+                    vertex: w,
+                    at: RestAt::CutRail,
+                });
+            }
+        }
+        marks.sort_by(|a, b| a.on_rail.total_cmp(&b.on_rail));
+        Ok(marks)
+    }
+
+    /// Makes the cuts and joins `asked` of the runs [`Insert::rest_on`] proved: the vertices
+    /// that are one joined first, then each edge cut from its far end back, so it keeps its
+    /// first piece's name and parameters while it is cut again. Two cuts of an edge within the
+    /// zone of each other are one, at one vertex. Gives the rails' new pieces.
+    fn rest_cut(
+        &mut self,
+        asked: RestCuts,
+        corners: &[VertexId],
+        rails: &[(EdgeId, EdgeId)],
+    ) -> Result<Vec<EdgeId>, InsertError> {
+        let zone = self.body.resolution().zone().mm();
+        let RestCuts {
+            mut cuts,
+            joins,
+            at_zone,
+        } = asked;
+        let mut into: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+        for [a, b] in joins {
+            self.rest_join([a, b], corners, &mut into)?;
+        }
+        for (&e, on) in &mut cuts {
+            let Some(curve) = self.rest_edge(e).map(|x| x.curve) else {
+                continue;
+            };
+            on.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)));
+            let mut kept: Vec<(f64, VertexId)> = Vec::with_capacity(on.len());
+            for &(t, v) in on.iter() {
+                if let Some(&(u, w)) = kept.last()
+                    && (curve.point(t) - curve.point(u)).length() <= zone
+                {
+                    self.rest_join([v, w], corners, &mut into)?;
+                    continue;
+                }
+                kept.push((t, v));
+            }
+            *on = kept;
+        }
+        // each cut edge's new pieces
+        let mut from: BTreeMap<EdgeId, Vec<EdgeId>> = BTreeMap::new();
+        let mut pieces = Vec::new();
+        for (e, on) in cuts {
+            for (t, v) in on {
+                let v = joined_into(&into, v);
+                let (mid, piece) = self.draft.split_edge(e, t).map_err(|x| match x {
+                    scx_brep::SplitError::Full(_) => InsertError::Full,
+                    _ => InsertError::Trim { edge: e, vertex: v },
+                })?;
+                self.merge_vertex(mid, v)?;
+                self.cover_ends(v);
+                from.entry(e).or_default().push(piece);
+                if rails.iter().any(|(r, _)| *r == e) {
+                    pieces.push(piece);
+                }
+            }
+        }
+        let taken = |(e, over): (EdgeId, Extent1d)| {
+            let all: Vec<(EdgeId, f64)> = core::iter::once(e)
+                .chain(from.get(&e).into_iter().flatten().copied())
+                .filter_map(|p| Some((p, self.rest_edge(p)?.over.mid())))
+                .collect();
+            pieces_over(&all, over)
+        };
+        let runs = at_zone
+            .into_iter()
+            .map(|r| ZoneRun {
+                face: r.face,
+                of: r.of,
+                edge: r.edge,
+                on: r.on.map(taken),
+            })
+            .collect();
+        self.at_zone = runs;
+        Ok(pieces)
+    }
+
+    /// Makes two vertices of [`Insert::rest_cut`] one, where they are not yet: an old one
+    /// outlives a new one, a new one a corner, as in [`Insert::consume`]; `into` holds what
+    /// each merged vertex became. Two with an edge between them are left to
+    /// [`Insert::consume`]: a side edge the round takes whole, still to be collapsed, runs
+    /// its old length there.
+    fn rest_join(
+        &mut self,
+        pair: [VertexId; 2],
+        corners: &[VertexId],
+        into: &mut BTreeMap<VertexId, VertexId>,
+    ) -> Result<(), InsertError> {
+        let [a, b] = pair.map(|v| joined_into(into, v));
+        let linked = |ends: [VertexId; 2]| ends == [a, b] || ends == [b, a];
+        let beside = self.draft.vertex(a);
+        if a == b || beside.is_some_and(|v| v.edges().any(|e| linked(e.ends()))) {
+            return Ok(());
+        }
+        let rank = |v: VertexId| {
+            if corners.contains(&v) {
+                2
+            } else {
+                u8::from(self.verts.iter().any(|n| n.id == v))
+            }
+        };
+        let (keep, gone) = if (rank(b), b) < (rank(a), a) {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        self.merge_vertex(gone, keep)?;
+        into.insert(gone, keep);
+        self.cover_ends(keep);
+        Ok(())
+    }
+
     /// Whether edge `x` starts and ends at one vertex and its curve, over its interval, lies
     /// in a box whose diagonal is no longer than the reach: a collapsed side, not a whole
     /// circle.
@@ -25398,9 +26235,73 @@ impl Insert<'_> {
             (p, q)
         };
         self.ridge(keep, gone, budget)?;
-        let beside = self.merge_edge(face, gone, keep, budget)?;
+        let beside = self.join_edge(face, gone, keep, budget)?;
         touched.extend(beside);
         new_edges.push(keep);
+        Ok(())
+    }
+
+    /// [`Insert::merge_edge`] of two edges `consumed` had between a rail and what it lies on:
+    /// where they are a run at the zone itself ([`Insert::at_zone`]) the edge records it.
+    fn join_edge(
+        &mut self,
+        consumed: FaceId,
+        gone: EdgeId,
+        keep: EdgeId,
+        budget: &mut Budget,
+    ) -> Result<Vec<FaceId>, InsertError> {
+        let run = self.at_zone.iter().find(|r| r.is_of([gone, keep])).cloned();
+        let beside = self.merge_edge(consumed, gone, keep, budget)?;
+        for r in &mut self.at_zone {
+            r.merged(gone, keep);
+        }
+        if let Some(run) = run {
+            self.record_at_zone(&run, keep, budget)?;
+        }
+        Ok(beside)
+    }
+
+    /// Records on edge `id` how far it stands off its faces where that is not proved within
+    /// the zone (row `PF6447`, [`zone_record`]): the rail of `run`, the zone from an old edge
+    /// and made one with it as the ask puts it, leaves the edge the zone off the round, and a
+    /// rounding more by the round's own fit. The check reads such a gap at the edge's own
+    /// certificate (row `PF3159`).
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::RestUnsettled`] where the edge is not bounded off a face it is left on, or
+    /// is farther off one than the join accounts for; a spent budget, a stop.
+    // perf: a gap search a face, only on an edge a run at the zone itself became
+    fn record_at_zone(
+        &mut self,
+        run: &ZoneRun<Pieces>,
+        id: EdgeId,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let Some(e) = self.draft.edge(id) else {
+            return Ok(());
+        };
+        let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
+            return Ok(());
+        };
+        let mut uses = Vec::with_capacity(2);
+        for u in e.uses().flatten() {
+            let s = u.face().surface();
+            let net = surface_net(s);
+            uses.push(self.stand_on(curve, interval, net.as_ref().unwrap_or(s), budget)?);
+        }
+        let zone = self.res.zone().mm();
+        let rec = zone_record(&uses, e.geometry().accuracy.as_deref(), zone).map_err(|gap| {
+            InsertError::RestUnsettled {
+                face: run.face,
+                edge: run.edge,
+                of: run.of,
+                gap,
+            }
+        })?;
+        if let (Some(rec), Some(g)) = (rec, self.draft.edge_mut(id)) {
+            g.accuracy = Some(Arc::new(rec));
+        }
         Ok(())
     }
 
@@ -25714,7 +26615,7 @@ impl Insert<'_> {
                 .remove_face(face)
                 .ok_or(InsertError::Loop { face })?;
             self.gone.push(face);
-            let beside = self.merge_edge(face, gone, keep, budget)?;
+            let beside = self.join_edge(face, gone, keep, budget)?;
             touched.extend(beside);
             new_edges.push(keep);
         }
@@ -27793,6 +28694,9 @@ impl scx_brep::Located for InsertError {
                 across,
                 cause,
             } => [edge.loci(), across.loci(), cause.loci()].concat(),
+            Self::RestUnsettled { face, edge, of, .. } => {
+                [face.loci(), edge.loci(), of.loci()].concat()
+            }
             Self::BandSample { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::BandCrossings { face, .. }
             | Self::Consumed { face, .. }
@@ -27860,6 +28764,9 @@ impl InsertError {
             }
             | Self::SeamUnresolved { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
+            }
+            Self::RestUnsettled { face, edge, of, .. } => {
+                [face.loci(), edge.loci(), of.loci()].concat()
             }
             Self::Kept { face, .. }
             | Self::CappedFoot { face, .. }
@@ -30315,6 +31222,272 @@ fn refuse_lunes(chain: usize, got: &[BlendFace], res: f64) -> Result<(), InsertE
     match crate::geom::valley_refusal(edge, ts) {
         Some(cause) => Err(InsertError::Geom { chain, cause }),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod rest_tests {
+    use super::{
+        Pieces, RestAt, RestCuts, RestMark, RestRun, Stand, ZoneRun, pieces_over, runs_as_one,
+        straight_gap, zone_record,
+    };
+    use crate::InsertError;
+    use crate::asked_rail::Asked;
+    use scx_brep::{EdgeId, FaceId, VertexId};
+    use scx_curve::Curve;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Basis, Claim, Owed, Recorded};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::units::{Accuracy, Length};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::{Bracket, GapError};
+    use std::sync::Arc;
+
+    /// The polyline through `pts`, on parameters 0, 1, 2...
+    fn polyline(pts: &[[f64; 2]]) -> (Curve, Extent1d) {
+        let at: Vec<f64> = (0_u32..).zip(pts).map(|(k, _)| f64::from(k)).collect();
+        let last = *at.last().unwrap();
+        let knots = [vec![0.0], at, vec![last]].concat();
+        let c = NurbsCurve::new(
+            KnotVector::new(1, knots).unwrap(),
+            pts.iter().map(|p| [p[0], p[1], 0.0]).collect(),
+            None,
+        )
+        .unwrap();
+        (Curve::Nurbs(Arc::new(c)), Extent1d::new(0.0, last).unwrap())
+    }
+
+    /// How the rail `r` and the edge `e` stand over their whole lengths, at a zone of 1e-5.
+    fn stand(r: &(Curve, Extent1d), e: &(Curve, Extent1d)) -> RestRun {
+        let (mut b, stop) = (Budget::unlimited(), Stop::new());
+        runs_as_one((&r.0, &r.1), (&e.0, &e.1), 1e-5, None, &mut b, &stop).unwrap()
+    }
+
+    /// Row `PF6447` (t2 1221zzZP): a rail and an edge are one run where each lies within the
+    /// zone of the other. Parallel lines `d` apart are `d` from each other both ways.
+    #[test]
+    fn a_run_is_one_within_the_zone_apart_past_it_and_unsettled_at_it() {
+        let rail = polyline(&[[0.0, 0.0], [10.0, 0.0]]);
+        let off = |d: f64| polyline(&[[0.0, d], [10.0, d]]);
+        assert_eq!(stand(&rail, &off(0.0)), RestRun::One);
+        assert_eq!(stand(&rail, &off(0.5e-5)), RestRun::One);
+        assert_eq!(stand(&rail, &off(2e-5)), RestRun::Apart);
+        let RestRun::Unsettled(Ok(g)) = stand(&rail, &off(1e-5)) else {
+            panic!("{:?}", stand(&rail, &off(1e-5)));
+        };
+        assert!(g.lower() <= 1e-5 && 1e-5 < g.upper(), "{g:?}");
+    }
+
+    /// Where the ask's own rail is read it decides, and lines the zone apart to a rounding
+    /// are held to it; not lines farther apart than the rail as built may stand off the ask.
+    #[test]
+    fn the_rail_asked_for_decides_a_run_at_the_zone() {
+        let rail = polyline(&[[0.0, 0.0], [10.0, 0.0]]);
+        let off = |d: f64, asked: Asked| {
+            let e = polyline(&[[0.0, d], [10.0, d]]);
+            let (mut b, stop) = (Budget::unlimited(), Stop::new());
+            let run = (&rail.0, &rail.1);
+            runs_as_one(run, (&e.0, &e.1), 1e-5, Some(asked), &mut b, &stop).unwrap()
+        };
+        for d in [1e-5 - 4e-15, 1e-5, 1e-5 + 4e-15] {
+            let one = off(d, Asked::Within);
+            assert!(matches!(one, RestRun::One | RestRun::AtZone), "{d:e}");
+            assert_eq!(off(d, Asked::Past), RestRun::Apart, "{d:e}");
+        }
+        assert!(matches!(
+            off(2e-5, Asked::Within),
+            RestRun::Unsettled(Ok(_))
+        ));
+        let g = Bracket::new(0.9e-5, 1.1e-5).unwrap();
+        assert_eq!(off(1e-5, Asked::Open(g)), RestRun::Unsettled(Ok(g)));
+    }
+
+    /// An edge that leaves the rail by 1 and comes back beside itself has every point of the
+    /// rail on it, and is not the rail: the way back finds it.
+    #[test]
+    fn an_edge_with_a_detour_is_not_the_rail_it_passes_over() {
+        let rail = polyline(&[[0.0, 0.0], [10.0, 0.0]]);
+        let edge = polyline(&[[0.0, 0.0], [5.0, 0.0], [5.0, 1.0], [5.0, 0.0], [10.0, 0.0]]);
+        let RestRun::Unsettled(Ok(g)) = stand(&rail, &edge) else {
+            panic!("{:?}", stand(&rail, &edge));
+        };
+        assert!(g.lower() > 1e-5 && g.upper() >= 1.0, "{g:?}");
+        assert_eq!(stand(&edge, &rail), RestRun::Apart);
+    }
+
+    /// Two straight runs are bounded by their ends (row `PF6867`): at the zone the bound is
+    /// under the share of it a fit is allowed, whichever way the edge runs, and it holds the
+    /// distance; an edge that goes on past the rail's end counts by as much; a detour or a bow
+    /// of a thousandth of the zone is measured, not bounded.
+    #[test]
+    fn two_straight_runs_are_bounded_by_their_ends() {
+        let zone = 1e-5;
+        let rail = polyline(&[[0.0, 0.0], [10.0, 0.0]]);
+        let gap = |pts: &[[f64; 2]]| {
+            let e = polyline(pts);
+            straight_gap((&rail.0, &rail.1), (&e.0, &e.1), zone)
+        };
+        let limit = zone * (1.0 + scx_surface::NEAR);
+        for pts in [
+            [[0.0, zone], [10.0, zone]],
+            [[10.0, zone], [0.0, zone]],
+            [[0.0, zone], [10.0, -zone]],
+        ] {
+            let g = gap(&pts).unwrap();
+            assert!(zone < g && g < limit, "{pts:?}: {g:e}");
+        }
+        assert!(gap(&[[0.0, 0.0], [10.0, 0.0]]).unwrap() < 1e-8);
+        assert!(gap(&[[0.0, 0.0], [11.0, 0.0]]).unwrap() >= 1.0);
+        assert_eq!(gap(&[[0.0, 0.0], [5.0, zone * 1e-3], [10.0, 0.0]]), None);
+        assert_eq!(
+            gap(&[[0.0, 0.0], [6.0, 0.0], [4.0, 0.0], [10.0, 0.0]]),
+            None
+        );
+    }
+
+    /// A stop and a spent budget end the insert as themselves, never as no run.
+    #[test]
+    fn a_stopped_or_spent_run_proof_is_not_a_run_apart() {
+        let rail = polyline(&[[0.0, 0.0], [10.0, 0.0]]);
+        let edge = polyline(&[[0.0, 5e-6], [4.0, 0.0], [10.0, 5e-6]]);
+        let read = |b: &mut Budget, stop: &Stop| {
+            runs_as_one((&rail.0, &rail.1), (&edge.0, &edge.1), 1e-5, None, b, stop)
+        };
+        let stop = Stop::new();
+        assert!(matches!(
+            read(&mut Budget::new(0), &stop),
+            Err(InsertError::Exhausted(_))
+        ));
+        stop.set();
+        assert!(matches!(
+            read(&mut Budget::unlimited(), &stop),
+            Err(InsertError::Stopped)
+        ));
+    }
+
+    fn ids<const N: usize>(raw: [u32; N]) -> Pieces {
+        raw.map(EdgeId::from_raw).to_vec()
+    }
+
+    /// A run at the zone, its rail in the pieces 7 and 8, its old edge in 1 and 2.
+    fn zone_run() -> ZoneRun<Pieces> {
+        ZoneRun {
+            face: FaceId::from_raw(0),
+            of: EdgeId::from_raw(50),
+            edge: EdgeId::from_raw(1),
+            on: [ids([7, 8]), ids([1, 2])],
+        }
+    }
+
+    /// Of two merges in one insert, one of a run at the zone and one not, the run is found in
+    /// its own only, either edge named first; also once an edge was cut again or renamed.
+    #[test]
+    fn a_run_at_the_zone_is_found_in_its_own_merge_only() {
+        let mut run = zone_run();
+        let of = |run: &ZoneRun<Pieces>, p, q| run.is_of([p, q].map(EdgeId::from_raw));
+        assert!(of(&run, 7, 1) && of(&run, 2, 8));
+        // an unrelated fold, a bridge, another rail on the same edge, the rail on another
+        for (p, q) in [(20, 21), (7, 8), (1, 2), (9, 1), (7, 3)] {
+            assert!(!of(&run, p, q) && !of(&run, q, p), "{p} {q}");
+        }
+        run.cut(EdgeId::from_raw(8), EdgeId::from_raw(30));
+        run.cut(EdgeId::from_raw(20), EdgeId::from_raw(31));
+        assert!(of(&run, 30, 2) && !of(&run, 31, 2));
+        run.merged(EdgeId::from_raw(1), EdgeId::from_raw(3));
+        assert!(of(&run, 7, 3) && !of(&run, 7, 1));
+    }
+
+    /// A cut edge's pieces in a run, one end a rounding past the run's.
+    #[test]
+    fn the_pieces_of_a_run_are_those_with_their_middle_in_it() {
+        let all = [(1, 1.0), (2, 3.0), (3, 5.0 + 1e-9), (4, 8.0)]
+            .map(|(e, mid)| (EdgeId::from_raw(e), mid));
+        let over = |a, b| Extent1d::new(a, b).unwrap();
+        assert_eq!(pieces_over(&all, over(2.0, 6.0)), ids([2, 3]));
+        assert_eq!(pieces_over(&all, over(6.0 - 1e-9, 10.0)), ids([4]));
+        assert_eq!(pieces_over(&all[..1], over(0.0, 2.0)), ids([1]));
+    }
+
+    /// The accuracy an edge joined at the zone records: every use bounded, the overrun no more
+    /// than the fit's, what it owed still owed.
+    #[test]
+    fn a_join_at_the_zone_records_only_what_every_use_is_bounded_by() {
+        let zone = 1e-5;
+        let past = |k: f64| Stand::Past(Bracket::new(zone, k * zone).unwrap());
+        let had = |mm: f64, basis: Basis| Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis,
+        };
+        let read = |uses: &[Stand], had: Option<&Recorded>| zone_record(uses, had, zone);
+        // the round a fit past the zone, the face across on the edge
+        let got = read(&[past(1.0005), Stand::Within], None).unwrap().unwrap();
+        assert_eq!(got.acc.length().mm(), 1.0005 * zone);
+        assert_eq!(got.basis.proof().unwrap().claim, Claim::CurveOnSurfaces);
+        assert_eq!(read(&[Stand::Within; 2], None), Ok(None));
+        // one use bounded says nothing of the other
+        let open = Err(GapError::NotFinite);
+        for uses in [
+            [past(1.0005), Stand::Unsettled(open)],
+            [Stand::Unsettled(open), Stand::Within],
+        ] {
+            assert_eq!(read(&uses, None), Err(open));
+            let wide = had(3e-5, Basis::Stated);
+            assert_eq!(read(&uses, Some(&wide)), Err(open));
+        }
+        // past the fit's share: not the join's gap, unless the edge brought it
+        let far = Bracket::new(zone, 1.01 * zone).unwrap();
+        assert_eq!(read(&[past(1.0005), Stand::Past(far)], None), Err(Ok(far)));
+        let wide = had(3e-5, Basis::Stated);
+        assert_eq!(
+            read(&[past(1.0005), Stand::Past(far)], Some(&wide)),
+            Ok(None)
+        );
+        // a debt stays one at the new bound
+        let owed = Owed::RailEnd;
+        let sampled = had(1e-7, Basis::Sampled { owed });
+        let got = read(&[past(1.0005)], Some(&sampled)).unwrap().unwrap();
+        assert_eq!(got.basis, Basis::Sampled { owed });
+        assert_eq!(got.acc.length().mm(), 1.0005 * zone);
+    }
+
+    /// Runs noted in either order, one rail's and one old edge's, give each edge's cuts at
+    /// its own parameters as it was before any was cut.
+    #[test]
+    fn the_cuts_of_two_runs_are_noted_on_the_uncut_edge() {
+        let (r1, r2, o) = (
+            EdgeId::from_raw(7),
+            EdgeId::from_raw(8),
+            EdgeId::from_raw(1),
+        );
+        let mark = |t: f64, raw: u32| RestMark {
+            on_rail: 0.0,
+            on_edge: t,
+            vertex: VertexId::from_raw(raw),
+            at: RestAt::CutEdge,
+        };
+        let runs = [
+            ([r1, o], [mark(1.0, 11), mark(3.0, 13)]),
+            ([r2, o], [mark(7.0, 17), mark(9.0, 19)]),
+        ];
+        let mut both = [[0, 1], [1, 0]].map(|order| {
+            let mut c = RestCuts::default();
+            for k in order {
+                let (pair, ends) = runs[k];
+                c.note(pair, ends);
+            }
+            let mut on = c.cuts.remove(&o).unwrap();
+            assert!(c.cuts.is_empty() && c.joins.is_empty());
+            on.sort_by(|a, b| a.0.total_cmp(&b.0));
+            on
+        });
+        let [first, second] = &mut both;
+        assert_eq!(first, second);
+        assert_eq!(
+            *first,
+            [(1.0, 11), (3.0, 13), (7.0, 17), (9.0, 19)]
+                .map(|(t, raw)| (t, VertexId::from_raw(raw)))
+        );
     }
 }
 

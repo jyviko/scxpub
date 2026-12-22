@@ -329,8 +329,7 @@ point f1_5_f2_30
   expect match
 
 point f1_5_f2_30_nurbs
-  note NURBS twin of f1_5_f2_30: the final operation's inputs exact NURBS first; scx invalid 135064.157758, the pin valid 135064.157758. Should build f1_5_f2_30's body, as on the analytic inputs. scx's body has the round's rail lying 20 mm along the end cap's far edge (EdgesOverlap; the check missed it under Sample until PF6521), though its volume is right: PF6447.
-  row PF6447
+  note NURBS twin of f1_5_f2_30: the final operation's inputs exact NURBS first; the same body as f1_5_f2_30 on both kernels. The rail lies on the end cap's far edge down to the lip's plane (PF6447).
   mode sample
   param fillet1 radius
   param fillet1_r 5.0
@@ -341,10 +340,35 @@ point f1_5_f2_30_nurbs
   param nurbs on
   param t 10.0
   pin {"area":18091.813512815657,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":135064.15775814131}
-  expect known
-  scx {"area":18091.81393930986,"edges":26,"faces":11,"outcome":"invalid","rank":1,"vertices":17,"volume":135064.15775814134}
-  twin scx PF6447 verdict right=analytic
-  equivalence required the exact NURBS twin is the same solid as the analytic input, so Fillet2 must give the same body on both
+  expect match
+
+point f1_5_f2_30_prove
+  note f1_5_f2_30 under Prove.
+  mode prove
+  param fillet1 radius
+  param fillet1_r 5.0
+  param fillet2_r 30.0
+  param h 20.0
+  param nose fillet
+  param nose_tilt 5.0
+  param nurbs off
+  param t 10.0
+  pin {"area":18091.81393921158,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":135064.15775814131}
+  expect match
+
+point f1_5_f2_30_prove_nurbs
+  note NURBS twin of f1_5_f2_30_prove (PF6447): the far edge of the end cap was left whole under the rail, a spike only the Prove run's check found.
+  mode prove
+  param fillet1 radius
+  param fillet1_r 5.0
+  param fillet2_r 30.0
+  param h 20.0
+  param nose fillet
+  param nose_tilt 5.0
+  param nurbs on
+  param t 10.0
+  pin {"area":18091.813512815657,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":135064.15775814131}
+  expect match
 
 point front_used_t15_h20
   note Control (t2 zzLT): r1 = h/2 = 10 < t = 15: a full round with a 5 strip of the lip top left; Fillet2 9 ends on that ledge.
@@ -511,8 +535,7 @@ point none_f2_30
   expect match
 
 point none_f2_30_nurbs
-  note NURBS twin of none_f2_30: the final operation's inputs exact NURBS first. scx invalid 136137.166941, the pin valid 136137.166941. Should build none_f2_30's body, as on the analytic inputs. scx's body is invalid (rank 1) though its volume is right: PF6166.
-  row PF6166
+  note NURBS twin of none_f2_30: the final operation's inputs exact NURBS first; the same body as none_f2_30 on both kernels. The rail lies on the end cap's far edge down to the lip's plane (PF6166, PF6447).
   mode sample
   param fillet1 none
   param fillet1_r 5.0
@@ -523,10 +546,35 @@ point none_f2_30_nurbs
   param nurbs on
   param t 10.0
   pin {"area":18542.477453442378,"edges":20,"faces":9,"outcome":"valid","rank":4,"vertices":13,"volume":136137.1669411541}
-  expect known
-  scx {"area":18542.47779620626,"edges":20,"faces":9,"outcome":"invalid","rank":1,"vertices":13,"volume":136137.1669411541}
-  twin scx PF6166 verdict right=analytic
-  equivalence required the exact NURBS twin is the same solid as the analytic input, so Fillet2 must give the same body on both
+  expect match
+
+point none_f2_30_prove
+  note none_f2_30 under Prove.
+  mode prove
+  param fillet1 none
+  param fillet1_r 5.0
+  param fillet2_r 30.0
+  param h 20.0
+  param nose fillet
+  param nose_tilt 5.0
+  param nurbs off
+  param t 10.0
+  pin {"area":18542.47779607694,"edges":20,"faces":9,"outcome":"valid","rank":4,"vertices":13,"volume":136137.16694115405}
+  expect match
+
+point none_f2_30_prove_nurbs
+  note NURBS twin of none_f2_30_prove (PF6447, PF6166).
+  mode prove
+  param fillet1 none
+  param fillet1_r 5.0
+  param fillet2_r 30.0
+  param h 20.0
+  param nose fillet
+  param nose_tilt 5.0
+  param nurbs on
+  param t 10.0
+  pin {"area":18542.477453442378,"edges":20,"faces":9,"outcome":"valid","rank":4,"vertices":13,"volume":136137.1669411541}
+  expect match
 
 point union_f2_9
   note One-face nose (block joined with a whole cylinder, its seam inside the block), Fillet2 9: scx ends it on the ledge since PF6137; the pin carries the nose cylinder on, 135353.911907, 6.396 under. Truth the ledge: 140000 - 200 k r1^2 - 20 k r2^2 (k = 1 - pi/4, r1 10, r2 9) = 135360.308292653; tol a thousandth of the ends' gap.
