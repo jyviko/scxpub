@@ -2282,19 +2282,18 @@ fn a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises() {
         let (c, ce) = along(0.5 * TOL);
         let got = hits(&c, &ce, &s, &se);
         let got = got.unwrap_or_else(|e| panic!("{fast} {swap}: {e:?}"));
-        // Within `tol` of the face to `hypot(z, off) = tol`, `t = 2 + sqrt(0.75e-6)`; read
-        // to `|delta| + reach past the side <= tol`, `z <= tol - off`, `t = 2 + sqrt(0.5e-6)`
-        // (cb-review-1, PF2739: the side read by the sum, not the hypotenuse; before, the
-        // run went on to `z = tol`, 1.12 tol from the face).
+        // The last span rises as `z = (t - 2)^2` from half a tolerance past the side, so it is
+        // within `tol` of the face to `hypot(z, tol / 2) = tol`: `z = sqrt(3) / 2 tol`,
+        // `t = 2 + sqrt(sqrt(3) / 2 tol)`, the distance read to a 64th of `tol`, so `z` to a 32nd (row PF2812; before, to
+        // `|delta| + reach past the side <= tol`, `z <= tol / 2`).
         let [[lo, hi]] = stretches(&got)[..] else {
             panic!("{fast} {swap}: {got:?}");
         };
-        let (short, truth) = (2.0 + 0.5e-6_f64.sqrt(), 2.0 + 0.75e-6_f64.sqrt());
+        let rise = |z: f64| 2.0 + (z * TOL).sqrt();
+        let least = rise(0.75_f64.sqrt() - 1.0 / 32.0);
+        let most = rise(0.75_f64.sqrt() + 1.0 / 32.0);
         assert!(lo.abs() <= 4.0 * TOL, "{fast} {swap}: {got:?}");
-        assert!(
-            short - 4.0 * TOL <= hi && hi <= truth + 4.0 * TOL,
-            "{fast} {swap}: {got:?}"
-        );
+        assert!(least <= hi && hi <= most, "{fast} {swap}: {got:?}");
         let (c, ce) = along(3.0 * TOL);
         // only about its start, as a point or a short overlap
         let got = hits(&c, &ce, &s, &se).unwrap();
