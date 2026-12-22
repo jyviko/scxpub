@@ -97,9 +97,9 @@
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the planar NURBS faces that fold
 //! ([`crate::fold`], `PF3003`, not in the pin):
 //!
-//! - [`Finding::FaceFolds`]: a face planar to the zone turns opposite ways at two places
-//!   inside its trims, each wider than the zone. Proved; [`Undecided::FaceFolds`] where the
-//!   search settles neither.
+//! - [`Finding::FaceFolds`]: a face planar to the zone covers one disc wider than the zone
+//!   twice, by two sheets turned opposite ways, inside its trims. Proved;
+//!   [`Undecided::FaceFolds`] where the search settles neither that nor its absence.
 //!
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the edges a face uses twice
 //! ([`crate::slits`], `PF3668`, not in the pin):
@@ -460,13 +460,13 @@ pub enum Finding {
         within: Option<usize>,
     },
     /// Under [`Scope::Full`] and [`Scope::Feature`]: the planar NURBS face folds over itself
-    /// (`PF3003`, `PF6936`, [`crate::fold`]): its surface's projection turns one way about
-    /// `at[0]` and the other way about `at[1]`, each over a disc wider than the zone, so part
-    /// of its region is covered twice. Proved, rounding counted.
+    /// (`PF3003`, `PF6936`, [`crate::fold`]): one disc wider than the zone is covered by the
+    /// sheet about `at[0]`, turned one way, and by the sheet about `at[1]`, turned the other.
+    /// Proved, rounding counted.
     FaceFolds {
         /// The face.
         face: FaceId,
-        /// Two points inside the face, in uv, where the surface turns opposite ways.
+        /// Two points inside the face, in uv, one on each sheet over the disc.
         at: [Point2; 2],
     },
     /// Under [`Scope::Full`] and [`Scope::Feature`]: the face uses `edge` twice, no other face
@@ -921,8 +921,9 @@ pub enum Undecided {
         /// Why.
         why: Why,
     },
-    /// As [`Finding::FaceFolds`], undecided: the search proved neither that both
-    /// orientations of the planar face are wider than the zone nor that one is not.
+    /// As [`Finding::FaceFolds`], undecided: the search proved neither that two sheets of the
+    /// planar face lie over each other nor that one of its orientations is nowhere wider than the
+    /// zone. A face drawn to a point between two wide halves turned opposite ways ends here.
     FaceFolds {
         /// The face.
         face: FaceId,

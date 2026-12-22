@@ -3,22 +3,30 @@
 //! extraction counted ([`NurbsSurface::local_patches`], row `PF6936`).
 //!
 //! The patch on a span is a function of its `(p + 1)(q + 1)` active control points alone, so it
-//! is formed from those: moved by the middle of their box first, `w (P - c)` (two roundings of
-//! the moved point), then blossomed at the span's ends, along V and then along U. Each of the
-//! `p` (`q`) levels of a blossom is a convex combination `a x + (1 - a) y`, `a` in `[0, 1]`,
+//! is formed from those: moved by the middle of their box first, then blossomed at the span's
+//! ends, along V and then along U. Each of the `p` (`q`) levels of a blossom is a convex combination `a x + (1 - a) y`, `a` in `[0, 1]`,
 //! that grows no magnitude, and `a = (t - t_i) / (t_k - t_i)` is within three roundings of its
 //! own value, so a level adds at most six roundings of the largest moved input. The bound is
 //! `gamma(8 (p + q))` of that input: of the largest coefficient that goes **in**, never of what
 //! comes out, which is far smaller where signed coordinates cancel. A level at one of its own knots
 //! copies, so a net that is its own Bezier net comes out exact.
 //!
+//! **The net it is of.** A rational surface is evaluated from its stored `w P`, each a double of
+//! its own ([`NurbsSurface::new`] rounds the product, [`NurbsSurface::from_homogeneous`] is given
+//! it): the point it stands for is within a rounding of `P` and not `P`, which far from the origin
+//! is past the zone. What is moved is therefore the stored value, `(w P) - c w`
+//! ([`less_product`]), so nothing of it is lost however much cancels.
+//! [`LocalPatch::gap`] is how far it stands off the product of `P` and `w`, for a proof that is
+//! asked of the control points too.
+//!
 //! About its own point a patch's rounding follows its size and not the net's: a panel `1e-5`
 //! wide beside one `1e9` wide is read as closely as if it stood alone.
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Poly3};
 use scx_num::certified::gamma;
+use scx_num::eft::less_product;
 use scx_num::extent2d::Extent2d;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 
 use crate::{NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
@@ -35,7 +43,13 @@ pub(super) struct LocalPatch {
     pub(super) p: Bounded3,
     /// `w`, for a rational surface.
     pub(super) w: Option<Bounded>,
+    /// How far the stored `w P` stand off the products of the control points and the weights,
+    /// along an axis, at most: 0 for a surface with no weights.
+    pub(super) gap: f64,
 }
+
+/// A span of each direction: its number, the number of the knot it starts at, and its ends.
+pub(super) type Place = [(usize, (usize, f64, f64)); 2];
 
 const FORM: NurbsSurfaceError = NurbsSurfaceError::Defect {
     why: "a span has no active control points",
@@ -75,12 +89,40 @@ fn blossomed(knots: &[f64], p: usize, at: usize, active: &[f64]) -> Option<(Vec<
 }
 
 impl NurbsSurface<3> {
-    /// The patches, U-major as [`Self::bernstein_patches`] orders them (module docs).
-    ///
-    /// # Errors
-    ///
-    /// [`NurbsSurfaceError::Defect`] for a net that does not fit its knots.
-    pub(super) fn local_patches(&self) -> Result<Vec<LocalPatch>> {
+    /// The thickness of the slab across `n` (unit) that holds the net the surface is evaluated
+    /// from, `(w P) / w` of the stored `w P`, rounding counted.
+    pub(super) fn thickness(&self, n: Vec3) -> f64 {
+        let points = self.points().points();
+        let Some(&base) = points.first() else {
+            return 0.0;
+        };
+        let (mut lo, mut hi, mut size, mut off) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64, 0.0);
+        let mut hold = |stored: &[f64; 3], w: f64| {
+            let mut err = 0.0;
+            let [x, y, z] = [0, 1, 2].map(|k: usize| {
+                let of = |p: &[f64; 3]| p.get(k).copied().unwrap_or(f64::NAN);
+                let (x, e) = less_product(of(stored), of(&base), w);
+                err += e;
+                x / w
+            });
+            let d = Vec3::new(x, y, z);
+            let s = d.dot(n);
+            (lo, hi, size) = (lo.min(s), hi.max(s), size.max(d.length()));
+            off = f64::max(off, err / w);
+        };
+        match (self.weighted_points(), self.weights()) {
+            (Some(stored), Some(weights)) => stored
+                .points()
+                .iter()
+                .zip(weights.points())
+                .for_each(|(h, &w)| hold(h, w)),
+            _ => points.iter().for_each(|p| hold(p, 1.0)),
+        }
+        (hi - lo + 2.0 * (gamma(8) * size + off)) * (1.0 + gamma(8))
+    }
+
+    /// The spans' places, U-major as [`Self::bernstein_patches`] orders them.
+    pub(super) fn places(&self) -> impl Iterator<Item = Place> + use<> {
         let spans = |axis: ParamAxis| -> Vec<(usize, f64, f64)> {
             let p = self.degree(axis);
             let knots = self.knots(axis);
@@ -92,14 +134,34 @@ impl NurbsSurface<3> {
                 .collect()
         };
         let (us, vs) = (spans(ParamAxis::U), spans(ParamAxis::V));
-        let mut out = Vec::with_capacity(us.len() * vs.len());
-        for (iu, &(ku, u0, u1)) in us.iter().enumerate() {
-            for (iv, &(kv, v0, v1)) in vs.iter().enumerate() {
-                let uv = Extent2d::from_bounds(u0, v0, u1, v1).ok_or(FORM)?;
-                out.push(self.local_patch(uv, [iu, iv], [ku, kv]).ok_or(FORM)?);
-            }
-        }
-        Ok(out)
+        us.into_iter().enumerate().flat_map(move |(iu, u)| {
+            let row: Vec<Place> = vs
+                .iter()
+                .enumerate()
+                .map(|(iv, &v)| [(iu, u), (iv, v)])
+                .collect();
+            row
+        })
+    }
+
+    /// The patch at `place`.
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsSurfaceError::Defect`] for a net that does not fit its knots.
+    pub(super) fn local_patch_at(&self, place: Place) -> Result<LocalPatch> {
+        let [(iu, (ku, u0, u1)), (iv, (kv, v0, v1))] = place;
+        let uv = Extent2d::from_bounds(u0, v0, u1, v1).ok_or(FORM)?;
+        self.local_patch(uv, [iu, iv], [ku, kv]).ok_or(FORM)
+    }
+
+    /// The patches, U-major as [`Self::bernstein_patches`] orders them (module docs).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::local_patch_at`].
+    pub(super) fn local_patches(&self) -> Result<Vec<LocalPatch>> {
+        self.places().map(|p| self.local_patch_at(p)).collect()
     }
 
     /// The patch over `b`, a box within one span of each direction: the span's, restricted.
@@ -151,22 +213,23 @@ impl NurbsSurface<3> {
         let mut points = Vec::with_capacity((p + 1) * (q + 1));
         for i in i0..=ku {
             for j in j0..=kv {
-                let w = match self.weights() {
-                    None => 1.0,
-                    Some(w) => *w.get(i, j)?,
+                let at = *self.points().get(i, j)?;
+                let of = match (self.weights(), self.weighted_points()) {
+                    (Some(w), Some(stored)) => Some((*stored.get(i, j)?, *w.get(i, j)?)),
+                    _ => None,
                 };
-                points.push((*self.points().get(i, j)?, w));
+                points.push((at, of));
             }
         }
         let middle = |k: usize| {
-            let of = |x: &([f64; 3], f64)| x.0.get(k).copied().unwrap_or(f64::NAN);
+            let of = |x: &([f64; 3], _)| x.0.get(k).copied().unwrap_or(f64::NAN);
             let lo = points.iter().map(of).fold(f64::INFINITY, f64::min);
             let hi = points.iter().map(of).fold(f64::NEG_INFINITY, f64::max);
             0.5 * lo + 0.5 * hi
         };
         let base = Point3::new(middle(0), middle(1), middle(2));
-        // `roundings` those of the values going in
-        let form = |values: Vec<f64>, roundings: usize| -> Option<Bounded> {
+        // each of the values going in within `off`
+        let form = |values: Vec<f64>, off: f64| -> Option<Bounded> {
             let size = values.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
             let mut exact = true;
             let mut along_v = Vec::with_capacity(values.len());
@@ -184,36 +247,52 @@ impl NurbsSurface<3> {
                     *out.get_mut(i * (q + 1) + j)? = x;
                 }
             }
-            let n = roundings + if exact { 0 } else { 8 * (p + q) };
             Some(Bounded {
                 f: Bernstein2::new(p, q, out).ok()?,
-                err: if n == 0 {
-                    0.0
+                err: if exact {
+                    off
                 } else {
-                    gamma(n) * size * (1.0 + gamma(4)) + f64::MIN_POSITIVE
+                    (gamma(8 * (p + q)) * size + off) * (1.0 + gamma(4)) + f64::MIN_POSITIVE
                 },
             })
         };
-        let coordinate = |k: usize, c: f64| {
-            let moved = points
-                .iter()
-                .map(|(x, w)| x.get(k).map(|x| (x - c) * w))
-                .collect::<Option<Vec<_>>>()?;
-            form(moved, 2)
+        let mut gap = 0.0_f64;
+        let mut coordinate = |k: usize, c: f64| {
+            let mut off = 0.0_f64;
+            let mut moved = Vec::with_capacity(points.len());
+            for (x, of) in &points {
+                let x = *x.get(k)?;
+                let (h, w) = match of {
+                    None => (x, 1.0),
+                    Some((stored, w)) => (*stored.get(k)?, *w),
+                };
+                if of.is_some() {
+                    let (apart, err) = less_product(h, x, w);
+                    gap = gap.max((apart.abs() + err) * (1.0 + gamma(2)));
+                }
+                let (from, err) = less_product(h, c, w);
+                off = off.max(err);
+                moved.push(from);
+            }
+            form(moved, off)
         };
+        let p = Poly3::new(
+            coordinate(0, base.x)?,
+            coordinate(1, base.y)?,
+            coordinate(2, base.z)?,
+        );
         Some(LocalPatch {
             uv,
             span,
             base,
-            p: Poly3::new(
-                coordinate(0, base.x)?,
-                coordinate(1, base.y)?,
-                coordinate(2, base.z)?,
-            ),
-            w: match self.weights() {
-                None => None,
-                Some(_) => Some(form(points.iter().map(|x| x.1).collect(), 0)?),
+            p,
+            w: if self.weights().is_none() {
+                None
+            } else {
+                let w = points.iter().map(|x| x.1.map(|of| of.1));
+                Some(form(w.collect::<Option<_>>()?, 0.0)?)
             },
+            gap,
         })
     }
 }

@@ -52,7 +52,8 @@
 //! its shape: with `within` `e`, the proof is of every surface whose control points are within
 //! `e` along each axis of these (on a pole's band, of the factor's). A sheet that folds back on
 //! itself inside a slab thinner than `2 e` is within `e` of one that folds in the slab's middle
-//! plane, whose normal does vanish, so with half the zone for `e` no such sheet is certified.
+//! plane, whose normal does vanish, so with half the zone for `e` no such sheet is certified. The
+//! forms are of the stored `w P`; how far those stand off the control points is added to `e`.
 //!
 //! | solidcore at the pin (`sheets.rs`) | here |
 //! |---|---|
@@ -454,7 +455,12 @@ fn widened(patch: &LocalPatch, within: f64) -> Option<(Bounded3, Option<Bounded>
         Some(w) if positive(w.f.min_coefficient() - w.err) => w.f.max_coefficient() + w.err,
         Some(_) => return None,
     };
-    let more = if within > 0.0 { within * heaviest } else { 0.0 };
+    // of the control points, which the stored `w P` the forms are of stand off by the gap
+    let more = if within > 0.0 {
+        within * heaviest + patch.gap
+    } else {
+        0.0
+    };
     let p = patch.p.map(|c| Bounded {
         f: c.f.clone(),
         err: if more > 0.0 {

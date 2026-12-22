@@ -6,26 +6,15 @@
 //! the image of its parameter region under the surface projected along `n`, a map `F` of the
 //! plane. `F` turns one way where `J = n . N'` is positive and the other way where it is
 //! negative (`N'` the reduced normal of [`super::regular`], `S_u x S_v = N' / w^3`, `w > 0`).
-//! A map that is one to one keeps one orientation on a connected region (invariance of
-//! domain), so a face with both orientations is covered twice somewhere.
 //!
-//! **What counts.** Points closer than the zone are one point, so an orientation counts only
-//! where its sheet is wider than the zone. A sheet is *deep* when it covers a disc wider than
-//! the zone by a single branch: an open set `U` of the region, all of the one orientation, that
-//! `F` maps one to one onto the disc. The face folds ([`PlanarFold::Folds`]) when both orientations are proved deep. It does
-//! not ([`PlanarFold::Unfolded`]) when one of them is proved to be nowhere deep. Anything
-//! else is [`PlanarFold::Undecided`].
-//!
-//! **Deep, proved.** `W` is a union of closed pieces of the parameter domain, inside the trim,
-//! with `J` of the one sign on each (its Bernstein coefficients past their error bound). A
-//! point `b` inside `W` whose image is farther than half a zone from the image of `W`'s
-//! boundary: the degree of `F` on `W` is constant on the disc of that radius about `F(b)`, and
-//! each preimage counts 1 with the one sign, so the degree is not 0 and the whole disc is
-//! covered from `W`. No boundary comes near, so over the disc `F` on `W` is a proper local
-//! homeomorphism (on a `C0` knot line too: the pieces round a point have one sign, so their
-//! images go round once), that is a covering, and a disc is simply connected: the part of `W`
-//! over it that holds `b` is a branch. `W`'s boundary is the sides of its pieces no other piece of it lies
-//! against; a side's image lies in the hull of its control points.
+//! **What counts.** The face folds ([`PlanarFold::Folds`]) where one disc wider than the zone is
+//! proved covered by two branches of opposite orientation, inside the trims and joined there
+//! ([`super::overlap`]): the face lies over itself. Points closer than the zone are one point, so
+//! a sheet that turns back by less is none: the answer is [`PlanarFold::Unfolded`] when one
+//! orientation is proved to be nowhere *deep*, that is to cover no disc wider than the zone by a
+//! single branch, an open set `U` of the region, all of that orientation, that `F` maps one to one
+//! onto the disc. Anything else is [`PlanarFold::Undecided`], a sheet drawn to a point between two
+//! wide halves that lie beside each other among them: that is no fold, and no good face either.
 //!
 //! **Nowhere deep, proved.** The pieces left (neither shown free of the orientation nor outside
 //! the trim) hold all of it. Suppose a branch over a disc of radius `r > zone / 2`, onto the open
@@ -48,8 +37,8 @@
 //! sign prove the net unfolded, in time linear in it. Most nets end here.
 //!
 //! **Rounding.** A form's rounding is a bound of its values and never a sign. Each patch is taken
-//! about a point of its own with the rounding of its extraction counted ([`super::local`]), and
-//! the forms carry running bounds from there (`scx_algo::bernstein::Bounded`). A piece is free
+//! about a point of its own with the rounding of its extraction counted ([`super::local`]), a
+//! piece cut from it about one of its own again, and the forms carry running bounds from there (`scx_algo::bernstein::Bounded`). A piece is free
 //! of an orientation only where `J` **plus** its bound is not past zero, and has it only where
 //! `J` less its bound is. A piece in between is left for the test of paths, which is a bound in
 //! space: a pole's side, where `J = 0`, is a point there, and its pieces are short. Where that
@@ -63,15 +52,16 @@
 use std::collections::{BTreeMap, BinaryHeap};
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Poly3};
-use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::certified::gamma;
-use scx_num::eft::{two_prod, two_sum};
+use scx_num::eft::{less_product, two_prod, two_sum};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::powi;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::local::LocalPatch;
+use super::overlap::{Ask, Overlap, overlap};
 use super::regular::{MAX_REGULARITY_PATCHES, reduced_normal};
 use crate::{NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
@@ -94,17 +84,19 @@ pub enum PlanarFold {
     NotPlanar,
     /// One orientation is nowhere wider than the zone.
     Unfolded,
-    /// Both orientations are wider than the zone: a point of each.
+    /// The surface lies over itself: a point of each of two sheets of opposite orientation that
+    /// cover one disc wider than the zone, about the images of the two.
     Folds([Point2; 2]),
-    /// Neither is proved within the search's pieces.
+    /// Neither is proved within the search's pieces, or both orientations are wide and are not
+    /// found to lie over each other.
     Undecided,
 }
 
 /// The most pieces one orientation's search examines past the surface's own patches.
-const MAX_PIECES: usize = MAX_REGULARITY_PATCHES;
+pub(super) const MAX_PIECES: usize = MAX_REGULARITY_PATCHES;
 
 /// The most halvings of a boundary segment whose hull is too wide to show its distance.
-const MAX_SEGMENT_SPLITS: usize = 10;
+pub(super) const MAX_SEGMENT_SPLITS: usize = 10;
 
 /// The halvings of each piece into columns by which a path's bound is read, each finer reading
 /// only where the one before came near the zone.
@@ -118,7 +110,7 @@ const LEAST: u64 = 1 << 6;
 
 /// A stretch of one parameter: the parts `lo` to `hi` of [`ONE`] of the span numbered `span`.
 #[derive(Debug, Clone, Copy)]
-struct Part {
+pub(super) struct Part {
     span: usize,
     lo: u64,
     hi: u64,
@@ -140,7 +132,7 @@ impl Part {
 
     /// The ends counted from the first span's start: pieces side by side share them, across a
     /// knot too.
-    fn ends(self) -> (u128, u128) {
+    pub(super) fn ends(self) -> (u128, u128) {
         let from = self.span as u128 * u128::from(ONE);
         (from + u128::from(self.lo), from + u128::from(self.hi))
     }
@@ -168,22 +160,31 @@ impl Part {
     }
 }
 
+/// An orientation of the image against `n`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// `J > 0`.
+    Along,
+    /// `J < 0`.
+    Against,
+}
+
 /// One piece of the net and what is known of it.
 #[derive(Clone)]
-struct Piece {
+pub(super) struct Piece {
     /// Its place in the patch along u and v, and the patch's box.
     at: [Part; 2],
     patch: Extent2d,
-    /// `J`, times the sign sought.
+    /// `J`.
     j: Bounded,
     /// `w F_u - w_u F` and the same along v: `w^2` times the partials, in the patch's
     /// parameters, each from 0 to 1.
     partials: [Bounded3; 2],
     /// The homogeneous net about `base`, and the weight.
     p: Bounded3,
-    base: Point3,
+    pub(super) base: Point3,
     w: Option<Bounded>,
-    inside: bool,
+    pub(super) inside: bool,
 }
 
 /// The partial of a piece's image along one direction of its parameters, over the square of
@@ -211,15 +212,6 @@ impl Steepness {
         };
         [Self { step: a, over }, Self { step: b, over }]
     }
-}
-
-/// What one orientation's search proved.
-enum Sheet {
-    /// Nowhere wider than the zone.
-    Shallow,
-    /// Wider than the zone about this point.
-    Deep(Point2),
-    Open,
 }
 
 fn components(v: &Bounded3) -> [&Bounded; 3] {
@@ -280,6 +272,7 @@ impl Piece {
             base,
             p,
             w,
+            ..
         } = patch;
         if let Some(w) = &w
             && !matches!(w.f.min_coefficient() - w.err, x if x > 0.0)
@@ -321,8 +314,13 @@ impl Piece {
         })
     }
 
+    /// Its place in the patch along u and v.
+    pub(super) const fn at(&self) -> [Part; 2] {
+        self.at
+    }
+
     /// A box of parameters that holds the piece at `at` of this one's patch.
-    fn around(&self, at: [Part; 2]) -> Option<Extent2d> {
+    pub(super) fn around(&self, at: [Part; 2]) -> Option<Extent2d> {
         let e = &self.patch;
         let [u, v] = at;
         let (u0, u1) = u.outward(e.x_min(), e.x_max());
@@ -330,7 +328,7 @@ impl Piece {
         Extent2d::from_bounds(u0, v0, u1, v1)
     }
 
-    fn part(&self, axis: ParamAxis) -> Part {
+    pub(super) fn part(&self, axis: ParamAxis) -> Part {
         let [u, v] = self.at;
         match axis {
             ParamAxis::U => u,
@@ -348,7 +346,7 @@ impl Piece {
     }
 
     /// The parameters about at the shares `s` and `t` of the piece.
-    fn parameters(&self, s: f64, t: f64) -> Point2 {
+    pub(super) fn parameters(&self, s: f64, t: f64) -> Point2 {
         let at = |p: Part, lo: f64, hi: f64, s: f64| {
             let x = share(p.lo) + s * share(p.hi - p.lo);
             (lo + x * (hi - lo)).clamp(lo, hi)
@@ -361,18 +359,64 @@ impl Piece {
         )
     }
 
-    /// Whether the orientation sought may lie in the piece: `J` plus its bound is past zero
-    /// somewhere, or is not shown not to be.
-    fn may_hold(&self) -> bool {
-        !matches!(self.j.f.max_coefficient() + self.j.err, x if x <= 0.0)
+    /// Whether the orientation `turn` may lie in the piece: `J` that way, plus its bound, is past
+    /// zero somewhere, or is not shown not to be.
+    pub(super) fn may_hold(&self, turn: Turn) -> bool {
+        let most = match turn {
+            Turn::Along => self.j.f.max_coefficient(),
+            Turn::Against => -self.j.f.min_coefficient(),
+        };
+        !matches!(most + self.j.err, x if x <= 0.0)
     }
 
-    /// Whether all of the piece has the orientation sought.
-    fn all(&self) -> bool {
-        self.j.f.min_coefficient() > self.j.err
+    /// The orientation all of the piece is proved to have.
+    pub(super) fn turn(&self) -> Option<Turn> {
+        if self.j.f.min_coefficient() > self.j.err {
+            Some(Turn::Along)
+        } else if self.j.f.max_coefficient() < -self.j.err {
+            Some(Turn::Against)
+        } else {
+            None
+        }
     }
 
-    fn halves(&self, axis: ParamAxis) -> Option<[Self; 2]> {
+    /// The parameter along which the piece's image is the longer.
+    pub(super) fn longer(&self) -> ParamAxis {
+        let [au, av] = &self.partials;
+        let [pu, pv] = self.at.map(|p| share(p.hi - p.lo));
+        if longest(au) * pu >= longest(av) * pv {
+            ParamAxis::U
+        } else {
+            ParamAxis::V
+        }
+    }
+
+    /// About the area of the piece's image, times its weights.
+    pub(super) fn area(&self) -> f64 {
+        let c = self.j.f.coefficients();
+        #[allow(clippy::cast_precision_loss)] // coefficients
+        let mean = c.iter().sum::<f64>() / c.len() as f64;
+        let [pu, pv] = self.at.map(|p| share(p.hi - p.lo));
+        (mean * pu * pv).abs()
+    }
+
+    /// The step of the piece's shares that moves its image by `d` across `n` (computed), from
+    /// the shares `s` and `t`; `None` where the image has no area there.
+    pub(super) fn step(&self, s: f64, t: f64, d: Vec3, n: Vec3) -> Option<[f64; 2]> {
+        let w = self.w.as_ref().map_or(1.0, |w| w.f.eval(s, t));
+        let [pu, pv] = self.at.map(|p| share(p.hi - p.lo));
+        let [au, av] = &self.partials;
+        let at = |f: &Bounded3, by: f64| {
+            let [x, y, z] = components(f).map(|c| c.f.eval(s, t) * by / (w * w));
+            Vec3::new(x, y, z)
+        };
+        let (a, b) = (at(au, pu), at(av, pv));
+        let det = n.dot(a.cross(b));
+        let (ds, dt) = (n.dot(d.cross(b)) / det, n.dot(a.cross(d)) / det);
+        (ds.is_finite() && dt.is_finite()).then_some([ds, dt])
+    }
+
+    pub(super) fn halves(&self, axis: ParamAxis) -> Option<[Self; 2]> {
         let [e0, e1] = self.half_places(axis)?;
         let [j0, j1] = halves(&self.j, axis);
         let [au, av] = &self.partials;
@@ -393,8 +437,8 @@ impl Piece {
             inside: self.inside,
         };
         Some([
-            part(e0, j0, [a0, b0], p0, w0),
-            part(e1, j1, [a1, b1], p1, w1),
+            part(e0, j0, [a0, b0], p0, w0).centred()?,
+            part(e1, j1, [a1, b1], p1, w1).centred()?,
         ])
     }
 
@@ -426,20 +470,39 @@ impl Piece {
         }
     }
 
-    /// The image at the shares `s` and `t` of the piece, from `from` (computed).
-    fn image(&self, s: f64, t: f64, from: Point3) -> Vec3 {
+    /// The image at the shares `s` and `t` of the piece, from `from`, and how far it may be off.
+    pub(super) fn image(&self, s: f64, t: f64, from: Point3) -> (Vec3, f64) {
         let w = self.w.as_ref().map_or(1.0, |w| w.f.eval(s, t));
         let [x, y, z] = components(&self.p).map(|c| c.f.eval(s, t) / w);
-        Vec3::new(x, y, z) + (self.base - from)
+        let (du, dv) = self.p.x.f.degrees();
+        self.placed(Vec3::new(x, y, z), 6 * (du + dv) + 8, from)
     }
 
-    /// The bound of a computed point of the piece's image, or of a control point of a line of
-    /// it, from `from`, from the exact one: the forms' bounds over the weight, `extra` more
-    /// roundings, and those of the step from `from` to the piece's own point.
-    fn image_error(&self, extra: usize, from: Point3) -> f64 {
+    /// The point `v` from the piece's base, computed from its forms in `roundings`, as one from
+    /// `from`, and how far it may be off. The two are far apart where the piece is long and `v`
+    /// is not, so the step from one to the other is taken without loss.
+    fn placed(&self, v: Vec3, roundings: usize, from: Point3) -> (Vec3, f64) {
+        let mut lost = 0.0_f64;
+        let mut along = |v: f64, base: f64, from: f64| {
+            let (step, below) = two_sum(base, -from);
+            let (x, more) = two_sum(step, v);
+            let rest = more + below;
+            lost += f64::EPSILON * (rest.abs() + x.abs());
+            x + rest
+        };
+        let v = Vec3::new(
+            along(v.x, self.base.x, from.x),
+            along(v.y, self.base.y, from.y),
+            along(v.z, self.base.z, from.z),
+        );
+        (v, (self.form_error(roundings) + lost) * (1.0 + gamma(8)))
+    }
+
+    /// The bound of a point of the piece's image, from its base, computed from the forms in
+    /// `roundings`: the forms' own bounds over the weight, and those.
+    fn form_error(&self, roundings: usize) -> f64 {
         let w = self.least_weight();
         let we = self.w.as_ref().map_or(0.0, |w| w.err);
-        let (du, dv) = self.p.x.f.degrees();
         let largest = |f: fn(&Bounded) -> f64| {
             components(&self.p)
                 .into_iter()
@@ -449,26 +512,90 @@ impl Piece {
         let err = largest(|c| c.err);
         let size = largest(|c| c.f.max_abs_coefficient()) / w;
         let most = self.w.as_ref().map_or(1.0, |w| w.f.max_coefficient()) / w;
-        let own = (err + we * size) / w + gamma(6 * (du + dv) + extra) * size * (1.0 + most);
-        2.0 * (own + gamma(3) * ((self.base - from).length() + size))
+        // of three coordinates
+        2.0 * ((err + we * size) / w + gamma(roundings) * size * (1.0 + most))
     }
 
-    /// The control points, from `from`, of the piece's side `axis = low or high end`, between
-    /// `lo` and `hi` of the other parameter ([`Part::ends`]).
-    fn side(
+    /// The least and the greatest of each coordinate of the control points, from the base.
+    fn ends_about_base(&self) -> [(f64, f64); 3] {
+        components(&self.p).map(|c| {
+            let c = c.f.coefficients();
+            let none = (f64::INFINITY, f64::NEG_INFINITY);
+            let widen = |(lo, hi): (f64, f64), x: f64| (lo.min(x), hi.max(x));
+            match &self.w {
+                None => c.iter().copied().fold(none, widen),
+                Some(w) => c
+                    .iter()
+                    .zip(w.f.coefficients())
+                    .map(|(c, w)| c / w)
+                    .fold(none, widen),
+            }
+        })
+    }
+
+    /// About the box that holds the piece's image.
+    pub(super) fn extents(&self) -> [(f64, f64); 3] {
+        let [x, y, z] = self.ends_about_base();
+        [(x, self.base.x), (y, self.base.y), (z, self.base.z)]
+            .map(|((lo, hi), base)| (lo + base, hi + base))
+    }
+
+    /// The piece with its forms about the middle of its own image, where they stand off their
+    /// base by more than they are wide: a halving rounds by the size of the forms, which then is
+    /// that of the piece and not of the patch it is cut from.
+    fn centred(mut self) -> Option<Self> {
+        let w: Option<Vec<f64>> = self.w.as_ref().map(|w| w.f.coefficients().to_vec());
+        let (we, heaviest) = self
+            .w
+            .as_ref()
+            .map_or((0.0, 1.0), |w| (w.err, w.f.max_coefficient() + w.err));
+        let weight = |i: usize| w.as_ref().map_or(Some(1.0), |w| w.get(i).copied());
+        let ends = self.ends_about_base();
+        let wide = ends.iter().map(|(lo, hi)| hi - lo).fold(0.0, f64::max);
+        let off = ends.iter().map(|(lo, hi)| 0.5 * (lo + hi)).map(f64::abs);
+        if off.fold(0.0, f64::max) <= wide {
+            return Some(self);
+        }
+        let moved = |c: &Bounded, base: f64, (lo, hi): (f64, f64)| {
+            let to = base + 0.5 * (lo + hi);
+            let (by, below) = two_sum(to, -base);
+            let mut err = c.err + we * by.abs() + heaviest * below.abs();
+            let mut largest = 0.0_f64;
+            let mut out = Vec::with_capacity(c.f.coefficients().len());
+            for (i, &x) in c.f.coefficients().iter().enumerate() {
+                let (x, e) = less_product(x, by, weight(i)?);
+                largest = largest.max(e);
+                out.push(x);
+            }
+            err = (err + largest) * (1.0 + gamma(8));
+            let (du, dv) = c.f.degrees();
+            let f = Bernstein2::new(du, dv, out).ok()?;
+            Some((Bounded { f, err }, to))
+        };
+        let [ex, ey, ez] = ends;
+        let (x, bx) = moved(&self.p.x, self.base.x, ex)?;
+        let (y, by) = moved(&self.p.y, self.base.y, ey)?;
+        let (z, bz) = moved(&self.p.z, self.base.z, ez)?;
+        self.p = Poly3::new(x, y, z);
+        self.base = Point3::new(bx, by, bz);
+        Some(self)
+    }
+
+    /// The image, from `from`, of the piece's side `axis = low or high end`, between `lo` and `hi`
+    /// of the other parameter ([`Part::ends`]).
+    pub(super) fn side(
         &self,
         axis: ParamAxis,
         high: bool,
         lo: u128,
         hi: u128,
         from: Point3,
-    ) -> Option<Vec<Vec3>> {
+    ) -> Option<Segment> {
         let (a, b) = self.part(other(axis)).ends();
         // exact: the widths are at most 53 bits, the piece's a power of 2
         #[allow(clippy::cast_precision_loss)]
         let share = |x: u128| (x.clamp(a, b) - a) as f64 / (b - a) as f64;
         let (s, t) = (share(lo), share(hi));
-        let shift = self.base - from;
         let line = |f: &Bernstein2| -> Option<Vec<f64>> {
             let (du, dv) = f.degrees();
             let c = f.coefficients();
@@ -500,24 +627,30 @@ impl Piece {
             Some(w) => Some(line(&w.f)?),
         };
         let (x, y, z) = (line(&self.p.x.f)?, line(&self.p.y.f)?, line(&self.p.z.f)?);
-        Some(
-            x.iter()
-                .zip(&y)
-                .zip(&z)
-                .enumerate()
-                .map(|(i, ((x, y), z))| {
-                    let w = w
-                        .as_ref()
-                        .map_or(1.0, |w| w.get(i).copied().unwrap_or(f64::NAN));
-                    Vec3::new(x / w, y / w, z / w) + shift
-                })
-                .collect(),
-        )
+        // all of a side is read off the net, and one with no weights as it stands
+        let (du, dv) = self.p.x.f.degrees();
+        let roundings = match (s == 0.0 && t == 1.0, &w) {
+            (true, None) => 0,
+            (true, Some(_)) => 2,
+            _ => 6 * (du + dv) + 8,
+        };
+        let mut err = 0.0_f64;
+        let mut points = Vec::with_capacity(x.len());
+        for (i, ((x, y), z)) in x.iter().zip(&y).zip(&z).enumerate() {
+            let w = match &w {
+                None => 1.0,
+                Some(w) => *w.get(i)?,
+            };
+            let (point, off) = self.placed(Vec3::new(x / w, y / w, z / w), roundings, from);
+            err = err.max(off);
+            points.push(point);
+        }
+        Some(Segment { points, err })
     }
 }
 
 /// The other parameter.
-const fn other(axis: ParamAxis) -> ParamAxis {
+pub(super) const fn other(axis: ParamAxis) -> ParamAxis {
     match axis {
         ParamAxis::U => ParamAxis::V,
         ParamAxis::V => ParamAxis::U,
@@ -525,7 +658,7 @@ const fn other(axis: ParamAxis) -> ParamAxis {
 }
 
 /// `v` without its part along the unit vector `n`.
-fn flattened(v: Vec3, n: Vec3) -> Vec3 {
+pub(super) fn flattened(v: Vec3, n: Vec3) -> Vec3 {
     v - n * v.dot(n)
 }
 
@@ -538,14 +671,14 @@ fn toward(b: Vec3, p: Vec3, q: Vec3, n: Vec3) -> Vec3 {
 
 /// A piece of the boundary of `W` (module docs): the control points of its image, a line with
 /// positive weights, and their error bound.
-struct Segment {
-    points: Vec<Vec3>,
+pub(super) struct Segment {
+    pub(super) points: Vec<Vec3>,
     err: f64,
 }
 
 impl Segment {
     /// About how far the image is from `b`, by its chord.
-    fn near(&self, b: Vec3, n: Vec3) -> f64 {
+    pub(super) fn near(&self, b: Vec3, n: Vec3) -> f64 {
         match (self.points.first(), self.points.last()) {
             (Some(&p), Some(&q)) => toward(b, p, q, n).length(),
             _ => 0.0,
@@ -554,7 +687,7 @@ impl Segment {
 
     /// Whether the image is proved farther than `r` from `b`, seen along `n`: past a line
     /// across the direction to the chord's nearest point.
-    fn clear(&self, b: Vec3, n: Vec3, r: f64) -> bool {
+    pub(super) fn clear(&self, b: Vec3, n: Vec3, r: f64) -> bool {
         let (Some(&p), Some(&q)) = (self.points.first(), self.points.last()) else {
             return false;
         };
@@ -575,51 +708,35 @@ impl Segment {
     }
 }
 
-/// The part of `[lo, hi]` not covered by `cover`.
-fn uncovered(lo: u128, hi: u128, cover: Option<&Vec<(u128, u128)>>) -> Vec<(u128, u128)> {
-    let mut on: Vec<(u128, u128)> = cover
-        .into_iter()
-        .flatten()
-        .copied()
-        .filter(|&(a, b)| a < hi && b > lo)
-        .collect();
-    on.sort_unstable();
-    let mut out = Vec::new();
-    let mut from = lo;
-    for (a, b) in on {
-        if a > from {
-            out.push((from, a));
-        }
-        from = from.max(b);
-    }
-    if from < hi {
-        out.push((from, hi));
-    }
-    out
-}
-
 /// A stretch of one side of a piece of a union: the piece, the side's axis, whether it is the
 /// high one, and its ends along the other parameter ([`Part::ends`]).
-type Stretch = (usize, ParamAxis, bool, u128, u128);
+pub(super) type Stretch = (usize, ParamAxis, bool, u128, u128);
 
-/// The stretches on each line of one parameter, by the line's place.
-type Lines = BTreeMap<u128, Vec<(u128, u128)>>;
+/// The stretches on each line of one parameter, by the line's place, each with its piece.
+pub(super) type Lines = BTreeMap<u128, Vec<(u128, u128, usize)>>;
 
 /// The boundary of the union `w` of pieces: every side, less what another piece lies against.
-fn boundary(w: &[Piece]) -> Option<Vec<Stretch>> {
-    // for each axis and end, the sides on each line
+/// Charged before the work: each piece, and each stretch a side is held against. The pieces do
+/// not overlap, so those that lie against a line from one side lie one after the other along
+/// it, and a side reads only the ones it meets.
+pub(super) fn boundary(w: &[Piece], budget: &mut Budget) -> Result<Vec<Stretch>> {
+    charge(budget, w.len())?;
+    // for each axis and end, the sides on each line, in order along it
     let mut sides: [[Lines; 2]; 2] = Default::default();
     let ends = |p: &Piece, axis: ParamAxis| {
         let (low, high) = p.part(axis).ends();
         ([low, high], p.part(other(axis)).ends())
     };
-    for piece in w {
+    for (i, piece) in w.iter().enumerate() {
         for (axis, lines) in [ParamAxis::U, ParamAxis::V].into_iter().zip(&mut sides) {
-            let (at, along) = ends(piece, axis);
+            let (at, (a, b)) = ends(piece, axis);
             for (x, line) in at.into_iter().zip(lines) {
-                line.entry(x).or_default().push(along);
+                line.entry(x).or_default().push((a, b, i));
             }
         }
+    }
+    for line in sides.iter_mut().flatten().flat_map(BTreeMap::values_mut) {
+        line.sort_unstable();
     }
     let mut out = Vec::new();
     for (i, piece) in w.iter().enumerate() {
@@ -627,111 +744,38 @@ fn boundary(w: &[Piece]) -> Option<Vec<Stretch>> {
             let ([low, high], (a, b)) = ends(piece, axis);
             let [lows, highs] = lines;
             for (x, is_high, against) in [(low, false, highs), (high, true, lows)] {
-                for (a, b) in uncovered(a, b, against.get(&x)) {
-                    out.push((i, axis, is_high, a, b));
+                let mut from = a;
+                for &(c, d, _) in met(against, x, a, b) {
+                    charge(budget, 1)?;
+                    if c > from {
+                        out.push((i, axis, is_high, from, c));
+                    }
+                    from = from.max(d);
+                }
+                if from < b {
+                    out.push((i, axis, is_high, from, b));
                 }
             }
         }
     }
-    (!out.is_empty()).then_some(out)
+    Ok(out)
 }
 
-/// A point of the union `w` whose image is proved farther than `r` from the image of the
-/// union's boundary (module docs).
-fn deep(w: &[Piece], n: Vec3, r: f64, budget: &mut Budget) -> Result<Option<Point2>> {
-    let (Some(sides), Some(origin)) = (boundary(w), w.first().map(|p| p.base)) else {
-        return Ok(None);
-    };
-    let segment = |&(i, axis, high, a, b): &Stretch, from: Point3| {
-        let piece = w.get(i)?;
-        Some(Segment {
-            points: piece.side(axis, high, a, b, from)?,
-            err: piece.image_error(8, from),
-        })
-    };
-    charge(budget, w.len() + sides.len())?;
-    let segments = sides.iter().map(|s| segment(s, origin));
-    let Some(segments) = segments.collect::<Option<Vec<_>>>() else {
-        return Ok(None);
-    };
-    // about how far the image at the shares `at` of `piece` is from the boundary, or less than
-    // `floor`
-    let room = |piece: &Piece, at: [f64; 2], floor: f64| {
-        let b = piece.image(at[0], at[1], origin);
-        let mut least = f64::INFINITY;
-        for s in &segments {
-            least = least.min(s.near(b, n));
-            if least <= floor {
-                break;
-            }
-        }
-        least
-    };
-    let mut best: Option<(f64, &Piece, [f64; 2])> = None;
-    for piece in w {
-        // the points of one piece are one unit for every 16 segments they are held against
-        charge(budget, segments.len() / 16)?;
-        for s in [0.25, 0.5, 0.75] {
-            for t in [0.25, 0.5, 0.75] {
-                let floor = best.map_or(0.0, |b| b.0);
-                let d = room(piece, [s, t], floor);
-                if d > floor {
-                    best = Some((d, piece, [s, t]));
-                }
-            }
-        }
-    }
-    let Some((mut far, piece, mut b)) = best else {
-        return Ok(None);
-    };
-    // the piece's best point, by halving steps inside it
-    let mut step = 0.125;
-    while far <= 2.0 * r && step > 1e-4 {
-        charge(budget, segments.len() / 16)?;
-        let mut moved = false;
-        for (ds, dt) in [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)] {
-            let c = [b[0] + ds, b[1] + dt];
-            if c.iter().all(|&x| 0.0 < x && x < 1.0) {
-                let d = room(piece, c, far);
-                if d > far {
-                    (far, b, moved) = (d, c, true);
-                }
-            }
-        }
-        if !moved {
-            step *= 0.5;
-        }
-    }
-    if far <= r {
-        return Ok(None);
-    }
-    // the proof, from the piece's own point: what lies near is read as closely as it stands
-    let from = piece.base;
-    let image = piece.image(b[0], b[1], from);
-    let r = r + piece.image_error(8, from);
-    let mut open: Vec<(usize, _)> = sides.iter().map(|&s| (0, s)).collect();
-    while let Some((splits, side)) = open.pop() {
-        charge(budget, 1)?;
-        let Some(s) = segment(&side, from) else {
-            return Ok(None);
-        };
-        if s.clear(image, n, r) {
-            continue;
-        }
-        let (i, axis, high, lo, hi) = side;
-        // a stretch may end between a piece's parts; its middle is a whole number of them
-        let m = lo + (hi - lo) / 2;
-        if splits >= MAX_SEGMENT_SPLITS || m == lo {
-            return Ok(None);
-        }
-        open.push((splits + 1, (i, axis, high, lo, m)));
-        open.push((splits + 1, (i, axis, high, m, hi)));
-    }
-    Ok(Some(piece.parameters(b[0], b[1])))
+/// The stretches on the line `x` of `lines` that share more than a point with `[a, b]`, in
+/// order.
+pub(super) fn met(
+    lines: &Lines,
+    x: u128,
+    a: u128,
+    b: u128,
+) -> impl Iterator<Item = &(u128, u128, usize)> {
+    let line = lines.get(&x).map_or(&[][..], Vec::as_slice);
+    let first = line.partition_point(|s| s.1 <= a);
+    line.iter().skip(first).take_while(move |s| s.0 < b)
 }
 
 /// Charges `work` to the search's budget, before the work is done.
-fn charge(budget: &mut Budget, work: usize) -> Result<()> {
+pub(super) fn charge(budget: &mut Budget, work: usize) -> Result<()> {
     budget
         .charge(work as u64)
         .map_err(|e: Exhausted| NurbsSurfaceError::Exhausted(e))
@@ -739,7 +783,12 @@ fn charge(budget: &mut Budget, work: usize) -> Result<()> {
 
 /// Whether every path of `along` through `pieces` is proved shorter than `zone` (module docs):
 /// each piece one column, then parted into finer ones ([`COLUMN_HALVINGS`]).
-fn shallow(pieces: &[&Piece], along: ParamAxis, zone: f64, budget: &mut Budget) -> Result<bool> {
+pub(super) fn shallow(
+    pieces: &[&Piece],
+    along: ParamAxis,
+    zone: f64,
+    budget: &mut Budget,
+) -> Result<bool> {
     let columns = |halvings: i32| {
         let mut spans = Vec::new();
         for p in pieces {
@@ -807,85 +856,13 @@ fn longest_path(mut spans: Vec<(u128, u128, f64)>) -> f64 {
     total * (1.0 + gamma(4 + 2 * ends.len()))
 }
 
-/// The search for the orientation `sign` (module docs), over `patches`.
-fn search(
-    patches: &[Piece],
-    sign: f64,
-    n: Vec3,
-    zone: f64,
-    side: &mut dyn FnMut(Extent2d) -> TrimSide,
-    stop: &Stop,
-    budget: &mut Budget,
-) -> Result<Sheet> {
-    let mut open: Vec<Piece> = patches
-        .iter()
-        .map(|p| Piece {
-            j: p.j.scale(sign),
-            ..p.clone()
-        })
-        .collect();
-    let limit = patches.len() + MAX_PIECES;
-    let mut examined = 0;
-    let mut all: Vec<Piece> = Vec::new();
-    let mut tried = 0;
-    loop {
-        let mut left = Vec::with_capacity(open.len());
-        for mut piece in open {
-            if stop.is_set() {
-                return Err(NurbsSurfaceError::Stopped(Stopped));
-            }
-            examined += 1;
-            charge(budget, 1)?;
-            if !piece.may_hold() {
-                continue;
-            }
-            if !piece.inside {
-                match piece.around(piece.at).map(&mut *side) {
-                    Some(TrimSide::Outside) => continue,
-                    Some(TrimSide::Inside) => piece.inside = true,
-                    Some(TrimSide::Near) | None => {}
-                }
-            }
-            if piece.inside && piece.all() {
-                all.push(piece);
-            } else {
-                left.push(piece);
-            }
-        }
-        let held: Vec<&Piece> = left.iter().chain(&all).collect();
-        for axis in [ParamAxis::U, ParamAxis::V] {
-            if shallow(&held, axis, zone, budget)? {
-                return Ok(Sheet::Shallow);
-            }
-        }
-        let last = left.is_empty() || examined >= limit;
-        // asked again only once the union has grown by half
-        if !all.is_empty() && (last || 2 * all.len() >= 3 * tried) {
-            tried = all.len();
-            if let Some(b) = deep(&all, n, 0.5 * zone, budget)? {
-                return Ok(Sheet::Deep(b));
-            }
-        }
-        if last {
-            return Ok(Sheet::Open);
-        }
-        open = Vec::with_capacity(2 * left.len());
-        for piece in left {
-            let [first, second] = axes(&piece, side);
-            match piece.halves(first).or_else(|| piece.halves(second)) {
-                Some(parts) => open.extend(parts),
-                None => return Ok(Sheet::Open),
-            }
-        }
-    }
-}
-
-/// The parameters to halve `piece` along, the better first: where `J` is not of one sign, the
-/// one it varies along most; else the piece only meets the trims, and the one that parts it
-/// from them, or the longer.
-fn axes(piece: &Piece, side: &mut dyn FnMut(Extent2d) -> TrimSide) -> [ParamAxis; 2] {
+/// The parameters to halve `piece` along, the better first. Inside the trims it is there because
+/// `J` is not of one sign, and the one `J` varies along most is taken. At the trims, the one that
+/// parts it from them; else, by turns for a piece with both signs (a fold that runs into a trim is
+/// followed clear of it), and the longer for one with a single sign.
+pub(super) fn axes(piece: &Piece, side: &mut dyn FnMut(Extent2d) -> TrimSide) -> [ParamAxis; 2] {
     let (uv, vu) = ([ParamAxis::U, ParamAxis::V], [ParamAxis::V, ParamAxis::U]);
-    if !piece.all() {
+    if piece.inside && piece.turn().is_none() {
         let [u, v] = variation(&piece.j.f);
         return if u >= v { uv } else { vu };
     }
@@ -902,12 +879,13 @@ fn axes(piece: &Piece, side: &mut dyn FnMut(Extent2d) -> TrimSide) -> [ParamAxis
     if parts(ParamAxis::V) {
         return vu;
     }
-    let [au, av] = &piece.partials;
-    let [pu, pv] = piece.at.map(|p| share(p.hi - p.lo));
-    if longest(au) * pu >= longest(av) * pv {
-        uv
-    } else {
-        vu
+    if piece.turn().is_none() {
+        let [u, v] = piece.at.map(|p| p.hi - p.lo);
+        return if u >= v { uv } else { vu };
+    }
+    match piece.longer() {
+        ParamAxis::U => uv,
+        ParamAxis::V => vu,
     }
 }
 
@@ -928,22 +906,6 @@ fn across(points: &[[f64; 3]]) -> Option<Vec3> {
     let (_, far) = widest(&|d| d);
     let (_, n) = widest(&|d| far.cross(d));
     Some(n.normalized()?.as_vec())
-}
-
-/// The slab along `n` that holds the points: its thickness, rounding counted.
-fn thickness(points: &[[f64; 3]], n: Vec3) -> f64 {
-    let Some(base) = points.first().map(|p| Point3::from_array(*p)) else {
-        return 0.0;
-    };
-    let (mut lo, mut hi, mut size) = (0.0_f64, 0.0_f64, 0.0_f64);
-    for p in points {
-        let d = Point3::from_array(*p) - base;
-        let s = d.dot(n);
-        lo = lo.min(s);
-        hi = hi.max(s);
-        size = size.max(d.length());
-    }
-    (hi - lo + 2.0 * gamma(8) * size) * (1.0 + gamma(8))
 }
 
 /// The two ends, about `n`, of the cone of `steps`, all within a right angle of the first;
@@ -1031,7 +993,7 @@ impl NurbsSurface<3> {
         let Some(n) = across(points) else {
             return Ok(PlanarFold::NotPlanar);
         };
-        if !matches!(thickness(points, n), t if t < zone) {
+        if !matches!(self.thickness(n), t if t < zone) {
             return Ok(PlanarFold::NotPlanar);
         }
         if self.steps_unfolded(n) {
@@ -1050,30 +1012,27 @@ impl NurbsSurface<3> {
         budget: &mut Budget,
     ) -> Result<PlanarFold> {
         let mut patches = Vec::new();
-        for patch in self.local_patches()? {
-            let Some(piece) = Piece::new(patch, n) else {
+        for place in self.places() {
+            // before the forms are made, not after
+            stop.check().map_err(NurbsSurfaceError::Stopped)?;
+            charge(budget, form_work(self))?;
+            let Some(piece) = Piece::new(self.local_patch_at(place)?, n) else {
                 return Ok(PlanarFold::Undecided);
             };
             patches.push(piece);
         }
-        // the orientation of the smaller signed area first: most often there is none of it
-        #[allow(clippy::cast_precision_loss)] // coefficients
-        let area: f64 = patches
-            .iter()
-            .map(|p| p.j.f.coefficients().iter().sum::<f64>() / p.j.f.coefficients().len() as f64)
-            .sum();
-        let less = if area > 0.0 { -1.0 } else { 1.0 };
-        let mut seek = |sign: f64| search(&patches, sign, n, zone, &mut *side, stop, &mut *budget);
-        let first = seek(less)?;
-        if matches!(first, Sheet::Shallow) {
-            return Ok(PlanarFold::Unfolded);
-        }
-        Ok(match (first, seek(-less)?) {
-            (_, Sheet::Shallow) => PlanarFold::Unfolded,
-            (Sheet::Deep(a), Sheet::Deep(b)) => PlanarFold::Folds([b, a]),
-            _ => PlanarFold::Undecided,
+        let ask = Ask { n, zone, stop };
+        Ok(match overlap(patches, &ask, side, budget)? {
+            Overlap::Shallow => PlanarFold::Unfolded,
+            Overlap::Folds(at) => PlanarFold::Folds(at),
+            Overlap::Open => PlanarFold::Undecided,
         })
     }
+}
+
+/// The work of one patch's forms: its control points.
+fn form_work(s: &NurbsSurface<3>) -> usize {
+    (s.degree(ParamAxis::U) + 1) * (s.degree(ParamAxis::V) + 1)
 }
 
 #[cfg(test)]
@@ -1239,5 +1198,180 @@ mod tests {
         ));
         let mut enough = Budget::new(all.used());
         run(&mut enough).unwrap();
+    }
+
+    /// `(u, u v, e v)` over `[-1, 1]^2`: the net turns over at `u = 0`, where it is a line `2 e`
+    /// long, or at `e = 0` a point. Its halves are wide and lie beside each other, `|y| <= |x|` on
+    /// either side of `x = 0`: nothing is covered twice, and it is not called a fold. A bent
+    /// strip as thick is one.
+    #[test]
+    fn halves_that_lie_beside_each_other_are_no_fold() {
+        let zone = 1e-5;
+        for e in [zone / 8.0, 0.0] {
+            let points = [
+                [-1.0, 1.0, -e],
+                [-1.0, -1.0, e],
+                [1.0, -1.0, -e],
+                [1.0, 1.0, e],
+            ];
+            let net = Net::new(2, 2, points.to_vec()).unwrap();
+            let s = NurbsSurface::new(bezier(1), bezier(1), net, None).unwrap();
+            assert_eq!(whole(&s), PlanarFold::Undecided, "e {e}");
+            // out to 1, back to 0.4, `e` lower at each step
+            let points = [(0.0, e), (1.0, 0.0), (0.4, -e)];
+            let points = points.map(|(x, z)| [[x, 0.0, z], [x, 1.0, z]]);
+            let s = NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap(),
+                bezier(1),
+                Net::new(3, 2, points.concat()).unwrap(),
+                None,
+            )
+            .unwrap();
+            let PlanarFold::Folds([a, b]) = whole(&s) else {
+                panic!("e {e}: {:?}", whole(&s));
+            };
+            // the two stand over the same place, within the zone: `x` is `u`, then `1 - 0.6 (u - 1)`
+            let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+            assert!((lo - (1.6 - 0.6 * hi)).abs() < zone, "{a:?} {b:?}");
+            assert!((a.y - b.y).abs() < zone, "{a:?} {b:?}");
+        }
+    }
+
+    /// The bent strip with the bend trimmed away: two sheets, one over the other, that the trims
+    /// do not join, are not one that folds.
+    #[test]
+    fn sheets_joined_only_outside_the_trims_are_not_one() {
+        let s = strip(vec![0.0, 0.0, 1.0, 2.0, 2.0], &[0.0, 1.0, 0.4]);
+        assert!(matches!(whole(&s), PlanarFold::Folds(_)));
+        let mut cut = |b: Extent2d| {
+            if b.x_min() >= 0.75 && b.x_max() <= 1.25 {
+                TrimSide::Outside
+            } else if b.x_max() <= 0.75 || b.x_min() >= 1.25 {
+                TrimSide::Inside
+            } else {
+                TrimSide::Near
+            }
+        };
+        let got = s
+            .planar_fold(1e-5, &mut cut, &Stop::new(), &mut Budget::unlimited())
+            .unwrap();
+        assert_eq!(got, PlanarFold::Undecided);
+    }
+
+    /// Rows at `X - 1`, `X`, `X` of weights 1, 3, 5, `X = 2^38 + 2^-14`: the stored `w P` stand for
+    /// `X + 1/49152` and `X - 1/81920`, so the last panel turns back 3.26e-5 though its control
+    /// points do not. Given as points and weights or as the products.
+    #[test]
+    fn a_fold_only_in_the_stored_products_is_found() {
+        let x = powi(2.0, 38) + powi(2.0, -14);
+        let rows = [(x - 1.0, 1.0), (x, 3.0), (x, 5.0)];
+        let net = |of: &dyn Fn(f64, f64, f64) -> [f64; 3]| {
+            let points = rows.map(|(x, w)| [of(x, 0.0, w), of(x, 1.0, w)]);
+            Net::new(3, 2, points.concat()).unwrap()
+        };
+        let weights = || Net::new(3, 2, rows.map(|(_, w)| [w, w]).concat()).unwrap();
+        let u = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let points = net(&|x, y, _| [x, y, 0.0]);
+        let products = net(&|x, y, w| [x * w, y * w, 0.0]);
+        for s in [
+            NurbsSurface::new(u(), bezier(1), points, Some(weights())).unwrap(),
+            NurbsSurface::from_homogeneous(u(), bezier(1), products, weights()).unwrap(),
+        ] {
+            let PlanarFold::Folds([a, b]) = whole(&s) else {
+                panic!("{:?}", whole(&s));
+            };
+            assert!(a.x.max(b.x) > 1.0 && a.x.min(b.x) < 1.0, "{a:?} {b:?}");
+        }
+    }
+
+    /// Two columns of `n` pieces along one line: the boundary is read in work that grows with `n`
+    /// and not with its square, and stops where the budget does.
+    #[test]
+    fn a_long_shared_line_is_charged_as_it_is_read() {
+        let s = strip(vec![0.0, 0.0, 1.0, 2.0, 2.0], &[0.0, 1.0, 2.0]);
+        let n = Vec3::new(0.0, 0.0, 1.0);
+        let mut w: Vec<Piece> = s
+            .local_patches()
+            .unwrap()
+            .into_iter()
+            .map(|p| Piece::new(p, n).unwrap())
+            .collect();
+        for _ in 0..9 {
+            w = w
+                .iter()
+                .flat_map(|p| p.halves(ParamAxis::V).unwrap())
+                .collect();
+        }
+        assert_eq!(w.len(), 1024);
+        let mut all = Budget::unlimited();
+        // the outline: 512 on each side, and the ends of the two columns
+        assert_eq!(boundary(&w, &mut all).unwrap().len(), 2 * 512 + 4);
+        assert!(all.used() <= 5 * 1024, "{}", all.used());
+        for left in [10, 1100] {
+            let mut some = Budget::new(left);
+            assert!(matches!(
+                boundary(&w, &mut some),
+                Err(NurbsSurfaceError::Exhausted(_))
+            ));
+        }
+    }
+
+    /// The forms of a net's patches are charged before they are made: a net of 400 patches that
+    /// its steps do not settle stops at the first with nothing left.
+    #[test]
+    fn the_first_forms_are_charged_too() {
+        let mut xs: Vec<f64> = (0..=400).map(f64::from).collect();
+        xs[400] = 398.5;
+        let inner = (0..=400).map(f64::from);
+        let knots = [0.0].into_iter().chain(inner).chain([400.0]).collect();
+        let s = strip(knots, &xs);
+        let mut none = Budget::new(3);
+        let got = s.planar_fold(1e-5, &mut |_| TrimSide::Inside, &Stop::new(), &mut none);
+        assert!(matches!(got, Err(NurbsSurfaceError::Exhausted(_))));
+        assert!(matches!(whole(&s), PlanarFold::Folds(_)));
+    }
+
+    /// A strip `n` spans long that winds by 56 degrees either way, its last rows turned back by
+    /// `back`, inside a box that stands off its sides. The trims lie along all of it and the fold
+    /// at one end: the search spends its work at the fold.
+    #[test]
+    fn a_long_trimmed_strip_is_searched_at_its_fold() {
+        let n = 200_u32;
+        let rows = n + 3;
+        let points = (0..rows)
+            .flat_map(|i| (0..4).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                let past = f64::from((i + 3).saturating_sub(rows));
+                let x = f64::from(i.min(n)) - 0.3 * past;
+                let side = scx_num::fmath::sin(0.5 * f64::from(i));
+                [x, 3.0 * side + f64::from(j) / 3.0, 1.0]
+            })
+            .collect();
+        let ends = f64::from(n);
+        let knots = (0..=n).map(f64::from);
+        let knots = [0.0; 3].into_iter().chain(knots).chain([ends; 3]).collect();
+        let net = Net::new(rows as usize, 4, points).unwrap();
+        let s = NurbsSurface::new(KnotVector::new(3, knots).unwrap(), bezier(3), net, None);
+        let mut side = |b: Extent2d| {
+            let out = b.x_max() <= 0.5 || b.x_min() >= ends - 0.05;
+            if out || b.y_max() <= 0.05 || b.y_min() >= 0.95 {
+                TrimSide::Outside
+            } else if b.x_min() >= 0.5
+                && b.x_max() <= ends - 0.05
+                && b.y_min() >= 0.05
+                && b.y_max() <= 0.95
+            {
+                TrimSide::Inside
+            } else {
+                TrimSide::Near
+            }
+        };
+        let mut budget = Budget::unlimited();
+        let got = s
+            .unwrap()
+            .planar_fold(1e-5, &mut side, &Stop::new(), &mut budget)
+            .unwrap();
+        assert!(matches!(got, PlanarFold::Folds(_)), "{got:?}");
+        assert!(budget.used() < 40_000, "{}", budget.used());
     }
 }

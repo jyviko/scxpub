@@ -11,8 +11,8 @@
 //! may fold outside its face (`PF2850`), and the part cut away does not count. A curved face is
 //! not asked: its normal has no one side to be compared with.
 //!
-//! **The test** is [`NurbsSurface::planar_fold`]: both orientations proved inside the trims,
-//! each over a disc wider than the zone. A fold that turns back by less is no fold here, as
+//! **The test** is [`NurbsSurface::planar_fold`]: one disc wider than the zone proved covered by
+//! two sheets of opposite orientation, joined inside the trims. A fold that turns back by less is no fold here, as
 //! points closer than the zone are one point. A face the search cannot settle is
 //! [`Undecided::FaceFolds`].
 //!

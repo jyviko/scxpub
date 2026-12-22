@@ -148900,10 +148900,15 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
 - Case: the box 2 x 3 x 1, its top a bicubic of one span, the inner control point moved by s along the top. The Jacobian is
   negative first on the side u = 0 at v = 1/3, from s = 1.5, and 6 at every corner. `scx_check::fold` read the corners of an untrimmed net only.
 - `NurbsSurface::planar_fold` (scx-nurbs-surface `fold/planar.rs`), no pin counterpart: the forms of `certify_regular`, their
-  normal along the plane's, one scalar per Bezier patch, weights included. Halved until both orientations are proved inside the
-  trims over a disc wider than the zone (`Folds`), or one is proved nowhere that wide (`Unfolded`). It takes the trims as a question.
+  normal along the plane's, one scalar per Bezier patch, weights included. Halved until one disc wider than the zone is proved
+  covered by two sheets of opposite orientation, joined inside the trims (`Folds`, `fold/overlap.rs`), or one orientation is proved nowhere
+  that wide (`Unfolded`). Both wide is not enough: `(u, u v)` on [-1, 1]^2 is drawn to a point between two halves beside each other, which
+  stays undecided. It takes the trims as a question.
 - A fold that turns back by less than the zone is no fold: on the case, from s = 1.51 (1.1e-5) it is one, at 1.509 (9.0e-6) not.
 - Trimmed faces are asked too, and a fold cut away does not count. A curved face is still not asked.
+- The union of an orientation's pieces has the trims as part of its boundary. A piece the trims cross is halved only where its image
+  comes near the other sheet, across both ways in turn, so a long trimmed net is searched at its fold and not along its whole trim.
+  The boundary and the first forms are charged before they are made.
 - Not settled within 20,000 pieces: `Undecided::FaceFolds`, new; seen only for a fold within a few hundredths of the zone deep.
 - Rounding is a bound of a form's values and never its sign: a piece is free of an orientation only where the Jacobian plus its bound
   is not past zero; one in between goes to the test of paths, which is a bound in space, or ends undecided. Each patch is taken about a
@@ -148922,6 +148927,9 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
 - Now `certify_regular` and `certify_unfolded` take a distance `within` and prove the normal of every surface whose control points lie
   within it. With half the zone, a sheet folded on itself in a slab thinner than the zone is never certified: one whose normal vanishes
   lies in reach. Beyond the pin, whose `certify_regular` proves the stored net only.
+- The forms are of the stored `w P` (`scx_num::eft::less_product`), not of the products of the control points and weights. At
+  X = 2^38 + 2^-14, rows at X - 1, X, X of weights 1, 3, 5 turn back by 3.26e-5 in the stored products alone; read from the control
+  points that was called no fold. Where the proof is asked `within` a distance, how far the two stand apart is added.
 - The rounding of the Bezier extraction is counted, as in PF6936 (`fold/local.rs`); the pin does not count it. The offset's proof
   (`certify_offset_regular`) counts it too, at `within` 0.
 - A net planar to the zone is asked `planar_fold` in place of `certify_unfolded` in test 5: at s = 1.5 the normal touches zero and at
