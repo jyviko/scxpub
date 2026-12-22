@@ -538,9 +538,14 @@ fn a_held_chamfer_that_rolls_part_way_is_measured_from_its_edge() {
         Segment::line(p(-10.0, 10.0), p(-10.0, -5.0)),
     ];
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    let step = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(L)), &doc)
-        .unwrap()
-        .body;
+    let step = {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let span = scx_make::Span::new(mm(0.0), mm(L));
+        scx_make::extrude(&region, &Frame::WORLD, span, &mut cx)
+            .unwrap()
+            .body
+    };
     let rim = slanted(&step, 3.0, 4.5);
     for proofs in [Proofs::Sample, Proofs::Prove] {
         let settings = Settings::new().with_proofs(proofs);
