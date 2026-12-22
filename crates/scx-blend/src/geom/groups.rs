@@ -42,6 +42,7 @@ use std::collections::BTreeMap;
 
 use scx_brep::{Brep, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
@@ -60,26 +61,43 @@ use crate::{Leave, Run};
 pub(super) struct Item<'r> {
     pub(super) run: Cow<'r, Run>,
     pub(super) ready: Ready,
-    pub(super) leaves: &'r [Leave],
     pub(super) net: NetBy,
     pub(super) proofs: Proofs,
-    /// Whether the run's leaves owing a proof are recorded on its face's ends (a run's, not a
-    /// roll-on piece's).
-    pub(super) owes: bool,
+    /// What its face's ends owe where the crossings they are cut at owe a proof.
+    pub(super) owes: Vec<EndOwes>,
 }
 
-/// Each leave of `leaves` owing a proof recorded on `face`'s end it is at (its own end, or the
-/// other where the face's ends are `swapped` against its run's), on its rail (the other
-/// where `flip`: the face's supports are in the other order from its run's).
-pub(super) fn owe_leaves(face: &mut BlendFace, leaves: &[Leave], swapped: bool, flip: bool) {
-    for l in leaves {
-        let end = if swapped { 1 - l.end() } else { l.end() };
-        let rail = if flip { 1 - l.rail() } else { l.rail() };
-        if let (Some(owed), Some(slot)) = (
-            l.owed,
-            face.ends_owed.get_mut(rail).and_then(|e| e.get_mut(end)),
-        ) {
-            *slot = Some((owed, l.gap()));
+/// The proof owed at a face's end `end` on rail `rail`, by the run's own ends and rails, with
+/// the gap measured there.
+#[derive(Clone, Copy)]
+pub(super) struct EndOwes {
+    pub(super) rail: usize,
+    pub(super) end: usize,
+    pub(super) owed: Owed,
+    pub(super) gap: f64,
+}
+
+impl EndOwes {
+    /// What the leave `l` owes at the end it is at.
+    pub(super) fn of(l: &Leave) -> Option<Self> {
+        l.owed.map(|owed| Self {
+            rail: l.rail(),
+            end: l.end(),
+            owed,
+            gap: l.gap(),
+        })
+    }
+}
+
+/// Each of `owes` recorded on `face`'s end it is at (its own end, or the other where the
+/// face's ends are `swapped` against its run's), on its rail (the other where `flip`: the
+/// face's supports are in the other order from its run's).
+pub(super) fn owe_ends(face: &mut BlendFace, owes: &[EndOwes], swapped: bool, flip: bool) {
+    for o in owes {
+        let end = if swapped { 1 - o.end } else { o.end };
+        let rail = if flip { 1 - o.rail } else { o.rail };
+        if let Some(slot) = face.ends_owed.get_mut(rail).and_then(|e| e.get_mut(end)) {
+            *slot = Some((o.owed, o.gap));
         }
     }
 }
@@ -631,9 +649,7 @@ fn planar(
         )?;
         let mut face = super::one_face(&it.run, built)?;
         face.plane_group = Some(key);
-        if it.owes {
-            owe_leaves(&mut face, it.leaves, false, false);
-        }
+        owe_ends(&mut face, &it.owes, false, false);
         out.push(face);
     }
     Ok(Some(out))
@@ -918,9 +934,7 @@ fn group(
                 }
             }
         }
-        if it.owes {
-            owe_leaves(&mut face, it.leaves, swapped, flip);
-        }
+        owe_ends(&mut face, &it.owes, swapped, flip);
         out.push(face);
     }
     Ok(Some(out))

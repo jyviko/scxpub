@@ -62,6 +62,9 @@ pub(crate) struct Crossing {
     /// (`crate::plan`'s `end_cut`): the piece runs on past the vertex as far as the run's kept
     /// rail did, its rolled-on rail leaving across that face. `None` elsewhere.
     pub(crate) cut: Option<FaceId>,
+    /// The proof the crossing owes on a chamfer held along its sections, which the vertices
+    /// made at it record ([`Leave::owed_along`], row `PF6732`); `None` else.
+    pub(crate) owed: Option<Owed>,
 }
 
 /// What a roll-on's piece runs to past its crossing, the one place its target is named.
@@ -1470,6 +1473,7 @@ pub(crate) fn chained(
             swing,
             beyond: None,
             cut: None,
+            owed: l.owed_along(),
         };
         pieces.push((at, boundary, m.run));
         (at, boundary) = (next_at, l.edge());
