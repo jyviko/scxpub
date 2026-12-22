@@ -38,7 +38,7 @@ use crate::faceface::{Coincidence, FaceFace};
 use crate::geom::{Operands, Side};
 use crate::imprint::Imprint;
 
-type Piece<'a> = Face<'a, scx_brep::Drafting<'a>>;
+pub(crate) type Piece<'a> = Face<'a, scx_brep::Drafting<'a>>;
 
 /// The film between one matched pair of pieces.
 #[derive(Debug, Clone)]
@@ -238,12 +238,12 @@ fn pair_films(
 
 /// A piece's rim: each loop's edges with their senses in order, from its least edge, the
 /// loops ascending.
-type Rim = Vec<Vec<(EdgeId, bool)>>;
+pub(crate) type Rim = Vec<Vec<(EdgeId, bool)>>;
 
 /// The rim of `f`, `turned` over as seen from its other side: its loops run backwards, each
 /// edge used the other way. `None` for one that does not tell its piece alone: no loop, an
 /// edge or a vertex used twice, an edge that is a point.
-fn rim(f: Piece<'_>, turned: bool) -> Option<Rim> {
+pub(crate) fn rim(f: Piece<'_>, turned: bool) -> Option<Rim> {
     let (mut edges, mut ends) = (BTreeSet::new(), BTreeSet::new());
     let mut out = Rim::new();
     for l in f.loops() {
@@ -269,7 +269,7 @@ fn rim(f: Piece<'_>, turned: bool) -> Option<Rim> {
 
 /// The largest distance of either piece from the other, each with its operand's face, proved
 /// at most `aim`; tightened once both ways are proved. `None` where one is not.
-fn apart(
+pub(crate) fn apart(
     pieces: [(Piece<'_>, FaceId); 2],
     aim: f64,
     budget: &mut Budget,
