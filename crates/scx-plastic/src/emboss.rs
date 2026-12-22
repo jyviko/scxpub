@@ -546,7 +546,7 @@ pub fn emboss(
             Lies::Unread(_) | Lies::Curved => vec![e.face],
         },
     };
-    let slab = slab::slab(body, &wall, e.depth, cx)?;
+    let slab = slab::slab(body, &wall, plane, e.depth, cx)?;
 
     if let Surface::Cylinder(c) = face.surface() {
         let (o, a, r) = (
@@ -708,7 +708,7 @@ pub fn emboss(
                 let falling =
                     under::falling(body, (&wall, on), &leaning, prism, (i + 1, d, zone), cx)?;
                 if !falling.faces.is_empty() {
-                    let slab = slab::sunk_past(&falling.body, (&wall, on), &falling.faces, d, cx)?;
+                    let slab = slab::outlined(&falling.body, (&wall, on), &falling.faces, -d, cx)?;
                     (piece, faces) = cut(&slab, cx)?.ok_or_else(unsettled)?;
                 }
                 past = Some(falling);

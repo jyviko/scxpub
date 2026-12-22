@@ -60,12 +60,20 @@ impl Slab {
 }
 
 /// The solid between the wall and its offset by `depth`, out of the material for a positive one.
+///
+/// `flat` is the plane of a flat wall. One in several faces is taken as its outline on that plane: its
+/// faces lie in it within the resolution, not to the last digit, and a sheet of two planes that nearly
+/// agree has no crease to thicken about.
 pub(super) fn slab(
     body: &Brep,
     wall: &[FaceId],
+    flat: Option<&Frame>,
     depth: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Slab, EmbossError> {
+    if let Some(on) = flat.filter(|_| wall.len() > 1) {
+        return outlined(body, (wall, on), &BTreeSet::new(), depth, cx);
+    }
     let wall: BTreeSet<FaceId> = wall.iter().copied().collect();
     let rims: Vec<Edge<'_>> = body
         .edges()
@@ -166,10 +174,10 @@ fn across(d: Vec3) -> Vec3 {
         .unwrap_or(Vec3::X)
 }
 
-/// The solid under a flat wall and the faces of `past`, `depth` deep from the wall's plane: the outline
-/// of them together, seen square to the wall, sunk. `past` holds only faces that fall away from the
-/// wall, so nothing of it lies over the outline. A hole drilled through the wall goes on through.
-pub(super) fn sunk_past(
+/// The solid between the plane of a flat wall and its offset by `depth` over the outline of the wall and
+/// the faces of `past` together, seen square to the wall. `past` holds only faces that fall away from
+/// the wall, so nothing of it lies over the outline. A hole drilled through the wall goes on through.
+pub(super) fn outlined(
     body: &Brep,
     (wall, on): (&[FaceId], &Frame),
     past: &BTreeSet<FaceId>,
@@ -182,7 +190,7 @@ pub(super) fn sunk_past(
         .filter(|e| e.fins().filter(|f| wall.contains(&f.face)).count() == 1)
         .collect();
     let beside = beside(&rims, &wall);
-    let mut holes = holes(body, &wall, &rims, depth);
+    let mut holes = holes(body, &wall, &rims, depth.abs());
     holes.retain(|h| {
         !h.rim
             .iter()
@@ -190,10 +198,18 @@ pub(super) fn sunk_past(
     });
     let all: BTreeSet<FaceId> = wall.union(past).copied().collect();
     let (region, across) = outline(body, &all, &holes, on, cx)?;
-    let span = scx_make::Span::new(Length::from_mm(-depth), Length::from_mm(0.0));
+    let span = scx_make::Span::new(
+        Length::from_mm(depth.min(0.0)),
+        Length::from_mm(depth.max(0.0)),
+    );
     let made = scx_make::extrude(&region, on, span, cx)
         .map_err(|e| fail(Stage::Make, EmbossCause::Make(e)))?;
-    let mut faces = Labels::from([(made.faces.end, From::Wall), (made.faces.start, From::Cap)]);
+    let (first, last) = if depth > 0.0 {
+        (made.faces.start, made.faces.end)
+    } else {
+        (made.faces.end, made.faces.start)
+    };
+    let mut faces = Labels::from([(first, From::Wall), (last, From::Cap)]);
     for (&side, &by) in made
         .faces
         .walls
@@ -206,7 +222,11 @@ pub(super) fn sunk_past(
     let whole = Slab {
         faces,
         body: made.body,
-        along: BTreeMap::new(),
+        along: across
+            .iter()
+            .flatten()
+            .map(|&by| (by, BTreeSet::from([by])))
+            .collect(),
     };
     drilled(whole, &holes, &beside, cx)
 }

@@ -150651,6 +150651,7 @@ sampled: none. retries: none.
 - Refused with the profile and the place (`EmbossCause::Unattached`): a part that touches the rest along a line.
 - A flat wall is the picked face and the faces in one plane with it across shared edges (`slab::flat_wall`), as a cylinder's wall is every face on it. A neighbour, held as a plane or as a net, is in the
   plane by a bound on its whole face's height over it (`face_range_along`), not by readings along its edges. The way down past an edge starts from all of that wall.
+  The slab of a flat wall in several faces is its outline on the plane, sunk or raised (`slab::outlined`, the slab of text sunk past an edge too): two planes 1e-7 apart have no crease `thicken` can meet.
 - On a curved wall text sunk past an edge with a leaning neighbour names that neighbour: its floor ends there.
 - Set aside: reading the cover from the wall's edges against the profile (`footprint::cover`). It decides the same thing
   a second time, costs with the wall's edges, and refuses where it cannot settle a case the Boolean builds.
