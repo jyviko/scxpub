@@ -30,6 +30,7 @@
 
 use std::sync::Arc;
 
+use scx_curve::circle_gap::arc_gap;
 use scx_curve::{Curve, Line};
 use scx_num::cert::Method;
 use scx_num::expansion::Expansion;
@@ -46,10 +47,9 @@ use super::heal::{RUN_ON, Why};
 /// The pin's sample count for the edges' lengths (`approximate_length(.., 5, ..)`).
 const LENGTH_STEPS: u32 = 5;
 
-/// The share of the join's gap that two edges with no recorded accuracy may be moved by, on a
-/// certified bound alone (the pin's `remove_join_knot` constant, `1e-3 * max_gap`). It is asked of
-/// the bound, never of two evaluated points: those can round to one far from the origin.
-pub(super) const JOINT: f64 = 1e-3;
+/// The share of the join's gap a curve may move by on a certified bound alone (the pin's
+/// `remove_join_knot` constant, `1e-3 * max_gap`).
+const JOINT: f64 = 1e-3;
 
 /// One edge of the pair: its curve and interval.
 #[derive(Clone, Copy)]
@@ -65,7 +65,8 @@ pub(super) struct Joined {
     pub interval: Extent1d,
     pub grown: f64,
     /// The part of `grown` that is a certified bound: the joint knot's removal
-    /// ([`NurbsCurve::remove_knot`]), or the whole move of a line or conic.
+    /// ([`NurbsCurve::remove_knot`]), or an exact arc run on over by another record of its
+    /// circle ([`arc_gap`]); `0` on every other route.
     pub removed: f64,
     /// What certifies `removed`.
     pub method: Method,
@@ -89,7 +90,7 @@ pub(super) fn join(first: Piece, second: Piece, gap: f64, recorded: bool) -> Res
     };
     match keep.curve {
         Curve::Line(l) => onto_line(l, keep.interval, other, into, gap),
-        Curve::Circle(_) | Curve::Ellipse(_) => onto_conic(keep, other, into, gap),
+        Curve::Circle(_) | Curve::Ellipse(_) => onto_conic(keep, other, into, gap, recorded),
         _ => as_splines(first, second, gap, recorded),
     }
 }
@@ -240,7 +241,18 @@ fn conic(c: &Curve) -> Option<Conic> {
 
 /// The conic of `keep` run on over an arc of the same conic, `other`
 /// (`Ellipse::join_with`). `into` says `keep` runs into the vertex.
-fn onto_conic(keep: Piece, other: Piece, into: bool, gap: f64) -> Result<Joined, Why> {
+///
+/// Two exact arcs (not `recorded`) of one circle on two records, a rounding apart, join too
+/// (row `PF7072`): how far the kept circle lies from the arc it runs on over is certified
+/// ([`arc_gap`]), so the splice records it, as it does a joint knot's removal (PF2139) and
+/// under the same share of the gap ([`JOINT`]).
+fn onto_conic(
+    keep: Piece,
+    other: Piece,
+    into: bool,
+    gap: f64,
+    recorded: bool,
+) -> Result<Joined, Why> {
     let (Some(k), Some(o)) = (conic(keep.curve), conic(other.curve)) else {
         return Err(Why::Curves);
     };
@@ -299,6 +311,28 @@ fn onto_conic(keep: Piece, other: Piece, into: bool, gap: f64) -> Result<Joined,
     // flat ellipse): the arc itself is held to the gap
     if missed > gap || !missed.is_finite() || !grown.is_finite() {
         return Err(Why::Interval);
+    }
+    // ends and shapes that read as one conic's are exact edges' own, a rounding or a gap apart
+    let reach = k.a.max(k.b);
+    let end = (keep.curve.point(t_of(interval, into)) - far).length();
+    let grown = centre + radii + reach * (normal + axes) + end;
+    if !recorded
+        && let (Curve::Circle(c), Curve::Circle(o)) = (keep.curve, other.curve)
+        && let Some(over) = if into {
+            Extent1d::new(iv.max(), interval.max())
+        } else {
+            Extent1d::new(interval.min(), iv.min())
+        }
+    {
+        let off = arc_gap(c, over, o);
+        if off.max(end) <= JOINT * gap {
+            return Ok(Joined {
+                curve: keep.curve.clone(),
+                interval,
+                grown: off,
+                removed: off,
+            });
+        }
     }
     Ok(Joined {
         curve: keep.curve.clone(),
@@ -484,10 +518,14 @@ mod tests {
             let first = arc(&long, 0.0, at);
             let second = arc(&short, at - turn, TAU - turn);
             for (a, b) in [(first, second), (second, first)] {
-                let j = join(a, b, 1e-6, true).unwrap_or_else(|e| panic!("{k}: {e:?}"));
-                let run = j.interval.length();
-                assert!((run - TAU).abs() <= 4.0 * f64::EPSILON * TAU, "{k}: {run}");
-                assert!(j.grown < 1e-11, "{k}: {}", j.grown);
+                for recorded in [true, false] {
+                    let j = join(a, b, 1e-6, recorded).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+                    let run = j.interval.length();
+                    assert!((run - TAU).abs() <= 4.0 * f64::EPSILON * TAU, "{k}: {run}");
+                    assert!(j.grown < 1e-11, "{k}: {}", j.grown);
+                    // an exact pair's move is certified whole, so the splice can record it
+                    assert!(recorded || j.grown == j.removed, "{k}: {}", j.grown);
+                }
             }
         }
     }

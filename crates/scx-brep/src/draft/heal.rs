@@ -1728,8 +1728,9 @@ impl Draft {
     /// none is recorded): one curve value runs on, other pairs go by the longer edge's kind
     /// (`curve_join::join`). The joined edge's accuracy is the larger of the two grown by
     /// the route's bound on how far the kept curve lies from the replaced ones. A pair with
-    /// no recorded accuracy takes the joint knot's certified removal bound as its record
-    /// when that is all that moved (PF2139); one whose join moves it otherwise is left.
+    /// no recorded accuracy takes the certified bound of the move as its record where that is
+    /// all that moved it: the joint knot's removal (PF2139), or the exact arc another record of
+    /// its circle runs on over (PF7072); one whose join moves it otherwise is left.
     fn splice(&self, v: VertexId, stars: &Stars, doc: Document) -> Result<JoinPlan, Skip> {
         let Pair {
             first: (first, g_first),
@@ -1796,12 +1797,38 @@ impl Draft {
             )
             .map_err(Skip::Left)?,
         };
-        // an exact pair may be moved by a certified joint's share of the gap, no more
-        if kept.is_none() && joined.grown > curve_join::JOINT * gap {
-            return Err(Skip::Left(Why::Interval));
-        }
-        let certified = (joined.grown == joined.removed).then_some(joined.method);
-        let accuracy = moved(kept, joined.grown, certified).ok_or(Skip::Left(Why::Interval))?;
+        let accuracy = if joined.grown == 0.0 {
+            kept
+        } else if kept.is_none() && joined.grown == joined.removed {
+            // an exact pair moved by a certified bound and nothing else (its joint knot taken
+            // out, or one arc on the other's record of the circle): that bound is the joined
+            // edge's record (PF2139, PF7072)
+            let acc =
+                Accuracy::new(Length::from_mm(joined.removed)).ok_or(Skip::Left(Why::Interval))?;
+            Some(Arc::new(Recorded {
+                acc,
+                basis: Basis::Certified(Cert {
+                    claim: Claim::CurveToIntersection,
+                    bound: acc.length(),
+                    method: if matches!(joined.curve, Curve::Circle(_)) {
+                        Method::Interval
+                    } else {
+                        Method::Bernstein
+                    },
+                    reads: Reads::NONE,
+                }),
+            }))
+        } else {
+            let Some(k) = kept else {
+                return Err(Skip::Left(Why::Interval));
+            };
+            let acc = Accuracy::new(k.acc.length() + Length::from_mm(joined.grown))
+                .ok_or(Skip::Left(Why::Interval))?;
+            Some(Arc::new(Recorded {
+                acc,
+                basis: k.basis,
+            }))
+        };
         let interval = joined.interval;
         let keep = first.min(second);
         let gone = first.max(second);

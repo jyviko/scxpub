@@ -3,8 +3,7 @@
 //! `r 10` cut through it about a point of its rim, its top rim blended. Where the bite leaves
 //! the wall's own seam, the seam ends on the rim and the rim is two edges between the same top
 //! and the same wall. Its blend is one band all the same: one face, running over the seam,
-//! which ends on that face's rail. The seam stays where the body has it. A rim parted by a
-//! split of the wall into two faces is another body: its blend keeps an edge there.
+//! which ends on that face's rail. The seam stays where the body has it.
 //!
 //! The volumes are derived here, not read from scx: the part turned whole, `2 pi ∫ rho h(rho)`,
 //! less the bite, `∫ 2 theta(rho) rho h(rho)` with `theta` the bite's half-angle at `rho`, both by
@@ -272,15 +271,20 @@ fn the_band_is_one_at_every_size() {
     }
 }
 
-/// A wall split into two faces is another body: its round keeps an edge at the split across
-/// from the bite, where the two faces it rolls on change.
+/// The wall cut into two faces on its one cylinder is the same solid: the blend takes such a
+/// split out (`own_splits`), and its band is one, within the bite's radius and past it.
 #[test]
-fn a_split_of_the_wall_itself_keeps_its_edge() {
+fn a_split_of_the_wall_leaves_one_band() {
     let b = split_wall();
-    let out = blended(&b, rim(&b), Ask::Round(5.0, KEEP), Proofs::Sample).unwrap();
-    assert_eq!(bands(&out), rim(&b).len());
-    let (got, want) = (vol(&out), truth(Ask::Round(5.0, KEEP), 1.0));
-    assert!((got - want).abs() < 1e-9 * want, "{got} for {want}");
+    for r in [5.0, 12.0] {
+        one_band(
+            "split wall",
+            &b,
+            rim(&b),
+            Ask::Round(r, KEEP),
+            Proofs::Sample,
+        );
+    }
 }
 
 /// The disc bitten at -30 degrees, its wall cut into two faces by the plane `y = 0`: at the
