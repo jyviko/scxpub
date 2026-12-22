@@ -10288,6 +10288,7 @@ impl Ctx<'_> {
     fn closing_net(
         &self,
         along: Extent1d,
+        part: Extent1d,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(BlendNet, Option<Basis>), GeomError> {
@@ -10296,7 +10297,7 @@ impl Ctx<'_> {
         if let Some(refused) = valley_refusal(self.edge(), inside) {
             return Err(refused);
         }
-        self.open_net(along, budget, stop)
+        self.open_net(along, part, budget, stop)
             .map_err(|cause| GeomError::Net {
                 edge: self.edge(),
                 cause,
@@ -10304,9 +10305,16 @@ impl Ctx<'_> {
     }
 
     /// [`Ctx::closing_net`]'s net, the run's valleys passed.
+    ///
+    /// A chamfer held along its sections ([`Blend::held_along`]) has the exact station's row at
+    /// the two ends of `part`, the stretch its faces keep: they meet other faces there, at the
+    /// run's end in the plane of the edge's end. Between knots a sampled net's row stands up to
+    /// its allowance off (row `PF6732`: a torus slit's wall and its mirror image met 2.3e-6 off,
+    /// each exact at the end its own run ends at and not at the one its neighbours' links reach).
     fn open_net(
         &self,
         along: Extent1d,
+        part: Extent1d,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(BlendNet, Option<Basis>), NetError> {
@@ -10321,7 +10329,12 @@ impl Ctx<'_> {
         });
         let open = open.ok_or(NetError::Refused)?;
         let owed = self.sampled_net();
-        let (joints, stations) = (self.run.joints(), self.run.stations());
+        let joints = self.run.joints();
+        let mut stations = self.run.stations().to_vec();
+        if self.blend.held_along() {
+            stations.extend([part.min(), part.max()]);
+        }
+        let stations = stations.as_slice();
         let (tol, fit) = (self.tol, self.fit);
         let mut decided = None;
         let net = match owed {
@@ -10514,7 +10527,7 @@ impl Ctx<'_> {
             return Err(refused);
         };
         let span = Extent1d::new(first.t()[0], last.t()[1]).ok_or(refused)?;
-        let (lnet, owed) = on.closing_net(span, budget, stop)?;
+        let (lnet, owed) = on.closing_net(span, span, budget, stop)?;
         if owed.is_some() || lnet.sampled().is_some() {
             return Err(refused);
         }
@@ -10638,7 +10651,7 @@ impl Ctx<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<SharedNet, GeomError> {
-        let (net, owed) = self.closing_net(wide, budget, stop)?;
+        let (net, owed) = self.closing_net(wide, along, budget, stop)?;
         // where the march read the rails' exits by samples (the decision site ExitSamples,
         // row PF4301), the faces built from the run are Decided as its mark records
         let owed = match self.run.exits().and_then(Owed::site).map(Site::basis) {

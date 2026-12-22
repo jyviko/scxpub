@@ -33,7 +33,8 @@ pub(crate) struct JoinedRun {
     /// The spine joined across the group's links (the run's own once marched).
     pub(crate) spine: Spine,
     /// Per link after the first, in order: `(joint, at, scale)`, the link's own parameter
-    /// `u` read at spine parameter `joint + (u - at) / scale`.
+    /// `u` read at spine parameter `joint + (u - at) / scale`. Its edge's two ends read at the
+    /// joint and at the spine's end of its piece.
     maps: Vec<(f64, f64, f64)>,
 }
 
@@ -131,12 +132,26 @@ fn march_joined(
         let Some(p) = piece else {
             return Ok(None);
         };
-        maps.push((p.joint, p.at, p.scale));
+        // the link's own ends are the joint and the piece's far end, also where the piece was cut
+        // at a knot beside one ([`super::join_link`]): read by the cut's own map such an end
+        // came out as far past the spine's, and the face with it (row PF6732)
+        let (_, [na, nb]) = curve_of(body, next)?;
+        let edge = body.edge(next).ok_or(TraceError::NoEdge { edge: next })?;
+        let [near, off] = if edge.start().id() == shared {
+            [na, nb]
+        } else {
+            [nb, na]
+        };
+        let scale = if near == p.at && p.t(off) == far {
+            p.scale
+        } else {
+            (off - near) / (far - p.joint)
+        };
+        maps.push((p.joint, near, scale));
         for (slot, f) in at_seam.iter_mut().zip(first.faces) {
             *slot |= on_own_seam(body, shared, f);
         }
         // the next join is at the far end of this link, the end away from the vertex shared
-        let edge = body.edge(next).ok_or(TraceError::NoEdge { edge: next })?;
         at_end = usize::from(edge.start().id() == shared);
         (spine, link, joint) = (joined, next, far);
     }
