@@ -107,6 +107,7 @@ mod pole_on_rims;
 mod probe3_c_section_face_plane;
 mod probe3_tolerance_cases;
 mod probe_thin_and_touching_meshes;
+mod pull_side;
 mod radial_tie;
 mod rail_twice;
 mod reach_cap;

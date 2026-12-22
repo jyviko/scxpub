@@ -1,0 +1,328 @@
+// Written for solidcorex. Apache-2.0.
+//! [`pull_side_facts`] and [`faces_on_pull_plane`] on cut blocks (the pin's
+//! `pull_side_finds_each_face_s_facts_on_a_block`, solidcore-ops `tests/measure.rs`), and what
+//! the pin's one ray and one station miss. The expected facts follow from the shapes' plain
+//! sizes.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use core::f64::consts::FRAC_PI_2;
+
+use scx_bodyq::{BodyqError, BodyqRefusal, Catch, Pull, PullFacts};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
+use scx_brep::{Brep, Document, FaceId};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_testkit::bodies::made;
+
+const X: Vec3 = Vec3::X;
+const Z: Vec3 = Vec3::Z;
+
+fn frame(o: [f64; 3], z: Vec3) -> Frame {
+    let x = if z == X { Vec3::Y } else { X };
+    Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap()
+}
+
+fn block(o: [f64; 3], size: [f64; 3]) -> Brep {
+    let size = size.map(Length::from_mm);
+    made::block(&frame(o, Z), size, &Document::default())
+        .unwrap()
+        .body
+}
+
+fn cylinder(o: [f64; 3], axis: Vec3, r: f64, h: f64) -> Brep {
+    let (r, h) = (Length::from_mm(r), Length::from_mm(h));
+    made::cylinder(&frame(o, axis), r, h, &Document::default())
+        .unwrap()
+        .body
+}
+
+fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    boolean(a, b, op, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap_or_else(|e| panic!("{op:?}: {e}"))
+        .body
+}
+
+fn less(a: &Brep, b: &Brep) -> Brep {
+    run(a, b, BooleanOp::Subtract)
+}
+
+fn pull(direction: Vec3) -> Pull {
+    Pull {
+        origin: Point3::new(0.0, 0.0, 0.0),
+        direction,
+        on_plane: 1e-9,
+    }
+}
+
+fn facts(b: &Brep, p: &Pull) -> Vec<PullFacts> {
+    let mut budget = Budget::unlimited();
+    let out = scx_bodyq::pull_side_facts(b, p, &mut budget, &Stop::new()).unwrap();
+    assert!(
+        out.iter()
+            .map(|f| f.face)
+            .eq(b.faces().map(scx_brep::Face::id))
+    );
+    out
+}
+
+/// The faces on planes square to `n` at `level` along it.
+fn planes_at(b: &Brep, n: Vec3, level: f64) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Plane(p) if p.frame().z().dot(n).abs() > 0.99
+                && ((p.frame().origin().to_vec()).dot(n) - level).abs() < 1e-6)
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+fn of(facts: &[PullFacts], id: FaceId) -> &PullFacts {
+    facts.iter().find(|f| f.face == id).unwrap()
+}
+
+/// The one face at `level` along the pull and its catch.
+fn catch_at(b: &Brep, p: &Pull, level: f64) -> Catch {
+    let ids = planes_at(b, p.direction, level);
+    let [id] = ids[..] else {
+        panic!("{ids:?} at {level}")
+    };
+    of(&facts(b, p), id).catch
+}
+
+fn base() -> Brep {
+    block([-20.0, -15.0, -10.0], [40.0, 30.0, 20.0])
+}
+
+/// The four sides of a block pulled along x lie square to the pull to rounding, nothing
+/// catches, and its six faces lie on six planes.
+#[test]
+fn a_plain_block_pulls_free() {
+    let b = base();
+    let f = facts(&b, &pull(X));
+    assert!(f.iter().all(|f| f.catch == Catch::Free), "{f:?}");
+    assert!(f.iter().all(|f| f.plane == Some(f.face)), "{f:?}");
+    assert!(f.iter().all(|f| f.tangent.is_empty() && !f.full_round));
+    let square = |[lo, hi]: [f64; 2]| lo > FRAC_PI_2 - 1e-9 && hi < FRAC_PI_2 + 1e-9;
+    let walls = f.iter().filter(|f| f.normals.is_some_and(square));
+    assert_eq!(walls.count(), 4, "{f:?}");
+}
+
+/// A bore across the pull is a hole; a bore along it is free, its normals square to the pull to
+/// rounding (the cones alone read a degree past).
+#[test]
+fn a_bore_is_a_hole_across_the_pull_and_free_along_it() {
+    let bore = |b: &Brep| {
+        let round = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+        b.faces().find(round).unwrap().id()
+    };
+    let b = less(&base(), &cylinder([5.0, 0.0, -15.0], Z, 3.0, 30.0));
+    assert_eq!(of(&facts(&b, &pull(X)), bore(&b)).catch, Catch::Hole);
+    let f = facts(&b, &pull(Z));
+    let f = of(&f, bore(&b));
+    assert_eq!(f.catch, Catch::Free);
+    let [lo, hi] = f.normals.unwrap();
+    assert!(lo > FRAC_PI_2 - 1e-9 && hi < FRAC_PI_2 + 1e-9, "{lo} {hi}");
+}
+
+/// The ceiling of a slot through the block is an overhang, with the floor straight under the
+/// point given; so are the ceilings of windows 0.02 and 0.01 high through a block 10 m across.
+#[test]
+fn a_slot_s_ceiling_hangs_over_its_floor() {
+    let b = less(&base(), &block([3.0, -20.0, -5.0], [4.0, 40.0, 10.0]));
+    let Catch::Overhang { at, floor, under } = catch_at(&b, &pull(X), 7.0) else {
+        panic!("{:?}", catch_at(&b, &pull(X), 7.0))
+    };
+    assert_eq!(vec![floor], planes_at(&b, X, 3.0));
+    assert!((at.x - 7.0).abs() < 1e-9 && (under.x - 3.0).abs() < 1e-9);
+    assert!((at - under).cross(X).length() < 1e-9, "{at:?} {under:?}");
+    let big = block([-20.0, -5000.0, -5000.0], [40.0, 10000.0, 10000.0]);
+    for thick in [0.02, 0.01] {
+        let slit = block([7.0 - thick, -6000.0, -5.0], [thick, 12000.0, 10.0]);
+        let found = catch_at(&less(&big, &slit), &pull(X), 7.0);
+        assert!(
+            matches!(found, Catch::Overhang { .. }),
+            "{thick}: {found:?}"
+        );
+    }
+}
+
+/// A window from behind the parting plane, or whose floor lies just behind it, opens onto the
+/// plane: its ceiling is free.
+#[test]
+fn a_window_open_to_the_plane_is_free() {
+    let b = less(&base(), &block([-3.0, -20.0, -5.0], [10.0, 40.0, 10.0]));
+    assert_eq!(catch_at(&b, &pull(X), 7.0), Catch::Free);
+    let big = block([-20.0, -5000.0, -5000.0], [40.0, 10000.0, 10000.0]);
+    let b = less(
+        &big,
+        &block([-0.005, -6000.0, -5.0], [7.005, 12000.0, 10.0]),
+    );
+    assert_eq!(catch_at(&b, &pull(X), 7.0), Catch::Free);
+}
+
+/// A slot whose floor is cut away to the parting plane but for one end: the ceiling's middle and
+/// its point nearest the origin are open, and it still hangs over what is left (the pin's one
+/// ray misses it).
+#[test]
+fn a_ceiling_only_partly_over_a_floor_is_an_overhang() {
+    let slot = less(&base(), &block([3.0, -20.0, -5.0], [4.0, 40.0, 10.0]));
+    let b = less(&slot, &block([-1.0, -20.0, -5.0], [5.0, 33.0, 10.0]));
+    let Catch::Overhang { at, .. } = catch_at(&b, &pull(X), 7.0) else {
+        panic!("{:?}", catch_at(&b, &pull(X), 7.0))
+    };
+    assert!((13.0..15.0).contains(&at.y) && at.z.abs() < 5.0, "{at:?}");
+}
+
+/// Sides leaning in as they rise look a little along the pull, and are no floor under the face
+/// they rise from: a frustum's base, and the flat of a cylinder cut along its axis (the pin's
+/// wedge and cut cylinder).
+#[test]
+fn a_side_rising_from_a_face_is_no_floor_under_it() {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let up = frame([0.0, 0.0, 1.0], Z);
+    let cone = made::cone(&up, [mm(3.0), mm(1.0)], mm(4.0), &doc)
+        .unwrap()
+        .body;
+    assert_eq!(catch_at(&cone, &pull(Z), 1.0), Catch::Free);
+    let rod = cylinder([0.0, 0.0, 0.0], Z, 2.0, 4.0);
+    let cut = less(&rod, &block([-3.0, -3.0, -1.0], [4.0, 6.0, 6.0]));
+    assert_eq!(catch_at(&cut, &pull(X), 1.0), Catch::Free);
+}
+
+/// A flange over a round foot is an overhang, over a foot no wider than its stem is free, and
+/// one that begins just where a separate disc under it ends is never called an overhang.
+#[test]
+fn a_flange_hangs_over_a_wider_foot_only() {
+    let stack = |foot: f64| {
+        let stem = cylinder([0.0, 0.0, 1.0], Z, 4.0, 20.0);
+        let top = cylinder([0.0, 0.0, 20.0], Z, 10.0, 5.0);
+        let b = run(&stem, &top, BooleanOp::Union);
+        if foot > 4.0 {
+            let foot = cylinder([0.0, 0.0, 1.0], Z, foot, 5.0);
+            run(&b, &foot, BooleanOp::Union)
+        } else {
+            b
+        }
+    };
+    let found = catch_at(&stack(6.0), &pull(Z), 20.0);
+    assert!(matches!(found, Catch::Overhang { .. }), "{found:?}");
+    assert_eq!(catch_at(&stack(4.0), &pull(Z), 20.0), Catch::Free);
+    let ring = less(
+        &cylinder([0.0, 0.0, 10.0], Z, 10.0, 5.0),
+        &cylinder([0.0, 0.0, 9.0], Z, 6.0, 7.0),
+    );
+    let disc = cylinder([0.0, 0.0, 1.0], Z, 6.0, 5.0);
+    let found = catch_at(&run(&ring, &disc, BooleanOp::Union), &pull(Z), 10.0);
+    assert!(matches!(found, Catch::Free | Catch::Undecided), "{found:?}");
+}
+
+/// A rod across the pull faces straight back at the plane along its lowest ruling. With that
+/// ruling cut off all but one end the face still does; with a flat all along it, it does not.
+#[test]
+fn a_rod_faces_back_where_its_lowest_ruling_is_on_the_face() {
+    let rod = cylinder([-10.0, 0.0, 10.0], X, 4.0, 20.0);
+    let wall = |b: &Brep| {
+        let f = facts(b, &pull(Z));
+        let round = |id| matches!(b.face(id).unwrap().surface(), Surface::Cylinder(_));
+        let mut of_wall = f.iter().filter(|f| round(f.face)).map(|f| f.catch);
+        of_wall.find(|c| *c != Catch::Free).unwrap_or(Catch::Free)
+    };
+    let Catch::FacesBack { at } = wall(&rod) else {
+        panic!("{:?}", wall(&rod))
+    };
+    assert!(at.y.abs() < 1e-9 && (at.z - 6.0).abs() < 1e-9, "{at:?}");
+    let notched = less(&rod, &block([-11.0, -5.0, 0.0], [18.0, 10.0, 7.0]));
+    let Catch::FacesBack { at } = wall(&notched) else {
+        panic!("{:?}", wall(&notched))
+    };
+    assert!((7.0..10.0).contains(&at.x), "{at:?}");
+    let flat = less(&rod, &block([-11.0, -5.0, 0.0], [22.0, 10.0, 7.0]));
+    assert_eq!(wall(&flat), Catch::Free);
+}
+
+/// A groove splits the block's top in two faces that share a plane, at the origin and a
+/// kilometre from it, where the body's nine planes stay nine.
+#[test]
+fn two_pieces_of_one_plane_share_it() {
+    for off in [0.0, 1e6] {
+        let b = less(
+            &block([-20.0, off - 15.0, off - 10.0], [40.0, 30.0, 20.0]),
+            &block([3.0, off - 20.0, off + 5.0], [4.0, 40.0, 10.0]),
+        );
+        let f = facts(&b, &pull(X));
+        let tops = planes_at(&b, Z, off + 10.0);
+        let [first, second] = tops[..] else {
+            panic!("{tops:?}")
+        };
+        assert_eq!(of(&f, first).plane, Some(first));
+        assert_eq!(of(&f, second).plane, Some(first));
+        let mut planes: Vec<_> = f.iter().map(|f| f.plane.unwrap()).collect();
+        planes.sort_unstable();
+        planes.dedup();
+        assert_eq!(planes.len(), 9, "{f:?}");
+    }
+}
+
+/// A slot with round ends: each end is tangent to both sides and meets them, a full round. The
+/// quarter round of a slot end cut in half meets one side only and is none.
+#[test]
+fn a_slot_s_round_end_is_a_full_round() {
+    let plate = block([-20.0, -15.0, 0.0], [40.0, 30.0, 5.0]);
+    let slot = [
+        block([-6.0, -3.0, -1.0], [12.0, 6.0, 7.0]),
+        cylinder([-6.0, 0.0, -1.0], Z, 3.0, 7.0),
+        cylinder([6.0, 0.0, -1.0], Z, 3.0, 7.0),
+    ];
+    let b = slot.iter().fold(plate, |b, tool| less(&b, tool));
+    let f = facts(&b, &pull(Z));
+    let ends: Vec<_> = f
+        .iter()
+        .filter(|f| matches!(b.face(f.face).unwrap().surface(), Surface::Cylinder(_)))
+        .collect();
+    assert!(ends.len() >= 2, "{f:?}");
+    for e in &ends {
+        assert!(e.full_round, "{e:?}");
+        assert!(e.tangent.iter().any(|t| t.shares_edge), "{e:?}");
+    }
+    let half = less(&b, &block([-21.0, 0.0, -1.0], [42.0, 16.0, 7.0]));
+    let f = facts(&half, &pull(Z));
+    assert!(f.iter().all(|f| !f.full_round), "{f:?}");
+}
+
+/// The faces in the parting plane, and which way each looks: a block's end on the plane looks
+/// back from the pull, that of the block behind it along the pull, and a block 0.001 off has
+/// none. A pull of any length is one; one of none, not finite or with a tolerance below zero is
+/// refused.
+#[test]
+fn faces_in_the_parting_plane_look_one_way_or_the_other() {
+    let p = pull(X);
+    let on = |x: f64, p: &Pull| {
+        let b = block([x, -15.0, -10.0], [20.0, 30.0, 20.0]);
+        let found = scx_bodyq::faces_on_pull_plane(&b, p).unwrap();
+        found.iter().map(|f| f.along.unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(on(0.0, &p), [false]);
+    assert_eq!(on(-20.0, &p), [true]);
+    assert_eq!(on(0.001, &p), [false; 0]);
+    assert_eq!(on(0.0, &pull(X * 1e-200)), [false]);
+    let b = base();
+    let refused = |p: &Pull| {
+        let a = scx_bodyq::pull_side_facts(&b, p, &mut Budget::unlimited(), &Stop::new());
+        let a = a.unwrap_err();
+        assert_eq!(a, scx_bodyq::faces_on_pull_plane(&b, p).unwrap_err());
+        a
+    };
+    let no = |r| BodyqError::Refused(r);
+    assert_eq!(refused(&pull(X * 0.0)), no(BodyqRefusal::NoDirection));
+    assert_eq!(refused(&pull(X * f64::NAN)), no(BodyqRefusal::NotFinite));
+    let below = Pull {
+        on_plane: -1.0,
+        ..p
+    };
+    assert_eq!(refused(&below), no(BodyqRefusal::Tolerance));
+}

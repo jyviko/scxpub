@@ -160,6 +160,7 @@ mod pick_at;
 mod pick_points;
 mod planes_flush;
 mod project;
+mod pull_side;
 mod range_along;
 mod rays;
 mod reach;
@@ -277,6 +278,9 @@ pub use pick_at::{Picked, pick_at};
 pub use pick_points::{PickRule, PointPicks, Tie, apart as pick_apart, pick_by_points};
 pub use planes_flush::{faces_flush_with, planes_flush};
 pub use project::{OnFace, STEPS, project_curve_onto_body};
+pub use pull_side::{
+    Catch, OnPullPlane, Pull, PullFacts, TangentFace, faces_on_pull_plane, pull_side_facts,
+};
 pub use range_along::{box_along, face_range_along};
 pub use rays::RAYS;
 pub use reach::Near;
