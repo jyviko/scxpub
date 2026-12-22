@@ -109,7 +109,7 @@ pub(super) fn trace(
             Err(Cut::End(e)) => return Err(e),
         }
     };
-    let shared = region.as_ref().map(Region::witness);
+    let shared = region.as_ref().and_then(Region::witness);
     match (pair.answer_beside(found, region, budget, stop), shared) {
         (Ok((t, owed)), _) => Ok(Some((widened(t, images.map(|i| i.map(|(_, d)| d))), owed))),
         // Known to share a region: no later search of the pair answers it.
@@ -283,7 +283,7 @@ pub(super) fn rim_stretch(
         };
         let at = region
             .as_ref()
-            .map_or_else(|| pair.touching(&found), |r| Some(r.witness()));
+            .map_or_else(|| pair.touching(&found), Region::witness);
         let Some(at) = at else {
             sides.found = Found::Apart(found);
             return Ok(Err(sides));
@@ -538,15 +538,7 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Region<'_>>, Cut> {
-        Region::of(
-            self.s,
-            self.e,
-            &found.stretches,
-            self.res,
-            self.own,
-            budget,
-            stop,
-        )
+        Region::of(self.s, self.e, found, self.res, self.own, budget, stop)
     }
 
     /// The answer from the sides `found`, the region beside them decided here.
@@ -565,14 +557,27 @@ impl Pair<'_> {
     ) -> Result<(Traced, Owed), Cut> {
         let tol = self.tol;
         // Every stretch is left out of the search; those round a shared region are no curves.
-        let beside = found.stretches.clone();
+        let mut beside = found.stretches.clone();
         if let Some(r) = &region {
             found.stretches = r.others(found.stretches);
+            beside.extend_from_slice(r.films());
         }
         let (mut touches, mut starts) = (Vec::new(), Vec::new());
         for p in &found.points {
             match classify(self.s, self.e, p, tol, budget, stop)? {
-                Class::Touch => touches.push(self.touch(p)),
+                // A touch on a film is one place with it, on the film's own sheet.
+                Class::Touch => {
+                    let shared = match &region {
+                        Some(r) => {
+                            on_stretch(p.point, r.films(), tol, budget, stop)?
+                                && r.reaches(p.uv, budget, stop)?
+                        }
+                        None => false,
+                    };
+                    if !shared {
+                        touches.push(self.touch(p));
+                    }
+                }
                 Class::Start if !self.in_strip(p.uv, &found.stretches) => {
                     // A side closing the shared region may pass through the other patch's
                     // reading of it: no curve leaves there ([`Region::reaches`]).
@@ -1701,7 +1706,7 @@ mod once_tests {
             assert_eq!(pair.touching(&found).is_some(), to_rim, "{case}");
             let region = pair.region(&found, &mut once, &stop).ok().flatten();
             let region = region.unwrap_or_else(|| panic!("no region: {case}"));
-            let at = region.witness();
+            let at = region.witness().unwrap();
             let built = pair.answer_beside(found, Some(region), &mut once, &stop);
             assert_eq!(matches!(built, Err(Cut::Undecided)), dips, "{case}");
             assert_eq!(built.is_ok(), !dips, "{case}");

@@ -47,7 +47,10 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
+use scx_num::math::EFF_ZERO;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
@@ -73,7 +76,7 @@ const NODES: usize = 4;
 /// [`Cut::End`] when `budget` runs out or `stop` is set.
 #[allow(clippy::too_many_arguments)] // the pair, the piece and the limits
 pub(super) fn one_place(
-    [a, b]: [&Surface; 2],
+    s: [&Surface; 2],
     piece: &Extent2d,
     eb: &Extent2d,
     near: Point2,
@@ -82,8 +85,27 @@ pub(super) fn one_place(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Cut> {
+    Ok(paired(s, piece, eb, near, tol, feet, budget, stop)?.is_some())
+}
+
+/// The map [`one_place`] proves, its cells in order; `None` where it does not prove one.
+///
+/// # Errors
+///
+/// As [`one_place`].
+#[allow(clippy::too_many_arguments)] // as `one_place`
+pub(super) fn paired(
+    [a, b]: [&Surface; 2],
+    piece: &Extent2d,
+    eb: &Extent2d,
+    near: Point2,
+    tol: f64,
+    feet: &dyn Fn(Point2, Point2) -> Option<Point2>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Paired>, Cut> {
     let (Surface::Nurbs(na), Surface::Nurbs(nb)) = (a, b) else {
-        return Ok(false);
+        return Ok(None);
     };
     let knots_a = [na.knots(ParamAxis::U), na.knots(ParamAxis::V)];
     let knots_b = [nb.knots(ParamAxis::U), nb.knots(ParamAxis::V)];
@@ -92,7 +114,7 @@ pub(super) fn one_place(
     // a patch closed on itself, has no span there to be read, and a piece whose feet lie there
     // is squeezed onto the domain's side and not proved.
     let Some(eb) = &eb.intersect(dom_b) else {
-        return Ok(false);
+        return Ok(None);
     };
     let slack = window(a, piece);
     let [ku, kv] = knots_a;
@@ -102,24 +124,25 @@ pub(super) fn one_place(
             cuts(piece.y_min(), piece.y_max(), depth, kv, slack[1]),
         ];
         let Some(grid) = Grid::of([a, b], &cuts, near, tol, feet, budget, stop)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(steady) = Steady::of(piece, &grid) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(slack) = grid.slack(b) else {
-            return Ok(false);
+            return Ok(None);
         };
         let active = [
             active(knots_b[0], eb.x_min(), eb.x_max()),
             active(knots_b[1], eb.y_min(), eb.y_max()),
         ];
         let mut sense: Option<bool> = None;
+        let mut cells = Vec::new();
         for i in 0..cuts[0].len() - 1 {
             for j in 0..cuts[1].len() - 1 {
                 pay(budget, stop)?;
                 let Some(cell) = grid.cell(&cuts, eb, &active, slack, i, j) else {
-                    return Ok(false);
+                    return Ok(None);
                 };
                 // A bound over the limit, a map not proved to move forward, or normals too
                 // spread for one cone, asks for smaller cells.
@@ -130,13 +153,93 @@ pub(super) fn one_place(
                     continue 'depth;
                 };
                 if *sense.get_or_insert(here) != here {
-                    return Ok(false);
+                    return Ok(None);
                 }
+                cells.push(cell);
             }
         }
-        return Ok(true);
+        return Ok(Some(Paired { cells, eb: *eb }));
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// A map `M` proved one place over a piece ([`paired`]).
+pub(super) struct Paired {
+    cells: Vec<Cell>,
+    /// The extent its image is in.
+    eb: Extent2d,
+}
+
+impl Paired {
+    /// Whether the pair `(p, q)` is proved of this correspondence: `p` is in the piece, and `q`
+    /// is on the sheet of `b` that `M(p)` is on. The second patch is read over the box of `q`
+    /// and `M(p)`: where it is one-to-one over that box ([`is_one_sheet`]) the two are joined in
+    /// it by one sheet, and a sheet that folds back between them, or meets the place again
+    /// somewhere else, is another. A place with two parameters on a patch closed on itself is
+    /// taken at the one in the box alone: undecided reads as not of it.
+    pub(super) fn holds(
+        &self,
+        b: &Surface,
+        [p, q]: [Point2; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Cut> {
+        let Some(cell) = self.cells.iter().find(|c| c.uv.contains_point(p, 0.0)) else {
+            return Ok(false);
+        };
+        pay(budget, stop)?;
+        let Some(m) = cell.at(p) else {
+            return Ok(false);
+        };
+        // A side's point may stand a rounding past the extent it is on the side of.
+        let room = f64::EPSILON * self.eb.max_dimension();
+        let near = self.eb.clamp_point(q);
+        if (near - q).length() > EFF_ZERO * self.eb.max_dimension() {
+            return Ok(false);
+        }
+        let Some(m) = m.expanded(room) else {
+            return Ok(false);
+        };
+        let over = Extent2d::from_point(near)
+            .map(|q| m.union(q))
+            .and_then(|x| x.intersect(self.eb));
+        Ok(over.is_some_and(|over| is_one_sheet(b, over)))
+    }
+}
+
+/// Whether `s` is proved one-to-one over the box `over`, with its normals within a quarter turn
+/// of the middle's: its projection onto the two directions dual to the middle's partials has a
+/// derivative whose symmetric part is positive definite over the box, which is convex (as the
+/// map's own check, [`Steady`]). The parameters are taken in lengths, by the middle's partials.
+fn is_one_sheet(s: &Surface, over: Extent2d) -> bool {
+    let mid = s.jet::<1>(over.mid(), [Approach::Above; 2]);
+    let (Some(du), Some(dv)) = (mid.get(1, 0), mid.get(0, 1)) else {
+        return false;
+    };
+    let (lu, lv) = (du.length(), dv.length());
+    let n = du.cross(dv);
+    let nn = n.dot(n);
+    // `x . u = 1`, `x . v = 0` for the unit partials `u` and `v`, and the other way about.
+    // Any two directions do for the proof: their own rounding needs no allowance.
+    let (x, y) = (dv.cross(n) * (lu / nn), n.cross(du) * (lv / nn));
+    if ![x.x, x.y, x.z, y.x, y.y, y.z, lu, lv]
+        .iter()
+        .all(|c| c.is_finite())
+        || lu <= 0.0
+        || lv <= 0.0
+    {
+        return false;
+    }
+    let Some(jet) = s.jet1_over(over) else {
+        return false;
+    };
+    let along = |d: Vec3, p: Vec3<Ivl>, size: f64| {
+        (p.x * Ivl::from(d.x) + p.y * Ivl::from(d.y) + p.z * Ivl::from(d.z)) / Ivl::from(size)
+    };
+    let (a, d) = (along(x, jet.su, lu), along(y, jet.sv, lv));
+    let cross = along(x, jet.sv, lv) + along(y, jet.su, lu);
+    let most = cross.lo.abs().max(cross.hi.abs());
+    a.lo > 0.0 && d.lo > 0.0 && 4.0 * a.lo * d.lo * (1.0 - gamma(4)) > up(most * most)
 }
 
 /// One foot or cell of the proof: a unit of `budget`, and `stop` polled.
@@ -352,6 +455,31 @@ struct Cell {
 }
 
 impl Cell {
+    /// A box holding the map's image of the point `p` of the cell, by de Casteljau's steps: each
+    /// is a mean of two values, so the whole is within `gamma(24)` of the net's size.
+    fn at(&self, p: Point2) -> Option<Extent2d> {
+        let part = |x: f64, lo: f64, len: f64| ((x - lo) / len).clamp(0.0, 1.0);
+        let (s, t) = (
+            part(p.x, self.uv.x_min(), self.uv.x_length()),
+            part(p.y, self.uv.y_min(), self.uv.y_length()),
+        );
+        let mean = |p: Point2, q: Point2, t: f64| {
+            Point2::new(p.x * (1.0 - t) + q.x * t, p.y * (1.0 - t) + q.y * t)
+        };
+        let cubic = |[a, b, c, d]: [Point2; NODES], t: f64| {
+            let (ab, bc, cd) = (mean(a, b, t), mean(b, c, t), mean(c, d, t));
+            mean(mean(ab, bc, t), mean(bc, cd, t), t)
+        };
+        let mut rows = [Point2::new(0.0, 0.0); NODES];
+        for (to, row) in rows.iter_mut().zip(self.net.as_chunks::<NODES>().0) {
+            *to = cubic(*row, t);
+        }
+        let m = cubic(rows, s);
+        let most = |f: fn(&Point2) -> f64| self.net.iter().map(|p| f(p).abs()).fold(0.0, f64::max);
+        let (x, y) = (up(gamma(24) * most(|p| p.x)), up(gamma(24) * most(|p| p.y)));
+        Extent2d::from_bounds(m.x - x, m.y - y, m.x + x, m.y + y)
+    }
+
     /// The box of the control points, which holds the map's image.
     fn image(&self) -> Option<Extent2d> {
         let lo = |f: fn(&Point2) -> f64| self.net.iter().map(f).fold(f64::INFINITY, f64::min);

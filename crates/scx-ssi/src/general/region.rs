@@ -43,7 +43,9 @@ use scx_surface::Surface;
 use super::field::periods;
 use super::loops::Side;
 use super::pieces::PiecePair;
-use super::rims::{Cut, Kind, Stretch, are_parallel, is_coincident_at, normal, ordered};
+use super::rims::{
+    Cut, Kind, Rims, Stretch, are_parallel, is_coincident_at, normal, ordered, parallel_limit,
+};
 use super::same_place;
 use crate::SsiError;
 
@@ -70,10 +72,10 @@ pub(super) struct Region<'s> {
     tol: f64,
     /// Which of the stretches given bound it.
     stretches: Vec<bool>,
+    /// The films proved to bound it too ([`Rims::films`]).
+    films: Vec<Stretch>,
     /// The middle of each of those, on both patches.
     pub(super) at: Vec<[Point2; 2]>,
-    /// The first of those, on the first patch.
-    witness: Point3,
 }
 
 impl<'s> Region<'s> {
@@ -86,12 +88,13 @@ impl<'s> Region<'s> {
     pub(super) fn of(
         s: [&'s Surface; 2],
         e: [&'s Extent2d; 2],
-        stretches: &[Stretch],
+        rims: &Rims,
         res: Resolution,
         own: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, Cut> {
+        let stretches = &rims.stretches;
         let tol = res.approx().mm();
         let ([sa, sb], [ea, eb]) = (s, e);
         let (Some(a), Some(b)) = (sa.box_over(*ea), sb.box_over(*eb)) else {
@@ -103,38 +106,56 @@ impl<'s> Region<'s> {
             found.push(shared_at(s, e, x, res, tol / size, own, budget, stop)?);
         }
         let at: Vec<_> = found.iter().copied().flatten().collect();
-        let Some(&[first, _]) = at.first() else {
-            return Ok(None);
-        };
-        let region = Self {
+        let mut region = Self {
             s,
             e,
             tol: res.zone().mm(),
             stretches: found.iter().map(Option::is_some).collect(),
+            films: Vec::new(),
             at,
-            witness: sa.point(first),
         };
-        if region.is_bounded(budget, stop)? {
-            Ok(Some(region))
-        } else {
-            Err(Cut::Undecided)
+        let mut seen = [BTreeSet::new(), BTreeSet::new()];
+        if !region.at.is_empty() && !region.is_bounded(&region.at, &mut seen, budget, stop)? {
+            return Err(Cut::Undecided);
         }
+        // A film is one of the region's sides where it is proved and the patches stay one place
+        // from it, and nothing where they do not: what the sides alone say stands.
+        // The walk from it goes on from the points the first one passed.
+        let (mut films, mut beside) = (Vec::new(), Vec::new());
+        for x in rims.films.iter().filter(|_| own) {
+            if let Some(uv) = film_at(s, e, x, res, budget, stop)? {
+                beside.push(uv);
+                films.push(x.clone());
+            }
+        }
+        if !films.is_empty() && region.is_bounded(&beside, &mut seen, budget, stop)? {
+            region.films = films;
+            region.at.extend(beside);
+        }
+        Ok((!region.at.is_empty()).then_some(region))
     }
 
     /// Whether the patches stay one place until one of them ends: each patch's lattice is walked
-    /// from the region's known points, and a step from a point of both reaches another, or leaves
-    /// over a side of the other patch. A step to a point that stands off the other patch's inside
-    /// is where they part: the faces' edges do not bound the region, though the patches are alike
-    /// to the second order where they were asked.
-    fn is_bounded(&self, budget: &mut Budget, stop: &Stop) -> Result<bool, Cut> {
+    /// from the points `from` known of the region, and a step from a point of both reaches
+    /// another, or leaves over a side of the other patch. A step to a point that stands off the
+    /// other patch's inside is where they part: the faces' edges do not bound the region, though
+    /// the patches are alike to the second order where they were asked. `seen` holds the points
+    /// of each lattice passed, those of an earlier walk that was bounded too: they are not
+    /// walked again.
+    fn is_bounded(
+        &self,
+        from: &[[Point2; 2]],
+        seen: &mut [BTreeSet<[usize; 2]>; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Cut> {
         let ([a, b], [ea, eb]) = (self.s, self.e);
-        for (k, s, e, t, te) in [(0, a, ea, b, eb), (1, b, eb, a, ea)] {
+        for ((k, s, e, t, te), seen) in [(0, a, ea, b, eb), (1, b, eb, a, ea)].into_iter().zip(seen)
+        {
             let Some(grid) = Lattice::of(s, e) else {
                 return Ok(false);
             };
-            let mut seen = BTreeSet::new();
-            let mut next: Vec<_> = self
-                .at
+            let mut next: Vec<_> = from
                 .iter()
                 .flat_map(|&pair| {
                     let [here, there] = ordered(k, pair);
@@ -162,8 +183,10 @@ impl<'s> Region<'s> {
     }
 
     /// Whether the point `uv`, on both patches, is proved one of the region's: the patches are
-    /// one place ([`same_place::one_place`]) over one piece that holds it and a known point of
-    /// the region ([`piece_between`]). What crosses there is the film between the two
+    /// one place ([`same_place::paired`]) over one piece that holds it and a known point of the
+    /// region ([`piece_between`]), and both pairs of parameters are of that correspondence, each
+    /// on the sheet it runs on ([`Paired::holds`](same_place::Paired::holds)): another sheet of
+    /// the other patch may pass the same place. What crosses there is the film between the two
     /// readings of one wall changing its sign, no curve (row PF4990: a sheet's own side closing
     /// the region, which the other patch passes through). One certified decision in every mode;
     /// not proved, the point stays a start.
@@ -182,17 +205,20 @@ impl<'s> Region<'s> {
                     .filter(|f| !f.held)
                     .map(|f| f.uv)
             };
-            let [to, _] = ordered(k, uv);
+            let start = ordered(k, uv);
             for &pair in &self.at {
                 let known = ordered(k, pair);
-                let between = piece_between(this, this_e, known, to, &feet, budget, stop)?;
+                let between = piece_between(this, this_e, known, start[0], &feet, budget, stop)?;
                 let Some((piece, near)) = between else {
                     continue;
                 };
                 let pair = [this, other];
-                if same_place::one_place(
-                    pair, &piece, other_e, near, self.tol, &feet, budget, stop,
-                )? {
+                let proved =
+                    same_place::paired(pair, &piece, other_e, near, self.tol, &feet, budget, stop)?;
+                if let Some(m) = proved
+                    && m.holds(other, known, budget, stop)?
+                    && m.holds(other, start, budget, stop)?
+                {
                     return Ok(true);
                 }
             }
@@ -202,8 +228,15 @@ impl<'s> Region<'s> {
 
     /// A point the patches share, on a side that bounds the region: where a pair known to share
     /// one is refused when its answer cannot be built.
-    pub(super) const fn witness(&self) -> Point3 {
-        self.witness
+    pub(super) fn witness(&self) -> Option<Point3> {
+        let &[first, _] = self.at.first()?;
+        let [a, _] = self.s;
+        Some(a.point(first))
+    }
+
+    /// The films that bound the region.
+    pub(super) fn films(&self) -> &[Stretch] {
+        &self.films
     }
 
     /// Those of `stretches`, the ones given, that do not bound the region: curves of their own.
@@ -404,6 +437,94 @@ fn shared_at(
         return Ok(None);
     }
     Ok(same_side(this, other, other_e, side, here, there, tol).then_some(uv))
+}
+
+/// The middle of the film `x` on both patches ([`Rims::films`]), where they share a region beside
+/// it: they are proved one place over a strip along the whole of it, of one width, and lie on one
+/// side of it ([`same_side`]). The strip is a step of the lattice ([`Lattice`]) wide, by halves
+/// narrower where the other patch ends or parts first, and never so narrow that patches within the zone of
+/// each other across it could part by more than the limit of parallel normals: two that cross
+/// along a part of the side are one place over a sliver beside it too.
+// perf: one proof along each side a film past the pcurve's bar stands off, for patches that were
+// NURBS as given.
+fn film_at(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    x: &Stretch,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Point2; 2]>, Cut> {
+    let (k, side) = x.on;
+    let ([this, other], [this_e, other_e]) = (ordered(k, s), ordered(k, e));
+    let [on_this, on_other] = ordered(k, x.pcurves.each_ref());
+    let turns = periods(other, other_e, res.approx().mm());
+    // A foot stopped on the other patch's side is one too: the proof asks nothing of the feet,
+    // and an end of the film is on that side to the tolerance only.
+    let foot_from = |p: Point2, from: Point2| foot(other, other_e, from, this.point(p));
+    let feet = |p: Point2, from: Point2| foot_from(p, from).map(|f| f.uv);
+    let start = |t: f64| into_extent(on_other.point(t), turns, other_e);
+    let (lo, mid, hi) = (x.over.min(), x.over.mid(), x.over.max());
+    let here = on_this.point(mid);
+    let (Some(there), Some(grid)) = (feet(here, start(mid)), Lattice::of(this, this_e)) else {
+        return Ok(None);
+    };
+    let Some(into) = inward(this, side, here).map(Vec3::length) else {
+        return Ok(None);
+    };
+    let [m, n] = grid.n;
+    #[allow(clippy::cast_precision_loss)] // a few hundred steps
+    let mut wide = match side {
+        Side::ULow | Side::UHigh => this_e.x_length() / m as f64,
+        Side::VLow | Side::VHigh => this_e.y_length() / n as f64,
+    };
+    let zone = res.zone().mm();
+    // Each stands within the zone of the other at both sides of the strip.
+    let least = 2.0 * zone / parallel_limit();
+    let strip = |w: f64| match side {
+        Side::ULow => [this_e.x_min(), lo, this_e.x_min() + w, hi],
+        Side::UHigh => [this_e.x_max() - w, lo, this_e.x_max(), hi],
+        Side::VLow => [lo, this_e.y_min(), hi, this_e.y_min() + w],
+        Side::VHigh => [lo, this_e.y_max() - w, hi, this_e.y_max()],
+    };
+    let inner = |w: f64, t: f64| match side {
+        Side::ULow => Point2::new(this_e.x_min() + w, t),
+        Side::UHigh => Point2::new(this_e.x_max() - w, t),
+        Side::VLow => Point2::new(t, this_e.y_min() + w),
+        Side::VHigh => Point2::new(t, this_e.y_max() - w),
+    };
+    while wide * into >= least {
+        let mut inside = true;
+        for t in [lo, mid, hi] {
+            same_place::pay(budget, stop)?;
+            let p = inner(wide, t);
+            inside = foot_from(p, start(t))
+                .is_some_and(|f| (other.point(f.uv) - this.point(p)).length() <= zone);
+            if !inside {
+                break;
+            }
+        }
+        if !inside {
+            wide *= 0.5;
+            continue;
+        }
+        let [u0, v0, u1, v1] = strip(wide);
+        let piece = Extent2d::from_bounds(u0, v0, u1, v1).and_then(|p| p.intersect(*this_e));
+        let Some(piece) = piece else {
+            return Ok(None);
+        };
+        let Some(near) = feet(piece.min(), start(lo)) else {
+            return Ok(None);
+        };
+        let pair = [this, other];
+        let same = same_place::one_place(pair, &piece, other_e, near, zone, &feet, budget, stop)?;
+        let tol = res.approx().mm();
+        return Ok(
+            (same && same_side(this, other, other_e, side, here, there, tol))
+                .then_some(ordered(k, [here, there])),
+        );
+    }
+    Ok(None)
 }
 
 /// Whether the region beside the stretch at `here` (on `this`'s side `side`; `there` on

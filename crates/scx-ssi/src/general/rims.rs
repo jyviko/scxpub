@@ -17,7 +17,9 @@
 //!   nearer the other patch unless the start is on that patch's own side;
 //! - its middle is on no stretch found before;
 //! - it has a pcurve on each patch whose image is within the tolerance of it, at every
-//!   parameter. That distance is computed ([`pcurve_edge_gap`]), never assumed.
+//!   parameter. That distance is computed ([`pcurve_edge_gap`]), never assumed. The other patch's
+//!   is held to the approximation tolerance; a range that has none so near, along which the two
+//!   read as one wall with a film between, is only proposed ([`Rims::films`]).
 //!
 //! The pin also drops a range whose ends' distances from the other patch differ by more than
 //! a factor of 100 (`find_boundary_start_points_under`'s `size_ratio`), reading a side that
@@ -150,6 +152,10 @@ pub(super) struct RimPoint {
 pub(super) struct Rims {
     /// The stretches, in the order found (module docs).
     pub(super) stretches: Vec<Stretch>,
+    /// The ranges whose side the other patch stands off by a film: past the pcurve's bar, within
+    /// the tolerance, read coincident at the middle (row PF4990). No stretch, unless
+    /// [`Region::of`](super::region::Region::of) proves the patches one place all along it.
+    pub(super) films: Vec<Stretch>,
     /// The points on no stretch, in the order found.
     pub(super) points: Vec<RimPoint>,
     /// The sides something could not be decided on. What was found on them is kept, and more
@@ -218,7 +224,7 @@ pub(super) fn sides_touch(
     };
     let ([a, b], [ae, be]) = (s, e);
     // The largest angle between parallel normals by the pin's limit: `|cos| > 1 - SAME`.
-    let parallel = fmath::acos(1.0 - SAME);
+    let parallel = parallel_limit();
     // A side that is a point holds no stretch ([`rims`] reads none on it): its pieces mark
     // no run of their own.
     let points = [point_sides(a, ae), point_sides(b, be)];
@@ -804,7 +810,7 @@ pub(super) fn ordered<T>(k: usize, pair: [T; 2]) -> [T; 2] {
 /// One call's state.
 struct Work<'w> {
     tol: f64,
-    /// The bar for a stretch's pcurve on each patch, past the film where the two coincide.
+    /// The bar for a stretch's pcurve on each patch.
     approx: f64,
     res: Resolution,
     /// The mode the sides' meetings are asked under ([`rims`]).
@@ -1249,18 +1255,28 @@ impl Work<'_> {
         };
         let (qm, film) = self.foot(rim.other, mid)?;
         let feet = self.unseam(rim, [p0, mid, p1], [q0, qm, q1]);
+        let own = self.other_pcurve(rim, over, feet, self.approx)?;
         // Along one wall read twice the side stands off the other patch by the film between the
         // two readings, one place up to the coincidence (row PF4990), and its pcurve there by
-        // that and the approximation. A curve of its own is held to the approximation alone.
-        let pair = ordered(rim.on.0, [rim.this.s, rim.other.s]);
-        let at = ordered(rim.on.0, [rim.this_uv(over.mid()), qm]);
-        let bar = if is_coincident_at(pair, at) {
-            up(self.approx + film).min(self.tol)
+        // that and the approximation. Such a range is only proposed ([`Rims::films`]).
+        let is_film = own.is_none();
+        let (there, far, twin) = if let Some(own) = own {
+            own
         } else {
-            self.approx
-        };
-        let Some((there, far, twin)) = self.other_pcurve(rim, over, feet, bar)? else {
-            return Ok(());
+            let pair = ordered(rim.on.0, [rim.this.s, rim.other.s]);
+            let at = ordered(rim.on.0, [rim.this_uv(over.mid()), qm]);
+            if !is_coincident_at(pair, at) {
+                return Ok(());
+            }
+            // The side is decided without it: what cannot be read of a film proposes none.
+            // perf: a second fit, for a range with none at the approximation that reads as one
+            // place at its middle; the wider bar is the film's, chosen by that reading.
+            let bar = up(self.approx + film).min(self.tol);
+            match self.other_pcurve(rim, over, feet, bar) {
+                Ok(Some(film)) => film,
+                Ok(None) | Err(Cut::Undecided) => return Ok(()),
+                Err(end) => return Err(end),
+            }
         };
         let pcurves = ordered(rim.on.0, [here, there]);
         let s = ordered(rim.on.0, [rim.this.s, rim.other.s]);
@@ -1277,14 +1293,11 @@ impl Work<'_> {
             end(over.max(), p1, over.max() >= rim.ivl.max()),
         ];
         let kind = kind(s, &pcurves, &over);
-        if kind != Kind::Coincident && far.mm() > self.approx {
-            return Ok(());
-        }
         let curve = match &rim.curve {
             Curve::Nurbs(c) => Curve::Nurbs(Arc::new(c.trimmed(over).map_err(|_| Cut::Undecided)?)),
             c => c.clone(),
         };
-        self.out.stretches.push(Stretch {
+        let found = Stretch {
             on: rim.on,
             over,
             twin,
@@ -1293,7 +1306,14 @@ impl Work<'_> {
             reach: ordered(rim.on.0, [near, far]),
             ends,
             kind,
-        });
+        };
+        if is_film {
+            if kind == Kind::Coincident {
+                self.out.films.push(found);
+            }
+            return Ok(());
+        }
+        self.out.stretches.push(found);
         // Beside a stretch along which the surfaces coincide is their shared region, which
         // the pin does not search past.
         match twin {
@@ -1634,6 +1654,11 @@ pub(super) fn is_coincident_at(s: [&Surface; 2], uv: [Point2; 2]) -> bool {
     };
     are_parallel(na, nb)
         && matches!(bends_of(s, uv, [na, nb]), Some([Some(p), Some(q)]) if p.agrees(&q))
+}
+
+/// The largest angle between parallel normals by the pin's limit ([`are_parallel`]), in radians.
+pub(super) fn parallel_limit() -> f64 {
+    fmath::acos(1.0 - SAME)
 }
 
 /// Whether two unit normals are parallel, either way, to the pin's limit.

@@ -144617,16 +144617,20 @@ A spline wall read twice (a sheet folded, a notch fitted to it) is two nets a fi
   partner is matched and proved, and a film answers for its own pieces, edges and points alone.
 - **Where no film is begun.** A cover's boxes follow a rim along the sides of the piece's own box. A curved or slanted trim, or a hole,
   asks for a step per resolution of its length; past the cover's reads (4096) none is begun (`can_be_covered`, an estimate that only
-  declines). The wall is then refused or read as before.
+  declines). The wall is then refused or read as before (a cover along such a rim is row PF7183; the refused round notch PF7181).
 - **A side closing a shared region** (`Region::reaches`). Where the film changes sign along a patch's own side, the side meets the other
   patch at a point that starts no curve. Met from seeds (`Sample`), that point came alone and the pair was refused. It is dropped only where
-  the two patches are proved one place over a piece that holds it and a known point of the region (`same_place::one_place`), in every mode;
-  not proved, it stays a start.
+  the two patches are proved one place over a piece that holds it and a known point of the region (`same_place::paired`), and the pairs of
+  parameters of both are proved of that correspondence (`Paired::holds`): the second patch is one-to-one over the box of the pair's
+  parameter and the map's image of the other one, so a sheet that folds back to the same place is another one and its start stays. In every
+  mode; not proved, it stays a start. A seam's second parameter is not tried.
 - **One distance for one place.** The one-place proof was asked at half the resolution, and a side's pcurve on the other patch held to
   half of it with the film counted in, so films from 5e-6 to 1e-5 were neither a region nor searched and the cut was refused. The proof is
-  asked at the zone; along a side where the patches coincide the pcurve is held to the film and the approximation, at most the
-  coincidence. A curve of its own is held to the approximation as before.
-- sampled: nothing new. `Region`'s walk over the lattice and `is_shared` stay sampled in every mode, owing `CoincidentPatches`.
+  asked at the zone. A side's pcurve is held to the approximation, as before; a range that has none and reads as one place at its middle is
+  only proposed (`Rims::films`), its pcurve held to the film and the approximation, at most the coincidence. It is a side of the region
+  where the patches are proved one place over a strip along the whole of it, on one side of it, wide enough that they part by no more than
+  the limit of parallel normals across it (`region::film_at`), and stay one place from it until one of them ends. Else it is no stretch and no curve, and hides nothing from the search.
+- sampled: nothing new. `Region`'s walk over the lattice and `is_shared` stay sampled in every mode, owing `CoincidentPatches` (row PF7184).
 - docs/12: `spline-skin-past-the-resolution-taken`.
 
 ## PF6628 as built (2026-12-22)

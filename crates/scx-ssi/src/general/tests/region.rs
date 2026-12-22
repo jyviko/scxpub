@@ -16,7 +16,8 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
-use super::super::rims::Cut;
+use super::super::region::Region;
+use super::super::rims::{Cut, rims};
 use super::super::{SharedRegion, Traced, intersect_crossing_under, intersect_sampled, same_place};
 use super::{acc, frame, mm};
 use crate::SsiError;
@@ -552,6 +553,181 @@ fn a_refit_tipped_over_the_sheets_side_shares_a_region_and_no_curve() {
                 assert_eq!(owed, Some(Owed::CoincidentPatches));
                 assert!(t.branches.is_empty() && t.touches.is_empty(), "{t:?}");
                 assert_eq!(t.coincident.len(), 1, "{t:?}");
+            }
+        }
+    }
+}
+
+/// The pair asked in both orders and both modes, with the mode.
+fn both_modes(pair: &[Patch; 2]) -> Vec<(Proofs, Result<Traced, SsiError>)> {
+    let [a, b] = pair;
+    let mut out = Vec::new();
+    for [p, q] in [[a, b], [b, a]] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = intersect_crossing_under(
+                &p.0,
+                &p.1,
+                &q.0,
+                &q.1,
+                [Accuracy::new(mm(TOL)).unwrap(); 2],
+                [mm(0.0); 2],
+                &[],
+                Resolution::new(mm(TOL)).unwrap(),
+                mm(1e-3),
+                true,
+                proofs,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            out.push((
+                proofs,
+                got.map(|t| t.settle_with(|_| {}).0).map_err(|e| e.error),
+            ));
+        }
+    }
+    out
+}
+
+/// PF4990: a flat square, and a net whose first sheet runs `0.75` of the resolution over it,
+/// turns back past its side `x = 1` and comes back underneath through its side `x = 0`. Of the
+/// two pairs of parameters at that side, the first sheet's is of the shared region and the
+/// returning one's, at the same place of the square, is not, in either order.
+#[test]
+fn a_start_on_a_sheet_that_comes_back_is_not_the_regions() {
+    let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let h = 0.75 * TOL;
+    let a = extruded(&f, 1, &[[0.0, 0.0], [1.0, 0.0]], [0.0, 1.0], [0.0; 4]);
+    // The first sheet's control points are even in the parameter: `x = u / 2 - 3 / 4`.
+    let section = [
+        [-0.75, h],
+        [-0.5, h],
+        [0.0, h],
+        [0.5, h],
+        [1.0, h],
+        [1.5, h],
+        [2.5, -0.3],
+        [1.5, -0.75],
+        [1.0, -0.5],
+        [0.5, -0.25],
+        [-0.5 * TOL, 0.25 * TOL],
+    ];
+    let b = extruded(&f, 2, &section, [-0.5, 1.5], [0.0; 4]);
+    // The parameter in the span `lo..lo + 1` where the net is over `x = 0`.
+    let over_side = |lo: f64| {
+        let x = |u: f64| b.0.point(Point2::new(u, 0.5)).x;
+        let (mut lo, mut hi) = (lo, lo + 1.0);
+        let rising = x(lo) < x(hi);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if (x(mid) < 0.0) == rising {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    };
+    let (first, back) = (over_side(1.0), over_side(8.0));
+    for u in [first, back] {
+        let gap = (b.0.point(Point2::new(u, 0.5)) - Point3::new(0.0, 0.5, 0.0)).length();
+        assert!(gap <= TOL, "{u}: {gap}");
+    }
+    let (res, stop) = (Resolution::new(mm(TOL)).unwrap(), Stop::new());
+    let budget = &mut Budget::unlimited();
+    for swap in [false, true] {
+        let turned = |p: [Point2; 2]| if swap { [p[1], p[0]] } else { p };
+        let (s, e) = if swap {
+            ([&b.0, &a.0], [&b.1, &a.1])
+        } else {
+            ([&a.0, &b.0], [&a.1, &b.1])
+        };
+        let found = rims(s, e, res, mm(TOL), Proofs::Prove, budget, &stop);
+        let found = found.unwrap().unwrap();
+        let region = Region::of(s, e, &found, res, true, budget, &stop);
+        let region = region.ok().flatten().unwrap();
+        for y in [0.25, 0.5, 0.75] {
+            for (u, of_it) in [(first, true), (back, false)] {
+                let start = turned([Point2::new(0.0, y), Point2::new(u, y)]);
+                let got = region.reaches(start, budget, &stop).ok();
+                assert_eq!(got, Some(of_it), "swap {swap}, y {y}, u {u}");
+            }
+        }
+    }
+}
+
+/// PF4990: two flat nets that go on from one projected side to either side of it, one `0.75` of
+/// the resolution over the other. Normals and bends agree along the side, and they share no
+/// region and no curve.
+#[test]
+fn flat_nets_that_go_on_over_a_step_share_nothing() {
+    let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let h = 0.75 * TOL;
+    let a = extruded(&f, 1, &[[-1.0, 0.0], [0.0, 0.0]], [0.0, 1.0], [0.0; 4]);
+    let b = extruded(&f, 1, &[[0.0, h], [1.0, h]], [0.0, 1.0], [0.0; 4]);
+    for (proofs, got) in both_modes(&[a, b]) {
+        match got {
+            Ok(t) => assert!(
+                t.coincident.is_empty() && t.branches.is_empty(),
+                "{proofs:?}: {t:?}"
+            ),
+            Err(SsiError::Unresolved { .. }) => {}
+            Err(e) => panic!("{proofs:?}: {e:?}"),
+        }
+    }
+}
+
+/// PF4990: a flat square and a net over its side `x = 0`, `0.75` of the resolution off all along
+/// it, that turns about the side as `c x y^3`: at the side's middle the two are alike to the
+/// second order, and away from it they part. The side is proposed as a film and bounds no
+/// region, and is no stretch of its own. At `0.05` the whole answer is the crossing or a refusal.
+#[test]
+fn a_side_the_other_net_turns_about_is_no_film_of_a_region() {
+    let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let a = extruded(&f, 1, &[[0.0, 0.0], [1.0, 0.0]], [-1.0, 1.0], [0.0; 4]);
+    let (h, y) = (0.75 * TOL, 1.5_f64);
+    let (res, stop) = (Resolution::new(mm(TOL)).unwrap(), Stop::new());
+    for c in [0.05, 1e-2, 1e-3] {
+        let mut points = Vec::new();
+        for x in [-1.0, 1.0] {
+            // The Bernstein coefficients of `y^3` over `[-1.5, 1.5]`.
+            for (at, k) in [
+                (-1.0, -1.0),
+                (-1.0 / 3.0, 1.0),
+                (1.0 / 3.0, -1.0),
+                (1.0, 1.0),
+            ] {
+                points.push([x, y * at, h + c * x * k * y * y * y]);
+            }
+        }
+        let n = NurbsSurface::new(
+            KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(3, [[-y; 4], [y; 4]].concat()).unwrap(),
+            Net::new(2, 4, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let e = Extent2d::from_bounds(-1.0, -y, 1.0, y).unwrap();
+        let b = (Surface::Nurbs(Arc::new(n)), e);
+        let budget = &mut Budget::unlimited();
+        for [p, q] in [[&a, &b], [&b, &a]] {
+            let (s, e) = ([&p.0, &q.0], [&p.1, &q.1]);
+            let found = rims(s, e, res, mm(TOL), Proofs::Prove, budget, &stop);
+            let found = found.unwrap().unwrap();
+            assert_eq!((found.stretches.len(), found.films.len()), (0, 1), "{c}");
+            let region = Region::of(s, e, &found, res, true, budget, &stop);
+            assert!(matches!(region, Ok(None)), "{c}");
+        }
+        if c < 0.05 {
+            continue;
+        }
+        for (proofs, got) in both_modes(&[a.clone(), b]) {
+            match got {
+                Ok(t) => assert!(
+                    t.coincident.is_empty() && !t.branches.is_empty(),
+                    "{proofs:?}: {t:?}"
+                ),
+                Err(SsiError::Unresolved { .. }) => {}
+                Err(e) => panic!("{proofs:?}: {e:?}"),
             }
         }
     }
