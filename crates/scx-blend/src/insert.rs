@@ -7032,6 +7032,7 @@ mod gap_tests {
 
 #[cfg(test)]
 mod seam_stays;
+mod seam_exit;
 mod valley;
 
 mod sampled {
@@ -16104,6 +16105,7 @@ fn once_routed(
         capped: Vec::new(),
         crowded,
         cut_seams: Vec::new(),
+        exits: seam_exit::SeamExits::default(),
         open,
         continued: Vec::new(),
         rail_ends: Vec::new(),
@@ -17319,6 +17321,9 @@ struct Insert<'a> {
     /// for it (row `PF5718`, [`SeamCut`]). Re-ended there by its corner, it is carried across
     /// that rail; a seam met at the rails' ends is already in place.
     cut_seams: Vec<SeamCut>,
+    /// Where each seam ending on a chain leaves the strip the chain takes (row `PF7074`),
+    /// read over every rail before the first is written.
+    exits: seam_exit::SeamExits,
     /// What rails owe for being read at samples only (row `PF853`).
     open: Vec<OpenRail>,
     /// Each side edge's corner kept between it and its continuation (row `TB16`), joined
@@ -18111,6 +18116,7 @@ impl Insert<'_> {
         // the old edges' ends, before anything is written but the faces rolls consume
         self.cleared = self.rolls.clear(self.draft)?;
         self.drop_short_seams()?;
+        self.exits = self.seam_exits(all, budget)?;
         let mut corners = Vec::new();
         let mut rails: Vec<Rails> = Vec::with_capacity(all.len());
         // rails of two blends meeting at a point on one support (row LP1-NG7): each is
@@ -20045,7 +20051,7 @@ impl Insert<'_> {
                     }
                     *unproved = found.unproved;
                 }
-                cuts.extend(feet.iter().filter(|c| c.rail == [chain, i, j]).map(|c| {
+                cuts.extend(feet.iter().filter(|c| c.rail == [chain, i, j] && self.exits.of(c.seam, c.foot).is_none()).map(|c| {
                     let cut = Cut {
                         t: c.t,
                         gap: 0.0,
@@ -20053,6 +20059,28 @@ impl Insert<'_> {
                     };
                     (cut, c.foot, Some(c.seam), c.owed)
                 }));
+                // row PF7074: a seam that leaves the strip across this rail, whichever join
+                // of the chain it ends at
+                for e in self.exits.across([chain, i, j]) {
+                    let (seam, key) = e.foot;
+                    let cut = match e.at {
+                        seam_exit::At::Inside(t) => Cut {
+                            t,
+                            gap: 0.0,
+                            proved: true,
+                        },
+                        seam_exit::At::End(k) => {
+                            let hit = SeamHit {
+                                seam,
+                                key,
+                                cut: None,
+                            };
+                            seam_ends.push((k, hit));
+                            continue;
+                        }
+                    };
+                    cuts.push((cut, key, Some(seam), None));
+                }
                 cuts.sort_by(|a, b| a.0.t.total_cmp(&b.0.t));
                 // row PF2639: each end and cut of the rail is told apart from other new
                 // vertices by its run's bound there, not by the worst span of any run
@@ -22194,7 +22222,7 @@ impl Insert<'_> {
             })
         };
         let [p0, p1] = ends;
-        let mut at = None;
+        let mut at: Option<(usize, usize, Sense, bool)> = None;
         for (li, l) in rec.loops.iter().enumerate() {
             let n = l.uses.len();
             for k in 0..n {
@@ -22204,20 +22232,37 @@ impl Insert<'_> {
                 let (Some([_, from]), Some([to, _])) = (span(u), span(w)) else {
                     return Err(bad);
                 };
-                let sense = match (from, to) {
+                let (sense, to_join) = match (from, to) {
                     (a, b) if a == b => continue,
-                    (a, b) if (a == p0 || a == join) && b == p1 => Sense::Forward,
-                    (a, b) if a == p0 && b == join => Sense::Forward,
-                    (a, b) if (a == p1 || a == join) && b == p0 => Sense::Reversed,
-                    (a, b) if a == p1 && b == join => Sense::Reversed,
+                    (a, b) if (a == p0 || a == p1) && b == join => (
+                        if a == p0 {
+                            Sense::Forward
+                        } else {
+                            Sense::Reversed
+                        },
+                        true,
+                    ),
+                    (a, b) if (a == p0 || a == join) && b == p1 => (Sense::Forward, false),
+                    (a, b) if (a == p1 || a == join) && b == p0 => (Sense::Reversed, false),
                     _ => continue,
                 };
-                if at.replace((li, k + 1, sense)).is_some() {
-                    return Err(bad);
-                }
+                let here = (li, k + 1, sense, to_join);
+                at = Some(match at {
+                    None => here,
+                    // row PF7074: a seam standing at the join, to be carried to its exit, is
+                    // passed out and back inside the one gap: the piece goes before it
+                    Some(one) if one.0 == li && one.2 == sense && one.3 != to_join => {
+                        let (first, last) = if to_join { (here, one) } else { (one, here) };
+                        if !self.seam_stands(l, first.1, last.1, join) {
+                            return Err(bad);
+                        }
+                        first
+                    }
+                    Some(_) => return Err(bad),
+                });
             }
         }
-        let (li, k, sense) = at.ok_or_else(|| bad.clone())?;
+        let (li, k, sense, _) = at.ok_or_else(|| bad.clone())?;
         let mut put: Vec<EdgeUse> = news
             .iter()
             .cloned()
@@ -22241,6 +22286,23 @@ impl Insert<'_> {
                 }
             })
             .ok_or(bad)
+    }
+
+    /// Whether the uses of loop `l` from index `a` up to `b` (round the loop) go out from
+    /// `join` along a seam read by [`Self::seam_exits`] and come back along it.
+    fn seam_stands(&self, l: &LoopRecord, a: usize, b: usize, join: VertexId) -> bool {
+        let n = l.uses.len();
+        if n == 0 {
+            return false;
+        }
+        let (a, b) = (a % n, (b + n - 1) % n);
+        let (Some(out), Some(back)) = (l.uses.get(a), l.uses.get(b)) else {
+            return false;
+        };
+        a != b
+            && out.edge == back.edge
+            && out.sense != back.sense
+            && self.exits.of(out.edge, join).is_some()
     }
 
     /// A pole's rail (row `BL31b`): one vertex at its point, made at both old ends of the
@@ -22421,6 +22483,10 @@ impl Insert<'_> {
             corner.others().to_vec()
         };
         for x in others {
+            // read over the whole chain already (row PF7074)
+            if self.exits.holds(x, v) {
+                continue;
+            }
             let Some(e) = self.draft.edge(x) else {
                 continue;
             };
@@ -22608,6 +22674,10 @@ impl Insert<'_> {
                 continue;
             };
             for &x in join.others() {
+                // read over the whole chain already (row PF7074)
+                if self.exits.holds(x, w) {
+                    continue;
+                }
                 let Some(e) = self.draft.edge(x) else {
                     continue;
                 };
@@ -26519,15 +26589,23 @@ impl Insert<'_> {
             edge: seam,
             vertex: key,
         };
+        // row PF7074: its pieces wholly inside the strip go, and the piece that leaves it
+        // is the one re-ended
+        let exit = self.exits.of(seam, key).cloned();
+        let (seam, from) = exit.as_ref().map_or((seam, key), |e| e.leaves);
+        for &(x, _) in exit.iter().flat_map(|e| &e.gone) {
+            self.drop_edge(x)?;
+        }
         let Some(EdgeShape::Curve { curve, interval }) =
             self.draft.edge(seam).map(|e| e.geometry().shape.clone())
         else {
             return Err(refused);
         };
+        // an exit read over the whole chain is known to be the only one
         let rivals: Vec<Point3> = self
             .verts
             .iter()
-            .filter(|n| n.at == key && n.id != vertex)
+            .filter(|n| exit.is_none() && n.at == key && n.id != vertex)
             .map(|n| n.point)
             .collect();
         for p in rivals {
@@ -26540,16 +26618,39 @@ impl Insert<'_> {
         let k = self
             .draft
             .edge(seam)
-            .and_then(|e| e.ends().iter().position(|&w| w == key))
+            .and_then(|e| e.ends().iter().position(|&w| w == from))
             .ok_or_else(|| refused.clone())?;
-        self.reend_onto(seam, key, key, Some(vertex), budget)?;
+        self.reend_onto(seam, from, key, Some(vertex), budget)?;
         if self.draft.edge(seam).and_then(|e| e.ends().get(k).copied()) != Some(vertex) {
             return Err(refused);
         }
         self.carry_seam(seam, vertex)?;
+        for &(_, w) in exit.iter().flat_map(|e| &e.gone) {
+            self.pass_on(w, key);
+            self.draft.remove_vertex(w);
+        }
         if let Some(c) = self.cut_seams.get_mut(i) {
             c.taken = true;
         }
+        Ok(())
+    }
+
+    /// Takes edge `x` out of its faces' loops and the draft.
+    fn drop_edge(&mut self, x: EdgeId) -> Result<(), InsertError> {
+        let on: Vec<FaceId> = self
+            .draft
+            .edge(x)
+            .map_or_default(|e| e.fins().map(|f| f.face).collect());
+        for face in on {
+            self.draft
+                .edit_face(face, |rec| {
+                    for l in &mut rec.loops {
+                        l.uses.retain(|u| u.edge != x);
+                    }
+                })
+                .ok_or(InsertError::Loop { face })?;
+        }
+        self.draft.remove_edge(x);
         Ok(())
     }
 
@@ -26592,9 +26693,11 @@ impl Insert<'_> {
             };
             let len = len + 1;
             let run: Vec<usize> = (s0..s0 + len).map(|k| k % n).collect();
-            let Some(p) =
-                (0..n).find(|k| !run.contains(k) && span(*k).is_some_and(|[_, b]| b == q))
-            else {
+            // the one other use that comes to `q`: where two do, which of them the seam
+            // follows is not decided by the vertex (row PF7074)
+            let mut to_q =
+                (0..n).filter(|k| !run.contains(k) && span(*k).is_some_and(|[_, b]| b == q));
+            let (Some(p), None) = (to_q.next(), to_q.next()) else {
                 return Err(bad);
             };
             if (p + 1) % n == s0 {
