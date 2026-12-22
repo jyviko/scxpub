@@ -2347,6 +2347,27 @@ fn a_line_past_a_side_the_patch_slows_down_past_is_read_by_its_distance() {
     }
 }
 
+/// An arc beside the rim of a quarter of a unit ball's upper half, 0.95 tolerances below the
+/// rim's plane and half a tolerance off the ball: `hypot(0.95, 0.5) = 1.07` tolerances from the
+/// face all along, so no hit (row PF2812: undecided, its pieces' `delta` read too wide and the
+/// pieces not cut).
+#[test]
+fn an_arc_just_past_the_tolerance_of_a_balls_rim_is_clear_of_it() {
+    let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    let ball: Surface = Sphere::new(at(0.0), Length::from_mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let se = Extent2d::from_bounds(0.0, 0.5, 0.25, 1.0).unwrap();
+    let s = Surface::from(ball.to_nurbs(&se).unwrap());
+    let ce = Extent1d::new(0.2, 1.2).unwrap();
+    for off in [0.5 * TOL, -0.5 * TOL] {
+        let r = Length::from_mm(1.0 + off);
+        let arc = |z: f64| Curve::from(Circle::new(at(z), r, Sense::Forward).unwrap());
+        let got = hits(&arc(-0.95 * TOL), &ce, &s, &se);
+        assert!(got.as_ref().is_ok_and(Vec::is_empty), "{off:e}: {got:?}");
+    }
+}
+
 /// The distance from `p` to the flat face `0 <= x <= xm`, `0 <= y <= ym`, `z = 0`.
 fn to_rect(p: Point3, xm: f64, ym: f64) -> f64 {
     let dx = (p.x - xm).max(-p.x).max(0.0);

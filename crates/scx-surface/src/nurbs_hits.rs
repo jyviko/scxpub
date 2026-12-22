@@ -3114,8 +3114,16 @@ impl<'a> Search<'a> {
                 self.exits.push(t);
                 continue;
             }
+            // A turning piece wholly past the side whose `delta` runs from the doubt about the
+            // reach to beyond it is cut on: its own width leaves it open, not the tolerance (an
+            // arc 1.07 tolerances from a ball's rim was undecided).
+            // perf: a few more pieces, on such stretches alone.
+            let loose = |e: &Edge| {
+                wholly && !excludes_zero(slope) && delta.mig() > e.near && delta.mag() > e.far
+            };
             let done = if past {
-                edge.is_some_and(|e| e.narrow || delta.mag() <= e.near) || len <= floor / EDGE_PARTS
+                edge.is_some_and(|e| (e.narrow && !loose(&e)) || delta.mag() <= e.near)
+                    || len <= floor / EDGE_PARTS
             } else {
                 within(&k, &job.clip) || at_floor || self.near_inside(job, job.clip, k, delta, tm)
             };
