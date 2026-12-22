@@ -2793,7 +2793,9 @@ fn a_line_along_a_side_to_the_corner_of_the_part_searched_is_decided() {
     let rim: Curve = Circle::new(f, Length::from_mm(1.0), Sense::Forward)
         .unwrap()
         .into();
-    let corner = 0.4 * TAU / 4.0;
+    // the net's `u` is not the angle
+    let at = s.point(Point2::new(0.4 * turn, 0.3));
+    let corner = fmath::atan2(at.y, at.x);
     let ce = Extent1d::new(0.1, corner).unwrap();
     let got = hits(&rim, &ce, &s, &part).unwrap();
     let far = got
