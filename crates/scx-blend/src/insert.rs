@@ -1932,6 +1932,8 @@ pub enum RunOutWhy {
     Curve(CurveError),
     /// The trace of the blend the made faces carry.
     Trace(crate::TraceError),
+    /// The blend on the part without a wall's solid (row PF6819): what it names are that part's.
+    Blend(Box<InsertError>),
 }
 
 impl RunOutWhy {
@@ -1946,6 +1948,7 @@ impl RunOutWhy {
             Self::Bodyq(cause) => cause.kind(),
             Self::Curve(cause) => cause.kind(),
             Self::Trace(cause) => cause.kind(),
+            Self::Blend(cause) => cause.kind(),
         }
     }
 }
@@ -1959,6 +1962,9 @@ impl fmt::Display for RunOutWhy {
             Self::Transform(cause) => write!(f, "a slab was not moved: {cause}"),
             Self::Bodyq(cause) => write!(f, "a read of the part failed: {cause}"),
             Self::Curve(cause) => write!(f, "a face's band was not read: {cause}"),
+            Self::Blend(cause) => {
+                write!(f, "the blend on the part without the wall failed: {cause}")
+            }
             Self::Trace(cause) => write!(f, "the blend was not traced: {cause}"),
         }
     }
