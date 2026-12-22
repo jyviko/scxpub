@@ -56,8 +56,8 @@ impl JoinedRun {
 /// as far as `to`'s second, the last link's own run's limit read on the joined spine (row
 /// PF2544), as its own run may past its own end. `None` where the group is not one smooth spine
 /// ([`super::join_link`]), `first` is a closed form's run, closes at an end, or is on a
-/// spine joined already, or the march does not reach `to`: its faces are then built each on its
-/// own net, as before.
+/// spine joined at that end to other pieces than the group's, or the march does not reach `to`:
+/// its faces are then built each on its own net, as before.
 ///
 /// # Errors
 ///
@@ -94,10 +94,7 @@ fn march_joined(
     stop: &Stop,
 ) -> Result<Option<JoinedRun>, TraceError> {
     let e = first.sole();
-    if first.closed.is_some()
-        || first.closes.iter().any(Option::is_some)
-        || !first.blend.spine().is_single()
-    {
+    if first.closed.is_some() || first.closes.iter().any(Option::is_some) {
         return Ok(None);
     }
     let (Some(from), Some(last)) = (first.spans.first(), first.spans.last()) else {
@@ -105,7 +102,18 @@ fn march_joined(
     };
     let (_, edge_t) = curve_of(body, e)?;
     // the spine joined across the links, each from the far end of the one before
-    let mut spine = Spine::from(first.blend.spine().own().clone());
+    // (row PF7073: a first run already traced on past an end, along the next link's edge to the
+    // section their join holds ([`super::spine_past`]): what is joined at its other end stays,
+    // and at this end the links are joined anew, which must give the pieces it was traced on)
+    let held = first.blend.spine();
+    let (before, after) = if end == 1 {
+        (held.before().to_vec(), Vec::new())
+    } else {
+        (Vec::new(), held.after().to_vec())
+    };
+    let Ok(mut spine) = Spine::from_pieces(held.own().clone(), before, after) else {
+        return Ok(None);
+    };
     let (mut link, mut at_end) = (e, end);
     let mut joint = if end == 0 { edge_t[0] } else { edge_t[1] };
     let mut maps = Vec::with_capacity(links.len());
@@ -140,6 +148,14 @@ fn march_joined(
         let edge = body.edge(next).ok_or(TraceError::NoEdge { edge: next })?;
         at_end = usize::from(edge.start().id() == shared);
         (spine, link, joint) = (joined, next, far);
+    }
+    let (ran_on, joined) = if end == 1 {
+        (held.after(), spine.after())
+    } else {
+        (held.before(), spine.before())
+    };
+    if !joined.starts_with(ran_on) {
+        return Ok(None);
     }
     let mut out = JoinedRun {
         run: first.clone(),
