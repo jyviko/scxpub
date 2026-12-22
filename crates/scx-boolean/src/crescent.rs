@@ -276,6 +276,8 @@ pub(crate) struct Along<'a> {
     curve: &'a Curve,
     /// Its parameters at its least and its most place along the generator.
     t: [f64; 2],
+    /// Those places.
+    run: [f64; 2],
 }
 
 impl<'a> Along<'a> {
@@ -292,33 +294,48 @@ impl<'a> Along<'a> {
         } else {
             return None;
         };
-        Some(Self { line, curve, t })
+        let run = t.map(|t| place_along(line, curve.point(t)).0);
+        Some(Self {
+            line,
+            curve,
+            t,
+            run,
+        })
     }
 
     /// Where it runs along the generator, in order.
-    pub(crate) fn run(&self) -> [f64; 2] {
-        self.t
-            .map(|t| place_along(self.line, self.curve.point(t)).0)
+    pub(crate) const fn run(&self) -> [f64; 2] {
+        self.run
     }
 
     /// Its parameter at the place `at` along the generator, or at the end nearest that.
     fn param(&self, at: f64) -> f64 {
         let [mut a, mut b] = self.t;
-        for (end, past) in [(a, at <= self.run()[0]), (b, at >= self.run()[1])] {
-            if past {
-                return end;
-            }
+        let [mut p, mut q] = self.run;
+        if at <= p {
+            return a;
         }
-        // Bisection to rounding.
-        for _ in 0..128 {
-            let m = 0.5 * (a + b);
+        if at >= q {
+            return b;
+        }
+        let close = 4.0 * f64::EPSILON * (p.abs() + q.abs());
+        // The place between, by the chord, and by halves each third time: the piece runs one way.
+        for k in 0..192 {
+            let half = 0.5 * (a + b);
+            let chord = a + (b - a) * ((at - p) / (q - p));
+            let inside = chord > a.min(b) && chord < a.max(b);
+            let m = if k % 3 < 2 && inside { chord } else { half };
             if m == a || m == b {
                 break;
             }
-            if place_along(self.line, self.curve.point(m)).0 < at {
-                a = m;
+            let x = place_along(self.line, self.curve.point(m)).0;
+            if (x - at).abs() <= close {
+                return m;
+            }
+            if x < at {
+                (a, p) = (m, x);
             } else {
-                b = m;
+                (b, q) = (m, x);
             }
         }
         0.5 * (a + b)
