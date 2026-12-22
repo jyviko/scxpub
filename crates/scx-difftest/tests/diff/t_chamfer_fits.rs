@@ -351,12 +351,30 @@ fn the_leaning_boss_s_root_is_chamfered_past_its_chord_s_ends() {
         "kernel_cases/fillets/cov-junction-boss-tilt-20-root-round.bodies.json.gz",
         "b12",
     );
-    for (d, truth) in [(0.05, 38_601.159_581_765), (0.1, 38_601.285_825_882)] {
-        let b = blended(&o, &[5, 6], "chamfer", d).unwrap_or_else(|e| panic!("{d}: {e:?}"));
-        assert!(solid(&b), "{d}");
-        assert_eq!(b.faces().count(), 10, "{d}");
-        let v = volume(&b);
-        assert!((v - truth).abs() < 1e-6, "{d}: {v:.12} for {truth}");
+    // a traced net is owed to the accuracy asked times its area: the chord between the feet
+    // times the edge's speed, out to where the later foot meets the disc's plane. The miss is
+    // the trace's alone where it falls with the accuracy: at the finest at most a quarter of
+    // the worst at the two coarsest
+    for (d, truth, net) in [
+        (0.05, 38_601.159_581_765, 2.385_5),
+        (0.1, 38_601.285_825_882, 4.916_4),
+    ] {
+        let misses = [1e-5, 5e-6, 1e-6, 2e-7].map(|acc| {
+            let doc = Document::with_resolution(Resolution::new(Length::from_mm(acc)).unwrap());
+            let body = o.body.edit().finish(&doc).unwrap().0;
+            let b = blended_at(&doc, &body, &o, &[5, 6], "chamfer", d)
+                .unwrap_or_else(|e| panic!("{d} to {acc}: {e:?}"));
+            assert!(solid(&b), "{d} to {acc}");
+            assert_eq!(b.faces().count(), 10, "{d} to {acc}");
+            volume(&b) - truth
+        });
+        for (acc, miss) in [1e-5, 5e-6, 1e-6, 2e-7].into_iter().zip(misses) {
+            assert!(miss.abs() <= acc * net, "{d} to {acc}: {misses:?}");
+        }
+        assert!(
+            misses[3].abs() <= 0.25 * misses[0].abs().max(misses[1].abs()),
+            "{d}: the misses do not fall: {misses:?}"
+        );
     }
 }
 
