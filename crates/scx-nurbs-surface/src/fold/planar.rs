@@ -51,6 +51,7 @@ use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Poly3};
 use scx_num::budget::{Stop, Stopped};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath::powi;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -88,11 +89,9 @@ const MAX_PIECES: usize = MAX_REGULARITY_PATCHES;
 /// The most halvings of a boundary segment whose hull is too wide to show its distance.
 const MAX_SEGMENT_SPLITS: usize = 10;
 
-/// The halvings of each piece into columns where a path's bound comes within [`NEAR`] zones.
-const COLUMN_HALVINGS: usize = 4;
-
-/// How near the zone, in zones, a path's bound is before it is read by finer columns.
-const NEAR: f64 = 8.0;
+/// The halvings of each piece into columns by which a path's bound is read, each finer reading
+/// only where the one before came near the zone.
+const COLUMN_HALVINGS: [i32; 4] = [0, 2, 4, 6];
 
 /// One piece of the net and what is known of it.
 #[derive(Clone)]
@@ -623,11 +622,10 @@ fn deep(w: &[Piece], n: Vec3, r: f64) -> Option<Point2> {
 }
 
 /// Whether every path of `along` through `pieces` is proved shorter than `zone` (module docs):
-/// each piece one column, and where that comes near the zone, each parted into
-/// `2^COLUMN_HALVINGS`.
+/// each piece one column, then parted into finer ones ([`COLUMN_HALVINGS`]).
 fn shallow(pieces: &[&Piece], along: ParamAxis, zone: f64) -> bool {
-    let columns = |halvings: usize| {
-        let mut spans = Vec::with_capacity(pieces.len() << halvings);
+    let columns = |halvings: i32| {
+        let mut spans = Vec::new();
         for p in pieces {
             let (lo, hi) = match along {
                 ParamAxis::U => (p.uv.x_min(), p.uv.x_max()),
@@ -648,9 +646,18 @@ fn shallow(pieces: &[&Piece], along: ParamAxis, zone: f64) -> bool {
         }
         spans
     };
-    let whole = longest_path(columns(0));
-    // a speed that falls to 0 across a piece is at most a small multiple of its mean
-    whole < zone || (whole < NEAR * zone && longest_path(columns(COLUMN_HALVINGS)) < zone)
+    for halvings in COLUMN_HALVINGS {
+        let path = longest_path(columns(halvings));
+        if path < zone {
+            return true;
+        }
+        // where the speed falls evenly to 0 across a piece, `n` columns read its path long by
+        // one part in `n`; four times that is left before the finer reading is given up
+        if path > zone * (1.0 + 4.0 / powi(2.0, halvings)) {
+            return false;
+        }
+    }
+    false
 }
 
 /// The sum over the columns of `spans` (from, to, speed) of the largest speed times the width,
@@ -978,5 +985,66 @@ impl NurbsSurface<3> {
             (Sheet::Deep(a), Sheet::Deep(b)) => PlanarFold::Folds([b, a]),
             _ => PlanarFold::Undecided,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_nurbs::KnotVector;
+
+    use super::*;
+
+    fn bezier(p: usize) -> KnotVector {
+        KnotVector::new(p, [vec![0.0; p + 1], vec![1.0; p + 1]].concat()).unwrap()
+    }
+
+    fn whole(s: &NurbsSurface<3>) -> PlanarFold {
+        s.planar_fold(1e-5, &mut |_| TrimSide::Inside, &Stop::new())
+            .unwrap()
+            .0
+    }
+
+    /// `x = (u - 1/2)^3 + a u`, `y = 3 v` by its control points: `J = 3 (3 (u - 1/2)^2 + a)`.
+    fn stalled(a: f64) -> NurbsSurface<3> {
+        let points = [0.0, 0.25, 0.0, 0.25]
+            .into_iter()
+            .zip([0.0, a / 3.0, 2.0 * a / 3.0, a])
+            .flat_map(|(x, l)| [[x + l, 0.0, 1.0], [x + l, 3.0, 1.0]])
+            .collect();
+        NurbsSurface::new(bezier(3), bezier(1), Net::new(4, 2, points).unwrap(), None).unwrap()
+    }
+
+    /// At `a = 0` the Jacobian is zero on the whole line `u = 1/2` and changes no sign: no fold.
+    /// Below 0 the sheet turns back between `u = 1/2 -+ sqrt(-a/3)`, by `4 (-a/3)^(3/2)`:
+    /// 9.0e-6 at `a = -5.15e-4`, 1.1e-5 at `-5.9e-4`.
+    #[test]
+    fn a_line_where_the_sheet_stalls_is_no_fold() {
+        for a in [1.0, 0.0, -1e-6, -5.15e-4] {
+            assert_eq!(whole(&stalled(a)), PlanarFold::Unfolded, "a {a}");
+        }
+        for a in [-5.9e-4, -1e-2, -0.5] {
+            let PlanarFold::Folds(at) = whole(&stalled(a)) else {
+                panic!("a {a}: {:?}", whole(&stalled(a)));
+            };
+            let [p, q] = at.map(|p| 3.0 * (p.x - 0.5) * (p.x - 0.5) + a);
+            assert!(p * q < 0.0, "a {a}: {at:?}");
+        }
+    }
+
+    /// A net with a side drawn to a point, and one that is no plane.
+    #[test]
+    fn a_pole_does_not_fold_and_a_curved_net_is_not_asked() {
+        let net = |points: Vec<[f64; 3]>| {
+            NurbsSurface::new(bezier(1), bezier(1), Net::new(2, 2, points).unwrap(), None).unwrap()
+        };
+        let pole = net(vec![[0.0; 3], [0.0; 3], [2.0, 0.0, 0.0], [1.0, 3.0, 0.0]]);
+        assert_eq!(whole(&pole), PlanarFold::Unfolded);
+        let twisted = net(vec![
+            [0.0; 3],
+            [0.0, 3.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 3.0, 1.0],
+        ]);
+        assert_eq!(whole(&twisted), PlanarFold::NotPlanar);
     }
 }

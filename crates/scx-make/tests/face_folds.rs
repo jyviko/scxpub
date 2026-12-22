@@ -152,7 +152,7 @@ fn a_fold_past_the_trim_is_not_listed() {
 /// `(2/3, 1)` moved by `-s` along x: `x = 2u - s B1(u) B1(v)`, `y = 3v` (`B1 = 3t(1-t)^2`).
 /// The Jacobian `3 (2 - s B1'(u) B1(v))` is least on `u = 0` at `v = 1/3`: `3 (2 - 4s/3)`,
 /// zero at `s = 1.5`, and 6 at every corner. Past 1.5 the top turns back over `x < 0` by
-/// `-min x(u, 1/3)`: 9.97e-6 at 1.5095, 1.10e-5 at 1.51, about `(s - 1.5)^2 / 9`.
+/// `-min x(u, 1/3)`: 9.97e-6 at 1.5095, 1.02e-5 at 1.5096, about `(s - 1.5)^2 / 9`.
 fn pushed(s: f64, weights: bool, place: impl Fn([f64; 3]) -> [f64; 3]) -> NurbsSurface<3> {
     let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
     let points = (0..4)
@@ -185,7 +185,7 @@ fn far(p: [f64; 3]) -> [f64; 3] {
 }
 
 /// The row's case: the fold lies on one side of the box, away from the corners, and is
-/// reported once it turns back by more than the zone, 1e-5 (`s` from 1.51). At 1.5 the Jacobian
+/// reported once it turns back by more than the zone, 1e-5 (`s` from 1.5096). At 1.5 the Jacobian
 /// touches zero at a point, no fold; at 1.501 the top turns back by 1.1e-7, one place.
 #[test]
 fn a_fold_away_from_the_corners_is_found_past_the_zone() {
@@ -196,7 +196,8 @@ fn a_fold_away_from_the_corners_is_found_past_the_zone() {
         (1.49, false),
         (1.5, false),
         (1.501, false),
-        (1.509, false),
+        (1.5095, false),
+        (1.5096, true),
         (1.51, true),
         (1.52, true),
         (1.6, true),
@@ -252,20 +253,6 @@ fn a_trim_that_leaves_the_fold_out_does_not_fold() {
     // a face wholly on the folded part is one sheet, turned over
     let bx = Bound::Box(Extent2d::from_bounds(0.0, 0.3, 0.03, 0.36).unwrap());
     assert!(!found(&sheet_of(pushed(2.0, false, |p| p), Some(&bx))));
-}
-
-/// The Jacobian `3 (u - 1/2)^2` is zero on a whole line and changes no sign: no fold.
-#[test]
-fn a_line_where_the_surface_stalls_is_no_fold() {
-    // x = (u - 1/2)^3 + 1/8 by its Bernstein coefficients, y = 3v
-    let x = [0.0, 0.25, 0.0, 0.25];
-    let k = |p: usize| KnotVector::new(p, [vec![0.0; p + 1], vec![1.0; p + 1]].concat()).unwrap();
-    let points = x
-        .iter()
-        .flat_map(|&x| [[x, 0.0, 1.0], [x, 3.0, 1.0]])
-        .collect();
-    let s = NurbsSurface::new(k(3), k(1), Net::new(4, 2, points).unwrap(), None).unwrap();
-    assert!(!found(&sheet_of(s, None)));
 }
 
 /// A net that is not planar to the zone is not asked: the dart with its reflex corner raised
