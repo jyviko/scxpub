@@ -152833,4 +152833,7 @@ space); scx keeps its certified search and now reads the same distance.
   1, 50), a line touching an edge at its corner (five roundings, both ends, both ways), a line along a side to a corner.
   `a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises`: its upper bound was wrong. The curve rises as
   `z = s^2`, so the overlap ends at `s = sqrt(sqrt(3) / 2 tol) = 9.306e-4`; the test had `sqrt(0.75e-6) = 8.66e-4`.
-- Sampled: none. Retries: none.
+- Sampled: none. Retries: none. Slow-downs: the smaller pieces past a side, and one more enclosure of the second partials for
+  each. The tests both have, release, one core, millions of instructions, main / this branch: `nurbs_hits::` 31,754 / 33,889
+  (+6.7%), `line_nurbs_truth::` 1,947 / 2,068 (+6.2%), `nurbs_curve_hits::` 3,887 / 3,975 (+2.3%), `nurbs_stretches::`
+  23,683 / 24,098 (+1.8%), `intersect_nurbs::` 149 / 151 (+1.2%).
