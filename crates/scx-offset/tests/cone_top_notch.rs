@@ -221,3 +221,30 @@ fn a_seam_on_two_moved_rims_goes_where_both_arcs_run() {
         }
     }
 }
+
+/// The top and the side both offset by one distance, as SolidCraft asks it: in by 0.5 and 1 the
+/// pin builds these volumes too; in by 1.5, the notch closing 0.28 above the top, and out by 1 it
+/// refuses. The side's radius changes by `d sqrt(1.09)`. By the same integral.
+#[test]
+fn a_cones_top_and_side_offset_together_keep_the_notch() {
+    for seam in [0.0, 195.0, 270.0] {
+        let body = notched_cone(seam);
+        let faces = [
+            face_at(&body, [0.0, 0.0, 50.0]),
+            face_at(&body, [0.0, -17.5, 25.0]),
+        ];
+        for (d, want) in [
+            (-0.5, 48_044.822_457_794_4),
+            (-1.0, 45_192.846_513_141_4),
+            (-1.5, 42_451.581_717_145_4),
+            (1.0, 57_285.449_093_906_2),
+        ] {
+            let asks = faces.map(|f| (f, mm(d)));
+            let case = format!("seam {seam}, both {d}");
+            let made = with_cx(|cx| offset_faces(&body, &asks, Join::Extend, cx).map(|d| d.body));
+            let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &made);
+            assert!((vol(&made) - want).abs() < 1e-5, "{case}: {}", vol(&made));
+        }
+    }
+}

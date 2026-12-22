@@ -24,7 +24,7 @@ use scx_brep::seam::{
     Hull, Region, SeamRoom, Turned, cut_frame, or_left, seam_frame, seam_room, seam_room_beside,
     seam_room_clear_of, turn_back, turn_seam, turn_seam_fitting,
 };
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId};
+use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -364,8 +364,8 @@ fn with_seam(s: &Surface, x: scx_num::vector3d::Vec3) -> Option<Surface> {
 /// stretches, as of the loops: the result does not hang on where the seam lay. Each edge of
 /// `g` not on a replaced face and not its seam is cut where its curve meets the new surface
 /// ([`intersect_curve`]); a piece whose middle stands behind the new surface by more than the
-/// zone goes in the hull. An edge already behind the old plane all along ([`stays_behind`], a
-/// pocket's floor) is none that the move cuts away (row PF5711). Decided up front, from the
+/// zone goes in the hull. An edge already behind the old surface all along ([`stays_behind`],
+/// [`was_behind`], a pocket's floor) is none that the move cuts away (row PF5711). Decided up front, from the
 /// input and the asked surfaces.
 ///
 /// # Errors
@@ -412,14 +412,6 @@ fn lens(
         let Some(se) = over_box(s, &corners, m, budget, cx)? else {
             return Ok(None);
         };
-        let behind = |p: Point3, budget: &mut Budget| -> Result<Option<bool>, LocalError> {
-            let Some(at) = unless_spent(s.invert(p, None, None, budget, cx.stop))? else {
-                return Ok(None);
-            };
-            let uv = at.foot().at;
-            Ok(s.normal(uv, [Approach::Above; 2])
-                .map(|n| (p - s.point(uv)).dot(n.as_vec() * new_out) < -zone))
-        };
         // Not the seam (used twice), nor an edge the replaced face moves.
         for &e in &uses.once {
             turn(budget, cx.stop)?;
@@ -433,7 +425,7 @@ fn lens(
                 // A collapsed edge (a pole or apex) is its vertex: on the axis, the hull holds
                 // it as the axis where it stands behind.
                 let p = edge.start().point();
-                match behind(p, budget)? {
+                match behind(s, new_out, p, zone, budget, cx.stop)? {
                     None => return Ok(None),
                     Some(true) => hull.add_points(&frame, &[p], zone + spread.mm()),
                     Some(false) => {}
@@ -461,10 +453,18 @@ fn lens(
             let mut from = interval.min();
             for to in cuts.into_iter().chain([interval.max()]) {
                 if to > from {
-                    let Some(cut) = behind(curve.point(0.5 * (from + to)), budget)? else {
+                    let mid = curve.point(0.5 * (from + to));
+                    let Some(cut) = behind(s, new_out, mid, zone, budget, cx.stop)? else {
                         return Ok(None);
                     };
                     if cut {
+                        // perf: read only for an edge the new surface leaves behind it: one more
+                        // curve-surface intersection where the old surface is no plane.
+                        if !matches!(old.surface(), Surface::Plane(_))
+                            && was_behind(old.surface(), out, &corners, edge, zone, budget, cx)?
+                        {
+                            break;
+                        }
                         let Some(piece) = Extent1d::new(from, to) else {
                             return Ok(None);
                         };
@@ -476,6 +476,69 @@ fn lens(
         }
     }
     Ok((hull.is_whole() || !hull.arcs().is_empty()).then_some(hull))
+}
+
+/// Whether `p` stands behind `s` (the side `-out` of its normal) by more than `zone`; `None`
+/// where its foot is not found.
+///
+/// # Errors
+///
+/// As [`turn`].
+fn behind(
+    s: &Surface,
+    out: f64,
+    p: Point3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, LocalError> {
+    let Some(at) = unless_spent(s.invert(p, None, None, budget, stop))? else {
+        return Ok(None);
+    };
+    let uv = at.foot().at;
+    Ok(s.normal(uv, [Approach::Above; 2])
+        .map(|n| (p - s.point(uv)).dot(n.as_vec() * out) < -zone))
+}
+
+/// [`stays_behind`] for an old surface that is no plane: `edge` is shown to meet `old` nowhere
+/// but at its own ends ([`intersect_curve`] gives every meeting), and stands behind it between
+/// them. So a notch's floor and its mouth, inside a cone's old side, are not what the side's
+/// move cuts away. `corners` are the body's box's.
+///
+/// # Errors
+///
+/// As [`turn`].
+fn was_behind(
+    old: &Surface,
+    out: f64,
+    corners: &[Point3; 8],
+    edge: Edge<'_>,
+    zone: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, LocalError> {
+    let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+        return Ok(false);
+    };
+    let m = corners[0].distance(corners[7]);
+    let Some(over) = over_box(old, corners, m, budget, cx)? else {
+        return Ok(false);
+    };
+    let res = cx.doc.resolution();
+    let hits = intersect_curve(curve, interval, old, &over, res, budget, cx.stop);
+    let Some(hits) = unless_spent(hits)? else {
+        return Ok(false);
+    };
+    let ends = [edge.start().point(), edge.end().point()];
+    let at_an_end = |h: &CurveSurfaceHit| {
+        matches!(h, CurveSurfaceHit::Point { point, .. }
+            if ends.iter().any(|e| e.distance(*point) <= zone))
+    };
+    if !hits.iter().all(at_an_end) {
+        return Ok(false);
+    }
+    let mid = curve.point(0.5 * (interval.min() + interval.max()));
+    Ok(behind(old, out, mid, zone, budget, cx.stop)? == Some(true))
 }
 
 /// Whether `curve` over `interval` is shown to stand behind `plane` (the side `-out` of its
