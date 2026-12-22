@@ -29,6 +29,7 @@
 use std::sync::Arc;
 
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -50,7 +51,11 @@ impl Local {
     /// The local frame of `a` over `ae` and `b` over `be`, or `None` where the pair needs
     /// no move (within `4s` of the origin) or its boxes cannot be enclosed.
     pub(super) fn of(a: &Surface, ae: &Extent2d, b: &Surface, be: &Extent2d) -> Option<Self> {
-        let boxes = a.box_over(*ae)?.union(b.box_over(*be)?);
+        Self::about(a.box_over(*ae)?.union(b.box_over(*be)?))
+    }
+
+    /// The local frame of what lies in `boxes`, or `None` where it needs no move.
+    pub(super) fn about(boxes: Extent3d) -> Option<Self> {
         let size = boxes.max_length();
         if !(size.is_finite() && size > 0.0) {
             return None;
@@ -70,6 +75,21 @@ impl Local {
     pub(super) fn surface(&self, s: &Surface) -> Option<Surface> {
         let (moved, map) = s.transformed(&Affine::translation(-self.c)).ok()?;
         (map == UvMap::IDENTITY).then_some(moved)
+    }
+
+    /// `c` moved into the frame: its control points by `-c`.
+    pub(super) fn curve_in(&self, c: &NurbsCurve<3>) -> Option<NurbsCurve<3>> {
+        let points = c
+            .points()
+            .iter()
+            .map(|&[x, y, z]| [x - self.c.x, y - self.c.y, z - self.c.z])
+            .collect();
+        NurbsCurve::new(
+            c.knot_vector().clone(),
+            points,
+            c.weights().map(<[f64]>::to_vec),
+        )
+        .ok()
     }
 
     /// A point of the frame, back in the world (rounded once; [`Self::traced`] bounds it).

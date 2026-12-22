@@ -166,6 +166,14 @@ fn a_slit_torus_has_both_rims_chamfered_at_option_f() {
     torus_at_option_f(6.15, 5.0, 1.5, Proofs::Sample, 69010.15243);
 }
 
+/// Just past s* = 1.412942 the bisector's cut of a bevel grazes the bevel's rail. Its pcurve, held
+/// to the bevel's domain after its refit was measured, stood 1.35e-5 off the edge, and the body
+/// was returned so (row `PF6984`). Truth as below.
+#[test]
+fn a_slit_torus_grazing_its_rail_keeps_its_pcurves_on_the_edge() {
+    torus_at_option_f(6.15, 5.0, 1.413, Proofs::Sample, 69018.915360);
+}
+
 /// Past s* = 1.412942 the two bevels' rails pass each other across the bisector at the tube's
 /// lowest line, 2 (s - s*) apart: 0.014 mm at s 1.42 and 0.054 at 1.44. There the full check could
 /// not decide the torus against either bevel (row `PF6901`): the band along a rail was as wide as

@@ -148943,3 +148943,39 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   not proving it only keeps a flag. A loft's leave (`loft/leave.rs`) and slab (`loft/slab.rs`) refuse on it, so they ask the stored
   surface, as before, and `planar_fold` too where it is planar: at half the zone the near-cusp lofts of PF6128 were refused.
   `Offset`'s regularity through `certify_offset_regular`.
+
+## PF6984 and PF7069 as built (12-22, torus-slit-1 and -2): a pcurve held to a domain is judged as held
+
+**The case.** Both rims of the slit round a torus's tube (half 5 degrees, zA 6.15) chamfered at 1.413, just past `s* = 1.412942`, in Sample: the body came back with a pcurve 1.35e-5 off its edge where 1e-5 is allowed.
+
+**The cause: a bound stated before the pcurve was changed.**
+- The edge is the bisector's cut of a bevel, in the Boolean that keeps the bevel's ring on its own side. The march's sampled arm (`MarchCert`) takes it, `refit_keeping` re-traces it as Hermite spans (PF4809) and measures 4.8e-6.
+- `within_domains` (PF3594) then clamped the pcurve's control points into the bevel's domain, and the 4.8e-6 was recorded unread. The cut grazes the bevel's rail, the side `v = 0`: the curve stays inside, about 1e-4 mm from it at the nearest, but a control point of the span beside it stood outside. The clamp moved the image to 1.67e-5 from the curve.
+
+**Now, at each of the clamp's three uses:**
+- A re-traced span's control points are held to the domain before the span is tested (`held`), so what is tested is what is kept; a span the clamp moves too far is halved. The pin clamps each point before it tests it (`test_span_accuracy`).
+- A strip span proved against the walls is kept as traced only where the clamp would not move it. Its bound is of the pcurve as traced, so any other is re-traced, held, decided from its control points before any re-trace (`kept_spans`).
+- A branch kept as traced at a touch (`held_as_traced`) has each span the clamp moved read again, both images against the curve and against each other, at its ends and five inner points with the sag between them. An image may stand off by the zone or by what its certificate stated of it, whichever is larger; past that the branch is refused, located at its start. The readings are taken in a frame at the branch (`Local::about`) with nothing allowed for rounding, so a branch far from the origin is judged as one beside it; a stated debt past the zone stays where the held image stands no farther off than the traced one at any point read. The curve's own debt to the tangent contact stays as stated and does not excuse an image. A clamped pcurve that cannot be built is refused too, where the unclamped one was kept unsaid.
+- Prove takes none of these arms and is unchanged.
+
+**Results** (truth from `wrap_truth.py`, taken off the slit torus; slit cut under Prove, chamfer under Sample / all Prove / the pin): 1.413 69018.915292 / 69018.915353 / 69051.022056, truth 69018.915360; 1.42 69018.243130 / 69018.243192 / 69050.848452, truth 69018.243199; 1.44 69016.290866 / 69016.290930 / 69050.354347, truth 69016.290937. The pin's are docs/12 `pin-groove-rim-chamfer-short-of-option-f`. Nineteen sizes from 1.410 to 1.5: no failure and nothing undecided with the slit cut either way in Sample. No volume moved.
+
+**Open, there before this and not of these causes.**
+- 2 m from the origin in Sample, 1.435 to 1.45: the two bevels against each other are undecided (`Stalled` beside the vertex where the bisector's cut meets the bevel's own seam).
+- The all-NURBS twin is refused at every size asked from 1.2 to 1.5 in Sample and 1.41 to 1.5 in Prove (the mitre of two nets at the root's end is not traced).
+- PF7070: a refit's record is the largest of five samples a span, without the sag between them that the march's own record adds (PF3824): on this edge 4.78e-6 is stated and 5.09e-6 read, inside the zone. It is a reading of the samples, not a bound of the image.
+
+**Cost** (instructions:u, release, best of 3; the chamfer with the wedge and the cut before it; main b617a2ae55 / torus-slit-1's 09ec878df3 on one host, the pin best of 1 on another; not measured again after the strip and touch arms changed):
+
+| s | all Sample | all Prove | pin |
+|---|---|---|---|
+| 1.2 | 25.71 / 25.65 G | 35.57 / 35.58 G | 29.57 G |
+| 1.413 | 27.02 / 26.98 G | 42.81 / 42.81 G | 33.10 G |
+| 1.42 | 25.48 / 25.43 G | 42.32 / 42.33 G | 31.13 G |
+| 1.5 | 25.41 / 25.35 G | 42.14 / 42.15 G | 33.00 G |
+
+A strip span re-traced where it was kept costs its Hermite spans: not measured, no case known.
+
+Tests: `sampled_span::a_refit_held_to_the_domain_keeps_its_image_in_the_zone` (a circle grazing a flat patch's side), `sampled_span::a_strip_span_the_domain_moves_is_retraced`, `sampled_span::a_touch_kept_as_traced_refuses_an_image_the_domain_moves`, `sampled_span::a_touch_far_from_the_origin_is_judged_as_one_beside_it`, `faceface::kept_at_touch_tests` (the whole path of a kept touch), `groove_on_host::a_slit_torus_grazing_its_rail_keeps_its_pcurves_on_the_edge`.
+
+sampled: no new site (`MarchCert`'s arm). retries: none new. pin-shape: none.

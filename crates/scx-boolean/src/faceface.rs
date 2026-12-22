@@ -4455,19 +4455,15 @@ impl Found {
                     surfaces,
                     tol.mm(),
                     None,
+                    // Under the march's sampled arm (`decided`) the pcurves are held to the
+                    // surfaces' bounded domains, as the pin holds each point (row PF3594).
+                    decided.is_some(),
                     budget,
                     stop,
                 )? {
                     Some((curve, pcurves, dev)) => {
                         b.curve = Arc::new(curve);
-                        // Under the march's sampled arm (`decided`) the refit's pcurves are
-                        // held to the surfaces' bounded domains, as the pin holds each point
-                        // its refine places (row PF3594, [`general::within_domains`]).
-                        b.pcurves = if decided.is_some() {
-                            general::within_domains(&pcurves, surfaces)
-                        } else {
-                            pcurves
-                        };
+                        b.pcurves = pcurves;
                         Some(dev)
                     }
                     // The Sample arm of the refit's decision (row PF3594): a branch that ends
@@ -4480,15 +4476,29 @@ impl Found {
                     // `find_boundary_start_points_under`) and builds every operation from the
                     // boundary route's curves. Its pcurves are held to the surfaces' bounded
                     // domains as the pin holds every marched point
-                    // ([`general::within_domains`]). Taken only where the march's sampled arm
+                    // ([`general::held_as_traced`]); one whose image that moves past the zone is
+                    // refused (row PF6984). Taken only where the march's sampled arm
                     // took the branch (`decided`, MarchCert's fork, PF3302); otherwise
                     // refused as before.
                     None if decided.is_some()
                         && general::ends_at_touch(&b.ends, &t.nodes, surfaces) =>
                     {
-                        b.pcurves = general::within_domains(&b.pcurves, surfaces);
+                        let stated = stated_dev(c);
+                        let on = Stated::of(c).on_surface;
+                        let zone = res.zone().mm();
+                        let Some((held, off)) =
+                            general::held_as_traced(&b.curve, &b.pcurves, on, surfaces, zone)
+                        else {
+                            return Err(uncertified(&b.curve));
+                        };
+                        b.pcurves = held;
                         Some(Taken {
-                            dev: stated_dev(c),
+                            // a NaN is kept, refused below; `off` is a number
+                            dev: if stated.is_nan() {
+                                stated
+                            } else {
+                                stated.max(off)
+                            },
                             owed: Owed::TangentContact,
                         })
                     }
@@ -4519,12 +4529,13 @@ impl Found {
                     surfaces,
                     tol.mm(),
                     None,
+                    true,
                     budget,
                     stop,
                 )? {
                     Some((curve, pcurves, dev)) => {
                         b.curve = Arc::new(curve);
-                        b.pcurves = general::within_domains(&pcurves, surfaces);
+                        b.pcurves = pcurves;
                         pin_form = true;
                         Some(dev)
                     }
@@ -14685,5 +14696,127 @@ mod seam_corner_tests {
                 "upper first {upper_first}: {on:?}"
             );
         }
+    }
+}
+
+/// Rows `PF6984`, `PF7069`: a loose branch that ends where the surfaces touch and has no refit is
+/// kept as traced ([`Found::traced`]), its pcurves held to the surfaces' domains.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod kept_at_touch_tests {
+    use std::sync::Arc;
+
+    use scx_curve::Curve2;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Basis, DecisionSite, Owed, Site};
+    use scx_num::extent2d::Extent2d;
+    use scx_num::units::{Accuracy, Length, Resolution};
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_ssi::SsiError;
+    use scx_ssi::general::{
+        self, Branch, CurveBound, End, Ends, Node, NodeKind, OnSurface, Traced,
+    };
+    use scx_surface::Surface;
+
+    use super::Found;
+
+    /// The bilinear patch over the unit square: `o + u x + v y`.
+    fn patch(o: [f64; 3], x: [f64; 3], y: [f64; 3]) -> Surface {
+        let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let at = |u: f64, v: f64| core::array::from_fn(|i| o[i] + u * x[i] + v * y[i]);
+        let net = vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)];
+        NurbsSurface::new(kv(), kv(), Net::new(2, 2, net).unwrap(), None)
+            .unwrap()
+            .into()
+    }
+
+    /// Two flat squares 2e-5 apart, parallel everywhere, so no span between them solves. The
+    /// branch lies on the lower one at `y` (a cubic's controls over `x`), its image on the upper
+    /// 2e-5 off, as its certificate states, and the certificate states the curve 1e-3 from
+    /// the surfaces: a debt of the touch.
+    fn traced(y: [f64; 4]) -> Result<Found, SsiError> {
+        let (x, up) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let flat = patch([0.0; 3], x, up);
+        let above = patch([0.0, 0.0, 2e-5], x, up);
+        // a certificate, from a wall that crosses the lower square
+        let wall = patch([0.0, 0.5, -0.5], x, [0.0, 0.0, 1.0]);
+        let res = Resolution::DEFAULT;
+        let acc = Accuracy::new(res.zone()).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let mut met: Traced = general::intersect(
+            &flat,
+            &unit,
+            &wall,
+            &unit,
+            [acc; 2],
+            res,
+            res.approx(),
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let mut certificate = met.branches[0].certificate.clone();
+        certificate.curve = CurveBound::ToSurfaces(Length::from_mm(1e-3));
+        certificate.on_surface = [
+            OnSurface::Within(Length::ZERO),
+            OnSurface::Within(Length::from_mm(2e-5)),
+        ];
+        certificate.walls = None;
+        certificate.read = None;
+        let kv = || KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+        let xs = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
+        let space = (0..4).map(|i| [xs[i], y[i], 0.0]).collect();
+        let uv = (0..4).map(|i| [xs[i], y[i]]).collect();
+        let p = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv(), uv, None).unwrap()));
+        let node = |i: usize| Node {
+            point: Point3::new(xs[i], y[i], 0.0),
+            uv: [Point2::new(xs[i], y[i].max(0.0)); 2],
+            kind: NodeKind::Tangent,
+        };
+        met.nodes = vec![node(0), node(3)];
+        met.branches = vec![Branch {
+            curve: Arc::new(NurbsCurve::new(kv(), space, None).unwrap()),
+            pcurves: [p.clone(), p],
+            ends: Ends::Open {
+                start: End::Node(0),
+                end: End::Node(1),
+            },
+            certificate,
+        }];
+        let decided = Some(Site::Decision(DecisionSite::MarchCert).basis());
+        Found::traced(
+            met,
+            res,
+            [[None; 2]; 2],
+            [&flat, &above],
+            (None, decided),
+            &mut budget,
+            &stop,
+        )
+    }
+
+    /// Controls past the side by rounding: kept, at the debt the certificate states, owing the
+    /// tangent proof. The same branch grazing the side with its controls 8.3e-5 past it: held
+    /// there its images stand 6.25e-5 off the curve, which the debt does not answer for, and it
+    /// is refused at its start.
+    #[test]
+    fn a_branch_kept_at_a_touch_keeps_its_debt_and_refuses_a_moved_image() {
+        let found = traced([0.0, -1e-17, -1e-17, 0.0]).unwrap();
+        let [Some(m)] = found.sampled.as_slice() else {
+            panic!("{:?}", found.sampled)
+        };
+        assert!((m.mm() - 1e-3).abs() < 1e-15, "{}", m.mm());
+        let owed = Owed::TangentContact;
+        assert!(matches!(m.basis, Basis::Sampled { owed: o } if o == owed));
+
+        let graze = [1e-3 / 4.0, -1e-3 / 12.0, -1e-3 / 12.0, 1e-3 / 4.0];
+        let Err(SsiError::Uncertified { at }) = traced(graze).map(|f| f.sampled) else {
+            panic!("a moved image taken")
+        };
+        assert!(at.distance(Point3::new(0.0, 1e-3 / 4.0, 0.0)) < 1e-12);
     }
 }
