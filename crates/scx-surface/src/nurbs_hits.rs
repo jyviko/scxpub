@@ -896,9 +896,11 @@ fn cross(a: V3, b: V3) -> V3 {
 /// least a unit of `u` moves off a `u` side's line, and across `S_u`. 0 where not had.
 fn heights(su: V3, sv: V3) -> (f64, f64) {
     let n = cross(su, sv);
-    let area = dot(n, n).sqrt();
+    // each component by its own square: the normal's may change sign over a wide box
+    let size = |[x, y, z]: V3| Vec3::new(x, y, z).norm();
+    let area = size(n);
     let over = |s: V3| {
-        let h = (area / dot(s, s).sqrt()).lo;
+        let h = (area / size(s)).lo;
         if h.is_finite() { h.max(0.0) } else { 0.0 }
     };
     (over(sv), over(su))
@@ -1538,8 +1540,8 @@ impl Patches {
 struct Band {
     /// The coincidence: a foot that far past a side is within `tol` of it.
     on: [f64; 2],
-    /// The reach: a foot farther past a side is more than `tol` from it. Both endless where it
-    /// is not had.
+    /// The reach: a point of the curve within `tol` of the side has a foot nearer than this
+    /// ([`Search::covered`]). Both endless where it is not had.
     near: [f64; 2],
 }
 
@@ -3378,14 +3380,9 @@ impl<'a> Search<'a> {
     }
 
     /// `c`, a part of the clip, with each side that lies on a side of the clip moved out so far
-    /// that a curve's point within `tol` of `c` has a foot in it: `tol` over the least height
-    /// of the partials' parallelogram across the side ([`Self::reach_over`]), read over a box
-    /// that reaches twice that far in both directions ([`Self::covered`]). From a point of `c`
-    /// within `tol` to that box's sides is `2 tol` at least, so the nearest point of the box is
-    /// inside it: a foot, and one no farther than that reach from `c`. A sheared patch's height
-    /// is less than its speed, so this is past the coincidence (row PF2812). Read over the whole
-    /// clip once ([`Self::bands`]), else, where a patch turns so far that no height is had over
-    /// all of it, over `c`; endless where none is had there either.
+    /// that a curve's point within `tol` of `c` has a foot in it ([`Self::covered`]). Read over
+    /// the whole clip once ([`Self::bands`]), else, where a patch turns so far that no height is
+    /// had over all of it, over `c`; endless where none is had there either.
     fn near_clip(&self, job: &Job, c: [Ivl; 2]) -> [Ivl; 2] {
         if self.past_clip(c, [1.0; 2]) == c {
             return c;
@@ -3411,14 +3408,9 @@ impl<'a> Search<'a> {
             return true;
         }
         let near = self.near_clip(job, c);
-        if finite(&near) {
-            if meets(&k, &near) {
-                return false;
-            }
-            // a point of `c` within `tol` has a foot in `near`, so in `y`: it is no other
-            if within(&near, &y) {
-                return true;
-            }
+        // a point of `c` within `tol` has a foot in `near`, so in `y`: it is no other
+        if finite(&near) && !meets(&k, &near) && within(&near, &y) {
+            return true;
         }
         let ([cu, cv], [ku, kv]) = (c, k);
         let r = self.reach_over(job, [cu.hull(ku), cv.hull(kv)]);
@@ -3438,11 +3430,8 @@ impl<'a> Search<'a> {
             return true;
         }
         let Band { on, near } = self.bands(job);
-        if near[0].is_finite() && meets(&k, &self.past_clip(c, near)) {
-            return false;
-        }
         let ([ou, ov], [nu, nv]) = (on, near);
-        let pad = |near: f64, on: f64| 2.0 * if near.is_finite() { near } else { on };
+        let pad = |near: f64, on: f64| if near.is_finite() { near } else { 2.0 * on };
         let (pu, pv) = (pad(nu, ou), pad(nv, ov));
         let about = |x: Ivl, k: Ivl, r: f64| Ivl::new(x.lo - r, x.hi + r).hull(k);
         let r = self.reach_over(job, [about(c[0], ku, pu), about(c[1], kv, pv)]);
@@ -3463,16 +3452,22 @@ impl<'a> Search<'a> {
         [self.past(hu, 0.0), self.past(hv, 0.0)]
     }
 
-    /// The reach past the sides of `c`, per direction, from `first` on: [`Self::reach_over`] of
-    /// `c` grown by twice the reach it gives, so the partials are bounded wherever it is used
-    /// (row PF2812: read over the coincidence alone, a side the patch slows down past had its
-    /// curve at `0.98 tol` dropped). `None` where [`COVERS`] boxes do not hold their own reach.
+    /// How far past the sides of `c`, per direction, a box must reach to hold a foot of every
+    /// point of the curve within `tol` of a point `P` of `c`: twice `tol` over the least height
+    /// of the partials' parallelogram, read over the box itself, from `first` on. The box's
+    /// nearest point to the curve's lies within `tol` of it too, so within `2 tol` of `P`, and a
+    /// step from `P` to the box's sides is longer: it is inside, a foot. The partials are thus
+    /// bounded wherever the reach is used (row PF2812: read over the coincidence alone, a side
+    /// the patch slows down past had its curve at `0.98 tol` dropped). `None` where [`COVERS`]
+    /// boxes do not hold their own reach.
     fn covered(&self, job: &Job, c: [Ivl; 2], first: [f64; 2]) -> Option<[f64; 2]> {
         let mut r = first;
         for _ in 0..COVERS {
-            let [cu, cv] = c;
-            let wide = |x: Ivl, r: f64| Ivl::new(x.lo - 2.0 * r, x.hi + 2.0 * r);
-            let far = self.reach_over(job, [wide(cu, r[0]), wide(cv, r[1])]);
+            let ([cu, cv], [ru, rv]) = (c, r);
+            let wide = |x: Ivl, r: f64| Ivl::new(x.lo - r, x.hi + r);
+            let j = self.surface::<1>(job, [wide(cu, ru), wide(cv, rv)], [0.0; 3])?;
+            let (hu, hv) = heights(j.get(1, 0)?, j.get(0, 1)?);
+            let far = [2.0 * self.past(hu, 0.0), 2.0 * self.past(hv, 0.0)];
             if !(far[0].is_finite() && far[1].is_finite()) {
                 return None;
             }
@@ -3480,7 +3475,7 @@ impl<'a> Search<'a> {
                 return Some(r);
             }
             // the next box is read past what this one asks: its partials change over it
-            let ([ru, rv], [fu, fv]) = (r, far);
+            let [fu, fv] = far;
             r = [ru.max(1.25 * fu), rv.max(1.25 * fv)];
         }
         None
@@ -3531,7 +3526,7 @@ impl<'a> Search<'a> {
     /// `[0, 0]` where a bound is not had.
     ///
     /// Then the farthest a foot may lie past each side with the face still within `tol`
-    /// ([`Self::near_clip`]), over the clip grown by twice that ([`Self::covered`]); endless
+    /// ([`Self::near_clip`]), over the clip grown by that ([`Self::covered`]); endless
     /// where that is not had.
     ///
     /// perf: up to two and [`COVERS`] enclosures of the patch's first partials per job, taken
@@ -3670,7 +3665,7 @@ impl<'a> Search<'a> {
             ))
         };
         let Band { on, near } = self.bands(job);
-        let pad = |a: f64, b: f64| if a.is_finite() { 2.5 * a } else { 2.5 * b };
+        let pad = |a: f64, b: f64| if a.is_finite() { 1.25 * a } else { 2.5 * b };
         let first = [pad(near[0], on[0]), pad(near[1], on[1])];
         let short = |most: [f64; 2], pad: [f64; 2]| most[0] > pad[0] || most[1] > pad[1];
         let got = over(first).and_then(|got| {
