@@ -55,7 +55,8 @@ use scx_surface::Surface;
 use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, NurbsSite};
-use crate::faceface::{FaceFace, Lying};
+use crate::faceface::{Coincidence, FaceFace, Lying};
+use crate::film::NetFilms;
 use crate::geom::{Operands, Side, nurbs_at, surface_foot};
 use scx_ssi::analytic::Contact;
 
@@ -105,6 +106,7 @@ pub(crate) fn thin_at_contacts(
     labels: Labels<'_>,
     kept: &dyn Fn(Membership) -> bool,
     strip_edges: &BTreeSet<usize>,
+    nets: &NetFilms,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Thin, BooleanError> {
@@ -285,12 +287,7 @@ pub(crate) fn thin_at_contacts(
         let surface = ops.a.face(c.faces[0]).map(scx_brep::Face::surface);
         let same =
             surface.is_some_and(|s| ops.b.face(c.faces[1]).is_some_and(|f| f.surface() == s));
-        let at = match c.shared.first() {
-            Some(SharedRegion::Polygon(o)) => across(&o.on_a, same),
-            Some(SharedRegion::InBothFaces(at)) => at.iter().map(|[a, _]| *a).collect(),
-            None => Vec::new(),
-        };
-        at.into_iter().filter_map(move |uv| {
+        coincident_at(c, same).into_iter().filter_map(move |uv| {
             Some((
                 c.faces,
                 surface?.point(uv),
@@ -349,15 +346,43 @@ pub(crate) fn thin_at_contacts(
         let pair = matches!(asked, Asked::Lying(_, None)) && paired.contains(&faces);
         // A straight lying piece's wall is decided over its readings by its leans.
         let leans = matches!(asked, Asked::Lying(..)) && part.is_some() && more.is_finite();
+        // PF6815: two nets' film where it was proved for the pieces this place is on.
+        let net = match (asked, part) {
+            (Asked::Lying(_, None), Some(((1, li, _), _))) if pair => nets.at_lying(faces, li),
+            (Asked::Point, _) if paired.contains(&faces) => nets.at_point(faces, at),
+            _ => None,
+        };
         let reading = lost_sliver(
-            ops, faces, at, asked, pair, film, leans, rule, labels, &kept, budget, stop,
+            ops,
+            faces,
+            at,
+            asked,
+            pair,
+            (film, net),
+            leans,
+            rule,
+            labels,
+            &kept,
+            budget,
+            stop,
         )?;
         // The leans only bound a wall along the piece ([`Along::bound`]): anything else is
         // decided by the piece's middle read as it was before they were read (a wall the
         // leans alone find and cannot bound under the resolution is not refused).
         let strict = match reading {
             Reading::Lost { .. } if leans && part.is_some_and(|(_, p)| p == 1) => lost_sliver(
-                ops, faces, at, asked, pair, film, false, rule, labels, &kept, budget, stop,
+                ops,
+                faces,
+                at,
+                asked,
+                pair,
+                (film, net),
+                false,
+                rule,
+                labels,
+                &kept,
+                budget,
+                stop,
             )?,
             _ => reading,
         };
@@ -413,7 +438,10 @@ pub(crate) fn thin_at_contacts(
                 if walled && !whole {
                     continue;
                 }
-                let depth = if whole {
+                let depth = if let Some(depth) = net.filter(|_| whole) {
+                    // These pieces' alone: nothing is held for the pair ([`Thin::depths`]).
+                    depth
+                } else if whole {
                     let depth = pair_depth(ops, faces, side);
                     if side.is_some() {
                         thin.deepen(faces, depth);
@@ -2007,6 +2035,36 @@ pub(crate) fn coords_rounding(at: f64, origins: f64) -> f64 {
     COORD_ROUNDINGS * f64::EPSILON * (at + 2.0 * origins)
 }
 
+/// Whether the selection could lose a solid sliver between `faces`, however the two surfaces
+/// lie (the cells test of [`lost_sliver`], no foot taken).
+pub(crate) fn may_lose(
+    ops: Operands<'_>,
+    [fa, fb]: [FaceId; 2],
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+) -> Result<bool, BooleanError> {
+    let front_back = labels.face_cells(ops.a, fa)?;
+    let b_back = material_back(ops.b, fb)?;
+    Ok([(1.0, true), (1.0, false), (-1.0, true), (-1.0, false)]
+        .into_iter()
+        .any(|(s, toward)| {
+            let [below, between, above] =
+                slab(labels, front_back, b_back, s, toward).map(|m| (rule.solid)(m));
+            between && !below && !above
+        }))
+}
+
+/// Where a coincident pair is asked, in `a`'s parameters: at its first polygon ([`across`],
+/// the two faces the `same` surface or not), or at the points known beside a region with no
+/// outline of its own.
+pub(crate) fn coincident_at(c: &Coincidence, same: bool) -> Vec<Point2> {
+    match c.shared.first() {
+        Some(SharedRegion::Polygon(o)) => across(&o.on_a, same),
+        Some(SharedRegion::InBothFaces(at)) => at.iter().map(|[a, _]| *a).collect(),
+        None => Vec::new(),
+    }
+}
+
 /// Where in the convex polygon `poly` a coincident pair is asked: its centroid, and unless the
 /// two faces are the `same` surface, halfway from there to each corner.
 fn across(poly: &[Point2], same: bool) -> Vec<Point2> {
@@ -2179,7 +2237,8 @@ pub(crate) fn slab(
 /// rest of the wall, `kept` answering so; at a tangent section it never does) the feet are
 /// not taken. Surfaces no farther apart than `film` (beyond rounding) have no sliver between
 /// them: the proved distance of the faces from the surfaces they were read as, 0 for faces
-/// compared as they are.
+/// compared as they are. `net` is two nets' film proved for the pieces `at` is on
+/// ([`crate::film`]), which no closed form ([`film_bound`]) reads.
 #[expect(clippy::too_many_arguments, reason = "the build's read-only context")]
 fn lost_sliver(
     ops: Operands<'_>,
@@ -2187,7 +2246,7 @@ fn lost_sliver(
     at: Point3,
     asked: Asked,
     pair: bool,
-    film: f64,
+    (film, net): (f64, Option<f64>),
     leans: bool,
     rule: &Rule<'_>,
     labels: Labels<'_>,
@@ -2311,7 +2370,11 @@ fn lost_sliver(
             .filter(|m| m.bits().is_power_of_two() && walls.into_iter().flatten().all(|w| w == *m));
         let read = face_b
             .bounding_box()
-            .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x, None));
+            .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x, None))
+            .or(net.map(|bound| FilmBound {
+                bound,
+                rounding: 0.0,
+            }));
         // Two copies within their feet's rounding over the whole pair (the bound less its own
         // rounding, PF2924) stand apart nowhere: no film, nothing dropped (as the rounding
         // below passes one at the point asked).
@@ -2695,6 +2758,12 @@ pub(crate) fn sheets(
         let mut proved = true;
         let zone = ops.a.resolution().zone().mm();
         let reach = ops.coincidence(None, None);
+        // Two nets' film is proved piece by piece ([`crate::film`]): one piece's says nothing
+        // of another dropped on the same pair.
+        let net = |side: Side, f: FaceId| {
+            let face = ops.of(side).face(f).map(scx_brep::Face::surface);
+            matches!(face, Some(Surface::Nurbs(_)))
+        };
         while let Some(i) = todo.pop() {
             let Some(d) = dropped.get(i) else {
                 continue;
@@ -2713,7 +2782,7 @@ pub(crate) fn sheets(
                 let bound = thin
                     .films
                     .iter()
-                    .find(|f| f.faces == p)
+                    .find(|f| f.faces == p && !(net(Side::A, p[0]) && net(Side::B, p[1])))
                     .map(|f| f.bound)
                     .or_else(|| d.off.get(&other).copied())
                     .or_else(|| d.depth(other, thin.toward.get(&(p, !d.solid)).copied()))

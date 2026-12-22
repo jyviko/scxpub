@@ -162,12 +162,13 @@ enum Took {
 }
 
 impl<'s> SheetCover<'s> {
-    /// The cover of the piece of `s` in `uv`, every box proved at most `aim` from `g` with
-    /// its image where `lands` allows. `holds` tells of a box as [`sheet_reach`]'s does;
-    /// `lands` whether a box of `g`'s parameters may meet the piece's partner (`false` only
-    /// where it is proved to miss it, so that another part of the net nearby gives no foot).
-    /// `near` is a point of `g`'s parameters near the foot of `uv`'s middle. `None` where it is
-    /// not so proved.
+    /// The cover of the piece of `s` in `uv`, every box proved at most `aim` from the piece of
+    /// `g` that `kept` tells of (not from `g` alone: past that piece's rim, in a hole of it or
+    /// on another fold, the net is no wall). `holds` tells of a box as [`sheet_reach`]'s does,
+    /// `kept` the same of a box of `g`'s parameters and the partner's piece; only a box
+    /// proved inside the partner is evidence, one that may meet its rim is charged the way
+    /// back inside ([`Piece::placed`]) or cut. `near` is a point of `g`'s parameters near the
+    /// foot of `uv`'s middle. `None` where it is not so proved.
     ///
     /// # Errors
     ///
@@ -182,7 +183,7 @@ impl<'s> SheetCover<'s> {
         g: &'s Surface,
         aim: f64,
         holds: &mut dyn FnMut(&Extent2d) -> Option<bool>,
-        lands: &mut dyn FnMut(&Extent2d) -> bool,
+        kept: &mut dyn FnMut(&Extent2d) -> Option<bool>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, CoverError> {
@@ -205,10 +206,14 @@ impl<'s> SheetCover<'s> {
                 Some(Took::Read(piece)) => piece,
             };
             if piece.bound <= aim {
-                budget.charge(1)?;
-                if lands(&piece.image) {
+                if let Some(piece) = piece.placed(aim, kept, budget)? {
                     cover.boxes.push((b, piece));
                     continue;
+                }
+                // A box wholly of the piece whose image is wholly off the partner: the map
+                // follows a part of the net that is no wall, and so would its halves'.
+                if holds(&b) == Some(true) && kept(&piece.image) == Some(false) {
+                    return Ok(None);
                 }
             }
             if cover.reads + todo.len() >= MAX_NET_READS {
@@ -235,8 +240,8 @@ impl<'s> SheetCover<'s> {
 
     /// Cuts the boxes of the largest bounds further while the cover's bound is over twice the
     /// largest distance read at a box's middle (never under `floor`): a heuristic for when to
-    /// stop, not a bound. A box goes only when all that replaces it is read, with no larger
-    /// a bound and its image where `lands` allows, so the cover is complete and
+    /// stop, not a bound. A box goes only when all that replaces it is read and placed on the
+    /// partner's piece with no larger a bound, so the cover is complete and
     /// [`SheetCover::bound`] proved at every step. At most [`MAX_TIGHTENING`] reads, within
     /// the cover's cap.
     ///
@@ -249,7 +254,7 @@ impl<'s> SheetCover<'s> {
         &mut self,
         floor: f64,
         holds: &mut dyn FnMut(&Extent2d) -> Option<bool>,
-        lands: &mut dyn FnMut(&Extent2d) -> bool,
+        kept: &mut dyn FnMut(&Extent2d) -> Option<bool>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), CoverError> {
@@ -280,10 +285,9 @@ impl<'s> SheetCover<'s> {
                 match self.take(h, w, holds, budget)? {
                     Some(Took::Empty) => {}
                     Some(Took::Read(p)) if p.bound <= parent => {
-                        budget.charge(1)?;
-                        if !lands(&p.image) {
+                        let Some(p) = p.placed(parent, kept, budget)? else {
                             return Ok(());
-                        }
+                        };
                         halves.push((h, p));
                     }
                     _ => return Ok(()),
@@ -430,6 +434,8 @@ struct Piece {
     image: Extent2d,
     /// How many spans of a net `g` that meets.
     spans: usize,
+    /// The largest lengths of `g`'s first partials over the image.
+    speeds: [f64; 2],
 }
 
 impl Piece {
@@ -466,7 +472,13 @@ impl Piece {
         let (du, dv) = map.first((sb.su, sb.sv), (gb.su, gb.sv));
         let adds = [up_mul(length(du), hu), up_mul(length(dv), hv)];
         let middle = map.middle();
-        map.done(middle, up_sum(&[middle, adds[0], adds[1]]), adds, spans)
+        let speeds = [length(gb.su), length(gb.sv)];
+        map.done(
+            middle,
+            up_sum(&[middle, adds[0], adds[1]]),
+            adds,
+            (spans, speeds),
+        )
     }
 
     /// The mean value and the second-order bounds, the smaller.
@@ -524,7 +536,61 @@ impl Piece {
             (length(du) * hu).min(length(dum) * hu + 0.5 * length(duu) * hu * hu + mixed),
             (length(dv) * hv).min(length(dvm) * hv + 0.5 * length(dvv) * hv * hv + mixed),
         ];
-        map.done(middle, bound, adds, 1)
+        map.done(middle, bound, adds, (1, [length(gb.su), length(gb.sv)]))
+    }
+
+    /// The piece with its bound held to the partner's own piece, at most `aim`: as it is
+    /// where the whole image is `kept`. Else the image is narrowed to a box `J` that is: any
+    /// point of the image moves into `J` along `u`, then `v`, both inside the image, by at most
+    /// `J`'s margins times the net's largest partials there, and that length is added. The
+    /// margins tried are a quarter of the bound (an image past the rim by its rounding) and all
+    /// the aim leaves. `None` where neither holds.
+    // perf: up to three trim queries per box, two of them for a box at the rim.
+    fn placed(
+        &self,
+        aim: f64,
+        kept: &mut dyn FnMut(&Extent2d) -> Option<bool>,
+        budget: &mut Budget,
+    ) -> Result<Option<Self>, Exhausted> {
+        budget.charge(1)?;
+        if kept(&self.image) == Some(true) {
+            return Ok(Some(self.clone()));
+        }
+        let left = aim - self.bound;
+        for d in [(0.25 * self.bound).min(0.5 * left), 0.999 * left] {
+            let Some((inner, charge)) = self.narrowed(d) else {
+                continue;
+            };
+            budget.charge(1)?;
+            let bound = up_sum(&[self.bound, charge]);
+            if bound <= aim && kept(&inner) == Some(true) {
+                return Ok(Some(Self {
+                    bound,
+                    ..self.clone()
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The image narrowed all round by up to `d` in space (half along each parameter), and
+    /// the most a point of the image moves to reach it, rounded up.
+    fn narrowed(&self, d: f64) -> Option<(Extent2d, f64)> {
+        let side = |lo: f64, hi: f64, speed: f64| {
+            let by = 0.5 * d / speed;
+            let mid = 0.5 * (lo + hi);
+            let (a, b) = ((lo + by).min(mid), (hi - by).max(mid));
+            let moved = (Ivl::from(a) - Ivl::from(lo))
+                .hi
+                .max((Ivl::from(hi) - Ivl::from(b)).hi);
+            (a, b, up_mul(moved.max(0.0), speed))
+        };
+        let i = self.image;
+        let (a, b, du) = side(i.x_min(), i.x_max(), self.speeds[0]);
+        let (c, e, dv) = side(i.y_min(), i.y_max(), self.speeds[1]);
+        let charge = up_sum(&[du, dv]);
+        (d > 0.0 && charge.is_finite()).then_some(())?;
+        Some((Extent2d::from_bounds(a, c, b, e)?, charge))
     }
 
     /// The box halved across the side that adds more to its bound.
@@ -662,12 +728,19 @@ impl Map {
     }
 
     /// The piece read, `None` for a bound that is not finite.
-    fn done(self, middle: f64, bound: f64, adds: [f64; 2], spans: usize) -> Option<Piece> {
+    fn done(
+        self,
+        middle: f64,
+        bound: f64,
+        adds: [f64; 2],
+        (spans, speeds): (usize, [f64; 2]),
+    ) -> Option<Piece> {
         let piece = self.unread(spans)?;
         bound.is_finite().then_some(Piece {
             middle,
             bound,
             adds,
+            speeds,
             ..piece
         })
     }
@@ -685,6 +758,7 @@ impl Map {
             adds: [speed(0), speed(1)],
             image: Extent2d::from_bounds(iu.lo, iv.lo, iu.hi, iv.hi)?,
             spans,
+            speeds: [f64::INFINITY; 2],
             w: self.w,
             a: self.a,
             m: self.m,
@@ -842,12 +916,12 @@ mod tests {
         ))
     }
 
-    /// The whole of `s` against `g` at `aim`, no trim, its image where `lands` allows.
+    /// The whole of `s` against `g` at `aim`, no trim, the partner as `kept` tells.
     fn cover<'s>(
         s: &'s Surface,
         g: &'s Surface,
         aim: f64,
-        lands: &mut dyn FnMut(&Extent2d) -> bool,
+        kept: &mut dyn FnMut(&Extent2d) -> Option<bool>,
         budget: &mut Budget,
     ) -> Result<Option<SheetCover<'s>>, CoverError> {
         let Surface::Nurbs(n) = s else {
@@ -860,14 +934,14 @@ mod tests {
             g,
             aim,
             &mut |_| Some(true),
-            lands,
+            kept,
             budget,
             &Stop::new(),
         )
     }
 
     fn whole<'s>(s: &'s Surface, g: &'s Surface, aim: f64) -> Option<SheetCover<'s>> {
-        cover(s, g, aim, &mut |_| true, &mut Budget::unlimited()).unwrap()
+        cover(s, g, aim, &mut |_| Some(true), &mut Budget::unlimited()).unwrap()
     }
 
     /// Two flat nets a film apart, by the origin and 2000 from it: proved for a film just
@@ -931,9 +1005,40 @@ mod tests {
             ribbon(&[(0.0, 0.0), (1.0, 0.0)]),
             ribbon(&[(0.0, 0.0), (1.0, 0.0)]),
         );
-        let mut left = |image: &Extent2d| image.x_min() < 0.5;
+        let mut left = |image: &Extent2d| match (image.x_min() >= 0.5, image.x_max() < 0.5) {
+            (true, _) => Some(false),
+            (_, true) => Some(true),
+            _ => None,
+        };
         let r = cover(&s, &g, 1e-5, &mut left, &mut Budget::unlimited());
         assert!(r.unwrap().is_none());
+    }
+
+    /// A unit floor against its own copy kept only for `x >= at`: at a rim the image passes by
+    /// 1e-6 the way back inside is charged, at one it passes by 1e-3 nothing is proved, however
+    /// wide the box that may meet the rim.
+    #[test]
+    fn an_image_past_the_rim_is_charged_the_way_back_or_refused() {
+        let (s, g) = (
+            ribbon(&[(0.0, 0.0), (1.0, 0.0)]),
+            ribbon(&[(0.0, 0.0), (1.0, 0.0)]),
+        );
+        let from = |at: f64| {
+            move |image: &Extent2d| {
+                if image.x_min() > at {
+                    Some(true)
+                } else if image.x_max() < at {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+        };
+        let near = cover(&s, &g, 1e-5, &mut from(1e-6), &mut Budget::unlimited());
+        let bound = near.unwrap().unwrap().bound();
+        assert!((1e-6..=1e-5).contains(&bound), "{bound}");
+        let far = cover(&s, &g, 1e-5, &mut from(1e-3), &mut Budget::unlimited());
+        assert!(far.unwrap().is_none());
     }
 
     /// The work is the operation's: its budget's end and its stop are errors, not refusals.
@@ -943,7 +1048,7 @@ mod tests {
             ribbon(&[(0.0, 0.0), (0.3, 0.0), (1.0, 0.0)]),
             ribbon(&[(0.0, 0.0), (1.0, 0.0)]),
         );
-        let r = cover(&s, &g, 1e-5, &mut |_| true, &mut Budget::new(5));
+        let r = cover(&s, &g, 1e-5, &mut |_| Some(true), &mut Budget::new(5));
         assert!(matches!(r, Err(CoverError::Exhausted(_))), "{r:?}");
         let stop = Stop::new();
         stop.set();
@@ -956,7 +1061,7 @@ mod tests {
             &g,
             1e-5,
             &mut |_| None,
-            &mut |_| true,
+            &mut |_| Some(true),
             &mut Budget::unlimited(),
             &stop,
         );
@@ -989,7 +1094,7 @@ mod tests {
         c.tighten(
             1e-12,
             &mut |_| Some(true),
-            &mut |_| true,
+            &mut |_| Some(true),
             &mut Budget::unlimited(),
             &Stop::new(),
         )
