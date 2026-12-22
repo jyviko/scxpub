@@ -150630,3 +150630,33 @@ Tests: `scx-offset` `sc_repin_c28_offset` and `ball_strip`, `scx-surface` `an_in
   stop or a spent budget in the edges' proof is passed on.
 
 sampled: none. retries: none.
+
+## PF6541 slice 2 and PF6657 as built (12-22, area-emboss-wide-7, -8, -12): a profile covers the part of the face that is there
+- Rule (Brett, D105): raised and sunk alike, an opening under a profile stays open through the added height, and past the
+  face's end the profile is cut off there. The same on a cylinder and on a flat face. Each profile and each face that cuts it off
+  is named by `WarningKind::ProfileClipped`, with a point of the cut.
+- How: the slab (PF6779, above) ends where the wall does, and each side of it is labelled with the face of the body across the wall's edge there; for text sunk past an edge, with the face
+  across the edge that ends the way down. The profile's prism met with it is the covered part. What cut a piece off is read from lineage: `emboss/clip.rs` follows each face of a piece back
+  through the Booleans (`scx_brep::carry`); one from a side of the slab is a cut. A side flush with the wall's end is the profile's own. Text that ends over a chamfer it is sunk through is not cut off.
+- Gone: the five-point fit on a cylinder (centroid and box corners). A profile is `NotFitting` when no part of the face is under it
+  (a leaning prism that meets the body only above or below the face too), or when it is wider than the rod, its floor or its cap.
+  Each is refused as `Missed { profile, at, why }`: `Off`, clear of the face; `Sliver`, touching it or left no wider than the
+  resolution, which cannot be told apart; `Wide`. `at` is the prism's point nearest the wall (`scx_bodyq::faces_contact`), or the
+  profile's furthest across.
+- Each part of a piece is asked for the wall under it before the parts are joined (`clip::landed`): the slab starts at the wall, so a part that stands on the wall has a patch of the slab's start for a
+  face, read from the labels with no Boolean. A leaning prism can pass a hole's far side over or under the face alone; that part is not built. `under::on_top` asks another question, of sunk text
+  only: which layers of the body inside the piece belong to the top.
+- Every part an opening leaves is kept on a plane or a cylinder, which a prism meets once. On other faces a piece in several
+  parts is still `PatchChoice`.
+- Refused with the profile and the place (`EmbossCause::Unattached`): a part that touches the rest along a line.
+- A flat wall is the picked face and the faces in one plane with it across shared edges (`slab::flat_wall`), as a cylinder's wall is every face on it. A neighbour, held as a plane or as a net, is in the
+  plane by a bound on its whole face's height over it (`face_range_along`), not by readings along its edges. The way down past an edge starts from all of that wall.
+- On a curved wall text sunk past an edge with a leaning neighbour names that neighbour: its floor ends there.
+- Set aside: reading the cover from the wall's edges against the profile (`footprint::cover`). It decides the same thing
+  a second time, costs with the wall's edges, and refuses where it cannot settle a case the Boolean builds.
+- pin: raised over an opening it plugs it, a letter wholly in one is reported built, and on a flat face it refuses every
+  profile the face is not whole under. Docs/12 `emboss-bridges-an-opening-in-a-wall`,
+  `emboss-letter-in-an-opening-reported-built`, `emboss-refused-over-a-flat-face-s-opening-or-edge`.
+- sampled: none new. retries: none. slow-downs: a miss is located by one search more; no Boolean more for a profile that is cut off.
+- A profile's side that just meets an opening's rim leaves the solid touching itself at one point (a sketch leaning 30 degrees, sunk). It is
+  built, the full check finds `VertexNotManifold` there and nothing else, and `WarningKind::Pinched` says where. solidcore builds the same.

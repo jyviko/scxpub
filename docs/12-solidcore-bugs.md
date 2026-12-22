@@ -6866,3 +6866,33 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 6fc7c8262c): `query/same_surface.rs` `same_meridian_control_net` bounds what the knots do by `degree * gap * span`, here 6e-12, so one surface at 1e-5. Read in the source, not run.
 - scx (row PF7361): carried the rule until then; the bound now holds the gap against the least stretch and the weights' spread, and what it does not prove goes to the certified comparison of the two curves.
 - Row: none. Evidence: crates/scx-surface/tests/same_revolution.rs `knots_a_little_apart_in_a_short_stretch_are_two_surfaces`.
+
+### `emboss-bridges-an-opening-in-a-wall`
+
+**A profile raised on a cylinder over an opening in the wall is built across it: the opening is closed by a plug.**
+
+- Input: a rod of radius 30, 20 long, drilled radially by 0.5 at 0.8 up from the sketch's middle; rectangles raised 1 over it.
+- Truth (Brett, D105): the hole stays open through the text. 5 x 3 with the hole at its middle adds the ring less the hole, 14.231428; 40 x 3 with the hole 7 off the middle adds 130.072551.
+- solidcore (`emboss_project_pieces`): its ring has no opening, so it adds 15.173937 and 131.041106, the plug reaching down into the hole. Sunk 1 it removes 14.232592 and 131.061747, the ring less the hole, which is right.
+- scx: the ring less the hole both ways, the hole open, and a warning naming the profile and the hole's wall (scx-plastic `emboss.rs::a_profile_across_an_opening_covers_the_wall_that_is_there`).
+- Row: none (scx right, PF6541). Seen: pin 784a872481.
+
+### `emboss-letter-in-an-opening-reported-built`
+
+**A profile wholly inside an opening of a cylinder's wall is reported as built: sunk, the body comes back unchanged; raised, with a second loose solid.**
+
+- Input: the rod of `emboss-bridges-an-opening-in-a-wall`, a square of 0.4 inside the hole of radius 0.5.
+- Truth: no wall is under it, so nothing can be sunk or raised: the letter is missed.
+- solidcore: sunk 1 removes 0 with no error; raised 1 adds 0.192001 as a lump that touches nothing.
+- scx: `NotFitting`, naming the profile, both ways (scx-plastic `emboss.rs::a_profile_in_an_opening_misses`).
+- Row: none (scx right, PF6541). Seen: pin 784a872481.
+
+### `emboss-refused-over-a-flat-face-s-opening-or-edge`
+
+**On a flat face a profile the face is not whole under is refused, raised and sunk, where the same case on a cylinder builds.**
+
+- Input: a block 40 x 30 x 10 with a hole of radius 1 through its top at (20, 15); 6 x 4 by 2, round the hole, across its rim, or a third over the block's edge; 6 x 1 cut in two by the hole.
+- Truth (Brett, D105): the profile covers the face that is there: 41.716815, 44.858407, 32 and 8.173554.
+- solidcore: not fitting, all of them, both ways.
+- scx: builds each, the hole open, with a warning naming what cut the profile off (scx-plastic `emboss.rs::a_flat_face_s_openings_and_edges_cut_a_profile_as_a_wall_s_do`).
+- Row: none (scx right, PF6657). Seen: pin 784a872481.
