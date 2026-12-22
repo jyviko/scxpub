@@ -509,17 +509,19 @@ fn f21_rounds_the_chamfers_inner_rim_on_the_new_f20() {
     );
 }
 
-/// Row PF6732 (t2 1222fE): F20's wall link (edge 125) alone under `Proofs::Prove`, planned by
-/// itself: its march, which the certified series misled (its lengths held still along the edge),
+/// Row PF6732 (t2 1222fE): F20's wall link (edge 125) under `Proofs::Prove`, planned with the
+/// rim's other two links (asked alone its wedge does not vary from link to link, and it takes
+/// one pair of setbacks, not held along its sections): its march, which the certified series misled (its lengths held still along the edge),
 /// runs the whole edge sampled, and at 15 points of each span its rails stand within the bound
 /// they record of the feet solved there.
 #[test]
-fn f20s_wall_link_alone_is_traced_whole_under_prove() {
+fn f20s_wall_link_is_traced_whole_under_prove() {
     let b = before_f20();
     let e125 = EdgeId::from_raw(125);
-    assert!(F20_PICKS.iter().any(|p| edge_near(&b, *p) == e125));
+    let edges: Vec<_> = F20_PICKS.iter().map(|p| edge_near(&b, *p)).collect();
+    assert!(edges.contains(&e125));
     let ask = BlendAsk {
-        edges: vec![e125],
+        edges,
         size: Size::Chamfer(Chamfer::Equal(Length::from_mm(5.0))),
         section: Section::Chord,
     };

@@ -128,6 +128,13 @@ impl Leave {
         self.owed
     }
 
+    /// [`Leave::owed`] where it is a held chamfer's rate along its sections
+    /// ([`scx_num::cert::Owed::ChamferAlong`], row `PF6732`).
+    pub(crate) fn owed_along(&self) -> Option<scx_num::cert::Owed> {
+        self.owed
+            .filter(|o| *o == scx_num::cert::Owed::ChamferAlong)
+    }
+
     /// Whether the rail crosses a smooth (G1) seam here, certified across the edge's fence
     /// (row `BL47`): the face across runs on tangent to the rail's face, so the ball rolls
     /// on onto it unless the blend ends at the crossing itself.

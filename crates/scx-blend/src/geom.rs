@@ -2027,6 +2027,25 @@ impl NetPlan<'_> {
     }
 }
 
+/// Row `PF6732`: what run or piece `i` of `planned` owes at the ends it shares with a roll-on
+/// across a smooth seam, where a held chamfer's rail crosses it by its sampled rate: the run
+/// that rolls on ends there, and the piece past the seam starts there on the same rail.
+fn seams_owe(planned: &crate::Planned, i: usize) -> impl Iterator<Item = groups::EndOwes> + '_ {
+    planned.seams().iter().filter_map(move |s| {
+        let end = match i {
+            _ if i == s.run => s.at.end,
+            _ if i == s.piece => 1 - s.at.end,
+            _ => return None,
+        };
+        s.at.owed.map(|owed| groups::EndOwes {
+            rail: s.at.rail,
+            end,
+            owed,
+            gap: 0.0,
+        })
+    })
+}
+
 /// [`faces`] with each face's blend: a run's, or a roll-on piece's (row `BL47b`). The pieces
 /// are traced last, once every run's face is built, so a chain refused at one of its own
 /// faces costs no march past its seams. Each run's net is fitted as `nets` says
@@ -2098,10 +2117,11 @@ pub(crate) fn chain_faces(
         items.push(groups::Item {
             run,
             ready: r,
-            leaves,
             net,
             proofs,
-            owes: true,
+            owes: (leaves.iter().filter_map(groups::EndOwes::of))
+                .chain(seams_owe(planned, i))
+                .collect(),
         });
     }
     // the roll-on pieces, made ready once every run's face is; nothing is built before all
@@ -2125,10 +2145,14 @@ pub(crate) fn chain_faces(
         items.push(groups::Item {
             run: std::borrow::Cow::Owned(piece),
             ready: r,
-            leaves,
             net: NetBy::Fit,
             proofs: Proofs::Prove,
-            owes: false,
+            // a piece's own leaves of a held chamfer owe on its ends as a run's do (row PF6732)
+            owes: (leaves.iter())
+                .filter(|l| l.owed_along().is_some())
+                .filter_map(groups::EndOwes::of)
+                .chain(seams_owe(planned, s.piece))
+                .collect(),
         });
     }
     let mut built = groups::shared(body, chain, &mut items, tol, fit, res, budget, stop)?;
@@ -2136,7 +2160,6 @@ pub(crate) fn chain_faces(
         let groups::Item {
             run,
             ready,
-            leaves,
             net,
             proofs,
             owes,
@@ -2145,10 +2168,8 @@ pub(crate) fn chain_faces(
             vec![f]
         } else {
             let mut faces = build(body, &run, ready, tol, fit, net, proofs, res, budget, stop)?;
-            if owes {
-                for face in &mut faces {
-                    groups::owe_leaves(face, leaves, false, false);
-                }
+            for face in &mut faces {
+                groups::owe_ends(face, &owes, false, false);
             }
             faces
         };

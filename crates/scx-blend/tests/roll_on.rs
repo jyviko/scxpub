@@ -17,7 +17,7 @@ use scx_blend::{
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -693,6 +693,35 @@ fn a_held_chamfer_rolled_off_the_round_between_planes_claims_no_bound() {
         let body = leaning(lean);
         let ask = front(&body, &[0, 1, 2]);
         let out = inserted_under(&body, &ask, Proofs::Prove).unwrap();
+        // row PF6732: a vertex the front cuts on a smooth seam of the round, where a foot rolls
+        // over it by its sampled rate, says so to a caller, not only the nets
+        let round = (body.faces())
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let on_seam = |p: Point3| {
+            (round.loops().flat_map(scx_brep::Loop::uses))
+                .filter_map(|u| body.edge(u.record().edge))
+                .any(|e| {
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return false;
+                    };
+                    let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
+                    let s = (p - a).dot(b - a) / (b - a).dot(b - a);
+                    matches!(curve, scx_curve::Curve::Line(_))
+                        && s > 0.0
+                        && s < 1.0
+                        && (a + (b - a) * s - p).length() <= 1e-7
+                })
+        };
+        assert!(
+            out.vertices().any(|v| on_seam(v.point())
+                && v.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::ChamferAlong)),
+            "{lean}: {:?}",
+            out.vertices()
+                .filter(|v| on_seam(v.point()))
+                .map(|v| (v.point(), v.accuracy()))
+                .collect::<Vec<_>>()
+        );
         let nets = crate::toilet_rim_chamfer::held_nets(&out);
         assert_eq!(nets.len(), 2, "{lean}");
         for net in nets {

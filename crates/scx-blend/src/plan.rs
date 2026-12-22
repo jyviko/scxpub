@@ -739,6 +739,7 @@ fn roll_on(
         swing,
         beyond: None,
         cut: None,
+        owed: l.owed_along(),
     };
     // a piece to the run's own end, traced with the plan ([`onto_ends`]): its cap is cut on it
     if let Some(traced) = to_end {
@@ -1221,6 +1222,7 @@ fn onto_ends(
             swing: 0.0,
             beyond: end_reach(body, run, vertex, &l, scale),
             cut: end_cut(body, run, vertex, rims),
+            owed: l.owed_along(),
         };
         // the gate above holds: the ball rolls on over the seam, and a piece the march does
         // not build is refused by name, as a join's is
@@ -1289,6 +1291,7 @@ fn read_onto_ends(
             swing: 0.0,
             beyond: end_reach(body, run, vertex, l, scale),
             cut: end_cut(body, run, vertex, rims),
+            owed: l.owed_along(),
         };
         if let Some(piece) =
             crate::trace::roll_on_to_end(body, run, at, l.edge(), tol, scale, budget, stop)
@@ -2240,6 +2243,7 @@ fn back_on(
             swing: 0.0,
             beyond: None,
             cut: None,
+            owed: l.owed_along(),
         };
         if roll_on_next(body, t.runs(), k, at).is_some() {
             return Ok(Backed::Not);
@@ -2337,6 +2341,7 @@ fn onto_links(
                 swing: 0.0,
                 beyond: None,
                 cut: None,
+                owed: l.owed_along(),
             };
             roll_on_next(body, t.runs(), k, at).is_some()
         })
@@ -2409,6 +2414,7 @@ fn joins_read(
                     swing: 0.0,
                     beyond: None,
                     cut: None,
+                    owed: l.owed_along(),
                 };
                 roll_on_next(body, t.runs(), k, at).is_some()
             })
