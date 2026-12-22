@@ -32,6 +32,7 @@
 
 use core::f64::consts::{PI, TAU};
 
+use scx_bodyq::closest_to_point;
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId, FaceSide};
@@ -46,7 +47,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::{Bend, Surface, VolumeMap};
 
-use super::{EmbossCause, EmbossError, MAX_COORD, axial_bounds, fail, finite, wall_angles};
+use super::{
+    EmbossCause, EmbossError, MAX_COORD, Miss, Missed, axial_bounds, fail, finite, wall_angles,
+};
 
 mod outline;
 
@@ -404,6 +407,7 @@ fn chosen_wall(
     tol: f64,
     near: &scx_bodyq::Near,
     qualify: bool,
+    cx: &Cx<'_>,
 ) -> Result<Found, EmbossError> {
     let wall = || fail(Stage::Params, EmbossCause::NoWall);
     let mut candidates: Vec<Wall> = body
@@ -471,13 +475,51 @@ fn chosen_wall(
             }
             return Err(fail(
                 Stage::Params,
-                EmbossCause::NotFitting { profiles: vec![1] },
+                EmbossCause::NotFitting {
+                    profiles: e
+                        .regions
+                        .first()
+                        .map(|r| off_wall(body, &w, &laid, 1, r, cx))
+                        .into_iter()
+                        .collect(),
+                },
             ));
         };
         let (_, (lo, hi)) = outline::extent(&placed);
         (lo, hi, Some(placed))
     };
     Ok(Found::Wall(Box::new(w), (lo, hi), whole, read))
+}
+
+/// A profile clear of the wall `w`: of its segments' ends and middles as they are laid on it, the
+/// one nearest the face.
+fn off_wall(
+    body: &Brep,
+    w: &Wall,
+    laid: &Laid,
+    profile: usize,
+    region: &Region,
+    cx: &Cx<'_>,
+) -> Missed {
+    let mut budget = cx.budget();
+    let mut best: Option<(Point3, f64)> = None;
+    for s in region.outer().segments() {
+        for p in [s.start(), s.point_at(0.5)] {
+            let q = laid.point(p);
+            let (st, ct) = fmath::sin_cos(q.x / w.r);
+            let q = w.o + w.axis * q.y + (w.radial * ct + w.round * st) * w.r;
+            if let Ok(Some(foot)) = closest_to_point(body, &[w.face], &[], q, &mut budget, cx.stop)
+                && best.is_none_or(|(_, d)| foot.distance.mm() < d)
+            {
+                best = Some((q, foot.distance.mm()));
+            }
+        }
+    }
+    Missed {
+        profile,
+        at: best.map(|(q, _)| q),
+        why: Miss::Off,
+    }
 }
 
 /// The wall, its heights and the raised radius, checked against the depth and the pick, and
@@ -491,13 +533,16 @@ struct Placed {
     span: (f64, f64),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn place(
+    body: &Brep,
     e: &CylinderEmboss<'_>,
     w: Wall,
     (lo, hi): (f64, f64),
     whole: Option<Whole>,
     read: Option<&[WallLoop]>,
     tol: f64,
+    cx: &Cx<'_>,
 ) -> Result<Placed, EmbossError> {
     let past = || fail(Stage::Params, EmbossCause::DepthPastRadius);
     let rr = if w.outside {
@@ -562,7 +607,7 @@ fn place(
             && let Some(first) = reg.outer().segments().first()
             && !outline::holds(loops, laid.point(first.start()))
         {
-            off.push(i + 1);
+            off.push(off_wall(body, &w, &laid, i + 1, reg, cx));
         }
     }
     if !off.is_empty() {
@@ -684,11 +729,11 @@ pub fn emboss_cylinder(
     let mark = cx.scratch.owed_mark();
     check_params(e)?;
     let (tol, near) = tolerance(body, cx)?;
-    let Found::Wall(w, bounds, whole, read) = chosen_wall(body, e, tol, &near, false)? else {
+    let Found::Wall(w, bounds, whole, read) = chosen_wall(body, e, tol, &near, false, cx)? else {
         return Err(fail(Stage::Params, EmbossCause::NoWall));
     };
     let w = *w;
-    let p = place(e, w, bounds, whole, read.as_deref(), tol)?;
+    let p = place(body, e, w, bounds, whole, read.as_deref(), tol, cx)?;
     let raised = e.depth > 0.0;
     let exact = (w.r, p.rr);
     let mut tool: Option<Brep> = None;
@@ -790,12 +835,12 @@ pub fn infer_cylinder_emboss(
     {
         return Ok(None);
     }
-    let (w, bounds, whole, read) = match chosen_wall(body, e, tol, &near, true)? {
+    let (w, bounds, whole, read) = match chosen_wall(body, e, tol, &near, true, cx)? {
         Found::Wall(w, b, s, o) => (w, b, s, o),
         Found::NoMatch => return Ok(None),
     };
     let w = *w;
-    let p = place(e, w, bounds, whole, read.as_deref(), tol)?;
+    let p = place(body, e, w, bounds, whole, read.as_deref(), tol, cx)?;
     let first = e
         .regions
         .first()

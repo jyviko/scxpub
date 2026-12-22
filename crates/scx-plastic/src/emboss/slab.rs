@@ -45,7 +45,7 @@ struct Hole {
 /// The slab, and what each face of it stands at.
 pub(super) struct Slab {
     pub(super) body: Brep,
-    /// [`From::Wall`] for the wall and its offset, [`From::Beside`] for a side.
+    /// [`From::Wall`] where it starts, [`From::Cap`] for its other end, [`From::Beside`] for a side.
     pub(super) faces: Labels,
     /// The faces beside the wall along each side, by the one the side is labelled with: a side along
     /// several edges in line is one face.
@@ -122,6 +122,42 @@ pub(super) fn lies(body: &Brep, face: FaceId, cx: &Cx<'_>) -> Result<Lies, Embos
     })
 }
 
+/// The flat wall `face` is of, `on` its plane: it and the faces in one plane with it, no point of them
+/// further than `tol` from it, reached from it across the edges they share.
+pub(super) fn flat_wall(
+    body: &Brep,
+    face: FaceId,
+    on: &Frame,
+    tol: f64,
+    cx: &Cx<'_>,
+) -> Result<Vec<FaceId>, EmbossError> {
+    let n = Vec3::from(on.z());
+    let height = on.origin().to_vec().dot(n);
+    // A bound on the whole face's height over the plane, never a reading at points of it, and the pin's
+    // bound on two axes along one another. A face that is not bounded is not of the wall.
+    let level = |f: scx_brep::Face<'_>| -> Result<bool, EmbossError> {
+        let within = scx_bodyq::face_range_along(f, n)
+            .is_ok_and(|h| h.lo >= height - tol && h.hi <= height + tol);
+        Ok(within
+            && matches!(lies(body, f.id(), cx)?, Lies::Flat(by) if Vec3::from(by.z()).dot(n) > 1.0 - 1e-8))
+    };
+    let mut wall = vec![face];
+    let mut next = 0;
+    while let Some(&f) = wall.get(next) {
+        next += 1;
+        let Some(f) = body.face(f) else { continue };
+        for fin in f.uses().flat_map(|u| u.edge().fins()) {
+            if !wall.contains(&fin.face)
+                && let Some(by) = body.face(fin.face)
+                && level(by)?
+            {
+                wall.push(fin.face);
+            }
+        }
+    }
+    Ok(wall)
+}
+
 /// The world axis least along `d`.
 fn across(d: Vec3) -> Vec3 {
     [Vec3::X, Vec3::Y, Vec3::Z]
@@ -153,30 +189,41 @@ pub(super) fn sunk_past(
             .any(|e| beside.get(e).is_some_and(|f| past.contains(f)))
     });
     let all: BTreeSet<FaceId> = wall.union(past).copied().collect();
-    let region = outline(body, &all, &holes, on, cx)?;
+    let (region, across) = outline(body, &all, &holes, on, cx)?;
     let span = scx_make::Span::new(Length::from_mm(-depth), Length::from_mm(0.0));
     let made = scx_make::extrude(&region, on, span, cx)
-        .map_err(|e| fail(Stage::Make, EmbossCause::Make(e)))?
-        .body;
+        .map_err(|e| fail(Stage::Make, EmbossCause::Make(e)))?;
+    let mut faces = Labels::from([(made.faces.end, From::Wall), (made.faces.start, From::Cap)]);
+    for (&side, &by) in made
+        .faces
+        .walls
+        .iter()
+        .flatten()
+        .zip(across.iter().flatten())
+    {
+        faces.insert(side, From::Beside(by));
+    }
     let whole = Slab {
-        faces: made.faces().map(|f| (f.id(), From::Wall)).collect(),
-        body: made,
+        faces,
+        body: made.body,
         along: BTreeMap::new(),
     };
     drilled(whole, &holes, &beside, cx)
 }
 
-/// `faces`' outline on the plane of `on`, seen square to it, the rims of `holes` left out.
+/// `faces`' outline on the plane of `on`, seen square to it, the rims of `holes` left out; and for each
+/// segment of its loops, as the region was given them, the face of the body across the edge it is of.
 fn outline(
     body: &Brep,
     faces: &BTreeSet<FaceId>,
     holes: &[Hole],
     on: &Frame,
     cx: &mut Cx<'_>,
-) -> Result<Region, EmbossError> {
+) -> Result<(Region, Vec<Vec<FaceId>>), EmbossError> {
     let unread = |edge| fail(Stage::Params, EmbossCause::Outline { edge });
     // the outline's edges as they run round the faces, by the vertex each starts at
     let mut from: BTreeMap<VertexId, (VertexId, EdgeId, Sense)> = BTreeMap::new();
+    let mut other: BTreeMap<EdgeId, FaceId> = BTreeMap::new();
     for u in faces
         .iter()
         .filter_map(|&f| body.face(f))
@@ -188,13 +235,15 @@ fn outline(
         {
             continue;
         }
+        let by = e.fins().map(|f| f.face).find(|f| !faces.contains(f));
+        other.insert(e.id(), by.ok_or_else(|| unread(e.id()))?);
         let next = (u.end().id(), e.id(), u.record().sense);
         if from.insert(u.start().id(), next).is_some() {
             return Err(unread(e.id()));
         }
     }
     let zone = cx.doc.resolution().zone().mm();
-    let mut loops: Vec<Vec<Segment>> = Vec::new();
+    let mut loops: Vec<(Vec<Segment>, Vec<FaceId>)> = Vec::new();
     while let Some((start, (mut at, edge, sense))) = from.pop_first() {
         let mut run = vec![(edge, sense)];
         while at != start {
@@ -205,7 +254,7 @@ fn outline(
         let edges: Vec<EdgeId> = run.iter().map(|r| r.0).collect();
         let seen = scx_bodyq::project_edges(body, on, &edges, cx)
             .map_err(|_| fail(Stage::Params, EmbossCause::Outline { edge }))?;
-        let mut segments = Vec::new();
+        let (mut segments, mut across) = (Vec::new(), Vec::new());
         for ((edge, sense), pieces) in run.into_iter().zip(seen) {
             let mut part = Vec::new();
             for piece in pieces.ok_or_else(|| unread(edge))? {
@@ -214,15 +263,17 @@ fn outline(
             if sense == Sense::Reversed {
                 part = part.iter().rev().map(Segment::reversed).collect();
             }
+            let by = *other.get(&edge).ok_or_else(|| unread(edge))?;
+            across.extend(part.iter().map(|_| by));
             segments.extend(part);
         }
-        loops.push(segments);
+        loops.push((segments, across));
     }
     // The outer one encloses the most: by the area under its own curves, since a thin ring's two differ by
     // less than a polygon through points of them would. `Region::new` proves the others inside it.
     let mut outer = (0, f64::NEG_INFINITY);
     if loops.len() > 1 {
-        for (i, l) in loops.iter().enumerate() {
+        for (i, (l, _)) in loops.iter().enumerate() {
             let size = Polycurve::new(l.clone(), cx.doc.resolution())
                 .map_err(|e| fail(Stage::Make, EmbossCause::Make(scx_make::MakeError::from(e))))?
                 .signed_area()
@@ -235,9 +286,11 @@ fn outline(
     if loops.is_empty() {
         return Err(fail(Stage::Params, EmbossCause::NoFace));
     }
-    let outer = outer.0;
-    let outer = loops.swap_remove(outer);
-    Region::new(outer, loops, cx.doc.resolution())
+    loops.swap(0, outer.0);
+    let (mut holes, across): (Vec<_>, Vec<_>) = loops.into_iter().unzip();
+    let outer = holes.remove(0);
+    Region::new(outer, holes, cx.doc.resolution())
+        .map(|region| (region, across))
         .map_err(|e| fail(Stage::Make, EmbossCause::Make(scx_make::MakeError::from(e))))
 }
 
@@ -531,6 +584,9 @@ fn ring(
     // its two ends are its plane faces
     let sides = body.faces().map(|f| {
         let by = match f.surface() {
+            Surface::Cylinder(c) if (c.radius().mm() - r).abs() < (c.radius().mm() - to).abs() => {
+                return (f.id(), None);
+            }
             Surface::Plane(p) => {
                 let height = (p.frame().origin() - o).dot(a);
                 let near = |h: f64| (h - lo).abs() < (h - hi).abs();
@@ -542,22 +598,25 @@ fn ring(
             }
             _ => BTreeSet::new(),
         };
-        (f.id(), by)
+        (f.id(), Some(by))
     });
     let (faces, along) = labelled(sides);
     Ok(Some(Slab { body, faces, along }))
 }
 
-/// The labels of the slab's faces, each with the faces beside the wall along it (none for the wall and
-/// its offset), and those faces by label.
+/// The labels of the slab's faces, each with the faces beside the wall along it (`None` for the wall,
+/// empty for its offset), and those faces by label.
 fn labelled(
-    sides: impl Iterator<Item = (FaceId, BTreeSet<FaceId>)>,
+    sides: impl Iterator<Item = (FaceId, Option<BTreeSet<FaceId>>)>,
 ) -> (Labels, BTreeMap<FaceId, BTreeSet<FaceId>>) {
     let mut along: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
     let faces = sides
         .map(|(f, by)| {
-            let Some(&first) = by.first() else {
+            let Some(by) = by else {
                 return (f, From::Wall);
+            };
+            let Some(&first) = by.first() else {
+                return (f, From::Cap);
             };
             along.entry(first).or_default().extend(by);
             (f, From::Beside(first))
@@ -630,11 +689,7 @@ fn thickened(
             .body;
         // The wall's own faces and edges keep their ids in it; a side stands on such an edge.
         let (faces, by) = labelled(part.faces().map(|f| {
-            let by = if wall.contains(&f.id()) {
-                BTreeSet::new()
-            } else {
-                side(f, beside)
-            };
+            let by = (!wall.contains(&f.id())).then(|| side(f, beside));
             (f.id(), by)
         }));
         for (first, by) in by {
@@ -712,8 +767,10 @@ mod tests {
                 let down = Frame::new(Point3::new(0.0, 0.0, 0.0), -Vec3::Z, Vec3::X).unwrap();
                 (made.faces.start, down)
             };
-            let got = outline(&made.body, &BTreeSet::from([face]), &[], &on, &mut cx).unwrap();
+            let (got, across) =
+                outline(&made.body, &BTreeSet::from([face]), &[], &on, &mut cx).unwrap();
             assert_eq!(got.holes().len(), 1);
+            assert_eq!([across[0].len(), across[1].len()], [1, 5]);
             let want = PI * (100.0 - 9.9 * 9.9);
             assert!((got.area() - want).abs() < 1e-6, "{} {want}", got.area());
         }

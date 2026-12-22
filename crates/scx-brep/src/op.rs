@@ -1350,6 +1350,24 @@ pub enum WarningKind {
         /// The face's draft before, from the pull.
         tilt: Rad,
     },
+    /// A profile put on a face, raised or sunk, was cut off by the entity, a face of the operand
+    /// beside the face it was put on (its id kept in the result where it survives): the wall of an
+    /// opening, which stays open through the profile, or the face past that face's end. The rest
+    /// of the profile is built, in several parts where the cut leaves them (rows `PF6541`,
+    /// `PF6657`, ruling D105). One each profile and face.
+    ProfileClipped {
+        /// The profile's number in the ask (from 1).
+        profile: usize,
+        /// A point where it is cut off, x, y and z: on the cut side of the raised or sunk piece.
+        at: [Mm; 3],
+    },
+    /// The result touches itself at the entity, a vertex, alone: the faces round it are in several
+    /// pieces that share nothing else, as where a pocket's side just meets a hole's rim. The solid is
+    /// built as it is; the full check names the same vertex (`vertex_not_manifold`).
+    Pinched {
+        /// Where, x, y and z.
+        at: [Mm; 3],
+    },
 }
 
 /// Why a pick is not honoured ([`WarningKind::PickNotHonoured`]).

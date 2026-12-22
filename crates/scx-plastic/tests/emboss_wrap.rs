@@ -32,7 +32,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_plastic::FeatureError;
 use scx_plastic::emboss::{
-    CylinderEmboss, EmbossCause, emboss_cylinder, has_cylinder_emboss_wall, infer_cylinder_emboss,
+    CylinderEmboss, EmbossCause, Miss, Missed, emboss_cylinder, has_cylinder_emboss_wall,
+    infer_cylinder_emboss,
 };
 use scx_testkit::bodies::made::{block, cylinder};
 
@@ -520,7 +521,8 @@ fn a_badge_across_a_slanted_flats_edge_is_refused() {
     let past = polygon(&[[-14.0, 8.0], [-10.0, 8.0], [-10.0, 12.0], [-14.0, 12.0]]);
     assert!(matches!(
         wrap(&body, &[badge(), past], sketch(true), 1.0).unwrap_err(),
-        EmbossCause::NotFitting { profiles } if profiles == vec![2]
+        EmbossCause::NotFitting { profiles }
+            if matches!(profiles[..], [Missed { profile: 2, at: Some(_), why: Miss::Off }])
     ));
 }
 
