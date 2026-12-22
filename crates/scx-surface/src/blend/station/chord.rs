@@ -93,7 +93,7 @@ impl Blend {
                     (true, true) => End::Limit,
                 };
                 if !leg
-                    .stays((c, d), across, path.foot, end)
+                    .stays((c, d), across, path.foot, end, tol)
                     .ok_or_else(|| unread(support))?
                 {
                     return Ok(Some(ChordCrossing {
@@ -247,7 +247,18 @@ enum End {
 impl Leg<'_> {
     /// Whether the leg stays on the side `across` points to of the line through `on` square to
     /// `across`, `on` its foot where it ends there (`end`). `None` where it does not read.
-    fn stays(&self, (c, d): (Vec3, Vec3), across: Vec3, on: Vec3, end: End) -> Option<bool> {
+    ///
+    /// Where the wedge limits the chamfer, a section all within `tol` of the chord runs along it
+    /// and stays: into an end the faces turn tangent at the chamfer closes to nothing, and its
+    /// last chords lie nearer the face than the station's feet are solved to.
+    fn stays(
+        &self,
+        (c, d): (Vec3, Vec3),
+        across: Vec3,
+        on: Vec3,
+        end: End,
+        tol: f64,
+    ) -> Option<bool> {
         let side = |p: Vec3| (p - on).dot(across);
         if matches!(self.surface, Surface::Plane(_)) {
             let last = self.surface.jet::<0>(self.uv, ABOVE).get(0, 0)?;
@@ -261,6 +272,9 @@ impl Leg<'_> {
         walk_section(self.surface, (c, d), self.from, self.uv, nodes(), |p, v| {
             read.push((side(p), v.dot(across)));
         })?;
+        if end == End::Limit && read.iter().all(|(q, _)| q.abs() <= tol * across.length()) {
+            return Some(true);
+        }
         let taus: Vec<f64> = nodes().collect();
         // from the foot back: each cubic from the point nearer the start
         for (k, (tau, at)) in taus.windows(2).zip(read.windows(2)).enumerate() {
