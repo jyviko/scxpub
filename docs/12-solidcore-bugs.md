@@ -6750,6 +6750,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 | hyperbola a 0.01, b 0.01, t 10.2 +- 0.35 | 140 | 2.5e-5 | 0.059 |
 | parabola F 2.5, t 0.3 +- 2e-6 | 2.1e-5 | 8.8e-11 | 4.2e-5, past the arc's end |
 
+- On a body's edge: the frustum of radius `200 - z`, `z` 0 to 100, cut by the plane `y = d`, and `BSplineSurface::create_ruled_surface` from the cut's edge to a line. The sheet's edge at its halfway parameter is off along the edge by 9.8e-8 mm at d 0.1, 2.7e-6 at 0.01 and 9.8e-5 at 0.002; its points stay on the conic.
 - The twin still runs nearly along the arc; its point at a parameter is what is off. The pin's own STEP reader builds the same splines from the closed forms (`hyperbola_spline`, `parabola_spline`, `solidcore-step/src/topology/swept.rs`).
 - scx (PF7103): `Hyperbola::corner`, `Parabola::corner` are the closed forms, right to rounding at any distance. Before, scx intersected the tangents by their dot products, which squares the loss: up to 116 mm off at the origin.
 - Evidence: scx-curve `tests/nurbs_form.rs` `an_open_conic_s_form_is_the_conic_over_the_whole_arc`.
