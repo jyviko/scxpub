@@ -948,8 +948,11 @@ pub struct SectionMotion {
 /// it and its greatest curvature.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NearLine {
+    /// The most it lies off the line, in mm.
     pub off: f64,
+    /// The tangent of the most it leans off the line.
     pub lean: f64,
+    /// Its greatest curvature.
     pub bend: f64,
 }
 
