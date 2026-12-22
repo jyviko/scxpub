@@ -197,113 +197,90 @@ fn bands(b: &Brep) -> usize {
 
 const KEEP: EdgeOverflow = EdgeOverflow::KeepEdges;
 
-#[test]
-fn look() {
-    let asks = [
-        Ask::Round(12.0, KEEP),
-        Ask::Round(5.0, KEEP),
-        Ask::Round(19.0, KEEP),
-        Ask::Round(22.0, KEEP),
-        Ask::Round(22.0, EdgeOverflow::RollPast),
-        Ask::Bevel(12.0),
-    ];
-    let line = |name: String, body: &Brep, edges: Vec<EdgeId>, ask: Ask, bites: f64, p: Proofs| {
-        let n = edges.len();
-        match blended(body, edges, ask, p) {
-            Err(e) => println!(
-                "LOOK {name} {ask:?} {p:?} rim {n}: refused {}",
-                e.chars().take(160).collect::<String>()
-            ),
-            Ok(b) => {
-                let r = with_cx(p, |cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
-                let c = |k: usize| k;
-                println!(
-                    "LOOK {name} {ask:?} {p:?} rim {n}: f{} e{} v{} bands {} {:?} findings {} undecided {} dv {:e}",
-                    c(b.faces().count()),
-                    c(b.edges().count()),
-                    c(b.vertices().count()),
-                    bands(&b),
-                    r.class,
-                    r.list.len(),
-                    r.undecided.len(),
-                    vol(&b) - truth(ask, bites)
-                );
-            }
-        }
-    };
-    for ask in asks {
-        for (seam, at) in [
-            (0.0, -30.0),
-            (0.0, 30.0),
-            (0.0, 90.0),
-            (0.0, 180.0),
-            (0.0, -8.34),
-            (70.0, -30.0),
-            (-30.0, -30.0),
-        ] {
-            let b = disc(0.0, seam, &[at]);
-            line(
-                format!("seam {seam} at {at}"),
-                &b,
-                rim(&b),
-                ask,
-                1.0,
-                Proofs::Sample,
-            );
-        }
-        let b = disc(2000.0, 0.0, &[-30.0]);
-        line("x2000".into(), &b, rim(&b), ask, 1.0, Proofs::Sample);
-        let b = disc(0.0, 0.0, &[-30.0]);
-        line("prove".into(), &b, rim(&b), ask, 1.0, Proofs::Prove);
-        let one = rim(&b).into_iter().take(1).collect();
-        line("one edge".into(), &b, one, ask, 1.0, Proofs::Sample);
-        let b = disc(0.0, 0.0, &[-30.0, 150.0]);
-        line("two bites".into(), &b, rim(&b), ask, 2.0, Proofs::Sample);
-        let b = disc(0.0, 0.0, &[]);
-        line("no bite".into(), &b, rim(&b), ask, 0.0, Proofs::Sample);
-        for at in [-30.0, -8.34] {
-            let b = disc(0.0, 0.0, &[at]);
-            let e = rim(&b);
-            let t = scx_bodyq::nurbs_twin(&b, &[]).unwrap();
-            line(
-                format!("twin at {at}"),
-                &t.body,
-                e,
-                ask,
-                1.0,
-                Proofs::Sample,
-            );
-        }
-    }
-    let b = split_wall();
-    line(
-        "split wall".into(),
-        &b,
-        rim(&b),
-        asks[0],
-        1.0,
-        Proofs::Sample,
+/// The faces, edges and vertices of `b`.
+fn counts(b: &Brep) -> [usize; 3] {
+    [b.faces().count(), b.edges().count(), b.vertices().count()]
+}
+
+/// A blend over the bite, one band: the top, the bottom, the wall, the bite and the band. The
+/// top rail and its vertex; the band's seam from there to a vertex on the band's outline; the
+/// outline's two curves (on the wall and on the bite) between the bite's two corners; the
+/// bottom rim's two; the two uprights at the corners.
+const ONE_BAND: [usize; 3] = [5, 9, 6];
+
+/// Blends the whole top rim of `body` and holds the result to one band, a clean check and the
+/// derived volume.
+fn one_band(name: &str, body: &Brep, edges: Vec<EdgeId>, ask: Ask, proofs: Proofs) {
+    let out = blended(body, edges, ask, proofs).unwrap_or_else(|e| panic!("{name} {ask:?}: {e}"));
+    assert_eq!(bands(&out), 1, "{name} {ask:?} {proofs:?}: bands");
+    assert_eq!(counts(&out), ONE_BAND, "{name} {ask:?} {proofs:?}");
+    let r = with_cx(proofs, |cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+    assert!(r.list.is_empty(), "{name} {ask:?}: {:?}", r.list);
+    assert!(r.undecided.is_empty(), "{name} {ask:?}: {:?}", r.undecided);
+    let (got, want) = (vol(&out), truth(ask, 1.0));
+    assert!(
+        (got - want).abs() < 1e-9 * want,
+        "{name} {ask:?}: {got} for {want}"
     );
-    for ask in [asks[0], asks[5]] {
-        let b = disc(0.0, 0.0, &[-30.0]);
-        let out = blended(&b, rim(&b), ask, Proofs::Sample).unwrap();
-        for f in out.faces() {
-            println!("LOOK face {:?} {:?}", f.id(), f.surface());
-        }
-        for e in out.edges() {
-            if let EdgeShape::Curve { curve, interval } = e.shape() {
-                let pts: Vec<String> = (0..=32)
-                    .map(|k| {
-                        let q =
-                            curve.point(interval.min() + interval.length() * f64::from(k) / 32.0);
-                        format!("{:.3},{:.3},{:.3}", q.x, q.y, q.z)
-                    })
-                    .collect();
-                let fs: Vec<_> = e.fins().map(|f| f.face).collect();
-                println!("LOOK edge {:?} {fs:?} {}", e.id(), pts.join(" "));
-            }
-        }
+}
+
+const ROUND: Ask = Ask::Round(12.0, KEEP);
+const BEVEL: Ask = Ask::Bevel(12.0);
+
+/// The report's point: the rim's bite at -30 degrees, round 12, which built two bands.
+#[test]
+fn a_round_over_a_bite_is_one_band() {
+    let b = disc(0.0, 0.0, &[-30.0]);
+    one_band("-30", &b, rim(&b), ROUND, Proofs::Sample);
+    one_band("prove", &b, rim(&b), ROUND, Proofs::Prove);
+    let far = disc(2000.0, 0.0, &[-30.0]);
+    one_band("x 2000", &far, rim(&far), ROUND, Proofs::Sample);
+}
+
+/// As the round, for the chamfer of the same size.
+#[test]
+fn a_chamfer_over_a_bite_is_one_band() {
+    let b = disc(0.0, 0.0, &[-30.0]);
+    one_band("-30", &b, rim(&b), BEVEL, Proofs::Sample);
+    one_band("prove", &b, rim(&b), BEVEL, Proofs::Prove);
+    let far = disc(2000.0, 0.0, &[-30.0]);
+    one_band("x 2000", &far, rim(&far), BEVEL, Proofs::Sample);
+}
+
+/// Where the bite stands about the rim, and where the wall's seam does, change no count.
+#[test]
+fn the_band_is_one_wherever_the_bite_stands() {
+    for at in [
+        -170.0, -150.0, -120.0, -90.0, -60.0, -45.0, -33.0, -27.0, -20.0, -12.0, -8.34, 0.0, 11.0,
+        30.0, 90.0, 170.0,
+    ] {
+        let b = disc(0.0, 0.0, &[at]);
+        one_band(&format!("at {at}"), &b, rim(&b), ROUND, Proofs::Sample);
     }
+    for seam in [70.0, -30.0, 200.0] {
+        let b = disc(0.0, seam, &[-30.0]);
+        one_band(&format!("seam {seam}"), &b, rim(&b), ROUND, Proofs::Sample);
+    }
+}
+
+/// Every size between the bite's radius and the wall's height.
+#[test]
+fn the_band_is_one_at_every_size() {
+    let b = disc(0.0, 0.0, &[-30.0]);
+    for r in [10.1, 11.0, 13.0, 16.0, 16.2, 18.0, 19.0, 19.9] {
+        one_band("-30", &b, rim(&b), Ask::Round(r, KEEP), Proofs::Sample);
+    }
+}
+
+/// A wall split into two faces is another body: its round keeps an edge at the split across
+/// from the bite, where the two faces it rolls on change.
+#[test]
+fn a_split_of_the_wall_itself_keeps_its_edge() {
+    let b = split_wall();
+    let out = blended(&b, rim(&b), Ask::Round(5.0, KEEP), Proofs::Sample).unwrap();
+    assert_eq!(bands(&out), rim(&b).len());
+    let (got, want) = (vol(&out), truth(Ask::Round(5.0, KEEP), 1.0));
+    assert!((got - want).abs() < 1e-9 * want, "{got} for {want}");
 }
 
 /// The disc bitten at -30 degrees, its wall cut into two faces by the plane `y = 0`: at the

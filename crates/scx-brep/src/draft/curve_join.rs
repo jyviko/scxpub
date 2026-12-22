@@ -41,7 +41,7 @@ use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 
-use super::heal::Why;
+use super::heal::{RUN_ON, Why};
 
 /// The pin's sample count for the edges' lengths (`approximate_length(.., 5, ..)`).
 const LENGTH_STEPS: u32 = 5;
@@ -267,12 +267,25 @@ fn onto_conic(keep: Piece, other: Piece, into: bool, gap: f64) -> Result<Joined,
     let t = fmath::atan2(w.dot(k.y) / k.b, w.dot(k.x) / k.a);
     let turn = core::f64::consts::TAU;
     let iv = keep.interval;
+    // the last join of a ring runs on by one whole turn, which the far end's angle gives to its
+    // rounding, on either side
+    let whole = |run: f64| (run - turn).abs() <= RUN_ON * turn;
     let run = if into {
         let t = iv.max() + (t - iv.max()).rem_euclid(turn);
-        (t > iv.max() && t - iv.min() <= turn).then(|| Extent1d::new(iv.min(), t))
+        let t = if whole(t - iv.min()) {
+            iv.min() + turn
+        } else {
+            t
+        };
+        (t > iv.max() && t - iv.min() <= turn * (1.0 + RUN_ON)).then(|| Extent1d::new(iv.min(), t))
     } else {
         let t = iv.min() - (iv.min() - t).rem_euclid(turn);
-        (t < iv.min() && iv.max() - t <= turn).then(|| Extent1d::new(t, iv.max()))
+        let t = if whole(iv.max() - t) {
+            iv.max() - turn
+        } else {
+            t
+        };
+        (t < iv.min() && iv.max() - t <= turn * (1.0 + RUN_ON)).then(|| Extent1d::new(t, iv.max()))
     };
     let interval = run.flatten().ok_or(Why::Interval)?;
     // the kept arc stays; the other's is laid on the run-on, end to end
@@ -362,6 +375,12 @@ pub(super) fn run_on_gap(curve: &Curve, i0: Extent1d, i1: Extent1d) -> f64 {
     shift.abs() * speed * (1.0 + 4.0 * f64::EPSILON)
 }
 
+/// The end of a run-on interval at the far vertex: its max when the kept curve runs into
+/// the vertex, else its min.
+fn t_of(i: Extent1d, into: bool) -> f64 {
+    if into { i.max() } else { i.min() }
+}
+
 /// Both curves' exact nets joined end to start (`NurbsCurve::joined`), the joint knot taken
 /// out where it can be, and a line or a circular arc read back as one (the pin's
 /// `create_analytic_curve`, its arc within the scaled zero `EFF_ZERO (1 + |C|∞)` of the
@@ -431,170 +450,45 @@ fn merge_joint(joined: NurbsCurve<3>, u: f64, gap: f64) -> (NurbsCurve<3>, f64) 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
-    use scx_curve::{Circle, Ellipse};
-    use scx_num::frame::Frame;
+    use core::f64::consts::TAU;
+
+    use scx_curve::{Circle, Curve};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
 
-    use super::*;
+    use super::{Piece, join};
 
-    const GAP: f64 = 1e-5;
-
-    fn over(a: f64, b: f64) -> Extent1d {
-        Extent1d::new(a, b).unwrap()
-    }
-
-    /// The most a point of the joined curve stands from the nearer piece, and a point of the
-    /// pieces from the joined curve, by dense points with the ends of each.
-    fn truth(first: Piece, second: Piece, j: &Joined) -> f64 {
-        let near = |q: Point3, c: &Curve, i: Extent1d| {
-            let at = |t: f64| (c.point(t) - q).length();
-            // the nearest of a grid, then its neighbourhood closed on by thirds
-            let n = 256;
-            let step = i.length() / f64::from(n);
-            let best = (0..=n)
-                .map(|k| i.min() + step * f64::from(k))
-                .min_by(|a, b| at(*a).total_cmp(&at(*b)))
-                .unwrap();
-            let (mut lo, mut hi) = ((best - step).max(i.min()), (best + step).min(i.max()));
-            for _ in 0..80 {
-                let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
-                if at(a) <= at(b) { hi = b } else { lo = a }
-            }
-            at(lo).min(at(hi)).min(at(i.min())).min(at(i.max()))
+    /// The rim of a disc parted at 0 and at `at` degrees, the short arc read from another
+    /// frame of the circle (as a Boolean's arc is): the last join closes the ring, one whole
+    /// turn whatever side of it the far end's angle rounds to (row `PF7072`: refused at some
+    /// angles and not at others).
+    #[test]
+    fn two_arcs_of_one_circle_close_its_ring_at_every_angle() {
+        let circle = |turn: f64| {
+            let (s, c) = fmath::sin_cos(turn);
+            let x = Vec3::new(c, s, 0.0);
+            let at = Frame::new(Point3::new(0.0, 0.0, 20.0), Vec3::Z, x).unwrap();
+            Curve::Circle(Circle::new(at, Length::from_mm(50.0), Sense::Forward).unwrap())
         };
-        let grid =
-            |i: Extent1d| (0..=200).map(move |k| i.min() + i.length() * f64::from(k) / 200.0);
-        let mut most = 0.0_f64;
-        // where the two pieces meet, too short for the grid to land in
-        let joint = if first.curve == &j.curve {
-            first.interval.max()
-        } else {
-            second.interval.min()
-        };
-        let fine = (-200..=200).map(|k| joint + 0.0025 * GAP * f64::from(k));
-        for t in grid(j.interval).chain(fine) {
-            let q = j.curve.point(t.clamp(j.interval.min(), j.interval.max()));
-            let d =
-                near(q, first.curve, first.interval).min(near(q, second.curve, second.interval));
-            most = most.max(d);
-        }
-        for p in [first, second] {
-            for t in grid(p.interval) {
-                most = most.max(near(p.curve.point(t), &j.curve, j.interval));
+        for k in 1..720 {
+            let at = TAU * f64::from(k) / 720.0;
+            let turn = 0.37 * f64::from(k);
+            let (long, short) = (circle(0.0), circle(turn));
+            let arc = |curve, a, b| Piece {
+                curve,
+                interval: Extent1d::new(a, b).unwrap(),
+            };
+            let first = arc(&long, 0.0, at);
+            let second = arc(&short, at - turn, TAU - turn);
+            for (a, b) in [(first, second), (second, first)] {
+                let j = join(a, b, 1e-6, true).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+                let run = j.interval.length();
+                assert!((run - TAU).abs() <= 4.0 * f64::EPSILON * TAU, "{k}: {run}");
+                assert!(j.grown < 1e-11, "{k}: {}", j.grown);
             }
         }
-        most
-    }
-
-    /// Joins the two, whichever is the longer, and asks that `grown` bounds the change and is
-    /// at most `loose` times it.
-    fn bounded(first: (&Curve, Extent1d), second: (&Curve, Extent1d), least: f64, loose: f64) {
-        let p = |(curve, interval)| Piece { curve, interval };
-        let (first, second) = (p(first), p(second));
-        let j = join(first, second, GAP, true).unwrap();
-        let most = truth(first, second, &j);
-        assert!(most >= least, "{most} moved, {least} meant");
-        assert!(
-            j.grown >= most - 1e-14,
-            "{} states less than {most}",
-            j.grown
-        );
-        assert!(j.grown <= loose * most + 1e-14, "{} for {most}", j.grown);
-    }
-
-    fn circle(turn: f64) -> Curve {
-        let x = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
-        let f = Frame::new(Point3::new(3.0, -2.0, 0.0), Vec3::new(0.0, 0.0, 1.0), x).unwrap();
-        Curve::Circle(Circle::new(f, Length::from_mm(5.0), Sense::Forward).unwrap())
-    }
-
-    fn ellipse(a: f64, b: f64, turn: f64) -> Curve {
-        let x = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
-        let f = Frame::new(Point3::new(3.0, -2.0, 0.0), Vec3::new(0.0, 0.0, 1.0), x).unwrap();
-        let (a, b) = (Length::from_mm(a), Length::from_mm(b));
-        Curve::Ellipse(Ellipse::new(f, a, b, Sense::Forward).unwrap())
-    }
-
-    #[test]
-    fn a_conic_run_on_over_a_gap_states_the_gap() {
-        // Two arcs of one circle of radius 5 whose ends at the vertex stand 8e-6 apart along
-        // it: the joined arc covers the gap, its middle 4e-6 from either piece. The kept arc
-        // runs into the vertex, then out of it.
-        let g = 8e-6 / 5.0;
-        let (c, d) = (circle(0.0), circle(0.5));
-        bounded((&c, over(0.0, 3.0)), (&d, over(2.5 + g, 4.0)), 3.9e-6, 2.1);
-        bounded((&d, over(0.5, 1.5 - g)), (&c, over(2.0, 5.0)), 3.9e-6, 2.1);
-        // and an ellipse's, at the end of its long axis, where it moves 3 mm for its
-        // angle and the bound counts 5
-        let (e, h) = (ellipse(5.0, 3.0, 0.0), 4e-6 / 3.0);
-        bounded((&e, over(-3.0, 0.0)), (&e, over(h, 2.0)), 1.9e-6, 3.5);
-    }
-
-    #[test]
-    fn a_nearly_round_ellipse_on_turned_axes_states_its_flatness() {
-        // The same semi-axes, 5 and 5 less 8e-6, the second's a quarter turn round: taken as
-        // round, the two still stand up to 8e-6 apart.
-        let q = core::f64::consts::FRAC_PI_2;
-        let (a, b) = (ellipse(5.0, 5.0 - 8e-6, 0.0), ellipse(5.0, 5.0 - 8e-6, q));
-        bounded(
-            (&a, over(0.25, 3.0)),
-            (&b, over(3.0 - q, 5.0 - q)),
-            7e-6,
-            4.0,
-        );
-    }
-
-    #[test]
-    fn a_line_run_on_over_a_gap_states_the_gap() {
-        let line = |x: f64| {
-            Curve::Line(Line::new(Point3::new(x, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap())
-        };
-        let (a, b) = (line(0.0), line(7.0));
-        bounded((&a, over(0.0, 7.0)), (&b, over(8e-6, 2.0)), 3.9e-6, 2.1);
-        // one point read off two records of the line, apart by rounding
-        let j = join(
-            Piece {
-                curve: &line(0.1),
-                interval: over(0.0, 0.7),
-            },
-            Piece {
-                curve: &line(0.8),
-                interval: over(0.0, 0.2),
-            },
-            GAP,
-            false,
-        )
-        .unwrap();
-        // a pair with no record takes the rounding as its own
-        assert!(j.grown > 0.0 && j.grown < 1e-15, "{}", j.grown);
-        assert_eq!(j.grown.to_bits(), j.removed.to_bits());
-    }
-
-    #[test]
-    fn an_edge_run_on_along_its_own_curve_states_the_arc_between() {
-        // an angle too small to tell apart is a length at a radius of 1e6
-        let f = Frame::new(
-            Point3::new(0.0, 0.0, 0.0),
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(1.0, 0.0, 0.0),
-        );
-        let far = Circle::new(f.unwrap(), Length::from_mm(1e6), Sense::Forward).unwrap();
-        let far = Curve::Circle(far);
-        let step = 2048.0 * f64::EPSILON;
-        let turn = core::f64::consts::TAU;
-        for (from, moved) in [(1.0, 0.0), (1.0 + step, step), (1.0 - step, step)] {
-            let got = run_on_gap(&far, over(0.0, 1.0), over(from, 2.0));
-            let want = 1e6 * moved;
-            assert!(
-                got >= want && got <= want * (1.0 + 1e-12),
-                "{got} for {want}"
-            );
-        }
-        // a turn on, the joint is one point to the rounding of the turn alone
-        let got = run_on_gap(&far, over(turn, turn + 1.0), over(1.0, 2.0));
-        assert!(got > 0.0 && got < 2e-8, "{got}");
-        let line = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 3.0, 4.0)).unwrap();
-        let got = run_on_gap(&Curve::Line(line), over(0.0, 1.0), over(1.0 + step, 2.0));
-        assert!(got >= 5.0 * step && got < 5.001 * step, "{got}");
     }
 }

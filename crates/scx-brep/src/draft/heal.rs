@@ -68,7 +68,7 @@ const SAME_UV: f64 = 1e-7;
 
 /// How far the end of one edge's interval may be from the start of the next's, relative,
 /// and still run on: a few units in the last place of the parameter.
-const RUN_ON: f64 = 1e-12;
+pub(super) const RUN_ON: f64 = 1e-12;
 
 /// The most a join of two edges on one curve may move them where the caller names no gap: a
 /// joint's share ([`curve_join::JOINT`]) of the default zone. A
