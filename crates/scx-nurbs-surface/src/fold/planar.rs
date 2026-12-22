@@ -1216,7 +1216,7 @@ mod tests {
                 assert!(a <= lo && lo <= end && end <= hi && hi <= b);
                 end = hi;
             }
-            assert!(end == b);
+            assert_eq!(end.to_bits(), b.to_bits());
             open = open.into_iter().flat_map(|p| p.halves().unwrap()).collect();
         }
     }
