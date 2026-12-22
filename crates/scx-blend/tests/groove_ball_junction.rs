@@ -739,6 +739,9 @@ fn past_corners(b: &Brep, how: EdgeOverflow, proofs: Proofs) {
             (v - added).abs() < 5e-5,
             "{r} {how:?}: adds {v}, not {added}"
         );
+        if how == EdgeOverflow::KeepEdges {
+            assert_rim_stands(b, &got);
+        }
     }
 }
 
@@ -749,6 +752,63 @@ fn past_corners(b: &Brep, how: EdgeOverflow, proofs: Proofs) {
 fn past_the_rims_corners_the_ball_rolls_on_the_whole_rim() {
     past_corners(&body(), EdgeOverflow::KeepEdges, Proofs::Sample);
     past_corners(&body(), EdgeOverflow::KeepEdges, Proofs::Prove);
+}
+
+/// At a corner `V` the balls on both sides of it pass through `V` and through the point `L`
+/// nearer the sphere's centre on the line to it, `L = 0.415227` at 2 (from the ball's centre in
+/// closed form). The two faces run into each other between the two and end in a crease there, one
+/// at each of the eight corners; at 3 the ball meets that line first at `V`, and there is none.
+#[test]
+fn the_faces_beside_a_corner_end_in_a_crease() {
+    let b = body();
+    for (r, count) in [(2.0, 8), (3.0, 0)] {
+        let got = round(&b, upper(&b, true), r, Proofs::Sample).unwrap();
+        let on_corner = |p: Point3| (p.x.hypot(p.y) - 11.0).abs() < 1e-6 && p.z > 0.0;
+        let creases = got
+            .edges()
+            .filter(|e| {
+                let (p, q) = (e.start().point(), e.end().point());
+                (on_corner(p) != on_corner(q)) && ((p - q).length() - 0.415_227).abs() < 2e-6
+            })
+            .count();
+        assert_eq!(creases, count, "at {r}");
+    }
+}
+
+/// The junction below, and both in one blend: each adds what the one above does.
+#[test]
+fn past_the_rims_corners_below_and_on_both_sides() {
+    let b = body();
+    let base = volume(&b);
+    let turned = |down: bool| -> Vec<EdgeId> {
+        let on = |f: scx_brep::FaceId, ball: bool| {
+            b.face(f).is_some_and(|f| match f.surface() {
+                Surface::Sphere(_) => ball,
+                Surface::Torus(_) => !ball,
+                _ => false,
+            })
+        };
+        b.edges()
+            .filter(|e| e.fins().any(|f| on(f.face, true)) && e.fins().any(|f| on(f.face, false)))
+            .filter(|e| !down || e.start().point().z < 0.0)
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    for (how, added) in [
+        (EdgeOverflow::KeepEdges, 35.349_636),
+        (EdgeOverflow::RollPast, 40.039_123),
+    ] {
+        for (edges, times) in [(turned(true), 1.0), (turned(false), 2.0)] {
+            let got = round_with(&b, edges, 1.85, how, Proofs::Sample)
+                .unwrap_or_else(|e| panic!("{how:?} x{times}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - base;
+            assert!(
+                (v - times * added).abs() < times * 5e-5,
+                "{how:?} x{times}: adds {v}"
+            );
+        }
+    }
 }
 
 /// The same sizes rolled past: the cube's sides and the cylinder cut the round.

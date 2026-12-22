@@ -7,7 +7,10 @@
 //!   [`crate::groove_net`]; over a cylinder, whose rim is a circle about the axis, a torus. At
 //!   a corner the ball turns about the vertex, its centre on the circle at `r` from the vertex
 //!   and `R + r` from the sphere's centre: its arc turned about the line from that centre
-//!   through the vertex, exact as a rational patch with a pole at the vertex.
+//!   through the vertex, exact as a rational patch with a pole at the vertex. Short of the
+//!   size at which the arc first reaches that line at the vertex it meets the line before it:
+//!   the patch ends there, and from there to the vertex the faces beside it meet in a small
+//!   crease ([`super::corner_crease`]).
 //! - **Rolled past**: the round keeps its torus and every outer face cuts it, a cylinder in a
 //!   circle; the upright edges between the outer faces run on to it.
 //!
@@ -19,6 +22,7 @@
 //! from the axis: for `h = 0` it is `(|q|^2 + R^2 - 2 R rho) / (2 (rho - R))`, falling as the
 //! rim's radius `rho` grows. Past either no ball fits: refused, naming the size.
 
+use super::corner_crease::Crossing;
 use super::{
     ABOVE, Arc, Arc1, BTreeMap, BTreeSet, Brep, Circle, Clipped, Contact, Curve, EdgeGeom, EdgeId,
     EdgeShape, EdgeUse, Extent1d, FaceId, FaceRecord, Flat, Frame, Groove, InsertError, KnotVector,
@@ -52,6 +56,13 @@ pub(super) struct Stretch {
     on: Outer,
     edges: Vec<(EdgeId, [VertexId; 2])>,
     ends: [VertexId; 2],
+}
+
+impl Stretch {
+    /// The corner it starts at.
+    pub(super) const fn start(&self) -> VertexId {
+        self.ends[0]
+    }
 }
 
 /// How much of the wall the round leaves at the rim's corners.
@@ -119,23 +130,80 @@ fn curve(([a, m, b], w): &Three) -> Option<Curve> {
     Some(Curve::Nurbs(Arc::new(c)))
 }
 
+/// The ball at the corner `v`, touching the sphere: its centre and its section, from its foot
+/// on the sphere to the corner, down in the groove. In the half plane of the groove's axis,
+/// where a cylinder's rim holds it.
+fn at_corner(g: &Groove, v: Point3, r: f64) -> Option<(Point3, Three)> {
+    let (s, big) = g.ball;
+    let w = v - s;
+    let d = w.length();
+    let e = w * (1.0 / d);
+    let along = ((big + r) * (big + r) - r * r + d * d) / (2.0 * d);
+    let off = (big + r - along) * (big + r + along);
+    // square to it in the half plane, down into the groove
+    let n = crate::crease::unit(g.axis * -g.up + e * (e.dot(g.axis) * g.up))?;
+    let c = (off > 0.0).then(|| s + e * along + n * off.sqrt())?;
+    let foot = s + (c - s) * (big / (big + r));
+    Some((c, arc(c, foot, v, r)?))
+}
+
+/// The meridian of the ball at the corner `v` of a cylinder's rim, its foot on the wall there:
+/// what a round has for its own where no ball fits between the sphere and the wall.
+pub(super) fn corner_meridian(g: &Groove, v: Point3, r: f64, edge: Point3) -> Option<Meridian> {
+    let half = |p: Point3| {
+        let w = p - g.centre;
+        let h = w.dot(g.axis);
+        [(w - g.axis * h).length(), h]
+    };
+    let (c, section) = at_corner(g, v, r)?;
+    let (s, big) = g.ball;
+    Some(Meridian {
+        centre: half(c),
+        wall: half(v),
+        ball: half(section.0[0]),
+        sphere: ((s - g.centre).dot(g.axis), big),
+        edge: half(edge),
+    })
+}
+
+/// Where the section `of` of the ball of radius `r` meets the line from the sphere's centre
+/// to the corner, its last point, before the corner: how far short of the corner, and the
+/// section's parameter there. `None` where it does not, by more than `one`.
+fn short_of(g: &Groove, of: &Three, r: f64, one: f64) -> Option<(f64, f64)> {
+    let (s, big) = g.ball;
+    let ([foot, _, v], _) = of;
+    let c = s + (*foot - s) * ((big + r) / big);
+    let k = crate::crease::unit(*v - s)?;
+    let (x, y) = (*foot - c, *v - c);
+    let half = y.dot(k);
+    if 2.0 * half <= one {
+        return None;
+    }
+    let all = fmath::atan2(x.cross(y).length(), x.dot(y));
+    // the angle about the centre from the section's middle, by the half angles' tangents
+    let to = 0.5 * all - 2.0 * fmath::asin((half / r).min(1.0));
+    let share = 0.5 + 0.5 * fmath::tan(0.5 * to) / fmath::tan(0.25 * all);
+    (share > 0.0 && share < 1.0).then_some((2.0 * half, share))
+}
+
 /// The ball turned about a corner: `u` its turn from one section to the next, `v` its arc from
-/// the sphere to the corner, and its side on the sphere.
+/// the sphere to the line it turns about, and its side on the sphere.
 struct Turned {
     surface: Surface,
     rail: Curve,
 }
 
 /// The section `from`, its last point on the axis through `s`, turned about that axis until
-/// its foot is at `to`.
-fn turned(s: Point3, from: &Three, to: Point3) -> Option<Turned> {
-    let ([_, _, v], w) = from;
-    let k = crate::crease::unit(*v - s)?;
+/// its foot is at `to`: of the section, the part up to the parameter `share`, which ends on
+/// the axis too.
+fn turned(s: Point3, from: &Three, share: f64, to: Point3) -> Option<Turned> {
+    let ([p0, p1, v], w) = *from;
+    let k = crate::crease::unit(v - s)?;
     let split = |p: Point3| {
         let o = s + k * (p - s).dot(k);
         (o, p - o)
     };
-    let (_, x) = split(from.0[0]);
+    let (_, x) = split(p0);
     let (_, y) = split(to);
     let angle = fmath::atan2(x.cross(y).dot(k), x.dot(y));
     let (sin, cos) = (fmath::sin(angle), fmath::cos(angle));
@@ -143,13 +211,23 @@ fn turned(s: Point3, from: &Three, to: Point3) -> Option<Turned> {
     if half <= 0.0 {
         return None;
     }
+    // the arc cut at `share`, by its control points in the homogeneous space
+    let rest = 1.0 - share;
+    let w1 = rest + share * w;
+    let w2 = rest * w1 + share * (rest * w + share);
+    let p1 = p0 + (p1 - p0) * (share * w / w1);
+    let apex = if share < 1.0 {
+        split(curve(from)?.point(share)).0
+    } else {
+        v
+    };
     let mut rows = [[Point3::ORIGIN; 3]; 3];
-    for (j, p) in from.0.iter().enumerate() {
-        let (o, d) = split(*p);
+    for (j, p) in [p0, p1, apex].into_iter().enumerate() {
+        let (o, d) = split(p);
         let e = d * cos + k.cross(d) * sin;
         let middle = o + (d + e) * (1.0 / (1.0 + cos));
-        // the corner itself is on the axis, one point in every row
-        let column = if j == 2 { [*v; 3] } else { [*p, middle, o + e] };
+        // the last is on the axis, one point in every row
+        let column = if j == 2 { [p; 3] } else { [p, middle, o + e] };
         for (row, q) in rows.iter_mut().zip(column) {
             *row.get_mut(j)? = q;
         }
@@ -157,7 +235,7 @@ fn turned(s: Point3, from: &Three, to: Point3) -> Option<Turned> {
     let points = rows.iter().flatten().map(|p| [p.x, p.y, p.z]).collect();
     let weights = [1.0, half, 1.0]
         .iter()
-        .flat_map(|a| [*a, a * w, *a])
+        .flat_map(|a| [*a, a * w1, a * w2])
         .collect();
     let surface = NurbsSurface::new(
         quadratic()?,
@@ -179,8 +257,34 @@ enum Piece {
     Net(Run, RimNet),
     /// On a cylinder's rim: its torus.
     Ring(Stretch, Torus),
-    /// About a corner, and the outer face before it.
-    Corner(Turned, VertexId, FaceId),
+    /// About a corner, up to its end and the share of the section there; and the outer face
+    /// before it.
+    Corner(Turned, (VertexId, f64), FaceId),
+}
+
+/// A piece with its sections' edges at its two ends, and at each its crease with the piece
+/// round the corner, from the corner to the section, where the two run into each other.
+struct Rolled {
+    piece: Piece,
+    ends: [Arc1; 2],
+    creases: [Option<Arc1>; 2],
+}
+
+impl Piece {
+    /// Its face, and the corner's parameters on it at its first or last end where it is a net.
+    fn beside(&self, last: bool) -> Option<(Surface, Point2)> {
+        match self {
+            Self::Net(run, net) => {
+                let u = if last { run.over.max() } else { run.over.min() };
+                Some((
+                    Surface::Nurbs(Arc::clone(&net.surface)),
+                    Point2::new(u, 1.0),
+                ))
+            }
+            Self::Ring(_, t) => Some((Surface::Torus(*t), Point2::ORIGIN)),
+            Self::Corner(..) => None,
+        }
+    }
 }
 
 impl Work<'_, '_, '_> {
@@ -624,21 +728,8 @@ impl Work<'_, '_, '_> {
                     (Piece::Net(run, net), sections)
                 }
                 Outer::Turned(..) => {
-                    let ball = |v: Point3| -> Option<(Point3, Three)> {
-                        let (s, big) = g.ball;
-                        let w = v - s;
-                        let d = w.length();
-                        let e = w * (1.0 / d);
-                        let along = ((big + r) * (big + r) - r * r + d * d) / (2.0 * d);
-                        let off = (big + r - along) * (big + r + along);
-                        // square to it in the half plane, down into the groove
-                        let n = crate::crease::unit(g.axis * -g.up + e * (e.dot(g.axis) * g.up))?;
-                        let c = (off > 0.0).then(|| s + e * along + n * off.sqrt())?;
-                        let foot = s + (c - s) * (big / (big + r));
-                        Some((c, arc(c, foot, v, r)?))
-                    };
-                    let (c, a) = ball(p).ok_or_else(bad)?;
-                    let (_, b) = ball(q).ok_or_else(bad)?;
+                    let (c, a) = at_corner(g, p, r).ok_or_else(bad)?;
+                    let (_, b) = at_corner(g, q, r).ok_or_else(bad)?;
                     let w = c - g.centre;
                     let h = w.dot(g.axis);
                     let out = w - g.axis * h;
@@ -657,33 +748,63 @@ impl Work<'_, '_, '_> {
 
         // the sections as edges, one where the two at a corner meet, else the ball's turn there
         let n = own.len();
-        let mut pieces: Vec<(Piece, [Arc1; 2])> = Vec::with_capacity(2 * n);
         let mut leaves: Vec<Arc1> = Vec::with_capacity(n);
         let mut corners = Vec::with_capacity(n);
         for k in 0..n {
-            let before = own.get((k + n - 1) % n).ok_or_else(bad)?;
-            let (arrive, leave) = (before.1[1], own.get(k).ok_or_else(bad)?.1[0]);
+            let last = (k + n - 1) % n;
+            let (before, after) = (own.get(last).ok_or_else(bad)?, own.get(k).ok_or_else(bad)?);
+            let (arrive, leave) = (before.1[1], after.1[0]);
             let v = rim.get(k).ok_or_else(bad)?.ends[0];
-            let leaving = self.section(&leave, v, first)?;
-            let (corner, arriving) = if (arrive.0[0] - leave.0[0]).length() <= self.one {
-                (None, leaving.clone())
-            } else {
-                let turn = turned(g.ball.0, &arrive, leave.0[0]).ok_or_else(bad)?;
-                let face = rim.get((k + n - 1) % n).ok_or_else(bad)?.on.face();
-                let corner = Piece::Corner(turn, v, face);
-                (Some(corner), self.section(&arrive, v, first)?)
+            if (arrive.0[0] - leave.0[0]).length() <= self.one {
+                let leaving = self.section(&leave, (v, 1.0), first)?;
+                corners.push((None, leaving.clone(), None));
+                leaves.push(leaving);
+                continue;
+            }
+            // the balls all turn about one line, so meet it again at one point
+            let (to, crease) = match short_of(g, &leave, r, self.one) {
+                None => ((v, 1.0), None),
+                Some((length, share)) => {
+                    let corner = self.point(v)?;
+                    let along = crate::crease::unit(corner - g.ball.0).ok_or_else(bad)?;
+                    let end = VertexRecord::new(corner - along * length);
+                    let end = self.draft.add_vertex(end)?;
+                    let beside = [before.0.beside(true), after.0.beside(false)];
+                    let [Some(a), Some(b)] = &beside else {
+                        return Err(bad());
+                    };
+                    let curve = Crossing::new([(&a.0, a.1), (&b.0, b.1)], corner, along, length)
+                        .curve(within)
+                        .ok_or_else(bad)?;
+                    let over = Extent1d::new(0.0, 1.0).ok_or_else(bad)?;
+                    let crease = self.edge(&curve, over, [v, end], Origin::Edge(first))?;
+                    ((end, share), Some(crease))
+                }
             };
-            leaves.push(leaving);
-            corners.push((corner, arriving));
+            let turn = turned(g.ball.0, &arrive, to.1, leave.0[0]).ok_or_else(bad)?;
+            let face = rim.get(last).ok_or_else(bad)?.on.face();
+            let arriving = self.section(&arrive, to, first)?;
+            leaves.push(self.section(&leave, to, first)?);
+            corners.push((Some(Piece::Corner(turn, to, face)), arriving, crease));
         }
+        let mut pieces: Vec<Rolled> = Vec::with_capacity(2 * n);
         for (k, (piece, _)) in own.into_iter().enumerate() {
             let next = (k + 1) % n;
             let leave = leaves.get(k).ok_or_else(bad)?.clone();
-            let (corner, arrive) = corners.get_mut(next).ok_or_else(bad)?;
-            pieces.push((piece, [leave, arrive.clone()]));
+            let back = corners.get(k).ok_or_else(bad)?.2.clone();
+            let (corner, arrive, crease) = corners.get_mut(next).ok_or_else(bad)?;
+            pieces.push(Rolled {
+                piece,
+                ends: [leave, arrive.clone()],
+                creases: [back, crease.clone()],
+            });
             if let Some(c) = corner.take() {
                 let on = leaves.get(next).ok_or_else(bad)?.clone();
-                pieces.push((c, [arrive.clone(), on]));
+                pieces.push(Rolled {
+                    piece: c,
+                    ends: [arrive.clone(), on],
+                    creases: [None, None],
+                });
             }
         }
 
@@ -691,10 +812,12 @@ impl Work<'_, '_, '_> {
         let start = leaves.first().ok_or_else(bad)?.ends[0];
         let w = self.point(start)? - g.centre;
         let x = crate::crease::unit(w - g.axis * w.dot(g.axis)).ok_or_else(bad)?;
-        let m = Meridian::of(g, r, middle(body, first).ok_or_else(bad)?).ok_or_else(bad)?;
+        let from = middle(body, first).ok_or_else(bad)?;
+        let corner = self.point(rim.first().ok_or_else(bad)?.ends[0])?;
+        let m = corner_meridian(g, corner, r, from).ok_or_else(bad)?;
         let ball_at = m.contact(g, x, m.ball, -m.ball[0]).ok_or_else(bad)?;
         let mut rails: Vec<Rail> = Vec::with_capacity(pieces.len());
-        for (piece, ends) in &pieces {
+        for Rolled { piece, ends, .. } in &pieces {
             let feet = [ends[0].ends[0], ends[1].ends[0]];
             let at = self.azimuths(&ball_at, feet)?;
             let unit = Extent1d::new(0.0, 1.0).ok_or_else(bad)?;
@@ -729,7 +852,12 @@ impl Work<'_, '_, '_> {
 
         let mut faces = Vec::with_capacity(pieces.len());
         let across = Vec2::new(0.0, 1.0);
-        for ((piece, [back, down]), rail) in pieces.iter().zip(&rails) {
+        for (rolled, rail) in pieces.iter().zip(&rails) {
+            let Rolled {
+                piece,
+                ends: [back, down],
+                creases: [from, to],
+            } = rolled;
             let mut uses = Vec::new();
             // a use along the net's or the turn's own side, off it by no more than the nets
             let side = |a: &Arc1, sense: Sense, at: Point2, way: Vec2| {
@@ -743,6 +871,10 @@ impl Work<'_, '_, '_> {
                     for e in &run.rim {
                         uses.push(self.on_net(g, run, net, e.edge)?);
                     }
+                    let surface = Surface::Nurbs(Arc::clone(&net.surface));
+                    if let Some(a) = to {
+                        uses.push(self.on(&surface, a, Sense::Forward)?);
+                    }
                     let (lo, hi) = (run.over.min(), run.over.max());
                     uses.push(
                         side(down, Sense::Reversed, Point2::new(hi, 0.0), across)
@@ -754,7 +886,9 @@ impl Work<'_, '_, '_> {
                     uses.push(
                         side(back, Sense::Forward, Point2::new(lo, 0.0), across).ok_or_else(bad)?,
                     );
-                    let surface = Surface::Nurbs(Arc::clone(&net.surface));
+                    if let Some(a) = from {
+                        uses.push(self.on(&surface, a, Sense::Reversed)?);
+                    }
                     (surface, run.flat.face, false)
                 }
                 Piece::Ring(s, torus) => {
@@ -778,14 +912,21 @@ impl Work<'_, '_, '_> {
                         };
                         uses.push(self.on(&surface, &a, sense)?);
                     }
+                    if let Some(a) = to {
+                        uses.push(self.on(&surface, a, Sense::Forward)?);
+                    }
                     uses.push(self.on(&surface, down, Sense::Reversed)?);
                     for a in rail.arcs.iter().rev() {
                         uses.push(self.on(&surface, a, Sense::Reversed)?);
                     }
                     uses.push(self.on(&surface, back, Sense::Forward)?);
+                    if let Some(a) = from {
+                        uses.push(self.on(&surface, a, Sense::Reversed)?);
+                    }
                     (surface, s.on.face(), false)
                 }
-                Piece::Corner(t, v, face) => {
+                Piece::Corner(t, (v, share), face) => {
+                    let across = Vec2::new(0.0, 1.0 / share);
                     let pole = EdgeGeom::new(EdgeShape::Collapsed, [*v, *v]);
                     let pole = self.draft.add_edge(pole)?;
                     self.draft.derive(pole, Origin::Edge(first))?;
@@ -815,11 +956,16 @@ impl Work<'_, '_, '_> {
         Ok(faces)
     }
 
-    /// The edge of a section, from a foot of its own to the corner `v`.
-    fn section(&mut self, s: &Three, v: VertexId, first: EdgeId) -> Result<Arc1, InsertError> {
+    /// The edge of a section, from a foot of its own to `v`, at the section's parameter `share`.
+    fn section(
+        &mut self,
+        s: &Three,
+        (v, share): (VertexId, f64),
+        first: EdgeId,
+    ) -> Result<Arc1, InsertError> {
         let foot = self.draft.add_vertex(VertexRecord::new(s.0[0]))?;
         let c = curve(s).ok_or_else(|| self.bad.clone())?;
-        let over = Extent1d::new(0.0, 1.0).ok_or_else(|| self.bad.clone())?;
+        let over = Extent1d::new(0.0, share).ok_or_else(|| self.bad.clone())?;
         self.edge(&c, over, [foot, v], Origin::Edge(first))
     }
 

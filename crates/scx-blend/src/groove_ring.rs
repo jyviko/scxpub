@@ -70,6 +70,7 @@ use crate::groove_net::{Flat, OnRim, OnRing, RimNet, Rolling};
 use crate::groove_rim::Groove;
 use crate::{BlendAsk, InsertError, Plan, RollWhy, TraceError};
 
+mod corner_crease;
 mod used_up;
 
 /// The surfaces' normals read from above in both directions.
@@ -598,16 +599,29 @@ fn write_chains(
         // continued and the sphere, in closed form
         let blend = match c.trace().and_then(|t| t.runs().first()) {
             Some(run) => run.blend().clone(),
-            None => rolled(
-                body,
-                plan,
-                &groove,
-                first,
-                (r, ask.section),
-                budget,
-                (cx.doc.resolution(), cx.stop),
-            )?
-            .ok_or_else(|| bad.clone())?,
+            None => {
+                let from = middle(body, first).ok_or_else(|| bad.clone())?;
+                // kept on a rim past which no ball touches the wall, the ball at a corner's own
+                let own = match (Meridian::of(&groove, r, from), &used_up) {
+                    (Some(m), _) => Some(m),
+                    (None, Some(rim)) => rim.first().and_then(|s| {
+                        let v = body.vertex(s.start())?.point();
+                        used_up::corner_meridian(&groove, v, r, from)
+                    }),
+                    (None, None) => None,
+                };
+                let own = own.ok_or_else(|| bad.clone())?;
+                rolled(
+                    body,
+                    plan,
+                    (&groove, &own),
+                    first,
+                    (r, ask.section),
+                    budget,
+                    (cx.doc.resolution(), cx.stop),
+                )?
+                .ok_or_else(|| bad.clone())?
+            }
         };
         let mut w = Work {
             draft: &mut draft,
@@ -2695,7 +2709,7 @@ fn middle(body: &Brep, e: EdgeId) -> Option<Point3> {
 fn rolled(
     body: &Brep,
     plan: &Plan,
-    g: &Groove,
+    (g, m): (&Groove, &Meridian),
     e: EdgeId,
     (r, section): (f64, Section),
     budget: &mut Budget,
@@ -2705,9 +2719,6 @@ fn rolled(
         return Ok(None);
     };
     let Curve::Circle(c) = curve else {
-        return Ok(None);
-    };
-    let Some(m) = middle(body, e).and_then(|p| Meridian::of(g, r, p)) else {
         return Ok(None);
     };
     let reading = match crate::chain::read(body, e, interval.min(), budget, stop) {
