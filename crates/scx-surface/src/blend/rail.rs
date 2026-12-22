@@ -1849,7 +1849,9 @@ impl Blend {
                 Point2::new(at4(v, 2), at4(v, 3)),
             ]
         };
-        let dx = self.sampled_dx(t, x, side, |u| near(u, at(x)))?;
+        let dx = self
+            .sampled_dx(t, x, side, |u| near(u, at(x)))?
+            .ok_or(StationError::SideOffPiece { t, support: None })?;
         Ok((x, dx))
     }
 
@@ -1893,6 +1895,11 @@ impl Blend {
     /// derivative is the midpoint of the enclosure; nothing here is claimed (the feet are
     /// Newton's).
     ///
+    /// A chamfer held along its sections ([`Blend::held_along`], row `PF6732`) is read by
+    /// differences of solved feet, each side on the spine's own piece there: the station's
+    /// equations hold the sections' lengths still along `t`, so their derivative is not the
+    /// feet's.
+    ///
     /// # Errors
     ///
     /// [`Blend::feet_from`]'s where the feet at `t` are not found;
@@ -1907,6 +1914,9 @@ impl Blend {
         read: [bool; 2],
         contact: Option<Contact>,
     ) -> Result<([f64; 4], [[f64; 4]; 2]), StationError> {
+        if self.held_along() {
+            return self.feet_sides_sampled(t, feet_x(&self.feet_from(t, seed)?), read);
+        }
         self.feet_sides_bounded(t, seed, read, contact)
             .map(|s| (s.x, s.sides))
     }
@@ -1918,7 +1928,8 @@ impl Blend {
     ///
     /// # Errors
     ///
-    /// As [`Blend::feet_sides`].
+    /// As [`Blend::feet_sides`]; [`StationError::NotEnclosed`] for a chamfer held along its
+    /// sections ([`Blend::held_along`]), whose rates nothing here bounds (row `PF6732`).
     pub fn feet_sides_bounded(
         &self,
         t: f64,
@@ -1926,12 +1937,12 @@ impl Blend {
         read: [bool; 2],
         contact: Option<Contact>,
     ) -> Result<StationSides, StationError> {
+        if self.held_along() {
+            return Err(self.lengths_unbounded(t));
+        }
         let f = self.feet_from(t, seed)?;
         let [p, q] = f.uv;
         let mut x = [p.x, p.y, q.x, q.y];
-        if self.held_along() {
-            return self.feet_sides_sampled(t, x, read);
-        }
         let mut near = breaks::knots_near(self, x);
         // an identified contact names the line its unknown is read against where `t` lies in
         // its window: the line, not the foot's place on it, which the enclosures below decide
@@ -2120,89 +2131,123 @@ impl Blend {
         })
     }
 
-    /// [`Blend::feet_sides_bounded`] for a chamfer held along its sections
-    /// ([`Blend::held_along`], row `PF6732`): the station's equations hold the sections'
-    /// lengths still along `t`, so their derivative is not the feet's, and each side is read
-    /// by one-sided differences of the feet solved [`SAMPLED_STEP`] and twice it away on that
-    /// side ([`breaks::one_sided`]). Nothing is enclosed (no width, no distance of the node):
-    /// the run's rails owe their bound already, `Owed::ChamferAlong`.
+    /// The refusal of a bound on a station of a chamfer held along its sections
+    /// ([`Blend::held_along`], row `PF6732`): the first support whose section's length has no
+    /// enclosure.
+    fn lengths_unbounded(&self, t: f64) -> StationError {
+        let bends = |s: &Support| !matches!(s.surface(), Surface::Plane(_)) || s.lead().is_some();
+        StationError::NotEnclosed {
+            t,
+            support: self.supports().iter().position(bends).unwrap_or(0),
+        }
+    }
+
+    /// [`Blend::feet_sides`] for a chamfer held along its sections: each side by one-sided
+    /// differences of solved feet from the node `x` ([`Blend::side_dx`]), with no bound: the
+    /// run's rails owe it, `Owed::ChamferAlong`.
     fn feet_sides_sampled(
         &self,
         t: f64,
         x: [f64; 4],
         read: [bool; 2],
-    ) -> Result<StationSides, StationError> {
-        let d = SAMPLED_STEP * (1.0 + t.abs());
-        let [p, q] = [
+    ) -> Result<([f64; 4], [[f64; 4]; 2]), StationError> {
+        let seed = [
             Point2::new(at4(x, 0), at4(x, 1)),
             Point2::new(at4(x, 2), at4(x, 3)),
         ];
-        let near = |u: f64| self.feet_from(u, [p, q]).map(|f| feet_x(&f));
-        let combine = |rows: &[(&[f64; 4], f64)], h: f64| -> [f64; 4] {
-            core::array::from_fn(|i| rows.iter().map(|(r, c)| c * at4(**r, i)).sum::<f64>() / h)
-        };
-        let side = |s: f64| {
-            near(t + s * d).map(|n| {
-                let far = near(t + 2.0 * s * d).ok();
-                breaks::one_sided(&x, &n, far.as_ref(), s * d, combine)
-            })
+        let near = |u: f64| self.feet_from(u, seed).map(|f| feet_x(&f));
+        let side = |side: Approach| {
+            self.side_dx(t, x, side, near)?
+                .ok_or(StationError::SideOffPiece { t, support: None })
         };
         let sides = match read {
-            [true, false] => side(-1.0).map(|b| [b, b])?,
-            [false, true] => side(1.0).map(|a| [a, a])?,
-            _ => [side(-1.0)?, side(1.0)?],
+            [true, false] => side(Approach::Below).map(|b| [b, b])?,
+            [false, true] => side(Approach::Above).map(|a| [a, a])?,
+            _ => [side(Approach::Below)?, side(Approach::Above)?],
         };
-        Ok(StationSides {
-            x,
-            sides,
-            moved: [0.0; 4],
-            spread: [[0.0; 4]; 2],
-        })
+        Ok((x, sides))
     }
 
     /// The feet's derivative along `t` at `t` (feet `x` there) by differences of the feet
     /// `near` solves at [`SAMPLED_STEP`] steps, in `f64` with no proof: central differences
-    /// either side, but one-sided where a spine knot the feet turn at
+    /// either side, but one-sided ([`Blend::side_dx`]) where a spine knot the feet turn at
     /// ([`Blend::turning_knot_between`]) lies within two steps, so the difference never reads
-    /// across the turn (row PF4411): on the piece `t` lies on (at the knot, `side`'s), by the
-    /// rule the net's knots follow there ([`breaks::one_sided`], row PF4398).
+    /// across a turn (row PF4411): at the knot, on `side`'s piece; by one, away from it;
+    /// between two, on the side with more room (row `PF6732`). `None` where that side has no
+    /// step to read.
     fn sampled_dx<E>(
         &self,
         t: f64,
         x: [f64; 4],
         side: Approach,
         near: impl Fn(f64) -> Result<[f64; 4], E>,
-    ) -> Result<[f64; 4], E> {
+    ) -> Result<Option<[f64; 4]>, E> {
         let d = SAMPLED_STEP * (1.0 + t.abs());
-        // which way the difference reads: +1 above a turning knot (or at it from above),
-        // -1 below it, none (central) away from one
-        let one_sided = self
-            .turning_knot_between(t - 2.0 * d, t + 2.0 * d)
-            .map(|k| {
-                if t > k || (t == k && side == Approach::Above) {
-                    1.0
-                } else {
-                    -1.0
-                }
-            });
-        let Some(s) = one_sided else {
-            let (lo, hi) = (near(t - d)?, near(t + d)?);
-            return Ok(core::array::from_fn(|i| {
-                (at4(hi, i) - at4(lo, i)) / (2.0 * d)
-            }));
+        let turn = |from: f64, to: f64| self.turning_knot_between(from, to);
+        let one_sided = if turn(t.next_down(), t.next_up()).is_some() {
+            Some(side)
+        } else {
+            match (turn(t, t - 2.0 * d), turn(t, t + 2.0 * d)) {
+                (None, None) => None,
+                (Some(lo), hi) if hi.is_none_or(|hi| hi - t >= t - lo) => Some(Approach::Above),
+                _ => Some(Approach::Below),
+            }
         };
-        let combine = |rows: &[(&[f64; 4], f64)], h: f64| -> [f64; 4] {
-            core::array::from_fn(|i| rows.iter().map(|(r, c)| c * at4(**r, i)).sum::<f64>() / h)
+        if let Some(side) = one_sided {
+            return self.side_dx(t, x, side, near);
+        }
+        let (lo, hi) = (near(t - d)?, near(t + d)?);
+        Ok(Some(core::array::from_fn(|i| {
+            (at4(hi, i) - at4(lo, i)) / (2.0 * d)
+        })))
+    }
+
+    /// The feet's derivative at `t` (feet `x` there) read on `side` alone, by the difference of
+    /// the feet `near` solves a step and two steps that way, of the second order, or of the
+    /// first where the farther feet are not found. A step is [`SAMPLED_STEP`], or a third of
+    /// the way to the next spine knot that way the feet turn at, so both probes stay on the
+    /// piece beside `t`; the difference divides by the steps the rounded parameters took (row
+    /// `PF6732`). `None` where no parameter is left between `t` and that knot.
+    ///
+    /// # Errors
+    ///
+    /// `near`'s, where the feet a step away are not found: the other side's rate is never read
+    /// in their place, the feet may turn at `t`.
+    fn side_dx<E>(
+        &self,
+        t: f64,
+        x: [f64; 4],
+        side: Approach,
+        near: impl Fn(f64) -> Result<[f64; 4], E>,
+    ) -> Result<Option<[f64; 4]>, E> {
+        let s = match side {
+            Approach::Above => 1.0,
+            Approach::Below => -1.0,
         };
-        // as the net's knots (row PF4398): the piece's own side, of the first order where
-        // the farther feet are not found, the other side's where its own are not
-        let side_of = |s: f64| {
-            near(t + s * d).map(|n| {
-                let far = near(t + 2.0 * s * d).ok();
-                breaks::one_sided(&x, &n, far.as_ref(), s * d, combine)
-            })
+        let d = SAMPLED_STEP * (1.0 + t.abs());
+        // looked for past the farther probe, which so is short of it
+        let end = self.turning_knot_between(t, t + 3.0 * s * d);
+        let step = end.map_or(d, |k| d.min((k - t).abs() / 3.0));
+        let (u1, u2) = (t + s * step, t + 2.0 * s * step);
+        let before = |a: f64, b: f64| s * (b - a) > 0.0;
+        let on_piece = |u: f64| end.is_none_or(|k| before(u, k));
+        if !(before(t, u1) && on_piece(u1)) {
+            return Ok(None);
+        }
+        let n = near(u1)?;
+        let far = if before(u1, u2) && on_piece(u2) {
+            near(u2).ok()
+        } else {
+            None
         };
-        side_of(s).or_else(|e| side_of(-s).map_err(|_| e))
+        let (h1, h2) = (u1 - t, u2 - t);
+        Ok(Some(core::array::from_fn(|i| {
+            let slope = |y: &[f64; 4], h: f64| (at4(*y, i) - at4(x, i)) / h;
+            let a = slope(&n, h1);
+            // the chords' slopes are linear in the step to the first order: run back to none
+            far.as_ref()
+                .map_or(a, |f| a + (a - slope(f, h2)) * (h1 / (h2 - h1)))
+        })))
     }
 
     /// The rail's end at the station `s`: the feet's parameters and their derivative along
@@ -2492,7 +2537,9 @@ impl Blend {
                 .map(|st| feet_x(&st))
                 .map_err(|_| RailError::NoBox { t: [t, t] })
         };
-        let dx = self.sampled_dx(t, x, side, near)?;
+        let dx = self
+            .sampled_dx(t, x, side, near)?
+            .ok_or(RailError::NoBox { t: [t, t] })?;
         if !dx.iter().all(|v| v.is_finite()) {
             return Err(RailError::NoBox { t: [t, t] });
         }
@@ -2598,7 +2645,9 @@ impl Blend {
     ///
     /// [`RailError::Order`] unless `a.t() < b.t()`; [`RailError::NoBox`],
     /// [`RailError::KnotLine`], [`RailError::NoSeries`] or [`RailError::Branch`] where the
-    /// certificate is not reached.
+    /// certificate is not reached: [`RailError::NoSeries`] always for a knot whose derivative
+    /// is sampled ([`Blend::rail_knot_sampled`]) and for a chamfer held along its sections
+    /// ([`Blend::held_along`], row `PF6732`), which [`Blend::rail_span_sampled`] spans.
     pub fn rail_span(&self, a: &RailKnot, b: &RailKnot) -> Result<RailSpan, RailError> {
         self.span_by(a, b, None)
     }
@@ -2633,6 +2682,11 @@ impl Blend {
         let t = [a.t(), b.t()];
         if !(a.t() < b.t() && b.t().is_finite() && a.t().is_finite()) {
             return Err(RailError::Order { t });
+        }
+        // row PF6732: a derivative read by differences encloses nothing, and a held chamfer's
+        // series is not its feet's
+        if a.sampled || b.sampled || self.held_along() {
+            return Err(RailError::NoSeries { t, past: false });
         }
         // one polynomial piece of the spine, each end's series that piece's
         let ends_at = [a.t(), b.t()].map(|t| breaks::at_spine_knot(self.spine(), t));
@@ -2785,9 +2839,45 @@ impl Blend {
 
     /// Per rail, a uv box holding the exact foot's parameters at every `t` of `sub` (inside
     /// the span `a..b`, Krawczyk's test seeded at the stored rails' middle); `None` where it
-    /// is not proved. The trace reads it against the faces.
+    /// is not proved, as for every chamfer held along its sections ([`Blend::held_along`], row
+    /// `PF6732`: the box test holds the lengths they take at the box's middle), whose boxes are
+    /// [`Blend::rail_cells_sampled`]'s. The trace reads it against the faces.
     #[must_use]
     pub fn rail_cells(&self, a: &RailKnot, b: &RailKnot, sub: [f64; 2]) -> Option<[Extent2d; 2]> {
+        if self.held_along() {
+            return None;
+        }
+        self.cells_about(a, b, sub)
+    }
+
+    /// [`Blend::rail_cells`] with no proof, for a chamfer held along its sections: the box its
+    /// station is found in with the lengths held as at the middle of `sub`, grown to the
+    /// interpolated feet at both ends.
+    #[must_use]
+    pub fn rail_cells_sampled(
+        &self,
+        a: &RailKnot,
+        b: &RailKnot,
+        sub: [f64; 2],
+    ) -> Option<[Extent2d; 2]> {
+        let ends = sub.map(|t| RailKnot::between(a, b, t));
+        let [r1, r2] = self.cells_about(a, b, sub)?;
+        let grown = |cell: Extent2d, k: usize| {
+            let feet = ends.map(|e| e.get(k).copied().unwrap_or(Point2::ORIGIN));
+            let (lo, hi) = (cell.min(), cell.max());
+            let [p, q] = feet;
+            Extent2d::from_bounds(
+                lo.x.min(p.x).min(q.x),
+                lo.y.min(p.y).min(q.y),
+                hi.x.max(p.x).max(q.x),
+                hi.y.max(p.y).max(q.y),
+            )
+        };
+        Some([grown(r1, 0)?, grown(r2, 1)?])
+    }
+
+    /// The boxes of [`Blend::rail_cells`], proved but for a held chamfer's.
+    fn cells_about(&self, a: &RailKnot, b: &RailKnot, sub: [f64; 2]) -> Option<[Extent2d; 2]> {
         let [lo, hi] = sub;
         if !(lo <= hi) {
             return None;
@@ -2816,11 +2906,13 @@ impl Blend {
     /// Per rail, the foot's parameters and their derivatives along `t` enclosed at every `t`
     /// of `sub` (inside the span `a..b`): the box [`Blend::rail_cells`] proves, met with the
     /// series' first two coefficients over `sub` (the rail certificate's series, module docs
-    /// step 2). `None` where the box or the series is not proved.
+    /// step 2). `None` where the box or the series is not proved, as for every chamfer held
+    /// along its sections ([`Blend::held_along`]): neither the box nor the series follows its
+    /// sections' lengths along `t` (row `PF6732`; their enclosure is row `PF6740`'s).
     #[must_use]
     pub fn rail_sweep(&self, a: &RailKnot, b: &RailKnot, sub: [f64; 2]) -> Option<[RailSweep; 2]> {
         let [lo, hi] = sub;
-        if !(lo <= hi) {
+        if !(lo <= hi) || self.held_along() {
             return None;
         }
         let mid = hermite(a, b, 0.5 * (lo + hi));

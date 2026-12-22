@@ -5872,13 +5872,30 @@ impl Ctx<'_> {
                 .get(j)
                 .map_or(Point2::ORIGIN, |s| s.rail().point(t))
         };
+        let seed = [rail_at(0), rail_at(1)];
+        let station = |cause| GeomError::Station {
+            edge: self.edge(),
+            cause,
+        };
+        // a held chamfer's sides are sampled: the run owes their bound ([`Owed::ChamferAlong`],
+        // row PF6732), and no reading stands for one here
+        if self.blend.held_along() {
+            let (x, [below, above]) = self
+                .blend
+                .feet_sides(t, seed, read, contact)
+                .map_err(station)?;
+            return Ok(FootNode {
+                t,
+                x,
+                below,
+                above,
+                station: None,
+            });
+        }
         let got = self
             .blend
-            .feet_sides_bounded(t, [rail_at(0), rail_at(1)], read, contact)
-            .map_err(|cause| GeomError::Station {
-                edge: self.edge(),
-                cause,
-            })?;
+            .feet_sides_bounded(t, seed, read, contact)
+            .map_err(station)?;
         let [below, above] = got.sides;
         Ok(FootNode {
             t,
@@ -9868,8 +9885,10 @@ impl Ctx<'_> {
     /// cross to first order (row PF5537, [`Owed::TraceAlongKnot`]), traced sampled because the caller samples (row PF3742,
     /// [`Owed::SampledTrace`]), up to a closing piece on a net support (row PF840,
     /// [`Self::vanishes_on_a_net`], [`Owed::VanishingNet`]), or a chamfer held along a face's
-    /// sections ([`Self::held_along`], [`Owed::ChamferAlong`]; turned about the spine's axis,
-    /// [`held_revolution`], [`Owed::HeldRevolutionFit`]). Each is read from the run and
+    /// sections ([`Blend::held_along`], rows `PF5145`, `PF5550`, ruling D59: each foot stands its
+    /// distance along its face's section, a length read by quadrature with no enclosure;
+    /// [`Owed::ChamferAlong`], which its rails owe too, row `PF6732`; turned about the spine's
+    /// axis, [`held_revolution`], [`Owed::HeldRevolutionFit`]). Each is read from the run and
     /// its supports, before any net is built.
     fn sampled_net(&self) -> Option<Owed> {
         // each kind spelled out, so the sampled ledger finds its site
@@ -9880,7 +9899,7 @@ impl Ctx<'_> {
             // a held chamfer turned about its spine's axis owes its exact revolution net,
             // which would read its feet in closed form and trace nothing (row PF6261): the
             // trace's own debts go with it
-            _ if self.held_along() && held_revolution(self.blend, self.tol) => {
+            _ if self.blend.held_along() && held_revolution(self.blend, self.tol) => {
                 Some(Owed::HeldRevolutionFit)
             }
             Some(Owed::TraceContraction) => Some(Owed::TraceContraction),
@@ -9889,16 +9908,6 @@ impl Ctx<'_> {
             Some(_) => Some(Owed::TraceAtSeam),
             None => self.vanishes_on_a_net().then_some(Owed::VanishingNet),
         }
-    }
-
-    /// Whether the run is a chamfer held along its sections ([`Blend::held_along`]: a
-    /// support that is no plane or a foot rolled off another face, rows `PF5145`, `PF5550`,
-    /// ruling D59): each foot stands its distance along its face's section, a length read by
-    /// quadrature with no enclosure, so the net is sampled in every mode whatever its march
-    /// proved of the stations (each proved with the length read at Newton's feet). The march
-    /// itself is the run's own route: the mark is not a route.
-    fn held_along(&self) -> bool {
-        self.blend.held_along()
     }
 
     /// Whether the run ends in a closing piece (research 80 `BL52d`), crosses no rail joint,
@@ -10548,6 +10557,8 @@ impl Ctx<'_> {
         // on past, strictly inside its span (a joint at an end is that end's section already)
         let mut joints = Vec::new();
         let mut cuts = Vec::new();
+        // the joints no rib is built at: the face must run on across each unturned
+        let mut unsplit = Vec::new();
         if matches!(self.blend.size(), scx_surface::blend::Size::Chords(_)) {
             let corners = self.body.edge(e).and_then(|x| match x.shape() {
                 scx_brep::EdgeShape::Curve { interval, .. } => Some([
@@ -10560,7 +10571,10 @@ impl Ctx<'_> {
             // end section already, and splits nothing, only where both feet lie within
             // `COINCIDE` tolerances of their rails' corners at the same end; where neither does
             // it is split; where one does and its mate is apart the section is neither, refused
-            // (`JointAtOneFoot`), as a rib from that corner's vertex is not built.
+            // (`JointAtOneFoot`), as a rib from that corner's vertex is not built. Not where the
+            // face runs on across it unturned, as past the edge's end along its tangent line
+            // (row PF1992, `trace::straight_past`): no rib is needed there, which the
+            // pieces' normals tell below.
             for t in self.blend.spine().joints() {
                 if t <= along.min() || t >= along.max() {
                     continue;
@@ -10578,15 +10592,19 @@ impl Ctx<'_> {
                         _ => None,
                     }
                 });
-                match joint_at_corner(feet, &rails, own, COINCIDE * self.tol) {
-                    JointAtCorner::Apart => {}
+                let at_one_foot = match joint_at_corner(feet, &rails, own, COINCIDE * self.tol) {
+                    JointAtCorner::Apart => false,
                     JointAtCorner::AtEnd => continue,
-                    JointAtCorner::OneFoot | JointAtCorner::Ambiguous => {
-                        return Err(GeomError::JointAtOneFoot { edge: e, at: t });
+                    JointAtCorner::OneFoot | JointAtCorner::Ambiguous => true,
+                };
+                let rib = if at_one_foot {
+                    unsplit.push(t);
+                    rib
+                } else {
+                    match self.joint_on_face(rib, (t, own), &rails, &ends, budget)? {
+                        Some(rib) => rib,
+                        None => continue,
                     }
-                }
-                let Some(rib) = self.joint_on_face(rib, (t, own), &rails, &ends, budget)? else {
-                    continue;
                 };
                 cuts.push(t);
                 let vertex = corners
@@ -10627,6 +10645,9 @@ impl Ctx<'_> {
                     _ => false,
                 };
                 if !smooth {
+                    if unsplit.contains(&t) {
+                        return Err(GeomError::JointAtOneFoot { edge: e, at: t });
+                    }
                     kept.push(((vertex, rib), t));
                 }
             }

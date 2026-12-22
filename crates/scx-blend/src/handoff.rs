@@ -200,12 +200,14 @@ impl Proof<'_> {
         budget: &mut Budget,
     ) -> Result<bool, GeomError> {
         budget.charge(1).map_err(GeomError::Exhausted)?;
-        let Some(cell) = self
-            .run
-            .blend()
-            .rail_cells(ka, kb, sub)
-            .and_then(|c| c.get(self.j).copied())
-        else {
+        let blend = self.run.blend();
+        // row PF6732: a held chamfer's cells are sampled, as its spans are (the run owes it)
+        let cells = if blend.held_along() {
+            blend.rail_cells_sampled(ka, kb, sub)
+        } else {
+            blend.rail_cells(ka, kb, sub)
+        };
+        let Some(cell) = cells.and_then(|c| c.get(self.j).copied()) else {
             return Ok(false);
         };
         match self.place(cell, sub) {

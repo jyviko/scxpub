@@ -7131,7 +7131,7 @@ fn ruled_ends(
         let Some((axis, at)) = edge_side(body, face, e) else {
             continue;
         };
-        let Some(net) = body.face(face).map(|f| f.surface()) else {
+        let Some(net) = body.face(face).map(scx_brep::Face::surface) else {
             continue;
         };
         let (Surface::Nurbs(own), Surface::Nurbs(grown)) = (net, s.surface()) else {
@@ -13474,7 +13474,13 @@ impl<'a> Tracer<'a> {
     ) -> Result<Option<([f64; 2], Station)>, TraceError> {
         budget.charge(1)?;
         let sub = [from.min(to), from.max(to)];
-        let side = match self.blend.rail_cells(a, b, sub) {
+        // row PF6732: a held chamfer's cells are sampled, as its spans are
+        let cells = if self.blend.held_along() {
+            self.blend.rail_cells_sampled(a, b, sub)
+        } else {
+            self.blend.rail_cells(a, b, sub)
+        };
+        let side = match cells {
             Some(cells) => match cells.get(j) {
                 Some(c) => self.cell_side(j, *c)?,
                 None => UvSide::Near,

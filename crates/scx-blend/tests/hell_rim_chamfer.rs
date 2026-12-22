@@ -509,10 +509,58 @@ fn f21_rounds_the_chamfers_inner_rim_on_the_new_f20() {
     );
 }
 
+/// Row PF6732 (t2 1222fE): F20's wall link (edge 125) alone under `Proofs::Prove`, planned by
+/// itself: its march, which the certified series misled (its lengths held still along the edge),
+/// runs the whole edge sampled, and at 15 points of each span its rails stand within the bound
+/// they record of the feet solved there.
+#[test]
+fn f20s_wall_link_alone_is_traced_whole_under_prove() {
+    let b = before_f20();
+    let e125 = EdgeId::from_raw(125);
+    assert!(F20_PICKS.iter().any(|p| edge_near(&b, *p) == e125));
+    let ask = BlendAsk {
+        edges: vec![e125],
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(5.0))),
+        section: Section::Chord,
+    };
+    let plan = scx_blend::plan_under(
+        &b,
+        &[ask],
+        Length::from_mm(5e-6),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+        Proofs::Prove,
+    )
+    .unwrap();
+    let runs: Vec<_> = (plan.chains().iter())
+        .filter_map(|c| c.trace())
+        .flat_map(scx_blend::Trace::runs)
+        .filter(|r| r.edge() == e125 && r.blend().held_along())
+        .collect();
+    assert!(!runs.is_empty());
+    for run in runs {
+        assert_eq!(run.sampled(), Some(Owed::ChamferAlong));
+        for span in run.spans() {
+            let [a, c] = span.t();
+            assert!(a < c);
+            for k in 1..16 {
+                let t = a + (c - a) * f64::from(k) / 16.0;
+                let rails = [0, 1].map(|j| run.blend().supports()[j].rail().point(t));
+                let feet = run.blend().feet_from(t, rails).unwrap().feet;
+                for j in [0, 1] {
+                    let p = run.blend().supports()[j].surface().point(rails[j]);
+                    let off = (p - feet[j]).length();
+                    assert!(off <= span.bound()[j] + 1e-12, "{t} {j}: {off:e}");
+                }
+            }
+        }
+    }
+}
+
 /// Row PF4461's target: F21 on the new F20 under `Proofs::Prove`, the Sample body's faces
 /// and the truth's removal ([`TRUTH_F21_REMOVED`]).
 #[test]
-#[ignore = "row PF4461: on ruling D59's F20 Prove's certified march of E132 stalls at t 24.652 (its span bound holds at 4.2e-6 as the step shrinks)"]
+#[ignore = "row PF5338: the round of E134 is refused at its ridge joint (KnotLine, t 13.945), before the rounds of E130 and E132 are read under Prove"]
 fn f21_under_prove_builds_the_sample_body() {
     let b = f20(&before_f20());
     let body = f21_under(&b, Proofs::Prove).unwrap_or_else(|e| panic!("{e} {e:?}"));
