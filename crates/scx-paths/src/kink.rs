@@ -82,10 +82,8 @@ pub(crate) fn missed(line: Line<'_>, kinks: &[Kink]) -> Option<Vec<f64>> {
     for (j, kink) in kinks.iter().enumerate() {
         let k = nearest(&at, kink.at)?;
         let is_cut = |i: usize| at.get(i).is_some_and(|u| cuts.contains(u));
-        let lo = (k.saturating_sub(WINDOW)..k)
-            .rev()
-            .find(|&i| is_cut(i))
-            .unwrap_or(k.saturating_sub(WINDOW));
+        let first = k.saturating_sub(WINDOW);
+        let lo = (first..k).rev().find(|&i| is_cut(i)).unwrap_or(first);
         let last = (k + WINDOW).min(at.len() - 1);
         let hi = (k + 1..last).find(|&i| is_cut(i)).unwrap_or(last);
         let t = at.get(lo..=hi)?;

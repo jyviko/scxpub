@@ -2729,7 +2729,7 @@ impl<'a> Walk<'a> {
                         return Err(PathSweepCause::Station);
                     }
                     lost += which.len();
-                    cut.extend(self.fractions_of(&across, &which));
+                    cut.extend(fractions_of(&across, &which));
                     cut.sort_by(f64::total_cmp);
                     let mut i = 0;
                     across.retain(|_| {
@@ -2760,16 +2760,7 @@ impl<'a> Walk<'a> {
         let which: Vec<usize> = (0..across.len())
             .filter(|&i| missed.get(i).is_none_or(|&m| m.is_nan() || m > zone))
             .collect();
-        Ok(self.fractions_of(across, &which))
-    }
-
-    /// The path's joints and stations the kinks `which` of `across` stand at, as fractions.
-    fn fractions_of(&self, across: &[Kink], which: &[usize]) -> Vec<f64> {
-        which
-            .iter()
-            .filter_map(|&i| across.get(i))
-            .map(|k| k.u)
-            .collect()
+        Ok(fractions_of(across, &which))
     }
 
     /// Where the path between the fractions `a < b` has `q` in the plane square to it, `q`
@@ -3622,6 +3613,15 @@ impl<'a> Walk<'a> {
         }
         Ok(ramp)
     }
+}
+
+/// The fractions of the path the kinks `which` of `across` stand at.
+fn fractions_of(across: &[Kink], which: &[usize]) -> Vec<f64> {
+    which
+        .iter()
+        .filter_map(|&i| across.get(i))
+        .map(|k| k.u)
+        .collect()
 }
 
 /// A profile's least and most `d . q` over its points `q`.
