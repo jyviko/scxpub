@@ -113,9 +113,11 @@ pub(super) fn shared(
     // the groups `Blend::exact` proves lie on one plane first (row PF2540): each member on
     // that plane, no net
     let planes: Vec<Option<Plane>> = items.iter().map(plane_of).collect();
-    for (k, path) in paths(body, items, |i| planes.get(i).copied().flatten().is_some())
-        .into_iter()
-        .enumerate()
+    for (k, path) in paths(body, items, usize::MAX, |i| {
+        planes.get(i).copied().flatten().is_some()
+    })
+    .into_iter()
+    .enumerate()
     {
         if let Some(faces) = planar(body, items, &path, (chain, k), tol, fit, res, budget, stop)? {
             for (m, f) in path.iter().zip(faces) {
@@ -128,7 +130,7 @@ pub(super) fn shared(
     let taken: Vec<bool> = out.iter().map(Option::is_some).collect();
     let free =
         |i: usize| !taken.get(i).copied().unwrap_or(true) && items.get(i).is_some_and(eligible);
-    for path in paths(body, items, free)
+    for path in paths(body, items, usize::MAX, free)
         .into_iter()
         .filter_map(|p| led_by_radial(body, items, p, tol))
     {
@@ -352,9 +354,14 @@ type Links = Vec<[Option<(usize, usize, bool)>; 2]>;
 /// The groups of the items of `items` that `admit` takes (module docs), each in order from
 /// one end of its path, two members or more. A group joins its members across a Join on a
 /// support's seam too (row `PF2703`, [`on_a_seam`]), except a group that closes on itself: it
-/// is cut at its seam Joins, where its closed face keeps its seam (a ring with none is no
-/// group, as before).
-fn paths(body: &Brep, items: &[Item<'_>], admit: impl Fn(usize) -> bool) -> Vec<Vec<Member>> {
+/// is cut at its seam Joins (`cuts` of them at most), where its closed face keeps its seam (a
+/// ring with none is no group, as before).
+fn paths(
+    body: &Brep,
+    items: &[Item<'_>],
+    cuts: usize,
+    admit: impl Fn(usize) -> bool,
+) -> Vec<Vec<Member>> {
     // each Join end of an admitted item, by its vertex and the item's supports
     let mut at = JoinEnds::new();
     for (i, it) in items.iter().enumerate() {
@@ -391,7 +398,7 @@ fn paths(body: &Brep, items: &[Item<'_>], admit: impl Fn(usize) -> bool) -> Vec<
             *sb = Some((a, ea, seam));
         }
     }
-    cut_rings_at_seams(&mut next);
+    cut_rings_at_seams(&mut next, cuts);
     let mut seen = vec![false; items.len()];
     let mut out = Vec::new();
     for start in 0..items.len() {
@@ -440,8 +447,9 @@ fn paths(body: &Brep, items: &[Item<'_>], admit: impl Fn(usize) -> bool) -> Vec<
 
 /// Each group of `next` that closes on itself (every member linked at both ends, back to the
 /// first) unlinked at its Joins on a support's seam: its one face would be closed, and a
-/// closed face keeps its seam.
-fn cut_rings_at_seams(next: &mut Links) {
+/// closed face keeps its seam. At most `cuts` of a ring's Joins are unlinked: a round group's
+/// one closed form needs one seam however many its supports have.
+fn cut_rings_at_seams(next: &mut Links, cuts: usize) {
     for start in 0..next.len() {
         let mut ring = Vec::new();
         let (mut i, mut out_end) = (start, 0);
@@ -461,12 +469,11 @@ fn cut_rings_at_seams(next: &mut Links) {
             }
             (i, out_end) = (j, 1 - from);
         }
-        for (i, ei, j, ej, seam) in ring {
-            if seam {
-                for (k, e) in [(i, ei), (j, ej)] {
-                    if let Some(slot) = next.get_mut(k).and_then(|n| n.get_mut(e)) {
-                        *slot = None;
-                    }
+        let seams = ring.into_iter().filter(|&(.., seam)| seam);
+        for (i, ei, j, ej, _) in seams.take(cuts) {
+            for (k, e) in [(i, ei), (j, ej)] {
+                if let Some(slot) = next.get_mut(k).and_then(|n| n.get_mut(e)) {
+                    *slot = None;
                 }
             }
         }
@@ -495,7 +502,9 @@ pub(super) fn rounds(
     if forms.iter().flatten().count() < 2 {
         return out;
     }
-    let paths = paths(body, items, |i| forms.get(i).is_some_and(Option::is_some));
+    let paths = paths(body, items, 1, |i| {
+        forms.get(i).is_some_and(Option::is_some)
+    });
     for (k, path) in paths.into_iter().enumerate() {
         // past the planar groups' keys, one a path of two items or more
         let key = (chain, items.len() + k);
