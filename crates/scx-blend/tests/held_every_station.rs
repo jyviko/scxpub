@@ -294,3 +294,52 @@ fn a_chamfer_along_a_cylinders_ruling_is_one_plane() {
     let removed = vol(&half) - vol(&b);
     assert!((removed - expect).abs() < 1e-8, "{removed} vs {expect}");
 }
+
+/// Row `PF7088`: the mouth of one radial bore (radius 2) in a post of radius 10, chamfered 1,
+/// with the post's seam off the mouth, through its middle, and beside the middle where it splits
+/// the chamfer in two. One solid whatever the seam, so one volume. The feet stood at constant
+/// offsets gave 0.80 more material wherever the seam left the chamfer whole.
+///
+/// Truth, apart from the kernel: in the plane square to the mouth's edge at each station, 1 of arc
+/// along the post and 1 along the bore's wall closed by the chord, that area carried round the
+/// edge (its centroid's shift with the edge's curvature counted). It takes 7.317765406 off, the
+/// same to 1e-8 as the sections' steps are halved.
+#[test]
+fn a_bores_mouth_is_chamfered_the_same_wherever_the_posts_seam_runs() {
+    const REMOVED: f64 = 7.317_765_406;
+    let cylinder = |at: Point3, axis: Vec3, seam: Vec3, r: f64, h: f64| {
+        let frame = Frame::new(at, axis, seam).unwrap();
+        with_cx(|cx| scx_make::cylinder(&frame, mm(r), mm(h), cx))
+            .unwrap()
+            .body
+    };
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let out = Vec3::new(1.0, 0.0, 0.0);
+    let bore = cylinder(Point3::new(5.0, 0.0, 12.0), out, up, 2.0, 20.0);
+    for seam in [0.0_f64, 10.0, 100.0] {
+        let a = seam.to_radians();
+        let to = Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+        let post = cylinder(Point3::ORIGIN, up, to, 10.0, 20.0);
+        let body = with_cx(|cx| boolean(&post, &bore, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let on = |f: FaceId, r: f64| {
+            matches!(body.face(f).unwrap().surface(), Surface::Cylinder(c)
+                if (c.radius().mm() - r).abs() < 1e-9)
+        };
+        let mouth: Vec<EdgeId> = body
+            .edges()
+            .filter(|e| [10.0, 2.0].iter().all(|&r| e.fins().any(|x| on(x.face, r))))
+            .map(scx_brep::Edge::id)
+            .collect();
+        let ask = BlendAsk {
+            edges: mouth,
+            size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+            section: Section::Chord,
+        };
+        let got = with_cx(|cx| blend(&body, &[ask], cx)).unwrap().done.body;
+        full_clean(&got, &format!("seam at {seam}"));
+        let removed = vol(&body) - vol(&got);
+        assert!((removed - REMOVED).abs() < TOL, "seam at {seam}: {removed}");
+    }
+}
