@@ -875,6 +875,10 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                     let asks = along_asks(i, &m.body, &edges, law, cx.stop)?;
                     return blended(i, *body, m, &edges, &asks, &options, cx);
                 }
+                (BlendKind::Round, Some(law)) if law.each => {
+                    let asks = each_asks(i, &m.body, &edges, law)?;
+                    return blended(i, *body, m, &edges, &asks, &options, cx);
+                }
                 (BlendKind::Round, Some(law)) => {
                     let (start, run) = law_run(&m.body, &edges, law.start)
                         .ok_or_else(|| lab_refusal(i, "lab_law_edge_not_in_body"))?;
@@ -1012,6 +1016,39 @@ fn along_asks(
         });
     }
     Ok(asks)
+}
+
+/// The asks of a round whose `edges` each take the whole law, from the edge's own end nearest
+/// the law's start ([`crate::law::Law::each`], PF7169): one ask per edge.
+fn each_asks(
+    i: usize,
+    body: &Brep,
+    edges: &[EdgeId],
+    law: &crate::law::Law,
+) -> Result<Vec<BlendAsk>, NotMade> {
+    let spline = law.spline();
+    let values: Vec<Length> = spline.radii.iter().map(|&r| Length::from_mm(r)).collect();
+    edges
+        .iter()
+        .map(|&e| {
+            let (from, _) = law_run(body, &[e], law.start)
+                .ok_or_else(|| lab_refusal(i, "lab_law_edge_not_in_body"))?;
+            let law = EdgeLaw::bspline(
+                Measure::Radius,
+                LawRound::RollingBall,
+                spline.degree,
+                &spline.knots,
+                &values,
+                from,
+            )
+            .map_err(|e| not_made!(i, e, no_entities))?;
+            Ok(BlendAsk {
+                edges: vec![e],
+                size: Size::law(law),
+                section: Section::Circle,
+            })
+        })
+        .collect()
 }
 
 /// `edges` in the order one law runs along them, each with the vertex it is entered at: as

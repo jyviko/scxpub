@@ -62,8 +62,10 @@
 //!   fourth argument, the options map `#{ overflow: "keep_edges" | "roll_past" }` (what a round
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
 //!   `keep_edges` on both, when not given); a round's options may also give it a radius law,
-//!   `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool }`, `radius` then its
-//!   radius at the start, `along` one law round edges that meet at sharp corners
+//!   `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
+//!   each: bool }`, `radius` then its
+//!   radius at the start, `along` one law round edges that meet at sharp corners, `each` the
+//!   whole law on every edge by itself, from its own end nearest the start
 //!   ([`crate::law`], PF6354); and `setback: d` (without a law) sets every corner where
 //!   three or more of the edges meet `d` back along each of them, the corner then filled
 //!   (each kernel's own default when not given);
@@ -495,7 +497,7 @@ fn stations_of(name: &str, d: &Dynamic) -> Fallible<Vec<[f64; 2]>> {
 }
 
 /// What a blend's options map asks for: the overflow law, if any, and a round's radius law
-/// (`law`, `smooth`, `start`, `along`; [`crate::law`]) from `size`, its radius at the start, and
+/// (`law`, `smooth`, `start`, `along`, `each`; [`crate::law`]) from `size`, its radius at the start, and
 /// the setback of its corners.
 fn options_of(
     name: &str,
@@ -504,7 +506,8 @@ fn options_of(
     size: f64,
 ) -> Fallible<(Option<Overflow>, Option<Law>, Option<f64>)> {
     let (mut overflow, mut setback) = (None, None);
-    let (mut stations, mut smooth, mut start, mut along) = (None, None, None, None);
+    let (mut stations, mut smooth, mut start) = (None, None, None);
+    let (mut along, mut each) = (None, None);
     for (k, v) in m {
         match k.as_str() {
             "overflow" => {
@@ -533,6 +536,12 @@ fn options_of(
                         .map_err(|_| format!("{name} along: not true or false"))?,
                 );
             }
+            "each" => {
+                each = Some(
+                    v.as_bool()
+                        .map_err(|_| format!("{name} each: not true or false"))?,
+                );
+            }
             "start" => {
                 let Some(a) = v.read_lock::<Array>() else {
                     return fail(format!("{name} start: not a point"));
@@ -542,8 +551,13 @@ fn options_of(
             other => return fail(format!("{name} options: no key {other}")),
         }
     }
-    if along.is_some() && stations.is_none() {
-        return fail(format!("{name}: along goes with a law"));
+    if (along.is_some() || each.is_some()) && stations.is_none() {
+        return fail(format!("{name}: along and each go with a law"));
+    }
+    if along == Some(true) && each == Some(true) {
+        return fail(format!(
+            "{name}: along and each are two ways to give one law"
+        ));
     }
     let law = match (stations, smooth, start) {
         (None, None, None) => None,
@@ -554,6 +568,7 @@ fn options_of(
             let mut law = Law::new(size, &rest, smooth.unwrap_or(false), start)
                 .map_err(|e| format!("{name}: {e}"))?;
             law.along = along.unwrap_or(false);
+            law.each = each.unwrap_or(false);
             Some(law)
         }
         (None, _, _) => return fail(format!("{name}: smooth and start go with a law")),
