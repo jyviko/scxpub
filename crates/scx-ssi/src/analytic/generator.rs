@@ -746,6 +746,7 @@ pub(super) fn rest_spans(
                     return None;
                 }
                 for s in roots.places {
+                    let s = sharpened(q, s);
                     let x = if lo < 0.0 { -s } else { s };
                     if inverse {
                         if x == 0.0 {
@@ -778,6 +779,20 @@ pub(super) fn rest_spans(
         open = inside;
     }
     Some(out)
+}
+
+/// The root `s` in `[0, 1]` of the cubic with power coefficients `q` after one Newton step, kept
+/// where the cubic is nearer zero there. The root finder stops short of the last places of a
+/// root near zero, and a rest that runs all but along the generator goes through many
+/// millimetres of it over directions that small (PF6944: turned by 2e-10, 1.2e-8 mm at one end).
+fn sharpened([a0, a1, a2, a3]: [f64; 4], s: f64) -> f64 {
+    let at = |s: f64| a0 + s * (a1 + s * (a2 + s * a3));
+    let next = s - at(s) / (a1 + s * (2.0 * a2 + s * 3.0 * a3));
+    if (0.0..=1.0).contains(&next) && at(next).abs() < at(s).abs() {
+        next
+    } else {
+        s
+    }
 }
 
 /// The most the walls part across the crescent between the generator and the rest, over a
@@ -1533,12 +1548,12 @@ mod tests {
                 hi = mid;
             }
         }
-        // `side` runs along `y`, the angle's own sense.
+        // Turned towards `y` the rod crosses on that side, the angle's own sense.
         for (turn, u, meets) in [
-            (-w, [4e-4, 3.0], true),
-            (w, [-3.0, -4e-4], true),
-            (w, [4e-4, 3.0], false),
-            (-w, [-3.0, -4e-4], false),
+            (w, [4e-4, 3.0], true),
+            (-w, [-3.0, -4e-4], true),
+            (-w, [4e-4, 3.0], false),
+            (w, [-3.0, -4e-4], false),
         ] {
             let [(c, ce), (b, be)] = beside_a_ruling(u, turn);
             assert_eq!(
@@ -1592,7 +1607,7 @@ mod tests {
             ([4.5e-3, 3.0], 4.9e-3, None),
             ([-3.0, 1e-3], 1e-3, Some(true)),
         ] {
-            let [(c, ce), (b, be)] = beside_a_ruling(u, -w);
+            let [(c, ce), (b, be)] = beside_a_ruling(u, w);
             let of = |s: &Surface, e: &Extent2d| Revolution::of(s, e).unwrap();
             let part = |s, e| super::super::clip::Part::of(s, e).unwrap();
             let clip = super::Clip::new(part(&c, &ce), part(&b, &be), 1e-5);
