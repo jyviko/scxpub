@@ -18,7 +18,8 @@
 //!   meridian, so the post grows `3 - sqrt 7` up to the sharp rim and the cap
 //!   `hypot(1/4, 5 sqrt 7 / 4 - 3)` down to it. The cap's frame turned about the axis puts its
 //!   seam off the post's: the rim is two edges, and the round is still one face (row `PF7072`).
-//!   The split ring's round is one a plane through the axis cuts in two.
+//!   The split ring's round is one a plane through the axis cuts across, three faces with its
+//!   own seam.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use core::f64::consts::PI;
@@ -248,7 +249,7 @@ fn a_round_off_with_its_ends_grows_its_planes_and_the_corners_rounds() {
 
 /// The post of radius 4 to `z = 6` under the cap of the ball of radius 5 about `(0, 0, 3)`
 /// above `z = 6`, the cap's frame turned `turn` about the axis; the rim between them rounded 1,
-/// and with `cut` the round split into two faces by a plane through the axis, 1 rad from `xz`.
+/// and with `cut` the round split at two places by a plane through the axis, 1 rad from `xz`.
 fn domed_post(turn: f64, cut: bool) -> (Brep, Vec<FaceId>, FaceId, FaceId) {
     let doc = Document::default();
     let at = Frame::new(
@@ -316,8 +317,8 @@ const DOMED_POST: f64 = PI * 16.0 * 6.0 + PI * 4.0 * (15.0 - 2.0) / 3.0;
 
 #[test]
 fn a_rim_round_s_post_and_dome_grow_to_the_sharp_rim() {
-    // the seams together and apart, and a round in two faces
-    for (turn, cut, faces) in [(0.0, false, 1), (1.5, false, 1), (0.0, true, 2)] {
+    // the seams together and apart, and a round cut across at two places, its own seam a third
+    for (turn, cut, faces) in [(0.0, false, 1), (1.5, false, 1), (0.0, true, 3)] {
         let (out, round, wall, dome) = domed_post(turn, cut);
         assert_eq!(round.len(), faces, "turn {turn}, cut {cut}");
         let post = 3.0 - 7.0_f64.sqrt();

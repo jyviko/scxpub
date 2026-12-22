@@ -405,7 +405,8 @@ fn a_round_grazing_a_boss_is_not_cut_without_end() {
             // between two cusp vertices, so the drum top shapes fully: no unshaped entry at all.
             let top = stats.unshaped.iter().find(|u| u.face.index() == 0);
             assert!(top.is_none(), "{share}: {top:?}");
-            for face in [6, 7] {
+            // the round, one face across the drum's seam (row PF7072)
+            for face in [6] {
                 let u = stats.unshaped.iter().find(|u| u.face.index() == face);
                 assert!(
                     u.is_some_and(|u| u.limits.contains(&scx_tess::ShapeLimit::Narrow)),
