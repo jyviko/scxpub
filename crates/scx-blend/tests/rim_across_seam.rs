@@ -80,7 +80,7 @@ fn rim(body: &Brep) -> Vec<EdgeId> {
             } => (c.radius().mm() - R).abs() < 1e-9 && (c.frame().origin().z - H).abs() < 1e-9,
             _ => false,
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect()
 }
 

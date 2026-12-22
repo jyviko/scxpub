@@ -221,3 +221,5 @@ point rim_bite_one_round_face_nurbs
   param r 12.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
   expect match
+  twin scx PF7107 verdict right=analytic
+  equivalence required the images are the same faces, so the round is one solid: scx builds it from the analytic faces and refuses the images' (geom_run_out); the pin refuses both ways
