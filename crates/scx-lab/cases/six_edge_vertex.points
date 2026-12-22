@@ -265,7 +265,7 @@ point tower_9_wing_10_in
   expect ahead
 
 point tower_9_wing_10_in_nurbs
-  note NURBS twin of tower_9_wing_10_in: scx refuses blend_via_setback, as on the case's other drafted twins (PF6552), where it builds the analytic form, 3790.123894; the pin refuses both (BlendFailed).
+  note NURBS twin of tower_9_wing_10_in: scx caps the rounds' ends (PF6955) and refuses the corner's fill, blend_setback_fill, as on the case's other drafted twins (PF6552), where it builds the analytic form, 3790.123894; the pin refuses both (BlendFailed).
   row PF6552
   mode sample
   param H 20.0
@@ -279,7 +279,7 @@ point tower_9_wing_10_in_nurbs
   param taper_wing_y -10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":31,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":31,"outcome":"blend_via_setback","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
   twin scx PF6552 verdict right=analytic
   equivalence required the same planes written as splines are one solid, and scx builds the analytic form, so a refusal is no answer
 
@@ -614,3 +614,38 @@ point mixed_unblended_nurbs
   param taper_wing_y 5.0
   pin {"area":1743.6443167333252,"edges":36,"faces":18,"outcome":"valid","rank":4,"vertices":20,"volume":3855.6397379303617}
   expect match
+
+point tower_10_wing_x_9_5
+  note The tower drafted in 10 degrees and wing x 9.5, all six rounded: the round between them ends between two walls that both lean in over it, on the plane through its side edges (PF7168). The pin refuses.
+  row PF7168
+  mode sample
+  param H 20.0
+  param blend round
+  param edges all
+  param h 10.0
+  param nurbs off
+  param r 3.0
+  param taper_tower 10.0
+  param taper_wing_x 9.5
+  param taper_wing_y 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":31,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point tower_10_wing_x_9_5_nurbs
+  note NURBS twin of tower_10_wing_x_9_5: scx caps the rounds' ends (PF6955) and refuses the corner's fill, blend_setback_fill (PF6552), where it builds the analytic form; the pin refuses both (BlendFailed).
+  row PF6552
+  mode sample
+  param H 20.0
+  param blend round
+  param edges all
+  param h 10.0
+  param nurbs on
+  param r 3.0
+  param taper_tower 10.0
+  param taper_wing_x 9.5
+  param taper_wing_y 0.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":31,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"refused","name":"blend_setback_fill","node":31,"outcome":"blend_setback_fill","rank":0,"volume":null}
+  twin scx PF6552 verdict right=analytic
+  equivalence required the same planes written as splines are one solid, and scx builds the analytic form, so a refusal is no answer
