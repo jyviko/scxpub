@@ -1823,6 +1823,14 @@ fn a_held_chamfers_sampled_reading_never_stands_for_a_bound() {
     let (b, seed) = leaning();
     assert!(b.held_along());
     let ts = [1.8, 2.1];
+    // The series' miss on the round, in its `u` and `v`, derived apart from the kernel: at the
+    // foot 0.5 along the section (the ellipse's arc by Simpson's rule), the foot's rate with the
+    // chord to it held still, less its rate with the arc held.
+    let misses = [
+        [-1.598_964_3e-4, 2.466_260_0e-4],
+        [-2.702_920_9e-4, 4.731_899_2e-4],
+    ];
+    let mut misses = misses.into_iter();
     let [a, z] = ts.map(|t| {
         let k = knot(&b, t, seed(t), Approach::Above);
         let (st, both) = b.station_knot_from(t, seed(t), Approach::Above).unwrap();
@@ -1835,7 +1843,8 @@ fn a_held_chamfers_sampled_reading_never_stands_for_a_bound() {
                 assert!((got - want[i]).abs() <= 1e-7, "{t} {i}: {got} {}", want[i]);
             }
         }
-        // the series, its lengths held still, is off by far more than that
+        // the series, its lengths held still, is off by the derived miss on the round and by
+        // nothing on the wall, whose section is straight
         let over = station::over_met(&b, scx_num::interval::Ivl::from(t), Approach::Above, x);
         let c = super::feet_coefficients(
             &b,
@@ -1847,9 +1856,11 @@ fn a_held_chamfers_sampled_reading_never_stands_for_a_bound() {
         )
         .ok()
         .unwrap();
-        let off = (0..4).map(|i| (c[i][1].mid() - want[i]).abs());
-        let off = off.fold(0.0, f64::max);
-        assert!(off > 1e-5, "{t}: {off:e}");
+        let [du, dv] = misses.next().unwrap();
+        for (i, miss) in [du, dv, 0.0, 0.0].into_iter().enumerate() {
+            let off = c[i][1].mid() - want[i];
+            assert!((off - miss).abs() <= 1e-7, "{t} {i}: {off:e} {miss:e}");
+        }
         assert!(matches!(
             b.feet_sides_bounded(t, seed(t), [true, true], None),
             Err(StationError::NotEnclosed { support: 0, .. })
