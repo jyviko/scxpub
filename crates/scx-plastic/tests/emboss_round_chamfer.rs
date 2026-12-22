@@ -156,10 +156,34 @@ fn floor_edges(b: &Brep) -> Vec<scx_brep::EdgeId> {
         .collect()
 }
 
-/// The pocket split at `a`, chamfered as deep as it is: the exact volume removed, no wall left
-/// (the cylinder's three faces, the floor and a chamfer for each half of its edge), and no
-/// finding of the Full check.
+/// The area of the chamfer's nets: the chord between the feet (the rim's point and the floor's
+/// foot 0.2 along the floor) times the edge's speed, once round, from the primitives alone.
+const NETS: f64 = 0.638_18;
+
+/// The pocket split at `a`, chamfered as deep as it is: no wall left (the cylinder's three
+/// faces, the floor and a chamfer for each half of its edge), no finding of the Full check, and
+/// the exact volume removed. The chamfer is a traced net, each point of it within the accuracy
+/// asked of the exact surface, so the volume is owed to that accuracy times the nets' area
+/// ([`NETS`]). The miss is the trace's alone where it falls with the accuracy: at the finest it
+/// is at most a quarter of the worst at the two coarsest.
 fn uses_the_wall_up(a: [f64; 2]) {
+    // the mass's own accuracy, 1e-12 of the whole cylinder
+    let mass = 1e-12 * PI * R * R * HEIGHT;
+    let misses = [1e-5, 5e-6, 1e-6, 2e-7].map(|res| {
+        RES.with(|r| r.set(res));
+        let miss = (removed(a) - POCKET).abs();
+        assert!(miss <= res * NETS + mass, "{a:?} to {res}: off {miss:e}");
+        miss
+    });
+    assert!(
+        misses[3] <= 0.25 * misses[0].max(misses[1]) + mass,
+        "{a:?}: the misses do not fall: {misses:?}"
+    );
+}
+
+/// The volume the chamfered pocket split at `a` takes at the documents' resolution, its faces
+/// and the Full check held.
+fn removed(a: [f64; 2]) -> f64 {
     let pocket = pocket(a);
     let edges = floor_edges(&pocket);
     assert_eq!(edges.len(), 2, "{a:?}");
@@ -175,14 +199,8 @@ fn uses_the_wall_up(a: [f64; 2]) {
         .clone();
     let found = with_cx(|cx| check(&body, cx, Scope::Full)).unwrap();
     assert!(found.list.is_empty(), "{a:?}: {:?}", found.list);
-    let whole = PI * R * R * HEIGHT;
-    let removed = whole - volume(&body);
-    // the mass's own accuracy, 1e-12 of the whole cylinder
-    assert!(
-        (removed - POCKET).abs() <= 1e-12 * whole,
-        "{a:?}: pocket {removed}, want {POCKET}"
-    );
     assert_eq!(body.faces().len(), 6, "{a:?}");
+    PI * R * R * HEIGHT - volume(&body)
 }
 
 /// PF6410: the outline split at the pocket's sides.
