@@ -124,6 +124,7 @@ use scx_local::LocalError;
 use scx_make::{MakeError, Span, extrude};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -1772,6 +1773,12 @@ fn sides_meet(
     let ends = walls.iter().filter_map(|&w| match body.face(w)?.surface() {
         Surface::Cone(c) => Some(depth(c.pole().point)),
         Surface::Sphere(s) => Some(depth(s.frame().origin()) + s.radius().mm()),
+        // where the tube turns up again, at its nearer side
+        Surface::Torus(t) => {
+            let axis: Vec3 = t.frame().z().into();
+            let tilt = (up - axis * axis.dot(up)).length();
+            Some(depth(t.frame().origin()) + t.minor().mm() - t.major().mm() * tilt)
+        }
         _ => None,
     });
     // how a foot corner moves along the plane for each unit down
@@ -1861,9 +1868,11 @@ fn stands_above(
 }
 
 /// Whether face `f` of a boss is proved to keep above `floor` along `frame`'s z by its edges: those
-/// of `rims`, its footprint's, lie on the frame's plane. The height is linear along each line of a
-/// plane, a cylinder or a cone, so the face's least is at an edge, or at the apex of a cone where
-/// the face holds that. `false` for any other surface and where an edge or the apex is not read.
+/// of `rims`, its footprint's, lie on the frame's plane. The face's least height is at an edge, or
+/// at a point of it where its surface is level: none on a plane or a cylinder, where the height is
+/// linear along each line, a cone's apex, a ball's or a ring torus's lowest point
+/// ([`lowest_point`]); on any other surface no such point is proved to lie below `floor`
+/// ([`level_below`]). `false` where an edge or such a point is not read.
 ///
 /// # Errors
 ///
@@ -1880,23 +1889,36 @@ fn edges_hold_above(
     let Some(face) = body.face(f) else {
         return Ok(false);
     };
-    match face.surface() {
-        Surface::Plane(_) | Surface::Cylinder(_) => {}
-        Surface::Cone(c) => {
-            let apex = c.pole().point;
-            let height = (apex - frame.origin()).dot(frame.z().into());
-            if !(height.is_finite() && height >= floor) {
-                match scx_bodyq::face_contains(body, f, apex, budget, cx.stop) {
-                    Ok(false) => {}
-                    Err(BodyqError::Cancelled) => return Err(InsertError::Stopped),
-                    Err(BodyqError::Exhausted { limit }) => {
-                        return Err(InsertError::Exhausted(scx_num::budget::Exhausted { limit }));
-                    }
-                    Ok(true) | Err(_) => return Ok(false),
+    let up: Vec3 = frame.z().into();
+    let lowest = match face.surface() {
+        Surface::Plane(_) | Surface::Cylinder(_) => None,
+        Surface::Cone(c) => Some(c.pole().point),
+        s @ (Surface::Sphere(_) | Surface::Torus(_)) => match lowest_point(s, up) {
+            Some(p) => Some(p),
+            None => return Ok(false),
+        },
+        s => {
+            let Some(uv) = face.uv_box() else {
+                return Ok(false);
+            };
+            if level_below(s, uv, frame, floor, budget, cx)? {
+                return Ok(false);
+            }
+            None
+        }
+    };
+    if let Some(p) = lowest {
+        let height = (p - frame.origin()).dot(up);
+        if !(height.is_finite() && height >= floor) {
+            match scx_bodyq::face_contains(body, f, p, budget, cx.stop) {
+                Ok(false) => {}
+                Err(BodyqError::Cancelled) => return Err(InsertError::Stopped),
+                Err(BodyqError::Exhausted { limit }) => {
+                    return Err(InsertError::Exhausted(scx_num::budget::Exhausted { limit }));
                 }
+                Ok(true) | Err(_) => return Ok(false),
             }
         }
-        _ => return Ok(false),
     }
     for u in face.uses() {
         let e = u.edge().id();
@@ -1914,6 +1936,77 @@ fn edges_hold_above(
         }
     }
     Ok(true)
+}
+
+/// The lowest point along `up` of a sphere or a ring torus: every other point where such a surface
+/// is level is its highest or a saddle, or one of a level circle of them (a torus about `up`), of
+/// which any one stands for all, as a face that holds some and not others has an edge as low.
+/// `None` for a torus whose tube reaches its axis, and any other surface.
+fn lowest_point(s: &Surface, up: Vec3) -> Option<Point3> {
+    match s {
+        Surface::Sphere(s) => Some(s.frame().origin() - up * s.radius().mm()),
+        Surface::Torus(t) => {
+            let (big, small) = (t.major().mm(), t.minor().mm());
+            let axis: Vec3 = t.frame().z().into();
+            let across = up - axis * axis.dot(up);
+            let out: Vec3 = across.unit().unwrap_or_else(|| t.frame().x().into());
+            (big > small).then(|| t.frame().origin() - out * big - up * small)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `s` over `uv` may be level (its normal along `frame`'s z) at a height below `floor`: not
+/// where each piece of the box that may dip so low has its normals in a cone clear of that
+/// direction, pieces being halved up to [`crate::edge_reach::PIECES`] of them.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn level_below(
+    s: &Surface,
+    uv: scx_num::extent2d::Extent2d,
+    frame: &Frame,
+    floor: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let up: Vec3 = frame.z().into();
+    let foot = frame.origin().to_vec().dot(up);
+    let mut left = vec![(uv, false)];
+    let mut read = 0;
+    while let Some((r, across)) = left.pop() {
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1)?;
+        read += 1;
+        if s.range_along(up, r).is_some_and(|h| h.lo - foot >= floor) {
+            continue;
+        }
+        let clear = s.normal_cone_over(r).is_some_and(|(n, half)| {
+            // the angle from the cone's axis to the line along `up`
+            let away = fmath::atan2(n.cross(up).length(), n.dot(up).abs());
+            away > half
+        });
+        if clear {
+            continue;
+        }
+        if read >= crate::edge_reach::PIECES {
+            return Ok(true);
+        }
+        let (lo, hi, mid) = (r.min(), r.max(), r.mid());
+        let halves = if across {
+            [[lo.x, lo.y, hi.x, mid.y], [lo.x, mid.y, hi.x, hi.y]]
+        } else {
+            [[lo.x, lo.y, mid.x, hi.y], [mid.x, lo.y, hi.x, hi.y]]
+        };
+        for [x0, y0, x1, y1] in halves {
+            match scx_num::extent2d::Extent2d::from_bounds(x0, y0, x1, y1) {
+                Some(half) => left.push((half, !across)),
+                None => return Ok(true),
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// A segment with its y coordinates negated (the frame turned half about its x axis).
