@@ -178,7 +178,9 @@ impl CurveSurfaceHit {
 ///   by span (`nurbs_curve`, research 77 RY1); any curve on a NURBS surface is searched by
 ///   certified boxes over its Bézier patches (`nurbs_hits`, research 77 §6.3), a NURBS curve
 ///   Bézier piece by piece against them (research 80 `BO23g`).
-/// - [`SurfaceError::Undecided`] (Unsupported) where a NURBS curve's root near `t` cannot be
+/// - [`SurfaceError::Undecided`] (Unsupported) where a stretch of the curve between two places
+///   near a cone, torus, skew revolved line or oblique cylinder is neither proved within the
+///   tolerance nor found to leave it (module `strays`), where a NURBS curve's root near `t` cannot be
 ///   certified at the resolution, or the patch search cannot decide a box down to it (a ray
 ///   through a pole, a NURBS curve flatter against the patch than the resolution resolves):
 ///   never a lost hit or an empty answer.
@@ -1050,7 +1052,23 @@ fn isolate(
         a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * f64::EPSILON * a.t.abs().max(1.0)
     });
     let period = path.closed.then_some(TAU);
-    strays::part_strays(c, target, &mut events, period, tol, budget, stop)?;
+    let strips = || {
+        path.pieces(target)
+            .map(|piece| strays::Strip::of(&piece, path, target))
+            .collect()
+    };
+    let speed = path.speed();
+    strays::part_strays(
+        c,
+        target,
+        &mut events,
+        period,
+        speed,
+        strips,
+        tol,
+        budget,
+        stop,
+    )?;
     // With an end dropped as apart the curve is not on the surface there, so the events
     // left being all near (or none at all) is no overlap: the runs' roots and turns are
     // the hits, and with no event there is none (PF2882 review).
@@ -1210,6 +1228,19 @@ impl Map {
                     (0.5 * (lo + hi) + fmath::ln(r)).clamp(lo, hi)
                 }
             },
+        }
+    }
+}
+
+impl Map {
+    /// The `u` of `t`: [`Map::t`] turned round.
+    fn u(self, t: f64) -> f64 {
+        match self {
+            Self::Segment { lo, hi } => (t - lo) / (hi - lo),
+            Self::Half { t0 } => 0.5 + 0.5 * fmath::tan(0.5 * (t - t0)),
+            Self::Hyper { lo, hi, k, .. } => {
+                0.5 + 0.5 * fmath::tanh(0.5 * (t - 0.5 * (lo + hi))) / k
+            }
         }
     }
 }
@@ -1480,6 +1511,18 @@ impl Path {
             Shape::Oblique { r, a, b, .. } => r + (a.abs() + b.abs()) * (curve + o),
         };
         ROUNDING * (curve + o + size)
+    }
+
+    /// No less than the curve's speed in its parameter anywhere on the extent.
+    fn speed(&self) -> f64 {
+        let s = self.extent.min().abs().max(self.extent.max().abs());
+        let most = match self.kind {
+            PathKind::Line { direction, .. } => direction.length(),
+            PathKind::Conic { a, b, .. } => a.length() + b.length(),
+            PathKind::Parabola { a, b, .. } => 2.0 * a.length() * s + b.length(),
+            PathKind::Hyperbola { a, b, .. } => (a.length() + b.length()) * fmath::cosh(s),
+        };
+        most * (1.0 + 16.0 * f64::EPSILON)
     }
 
     /// The point and velocity at `t` in the target's axes.

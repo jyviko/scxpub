@@ -51,7 +51,10 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::Resolution;
 use scx_nurbs::{Approach, NurbsCurve};
 
-use super::{Contact, CurveSurfaceHit, Event, Kind, OnSurface, Shape, SidePlane, Target, classify};
+use super::strays::{Strip, part_strays};
+use super::{
+    Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, Shape, SidePlane, Target, classify,
+};
 use crate::certificate::{curve_spans, max_ratio};
 use crate::error::SurfaceError;
 use crate::gap::{Aim, GapError, Short, curve_surface_gap};
@@ -203,7 +206,27 @@ pub(super) fn isolate(
     }
     events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
     events.dedup_by(|b, a| a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * EPS * a.t.abs().max(1.0));
-    super::strays::part_strays(c, target, &mut events, None, tol, budget, stop)?;
+    let strips = || {
+        let strip = |span: &Span| {
+            let map = Map::Segment {
+                lo: span.lo,
+                hi: span.hi,
+            };
+            forms(&span.net).map(|forms| Strip { forms, map })
+        };
+        spans.iter().map(strip).collect()
+    };
+    part_strays(
+        c,
+        target,
+        &mut events,
+        None,
+        f64::INFINITY,
+        strips,
+        tol,
+        budget,
+        stop,
+    )?;
     if events.iter().all(|e| e.near) {
         return Ok(OnSurface::Isolated(clip(
             c,

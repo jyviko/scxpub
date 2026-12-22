@@ -4,10 +4,12 @@
 use core::f64::consts::{FRAC_PI_4, SQRT_2, TAU};
 
 use super::super::{
-    Contact, CurveSurfaceHit, OnSurface, Shape, Target, curve_on_surface, intersect_curve,
+    Contact, CurveSurfaceHit, OnSurface, Path, Shape, Target, curve_on_surface, intersect_curve,
 };
+use super::Strip;
 use crate::common::Axes;
-use crate::{Cone, Surface};
+use crate::error::SurfaceError;
+use crate::{Cone, Surface, Torus};
 use scx_curve::{Circle, Curve, Line, Parabola};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -121,14 +123,23 @@ fn a_curve_near_at_every_event_lies_on_the_cone_only_within_the_tolerance() {
     }
 }
 
+/// `c` over `[lo, hi]` as [`stray`](super::stray) takes it.
+fn strips(c: &Curve, lo: f64, hi: f64, target: &Target) -> Vec<Strip> {
+    let path = Path::of(c, &Extent1d::new(lo, hi).unwrap()).unwrap();
+    path.pieces(target)
+        .map(|p| Strip::of(&p, &path, target).unwrap())
+        .collect()
+}
+
 /// A spent budget and a stop end the search.
 #[test]
 fn the_search_is_charged_and_polled() {
     let (c, a) = grazing(1.05 * ZONE, 1.0);
     let target = Target::of(&cone()).unwrap();
     let ends = [-a, a / 3.0];
+    let strips = strips(&c, -a, a, &target);
     let read = |budget: &mut Budget, stop: &Stop| {
-        super::stray(&c, &target, ends, ZONE, budget, stop).map(|t| t.is_some())
+        super::stray(&c, &target, &strips, ends, ZONE, budget, stop).map(|t| t.is_some())
     };
     assert_eq!(read(&mut Budget::unlimited(), &Stop::new()), Ok(true));
     assert!(read(&mut Budget::new(0), &Stop::new()).is_err());
@@ -137,11 +148,182 @@ fn the_search_is_charged_and_polled() {
     assert!(read(&mut Budget::unlimited(), &stop).is_err());
 }
 
-/// The bound holds the distance at every place of a piece, on every shape whose equation is no
-/// function of the distance: lines and circles through each, with `|F|`'s size read from the
-/// same places.
+/// A stretch that is neither proved near nor found far is undecided, at a place of its own:
+/// one whose coordinates are known too loosely to prove anything, one with no middle, and one
+/// no piece of the curve covers.
 #[test]
-fn the_bound_holds_the_distance_on_every_shape() {
+fn what_is_not_settled_is_undecided() {
+    let (c, a) = grazing(0.95 * ZONE, 1.0);
+    let target = Target::of(&cone()).unwrap();
+    let mut loose = strips(&c, -a, a, &target);
+    for f in loose.iter_mut().flat_map(|s| &mut s.forms) {
+        f.err = f64::INFINITY;
+    }
+    // The last is off the curve's own extent.
+    let half = 0.5 * a;
+    for ends in [[-a, a], [half, half.next_up()], [half, 2.0 * a]] {
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        match super::stray(&c, &target, &loose, ends, ZONE, budget, stop) {
+            Err(SurfaceError::Undecided { t }) => {
+                assert!(ends[0] <= t && t <= ends[1], "{ends:?} {t}");
+            }
+            other => panic!("{ends:?} {other:?}"),
+        }
+    }
+    let tight = strips(&c, -a, a, &target);
+    let ends = [-a, a];
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let read = super::stray(&c, &target, &tight, ends, ZONE, budget, stop);
+    assert_eq!(read, Ok(None));
+}
+
+/// The Bezier coefficients of the polynomial with the power coefficients `a`.
+fn bezier(a: &[f64]) -> Vec<f64> {
+    let n = a.len() - 1;
+    let of = |i: usize| {
+        let terms = a.iter().take(i + 1).enumerate();
+        terms
+            .map(|(k, x)| x * binomial(i, k) / binomial(n, k))
+            .sum::<f64>()
+    };
+    (0..=n).map(of).collect()
+}
+
+fn binomial(n: usize, k: usize) -> f64 {
+    (0..k).fold(1.0, |b, j| b * (n - j) as f64 / (j + 1) as f64)
+}
+
+/// t2's curve beside the world cone `R = 1 + z` (1222uV): `x = 1 + t + d(t)`, `z = t`, with
+/// `d = sqrt(2) q (0.99999 + bump t^8 (t - 1/2)^2 (1 - t))`. The cone's equation has neither root
+/// nor turn between its ends. For a bump of 1.5 it stands `0.99999 q` off at both ends and at the
+/// middle, and `1.0103 q` at `t = 0.9`; `flip` runs it the other way.
+fn late_rise(q: f64, bump: f64, flip: bool) -> Curve {
+    let mut d = [0.0; 12];
+    // t^8 (t^2 - t + 1/4) (1 - t), by hand.
+    for (at, x) in [(8, 0.25), (9, -1.25), (10, 2.0), (11, -1.0)] {
+        d[at] = SQRT_2 * q * bump * x;
+    }
+    d[0] = SQRT_2 * q * 0.99999;
+    let mut x = d;
+    x[0] += 1.0;
+    x[1] += 1.0;
+    let mut z = [0.0; 12];
+    z[1] = 1.0;
+    let mut points: Vec<[f64; 3]> = bezier(&x)
+        .into_iter()
+        .zip(bezier(&z))
+        .map(|(x, z)| [x, 0.0, z])
+        .collect();
+    if flip {
+        points.reverse();
+    }
+    let knots = [[0.0; 12], [1.0; 12]].concat();
+    let knots = KnotVector::new(11, knots).unwrap();
+    Curve::Nurbs(std::sync::Arc::new(
+        NurbsCurve::new(knots, points, None).unwrap(),
+    ))
+}
+
+/// A rise far along a stretch that is within a hundred-thousandth of the tolerance everywhere
+/// before it is found, from either end; the same curve without it lies on the cone.
+#[test]
+fn a_rise_late_in_a_stretch_barely_within_the_tolerance_is_found() {
+    let q = 1e-5;
+    let r = Length::from_mm(1.0);
+    let cone = Surface::Cone(Cone::new(Frame::WORLD, r, FRAC_PI_4, Sense::Forward).unwrap());
+    let res = Resolution::new(Length::from_mm(q)).unwrap();
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    // 0.99999 + 0.0000066 at the most: within the tolerance, by a third of what was left.
+    let within = 1e-6 / (fmath::powi(0.9, 8) * 0.16 * 0.1);
+    for (bump, lies) in [(1.5, false), (0.0, true), (within, true)] {
+        for flip in [false, true] {
+            let c = late_rise(q, bump, flip);
+            let at = |t: f64| {
+                let p = c.point(if flip { 1.0 - t } else { t });
+                (p.x - 1.0 - p.z) / (SQRT_2 * q)
+            };
+            for t in [0.0, 0.5, 1.0] {
+                assert!((at(t) - 0.99999).abs() < 1e-9, "{t}: {}", at(t));
+            }
+            assert_eq!(at(0.9) < 1.0, lies, "{}", at(0.9));
+            if bump == 1.5 {
+                assert!((at(0.9) - 1.010_321_213_04).abs() < 1e-9);
+            }
+            let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+            let on = curve_on_surface(&c, &over, &cone, &whole(), res, budget, stop).unwrap();
+            assert_eq!(!matches!(on, OnSurface::Leaves(_)), lies, "{bump}: {on:?}");
+            let hits = intersect_curve(&c, &over, &cone, &whole(), res, budget, stop).unwrap();
+            let overlap = hits
+                .iter()
+                .any(|h| matches!(h, CurveSurfaceHit::Overlap { .. }));
+            assert_eq!(overlap, lies, "{bump}: {hits:?}");
+        }
+    }
+}
+
+/// Curves on a cone, a torus and beside them at the tolerance itself are read without trouble,
+/// up to and through the apex, in few cells: a ruling to the apex, one through it onto the far
+/// nappe's side, a rim, and a rim a tolerance off.
+#[test]
+fn curves_on_the_surface_and_at_the_tolerance_are_settled_in_few_cells() {
+    let near = |c: &Curve, over: [f64; 2], s: &Surface, cells: u64| {
+        let target = Target::of(s).unwrap();
+        let strips = strips(c, over[0], over[1], &target);
+        let (budget, stop) = (&mut Budget::new(cells), &Stop::new());
+        super::stray(c, &target, &strips, over, ZONE, budget, stop)
+    };
+    let cone = cone();
+    let apex = Point3::new(0.0, 0.0, -0.01);
+    let ruling = Curve::Line(Line::new(apex, Vec3::new(1.0, 0.0, 1.0)).unwrap());
+    assert_eq!(near(&ruling, [0.0, 100.0], &cone, 24), Ok(None));
+    assert_eq!(near(&ruling, [-0.5 * ZONE, 100.0], &cone, 64), Ok(None));
+    let past = near(&ruling, [-3.0 * ZONE, 100.0], &cone, 64).unwrap();
+    assert!(past.is_some_and(|t| t < -0.9 * ZONE), "{past:?}");
+    let ring = |r: f64, z: f64| {
+        let frame = Frame::from_axes(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+    };
+    let torus = Surface::Torus(
+        Torus::new(
+            Frame::WORLD,
+            Length::from_mm(30.0),
+            Length::from_mm(10.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    for off in [0.0, 0.5 * ZONE, -0.5 * ZONE, ZONE - 1e-13, 1e-13 - ZONE] {
+        let rim = ring(50.01 + off * SQRT_2, 50.0);
+        assert_eq!(near(&rim, [0.3, 0.3 + TAU], &cone, 32), Ok(None), "{off}");
+        let equator = ring(40.0 + off, 0.0);
+        assert_eq!(
+            near(&equator, [0.3, 0.3 + TAU], &torus, 32),
+            Ok(None),
+            "{off}"
+        );
+    }
+    for off in [1.001 * ZONE, -1.001 * ZONE] {
+        let rim = ring(50.01 + off * SQRT_2, 50.0);
+        assert!(near(&rim, [0.3, 0.3 + TAU], &cone, 32).unwrap().is_some());
+        let equator = ring(40.0 + off, 0.0);
+        assert!(
+            near(&equator, [0.3, 0.3 + TAU], &torus, 32)
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+/// What is proved near is near at every place looked at, on every shape whose equation is no
+/// function of the distance, by lines and circles through each; and a short piece is proved
+/// for a tolerance half as large again as its farthest place.
+#[test]
+fn what_is_proved_near_is_near_on_every_shape() {
     let shapes = [
         Shape::Cone {
             r: 0.01,
@@ -195,32 +377,38 @@ fn the_bound_holds_the_distance_on_every_shape() {
             Circle::new(frame, r, Sense::Forward).unwrap(),
         ));
     }
-    let mut bounded = 0;
+    let (mut proved, mut short) = (0, 0);
     for shape in shapes {
         let target = Target {
             axes: Axes::new(&Frame::WORLD, Sense::Forward),
             shape,
         };
         for c in &curves {
-            for (parts, i) in [4, 64].iter().flat_map(|n| (0..*n).map(move |i| (*n, i))) {
-                let (a, w) = (
-                    TAU * f64::from(i) / f64::from(parts),
-                    TAU / f64::from(parts),
-                );
-                let places: Vec<f64> = (0..=16).map(|k| a + w * f64::from(k) / 16.0).collect();
-                let size = places
-                    .iter()
-                    .map(|&t| target.size_at(c, t))
+            let strips = strips(c, 0.0, TAU, &target);
+            for (parts, i) in [4_u32, 64, 4096].iter().flat_map(|n| {
+                (0..*n)
+                    .step_by((*n as usize / 64).max(1))
+                    .map(move |i| (*n, i))
+            }) {
+                let w = TAU / f64::from(parts);
+                let a = w * f64::from(i);
+                let far = (0..=16)
+                    .map(|k| a + w * f64::from(k) / 16.0)
+                    .map(|t| target.distance(target.axes.local(c.point(t))))
                     .fold(0.0, f64::max);
-                let far = places
-                    .iter()
-                    .map(|&t| target.distance(target.axes.local(c.point(t))))
-                    .fold(0.0, f64::max);
-                let most = target.within_over(c, [a, a + w], size * (1.0 + 1e-12));
-                assert!(far <= most * (1.0 + 1e-9) + 1e-12, "{shape:?} {far} {most}");
-                bounded += i32::from(most.is_finite());
+                let clear = |tol: f64| {
+                    super::cover(&strips, [a, a + w])
+                        .unwrap()
+                        .iter()
+                        .all(|(s, _, ab)| s.clear(&target, *ab, tol).unwrap())
+                };
+                for part in [0.3, 0.9, 0.999] {
+                    assert!(!clear(far * part - 1e-12), "{shape:?} {part} {far}");
+                }
+                proved += i32::from(clear(1.5 * far + 1e-9));
+                short += i32::from(parts == 4096);
             }
         }
     }
-    assert!(bounded > 6000, "{bounded}");
+    assert!(proved > short * 95 / 100, "{proved} of {short}");
 }
