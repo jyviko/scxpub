@@ -1949,7 +1949,9 @@ fn lowest_point(s: &Surface, up: Vec3) -> Option<Point3> {
             let (big, small) = (t.major().mm(), t.minor().mm());
             let axis: Vec3 = t.frame().z().into();
             let across = up - axis * axis.dot(up);
-            let out: Vec3 = across.unit().unwrap_or_else(|| t.frame().x().into());
+            let out: Vec3 = across
+                .length_and_unit()
+                .map_or_else(|| t.frame().x().into(), |(_, u)| u.into());
             (big > small).then(|| t.frame().origin() - out * big - up * small)
         }
         _ => None,
