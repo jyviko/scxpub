@@ -251,17 +251,40 @@ fn take_one_lead<R: Source>(
     Ok((support, Some(at)))
 }
 
-/// `blend` with the sides its leads were recorded without (`at`: where, [`take_support`]), read
-/// from the blend over the spine parameters `range` ([`Blend::with_lead_sides`]). Those versions
-/// defined the section's way on across a seam as away from the spine's point, so that is the side
-/// they meant. Refused at `at` ([`ReadCause::UnsidedLead`]) where the spine's point tells none.
-fn sided(blend: Blend, at: Option<usize>, range: Option<[f64; 2]>) -> Result<Blend, ReadError> {
-    let Some(at) = at else {
-        return Ok(blend);
-    };
-    range
-        .and_then(|range| blend.with_lead_sides(range))
-        .ok_or_else(|| ReadError::new(at, ReadCause::UnsidedLead))
+/// `blend` with the sides its leads were recorded without (`unsided`: where, [`take_support`]),
+/// read from the blend over the spine parameters `range` ([`Blend::with_lead_sides`]). Those
+/// versions defined the section's way on across a seam as away from the spine's point, so that is
+/// the side they meant; every record they read is read.
+fn sided(blend: Blend, unsided: Option<usize>, range: [f64; 2]) -> Blend {
+    if unsided.is_some() {
+        blend.with_lead_sides(range)
+    } else {
+        blend
+    }
+}
+
+/// The spine parameters a blend read with no net is on: a NURBS rail's domain, else the
+/// stretch from its leads' joints, or 0, on by one unit each way (a line's rail bounds nothing).
+fn unbounded_run(blend: &Blend) -> [f64; 2] {
+    let [first, second] = blend.supports().each_ref().map(|s| match s.rail() {
+        Curve2::Nurbs(n) => Some([n.domain().min(), n.domain().max()]),
+        _ => None,
+    });
+    first.or(second).unwrap_or_else(|| {
+        let joints = blend
+            .supports()
+            .iter()
+            .flat_map(Support::leads)
+            .flat_map(|l| l.on.into_iter().flatten());
+        let [lo, hi] = joints.fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], t| {
+            [lo.min(t), hi.max(t)]
+        });
+        if lo <= hi {
+            [lo - 1.0, hi + 1.0]
+        } else {
+            [-1.0, 1.0]
+        }
+    })
 }
 
 /// A support's face rolled off ([`RolledOff`], row `PF5145`): its surface, the seam's curve,
@@ -618,11 +641,8 @@ impl Record for Blend {
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
         let (blend, unsided) = take_blend(r)?;
-        let rails = blend.supports().each_ref().map(|s| match s.rail() {
-            Curve2::Nurbs(n) => Some([n.domain().min(), n.domain().max()]),
-            _ => None,
-        });
-        sided(blend, unsided, rails[0].or(rails[1]))
+        let run = unbounded_run(&blend);
+        Ok(sided(blend, unsided, run))
     }
 }
 
@@ -1008,7 +1028,7 @@ fn take_parts<R: Source>(
         .revolved
         .unwrap_or_else(|| parts.net.knot_vector(ParamAxis::U).domain());
     let run = [run.min(), run.max()];
-    parts.blend = sided(parts.blend, unsided, Some(run))?;
+    parts.blend = sided(parts.blend, unsided, run);
     let across = if across {
         let (lo, hi) = (r.f64()?, r.f64()?);
         Some(Extent1d::new(lo, hi).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))?)
@@ -1030,7 +1050,7 @@ pub(crate) fn take_rebuilt<R: Source>(r: &mut R, at: usize) -> Result<Surface, R
     let (blend, unsided) = take_blend(r)?;
     r.line();
     let (t0, t1, tolerance) = (r.f64()?, r.f64()?, r.f64()?);
-    let blend = sided(blend, unsided, Some([t0, t1]))?;
+    let blend = sided(blend, unsided, [t0, t1]);
     let at_fit = r.at();
     let (code, bound) = (r.u8()?, r.f64()?);
     r.line();

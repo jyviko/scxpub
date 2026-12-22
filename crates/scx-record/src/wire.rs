@@ -111,7 +111,8 @@ use crate::tag::{SlotKind, Tag};
 ///   the spine a lead holds on is a bound below and one above, each there or not (row PF1992:
 ///   `RolledOff::on`); version 24 wrote one bound and which side of it. Versions
 ///   21 to 24 wrote no side: they defined it as away from the spine's point, so it is read from
-///   the blend, and refused only where that point tells none (`ReadCause::UnsidedLead`). A
+///   the blend (`Blend::with_lead_sides`), and only a support read with no spine is refused
+///   (`ReadCause::UnsidedLead`). A
 ///   chamfer held from the edge on a link whose faces turn tangent at an end has the size tag 8,
 ///   `chords_narrowing`, its two distances followed by which ends those are (row PF5703:
 ///   `Blend::narrows`); no earlier version's chamfer narrowed, so its tag 7 names none.

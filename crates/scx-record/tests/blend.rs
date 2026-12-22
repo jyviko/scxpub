@@ -629,12 +629,13 @@ fn a_support_of_version_24_reads_its_leads_sides_from_the_spine() {
     }
 }
 
-/// Row `PF6768`: a lead's side is told from the spine's point down to where the reading of the
-/// two ends (1e-9): a seam 1e-8 from the edge reads its side, on whichever side of the edge it
-/// is; one 1e-10 from it, or on it, tells none and is refused by name; so is one crossing the
-/// edge, whose old definition had one way on before the crossing and the other after it.
+/// Row `PF6768`: every seam an old record can hold is read, none refused, at and beside the edge.
+/// Off it by more than the two are read to (1e-9), on either side, the way on is away from the
+/// edge; nearer, or on it, the foot tells it: it lies past the seam, on the side it does for a
+/// seam 1e-8 toward the foot. A seam crossing the edge had one way on before the crossing and the
+/// other after it: the side of the station farthest from the seam is taken.
 #[test]
-fn a_seam_on_the_edge_tells_no_side() {
+fn a_seam_on_or_across_the_edge_still_reads() {
     let led = apart(&held(Some(false)));
     let [a, b] = led.supports().clone();
     let with = |seam: Curve, fin: Sense| {
@@ -664,12 +665,19 @@ fn a_seam_on_the_edge_tells_no_side() {
             assert!(same(&back.unwrap(), &led), "{by}");
         }
     }
-    let across = Curve::Line(Line::new(off(-0.5), Vec3::new(1.0, -0.1, 0.1)).unwrap());
-    for seam in [x_line(off(1e-10)), x_line(off(0.0)), across] {
-        let led = with(seam, Sense::Forward);
-        for e in headed(&old_blend(&led, 22)) {
-            let e = e.unwrap_err();
-            assert!(matches!(e.cause, ReadCause::UnsidedLead), "{e:?}");
+    // the foot (t, 1, 0) lies on the side of `-off`
+    for by in [1e-10, -1e-10, 0.0] {
+        let led = with(x_line(off(by)), Sense::Reversed);
+        for back in headed(&old_blend(&led, 22)) {
+            assert!(same(&back.unwrap(), &led), "{by}");
+        }
+    }
+    // at x from -0.6 to 0.8 `off` as x runs from -2 to 12, and the other way
+    for (way, fin) in [(1.0, Sense::Forward), (-1.0, Sense::Reversed)] {
+        let line = Line::new(off(-0.4 * way), Vec3::new(1.0, -0.1 * way, 0.1 * way)).unwrap();
+        let led = with(Curve::Line(line), fin);
+        for back in headed(&old_blend(&led, 22)) {
+            assert!(same(&back.unwrap(), &led), "{way}");
         }
     }
 }

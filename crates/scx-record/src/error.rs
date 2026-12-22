@@ -188,11 +188,9 @@ pub enum ReadCause {
     /// the spine's start is. Refused, so a cache replays the operation. [`ErrorKind::Refused`].
     FirstLeadOnly,
     /// A support's leads (`Support::leads`) spelled as format versions 21 to 24 wrote them, with
-    /// no side of the seam each face lies on (`RolledOff::fin`, row `PF5695`), where the blend
-    /// does not tell it (`Blend::with_lead_sides`): the spine's point is on the seam, or on both
-    /// sides of it. The length along a led section is signed by that side. So is such a support
-    /// read alone, with no spine. Refused, so a cache replays the operation.
-    /// [`ErrorKind::Refused`].
+    /// no side of the seam each face lies on (`RolledOff::fin`, row `PF5695`), read alone, with
+    /// no blend whose spine tells it (`Blend::with_lead_sides`): the length along a led section
+    /// is signed by that side. No body or blend is refused so. [`ErrorKind::Refused`].
     UnsidedLead,
     /// A recorded accuracy is negative: no [`Accuracy`] holds it. [`ErrorKind::Refused`].
     ///
@@ -336,9 +334,9 @@ impl fmt::Display for ReadCause {
             Self::FirstLeadOnly => {
                 f.write_str("a led support of format version 23 recorded its first lead alone")
             }
-            Self::UnsidedLead => f.write_str(
-                "a support's lead recorded no side of its seam, and the spine lies on it",
-            ),
+            Self::UnsidedLead => {
+                f.write_str("a support read with no spine recorded no side of its lead's seam")
+            }
             Self::BadAccuracy => f.write_str("a recorded accuracy is negative"),
             Self::BadRemoved => f.write_str("a removed feature's area or bound is negative"),
             Self::BadReads { count } => write!(

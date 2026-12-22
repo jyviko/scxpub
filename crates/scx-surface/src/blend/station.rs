@@ -1198,22 +1198,28 @@ fn led_arc(
 }
 
 /// The side of its seam `lead`, a lead of support `k` of `blend`, lies on
-/// ([`super::RolledOff::fin`], the one it has not read): the side the spine's point is on, over
-/// the lead's stretch of the spine parameters `range` ([`Blend::with_lead_sides`]). Read at 33
-/// stations, the stretch's two ends among them, so a spine crossing the seam once is always
-/// seen. A station whose seam point stands from the spine's point by less than the reading of
-/// both (1e-9 mm, or the rounding of their coordinates where that is larger) has no say: there
-/// either side gives the held length within twice that. `None` where no station has a say or two
-/// differ.
+/// ([`super::RolledOff::fin`], the one it has not read), over the lead's stretch of the spine
+/// parameters `range` ([`Blend::with_lead_sides`]): the side the spine's point is on, read at the
+/// station of 33 (the stretch's two ends among them) where that point stands farthest from the
+/// seam, so a point that touches the seam or passes it by a little where the two end together
+/// does not turn the side.
+///
+/// Where no station has it farther from the seam than the two are read (1e-9 mm, or the rounding
+/// of their coordinates where that is larger), nothing of the section lies on the face rolled off
+/// and either side gives the length to the foot, but for its sign: the side that has the
+/// recorded foot ahead of the seam, where the foot stands farthest from it. `Forward` where the
+/// planes meet the seam nowhere, so that no station reads the side.
 pub(super) fn lead_side(
     blend: &Blend,
     k: usize,
     lead: &super::RolledOff,
     range: [f64; 2],
-) -> Option<scx_num::frame::Sense> {
+) -> scx_num::frame::Sense {
     use scx_num::frame::Sense;
     const STATIONS: u32 = 32;
-    let support = blend.supports().get(k)?;
+    let Some(support) = blend.supports().get(k) else {
+        return Sense::Forward;
+    };
     let run = range[1] - range[0];
     // a lead that holds only past the range is read as far past its joint as the range is long
     let [a, b] = match lead.on {
@@ -1224,14 +1230,18 @@ pub(super) fn lead_side(
             hi.map_or(range[1], |hi| hi.min(range[1])),
         ],
     };
-    if a.partial_cmp(&b) != Some(core::cmp::Ordering::Less) {
-        return None;
-    }
     let forward = super::RolledOff {
         fin: Sense::Forward,
         ..lead.clone()
     };
-    let mut side = None;
+    // how far the spine's point stands behind the seam, and the foot ahead of it, along the
+    // section's way on with the side `Forward`: each the reading farthest from zero
+    let (mut behind, mut ahead) = (0.0_f64, 0.0_f64);
+    let far = |best: &mut f64, x: f64| {
+        if x.abs() > best.abs() {
+            *best = x;
+        }
+    };
     for i in 0..=STATIONS {
         let share = f64::from(i) / f64::from(STATIONS);
         let t = if i == STATIONS {
@@ -1246,27 +1256,24 @@ pub(super) fn lead_side(
         else {
             continue;
         };
-        let leg = x - Point3::ORIGIN - c;
-        if leg.length() <= (64.0 * f64::EPSILON * c.length()).max(1e-9) {
-            continue;
-        }
         let Some(on) = lead_on(&forward, x_uv, s_at, d) else {
             continue;
         };
-        let along = leg.dot(on);
-        let here = if along > 0.0 {
-            Sense::Forward
-        } else if along < 0.0 {
-            Sense::Reversed
-        } else {
-            continue;
-        };
-        if side.is_some_and(|s| s != here) {
-            return None;
+        let on = on * (1.0 / on.length());
+        let x = x - Point3::ORIGIN;
+        if (x - c).length() > (64.0 * f64::EPSILON * c.length()).max(1e-9) {
+            far(&mut behind, (x - c).dot(on));
         }
-        side = Some(here);
+        if let Some(f) = support.surface().jet::<0>(uv, ABOVE).get(0, 0) {
+            far(&mut ahead, (f - x).dot(on));
+        }
     }
-    side
+    let decides = if behind == 0.0 { ahead } else { behind };
+    if decides < 0.0 {
+        Sense::Reversed
+    } else {
+        Sense::Forward
+    }
 }
 
 /// Where [`led_arc`]'s section crosses from the face rolled off onto `s`: `Own` where the
