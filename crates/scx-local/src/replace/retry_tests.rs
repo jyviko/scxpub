@@ -238,7 +238,8 @@ fn a_section_error_keeps_a_stop_and_a_spent_budget() {
 /// The cone r 25 to 10, 50 high, notched from the top through its rim by a cylinder r 1.2 whose
 /// seam ends on the notch's arc of the top face, and that face's plane raised 3.9 (row PF5711,
 /// `scx-offset/tests/cone_top_notch.rs`): the seam goes to the arc's new run first.
-fn cone_and_raised_top() -> (Brep, Vec<(FaceId, Surface)>) {
+/// The plane leans by `lean` along y.
+pub(crate) fn cone_and_raised_top(lean: f64) -> (Brep, Vec<(FaceId, Surface)>) {
     let on = |o: [f64; 3], degrees: f64| {
         let (sin, cos) = scx_num::fmath::sin_cos(degrees.to_radians());
         Frame::new(
@@ -280,7 +281,7 @@ fn cone_and_raised_top() -> (Brep, Vec<(FaceId, Surface)>) {
         unreachable!()
     };
     let raised = p.frame().origin() + Vec3::new(0.0, 0.0, 3.9);
-    let raised = Frame::new(raised, p.frame().z().as_vec(), p.frame().x().as_vec()).unwrap();
+    let raised = Frame::new(raised, Vec3::new(0.0, -lean, 1.0), Vec3::X).unwrap();
     let with = vec![(top.id(), Surface::Plane(scx_surface::Plane::new(raised)))];
     (body, with)
 }
@@ -289,7 +290,7 @@ fn cone_and_raised_top() -> (Brep, Vec<(FaceId, Surface)>) {
 /// there, are the call's answer: no replacement runs on the seam as it was, and no retry.
 #[test]
 fn a_rim_scan_cut_short_is_the_answer() {
-    let (body, with) = cone_and_raised_top();
+    let (body, with) = cone_and_raised_top(0.0);
     let (built, whole) = armed(&body, &with, 1 << 40, None, false);
     built.unwrap_or_else(|e| panic!("the raised top: {e:?}"));
     assert_eq!(whole.runs, 1, "built on the first run");

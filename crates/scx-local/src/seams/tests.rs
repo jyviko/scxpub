@@ -75,3 +75,18 @@ fn only_an_edge_behind_the_old_plane_stays_behind() {
     assert!(stays(&at(-10.0, 0.0)) && stays(&at(-1.0, 0.4)));
     assert!(!stays(&at(0.0, 0.0)) && !stays(&at(1.0, 0.0)) && !stays(&at(-0.5, 0.4)));
 }
+
+/// The notch wall's seam at 195 degrees, clear of the wall's own loops: it is turned where the
+/// raised top's rim is read, and left where the top leans and its section is no circle.
+#[test]
+fn a_rim_not_read_leaves_the_seam_where_it_was() {
+    for (lean, turns) in [(0.0, true), (0.01, false)] {
+        let (body, with) = crate::replace::retry_tests::cone_and_raised_top(lean);
+        let asked: BTreeSet<FaceId> = with.iter().map(|(f, _)| *f).collect();
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let cleared = clear(&body, &with, &asked, &plain.cx(&doc)).unwrap();
+        let turned = cleared.map_or(0, |c| c.turned.len());
+        assert_eq!(turned > 0, turns, "lean {lean}: {turned}");
+    }
+}
