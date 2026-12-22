@@ -152796,3 +152796,41 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+## PF2812 as built (12-22, area-nurbs-far-3): a curve past a side of a NURBS face is read by its distance from the face
+No pin function ported. The pin samples there (`local_solve_branch` clamps the foot to the domain and tests the distance in
+space); scx keeps its certified search and now reads the same distance.
+- What was wrong: `Search::feet` dropped a foot box past a side's uv coincidence before it read `delta`, so a curve within
+  `tol` past a side or a corner was none; and the reach past a side was added to `|delta|`, so runs ended short, or, where the
+  drop was not reached, past `tol` from the face (1.109 `tol` on a sheared patch).
+- `Search::edge`: past a side the squared distance from the face is `|delta|^2 + reach^2` within a term of the second partials.
+  Both bounds are certified: `near`, the `|delta|` within which the piece is within `tol`, and `far`, past which it is not.
+  Pieces are cut until the two reaches differ by at most a 64th of `tol`. Sheared patches are read by the heights of the
+  partials' parallelogram. This closes the items clip-band-4 left open (the corner, the box past two sides, the sheared patch).
+- `Search::near_clip`: how far past a side in uv a foot may be and still be read.
+- `Search::monotone`: a stretch's ends are placed by `delta`, to the same 64th.
+- On a side's line (`Search::beside`): feet wholly within the coincidence of a side's line are on the side, inside it or past it.
+  Before, feet a rounding inside read `Inside`. A line tangent to a patch's bottom arc at its corner then read as a touch on one
+  patch and as an overlap on its mirror image, by the last bit of the nets' points (`z = -8.9e-16` and `3.6e-15`), and eight
+  pin_tests booleans refused. On main the wider foot boxes hid it.
+- `contact::Span::read`: a face read through a net standing for it can be the net's gap farther from the edge than the net is.
+  The span's distance from the face now counts that gap twice, once for the wider reading and once for the net. A longer
+  (right) span on a screwed wall was undecided without it.
+- Probe against closed forms, a quarter wall of radius 1 (`tol` 1e-6), wrong or undecided answers, main / this branch:
+
+  | part | none within `tol` | hit past `tol` | undecided |
+  |---|---|---|---|
+  | along the side | 30 / 0 | 0 / 0 | 0 / 2 |
+  | across the corner | 22 / 2 | 4 / 0 | 0 / 0 |
+  | along and across the rim | 33 / 7 | 0 / 2 | 22 / 4 |
+  | up the wall and off the rim | 0 / 0 | 30 / 0 | 16 / 18 |
+
+  The two hits past `tol` along the rim are 1.0025 and 1.004 `tol` off, inside the 64th.
+- Not fixed, and the same on main: a curve that crosses the surface continued past a side, not touching it, with its nearest
+  point 0.95 `tol` from the corner or rim is none (`Test::None` in `search_range`: Krawczyk's test proves there is no crossing
+  in the box, which does not prove the curve is `tol` away). A line exactly along a ruling and off the rim is undecided. A
+  sphere's pole was not compared again on this tip.
+- Tests: `nurbs_hits::` past a corner, past a side, a sheared patch, a round wall's side and corner and off its rim (radius 0.05,
+  1, 50), a line touching an edge at its corner (five roundings, both ends, both ways), a line along a side to a corner.
+  `a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises`: its upper bound was wrong. The curve rises as
+  `z = s^2`, so the overlap ends at `s = sqrt(sqrt(3) / 2 tol) = 9.306e-4`; the test had `sqrt(0.75e-6) = 8.66e-4`.
+- Sampled: none. Retries: none.

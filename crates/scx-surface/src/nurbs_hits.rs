@@ -63,7 +63,9 @@
 //!   that leaves the surface's extent marks an edge. A foot box wholly within the coincidence
 //!   of a side of the extent, read in the uv ([`crate::no_width`]), is kept as on the side,
 //!   not dropped as past it (row PF2008): an arc tangent to the surface along the extent's
-//!   edge line is found whichever way its feet round across the side. A run with a possible
+//!   edge line is found whichever way its feet round across the side. So is one that far
+//!   inside it ([`Search::beside`], row PF2812). Feet past a side are read by the hypotenuse of
+//!   `|delta|` and their reach past it, to a 64th of `tol` ([`Search::edge`]). A run with a possible
 //!   turning point whose feet stay on the side line, and that reaches neither the curve's
 //!   end, nor a crease, nor past the side (a stretch's feet past the side's coincidence, or
 //!   the next piece of `t` dropped for feet past it) at either end, is a touch along the edge

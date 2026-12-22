@@ -2702,7 +2702,7 @@ fn quarter(r: f64) -> ((Surface, Extent2d), impl Fn(Point3) -> f64) {
 
 /// Past the side `x = 0` of a round wall, `a tol` off the side and `b tol` off the wall: along
 /// the side, and across the corner at its top. Before, half a tolerance past the side was
-/// none, and a line up the wall and off its rim was hit to 1.4 `tol` past it (row PF2812).
+/// none, and a line up the wall and off its rim was hit farther than `tol` from it (row PF2812).
 #[test]
 fn a_curve_past_a_side_of_a_round_wall_is_hit_where_it_is_near_it() {
     for r in [0.05, 1.0, 50.0] {
