@@ -2691,6 +2691,10 @@ impl<'a> Walk<'a> {
                     if round && (a == 0.0 || b == 1.0) {
                         continue;
                     }
+                    // between two corners, or a corner and an end of the path, nothing is cut
+                    if !cut.contains(&a) && !cut.contains(&b) {
+                        continue;
+                    }
                     let inside = placed.iter().filter(|&&u| u > a && u < b).count();
                     if inside + 1 < ROUND_DEGREE {
                         // a joint or a rail's corner the skin runs across there stays
@@ -3525,12 +3529,19 @@ impl<'a> Walk<'a> {
             }
         }
         Ok(Laid {
+            // a run of its two mitres alone is one ruled wall between them: no section of it is
+            // slid part way, so no ramp ends in it
+            ramps: runs
+                .iter()
+                .zip(&ramps)
+                .filter(|(run, _)| run.len() > 2)
+                .flat_map(|(_, ramp)| ramp.inner_ends())
+                .collect(),
             runs,
             placed,
             middle,
             rates,
             corners,
-            ramps: ramps.iter().flat_map(Ramp::inner_ends).collect(),
         })
     }
 
