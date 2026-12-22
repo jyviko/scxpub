@@ -185,8 +185,11 @@ pub(crate) fn free_cap(
     {
         return Ok(None);
     }
-    Ok(corner::cap_by(body, plan, v, e, corner::Next::One, on)
-        .filter(|cap| sections_straight(body, cap) && proved(body, e, cap)))
+    Ok(
+        corner::cap_by(body, plan, v, e, corner::Next::One, on).filter(|cap| {
+            sections_straight(body, cap) && proved_by(body, e, cap, net || cap.on.is_some())
+        }),
+    )
 }
 
 fn is_plane(body: &Brep, f: FaceId) -> bool {
@@ -3304,7 +3307,9 @@ impl Triangle {
             return Some((p.frame().origin(), Vec3::from(p.frame().z())));
         }
         let (at, m, off) = near_plane(f, self.tol)?;
-        (off <= self.tol * m.cross(self.n).length()).then_some((at, m))
+        let across = m.cross(self.n).length();
+        // a net along the triangle's own plane covers of it what its edges bound
+        (across <= ALONG || off <= self.tol * across).then_some((at, m))
     }
 
     /// Whether the face `f`, a plane or a net along one, misses the open triangle, in the box `bx`, by its

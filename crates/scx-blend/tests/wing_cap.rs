@@ -4,7 +4,9 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BlendAsk, BlendOptions, CornerEvent, InsertError, SetbackWhy, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, CornerEvent, GeomError, InsertError, SetbackWhy, Size, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
@@ -453,12 +455,13 @@ fn a_rail_past_its_side_edge_is_refused() {
 /// Past the pin's tangency, 10 degrees, neither wing's edge lies along the other's end face, and
 /// the squarer end face closes the round: on the planes and on their nets alike (row `PF6955`).
 /// Wing x's own top runs down by `tan` of its draft along `x`, wing y's along `y`; the one drafted
-/// less is the squarer.
+/// less is the squarer. Drafted in, that face's plane passes above the other wing's edge, so the
+/// other rail would end past its wall: refused on both forms by that face.
 #[test]
 fn past_ten_degrees_the_squarer_end_face_closes_the_round() {
-    for (deg, r) in [([12.0, 10.5], 1.0), ([10.5, 12.0], 2.0)] {
+    for (deg, r) in [([-16.0, -15.0], 1.0), ([-15.0, -16.0], 2.0)] {
         let [ta, tb] = deg.map(|d: f64| fmath::tan(d.to_radians()));
-        let g = if ta < tb {
+        let g = if ta.abs() < tb.abs() {
             Vec3::new(ta, 0.0, 0.0)
         } else {
             Vec3::new(0.0, tb, 0.0)
@@ -484,6 +487,26 @@ fn past_ten_degrees_the_squarer_end_face_closes_the_round() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn drafted_in_past_ten_degrees_both_forms_refuse_the_end_face() {
+    let body = wings([12.0, 10.5], false);
+    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+    for b in [&body, &twin] {
+        let settings = Settings::new().with_geometry_promotion_disabled(true);
+        let got = run_as(b, &ask(b, 1.0), &BlendOptions::default(), settings);
+        assert!(
+            matches!(
+                got,
+                Err(InsertError::Geom {
+                    cause: GeomError::EndPlane { .. },
+                    ..
+                })
+            ),
+            "{got:?}"
+        );
     }
 }
 
