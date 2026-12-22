@@ -641,6 +641,10 @@ impl fmt::Display for MoveRefusal {
                 "the moved face no longer meets the round it was tangent to along edge {edge}: \
                  it moved {gap:e} mm off, turned, and nothing closes the gap"
             ),
+            Self::Separates { .. } => {
+                f.write_str("the move would cut the body into separate pieces")
+            }
+            Self::Touches { .. } => f.write_str("the move would leave the body touching itself"),
         }
     }
 }

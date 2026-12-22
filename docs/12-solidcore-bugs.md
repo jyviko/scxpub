@@ -355,6 +355,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`window-chamfer-names-the-corners-depth`](#window-chamfer-names-the-corners-depth): a window's top edge chamfered deeper than its wall is refused naming the depth of the window's filled corners, though solidcore builds sizes up to the wall's thickness.
 - [`window-chamfer-as-wide-as-its-wall-refused`](#window-chamfer-as-wide-as-its-wall-refused): a chamfer exactly as wide as the wall is refused where the window's inner corners are filled, and built where they are whole.
 
+- [`leaning-floor-past-a-bore-refused`](#leaning-floor-past-a-bore-refused): SolidCraft refuses a pocket's floor moved past a bore, a slot or the underside where its walls are drafted or it turns; scx builds it.
+- [`hole-wall-alone-takes-its-floor`](#hole-wall-alone-takes-its-floor): SolidCraft deletes a chamfered blind hole's floor with its wall when only the wall was picked; scx keeps the floor.
+
 **Suspected**
 
 - [`loft-swells-at-a-narrow-corner`](#loft-swells-at-a-narrow-corner): a loft with an end angle swells far outside its sections where a section has a very narrow corner, on solidcore and scx alike.
@@ -3361,6 +3364,24 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - scx (PF6811, Brett's D108): each face moves 10, the edge is shared to 50 and the slanted wall's side stands free from 50 to 60. `Measure::AtMiddle` keeps the pin's rule for saved designs.
 - Row: PF6811. Evidence: scx-local `tests/extend_step.rs` `a_top_at_30_degrees_to_the_crease_steps_beside_a_level_one`.
 - Seen: pin 6fc7c8262c.
+
+### `leaning-floor-past-a-bore-refused`
+
+**A pocket's flat floor moved down past a bore, a slot, a hollow or the underside is refused by SolidCraft where the walls are drafted or the move turns the floor. scx builds the body.**
+- Input: the block 60 x 50 x 20 with a pocket 14 x 10, its floor at z 5; the walls at x drafted 0.1 rad or 6 degrees, or the floor turned 2 degrees or 0.2 rad about y; a bore of radius 1 along x at z 2.5, a ball of radius 1.5 in the same place, or a slot under the floor.
+- Truth: the block less the pocket carried on to where the floor goes, and less the rest of the bore. Each volume in closed form: drafted by `t` and through the underside 60000 - 2800 - 2000 t; with the bore, `(46 + 5 t) pi` less; turned past the bore at -4.2, 60000 - 2688 - 46 pi.
+- SolidCraft (as at the pin 6fc7c8262c, read from its own tests `a_drafted_or_turned_floor_through_the_underside_is_refused`, `a_floor_turned_or_drafted_past_a_bore_or_past_a_hollow_is_refused` and `a_floor_moved_past_a_slot_or_onto_the_underside_past_a_bore_is_refused`): refuses, as its swept space is a straight prism only.
+- scx (PF7149): the volumes above to 1e-9, Full clean.
+- Row: none (scx differs on purpose). Evidence: scx-local `tests/sc_b36_through.rs`. Seen: pin 6fc7c8262c.
+
+### `hole-wall-alone-takes-its-floor`
+
+**The wall of a chamfered blind hole deleted alone: SolidCraft deletes the hole's floor with it, scx keeps the floor.**
+- Input: a plate 40 x 30 with a hole of radius 10, 4 deep, its rim chamfered 1; the wall picked, the floor not.
+- Truth: both bodies are sound. With the floor kept, the chamfer runs down to it and leaves a disc of radius 7: the plate less `pi (1331 - 343) / 3`. With the floor gone the cone runs on to its apex or out of the plate.
+- SolidCraft (as at the pin 6fc7c8262c, `delete_faces_grown`): grows the pick by the floor, and says so.
+- scx: the floor was not picked, so it stays. With both picked the two agree.
+- Row: none (scx differs on purpose). Evidence: scx-local `tests/sc_b36_through.rs` `deleting_the_wall_alone_keeps_the_holes_floor`. Seen: pin 6fc7c8262c.
 
 ## Suspected
 

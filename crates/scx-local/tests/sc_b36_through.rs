@@ -1,0 +1,553 @@
+// Written for solidcorex. Apache-2.0.
+//! SolidCraft's tests of its repin-c27 group G (row PF6995): a blind hole's chamfer run on
+//! past the hole's deleted floor (#36407, `kernel-solidcore/src/delete_face.rs`), and a flat
+//! face moved through other faces of its body (#36456, `modify_history_tests.rs`). Each body is
+//! made from plain values and each result is held to a closed form and the full check.
+// Closed-form volumes in std's functions, not geometry.
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::disallowed_methods
+)]
+
+use crate::common;
+
+use core::f64::consts::PI;
+
+use common::{doc, mm, with_cx};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
+use scx_brep::{Brep, FaceId};
+use scx_check::{Class, Scope};
+use scx_local::{DeleteUnsupported, LocalCause, LocalError, Motion, delete_faces, move_faces};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+
+type V = [f64; 3];
+
+const X: V = [1.0, 0.0, 0.0];
+const Y: V = [0.0, 1.0, 0.0];
+const Z: V = [0.0, 0.0, 1.0];
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn v3(a: V) -> Vec3 {
+    Vec3::new(a[0], a[1], a[2])
+}
+
+fn p3(a: V) -> Point3 {
+    Point3::new(a[0], a[1], a[2])
+}
+
+/// The frame at `o` along `z`, its x axis any axis square to it.
+fn along(o: V, z: V) -> Frame {
+    let x = if z[0].abs() > 0.5 { Y } else { X };
+    Frame::new(p3(o), v3(z), v3(x)).unwrap()
+}
+
+fn block(lo: V, hi: V) -> Brep {
+    let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    scx_make::block(&along(lo, Z), size.map(mm), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+fn cylinder(o: V, z: V, r: f64, h: f64) -> Brep {
+    scx_make::cylinder(&along(o, z), mm(r), mm(h), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+fn ball(o: V, r: f64) -> Brep {
+    scx_make::sphere(&along(o, Z), mm(r), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+fn cut(a: &Brep, b: &Brep) -> Brep {
+    with_cx(|cx| boolean(a, b, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+fn union(a: &Brep, b: &Brep) -> Brep {
+    with_cx(|cx| boolean(a, b, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+fn polygon(pts: &[[f64; 2]]) -> Vec<Segment> {
+    (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect()
+}
+
+/// `outline` in the plane of `at` extruded `h` along its z axis.
+fn extruded(outline: Vec<Segment>, at: &Frame, h: f64) -> Brep {
+    let region = Region::new(outline, vec![], doc().resolution()).unwrap();
+    scx_make::extrude(
+        &region,
+        at,
+        scx_make::Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+fn faces_where(b: &Brep, keep: impl Fn(&Surface) -> bool) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| keep(f.surface()))
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// The plane faces square to z at height `z` whose box holds `(x, y)`.
+fn level(b: &Brep, at: V) -> FaceId {
+    let hit: Vec<FaceId> = b
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let n = p.frame().z().as_vec();
+                n.z.abs() > 1.0 - 1e-12 && (p.frame().origin().z - at[2]).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .filter(|f| {
+            let ends: Vec<Point3> = f
+                .loops()
+                .flat_map(|l| l.uses().collect::<Vec<_>>())
+                .map(|u| u.start().point())
+                .collect();
+            let far = ends
+                .iter()
+                .map(|p| (p.x - at[0]).hypot(p.y - at[1]))
+                .fold(0.0, f64::max);
+            far < 11.0
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(hit.len(), 1, "{at:?}: {hit:?}");
+    hit[0]
+}
+
+/// A plate 40 x 30 x `thick` less `bore`, with a hole r 10 and 4 deep at its middle, its rim
+/// chamfered 1.
+fn blind(thick: f64, bore: Option<&Brep>) -> Brep {
+    let plate = block([0.0; 3], [40.0, 30.0, thick]);
+    let plate = bore.map_or_else(|| plate.clone(), |b| cut(&plate, b));
+    // The hole and its chamfer turned as one tool about the hole's axis.
+    let outline = polygon(&[
+        [0.0, thick - 4.0],
+        [10.0, thick - 4.0],
+        [10.0, thick - 1.0],
+        [12.0, thick + 1.0],
+        [0.0, thick + 1.0],
+    ]);
+    let region = Region::new(outline, vec![], doc().resolution()).unwrap();
+    let up = Frame::new(p3([20.0, 15.0, 0.0]), v3([0.0, -1.0, 0.0]), v3(X)).unwrap();
+    let tool = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    cut(&plate, &tool)
+}
+
+/// The hole's wall and floor.
+fn picks(b: &Brep, thick: f64) -> [FaceId; 2] {
+    let wall = faces_where(
+        b,
+        |s| matches!(s, Surface::Cylinder(c) if (c.radius().mm() - 10.0).abs() < 1e-9),
+    );
+    assert_eq!(wall.len(), 1, "{wall:?}");
+    [wall[0], level(b, [20.0, 15.0, thick - 4.0])]
+}
+
+/// `b` is one solid that passes the full check, of volume `want` and `faces` faces.
+#[track_caller]
+fn holds(b: &Brep, want: f64, faces: usize) {
+    let v = vol(b);
+    assert!((v - want).abs() < 1e-9 * want, "{v} against {want}");
+    assert_eq!(b.faces().count(), faces);
+    let report = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(report.class, Class::Solid);
+}
+
+fn del(b: &Brep, f: &[FaceId]) -> Result<Brep, LocalError> {
+    with_cx(|cx| delete_faces(b, f, cx)).map(|d| d.body)
+}
+
+/// The floor of `b` at `at` moved by `by`.
+fn mv(b: &Brep, at: V, by: Motion) -> Brep {
+    with_cx(|cx| move_faces(b, &[level(b, at)], by, cx))
+        .unwrap()
+        .body
+}
+
+/// The volume of the plate `thick` high less the chamfer's cone, 11 deep, down to the
+/// underside.
+fn coned(thick: f64) -> f64 {
+    let out = (11.0 - thick).max(0.0);
+    1200.0 * thick - PI * (1331.0 - out.powi(3)) / 3.0
+}
+
+/// #36407, and `cone_plug.rs`'s `an_apex_past_the_underside_gives_a_ring` and
+/// `a_deleted_floor_short_of_the_apex_ends_the_plug`. The hole's wall and floor deleted, its
+/// chamfer runs on as the cone `z = t - 11 + r`: out through the underside of a thin plate,
+/// to its apex in a thick one.
+#[test]
+fn deleting_a_blind_chamfered_holes_wall_trims_the_cone_by_the_underside() {
+    for thick in [5.0, 7.0, 10.95, 20.0] {
+        let b = blind(thick, None);
+        let gone = picks(&b, thick);
+        let done = with_cx(|cx| delete_faces(&b, &gone, cx)).unwrap();
+        holds(&done.body, coned(thick), 7);
+        // The cone is still the chamfer's face, and every other face its own.
+        for f in b.faces().map(scx_brep::Face::id) {
+            let kept = done.changes.faces.kept(f).len();
+            assert_eq!(kept, usize::from(!gone.contains(&f)), "{thick} {f}");
+        }
+        assert!(done.changes.faces.created.is_empty(), "{thick}");
+    }
+}
+
+/// The hole's wall alone: its floor was not picked, so it stays, the cone's disc of radius 7.
+/// (SolidCraft takes the floor along, `delete_faces_grown`.)
+#[test]
+fn deleting_the_wall_alone_keeps_the_holes_floor() {
+    for thick in [5.0, 20.0] {
+        let b = blind(thick, None);
+        let made = del(&b, &picks(&b, thick)[..1]).unwrap();
+        holds(&made, 1200.0 * thick - PI * (1331.0 - 343.0) / 3.0, 8);
+    }
+}
+
+/// A floor thinner than a fiftieth of the hole's radius, and a bore 0.1 under the floor along
+/// either axis: each is the plate less the bore and the cone, as cuts make it.
+#[test]
+fn a_thin_floor_over_air_does_not_hide_that_the_cone_needs_trimming() {
+    let thin = blind(4.15, None);
+    holds(&del(&thin, &picks(&thin, 4.15)).unwrap(), coned(4.15), 7);
+    let whole = blind(20.0, None);
+    let pit = del(&whole, &picks(&whole, 20.0)).unwrap();
+    for (o, z) in [([-1.0, 15.0, 14.9], X), ([20.0, -1.0, 14.9], Y)] {
+        let bore = cylinder(o, z, 1.0, 42.0);
+        let b = blind(20.0, Some(&bore));
+        let cuts = cut(&pit, &bore);
+        holds(&del(&b, &picks(&b, 20.0)).unwrap(), vol(&cuts), 9);
+    }
+}
+
+/// A bore across the plate, its axis 2 above the cone's apex: `40 pi` less what it shares with
+/// the cone, in the slice at height `h` over the apex the disc of radius `h` and the strip of
+/// half-width `sqrt(1 - (h - 2)^2)`.
+#[test]
+fn deleting_a_blind_chamfered_holes_wall_trims_the_cone_by_a_hole_across_it() {
+    let bore = cylinder([-1.0, 15.0, 11.0], X, 1.0, 42.0);
+    let b = blind(20.0, Some(&bore));
+    let n = 200_000;
+    let shared: f64 = (0..n)
+        .map(|i| {
+            let a = PI * (f64::from(i) + 0.5) / f64::from(n);
+            let (h, w) = (2.0 - a.cos(), a.sin().min(2.0 - a.cos()));
+            let half = w * (h * h - w * w).max(0.0).sqrt() + h * h * (w / h).asin();
+            2.0 * half * a.sin() * PI / f64::from(n)
+        })
+        .sum();
+    let made = del(&b, &picks(&b, 20.0)).unwrap();
+    holds(&made, coned(20.0) - (40.0 * PI - shared), 9);
+}
+
+/// A boss under the plate at the hole's middle would be cut off by the cone: refused. A second
+/// plate 2 under the first, joined by a post, is past the underside: the cone stops at the
+/// first.
+#[test]
+fn the_cone_leaves_no_loose_piece_and_does_not_cross_a_gap() {
+    let thin = blind(5.0, None);
+    let bossed = union(&thin, &cylinder([20.0, 15.0, -8.0], Z, 2.0, 8.0));
+    assert!(matches!(
+        del(&bossed, &picks(&bossed, 5.0)),
+        Err(LocalError::Unsupported(LocalCause::Delete(
+            DeleteUnsupported::MeetsOtherFaces { .. }
+        )))
+    ));
+    let post = block([0.0, 0.0, -2.0], [5.0, 5.0, 0.0]);
+    let lower = block([0.0, 0.0, -7.0], [40.0, 30.0, -2.0]);
+    let double = union(&union(&thin, &post), &lower);
+    let made = del(&double, &picks(&double, 5.0)).unwrap();
+    holds(&made, coned(5.0) + 6050.0, 13);
+}
+
+fn pocketed() -> Brep {
+    cut(
+        &block([0.0; 3], [60.0, 50.0, 20.0]),
+        &block([17.0, 20.0, 5.0], [31.0, 30.0, 30.0]),
+    )
+}
+
+/// The block with a pocket whose walls at x 17 and 31 lean out by `lean` per height from z 5.
+fn leaning(lean: [f64; 2]) -> Brep {
+    let at = Frame::new(p3([0.0, 30.0, 0.0]), v3([0.0, -1.0, 0.0]), v3(X)).unwrap();
+    let up = 25.0;
+    let tool = extruded(
+        polygon(&[
+            [17.0, 5.0],
+            [31.0, 5.0],
+            [31.0 + lean[1] * up, 30.0],
+            [17.0 + lean[0] * up, 30.0],
+        ]),
+        &at,
+        10.0,
+    );
+    cut(&block([0.0; 3], [60.0, 50.0, 20.0]), &tool)
+}
+
+fn turn_shift(by: f64, angle: f64) -> Motion {
+    Motion::TurnThenShift {
+        point: p3([24.0, 25.0, 5.0]),
+        axis: v3(Y).normalized().unwrap(),
+        angle,
+        shift: Vec3::new(0.0, 0.0, by),
+    }
+}
+
+const FLOOR: V = [24.0, 25.0, 5.0];
+/// The tangent of the walls' draft in the bored cases.
+const DRAFT: f64 = 0.105_104_235_265_676_46;
+
+fn down(by: f64) -> Motion {
+    Motion::Translate(Vec3::new(0.0, 0.0, by))
+}
+
+/// A bore of radius 1 along x under the pocket's floor.
+fn bore() -> Brep {
+    cylinder([-1.0, 25.0, 2.5], X, 1.0, 62.0)
+}
+
+/// #36456: short of the underside a deeper pocket, onto it and past it a through hole.
+#[test]
+fn a_pockets_floor_moved_out_through_the_underside_leaves_a_through_hole() {
+    let b = pocketed();
+    for (by, want, faces) in [
+        (-4.5, 57270.0, 11),
+        (-5.0, 57200.0, 10),
+        (-5.5, 57200.0, 10),
+        (-9.0, 57200.0, 10),
+    ] {
+        for by in [
+            down(by),
+            Motion::Offset(mm(by)),
+            Motion::Translate(Vec3::new(3.0, 0.0, by)),
+        ] {
+            holds(&mv(&b, FLOOR, by), want, faces);
+        }
+    }
+}
+
+/// The floor's edge rounded 1.5 (the round's rim steps straight down from where the plane was
+/// tangent), and a round pocket.
+#[test]
+fn a_rounded_or_round_pockets_floor_moved_through_the_underside_leaves_a_through_hole() {
+    let quarter = PI / 4.0;
+    let at = Frame::new(p3([17.0, 0.0, 0.0]), v3(X), v3(Y)).unwrap();
+    let q = Point2::new;
+    let tool = extruded(
+        vec![
+            Segment::line(q(21.5, 5.0), q(30.0, 5.0)),
+            Segment::line(q(30.0, 5.0), q(30.0, 30.0)),
+            Segment::line(q(30.0, 30.0), q(20.0, 30.0)),
+            Segment::line(q(20.0, 30.0), q(20.0, 6.5)),
+            Segment::arc(q(21.5, 6.5), q(20.0, 6.5), q(21.5, 5.0), Sense::Forward),
+        ],
+        &at,
+        14.0,
+    );
+    let base = block([0.0; 3], [60.0, 50.0, 20.0]);
+    let rounded = cut(&base, &tool);
+    let ledge = 14.0 * (1.5 * 5.0 + (1.0 - quarter) * 1.5 * 1.5);
+    let round = cut(&base, &cylinder(FLOOR, Z, 5.0, 20.0));
+    for by in [-5.0, -5.5] {
+        holds(&mv(&rounded, FLOOR, down(by)), 57200.0 + ledge, 12);
+        holds(&mv(&round, FLOOR, down(by)), 60000.0 - 500.0 * PI, 7);
+    }
+}
+
+#[test]
+fn a_pockets_floor_moved_past_a_bore_counts_the_bore_once() {
+    let b = cut(&pocketed(), &bore());
+    let want = 60000.0 - 140.0 * 19.5 - PI * 46.0;
+    for by in [down(-4.5), Motion::Offset(mm(-4.5))] {
+        holds(&mv(&b, FLOOR, by), want, 13);
+    }
+    // A post on the floor (its hole in the floor's outline) goes down with it, the bore
+    // still through it.
+    let b = union(&b, &block([22.0, 23.0, 5.0], [26.0, 27.0, 12.0]));
+    let f = faces_where(&b, |s| {
+        matches!(s, Surface::Plane(p) if p.frame().z().z.abs() > 0.5
+            && (p.frame().origin().z - 5.0).abs() < 1e-9)
+    });
+    let made = with_cx(|cx| move_faces(&b, &f, down(-4.5), cx)).unwrap();
+    holds(&made.body, 60000.0 - 2730.0 + 184.0 - PI * 50.0, 19);
+}
+
+/// A boss's top moved down onto the block leaves the block; moved up into a plate over it, it
+/// joins the plate, and past the plate it stands out of the top.
+#[test]
+fn a_bosss_top_moved_onto_the_block_or_through_a_plate() {
+    let base = block([0.0; 3], [60.0, 50.0, 20.0]);
+    let boss = union(&base, &block([17.0, 20.0, 20.0], [31.0, 30.0, 26.0]));
+    let top = [24.0, 25.0, 26.0];
+    holds(&mv(&boss, top, down(-6.0)), 60000.0, 6);
+    let c = union(
+        &union(&boss, &block([50.0, 0.0, 20.0], [60.0, 50.0, 30.0])),
+        &block([0.0, 0.0, 30.0], [60.0, 50.0, 34.0]),
+    );
+    for (by, more, faces) in [
+        (3.0, 420.0, 15),
+        (4.0, 560.0, 14),
+        (6.0, 560.0, 14),
+        (10.0, 840.0, 19),
+    ] {
+        holds(&mv(&c, top, down(by)), 77840.0 + more, faces);
+    }
+}
+
+/// SolidCraft refuses these (`a_drafted_or_turned_floor_through_the_underside_is_refused`): the
+/// space of a floor between drafted walls, or of one that turns, is no straight prism there.
+/// Here the walls go on to the underside, `10 (280 + 200 tan)` out of the block.
+#[test]
+fn a_drafted_or_turned_floor_through_the_underside_leaves_a_through_hole() {
+    let tan = 0.1_f64.tan();
+    let drafted = leaning([-tan, tan]);
+    holds(
+        &mv(&drafted, FLOOR, down(-4.0)),
+        60000.0 - 2660.0 - 2090.0 * tan,
+        11,
+    );
+    for by in [-5.0, -5.5] {
+        holds(
+            &mv(&drafted, FLOOR, down(by)),
+            60000.0 - 2800.0 - 2000.0 * tan,
+            10,
+        );
+    }
+    let b = pocketed();
+    holds(&mv(&b, FLOOR, turn_shift(-1.0, 0.2)), 60000.0 - 2240.0, 11);
+    holds(&mv(&b, FLOOR, turn_shift(-9.0, 0.2)), 57200.0, 10);
+    // Partly out: the floor's low side is past the underside.
+    let slope = 0.2_f64.tan();
+    let low = 7.0 * slope - 0.5;
+    let want = 60000.0 - 2730.0 + 10.0 * low * low / (2.0 * slope);
+    holds(&mv(&b, FLOOR, turn_shift(-4.5, 0.2)), want, 11);
+}
+
+/// SolidCraft refuses the first three (`a_floor_turned_or_drafted_past_a_bore_or_past_a_hollow_is_refused`);
+/// the bore and the hollow are in the pocket's own air once.
+#[test]
+fn a_floor_turned_or_drafted_past_a_bore_or_past_a_hollow_counts_them_once() {
+    let two = 2_f64.to_radians();
+    let bored = cut(&pocketed(), &bore());
+    let drafted = leaning([-DRAFT, DRAFT]);
+    let dbored = cut(&drafted, &bore());
+    let hollow = cut(&pocketed(), &ball([24.0, 25.0, 2.5], 1.5));
+    let past = 60000.0 - 140.0 * 19.2;
+    holds(
+        &mv(&bored, FLOOR, turn_shift(-4.2, two)),
+        past - 46.0 * PI,
+        13,
+    );
+    let past = 60000.0 - 2730.0 - 2047.5 * DRAFT;
+    let left = (46.0 + 5.0 * DRAFT) * PI;
+    holds(&mv(&dbored, FLOOR, down(-4.5)), past - left, 13);
+    holds(&mv(&hollow, FLOOR, down(-4.5)), 57270.0, 11);
+    // Clear of them, and with nothing to pass, the plain move.
+    let clear = 60000.0 - 2170.0;
+    holds(
+        &mv(&bored, FLOOR, turn_shift(-0.5, two)),
+        clear - 60.0 * PI,
+        12,
+    );
+    holds(&mv(&hollow, FLOOR, down(-0.5)), clear - 4.5 * PI, 12);
+    let high = 60000.0 - 2240.0 - 2240.0 * DRAFT;
+    holds(&mv(&dbored, FLOOR, down(-1.0)), high - 60.0 * PI, 12);
+    holds(&mv(&pocketed(), FLOOR, turn_shift(-4.2, two)), 57312.0, 11);
+    holds(&mv(&drafted, FLOOR, down(-4.5)), past, 11);
+}
+
+/// SolidCraft refuses the first three (`a_floor_moved_past_a_slot_or_onto_the_underside_past_a_bore_is_refused`).
+#[test]
+fn a_floor_moved_past_a_slot_or_onto_the_underside_past_a_bore_counts_it_once() {
+    let two = 2_f64.to_radians();
+    let slot = cut(&pocketed(), &block([18.0, -1.0, 3.0], [20.0, 51.0, 4.0]));
+    let side = cut(&pocketed(), &block([-1.0, 21.5, 3.0], [22.0, 23.5, 4.0]));
+    let past = 60000.0 - 2660.0;
+    holds(&mv(&slot, FLOOR, turn_shift(-4.0, two)), past - 80.0, 19);
+    holds(&mv(&side, FLOOR, turn_shift(-4.0, two)), past - 34.0, 15);
+    let drafted = leaning([-DRAFT, DRAFT]);
+    let through = 60000.0 - 2800.0 - 2000.0 * DRAFT;
+    let left = (46.0 + 5.0 * DRAFT) * PI;
+    let bored = cut(&drafted, &bore());
+    holds(&mv(&bored, FLOOR, down(-5.0)), through - left, 12);
+    holds(&mv(&drafted, FLOOR, down(-5.0)), through, 10);
+    holds(
+        &mv(&slot, FLOOR, turn_shift(-0.5, two)),
+        57830.0 - 100.0,
+        15,
+    );
+}
+
+/// Walls that lean the same way carry the floor sideways as it goes down: at the bore it lies
+/// between x 15.25 and 29.25 (lean 0.5), or 18.75 and 32.75. A bore clear of that keeps its 50,
+/// one in it only the 40 outside the pocket. SolidCraft may refuse them.
+#[test]
+fn a_floor_between_walls_that_lean_the_same_way_slides_as_it_goes() {
+    let area = PI * 0.25;
+    for (lean, x, outside, faces) in [
+        (0.5, 17.7, 40.0, 13),
+        (0.5, 30.3, 50.0, 12),
+        (-0.5, 17.7, 50.0, 12),
+        (-0.5, 30.3, 40.0, 13),
+    ] {
+        let b = cut(
+            &leaning([lean, lean]),
+            &cylinder([x, -1.0, 1.5], Y, 0.5, 52.0),
+        );
+        let want = 60000.0 - 2730.0 - area * outside;
+        holds(&mv(&b, FLOOR, down(-4.5)), want, faces);
+    }
+}
+
+#[test]
+fn two_floors_offset_together_past_a_bore_count_it_once() {
+    let base = block([0.0; 3], [60.0, 50.0, 20.0]);
+    let one = cut(&base, &block([10.0, 20.0, 5.0], [20.0, 30.0, 30.0]));
+    let two = cut(&one, &block([40.0, 20.0, 5.0], [50.0, 30.0, 30.0]));
+    let b = cut(&two, &bore());
+    let floors = [level(&b, [15.0, 25.0, 5.0]), level(&b, [45.0, 25.0, 5.0])];
+    let made = with_cx(|cx| move_faces(&b, &floors, Motion::Offset(mm(-4.5)), cx)).unwrap();
+    holds(&made.body, 60000.0 - 3900.0 - 40.0 * PI, 19);
+}

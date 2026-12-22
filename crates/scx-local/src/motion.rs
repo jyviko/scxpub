@@ -178,6 +178,18 @@ pub enum MoveRefusal {
         /// The farther of the edge's ends from the moved plane, mm.
         gap: f64,
     },
+    /// The move would cut the body into more pieces than it has: a floor moved out through a
+    /// side leaves the part in two.
+    Separates {
+        /// The faces moved.
+        faces: Vec<FaceId>,
+    },
+    /// The move would leave the body meeting itself along a line or at a point: a wall of no
+    /// thickness between the moved face and another.
+    Touches {
+        /// The faces moved.
+        faces: Vec<FaceId>,
+    },
 }
 
 /// What a move does not do yet.
@@ -443,6 +455,13 @@ fn moved_as_given(
     let torn = touches_blend(body, &changed, (&with, rigid), &mut budget, cx)?;
     if !torn.is_empty() {
         return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
+    }
+    // Flat faces that pass other faces on the way (a pocket's floor through the underside, or
+    // past a bore) take the space they sweep instead (#36456, [`crate::swept`]).
+    if changed.len() == with.len()
+        && let Some(done) = crate::swept::moved_through(body, &with, cx)?
+    {
+        return Ok(done);
     }
     // perf: a turn of all parallel ends can carry each shared wall once.
     // A shift after the turn is already in the target plane origins.
@@ -764,7 +783,9 @@ impl scx_brep::Located for MoveRefusal {
             | Self::OffsetCollapses { face, .. }
             | Self::OffsetFolds { face, .. }
             | Self::OffsetOverflow { face } => face.loci(),
-            Self::TouchesBlend { faces } => faces.loci(),
+            Self::TouchesBlend { faces } | Self::Separates { faces } | Self::Touches { faces } => {
+                faces.loci()
+            }
             Self::LooseTangentEdge { edge, .. } => edge.loci(),
             Self::NotFinite => Vec::new(),
         }

@@ -46,6 +46,7 @@ mod sc_b23_extend;
 mod sc_b23_trim;
 mod sc_b23_untrim;
 mod sc_b28_trim;
+mod sc_b36_through;
 mod sc_d7_local;
 mod sc_edit_face;
 mod seam_step;
