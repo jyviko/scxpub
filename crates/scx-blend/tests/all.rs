@@ -401,6 +401,7 @@ mod setback_overlap;
 mod setback_saddle;
 mod shallow_ellipse_boss;
 mod sharp_lip_chamfer;
+mod sharp_spiral_chamfer;
 mod sheet_l_fit;
 mod sheet_tube;
 mod short_edge_mitre;
