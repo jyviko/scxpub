@@ -796,7 +796,7 @@ fn a_held_chamfers_rails_stand_within_their_bound_between_the_knots() {
             .unwrap();
             let held: Vec<_> = (plan.chains().iter())
                 .filter_map(|c| c.trace())
-                .flat_map(|t| t.runs())
+                .flat_map(scx_blend::Trace::runs)
                 .filter(|r| r.blend().held_along())
                 .collect();
             assert!(!held.is_empty(), "{lean} {proofs:?}");
