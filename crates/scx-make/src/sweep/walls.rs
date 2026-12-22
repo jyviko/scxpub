@@ -76,6 +76,7 @@
 //! checks that (PF2805, module `clear`); a square one and a framed chain stay unchecked, as
 //! in the pin.
 
+mod in_place;
 mod past_axis;
 
 use core::f64::consts::{PI, SQRT_2, TAU};
@@ -3424,7 +3425,9 @@ fn turns(
             } else {
                 None
             };
-            out.insert((a, j), (point, (acc > zone).then_some(acc), removed));
+            // places made one lie this far from it, the resolution or not
+            let said = acc > zone || removed.is_some();
+            out.insert((a, j), (point, said.then_some(acc), removed));
         }
     }
     Ok((out, snaps))
@@ -4597,6 +4600,12 @@ impl<'p, 'd> Build<'p, 'd> {
             || revolved
         {
             return self.general_wall(p, l, i, surface, sides);
+        }
+        if l == 0
+            && matches!(seg, Segment::Line { .. })
+            && let Some(f) = self.beside_turned(p, i, &surface)?
+        {
+            return Ok(Wall::Face(f));
         }
         let whole = self.plan.sections.len() == 1;
         if whole && matches!(surface, Surface::Plane(_)) {

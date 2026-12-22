@@ -645,7 +645,7 @@ impl Bent {
 }
 
 /// The wall `surface` over a stretch of its turn at one `v`, enclosed.
-fn over(surface: &Surface, (u0, u1): (f64, f64), v: f64) -> Option<Point3<Ivl>> {
+pub(super) fn over(surface: &Surface, (u0, u1): (f64, f64), v: f64) -> Option<Point3<Ivl>> {
     let b = surface.box_over(Extent2d::from_bounds(u0, v, u1, v)?)?;
     let (lo, hi) = (b.min(), b.max());
     Some(Point3::new(
@@ -671,7 +671,7 @@ fn off_plane(plane: &Plane, p: Point3<Ivl>) -> f64 {
 /// An upper bound on how far the edge over `along` of `curve`, a line or a circle, runs off
 /// `plane`: a line is farthest off at an end, and a circle by no more than its centre and its
 /// radius times the plane's tilt to it.
-fn runs_off(plane: &Plane, curve: &Curve, along: Extent1d) -> Option<f64> {
+pub(super) fn runs_off(plane: &Plane, curve: &Curve, along: Extent1d) -> Option<f64> {
     let off = match curve {
         Curve::Line(_) => {
             let [a, b] =
@@ -695,7 +695,7 @@ fn runs_off(plane: &Plane, curve: &Curve, along: Extent1d) -> Option<f64> {
 }
 
 /// `off` ([`Bent::stands_off`]) as the reach of an edge or its use.
-fn reach_of(off: f64) -> Option<Recorded> {
+pub(super) fn reach_of(off: f64) -> Option<Recorded> {
     let bound = Length::from_mm(off);
     (off > 0.0).then_some(())?;
     Some(Recorded {

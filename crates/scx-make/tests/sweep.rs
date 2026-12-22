@@ -41,7 +41,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Polycurve, Region, Segment};
 use scx_surface::Surface;
-use scx_testkit::bodies::check::{Tolerance, violations};
+use scx_testkit::bodies::check::{Invariant, Tolerance, violations};
 use scx_testkit::profile::Seg;
 
 fn doc() -> Document {
@@ -9721,6 +9721,186 @@ fn a_side_nearly_along_a_mitred_bends_axis_turns_as_its_cone() {
         let faces = made.as_ref().map_or(0, |m| m.body.faces().len());
         if let Some(f) = mitred_fault(made, truth, faces) {
             faults.push(format!("{e:e} {short:e}: {f}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// A pointed bar's sweep along `pieces`, its tip `short` short of a bend's axis at `x = radius` in
+/// the section (`toward` the side the axis is on) and turned in place: the volume `truth(area, near)`
+/// to 1e-9 and what the body says it leaves out, Full and testkit clean, no use's record above the
+/// resolution; and with any one record of a gap over 1e-7 on a cone taken away, that gap found.
+/// With it, how many such records there are.
+fn tip_in_place(
+    (radius, short, tall): (f64, f64, f64),
+    pieces: &[Piece],
+    (x, toward): (f64, f64),
+    truth: impl Fn(f64, f64) -> f64,
+) -> Result<usize, String> {
+    let points = [
+        [radius - 6.0, -tall],
+        [radius - 1.0, -tall],
+        [radius - short, 0.0],
+        [radius - 1.0, tall],
+        [radius - 6.0, tall],
+    ];
+    let [area, near, _] = about_line(&points, radius);
+    let mut seen: Vec<[f64; 2]> = points.iter().map(|p| [toward * p[0], p[1]]).collect();
+    if toward < 0.0 {
+        seen.reverse();
+    }
+    let start = plain();
+    let start = Frame::new(p3(x, 0.0, 0.0), start.z().as_vec(), start.x().as_vec()).unwrap();
+    let m = sweep(
+        &region(&[polygon(&seen)]),
+        &start,
+        &path(pieces),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let full = scx_check::check(
+        &m.body,
+        &mut PlainCx::new().cx(&doc()),
+        scx_check::Scope::Full,
+    );
+    let clean = full
+        .as_ref()
+        .is_ok_and(|f| f.list.is_empty() && f.undecided.is_empty());
+    let bad = violations(&m.body.edit(), Tolerance::default());
+    let volume = measure_to(&m.body, 1e-13)
+        .map_err(|e| format!("{e:?}"))?
+        .volume;
+    let left_out: f64 = m.body.removed().iter().map(|r| r.bound).sum();
+    let off = (volume - truth(area, near)).abs();
+    let (mut most, mut said) = (0.0_f64, 0);
+    let mut idle = Vec::new();
+    for f in m.body.faces() {
+        for (l, lp) in f.loops().enumerate() {
+            for (k, u) in lp.uses().enumerate() {
+                let bound = u.bound().map_or(0.0, |b| b.acc.length().mm());
+                most = most.max(bound);
+                if bound <= 1.1e-7 || !matches!(f.surface(), Surface::Cone(_)) {
+                    continue;
+                }
+                said += 1;
+                let mut bare = m.body.edit();
+                bare.face_mut(f.id()).unwrap().loops[l].uses[k].bound = None;
+                if !violations(&bare, Tolerance::default()).contains(&Invariant::PcurveOffEdge) {
+                    idle.push((f.id(), k, bound));
+                }
+            }
+        }
+    }
+    // between two legs the tip's place is on both of their lines: the volume is the bar's own
+    let allowed = if pieces.len() == 3 {
+        1e-9
+    } else {
+        1e-9 + left_out
+    };
+    if clean && bad.is_empty() && off <= allowed && most <= 1e-5 && idle.is_empty() {
+        Ok(said)
+    } else {
+        Err(format!(
+            "clean {clean}, {bad:?}, volume off {off:e} of {allowed:e}, records to {most:e}, idle {idle:?}"
+        ))
+    }
+}
+
+/// Row `PF7114`: a pointed bar whose tip lies up to the resolution short of a bend's axis, its
+/// circle there no longer than that: the tip turns in place, one vertex for its places. Its slanted
+/// sides' edges leave their planes and cones for it, and each use records by how much; before, they
+/// recorded nothing (testkit `PcurveOffEdge`), or no pcurve was found (`NeedsFit`). The pin builds
+/// each with its 17 faces, up to 2.7e-5 mm3 too much. Either way round, far along x, 1000 tall,
+/// from the bend, the bend alone, and a closed path that starts halfway round a bend.
+#[test]
+fn a_tip_turned_in_place_records_how_far_its_edges_leave_their_walls() {
+    let mut faults = Vec::new();
+    for (radius, theta, short) in [
+        (2.0, 2.0, 1e-6),
+        (2.0, 1.0, 9e-6),
+        (2.0, 1.0, 3e-6),
+        (1000.0, 1.0, 9e-6),
+        (1000.0, 1.0, 1e-5),
+        (1000.0, 0.3, 1.5e-5),
+        (2.0, 0.05, 1e-5),
+    ] {
+        let (s, c) = fmath::sin_cos(theta);
+        let legs = |x: f64, toward: f64, foot: f64| {
+            let end = p3(x + toward * (radius - radius * c), 0.0, foot + radius * s);
+            [
+                line(p3(x, 0.0, 0.0), p3(x, 0.0, foot)),
+                Piece::Arc {
+                    centre: p3(x + toward * radius, 0.0, foot),
+                    axis: unit(0.0, toward, 0.0),
+                    start: p3(x, 0.0, foot),
+                    angle: theta,
+                },
+                line(end, p3(end.x + toward * 10.0 * s, 0.0, end.z + 10.0 * c)),
+            ]
+        };
+        for (tall, x, toward) in [
+            (3.0, 0.0, 1.0),
+            (3.0, 0.0, -1.0),
+            (3.0, 2000.0, 1.0),
+            (1000.0, 2000.0, 1.0),
+        ] {
+            let truth = |area: f64, near: f64| 20.0 * area + theta * near;
+            match tip_in_place(
+                (radius, short, tall),
+                &legs(x, toward, 10.0),
+                (x, toward),
+                truth,
+            ) {
+                Ok(0) => faults.push(format!("{radius} {theta} {short:e}: nothing recorded")),
+                Ok(_) => {}
+                Err(f) => faults.push(format!(
+                    "{radius} {theta} {short:e}, {tall} tall at {x} toward {toward}: {f}"
+                )),
+            }
+        }
+        for (pieces, leg) in [(2, 10.0), (1, 0.0)] {
+            let truth = |area: f64, near: f64| leg * area + theta * near;
+            let way = legs(0.0, 1.0, 0.0);
+            let way = &way[1..=pieces];
+            if let Err(f) = tip_in_place((radius, short, 3.0), way, (0.0, 1.0), truth) {
+                faults.push(format!(
+                    "{radius} {theta} {short:e}, {pieces} pieces from the bend: {f}"
+                ));
+            }
+        }
+    }
+    // a square path of radius 2, from halfway round a bend
+    for short in [1e-6, 5e-6] {
+        let (radius, eighth) = (2.0, FRAC_PI_4);
+        let mut pieces = Vec::new();
+        let (mut at, mut heading) = (Point3::ORIGIN, 0.0_f64);
+        let bend = |at: &mut Point3, heading: &mut f64, turn: f64| {
+            let (s, c) = fmath::sin_cos(*heading);
+            let centre = p3(at.x + radius * c, 0.0, at.z - radius * s);
+            let piece = Piece::Arc {
+                centre,
+                axis: unit(0.0, 1.0, 0.0),
+                start: *at,
+                angle: turn,
+            };
+            *heading += turn;
+            let (s, c) = fmath::sin_cos(*heading);
+            *at = p3(centre.x - radius * c, 0.0, centre.z + radius * s);
+            piece
+        };
+        pieces.push(bend(&mut at, &mut heading, eighth));
+        for k in 0..4 {
+            let (s, c) = fmath::sin_cos(heading);
+            let to = p3(at.x + 24.0 * s, 0.0, at.z + 24.0 * c);
+            pieces.push(line(at, to));
+            at = to;
+            let turn = if k == 3 { eighth } else { FRAC_PI_2 };
+            pieces.push(bend(&mut at, &mut heading, turn));
+        }
+        let truth = |area: f64, near: f64| 96.0 * area + 2.0 * PI * near;
+        if let Err(f) = tip_in_place((radius, short, 3.0), &pieces, (0.0, 1.0), truth) {
+            faults.push(format!("closed from halfway round a bend, {short:e}: {f}"));
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
