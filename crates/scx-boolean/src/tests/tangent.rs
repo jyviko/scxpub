@@ -1162,7 +1162,10 @@ fn a_section_beside_a_ruling_is_left_out_only_where_an_edge_in_contact_runs_besi
                 };
                 assert!(same(&left(&some), &want), "{name}: {:?}", left(&some));
             }
-            // Each span over a half of its run only: the section as it was answered.
+            // Each span over a half of its run only, its open end at no merged point: the section
+            // as it was answered. But where the rod steps, the cone's half, from z 2.854
+            // (`8 - 0.002 cosh t` at the middle `t`) up, passes the merged point of the upper step
+            // at 3.1: from there on it is a whole piece, and shows as much.
             let mut short = found();
             for s in &mut short.spans {
                 if long(s).is_some() {
@@ -1170,7 +1173,8 @@ fn a_section_beside_a_ruling_is_left_out_only_where_an_edge_in_contact_runs_besi
                 }
             }
             let got = left(&short);
-            assert!(same(&got, &whole), "{name}: {got:?}");
+            let want = [[lo, if name == "turns" { MIDDLE[1] } else { hi }]];
+            assert!(same(&got, &want), "{name}: {got:?}");
         }
     }
 }
