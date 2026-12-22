@@ -3441,8 +3441,9 @@ impl<'a> Search<'a> {
         if near[0].is_finite() && meets(&k, &self.past_clip(c, near)) {
             return false;
         }
-        let pad = |a: usize| 2.0 * if near[a].is_finite() { near[a] } else { on[a] };
-        let [pu, pv] = [pad(0), pad(1)];
+        let ([ou, ov], [nu, nv]) = (on, near);
+        let pad = |near: f64, on: f64| 2.0 * if near.is_finite() { near } else { on };
+        let (pu, pv) = (pad(nu, ou), pad(nv, ov));
         let about = |x: Ivl, k: Ivl, r: f64| Ivl::new(x.lo - r, x.hi + r).hull(k);
         let r = self.reach_over(job, [about(c[0], ku, pu), about(c[1], kv, pv)]);
         r[0] <= pu && r[1] <= pv && !meets(&k, &self.past_clip(c, r))
@@ -3479,7 +3480,8 @@ impl<'a> Search<'a> {
                 return Some(r);
             }
             // the next box is read past what this one asks: its partials change over it
-            r = [0, 1].map(|a: usize| r[a].max(1.25 * far[a]));
+            let ([ru, rv], [fu, fv]) = (r, far);
+            r = [ru.max(1.25 * fu), rv.max(1.25 * fv)];
         }
         None
     }
@@ -3727,15 +3729,16 @@ impl<'a> Search<'a> {
         else {
             return (None, k);
         };
-        let half = Ivl::from(0.5);
         let from_foot = |a: Ivl, b: Ivl| -> V3 {
-            core::array::from_fn(|i| {
-                fu[i] * a + fv[i] * b
-                    - half
-                        * (suu[i] * square(a)
-                            + Ivl::from(2.0) * suv[i] * a * b
-                            + svv[i] * square(b))
-            })
+            let sum = |[x, y, z]: V3, [p, q, r]: V3| [x + p, y + q, z + r];
+            let times = |s: V3, by: Ivl| s.map(|c| c * by);
+            let half = Ivl::from(0.5);
+            let first = sum(times(fu, a), times(fv, b));
+            let second = sum(
+                sum(times(suu, half * square(a)), times(suv, a * b)),
+                times(svv, half * square(b)),
+            );
+            sub(first, second)
         };
         // `|n . (F - P)|` for a step of at most `a` and `b`
         let (nuu, nuv, nvv) = (dot(n, suu).mag(), dot(n, suv).mag(), dot(n, svv).mag());
