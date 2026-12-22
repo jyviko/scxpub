@@ -161,3 +161,63 @@ point rim_bite_passes_over_small
   param r 15.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
   expect ahead
+
+point rim_bite_one_round_face
+  note Brett's report cd9616e5: a split in the torus left of the bite. The wall's seam parts the rim, and the round was two tori an ulp apart. One round face, 5 faces, 9 edges, 6 vertices (the case expects them), the rounded disc less the bite, 145444.300370 mm3 by quadrature. The pin refuses TooLarge.
+  row PF7072
+  mode sample
+  param R 50.0
+  param at -30.0
+  param b 10.0
+  param blend round
+  param h 20.0
+  param nurbs off
+  param overflow keep_edges
+  param r 12.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point rim_bite_one_chamfer_face
+  note The same rim chamfered 12: one cone face, 5 faces, 9 edges, 6 vertices, 134439.813150 mm3 by quadrature. The pin refuses TooLarge.
+  row PF7072
+  mode sample
+  param R 50.0
+  param at -30.0
+  param b 10.0
+  param blend chamfer
+  param h 20.0
+  param nurbs off
+  param overflow keep_edges
+  param r 12.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point rim_bite_across_the_seam
+  note The same solid with the bite across the disc from the wall's seam: scx refuses geom_passes_over_end_face, though it builds the solid at every other angle tried (row PF7104). The pin refuses TooLarge.
+  row PF7104
+  mode sample
+  param R 50.0
+  param at 180.0
+  param b 10.0
+  param blend round
+  param h 20.0
+  param nurbs off
+  param overflow keep_edges
+  param r 12.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+
+point rim_bite_one_round_face_nurbs
+  note NURBS twin of rim_bite_one_round_face: scx refuses geom_run_out (row PF7107). The pin refuses TooLarge.
+  row PF7107
+  mode sample
+  param R 50.0
+  param at -30.0
+  param b 10.0
+  param blend round
+  param h 20.0
+  param nurbs on
+  param overflow keep_edges
+  param r 12.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
