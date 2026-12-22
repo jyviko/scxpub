@@ -152813,6 +152813,11 @@ pin-shape: none.
   carried into the bound, each allowance derived where it is taken: a turn hidden in it is cut. How many cuts were not told is on the result (`PathSwept::untold`).
 - A ramp's end that is no joint gets a station and is read, under a law or a rail. Cuts are read again after stations are added.
 - A joint across which the section moves on as it came, to a few roundings, is not cut (PF6369), also where it turns back.
+- A joint turned by less than half a degree is run across by one skin. How far that skin then runs from the wall is computed on
+  the stations with the skin's own fitter (module `kink`), and stations are added, each spacing at most 1.5 times the one
+  nearer the joint, until it is within half the zone; where none hold it the skin is cut there. The rule before, a fixed eighth
+  of the nearest spacing with doubling ones, was sampled on a spline with its knots at the stations; the skin's are averaged,
+  and a bar whose rails turn by 0.499 degrees stood 3.8e-5 mm off.
 - slow-downs: laid again where a station is added (`// perf:`). Sweep alone, instructions, Sample, before / after / pin: the
   S-curve's square twisted 90 degrees 0.620 / 0.622 / 1.404 G; a disc leaning 70 by a rail 0.114 / 0.165 / 1.960 G; a rail with
   a corner 0.039 / 0.083 / 0.217 G; 36 short bends, a disc leaning 30, 3.26 / 3.51 / 1.29 G. PF6916's stadium of 16 walls for 4:

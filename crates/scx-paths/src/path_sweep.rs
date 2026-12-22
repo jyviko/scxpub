@@ -210,6 +210,7 @@ use scx_surface::frames::{CurveStation, frame_rotation, reflect, spread_closing}
 
 use crate::crease::{JointTurn, Outline, Rate, wall_turn};
 use crate::error::Caused;
+use crate::kink::{self, Kink};
 use crate::point_path::{PathCause, PointPath};
 use crate::space_path::{ArcTable, Bend, PathSeg};
 
@@ -223,12 +224,10 @@ pub const SUBSTEPS: usize = 8;
 const RAMP: f64 = 2.0;
 /// Samples of a free-form span's tangent for its turn (the station count).
 const TURN_SAMPLES: usize = 64;
-/// The most a cubic spline through the points of a kinked line strays from it, over the kink's
-/// step in slope times the spacing beside it, as sampled (PF6371): computed for even spacing
-/// 0.085, spacing doubling away from the kink 0.089, one side twice as fine as the other 0.113.
-/// No bound for every spacing: how far the skin runs from the swept surface between its
-/// stations is owed in every mode ([`Owed::PathSkin`]).
-const KINK_ROUNDED: f64 = 0.125;
+/// The share of the zone a wall may be off beside a joint its skin runs across ([`crate::kink`]):
+/// an edge between two walls square to each other is off by `sqrt 2` of that, and the step is read
+/// at stations by the path's length, not by the skin's own parameter.
+const KINK_SHARE: f64 = 0.5;
 /// The degree of a closed path's tube across its sections (the solid loft's, `loft`'s
 /// `MAX_DEGREE`).
 const ROUND_DEGREE: usize = 3;
@@ -2588,23 +2587,21 @@ impl<'a> Walk<'a> {
     ///   ([`PARALLEL_ANGLE_RAD`]) is an edge of the body: the skin is cut there. The skins on
     ///   its two sides take one section, already placed: nothing the laws or the frame carry
     ///   starts again.
-    /// - Under it the walls have no edge there. One cubic skin across the joint rounds the
-    ///   step off by about [`KINK_ROUNDED`] of the step times the stations' spacing beside
-    ///   it (sampled, part of what [`Owed::PathSkin`] owes); where that may pass the zone,
-    ///   stations are added either side, the nearest close enough and each next twice as far,
-    ///   up to the spacing there was. A drawn helix's fit spline steps so at every fit point
+    /// - Under it the walls have no edge there, and one cubic skin across the joint rounds the
+    ///   step off: by how much is computed for the stations there are, and stations are added
+    ///   either side until it is within the zone (module `kink`, sampled, part of what
+    ///   [`Owed::PathSkin`] owes). Where none can hold it the skin is cut there too. A drawn
+    ///   helix's fit spline steps so at every fit point
     ///   (0.06 degrees, its frame 1.8 degrees off the profile), where the jump alone cut its
     ///   walls into a face a span.
     fn creased(
         &self,
         laid: &Laid,
         joints: &[f64],
-        at: &[f64],
         outline: Option<&Outline>,
-        zone: f64,
     ) -> Result<Creased, PathSweepCause> {
         let smooth = fmath::tan(PARALLEL_ANGLE_RAD);
-        let (mut cut, mut added, mut untold) = (Vec::new(), Vec::new(), 0);
+        let (mut cut, mut across, mut untold) = (Vec::new(), Vec::new(), 0);
         let read = |u: f64| laid.rates.iter().find(|r| r.u == u);
         for &u in joints {
             let here = read(u).ok_or(PathSweepCause::Station)?;
@@ -2632,41 +2629,147 @@ impl<'a> Walk<'a> {
                 cut.push(u);
                 continue;
             };
-            // the stations beside the joint, which is one of them
-            let k = at.partition_point(|&x| x < u);
-            let (before, end) = match k.checked_sub(1) {
-                Some(i) => (at.get(i), u),
-                None => (at.len().checked_sub(2).and_then(|i| at.get(i)), 1.0),
-            };
-            let near = zone / (KINK_ROUNDED * turn.step * self.total);
-            if near.is_nan() || near * self.total < zone {
-                // no station closer than the zone rounds such a step off
-                untold += 1;
-                cut.push(u);
-                continue;
-            }
-            let gaps = [
-                (before.map(|&x| end - x), end, -1.0),
-                (at.get(k + 1).map(|&x| x - u), u, 1.0),
-            ];
-            for (gap, from, way) in gaps {
-                let Some(gap) = gap else { continue };
-                // perf: a few more sections beside such a joint, once a halving of the gap
-                // (none where the step is within the rounding: `near` is then past the gap)
-                if gap > near {
-                    let mut d = near;
-                    while 2.0 * d <= gap {
-                        added.push(from + way * d);
-                        d *= 2.0;
+            across.push(Kink {
+                u,
+                at: u * self.total,
+                step: turn.step,
+            });
+        }
+        Ok(Creased {
+            cut,
+            across,
+            untold,
+        })
+    }
+
+    /// The stations `at` and the breaks of the skin (`cut`, the pin's `run_cuts` and the corners)
+    /// by the path's length, for [`crate::kink`].
+    fn pieces(&self, at: &[f64], cut: &[f64], run_cuts: &[f64]) -> (Vec<f64>, Vec<f64>, bool) {
+        let joints = self.joints();
+        let round = self.closed && !self.closes_on_corner() && !cut.contains(&0.0);
+        let cuts = cut
+            .iter()
+            .chain(run_cuts)
+            .copied()
+            .chain(self.corners.iter().filter_map(|&j| joints.get(j).copied()))
+            .map(|u| u * self.total)
+            .collect();
+        (at.iter().map(|u| u * self.total).collect(), cuts, round)
+    }
+
+    /// Adds to the stations `at` those the skin needs: beside the joints `across` it runs across
+    /// ([`crate::kink::held`]), and in each piece between its cuts enough for its degree. A joint
+    /// no stations hold is added to `cut`. How many were.
+    fn held(
+        &self,
+        at: &mut Vec<f64>,
+        cut: &mut Vec<f64>,
+        (run_cuts, across): (&[f64], &[Kink]),
+        zone: f64,
+    ) -> Result<usize, PathSweepCause> {
+        let joints = self.joints();
+        let near_joint = |u: f64| joints.iter().any(|&j| (u - j).abs() * self.total <= zone);
+        let mut across = across.to_vec();
+        let mut lost = 0;
+        // each pass but the last cuts at one joint or more
+        loop {
+            // each piece between the cuts needs sections enough for the skin's degree across
+            // them on its own, `ROUND_DEGREE + 1`, but one too short to hold them clear of
+            // its joints; round a smooth close with no cut there the last runs on into the
+            // first
+            let round = self.closed && !self.closes_on_corner() && !cut.contains(&0.0);
+            let mut ends: Vec<f64> = core::iter::once(0.0)
+                .chain(cut.iter().copied().filter(|&u| u > 0.0))
+                .chain(self.corners.iter().filter_map(|&j| joints.get(j).copied()))
+                .chain(core::iter::once(1.0))
+                .collect();
+            ends.sort_by(f64::total_cmp);
+            let mut placed = at.clone();
+            if !cut.is_empty() {
+                for w in ends.windows(2) {
+                    let [a, b] = *w else { continue };
+                    if round && (a == 0.0 || b == 1.0) {
+                        continue;
                     }
-                    if d == near {
-                        // less than twice too far apart: halved
-                        added.push(from + way * 0.5 * gap);
+                    let inside = placed.iter().filter(|&&u| u > a && u < b).count();
+                    if inside + 1 < ROUND_DEGREE {
+                        // a joint or a rail's corner the skin runs across there stays
+                        let held = |u: f64| joints.contains(&u) || across.iter().any(|k| k.u == u);
+                        placed.retain(|&u| !(u > a && u < b) || held(u));
+                        let clear = |u: f64, placed: &[f64]| {
+                            placed.iter().all(|&p| (u - p).abs() * self.total > zone)
+                        };
+                        for k in 1..ROUND_DEGREE {
+                            let u = a + (b - a) * (k as f64 / ROUND_DEGREE as f64);
+                            if !near_joint(u) && clear(u, &placed) {
+                                placed.push(u);
+                            }
+                        }
                     }
                 }
             }
+            placed.sort_by(f64::total_cmp);
+            placed.dedup();
+            let (lengths, cuts, round) = self.pieces(&placed, cut, run_cuts);
+            let line = kink::Line {
+                at: &lengths,
+                cuts: &cuts,
+                round: round.then_some(self.total),
+            };
+            match kink::held(line, &across, KINK_SHARE * zone, zone) {
+                Ok(added) => {
+                    placed.extend(added.iter().map(|d| d / self.total));
+                    placed.sort_by(f64::total_cmp);
+                    placed.dedup();
+                    *at = placed;
+                    return Ok(lost);
+                }
+                Err(which) => {
+                    if which.is_empty() {
+                        return Err(PathSweepCause::Station);
+                    }
+                    lost += which.len();
+                    cut.extend(self.fractions_of(&across, &which));
+                    cut.sort_by(f64::total_cmp);
+                    let mut i = 0;
+                    across.retain(|_| {
+                        i += 1;
+                        !which.contains(&(i - 1))
+                    });
+                }
+            }
         }
-        Ok(Creased { cut, added, untold })
+    }
+
+    /// The joints of `across` beside which the skin through the stations `at` runs further than
+    /// the zone from the walls.
+    fn unheld(
+        &self,
+        at: &[f64],
+        cut: &[f64],
+        (run_cuts, across): (&[f64], &[Kink]),
+        zone: f64,
+    ) -> Result<Vec<f64>, PathSweepCause> {
+        let (lengths, cuts, round) = self.pieces(at, cut, run_cuts);
+        let line = kink::Line {
+            at: &lengths,
+            cuts: &cuts,
+            round: round.then_some(self.total),
+        };
+        let missed = kink::missed(line, across).ok_or(PathSweepCause::Station)?;
+        let which: Vec<usize> = (0..across.len())
+            .filter(|&i| missed.get(i).is_none_or(|&m| m.is_nan() || m > zone))
+            .collect();
+        Ok(self.fractions_of(across, &which))
+    }
+
+    /// The path's joints and stations the kinks `which` of `across` stand at, as fractions.
+    fn fractions_of(&self, across: &[Kink], which: &[usize]) -> Vec<f64> {
+        which
+            .iter()
+            .filter_map(|&i| across.get(i))
+            .map(|k| k.u)
+            .collect()
     }
 
     /// Where the path between the fractions `a < b` has `q` in the plane square to it, `q`
@@ -2883,54 +2986,26 @@ impl<'a> Walk<'a> {
             let outline = Outline::of(loops, open);
             let Creased {
                 mut cut,
-                added,
+                across,
                 mut untold,
-            } = self.creased(&laid, &read, &at, outline.as_ref(), zone)?;
+            } = self.creased(&laid, &read, outline.as_ref())?;
             let had = at.clone();
-            at.extend(added);
-            at.sort_by(f64::total_cmp);
-            // each piece between the cuts needs sections enough for the skin's degree across
-            // them on its own, `ROUND_DEGREE + 1`, but one too short to hold them clear of
-            // its joints; round a smooth close with no cut there the last runs on into the
-            // first
-            let round = self.closed && !self.closes_on_corner() && !cut.contains(&0.0);
-            let ends: Vec<f64> = core::iter::once(0.0)
-                .chain(cut.iter().copied().filter(|&u| u > 0.0))
-                .chain(self.corners.iter().filter_map(|&j| joints.get(j).copied()))
-                .chain(core::iter::once(1.0))
-                .collect();
-            let mut ends = ends;
-            ends.sort_by(f64::total_cmp);
-            if !cut.is_empty() {
-                for w in ends.windows(2) {
-                    let [a, b] = *w else { continue };
-                    if round && (a == 0.0 || b == 1.0) {
-                        continue;
-                    }
-                    let inside = at.iter().filter(|&&u| u > a && u < b).count();
-                    if inside + 1 < ROUND_DEGREE {
-                        at.retain(|&u| !(u > a && u < b));
-                        at.extend(
-                            (1..ROUND_DEGREE)
-                                .map(|k| a + (b - a) * (k as f64 / ROUND_DEGREE as f64))
-                                .filter(|&u| !near_joint(u)),
-                        );
-                    }
-                }
-            }
-            at.sort_by(f64::total_cmp);
-            at.dedup();
+            untold += self.held(&mut at, &mut cut, (&run_cuts, &across), zone)?;
             if at != had {
                 // perf: laid again with the stations beside a joint the skin runs across, or
                 // in a piece between two cuts; the cuts stay as read
                 laid = lay(&at, &read)?;
                 // read again on the sections the skin is lofted through: the frame and the
                 // rails' crossings are walked through the stations
-                let again = self.creased(&laid, &read, &at, outline.as_ref(), zone)?;
+                let again = self.creased(&laid, &read, outline.as_ref())?;
                 cut.extend(again.cut);
                 cut.sort_by(f64::total_cmp);
                 cut.dedup();
                 untold = untold.max(again.untold);
+                // what those stations do not hold of the steps as read now is cut: no other lay
+                cut.extend(self.unheld(&at, &cut, (&run_cuts, &again.across), zone)?);
+                cut.sort_by(f64::total_cmp);
+                cut.dedup();
             }
             (cut, untold)
         };
@@ -3706,11 +3781,11 @@ impl Ramp {
     }
 }
 
-/// What [`Walk::creased`] reads: the fractions the skin is cut at, the stations it needs beside
-/// the joints it runs across, and how many of the cuts are where the turn is not told.
+/// What [`Walk::creased`] reads: the fractions the skin is cut at, the joints it runs across, and
+/// how many of the cuts are where the turn is not told.
 struct Creased {
     cut: Vec<f64>,
-    added: Vec<f64>,
+    across: Vec<Kink>,
     untold: usize,
 }
 
