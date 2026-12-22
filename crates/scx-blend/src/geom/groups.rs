@@ -32,6 +32,13 @@
 //! faces carry the group's key and insert merges them across their Join ribs. No march and
 //! no net: the faces left over form net groups as before.
 //!
+//! **Round groups** (row `PF7072`, [`rounds`]): the closed forms left over, a path of them on
+//! one pair of supports whose surfaces are one point set to the records' own rounding (a
+//! disc's rim in two edges, parted where the wall's seam or a bare vertex stands on it: two
+//! tori whose radii, read from each edge, differ in the last place). Each member keeps its own
+//! run, ends and rails and is built on the first member's surface; insert merges the faces
+//! across the Join ribs between them, so the round is one face that runs over the seam.
+//!
 //! **Cost.** One march over the group's span and one net in place of a net per member (the
 //! groove block's nine faces certify five nets, not nine); the members' own runs are traced
 //! as before (`perf:` the joined march repeats them, row SD279). The net's first spans end at
@@ -44,6 +51,7 @@ use scx_brep::{Brep, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::units::Resolution;
 use scx_surface::blend::{NetFit, Section, Size as BlendSize};
 
@@ -465,6 +473,87 @@ fn cut_rings_at_seams(next: &mut Links) {
     }
 }
 
+/// The round groups of `items` not in `built` (module docs): each member's closed form made
+/// the first member's, and by item and end the group it runs on in across that end.
+pub(super) fn rounds(
+    body: &Brep,
+    chain: usize,
+    items: &mut [Item<'_>],
+    built: &[Option<BlendFace>],
+) -> Vec<[Option<(usize, usize)>; 2]> {
+    let mut out = vec![[None; 2]; items.len()];
+    let round = |i: usize| {
+        let it = items.get(i)?;
+        let free = matches!(built.get(i), Some(None)) && it.run.closed().is_none();
+        match &it.ready.exact {
+            // a spindle band is on the exact net of its own revolution
+            Some((r, _)) if free && !matches!(r, ExactRound::Spindle(_)) => Some(r.clone()),
+            _ => None,
+        }
+    };
+    let forms: Vec<Option<ExactRound>> = (0..items.len()).map(round).collect();
+    if forms.iter().flatten().count() < 2 {
+        return out;
+    }
+    let paths = paths(body, items, |i| forms.get(i).is_some_and(Option::is_some));
+    for (k, path) in paths.into_iter().enumerate() {
+        // past the planar groups' keys, one a path of two items or more
+        let key = (chain, items.len() + k);
+        let mut lead: Option<(ExactRound, [FaceId; 2])> = None;
+        for (m, next) in path.iter().zip(path.iter().skip(1)) {
+            let form = |m: &Member| forms.get(m.item).cloned().flatten();
+            let (Some(a), Some(b)) = (form(m), form(next)) else {
+                continue;
+            };
+            let faces = |m: &Member| items.get(m.item).map(|it| it.run.faces());
+            let (Some(fa), Some(fb)) = (faces(m), faces(next)) else {
+                continue;
+            };
+            let (on, supports) = lead.take().unwrap_or((a, fa));
+            let over = [m, next]
+                .iter()
+                .filter_map(|m| body.edge(items.get(m.item)?.run.edge())?.bounding_box())
+                .reduce(Extent3d::union);
+            // the supports in one order: the faces' normals and rails run alike
+            if supports != fb || !over.is_some_and(|x| one_form(&on, &b, &x)) {
+                continue;
+            }
+            if let Some((r, _)) = items
+                .get_mut(next.item)
+                .and_then(|it| it.ready.exact.as_mut())
+            {
+                *r = on.clone();
+            }
+            for (m, end) in [(m, m.to), (next, next.from)] {
+                if let Some(slot) = end.and_then(|e| out.get_mut(m.item).and_then(|s| s.get_mut(e)))
+                {
+                    *slot = Some(key);
+                }
+            }
+            lead = Some((on, supports));
+        }
+    }
+    out
+}
+
+/// Whether the closed forms `a` and `b` are one point set over `over` to the records' own
+/// rounding, with one side out.
+fn one_form(a: &ExactRound, b: &ExactRound, over: &Extent3d) -> bool {
+    let alike = match (a, b) {
+        (ExactRound::Plane(p), ExactRound::Plane(q)) => {
+            p.frame().z().as_vec().dot(q.frame().z().as_vec()) > 0.0
+        }
+        (ExactRound::Cylinder(p), ExactRound::Cylinder(q)) => p.sense() == q.sense(),
+        (ExactRound::Cone(p), ExactRound::Cone(q)) => p.sense() == q.sense(),
+        (ExactRound::Sphere(p), ExactRound::Sphere(q)) => p.sense() == q.sense(),
+        (ExactRound::Torus(p), ExactRound::Torus(q)) => p.sense() == q.sense(),
+        _ => false,
+    };
+    alike
+        && crate::own_splits::rounding(over)
+            .is_some_and(|r| scx_surface::same_surface(&a.surface(), &b.surface(), over, r))
+}
+
 /// The plane `it`'s blend is ([`Blend::exact`](scx_surface::blend::Blend::exact), a
 /// function of its definition), where it may be a planar group's member (row `PF2540`): both
 /// supports planes, on a net or a closed form but no pole, mitred net or tangent close, no
@@ -632,7 +721,7 @@ fn planar(
             body, &it.run, ready, tol, fit, it.net, it.proofs, res, budget, stop,
         )?;
         let mut face = super::one_face(&it.run, built)?;
-        face.plane_group = Some(key);
+        face.surface_group = [Some(key); 2];
         if it.owes {
             owe_leaves(&mut face, it.leaves, false, false);
         }

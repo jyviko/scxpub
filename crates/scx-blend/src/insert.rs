@@ -15415,8 +15415,9 @@ struct Insert<'a> {
     /// D64 for a whole lune: each valley's owner's section, by edge and station
     /// ([`valley::owners`], t2 1218zzDO), bound before any rail or rib asks for its vertices.
     valley_owners: Vec<(EdgeId, f64, Rib, Surface)>,
-    /// The plain Joins' ribs of the faces of a planar group (row `PF2540`, [`BlendFace`]'s
-    /// `plane_group`), each with its face's group: once per face that ends on it.
+    /// The plain Joins' ribs of the faces of a planar or round group (rows `PF2540`, `PF7072`,
+    /// [`BlendFace`]'s `surface_group`), each with its face's group: once per face that runs on
+    /// across it.
     planar: Vec<(EdgeId, (usize, usize))>,
     /// Each smooth End's rib split where it crosses the wall of a step face in its cap's
     /// plane (the pin's `split_smooth_end_at_step_face`, [`Insert::step_wall`]): the rib's
@@ -16028,7 +16029,7 @@ impl Insert<'_> {
                                 None => self.shared(*vertex, None, rib)?,
                             };
                             self.joined.push(id);
-                            if let Some(g) = f.plane_group {
+                            if let Some(g) = f.surface_group.get(k).copied().flatten() {
                                 self.planar.push((id, g));
                             }
                             id

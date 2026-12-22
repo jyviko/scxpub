@@ -3257,7 +3257,7 @@ mod tests {
             ends_owed: [[None; 2]; 2],
             side_meet: [None; 2],
             against: false,
-            plane_group: None,
+            surface_group: [None; 2],
             joints: Vec::new(),
             pieces: Vec::new(),
         }
