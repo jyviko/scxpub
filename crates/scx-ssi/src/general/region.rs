@@ -100,7 +100,7 @@ impl<'s> Region<'s> {
         let size = a.union(b).size().length();
         let mut found = Vec::with_capacity(stretches.len());
         for x in stretches {
-            found.push(shared_at(s, e, x, tol, tol / size, own, budget, stop)?);
+            found.push(shared_at(s, e, x, res, tol / size, own, budget, stop)?);
         }
         let at: Vec<_> = found.iter().copied().flatten().collect();
         let Some(&[first, _]) = at.first() else {
@@ -349,12 +349,13 @@ fn shared_at(
     s: [&Surface; 2],
     e: [&Extent2d; 2],
     x: &Stretch,
-    tol: f64,
+    res: Resolution,
     angle: f64,
     own: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[Point2; 2]>, Cut> {
+    let tol = res.approx().mm();
     if x.kind != Kind::Coincident {
         return Ok(None);
     }
@@ -388,7 +389,10 @@ fn shared_at(
             &piece,
             other_e,
             there,
-            tol,
+            // Within the zone, the distance at which two places are one, as the sides' stretches
+            // and the rest of the region are read: at the pin's half of it a film between the
+            // two was one place to neither this nor the search, and the pair was refused.
+            res.zone().mm(),
             &feet,
             budget,
             stop,
