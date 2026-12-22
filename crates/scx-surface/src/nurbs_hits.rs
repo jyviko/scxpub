@@ -1424,10 +1424,10 @@ struct Stretch {
 /// Where a stretch's feet reach against the surface's extent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Feet {
-    /// Within the extent.
+    /// Within the extent, and not within the coincidence of a side ([`Search::beside`]).
     Inside,
-    /// Past the extent only within the coincidence of a side, read in the uv
-    /// ([`Search::on_clip`]): they lie on the side line, so the curve has not left the extent
+    /// Within the coincidence of a side's line, read in the uv ([`Search::beside`],
+    /// [`Search::on_clip`]): they lie on the side line, so the curve has not left the extent
     /// there. A run of such stretches that reaches nothing else at either end is a touch
     /// along the edge line, not an overlap (row PF2048, [`Search::answer`]).
     OnSide,
@@ -3101,12 +3101,12 @@ impl<'a> Search<'a> {
             // past it leaves there, unsure, not none. Past only a seam side, the surface goes on
             // across the seam: on the side, as before.
             let mut tols = (self.tol, self.tol);
-            // Feet the first box held past a side and the narrowed one holds inside, within the
-            // side's coincidence, are on the side, whichever way they round (row
-            // PF2812: a line along a patch's bottom edge to its corner was an overlap on one
-            // patch and a touch on its mirror image, by the last bit of the net's points).
+            // Feet inside the extent but within the coincidence of a side's line are on the side,
+            // as those as far past it are, whichever way they round (row PF2812: a line along a
+            // patch's bottom edge to its corner was an overlap on one patch and a touch on its
+            // mirror image, by the last bit of the net's points, and the Boolean refused).
             let feet = if within(&k, &self.clip) {
-                if past && self.beside(job, k) {
+                if self.beside(job, k) {
                     Feet::OnSide
                 } else {
                     Feet::Inside
@@ -3321,13 +3321,27 @@ impl<'a> Search<'a> {
         self.past_clip(c, self.bands(job)[0])
     }
 
-    /// Whether feet `k` inside the extent reach within the coincidence ([`Self::band`]) of a side
-    /// of it that is no seam.
+    /// Whether the feet `k` lie wholly within the coincidence ([`Self::band`]) of the line of a
+    /// side of the extent that is no seam, inside it or past it.
+    // perf: the job's bands (two enclosures of its first partials, once) also where its feet
+    // stay inside, on a patch at a side of the extent only.
     fn beside(&self, job: &Job, k: [Ivl; 2]) -> bool {
-        let [[ru, rv], _] = self.bands(job);
-        let [ku, kv] = k;
-        let wide = |x: Ivl, r: f64| Ivl::new(x.lo - r, x.hi + r);
-        self.past_side(&[wide(ku, ru), wide(kv, rv)], &self.clip)
+        if self.past_clip(job.clip, [1.0; 2]) == job.clip {
+            return false;
+        }
+        let d = self.n.domain();
+        let ends = [d.x_interval(), d.y_interval()];
+        let [on, _] = self.bands(job);
+        (0..2).any(|a| {
+            let (Some(x), Some(c), Some(e), Some(&r)) =
+                (k.get(a), self.clip.get(a), ends.get(a), on.get(a))
+            else {
+                return false;
+            };
+            let seam = self.seams.get(a).copied().flatten().is_some();
+            let near = |side: f64| x.lo >= side - r && x.hi <= side + r;
+            (near(c.lo) && !(seam && c.lo <= e.min())) || (near(c.hi) && !(seam && c.hi >= e.max()))
+        })
     }
 
     /// `c`, a part of the clip, with each side that lies on a side of the clip moved out as far
