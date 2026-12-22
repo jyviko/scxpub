@@ -454,36 +454,57 @@ fn a_chamfer_past_the_flat_rolls_onto_the_rim_s_round() {
 }
 
 /// The pin's size 3 on the same step (row `PF1992`): past [`chamfer_limit`] the line between the
-/// feet dips under the rim's round before its own foot, here by 8.7e-4, and no end of the edge
+/// feet dips under the rim's round before its own foot, by 8.7e-4 at 3, and no end of the edge
 /// turns tangent for the chamfer to narrow into. Refused on the round under both proofs, naming
-/// the limit; the pin builds it, with a sliver cut off the round.
+/// a size on the clear side of the limit, which builds; so is a size a little past the limit,
+/// and one as far under it builds. The pin builds 3 under its own law, its feet where the point
+/// 3 from both surfaces has them, `(0, 2.582576)` and `(1.8, -0.166970)`, and nothing dips
+/// there: another chamfer, not this one with its dip kept.
 #[test]
 fn a_chamfer_whose_flat_dips_under_the_rim_s_round_is_refused() {
     let (w, r1) = (3.0, 2.0);
     let limit = chamfer_limit(w - r1, r1);
     assert!((limit - 2.921_461).abs() < 1e-6, "{limit}");
     let (_, rim, _) = step(w, r1, 1.0);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
+    let before = vol(&rim);
+    let run = |d: f64, proofs| {
         let doc = Document::default();
         let settings = Settings::new().with_proofs(proofs);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let asks = [BlendAsk {
             edges: vec![edge_at(&rim, 0.0, 0.0)],
-            size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
+            size: Size::Chamfer(Chamfer::Equal(mm(d))),
             section: Section::Chord,
         }];
-        let got = blend(&rim, &asks, &mut cx).map(|b| vol(&b.done.body));
-        let Err(InsertError::Plan(PlanError::Trace {
-            cause: TraceError::ChordCrosses {
-                fits: Some(fits), ..
-            },
-            ..
-        })) = got
-        else {
-            panic!("{proofs:?}: {got:?}");
-        };
-        assert!(fits < limit && limit - fits < 1e-4, "{proofs:?}: {fits}");
+        blend(&rim, &asks, &mut cx).map(|b| b.done.body)
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let mut named = Vec::new();
+        for d in [3.0, limit + 1e-2] {
+            let got = run(d, proofs).map(|b| vol(&b));
+            let Err(InsertError::Plan(PlanError::Trace {
+                cause:
+                    TraceError::ChordCrosses {
+                        fits: Some(fits), ..
+                    },
+                ..
+            })) = got
+            else {
+                panic!("{proofs:?} {d}: {got:?}");
+            };
+            assert!(
+                fits < limit && limit - fits < 1e-4,
+                "{proofs:?} {d}: {fits}"
+            );
+            named.push(fits);
+        }
+        named.push(limit - 1e-2);
+        for d in named {
+            let got = run(d, proofs).unwrap_or_else(|e| panic!("{proofs:?} {d}: {e:?}"));
+            sound(&got);
+            close(vol(&got), before + L * chamfer_added(w - r1, r1, d));
+        }
     }
 }
 
