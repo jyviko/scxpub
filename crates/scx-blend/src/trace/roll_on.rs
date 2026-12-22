@@ -1100,10 +1100,12 @@ fn march_piece(
         }
     }
     budget.charge(1)?;
-    let k0 = tracer
-        .blend
-        .rail_knot(&first, Approach::Above)
-        .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+    let k0 = if tracer.blend.held_along() {
+        tracer.first_knot(&first, dir)
+    } else {
+        tracer.blend.rail_knot(&first, Approach::Above)
+    }
+    .map_err(|cause| TraceError::Rail { edge: e, cause })?;
     // row PF2639: the piece is a trace from its first knot, so the trace's own route up front
     // holds for it too: a certified march its box test holds far under the rails' own steps
     // is the pin's sampled trace from that knot (row `BB1b`, [`Tracer::contracted`]).
@@ -1117,7 +1119,7 @@ fn march_piece(
         };
         budget.charge(1)?;
         let k0 = sampled
-            .rail_knot(&first, Approach::Above)
+            .first_knot(&first, dir)
             .map_err(|cause| TraceError::Rail { edge: e, cause })?;
         (sampled, k0)
     } else {

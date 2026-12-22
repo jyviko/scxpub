@@ -10850,6 +10850,17 @@ impl<'a> Tracer<'a> {
         }
     }
 
+    /// The first knot of a piece that starts at the station `s` and runs along `dir`: a held
+    /// chamfer's sampled rate is read on the piece's own side of it
+    /// ([`Blend::rail_knot_sampled_at_end`], row `PF1992`); else [`Self::rail_knot`].
+    fn first_knot(&self, s: &Station, dir: f64) -> Result<RailKnot, RailError> {
+        if self.blend.held_along() {
+            self.blend.rail_knot_sampled_at_end(s, arriving(-dir))
+        } else {
+            self.rail_knot(s, Approach::Above)
+        }
+    }
+
     /// The proved station of the knot `k` ([`Blend::knot_station`]): its own, or, for a knot
     /// of the trace the caller samples (solved by Newton alone, row PF3872), the station
     /// proved from the same seed where an exit reads one.

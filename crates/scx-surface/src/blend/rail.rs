@@ -2420,6 +2420,31 @@ impl Blend {
         self.knot_sampled(KnotAt::Proved(*s), side)
     }
 
+    /// [`Blend::rail_knot_sampled`] at the end of a run's piece, which lies on `side` of `s`: the
+    /// derivative is read on that side alone ([`Blend::side_dx`]), as the piece's stations end at
+    /// `s`. On its other side they are another piece's, of other supports, where these may have
+    /// none (row `PF1992`: a held chamfer's foot rolled onto a round starts on the seam, and
+    /// before it lies on the face it rolled off).
+    ///
+    /// # Errors
+    ///
+    /// [`RailError::NoBox`] where the stations on that side are not solved.
+    pub fn rail_knot_sampled_at_end(
+        &self,
+        s: &Station,
+        side: Approach,
+    ) -> Result<RailKnot, RailError> {
+        let (t, x) = (s.t(), station_x(s));
+        let none = || RailError::NoBox { t: [t, t] };
+        let near = |u: f64| {
+            station::feet_from(self, u, x)
+                .map(|f| feet_x(&f))
+                .map_err(|_| none())
+        };
+        let dx = self.side_dx(t, x, side, near)?.ok_or_else(none)?;
+        self.knot_with(KnotAt::Proved(*s), side, x, dx)
+    }
+
     /// [`Blend::rail_knot_sampled`] at the feet Newton finds at `t` from `seed`
     /// ([`Blend::feet_from`]), with no proof: the knot of the pin's sampled trace as its
     /// `blend::fillet_solver` solves it, for the trace the caller samples (row PF3872). The
@@ -2540,6 +2565,21 @@ impl Blend {
         let dx = self
             .sampled_dx(t, x, side, near)?
             .ok_or(RailError::NoBox { t: [t, t] })?;
+        self.knot_with(at, side, x, dx)
+    }
+
+    /// The sampled knot at `at`, its feet `x` and their derivative `dx` read on `side`.
+    fn knot_with(
+        &self,
+        at: KnotAt,
+        side: Approach,
+        x: [f64; 4],
+        dx: [f64; 4],
+    ) -> Result<RailKnot, RailError> {
+        let t = match &at {
+            KnotAt::Proved(s) => s.t(),
+            KnotAt::Sampled { near, .. } => near.t,
+        };
         if !dx.iter().all(|v| v.is_finite()) {
             return Err(RailError::NoBox { t: [t, t] });
         }

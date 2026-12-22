@@ -19,7 +19,6 @@ use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
-use scx_nurbs::Approach;
 use scx_surface::Surface;
 use scx_surface::blend::{Blend, RailSpan, RolledOff, Spine, Support, rail_curve_closed};
 
@@ -252,7 +251,7 @@ fn march_joined(
         .map_err(|cause| TraceError::Station { edge: e, cause })?;
     budget.charge(1)?;
     let k0 = tracer
-        .rail_knot(&station, Approach::Above)
+        .first_knot(&station, dir)
         .map_err(|cause| TraceError::Rail { edge: e, cause })?;
     let leg = tracer.march(&k0, dir, limit, None, false, budget, stop)?;
     if leg.out || leg.reached != limit || leg.spans.is_empty() {
