@@ -17,6 +17,10 @@
 //!   `box(frame, sx, sy, sz)`;
 //! - `union(a, b)`, `subtract(a, b)`, `intersect(a, b)`, `imprint(a, b)` (`b`'s sections cut into
 //!   `a`'s faces, nothing added or removed);
+//! - `revolved(frame, profile)`, a profile turned the whole way round the frame's z, its points
+//!   `[distance from the axis, height along it]` ([`crate::revolved`], PF7134);
+//! - `turned(shape, point, axis, deg)`, a copy of a shape turned about the line through `point`
+//!   along `axis`, right-handed ([`crate::revolved::Turned`], PF7134);
 //! - `sheet(frame, path, width)`, a `line` or `arc_path` (as `swept` takes) pulled `width` along
 //!   the frame's `+y` into an open sheet; `trim(sheet, tool, [[x, y, z], ...])`, the regions of
 //!   `sheet` nearest the points, cut where the sheet `tool` crosses it; `split(body, tool,
@@ -832,6 +836,29 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             Ok(st.push(Node::Boolean { op, a, b }))
         });
     }
+    let s = Rc::clone(state);
+    e.register_fn(
+        "revolved",
+        move |at: Place, profile: crate::taper::Profile| -> Shape {
+            s.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Node::Revolved(crate::revolved::Revolved { at, profile }))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
+        "turned",
+        move |body: Shape, point: Array, axis: Array, angle: Dynamic| -> Fallible<Shape> {
+            let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+            let node = Node::Turned(crate::revolved::Turned {
+                body: st.known(body)?,
+                point: vec3(&point, "turned point")?,
+                axis: vec3(&axis, "turned axis")?,
+                angle: finite(num(&angle, "turned angle")?, "turned angle")?,
+            });
+            Ok(st.push(node))
+        },
+    );
     let s = Rc::clone(state);
     e.register_fn(
         "sheet",

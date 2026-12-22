@@ -798,6 +798,15 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
         }
         Some(Node::Loft(l)) => crate::loft::build(l, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Swept(s)) => crate::swept::build(s, i, cx).map(|b| Made::new(b, i, &[])),
+        Some(Node::Revolved(r)) => crate::revolved::build(r, i, cx).map(|b| Made::new(b, i, &[])),
+        Some(Node::Turned(t)) => {
+            let from = get(t.body)?;
+            // every id is kept, so the faces' origins hold
+            crate::revolved::turned(&from.body, t, i, cx).map(|body| Made {
+                body,
+                ..from.clone()
+            })
+        }
         Some(Node::Sheet(s)) => crate::sheet::build(s, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Trim { body, tool, keep }) => {
             let (a, b) = (get(*body)?, get(*tool)?);
@@ -1302,6 +1311,7 @@ fn needed(case: &Case) -> BTreeSet<usize> {
                 todo.extend([*body, *tool]);
             }
             Some(Node::Blend { body, .. }) => todo.push(*body),
+            Some(Node::Turned(t)) => todo.push(t.body),
             _ => {}
         }
     }

@@ -13,6 +13,8 @@
 //! | `box(frame, size)` | `make_box([0; 3], size)` then the frame |
 //! | `loft(frame_a, profile_a, frame_b, profile_b, #{ leave, strength })` | `crate::loft::make`: the sections matched by `sweep::match_loft_section_runs`, lofted by `sweep::loft_leaving` (or `sweep::loft` with both ends free), degree 1, capped |
 //! | `union` / `subtract` / `intersect` | `boolean::boolean` (an empty result is not made, `Empty`) |
+//! | `revolved(frame, profile)` | `crate::revolved::make`: `sweep::join_profile_arcs`, then `sweep::revolve` by a full turn |
+//! | `turned(shape, point, axis, deg)` | `Body::transform` of a copy by the turn, the matrix scx takes |
 //! | `sheet(frame, path, width)` | `crate::sheet::make`: `sweep::extrude` of the path's curve, no caps |
 //! | `trim(sheet, tool, points)` | `trim::trim_sheet` |
 //! | `split(body, tool, point)` | `crate::sheet::split`: `trim::split_sheet` for a sheet, `split::split_body_by_sheet` for a solid, the piece at the point |
@@ -791,6 +793,16 @@ fn build(
         // built in world coordinates: placed by the identity
         Some(Node::Loft(l)) => primitive(i, &IDENTITY, Names::None, || crate::loft::make(l)),
         Some(Node::Swept(s)) => primitive(i, &IDENTITY, Names::None, || crate::swept::make(s)),
+        Some(Node::Revolved(r)) => {
+            primitive(i, &IDENTITY, Names::None, || crate::revolved::make(r))
+        }
+        Some(Node::Turned(t)) => {
+            let body = get(t.body)?;
+            let m =
+                crate::revolved::matrix(t).ok_or_else(|| lab_refusal(i, "lab_turn_degenerate"))?;
+            body.transform(&m).map_err(|e| pin_error(i, &e))?;
+            Ok(body)
+        }
         Some(Node::Sheet(s)) => primitive(i, &IDENTITY, Names::None, || crate::sheet::make(s)),
         Some(Node::Trim { body, tool, keep }) => {
             let (a, b) = (get(*body)?, get(*tool)?);
@@ -1053,6 +1065,7 @@ fn needed(case: &Case) -> BTreeSet<usize> {
                 todo.extend([*body, *tool]);
             }
             Some(Node::Blend { body, .. }) => todo.push(*body),
+            Some(Node::Turned(t)) => todo.push(t.body),
             _ => {}
         }
     }
