@@ -863,28 +863,41 @@ fn either_side_of_the_rims_corners_is_one_law() {
     }
 }
 
-/// Kept, the ball at a corner is level with the tube's circle where
-/// `(r - 1)^2 + 24 = r^2`: `r = 25/2`, and touches the wall across the groove. Rolled past, the
-/// ball between the sphere and the tube is widest at `(12 + 5 - 10) / 2 = 7/2`. Refused past
-/// either, naming a size that builds.
+/// Kept on the rim the ball needs no room between the sphere and the wall: past `7/2`, where none
+/// is left, it still rolls on the rim. What it adds, by the flux through its faces.
 #[test]
-fn past_the_widest_round_names_its_size() {
+fn a_kept_rim_takes_a_ball_wider_than_the_groove() {
     let b = body();
-    for (how, limit, asked) in [
-        (EdgeOverflow::KeepEdges, 12.5, 13.0),
-        (EdgeOverflow::RollPast, 3.5, 3.6),
+    let base = volume(&b);
+    for (r, added) in [
+        (2.2, 46.388_325),
+        (2.3, 49.101_286),
+        (3.45, 72.563_708),
+        (3.6, 74.934_356),
+        (4.9, 91.744_521),
     ] {
-        let e = round_with(&b, upper(&b, true), asked, how, Proofs::Sample).unwrap_err();
-        let InsertError::TooLarge { fits, .. } = e else {
-            panic!("{how:?}: {e:?}");
-        };
-        assert!(
-            fits < limit && limit - fits < 0.0101,
-            "{how:?}: {fits}, not {limit}"
-        );
-        let again = round_with(&b, upper(&b, true), fits, how, Proofs::Sample);
-        full_clean(&again.unwrap_or_else(|e| panic!("{how:?} at {fits}: {e:?}")));
+        let got =
+            round(&b, upper(&b, true), r, Proofs::Sample).unwrap_or_else(|e| panic!("{r}: {e:?}"));
+        full_clean(&got);
+        assert_rim_stands(&b, &got);
+        let v = volume(&got) - base;
+        assert!((v - added).abs() < 5e-5, "{r}: adds {v}, not {added}");
     }
+}
+
+/// Rolled past, the ball between the sphere and the tube is widest at `(12 + 5 - 10) / 2 = 7/2`:
+/// refused past it, naming a size that builds.
+#[test]
+fn rolled_past_the_widest_round_names_its_size() {
+    let b = body();
+    let how = EdgeOverflow::RollPast;
+    let e = round_with(&b, upper(&b, true), 3.6, how, Proofs::Sample).unwrap_err();
+    let InsertError::TooLarge { fits, .. } = e else {
+        panic!("{e:?}");
+    };
+    assert!(fits < 3.5 && 3.5 - fits < 0.0101, "{fits}, not 7/2");
+    let got = round_with(&b, upper(&b, true), fits, how, Proofs::Sample).unwrap();
+    full_clean(&got);
 }
 
 /// A groove's round asked with the round of a plate's edge, wider than the plate is thick, whose
