@@ -804,7 +804,7 @@ pub(super) fn ordered<T>(k: usize, pair: [T; 2]) -> [T; 2] {
 /// One call's state.
 struct Work<'w> {
     tol: f64,
-    /// The bar for a stretch's pcurve on each patch.
+    /// The bar for a stretch's pcurve on each patch, past the film where the two coincide.
     approx: f64,
     res: Resolution,
     /// The mode the sides' meetings are asked under ([`rims`]).
@@ -1247,9 +1247,19 @@ impl Work<'_> {
         let Some(near) = self.reach(rim.this, &here, rim, over)? else {
             return Ok(());
         };
-        let (qm, _) = self.foot(rim.other, mid)?;
+        let (qm, film) = self.foot(rim.other, mid)?;
         let feet = self.unseam(rim, [p0, mid, p1], [q0, qm, q1]);
-        let Some((there, far, twin)) = self.other_pcurve(rim, over, feet)? else {
+        // Along one wall read twice the side stands off the other patch by the film between the
+        // two readings, one place up to the coincidence (row PF4990), and its pcurve there by
+        // that and the approximation. A curve of its own is held to the approximation alone.
+        let pair = ordered(rim.on.0, [rim.this.s, rim.other.s]);
+        let at = ordered(rim.on.0, [rim.this_uv(over.mid()), qm]);
+        let bar = if is_coincident_at(pair, at) {
+            up(self.approx + film).min(self.tol)
+        } else {
+            self.approx
+        };
+        let Some((there, far, twin)) = self.other_pcurve(rim, over, feet, bar)? else {
             return Ok(());
         };
         let pcurves = ordered(rim.on.0, [here, there]);
@@ -1267,6 +1277,9 @@ impl Work<'_> {
             end(over.max(), p1, over.max() >= rim.ivl.max()),
         ];
         let kind = kind(s, &pcurves, &over);
+        if kind != Kind::Coincident && far.mm() > self.approx {
+            return Ok(());
+        }
         let curve = match &rim.curve {
             Curve::Nurbs(c) => Curve::Nurbs(Arc::new(c.trimmed(over).map_err(|_| Cut::Undecided)?)),
             c => c.clone(),
@@ -1409,13 +1422,14 @@ impl Work<'_> {
 
     /// The stretch's pcurve on the other patch and its reach: the line between its ends'
     /// feet (along the patch's own side first, which is then the twin) where that is within
-    /// the approximation tolerance, else a fit.
+    /// `bar`, else a fit held to it.
     #[expect(clippy::type_complexity, reason = "one private answer, read at once")]
     fn other_pcurve(
         &mut self,
         rim: &Rim,
         over: Extent1d,
         [q0, qm, q1]: [Point2; 3],
+        bar: f64,
     ) -> Result<Option<(Curve2, Length, Option<(Side, Extent1d)>)>, Cut> {
         for side in SIDES {
             let (axis, c, ivl) = rim.other.held(side);
@@ -1433,19 +1447,19 @@ impl Work<'_> {
                 let near = ivl.snap_value(r, 1e3 * EFF_ZERO * ivl.max_dimension());
                 on_side(axis, c, near)
             });
-            if let Some((pc, d)) = self.line(rim, over, r0, r1)? {
+            if let Some((pc, d)) = self.line(rim, over, r0, r1, bar)? {
                 let range = Extent1d::spanning(split(r0).1, split(r1).1);
                 return Ok(range.map(|x| (pc, d, Some((side, x)))));
             }
         }
-        if let Some((pc, d)) = self.line(rim, over, q0, q1)? {
+        if let Some((pc, d)) = self.line(rim, over, q0, q1, bar)? {
             return Ok(Some((pc, d, None)));
         }
         let fit = fit_pcurve(
             &rim.curve,
             rim.other.s,
             over,
-            PcurveAim::within(self.approx),
+            PcurveAim::within(bar),
             self.res,
             self.budget,
             self.stop,
@@ -1464,13 +1478,14 @@ impl Work<'_> {
     }
 
     /// The line from `q0` to `q1` of the other patch over `over`, and its reach, where that is
-    /// within the approximation tolerance.
+    /// within `bar`.
     fn line(
         &mut self,
         rim: &Rim,
         over: Extent1d,
         q0: Point2,
         q1: Point2,
+        bar: f64,
     ) -> Result<Option<(Curve2, Length)>, Cut> {
         let d = (q1 - q0) * (1.0 / over.length());
         let Ok(line) = Line2::new(q0 - d * over.min(), d) else {
@@ -1478,7 +1493,7 @@ impl Work<'_> {
         };
         let pc = Curve2::Line(line);
         let d = self.reach(rim.other, &pc, rim, over)?;
-        Ok(d.filter(|d| d.mm() <= self.approx).map(|d| (pc, d)))
+        Ok(d.filter(|d| d.mm() <= bar).map(|d| (pc, d)))
     }
 }
 
