@@ -732,7 +732,7 @@ pub(crate) fn roof_draft(
     // The contact tolerance and the rounding of the coordinates the front is read off.
     let size = body
         .vertices()
-        .map(|v| v.point())
+        .map(scx_brep::Vertex::point)
         .flat_map(|p| [p.x, p.y, p.z])
         .fold(0.0, |m: f64, x| m.max(x.abs()));
     let reach = body.resolution().contact().mm() + rounding_of_copies(size).mm();
