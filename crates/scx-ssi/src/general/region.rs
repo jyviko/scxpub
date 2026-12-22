@@ -161,6 +161,50 @@ impl<'s> Region<'s> {
         Ok(true)
     }
 
+    /// Whether the point `uv`, on both patches, is one the region is known to reach: the patches
+    /// read as one place at even steps along the straight line in one patch's parameters from a
+    /// known point of the region to it, each step's foot perpendicular or on the other's side
+    /// within the zone, the normals parallel. What crosses there is the film between the two
+    /// readings of one wall changing its sign, no curve (row PF4990: a sheet's own side closing
+    /// the region, which the other patch passes through). Sampled, as [`Self::is_bounded`] is.
+    // perf: up to `GATE_STEPS` feet per known point and patch, for a start of a pair that shares
+    // a region only.
+    pub(super) fn reaches(
+        &self,
+        uv: [Point2; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Cut> {
+        let ([a, b], [ea, eb]) = (self.s, self.e);
+        for (k, s, t, te) in [(0, a, b, eb), (1, b, a, ea)] {
+            let [to, _] = ordered(k, uv);
+            for &pair in &self.at {
+                let [from, mut near] = ordered(k, pair);
+                let mut together = true;
+                for i in 1..=GATE_STEPS {
+                    budget.charge(1).map_err(|x| Cut::End(x.into()))?;
+                    stop.check().map_err(|_| Cut::End(SsiError::Stopped))?;
+                    let at = from + (to - from) * (f64::from(i) / f64::from(GATE_STEPS));
+                    let p = s.point(at);
+                    together = foot(t, te, near, p).is_some_and(|f| {
+                        near = f.uv;
+                        (t.point(f.uv) - p).length() <= self.tol
+                            && normal(s, at)
+                                .zip(normal(t, f.uv))
+                                .is_some_and(|(n, m)| are_parallel(n, m))
+                    });
+                    if !together {
+                        break;
+                    }
+                }
+                if together {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// A point the patches share, on a side that bounds the region: where a pair known to share
     /// one is refused when its answer cannot be built.
     pub(super) const fn witness(&self) -> Point3 {

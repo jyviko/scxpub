@@ -573,7 +573,17 @@ impl Pair<'_> {
         for p in &found.points {
             match classify(self.s, self.e, p, tol, budget, stop)? {
                 Class::Touch => touches.push(self.touch(p)),
-                Class::Start if !self.in_strip(p.uv, &found.stretches) => starts.push(*p),
+                Class::Start if !self.in_strip(p.uv, &found.stretches) => {
+                    // A side closing the shared region may pass through the other patch's
+                    // reading of it: no curve leaves there ([`Region::reaches`]).
+                    let shared = match &region {
+                        Some(r) => r.reaches(p.uv, budget, stop)?,
+                        None => false,
+                    };
+                    if !shared {
+                        starts.push(*p);
+                    }
+                }
                 Class::Start | Class::Beside => {}
             }
         }
