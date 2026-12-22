@@ -74,6 +74,7 @@ use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, RegionId, Verte
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -2746,6 +2747,55 @@ pub(crate) enum Route {
 ///
 /// A spent budget or a stop.
 pub(crate) fn blend_into_walls(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    route: Route,
+    at_end: Option<VertexId>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    // the faces read as planes here, NURBS ones too (row PF6951): put on their planes first,
+    // decided from the faces up front, as [`crate::carry_on::carry_on`] does, since the walls'
+    // columns have sides on them
+    // perf: PF6951: proves each NURBS face about the edges' faces a plane or not, only after the
+    // blend is refused into a wall or judged into it
+    let edges = asks.iter().flat_map(|a| a.edges.iter().copied());
+    let mut budget = cx.budget();
+    let with = crate::flat::wall_flats(body, edges, &mut budget, cx)?;
+    cx.scratch.note_charged(budget.used());
+    if with.is_empty() {
+        return into_walls(body, asks, opts, route, at_end, cx);
+    }
+    let Some(vertex) = asks
+        .iter()
+        .flat_map(|a| &a.edges)
+        .find_map(|&e| body.edge(e).map(|e| e.start().id()))
+    else {
+        return Ok(None);
+    };
+    let tol = cx.doc.resolution().approx().mm();
+    let (flat, first) = match crate::flat::flatten(body, &with, tol, cx) {
+        Ok(Some(flat)) => flat,
+        Ok(None) => return Ok(None),
+        Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
+            return Ok(None);
+        }
+        Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
+    };
+    let Some(Blended { done, made, fills }) = into_walls(&flat, asks, opts, route, at_end, cx)?
+    else {
+        return Ok(None);
+    };
+    let changes = first.then(done.changes, &done.body, |o| o);
+    Ok(Some(Blended::new(
+        Done::new(done.body, changes, done.report),
+        made,
+        fills,
+    )))
+}
+
+/// [`blend_into_walls`] on a body whose faces are read as they are.
+fn into_walls(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
