@@ -447,7 +447,8 @@ impl Work<'_, '_, '_> {
             creases.push((arc, on_round));
         }
         self.unwall(body, g, edges)?;
-        self.clear(on_rim.iter().chain(upright.keys()).chain(&ball.dropped))?;
+        // the rim's own edges went with the wall
+        self.clear(upright.keys().chain(&ball.dropped))?;
         let wall = Clipped {
             arcs: Vec::new(),
             start,
