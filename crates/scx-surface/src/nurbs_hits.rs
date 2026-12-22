@@ -3101,8 +3101,16 @@ impl<'a> Search<'a> {
             // past it leaves there, unsure, not none. Past only a seam side, the surface goes on
             // across the seam: on the side, as before.
             let mut tols = (self.tol, self.tol);
+            // Feet the first box held past a side and the narrowed one holds inside, within the
+            // side's coincidence, are on the side, whichever way they round (row
+            // PF2812: a line along a patch's bottom edge to its corner was an overlap on one
+            // patch and a touch on its mirror image, by the last bit of the net's points).
             let feet = if within(&k, &self.clip) {
-                Feet::Inside
+                if past && self.beside(job, k) {
+                    Feet::OnSide
+                } else {
+                    Feet::Inside
+                }
             } else if !past {
                 if within(&k, &self.on_clip(job, self.clip)) {
                     Feet::OnSide
@@ -3311,6 +3319,15 @@ impl<'a> Search<'a> {
     /// at `v = -1e-17`). The sides inside the clip, between patches, stay as they are.
     fn on_clip(&self, job: &Job, c: [Ivl; 2]) -> [Ivl; 2] {
         self.past_clip(c, self.bands(job)[0])
+    }
+
+    /// Whether feet `k` inside the extent reach within the coincidence ([`Self::band`]) of a side
+    /// of it that is no seam.
+    fn beside(&self, job: &Job, k: [Ivl; 2]) -> bool {
+        let [[ru, rv], _] = self.bands(job);
+        let [ku, kv] = k;
+        let wide = |x: Ivl, r: f64| Ivl::new(x.lo - r, x.hi + r);
+        self.past_side(&[wide(ku, ru), wide(kv, rv)], &self.clip)
     }
 
     /// `c`, a part of the clip, with each side that lies on a side of the clip moved out as far
