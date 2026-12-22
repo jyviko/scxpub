@@ -548,7 +548,7 @@ fn piece_between(
             return Ok(None);
         };
         // Each corner's foot is walked to from the known point, in even steps.
-        let mut walk = |c: Point2| {
+        let mut walk = |c: Point2| -> Result<Option<Point2>, Cut> {
             let mut near = there;
             for i in 1..=GATE_STEPS {
                 same_place::pay(budget, stop)?;
