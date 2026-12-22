@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! What a wall's rim loses when the face it opens in moves (row PF5711).
+//! What a wall's rim loses when the face it opens in, or a side it ends at, moves (row
+//! PF5711).
 //!
 //! A notch's wall opens in a face `f` along one arc of a circle about the wall's axis, between
 //! two edges where the notch leaves the body through its side, and the wall's seam ends on that
@@ -79,12 +80,12 @@ fn new_run(lo: &End, hi: &End, eps: f64) -> Option<[f64; 2]> {
     (width > eps && width < TAU - eps && whole).then_some([from, to])
 }
 
-/// What the rims the seam of wrapping face `g` ends on will lose on the replaced faces, where
+/// What the rims the seam of wrapping face `g` ends on will lose to the replaced faces, where
 /// the loss takes in the seam (module docs), as a hull on `g`'s seam frame: the rest of each new
 /// circle, past the arc's new run. `None` where the seam's ends stay on their rims, or where
 /// one of the rims is not read.
 ///
-/// perf: for a wrapping neighbour whose seam ends between two arcs on a replaced face only, one
+/// perf: for a wrapping neighbour whose seam ends between two arcs of a rim that moves only, one
 /// closed-form section and two curve-surface intersections for each such end. The wall's edges
 /// are read twice and the asked surfaces once, a unit of `budget` each.
 ///
@@ -106,14 +107,14 @@ pub(super) fn passed(
         .filter_map(|&e| body.edge(e))
         .flat_map(Edge::ends)
         .collect();
-    // The arcs of each replaced face that end where a seam does.
+    // The arcs of each face beside the wall that end where a seam does.
     let mut arcs: BTreeMap<(FaceId, VertexId), Vec<EdgeId>> = BTreeMap::new();
     for &e in &uses.once {
         turn(budget, cx.stop)?;
         let Some(edge) = body.edge(e) else { continue };
         let ends: BTreeSet<VertexId> = edge.ends().into_iter().collect();
         for &v in ends.intersection(&seam_ends) {
-            for n in edge.fins().filter(|n| replaced.contains(&n.face)) {
+            for n in edge.fins().filter(|n| n.face != g) {
                 arcs.entry((n.face, v)).or_default().push(e);
             }
         }
@@ -157,6 +158,15 @@ pub(super) fn passed(
     };
     let mut hull = Hull::new();
     for rim in &rims {
+        // A rim that stays, between sides that stay, loses nothing.
+        let mut moves = replaced.contains(&rim.f);
+        for e in rim.arcs {
+            let side = read.side(rim, e, budget, cx)?;
+            moves |= side.is_some_and(|(_, h)| replaced.contains(&h));
+        }
+        if !moves {
+            continue;
+        }
         let Some((circle, rest)) = read.lost(rim, budget, cx)? else {
             return Ok(None);
         };
@@ -165,7 +175,7 @@ pub(super) fn passed(
     Ok(hull.holds(0.0).then_some(hull))
 }
 
-/// A seam's end `v` between two arcs of the wall's rim on replaced face `f`.
+/// A seam's end `v` between two arcs of the wall's rim on face `f`.
 struct Rim {
     f: FaceId,
     v: VertexId,
@@ -231,7 +241,7 @@ impl Wall<'_> {
         #[cfg(test)]
         crate::replace::retry_tests::scanning(budget, cx.stop);
         turn(budget, cx.stop)?;
-        let (Some(wall), Some(&new)) = (self.body.face(self.g), self.asked.get(&rim.f)) else {
+        let (Some(wall), Some(new)) = (self.body.face(self.g), self.after(rim.f)) else {
             return Ok(None);
         };
         let Some(on_wall) = self.over_body(wall.surface(), budget, cx)? else {
@@ -287,6 +297,44 @@ impl Wall<'_> {
         Ok(Extent1d::new(start, start + lost).map(|rest| (circle, rest)))
     }
 
+    /// The surface of `f` after the replacement.
+    fn after(&self, f: FaceId) -> Option<&Surface> {
+        let kept = || self.body.face(f).map(|f| f.surface());
+        self.asked.get(&f).copied().or_else(kept)
+    }
+
+    /// The far end of `rim`'s arc `e` from the seam, and the side the arc ends at there: the one
+    /// other face of the wall's next edge.
+    fn side(
+        &self,
+        rim: &Rim,
+        e: EdgeId,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<(VertexId, FaceId)>, LocalError> {
+        let Some([a, b]) = self.body.edge(e).map(Edge::ends) else {
+            return Ok(None);
+        };
+        let far = if a == rim.v { b } else { a };
+        if far == rim.v {
+            return Ok(None);
+        }
+        let mut sides: BTreeSet<FaceId> = BTreeSet::new();
+        for &o in self.at.get(&far).into_iter().flatten() {
+            turn(budget, cx.stop)?;
+            if o != e {
+                let faces = self
+                    .body
+                    .edge(o)
+                    .into_iter()
+                    .flat_map(|o| o.fins().map(|n| n.face));
+                sides.extend(faces.filter(|&h| h != self.g && h != rim.f));
+            }
+        }
+        let one = sides.first().filter(|_| sides.len() == 1);
+        Ok(one.map(|&h| (far, h)))
+    }
+
     /// The far end of `rim`'s arc `e` from the seam, read on the new circle, and whether the arc
     /// runs there the positive way round.
     fn end(
@@ -308,27 +356,10 @@ impl Wall<'_> {
         else {
             return Ok(None);
         };
-        let [a, b] = edge.ends();
-        let far = if a == rim.v { b } else { a };
-        if far == rim.v {
-            return Ok(None);
-        }
-        let forward = (a == rim.v) == self.runs_forward(arc);
-        // The side the arc ends at: the one other face of the wall's next edge there.
-        let mut sides: BTreeSet<FaceId> = BTreeSet::new();
-        for &o in self.at.get(&far).into_iter().flatten() {
-            turn(budget, cx.stop)?;
-            if o != e {
-                let faces = body
-                    .edge(o)
-                    .into_iter()
-                    .flat_map(|o| o.fins().map(|n| n.face));
-                sides.extend(faces.filter(|&h| h != self.g && h != rim.f));
-            }
-        }
-        let (Some(&h), 1) = (sides.first(), sides.len()) else {
+        let Some((far, h)) = self.side(rim, e, budget, cx)? else {
             return Ok(None);
         };
+        let forward = (edge.ends()[0] == rim.v) == self.runs_forward(arc);
         let (Some(side), Some(p)) = (body.face(h), body.vertex(far)) else {
             return Ok(None);
         };

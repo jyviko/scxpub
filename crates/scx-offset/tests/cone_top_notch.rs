@@ -117,17 +117,13 @@ fn top_and_side(body: &Brep, [d, lean, grow]: [f64; 3], over: [bool; 2], side_fi
                 _ => None,
             })
             .unwrap();
-        let sense = match (c.sense(), over[1]) {
-            (s, false) => s,
-            (Sense::Forward, true) => Sense::Reversed,
-            (Sense::Reversed, true) => Sense::Forward,
+        // Turned over: the axis and the half-angle negated, the same points.
+        let (sense, half) = match (c.sense(), over[1]) {
+            (s, false) => (s, c.half_angle()),
+            (Sense::Forward, true) => (Sense::Reversed, -c.half_angle()),
+            (Sense::Reversed, true) => (Sense::Forward, -c.half_angle()),
         };
-        let grown = Cone::new(
-            *c.frame(),
-            mm(c.radius().mm() + grow),
-            c.half_angle(),
-            sense,
-        );
+        let grown = Cone::new(*c.frame(), mm(c.radius().mm() + grow), half, sense);
         with.push((side, Surface::Cone(grown.unwrap())));
     }
     if side_first {
@@ -242,6 +238,25 @@ fn a_cones_top_and_side_offset_together_keep_the_notch() {
             let asks = faces.map(|f| (f, mm(d)));
             let case = format!("seam {seam}, both {d}");
             let made = with_cx(|cx| offset_faces(&body, &asks, Join::Extend, cx).map(|d| d.body));
+            let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &made);
+            assert!((vol(&made) - want).abs() < 1e-5, "{case}: {}", vol(&made));
+        }
+    }
+}
+
+/// The side alone offset in by 0.5 and 1: the top stands, and its rim's arc in the notch narrows
+/// from both ends all the same. By the same integral.
+#[test]
+fn a_cones_side_moved_in_alone_keeps_the_notch() {
+    for seam in [0.0, 195.0, 270.0, 345.0] {
+        let body = notched_cone(seam);
+        let side = face_at(&body, [0.0, -17.5, 25.0]);
+        for (d, want) in [(-0.5, 48_187.591_149_843), (-1.0, 45_453.039_970_724)] {
+            let case = format!("seam {seam}, side {d}");
+            let made = with_cx(|cx| {
+                offset_faces(&body, &[(side, mm(d))], Join::Extend, cx).map(|d| d.body)
+            });
             let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}"));
             sound(&case, &made);
             assert!((vol(&made) - want).abs() < 1e-5, "{case}: {}", vol(&made));
