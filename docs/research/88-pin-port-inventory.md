@@ -150486,3 +150486,20 @@ three opened designs, where a rim's round comes in as its net; one scx makes is 
   equal knot vectors have none. There is no allowance of its own for the knots. What it does not prove goes to `Curve::proved_together`, as before.
 - Knots a rounding apart (one net carried to another range) are still read as one with no search.
 - sampled: none. retries: none. splits: none.
+
+## PF6989 as built (2026-12-22): the offset, shell and draft changes of repin c27
+
+The pin's own tests of the seven changes, as geometry checks: `scx-offset/tests/repin_c27_offset.rs`.
+
+- **#35224, #33053**: built already. **#36366** at 1 to 3 mm too.
+- **#33153, a rounded offset where four edges meet.** scx rolled the ball on the extended join. The moved planes of a corner of four or
+  more faces in general do not meet in one point, so that join has a short edge the body has not. A convex polyhedron grown by one distance
+  is now written piece by piece (`convex_round`): moved planes, a cylinder for each edge, a ball patch for each corner. The body chooses the
+  route before anything is built. **Remaining:** such a corner on a body that is not convex is still refused.
+- **#35793, a shell whose rounds all collapse.** The rounds of a top over rounded uprights were deleted together with the uprights, and the
+  gap did not close. The chain that rides on other dropped rounds is now deleted first (`drop::riding`).
+- **#33076, a top drafted to about the resolution.** The roof route took an event over the top only within the zone of its apex in 3D. A
+  front that is one point or one ridge at the contact tolerance, rounding included, now ends on the top, however far over it the planes meet.
+- **#36366 at 3.5 mm.** The seat passes the well and meets the underside. The band check read the cone's offset by the face's old radii and
+  gave up past the old rim's apex (2 sqrt 2 mm), so the well's wall was not taken out first. It reads the closed form now, as the join does.
+- **#36335.** A screw flank whose offset is not proved regular counts as a thin feature. PF6865 changed only the budget of that proof.
