@@ -62,7 +62,7 @@ pub(crate) mod saddle;
 mod support_ball;
 mod swept;
 
-use core::f64::consts::FRAC_PI_2;
+use core::f64::consts::{FRAC_PI_2, TAU};
 use core::fmt;
 use std::sync::Arc;
 
@@ -75,11 +75,12 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::SsiError;
 use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
 use scx_surface::{Aim, PcurveError, Plane, Sphere, Surface, curve_surface_gap, pcurve_of};
@@ -1825,16 +1826,19 @@ fn concave_face_corner(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> {
 }
 
 /// The natural unit normal of `face`'s net `s` at its vertex `v`, read at the parameter where
-/// the face's own trim turns there, from the side of a knot or a domain's end the face lies
-/// on: the wedge between the two images' tangents. `None` where the trim passes `v` other than
-/// once, its two images end apart (at a seam or a pole), or the
-/// wedge runs along a crease of the net.
+/// the face's own trim turns there, over the face's own wedge between the two images' tangents:
+/// from every quarter of the parameter's surroundings the wedge enters, the quarters parted by
+/// the parameter's two lines, along which the net may have a crease or its domain end. `None`
+/// where two of those quarters read different normals (a crease the face lies across), where the
+/// trim passes `v` other than once, its two images end apart (at a seam or a pole), or they leave
+/// along one direction.
 pub(crate) fn net_normal_at(face: scx_brep::Face<'_>, s: &Surface, v: VertexId) -> Option<Vec3> {
     let mut uses = face.uses().filter(|u| u.end().id() == v);
     let (u, None) = (uses.next()?, uses.next()) else {
         return None;
     };
-    // the image's end at `v` and the direction into it from there
+    // the image's end at `v`, the angle of the direction into it from there, and whether it runs
+    // along a parameter's line there and bends off it further on
     let end = |u: &scx_brep::Use<'_>, at_end: bool| {
         let UseGeom::Pcurve { curve, interval } = u.geom() else {
             return None;
@@ -1849,37 +1853,71 @@ pub(crate) fn net_normal_at(face: scx_brep::Face<'_>, s: &Surface, v: VertexId) 
         let [d] = j.d;
         let d = if last { d * -1.0 } else { d };
         let len = d.length();
-        (len > 0.0 && len.is_finite()).then(|| (j.point, d * (1.0 / len)))
+        if !(len > 0.0 && len.is_finite()) {
+            return None;
+        }
+        let on = curve.enclose_over(interval.min(), interval.max());
+        let flat = |x: f64| x.abs() <= ONE_LINE * len;
+        let line = |x: Ivl| x.hi - x.lo <= ONE_LINE * x.mag().max(1.0);
+        let bends = flat(d.x) && !line(on.x) || flat(d.y) && !line(on.y);
+        let [x, y] = [d.x, d.y].map(|x| if flat(x) { 0.0 } else { x });
+        Some((j.point, fmath::atan2(y, x), bends))
     };
-    let ((p, a), (q, b)) = (end(&u, true)?, end(&u.next(), false)?);
+    let ((p, a, a_bends), (q, b, b_bends)) = (end(&u, true)?, end(&u.next(), false)?);
     // one parameter: its two readings are one point to the rounding of a pcurve
-    let apart = |x: f64, y: f64| (x - y).abs() > 1e-9 * x.abs().max(y.abs()).max(1.0);
-    if apart(p.x, q.x) || apart(p.y, q.y) {
+    let one = |x: f64, y: f64| (x - y).abs() <= ONE_LINE * x.abs().max(y.abs()).max(1.0);
+    if !(one(p.x, q.x) && one(p.y, q.y)) {
         return None;
     }
-    // into the face: along the wedge's middle at a corner turning the loop's way, off it past
-    // a half turn
-    let turn = b.x * a.y - b.y * a.x;
-    let into = (a + b) * turn.signum();
-    // where the wedge runs along a parameter's line neither side of it is the face's own: both
-    // must read one normal
-    let sides = |x: f64| match x {
-        x if x > 0.0 => [Approach::Above; 2],
-        x if x < 0.0 => [Approach::Below; 2],
-        _ => [Approach::Below, Approach::Above],
-    };
-    let mut found: Option<Vec3> = None;
-    for u in sides(into.x) {
-        for w in sides(into.y) {
-            let n = s.normal(p, [u, w])?.as_vec();
-            if found.is_some_and(|m| (m - n).length() > 1e-9) {
-                return None;
-            }
-            found = Some(n);
+    let p = match s {
+        Surface::Nurbs(n) => {
+            // on a knot to that rounding is on the knot, where both its sides are read
+            let on = |x: f64, axis: ParamAxis| {
+                n.knots(axis)
+                    .iter()
+                    .copied()
+                    .find(|&k| one(x, k))
+                    .unwrap_or(x)
+            };
+            Point2::new(on(p.x, ParamAxis::U), on(p.y, ParamAxis::V))
         }
+        _ => p,
+    };
+    // the face lies to its loop's left: its wedge turns from the way out to the way back in. A
+    // side that bends off a parameter's line may enter the quarter past it
+    let turn = (a - b).rem_euclid(TAU);
+    if !(ONE_LINE..=TAU - ONE_LINE).contains(&turn) {
+        return None;
+    }
+    let past = |bends: bool| if bends { 1e-6 } else { 0.0 };
+    let (from, to) = (b - past(b_bends), b + turn + past(a_bends));
+    let quarters = [
+        [Approach::Above, Approach::Above],
+        [Approach::Below, Approach::Above],
+        [Approach::Below, Approach::Below],
+        [Approach::Above, Approach::Below],
+    ];
+    let mut found: Option<Vec3> = None;
+    for (k, sides) in (0_u8..).zip(quarters) {
+        let lo = f64::from(k) * FRAC_PI_2;
+        let enters = [-TAU, 0.0, TAU]
+            .iter()
+            .any(|&round| to.min(lo + round + FRAC_PI_2) - from.max(lo + round) > ONE_LINE);
+        if !enters {
+            continue;
+        }
+        let n = s.normal(p, sides)?.as_vec();
+        if found.is_some_and(|m| (m - n).length() > 1e-9) {
+            return None;
+        }
+        found = Some(n);
     }
     found
 }
+
+/// The rounding of a pcurve, relative to its parameters' size: two readings of one parameter, and
+/// a direction along a parameter's line, agree to it.
+const ONE_LINE: f64 = 1e-9;
 
 /// The sine of the pin's fillet tangency, 10 degrees (`edge_refusals::DEFAULT_TANGENCY`),
 /// which its Mixed corner ([`mixed_rounds`]) and its End at a smooth vertex (the crease trim's
@@ -5133,8 +5171,7 @@ fn section_spoke(
         }
         let [ta, mut tp] = t;
         if matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
-            let tau = core::f64::consts::TAU;
-            tp += tau * ((ta - tp) / tau).round();
+            tp += TAU * ((ta - tp) / TAU).round();
         }
         let (curve, over, traced) = if tp >= ta {
             (curve, Extent1d::new(ta, tp), traced)
@@ -7220,12 +7257,11 @@ pub(crate) fn rib_on(
 
 /// The arc `[s, s + d]` of a closed curve from parameter `a` to `b` the short way, `d < π`.
 pub(crate) fn short_arc(a: f64, b: f64) -> Option<Extent1d> {
-    let tau = core::f64::consts::TAU;
-    let d = (b - a).rem_euclid(tau);
+    let d = (b - a).rem_euclid(TAU);
     let (s, d) = if d <= core::f64::consts::PI {
         (a, d)
     } else {
-        (b, tau - d)
+        (b, TAU - d)
     };
     Extent1d::new(s, s + d).filter(|x| x.length() > 0.0)
 }

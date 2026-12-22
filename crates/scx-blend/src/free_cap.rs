@@ -80,9 +80,6 @@ use crate::{Bend, Corner, CornerKind, EndKind, Plan, PlanError};
 /// The cosine under which two directions are square (a cylinder's axis along the plane).
 const ALONG: f64 = 1e-9;
 
-/// The most work finding a point's foot on a net may take ([`Triangle::side_at`]).
-const SIDE_WORK: u64 = 1_000_000;
-
 /// The free cap where the round of `e` ends at `v`, `None` where the end is no crowded
 /// [`EndKind::OnEndFace`] end of a plane round, its supports' edges at `v` are no lines
 /// through the feet, or a face of the body is not proved clear of the cap's triangle.
@@ -369,17 +366,32 @@ fn sections_straight(body: &Brep, cap: &Cap) -> bool {
 
 /// A point and unit normal of the tangent plane at the middle of net face `f`'s uv box, and how
 /// far the net's control points, so the net, lie from it, where that is within `tol`. `None`
-/// farther, or for any other surface.
+/// farther, for a face whose uv box leaves the net's domain, or for any other surface.
 fn near_plane(f: scx_brep::Face<'_>, tol: f64) -> Option<(Point3, Vec3, f64)> {
     let s = f.surface();
     let hull = hull_of(s)?;
-    let mid = f.uv_box()?.mid();
+    let uv = f.uv_box()?;
+    if !in_domain(s, uv) {
+        return None;
+    }
+    let mid = uv.mid();
     let (at, m) = (s.point(mid), s.normal(mid, [Approach::Above; 2])?.as_vec());
     let off = hull
         .iter()
         .map(|&q| (q - at).dot(m).abs())
         .fold(0.0, f64::max);
     (off <= tol).then_some((at, m, off))
+}
+
+/// Whether the uv box `uv` lies in the domain of the net `s`, to the rounding of a pcurve.
+fn in_domain(s: &Surface, uv: Extent2d) -> bool {
+    let Surface::Nurbs(n) = s else { return false };
+    let dom = n.domain();
+    let slack = 1e-9 * (1.0 + dom.x_max().abs().max(dom.y_max().abs()));
+    uv.x_min() >= dom.x_min() - slack
+        && uv.x_max() <= dom.x_max() + slack
+        && uv.y_min() >= dom.y_min() - slack
+        && uv.y_max() <= dom.y_max() + slack
 }
 
 /// The control points of a net of positive weights, whose hull holds the surface over its
@@ -2382,7 +2394,7 @@ fn arc_wall(
 /// Whether face `f`, whose box meets `bx`, is proved clear of `tri` ([`clear`]'s test).
 fn clear_one(f: scx_brep::Face<'_>, tri: &Triangle, bounded: bool, bx: Extent3d) -> bool {
     tri.clear_of(f.surface(), f.uv_box())
-        || (bounded && tri.clear_of_face(f, bx))
+        || (bounded && (tri.clear_of_face(f, bx) || tri.clear_of_flat_net(f)))
         || tri.clear_over_cells(f)
 }
 
@@ -3130,16 +3142,11 @@ impl Triangle {
                 }
                 !self.holds(self.flat(sp.frame().origin() - self.n * d))
             }
-            Surface::Nurbs(ns) => {
-                let (Some(uv), dom) = (uv, ns.domain()) else {
+            Surface::Nurbs(_) => {
+                let Some(uv) = uv else {
                     return false;
                 };
-                let slack = 1e-9 * (1.0 + dom.x_max().abs().max(dom.y_max().abs()));
-                let within = uv.x_min() >= dom.x_min() - slack
-                    && uv.x_max() <= dom.x_max() + slack
-                    && uv.y_min() >= dom.y_min() - slack
-                    && uv.y_max() <= dom.y_max() + slack;
-                let (true, Some(pts)) = (within, hull_of(s)) else {
+                let (true, Some(pts)) = (in_domain(s, uv), hull_of(s)) else {
                     return false;
                 };
                 if s.normal(uv.mid(), [Approach::Above; 2])
@@ -3331,21 +3338,105 @@ impl Triangle {
             })
     }
 
-    /// A point and the unit normal of the plane the face `f` lies in: its own, or the plane a net
-    /// lies along to within the tolerance measured in the triangle's plane ([`near_plane`]).
-    fn plane_of(&self, f: scx_brep::Face<'_>) -> Option<(Point3, Vec3)> {
-        if let Surface::Plane(p) = f.surface() {
-            return Some((p.frame().origin(), Vec3::from(p.frame().z())));
+    /// Whether the net face `f`, lying along a plane ([`near_plane`]), misses the open triangle by
+    /// its edges (row `PF6955`): no point of the face lies deeper in the triangle than the
+    /// tolerance, its rim read on its edges' curves as a plane face's is.
+    ///
+    /// Take the net's plane `P` with unit normal `m`, the net within `off` of it, and `K` the part
+    /// within `off` of `P` of the triangle drawn in by the tolerance: convex, and holding every
+    /// point the face can share with that triangle. Project both along `m` onto `P`.
+    /// - The face's normals over its uv box all lean to one side of `P`
+    ///   ([`Surface::normal_cone_over`]), so the projection keeps the face's inside open and its
+    ///   sense everywhere: a point off the rim's image has as many points of the face over it as
+    ///   the rim winds about it.
+    /// - Each edge's image is proved apart from `K` by a line, so that count is one over all of
+    ///   `K`, and is read at `K`'s middle. An edge lies with its chord on one side of the line, so
+    ///   its chord turns about that point as it does. An edge bowed by more than a small part of
+    ///   the tolerance is read by its box.
+    ///
+    /// Count zero is clear. It asks no foot of a point on the net, and nothing of the angle the
+    /// two planes make: a net all but along the triangle's plane is taken at its own crossing. One
+    /// within the tolerance of the whole triangle stands on it, and `K` is then all of it. `false`
+    /// where a step is not proved: the cells decide.
+    fn clear_of_flat_net(&self, f: scx_brep::Face<'_>) -> bool {
+        let (Some((at, m, off)), Some(uv)) = (near_plane(f, self.tol), f.uv_box()) else {
+            return false;
+        };
+        let Some((axis, half)) = f.surface().normal_cone_over(uv) else {
+            return false;
+        };
+        if !(axis.dot(m).abs() > axis.length() * (fmath::sin(half) + 1e-9)) {
+            return false;
         }
-        let (at, m, off) = near_plane(f, self.tol)?;
-        let across = m.cross(self.n).length();
-        // a net along the triangle's own plane covers of it what its edges bound
-        (across <= ALONG || off <= self.tol * across).then_some((at, m))
+        let mut k = self.corners().to_vec();
+        for (a, b, c) in sides(self.corners()) {
+            let inward = side_of(a, b, c).signum();
+            if inward == 0.0 {
+                return false;
+            }
+            k = clipped(&k, |p| inward * side_of(a, b, p) - self.tol);
+        }
+        let size = [at, self.o, self.feet[0], self.feet[1]]
+            .iter()
+            .map(|q| q.to_vec().length())
+            .fold(0.0, f64::max);
+        let round = 64.0 * f64::EPSILON * size;
+        let height = |[x, y]: [f64; 2]| (self.o + self.u * x + self.w * y - at).dot(m);
+        if k.iter().any(|&p| height(p).abs() > off + self.tol) {
+            let reach = off + self.tol * m.cross(self.n).length() + round;
+            k = clipped(&k, |p| reach - height(p));
+            k = clipped(&k, |p| reach + height(p));
+        }
+        if k.is_empty() {
+            return true;
+        }
+        // the axes of `P`: the first across the triangle's normal where the planes differ
+        let Some(u) = [m.cross(self.n), m.cross(self.u)]
+            .into_iter()
+            .find(|d| d.length() > 0.5)
+            .and_then(Vec3::normalized)
+            .map(Vec3::from)
+        else {
+            return false;
+        };
+        let w = m.cross(u);
+        let onto = |q: Point3| [(q - self.o).dot(u), (q - self.o).dot(w)];
+        let k: Vec<_> = k
+            .iter()
+            .map(|p| onto(self.o + self.u * p[0] + self.w * p[1]))
+            .collect();
+        let part = 1.0 / k.len() as f64;
+        let mid = k
+            .iter()
+            .fold([0.0; 2], |s, p| [s[0] + p[0] * part, s[1] + p[1] * part]);
+        // what the rim may stray from its edges' curves by record, and the rounding
+        let gap = f.accuracy().map_or(0.0, |x| x.length().mm()) + round;
+        let mut turn = 0.0;
+        for u in f.loops().flat_map(scx_brep::Loop::uses) {
+            let g = u.edge();
+            let [a, b] = [u.start(), u.end()].map(|v| onto(v.point()));
+            // an edge read as its chord strays from it by up to twice its distance from a line
+            let bow = self.tol / 64.0;
+            let off = if is_line(g, bow) {
+                split_by_line(&k, &[a, b], gap + 2.0 * bow)
+            } else {
+                g.bounding_box()
+                    .is_some_and(|x| split_by_line(&k, &x.corners().map(onto), gap))
+            };
+            if !off {
+                return false;
+            }
+            let [a, b] = [a, b].map(|p| [p[0] - mid[0], p[1] - mid[1]]);
+            turn += fmath::atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]);
+        }
+        // a whole number of turns, a turn or more unless none
+        turn.abs() < 1.0
     }
 
-    /// Whether the face `f`, a plane or a net along one, misses the open triangle, in the box `bx`, by its
-    /// edges (row `PF922`): none of them meets the open triangle, so the part of the face's plane
-    /// in it lies wholly in the face or wholly off it, and a point of that part is off it.
+    /// Whether the plane face `f` misses the open triangle, in the box `bx`, by its edges (row
+    /// `PF922`): none of them meets the open triangle, so the part of the face's plane in it lies
+    /// wholly in the face or wholly off it, and a point of that part is off it. `false` for a face
+    /// on any other surface.
     fn clear_of_face(&self, f: scx_brep::Face<'_>, bx: Extent3d) -> bool {
         self.clear_of_face_but(f, bx, &|_| false)
     }
@@ -3358,12 +3449,13 @@ impl Triangle {
         bx: Extent3d,
         skip: &dyn Fn(scx_brep::Edge<'_>) -> bool,
     ) -> bool {
+        let Surface::Plane(p) = f.surface() else {
+            return false;
+        };
         if !self.edges_off_but(f, bx, skip) {
             return false;
         }
-        let Some((origin, m)) = self.plane_of(f) else {
-            return false;
-        };
+        let (origin, m) = (p.frame().origin(), Vec3::from(p.frame().z()));
         let dir = self.n.cross(m);
         let len2 = dir.dot(dir);
         let inside = if len2 <= ALONG * ALONG {
@@ -3408,27 +3500,13 @@ impl Triangle {
         [(f0[0] + f1[0]) / 3.0, (f0[1] + f1[1]) / 3.0]
     }
 
-    /// Where the point `at` of the triangle's plane (in its axes) lies against the plane or net
-    /// face `f`; `None` where `f` is neither or it is not decided.
+    /// Where the point `at` of the triangle's plane (in its axes) lies against the plane face `f`;
+    /// `None` where `f` is none or it is not decided.
     fn side_at(&self, f: scx_brep::Face<'_>, [x, y]: [f64; 2]) -> Option<scx_brep::UvSide> {
-        let at = self.o + self.u * x + self.w * y;
-        let p = match f.surface() {
-            Surface::Plane(p) => p,
-            s @ Surface::Nurbs(_) => {
-                // the point's foot on the net; one past the net's domain is off the face
-                let (mut budget, stop) = (Budget::new(SIDE_WORK), Stop::new());
-                let foot = s
-                    .invert(at, None, None, &mut budget, &stop)
-                    .ok()?
-                    .into_foot();
-                return if s.point(foot.at).distance(at) <= self.tol {
-                    f.contains_uv(foot.at)
-                } else {
-                    Some(scx_brep::UvSide::Outside)
-                };
-            }
-            _ => return None,
+        let Surface::Plane(p) = f.surface() else {
+            return None;
         };
+        let at = self.o + self.u * x + self.w * y;
         let q = at - p.frame().origin();
         let uv = Point2::new(
             q.dot(Vec3::from(p.frame().x())),
@@ -3610,6 +3688,55 @@ impl Triangle {
         };
         by_side || by_corner
     }
+}
+
+/// The part of the convex polygon `q` where `inside`, a function linear in the point, is not
+/// negative.
+fn clipped(q: &[[f64; 2]], inside: impl Fn([f64; 2]) -> f64) -> Vec<[f64; 2]> {
+    let mut kept = Vec::with_capacity(q.len() + 1);
+    for (&a, &b) in q.iter().zip(q.iter().cycle().skip(1)) {
+        let (da, db) = (inside(a), inside(b));
+        if da >= 0.0 {
+            kept.push(a);
+        }
+        if (da >= 0.0) != (db >= 0.0) {
+            let t = da / (da - db);
+            kept.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+    }
+    kept
+}
+
+/// Whether a line parts the hulls of `p` and `q` with more than `gap` between them. Of two convex
+/// polygons apart, one has a side along such a line; the lines square to a side serve a segment,
+/// which has no other side.
+fn split_by_line(p: &[[f64; 2]], q: &[[f64; 2]], gap: f64) -> bool {
+    let across = |s: &[[f64; 2]]| -> Vec<[f64; 2]> {
+        s.iter()
+            .enumerate()
+            .flat_map(|(i, a)| {
+                s.iter()
+                    .skip(i + 1)
+                    .map(move |b| [b[0] - a[0], b[1] - a[1]])
+            })
+            .filter_map(|d| {
+                let l = fmath::hypot(d[0], d[1]);
+                (l > 0.0).then(|| [d[0] / l, d[1] / l])
+            })
+            .flat_map(|d| [d, [-d[1], d[0]]])
+            .collect()
+    };
+    let span = |s: &[[f64; 2]], d: [f64; 2]| {
+        s.iter()
+            .map(|x| x[0] * d[0] + x[1] * d[1])
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            })
+    };
+    [p, q].into_iter().flat_map(across).any(|d| {
+        let ((a, b), (x, y)) = (span(p, d), span(q, d));
+        x - b > gap || a - y > gap
+    })
 }
 
 /// Each side of the triangle `t` with the corner across it.
@@ -4225,5 +4352,177 @@ mod tests {
         };
         assert!(clear_at(2.2));
         assert!(!clear_at(2.0));
+    }
+
+    /// The sheet of `net` inside the polygon `outer` of its parameters (counter-clockwise), the
+    /// polygon `hole` (clockwise) taken out of it where it has corners.
+    fn trimmed(net: &Surface, outer: &[[f64; 2]], hole: &[[f64; 2]]) -> Brep {
+        use scx_brep::Document;
+        use scx_brep::op::PlainCx;
+        use scx_planar::{Region, Segment};
+        let doc = Document::default();
+        let sides = |at: &[[f64; 2]]| -> Vec<Segment> {
+            at.iter()
+                .zip(at.iter().cycle().skip(1))
+                .map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
+                .collect()
+        };
+        let holes = if hole.is_empty() {
+            vec![]
+        } else {
+            vec![sides(hole)]
+        };
+        let region = Region::new(sides(outer), holes, doc.resolution()).unwrap();
+        let Surface::Nurbs(n) = net else {
+            panic!("a net")
+        };
+        scx_make::nurbs_sheet(
+            (**n).clone(),
+            Some(&scx_make::Bound::Region(region)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    }
+
+    /// Row `PF6955`: a flat net crossing a wide triangle is not clear however small the angle
+    /// between them, and the same net trimmed along the triangle's long side, or round it by a
+    /// hole, is. The net is `y = slope (x - 50000)` over `-20000..320000` each way, the triangle's
+    /// feet 300000 along `x` and `z`: at the slope `8e-10` the net crosses it along `x = 50000`
+    /// and is within `2e-4` of it all over, `4e-5` off at `(100000, 0, 100000)`. At slope 0 it lies on
+    /// the triangle.
+    #[test]
+    fn a_flat_net_is_clear_by_its_edges_at_any_angle_and_never_where_it_crosses() {
+        let t = Triangle {
+            feet: [
+                Point3::new(300_000.0, 0.0, 0.0),
+                Point3::new(0.0, 0.0, 300_000.0),
+            ],
+            ..tri()
+        };
+        let bx = Extent3d::hull([t.o, t.feet[0], t.feet[1]]).expect("box");
+        let (lo, hi) = (-20_000.0, 320_000.0);
+        let whole = [[lo, lo], [hi, lo], [hi, hi], [lo, hi]];
+        let past_long_side = [[hi, lo], [hi, hi], [lo, hi]];
+        let round_it = [
+            [-9_000.0, -9_000.0],
+            [-9_000.0, 311_000.0],
+            [311_000.0, 311_000.0],
+            [311_000.0, -9_000.0],
+        ];
+        for slope in [0.0, 1e-13, 8e-10, -8e-10, 1.1e-9, 1e-6, 1e-3, 0.5] {
+            let net = {
+                use scx_nurbs::KnotVector;
+                use scx_nurbs_surface::{Net, NurbsSurface};
+                let k = || KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap();
+                let at = |x: f64, z: f64| [x, slope * (x - 50_000.0), z];
+                let net = vec![at(lo, lo), at(lo, hi), at(hi, lo), at(hi, hi)];
+                Surface::from(
+                    NurbsSurface::new(k(), k(), Net::new(2, 2, net).unwrap(), None).unwrap(),
+                )
+            };
+            for (what, outer, hole, clear) in [
+                ("whole", &whole[..], &[][..], false),
+                ("past the long side", &past_long_side[..], &[][..], true),
+                ("a hole round it", &whole[..], &round_it[..], true),
+            ] {
+                let body = trimmed(&net, outer, hole);
+                let f = body.faces().next().expect("face");
+                assert_eq!(clear_one(f, &t, true, bx), clear, "slope {slope}, {what}");
+                assert_eq!(
+                    t.clear_of_flat_net(f),
+                    clear,
+                    "slope {slope}, {what}: by its edges"
+                );
+            }
+        }
+    }
+
+    /// Row `PF6955`: a net that folds over in its own plane reaches past its edges, onto the triangle
+    /// here though every edge is off it and winds about it no time: not read by its edges.
+    #[test]
+    fn a_net_folded_in_its_own_plane_is_not_read_by_its_edges() {
+        let t = tri();
+        // the fourth corner drawn back inside the first three: the fold passes it by the diagonal
+        let corners = [[[-2.4, -2.4], [-2.4, 7.6]], [[7.6, -2.4], [-0.4, -0.4]]];
+        let net = patch(1, 1, |i, j| [corners[i][j][0], 0.0, corners[i][j][1]]);
+        let on = net.point(Point2::new(0.6, 0.6));
+        assert!(t.holds(t.flat(on)), "{on:?}");
+        let body = trimmed(&net, &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], &[]);
+        let f = body.faces().next().expect("face");
+        assert!(near_plane(f, t.tol).is_some());
+        assert!(!t.clear_of_flat_net(f));
+        assert!(!t.clear_of(f.surface(), f.uv_box()));
+    }
+
+    /// Row `PF6955`: a net's edge is read where it runs, not along its chord: one whose chord lies
+    /// 0.7 of the tolerance inside the triangle's long side is clear, and is not where it bows in
+    /// by 0.45 more, though it is within the tolerance of a line.
+    #[test]
+    fn a_net_s_edge_bowed_past_the_tolerance_is_not_its_chord() {
+        let t = tri();
+        let clear = |bow: f64| {
+            let net = patch(2, 1, |i, j| {
+                let s = [-0.2, 0.5, 1.2][i];
+                let inner = 0.7 * t.tol + if i == 1 { 2.0 * bow } else { 0.0 };
+                let out = [-inner, 3.0][j] * 0.5_f64.sqrt();
+                [2.0 * (1.0 - s) + out, 0.0, 2.0 * s + out]
+            });
+            let body = trimmed(&net, &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], &[]);
+            let f = body.faces().next().expect("face");
+            assert!(f.uses().all(|u| is_line(u.edge(), t.tol)), "{bow}");
+            t.clear_of_flat_net(f)
+        };
+        assert!(clear(0.0));
+        assert!(!clear(0.45 * t.tol));
+    }
+
+    /// Row `PF6955`: a net's normal at a corner of a face on both sides of a crease of the net is
+    /// none, however little of the face lies past it, and on one side it is that side's.
+    #[test]
+    fn a_corner_across_a_crease_of_its_net_has_no_one_normal() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        // flat to x = 0.5, from there up by `rise` per unit of x
+        let roof = |rise: f64| {
+            let u = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let at = |x: f64, y: f64| [x, y, rise * (x - 0.5).max(0.0)];
+            let net = [0.0, 0.5, 1.0]
+                .into_iter()
+                .flat_map(|x| [at(x, 0.0), at(x, 1.0)])
+                .collect();
+            Surface::from(NurbsSurface::new(u, v, Net::new(3, 2, net).unwrap(), None).unwrap())
+        };
+        let read = |rise: f64, outer: &[[f64; 2]]| {
+            let s = roof(rise);
+            let body = trimmed(&s, outer, &[]);
+            let v = body
+                .vertices()
+                .find(|v| v.point().distance(Point3::new(0.5, 0.0, 0.0)) < 1e-9)
+                .expect("the corner")
+                .id();
+            corner::net_normal_at(body.faces().next().expect("face"), &s, v)
+        };
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let slant = Vec3::new(-1.0, 0.0, 1.0) * 0.5_f64.sqrt();
+        let near = |n: Option<Vec3>, m: Vec3| n.is_some_and(|n| (n - m).length() < 1e-12);
+        // the wedge mostly right of the crease, and mostly left of it
+        let right = [[0.5, 0.0], [1.0, 0.1], [0.4, 1.0]];
+        let left = [[0.5, 0.0], [0.6, 1.0], [0.0, 0.1]];
+        for across in [&right[..], &left[..]] {
+            assert_eq!(read(1.0, across), None, "{across:?}");
+            assert!(near(read(0.0, across), up), "{across:?}");
+        }
+        // all of it on one side, with a side along the crease and without
+        assert!(near(
+            read(1.0, &[[0.5, 0.0], [1.0, 0.0], [0.5, 1.0]]),
+            slant
+        ));
+        assert!(near(
+            read(1.0, &[[0.5, 0.0], [1.0, 0.1], [0.7, 1.0]]),
+            slant
+        ));
+        assert!(near(read(1.0, &[[0.5, 0.0], [0.5, 1.0], [0.0, 0.0]]), up));
     }
 }

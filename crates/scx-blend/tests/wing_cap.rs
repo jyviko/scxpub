@@ -4,9 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{
-    BlendAsk, BlendOptions, CornerEvent, GeomError, InsertError, SetbackWhy, Size, blend_with,
-};
+use scx_blend::{BlendAsk, BlendOptions, CornerEvent, InsertError, SetbackWhy, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, VertexId};
@@ -467,8 +465,8 @@ fn a_rail_past_its_side_edge_is_refused() {
 /// Past the pin's tangency, 10 degrees, neither wing's edge lies along the other's end face, and
 /// the squarer end face closes the round: on the planes and on their nets alike (row `PF6955`).
 /// Wing x's own top runs down by `tan` of its draft along `x`, wing y's along `y`; the one drafted
-/// less is the squarer. Drafted in, that face's plane passes above the other wing's edge, so the
-/// other rail would end past its wall: refused on both forms by that face.
+/// less is the squarer. Drafted in, that face's plane passes above the other wing's edge and
+/// closes nothing (`PF7168`).
 #[test]
 fn past_ten_degrees_the_squarer_end_face_closes_the_round() {
     for (deg, r) in [([-20.0, -19.0], 1.0), ([-19.0, -20.0], 2.0)] {
@@ -502,24 +500,74 @@ fn past_ten_degrees_the_squarer_end_face_closes_the_round() {
     }
 }
 
+/// The pin's tangency switch, 10 degrees, itself (row `PF6955`): with wing y drafted out by 20
+/// degrees, wing x's side edge `(1, -t, t)` leaves wing y's end face at the switch where
+/// `|t| (cos 20 - sin 20) / sqrt(1 + 2 t^2)` is `sin 10`, `t` the tangent of wing x's draft; wing
+/// y's leaves wing x's by more (sine 0.21). A step of the draft short of it the ends are the planes
+/// through both side edges, a step past it wing x's own end face, the squarer: on planes and nets
+/// alike. On the switch the nets' normals, read to `1e-9`, do not tell which, and the end is refused.
 #[test]
-fn drafted_in_past_ten_degrees_both_forms_refuse_the_end_face() {
-    let body = wings([12.0, 10.5], false);
-    let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
-    for b in [&body, &twin] {
-        let settings = Settings::new().with_geometry_promotion_disabled(true);
-        let got = run_as(b, &ask(b, 1.0), &BlendOptions::default(), settings);
-        assert!(
-            matches!(
-                got,
-                Err(InsertError::Geom {
-                    cause: GeomError::EndPlane { .. },
-                    ..
-                })
-            ),
-            "{got:?}"
-        );
+fn on_the_ten_degree_switch_nets_are_refused_and_beside_it_end_as_planes() {
+    let y = 20.0_f64.to_radians();
+    let (k, s) = (
+        fmath::cos(y) - fmath::sin(y),
+        fmath::sin(10.0_f64.to_radians()),
+    );
+    let switch = fmath::atan(s / (k * k - 2.0 * s * s).sqrt()).to_degrees();
+    for step in [-1e-6, 0.0, 1e-6] {
+        let deg = [-(switch + step), -20.0];
+        let (square, end, _) = if step > 0.0 {
+            let own = Vec3::new(fmath::tan(deg[0].to_radians()), 0.0, 0.0);
+            closed_form_to(deg, 1.0, own)
+        } else {
+            closed_form(deg, 1.0)
+        };
+        let body = wings(deg, false);
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        for (form, b) in [("planes", &body), ("nets", &twin)] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let name = format!("{switch} {step:+e} {form} {proofs:?}");
+                let settings = Settings::new()
+                    .with_proofs(proofs)
+                    .with_geometry_promotion_disabled(true);
+                let got = run_as(b, &ask(b, 1.0), &BlendOptions::default(), settings);
+                if step == 0.0 {
+                    // the planes' own normals tell one side or the other by their rounding
+                    let refused = matches!(
+                        got,
+                        Err(InsertError::ViaSetback {
+                            why: SetbackWhy::Crowded,
+                            ..
+                        })
+                    );
+                    assert!(
+                        refused || form == "planes",
+                        "{name}: {:?}",
+                        got.map(|x| vol(&x))
+                    );
+                    continue;
+                }
+                let x = match got {
+                    Ok(x) => x,
+                    Err(e) => panic!("{name}: {e:?}"),
+                };
+                sound(&x, proofs);
+                let fill = vol(&x) - vol(b);
+                assert!(
+                    (fill - square - 2.0 * end).abs() < 1e-6,
+                    "{name}: {fill} for {square} and {end} at each end"
+                );
+            }
+        }
     }
+}
+
+/// Drafted in past ten degrees the squarer end face's plane is not reached on the other wing's wall
+/// (row `PF7168`): the ends are the planes through both side edges, on planes and nets alike.
+#[test]
+fn drafted_in_past_ten_degrees_the_round_ends_on_the_wings_edges() {
+    ends_on_the_wings_edges([12.0, 10.5], 1.0);
+    ends_on_the_wings_edges([10.0, 9.5], 1.0);
 }
 
 /// Row `PF6955`: the nets 2000 mm along `x`, and in a mirror, keep the closed form.
