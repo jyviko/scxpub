@@ -150239,6 +150239,7 @@ for 7783.013723) and passed the Full check. An L-shaped boss alone did too: 1.53
   `instructions:u`, the blend alone, Sample / Prove, main then here, then the pin: L boss 2/1/1 66.1 / 66.6 G, 0.167 / 0.184, pin 241; lone
   post 2/1/1 0.670 / 52.2, 0.110 / 0.122, pin 163. So the two passes cost less. Slower, where main's body was wrong: the L boss at 1
   0.455 / 0.671 to 0.938 / 77.6, pin 2.56; the post beside a notch 0.324 / 0.503 to 0.646 / 52.0, pin 0.547. Prove's part is not profiled.
+## PF7072 as built (2026-12-22, rim-split-1 and -2): a rim round over the wall's seam is one face
 
 ## PF7429 as built (2026-12-23): a STEP conic's trims are wound in one step
 
@@ -150485,3 +150486,23 @@ three opened designs, where a rim's round comes in as its net; one scx makes is 
   equal knot vectors have none. There is no allowance of its own for the knots. What it does not prove goes to `Curve::proved_together`, as before.
 - Knots a rounding apart (one net carried to another range) are still read as one with no search.
 - sampled: none. retries: none. splits: none.
+- Case (case lab `disc_rim_overflow`, report cd9616e5): a disc of radius 50 and thickness 20, bitten by a cylinder of radius 10 about its rim point
+  at -30 degrees, the top rim rounded 12. The round came out as two torus faces, parted by an edge left of the bite: 6 faces, 12 edges,
+  8 vertices. The pin refuses it (TooLarge).
+- Why two faces: the wall's seam ends on the filled disc's rim, so the rim is two edges, and each edge gave its own torus. The two majors were
+  38 and 37.99999999999999, two records of one surface, which no merge takes as one. The count so changed with the angle and the size.
+- `geom/groups.rs` `rounds`: neighbouring closed-form links on the same two faces, one point set to the records' rounding, are built on the
+  first one's surface, and insert joins them across the ribs between them (`BlendFace::surface_group`, once `plane_group`, now a key per end).
+  A closed ring of them keeps one seam, not one for each seam of its two faces. No seam is turned.
+- Why an edge too many was left (10 or 11 edges for 9): the fill's rim arc is on its own record of the circle. `Draft::join_curves_at` left two
+  exact arcs whose records differ by a rounding, as an exact edge has nowhere to record the move. The certified gap between the two circles
+  (`circle_gap::arc_gap`) is now its record, as a joint knot's removal is (PF2139) and under the same share of the gap. The last join of a
+  ring was also refused where the far end's angle rounded past one whole turn (about 1 angle in 20).
+- Result: 5 faces, 9 edges, 6 vertices at every angle and size tried but 180 degrees (PF7104), at x 2000, under Prove, and for the
+  chamfer of 12; volumes within 1e-9 of the quadrature. A chamfer of 12 with the wall's seam inside the bite (PF7106) builds at the one
+  position tried. Still refused: 180 degrees, two bites (PF7105), the NURBS twins (PF7107).
+- Two seams apart on one rim (a post under a ball cap turned 1.5 rad): the round is one face, where scx and the pin had two.
+  `removal_reach` and `sc_b22_delete` say so; the split ring's removal keeps its cover by a round cut in two.
+- Tests: `rim_across_seam.rs`, `curve_join::tests::two_arcs_of_one_circle_close_its_ring_at_every_angle`, four lab points and the case's
+  own counts.
+- sampled: none new. retries: none. splits: none. forgone: an exact line pair on two records is still left where its join moves it.
