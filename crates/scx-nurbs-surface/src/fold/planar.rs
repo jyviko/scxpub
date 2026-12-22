@@ -88,6 +88,12 @@ const MAX_PIECES: usize = MAX_REGULARITY_PATCHES;
 /// The most halvings of a boundary segment whose hull is too wide to show its distance.
 const MAX_SEGMENT_SPLITS: usize = 10;
 
+/// The halvings of each piece into columns where a path's bound comes within [`NEAR`] zones.
+const COLUMN_HALVINGS: usize = 4;
+
+/// How near the zone, in zones, a path's bound is before it is read by finer columns.
+const NEAR: f64 = 8.0;
+
 /// One piece of the net and what is known of it.
 #[derive(Clone)]
 struct Piece {
@@ -103,6 +109,33 @@ struct Piece {
     p: Bounded3,
     w: Option<Bounded>,
     inside: bool,
+}
+
+/// The partial of a piece's image along one direction of its parameters, over the square of
+/// the least weight and the patch's width: how long the image of a path in that direction is,
+/// a unit of the parameter.
+struct Steepness {
+    /// `None` for a degree the forms do not take.
+    step: Option<Bounded3>,
+    over: f64,
+}
+
+impl Steepness {
+    /// The most over the piece.
+    fn speed(&self) -> f64 {
+        self.step
+            .as_ref()
+            .map_or(f64::INFINITY, |d| longest(d) / self.over * (1.0 + gamma(8)))
+    }
+
+    fn halves(self, along: ParamAxis) -> [Self; 2] {
+        let over = self.over;
+        let [a, b] = match self.step.map(|s| halves3(&s, along)) {
+            None => [None, None],
+            Some(parts) => parts.map(Some),
+        };
+        [Self { step: a, over }, Self { step: b, over }]
+    }
 }
 
 /// What one orientation's search proved.
@@ -278,9 +311,8 @@ impl Piece {
             .map_or(1.0, |w| w.f.min_coefficient() - w.err)
     }
 
-    /// How long the image of a path in the direction `(1, b)` (`along` first) is at most, a
-    /// unit of `along` (module docs).
-    fn speed(&self, along: ParamAxis) -> f64 {
+    /// The partial of the image along `(1, b)`, `along` first, in the patch's parameters.
+    fn steepness(&self, along: ParamAxis) -> Steepness {
         let [au, av] = &self.partials;
         let (a, o, width) = match along {
             ParamAxis::U => (au, av, self.patch[0]),
@@ -294,9 +326,10 @@ impl Piece {
         let b = -am.dot(om) / om.length_squared();
         let b = if b.is_finite() { b } else { 0.0 };
         let w = self.least_weight();
-        a.add(&o.scale(b)).map_or(f64::INFINITY, |d| {
-            longest(&d) / (w * w) / width * (1.0 + gamma(8))
-        })
+        Steepness {
+            step: a.add(&o.scale(b)).ok(),
+            over: w * w * width,
+        }
     }
 
     /// The point of the image at `uv` (computed).
@@ -589,19 +622,42 @@ fn deep(w: &[Piece], n: Vec3, r: f64) -> Option<Point2> {
     Some(b)
 }
 
-/// Whether every path of `along` through `pieces` is proved shorter than `zone` (module docs).
-fn shallow<'a>(pieces: impl Iterator<Item = &'a Piece>, along: ParamAxis, zone: f64) -> bool {
-    let mut spans: Vec<(f64, f64, f64)> = pieces
-        .map(|p| {
+/// Whether every path of `along` through `pieces` is proved shorter than `zone` (module docs):
+/// each piece one column, and where that comes near the zone, each parted into
+/// `2^COLUMN_HALVINGS`.
+fn shallow(pieces: &[&Piece], along: ParamAxis, zone: f64) -> bool {
+    let columns = |halvings: usize| {
+        let mut spans = Vec::with_capacity(pieces.len() << halvings);
+        for p in pieces {
             let (lo, hi) = match along {
                 ParamAxis::U => (p.uv.x_min(), p.uv.x_max()),
                 ParamAxis::V => (p.uv.y_min(), p.uv.y_max()),
             };
-            (lo, hi, p.speed(along))
-        })
-        .collect();
+            let mut parts = vec![(lo, hi, p.steepness(along))];
+            for _ in 0..halvings {
+                parts = parts
+                    .into_iter()
+                    .flat_map(|(lo, hi, s)| {
+                        let m = 0.5 * lo + 0.5 * hi;
+                        let [a, b] = s.halves(along);
+                        [(lo, m, a), (m, hi, b)]
+                    })
+                    .collect();
+            }
+            spans.extend(parts.into_iter().map(|(lo, hi, s)| (lo, hi, s.speed())));
+        }
+        spans
+    };
+    let whole = longest_path(columns(0));
+    // a speed that falls to 0 across a piece is at most a small multiple of its mean
+    whole < zone || (whole < NEAR * zone && longest_path(columns(COLUMN_HALVINGS)) < zone)
+}
+
+/// The sum over the columns of `spans` (from, to, speed) of the largest speed times the width,
+/// a bound of a path through them.
+fn longest_path(mut spans: Vec<(f64, f64, f64)>) -> f64 {
     if !spans.iter().all(|s| s.2.is_finite()) {
-        return false;
+        return f64::INFINITY;
     }
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut ends: Vec<f64> = spans.iter().flat_map(|s| [s.0, s.1]).collect();
@@ -624,7 +680,7 @@ fn shallow<'a>(pieces: impl Iterator<Item = &'a Piece>, along: ParamAxis, zone: 
             total += (b - a) * f64::from_bits(speed);
         }
     }
-    total * (1.0 + gamma(4 + 2 * ends.len())) < zone
+    total * (1.0 + gamma(4 + 2 * ends.len()))
 }
 
 /// The search for the orientation `sign` (module docs), over `patches`.
@@ -670,9 +726,10 @@ fn search(
                 left.push(piece);
             }
         }
+        let held: Vec<&Piece> = left.iter().chain(&all).collect();
         if [ParamAxis::U, ParamAxis::V]
             .into_iter()
-            .any(|axis| shallow(left.iter().chain(&all), axis, zone))
+            .any(|axis| shallow(&held, axis, zone))
         {
             return Ok(Sheet::Shallow);
         }
