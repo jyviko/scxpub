@@ -66,7 +66,9 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
-use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap, SharedCrescent};
+use scx_ssi::analytic::{
+    self, Contact, Intersection, IntersectionCurve, Overlap, SharedCrescent, SharedGenerator,
+};
 use scx_ssi::general::{
     self, Certificate, CurveBound, Definitions, End, Ends, NodeKind, OnSurface, SharedRegion,
     Taken, Traced, refit_keeping,
@@ -414,7 +416,7 @@ pub(crate) struct FaceFace {
     /// The cones and cylinders answered as one touch along the generator they share, a
     /// crescent under the resolution beside it ([`crate::crescent::read`], PF3410), with
     /// the coincidence each was read at.
-    pub(crate) crescents: BTreeMap<[FaceId; 2], (analytic::SharedGenerator, f64)>,
+    pub(crate) crescents: BTreeMap<[FaceId; 2], (SharedGenerator, f64)>,
     /// The slivers thinner than the resolution a traced section along a face's side stands in
     /// for, with the face pair it was traced on (PF3006, [`general::Strip`]): the build
     /// records each it leaves out as removed.
@@ -526,6 +528,32 @@ struct Index {
 }
 
 impl Index {
+    /// What the stage's tests owe so far, for [`Self::restore`].
+    fn owing(&self) -> Owing {
+        fn copy<T: Clone>(m: &Mutex<T>) -> T {
+            m.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        }
+        Owing {
+            feet: copy(&self.feet),
+            runs: copy(&self.runs),
+            retried: copy(&self.retried),
+            coincided: copy(&self.coincided),
+            undecided: copy(&self.undecided),
+        }
+    }
+
+    /// Puts back what was owed at `owing`: the tests asked since decided nothing the stage keeps.
+    fn restore(&self, owing: Owing) {
+        fn put<T>(m: &Mutex<T>, x: T) {
+            *m.lock().unwrap_or_else(PoisonError::into_inner) = x;
+        }
+        put(&self.feet, owing.feet);
+        put(&self.runs, owing.runs);
+        put(&self.retried, owing.retried);
+        put(&self.coincided, owing.coincided);
+        put(&self.undecided, owing.undecided);
+    }
+
     /// Records `side`'s edge `e` as one a piece was read along by its samples alone
     /// ([`FaceFace::runs`]).
     fn owe_run(&self, side: Side, e: EdgeId) {
@@ -534,6 +562,15 @@ impl Index {
             .unwrap_or_else(PoisonError::into_inner)
             .insert((side, e));
     }
+}
+
+/// What an [`Index`]'s tests owe, by its fields.
+struct Owing {
+    feet: BTreeSet<(Side, EdgeId)>,
+    runs: BTreeSet<(Side, EdgeId)>,
+    retried: BTreeSet<(Side, EdgeId)>,
+    coincided: BTreeMap<(Side, EdgeId), Basis>,
+    undecided: BTreeSet<(Side, EdgeId)>,
 }
 
 /// A face's boundary edges with their boxes and accuracies (each derived once per edge),
@@ -6983,12 +7020,19 @@ fn pairs<'o>(
                 lens,
             )?
             .settle_with(|m| out.decided.push(([fa, fb], m.site().basis())));
-        // The touch of two faces that leave their shared generator out (PF6944): the edge that
-        // ends one of them inside the crescent lies on the other all along it, and stage 2 found
-        // that contact. The pieces of the section beside it, within the same crescent, are the
-        // same touch: a second section there would leave a sliver of both walls between them.
-        if crescent == Some(SharedCrescent::Beside) {
-            closed = Closed::Solved(Intersection::Empty);
+        // PF6944: the pieces of the section beside a generator the faces leave out are the touch
+        // of an edge in contact beside them, where one is shown to run all along each.
+        if let Some(SharedCrescent::Beside(line)) = &crescent {
+            closed = uncarried(
+                ops,
+                touched,
+                &ix,
+                (found, added),
+                (&of, line),
+                closed,
+                budget,
+                stop,
+            )?;
         }
         // A wall the selection pinches at the pair's tangent contact: its mouth instead
         // (PF2786, [`crate::mouth`]).
@@ -7613,6 +7657,251 @@ fn pairs<'o>(
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
     Ok((out, made))
+}
+
+/// `closed`, the answer of a cone's and a cylinder's faces whose extents leave out the generator
+/// `line` they share ([`SharedCrescent::Beside`]), without the stretches of the section whose
+/// contact an edge already carries (PF6944).
+///
+/// The walls part by no more than the coincidence over the whole crescent between the generator
+/// and such a piece. A face that keeps the piece and not the generator ends between the two,
+/// and an edge there lies on the other wall: the same contact, which stage 2 records as a span of
+/// the edge. The section imprinted beside it would leave a sliver of both walls between them.
+/// So a stretch of a piece is left out where that edge is shown to run beside it, and only there:
+/// - it is an edge of one of the pair's two faces, either operand's, with a proved span of
+///   stage 2 on the other (a stretch read at samples, [`Span::ranged`], shows nothing);
+/// - its piece there is inside the other's trimmed face, or along its boundary ([`lying`]), and in
+///   the crescent ([`crate::crescent::within`]);
+/// - where a side of either face ends that piece and leans across the crescent, the side is the
+///   edge beside the section from there to where the two cross ([`crate::crescent::Along::side`]).
+///
+/// The rest of the piece ([`crate::crescent::uncovered`]) goes on as the answer, each stretch by
+/// itself, but where it is past the faces, as where a wall is cut away between two such edges:
+/// there it is no section of theirs. An answer no closed form gives stays none.
+///
+/// # Errors
+///
+/// The budget's and the stop flag's. An edge [`lying`] cannot place carries nothing.
+// perf: only for a pair read `Beside`: the lying pieces of its edges once more than the stage reads
+// them, and eight places on each face for a stretch left beside them.
+fn uncarried(
+    ops: Operands<'_>,
+    touched: &Touched,
+    ix: &Index,
+    (found, added): (&Interference, &[Point]),
+    (of, line): (&[Of<'_>; 2], &SharedGenerator),
+    closed: Closed<Intersection>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Closed<Intersection>, BooleanError> {
+    let Closed::Solved(Intersection::Pieces { curves, points }) = closed else {
+        return Ok(closed);
+    };
+    let owing = ix.owing();
+    let kept = uncarried_pieces(
+        ops,
+        touched,
+        ix,
+        (found, added),
+        (of, line),
+        curves,
+        budget,
+        stop,
+    );
+    // What is asked here is asked again of what is kept: this reading owes nothing.
+    ix.restore(owing);
+    let curves = kept?;
+    Ok(Closed::Solved(if curves.is_empty() && points.is_empty() {
+        Intersection::Empty
+    } else {
+        Intersection::Pieces { curves, points }
+    }))
+}
+
+/// [`uncarried`] of the pair `faces` for the tests, `closed` its answer and `found` stage 2's
+/// evidence as the test leaves it.
+#[cfg(test)]
+pub(crate) fn uncarried_of(
+    ops: Operands<'_>,
+    found: &Interference,
+    faces: [FaceId; 2],
+    line: &SharedGenerator,
+    closed: Closed<Intersection>,
+) -> Closed<Intersection> {
+    let [fa, fb] = faces;
+    let of = [
+        Of {
+            side: Side::A,
+            face: ops.a.face(fa).unwrap(),
+        },
+        Of {
+            side: Side::B,
+            face: ops.b.face(fb).unwrap(),
+        },
+    ];
+    let ix = Index::of(
+        ops,
+        &found.touched,
+        (&found.points, &found.spans, &found.apart),
+        Proofs::Prove,
+    );
+    uncarried(
+        ops,
+        &found.touched,
+        &ix,
+        (found, &[]),
+        (&of, line),
+        closed,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+/// [`uncarried`]'s pieces of `curves`.
+fn uncarried_pieces(
+    ops: Operands<'_>,
+    touched: &Touched,
+    ix: &Index,
+    (found, added): (&Interference, &[Point]),
+    (of, line): (&[Of<'_>; 2], &SharedGenerator),
+    curves: Vec<IntersectionCurve>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<IntersectionCurve>, BooleanError> {
+    let [oa, ob] = *of;
+    let points = [found.points.as_slice(), added];
+    let (Some(pa), Some(pb)) = (
+        touched.parts(Side::A, oa.face.id()),
+        touched.parts(Side::B, ob.face.id()),
+    ) else {
+        return Ok(curves);
+    };
+    let [aa, ab] =
+        crate::contact::pair_accuracy(ops, [(oa.face, pa), (ob.face, pb)], budget, stop)?;
+    let reach = ops.coincidence(aa, ab);
+    let worst = if aa >= ab { aa } else { ab };
+    // The edges' pieces in contact beside the generator: where each runs along it, and its ends.
+    let mut held: Vec<([f64; 2], [usize; 2])> = Vec::new();
+    for (own, other) in [(oa, ob), (ob, oa)] {
+        for sp in &found.spans {
+            let bounds = || {
+                own.face
+                    .loops()
+                    .flat_map(scx_brep::Loop::uses)
+                    .any(|u| u.edge().id() == sp.edge)
+            };
+            if sp.ranged || sp.side != own.side || sp.face != other.face.id() || !bounds() {
+                continue;
+            }
+            let Some(EdgeShape::Curve { curve, .. }) =
+                ops.of(sp.side).edge(sp.edge).map(Edge::shape)
+            else {
+                continue;
+            };
+            let mut pieces = Vec::new();
+            match lying(ops, touched, ix, points, sp, budget, stop, &mut pieces) {
+                Err(e @ (BooleanError::Exhausted { .. } | BooleanError::Cancelled)) => {
+                    return Err(e);
+                }
+                Err(_) => continue,
+                Ok(()) => {}
+            }
+            for l in pieces {
+                if crate::crescent::within(line, curve, l.t, reach) {
+                    let [p, q] = [l.t.min(), l.t.max()]
+                        .map(|t| crate::crescent::place_along(line, curve.point(t)).0);
+                    held.push(([p.min(q), p.max(q)], l.ends));
+                }
+            }
+        }
+    }
+    if held.is_empty() {
+        return Ok(curves);
+    }
+    let lean = crate::crescent::lean([oa.face.surface(), ob.face.surface()]);
+    let mut kept = Vec::with_capacity(curves.len());
+    for c in curves {
+        let piece = (c.contact == Contact::Tangent)
+            .then(|| crate::crescent::Along::new(line, &c.curve, c.span))
+            .flatten();
+        let Some(piece) = piece else {
+            kept.push(c);
+            continue;
+        };
+        let mut runs: Vec<[f64; 2]> = held.iter().map(|h| h.0).collect();
+        for p in held
+            .iter()
+            .flat_map(|h| h.1)
+            .filter_map(|i| merged(points, i))
+        {
+            for o in of {
+                for (side, from, to) in sides_at(*o, p) {
+                    runs.extend(piece.side((side, from, to), (lean, reach)));
+                }
+            }
+        }
+        for run in crate::crescent::uncovered(piece.run(), &runs, reach) {
+            let Some(span) = piece.over(run) else {
+                continue;
+            };
+            let mut past = true;
+            for k in 0..8 {
+                let at = c
+                    .curve
+                    .point(span.min() + span.length() * (f64::from(k) + 0.5) / 8.0);
+                let mut off = false;
+                for o in of {
+                    off = off
+                        || matches!(
+                            place(ops, ix, *o, at, worst, Want::First, budget, stop)?,
+                            Place::Outside
+                        );
+                }
+                past &= off;
+            }
+            if !past {
+                kept.push(IntersectionCurve { span, ..c.clone() });
+            }
+        }
+    }
+    Ok(kept)
+}
+
+/// The edges of the face `o` through the merged point `p`, each from its parameter there towards
+/// each of its ends.
+fn sides_at<'a>(o: Of<'a>, p: &Point) -> Vec<(&'a Curve, f64, f64)> {
+    let on = match o.side {
+        Side::A => &p.on[0],
+        Side::B => &p.on[1],
+    };
+    let mut out = Vec::new();
+    for u in o.face.loops().flat_map(scx_brep::Loop::uses) {
+        let e = u.edge();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let ends = [interval.min(), interval.max()];
+        for x in on {
+            match *x {
+                On::Edge { edge, t } if edge == e.id() => {
+                    out.extend(ends.map(|end| (curve, t, end)));
+                }
+                On::Vertex(v) => {
+                    let [first, last] = e.ends();
+                    let [lo, hi] = ends;
+                    if v == first {
+                        out.push((curve, lo, hi));
+                    }
+                    if v == last {
+                        out.push((curve, hi, lo));
+                    }
+                }
+                On::Edge { .. } | On::Face { .. } => {}
+            }
+        }
+    }
+    out
 }
 
 /// The merged point `i`: stage 3's, then the branch points stage 4 adds.

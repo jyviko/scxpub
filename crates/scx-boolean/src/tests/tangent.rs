@@ -855,32 +855,363 @@ fn a_cut_where_the_walls_turn_through_each_other_folds_each_part() {
     }
 }
 
+/// `body` less what lies on the ruling's side of `x = d` between the heights `z`, turned over for
+/// a turn `w` the other way: what is left keeps the side the walls' other crossing runs on.
+fn cut_beside_the_ruling(body: &Brep, d: f64, w: f64, z: [f64; 2], doc: Document) -> Brep {
+    let (lo, hi) = if w > 0.0 { (-20.0, d) } else { (-d, 20.0) };
+    let bx = cuboid([lo, -10.0, z[0]], [hi, 20.0, z[1]], doc);
+    super::whole::op(body, &bx, SUBTRACT, doc).unwrap().body
+}
+
+/// All heights, and a stretch inside three of the [`ROD_PLACES`]' touches.
+const ALL: [f64; 2] = [-10.0, 20.0];
+const MIDDLE: [f64; 2] = [2.2, 3.1];
+
+/// Where a rod of [`ROD_PLACES`] runs beside the cone: its heights along the ruling, whose
+/// direction climbs `2 / sqrt 5`, within the cone's 0 to 6.
+fn beside_the_cone(from: f64, len: f64) -> [f64; 2] {
+    let rise = 2.0 / 5.0f64.sqrt();
+    [(from * rise).max(0.0), ((from + len) * rise).min(6.0)]
+}
+
+/// The heights of `body`'s edges of four fins, each held to have about it one of the cone's wall
+/// and the rod's cut there, with the plane of the cut, and the other on both its sides. The walls lean apart
+/// by under 1e-6 there, so heights are read to 1e-6.
+fn four_fin_heights(body: &Brep, tag: &str) -> Vec<[f64; 2]> {
+    let mut out = Vec::new();
+    for e in body.edges().filter(|e| e.fins().len() == 4) {
+        let mut kinds = [0; 3];
+        for fin in e.fins() {
+            match body.face(fin.face).unwrap().surface() {
+                Surface::Cone(_) => kinds[0] += 1,
+                Surface::Cylinder(_) => kinds[1] += 1,
+                Surface::Plane(_) => kinds[2] += 1,
+                s => panic!("{tag}: {s:?}"),
+            }
+        }
+        assert!(matches!(kinds, [1, 2, 1] | [2, 1, 1]), "{tag}: {kinds:?}");
+        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("{tag}: no curve");
+        };
+        let [p, q] = [interval.min(), interval.max()].map(|t| curve.point(t).z);
+        out.push([p.min(q), p.max(q)]);
+    }
+    out.sort_by(|p, q| p[0].total_cmp(&q[0]));
+    out
+}
+
+/// The union of `a` and `b`, touching along edges of four fins over the heights `want` and
+/// nowhere else: their volumes added, and Full clean, in either order.
+fn joined_over(a: &Brep, b: &Brep, want: &[[f64; 2]], tag: &str, doc: Document) {
+    let sum = volume(a) + volume(b);
+    for (order, x, y) in [("ab", a, b), ("ba", b, a)] {
+        let tag = format!("{tag} {order}");
+        let body = super::whole::op(x, y, UNION, doc)
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"))
+            .body;
+        let got = volume(&body);
+        assert!((got - sum).abs() <= 1e-9 * sum, "{tag}: {got} {sum}");
+        let fours = four_fin_heights(&body, &tag);
+        assert!(
+            fours.len() == want.len()
+                && fours
+                    .iter()
+                    .flatten()
+                    .zip(want.iter().flatten())
+                    .all(|(p, q)| (p - q).abs() <= 1e-6),
+            "{tag}: {fours:?} {want:?}"
+        );
+        clean_but_for(&body, 0, &tag, doc);
+    }
+}
+
 #[test]
 fn a_cone_cut_short_of_a_rods_ruling_is_joined_to_the_rod_along_its_edge() {
     // PF6944: the cone is cut 1e-3 beside the ruling a rod turned by 1e-3 lies on, and keeps the
     // side the walls' other crossing runs on, 1.47e-3 off the ruling at radius 2.5. The walls part
     // by under 1e-6 from the cone's new edge to that crossing: one touch, which the edge carries.
-    // The union is the two solids joined there by one edge of four fins, their volumes added, and
-    // Full is clean, in either order.
+    // The union is the two solids joined there by one edge of four fins as long as the two run
+    // beside each other, their volumes added, and Full is clean, in either order.
     let doc = Document::default();
     let cone = cylinder_on_a_cone_ruling(doc).0;
     for (from, len) in ROD_PLACES {
         for w in [1e-3, -1e-3] {
-            let x0 = if w > 0.0 { 1e-3 - 20.0 } else { -1e-3 };
-            let bx = cuboid([x0, -10.0, -10.0], [x0 + 20.0, 20.0, 20.0], doc);
-            let part = super::whole::op(&cone, &bx, SUBTRACT, doc).unwrap().body;
+            let part = cut_beside_the_ruling(&cone, 1e-3, w, ALL, doc);
             let rod = rod_turned_on_a_cone_ruling(from, len, w, doc);
-            let want = volume(&part) + volume(&rod);
-            for (a, b) in [(&part, &rod), (&rod, &part)] {
-                let tag = format!("{from} {w:e}");
-                let body = super::whole::op(a, b, UNION, doc)
-                    .unwrap_or_else(|e| panic!("{tag}: {e:?}"))
-                    .body;
-                let got = volume(&body);
-                assert!((got - want).abs() <= 1e-9 * want, "{tag}: {got} {want}");
-                let fours = body.edges().filter(|e| e.fins().len() == 4).count();
-                assert_eq!(fours, 1, "{tag}");
-                clean_but_for(&body, 0, &tag, doc);
+            let want = [beside_the_cone(from, len)];
+            joined_over(&part, &rod, &want, &format!("{from} {w:e}"), doc);
+        }
+    }
+}
+
+#[test]
+fn a_rod_cut_short_of_the_ruling_carries_the_touch_as_a_cone_does() {
+    // PF6944: the edge that carries the touch is the rod's where the rod alone is cut, and the
+    // nearer to the crossing of the two, the cone's 1e-3 off the ruling, where the rod is cut
+    // 5e-4 off it too. Cut away over the middle, the cone touches the rod in two stretches, an
+    // edge along each.
+    let doc = Document::default();
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    for (from, len) in ROD_PLACES {
+        for w in [1e-3, -1e-3] {
+            let rod = rod_turned_on_a_cone_ruling(from, len, w, doc);
+            let part = cut_beside_the_ruling(&cone, 1e-3, w, ALL, doc);
+            let [lo, hi] = beside_the_cone(from, len);
+            let less = |d: f64| cut_beside_the_ruling(&rod, d, w, ALL, doc);
+            joined_over(
+                &cone,
+                &less(1e-3),
+                &[[lo, hi]],
+                &format!("rod {from} {w:e}"),
+                doc,
+            );
+            joined_over(
+                &part,
+                &less(5e-4),
+                &[[lo, hi]],
+                &format!("both {from} {w:e}"),
+                doc,
+            );
+            let gone = cut_beside_the_ruling(&part, 1.0, w, MIDDLE, doc);
+            let split = [[lo, MIDDLE[0]], [MIDDLE[1], hi]];
+            let want = if hi > MIDDLE[1] {
+                &split[..]
+            } else {
+                &[[lo, hi]][..]
+            };
+            joined_over(&gone, &rod, want, &format!("split {from} {w:e}"), doc);
+        }
+    }
+}
+
+#[test]
+fn a_side_leaning_across_the_crescent_ends_the_touch_at_the_edge() {
+    // PF6944: the rod is cut off by a plane that leans on the ruling, 0.7 along for each unit
+    // across, through the ruling 3 along it: it meets the cone's edge, 1e-3 off the ruling, 7e-4
+    // before or after that, and the walls' other crossing about 3e-4 farther still. The side
+    // itself runs beside that last bit of the crossing. One edge of four fins, to where the side
+    // meets the cone's edge.
+    let doc = Document::default();
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    let s5 = 5.0f64.sqrt();
+    let d = [0.0, -1.0 / s5, 2.0 / s5];
+    for w in [1e-3, -1e-3] {
+        for lean in [0.7, -0.7] {
+            let rod = rod_turned_on_a_cone_ruling(1.5, 3.0, w, doc);
+            let part = cut_beside_the_ruling(&cone, 1e-3, w, ALL, doc);
+            let at = [0.0, 4.0 + 3.0 * d[1], 3.0 * d[2]];
+            let l = 1.49f64.sqrt();
+            let n = [lean / l, d[1] / l, d[2] / l];
+            let across = [-1.0 / l, d[1] * lean / l, d[2] * lean / l];
+            let past = cyl(at, n, across, 30.0, 30.0, doc);
+            let short = super::whole::op(&rod, &past, SUBTRACT, doc).unwrap().body;
+            let end = (3.0 - lean * 1e-3 * w.signum()) * d[2];
+            let want = [[1.5 * d[2], end]];
+            joined_over(&part, &short, &want, &format!("{w:e} {lean}"), doc);
+        }
+    }
+}
+
+/// The cone's wall and the rod's in `ops`, a side each.
+fn walls(ops: crate::geom::Operands<'_>) -> [scx_brep::FaceId; 2] {
+    [ops.a, ops.b].map(|body| {
+        body.faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_) | Surface::Cylinder(_)))
+            .unwrap()
+            .id()
+    })
+}
+
+#[test]
+fn a_section_beside_a_ruling_is_left_out_only_where_an_edge_in_contact_runs_beside_it() {
+    // PF6944, the selection itself: what is left of the section the closed form answers, with
+    // stage 2's evidence as found and with some of it taken away. Three bodies: the cone cut 1e-3
+    // off the ruling; cut away over the middle, so the section is in two pieces with an edge
+    // beside each; and the rod, cut 5e-4 off it, starting at 1.2e-3 over the middle, nearer the
+    // crossing than the cone's edge, so the edge in contact changes from the cone's to the rod's
+    // and back.
+    use crate::faceface::uncarried_of;
+    use crate::geom::Operands;
+    use scx_num::budget::{Budget, Stop};
+    use scx_ssi::analytic::{Contact, Intersection, IntersectionCurve, SharedCrescent};
+    use scx_surface::Closed;
+
+    let doc = Document::default();
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    let w = 1e-3;
+    let rod = rod_turned_on_a_cone_ruling(1.5, 3.0, w, doc);
+    let part = cut_beside_the_ruling(&cone, 1e-3, w, ALL, doc);
+    let split = cut_beside_the_ruling(&part, 1.0, w, MIDDLE, doc);
+    let near = cut_beside_the_ruling(&rod, 5e-4, w, ALL, doc);
+    let turns = cut_beside_the_ruling(&near, 1.2e-3, w, MIDDLE, doc);
+    let [lo, hi] = beside_the_cone(1.5, 3.0);
+    let heights = |c: &IntersectionCurve| {
+        let [p, q] = [c.span.min(), c.span.max()].map(|t| c.curve.point(t).z);
+        [p.min(q), p.max(q)]
+    };
+    let same = |got: &[[f64; 2]], want: &[[f64; 2]]| {
+        got.len() == want.len()
+            && got
+                .iter()
+                .flatten()
+                .zip(want.iter().flatten())
+                .all(|(p, q)| (p - q).abs() <= 1e-5)
+    };
+    for (name, x, y) in [
+        ("part", &part, &rod),
+        ("split", &split, &rod),
+        ("turns", &part, &turns),
+    ] {
+        for (a, b) in [(x, y), (y, x)] {
+            let ops = Operands { a, b };
+            let found =
+                || crate::boolean::interfere(ops, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let ids = walls(ops);
+            let faces = [ops.a.face(ids[0]).unwrap(), ops.b.face(ids[1]).unwrap()];
+            let reach = ops.coincidence(None, None);
+            let Some(SharedCrescent::Beside(line)) = crate::crescent::touch(faces, reach) else {
+                panic!("{name}: not beside");
+            };
+            let accuracy = scx_num::units::Accuracy::ZERO;
+            let closed = scx_ssi::analytic::intersect(
+                faces[0].surface(),
+                &faces[0].uv_box().unwrap(),
+                faces[1].surface(),
+                &faces[1].uv_box().unwrap(),
+                [accuracy, accuracy],
+                ops.a.resolution(),
+            );
+            let left = |found: &crate::boolean::Interference| match uncarried_of(
+                ops,
+                found,
+                ids,
+                &line,
+                closed.clone(),
+            ) {
+                Closed::Solved(Intersection::Empty) => Vec::new(),
+                Closed::Solved(Intersection::Pieces { curves, points }) => {
+                    assert!(points.is_empty(), "{name}");
+                    assert!(
+                        curves.iter().all(|c| c.contact == Contact::Tangent),
+                        "{name}"
+                    );
+                    let mut at: Vec<[f64; 2]> = curves.iter().map(heights).collect();
+                    at.sort_by(|p, q| p[0].total_cmp(&q[0]));
+                    // Stretches that meet at the end of an edge are read as one.
+                    let mut joined: Vec<[f64; 2]> = Vec::new();
+                    for [p, q] in at {
+                        match joined.last_mut() {
+                            Some(last) if p - last[1] <= 2e-5 => last[1] = q,
+                            _ => joined.push([p, q]),
+                        }
+                    }
+                    joined
+                }
+                other => panic!("{name}: {other:?}"),
+            };
+            let whole = [[lo, hi]];
+            // As stage 2 found it, every piece has its edge.
+            assert!(left(&found()).is_empty(), "{name}: {:?}", left(&found()));
+            // No answer in closed form stays none, whatever the edges show.
+            assert_eq!(
+                uncarried_of(ops, &found(), ids, &line, Closed::General),
+                Closed::General,
+                "{name}"
+            );
+            // Nothing found, or found at samples only: the section as it was answered.
+            let mut none = found();
+            none.spans.clear();
+            assert!(same(&left(&none), &whole), "{name}: {:?}", left(&none));
+            let mut read = found();
+            for s in &mut read.spans {
+                s.ranged = true;
+            }
+            assert!(same(&left(&read), &whole), "{name}: {:?}", left(&read));
+            // One of the walls' spans along the crescent missing: what it alone ran beside stays, with
+            // the part between two such edges where the cone is cut away, and no more.
+            let long = |s: &crate::contact::Span| {
+                let body = ops.of(s.side);
+                let own = body.edge(s.edge).unwrap();
+                let scx_brep::EdgeShape::Curve { curve, .. } = own.shape() else {
+                    return None;
+                };
+                let k = usize::from(s.side == crate::geom::Side::B);
+                let [p, q] = [s.t.min(), s.t.max()].map(|t| curve.point(t).z);
+                (s.face == ids[1 - k]
+                    && own.fins().any(|f| f.face == ids[k])
+                    && (p - q).abs() > 0.5)
+                    .then_some([p.min(q), p.max(q)])
+            };
+            let all: Vec<[f64; 2]> = found().spans.iter().filter_map(long).collect();
+            assert_eq!(
+                all.len(),
+                if name == "part" { 1 } else { 2 },
+                "{name}: {all:?}"
+            );
+            for gone in &all {
+                let mut some = found();
+                some.spans.retain(|s| long(s).as_ref() != Some(gone));
+                let [p, q] = *gone;
+                let want = match name {
+                    "part" => vec![[lo, hi]],
+                    "split" if p < MIDDLE[0] => vec![[lo, MIDDLE[1]]],
+                    "split" => vec![[MIDDLE[0], hi]],
+                    // The cone's edge, long, or the rod's over the middle.
+                    _ if q - p > 1.0 => vec![[lo, MIDDLE[0]], [MIDDLE[1], hi]],
+                    _ => vec![MIDDLE],
+                };
+                assert!(same(&left(&some), &want), "{name}: {:?}", left(&some));
+            }
+            // Each span over a half of its run only: the section as it was answered.
+            let mut short = found();
+            for s in &mut short.spans {
+                if long(s).is_some() {
+                    s.t = scx_num::extent1d::Extent1d::new(s.t.min(), s.t.mid()).unwrap();
+                }
+            }
+            let got = left(&short);
+            assert!(same(&got, &whole), "{name}: {got:?}");
+        }
+    }
+}
+
+#[test]
+fn a_touch_that_steps_to_another_edge_is_never_joined_wrongly() {
+    // PF6944: over the middle the edge in contact starts nearer the crossing, 1.2e-3 off the
+    // ruling, on the rod or on the cone itself. The contact is one chain of edges, its two steps
+    // across the crescent among them, and the section beside it is left out. An edge of four fins
+    // along each step has the two solids on it in no order a body here can hold: the union is
+    // refused by name, or right.
+    let doc = Document::default();
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    for (from, len) in ROD_PLACES {
+        for w in [1e-3, -1e-3] {
+            let rod = rod_turned_on_a_cone_ruling(from, len, w, doc);
+            let part = cut_beside_the_ruling(&cone, 1e-3, w, ALL, doc);
+            let near = cut_beside_the_ruling(&rod, 5e-4, w, ALL, doc);
+            let turns = cut_beside_the_ruling(&near, 1.2e-3, w, MIDDLE, doc);
+            let steps = cut_beside_the_ruling(&part, 1.2e-3, w, MIDDLE, doc);
+            for (name, a, b) in [("turns", &part, &turns), ("steps", &steps, &rod)] {
+                let sum = volume(a) + volume(b);
+                for (x, y) in [(a, b), (b, a)] {
+                    let tag = format!("{name} {from} {w:e}");
+                    match super::whole::op(x, y, UNION, doc) {
+                        Ok(done) => {
+                            let got = volume(&done.body);
+                            assert!((got - sum).abs() <= 1e-9 * sum, "{tag}: {got} {sum}");
+                            clean_but_for(&done.body, 0, &tag, doc);
+                        }
+                        Err(e) => assert!(
+                            matches!(
+                                e,
+                                crate::BooleanError::Unsupported(
+                                    crate::BooleanUnsupported::NonManifold { .. }
+                                )
+                            ),
+                            "{tag}: {e:?}"
+                        ),
+                    }
+                }
             }
         }
     }

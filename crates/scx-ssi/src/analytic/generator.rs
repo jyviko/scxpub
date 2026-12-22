@@ -231,13 +231,14 @@ pub(super) fn crescent_line(
     };
     let g = class(cone, cyl, tol)?;
     let spans = g.rest_spans(clip)?;
-    let wide = match g.reading(&spans, clip) {
-        Reach::Near(wide) | Reach::Parted { wide, .. } => wide,
-        Reach::Beside(_) => return Some(SharedCrescent::Beside),
+    let (wide, class): (f64, fn(SharedGenerator) -> SharedCrescent) = match g.reading(&spans, clip)
+    {
+        Reach::Near(wide) | Reach::Parted { wide, .. } => (wide, SharedCrescent::Along),
+        Reach::Beside(beside) => (g.widest(&beside), SharedCrescent::Beside),
         Reach::Missed | Reach::Off => return None,
     };
     let (off, turn) = rounding(cone, cyl)?;
-    Some(SharedCrescent::Along(SharedGenerator {
+    Some(class(SharedGenerator {
         apex: g.apex,
         d: g.d,
         wide: Length::from_mm(wide),
@@ -746,8 +747,13 @@ pub(super) fn rest_spans(
                 if !roots.isolated {
                     return None;
                 }
-                for s in roots.places {
-                    let s = sharpened(q, s);
+                for (i, &s) in roots.places.iter().enumerate() {
+                    let next = i
+                        .checked_sub(1)
+                        .into_iter()
+                        .chain([i + 1])
+                        .filter_map(|j| roots.places.get(j).copied());
+                    let s = sharpened(q, s, next);
                     let x = if lo < 0.0 { -s } else { s };
                     if inverse {
                         if x == 0.0 {
@@ -783,13 +789,25 @@ pub(super) fn rest_spans(
 }
 
 /// The root `s` in `[0, 1]` of the cubic with power coefficients `q` after one Newton step, kept
-/// where the cubic is nearer zero there. The root finder stops short of the last places of a
-/// root near zero, and a rest that runs all but along the generator goes through many
-/// millimetres of it over directions that small (PF6944: turned by 2e-10, 1.2e-8 mm at one end).
-fn sharpened([a0, a1, a2, a3]: [f64; 4], s: f64) -> f64 {
+/// where the cubic is nearer zero there and the step cannot reach another root. The root finder
+/// stops short of the last places of a root near zero, and a rest that runs all but along the
+/// generator goes through many millimetres of it over directions that small (PF6944: turned by
+/// 2e-10, 1.2e-8 mm at one end).
+///
+/// The step stays at its root: over the interval twice the step to either side of `s` (cut to
+/// `[0, 1]`) the slope keeps its sign, by its value at `s` and the most the second derivative is
+/// on `[0, 1]`, and the cubic changes sign between its ends, so it holds one root exactly; and
+/// neither root found beside `s`, `beside`, is in it. Else `s` stands as it was found.
+fn sharpened([a0, a1, a2, a3]: [f64; 4], s: f64, beside: impl IntoIterator<Item = f64>) -> f64 {
     let at = |s: f64| a0 + s * (a1 + s * (a2 + s * a3));
-    let next = s - at(s) / (a1 + s * (2.0 * a2 + s * 3.0 * a3));
-    if (0.0..=1.0).contains(&next) && at(next).abs() < at(s).abs() {
+    let slope = a1 + s * (2.0 * a2 + s * 3.0 * a3);
+    let next = s - at(s) / slope;
+    let h = 2.0 * (next - s).abs();
+    let (lo, hi) = ((s - h).max(0.0), (s + h).min(1.0));
+    let one = slope.abs() > h * (2.0 * a2.abs() + 6.0 * a3.abs())
+        && at(lo) * at(hi) < 0.0
+        && !beside.into_iter().any(|r| (lo..=hi).contains(&r));
+    if one && (0.0..=1.0).contains(&next) && at(next).abs() < at(s).abs() {
         next
     } else {
         s
@@ -1557,11 +1575,15 @@ mod tests {
             (w, [-3.0, -4e-4], false),
         ] {
             let [(c, ce), (b, be)] = beside_a_ruling(u, turn);
-            assert_eq!(
-                super::super::shared_crescent((&c, &ce), (&b, &be), Length::from_mm(1e-5)),
-                meets.then_some(super::super::SharedCrescent::Beside),
-                "{turn:e} {u:?}"
-            );
+            // The crossing stands `lo` off the ruling at the height read, and at most `2 w` over
+            // the rod's curvature alone.
+            match super::super::shared_crescent((&c, &ce), (&b, &be), Length::from_mm(1e-5)) {
+                Some(super::super::SharedCrescent::Beside(line)) if meets => {
+                    assert!((lo..=2.0 * w).contains(&line.wide.mm()), "{line:?}");
+                }
+                None if !meets => {}
+                read => panic!("{turn:e} {u:?}: {read:?}"),
+            }
             for (one, two) in [((&c, &ce), (&b, &be)), ((&b, &be), (&c, &ce))] {
                 let x = intersect(one.0, one.1, two.0, two.1, [a, a], res);
                 if !meets {
@@ -1595,6 +1617,30 @@ mod tests {
                 assert!(at.y * u[0] > 0.0, "{turn:e}: {at:?}");
             }
         }
+    }
+
+    /// The Newton step stays at the root it starts from: two roots `1e-7` apart, each started from
+    /// places up to and past the middle between them, never become one, and a root of `1e-9` found
+    /// to `6e-10` of itself comes out to its last places.
+    #[test]
+    fn a_root_sharpened_stays_the_root_it_was() {
+        let (r, gap) = (0.5, 1e-7);
+        // `(s - r) (s - r - gap)`, its power coefficients.
+        let q = [r * (r + gap), -(2.0 * r + gap), 1.0, 0.0];
+        for i in -40..=40 {
+            let off = gap * f64::from(i) / 100.0;
+            let [lo, hi] = [r + off, r + gap - off];
+            for (s, other) in [(lo, hi), (hi, lo)] {
+                let got = super::sharpened(q, s, [other]);
+                assert!((got - s).abs() <= 0.5 * gap, "{i}: {s} to {got}");
+                assert_eq!(got < r + 0.5 * gap, s < r + 0.5 * gap, "{i}: {s} to {got}");
+            }
+            // The place found for the other root inside the interval: the step is not taken.
+            assert_eq!(super::sharpened(q, lo, [lo]), lo, "{i}");
+        }
+        let small = 1e-9;
+        let got = super::sharpened([-small, 1.0, 0.0, 0.0], small * (1.0 + 6e-10), []);
+        assert!((got - small).abs() <= 1e-24, "{got:e}");
     }
 
     /// PF6944: what a face keeps of a crescent is thin only if the whole of it is. Turned by
