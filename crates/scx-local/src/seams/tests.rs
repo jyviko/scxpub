@@ -3,7 +3,7 @@
 
 use super::*;
 use core::f64::consts::PI;
-use scx_curve::{Circle, Ellipse};
+use scx_curve::{Circle, Ellipse, Parabola};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
@@ -100,22 +100,7 @@ fn segment(a: [f64; 3], b: [f64; 3]) -> (Curve, Extent1d) {
     (line, over)
 }
 
-/// The resolution whose zone is [`ZONE`], finer than a new document's.
-fn res() -> Resolution {
-    let fine = Resolution::new(Length::from_mm(ZONE)).unwrap();
-    assert!(fine.zone().mm() < scx_brep::Document::default().resolution().zone().mm());
-    fine
-}
-
-/// The corners of the box 60 wide about the axis from z = -40 to 60.
-fn corners() -> [Point3; 8] {
-    core::array::from_fn(|i| {
-        let side = |bit: usize| if i & bit == 0 { -30.0 } else { 30.0 };
-        Point3::new(side(1), side(2), if i & 4 == 0 { -40.0 } else { 60.0 })
-    })
-}
-
-/// [`super::was_behind`] over [`corners`], under `budget` and `stop`.
+/// [`super::was_behind`] in the zone [`ZONE`], under `budget` and `stop`.
 fn read(
     old: &Surface,
     out: f64,
@@ -123,10 +108,7 @@ fn read(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, LocalError> {
-    let doc = scx_brep::Document::default();
-    let mut plain = scx_brep::op::PlainCx::new();
-    let cx = plain.cx_stopping(&doc, stop);
-    super::was_behind(old, out, &corners(), curve, *over, res(), budget, &cx)
+    super::was_behind(old, out, curve, *over, ZONE, budget, stop)
 }
 
 /// [`read`] under no limit.
@@ -186,8 +168,8 @@ fn an_edge_is_behind_an_old_cone_only_when_all_of_it_is() {
 }
 
 /// An edge that leaves the old cone at its start, passes 1 mm out in front of it and comes back
-/// to within the zone of that start before it goes in: every meeting is at an end in space and
-/// the middle is behind, and the edge is not.
+/// to within the zone of that start before it goes in: the middle is behind, and the edge is
+/// not.
 #[test]
 fn an_edge_that_returns_to_its_start_is_not_behind() {
     use scx_nurbs::{KnotVector, NurbsCurve};
@@ -206,23 +188,7 @@ fn an_edge_that_returns_to_its_start_is_not_behind() {
         Extent1d::new(0.0, 1.0).unwrap(),
     );
     for (cone, away) in cones() {
-        let over = Extent2d::from_intervals(
-            Extent1d::new(0.0, 1.0).unwrap(),
-            Extent1d::new(-40.0, 40.0).unwrap(),
-        );
         let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
-        let hits = intersect_curve(&edge.0, &edge.1, &cone, &over, res(), budget, stop).unwrap();
-        let ts: Vec<f64> = hits
-            .iter()
-            .map(|h| match h {
-                CurveSurfaceHit::Point { t, point, .. } => {
-                    assert!(point.distance(start) <= ZONE, "{h:?}");
-                    *t
-                }
-                CurveSurfaceHit::Overlap { .. } => panic!("{h:?}"),
-            })
-            .collect();
-        assert!(ts.iter().any(|t| (t - 0.3).abs() < 1e-5), "{ts:?}");
         let mid = behind(&cone, away, edge.0.point(0.5), ZONE, budget, stop).unwrap();
         assert_eq!(mid, Some(true));
         assert!(!was_behind(&cone, away, &edge));
@@ -230,7 +196,7 @@ fn an_edge_that_returns_to_its_start_is_not_behind() {
 }
 
 /// The unit square net in z = 0 and a segment that passes z = 0 at x = 1.2, off the net (t2
-/// 1222pL): it meets the net nowhere and its middle is behind, but its far end is in front. A
+/// 1222pL): its middle is behind, but its far end is in front. A
 /// net does not part space, so the edge stays in the lens.
 #[test]
 fn an_edge_round_the_rim_of_an_old_net_is_not_behind() {
@@ -246,11 +212,7 @@ fn an_edge_round_the_rim_of_an_old_net_is_not_behind() {
     let net = NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap();
     let net = Surface::from(net);
     let edge = segment([0.0, 0.5, -3.0], [1.6, 0.5, 1.0]);
-    let unit = Extent1d::new(0.0, 1.0).unwrap();
-    let over = Extent2d::from_intervals(unit, unit);
     let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
-    let hits = intersect_curve(&edge.0, &edge.1, &net, &over, res(), budget, stop).unwrap();
-    assert!(hits.is_empty(), "{hits:?}");
     let mut side = |t: f64| {
         let p = edge.0.point(t);
         behind(&net, 1.0, p, ZONE, budget, stop).unwrap()
@@ -260,6 +222,86 @@ fn an_edge_round_the_rim_of_an_old_net_is_not_behind() {
         [Some(true), Some(true), Some(false)]
     );
     assert!(!was_behind(&net, 1.0, &edge));
+}
+
+/// A parabola in the plane of a generator of the cone of radius 0.01 at 45 degrees, bent away
+/// from it (t2 1222sF): `rise (1 - s^2)` out from the wall at `s = -1` to `7`, where it moves
+/// `s / sqrt(2)` along the wall. It touches or crosses the wall at `s = -1` and `1` alone, and
+/// its middle, at `s = 3`, is `8 rise` in.
+fn grazing(rise: f64) -> (Curve, Extent1d) {
+    let r2 = std::f64::consts::SQRT_2;
+    let frame = Frame::from_axes(
+        Point3::new(0.51 + rise / r2, 0.0, 0.5 - rise / r2),
+        Vec3::new(-1.0, 0.0, 1.0) / r2,
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let focal = Length::from_mm(1.0 / (8.0 * rise.abs()));
+    let curve = Curve::Parabola(Parabola::new(frame, focal, Sense::Forward).unwrap());
+    let a = 2.0 * r2 * rise.abs();
+    (curve, Extent1d::new(-a, 7.0 * a).unwrap())
+}
+
+/// An edge that goes in front of an old cone by just over the zone, between two places where it
+/// meets the cone and far from either end, is not behind; by just under the zone it is. Its
+/// height out is quadratic, by hand, so the bound has to be sharp to a twentieth of the zone.
+/// Read the other way out, the same edge's middle is in front.
+#[test]
+fn an_edge_that_rises_over_an_old_cone_between_its_meetings_is_not_behind() {
+    let half = std::f64::consts::FRAC_PI_4;
+    for (sense, half, away) in [(Sense::Forward, half, 1.0), (Sense::Reversed, -half, -1.0)] {
+        let cone = Cone::new(Frame::WORLD, Length::from_mm(0.01), half, sense).unwrap();
+        let cone = Surface::Cone(cone);
+        for (rise, stays) in [(1.05 * ZONE, false), (0.95 * ZONE, true)] {
+            let edge = grazing(rise);
+            let top = edge.0.point(0.0);
+            let out = (top.x - top.z - 0.01) / std::f64::consts::SQRT_2;
+            assert!((out - rise).abs() < 1e-3 * ZONE, "{out}");
+            assert_eq!(was_behind(&cone, away, &edge), stays, "{rise}");
+            assert!(!was_behind(&cone, -away, &edge), "{rise}, the other way");
+        }
+    }
+}
+
+/// The same rise the other way: over the wall of a conical hole, whose outside is its axis'
+/// side.
+#[test]
+fn an_edge_that_rises_into_an_old_conical_hole_is_not_behind() {
+    let r2 = std::f64::consts::SQRT_2;
+    let cone = Cone::new(
+        Frame::WORLD,
+        Length::from_mm(0.01),
+        std::f64::consts::FRAC_PI_4,
+        Sense::Forward,
+    );
+    let cone = Surface::Cone(cone.unwrap());
+    for (rise, stays) in [(1.05 * ZONE, false), (0.95 * ZONE, true)] {
+        // `grazing`'s, turned over in the plane of the generator.
+        let frame = Frame::from_axes(
+            Point3::new(0.51 - rise / r2, 0.0, 0.5 + rise / r2),
+            Vec3::new(1.0, 0.0, -1.0) / r2,
+            Vec3::new(0.0, -1.0, 0.0),
+        )
+        .unwrap();
+        let focal = Length::from_mm(1.0 / (8.0 * rise));
+        let curve = Curve::Parabola(Parabola::new(frame, focal, Sense::Forward).unwrap());
+        let a = 2.0 * r2 * rise;
+        let edge = (curve, Extent1d::new(-a, 7.0 * a).unwrap());
+        assert!((edge.0.point(a).x - 1.01).abs() < 1e-5);
+        assert_eq!(was_behind(&cone, -1.0, &edge), stays, "{rise}");
+        assert!(!was_behind(&cone, 1.0, &edge), "{rise}, the other way");
+    }
+}
+
+/// An edge that lies on the old cone, a generator of it, is not behind it.
+#[test]
+fn an_edge_along_an_old_cone_is_not_behind_it() {
+    for (cone, away) in cones() {
+        // A generator, from z = 0 to 40.
+        let edge = segment([25.0, 0.0, 0.0], [13.0, 0.0, 40.0]);
+        assert!(!was_behind(&cone, away, &edge));
+        assert!(!was_behind(&cone, -away, &edge));
+    }
 }
 
 /// A stop and a spent budget are the reading's answer, not "in front".

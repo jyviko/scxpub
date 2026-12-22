@@ -58,7 +58,7 @@ use super::minimum::{Named, NoValue};
 use super::{
     EndSupport, Io, Run, ShapeCheck, ShapeTest, ShapeVerdict, cross, distinct_inner, norm,
 };
-use crate::property::{charge_units, piece_units, pieces};
+use crate::property::{charge_units, enclosure_units, pieces};
 use crate::{Curve, PropertyError};
 
 /// The fork's sampled arm: [`ShapeCheck::scan_with`] with tests 12 and 14 read here. It
@@ -304,7 +304,7 @@ fn least(
     let domain = c.domain();
     let named = Named(domain);
     let mut found = Accumulator::new(SolveOptions::new(Operation::Minimize, sep));
-    let units = piece_units(curve);
+    let units = enclosure_units(curve);
     let cuts = pieces(curve, domain)?;
     for w in cuts.windows(2) {
         let [a, b] = *w else { continue };

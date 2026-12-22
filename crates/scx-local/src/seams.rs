@@ -25,13 +25,13 @@ use scx_brep::seam::{
     seam_room_clear_of, turn_back, turn_seam, turn_seam_fitting,
 };
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId};
-use scx_curve::{Curve, CurveError};
+use scx_curve::{Curve, CurveError, enclosure_units};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
-use scx_num::units::Resolution;
+use scx_num::trig::Trig;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -466,7 +466,7 @@ fn lens(
                             // Read once an edge, and only where the new surface leaves some of
                             // it behind.
                             let old = old.surface();
-                            if was_behind(old, out, &corners, curve, *interval, res, budget, cx)? {
+                            if was_behind(old, out, curve, *interval, zone, budget, cx.stop)? {
                                 break;
                             }
                             kept = true;
@@ -507,103 +507,161 @@ fn behind(
 }
 
 /// [`stays_behind`] for an old surface that is a cone: whether `curve` over `interval` is
-/// shown to stand behind `old` (the side `-out` of its normal) all along. So a notch's floor and
-/// its mouth, inside a cone's old side, are not what the side's move cuts away. `corners` are
-/// the body's box's.
+/// shown to stand behind `old` (the side `-out` of its normal) all along: none of it in front
+/// by more than `zone`, its middle behind by more. So a notch's floor and its mouth, inside a
+/// cone's old side, are not what the side's move cuts away. It may end on the cone.
 ///
-/// A cone's nappe parts all of space in two, and the radial excess over it ([`excess`]) is
-/// continuous with its zeros on the nappe alone. [`intersect_curve`] gives every zero of it on
-/// the curve, one for each run of it within the zone of `res` (the body's, as the caller's), so
-/// each piece between two of them has one sign past the runs, read at the piece's middle. Every
-/// piece must stand behind by more than the zone, but for one at an end of the edge that is
-/// within the zone of that end throughout (by its enclosing box, never by its middle).
+/// A cone's nappe parts all of space in two, and how far a point is in front is a closed form
+/// of it ([`Excess`]). Its upper bound over the whole edge is what is read, in outward
+/// arithmetic, on cells halved until each is shown to be no more than `zone` in front. Not
+/// read from where the curve meets the cone: a curve that touches it and turns has one
+/// meeting there, and says nothing of how far it goes in front beside it.
 ///
 /// `false`, and the edge stays in the lens, for any other surface: a net ends at its rim, a
 /// curve passes round it without a meeting, and one sign says nothing of the rest. `false` too
-/// where the meetings are refused, or a stretch lies on the cone.
+/// where a cell is shown to go in front, or past the cell cap with one not decided.
 ///
-/// perf: one more curve-surface intersection, for an edge whose middle was behind an old cone.
+/// perf: a few enclosures of the edge, for one whose middle is behind an old cone.
 ///
 /// # Errors
 ///
 /// As [`turn`].
-#[expect(
-    clippy::too_many_arguments,
-    reason = "stays_behind's arguments and the body's box"
-)]
 fn was_behind(
     old: &Surface,
     out: f64,
-    corners: &[Point3; 8],
     curve: &Curve,
     interval: Extent1d,
-    res: Resolution,
+    zone: f64,
     budget: &mut Budget,
-    cx: &Cx<'_>,
+    stop: &Stop,
 ) -> Result<bool, LocalError> {
     let Surface::Cone(cone) = old else {
         return Ok(false);
     };
-    let zone = res.zone().mm();
-    let behind = |from: f64, to: f64| {
-        let over = excess(cone, curve.point(0.5 * (from + to)));
-        over * cone.sense().sign() * out < -zone
-    };
     let (start, end) = (interval.min(), interval.max());
-    if !behind(start, end) {
+    let excess = Excess::new(cone, out);
+    turn(budget, stop)?;
+    let middle = excess.of(curve.point_over(Ivl::from(0.5 * (start + end))));
+    // On the upper end, and so that no NaN passes.
+    let inside = middle.hi < -zone;
+    if !inside {
         return Ok(false);
     }
-    // The whole turn, and the nappe from its apex to past every point of the box.
-    let m = corners[0].distance(corners[7]);
-    let Some(over) = over_box(old, corners, m, budget, cx)? else {
-        return Ok(false);
-    };
-    let hits = intersect_curve(curve, &interval, old, &over, res, budget, cx.stop);
-    let Some(hits) = unless_spent(hits)? else {
-        return Ok(false);
-    };
-    let mut cuts = vec![start];
-    for hit in &hits {
-        match hit {
-            CurveSurfaceHit::Point { t, .. } if *t > start && *t < end => cuts.push(*t),
-            CurveSurfaceHit::Point { .. } => {}
-            CurveSurfaceHit::Overlap { .. } => return Ok(false),
+    let units = enclosure_units(curve);
+    let mut cells = Vec::new();
+    if start < end {
+        cells.push((start, end));
+    }
+    let mut read = 0u32;
+    while let Some((from, to)) = cells.pop() {
+        read += 1;
+        if read > MAX_BEHIND_CELLS {
+            return Ok(false);
+        }
+        stop.check().map_err(|_| LocalError::Stopped)?;
+        budget.charge(units).map_err(CurveError::from)?;
+        let jet = curve.enclose_jet_over(from, to);
+        if excess.of(jet.point).hi <= zone {
+            continue;
+        }
+        let mid = 0.5 * (from + to);
+        let centre = excess.of(curve.point_over(Ivl::from(mid)));
+        if centre.lo > zone {
+            return Ok(false);
+        }
+        // The mean value theorem, piecewise over a kink: no farther than the middle and the
+        // slopes over the cell.
+        let [slope] = jet.d;
+        let off = Ivl::new(from, to) - Ivl::from(mid);
+        let reach = centre + excess.rate(jet.point, slope) * off;
+        if reach.is_finite() && reach.hi <= zone {
+            continue;
+        }
+        if !(from < mid && mid < to) {
+            return Ok(false);
+        }
+        cells.push((mid, to));
+        cells.push((from, mid));
+    }
+    Ok(true)
+}
+
+/// Cells one edge is read in against an old cone before it is left undecided: as many as the
+/// spline's search along a direction takes ([`Curve::ends_along_within`]).
+const MAX_BEHIND_CELLS: u32 = 4096;
+
+/// How far a point lies in front of a cone's nappe, square to its wall, enclosed: the distance
+/// from the axis less the cone's radius at the point's height, by the cosine of the
+/// half-angle. Its zeros are the nappe alone, past the apex it is positive outside, where the
+/// radius is below zero. `out` signs it, so that positive is the side `out` of the normal.
+struct Excess {
+    origin: Point3,
+    axes: [Vec3<Ivl>; 3],
+    /// The radius at the origin and its rise per unit of height, both by the cosine.
+    radius: Ivl,
+    rise: Ivl,
+    cos: Ivl,
+    out: Ivl,
+}
+
+impl Excess {
+    fn new(cone: &Cone, out: f64) -> Self {
+        let (f, sense) = (cone.frame(), cone.sense().sign());
+        let (sin, cos) = Ivl::from(cone.half_angle()).sin_cos();
+        let axes = [f.x().as_vec(), f.y().as_vec(), f.z().as_vec() * sense]
+            .map(|v| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)));
+        Self {
+            origin: f.origin(),
+            axes,
+            radius: Ivl::from(cone.radius().mm()) * cos,
+            rise: sin,
+            cos,
+            out: Ivl::from(out * sense),
         }
     }
-    cuts.push(end);
-    cuts.sort_by(f64::total_cmp);
-    let at_an_end = |from: f64, to: f64| {
-        (from == start && within(curve, from, to, curve.point(start), zone))
-            || (to == end && within(curve, from, to, curve.point(end), zone))
-    };
-    Ok(cuts
-        .iter()
-        .zip(cuts.iter().skip(1))
-        .filter(|(from, to)| to > from)
-        .all(|(&from, &to)| behind(from, to) || at_an_end(from, to)))
-}
 
-/// How far `p` lies outside `cone`'s nappe, square to its wall: the distance from the axis less
-/// the cone's radius at `p`'s height, by the cosine of the half-angle. Negative inside, and
-/// positive all over past the apex, where the radius is below zero.
-fn excess(cone: &Cone, p: Point3) -> f64 {
-    let z = cone.frame().z().as_vec() * cone.sense().sign();
-    let off = p - cone.frame().origin();
-    let h = off.dot(z);
-    let radius = cone.radius().mm() + cone.slope() * h;
-    ((off - z * h).length() - radius) * scx_num::fmath::cos(cone.half_angle())
-}
+    /// `p` in the cone's axes.
+    fn local(&self, p: Point3<Ivl>) -> [Ivl; 3] {
+        let o = self.origin;
+        let off = Vec3::new(
+            p.x - Ivl::from(o.x),
+            p.y - Ivl::from(o.y),
+            p.z - Ivl::from(o.z),
+        );
+        self.axes.map(|a| a.dot(off))
+    }
 
-/// Whether all of `curve` from `from` to `to` is shown to lie within `zone` of `p`, by the box
-/// that encloses it.
-fn within(curve: &Curve, from: f64, to: f64, p: Point3, zone: f64) -> bool {
-    let b = curve.enclose_over(from, to);
-    let far = Vec3::new(
-        (b.x - Ivl::from(p.x)).mag(),
-        (b.y - Ivl::from(p.y)).mag(),
-        (b.z - Ivl::from(p.z)).mag(),
-    );
-    far.length() <= zone
+    /// How far the points of the box `p` lie in front.
+    fn of(&self, p: Point3<Ivl>) -> Ivl {
+        let [x, y, h] = self.local(p);
+        let rho = (x.square() + y.square()).sqrt();
+        self.out * (rho * self.cos - self.radius - h * self.rise)
+    }
+
+    /// How fast that changes along the direction `d` from the points of the box `p`. The unit
+    /// direction away from the axis is taken from the ratio of `p`'s two coordinates across it,
+    /// so that a box long in that direction, as an edge near a generator has, does not widen it.
+    /// Where the box may hold the axis, the distance from it changes no faster than the point
+    /// moves across it.
+    fn rate(&self, p: Point3<Ivl>, d: Vec3<Ivl>) -> Ivl {
+        let [x, y, _] = self.local(p);
+        let [dx, dy, dh] = self.axes.map(|a| a.dot(d));
+        // `(a da + b db) / rho`, where the box is clear of `a = 0`.
+        let along = |[a, da]: [Ivl; 2], [b, db]: [Ivl; 2]| {
+            let ratio = b / a;
+            let side = Ivl::from(if a.lo > 0.0 { 1.0 } else { -1.0 });
+            side * (da + ratio * db) / (Ivl::from(1.0) + ratio.square()).sqrt()
+        };
+        let away = if x.mig() > 0.0 && x.mig() >= y.mig() {
+            along([x, dx], [y, dy])
+        } else if y.mig() > 0.0 {
+            along([y, dy], [x, dx])
+        } else {
+            let most = (dx.square() + dy.square()).sqrt().hi;
+            Ivl::new(-most, most)
+        };
+        self.out * (away * self.cos - dh * self.rise)
+    }
 }
 
 /// Whether `curve` over `interval` is shown to stand behind `plane` (the side `-out` of its
