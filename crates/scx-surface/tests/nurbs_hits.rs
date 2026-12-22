@@ -2779,3 +2779,32 @@ fn a_line_touching_an_edge_at_its_corner_reads_alike_whichever_way_it_rounds() {
         }
     }
 }
+
+/// A line along the side `v = 0` of a patch that ends at the corner of the part searched, or
+/// passes it: within `tol` past the corner's other side, its feet are within a rounding of the
+/// side's line. It is one contact at the corner, never undecided (row PF2812).
+#[test]
+fn a_line_along_a_side_to_the_corner_of_the_part_searched_is_decided() {
+    let ((s, whole), _) = quarter(1.0);
+    let turn = whole.x_interval().max();
+    let part = Extent2d::from_bounds(0.4 * turn, 0.3, turn, 1.0).unwrap();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let f = Frame::new(Point3::new(0.0, 0.0, 0.3), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let rim: Curve = Circle::new(f, Length::from_mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let corner = 0.4 * TAU / 4.0;
+    let ce = Extent1d::new(0.1, corner).unwrap();
+    let got = hits(&rim, &ce, &s, &part).unwrap();
+    let far = got
+        .iter()
+        .map(|h| match h {
+            CurveSurfaceHit::Overlap { t } => corner - t.min(),
+            CurveSurfaceHit::Point { t, .. } => corner - t,
+        })
+        .fold(0.0, f64::max);
+    assert!(
+        !got.is_empty() && far <= TOL * (1.0 + 1.0 / 32.0),
+        "{got:?}"
+    );
+}

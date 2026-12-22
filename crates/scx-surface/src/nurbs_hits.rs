@@ -3090,6 +3090,10 @@ impl<'a> Search<'a> {
             };
             if !done {
                 let [lo, hi] = halves(t).ok_or(Halt::Undecided(tm))?;
+                // Below the floor the feet's box is thinner than its proof's rounding where the
+                // curve runs along a side's line (1e-16 wide): the box the piece was proved
+                // over proves its halves too (row PF2812).
+                let sub = if at_floor { y } else { sub };
                 stack.push((hi, sub));
                 stack.push((lo, sub));
                 continue;
