@@ -154,7 +154,11 @@ pub(crate) fn held(
             ]
         })
         .collect();
-    let mut near: Vec<f64> = kinks.iter().map(|k| limit / (FIRST * k.step)).collect();
+    // never closer than the floor, from the first try on
+    let mut near: Vec<f64> = kinks
+        .iter()
+        .map(|k| (limit / (FIRST * k.step)).max(floor))
+        .collect();
     // each pass halves some spacing, none below the floor
     loop {
         let mut added = Vec::new();
