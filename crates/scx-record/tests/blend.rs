@@ -776,7 +776,7 @@ fn a_lead_keeps_its_side_of_the_seam() {
 /// Bodies of the leaning wall's held chamfer (lean -3, row PF5550: the top link's foot rolled
 /// off the round, its support led with no side recorded), each written in text and binary by the
 /// main that wrote its format version, before the side was recorded.
-const LED_BODIES: [(u16, &str, &str); 3] = [
+const LED_BODIES: [(u16, &str, &str); 4] = [
     (
         21,
         include_str!("data/body_v21_held_lead.txt"),
@@ -791,6 +791,11 @@ const LED_BODIES: [(u16, &str, &str); 3] = [
         24,
         include_str!("data/body_v24_held_lead.txt"),
         include_str!("data/body_v24_held_lead.hex"),
+    ),
+    (
+        27,
+        include_str!("data/body_v27_held_lead.txt"),
+        include_str!("data/body_v27_held_lead.hex"),
     ),
 ];
 
