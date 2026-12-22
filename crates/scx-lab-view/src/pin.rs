@@ -1219,6 +1219,17 @@ pub enum Kernel {
     Pin,
 }
 
+impl Kernel {
+    /// Its name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Scx => "scx",
+            Self::Pin => "solidcore",
+        }
+    }
+}
+
 /// The timings table (Brett 12-20): a row per stage, a column per kernel, so the kernels'
 /// times for one stage read across; what is not one kernel's stage (the comparison's round
 /// trip, its own work) in `other`, below it.
@@ -1232,6 +1243,41 @@ pub struct TimingTable {
     /// Times that belong to no kernel's stage: the comparison's whole round trip, the pin's
     /// record read into scx, the bodies' comparison, and any stage this viewer does not know.
     pub other: Vec<(String, f64)>,
+}
+
+impl TimingTable {
+    /// Each step's own duration in seconds, under a name that says whose and what: `scx build
+    /// took`, `solidcore build took` (a report's timings, PF7194). Not the moment it ended:
+    /// the solidcore side starts after scx's, so moments do not compare the kernels.
+    #[must_use]
+    pub fn took(&self) -> Vec<(String, f64)> {
+        let steps = self.rows.iter().flat_map(|(stage, cells)| {
+            self.columns
+                .iter()
+                .zip(cells)
+                .filter_map(move |((k, _), t)| Some((format!("{} {stage} took", k.name()), (*t)?)))
+        });
+        let other = self.other.iter().map(|(w, t)| (format!("{w} took"), *t));
+        steps.chain(other).collect()
+    }
+
+    /// A line per stage with each kernel's own duration: `build took: scx 4.380 s, solidcore
+    /// 300.0 ms`.
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .map(|(stage, cells)| {
+                let each: Vec<String> = self
+                    .columns
+                    .iter()
+                    .zip(cells)
+                    .filter_map(|((k, _), t)| Some(format!("{} {}", k.name(), seconds((*t)?))))
+                    .collect();
+                format!("{stage} took: {}", each.join(", "))
+            })
+            .collect()
+    }
 }
 
 /// The heading of `k`'s column, saying where it ran, so that times from the browser's wasm and
@@ -1941,6 +1987,40 @@ mod tests {
 
     /// One side alone: the comparison off shows only scx's column, natively said so; a
     /// comparison with none of scx's times yet shows only the pin's.
+    /// PF7194: solidcore starts after scx, so the moments they end (4.9 s and 5.2 s here) read
+    /// as equal where the builds took 4.9 s and 0.3 s.
+    #[test]
+    fn each_steps_own_duration_is_named_for_its_kernel() {
+        let table = TimingTable {
+            columns: vec![
+                (Kernel::Scx, column_heading(Kernel::Scx, false)),
+                (Kernel::Pin, column_heading(Kernel::Pin, false)),
+            ],
+            rows: vec![
+                ("build".to_string(), vec![Some(4.9), Some(0.3)]),
+                ("Feature check".to_string(), vec![Some(0.5), None]),
+            ],
+            other: vec![("bodies compared".to_string(), 0.2)],
+        };
+        let took = |k: &str, t: f64| (k.to_string(), t);
+        assert_eq!(
+            table.took(),
+            [
+                took("scx build took", 4.9),
+                took("solidcore build took", 0.3),
+                took("scx Feature check took", 0.5),
+                took("bodies compared took", 0.2),
+            ]
+        );
+        assert_eq!(
+            table.lines(),
+            [
+                "build took: scx 4.900 s, solidcore 300.0 ms",
+                "Feature check took: scx 500.0 ms",
+            ]
+        );
+    }
+
     #[test]
     fn the_timings_table_shows_only_the_kernels_that_ran() {
         let scx = ScxTimes {
