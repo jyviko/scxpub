@@ -3469,7 +3469,7 @@ impl<'a> Search<'a> {
     /// `P` is taken over the box about `k` that holds every `P` within two tolerances of a foot
     /// by the partials there; the feet are proved over `y` alone, so a sheet that comes back to
     /// the curve from outside that box is another search box's. `None` where `k` reaches past
-    /// two opposite sides or the partials give no height.
+    /// two opposite sides or the partials are not had.
     /// With it, `k` narrowed ([`moved_from`]) from the foot `km` at the middle of the piece `t`,
     /// with `delta` there `dm`. `dc` encloses `C'` over `t`.
     fn edge(
@@ -3529,21 +3529,28 @@ impl<'a> Search<'a> {
         let pad = |a: f64, b: f64| if a.is_finite() { 2.5 * a } else { 2.5 * b };
         let first = [pad(near[0], on[0]), pad(near[1], on[1])];
         let short = |most: [f64; 2], pad: [f64; 2]| most[0] > pad[0] || most[1] > pad[1];
-        let Some((mut j, mut s, mut h, mut most)) = over(first) else {
-            return (None, k);
-        };
-        let mut pad = first;
-        if short(most, pad) {
-            pad = [1.25 * most[0], 1.25 * most[1]];
-            let Some(again) = over(pad) else {
+        let got = over(first).and_then(|got| {
+            if !short(got.3, first) {
+                return Some((got, first));
+            }
+            let pad = [1.25 * got.3[0], 1.25 * got.3[1]];
+            over(pad)
+                .filter(|again| !short(again.3, pad))
+                .map(|again| (again, pad))
+        });
+        // Where the partials give no height (a corner whose two sides run on into each other)
+        // no least reach is had; the most is, along the parameters.
+        let (j, (su, sv), [hu, hv], most, pad) = if let Some(((j, s, h, most), pad)) = got {
+            (j, s, h, Some(most), pad)
+        } else {
+            let Some(j) = self.surface::<2>(job, [bu, bv], o) else {
                 return (None, k);
             };
-            (j, s, h, most) = again;
-            if short(most, pad) {
+            let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
                 return (None, k);
-            }
-        }
-        let ((su, sv), [hu, hv]) = (s, h);
+            };
+            (j, (su, sv), [0.0; 2], None, [0.0; 2])
+        };
         let k = moved_from(
             k,
             (km, dm),
@@ -3616,12 +3623,14 @@ impl<'a> Search<'a> {
         } else {
             -1.0
         };
-        let b = bend(most[0], most[1]);
-        let far = if (Ivl::from(least) - square(Ivl::from(b))).lo > tol2.hi {
-            -1.0
-        } else {
-            (up_to(Ivl::from(least), b) + Ivl::from(b)).hi.min(self.tol)
-        };
+        let far = most.map_or(self.tol, |[a, b]| {
+            let b = bend(a, b);
+            if (Ivl::from(least) - square(Ivl::from(b))).lo > tol2.hi {
+                -1.0
+            } else {
+                (up_to(Ivl::from(least), b) + Ivl::from(b)).hi.min(self.tol)
+            }
+        });
         let narrow = out - Ivl::from(least).sqrt().lo <= self.tol / EDGE_PARTS;
         let edge = (near.is_finite() && far.is_finite()).then_some(Edge { near, far, narrow });
         (edge, k)
