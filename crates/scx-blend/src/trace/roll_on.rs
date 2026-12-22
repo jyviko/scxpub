@@ -613,6 +613,14 @@ fn march_piece(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Marched>, TraceError> {
+    // row PF1992: the piece of a chamfer held from the edge is held at the run's own distances,
+    // whatever its caller read off the runs. A run between straight sections keeps constant
+    // offsets, the same chamfer there; on the bending face it rolls onto those offsets are
+    // another one (on the groove block's round 0.154 off the asked feet at the round's far
+    // seam, and 0.030 on the wall)
+    let size = run.held_at().map_or(size, |h| {
+        Size::Chords(h.distances.map(scx_num::units::Length::from_mm))
+    });
     let kept_may_leave = leave != KeptLeave::Stays;
     let e = run.edge();
     let keep = 1 - swap;
