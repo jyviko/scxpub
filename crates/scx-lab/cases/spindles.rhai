@@ -7,6 +7,7 @@
 // - `one`: one spindle on z, so the turn is about its own axis and the two are one body whose
 //   seams alone differ;
 // - `crossed`: a spindle on z joined with one on x;
+// - `three`: three spindles in the plane y = 0, on z and leaning 45 and 90 degrees from it;
 // - `star`: four spindles in the plane y = 0, on z and leaning 45, 90 and 135 degrees from it;
 // - `stars`: the star joined with three copies of it, turned 1, 2 and 3 times `turn`.
 // Every body holds the spindle on z, so at `tilt` 0 the operands share it exactly. `tilt`
@@ -15,7 +16,15 @@
 // `flip` on turns the moved second body end for end first (about x: at `tilt` 0 the same body).
 // `copy` says how the second body is made: `moved`, a copy of the finished first body turned,
 // as SolidCraft's Move copies one; `made`, each of its spindles revolved where it stands and
-// joined there.
+// joined there; `none` (the default), no second body: the first alone.
+//
+// `valleys` rounds the inside edges of `three` (no second body) with a ball of radius `r`, in
+// one blend. Each pair of spindles crosses in two valleys, opposite each other, that run
+// between the points (0, 3, 0) and (0, -3, 0), where all three spindles touch: there a valley's
+// two faces are tangent, so its round has no width and closes on the point. `one` is a valley
+// between the spindles on z and at 45 degrees; `half` that valley from its middle to (0, -3, 0);
+// `opposite` the two valleys of that pair; `all` the six; `turns` the six in three blends, a
+// pair at a time, which must give the body of `all`.
 //
 // Expected, from geometry alone: every ray from the origin meets each spindle once, farther
 // out the nearer it is to that spindle's axis, so the union reaches along each ray as far as
@@ -27,11 +36,14 @@
 // - crossed 481.598779192; turned 45 and joined 613.154991056 (6 faces); 90, 640.987070661;
 // - the star 681.678882643 (8 faces); two stars at 45, 958.578016785 (14 faces); all four at
 //   45, 1420.839188280 (26 faces: 13 different axes).
+// - three spindles have 6 faces (two a spindle); each valley's round adds one between them, and
+//   the spindles' own seams part it at y = 0.
 // Tilted, two spindles stand up to 0.77 tilt apart: `one` at turn 45 has 4 faces and volume
 // 329.834763001 at tilt 1, 315.492186996 at 0.3, 310.175660878 at 0.045, 309.338899367 at
 // 0.005, 309.237106735 at 0.00045 (45 times the zone, 1e-5: two surfaces, never one).
 //
-// Known: PF7134 (at tilt 0 every body is refused: a spindle and its copy turned about its own
+// Known: PF7170 (valleys that meet at a point where their faces are tangent are refused in one
+// blend, and one valley's half is refused); PF7134 (at tilt 0 every body is refused: a spindle and its copy turned about its own
 // axis are not seen to be one surface; nor are their NURBS images); PF7135 (at tilt 0.00045 to
 // 0.045 the join of two spindles runs without an end, so no test point stands there until it is
 // bounded: run it by hand); PF7136 (at tilt 0.1 `one`, and `crossed` at 0.045 and 1, are
@@ -40,12 +52,14 @@
 
 describe("spindles", "Sharp-ended spindles through one point, crossed and in stars, combined with a copy turned about a spindle's own axis, exactly or a hair off it");
 
-let bodies = choice("bodies", "one", ["one", "crossed", "star", "stars"]);
+let bodies = choice("bodies", "one", ["one", "crossed", "three", "star", "stars"]);
 let turn   = param("turn", 45.0, #{ min: 0.0, max: 360.0, unit: "deg" });
 let tilt   = param("tilt", 0.0, #{ min: 0.0, max: 1.0, unit: "mm" });
 let op     = choice("op", "union", ["union", "subtract", "intersect"]);
 let flip   = choice("flip", "off", ["off", "on"]);
-let copy   = choice("copy", "moved", ["moved", "made"]);
+let copy   = choice("copy", "none", ["none", "moved", "made"]);
+let valleys = choice("valleys", "none", ["none", "half", "one", "opposite", "all", "turns"]);
+let r      = param("r", 0.5, #{ min: 0.01, max: 2.0, unit: "mm" });
 
 // the half profile: the axis, then the arc back through (3, 0)
 let lens = arc_polygon([[0.0, 10.0], [0.0, -10.0]], [3.0, 0.0]);
@@ -63,7 +77,7 @@ fn along(a, t) {
 
 fn body(kind, lens, lean, t) {
     let b = revolved(along(lean, t), lens);
-    let more = if kind == "one" { [] } else if kind == "crossed" { [90.0] } else { [45.0, 90.0, 135.0] };
+    let more = if kind == "one" { [] } else if kind == "crossed" { [90.0] } else if kind == "three" { [45.0, 90.0] } else { [45.0, 90.0, 135.0] };
     for a in more {
         b = union(b, revolved(along(lean + a, t), lens));
     }
@@ -74,8 +88,35 @@ let o = [0.0, 0.0, 0.0];
 let kind = if bodies == "stars" { "star" } else { bodies };
 let a = body(kind, lens, lean, 0.0);
 let from = if flip == "on" { turned(a, o, [1.0, 0.0, 0.0], 180.0) } else { a };
-let copies = if bodies == "stars" { 3 } else { 1 };
+let copies = if copy == "none" { 0 } else if bodies == "stars" { 3 } else { 1 };
 let out = a;
+if valleys != "none" {
+    if bodies != "three" || copy != "none" {
+        throw "valleys are rounded on the three spindles alone: bodies three, copy none";
+    }
+    let s0 = revolved(along(lean, 0.0), lens);
+    let s1 = revolved(along(lean + 45.0, 0.0), lens);
+    let s2 = revolved(along(lean + 90.0, 0.0), lens);
+    out = union(union(s0, s1), s2);
+    // the planes stand a little off the points every valley shares
+    let near = 0.05;
+    // the valley of the first pair on the side of z
+    let d = [sin_deg(lean + 22.5), 0.0, cos_deg(lean + 22.5)];
+    let one = on_side(between(s0, s1), [-near * d[0], 0.0, -near * d[2]], d);
+    out = if valleys == "half" {
+        round(out, on_side(one, [0.0, near, 0.0], [0.0, -1.0, 0.0]), r)
+    } else if valleys == "one" {
+        round(out, one, r)
+    } else if valleys == "opposite" {
+        round(out, between(s0, s1), r)
+    } else if valleys == "all" {
+        round(out, [between(s0, s1), between(s1, s2), between(s0, s2)], r)
+    } else {
+        let first = round(out, between(s0, s1), r);
+        let second = round(first, between(s1, s2), r);
+        round(second, between(s0, s2), r)
+    };
+}
 for k in 1..(copies + 1) {
     let b = if copy == "made" {
         body(kind, lens, lean, turn * k)
@@ -100,13 +141,18 @@ if tilt == 0.0 && bodies == "one" && op != "subtract" {
 }
 show(out);
 
-sweep("turn", #{ turn: [0.0, 15.0, 45.0, 90.0, 180.0, 300.0], bodies: ["one", "crossed"] });
-sweep("op", #{ op: ["union", "subtract", "intersect"], bodies: ["one", "crossed"], flip: ["off", "on"] });
+sweep("turn", #{ turn: [0.0, 15.0, 45.0, 90.0, 180.0, 300.0], bodies: ["one", "crossed"], copy: ["moved"] });
+sweep("valleys", #{ bodies: ["three"], copy: ["none"], valleys: ["half", "one", "opposite", "all", "turns"], r: [0.2, 0.5, 1.0] });
+sweep("op", #{ op: ["union", "subtract", "intersect"], bodies: ["one", "crossed"], copy: ["moved"], flip: ["off", "on"] });
 
 // The points proposed for pinning: each is pinned only once a person approves its body in
 // the viewer (`scx-lab record`).
-gate(#{});
-gate(#{ turn: 90.0 });
-gate(#{ bodies: "crossed" });
-gate(#{ bodies: "star" });
-gate(#{ bodies: "stars" });
+gate(#{ copy: "moved" });
+gate(#{ copy: "moved", turn: 90.0 });
+gate(#{ bodies: "crossed", copy: "moved" });
+gate(#{ bodies: "star", copy: "moved" });
+gate(#{ bodies: "stars", copy: "moved" });
+gate(#{ bodies: "three", copy: "none", valleys: "all", r: 0.5 });
+gate(#{ bodies: "three", copy: "none", valleys: "all", r: 1.0 });
+gate(#{ bodies: "three", copy: "none", valleys: "opposite", r: 0.5 });
+gate(#{ bodies: "three", copy: "none", valleys: "half", r: 0.2 });

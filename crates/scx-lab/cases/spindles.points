@@ -10,8 +10,10 @@ point one_turned_45
   param flip off
   param nurbs off
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":264.61987866836904,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.23546217782126}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":2,"outcome":"thin_wall","rank":0,"volume":null}
@@ -25,8 +27,10 @@ point one_turned_45_nurbs
   param flip off
   param nurbs on
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":264.619878668369,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.2354621778213}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":2,"outcome":"thin_wall","rank":0,"volume":null}
@@ -42,8 +46,10 @@ point one_turned_90
   param flip off
   param nurbs off
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 90.0
+  param valleys none
   pin {"area":264.619878668369,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.2354621778213}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":2,"outcome":"thin_wall","rank":0,"volume":null}
@@ -57,8 +63,10 @@ point one_turned_90_nurbs
   param flip off
   param nurbs on
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 90.0
+  param valleys none
   pin {"area":264.61987866836904,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.23546217782126}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":2,"outcome":"thin_wall","rank":0,"volume":null}
@@ -74,8 +82,10 @@ point one_common
   param flip off
   param nurbs off
   param op intersect
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":264.61987866836904,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.23546217782126}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":2,"outcome":"thin_wall","rank":0,"volume":null}
@@ -89,8 +99,10 @@ point one_common_nurbs
   param flip off
   param nurbs on
   param op intersect
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":264.619878668369,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.2354621778213}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":2,"outcome":"thin_wall","rank":0,"volume":null}
@@ -106,8 +118,10 @@ point one_flipped
   param flip on
   param nurbs off
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":264.61987866836904,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.23546217782126}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":3,"outcome":"thin_wall","rank":0,"volume":null}
@@ -121,8 +135,10 @@ point one_flipped_nurbs
   param flip on
   param nurbs on
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":264.61987866836904,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.23546217782126}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":3,"outcome":"thin_wall","rank":0,"volume":null}
@@ -138,8 +154,10 @@ point crossed_turned_45
   param flip off
   param nurbs off
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":488.44742360339086,"edges":26,"faces":8,"outcome":"valid","rank":4,"vertices":20,"volume":613.1549910555958}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":4,"outcome":"thin_wall","rank":0,"volume":null}
@@ -153,8 +171,10 @@ point crossed_turned_45_nurbs
   param flip off
   param nurbs on
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":488.4474234798242,"edges":26,"faces":8,"outcome":"valid","rank":4,"vertices":20,"volume":613.1549910555958}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":4,"outcome":"thin_wall","rank":0,"volume":null}
@@ -170,8 +190,10 @@ point stars_two
   param flip off
   param nurbs off
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":715.6933296545687,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.5780167845807}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":8,"outcome":"thin_wall","rank":0,"volume":null}
@@ -185,8 +207,10 @@ point stars_two_nurbs
   param flip off
   param nurbs on
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":715.6933402686403,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.578016784574}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":8,"outcome":"thin_wall","rank":0,"volume":null}
@@ -202,8 +226,10 @@ point stars_four
   param flip off
   param nurbs off
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":1014.3601778353839,"edges":116,"faces":32,"outcome":"valid","rank":4,"vertices":86,"volume":1420.8391882798342}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":8,"outcome":"thin_wall","rank":0,"volume":null}
@@ -217,8 +243,10 @@ point stars_four_nurbs
   param flip off
   param nurbs on
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":1014.3601815890682,"edges":116,"faces":32,"outcome":"valid","rank":4,"vertices":86,"volume":1420.8391882798255}
   expect known
   scx {"area":null,"kind":"refused","name":"thin_wall","node":8,"outcome":"thin_wall","rank":0,"volume":null}
@@ -234,8 +262,10 @@ point one_tilt_0_1
   param flip off
   param nurbs off
   param op union
+  param r 0.5
   param tilt 0.1
   param turn 45.0
+  param valleys none
   pin {"area":266.0121232534305,"edges":11,"faces":4,"outcome":"valid","rank":4,"vertices":9,"volume":311.32435859096665}
   expect known
   scx {"area":null,"kind":"unsupported","name":"nurbs","node":2,"outcome":"nurbs","rank":0,"volume":null}
@@ -249,8 +279,10 @@ point one_tilt_0_1_nurbs
   param flip off
   param nurbs on
   param op union
+  param r 0.5
   param tilt 0.1
   param turn 45.0
+  param valleys none
   pin {"area":266.0121232534305,"edges":11,"faces":4,"outcome":"valid","rank":4,"vertices":9,"volume":311.32435859096677}
   expect known
   scx {"area":null,"kind":"unsupported","name":"nurbs","node":2,"outcome":"nurbs","rank":0,"volume":null}
@@ -264,8 +296,10 @@ point crossed_tilt_1
   param flip off
   param nurbs off
   param op union
+  param r 0.5
   param tilt 1.0
   param turn 45.0
+  param valleys none
   pin {"area":500.25154647678227,"edges":30,"faces":10,"outcome":"invalid","rank":1,"vertices":23,"volume":631.5215226976013}
   expect known
   scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":4,"outcome":"ssi_pair","rank":0,"volume":null}
@@ -279,8 +313,10 @@ point crossed_tilt_1_nurbs
   param flip off
   param nurbs on
   param op union
+  param r 0.5
   param tilt 1.0
   param turn 45.0
+  param valleys none
   pin {"area":500.2515701126814,"edges":30,"faces":10,"outcome":"invalid","rank":1,"vertices":23,"volume":631.521522697613}
   expect known
   scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":4,"outcome":"ssi_pair","rank":0,"volume":null}
@@ -293,8 +329,10 @@ point one_tilt_1
   param flip off
   param nurbs off
   param op union
+  param r 0.5
   param tilt 1.0
   param turn 45.0
+  param valleys none
   pin {"area":278.42467807613707,"edges":11,"faces":4,"outcome":"valid","rank":4,"vertices":9,"volume":329.83476300050506}
   expect match
 
@@ -306,8 +344,10 @@ point one_tilt_1_nurbs
   param flip off
   param nurbs on
   param op union
+  param r 0.5
   param tilt 1.0
   param turn 45.0
+  param valleys none
   pin {"area":278.424678076137,"edges":11,"faces":4,"outcome":"valid","rank":4,"vertices":9,"volume":329.83476300050506}
   expect match
 
@@ -319,8 +359,10 @@ point one_tilt_0_3
   param flip off
   param nurbs off
   param op union
+  param r 0.5
   param tilt 0.3
   param turn 45.0
+  param valleys none
   pin {"area":268.7939047525433,"edges":11,"faces":4,"outcome":"valid","rank":4,"vertices":9,"volume":315.49218699501426}
   expect match
 
@@ -332,8 +374,10 @@ point one_tilt_0_3_nurbs
   param flip off
   param nurbs on
   param op union
+  param r 0.5
   param tilt 0.3
   param turn 45.0
+  param valleys none
   pin {"area":268.79390475254326,"edges":11,"faces":4,"outcome":"valid","rank":4,"vertices":9,"volume":315.4921869950144}
   expect match
 
@@ -346,8 +390,10 @@ point star_made_45
   param flip off
   param nurbs off
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":715.693331428637,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.57801678458}
   expect known
   scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":13,"outcome":"ssi_pair","rank":0,"volume":null}
@@ -361,8 +407,10 @@ point star_made_45_nurbs
   param flip off
   param nurbs on
   param op union
+  param r 0.5
   param tilt 0.0
   param turn 45.0
+  param valleys none
   pin {"area":715.693344892659,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.5780167845729}
   expect known
   scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":13,"outcome":"ssi_pair","rank":0,"volume":null}

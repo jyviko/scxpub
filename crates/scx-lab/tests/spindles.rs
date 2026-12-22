@@ -3,7 +3,7 @@
 //! axis (Pappus), and where the frame puts them.
 
 use scx_lab::run::{Mode, ModeReport, run};
-use scx_lab::{Point, load};
+use scx_lab::{Point, Value, load};
 
 const CASE: &str = include_str!("../cases/spindles.rhai");
 const PI: f64 = core::f64::consts::PI;
@@ -62,11 +62,13 @@ fn the_profile_is_drawn_in_the_frames_x_and_z() {
     );
 }
 
-/// The case loads at its defaults with the spindles' nodes: a spindle, its turned
+/// The case loads with a moved copy as the spindles' nodes: a spindle, its turned
 /// copy and their join, whose faces descend from the one spindle.
 #[test]
 fn the_case_joins_a_spindle_with_its_turned_copy() {
-    let case = load(CASE, &Point::default()).unwrap_or_default();
+    let mut moved = Point::default();
+    moved.insert("copy".into(), Value::Text("moved".into()));
+    let case = load(CASE, &moved).unwrap_or_default();
     assert_eq!(case.nodes.len(), 3);
     assert_eq!(case.primitives(2).len(), 1);
 }
