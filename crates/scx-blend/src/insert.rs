@@ -16548,9 +16548,8 @@ struct Insert<'a> {
     /// own rib's iso, which the pin's Join holds within the intersection tolerance of the
     /// one section both share (row `PF115`, [`Insert::owe_between`]).
     joined: Vec<EdgeId>,
-    /// The sections two crest ends share where they meet, each with the distance their own
-    /// sections may stand apart ([`Insert::owe_between`]).
-    met_at: Vec<(EdgeId, Length)>,
+    /// The sections two crest ends share where they meet ([`Insert::owe_between`]).
+    met_at: Vec<MetSection>,
     /// The rail ends moved onto another link's Join section (row PF4403,
     /// [`Insert::joined_foot`]): each such vertex covers its edges' ends once they are in.
     joined_ends: Vec<VertexId>,
@@ -16946,6 +16945,18 @@ fn facing_crests(body: &Brep, all: &[Vec<BlendFace>]) -> Vec<(VertexId, EdgeId, 
         .collect()
 }
 
+/// A section two crest ends share: the first one's.
+struct MetSection {
+    /// Its edge.
+    edge: EdgeId,
+    /// The corner tolerance the two ends met within, which the second's own section keeps to
+    /// all along the edge.
+    within: Length,
+    /// The first end's section, whose curve the edge is, and its face's surface: that face's use
+    /// is the section's own iso.
+    owner: (Rib, Surface),
+}
+
 /// A crest end's face, and the rib of the section it ends on.
 type CrestSection<'a> = (&'a BlendFace, &'a Rib);
 
@@ -17177,7 +17188,7 @@ impl Insert<'_> {
         let mut gaps_gone: Vec<(FaceId, EdgeId)> = Vec::new();
         let mut crests = Vec::new();
         // each met edge's shared section, made at the first of its two ends
-        let mut met_sections: Vec<(EdgeId, EdgeId)> = Vec::new();
+        let mut met_sections: Vec<(EdgeId, EdgeId, CrestSection<'_>)> = Vec::new();
         // the lenses past chains' ends (row PF997)
         let mut lenses: Vec<LensEnd> = Vec::new();
         // the supports a mitred corner's chamfers cut beside a sharp edge (row PF1297)
@@ -17449,9 +17460,9 @@ impl Insert<'_> {
                             // `D` (the pin's `blends_meet`), else the two are not one
                             let made = met_sections
                                 .iter()
-                                .find(|(e, _)| met.is_some() && Some(*e) == met_key(crest))
-                                .map(|&(_, sec)| sec);
-                            let sec = if let Some(sec) = made {
+                                .find(|(e, ..)| met.is_some() && Some(*e) == met_key(crest))
+                                .map(|&(_, sec, first)| (sec, first));
+                            let sec = if let Some((sec, (on, first))) = made {
                                 // the pin compares both points within the End's corner
                                 // tolerance (`approx_tol_3d`, [`crate::turn::corner_tol`])
                                 let tol = crate::turn::corner_tol(self.body, [f.sole(); 2]);
@@ -17471,7 +17482,11 @@ impl Insert<'_> {
                                         if (near(a, own[0]) && near(b, own[1]))
                                             || (near(a, own[1]) && near(b, own[0])) =>
                                     {
-                                        self.met_at.push((sec, Length::from_mm(tol)));
+                                        self.met_at.push(MetSection {
+                                            edge: sec,
+                                            within: Length::from_mm(tol),
+                                            owner: (first.clone(), on.surface().clone()),
+                                        });
                                         sec
                                     }
                                     _ => return Err(InsertError::Rib { vertex: *vertex }),
@@ -17480,7 +17495,7 @@ impl Insert<'_> {
                                 let sec = self.rib(*vertex, section.curve(), section.over())?;
                                 self.sampled(sec, section);
                                 if let (Some(_), Some(key)) = (met, met_key(crest)) {
-                                    met_sections.push((key, sec));
+                                    met_sections.push((key, sec, (f, section)));
                                 }
                                 sec
                             };
@@ -23598,10 +23613,12 @@ impl Insert<'_> {
     /// put the two balls' wall feet apart by the radius times the kink. A line or conic
     /// section is searched so too where its use on the second face shows a gap
     /// ([`stands_apart`]): unrecorded, its gap leaked the volume (row `PF2725`, fourth review).
-    /// Two crest ends that meet share the first one's section the same way, as far apart as the
-    /// corner tolerance they were joined within (row `PF7422`: two rounds either side of a bore,
-    /// 5.3e-8 apart). Only their ends were held to it, so one proved farther apart between them
-    /// is no refusal: its use records that distance.
+    /// Two crest ends that meet share the first one's section the same way, within the corner
+    /// tolerance their ends met in (row `PF7422`: two rounds either side of a bore, 5.3e-8
+    /// apart). Every use of it but the first face's own is searched, whatever the edge records or
+    /// its ends and middle show (a gap 2.4e-9 wide lay between them). Ends that agree do not make
+    /// two sections one: a gap proved past the corner tolerance is refused, and one not settled
+    /// must be seen within it ([`seen_within`]).
     fn owe_between(&mut self, new: &[EdgeId]) -> Result<(), InsertError> {
         let zone = self.res.zone();
         let mut owed = Vec::new();
@@ -23620,16 +23637,20 @@ impl Insert<'_> {
             // piece's use its own rib's iso, searched over the sections' width and the
             // tolerance (t2 1218zzDO)
             let shared = self.shared_section(edge, self.tol);
-            let met = self.met_at.iter().find(|(e, _)| *e == edge).map(|m| m.1);
+            let met = self.met_at.iter().find(|m| m.edge == edge);
             let joined = self.joined.contains(&edge) || shared.is_some() || met.is_some();
-            if e.accuracy().is_some() || !(spline || joined) {
+            // a met edge's record is its own section's and says nothing of the second face's
+            if (e.accuracy().is_some() && met.is_none()) || !(spline || joined) {
                 continue;
             }
             // the owner's use of a lune's common section is its own rib's iso over that rib's
             // interval on its own face's surface, the edge that rib's curve: exact by
             // construction but for the rib's own record, which it carries (t2 1218zzDO); only
             // that identical iso is passed over
-            let owner = shared.and_then(|_| self.shared_owner(edge));
+            // a met section's owner likewise
+            let owner = shared
+                .and_then(|_| self.shared_owner(edge))
+                .or_else(|| met.map(|m| (&m.owner.0, &m.owner.1)));
             for u in e.uses().flatten() {
                 let (
                     None,
@@ -23651,13 +23672,15 @@ impl Insert<'_> {
                 {
                     continue;
                 }
-                if !unread(face.surface(), pc, *on, spline) {
+                // a met section's second pcurve was proved on its own section, not on this edge
+                if met.is_none() && !unread(face.surface(), pc, *on, spline) {
                     continue;
                 }
-                let reach = match shared {
-                    Some(aim) => Length::from_mm(aim),
-                    None if joined => self.res.xsect().max(met.unwrap_or_default()),
-                    None => zone,
+                let reach = match (shared, met) {
+                    (Some(aim), _) => Length::from_mm(aim),
+                    (None, Some(m)) => m.within,
+                    (None, None) if joined => self.res.xsect(),
+                    (None, None) => zone,
                 };
                 // a Join's line or conic section, the first face's: on that face it is its
                 // own form, exact where made, but the second face ends on its own section,
@@ -23665,7 +23688,10 @@ impl Insert<'_> {
                 // (row PF2725: a round run on over a crease it does not resolve). Its gap is
                 // read where the ends or the middle show one past the fine width of an exact
                 // use (a thousandth of the zone)
-                if !spline && !stands_apart(face.surface(), pc, curve, *interval, zone) {
+                if !spline
+                    && met.is_none()
+                    && !stands_apart(face.surface(), pc, curve, *interval, zone)
+                {
                     continue;
                 }
                 let surface = face.surface();
@@ -23691,28 +23717,19 @@ impl Insert<'_> {
                             }
                         }
                         Between::NotHere => {}
-                        Between::Off(gap) => {
+                        Between::Off(_) => {
                             let face = face.id();
-                            // two met crest ends' sections are joined by their ends, however
-                            // far apart they run between: the use says how far. The search
-                            // ended once past the reach, its upper end anywhere, so it is
-                            // asked again for twice what it proved
-                            let far = met.and_then(|_| {
-                                let aim = Length::from_mm(2.0 * gap.lower());
-                                let search = if spline {
-                                    between_samples
-                                } else {
-                                    between_sections
-                                };
-                                match search(surface, pc, curve, *interval, zone, aim) {
-                                    Between::Within(g) | Between::Exact(g) => Some(g.mm()),
-                                    _ => Some(gap.upper()).filter(|g| g.is_finite()),
-                                }
-                            });
-                            let Some(far) = far else {
-                                return Err(InsertError::Unbounded { edge, face });
-                            };
-                            stands.push((face, edge, far));
+                            return Err(InsertError::Unbounded { edge, face });
+                        }
+                        // ends that meet do not make two sections one: with their gap not
+                        // settled, they must be seen within the tolerance their ends met in
+                        Between::Undecided
+                            if met.is_some_and(|m| {
+                                !seen_within(surface, (pc, curve, *interval), m.within)
+                            }) =>
+                        {
+                            let face = face.id();
+                            return Err(InsertError::Unbounded { edge, face });
                         }
                         // recorded to the reach the search ran to (row PF2878: a Join's
                         // section, searched to the intersection tolerance, was recorded to the
@@ -30001,6 +30018,20 @@ fn stands_apart(
         .any(|&t| !((surface.point(pc.point(t)) - curve.point(t)).length() <= fine))
 }
 
+/// Whether the image of pcurve `pc` on `surface` is seen within `within` of `curve` at the ends of
+/// `over` and the [`SLIP_SAMPLES`] steps between them. Two arcs of one radius may join the same two
+/// points; no proof that they are one, so the use still owes it.
+fn seen_within(
+    surface: &Surface,
+    (pc, curve, over): (&Curve2, &Curve, Extent1d),
+    within: Length,
+) -> bool {
+    (0..=SLIP_SAMPLES).all(|i| {
+        let t = over.min() + over.length() * (f64::from(i) / f64::from(SLIP_SAMPLES));
+        (surface.point(pc.point(t)) - curve.point(t)).length() <= within.mm()
+    })
+}
+
 /// A use's image and its recorded bound (`None` within the tolerance).
 type Placed = (UseGeom, Option<Arc<Recorded>>);
 
@@ -31699,6 +31730,84 @@ mod tests {
     /// the plane by `high` between two of the nine samples it was called exact by. It is written on
     /// the curve continued, which its pcurve is no projection of, whole or split at a crossing: each
     /// piece is read all the same, and the one with the excursion states it or is refused.
+    /// The section a met edge is made from, a quarter turn of radius 1.5 about the axis, against
+    /// another round's section between the same two points (row PF7422): held within the corner
+    /// tolerance all along, not at its ends alone, whether or not the search settles.
+    #[test]
+    fn sections_that_share_their_ends_are_one_only_within_the_corner_tolerance() {
+        use core::f64::consts::FRAC_PI_2;
+
+        use super::{Between, between_sections, seen_within, stands_apart};
+        use scx_curve::{Circle, Curve, Curve2, Line2};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::{Length, Resolution};
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_surface::{Cylinder, Surface};
+
+        let zone = Resolution::default().zone();
+        let within = zone * crate::insert::TOL_FACTOR;
+        let over = Extent1d::new(0.0, FRAC_PI_2).unwrap();
+        let about = |x: f64, y: f64| Frame::new(Point3::new(x, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let edge = Curve::Circle(
+            Circle::new(about(0.0, 0.0), Length::from_mm(1.5), Sense::Forward).unwrap(),
+        );
+        // the iso z = 0 of a round about (x, y), from angle `u` on at `rate`
+        let section = |[x, y]: [f64; 2], r: f64, u: f64, rate: f64| {
+            let on = Line2::new(Point2::new(u, 0.0), Vec2::new(rate, 0.0)).unwrap();
+            let round = Cylinder::new(about(x, y), Length::from_mm(r), Sense::Forward).unwrap();
+            (Surface::Cylinder(round), Curve2::Line(on))
+        };
+        let read = |(s, pc): &(Surface, Curve2)| {
+            (
+                between_sections(s, pc, &edge, over, zone, within),
+                seen_within(s, (pc, &edge, over), within),
+            )
+        };
+        // one radius and the same two ends, bent the other way
+        let other = section([1.5; 2], 1.5, -FRAC_PI_2, -1.0);
+        for (t, end) in [(0.0, [1.5, 0.0]), (FRAC_PI_2, [0.0, 1.5])] {
+            let at = other.0.point(other.1.point(t)) - Point3::new(end[0], end[1], 0.0);
+            assert!(at.length() < 1e-15, "{at:?}");
+        }
+        assert!(
+            matches!(read(&other), (Between::Off(_), false)),
+            "{:?}",
+            read(&other)
+        );
+        // the same arc, wider by a part of the tolerance and by more than it
+        let near = section([0.0; 2], 1.5 + 0.5 * within.mm(), 0.0, 1.0);
+        let (Between::Within(gap), true) = read(&near) else {
+            panic!("{:?}", read(&near));
+        };
+        assert!(
+            (0.5 * within.mm()..=within.mm()).contains(&gap.mm()),
+            "{gap:?}"
+        );
+        let far = section([0.0; 2], 1.5 + 1.5 * within.mm(), 0.0, 1.0);
+        assert!(
+            matches!(read(&far), (Between::Off(_), false)),
+            "{:?}",
+            read(&far)
+        );
+        // a gap at the tolerance itself, which no search settles: seen within it, so it is owed
+        let at = section([0.0; 2], 1.5 + within.mm() * (1.0 - 1e-9), 0.0, 1.0);
+        assert!(
+            matches!(read(&at), (Between::Undecided, true)),
+            "{:?}",
+            read(&at)
+        );
+        // one narrower than an exact use's fine width shows at no sample a plain Join reads, and
+        // is stated all the same
+        let thin = section([0.0; 2], 1.5 + zone.mm() / 4096.0, 0.0, 1.0);
+        assert!(!stands_apart(&thin.0, &thin.1, &edge, over, zone));
+        let (Between::Exact(gap), true) = read(&thin) else {
+            panic!("{:?}", read(&thin));
+        };
+        assert!(gap.mm() >= zone.mm() / 4100.0, "{gap:?}");
+    }
+
     #[test]
     fn a_rail_run_past_its_knots_is_read_between_the_samples() {
         use std::sync::Arc;
