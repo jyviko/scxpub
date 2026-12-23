@@ -413,10 +413,12 @@ fn two_distances_past_the_thin_wall_are_kept_each_on_its_face() {
     }
 }
 
-/// A net rim's chamfer sends every edge asked with it to the traced cuts, so each is held to its
-/// distances there. One asked by an angle is not proved to keep any: refused, in either order.
+/// A chamfer asked by a distance and an angle beside a net rim's, in either order. The two edges
+/// are apart, so each is blended on its own and only the rim comes to the traced cuts. The angled
+/// one, on the block's far bottom edge, takes `tan(angle) / 2` of a square off all along: its feet
+/// stand 1 and `tan(angle)` from the edge at both ends of a straight face.
 #[test]
-fn a_chamfer_by_an_angle_asked_with_a_net_rim_is_refused_in_either_order() {
+fn an_edge_chamfered_by_an_angle_beside_a_net_rim_keeps_its_angle_in_either_order() {
     let body = all_nets(&slit());
     let far = body
         .edges()
@@ -432,33 +434,79 @@ fn a_chamfer_by_an_angle_asked_with_a_net_rim_is_refused_in_either_order() {
         .map(scx_brep::Edge::id)
         .collect::<Vec<_>>();
     assert_eq!(far.len(), 1);
-    let along = body.edge(far[0]).unwrap().fins().next().unwrap().face;
+    // the face the distance is measured along: the block's bottom
+    let along = body
+        .edge(far[0])
+        .unwrap()
+        .fins()
+        .map(|f| f.face)
+        .find(|f| {
+            let b = body.face(*f).unwrap().bounding_box().unwrap();
+            b.max().z < 1e-6
+        })
+        .unwrap();
     let near = BlendAsk {
         edges: vec![rim(&body, RIMS[0])],
         size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
         section: Section::Chord,
     };
+    let angle: f64 = 0.5;
     let angled = BlendAsk {
         edges: far,
         size: Size::Chamfer(Chamfer::DistanceAngle {
             distance: mm(1.0),
+            angle,
+            along,
+        }),
+        section: Section::Chord,
+    };
+    let up = angle.tan();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (name, asks) in [
+            ("rim first", [near.clone(), angled.clone()]),
+            ("angle first", [angled.clone(), near.clone()]),
+        ] {
+            let name = format!("{proofs:?} {name}");
+            let got = within(proofs, |cx| blend(&body, &asks, cx));
+            let got = got.unwrap_or_else(|e| panic!("{name}: {e:?}")).done.body;
+            // 11280 less the rim's 240 and the prism of the angled one
+            holds(&got, 11, 11_040.0 - 30.0 * up, proofs, &name);
+            for x in [0.0, 60.0] {
+                for (y, z) in [(19.0, 0.0), (20.0, up)] {
+                    let at = Point3::new(x, y, z);
+                    let off = got
+                        .vertices()
+                        .map(|v| v.point().distance(at))
+                        .fold(f64::INFINITY, f64::min);
+                    assert!(off <= 1e-6, "{name}: {off} from {at:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A net rim asked by a distance and an angle is not proved to keep any distances: refused.
+#[test]
+fn a_net_rim_chamfered_by_an_angle_is_refused() {
+    let body = all_nets(&slit());
+    let edge = rim(&body, RIMS[0]);
+    let along = body.edge(edge).unwrap().fins().next().unwrap().face;
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(Chamfer::DistanceAngle {
+            distance: mm(3.0),
             angle: 0.5,
             along,
         }),
         section: Section::Chord,
     };
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        for asks in [
-            [near.clone(), angled.clone()],
-            [angled.clone(), near.clone()],
-        ] {
-            let got = within(proofs, |cx| blend(&body, &asks, cx));
-            assert!(
-                matches!(got, Err(InsertError::Unrolled { .. })),
-                "{proofs:?}: {:?}",
-                got.map(|b| b.done.body.faces().count())
-            );
-        }
+        let got = within(proofs, |cx| blend(&body, &[ask.clone()], cx));
+        assert!(
+            matches!(got, Err(InsertError::Unrolled { .. })),
+            "{proofs:?}: {:?}",
+            got.map(|b| b.done.body.faces().count())
+        );
     }
 }
 

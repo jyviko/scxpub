@@ -151629,7 +151629,7 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - `cone_wall` makes one region `W` an edge (`tool`), all on the body as it stands, and takes them away one Boolean each (`take`), their
   changes composed. More than one is taken only where their boxes are proved more than the zone apart; otherwise the refusal stands.
 - Each cut is held to the crease trim's checks: something left, in no more pieces, no other air opened (`room::opened`).
-- The distances are proved kept (`keeps_distances`), on every chamfer that comes this way, an edge asked beside the net rim too: the trace takes
+- The distances are proved kept (`keeps_distances`), on every chamfer that comes this way (an edge asked beside the net rim and apart from it is blended on its own): the trace takes
   fixed offsets read at the edge's middle, whose feet land short of the distances where a face bends across the edge or the wedge turns along
   it. The feet built are read, not the offsets: each wall is a plane or a net whose control points lie in one plane to rounding, so its section
   square to the edge is straight, and the edge and the rail, enclosed over their whole lengths, stand the distance asked apart within the
@@ -151641,7 +151641,8 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Mapping: `bound_open_fillet_ends`, `trim_at_creases` -> `scx_blend::cone_wall` (partial: regions proved apart, one Boolean each).
 - Tests: scx-blend `net_slit_chamfer.rs`, both proof modes, Full clean, against closed forms: both rims, either rim, a hollow end face, a rim
   with another edge at another size, two unequal distances, a rail that leaves past a flat end face; refused: a boss in a region's way,
-  regions that meet, a wall that bends, a ruled wall that twists, an angle asked beside a net rim in either order.
+  regions that meet, a wall that bends, a ruled wall that twists, a net rim asked by an angle. An edge asked by an angle
+  beside a net rim keeps its angle, in either order.
 - slow-downs: the slit on nets, op only, release, instructions:u best of 3 on one core: 968 M Sample, 996 M Prove, against the pin's
   503 M (1.9x); main refused it after 95 M and 126 M. On `cone_wall.rs`'s wedge at 0.4, chamfer 1.5 and round 1.5 cost main's to 1 M.
 - sampled: none new. retries: none. Not built, still refused on nets: `hole_tangent_wall` `three_walls_gaps_round_nurbs` and
