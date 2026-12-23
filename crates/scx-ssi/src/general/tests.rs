@@ -1945,24 +1945,27 @@ fn more_flat_pairs_than_the_limit_end_the_look() {
 }
 
 /// What a run of parts of a side holds, each part one long and a run of two next to `o`, off, too short to
-/// meet: `r` a part on a rim of both, `+` and `-` one on a slope up or down, `c` one clear, `?` one of which
-/// nothing is proved. The side is at the height given where each part begins.
+/// meet: `r` a part on a rim of both, `+` and `-` one on a slope up or down, `?` one of which
+/// nothing is proved. Each part's ends are at the height given.
 #[test]
 fn a_side_meets_the_other_patch_on_a_rim_of_both_alone() {
     use super::pieces::{Part, Stretch};
 
     let free = |parts: &str, height: Option<f64>| {
         let mut run = Stretch::new(2.0);
+        let above = |up: bool| height.is_some_and(|h| if up { h >= -0.1 } else { h <= 0.1 });
         parts.chars().all(|c| {
             let part = match c {
                 'o' => Part::Off,
                 'r' => Part::Rim,
-                '+' => Part::Slope { grows: true },
-                '-' => Part::Slope { grows: false },
-                'c' => Part::Clear,
+                '+' | '-' => Part::Slope {
+                    grows: c == '+',
+                    from: above(c == '+'),
+                    to: above(c == '-'),
+                },
                 _ => Part::Open,
             };
-            run.next(part, 1.0, || height.map(|h| (h, 0.1)))
+            run.next(part, 1.0)
         }) && run.ends()
     };
     for (parts, height, want) in [
@@ -1990,17 +1993,6 @@ fn a_side_meets_the_other_patch_on_a_rim_of_both_alone() {
         ("r-----o", Some(0.5), false),
         ("o-----r", Some(-0.5), false),
         ("r+++++o", None, false),
-        // The last of a slope may be clear, and clear parts alone are no way from a rim or past it.
-        ("r+ccccco", Some(0.0), true),
-        ("r+c+cc?o", Some(0.0), true),
-        ("occccc-r", Some(0.0), true),
-        ("r+ccccco", Some(-0.5), false),
-        ("occcccco", Some(0.0), false),
-        ("rccccco", Some(0.0), false),
-        ("occcccr", Some(0.0), false),
-        ("r+cccr", Some(0.0), false),
-        ("occc", Some(0.0), false),
-        ("cccco", Some(0.0), false),
         // It turns back, or nothing is known of it on the way.
         ("r+++---o", Some(0.0), false),
         ("r++?+++o", Some(0.0), false),

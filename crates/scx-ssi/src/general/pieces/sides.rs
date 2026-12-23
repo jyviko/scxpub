@@ -8,28 +8,25 @@
 //! - on a **rim** of both: every point of it proved within `Z` of a rim of the other patch, as far as
 //!   that patch has it (`Curve::coincident_within`). That is what makes the two one edge, and nothing
 //!   wider does: the edges' own meeting has what lies there;
-//! - on a **slope**: the height of the side over the other patch, the signed distance from its foot
-//!   there, is proved to grow all along it, or to fall. Its derivative along the side is the other
-//!   patch's normal at the foot times the side's tangent, and both are enclosed;
-//! - **clear**: proved more than `Z / 2` from the whole other patch;
+//! - on a **slope**: standing over the other patch at one end, on the one side of it, the part is nowhere on that
+//!   patch from there on;
 //! - or **open**, none of these.
 //!
 //! A run of parts that are neither off nor on a rim holds no meeting in two cases ([`Stretch`]):
 //!
 //! - It is at most `Z / 2` long and next to a part that is off. Every point of it is then at least
 //!   `Z / 2` from the other patch.
-//! - It leaves a rim of both on a slope, from a height that is not on the far side of nought by more than the
-//!   rounding of evaluating it, and goes off. From there the height only grows, so the side does not
-//!   come back to the other patch. The last of the way, where the height is near `Z`, may be clear parts: a side
-//!   that leaves tangent to the other patch is long at that height. Clear parts with no slope from a
-//!   rim are no such run: a side that stays within `Z` is undecided at any height.
+//! - It leaves a rim of both by slopes that all go one way, and goes off, or the same read from its end. Where each
+//!   begins, the side's height over its foot on the other patch is read, and is not on the far side of nought by
+//!   more than the rounding of the two points.
 //!
-//! Why a slope from nought does not come back: the foot of a point within `Z` of the other patch moves
-//! continuously as the point moves along the side, and the derivative of the height is the normal at that foot times
-//! the side's tangent, with nothing from the foot's own motion. Each part's product is proved over every
-//! piece its feet can be on, so the height is monotone over the whole run. Past a rim the patch is taken
-//! to go on along its tangents, with the rim's normals. This asks that the patch bends no tighter than `Z`,
-//! and is nowhere within `Z` of another part of itself with the normal the same way: no face is so.
+//! **The slope.** Let `S_u`, `S_v` be boxes of the other patch's partials over one rectangle of its parameters that
+//! holds every piece within `Z` of the part and the feet of its two ends, `N` their cross product and `T` a box of the side's tangent. The slope is
+//! up where `N . T > 0` and `N . N > 0` for every choice in the boxes. Let the side be at `q + h n`, `h >= 0`, with `q` a place
+//! in the rectangle and `n` along the normal there, and be at a place `q'` of the patch later in the part. Then `q' - q = h n + d t`
+//! with `d > 0` and `t` in `T`; and, by the mean value along the line from `q` to `q'` in the rectangle, `q' - q` is in the
+//! span of two vectors `a` of `S_u` and `b` of `S_v`. So `(a x b) . (q' - q)` is nought, and it is
+//! `h (a x b) . n + d (a x b) . t`, more than nought. A slope down is the same with the signs turned.
 //!
 //! Anything else is undecided: a stretch that lies on the other patch's inside, whether or not it
 //! leaves it further on; one that touches that inside at a point, or pierces it; one that stays within `Z`
@@ -38,6 +35,7 @@
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3};
@@ -45,14 +43,11 @@ use scx_nurbs::Approach;
 use scx_nurbs::arc_length::point_rounding;
 use scx_nurbs_surface::ParamAxis;
 
-use super::{Candidates, Piece, PiecePair, boxes_apart, exact, sides_of, square_to_sides};
+use super::{Candidates, Piece, PiecePair, sides_of};
 use crate::error::SsiError;
 
 /// The most pairs looked at for one side of a patch: a limit of effort, not of proof.
 const MOST_SIDES: usize = 1 << 16;
-
-/// The most pieces of the other patch one part's slope is asked over: a limit of effort.
-const MOST_SLOPE: usize = 1 << 8;
 
 /// The longest run next to a part that is off that needs no proof of its own, in coincidences: what is
 /// left of one between the two is the least distance of its points from the other patch.
@@ -69,8 +64,14 @@ const OVER: f64 = 0.5;
 pub(in super::super) enum Part {
     Off,
     Rim,
-    Slope { grows: bool },
-    Clear,
+    Slope {
+        grows: bool,
+        /// Whether, read from its start, it goes away from the other patch: the height there is not on the
+        /// far side of nought.
+        from: bool,
+        /// The same, read back from its end.
+        to: bool,
+    },
     Open,
 }
 
@@ -83,6 +84,15 @@ enum Since {
     Rim,
 }
 
+/// Parts one after the other on one slope.
+#[derive(Clone, Copy, Debug)]
+struct Sloped {
+    grows: bool,
+    long: f64,
+    /// Whether each goes away from the other patch read back from its end.
+    back: bool,
+}
+
 /// The run of parts neither off nor on a rim that the look along a side is in (module docs).
 #[derive(Debug)]
 pub(in super::super) struct Stretch {
@@ -91,10 +101,8 @@ pub(in super::super) struct Stretch {
     short: f64,
     /// The length of the first parts, that near to a part before them that is off.
     head: f64,
-    /// The length of the clear parts after those, before any slope.
-    clear: f64,
-    /// The length of the parts on one slope after those, clear ones among them too, and which way it goes.
-    slope: Option<(bool, f64)>,
+    /// The parts on one slope after those.
+    slope: Option<Sloped>,
     /// The length from the first part that has no proof yet: it has to be off after this.
     tail: f64,
 }
@@ -109,32 +117,20 @@ impl Stretch {
             since,
             short,
             head: 0.0,
-            clear: 0.0,
             slope: None,
             tail: 0.0,
         }
     }
 
     const fn is_empty(&self) -> bool {
-        self.head == 0.0 && self.clear == 0.0 && self.slope.is_none() && self.tail == 0.0
+        self.head == 0.0 && self.slope.is_none() && self.tail == 0.0
     }
 
-    /// Takes the next part, `long` at most. `height` is the side's height over the other patch where the part begins,
-    /// with its rounding, `None` where it is not known. `false` where the run can no longer be proved
-    /// to hold no meeting.
-    pub(in super::super) fn next(
-        &mut self,
-        part: Part,
-        long: f64,
-        height: impl FnOnce() -> Option<(f64, f64)>,
-    ) -> bool {
-        // Whether the height there has the sign of one that grows (or falls) from nought.
-        let from_nought = |grows: bool| {
-            height().is_some_and(|(h, slack)| if grows { h >= -slack } else { h <= slack })
-        };
+    /// Takes the next part, `long` at most. `false` where the run can no longer be proved to hold no meeting.
+    pub(in super::super) fn next(&mut self, part: Part, long: f64) -> bool {
         match part {
             Part::Off => {
-                let kept = self.slope.map_or(self.clear, |(_, l)| l);
+                let kept = self.slope.map_or(0.0, |s| s.long);
                 // A slope between two parts that are off may cross the other patch.
                 let free = self.since == Since::Rim || self.tail > 0.0 || kept <= self.short;
                 *self = Self::after(Since::Off, self.short);
@@ -143,59 +139,45 @@ impl Stretch {
             Part::Rim => {
                 let free = match self.since {
                     _ if self.is_empty() => true,
-                    // Read from the rim the slope goes the other way.
-                    Since::Off if self.tail == 0.0 => match self.slope {
-                        Some((grows, _)) => from_nought(!grows),
-                        None => self.clear == 0.0,
-                    },
+                    Since::Off if self.tail == 0.0 => self.slope.is_none_or(|s| s.back),
                     _ => false,
                 };
                 *self = Self::after(Since::Rim, self.short);
                 free
             }
-            Part::Slope { .. } | Part::Clear | Part::Open => {
+            Part::Slope { .. } | Part::Open => {
                 if self.tail > 0.0 {
                     self.tail += long;
                     return self.tail <= self.short;
                 }
                 if self.since == Since::Off
                     && self.slope.is_none()
-                    && self.clear == 0.0
                     && self.head + long <= self.short
                 {
                     self.head += long;
                     return true;
                 }
-                if part == Part::Clear {
-                    match &mut self.slope {
-                        Some((_, l)) => {
-                            *l += long;
-                            return true;
-                        }
-                        None if self.since == Since::Off => {
-                            self.clear += long;
-                            return true;
-                        }
-                        None => {}
-                    }
-                }
-                if let Part::Slope { grows } = part {
-                    let (goes_on, so_far) = match (self.slope, self.since) {
-                        (Some((way, l)), _) => (way == grows, l),
-                        (None, Since::Off) => (true, self.clear),
-                        (None, Since::Rim) => (from_nought(grows), 0.0),
-                        (None, Since::Start) => (false, 0.0),
+                if let Part::Slope { grows, from, to } = part {
+                    let (goes_on, so_far, back) = match (self.slope, self.since) {
+                        (Some(s), Since::Rim) => (s.grows == grows && from, s.long, true),
+                        (Some(s), _) => (s.grows == grows, s.long, s.back),
+                        (None, Since::Off) => (true, 0.0, true),
+                        (None, Since::Rim) => (from, 0.0, true),
+                        (None, Since::Start) => (false, 0.0, true),
                     };
                     if goes_on {
-                        self.slope = Some((grows, so_far + long));
+                        self.slope = Some(Sloped {
+                            grows,
+                            long: so_far + long,
+                            back: back && to,
+                        });
                         return true;
                     }
                 }
                 // From a rim the slope before this holds no meeting; from a part that is off it
                 // has to be short too.
                 let before = match (self.since, self.slope) {
-                    (Since::Off, Some((_, l))) => l,
-                    (Since::Off, None) => self.clear,
+                    (Since::Off, Some(s)) => s.long,
                     _ => 0.0,
                 };
                 self.tail = before + long;
@@ -206,7 +188,7 @@ impl Stretch {
 
     /// Whether the run holds no meeting where the side ends with it.
     pub(in super::super) fn ends(&self) -> bool {
-        self.slope.is_none() && self.clear == 0.0 && self.tail == 0.0
+        self.slope.is_none() && self.tail == 0.0
     }
 }
 
@@ -228,9 +210,8 @@ struct Side<'r> {
 
 /// A place on a patch nearest a point, as far as Newton's steps find it.
 struct Foot {
-    /// How far the point is from it.
-    apart: f64,
-    /// The part of that along the normal, signed, and the rest.
+    at: Point2,
+    /// How far the point is from it along the normal, signed, and aside.
     height: f64,
     aside: f64,
 }
@@ -302,7 +283,7 @@ impl Candidates<'_> {
     /// ends with the first run that shows nothing.
     ///
     /// perf: a part within the coincidence of the other patch asks for the nearest place on each of its rims, and, on none
-    /// of them, for the slope over the pieces near its foot.
+    /// of them, for the slope over the pieces near it.
     fn side_free(
         &self,
         side: &Side<'_>,
@@ -334,16 +315,12 @@ impl Candidates<'_> {
                 Part::Rim
             } else {
                 // Near a rim a part is cut to the end, so that where the side passes it, it is seen on it.
-                // A clear part there too: what is between a rim and a part that is off is to be short.
                 let by_rim = self.extents.get(1 - side.of).is_none_or(|e| {
                     let by = |p: &Piece| sides_of(&p.uv, e).iter().any(Option::is_some);
                     near.iter().any(by)
                 });
-                match self.slope(side, &line, &near, budget, stop)? {
-                    Some(grows) if small || !by_rim => Part::Slope { grows },
-                    _ if (small || !by_rim) && self.line_clear(side.of, &line, &near) => {
-                        Part::Clear
-                    }
+                match self.slope(side, &line, &near) {
+                    Some(slope) if small || !by_rim => slope,
                     _ if small => Part::Open,
                     _ => {
                         let Some([first, then]) = self.halved(side.of, &line) else {
@@ -355,10 +332,9 @@ impl Candidates<'_> {
                     }
                 }
             };
-            let height = || self.height(side.of, line.uv.min(), &near);
             // The longest way through the part's box.
             let long = line.bbox.min().distance(line.bbox.max());
-            if !run.next(part, long, height) {
+            if !run.next(part, long) {
                 return Ok(false);
             }
         }
@@ -411,32 +387,6 @@ impl Candidates<'_> {
         self.prove(&pair).is_none() || self.apart_sideways(&pair)
     }
 
-    /// Whether the part `line` of a side of patch `k` is proved more than half the coincidence off every
-    /// piece of `near`, and so off the other patch, whose other pieces are further.
-    fn line_clear(&self, k: usize, line: &Piece, near: &[Piece]) -> bool {
-        let (Some(s), Some(o)) = (self.surfaces.get(k), self.surfaces.get(1 - k)) else {
-            return false;
-        };
-        near.iter().all(|over| {
-            let own = [(*s, line), (*o, over)];
-            let slabs = own
-                .iter()
-                .flat_map(|(_, p)| p.slabs.iter().flatten().map(|s| s.axis));
-            let across = own
-                .iter()
-                .flat_map(|(s, p)| square_to_sides(s, p))
-                .flatten();
-            slabs.chain(across).any(|m| {
-                let (Some(a), Some(b)) = (self.range(k, line, m), self.range(1 - k, over, m))
-                else {
-                    return false;
-                };
-                let gap = (Ivl::from(0.5 * self.tol) * exact(m).norm()).hi;
-                (b - a).lo > gap || (a - b).lo > gap
-            })
-        })
-    }
-
     /// Whether every point of the part `line` is proved within the coincidence of one of `rims`, the other
     /// patch's, between the feet of the part's ends on it.
     fn on_rim(
@@ -485,75 +435,33 @@ impl Candidates<'_> {
         Ok(false)
     }
 
-    /// Which way the height of the side over the other patch goes all along the part `line`:
-    /// `Some(true)` where it is proved to grow, `Some(false)` to fall. `near` holds every piece within the coincidence of the part.
-    ///
-    /// The derivative is the normal at the foot times the side's tangent. A foot is no further from its point
-    /// than any place of the patch is, so the feet of the part's points are within the part's size and the
-    /// distance of its middle from one such place; only the pieces that near are asked.
-    fn slope(
-        &self,
-        side: &Side<'_>,
-        line: &Piece,
-        near: &[Piece],
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<bool>, SsiError> {
-        let other = 1 - side.of;
-        let (Some(s), Some(o)) = (self.surfaces.get(side.of), self.surfaces.get(other)) else {
-            return Ok(None);
-        };
-        let p = s.point(line.uv.mid());
-        let (Some(foot), Some(jet)) = (self.foot(other, p, near), s.swept_jet_over(line.uv)) else {
-            return Ok(None);
-        };
-        let along = if side.along_v { jet.sv } else { jet.su };
-        let size = line.bbox.min().distance(line.bbox.max());
-        let reach = foot.apart + size + rounding(p);
-        // Past the coincidence there may be a nearer piece that is not in `near`.
-        if reach.is_nan() || reach > self.tol {
-            return Ok(None);
+    /// The part `line` as a slope over the other patch, up along its normal or down (module docs); `None` where it is not proved one.
+    /// `near` holds every piece within the coincidence of the part.
+    fn slope(&self, side: &Side<'_>, line: &Piece, near: &[Piece]) -> Option<Part> {
+        let (s, o) = (self.surfaces.get(side.of)?, self.surfaces.get(1 - side.of)?);
+        let ends = [line.uv.min(), line.uv.max()].map(|uv| s.point(uv));
+        let feet = ends.map(|p| self.foot(1 - side.of, p, near));
+        let mut over = near.iter().map(|p| p.uv).reduce(|a, b| a.union(b))?;
+        for foot in feet.iter().flatten() {
+            over = over.union(Extent2d::from_corners(foot.at, foot.at)?);
         }
-        let (mut stack, mut way, mut asked) = (near.to_vec(), None, 0);
-        while let Some(over) = stack.pop() {
-            budget.charge(1)?;
-            stop.check()?;
-            asked += 1;
-            if asked > MOST_SLOPE {
-                return Ok(None);
-            }
-            if boxes_apart(&line.bbox, &over.bbox, reach) {
-                continue;
-            }
-            let grows = match o.normal_over(over.uv).map(|n| n.dot(along)) {
-                Some(d) if d.lo > 0.0 => true,
-                Some(d) if d.hi < 0.0 => false,
-                _ => {
-                    if over.bbox.max_length() <= 0.5 * size {
-                        return Ok(None);
-                    }
-                    let Some(halves) = self.halved(other, &over) else {
-                        return Ok(None);
-                    };
-                    stack.extend(halves);
-                    continue;
-                }
+        let (own, jet) = (s.swept_jet_over(line.uv)?, o.swept_jet_over(over)?);
+        let normal = jet.su.cross(jet.sv);
+        let way = normal.dot(if side.along_v { own.sv } else { own.su });
+        let known = way.lo.is_finite() && way.hi.is_finite() && normal.dot(normal).lo > 0.0;
+        if !known || (way.lo <= 0.0 && way.hi >= 0.0) {
+            return None;
+        }
+        let grows = way.lo > 0.0;
+        let [from, to] = [(0, grows), (1, !grows)].map(|(k, above)| {
+            let (Some(p), Some(Some(foot))) = (ends.get(k), feet.get(k)) else {
+                return false;
             };
-            if way.is_some_and(|w| w != grows) {
-                return Ok(None);
-            }
-            way = Some(grows);
-        }
-        Ok(way)
-    }
-
-    /// The height of patch `k` at `uv` over the other patch, with the rounding of both points; `None` where no
-    /// foot is found to that rounding.
-    fn height(&self, k: usize, uv: Point2, near: &[Piece]) -> Option<(f64, f64)> {
-        let p = self.surfaces.get(k)?.point(uv);
-        let foot = self.foot(1 - k, p, near)?;
-        let slack = 2.0 * rounding(p);
-        (foot.aside <= slack).then_some((foot.height, slack))
+            let slack = 2.0 * rounding(*p);
+            let height = if above { foot.height } else { -foot.height };
+            foot.aside <= slack && height >= -slack
+        });
+        Some(Part::Slope { grows, from, to })
     }
 
     /// The place on patch `side` nearest `p`, by Newton's steps from the nearest middle of the pieces `near`, kept on the
@@ -571,7 +479,7 @@ impl Candidates<'_> {
             let to = p - s.point(uv);
             let height = to.dot(n);
             let now = Foot {
-                apart: to.length(),
+                at: uv,
                 height,
                 aside: (to - n * height).length(),
             };
