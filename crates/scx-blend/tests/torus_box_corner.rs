@@ -589,7 +589,7 @@ fn every_edge_of_a_torus_box_s_twin_is_the_rolling_ball_s() {
 /// The torus less the upright prism between four cylinders of one radius about axes `m` from
 /// its own, their arcs meeting at `(+-16, +-16)`: [`body`] with bulging walls.
 fn bulging(m: f64) -> Brep {
-    let radius = (16.0 + m).hypot(16.0);
+    let radius = scx_num::fmath::hypot(16.0 + m, 16.0);
     let wall = |d: [f64; 2]| {
         with_cx(|cx| {
             // the seam stands on the far side, off the prism
@@ -641,7 +641,7 @@ fn every_edge_of_a_torus_cut_by_bulging_walls_is_the_rolling_ball_s() {
             };
             fs.first() != fs.last() && fs.iter().any(wall)
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect();
     let runs = [
         ("analytic", &b, Proofs::Sample),
