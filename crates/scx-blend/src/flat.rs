@@ -922,11 +922,13 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_curve::Line2;
     use scx_make::Span;
     use scx_num::budget::Stop;
     use scx_num::cert::{Basis, Recorded};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+    use scx_num::vector2d::Vec2;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_planar::{Region, Segment};
@@ -1157,8 +1159,8 @@ mod tests {
     /// A prism over `z` 0..20 whose wall from `(0, 10)` is put on the degree-one net through
     /// `(0, 10)`, `(100, 10)`, `(164, 74)` and `(200, 110)`, the turn at the knot of `far` and
     /// the next knot 64 steps of 2^-53 on. The wall ends where the net is at `far.to`. Its loop
-    /// is written in uv by hand, round `u` 0 to there and `v` 0..1, its far side bowed out by a
-    /// parabola or a rational line. The edges in space are the prism's own: the uses record how
+    /// is written in uv by hand, round `u` 0 to there and `v` 0..1, its far side a line, as
+    /// the walls of PF6447 have it, or bowed out by a parabola, or a rational line. The edges in space are the prism's own: the uses record how
     /// far the loop may stand off them, 4 mm where it goes past the knot and 8 mm where a
     /// rational line runs along the edge at another speed. `reversed` has both parameters run
     /// the other way.
@@ -1236,9 +1238,14 @@ mod tests {
             let (interval, [a, b]) = ends[&u.edge];
             let (t0, t1) = (interval.min(), interval.max());
             let at_far = a[0] == b[0] && a[0] == turn(to);
+            let nurbs = |c| Curve2::Nurbs(Arc::new(c));
             let curve = if let Some(w) = far.weights.filter(|_| at_far) {
                 let knots = KnotVector::new(1, vec![t0, t0, t1, t1]).unwrap();
-                NurbsCurve::new(knots, vec![a, b], Some(w.to_vec())).unwrap()
+                nurbs(NurbsCurve::new(knots, vec![a, b], Some(w.to_vec())).unwrap())
+            } else if at_far && far.bow == 0.0 {
+                let along = (b[1] - a[1]) / (t1 - t0);
+                let start = Point2::new(a[0], a[1] - t0 * along);
+                Curve2::Line(Line2::new(start, Vec2::new(0.0, along)).unwrap())
             } else {
                 let mid = if at_far {
                     turn(to + 2.0 * far.bow * STEP)
@@ -1247,12 +1254,9 @@ mod tests {
                 };
                 let pts = vec![a, [mid, 0.5 * (a[1] + b[1])], b];
                 let knots = KnotVector::new(2, vec![t0, t0, t0, t1, t1, t1]).unwrap();
-                NurbsCurve::new(knots, pts, None).unwrap()
+                nurbs(NurbsCurve::new(knots, pts, None).unwrap())
             };
-            u.geom = UseGeom::Pcurve {
-                curve: Curve2::Nurbs(Arc::new(curve)),
-                interval,
-            };
+            u.geom = UseGeom::Pcurve { curve, interval };
             let off = if far.weights.is_some() { 8.0 } else { 4.0 };
             if far.to > 0.0 || far.bow > 0.0 || far.weights.is_some() {
                 u.bound = Some(Arc::new(Recorded {
@@ -1269,8 +1273,12 @@ mod tests {
     fn reach(side: Far, reversed: bool) -> (Option<f64>, f64) {
         let (body, face) = wall(side, reversed);
         let far = |b: Extent2d| {
-            let u = if reversed { 1.0 - b.x_min() } else { b.x_max() };
-            (u - side.knot) / STEP
+            let past = if reversed {
+                (1.0 - side.knot) - b.x_min()
+            } else {
+                b.x_max() - side.knot
+            };
+            past / STEP
         };
         let acc = Accuracy::new(Length::from_mm(1e-10)).unwrap();
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
