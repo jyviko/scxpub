@@ -777,7 +777,7 @@ pub struct ByDistance {
 /// [`SurfaceError::NotReached`] for a distance not finite and positive, or not reached in
 /// [`BRACKET_TRIES`] doublings; [`SurfaceError::NotExtendable`] for a kind other than a
 /// NURBS surface, a blend, a revolution or an extrusion (an analytic face is grown by its own
-/// closed forms, an offset by [`extend_offset_by_distance`]); [`SurfaceError::Across`]
+/// closed forms, but Ruled by its B-spline form; an offset by [`extend_offset_by_distance`]); [`SurfaceError::Across`]
 /// where the length cannot be enclosed to the stop; those of the iso curve, its continuation
 /// and [`extend`].
 pub fn extend_by_distance(
@@ -854,6 +854,14 @@ pub fn extend_by_distance_at(
             ) =>
         {
             form = Arc::new(p.to_nurbs(&form_box(p.domain(), dom))?);
+            &form
+        }
+        // An analytic face run off flat, by its exact B-spline form over its box (every other
+        // continuation of it is itself, its caller's to grow).
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
+            if how == ContinueAs::Ruled =>
+        {
+            form = Arc::new(surface.to_nurbs(&dom)?);
             &form
         }
         _ => {

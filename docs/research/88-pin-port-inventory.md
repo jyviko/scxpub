@@ -152216,3 +152216,38 @@ sampled: none new. retries: none. splits: none.
 - Nothing is undecided, but one pair under Prove at 1e-6: the upright's round against the junction's round at the seam's corner (`Unresolved`).
 - Test: `a_net_s_seam_beside_a_box_corner_inside_the_setback_is_crossed_by_the_round`. Lab: `edges_all_seam_short_link_nurbs` and
   `edges_all_seam_in_setback_wd_nurbs`, refused before, are held to the truth.
+## PF6014, PF7303 as built (2026-12-23, area-extend-flat-2)
+
+- `Continuation::Ruled` is the pin's flat run-off (#31971, SolidCraft's Tangent). An edge whose surface is straight across it
+  goes on by the surface itself; a face that is its surface's whole box by its rows, one face; any other edge is refused as
+  `ExtendUnsupported::FlatRunOff`, and the caller builds the strip with `scx_surfacing::law::law_extend` at 0. The pin chooses
+  the same way (`FLAT_RUN_OFF_OF_A_TRIMMED_EDGE`), but where it has no strip either it trims along the surface with a note;
+  here that stays a refusal.
+- An extension through its own face is refused, `ExtendRefusal::RunsBack` (the pin's `runs_back_through_nothing`, #34464), in
+  every continuation. The grown face's surface is proved one to one over its parameters (`scx_surface::one_to_one`, moved out
+  of `scx_blend::run_on`). Cells that do not touch are clear where their boxes are more than the resolution apart
+  (nearer, where the surface is one to one over the box holding both), and are searched for a crossing: one place at
+  two parameters, proved on the surface itself by Krawczyk's test (three of the four parameters, the partials independent, so
+  the sheets cross and are not tangent), both in the grown face and one off the old by more than the resolution. A cell is cut where its halves
+  are about equally long in space, not in its parameter: a net grown nearly as far as its parameter goes has most of it over
+  next to no length (`a_ball_whose_parameter_runs_out_stops_at_its_own_reach`). The pin drops what it
+  finds within a thousandth of the face's least side of an edge, and reads 17 by 17 points where it cannot intersect; neither
+  is done here.
+- Not decided: Prove refuses (`RunBackUndecided`), any other mode builds the sheet, owes `Owed::RunsBack` and warns.
+- `extend_sheet_to_cut` does not ask: for a reach the caller cuts back (up to a target, at each other), as in the pin.
+- The strip of 90 degrees, radius 10, 20 tall: flat at 10 to 40. As a B-spline its mirror (Tangent) is clear to 25 and refused
+  from 26. A cylinder carried on past a whole turn is not asked: its own refusals stand.
+- The general intersector is not asked. Given one self-crossing net twice with two extents it answers that a crossing pair does
+  not meet (PF7639; `one_net_through_itself_is_found_to_cross`, ignored). Cutting each cell out as its own patch avoids that,
+  but a cut net is not the surface: beside a weight of 2^50 a row of length 1 came out 1/17 mm off.
+- A net is straight across an edge (`curved::straight_across`) where its rulings are proved one way and the edge square to them.
+  Parallel legs of the control net are not enough: with rows of different weights the lines between them turn. Weights in
+  one ratio and parallel legs are. Not proved: `FlatRunOff`.
+- The bound between two rational curves (`scx_nurbs::deviation`) carried a weight's rounding at the size of the points: at
+  radius 20000 a side was 1.6e-4 from itself, and a grown rational strip could not be written. A weight is now counted at its
+  own size.
+- Not asked: an extension of one face through another face of the sheet (nor by the pin).
+- sampled: `Owed::RunsBack`. retries: none. slow-downs: the check, on NURBS and procedural faces only (`// perf:` in
+  `grow_sheet`): over the faces `scx-local`'s extend tests grow, half take
+  under 20 microseconds, nine in ten under 0.4 ms, the longest 0.20 s, the sheet that touches itself and stays undecided (test
+  build, CI). The pin's was not measured.

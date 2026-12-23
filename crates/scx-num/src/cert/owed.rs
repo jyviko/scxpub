@@ -204,4 +204,5 @@ owed_kinds! {
     HeightSlices = 84, "height_slices", "none", pending;
     LawArcLength = 71, "law_arc_length", "solidcore::blend::fillet_law::arc_length::ArcLengthMap::for_edge", pending;
     RoundedPole = 88, "rounded_pole", "none", pending;
+    RunsBack = 89, "runs_back", "none", pending;
 }
