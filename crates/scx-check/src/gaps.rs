@@ -250,6 +250,36 @@ pub(crate) fn trim_bound_by<'r>(
     zone: f64,
     lifts: Lifts,
 ) -> Option<f64> {
+    raised(u, records, zone, |allowed| {
+        let seen = lifts.samples().then(|| seen_lift(u, allowed)).flatten();
+        seen.or_else(|| lift(u, zone))
+    })
+}
+
+/// [`trim_bound`], the lift it measures charged to `budget`: the points the search evaluated, and
+/// at least one unit; nothing where the records alone give the bound. A search `budget` cuts short
+/// leaves the allowance as the bound, and `budget` run out.
+pub(crate) fn trim_bound_charged<'r>(
+    u: Use<'_>,
+    records: impl IntoIterator<Item = Option<&'r Recorded>>,
+    zone: f64,
+    budget: &mut Budget,
+) -> Option<f64> {
+    raised(u, records, zone, |_| {
+        let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
+        let found = lift_in(u, LIFT_WIDTH * zone, &mut own);
+        budget.record(own.used().max(1));
+        found
+    })
+}
+
+/// [`trim_bound`] with the lift as `measure` reads it, given the allowance, where it is read.
+fn raised<'r>(
+    u: Use<'_>,
+    records: impl IntoIterator<Item = Option<&'r Recorded>>,
+    zone: f64,
+    measure: impl FnOnce(f64) -> Option<f64>,
+) -> Option<f64> {
     let given = records
         .into_iter()
         .fold(0.0f64, |g, r| g.max(r.map_or(0.0, |r| r.acc.length().mm())));
@@ -257,11 +287,7 @@ pub(crate) fn trim_bound_by<'r>(
     let b = if given >= allowed {
         given
     } else {
-        let measured = match lifts.samples().then(|| seen_lift(u, allowed)).flatten() {
-            Some(seen) => Some(seen),
-            None => lift(u, zone),
-        };
-        given.max(measured.map_or(allowed, |g| g.min(allowed)))
+        given.max(measure(allowed).map_or(allowed, |g| g.min(allowed)))
     };
     Some(b).filter(|b| b.is_finite())
 }
@@ -313,7 +339,11 @@ pub(crate) fn lift(u: Use<'_>, zone: f64) -> Option<f64> {
 
 /// [`lift`] searched until its bracket is `width` wide.
 pub(crate) fn lift_to(u: Use<'_>, width: f64) -> Option<f64> {
-    let mut budget = Budget::new(LIFT_WORK);
+    lift_in(u, width, &mut Budget::new(LIFT_WORK))
+}
+
+/// [`lift_to`] on `budget`.
+fn lift_in(u: Use<'_>, width: f64, budget: &mut Budget) -> Option<f64> {
     let stop = Stop::new();
     let surface = u.face().surface();
     let r = match u.edge().shape() {
@@ -327,7 +357,7 @@ pub(crate) fn lift_to(u: Use<'_>, width: f64) -> Option<f64> {
                 curve,
                 interval,
                 Aim::Width(width),
-                &mut budget,
+                budget,
                 &stop,
             )
         }
@@ -337,7 +367,7 @@ pub(crate) fn lift_to(u: Use<'_>, width: f64) -> Option<f64> {
             lift_of(u),
             Target::Point(u.edge().start().point()),
             width,
-            &mut budget,
+            budget,
             &stop,
         ),
     };

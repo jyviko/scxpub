@@ -148943,3 +148943,17 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   not proving it only keeps a flag. A loft's leave (`loft/leave.rs`) and slab (`loft/slab.rs`) refuse on it, so they ask the stored
   surface, as before, and `planar_fold` too where it is planar: at half the zone the near-cusp lofts of PF6128 were refused.
   `Offset`'s regularity through `certify_offset_regular`.
+## PF7318 as built (2026-12-23): the crease proof reads an edge's gap from a certified bound
+
+- Fault, since PF2576: the proof that a plane or a flat net and a net meet only along shared edges (`cross::band::crease`) took how far each face
+  lies from the edge from the records: 0 with no record, and a record under the resolution at its word. The gaps check proves only its allowance
+  there. A wall half the resolution under its edge, rising at 0.1, was cleared though it comes through the sheet five times the resolution from
+  the edge.
+- Now the bound the bands read (`gaps::trim_bound`): the records raise it, and where they are under the allowance the lift is searched and the
+  search charged to the pair (`trim_bound_charged`). A search that runs out loses the proof. The end vertices' records are no longer terms, as in
+  the bands (PF5806).
+- Cost, the crossing check of every distinct body of the recorded cases, G instructions, release, one core, Sample, before and after: shell (120
+  bodies) 672.1 and 666.2, fillets (380) 1,275.0 and 1,265.2, booleans (474) 1,421.2 and 1,408.6; Prove the same. Findings and pairs left open are
+  the same in number. The lift was asked 46 times on the shell bodies and 186 on the fillets', for 487 and 411 units in all, 54 at most.
+- Tests: `faces_cross_flat_net.rs`, a wall under its edge that crosses and one over it that does not, on a flat net and on a plane, with no record
+  and with three small ones, both modes, both face orders, three places. Sampled: none. Retries: none.

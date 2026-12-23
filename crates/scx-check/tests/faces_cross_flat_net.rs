@@ -6,6 +6,9 @@
 //! shared edge runs across its box and lies on no side of it. It meets `z = 0` at `t = 0`, the
 //! shared edge, and at `t = -a / b`, the line `y = w a / b`, inside both faces where that lies in
 //! `0..1`: a crossing as deep as the line lies from the edge.
+//!
+//! [`SUNK`] stands half the resolution under the edge it is on, which its gap allows: its line
+//! lies further from the edge than the allowance, whatever the use's record says of the gap.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -19,21 +22,26 @@ use scx_brep::{
 use scx_check::{Finding, Findings, faces_cross};
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::Surface;
+use scx_surface::{Plane, Surface};
 
-/// The wall's `w`, `a` and `b`.
+/// The wall's `w`, `a` and `b`, how far the whole of it lies under where these put it, and how much
+/// each of its sides has come in at its top.
 #[derive(Clone, Copy)]
 struct Wall {
     w: f64,
     a: f64,
     b: f64,
+    low: f64,
+    inset: f64,
 }
 
 /// Leaves the sheet at 45 degrees and bends on up: the shared edge is all they share.
@@ -41,12 +49,16 @@ const CLEAR: Wall = Wall {
     w: 1.0,
     a: 1.0,
     b: 1.0,
+    low: 0.0,
+    inset: 0.0,
 };
 /// Starts down, 45 degrees under the sheet, and comes up through it half a millimetre in.
 const THROUGH: Wall = Wall {
     w: 1.0,
     a: -1.0,
     b: 2.0,
+    low: 0.0,
+    inset: 0.0,
 };
 /// Starts down at 0.2 to the sheet and comes up through it at `y = -8e-4`, 80 times the
 /// resolution from the edge; between the two it lies up to `a^2 / 4 b = 4e-5` under it.
@@ -54,6 +66,27 @@ const HAIR: Wall = Wall {
     w: 0.2,
     a: -0.04,
     b: 10.0,
+    low: 0.0,
+    inset: 0.0,
+};
+
+/// Rises at 0.1 from half the resolution under its edge, bending on up and narrowing, and comes up through the sheet at
+/// `y = -5e-5`, five times the resolution from the edge.
+const SUNK: Wall = Wall {
+    w: 1.0,
+    a: 0.1,
+    b: 1.0,
+    low: 5e-6,
+    inset: 1.0,
+};
+
+/// Rises at 45 degrees from as far over its edge as [`SUNK`] is under it: over the sheet all the way.
+const RAISED: Wall = Wall {
+    w: 1.0,
+    a: 1.0,
+    b: 1.0,
+    low: -5e-6,
+    inset: 1.0,
 };
 
 /// How far the wall's chart is sheared: the shared edge is `v = SHEAR u` there.
@@ -212,9 +245,23 @@ fn sheet([ab, cd, db, ac]: [EdgeId; 4]) -> Leaf {
 }
 
 /// The sheet and the wall.
-fn walled(Wall { w, a, b }: Wall, m: &Affine, turned_round: bool) -> Brep {
+fn walled(wall: Wall, m: &Affine, turned_round: bool) -> Brep {
+    let Wall {
+        w,
+        a,
+        b,
+        low,
+        inset,
+    } = wall;
     let mut s = Sewing::new(m);
-    let side = |x: f64| [[x, 0.0, 0.0], [x, -0.5 * w, 0.5 * a], [x, -w, a + b]];
+    let side = |x: f64| {
+        let by = if x > 0.0 { -inset } else { inset };
+        [
+            [x, 0.0, 0.0],
+            [x + 0.5 * by, -0.5 * w, 0.5 * a - low],
+            [x + by, -w, a + b - low],
+        ]
+    };
     let [va, vb] = NEAR.map(|p| s.vertex(p));
     let [vc, vd] = FAR.map(|p| s.vertex(p));
     let [ve, vf] = [10.0, 0.0].map(|x| s.vertex(side(x)[2]));
@@ -233,7 +280,12 @@ fn walled(Wall { w, a, b }: Wall, m: &Affine, turned_round: bool) -> Brep {
             let (u, v) = (f64::from(i) / 2.0, f64::from(j) / 2.0);
             let t = high * v - SHEAR * u;
             let tt = high * high * last(j) - 2.0 * high * SHEAR * u * v + SHEAR * SHEAR * last(i);
-            [10.0 * u, -w * t, a * t + b * tt]
+            let ut = high * u * v - SHEAR * last(i);
+            [
+                10.0 * u + inset * (t - 2.0 * ut),
+                -w * t,
+                a * t + b * tt - low,
+            ]
         })
         .collect();
     let (slope, up) = (SHEAR / high, 1.0 / high);
@@ -373,6 +425,51 @@ fn each_place(body: impl Fn(&Affine, bool) -> Brep, read: impl Fn(&str, &Finding
     }
 }
 
+/// `b` with every use of the edge `e` stating `mm` of its gap, or nothing.
+fn stating(b: &Brep, e: EdgeId, mm: Option<f64>) -> Brep {
+    let mut d = b.clone().into_draft();
+    let faces: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+    let mut set = 0;
+    for f in faces {
+        let loops = &mut d.face_mut(f).unwrap().loops;
+        for u in loops.iter_mut().flat_map(|l| &mut l.uses) {
+            if u.edge == e {
+                u.bound = mm.map(|mm| {
+                    Arc::new(Recorded {
+                        acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+                        basis: Basis::Measured,
+                    })
+                });
+                set += 1;
+            }
+        }
+    }
+    assert_eq!(set, 2);
+    d.finish(&Document::with_resolution(b.resolution()))
+        .unwrap()
+        .0
+}
+
+/// `b` with its sheet, put in place by `m`, on a plane.
+fn on_plane(b: &Brep, m: &Affine) -> Brep {
+    let far = EdgeId::from_raw(1);
+    let sheet = b
+        .faces()
+        .find(|f| f.uses().any(|u| u.edge().id() == far))
+        .unwrap();
+    let round: Vec<_> = sheet.uses().map(|u| (u.edge().id(), u.sense())).collect();
+    let at = |p: [f64; 3]| m.apply(Point3::from(p));
+    let o = at([0.0; 3]);
+    let (z, x) = (at([0.0, 0.0, 1.0]) - o, at([1.0, 0.0, 0.0]) - o);
+    let plane = Surface::Plane(Plane::new(Frame::new(o, z, x).unwrap()));
+    let doc = Document::with_resolution(b.resolution());
+    let mut d = b.clone().into_draft();
+    let loops = d.exact_loops(&plane, &[round], &doc).unwrap();
+    let face = d.face_mut(sheet.id()).unwrap();
+    (face.surface, face.loops) = (plane, loops);
+    d.finish(&doc).unwrap().0
+}
+
 fn clear(name: &str, f: &Findings) {
     assert!(f.list.is_empty() && f.undecided.is_empty(), "{name}: {f:?}");
 }
@@ -401,6 +498,36 @@ fn a_wall_that_comes_back_through_a_flat_net_crosses_it() {
 #[test]
 fn a_wall_that_comes_back_a_hair_from_the_edge_crosses_it() {
     each_place(|m, round| walled(HAIR, m, round), crossed);
+}
+
+/// The wall's gap at the edge is within the resolution, so the body is good with no record of it
+/// and with one that states less: neither may be taken for the gap.
+#[test]
+fn a_wall_half_the_resolution_under_its_edge_crosses_the_sheet_whatever_its_records_say() {
+    each_record(SUNK, crossed);
+}
+
+/// Off its edge by as much, and no crossing, the wall is clear whatever the records say.
+#[test]
+fn a_wall_half_the_resolution_over_its_edge_is_clear_of_the_sheet_whatever_its_records_say() {
+    each_record(RAISED, clear);
+}
+
+/// The wall in each place on the flat net and on a plane, its uses of the shared edge with no record
+/// and with ones that state less than the gap and hardly more.
+fn each_record(wall: Wall, read: impl Fn(&str, &Findings)) {
+    let ab = EdgeId::from_raw(0);
+    for mm in [None, Some(1e-9), Some(1e-6), Some(5.1e-6)] {
+        for plane in [false, true] {
+            each_place(
+                |m, round| {
+                    let b = walled(wall, m, round);
+                    stating(&if plane { on_plane(&b, m) } else { b }, ab, mm)
+                },
+                |name, f| read(&format!("{mm:?}, on a plane {plane}, {name}"), f),
+            );
+        }
+    }
 }
 
 #[test]
