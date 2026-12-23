@@ -1351,3 +1351,100 @@ fn a_boss_pushed_through_its_block_leaves_a_box_standing_apart_whole() {
         }
     }
 }
+
+/// A boss `x` along whose top is moved to z = 0 under a plate whose underside is at `under`; both
+/// are moved there where `both` (the underside from 3 over it). `stands`: the gap is a wall.
+#[track_caller]
+fn gap_over_a_boss(x: f64, under: f64, both: bool, stands: bool) {
+    let at = |lo: V, hi: V| block([lo[0] + x, lo[1], lo[2]], [hi[0] + x, hi[1], hi[2]]);
+    let from = if both { 3.0 } else { under };
+    let base = at([-30.0, -25.0, -20.0], [30.0, 25.0, -10.0]);
+    let post = at([20.0, -25.0, -10.0], [30.0, 25.0, 5.0]);
+    let plate = at([-30.0, -25.0, from], [30.0, 25.0, 10.0]);
+    let boss = at([-5.0, -5.0, -10.0], [5.0, 5.0, -4.0]);
+    let b = union(&union(&union(&base, &post), &plate), &boss);
+    let mut with = vec![(level(&b, [x, 0.0, -4.0]), 0.0)];
+    if both {
+        // The plate's underside, the one flat at that height; `level` finds only small faces.
+        let flat = |s: &Surface| {
+            matches!(s, Surface::Plane(p) if p.frame().z().as_vec().z.abs() > 0.9
+                && (p.frame().origin().z - from).abs() < 1e-9)
+        };
+        let faces: Vec<FaceId> = b
+            .faces()
+            .filter(|f| flat(f.surface()))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(faces.len(), 1);
+        with.push((faces[0], under));
+    }
+    let to: Vec<(FaceId, Surface)> = with
+        .iter()
+        .map(|&(f, z)| {
+            let Surface::Plane(p) = b.face(f).unwrap().surface() else {
+                panic!("not flat");
+            };
+            let at = Frame::new(p3([x, 0.0, z]), p.frame().z().as_vec(), v3(X)).unwrap();
+            (f, Surface::Plane(scx_surface::Plane::new(at)))
+        })
+        .collect();
+    let (body, warned) = if both {
+        if let Some(d) = with_cx(|cx| scx_local::moved_through::<()>(&b, &to, cx)).unwrap() {
+            (d.body, !d.report.warnings.is_empty())
+        } else {
+            let d = with_cx(|cx| scx_local::replace_faces(&b, &to, cx)).unwrap();
+            (d.body, !d.report.warnings.is_empty())
+        }
+    } else {
+        let d = with_cx(|cx| move_faces(&b, &[to[0].0], down(4.0), cx)).unwrap();
+        (d.body, !d.report.warnings.is_empty())
+    };
+    let gap = if stands { 0.0 } else { under };
+    let want = 35_000.0 + 500.0 * under + 3000.0 * (10.0 - under) + 1000.0 + 100.0 * gap;
+    holds(&body, want, b.faces().count() - usize::from(!stands));
+    assert_eq!(warned, !stands, "{x} {under}");
+    let said: f64 = body.removed().iter().map(|r| r.bound).sum();
+    let gone = if stands {
+        0.0
+    } else {
+        (100.0 * under).next_up()
+    };
+    assert!(
+        said >= gone && said <= gone * (1.0 + 1e-5),
+        "{said} of {gone}"
+    );
+}
+
+/// PF7544: the Boolean and the full check read two faces as one place up to the zone and the
+/// rounding of the coordinates about them, 1.07e-13 here and 3.66e-12 a metre along. A gap in that
+/// band is closed and named as one of the zone is; it stood, and the body failed the check. Past
+/// the band it is a wall.
+#[test]
+fn a_gap_a_rounding_over_the_zone_is_closed_or_a_wall_and_never_fails_the_check() {
+    let zone = doc().resolution().zone().mm();
+    for (x, over, stands) in [
+        (0.0, 5e-14, false),
+        (0.0, 1.0e-13, false),
+        (0.0, 1.2e-13, true),
+        (0.0, 3e-13, true),
+        (1000.0, 1e-12, false),
+        (1000.0, 3.5e-12, false),
+        (1000.0, 4.5e-12, true),
+    ] {
+        gap_over_a_boss(x, zone + over, false, stands);
+    }
+}
+
+/// PF7544: the same where both faces of the gap are moved.
+#[test]
+fn a_gap_a_rounding_over_the_zone_between_two_moved_faces_is_closed_or_a_wall() {
+    let zone = doc().resolution().zone().mm();
+    for (over, stands) in [
+        (0.0, false),
+        (5e-14, false),
+        (1.0e-13, false),
+        (1.2e-13, true),
+    ] {
+        gap_over_a_boss(0.0, zone + over, true, stands);
+    }
+}
