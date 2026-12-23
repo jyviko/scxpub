@@ -53,11 +53,17 @@ impl Moved {
         }
     }
 
+    /// Whether it is on the plane of the leg or the cap before the turn, or `after` it.
+    fn on_leg(&self, after: bool) -> bool {
+        let [before, behind] = self.legs;
+        if after { behind } else { before }
+    }
+
     /// Whether it stayed on the plane a side makes along `run`, whose start it stands at, or whose
     /// end: a plane along a leg, or one square to a bend's axis.
     fn on_plane(&self, run: Run, start: bool) -> bool {
         match run {
-            Run::Line => self.legs[usize::from(start)],
+            Run::Line => self.on_leg(start),
             Run::Arc { axis, .. } => self.foot || self.axis.is_some_and(|a| along(a, axis)),
         }
     }
@@ -117,7 +123,7 @@ impl Build<'_, '_> {
             return Ok(None);
         }
         for j in [i, i + 1] {
-            if self.moved(k, j)?.is_some_and(|m| !m.legs[usize::from(end)]) {
+            if self.moved(k, j)?.is_some_and(|m| !m.on_leg(end)) {
                 return self.off_plane(e, cap);
             }
         }

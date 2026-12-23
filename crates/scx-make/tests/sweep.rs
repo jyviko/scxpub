@@ -9745,7 +9745,7 @@ fn off_their_walls(b: &Brep) -> Vec<(FaceId, usize, f64, f64)> {
                 .map(|n| interval.min() + (interval.max() - interval.min()) * f64::from(n) / 8.0)
                 .map(|t| {
                     let p = pc.point(t);
-                    (s.point(p.x, p.y) - curve.point(t)).length()
+                    (s.point(p) - curve.point(t)).length()
                 })
                 .fold(0.0, f64::max);
             let bound = u.bound().map_or(0.0, |b| b.acc.length().mm());

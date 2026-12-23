@@ -24,10 +24,10 @@
 use crate::assembly::runs_off_by;
 
 use super::{
-    Accuracy, AngleAxis, AngleLine2, Arc, Arc2, Arcs, BTreeMap, Basis, Build, Curve, Curve2,
-    Defect, EdgeId, EdgeUse, Extent1d, FaceId, Length, Line2, LoopRecord, MakeError, Place, Plane,
-    Point2, Point3, Recorded, Run, Segment, Sense, Spindle, Surface, TAU, Turning, Unsupported,
-    UseGeom, Vec2, Vec3, Verdict, VertexId, Wall, fmath, rail_length, rail_width,
+    AngleAxis, AngleLine2, Arc, Arc2, Arcs, BTreeMap, Build, Curve, Curve2, Defect, EdgeId,
+    EdgeUse, Extent1d, FaceId, Length, Line2, LoopRecord, MakeError, Place, Plane, Point2, Point3,
+    Run, Segment, Sense, Spindle, Surface, TAU, Turning, Unsupported, UseGeom, Vec2, Vec3, Verdict,
+    VertexId, Wall, fmath, rail_length, rail_width,
 };
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
