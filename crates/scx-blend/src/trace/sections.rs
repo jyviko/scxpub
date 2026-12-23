@@ -714,12 +714,20 @@ fn seam_section(
         return Ok(None);
     }
     let (mut lo, mut hi) = ((ta, ga), (tb, gb));
-    let mut seed = sa.uv();
+    // the parameter each end was solved at, and its feet: a step is solved from the nearer end,
+    // as a section far along the edge is no start for one beside the other end (row PF1992)
+    let mut from = [(ta, sa.uv()), (tb, sb.uv())];
     for _ in 0..SEAM_STEPS {
         let t = lo.0 + (hi.0 - lo.0) * lo.1 / (lo.1 - hi.1);
         if !t.is_finite() {
             return Ok(None);
         }
+        let [a, b] = from;
+        let (_, seed) = if (t - a.0).abs() <= (t - b.0).abs() {
+            a
+        } else {
+            b
+        };
         let Some((g, on, s)) = across(t, seed, budget)? else {
             return Ok(None);
         };
@@ -729,13 +737,14 @@ fn seam_section(
         if g.abs() <= SETTLED * tol {
             return Ok(None); // across the seam's line, past its end
         }
-        seed = s.uv();
         // the end kept twice is halved (Illinois), or one end could stay for good
         if g * lo.1 > 0.0 {
             lo = (t, g);
+            from = [(t, s.uv()), b];
             hi.1 *= 0.5;
         } else {
             hi = (t, g);
+            from = [a, (t, s.uv())];
             lo.1 *= 0.5;
         }
     }

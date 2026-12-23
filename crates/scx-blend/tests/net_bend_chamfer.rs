@@ -437,7 +437,13 @@ fn an_unequal_chamfer_under_a_lofted_wall_that_bulges_keeps_its_distances() {
             vec![
                 Segment::line(p(0.0, -10.0), p(1.0, -10.0)),
                 Segment::line(p(1.0, -10.0), p(1.0, 0.0)),
-                Segment::bezier(&[p(1.0, 0.0), p(0.5, 0.5 * k), p(0.0, 0.0)]).unwrap(),
+                // the parabola of control points (1, 0), (0.5, k / 2), (0, 0), raised to a cubic
+                Segment::Cubic {
+                    start: p(1.0, 0.0),
+                    c1: p(2.0 / 3.0, k / 3.0),
+                    c2: p(1.0 / 3.0, k / 3.0),
+                    end: p(0.0, 0.0),
+                },
                 Segment::line(p(0.0, 0.0), p(0.0, -10.0)),
             ]
         };

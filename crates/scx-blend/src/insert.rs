@@ -5817,7 +5817,17 @@ pub(crate) fn blend_seams(
     // the caller's turn rules and setbacks at the joined edges' ends carried onto the
     // turned body (t2 1221zzNY)
     if let Some((off, opts)) = crate::seam_pieces::off_mitre_tips(body, asks, opts, cx) {
-        let Blended { done, made, fills } = blend_run_on(&off.body, &off.asks, &opts, cx)?;
+        // the turn joins a chain's pieces, a chamfer's cut where it starts to narrow with them,
+        // so the joined edge is cut there again (row PF1992)
+        // perf: PF1992: one more trace alone of a joined edge with a tangent end
+        let Blended { done, made, fills } =
+            match crate::narrow_split::cut(&off.body, &off.asks, cx)? {
+                Some(cut) => {
+                    let made = blend_run_on(&cut.body, &cut.asks, &opts, cx)?;
+                    back_on(cut, made)
+                }
+                None => blend_run_on(&off.body, &off.asks, &opts, cx)?,
+            };
         let changes = off.changes.then(done.changes, &done.body, |o| o);
         let report = reported(&done.body, done.report.work);
         return Ok(Blended::new(
