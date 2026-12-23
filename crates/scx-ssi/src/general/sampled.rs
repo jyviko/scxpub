@@ -2680,8 +2680,12 @@ mod tests {
     /// A ball of radius 3 about the origin and a rod of radius `1 - thin` along z about (2, 0)
     /// touch from inside at (3, 0, 0), where their one curve `(2 + cos t, sin t,
     /// 2 sqrt(2) sin(t / 2))` crosses itself, its two arms not square to each other. The refit
-    /// of the arm from that node on, the node's end told as one where they touch.
-    fn refit_from_the_touch(thin: f64) -> Option<(NurbsCurve<3>, [Curve2; 2], Taken)> {
+    /// of the arm from that node on, the node's end told as one where they touch and its first
+    /// `proved` of 32 spans as proved against both walls, looser than the bar, so re-traced.
+    fn refit_from_the_touch(
+        thin: f64,
+        proved: usize,
+    ) -> Option<(NurbsCurve<3>, [Curve2; 2], Taken)> {
         use scx_num::fmath::{cos, sin};
         use scx_num::frame::{Frame, Sense};
         use scx_num::units::Length;
@@ -2739,11 +2743,19 @@ mod tests {
             chain(&spans, |s| s.uv.1).unwrap(),
         ]
         .map(|c| Curve2::Nurbs(Arc::new(c)));
+        let walls: Vec<([Point3; 2], f64)> = spans
+            .iter()
+            .take(proved)
+            .map(|s| {
+                let [p, .., q] = s.space.map(|[x, y, z]| Point3::new(x, y, z));
+                ([p, q], 6e-6)
+            })
+            .collect();
         refit_keeping(
             &curve,
             &uv,
             Contact::Transversal,
-            &[],
+            &walls,
             [&a, &b],
             5e-6,
             None,
@@ -2759,7 +2771,7 @@ mod tests {
     /// the bit, and owes the tangent proof.
     #[test]
     fn an_end_at_a_shared_side_s_touch_is_the_node() {
-        let (curve, _, taken) = refit_from_the_touch(0.0).unwrap();
+        let (curve, _, taken) = refit_from_the_touch(0.0, 0).unwrap();
         let [x, y, z] = curve.point(curve.domain().min(), Approach::Above).unwrap();
         let off = Point3::new(x, y, z).distance(Point3::new(3.0, 0.0, 0.0));
         assert!(off < 1e-12, "{off:e}");
@@ -2768,11 +2780,12 @@ mod tests {
     }
 
     /// Row PF7392: with the rod `1e-6` thinner the node stands that far off it, past the bar of a
-    /// solved end (`tol / 16`, 3.1e-7) and within `tol`. The end is still the node, and the
+    /// solved end (`tol / 16`, 3.1e-7) and within `tol`, and the crossing passes beside it, so
+    /// the march proves the spans there against the walls. The end is still the node, and the
     /// answer's deviation counts the distance.
     #[test]
     fn an_end_at_a_node_the_sides_stand_apart_at_is_the_node() {
-        let (curve, _, taken) = refit_from_the_touch(1e-6).unwrap();
+        let (curve, _, taken) = refit_from_the_touch(1e-6, 4).unwrap();
         let [x, y, z] = curve.point(curve.domain().min(), Approach::Above).unwrap();
         let off = Point3::new(x, y, z).distance(Point3::new(3.0, 0.0, 0.0));
         assert!(off < 1e-12, "{off:e}");
@@ -2785,6 +2798,6 @@ mod tests {
     /// still finds no end and gives nothing.
     #[test]
     fn an_end_said_to_be_a_node_where_the_surfaces_stand_apart_is_refused() {
-        assert!(refit_from_the_touch(2e-5).is_none());
+        assert!(refit_from_the_touch(2e-5, 4).is_none());
     }
 }
