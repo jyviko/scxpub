@@ -154,14 +154,25 @@ fn halves(b: &Brep, asked: [bool; 2], size: Size, section: Section, what: &str) 
     (done.done.body, report.undecided.len())
 }
 
-/// Where the inner half's chamfer 0.5 starts to narrow, at `phi` 1.5354483534 of the joint, the
-/// distance along each tube gives way to the widest chord clear of them. By hand: the foot 0.5
-/// along its tube's section square to the joint is there on the tube's ruling at `y = +-10`, where
-/// the chord first lies in the tube's tangent plane; past it the foot stays on that ruling. So the
-/// chord is one from both sides, 0.9998958789 long, and only the rail turns, by
-/// 45.0179 degrees from the held feet's curve into the ruling (`truth`: the foot's curve
-/// differenced to 1e-5 in `phi`, the section's length to 1e-13). The crease is the chamfer's own
-/// and an edge between two of its faces: the pin's one face a half has it inside.
+/// The chord's width where the inner half's chamfer 0.5 starts to narrow ([`creases`]):
+/// `sqrt(2) R cos phi (1 + sin phi) / sin phi` at the `phi` where 0.5 along the tube is its ruling.
+const WIDE: f64 = 0.999_895_879;
+
+/// Where the inner half's chamfer 0.5 starts to narrow, and that only its rails turn there.
+///
+/// The section of a tube square to the joint at `phi`, `P = R (cos phi, sin phi, -cos phi)`, is an
+/// ellipse. From `P` round to the tube's ruling at `y = +-R` it is
+/// `R int_0^(pi/2 - phi) sqrt(1 + cos^2 u / sin^2 phi) du` long, an elliptic integral. That is the
+/// distance asked, 0.5 on each tube, at `phi` 1.5354483534. The foot is there at
+/// `(0, +-R, -h)`, `h = R cos phi (1 + sin phi) / sin phi`, the other tube's is its mirror image in
+/// the joint's plane, and the chord between them is `sqrt(2) h` = 0.999895879 wide. So 0.5 is
+/// held along each face to the full and the width is under `2 d` only as a chord is under its bent
+/// faces: by `d^2 / (24 R^2)` of it to leading order, 1.04e-4 ([`WIDE`] is the exact form).
+///
+/// There the chord first lies in the tube's tangent plane; past it the foot stays on that ruling.
+/// The chord is one from both sides and only the rail turns, by 45.0179 degrees from the held
+/// feet's curve into the ruling (the foot's curve differenced to 1e-5 in `phi`). The crease is an
+/// edge between two of the chamfer's faces: the pin's one face a half has none.
 fn creases(b: &Brep, made: &[scx_brep::FaceId], what: &str) {
     let on_made = |e: scx_brep::Edge<'_>| e.fins().filter(|f| made.contains(&f.face)).count();
     let mut seen = 0;
@@ -171,7 +182,16 @@ fn creases(b: &Brep, made: &[scx_brep::FaceId], what: &str) {
         seen += 1;
         let [p, q] = [e.start().point(), e.end().point()];
         let wide = (p - q).length();
-        assert!((wide - 0.999_895_879).abs() < 2e-5, "{what}: {wide} wide");
+        assert!((wide - WIDE).abs() < 2e-5, "{what}: {wide} wide");
+        // each end is a foot 0.5 along its tube, on the ruling `y = +-R`
+        let h = WIDE / core::f64::consts::SQRT_2;
+        for v in [p, q] {
+            let off = (v.x.abs() + v.z.abs() - h).abs();
+            assert!(
+                (v.y.abs() - R).abs() < 2e-5 && off < 2e-5 && v.x.abs().min(v.z.abs()) < 2e-5,
+                "{what}: a foot at {v:?}"
+            );
+        }
         for v in [e.start(), e.end()] {
             let rails: Vec<_> = v
                 .edges()
