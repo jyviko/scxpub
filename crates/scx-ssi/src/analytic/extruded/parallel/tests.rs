@@ -1893,22 +1893,6 @@ fn a_wall_a_little_off_an_extrusion_loses_no_crossing_beside_its_contact() {
                     &mut budget,
                     &Stop::new(),
                 );
-                let said = match &got {
-                    Ok(crate::Answer::Traced(t)) => format!(
-                        "traced, owed {:?}: {:?}",
-                        t.owed,
-                        t.branches
-                            .iter()
-                            .map(|b| (
-                                b.contact(),
-                                b.curve.points().first().copied(),
-                                b.curve.points().last().copied()
-                            ))
-                            .collect::<Vec<_>>()
-                    ),
-                    other => format!("{other:?}").chars().take(400).collect(),
-                };
-                println!("OFF {name}: {said}");
                 if crossing {
                     let arm = off.sqrt();
                     let at: Vec<Point3> = [-arm, arm]

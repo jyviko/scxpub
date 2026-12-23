@@ -22,7 +22,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{block, cone, cylinder};
 
 fn under<T>(proofs: Proofs, doc: Document, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let settings = Settings::new().with_proofs(proofs);
@@ -222,4 +222,87 @@ fn a_dip_under_a_wide_rim_is_stated_at_its_own_depth() {
             }
         }
     }
+}
+
+/// A cylinder on nets whose radius grows by 0.5, 1.5 and 3 zones over its length: its wall is a
+/// cone's, off an extrusion by as much, so to both sides of where one is read as an extrusion.
+/// Tilted by that taper it lies on the block's top along one ruling; upright its far end dips
+/// into the top by the growth and its near end touches. Every union and difference has the
+/// volume of what is there, a Full-clean body, in both modes.
+#[test]
+fn a_cylinder_a_few_zones_off_one_lies_on_a_blocks_top_or_dips_into_it() {
+    let doc = Document::default();
+    let zone = doc.resolution().zone().mm();
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let mut wrong = Vec::new();
+    for r in [2.0, 20.0] {
+        for grown in [0.5 * zone, 1.5 * zone, 3.0 * zone] {
+            for tilted in [true, false] {
+                for seam in [Vec3::X, Vec3::new(h, h, 0.0), -Vec3::Y] {
+                    let (sin, cos) = if tilted {
+                        fmath::sin_cos(fmath::atan2(grown, 10.0))
+                    } else {
+                        (0.0, 1.0)
+                    };
+                    let (a, _) = bodies(r, 0.0, seam, 0.0, doc);
+                    let axis = Vec3::new(0.0, sin, cos);
+                    let at = Point3::new(0.0, r * cos, -r * sin);
+                    let at = Frame::new(at, axis, seam).unwrap();
+                    let radii = [r, r + grown].map(Length::from_mm);
+                    let b = cone(&at, radii, Length::from_mm(10.0), &doc).unwrap().body;
+                    let b = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+                    // over the wall's length, by the middle of 1000 slices
+                    let over = if tilted {
+                        0.0
+                    } else {
+                        let slice = |i: u32| {
+                            let d = grown * (f64::from(i) + 0.5) / 1000.0;
+                            0.01 * segment(r + d, d)
+                        };
+                        (0..1000).map(slice).sum()
+                    };
+                    let whole = (2.0 * r + 10.0) * 200.0;
+                    let big = r + grown;
+                    let round = 10.0 / 3.0 * core::f64::consts::PI * (r * r + r * big + big * big);
+                    for (op, want) in [
+                        (BooleanOp::Union, whole + round - over),
+                        (BooleanOp::Subtract, whole - over),
+                    ] {
+                        for proofs in [Proofs::Prove, Proofs::Sample] {
+                            let what = format!(
+                                "r{r} grown {grown:e} tilted {tilted} seam({:.1},{:.1}) {op:?} {proofs:?}",
+                                seam.x, seam.y
+                            );
+                            let done = match under(proofs, doc, |cx| boolean(&a, &b, op, cx)) {
+                                Ok(done) => done.body,
+                                Err(e) => {
+                                    let e: String = format!("{e:?}").chars().take(200).collect();
+                                    wrong.push(format!("{what}: {e}"));
+                                    continue;
+                                }
+                            };
+                            let stated: f64 = done.removed().iter().map(|r| r.bound).sum();
+                            let got = volume(&done);
+                            if (got - want).abs() > 1e-9 * want + stated {
+                                wrong.push(format!("{what}: volume {got}, not {want}"));
+                            }
+                            let read = under(Proofs::Prove, doc, |cx| {
+                                scx_check::check(&done, cx, Scope::Full)
+                            })
+                            .unwrap();
+                            if !read.is_clean() {
+                                wrong.push(format!("{what}: {read:?}").chars().take(400).collect());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
