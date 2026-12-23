@@ -663,6 +663,8 @@ fn bound(
     let s = face.surface();
     let t = from.0.surface();
     let closed = !matches!(t, Surface::Nurbs(_) | Surface::Procedural(_));
+    // perf: past a net, one certified foot on it for each box (row PF6666: a flat net resting on
+    // a tube's, refused in 2.1 G where the refusal unproved took 0.4 G)
     let mut near = None;
     let mut open = vec![whole];
     let mut seen = 0_usize;
