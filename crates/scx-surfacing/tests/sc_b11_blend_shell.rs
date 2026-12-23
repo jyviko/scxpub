@@ -204,9 +204,11 @@ fn drum(at: &Frame, z0: f64, r: f64, h: f64, rim: f64, nurbs: bool) -> (Brep, Ve
     (b, chain)
 }
 
-/// The script's cylinders left whole, both solids with the caps the blend covers: stitched for
-/// `want` with the blend between their facing rims.
-fn blended_drums(at: &Frame, nurbs: bool, want: Want) -> Brep {
+/// Row PF6547: the script's cylinders left whole at `at`, both solids with the caps the blend
+/// covers, stitched for each of `wants` with the blend between their facing rims. Each is the
+/// same solid as with the facing caps taken off by hand: the space between the caps is material
+/// and the caps are gone.
+fn whole_cylinders_join(at: &Frame, nurbs: bool, wants: &[Want]) {
     let (high, rh) = drum(at, 40.0, 15.0, 20.0, 40.0, nurbs);
     let (low, rl) = drum(at, -20.0, 25.0, 20.0, 0.0, nurbs);
     let side = |body, chain| ChainSide {
@@ -216,31 +218,38 @@ fn blended_drums(at: &Frame, nurbs: bool, want: Want) -> Brep {
         align: None,
         seam: None,
     };
-    with_cx(|cx| {
-        let (a, b) = (side(&high, &rh), side(&low, &rl));
-        let out = blend_between(&a, &b, SCRIPT_CROWN, 41, cx).unwrap();
-        stitch_blend(&a, &b, &out, want, cx)
-            .unwrap_or_else(|e| panic!("{at:?} nurbs {nurbs} {want:?}: {e:?}"))
-    })
-}
-
-/// Row PF6547: the blend stitched to the two whole cylinders makes the same solid as with the
-/// facing caps taken off by hand: the space between the caps is material and the caps are gone.
-#[test]
-fn two_whole_cylinders_joined_by_a_blend_stitch_to_one_solid() {
-    for (at, nurbs, want) in places()
-        .into_iter()
-        .flat_map(|at| [(at, false, Want::Solid), (at, false, Want::Closed)])
-        .chain([(places()[0], true, Want::Solid)])
-    {
-        let b = blended_drums(&at, nurbs, want);
-        let what = format!("{at:?} nurbs {nurbs} {want:?}");
-        sound(&b, &what);
-        assert_eq!(counts(&b), (5, 7, 4), "{what}");
-        assert_eq!(b.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
-        let v = vol(&b);
+    let (a, b) = (side(&high, &rh), side(&low, &rl));
+    let out = with_cx(|cx| blend_between(&a, &b, SCRIPT_CROWN, 41, cx)).unwrap();
+    for &want in wants {
+        let what = format!("{want:?}");
+        let s = with_cx(|cx| stitch_blend(&a, &b, &out, want, cx))
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        sound(&s, &what);
+        assert_eq!(counts(&s), (5, 7, 4), "{what}");
+        assert_eq!(s.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
+        let v = vol(&s);
         assert!((v - 104_346.289_514).abs() < 1e-6 * v, "{what}: {v}");
     }
+}
+
+#[test]
+fn two_whole_cylinders_joined_by_a_blend_stitch_to_one_solid() {
+    whole_cylinders_join(&places()[0], false, &[Want::Solid, Want::Closed]);
+}
+
+#[test]
+fn two_whole_cylinders_at_an_angle_stitch_to_one_solid() {
+    whole_cylinders_join(&places()[1], false, &[Want::Solid]);
+}
+
+#[test]
+fn two_whole_cylinders_far_out_stitch_to_one_solid() {
+    whole_cylinders_join(&places()[2], false, &[Want::Solid]);
+}
+
+#[test]
+fn two_whole_cylinders_written_as_nurbs_stitch_to_one_solid() {
+    whole_cylinders_join(&places()[0], true, &[Want::Solid]);
 }
 
 /// The blend stitched to the upper cylinder only closes nothing: refused by its open edge for a

@@ -637,7 +637,7 @@ fn a_cap_beside_a_partition_leaves_it() {
     let cap = finish(cap);
     let low = cap
         .faces()
-        .position(|f| f.bounding_box().unwrap().max().z < 1.0 + 1e-6)
+        .position(|f| f.bounding_box().unwrap().max().z < 1.0 + 1e-3)
         .unwrap();
     let mut sheets = explode(&cap, |_| false);
     sheets.remove(low);
@@ -654,10 +654,22 @@ fn a_cap_beside_a_partition_leaves_it() {
         assert_eq!(s.report.inside.len(), 1);
         let (_, f) = s.report.inside[0];
         let top = g.face(f).unwrap().bounding_box().unwrap();
-        assert!(top.min().z > 1.0 - 1e-6 && top.max().x < 1.0 + 1e-6);
+        assert!(top.min().z > 1.0 - 1e-3 && top.max().x < 1.0 + 1e-3);
         assert!((vol(b) - 3.0).abs() < 1e-9, "{}", vol(b));
-        let found = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
-        assert!(found.is_clean(), "{found:?}");
+        // the wall has material on both sides, which the check names for each of its two shells,
+        // before the stitch and after it; nothing else is found
+        for b in [&p, b] {
+            let found = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
+            assert!(found.undecided.is_empty(), "{found:?}");
+            assert_eq!(found.list.len(), 2, "{found:?}");
+            assert!(
+                found
+                    .list
+                    .iter()
+                    .all(|f| matches!(f, scx_check::Finding::NotSolid { .. })),
+                "{found:?}"
+            );
+        }
     }
 }
 

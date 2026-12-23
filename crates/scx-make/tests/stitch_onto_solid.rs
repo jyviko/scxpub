@@ -204,8 +204,26 @@ fn a_partition_the_body_came_with_survives_the_stitch() {
     let two = d.finish(&doc()).unwrap().0;
     let cap = at.cap(10.0);
     let b = sewn(&refs(&two, &cap), Want::Solid).unwrap().done.body;
-    is_solid(&b, 1500.0, [16, 32, 20]);
+    assert_eq!(
+        [b.faces().len(), b.edges().len(), b.vertices().len()],
+        [16, 32, 20]
+    );
+    assert!((vol(&b) - 1500.0).abs() < 1e-6, "{}", vol(&b));
     assert_eq!(solids(&b), 2);
+    // the inner cube's faces have material on both sides, which the check names for each of
+    // their two shells, before the stitch and after it; nothing else is found
+    for b in [&two, &b] {
+        let found = scx_check::check(b, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+        assert!(found.undecided.is_empty(), "{found:?}");
+        assert_eq!(found.list.len(), 2, "{found:?}");
+        assert!(
+            found
+                .list
+                .iter()
+                .all(|f| matches!(f, scx_check::Finding::NotSolid { .. })),
+            "{found:?}"
+        );
+    }
 }
 
 /// The pin's lid on a blind pocket's rim (the cube less `[3, 7]^2 x [5, 10]`, 920): the pocket
