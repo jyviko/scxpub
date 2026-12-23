@@ -150054,3 +150054,34 @@ generator stands in another half plane. `same_surface` and the closed forms took
 - Tests: scx-make `tests/turned_spindles.rs`, scx-ssi `analytic/twin_tests.rs`, scx-surface `same.rs`; case lab `spindles`, with the new
   script functions `revolved` and `turned`.
 - sampled: none. retries: none. No pin function was ported.
+
+## PF5712 and PF7213 as built (12-23, area-pull-side-1): a face's facts against a pull
+
+Port of the pin's `query/pull_side.rs` and, for #36095, of `NetNormals::past`. The kernel gives
+the geometry of each face; the names (how it lies, its kind) and the thresholds are the
+caller's.
+
+- **Normals.** `Surface::normal_angle_over` meets each piece of a cylinder, cone, sphere or
+  torus with the closed-form range of its normals (`normal_range.rs`: `n . d` is linear in one
+  wave of `u`, so its ends are waves of `v`), rounded outward. Its other callers (scx-check
+  `cross`, scx-make `sweep_selected`, scx-prismatic `hole` and `extrude_to_next`, scx-boolean
+  `seam_strip`) get a tighter interval of the same normals; no test's result changed.
+- **Catches** (`Catch`). An overhang is searched by cells of the face over cells of the
+  possible floors, with a box filter before any pair is read; the answer is a witness, a proof
+  that nothing is under the face, or `Undecided` after 4096 pairs for one floor. The ruling of
+  a boss that faces the plane is read over its whole length. The pin looks at one ray and one
+  station (docs/12 `pull-side-catch-read-at-one-place`). A plane or an outside cylinder at a
+  slant and every other surface is `NotRead`, where the pin says `Free`.
+- **Tangent faces, one plane, full rounds**: the pin's closed forms and tolerances.
+- **`normals_past`**: whether a face's normals turn past an angle anywhere. A net's piece by
+  the Bernstein coefficients of `N . d` against `cos(angle) |N| |d|`, any other by its normals'
+  range. The pin holds `Nowhere` over the parameter box, scx over the trimmed face; a whole
+  sphere across the angle is `Somewhere` (the pin proves neither).
+
+Instructions of one call on a block of 506 faces (50 pockets from each side), release, one
+thread: 18.4 M, pin 6fc7c8262c 1577 M; about 1.5 ms against 155 ms. All faces free on both.
+Finding the tangent pairs reads every two faces once in closed form, as the pin does.
+
+- sampled: none. retries: none. slow-downs: none.
+- Tests: scx-surface `normal_angle_tests`, `normal_past_tests`; scx-bodyq `pull_side_tests`;
+  scx-boolean `tests/pull_side.rs`; scx-make `tests/normals_past_loft.rs`.
