@@ -6,15 +6,17 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId};
+use scx_local::{LocalError, LocalRefusal, MoveRefusal, moved_through};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces};
+use scx_offset::{Join, OffsetError, offset_faces};
 use scx_surface::Surface;
 
 fn mm(v: f64) -> Length {
@@ -125,4 +127,72 @@ fn a_pockets_floor_offset_past_a_bore_counts_the_bore_once() {
 fn two_floors_offset_together_past_a_bore_count_it_once() {
     let b = bored(&pocketed(&[10.0, 40.0]));
     offset(&b, -4.5, 60000.0 - 3900.0 - 40.0 * PI, 19);
+}
+
+/// The body with its floor at z 5 swept `by` as a move, before the join is asked.
+fn swept(b: &Brep, by: f64) -> Result<Option<f64>, LocalError> {
+    let down = Affine::translation(Vec3::new(0.0, 0.0, by));
+    let with: Vec<(FaceId, Surface)> = floors(b)
+        .into_iter()
+        .map(|f| {
+            let s = b.face(f).unwrap().surface();
+            (f, s.transformed(&down).unwrap().0)
+        })
+        .collect();
+    let d = Document::default();
+    moved_through::<NoItems>(b, &with, &mut PlainCx::new().cx(&d)).map(|x| x.map(|x| vol(&x.body)))
+}
+
+/// A slot right across the block: its floor through the underside parts the block, which the
+/// swept space refuses and the join answers with the room there is.
+#[test]
+fn a_slots_floor_offset_until_the_block_parts_names_the_room() {
+    let whole = block([0.0; 3], [60.0, 50.0, 20.0]);
+    let b = bored(&less(&whole, &block([20.0, -1.0, 5.0], [30.0, 51.0, 30.0])));
+    for by in [-5.0, -5.5] {
+        assert!(
+            matches!(
+                swept(&b, by),
+                Err(LocalError::Refused(LocalRefusal::Move(
+                    MoveRefusal::Separates { .. }
+                )))
+            ),
+            "{by}"
+        );
+        let asks: Vec<_> = floors(&b).into_iter().map(|f| (f, mm(by))).collect();
+        let d = Document::default();
+        let e = offset_faces(&b, &asks, Join::Extend, &mut PlainCx::new().cx(&d)).unwrap_err();
+        let OffsetError::NoRoom {
+            deepest: Some(room),
+            ..
+        } = e
+        else {
+            panic!("{by}: {e:?}");
+        };
+        assert!((room.mm() - 5.0).abs() < 1e-6, "{by}: {room:?}");
+    }
+}
+
+/// A pocket beside a tunnel, its floor offset short of the tunnel's top, onto its level and
+/// past it. On the level the two meet along one edge: the swept space refuses that as a
+/// move, and the join builds the body with that edge shared.
+#[test]
+fn a_floor_offset_until_it_meets_a_tunnel_along_an_edge_is_the_joins() {
+    let at = Frame::new(Point3::new(50.0, -1.0, 10.0), Vec3::Y, Vec3::Z).unwrap();
+    let d = Document::default();
+    let bore = scx_make::cylinder(&at, mm(1.0), mm(52.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let tunnel = block([30.0, -1.0, 1.0], [40.0, 51.0, 3.0]);
+    let b = less(&less(&pocketed(&[20.0]), &tunnel), &bore);
+    assert!(matches!(
+        swept(&b, -2.0),
+        Err(LocalError::Refused(LocalRefusal::Move(
+            MoveRefusal::Touches { .. }
+        )))
+    ));
+    for by in [-1.5, -2.0, -2.5] {
+        let want = 60000.0 - 1000.0 - 50.0 * PI - 100.0 * (15.0 - by);
+        offset(&b, by, want, 16);
+    }
 }

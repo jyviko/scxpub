@@ -551,3 +551,235 @@ fn two_floors_offset_together_past_a_bore_count_it_once() {
     let made = with_cx(|cx| move_faces(&b, &floors, Motion::Offset(mm(-4.5)), cx)).unwrap();
     holds(&made.body, 60000.0 - 3900.0 - 40.0 * PI, 19);
 }
+
+/// The heights of the plane faces square to z, each once, lowest first.
+fn heights(b: &Brep) -> Vec<f64> {
+    let mut out: Vec<f64> = b
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Plane(p) if p.frame().z().as_vec().z.abs() > 1.0 - 1e-12 => {
+                Some(p.frame().origin().z)
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort_by(f64::total_cmp);
+    out.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    out
+}
+
+/// The one plane face square to z at height `z` with the largest box.
+fn widest(b: &Brep, z: f64) -> FaceId {
+    b.faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+                if p.frame().z().as_vec().z.abs() > 1.0 - 1e-12
+                    && (p.frame().origin().z - z).abs() < 1e-9)
+        })
+        .max_by(|a, b| {
+            let wide = |f: &scx_brep::Face<'_>| {
+                let b = f.bounding_box().unwrap();
+                (b.max().x - b.min().x) * (b.max().y - b.min().y)
+            };
+            wide(a).total_cmp(&wide(b))
+        })
+        .unwrap()
+        .id()
+}
+
+/// `picks` moved in both orders: one body, of volume `want`, its level faces at `at`.
+#[track_caller]
+fn both_ways(b: &Brep, picks: [FaceId; 2], by: Motion, want: f64, at: &[f64]) -> Brep {
+    let [p, q] = picks;
+    let made = [[p, q], [q, p]].map(|f| {
+        let made = with_cx(|cx| move_faces(b, &f, by, cx)).unwrap().body;
+        let v = vol(&made);
+        assert!((v - want).abs() < 1e-9 * want, "{f:?}: {v} against {want}");
+        let is = heights(&made);
+        assert!(
+            is.len() == at.len() && is.iter().zip(at).all(|(a, b)| (a - b).abs() < 1e-9),
+            "{f:?}: {is:?} against {at:?}"
+        );
+        let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+        assert!(report.is_clean(), "{f:?}: {report:?}");
+        made
+    });
+    let [made, _] = made;
+    made
+}
+
+/// An underside and a pocket's floor moved down together, past a bore (t2 on PF7149): each
+/// stands at its target whichever is picked first, and back.
+#[test]
+fn an_underside_and_a_floor_moved_together_each_stand_at_their_target() {
+    let left = 46.0 * PI;
+    let plain = pocketed();
+    let bored = cut(&plain, &bore());
+    for (b, less) in [(&plain, 0.0), (&bored, left)] {
+        let picks = [widest(b, 0.0), level(b, FLOOR)];
+        let deep = both_ways(b, picks, down(-10.0), 86500.0 - less, &[-10.0, -5.0, 20.0]);
+        // Back up, the floor fills what the pocket opened: the bore does not come back in it.
+        let picks = [widest(&deep, -10.0), level(&deep, [24.0, 25.0, -5.0])];
+        both_ways(&deep, picks, down(10.0), 57900.0 - less, &[0.0, 5.0, 20.0]);
+    }
+}
+
+/// The floor and the underside offset into the block by 4: they pass each other, and the
+/// pocket is a hole through the 16 that are left.
+#[test]
+fn a_floor_and_an_underside_offset_past_each_other_leave_a_through_hole() {
+    let b = pocketed();
+    let picks = [widest(&b, 0.0), level(&b, FLOOR)];
+    let by = Motion::Offset(mm(-4.0));
+    both_ways(&b, picks, by, 45760.0, &[4.0, 20.0]);
+}
+
+/// A base with a boss 10 x 10 up to z 26 under a plate from z 30 to 40 on a post.
+fn under_a_plate() -> Brep {
+    let base = block([0.0; 3], [60.0, 50.0, 10.0]);
+    let post = block([50.0, 0.0, 10.0], [60.0, 50.0, 30.0]);
+    let plate = block([0.0, 0.0, 30.0], [60.0, 50.0, 40.0]);
+    let boss = block([10.0, 20.0, 10.0], [20.0, 30.0, 26.0]);
+    union(&union(&union(&base, &post), &plate), &boss)
+}
+
+/// The boss's top and the plate's underside moved up 6 together. The boss ends at 32, in what
+/// was the plate, and the plate starts at 36: each at its target, so the boss's material stands
+/// where the underside's sweep cuts. With a bore in the plate for the underside to pass the
+/// Boolean makes it, and the bore is gone with the slab.
+#[test]
+fn a_boss_and_the_plate_over_it_moved_up_together_each_stand_at_their_target() {
+    let b = under_a_plate();
+    let bore = cylinder([40.0, -1.0, 31.0], Y, 0.5, 52.0);
+    for b in [b.clone(), cut(&b, &bore)] {
+        let picks = [
+            b.faces()
+                .find(|f| {
+                    matches!(f.surface(), Surface::Plane(p)
+                        if (p.frame().origin().z - 30.0).abs() < 1e-9 && p.frame().z().as_vec().z.abs() > 0.99)
+                })
+                .unwrap()
+                .id(),
+            level(&b, [15.0, 25.0, 26.0]),
+        ];
+        both_ways(
+            &b,
+            picks,
+            down(6.0),
+            57200.0,
+            &[0.0, 10.0, 32.0, 36.0, 40.0],
+        );
+    }
+    // A bore through the part of the plate the boss ends in: the targets do not say whether the
+    // boss is whole there.
+    let b = cut(&b, &cylinder([15.0, -1.0, 31.0], Y, 0.5, 52.0));
+    let picks = [
+        b.faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if (p.frame().origin().z - 30.0).abs() < 1e-9 && p.frame().z().as_vec().z.abs() > 0.99)
+            })
+            .unwrap()
+            .id(),
+        level(&b, [15.0, 25.0, 26.0]),
+    ];
+    let e = with_cx(|cx| move_faces(&b, &picks, down(6.0), cx)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            LocalError::Refused(scx_local::LocalRefusal::Move(
+                scx_local::MoveRefusal::SweepsOverlap { .. }
+            ))
+        ),
+        "{e:?}"
+    );
+}
+
+/// The floor stopped about the zone short of the underside: a web under the zone is no wall, so
+/// the pocket goes through and the web is named; one of the zone or more stands.
+#[test]
+fn a_web_under_the_zone_is_opened_and_named() {
+    let b = pocketed();
+    for t in [0.5, 0.999_998, 0.999_999_5, 1.0, 1.01] {
+        let by = t * 1e-5 - 5.0;
+        let web = 5.0 + by;
+        let stands = web >= 1e-5;
+        let done = with_cx(|cx| move_faces(&b, &[level(&b, FLOOR)], down(by), cx)).unwrap();
+        holds(
+            &done.body,
+            57200.0 + if stands { 140.0 * web } else { 0.0 },
+            if stands { 11 } else { 10 },
+        );
+        let gone: f64 = done.body.removed().iter().map(|r| r.bound).sum();
+        assert_eq!(done.report.warnings.is_empty(), stands, "{t}");
+        assert!(
+            (gone - if stands { 0.0 } else { 140.0 * web }).abs() < 1e-9,
+            "{t}: {gone}"
+        );
+    }
+}
+
+/// A turn too small to move the floor's ends by the zone is still the turn asked for.
+#[test]
+fn a_floor_turned_by_less_than_the_zone_keeps_its_tilt() {
+    let b = cut(&pocketed(), &bore());
+    for ends in [8e-6, 12e-6] {
+        let angle = ends / 14.0;
+        let made = mv(&b, FLOOR, turn_shift(-4.2, angle));
+        let tilt = made
+            .faces()
+            .filter_map(|f| match f.surface() {
+                Surface::Plane(p) => Some(p.frame()).filter(|f| (f.origin().z - 0.8).abs() < 1e-3),
+                _ => None,
+            })
+            .map(|f| (f.z().as_vec().x / f.z().as_vec().z).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            (tilt - angle).abs() < 1e-6 * angle,
+            "{tilt} against {angle}"
+        );
+    }
+}
+
+/// Something in the hole, or cut into it, away from the chamfer's seam: the ring would bury it,
+/// so the deletion is refused wherever it stands, by its whole ring and not by a few points.
+#[test]
+fn a_hole_that_is_not_empty_all_round_is_not_filled() {
+    let blind = blind(20.0, None);
+    let post = |x: f64, y: f64| {
+        union(
+            &blind,
+            &block([x - 1.0, y - 1.0, 15.0], [x + 1.0, y + 1.0, 18.5]),
+        )
+    };
+    let held = |x: f64, y: f64| union(&blind, &ball([x, y, 17.5], 0.5));
+    let into =
+        |x: [f64; 2], y: [f64; 2]| cut(&blind, &block([x[0], y[0], 16.5], [x[1], y[1], 17.5]));
+    for b in [
+        // On the hole's wall.
+        union(&blind, &block([9.0, 13.0, 15.0], [12.0, 17.0, 17.5])),
+        union(&blind, &block([18.0, 23.0, 15.0], [22.0, 26.0, 17.5])),
+        // Free of it, on the floor.
+        post(28.0, 15.0),
+        post(12.0, 15.0),
+        post(20.0, 23.0),
+        post(20.0, 7.0),
+        // On nothing.
+        held(12.0, 15.0),
+        held(20.0, 23.0),
+        // Cuts through the wall from the side.
+        into([18.0, 22.0], [22.0, 31.0]),
+        into([-1.0, 13.0], [13.0, 17.0]),
+    ] {
+        let wall = faces_where(
+            &b,
+            |s| matches!(s, Surface::Cylinder(c) if (c.radius().mm() - 10.0).abs() < 1e-9),
+        );
+        let mut both = wall.clone();
+        both.push(widest(&b, 16.0));
+        for picks in [&wall, &both] {
+            let got = del(&b, picks).map(|b| (vol(&b), b.faces().count()));
+            assert!(got.is_err(), "{} picked: {got:?}", picks.len());
+        }
+    }
+}

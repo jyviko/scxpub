@@ -24,12 +24,13 @@
 
 use std::collections::BTreeSet;
 
-use scx_bodyq::PointClass;
 use scx_boolean::{BooleanError, BooleanOp};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeShape, FaceId, Origin, RegionId};
-use scx_curve::Curve;
-use scx_make::{Turn, Wall};
+use scx_curve::{Curve, CurveError};
+use scx_make::{RevolveFaces, Turn, Wall};
+use scx_num::budget::Exhausted;
+use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -38,7 +39,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
 use crate::delete::Deleted;
-use crate::error::LocalError;
+use crate::error::{LocalDefect, LocalError};
 use crate::wedge::tool_faces_as;
 
 /// How far square or along directions may be off (the sine of the angle), as `cone_plug`'s.
@@ -206,24 +207,24 @@ fn hole(
 }
 
 /// The ring of `h` (module docs) and the face of the body each of its faces lies on.
-fn ring(h: &Hole, cx: &mut Cx<'_>) -> Option<(Brep, Vec<(FaceId, FaceId)>)> {
+///
+/// # Errors
+///
+/// The stop, or the budget spent, in the maker.
+#[allow(clippy::type_complexity)]
+fn ring(h: &Hole, cx: &mut Cx<'_>) -> Result<Option<(Brep, Vec<(FaceId, FaceId)>)>, LocalError> {
     let dent = h.floor < 0.0;
     let inner = if dent { 0.0 } else { h.floor * h.slope() };
     let mut outline = vec![[inner, h.floor], [h.radius, h.floor], [h.radius, h.rim]];
     if dent {
         outline.push([0.0, 0.0]);
     }
-    let at = |i: usize| {
-        outline
-            .get(i % outline.len())
-            .map(|p| Point2::new(p[0], p[1]))
+    let Some(made) = turned(h, &outline, cx)? else {
+        return Ok(None);
     };
-    let sides = (0..outline.len())
-        .map(|i| Some(Segment::line(at(i)?, at(i + 1)?)))
-        .collect::<Option<Vec<_>>>()?;
-    let region = Region::new(sides, Vec::new(), cx.doc.resolution()).ok()?;
-    let made = scx_make::revolve(&region, &h.plane()?, Turn::Full, cx).ok()?;
-    let walls = made.faces.walls.first()?;
+    let Some(walls) = made.faces.walls.first() else {
+        return Ok(None);
+    };
     let on = [(0, h.end), (2, Some(h.cone))];
     let lies = on
         .into_iter()
@@ -232,7 +233,55 @@ fn ring(h: &Hole, cx: &mut Cx<'_>) -> Option<(Brep, Vec<(FaceId, FaceId)>)> {
             _ => None,
         })
         .collect();
-    Some((made.body, lies))
+    Ok(Some((made.body, lies)))
+}
+
+/// `outline`, in `(radius, height)`, turned about the hole's axis; `None` where it is no region
+/// or no maker takes it.
+///
+/// # Errors
+///
+/// The stop, or the budget spent, in the maker.
+fn turned(
+    h: &Hole,
+    outline: &[[f64; 2]],
+    cx: &mut Cx<'_>,
+) -> Result<Option<scx_make::Made<RevolveFaces>>, LocalError> {
+    let at = |i: usize| {
+        outline
+            .get(i % outline.len())
+            .map(|p| Point2::new(p[0], p[1]))
+    };
+    let sides = (0..outline.len())
+        .map(|i| Some(Segment::line(at(i)?, at(i + 1)?)))
+        .collect::<Option<Vec<_>>>();
+    let (Some(sides), Some(plane)) = (sides, h.plane()) else {
+        return Ok(None);
+    };
+    let Ok(region) = Region::new(sides, Vec::new(), cx.doc.resolution()) else {
+        return Ok(None);
+    };
+    let r = scx_make::revolve(&region, &plane, Turn::Full, cx);
+    made(r, cx)
+}
+
+/// What a maker made, `None` where it does not take the shape: its stop and its budget are the
+/// operation's, not an answer about the shape.
+pub(crate) fn made<T>(
+    r: Result<T, scx_make::MakeError>,
+    cx: &Cx<'_>,
+) -> Result<Option<T>, LocalError> {
+    match r {
+        Ok(made) => Ok(Some(made)),
+        Err(e) => match e.kind() {
+            ErrorKind::Cancelled => Err(LocalError::Stopped),
+            ErrorKind::Exhausted => Err(LocalDefect::Curve(CurveError::Exhausted(Exhausted {
+                limit: cx.budget().limit(),
+            }))
+            .into()),
+            _ => Ok(None),
+        },
+    }
 }
 
 /// The tip of `h` as the body has it to lose (module docs): the whole cone past the floor, or,
@@ -249,7 +298,8 @@ fn tip(body: &Brep, h: &Hole, cx: &mut Cx<'_>) -> Result<Option<Brep>, LocalErro
         return Ok(None);
     };
     let radii = [Length::from_mm(0.0), Length::from_mm(h.floor * h.slope())];
-    let Ok(cone) = scx_make::cone(&frame, radii, Length::from_mm(h.floor), cx) else {
+    let cone = scx_make::cone(&frame, radii, Length::from_mm(h.floor), cx);
+    let Some(cone) = made(cone, cx)? else {
         return Ok(None);
     };
     let shared = match scx_boolean::boolean(body, &cone.body, BooleanOp::Intersect, cx) {
@@ -318,30 +368,7 @@ pub(crate) fn heal_by_plug(
     let Some(h) = hole(body, gone, &flipped, tol)? else {
         return Ok(None);
     };
-    let Some(plane) = h.plane() else {
-        return Ok(None);
-    };
-    let at = |rho: f64, height: f64| h.apex + *plane.x() * rho + h.axis * height;
-    // The ring is air before it is added, and so is what lies past a kept underside.
-    let inner = (h.floor * h.slope()).max(0.0);
-    let past = h.floor - 0.02 * h.radius;
-    let step = 0.05 * (h.radius - inner);
-    let mut air = vec![at(
-        0.5 * (h.radius + 0.5 * (h.floor.max(0.0) + h.rim) * h.slope()),
-        0.5 * (h.floor.max(0.0) + h.rim),
-    )];
-    if h.end.is_some() {
-        air.extend([at(inner + step, past), at(h.radius - step, past)]);
-    }
-    let mut budget = cx.budget();
-    for p in air {
-        match scx_bodyq::classify_point(body, p, &mut budget, cx.stop) {
-            Ok(PointClass::In(r)) if body.region(r).is_some_and(|r| !r.is_solid()) => {}
-            Err(scx_bodyq::BodyqError::Cancelled) => return Err(LocalError::Stopped),
-            Ok(_) | Err(_) => return Ok(None),
-        }
-    }
-    let Some((tool, lies)) = ring(&h, cx) else {
+    let Some((tool, lies)) = ring(&h, cx)? else {
         return Ok(None);
     };
     let step = |a: &Brep, b: &Brep, op, cx: &mut Cx<'_>| match scx_boolean::boolean(a, b, op, cx) {
@@ -350,6 +377,29 @@ pub(crate) fn heal_by_plug(
         Err(e @ BooleanError::Exhausted { .. }) => Err(LocalError::Boolean(e)),
         Err(_) => Ok(None),
     };
+    // The whole ring is air before it is added, and so is a slab of it past a kept underside:
+    // material that comes in from any side (a rib across the hole) is no blind hole's.
+    let mut air = vec![tool.clone()];
+    if h.end.is_some() {
+        let (inner, past) = ((h.floor * h.slope()).max(0.0), h.floor - 0.02 * h.radius);
+        let slab = [
+            [inner, past],
+            [h.radius, past],
+            [h.radius, h.floor],
+            [inner, h.floor],
+        ];
+        let Some(slab) = turned(&h, &slab, cx)? else {
+            return Ok(None);
+        };
+        air.push(slab.body);
+    }
+    // perf: one Boolean, two where an end is kept, on a deletion the plain closure refused.
+    for a in &air {
+        match step(body, a, BooleanOp::Intersect, cx)? {
+            Some(shared) if shared.body.faces().len() == 0 => {}
+            _ => return Ok(None),
+        }
+    }
     let Some(filled) = step(body, &tool, BooleanOp::Union, cx)? else {
         return Ok(None);
     };
@@ -357,8 +407,7 @@ pub(crate) fn heal_by_plug(
     tool_faces_as(&mut changes, |g| {
         lies.iter().find(|l| l.0 == g).map(|l| l.1)
     });
-    let work = filled.report.work;
-    let filled: Done<Deleted> = Done::new(filled.body, changes, Report::empty(work));
+    let filled: Done<Deleted> = Done::new(filled.body, changes, filled.report.kind());
     if h.end.is_some() || h.floor <= 0.0 {
         return Ok(Some(filled));
     }
@@ -381,10 +430,9 @@ pub(crate) fn heal_by_plug(
     }
     let mut changes = cut.changes;
     tool_faces_as(&mut changes, |g| grown.filter(|_| walls.contains(&g)));
-    let work = cut.report.work;
     Ok(Some(filled.then(Done::new(
         cut.body,
         changes,
-        Report::empty(work),
+        cut.report.kind(),
     ))))
 }

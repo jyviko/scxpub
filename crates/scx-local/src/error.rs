@@ -645,6 +645,10 @@ impl fmt::Display for MoveRefusal {
                 f.write_str("the move would cut the body into separate pieces")
             }
             Self::Touches { .. } => f.write_str("the move would leave the body touching itself"),
+            Self::SweepsOverlap { .. } => f.write_str(
+                "one moved face adds material where another cuts it away, past other faces of \
+                 the body; move them one at a time",
+            ),
         }
     }
 }

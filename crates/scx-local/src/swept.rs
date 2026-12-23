@@ -16,6 +16,23 @@
 //! round the plane was tangent to stays straight: the moved plane steps clear of the round
 //! ([`beside_round`]).
 //!
+//! **Several faces.** Each moved face sweeps its own space, and a point of the result is in the
+//! material where the body's own material (1 or 0), plus the added spaces that hold the point,
+//! less the cut ones, is at least one: every moved face then stands at its target, whatever the
+//! order of the picks. An added and a cut space that overlap outside the body leave air there
+//! (a slab grown under a pocket whose floor goes down through it), so the slab is added first;
+//! one that overlaps inside the body leaves material (a boss's top raised to where a plate's
+//! underside was, the underside raised farther), so the cut is made first ([`order`]). An
+//! overlap partly in the body, or a third space on it, is refused
+//! ([`MoveRefusal::SweepsOverlap`]). A moved plane passes another only where it ends on the other
+//! side of it somewhere over the face; two that have no height over each other, only where
+//! their spaces share a solid ([`passes`]).
+//!
+//! **Landing.** A parallel face less than the zone past the new plane is landed on: the web
+//! between is no wall at the resolution. The two heights are compared as they are, their
+//! rounding enclosed, and the space ends on that face; the web is a
+//! [`WarningKind::FeatureRemoved`] and on the body's record with its area and thickness.
+//!
 //! **When.** A face not beside a moved one must reach into the slab between the plane and where
 //! it goes, past the zone or as a parallel face landed on, and into the space's box; without
 //! one the replacement is all that is made. With one, the Boolean decides: where it changes none of those faces, nothing was passed,
@@ -33,17 +50,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::{BooleanError, BooleanOp};
-use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, EntityChanges, Face, FaceId, Origin, VertexId};
+use scx_brep::op::{Cx, Done, Removal, Removed, Warning, WarningKind};
+use scx_brep::{Brep, EdgeId, Entity, EntityChanges, Face, FaceId, Origin, VertexId};
 use scx_make::Span;
+use scx_num::error::ErrorKind;
+use scx_num::extent3d::Extent3d;
+use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Region;
 use scx_surface::{Plane, Surface};
 
 use crate::draft::out_side;
-use crate::error::LocalError;
+use crate::error::{LocalDefect, LocalError};
 use crate::loops::plane_loops;
 use crate::motion::{Beside, MoveRefusal, beside_round};
 use crate::replace::{loops_hold, replace_faces};
@@ -52,6 +73,9 @@ use crate::wedge::tool_faces_as;
 /// The least cosine between a plane and where it moves for heights over it to be read.
 const SQUARE: f64 = 1e-9;
 
+/// The least cosine between two moved planes for one to be read as a height over the other.
+const STEEP: f64 = 1e-3;
+
 /// The space a face sweeps.
 struct Space {
     body: Brep,
@@ -59,6 +83,23 @@ struct Space {
     lies: BTreeMap<FaceId, FaceId>,
     /// Whether the face moves out of the material: the space is added.
     add: bool,
+    /// Where it ends on a face less than the zone past the new plane: how it closes the web
+    /// between, its area at most, and its thickness at most (mm² and mm).
+    web: Option<(Removal, f64, f64)>,
+}
+
+/// A face the way ends less than the zone short of: its plane and the most that is left, mm.
+type Landing = (Surface, f64);
+
+/// Whether two planes are one direction to rounding: over any body their tilt is no length.
+fn same_way(a: Vec3, b: Vec3) -> bool {
+    a.cross(b).length() <= 4.0 * f64::EPSILON
+}
+
+/// The signed height of `at` over `from` along `z`, its rounding enclosed.
+fn height(at: Point3, from: Point3, z: Vec3) -> Ivl {
+    let i = |x: f64| Ivl::new(x, x);
+    (i(at.x) - i(from.x)) * i(z.x) + (i(at.y) - i(from.y)) * i(z.y) + (i(at.z) - i(from.z)) * i(z.z)
 }
 
 /// The faces that share an edge with `f`.
@@ -95,6 +136,7 @@ fn space(
     body: &Brep,
     f: FaceId,
     to: &Surface,
+    land: Option<&Landing>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Space>, LocalError> {
     let zone = cx.doc.resolution().zone().mm();
@@ -116,7 +158,10 @@ fn space(
     if least * most <= 0.0 || least.abs().min(most.abs()) <= zone {
         return Ok(None);
     }
-    let level = most - least <= zone;
+    // The cap goes on the plane asked for (or landed on); only a plane that is the extrusion's
+    // own end to rounding is left as made.
+    let level = same_way(p.frame().z().as_vec(), q.frame().z().as_vec())
+        || same_way(p.frame().z().as_vec(), -q.frame().z().as_vec());
     let far = 0.5 * (least + most);
     let mut loops = outline.into_iter();
     let Some(outer) = loops.next() else {
@@ -126,10 +171,9 @@ fn space(
         return Ok(None);
     };
     let span = Span::new(Length::from_mm(far.min(0.0)), Length::from_mm(far.max(0.0)));
-    let made = match scx_make::extrude(&region, p.frame(), span, cx) {
-        Ok(made) => made,
-        Err(scx_make::MakeError::Stopped(_)) => return Err(LocalError::Stopped),
-        Err(_) => return Ok(None),
+    let made = scx_make::extrude(&region, p.frame(), span, cx);
+    let Some(made) = crate::plug::made(made, cx)? else {
+        return Ok(None);
     };
     let cap = if far > 0.0 {
         made.faces.end
@@ -138,7 +182,9 @@ fn space(
     };
     let mut lies = BTreeMap::from([(made.faces.start, f), (made.faces.end, f)]);
     let mut with: Vec<(FaceId, Surface)> = Vec::new();
-    if !level {
+    if let Some((onto, _)) = land {
+        with.push((cap, onto.clone()));
+    } else if !level {
         with.push((cap, to.clone()));
     }
     let z = p.frame().z().as_vec();
@@ -157,13 +203,12 @@ fn space(
                 continue;
             }
             lies.insert(side, n);
-            // How far the surface leaves the straight side over the space's height.
+            // The straight side is the neighbour's own surface, to rounding.
             let straight = match next {
-                Surface::Plane(s) => {
-                    s.frame().z().as_vec().dot(z).abs() * most.abs().max(least.abs()) <= zone
-                }
+                Surface::Plane(s) => s.frame().z().as_vec().dot(z).abs() <= 4.0 * f64::EPSILON,
                 Surface::Cylinder(c) => {
-                    c.frame().z().as_vec().cross(z).length() * most.abs().max(least.abs()) <= zone
+                    let a = c.frame().z().as_vec();
+                    same_way(a, z) || same_way(a, -z)
                 }
                 _ => false,
             };
@@ -177,14 +222,29 @@ fn space(
     } else {
         match replace_faces(&made.body, &with, cx) {
             Ok(done) => done.body,
-            Err(LocalError::Stopped) => return Err(LocalError::Stopped),
+            Err(e) if matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
+                return Err(e);
+            }
             Err(_) => return Ok(None),
         }
     };
+    let add = (far > 0.0) == (out > 0.0);
+    // A web's area is at most its face's uv box, whose sides are lengths on a plane.
+    let web = land.filter(|l| l.1 > 0.0).and_then(|&(_, left)| {
+        let uv = face.uv_box()?;
+        let (lo, hi) = (uv.min(), uv.max());
+        let how = if add {
+            Removal::Closed
+        } else {
+            Removal::Opened
+        };
+        Some((how, (hi.x - lo.x) * (hi.y - lo.y), left))
+    });
     Ok(Some(Space {
         body,
         lies,
-        add: (far > 0.0) == (out > 0.0),
+        add,
+        web,
     }))
 }
 
@@ -210,8 +270,9 @@ fn touches(changes: &EntityChanges<FaceId>, faces: &BTreeSet<FaceId>) -> bool {
 ///
 /// [`MoveRefusal::Separates`] where the move would cut the body into more pieces than it has,
 /// [`MoveRefusal::Touches`] (or a face's loops touching, as [`replace_faces`]) where it would
-/// leave the body meeting itself along a line or at a point,
-/// [`LocalError::Stopped`] when the stop flag was set, [`LocalError::Boolean`] where the space
+/// leave the body meeting itself along a line or at a point, [`MoveRefusal::SweepsOverlap`]
+/// where an added and a cut space overlap and the faces' targets do not say what is there,
+/// [`LocalError::Stopped`] when the stop flag was set, [`LocalError::Boolean`] where a space
 /// is made and its Boolean fails, and the defects of the body read.
 pub fn moved_through<K>(
     body: &Brep,
@@ -222,6 +283,8 @@ pub fn moved_through<K>(
     let moved: BTreeSet<FaceId> = with.iter().map(|w| w.0).collect();
     // The cheap reading first: a face past the moved one's plane, before its new one.
     let mut near: Vec<BTreeSet<FaceId>> = Vec::with_capacity(with.len());
+    let mut land: Vec<Option<Landing>> = Vec::with_capacity(with.len());
+    let mut ways: BTreeMap<FaceId, Extent3d> = BTreeMap::new();
     for (f, to) in with {
         let next = beside(body, *f);
         if !next.is_disjoint(&moved) {
@@ -245,63 +308,126 @@ pub fn moved_through<K>(
             .map(|c: Point3| (o - (c - z * (c - from).dot(z))).dot(n) / up);
         let lo = reach.iter().fold(0.0_f64, |a, &h| a.min(h));
         let hi = reach.iter().fold(0.0_f64, |a, &h| a.max(h));
-        near.push(
-            body.faces()
-                .filter(|g| !moved.contains(&g.id()) && !next.contains(&g.id()))
-                .filter(|g| {
-                    g.surface_box().is_none_or(|b| {
-                        let [a, z] = b.span_along(from, z);
-                        let deep = z.min(hi) - a.max(lo);
-                        // A parallel face is met as soon as it is not the zone clear (read a
-                        // rounding under it); any other only where the way goes past it, not
-                        // where it touches: a wall of no thickness is the replacement's to
-                        // name.
-                        if z - a <= zone {
-                            deep > -zone * (1.0 - 1e-6)
-                        } else {
-                            deep > zone
-                        }
-                    })
-                })
-                .map(Face::id)
-                .collect(),
-        );
+        let way = own
+            .corners()
+            .iter()
+            .flat_map(|&c| [c, c + z * lo, c + z * hi])
+            .filter_map(|c| Extent3d::from_corners(c, c))
+            .reduce(Extent3d::union);
+        let Some(way) = way else {
+            return Ok(None);
+        };
+        ways.insert(*f, way);
+        let parallel = same_way(z, n) || same_way(z, -n);
+        let ahead = if hi > -lo { 1.0 } else { -1.0 };
+        let mut onto: Option<Landing> = None;
+        let mut met = BTreeSet::new();
+        for g in body.faces() {
+            if moved.contains(&g.id()) || next.contains(&g.id()) {
+                continue;
+            }
+            let Some(b) = g.surface_box() else {
+                met.insert(g.id());
+                continue;
+            };
+            let [a, b] = b.span_along(from, z);
+            let deep = b.min(hi) - a.max(lo);
+            let level = match g.surface() {
+                Surface::Plane(s) => {
+                    let m = s.frame().z().as_vec();
+                    (parallel && (same_way(z, m) || same_way(z, -m)))
+                        .then(|| (s.frame().origin(), g.surface()))
+                }
+                _ => None,
+            };
+            if let Some((at, plane)) = level {
+                // How far the face lies past the new plane, on the way's side.
+                let left = height(at, o, z * ahead);
+                let gone = height(at, from, z * ahead);
+                if gone.hi > 0.0 && left.lo < zone {
+                    met.insert(g.id());
+                    if left.hi > 0.0
+                        && g.bounding_box().is_none_or(|b| !b.are_disjoint(&way, zone))
+                        && onto.as_ref().is_none_or(|l| l.1 < left.hi)
+                    {
+                        onto = Some((plane.clone(), left.hi));
+                    }
+                }
+            } else if deep > if b - a <= zone { -zone } else { zone } {
+                // Any other face only where the way goes past it, not where it touches: a wall
+                // of no thickness is the replacement's to name.
+                met.insert(g.id());
+            }
+        }
+        near.push(met);
+        land.push(onto);
     }
-    if near.iter().all(BTreeSet::is_empty) {
+    // Moved faces whose planes do not say whether they pass each other: their spaces do.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    for (i, (near, (f, _))) in near.iter_mut().zip(with).enumerate() {
+        for (j, (g, _)) in with.iter().enumerate().filter(|&(j, _)| j != i) {
+            match passes(body, with, *f, *g) {
+                Some(true) => {
+                    near.insert(*g);
+                }
+                Some(false) => {}
+                None => open.push((i.min(j), i.max(j))),
+            }
+        }
+    }
+    open.sort_unstable();
+    open.dedup();
+    if open.is_empty() && near.iter().all(BTreeSet::is_empty) {
         return Ok(None);
     }
     let mut spaces = Vec::with_capacity(with.len());
     let mut passed = BTreeSet::new();
-    for ((f, to), near) in with.iter().zip(near) {
-        let Some(s) = space(body, *f, to, cx)? else {
+    for (((f, to), near), land) in with.iter().zip(near).zip(&land) {
+        let Some(s) = space(body, *f, to, land.as_ref(), cx)? else {
             return Ok(None);
         };
         let Some(room) = s.body.bounding_box() else {
             return Ok(None);
         };
-        passed.extend(near.into_iter().filter(|&g| {
-            body.face(g)
-                .and_then(Face::bounding_box)
+        passed.extend(near.into_iter().filter(|g| {
+            ways.get(g)
+                .copied()
+                .or_else(|| body.face(*g).and_then(Face::bounding_box))
                 .is_none_or(|b| !b.are_disjoint(&room, zone))
         }));
         spaces.push(s);
     }
+    // Spaces that only meet along a line (two flats that close the arc between them) pass
+    // nothing: the replacement closes or refuses what is between.
+    for (i, j) in open {
+        if let (Some(a), Some(b), Some(f), Some(g)) =
+            (spaces.get(i), spaces.get(j), with.get(i), with.get(j))
+            && share(&a.body, &b.body, cx)?
+        {
+            passed.extend([f.0, g.0]);
+        }
+    }
     if passed.is_empty() {
         return Ok(None);
     }
+    let Some(order) = order(body, &spaces, cx)? else {
+        // Two sweeps whose overlap the targets do not settle. Where neither passes anything the
+        // plain move is the body, as ever.
+        for s in &spaces {
+            let alone = joined(body, &s.body, s.add, cx)?;
+            if touches(&alone.changes.faces, &passed) {
+                return Err(MoveRefusal::SweepsOverlap {
+                    faces: moved.into_iter().collect(),
+                }
+                .into());
+            }
+        }
+        return Ok(None);
+    };
     let mut made: Option<Done<K>> = None;
-    for s in &spaces {
+    for s in order.into_iter().filter_map(|i| spaces.get(i)) {
         let from = made.as_ref().map_or(body, |d| &d.body);
-        let op = if s.add {
-            BooleanOp::Union
-        } else {
-            BooleanOp::Subtract
-        };
-        let step = match scx_boolean::boolean(from, &s.body, op, cx) {
-            Ok(step) => step,
-            Err(BooleanError::Cancelled) => return Err(LocalError::Stopped),
-            Err(e) => return Err(LocalError::Boolean(e)),
-        };
+        let step = joined(from, &s.body, s.add, cx)?;
         let mut changes = step.changes;
         tool_faces_as(&mut changes, |g| {
             let f = *s.lies.get(&g)?;
@@ -310,7 +436,7 @@ pub fn moved_through<K>(
                 Some(d) => crate::plug::carried(&d.body, &d.changes, f),
             }
         });
-        let next = Done::new(step.body, changes, Report::empty(step.report.work));
+        let next = Done::new(step.body, changes, step.report.kind());
         made = Some(match made.take() {
             None => next,
             Some(d) => d.then(next),
@@ -333,7 +459,203 @@ pub fn moved_through<K>(
         }
         .into());
     }
-    Ok(Some(made))
+    webs_gone(made, with, &spaces, cx).map(Some)
+}
+
+/// `a` with the space `s` added or cut.
+fn joined(
+    a: &Brep,
+    s: &Brep,
+    add: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_boolean::NoItems>, LocalError> {
+    let op = if add {
+        BooleanOp::Union
+    } else {
+        BooleanOp::Subtract
+    };
+    both(a, s, op, cx)
+}
+
+/// The Boolean of `a` and `b`, its stop the operation's.
+fn both(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_boolean::NoItems>, LocalError> {
+    scx_boolean::boolean(a, b, op, cx).map_err(|e| match e {
+        BooleanError::Cancelled => LocalError::Stopped,
+        e => LocalError::Boolean(e),
+    })
+}
+
+/// Whether two spaces share a solid; not where the Boolean does not say.
+///
+/// # Errors
+///
+/// The stop, or the budget spent.
+fn share(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<bool, LocalError> {
+    let zone = cx.doc.resolution().zone().mm();
+    if let (Some(x), Some(y)) = (a.bounding_box(), b.bounding_box())
+        && x.are_disjoint(&y, zone)
+    {
+        return Ok(false);
+    }
+    match both(a, b, BooleanOp::Intersect, cx) {
+        Ok(done) => Ok(done.body.faces().len() > 0),
+        Err(e) if matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => Err(e),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether the moved plane face `f` passes the moved plane of `g`, or comes onto it: `g`'s plane
+/// is not on one side of `f`'s over the whole of `f`, both before and after. Two that lie in one
+/// plane and stay in one are two floors, and do not. `None` where `g`'s plane has no one height
+/// over `f`.
+fn passes(body: &Brep, with: &[(FaceId, Surface)], f: FaceId, g: FaceId) -> Option<bool> {
+    let of = |f: FaceId| {
+        let Some(Surface::Plane(was)) = body.face(f).map(Face::surface) else {
+            return None;
+        };
+        match &with.iter().find(|w| w.0 == f)?.1 {
+            Surface::Plane(to) => Some([was.frame(), to.frame()]),
+            _ => None,
+        }
+    };
+    let ([f0, f1], [g0, g1]) = (of(f)?, of(g)?);
+    let z = f0.z().as_vec();
+    let zone = body.resolution().zone().mm();
+    // The heights of `g`'s plane over `f`'s, before and after, one pair for each corner.
+    let over: Vec<[Ivl; 2]> = if [f1, g0, g1]
+        .iter()
+        .all(|x| same_way(x.z().as_vec(), z) || same_way(x.z().as_vec(), -z))
+    {
+        vec![[
+            height(g0.origin(), f0.origin(), z),
+            height(g1.origin(), f1.origin(), z),
+        ]]
+    } else {
+        // Heights over a plane are linear, so the corners of `f`'s box speak for all of it.
+        let own = body.face(f)?.bounding_box()?;
+        let rise = |p: Point3, to: &Frame| {
+            let n = to.z().as_vec();
+            let up = z.dot(n);
+            (up.abs() >= STEEP).then(|| (to.origin() - p).dot(n) / up)
+        };
+        // Rounding is far under this share of the zone.
+        let near = |h: f64| Ivl::new(h - 1e-3 * zone, h + 1e-3 * zone);
+        own.corners()
+            .iter()
+            .map(|&c| {
+                let p = c - z * (c - f0.origin()).dot(z);
+                let (a, b, c) = (rise(p, g0)?, rise(p, f1)?, rise(p, g1)?);
+                Some([near(a), near(c - b)])
+            })
+            .collect::<Option<_>>()?
+    };
+    let all = |keep: &dyn Fn(&[Ivl; 2]) -> bool| over.iter().all(keep);
+    let level = |h: Ivl| h.lo > -zone && h.hi < zone;
+    Some(
+        !(all(&|[was, is]| was.lo > 0.0 && is.lo >= zone)
+            || all(&|[was, is]| was.hi < 0.0 && is.hi <= -zone)
+            || all(&|&[was, is]| level(was) && level(is))),
+    )
+}
+
+/// The order the spaces are added and cut in so that each point ends as the count of them says
+/// (module docs), as indices of `spaces`; `None` where an added and a cut one overlap partly in
+/// the body, a third space lies on an overlap, or no order serves all of them.
+fn order(body: &Brep, spaces: &[Space], cx: &mut Cx<'_>) -> Result<Option<Vec<usize>>, LocalError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let empty = |b: &Brep| b.faces().len() == 0;
+    let mut before: Vec<(usize, usize)> = Vec::new();
+    let mut shared: Vec<(usize, usize, Brep)> = Vec::new();
+    for (i, a) in spaces.iter().enumerate().filter(|s| s.1.add) {
+        for (j, c) in spaces.iter().enumerate().filter(|s| !s.1.add) {
+            let (Some(x), Some(y)) = (a.body.bounding_box(), c.body.bounding_box()) else {
+                return Ok(None);
+            };
+            if x.are_disjoint(&y, zone) {
+                continue;
+            }
+            let over = both(&a.body, &c.body, BooleanOp::Intersect, cx)?.body;
+            if empty(&over) {
+                continue;
+            }
+            if empty(&both(&over, body, BooleanOp::Intersect, cx)?.body) {
+                before.push((i, j));
+            } else if empty(&both(&over, body, BooleanOp::Subtract, cx)?.body) {
+                before.push((j, i));
+            } else {
+                return Ok(None);
+            }
+            for (k, l, other) in &shared {
+                if (*k == i || *l == j)
+                    && !empty(&both(&over, other, BooleanOp::Intersect, cx)?.body)
+                {
+                    return Ok(None);
+                }
+            }
+            shared.push((i, j, over));
+        }
+    }
+    let mut left: Vec<usize> = (0..spaces.len()).collect();
+    let mut out = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        let free = left
+            .iter()
+            .position(|&i| !before.iter().any(|&(a, b)| b == i && left.contains(&a)));
+        let Some(at) = free else {
+            return Ok(None);
+        };
+        out.push(left.remove(at));
+    }
+    Ok(Some(out))
+}
+
+/// `made` with the webs its spaces closed on its record and in its report, each on the moved
+/// face it lay against.
+fn webs_gone<K>(
+    mut made: Done<K>,
+    with: &[(FaceId, Surface)],
+    spaces: &[Space],
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, LocalError> {
+    let webs: Vec<(FaceId, Removed)> = with
+        .iter()
+        .zip(spaces)
+        .filter_map(|(w, s)| {
+            let (how, area, left) = s.web?;
+            Some((
+                w.0,
+                Removed {
+                    how,
+                    area,
+                    bound: area * left,
+                },
+            ))
+        })
+        .collect();
+    if webs.is_empty() {
+        return Ok(made);
+    }
+    let mut draft = made.body.edit();
+    for (face, removed) in webs {
+        draft.note_removed(removed);
+        made.report.warnings.push(Warning {
+            entity: Entity::Face(face),
+            kind: WarningKind::FeatureRemoved { how: removed.how },
+        });
+    }
+    // Only the records change: the changes stand as they are.
+    made.body = draft
+        .finish(cx.doc)
+        .map_err(|un| LocalError::from(LocalDefect::Finish(un.cause)))?
+        .0;
+    made.report.warnings.sort();
+    made.report.warnings.dedup();
+    Ok(made)
 }
 
 /// The faces of the result that `done` changed or made.

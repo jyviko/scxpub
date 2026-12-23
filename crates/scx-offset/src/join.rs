@@ -57,8 +57,8 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
 use scx_local::{
-    LocalCause, LocalError, LocalRefusal, Offsetting, ReplaceRefusal, ReplaceUnsupported,
-    touching_loops_hold,
+    LocalCause, LocalError, LocalRefusal, MoveRefusal, Offsetting, ReplaceRefusal,
+    ReplaceUnsupported, touching_loops_hold,
 };
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs};
 use scx_num::error::ErrorKind;
@@ -780,8 +780,14 @@ fn swept(
         Ok(done) => Ok(done),
         Err(LocalError::Stopped) => Err(OffsetError::Stopped),
         Err(LocalError::Boolean(BooleanError::Exhausted { .. })) => Err(OffsetError::Exhausted),
-        // The join reads what stops it (a contact, no room) and names it.
-        Err(LocalError::Refused(_)) => Ok(None),
+        // A body parted or left touching itself, or a face of the result whose loops touch: the
+        // join resolves it or names the contact.
+        Err(LocalError::Refused(
+            LocalRefusal::Move(MoveRefusal::Separates { .. } | MoveRefusal::Touches { .. })
+            | LocalRefusal::Replace(
+                ReplaceRefusal::LoopsCross { .. } | ReplaceRefusal::LoopCrossesItself { .. },
+            ),
+        )) => Ok(None),
         Err(e) => Err(OffsetError::Local(e)),
     }
 }

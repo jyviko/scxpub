@@ -152890,6 +152890,17 @@ pin-shape: none.
   `leaning-floor-past-a-bore-refused`). A move that would part the body is refused, `MoveRefusal::Separates`, as the pin's.
   One that would leave it meeting itself along a line or at a point is refused, `MoveRefusal::Touches`; the offset's join names it as before
   (`WallsTouch`). A face the way only touches is not passed (the plain move names the contact), nor one the zone clear of it.
+  **Several faces** (t2's hold): each sweeps its own space, and a point of the result is material where the body (1 or 0) plus the added
+  spaces on it less the cut ones is at least one, so every face stands at its target whatever the order of the picks. Applied one after
+  the other in pick order, an underside and a pocket's floor moved down 10 together gave 86355 or 87055. An added and a cut space that
+  overlap in air are added first, in the material cut first (a boss's top and the underside of a plate over it raised together); an
+  overlap partly in the body, or with a third space on it, is refused, `MoveRefusal::SweepsOverlap`. The Booleans decide which it is.
+  Two moved faces pass each other where the one's plane changes sides somewhere over the other; steep to each other, where their spaces
+  share a solid. Two flats that close the arc between them share none, and stay the replacement's (`arc_between.rs`).
+  **Planes as asked:** the space's cap is the plane asked for, and its sides the neighbours' own planes, unless they are the extrusion's own
+  to rounding (4 eps); a turn of 8e-6 over the floor kept no tilt before.
+  **Webs:** a parallel face less than the zone past the new plane, by the two heights as they are with their rounding enclosed, is landed
+  on. The web that was between is on the body's record (area and bound) and in the report, `FeatureRemoved`. A web of the zone stands.
   `scx_offset::offset_faces` asks the same first for flat faces, on a body that is not of planes alone (that is the planar route's).
 - **#36265.** `scx-step` writes a face that is a whole sphere bounded by its seam alone as a `VERTEX_LOOP` at the north pole, not by a seam edge out
   and back, unless PMI names the seam or a pole. A sphere with a hole, or a seam cut in two, is written as before.
@@ -152900,5 +152911,7 @@ pin-shape: none.
 - Answers changed, each the true body where a refusal stood: scx-local `pockets_raised_until_they_overlap_on_a_curved_wall_become_one`;
   scx-offset `a_slot_moved_through_the_blocks_side_splits_the_top` and `a_side_moved_past_a_triangular_holes_corner_crosses_it_there`
   with a round hole elsewhere (the pin refuses both).
+  scx-offset `a_riser_the_zone_tall_to_one_ulp_builds_decided`: a tread moved to 4e-11 of a zone short of leaving a riser of the zone lands on
+  the top with its warning, as Offset Face does; the move refused `GapDoesNotClose`.
 - Tests: scx-local `tests/sc_b36_through.rs`, scx-offset `tests/flat_through.rs`, scx-step `tests/write.rs` and `tests/write/pmi.rs`.
 - sampled: none. retries: none. slow-downs: a flat face moved beside a face that reaches into its way pays the space and one Boolean.

@@ -190,6 +190,12 @@ pub enum MoveRefusal {
         /// The faces moved.
         faces: Vec<FaceId>,
     },
+    /// One face adds material where another cuts it, past other faces of the body, and where
+    /// each is to end does not say which stands there.
+    SweepsOverlap {
+        /// The faces moved.
+        faces: Vec<FaceId>,
+    },
 }
 
 /// What a move does not do yet.
@@ -783,9 +789,10 @@ impl scx_brep::Located for MoveRefusal {
             | Self::OffsetCollapses { face, .. }
             | Self::OffsetFolds { face, .. }
             | Self::OffsetOverflow { face } => face.loci(),
-            Self::TouchesBlend { faces } | Self::Separates { faces } | Self::Touches { faces } => {
-                faces.loci()
-            }
+            Self::TouchesBlend { faces }
+            | Self::Separates { faces }
+            | Self::Touches { faces }
+            | Self::SweepsOverlap { faces } => faces.loci(),
             Self::LooseTangentEdge { edge, .. } => edge.loci(),
             Self::NotFinite => Vec::new(),
         }
