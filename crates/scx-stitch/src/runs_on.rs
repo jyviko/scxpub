@@ -112,12 +112,11 @@ impl Build<'_> {
                     let [a, b] = l.sets;
                     let other = if a == k { b } else { a };
                     let want = mine ^ l.apart;
-                    match group.get(&other) {
-                        Some(&has) => agrees &= has == want,
-                        None => {
-                            group.insert(other, want);
-                            queue.push_back(other);
-                        }
+                    if let Some(&has) = group.get(&other) {
+                        agrees &= has == want;
+                    } else {
+                        group.insert(other, want);
+                        queue.push_back(other);
                     }
                 }
             }

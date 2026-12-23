@@ -600,7 +600,7 @@ fn normal_at(b: &Brep, at: Point3) -> Vec3 {
             let ends = b.edge(u.edge).unwrap().ends();
             let [a, z] = ends.map(|v| b.vertex(v).unwrap().point() - at);
             let long = (z - a).length();
-            sum = sum + (a + z) * (0.5 * long);
+            sum += (a + z) * (0.5 * long);
             n += long;
             turn = if u.sense == Sense::Forward {
                 turn + a.cross(z)
@@ -776,7 +776,7 @@ fn quad(p: [Point3; 4], way: Vec3) -> Brep {
 
 fn mean(p: [Point3; 4]) -> Point3 {
     let o = Point3::ORIGIN;
-    let sum = p.iter().fold(o - o, |s, &q| s + (q - o));
+    let sum = p.iter().fold(Vec3::new(0.0, 0.0, 0.0), |s, &q| s + (q - o));
     o + sum * 0.25
 }
 
@@ -1077,7 +1077,7 @@ fn a_curved_half_faces_with_the_flat_one_only_where_it_runs_on_smoothly() {
     for (lean, smooth) in [(0.0, true), (0.3, true), (1.0, false), (-1.0, false)] {
         for sides in 0..4 {
             let bent = curved(&on, lean);
-            assert_eq!(walls_up(&bent)[0].1, true);
+            assert!(walls_up(&bent)[0].1);
             let bent = if bit(sides, 1) { bent } else { over(&bent) };
             let flat = left.facing(&on, bit(sides, 0), false);
             let sheets = [flat, bent, rib.facing(&on, true, false)];
@@ -1159,7 +1159,9 @@ fn a_later_half_turns_to_a_given_tee_and_a_tee_in_one_body_stays() {
         let half = tee.faces().find(|f| {
             let uses = &f.record().loops[0].uses;
             let ends = uses.iter().flat_map(|u| tee.edge(u.edge).unwrap().ends());
-            let sum = ends.fold(at - at, |s, v| s + (tee.vertex(v).unwrap().point() - at));
+            let sum = ends.fold(Vec3::new(0.0, 0.0, 0.0), |s, v| {
+                s + (tee.vertex(v).unwrap().point() - at)
+            });
             sum.length() < 1e-6
         });
         let mut d = tee.edit();

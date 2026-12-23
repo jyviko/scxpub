@@ -760,10 +760,9 @@ fn gather(
                 continue;
             }
             let fins: Vec<_> = edge.fins().collect();
-            let (a, b) = match fins.as_slice() {
-                [a, b] => (a, b),
-                // An open edge, or one of more than two fins: no labelling is read there.
-                _ => continue,
+            // An open edge, or one of more than two fins: no labelling is read there.
+            let [a, b] = fins.as_slice() else {
+                continue;
             };
             // One sense: the two uses face apart.
             let flip = a.sense == b.sense;
