@@ -52,7 +52,6 @@
 use scx_brep::Document;
 use scx_brep::op::Cx;
 use scx_num::budget::{Budget, Stop};
-use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Accuracy;
@@ -65,6 +64,7 @@ use scx_surface::certificate::{Node, SpanBound, span_bound};
 
 use super::build::{Loft, LoftCertificate, LoftFaces, Plan, RailHeld, RailSpan};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::free::GAUSS_8;
 use super::grid::Flat;
 use super::section::Section;
 use crate::Made;
@@ -230,8 +230,8 @@ impl Ways {
     /// The ways of `rails` through the sections' `wires`; `None` where some section is no way
     /// past the one before along any rail (each meets both at one point), so the rails do not
     /// say how far apart they are and the plain loft's parameters stay.
-    // perf: a certified length per rail and section, and one per rail and station, only for a
-    // loft that has a station.
+    // perf: a length per rail and section, and one per rail and station, only for a loft that has
+    // a station.
     fn new(rails: &[NurbsCurve<3>], wires: &[Held]) -> Result<Option<Self>, LoftError> {
         let mut out = Vec::with_capacity(rails.len());
         for (rail, r) in rails.iter().enumerate() {
@@ -284,17 +284,29 @@ impl Ways {
     }
 }
 
-/// The length of `rail` between its parameters `a` and `b`, either way round, to a millionth of
-/// the way: a wire's parameter is a choice, so nothing rests on its last digits.
+/// The length of `rail` between its parameters `a` and `b`, either way round, by eight Gauss points
+/// on each knot span. A wire's parameter is a choice, any increasing ones make a skin and every
+/// span is bounded on the skin made, so nothing rests on how near this is to the length.
+// perf: eight derivatives a knot span between the two; a certified length
+// (`NurbsCurve::length_bracket`) halved a curved rail's spans thousands of times over.
 fn way(rail: &NurbsCurve<3>, a: f64, b: f64) -> Result<f64, LoftError> {
     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-    let range = Extent1d::new(lo, hi).ok_or(LoftError::Defect(LoftDefect::Matching))?;
-    let ends = |t| rail.point(t, Approach::Above).map(Point3::from_array);
-    let width = 1e-6 * (ends(hi)? - ends(lo)?).length();
-    let l = rail
-        .length_bracket(range, width)
-        .map_err(|_| LoftError::Defect(LoftDefect::Matching))?;
-    Ok(0.5 * (l.lower + l.upper))
+    let mut sum = 0.0;
+    let mut from = lo;
+    let inside = rail
+        .knot_vector()
+        .breakpoints()
+        .map(|(k, _)| k)
+        .filter(|&k| lo < k && k < hi);
+    for to in inside.chain([hi]) {
+        let (mid, half) = (0.5 * (from + to), 0.5 * (to - from));
+        for &(x, w) in &GAUSS_8 {
+            let [_, d] = rail.derivs::<2>(mid + half * x, Approach::Above)?;
+            sum += w * half * Vec3::from_array(d).length();
+        }
+        from = to;
+    }
+    Ok(sum)
 }
 
 /// The loft through `sections`, made `how`, held to the rails of `guides` within `tolerance`
