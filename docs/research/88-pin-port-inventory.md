@@ -150505,8 +150505,9 @@ The pin's own tests of the seven changes, as geometry checks: `scx-offset/tests/
   the top's own corners alone decide it, however little the planes pass the top (a ridge keeps both its ends; a triangle of inradius 0.4 stays),
   if each corner lies within that tolerance of the place it is given (a regular heptagon's need not), that place within the approximation
   tolerance of the drafted planes, no two places within the tolerance, and the sides run round a tree of them. The places can be drawn
-  at the middles of near corners, all joined together or the nearest two first, and on a top no wider than the tolerance where its planes
-  meet, that little over it; of the ways that hold, the one that stands nearest its corners and planes is written. An event at the top or
+  at the middles of near corners, all joined together or the nearest two first, and where its planes meet; that little over the top only
+  where the top is no wider than the tolerance, and on the top itself whatever its width (the hull of a bent tree of thin strips is wide).
+  Of the ways that hold, the one that stands nearest its corners and planes is written. An event at the top or
   under it within the zone is read by the same rule. No start of the loop changes a bit of it. Places of two loops that near are left to the
   replacement. The route is now chosen from
   the drafted planes before the replacement is built; it used to be asked after the replacement's refusal.

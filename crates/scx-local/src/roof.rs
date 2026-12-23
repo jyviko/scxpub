@@ -22,13 +22,16 @@
 //!
 //! **Where such a roof ends.** Its places are drawn in a few ways: on the top, at the middles of
 //! its corners that are within that tolerance of each other, joined all together or the nearest
-//! two first; and on a top no wider than the tolerance also where the planes meet, that little over
-//! it. Each way is held to the same conditions. No two places are within the tolerance. The top's
+//! two first; and where the planes meet, at the event's own height. Where that is over the top the
+//! top must be no wider than the tolerance: an end is not moved up off a wider one. On the top
+//! itself its width decides nothing, since a path of thin strips that turns can end on a bent
+//! tree wider than that. Each way is held to the same conditions. No two places are within the tolerance. The top's
 //! sides run round a tree of the places, each ridge once each way. Each corner lies within the
 //! tolerance of its place, and each place within the approximation tolerance of the drafted planes
-//! that meet there, on which its edges are written: corners each near the next can stand round a
-//! ring wider than the tolerance (a regular heptagon of sides 0.9 of it is 1.04 of it from middle
-//! to corner). Of the ways that hold, the one that stands nearest its corners and planes is the
+//! that meet there, on which its edges are written. A chain of corners, each near the next, can
+//! span more than the tolerance (a regular heptagon of sides 0.9 of it is 1.04 of it from middle
+//! to corner), so these two limits are asked of every corner and plane also where all the short
+//! edges come to one place. Of the ways that hold, the one that stands nearest its corners and planes is the
 //! roof; none depends on where the loop starts. Any other top is left to the replacement, a
 //! triangle of sides 1.4 of the tolerance too, whose planes meet less than the tolerance above it.
 //!
@@ -587,10 +590,13 @@ impl Skel {
     }
 
     /// The ways to draw the places of loop `lp`, its corners at `pts` on the top: at their
-    /// corners' middles there, joined all of a round together or the nearest two first; and, on a
-    /// top no wider than `reach`, at the front's own event at height `h`, its ends that little
-    /// over the top, at the middles of the corners there or where the planes themselves meet. A
-    /// wider top is a face, however near its corners the planes meet over it.
+    /// corners' middles there, joined all of a round together or the nearest two first; and at the
+    /// front's own event at height `h`, at the middles of the corners there or where the planes
+    /// themselves meet. An event over the top is asked only of a top no wider than `reach`: from
+    /// a wider one no end is moved up, however near its corners the planes meet over it. On the top
+    /// the width bars nothing: the hull of a bent tree of thin strips is wide, and
+    /// [`Skel::stands`] decides. Near corners may be a chain longer than `reach`; `stands` holds
+    /// each of them to its own distance.
     fn draws(
         &mut self,
         lp: &[Wv],
@@ -604,7 +610,7 @@ impl Skel {
             let (place, at) = self.places(pts, reach, nearest, stop)?;
             out.push(Drawn { d: top, place, at });
         }
-        if self.width(pts) > reach {
+        if h > top && self.width(pts) > reach {
             return Ok(out);
         }
         let met = self.corners(lp, h)?;
@@ -641,9 +647,12 @@ impl Skel {
     }
 
     /// The least width of the corners `pts`: across the line of some two of them, as the least
-    /// width of a polygon is across a side of its hull.
+    /// width of a polygon is across a side of its hull. Each two are taken in the order of their
+    /// coordinates, not of the loop: the products' rounding is another from the pair's other end.
     fn width(&mut self, pts: &[P2]) -> f64 {
         self.work += (pts.len() * pts.len() * pts.len()) as u64;
+        let mut pts = pts.to_vec();
+        pts.sort_by(by_coordinates);
         let mut least = f64::INFINITY;
         for (i, &p) in pts.iter().enumerate() {
             for &q in pts.iter().skip(i + 1) {
@@ -1450,6 +1459,51 @@ mod tests {
             [100_005_313.767_725_84, 100_005_312.642_078_94],
         ];
         assert_ends(&top, &[[100_005_313.333_6, 100_005_313.333_6]]);
+    }
+
+    /// Three sides whose top is wider than the zone by 1.5e-21 mm, less than the rounding of its
+    /// width, and whose planes meet 0.37 zones over it: the width is the same from every start, and
+    /// the top stays. Taken in the loop's order it came to the zone itself from the second.
+    #[test]
+    fn a_top_wider_than_the_resolution_by_a_rounding_stays_from_every_start() {
+        let lines = [
+            [-0.982_887_876_768_587_7, 0.184_204_836_259_359_9, -2e-5],
+            [
+                0.418_402_719_046_752_86,
+                -0.908_261_616_878_245,
+                -3.219_671_250_570_792e-5,
+            ],
+            [0.752_220_913_193_705_8, 0.658_910_993_802_673_8, -2e-5],
+        ];
+        let top = 2.0 * Z;
+        let from = |first: usize| {
+            let mut sk = front(&[]);
+            sk.lines = (0..3)
+                .map(|i| lines[(first + i) % 3])
+                .map(|[x, y, c]| Ln {
+                    n: [x, y],
+                    c,
+                    s: 1.0,
+                })
+                .collect();
+            let at = |sk: &Skel, i: usize, d| sk.meet((i + 2) % 3, i, d).ok().unwrap().unwrap();
+            for i in 0..3 {
+                let [x, y] = at(&sk, i, 0.0);
+                sk.nodes.push([x, y, 0.0]);
+            }
+            let on = [0, 1, 2].map(|i| at(&sk, i, top));
+            for i in 0..3 {
+                assert!(dist(on[i], on[(i + 1) % 3]) > Z);
+            }
+            let width = sk.width(&on);
+            let closed = sk.closes(top, Z, 0.5 * Z, &Stop::new()).ok().unwrap();
+            (width, closed)
+        };
+        for first in 0..3 {
+            let (width, closed) = from(first);
+            assert_eq!(width, 1.000_000_000_000_000_3e-5, "from {first}");
+            assert!(!closed, "from {first}");
+        }
     }
 
     /// A notched top 0.946 zones across: no side of its own shows how narrow it is. Its two ends
