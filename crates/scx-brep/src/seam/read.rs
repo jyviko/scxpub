@@ -578,10 +578,44 @@ impl SeamPiece {
         if let Some(own) = self.own.get() {
             return Ok(*own);
         }
-        let over = &self.interval;
+        let own = self.gap_between(&self.pcurve, &self.curve, &self.interval, budget, stop)?;
+        Ok(*self.own.get_or_init(|| own))
+    }
+
+    /// How far `rail`'s curve stands from its pcurve on this seam's face, proved: for a rail whose
+    /// own bound is loose or not known ([`Unproved::as_pcurve`]). `None` where the search proves
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// [`Unread`] where the budget ran out, or it was asked to stop.
+    // perf: one search of the rail's gap
+    pub fn gap_of(
+        &self,
+        rail: &OnWall<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, Unread> {
+        match self.gap_between(rail.pcurve, rail.curve, &rail.over, budget, stop) {
+            Ok(gap) => Ok(gap),
+            Err(Halt::Undecided(_)) => Ok(None),
+            Err(Halt::Exhausted) => Err(Unread::Exhausted),
+            Err(Halt::Stopped) => Err(Unread::Stopped),
+        }
+    }
+
+    /// The proved distance over `over` between `curve` and its `pcurve`'s points on the wall.
+    fn gap_between(
+        &self,
+        pcurve: &Curve2,
+        curve: &Curve,
+        over: &Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, Halt> {
         // No closer than a point's distance from the wall is known to: a search asked for more need
         // not end. On a wall whose points are themselves searched for, a share of the reach.
-        let held = self.curve.enclose_over(over.min(), over.max());
+        let held = curve.enclose_over(over.min(), over.max());
         let size = held.x.mag().max(held.y.mag()).max(held.z.mag());
         let share = match self.wall {
             Surface::Nurbs(_) | Surface::Procedural(_) => 1.0 / 1024.0,
@@ -591,25 +625,18 @@ impl SeamPiece {
             Aim::Width(w) => Aim::Width(w.max(self.reach * share)),
             aim => aim,
         };
-        let own = match pcurve_edge_gap(
-            &self.wall,
-            &self.pcurve,
-            &self.curve,
-            over,
-            aim,
-            budget,
-            stop,
-        ) {
-            Ok(b) => Some(b.upper()),
-            Err(GapError::Undecided { reached, why }) => match why {
-                Short::Exhausted(_) => return Err(Halt::Exhausted),
-                Short::Stopped => return Err(Halt::Stopped),
-                _ => Some(reached.upper()),
-            },
-            Err(_) => None,
-        }
-        .filter(|g| g.is_finite());
-        Ok(*self.own.get_or_init(|| own))
+        Ok(
+            match pcurve_edge_gap(&self.wall, pcurve, curve, over, aim, budget, stop) {
+                Ok(b) => Some(b.upper()),
+                Err(GapError::Undecided { reached, why }) => match why {
+                    Short::Exhausted(_) => return Err(Halt::Exhausted),
+                    Short::Stopped => return Err(Halt::Stopped),
+                    _ => Some(reached.upper()),
+                },
+                Err(_) => None,
+            }
+            .filter(|g| g.is_finite()),
+        )
     }
 
     /// The piece's curve.

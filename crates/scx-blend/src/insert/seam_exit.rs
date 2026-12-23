@@ -393,7 +393,24 @@ impl Insert<'_> {
             // no end of a rail is a vertex of the seam yet
             held: [None; 2],
         };
-        let (found, owed) = match s.piece.meets(&on_wall, budget, self.stop) {
+        let first = s.piece.meets(&on_wall, budget, self.stop);
+        // perf: a rail whose pcurve is not known to be near enough, or not known at all, is
+        // measured against its curve and read once more (main's closed forms on a net state no gap)
+        let near = match (&first, f.sampled()) {
+            (Ok(Met::Undecided(u)), None) if u.unproved.as_ref().is_none_or(|u| u.as_pcurve) => {
+                s.piece.gap_of(&on_wall, budget, self.stop)
+            }
+            _ => Ok(None),
+        };
+        let read = match near {
+            Ok(None) => first,
+            Ok(Some(gap)) => {
+                let gap = Bound::Proved(gap);
+                (s.piece).meets(&OnWall { gap, ..on_wall }, budget, self.stop)
+            }
+            Err(e) => Err(e),
+        };
+        let (found, owed) = match read {
             Ok(Met::Miss) => return Ok(Some(Reading { owed: None })),
             Ok(Met::Contacts(c)) => (c, None),
             // taken in either mode, and owed: no proof stands beside it yet
