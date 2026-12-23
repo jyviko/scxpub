@@ -152796,3 +152796,16 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+## PF7595 as built (2026-12-24)
+
+PR #325 by voki6. `scx-offset` `direct/window.rs`: a planar side moved across an inward ball closes the ball's window and opens it again, and so does the ball moved or
+resized behind the side. The old circle comes off both faces, the local edit moves the supports, and the circle is intersected anew on them. Faces keep their
+names throughout; a rim keeps its name while it is there, and one made where there was none comes from its two faces. `scx-local` `restore_sphere_cap` gives a ball's face
+whose seam the window had cut a new seam.
+- **One route, read from the geometry** (`direct/end.rs` `crosses`): in place only when every other edge of the ball's face, its seam and poles included, stays clear of the
+  cut and the recess still hangs on the body with its windows off; else the section. A refusal is final. The seam decides the route, never the solid.
+- **First contact** on a seam or a pole is contact inside the face (`end.rs` `holds`).
+- **Refused by name:** a buried ball closed again (its wall would be a new shell; solidcore refuses too); a window over a seam or a pole when several faces move at once.
+- solidcore refuses every closing (docs/12 `plane-moved-past-a-round-recess-refused`).
+
+sampled: none. retries: none.
