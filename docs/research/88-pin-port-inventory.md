@@ -143780,16 +143780,29 @@ Retries: none.
   alone, `C_w` the blend's equal chamfer of `T_w`'s whole rim loop (held at every station, PF6269) and `K_w`
   wall `w`'s side of the walls' bisector, `F = P \ ((T_a \ C_a) ∩ K_a) \ ((T_b \ C_b) ∩ K_b)`. Mirror geometry
   only (the tilted torus stays on the blend: row PF1992, truth 69058.922889 at s 0.3 by `chamfer_wrap/exposed.py`).
-- PF7095 replaces the bisector: `F = C_a ∪ C_b`, each wall's part cut by a slab over its own whole rim, so a slit
-  turned off the torus's mirror plane builds too; five Booleans for eight. Build wall s of the whole case
-  (`scx-lab-pin --timing`, release, best of 3 on a shared host, one host; scx before -> after, pin):
+- PF7095: a slit turned off the torus's mirror plane is `F = C_a ∪ C_b`, each wall's part cut by a slab over its
+  own whole rim, five Booleans. A slit whose bisector mirrors the torus keeps the bisector's trim, eight Booleans:
+  the same body, chosen by the slit's shape before anything is cut (`groove_tip::host::mirrors`).
 
-  | case | Sample | pin | Prove | pin |
+  Why both: 432 slits (half 5 and 10; zA 6.15, 7, 8; twelve tilts from -15 to 20; s at 0.2, 0.6, 0.95, 0.9999,
+  1.00005 and 1.0615 of `s*`), main against the union for all, each against `union_truth.py` at 100 500 (right:
+  within 2e-3; clean: the full check):
+
+  | | main right and clean | union right and clean | right, check undecided | union refuses |
   |---|---|---|---|---|
-  | s 0.3, zA 8, half 45 | 6.14 -> 4.46 | 0.17 | 4.41 -> 3.82 | 0.40 |
-  | s 1.2, zA 6.15, half 5 | 1.49 -> 0.81 | 1.01 | 2.28 -> 1.35 | 1.79 |
-  | s 1.5, zA 6.15, half 5 | 1.87 -> 0.73 | 1.04 | 3.16 -> 1.32 | 1.78 |
-  | turned 20, s 1.5, zA 7.2, half 32.5 | 0.12 (11.68 off) -> 1.52 | 0.10 (refuses) | 0.17 -> 2.19 | 0.45 (refuses) |
+  | Sample, untilted (36) | 35 | 30 | 0 | 6 |
+  | Sample, turned (396) | 0 | 155 | 120 | 121 |
+  | Prove, untilted (36) | 30 | 30 | 0 | 6 |
+  | Prove, turned (396) | 0 | 227 | 37 | 132 |
+
+  The six untilted ones are refused in the union, the torus against a bevel ("no closed form yet"), and are the
+  only right bodies of main's that it lost. Of the undecided bodies 35 under Sample and 28 under Prove had bevels
+  that a rule by shape did not owe, so every united body owes the pair (`EditPairs`). At a turn of 0.001 degrees 7
+  bodies under Sample and 8 under Prove also have an edge up to 1.1e-5 off its faces (`LooseEdge`, zone 1e-5).
+
+  Build wall s of the whole case (`scx-lab-pin --timing`, release, best of 3 on a shared host, one host), turned 20,
+  s 1.5, zA 7.2, half 32.5: Sample 0.12 -> 1.52, Prove 0.17 -> 2.19 (main's body was 11.68 off; the pin refuses).
+  Untilted slits cost what they did. The union would build them faster (s 1.2: 1.49 -> 0.81), once it builds all.
 
   Open: turned slits whose bevels run round (PF7435: tilt 15 and 20 build at the truth, owing the torus against each
   bevel; tilt 5, s 1.5 is refused in the union), Prove on turned slits of half 5 and 10 (PF7436: refused in one

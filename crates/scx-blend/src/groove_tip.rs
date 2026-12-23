@@ -518,10 +518,10 @@ pub(crate) fn chamfer_closing_groove(
     // ([`host`], rows PF6268, PF6270). A rod's waits for its whole rim's chamfer to hold its
     // setbacks (row PF1992: one offset there leaves option F 0.449 short at s 0.3, Prove and
     // Sample apart) and stays the blend's.
-    // perf: PF6268, where it applies: two whole-rim chamfers and five Booleans
-    // (two half-spaces, two slabs, the union);
-    // measured (release, build wall s, Sample / Prove, the groove's own cut in it): the s 0.3
-    // torus 4.46 / 3.82 against the pin's 0.17 / 0.40, s 1.2 0.81 / 1.35 against 1.01 / 1.79
+    // perf: PF6268, where it applies: two whole-rim chamfers, and eight Booleans on a slit that
+    // mirrors the torus, five on a turned one; measured (release, build wall s, Sample / Prove, the
+    // groove's own cut in it): untilted s 0.3 6.14 / 4.41 against the pin's 0.17 / 0.40, s 1.2
+    // 1.49 / 2.28 against 1.01 / 1.79; turned 20 degrees, s 1.5, 1.52 / 2.19, which the pin refuses
     if body
         .face(g.ball)
         .is_some_and(|f| matches!(f.surface(), Surface::Torus(_)))
