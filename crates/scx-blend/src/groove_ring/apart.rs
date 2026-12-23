@@ -90,8 +90,8 @@ mod tests {
         one
     }
 
-    /// At the weight 2^-1060 (2^14 of the least subnormal) the stored product 1.00003 w rounds to w: the curve runs at height
-    /// 1, where it crosses the rail, and not at its control points' 1.00003.
+    /// At the weight 2^-1060 (2^14 of the least subnormal) the stored product 1.00003 w rounds to
+    /// w: the curve runs at height 1, where it crosses the rail, not at its points' 1.00003.
     #[test]
     fn a_crossing_the_control_points_hide_is_not_cleared() {
         let w = f64::from_bits(1 << 14);
