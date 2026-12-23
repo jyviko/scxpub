@@ -219,6 +219,29 @@ fn both_edges_past_the_rims_end() {
     }
 }
 
+/// A cylinder's seam at the crease's end (row `PF7317`): the flat's plane meets the ring's band
+/// beside its seam in a second branch, from the seam to the rail (0.21 mm at round 3), and without
+/// it these sizes were refused, their neighbours built. The volumes with the seam at 90 degrees are
+/// the same to 1e-10, up to 7e-4 from the integral.
+#[test]
+fn the_ring_with_its_seam_at_the_creases_end() {
+    for (r, truth) in [
+        (2.27, 12_338.291_078),
+        (2.5, 12_331.375_532),
+        (3.0, 12_312.390_430),
+    ] {
+        for seam in [0.0, 180.0] {
+            let s = slanted(Post::Cylinder, 40.0, 0.3, seam);
+            let name = format!("round {r} seam {seam}");
+            for proofs in MODES {
+                let out = built(&name, &s.body, s.around(), ball(r), proofs);
+                near(&name, &out, truth, 1e-3);
+                assert!(has_flat(&out, 40.0), "{name}");
+            }
+        }
+    }
+}
+
 /// The ring is one closed edge whatever the wall's seam is near: the crease's old ends parted the
 /// rim, and with the seam just past one of them (181, 350 degrees) a link shorter than the rail's
 /// own step round the wall was refused `blend_trim`, as was a cylinder's at `h` 41.

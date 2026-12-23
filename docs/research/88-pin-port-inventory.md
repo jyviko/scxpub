@@ -150135,7 +150135,7 @@ on the wall ends at two corners on the flat. Chamfer 4.5 at h 25, t 0.3 (the lab
 - **Largest size.** The cut's face used up (h 25: chamfer 6.388) or the centre's path closed to a point (round 15.93). Refused `TooLarge`; the
   size is named only where the blend builds it (h 27: round 7.65); for the chamfer at h 25 since PF7256 (below).
 - **Not built** (round 12 and chamfer 6 at h 25 since: PF7256 below): h 22 round 0.95 to 1.05, h 23 round 2.3 to 4, two bands crossing on the border of both (PF7255); a cylinder with its seam
-  exactly at the crease's end, h 40 t 0.3 round 2.27 to 3 (PF7317); NURBS twins (PF7257).
+  exactly at the crease's end, h 40 t 0.3 round 2.27 to 3 (built since PF7317); NURBS twins (PF7257).
   Also h 27 t 0.3, chamfer 2.307 to its limit 2.481, `blend_mitre` from the corners' own path (the flat's rim is still there): 2.4 has a body of
   19165.9571 by the integral; the pin refuses it. Built at h 26.9 and 27.1.
 - **The wall's edge alone** (PF7193). Within 10 degrees of the flat's rim (`AtSmooth`, h 22.38 and under at t 0.3) the band still ends square at every
@@ -152796,3 +152796,32 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+
+## PF7317 as built (12-23, band-border-3): the least point of a square on the rim
+
+**The case.** The body of PF7156 on a cylinder, h 40, t 0.3, its seam exactly at the crease's end: rounds 2.27 to 3 were refused by the Boolean, the wall
+seeded both in and out. The flat's plane meets the ring's band in two branches, a long one and one of 0.21 mm from the band's seam to its rail, and
+`scx-ssi` answered the long one alone, with a touch at the corner and no refusal.
+
+- **Cause** (`field.rs`, `critical_test`). On a square where the field is convex, its least point was sought by Newton with both parameters cut back to
+  the square at each step. That stops at a corner that is not the least point, where the field falls along the side. The corner was on both surfaces, so it
+  was answered as a touch on the rim, and the branch beside it was not traced.
+- **Now** the step is taken along the side alone where the field falls out across it, which ends at the least point of the square; and a point the field is
+  proved to fall from into the square is never taken as the least one.
+- **With it,** a least point on the rim is marked as one wherever the field is proved to fall out across the rim there. It was marked only on squares over
+  which a slope is strictly signed. `join_across_leaning_side_edge` rounds a pair whose contact is of that kind, off the other face's edge.
+- **The mark is a fact of one surface** (`touches`). The least point has no neighbour past the rim, but the zeros beside it, or another square of the
+  group, may be on the other face though its own foot is not: `z = 0.001 x + 5000 (x^2 + y^2) - 4e-10` over `x >= 0` against the plane `z = 0` over
+  `x >= 1e-7` has its least point at the origin and the common point `(2e-7, 0)`. Such a contact was dropped whole. Now (`rim_contact`) it is answered at the deepest
+  square whose point is on the face; with none, it is dropped only where every square's zeros are proved off the face, part by part of the
+  square against the face's sides or against the certified boxes of the face's own parts (never by the distance to the foot a search returns, which on a
+  NURBS face is the nearest only to a gap that grows with the whole net); else it is answered at the point within the tolerance of the
+  face's edge (a torus's top circle touching a box's edge), and refused where there is none. This holds for the contacts PF2112 dropped as well. A
+  foot on the face but farther than the tolerance is refused.
+- **A gap read as zeros** (`along_convex`). Along a side over which the field's lower parabola grows from the side's end, the least value was taken at that parabola's own least
+  point, past the end, so two surfaces 4e-6 apart there were given zeros up to 8e-4 about it, reaching onto the face. It is the parabola's value at the end.
+  Without this the check of `join_across_leaning_side_edge` would be left undecided.
+- **Tests:** `rim_sliver` (one biquadratic patch and a plane, in its eight turns; the bowl above against three places of the plane's side), five of `touches` in `field/tests.rs` (one a flat spline with a tail of 2e7 past the face, whose search answers the farther of two arms), `slanted_cut_flat_top::the_ring_with_its_seam_at_the_creases_end`; lab point
+  `flat_left_cylinder_round_2_27`.
+
+sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: none. The pin refuses the body.
