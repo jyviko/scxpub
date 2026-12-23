@@ -63,7 +63,7 @@ enum Ask {
 
 /// The ball's part turned about z between heights `lo` and `hi`.
 fn slice(r: f64, lo: f64, hi: f64) -> f64 {
-    PI * (r * r * (hi - lo) - (hi.powi(3) - lo.powi(3)) / 3.0)
+    PI * (r * r * (hi - lo) - (hi * hi * hi - lo * lo * lo) / 3.0)
 }
 
 /// The cube and the ball in common, less six times what one ring takes.
@@ -81,7 +81,7 @@ fn truth(r: f64, ask: Ask) -> f64 {
             };
             let round = PI
                 * ((q * q + s * s) * (s - w) + 2.0 * q * (i(s) - i(w))
-                    - (s.powi(3) - w.powi(3)) / 3.0);
+                    - (s * s * s - w * w * w) / 3.0);
             slice(r, t, A) - round
         }
         // a cone's frustum between a foot s in along the plane and one s along the ball (D59)
