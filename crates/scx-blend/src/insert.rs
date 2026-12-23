@@ -5734,6 +5734,16 @@ fn blend_asks(
     blend_turned(body, asks, opts, cx)
 }
 
+/// Whether the build failed on a use recorded nearer its face than it lies (row PF7096): the
+/// bound was read short, which no other size answers, so it is refused as it is
+/// (`blend_finish`) and no fit is named.
+fn bound_read_short(e: &InsertError) -> bool {
+    matches!(e, InsertError::Finish(cause) if matches!(
+        **cause,
+        FinishCause::Geometry(GeometryCause::PcurveOffEdge { .. })
+    ))
+}
+
 /// [`blend_with`] with the turns as `opts` asks.
 fn blend_turned(
     body: &Brep,
@@ -5773,16 +5783,7 @@ fn blend_turned(
         built => built,
     };
     match built {
-        // row PF7096: a use recorded nearer its face than it lies is a bound read short, not
-        // a size: refused as it is, no fit named
-        Err(InsertError::Finish(cause))
-            if matches!(
-                *cause,
-                FinishCause::Geometry(GeometryCause::PcurveOffEdge { .. })
-            ) =>
-        {
-            Err(InsertError::Finish(cause))
-        }
+        Err(e) if bound_read_short(&e) => Err(e),
         // row PF4468: a face's loop that does not close (pt-5c7dea35bcda192d under Sample,
         // its chain traced sampled from a vanishing end; the pin refuses it at its fit in
         // every mode) is a failed build as these are, and takes the same fits
@@ -29188,6 +29189,37 @@ impl scx_brep::Located for SwallowedWhy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// Row PF7096: a use off its edge past its recorded bound (the hole's rim at hx 11, d 8.1,
+    /// 1.195e-5 against 1.120e-5) keeps its own refusal; a pcurve that jumps a
+    /// period is a failed build, and still takes the fits.
+    #[test]
+    fn a_use_past_its_recorded_bound_is_refused_as_it_is_and_names_no_size() {
+        use super::{InsertError, bound_read_short};
+        use scx_brep::{EdgeId, FaceId, FinishCause, GeometryCause};
+        use scx_num::frame::Sense;
+        use scx_num::units::Length;
+
+        let (face, edge, sense) = (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward);
+        let refused = |cause| InsertError::Finish(Box::new(FinishCause::Geometry(cause)));
+        let short = refused(GeometryCause::PcurveOffEdge {
+            face,
+            edge,
+            sense,
+            at: 0.5,
+            gap: Length::from_mm(1.195e-5),
+            allowed: Length::from_mm(1.120e-5),
+        });
+        assert!(bound_read_short(&short));
+        assert_eq!(short.name(), "blend_finish");
+        let jump = refused(GeometryCause::PeriodJump {
+            face,
+            edge,
+            sense,
+            at: 0.5,
+        });
+        assert!(!bound_read_short(&jump));
+    }
 
     /// Row PF6835 (t2 1222sV): a rail on a plane, run on past both ends of its curve's knots and off
     /// the plane by `high` between two of the nine samples it was called exact by. It is written on

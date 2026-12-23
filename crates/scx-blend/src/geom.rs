@@ -11459,8 +11459,14 @@ const PEAK_STEPS: u32 = 6;
 /// as high as the highest followed to its peak between the stations beside it (row PF7096: a rail
 /// read 1.02e-5 at a span's middle and 1.31e-5 off it); `None` past `reach` or
 /// where a station cannot be read, so the caller proves or refuses.
+///
+/// This proves nothing. A bulge narrower than the stations beside it is not seen, one read under
+/// half the highest is not followed, and where two peaks stand between the same stations one of
+/// them is found. The read is a distance the rail does reach, so at most the gap and never a
+/// bound on it: every caller records it with its sampled basis.
 // perf: one point pair per knot span half of the rail and its pcurve (row PF5231), besides
-// the even stations
+// the even stations, and twice PEAK_STEPS for each bulge at least half as high as the highest
+// (row PF7096)
 pub(crate) fn sampled_gap(
     surface: &Surface,
     pc: &Curve2,
@@ -11510,6 +11516,9 @@ pub(crate) fn sampled_gap(
             let third = (hi - lo) / 3.0;
             let (a, b) = (lo + third, hi - third);
             let (da, db) = (gap(a), gap(b));
+            if !(da.is_finite() && db.is_finite()) {
+                return None;
+            }
             peak = peak.max(da).max(db);
             if da < db {
                 lo = a;
