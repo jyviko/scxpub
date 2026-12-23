@@ -458,10 +458,13 @@ impl Insert<'_> {
             held: [None; 2],
         };
         let first = s.piece.meets(&on_wall, budget, self.stop);
-        // perf: a rail whose pcurve is not known to be near enough, or not known at all, is
-        // measured against its curve and read once more (main's closed forms on a net state no gap)
-        let near = match (&first, f.sampled()) {
-            (Ok(Met::Undecided(u)), None) if u.unproved.as_ref().is_none_or(|u| u.as_pcurve) => {
+        // perf: where the rail's gap alone is in doubt (too loose, not known, or measured at
+        // samples: main's closed forms on a net state none, a rail traced sampled no proved one)
+        // it is measured against its curve, by proof, and the rail read once more
+        let near = match &first {
+            Ok(Met::Undecided(u))
+                if (u.unproved.as_ref()).is_none_or(|u| u.as_pcurve || u.owed.is_none()) =>
+            {
                 s.piece.gap_of(&on_wall, budget, self.stop)
             }
             _ => Ok(None),
