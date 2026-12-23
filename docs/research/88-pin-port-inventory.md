@@ -156672,3 +156672,30 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - sampled: none. retries: none. splits: none. slow-downs: the shells are found once more for each mesh, a sort of the sides and one pass over the triangles, and the pairs of
   triangles whose boxes meet per cavity; `speaker` and `Shells::lies` cost the shell's points times the other's triangles where no point is clear, or where a crossing is shallow. Not measured on this tip.
 - Tests: scx-mesh `tests/faceted.rs` (`a_cavity_*`, `a_pocket_*`), `nesting::tests`, `joined::tests`.
+
+## PF7472 as built (12-24): the offset of a patch over a saddle rim
+
+The rim of a block cut by a cylinder (two arcs of radius 40, two lines) patched at G0 is that cylinder's own piece on a net. Its offset by
+1.5 was refused, for two reasons one behind the other.
+
+- **A knot span 1.7e-16 wide.** An arc side's form is divided at its circle's quarters. The two arcs are divided at the same share, but each
+  share was read from the arc's own angles, and they came out three ulps apart. The pair held both knots, and the net has no direction to enclose
+  in between, so the bound of an edge's image was infinite. Where an arc is divided is no part of its shape, so a Coons patch now makes the
+  second arc as the first turned and scaled onto its circle, start on start (`patch::coons::on_one_division`): the same weights and the same
+  knots bit for bit, each control point on that circle's own arc. It does so where both sides are circles, and their sweeps and every division
+  agree within 64 ulps of the angles; each side's distance from the patch is still proved against its own curve. `CompatibleCurves::from_curves`
+  is as it was: it moves no knot. The pin moves them (`make_compatible`, at `1e-3` of the domain by default; `compatible_knot_vectors_resolved`,
+  at `EFF_ZERO_PARAM`), which is no bound on how far a curve goes: beside a span `2^-19` wide a move of `2^-46` carries a curve 20 m wide
+  2.6e-5 mm (`a_curve_beside_another_with_a_hair_different_knot_stays_where_it_is`).
+- **A straight side on a net read as a revolution.** With that span gone the net is read as the cylinder it is (`Route::Revolved`), where a
+  line was refused by name. `sheets::translated` proves which lines the offset moves by one vector: the normal's direction along a line of a
+  revolution turns one way from one end's to the other's, so the two ends' unit normals, enclosed from the line and the axis as stored, bound
+  the whole edge, to 1e-9 mm at the distance asked, the stored image's rounding included. Such a line is translated; every other one takes the
+  fitted image, decided before any fit. A line or an axis stored far off proves less, and the edge is then fitted.
+- Tests: `opposite_arcs_divided_alike_have_one_joint`; `a_revolutions_straight_meridian_is_moved_as_it_is`,
+  `a_skew_ruling_is_fitted_wherever_the_axis_is_stored`; `a_patch_over_a_saddle_rim_is_offset`, `a_patch_over_a_lopsided_saddle_rim_is_offset`
+  (radius, closed area, Full clean), `a_patch_over_a_saddle_rim_is_thickened`; `a_hyperboloids_skew_sides_are_offset_wherever_its_axis_is_stored`,
+  `a_hyperboloid_is_thickened_wherever_its_axis_is_stored` (Steiner's formula with closed area and curvature).
+- Not proved: the full check of the thickened hyperboloid finds nothing wrong, but leaves two pairs of its faces undecided (the intersection ends
+  `Unresolved` or `Stalled`). That test therefore asks for no finding, not for a clean report. The offset sheet's own report is clean.
+- sampled: none. retries: none.
