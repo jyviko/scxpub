@@ -1858,17 +1858,21 @@ fn a_side_leaves_the_other_patch_from_a_rim_of_both_alone() {
         )
     };
     let mut wrong = Vec::new();
-    for (at, other, want) in [
-        ("rests at a point of its side", rests, false),
-        ("rests on a corner", corner, false),
-        ("goes through", through, false),
-        ("comes up through it", rises(-0.5 * z), false),
-        ("rises from the rim", rises(0.0), true),
+    for (at, other) in [
+        ("rests at a point of its side", rests),
+        ("rests on a corner", corner),
+        ("goes through", through),
+        ("comes up through it", rises(-0.5 * z)),
     ] {
         let pair = [square.clone(), other];
-        wrong.extend(unlike(&pair, want, at));
+        wrong.extend(unlike(&pair, false, at));
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    // The two meet at the corner on the rim, which the search may give: the proof is of the rest.
+    let [(a, b), (c, d)] = [(square.clone(), rises(0.0)), (rises(0.0), square)];
+    for pair in [[a, b], [c, d]] {
+        assert!(proved_one_sided(&pair, &mut Budget::unlimited(), &Stop::new()).unwrap());
+    }
 }
 
 /// The look at how patches meet is metered and polled at every pair, those proved as they stand
@@ -1941,7 +1945,7 @@ fn more_flat_pairs_than_the_limit_end_the_look() {
 }
 
 /// What a run of parts of a side holds, each part one long and a run of two next to `o`, off, too short to
-/// meet: `r` a part on a rim of both, `+` and `-` one on a slope up or down, `?` one of which
+/// meet: `r` a part on a rim of both, `+` and `-` one on a slope up or down, `c` one clear, `?` one of which
 /// nothing is proved. The side is at the height given where each part begins.
 #[test]
 fn a_side_meets_the_other_patch_on_a_rim_of_both_alone() {
@@ -1955,6 +1959,7 @@ fn a_side_meets_the_other_patch_on_a_rim_of_both_alone() {
                 'r' => Part::Rim,
                 '+' => Part::Slope { grows: true },
                 '-' => Part::Slope { grows: false },
+                'c' => Part::Clear,
                 _ => Part::Open,
             };
             run.next(part, 1.0, || height.map(|h| (h, 0.1)))
@@ -1969,9 +1974,9 @@ fn a_side_meets_the_other_patch_on_a_rim_of_both_alone() {
         ("r??o", None, true),
         ("o??r", None, true),
         ("o??oo", None, true),
-        ("o++??o", Some(0.0), false),
+        ("o++??o", Some(0.0), true),
+        ("o?????o", None, false),
         ("r???o", None, false),
-        ("o???o", None, false),
         ("??o", None, true),
         ("o??", None, true),
         // Rising or falling away from a rim, from nought to the rounding.
@@ -1985,6 +1990,17 @@ fn a_side_meets_the_other_patch_on_a_rim_of_both_alone() {
         ("r-----o", Some(0.5), false),
         ("o-----r", Some(-0.5), false),
         ("r+++++o", None, false),
+        // The last of a slope may be clear, and clear parts alone are no way from a rim or past it.
+        ("r+ccccco", Some(0.0), true),
+        ("r+c+cc?o", Some(0.0), true),
+        ("occccc-r", Some(0.0), true),
+        ("r+ccccco", Some(-0.5), false),
+        ("occcccco", Some(0.0), false),
+        ("rccccco", Some(0.0), false),
+        ("occcccr", Some(0.0), false),
+        ("r+cccr", Some(0.0), false),
+        ("occc", Some(0.0), false),
+        ("cccco", Some(0.0), false),
         // It turns back, or nothing is known of it on the way.
         ("r+++---o", Some(0.0), false),
         ("r++?+++o", Some(0.0), false),
