@@ -1554,7 +1554,7 @@ struct Band {
 }
 
 /// How a patch's sides turn, for the cut ([`Search::split_reach`]).
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Bend {
     /// `|S_uu|` and `|S_vv|` over the patch, each the largest length its enclosure holds.
     most: [f64; 2],
@@ -5912,5 +5912,62 @@ mod tests {
             assert!(within(&[ts, Ivl::from(v)], &k), "{long}: {k:?}");
             assert!(width(k[1]) < 1e-12, "{long}: {k:?}");
         }
+    }
+
+    /// A round wall whose net has a knot 7e-12 before its end, 1e5 from the origin: the last
+    /// patch is thinner than the rounding of its poles, and its second partial, that rounding
+    /// over the square of its width, says its side turns at once. A box there is cut by its
+    /// images alone: weighed by that turn, a rail beside it was cut to 1e-11 all along and the
+    /// search did not end (row PF2812, a notch round between two floor rounds far from the
+    /// origin).
+    #[test]
+    fn a_patch_thinner_than_its_rounding_is_cut_by_its_images() {
+        use scx_curve::Line;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_nurbs_surface::Net;
+        let (r, thin) = (20.0, 7.1e-12);
+        let turn = r * TAU / 4.0;
+        let o = [1e5, -7e4, 3e4];
+        let arc = |z: f64| {
+            let p = [[r, 0.0], [r, r], [0.0, r]].map(|[x, y]| [o[0] + x, o[1] + y, o[2] + z]);
+            let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, turn, turn, turn]).unwrap();
+            let w = vec![1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0];
+            let c = NurbsCurve::<3>::new(k, p.to_vec(), Some(w)).unwrap();
+            c.insert_knot(turn - thin, 1).unwrap()
+        };
+        let sides = [arc(0.0), arc(50.0)];
+        let many = sides[0].points().len();
+        let points = (0..many).flat_map(|i| sides.each_ref().map(|c| c.points()[i]));
+        let weights = (0..many).flat_map(|i| sides.each_ref().map(|c| c.weights().unwrap()[i]));
+        let n = NurbsSurface::new(
+            sides[0].knot_vector().clone(),
+            KnotVector::new(1, vec![0.0, 0.0, 50.0, 50.0]).unwrap(),
+            Net::new(many, 2, points.collect()).unwrap(),
+            Some(Net::new(many, 2, weights.collect()).unwrap()),
+        )
+        .unwrap();
+        let s = Surface::from(n.clone());
+        let hulls = s.hulls().unwrap();
+        // along the wall's tangent at its end, leaning up it
+        let at = Point3::new(o[0], o[1] + r, o[2] + 25.0);
+        let k = core::f64::consts::FRAC_1_SQRT_2;
+        let c = Curve::Line(Line::new(at, Vec3::new(-k, 0.0, k)).unwrap());
+        let ce = Extent1d::new(-1.0, 1.0).unwrap();
+        let stop = Stop::new();
+        let search = Search::new(&c, &ce, &n, &hulls, n.domain(), 1e-5, &stop).unwrap();
+        let job = search
+            .patches
+            .jobs
+            .iter()
+            .find(|j| width(j.clip[0]) < 1e-11);
+        let job = *job.unwrap();
+        let t = Ivl::new(-1e-3, 1e-3);
+        let bend = search.bend(&job, job.clip, t).unwrap();
+        let e = search
+            .system(&job, &[job.clip[0], Ivl::new(24.9, 25.1), t])
+            .unwrap();
+        let g = feet_target(least_sq(e.columns[0]), bend.most[0]);
+        assert!(g < bend.fine && bend.fine < search.floor, "{g} {bend:?}");
+        assert_eq!(search.split_reach(&e, Some(bend)), e.reach);
     }
 }

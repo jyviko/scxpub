@@ -37,7 +37,7 @@
 
 use core::f64::consts::TAU;
 
-use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -48,7 +48,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{
     Cone, Contact, CurveSurfaceHit, Cylinder, Sphere, Surface, SurfaceError, intersect_curve,
 };
@@ -2983,75 +2983,5 @@ fn a_line_that_crosses_the_plane_past_a_corner_is_hit_only_within_the_tolerance_
         let c = straight([x - l, x + l, -0.001 * l], [x + l, x - l, 0.001 * l]);
         let to = |p: Point3| to_rect(p, 1.0, 1.0);
         hit_as_near(&c, &face, &to, &format!("{a}, {l}"));
-    }
-}
-
-/// A round wall whose net has a knot 7e-12 before its end, 1e5 from the origin, and an ellipse
-/// in a slanted plane that touches the wall at that end and runs on past it: the last patch is
-/// thinner than the rounding of its poles, and its second partial, that rounding over the square
-/// of its width, says its side turns at once. The curve was cut to 1e-11 all along it and the
-/// search did not end (row PF2812, a notch round between two floor rounds far from the origin).
-#[test]
-fn a_curve_out_over_a_patch_thinner_than_its_rounding_is_decided() {
-    let (r, high) = (20.0, 50.0);
-    let turn = r * TAU / 4.0;
-    for at in [0.0, 1e5] {
-        let o = Vec3::new(at, -0.7 * at, 0.3 * at);
-        let up = Vec3::new(0.0, 0.0, 1.0);
-        let x = Vec3::new(1.0, 0.0, 0.0);
-        let f = Frame::new(Point3::ORIGIN + o, up, x).unwrap();
-        let wall: Surface = Cylinder::new(f, Length::from_mm(r), Sense::Forward)
-            .unwrap()
-            .into();
-        let whole = Extent2d::from_bounds(0.0, 0.0, turn, high).unwrap();
-        let n = wall.to_nurbs(&whole).unwrap();
-        let row = |j: usize| {
-            let points = n.points().column(j).unwrap().copied().collect();
-            let weights = n.weights().map(|w| w.column(j).unwrap().copied().collect());
-            NurbsCurve::<3>::new(n.knot_vector(ParamAxis::U).clone(), points, weights)
-                .unwrap()
-                .insert_knot(turn - 7.1e-12, 1)
-                .unwrap()
-        };
-        let rows = [row(0), row(1)];
-        let many = rows[0].points().len();
-        let (mut points, mut weights) = (Vec::new(), Vec::new());
-        for i in 0..many {
-            for c in &rows {
-                points.push(c.points()[i]);
-                weights.push(c.weights().unwrap()[i]);
-            }
-        }
-        let n = NurbsSurface::new(
-            rows[0].knot_vector().clone(),
-            n.knot_vector(ParamAxis::V).clone(),
-            Net::new(many, 2, points).unwrap(),
-            Some(Net::new(many, 2, weights).unwrap()),
-        )
-        .unwrap();
-        // the plane rises 1 in 1 along y: the ellipse is at the wall's end at the height 40
-        let k = core::f64::consts::FRAC_1_SQRT_2;
-        let rise = Vec3::new(0.0, k, k);
-        let g = Frame::new(Point3::new(0.0, 0.0, 20.0) + o, Vec3::new(0.0, -k, k), x).unwrap();
-        assert!((g.y().as_vec() - rise).length() < 1e-12);
-        let (a, b) = (Length::from_mm(1.5 * r), Length::from_mm(r / k));
-        let c: Curve = Ellipse::new(g, a, b, Sense::Forward).unwrap().into();
-        // a third of a turn, over the end at a quarter
-        let ce = Extent1d::new(0.3, 0.3 + TAU / 3.0).unwrap();
-        let face = Surface::from(n);
-        let mut budget = Budget::new(2_000_000);
-        let got = intersect_curve(&c, &ce, &face, &whole, zone(), &mut budget, &Stop::new())
-            .unwrap_or_else(|e| panic!("{at}: {e:?}"));
-        assert_eq!(got.len(), 1, "{at}: {got:?}");
-        let to = |p: Point3| {
-            let p = p - o;
-            if p.x < 0.0 {
-                fmath::hypot(p.x, p.y - r)
-            } else {
-                (fmath::hypot(p.x, p.y) - r).abs()
-            }
-        };
-        let far = farthest(&c, &got, &to);
-        assert!(far <= 1.0 + 1.0 / 64.0, "{at}: {far} from it, {got:?}");
     }
 }
