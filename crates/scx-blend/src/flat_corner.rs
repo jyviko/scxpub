@@ -99,7 +99,7 @@
 //! the corner (a sphere's pole, a cone's apex, a horn torus's or a procedural revolution's
 //! pole, [`Surface::pole_lines`]) is not taken: the deletion cannot carry a face through it.
 
-use scx_brep::op::{Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
+use scx_brep::op::{Cx, Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
