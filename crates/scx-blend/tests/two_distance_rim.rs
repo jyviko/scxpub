@@ -227,7 +227,11 @@ fn a_chamfer_round_a_closed_slanted_rim_is_as_wide_as_asked_all_round() {
         let b = chamfered_on(part, d1, d2);
         full_clean(&b, &what);
         let removed = before - vol(&b);
-        assert!((removed - expect).abs() < RIM_TOL, "{what}: {removed}");
+        // each foot within its rails' tolerance moves a section's area by at most half the two
+        // distances times it, round a rim no longer than the circle of its long half-axis
+        // (6.3e-5 under at 1 / 1)
+        let room = 0.5 * (d1 + d2) * WIDTH_TOL * core::f64::consts::TAU * R / cs;
+        assert!((removed - expect).abs() < room, "{what}: {removed}");
         // which twelfths of the rim were measured, on the top and on the wall
         let mut seen = [[false; 12]; 2];
         for e in b.edges() {
