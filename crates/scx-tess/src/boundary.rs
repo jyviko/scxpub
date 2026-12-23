@@ -202,7 +202,8 @@ fn plane_of(face: Face<'_>) -> Option<&Plane> {
 }
 
 /// Mends the polylines of the wireframe `on` ([`crate::wire::wire`]) for the planar faces of
-/// `ids`, sorted, by `put` ([`crate::face::cut_edges`]). Whether any changed; with `must`, not unless that face
+/// `ids`, sorted, by `put` ([`crate::face::cut_edges`], which answers whether it made any of the
+/// cuts: with none made, the next round would find the same). Whether any changed; with `must`, not unless that face
 /// has no fault left that is known.
 pub(crate) fn repair(
     body: &Brep,
@@ -211,7 +212,7 @@ pub(crate) fn repair(
     must: Option<FaceId>,
     on: &mut (Mesh, Vec<Vec<f64>>),
     line_of: &[usize],
-    mut put: impl FnMut(&mut (Mesh, Vec<Vec<f64>>), &[Cut]) -> Result<(), TessError>,
+    mut put: impl FnMut(&mut (Mesh, Vec<Vec<f64>>), &[Cut]) -> Result<bool, TessError>,
     stop: &Stop,
 ) -> Result<bool, TessError> {
     let mut look: BTreeSet<FaceId> = ids.iter().copied().collect();
@@ -252,7 +253,9 @@ pub(crate) fn repair(
             .flat_map(|e| e.uses().map(|u| u.face().id()).collect::<Vec<_>>())
             .filter(|f| ids.binary_search(f).is_ok())
             .collect();
-        put(on, &cuts)?;
+        if !put(on, &cuts)? {
+            break;
+        }
         changed = true;
     }
     // Still crossing: the refused face's own refusal stands.
@@ -898,7 +901,7 @@ mod tests {
         let idle = |_: &mut (Mesh, Vec<Vec<f64>>), cuts: &[Cut]| {
             assert!(!cuts.is_empty());
             rounds += 1;
-            Ok(())
+            Ok(true)
         };
         let must = ids.iter().copied().find(|&id| {
             let face = b.face(id).unwrap();

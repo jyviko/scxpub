@@ -32,6 +32,7 @@ use crate::curved::{
     Capping, CornerPole, Corners, Held, Lines, Points, Rules, SLACK, Split, TriCorners,
     curved_face, folds, gather, refine, side_folds, side_key,
 };
+use crate::edge::{place_of, station_slack};
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{Grid, Grids};
 use crate::guided::FaceGuides;
@@ -216,7 +217,8 @@ fn mend_edges(
     stop: &Stop,
 ) -> Result<Option<Wire>, TessError> {
     let line_of = lines_of(body, &on.0);
-    let put = |on: &mut Wire, cuts: &[Cut]| cut_edges(body, &mut on.0, &mut on.1, cuts).map(drop);
+    let put =
+        |on: &mut Wire, cuts: &[Cut]| cut_edges(body, &mut on.0, &mut on.1, cuts).map(|p| p.any);
     Ok(repair(
         body,
         Reach::of(spec),
@@ -1053,7 +1055,7 @@ fn rounds<T>(
             };
         }
         let halves = halves(&wire, &mut points.splits, &mut points.stations);
-        let moved = cut_edges(body, &mut wire, &mut params, &halves)?;
+        let put = cut_edges(body, &mut wire, &mut params, &halves)?;
         // Only the faces of the edges cut are meshed again (the pin's `again`); a cut keeps
         // each polyline's place and edge.
         parts.keep(
@@ -1062,10 +1064,11 @@ fn rounds<T>(
             &points,
             &wire.edges,
             halves.iter().map(|c| c.line),
-            &moved,
+            &put.moved,
             wire.positions.len(),
         );
-        cuts += 1;
+        // With nothing put in, another round would ask the same: what is left is named now.
+        cuts = if put.any { cuts + 1 } else { CUT_ROUNDS };
     }
 }
 
@@ -1140,19 +1143,24 @@ fn halves(wire: &Mesh, splits: &mut Vec<Split>, stations: &mut Vec<Split>) -> Ve
 /// Two straight edges with one segment between the same points (one runs back along the other)
 /// keep one: the first one's point is the other's too.
 ///
-/// Returns each old point's new index (`None` for a vertex, which keeps its own, and for a point
-/// on no polyline of a curve, which is dropped).
+/// A point of the curve that is a place the edge has already is not put in, by the rule of every
+/// other sample ([`crate::edge::place_of`]): at a vertex of the edge a second point would leave
+/// the faces beside it out (PF7205). A node named ([`Cut::vertex`]) is another polyline's, put in
+/// wherever it is.
 fn cut_edges(
     body: &Brep,
     wire: &mut Mesh,
     params: &mut [Vec<f64>],
     cuts: &[Cut],
-) -> Result<Vec<Option<u32>>, TessError> {
+) -> Result<Put, TessError> {
     let vertices = body.vertices().len();
+    let zone = body.resolution().zone().mm();
+    let mut any = false;
     let mut positions: Vec<Point3> = wire.positions.get(..vertices).unwrap_or_default().to_vec();
     // The new index of each sample, and of each straight segment's cut by its ends and place.
     let mut moved: Vec<Option<u32>> = vec![None; wire.positions.len()];
-    let mut shared: BTreeMap<([u32; 2], u64), u32> = BTreeMap::new();
+    // (`None`: not put in, on the other edge neither).
+    let mut shared: BTreeMap<([u32; 2], u64), Option<u32>> = BTreeMap::new();
     // A sample a cut at its segment's end names (a touch at a node) is that node, of lower
     // index, so a chain of names ends.
     let mut named: BTreeMap<u32, u32> = BTreeMap::new();
@@ -1225,6 +1233,17 @@ fn cut_edges(
         let mut new_inner = Vec::with_capacity(inner.len());
         let last = line.points.len() - 1;
         let mut off: f64 = 0.0;
+        let near = cuts
+            .peek()
+            .filter(|c| c.line == at)
+            .map(|_| crate::edge::Beside {
+                slack: station_slack(curve, interval.min(), interval.max(), zone),
+                zone,
+            });
+        let place = |k: usize| {
+            let i = *line.points.get(k)?;
+            wire.positions.get(i as usize).copied()
+        };
         new_points.extend(line.points.first().copied());
         for k in 0..last {
             let (Some(&p), Some(&q), Some(&t), Some(&u)) = (
@@ -1235,35 +1254,54 @@ fn cut_edges(
             ) else {
                 return Err(lost());
             };
+            // The point last put into this segment, and its parameter.
+            let mut put: Option<(f64, Point3)> = None;
             while let Some(cut) = cuts.next_if(|c| (c.line, c.segment) == (at, k)) {
                 // At the segment's end: the end is the node named, put in below.
                 if cut.at >= 1.0 {
+                    any = true;
                     off = off.max(cut.vertex.map_or(0.0, |v| v.1));
                     continue;
                 }
                 let t = (1.0 - cut.at) * t + cut.at * u;
                 let i = if let Some((vertex, d)) = cut.vertex {
                     off = off.max(d);
+                    put = wire.positions.get(vertex as usize).map(|&p| (t, p));
                     match moved.get(vertex as usize).copied().flatten() {
                         Some(i) => i,
                         None => vertex,
                     }
                 } else {
-                    let place = if p < q { cut.at } else { 1.0 - cut.at };
-                    let key = ([p.min(q), p.max(q)], place.to_bits());
+                    let from_low = if p < q { cut.at } else { 1.0 - cut.at };
+                    let key = ([p.min(q), p.max(q)], from_low.to_bits());
                     let straight = matches!(curve, Curve::Line(_));
-                    match shared.get(&key) {
+                    let i = match shared.get(&key) {
                         Some(&i) if straight => i,
                         _ => {
-                            let i = index(positions.len(), edge_id(edge))?;
-                            positions.push(curve.point(t));
+                            let here = curve.point(t);
+                            let had = near.is_some_and(|near| {
+                                let ends = [interval.min(), interval.max()];
+                                put.is_some_and(|(s, q)| t - s <= near.slack || q == here)
+                                    || place_of((t, here), ends, inner, place, near).is_some()
+                            });
+                            let i = if had {
+                                None
+                            } else {
+                                let i = index(positions.len(), edge_id(edge))?;
+                                positions.push(here);
+                                Some(i)
+                            };
                             if straight {
                                 shared.insert(key, i);
                             }
                             i
                         }
-                    }
+                    };
+                    let Some(i) = i else { continue };
+                    put = positions.get(i as usize).map(|&p| (t, p));
+                    i
                 };
+                any = true;
                 new_points.push(i);
                 new_inner.push(t);
             }
@@ -1294,7 +1332,16 @@ fn cut_edges(
         }
     }
     wire.positions = positions;
-    Ok(moved)
+    Ok(Put { moved, any })
+}
+
+/// What [`cut_edges`] did.
+struct Put {
+    /// Each old point's new index (`None` for a vertex, which keeps its own, and for a point on
+    /// no polyline of a curve, which is dropped).
+    moved: Vec<Option<u32>>,
+    /// Whether any cut was made: with none the polylines are as they were.
+    any: bool,
 }
 
 /// The index of the point after `count`, refused past what a mesh indexes.
@@ -2735,6 +2782,60 @@ mod tests {
                 Err(TessError::Defect(TessDefect::Crack { .. }))
             ));
         }
+    }
+
+    /// A cut whose point is a place its edge has already is not made (PF7312): at an end's
+    /// vertex it would be a second point there, which no face triangulates, and leave both
+    /// faces of the edge out (PF7205's fault, by way of a mend). Anywhere else it is made.
+    #[test]
+    fn a_cut_at_a_place_the_edge_has_adds_no_point() {
+        let doc = scx_brep::Document::default();
+        let body = block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let spec = TessSpec::new(Length::from_mm(0.1), doc.resolution()).unwrap();
+        let mesh = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let zone = spec.resolution().zone().mm();
+        // The wireframe alone: a block's points are its vertices, its edges one segment each.
+        let bare = Mesh {
+            positions: mesh.positions[..body.vertices().len()].to_vec(),
+            edges: mesh.edges.clone(),
+            ..Mesh::default()
+        };
+        assert!(bare.edges.iter().all(|l| l.points.len() == 2));
+        let cut = |segment, at| Cut {
+            line: 0,
+            segment,
+            at,
+            vertex: None,
+        };
+        // The inner points of edge 0 after each list of cuts, one after another.
+        let after = |rounds: &[&[Cut]]| -> Vec<Point3> {
+            let mut wire = bare.clone();
+            let mut params = vec![Vec::new(); wire.edges.len()];
+            for cuts in rounds {
+                cut_edges(&body, &mut wire, &mut params, cuts).unwrap();
+            }
+            let points = &wire.edges[0].points;
+            assert_eq!(params[0].len() + 2, points.len());
+            points[1..points.len() - 1]
+                .iter()
+                .map(|&i| wire.positions[i as usize])
+                .collect()
+        };
+        let near = 0.5 * zone / 10.0;
+        for at in [near, 1.0 - near] {
+            assert_eq!(after(&[&[cut(0, at)]]), [], "{at}");
+        }
+        // Past the zone of the vertex the point is one of its own.
+        assert_eq!(after(&[&[cut(0, 4.0 * near)]]).len(), 1);
+        let half = after(&[&[cut(0, 0.5)]]);
+        assert_eq!(half.len(), 1);
+        // Beside a sample, from either side, and beside a point just put in, by a rounding.
+        let ulp = f64::EPSILON;
+        assert_eq!(after(&[&[cut(0, 0.5)], &[cut(0, 1.0 - ulp)]]), half);
+        assert_eq!(after(&[&[cut(0, 0.5)], &[cut(1, ulp)]]), half);
+        assert_eq!(after(&[&[cut(0, 0.5), cut(0, 0.5 + ulp)]]), half);
     }
 
     /// A face whose mend refused is out of the mesh ([`mend`], PF1587): the check of the faces
