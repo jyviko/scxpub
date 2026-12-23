@@ -564,8 +564,19 @@ impl SeamPiece {
         if let Some(own) = self.own.get() {
             return Ok(*own);
         }
-        let aim = Aim::Width(self.reach * FLAT);
         let over = &self.interval;
+        // No closer than a point's distance from the wall is known to: a search asked for more need
+        // not end. On a wall whose points are themselves searched for, a share of the reach.
+        let held = self.curve.enclose_over(over.min(), over.max());
+        let size = held.x.mag().max(held.y.mag()).max(held.z.mag());
+        let share = match self.wall {
+            Surface::Nurbs(_) | Surface::Procedural(_) => 1.0 / 1024.0,
+            _ => FLAT,
+        };
+        let aim = match Aim::finest(size) {
+            Aim::Width(w) => Aim::Width(w.max(self.reach * share)),
+            aim => aim,
+        };
         let own = match pcurve_edge_gap(
             &self.wall,
             &self.pcurve,
@@ -2245,6 +2256,42 @@ mod tests {
             [None; 2],
         ));
         assert!(met.events.is_empty() && met.along.is_empty(), "{met:?}");
+    }
+
+    /// A post 20 m across whose seam's gap is recorded loosely: measuring it asks no more than a point's
+    /// distance is known to there, and ends well inside a small budget.
+    #[test]
+    fn a_large_wall_s_seam_is_measured_to_its_own_size() {
+        const R: f64 = 2e4;
+        let wall: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(R), Sense::Forward)
+            .unwrap()
+            .into();
+        let pcurve = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap());
+        let gap = Bound::Proved(0.5 * REACH);
+        let piece = SeamPiece::new(
+            &wall,
+            &Line::new(Point3::new(R, 0.0, 0.0), Vec3::Z).unwrap().into(),
+            [SeamUse {
+                pcurve: &pcurve,
+                gap,
+            }; 2],
+            over(-2e4, 2e4),
+            REACH,
+        );
+        let ring = scx_curve::Circle::new(
+            Frame::new(Point3::new(0.0, 0.0, 100.0), Vec3::Z, Vec3::X).unwrap(),
+            Length::from_mm(R),
+            Sense::Forward,
+        )
+        .unwrap();
+        let rail = (
+            ring.into(),
+            Curve2::Line(Line2::new(Point2::new(0.0, 100.0), Vec2::new(1.0, 0.0)).unwrap()),
+        );
+        let met = proved(read(&piece, &rail, (-0.5, 0.5), 1e-9, [None; 2]));
+        assert_eq!(met.events.len(), 1, "{met:?}");
+        let own = piece.own.get().copied().flatten().unwrap();
+        assert!(own <= 1e-6, "{own}");
     }
 
     /// A closed wall that comes back near itself: its seam is on one side of a slab 5e-6 thick, and a
