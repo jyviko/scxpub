@@ -17,7 +17,9 @@
 //!   skin is one closed net, and it changes continuously with the parameter across, so the area it
 //!   goes round does too. Where that is proved positive at one parameter and negative at another,
 //!   some slice between the two goes round none, so it is no simple closed curve: the wall crosses
-//!   itself there or has no thickness, however wide the slice is ([`turned_over`]). A neck of one
+//!   itself there or has no thickness, however wide the slice is ([`turned_over`]). Level rows of
+//!   control points are not enough under uneven weights: how far the slices are from level is
+//!   bounded ([`thickness`]). A neck of one
 //!   point keeps its sign.
 //! - **Apart.** Where one coordinate is a height that every slice has whole, and it rises from the
 //!   first slice to the last, no two share a point, and one whose points turn one way, once, about a
@@ -42,7 +44,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier::{bezier_spans, split};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{About, Net, NurbsSurface, ParamAxis};
 
 use super::crossing::{cross, dot, length, less, line, parts};
 use super::grid::mean;
@@ -173,22 +175,14 @@ pub(super) fn faulty(skin: &NurbsSurface<3>, level: Option<Vec3>, zone: f64) -> 
 
 /// Where between level sections of unit normal `n` the slices of `s` are proved to turn over: the
 /// area one goes round is positive about `n` at one height and negative at another, so between them
-/// is one that goes round none (the [module](self)'s rule). `None` where a row of the net is not
-/// level to `zone`: seen along `n`, two points of a slice that lie over each other are then one.
+/// is one that goes round none (the [module](self)'s rule). `None` where the slices are not closed
+/// exactly, or one may be thicker along `n` than `zone` ([`thickness`]): two of its points that lie
+/// over each other seen along `n` need not be one then.
 // perf: the control lines read at `PARTS` places a span; the partials along the sections, at
 // `4 ROUND` parts of each span, of two slices only where the control lines' areas change sign.
 fn turned_over(s: &NurbsSurface<3>, n: Vec3, zone: f64) -> Option<f64> {
     let lines = lines(s)?;
-    let level = |j: usize| {
-        let row = lines.iter().filter_map(|c| c.points().get(j));
-        let [lo, hi] = row.fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], &p| {
-            let h = Vec3::from(p).dot(n);
-            [lo.min(h), hi.max(h)]
-        });
-        // Half the zone, whose other half has room for the rounding.
-        hi - lo <= 0.5 * zone
-    };
-    if !(0..s.points().ncols()).all(level) {
+    if !(closed(s)? && thickness(s, n)? <= zone) {
         return None;
     }
     let round = |v: f64| -> Option<f64> {
@@ -227,28 +221,118 @@ fn turned_over(s: &NurbsSurface<3>, n: Vec3, zone: f64) -> Option<f64> {
 }
 
 /// Twice the area the closed slice of `s` at `v` goes round about `n`, enclosed: the integral of
-/// `(S - c) x Su . n` along it, `c` its first point, each part's length times its values there.
+/// `(S - c) x Su . n` along all of it, `c` its first point, each part's length times its values
+/// there. A closed slice's chord goes through `c` and adds nothing.
 fn enclosed(s: &NurbsSurface<3>, v: f64, n: Vec3) -> Option<Ivl> {
     let at = Ivl::from(v);
     let c = s.point_over([Ivl::from(s.domain().x_min()), at], [Approach::Above; 2]);
     let way = n.to_array().map(Ivl::from);
-    let mut us = s.knots(ParamAxis::U).to_vec();
-    us.dedup();
-    us.windows(2)
-        .flat_map(|w| parts(w, 4 * ROUND))
-        .collect::<Vec<_>>()
+    let dom = s.domain();
+    partition(s.knots(ParamAxis::U), [dom.x_min(), dom.x_max()])?
         .windows(2)
         .try_fold(Ivl::from(0.0), |sum, w| {
-            let &[lo, hi] = w else { return Some(sum) };
-            if lo >= hi {
-                return Some(sum);
-            }
+            let &[lo, hi] = w else { return None };
             let jet = s
                 .partials_over::<1>([Ivl::new(lo, hi), at], 0, About::Middle)
                 .ok()?;
             let turn = dot(cross(less(jet.point(), c), jet.get(1, 0)?), way);
             Some(sum + turn * (Ivl::from(hi) - Ivl::from(lo)))
         })
+}
+
+/// The ends of the parts, `4 ROUND` of each stretch between two of `knots`, that a sum over all of
+/// `of` is taken in: each part begins where the one before ends, the first at the start of `of` and
+/// the last at its end. `None` where the knots do not make such parts.
+fn partition(knots: &[f64], of: [f64; 2]) -> Option<Vec<f64>> {
+    let mut knots = knots.to_vec();
+    knots.dedup();
+    let mut ends: Vec<f64> = knots
+        .windows(2)
+        .flat_map(|w| parts(w, 4 * ROUND))
+        .chain(knots.last().copied())
+        .collect();
+    // Parts of a stretch too short for them share their ends.
+    ends.dedup();
+    let whole = ends.first() == of.first() && ends.last() == of.last();
+    (whole && ends.is_sorted()).then_some(ends)
+}
+
+/// Whether every slice of `s` across its sections ends where it began, read exactly on the stored
+/// homogeneous coefficients: the last control line is the first but for one factor of its weights.
+fn closed(s: &NurbsSurface<3>) -> Option<bool> {
+    if !s.knot_vector(ParamAxis::U).is_clamped() {
+        return Some(false);
+    }
+    let (points, weights) = stored(s);
+    let weight = |i: usize, j: usize| weights.map_or(Some(1.0), |w| w.get(i, j).copied());
+    let end = points.nrows().checked_sub(1)?;
+    let (first, last) = (weight(0, 0)?, weight(end, 0)?);
+    for j in 0..points.ncols() {
+        let (p, q) = (points.get(0, j)?, points.get(end, j)?);
+        let same = |x: f64, y: f64| products(x, last, y, first).is_eq();
+        if !(same(weight(0, j)?, weight(end, j)?) && p.iter().zip(q).all(|(&x, &y)| same(x, y))) {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// More than any slice of `s` across its sections measures along the unit normal `n`, for positive
+/// weights.
+///
+/// Let `h_ij` be the height of the control point `j` of line `i`, and `w_ij = a_i b_j r_ij` its
+/// weight, by the profile of line 0 and `r_i0 = 1`. At one parameter line `i` is the mean of its
+/// `h_ij` by the shares `l_ij = M_j b_j r_ij / sum over k of M_k b_k r_ik`, `M_j` the basis across,
+/// and so it is above line 0 by
+///
+/// `sum over j of l_ij (h_ij - h_0j) + sum over j of (l_ij - l_0j)(h_0j - h_00)`.
+///
+/// The first sum is between the least and the greatest `h_ij - h_0j`. In the second `l_ij / l_0j`
+/// is within `q = max r / min r - 1` of 1 and the `l_0j` add up to 1, so it is no more than `q`
+/// times the greatest `|h_0j - h_00|`. A slice is in the hull of its lines' points. Rows level and
+/// weights of one profile give 0; one line whose weights go another way is off by what `q` says.
+/// Differences are taken before the heights, so the model's place in the world adds only the
+/// rounding of its coordinates.
+fn thickness(s: &NurbsSurface<3>, n: Vec3) -> Option<f64> {
+    let (points, weights) = stored(s);
+    let way = n.to_array().map(Ivl::from);
+    let weight = |i: usize, j: usize| {
+        weights
+            .map_or(Some(1.0), |w| w.get(i, j).copied())
+            .map(Ivl::from)
+    };
+    let at = |i: usize, j: usize| -> Option<[Ivl; 3]> {
+        let (p, w) = (points.get(i, j)?, weight(i, j)?);
+        Some(p.map(|x| {
+            let x = Ivl::from(x);
+            if weights.is_some() { x / w } else { x }
+        }))
+    };
+    let (base, w00) = (at(0, 0)?, weight(0, 0)?);
+    let (mut off, mut ratio, mut reach) = (Ivl::from(0.0), Ivl::from(1.0), 0.0_f64);
+    for j in 0..points.ncols() {
+        let (p0, w0) = (at(0, j)?, weight(0, j)?);
+        reach = reach.max(dot(less(p0, base), way).mag());
+        for i in 1..points.nrows() {
+            off = off.hull(dot(less(at(i, j)?, p0), way));
+            if weights.is_some() {
+                ratio = ratio.hull(weight(i, j)? * w00 / (weight(i, 0)? * w0));
+            }
+        }
+    }
+    let end = |x: f64| Ivl::from(x);
+    let uneven = end(ratio.hi) / end(ratio.lo) - end(1.0);
+    let most = end(off.hi) - end(off.lo) + end(2.0) * uneven * end(reach);
+    // A ratio that is not bounded away from 0 bounds nothing.
+    (ratio.lo > 0.0 && most.hi.is_finite()).then_some(most.hi)
+}
+
+/// The stored coefficients of `s`: `w P` and `w`, or its points and no weights.
+fn stored(s: &NurbsSurface<3>) -> (&Net<[f64; 3]>, Option<&Net<f64>>) {
+    (
+        s.weighted_points().unwrap_or_else(|| s.points()),
+        s.weights(),
+    )
 }
 
 /// Twice the area vector of the closed polygon `ring`.
@@ -425,10 +509,7 @@ fn products(a: f64, b: f64, c: f64, d: f64) -> Ordering {
 /// The coordinate is then a function of `v` alone, whose coefficients are those values under the
 /// profile. Where each is above the one before, or each below, so is every slice.
 fn ordered(s: &NurbsSurface<3>) -> Option<bool> {
-    let (points, weights) = (
-        s.weighted_points().unwrap_or_else(|| s.points()),
-        s.weights(),
-    );
+    let (points, weights) = stored(s);
     let (lines, across) = (points.nrows(), points.ncols());
     let weight = |i: usize, j: usize| weights.map_or(Some(1.0), |w| w.get(i, j).copied());
     let (w00, mut same) = (weight(0, 0)?, vec![true; 3]);
@@ -461,10 +542,7 @@ fn ordered(s: &NurbsSurface<3>) -> Option<bool> {
 
 /// Whether the last slice of `s` is one point, read as [`ordered`] reads a height.
 fn ends_on_point(s: &NurbsSurface<3>) -> Option<bool> {
-    let (points, weights) = (
-        s.weighted_points().unwrap_or_else(|| s.points()),
-        s.weights(),
-    );
+    let (points, weights) = stored(s);
     let weight = |i: usize, j: usize| weights.map_or(Some(1.0), |w| w.get(i, j).copied());
     let j = points.ncols().checked_sub(1)?;
     let (p0, w0) = (points.get(0, j)?, weight(0, j)?);
@@ -652,7 +730,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::Net;
 
     use super::*;
 
@@ -732,6 +809,79 @@ mod tests {
         // slices that lean are not read
         let across = Vec3::new(0.0, 0.6, 0.8);
         assert_eq!(turned_over(&leaning(0.0), across, ZONE), None);
+    }
+
+    /// A cubic loop from the origin back to it, of `9 u^2 (1 - u)^2` along it: 0.3. Written from its
+    /// middle on instead, in two spans, it goes round the same.
+    #[test]
+    fn the_area_of_a_slice_is_taken_to_its_very_end() {
+        let loops: [(Vec<f64>, Vec<[f64; 2]>); 2] = [
+            (
+                [[0.0; 4], [1.0; 4]].concat(),
+                vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 0.0]],
+            ),
+            (
+                [&[0.0; 4][..], &[0.5; 3], &[1.0; 4]].concat(),
+                vec![
+                    [0.375, 0.375],
+                    [0.25, 0.5],
+                    [0.0, 0.5],
+                    [0.0, 0.0],
+                    [0.5, 0.0],
+                    [0.5, 0.25],
+                    [0.375, 0.375],
+                ],
+            ),
+        ];
+        for (knots, ring) in loops {
+            let ends = partition(&knots, [0.0, 1.0]).unwrap();
+            assert_eq!((ends.first(), ends.last()), (Some(&0.0), Some(&1.0)));
+            let rows = ring.iter().flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]]);
+            let s = NurbsSurface::new(
+                KnotVector::new(3, knots).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(ring.len(), 2, rows.collect()).unwrap(),
+                None,
+            )
+            .unwrap();
+            let round = enclosed(&s, 0.5, UP).unwrap();
+            assert!(round.lo <= 0.3 && 0.3 <= round.hi, "{round:?}");
+            assert!(round.lo > 0.2 && round.hi < 0.4, "{round:?}");
+        }
+        // knots that stop short of the slice's end
+        assert_eq!(partition(&[0.0, 0.0, 0.5, 0.5], [0.0, 1.0]), None);
+    }
+
+    /// The square that turns over on its way to a point, tilted and far out: level but for the
+    /// rounding of its coordinates. With one weight off the others' profile its rows are level and
+    /// its slices are not, so nothing is said of where they cross.
+    #[test]
+    fn slices_turn_over_only_where_they_are_level_and_closed() {
+        let net = |[x, y]: [f64; 2]| [[x, y, 0.0], [x, -y, 1.0], [3.0, 0.0, 2.0]];
+        let line = |i: usize| if i.is_multiple_of(2) { 1.0 } else { 0.5 };
+        let one = |i: usize, _: usize| line(i);
+        let profile = |i: usize, j: usize| if j == 1 { 0.7 * line(i) } else { line(i) };
+        let odd = |i: usize, j: usize| if (i, j) == (2, 1) { 2.0 } else { 1.0 };
+        assert!(turned_over(&to_tip(net, one), UP, ZONE).is_some());
+        assert!(turned_over(&to_tip(net, profile), UP, ZONE).is_some());
+        assert!(thickness(&to_tip(net, one), UP).unwrap() < 1.0e-12);
+        assert_eq!(turned_over(&to_tip(net, odd), UP, ZONE), None);
+        // At v = 1/4 the lines are at 1/2 and the odd one at 7/11.
+        assert!(thickness(&to_tip(net, odd), UP).unwrap() >= 7.0 / 11.0 - 0.5);
+
+        let (sin, cos) = fmath::sin_cos(0.5);
+        let up = Vec3::new(0.0, -sin, cos);
+        let tilted = |p: [f64; 2]| {
+            net(p).map(|[x, y, z]| [x + 7000.3, y * cos - z * sin - 9000.7, y * sin + z * cos])
+        };
+        let s = to_tip(tilted, profile);
+        assert!(thickness(&s, up).unwrap() < 1.0e-10);
+        assert!(turned_over(&s, up, ZONE).is_some());
+
+        // An open net: its slices are no closed curves.
+        let open = to_tip(net, |i, j| if (i, j) == (4, 1) { 0.9 } else { 1.0 });
+        assert_eq!(closed(&open), Some(false));
+        assert_eq!(turned_over(&open, UP, ZONE), None);
     }
 
     #[test]
