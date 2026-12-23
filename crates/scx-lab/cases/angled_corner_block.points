@@ -569,8 +569,8 @@ point side_round_1_65_cut_15_rim_round_1_3_nurbs
   expect match
 
 point side_round_1_65_cut_15_rim_round_1_4
-  note The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.719187 by an integral without a kernel (tests/angled_corner_block.rs).
-  row PF7176
+  note The bore's rim round runs over the breakout rounds beside it. scx refuses it (blend_loop); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.719187).
+  row PF7374
   mode sample
   param corner round
   param corner_size 15.0
@@ -585,11 +585,12 @@ point side_round_1_65_cut_15_rim_round_1_4
   param side round
   param side_size 1.65
   pin {"area":10401.719196573931,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613187}
-  expect match
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_loop","node":8,"outcome":"blend_loop","rank":0,"volume":null}
 
 point side_round_1_65_cut_15_rim_round_1_4_nurbs
-  note NURBS twin of side_round_1_65_cut_15_rim_round_1_4: The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.719187 by an integral without a kernel (tests/angled_corner_block.rs).
-  row PF7176
+  note NURBS twin of side_round_1_65_cut_15_rim_round_1_4: The bore's rim round runs over the breakout rounds beside it. scx refuses it (blend_loop); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.719187).
+  row PF7374
   mode sample
   param corner round
   param corner_size 15.0
@@ -604,11 +605,12 @@ point side_round_1_65_cut_15_rim_round_1_4_nurbs
   param side round
   param side_size 1.65
   pin {"area":10401.719106626122,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613178}
-  expect match
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_loop","node":8,"outcome":"blend_loop","rank":0,"volume":null}
 
 point side_round_1_65_cut_15_rim_round_1_5
-  note The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.834740 by an integral without a kernel (tests/angled_corner_block.rs).
-  row PF7176
+  note The bore's rim round runs over the breakout rounds beside it. scx refuses it (blend_loop); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.834740).
+  row PF7374
   mode sample
   param corner round
   param corner_size 15.0
@@ -623,10 +625,11 @@ point side_round_1_65_cut_15_rim_round_1_5
   param side round
   param side_size 1.65
   pin {"area":10401.638723705348,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71388.99027354333}
-  expect match
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_loop","node":8,"outcome":"blend_loop","rank":0,"volume":null}
 
 point side_round_1_65_cut_15_rim_round_1_5_nurbs
-  note NURBS twin of side_round_1_65_cut_15_rim_round_1_5: The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.834740 by an integral without a kernel (tests/angled_corner_block.rs). scx builds it on the analytic faces and refuses it here (trace_station).
+  note NURBS twin of side_round_1_65_cut_15_rim_round_1_5: The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_station); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.834740).
   row PF7374
   mode sample
   param corner round
@@ -644,8 +647,6 @@ point side_round_1_65_cut_15_rim_round_1_5_nurbs
   pin {"area":10401.638633755858,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71388.99027354328}
   expect known
   scx {"area":null,"kind":"unsupported","name":"trace_station","node":8,"outcome":"trace_station","rank":0,"volume":null}
-  twin scx PF7374 verdict right=analytic
-  equivalence required the NURBS faces are the same faces, so the rounded body is one solid
 
 point side_round_1_65_cut_10_rim_round_0_8
   note The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.324573 by an integral without a kernel (tests/angled_corner_block.rs).

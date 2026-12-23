@@ -150157,16 +150157,13 @@ approximation tolerance stays apart; the crease's band comes from the crease in 
 ## PF7176, PF7178 as built (2026-12-23)
 
 `angled_corner_block`, the breakout edges rounded 1.65: the round of the bore's rim runs over the rounds beside it. At rim
-1.3 scx's rails were cut in two where solidcore's are whole (55 edges, not 51), and other sizes were refused. Six rules:
+1.3 scx's rails were cut in two where solidcore's are whole (55 edges, not 51), and other sizes were refused. Five rules:
 
 - **One section at a join** (`geom/groups.rs`, `on_one_section`). Two members of one shared net that meet at a join end on
   the same section, so their rails' edges join. Where the two sections' centres lie more than the body's zone apart, the
   two are not cut from one surface at one section: the group is not made, each face keeps its own net, and the join is
   checked at its rib. (Measured in this case: 1.3e-7 and 2.8e-8 mm, against a zone of 1e-5.)
 - **Joints from either end**. A chain walked from its other end has its joints read for the blend's size too.
-- **A start on the link's own faces** (`trace.rs`, `own_stretch_start`). A link started on a smooth neighbour of one of its
-  edge's faces, whose ball touches both own faces further along, is started again in the middle of that stretch. The rail
-  then rolls on over the seam part way, as the pin's one trace does (`ProcessRollOver`). The link is marched twice.
 - **A settled joint stays** (`trace_links`, `settled`). A joint of two links both kept from the trace before is not moved again.
 - **A stall every rail rolls on from** (`plan.rs`, `all_onto_next`). A march that stalls toward a join is settled where every
   smooth crossing at that end goes onto a face the next link's run lies on.
@@ -150174,6 +150171,12 @@ approximation tolerance stays apart; the crease's band comes from the crease in 
   runs on, the End is the plane square to the edge; a smooth crossing past it is not the round's. The pin drops its trace
   past the cap too (`make_end_at_smooth_vertex`).
 
-Checked against an integral made without a kernel, within 5e-6 mm3, Sample: cut 15 at 1.25, 1.3, 1.35, 1.4 and 1.5, cut 10 at
-0.8 and 1.3; all 21 faces, 51 edges, 32 vertices, as solidcore. Prove builds the same sizes but 1.5. Still refused by
-`trace_station`: cut 10 at 1.5, cut 15 at 1.5 under Prove, and the NURBS twin of cut 15 at 1.5. solidcore builds both sizes (row PF7374).
+Checked against an integral made without a kernel, within 5e-6 mm3, Sample: cut 15 at 1.25 and 1.3, cut 10 at 0.8 and 1.3; all
+21 faces, 51 edges, 32 vertices, as solidcore, and Prove builds the same. The NURBS twins build at those volumes, with one
+edge and one vertex more than solidcore's at cut 10.
+
+Still refused, row PF7374, where solidcore builds: cut 15 from 1.33 (`blend_loop`; `trace_station` at 1.5 under Prove and on the
+NURBS twin) and cut 10 at 1.5 (`trace_station`). Tried and taken out: a link started on a smooth neighbour, whose ball touches
+both of its edge's own faces further along, started again there. It built cut 15 up to 1.5, and broke four `notch` tests and
+one of `chain_beside_a_window`: there the neighbour's start is the right one, and a rail started on the edge's own faces
+leaves over an edge the run-out does not take (`Unrolled`).

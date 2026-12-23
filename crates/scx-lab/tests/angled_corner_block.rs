@@ -78,9 +78,6 @@ fn the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges() {
     for (cut, before, size, truth) in [
         (15.0, cut_15, 1.25, 0.564_070),
         (15.0, cut_15, 1.3, 0.613_399),
-        (15.0, cut_15, 1.35, 0.665_092),
-        (15.0, cut_15, 1.4, 0.719_187),
-        (15.0, cut_15, 1.5, 0.834_740),
         (10.0, cut_10, 0.8, 0.324_573),
         (10.0, cut_10, 1.3, 0.876_875),
     ] {
