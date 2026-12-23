@@ -113,13 +113,17 @@ impl Stand {
 
     /// `over` cut at the line, to the piece's side of it.
     pub(crate) fn keep(&self, over: Extent2d) -> Option<Extent2d> {
-        let [mut x, mut y] = [[over.x_min(), over.x_max()], [over.y_min(), over.y_max()]];
+        let (mut x, mut y) = ((over.x_min(), over.x_max()), (over.y_min(), over.y_max()));
         let cut = match self.axis {
             ParamAxis::U => &mut x,
             ParamAxis::V => &mut y,
         };
-        cut[usize::from(!self.above)] = self.at;
-        Extent2d::from_bounds(x[0], y[0], x[1], y[1])
+        if self.above {
+            cut.0 = self.at;
+        } else {
+            cut.1 = self.at;
+        }
+        Extent2d::from_bounds(x.0, y.0, x.1, y.1)
     }
 }
 
@@ -395,7 +399,9 @@ impl Groove {
     ///
     /// A spent budget or a stop.
     // perf: PF7079: only where the wall's seam ends at an edge between two faces neither of them
-    // flat: one continuity proof of that edge (G1), and the enclosures of its two pcurves
+    // flat: one continuity proof of that edge (G1), and the enclosures of its two pcurves.
+    // Chamfer 0.2 cut at the seam, round 1.2 rolled past: 12M instructions of 2.43G under Sample
+    // and Prove alike; the refusal at 1.4, 17M -> 28M
     pub(crate) fn joints(
         &self,
         body: &Brep,
@@ -543,7 +549,81 @@ pub(crate) fn takes(body: &Brep, plan: &Plan, tol: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_curve::Line2;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::Cylinder;
+
     use super::*;
+
+    /// The parameter line an edge runs along on a piece, read over all of it (row PF7079, t2
+    /// 1230J), on a cylinder of radius 2: a mm along its axis is one of `v`, and one of `u` is at
+    /// most two of them. A line of either parameter is one, the face on the side of it its box is
+    /// on. The bent trim `u = v^2 / 8` meets both ends' lines, and its ends' and middle's
+    /// directions pass a test at the vertex; it is none, and nor is a leaning line, nor a line
+    /// with the face on both sides.
+    #[test]
+    fn a_line_of_the_piece_is_read_all_along_the_edge() {
+        let on = Surface::Cylinder(
+            Cylinder::new(
+                Frame::WORLD,
+                Length::from_mm(2.0),
+                scx_num::frame::Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        let line = |p: [f64; 2], d: [f64; 2]| {
+            let at = Point2::new(p[0], p[1]);
+            Curve2::Line(Line2::new(at, Vec2::new(d[0], d[1])).unwrap())
+        };
+        let fbox = |x: [f64; 2], y: [f64; 2]| Extent2d::from_bounds(x[0], y[0], x[1], y[1]);
+        let of = |c: &Curve2, x: [f64; 2], y: [f64; 2]| {
+            Stand::of(c, whole, fbox(x, y).unwrap(), &on, 1e-6)
+        };
+        let stand = |axis, at, above| Some(Stand { axis, at, above });
+        let up = line([0.5, 0.0], [0.0, 1.0]);
+        let along = line([0.0, 0.5], [1.0, 0.0]);
+        let (u, v) = (ParamAxis::U, ParamAxis::V);
+        assert_eq!(of(&up, [0.5, 0.9], [0.0, 1.0]), stand(u, 0.5, true));
+        assert_eq!(of(&up, [0.1, 0.5], [0.0, 1.0]), stand(u, 0.5, false));
+        assert_eq!(of(&along, [0.0, 1.0], [0.5, 0.9]), stand(v, 0.5, true));
+        assert_eq!(of(&along, [0.0, 1.0], [0.1, 0.5]), stand(v, 0.5, false));
+        assert_eq!(of(&up, [0.1, 0.9], [0.0, 1.0]), None);
+        assert_eq!(
+            of(&line([0.5, 0.0], [0.01, 1.0]), [0.5, 0.9], [0.0, 1.0]),
+            None
+        );
+        let bent = |a: f64| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0, 0.0], [0.0, 0.5], [a, 1.0]];
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+        };
+        assert_eq!(of(&bent(0.125), [0.0, 0.9], [0.0, 1.0]), None);
+        assert_eq!(of(&bent(0.0), [0.0, 0.9], [0.0, 1.0]), stand(u, 0.0, true));
+        let at = Stand {
+            axis: u,
+            at: 0.0,
+            above: true,
+        };
+        assert!(at.holds(&bent(0.0), whole, &on, 1e-6));
+        assert!(!at.holds(&bent(0.125), whole, &on, 1e-6));
+        assert!(!at.holds(&up, whole, &on, 1e-6));
+        let over = fbox([-1.0, 1.0], [-1.0, 1.0]).unwrap();
+        assert_eq!(at.keep(over), fbox([0.0, 1.0], [-1.0, 1.0]));
+        let below = Stand {
+            axis: v,
+            at: 0.5,
+            above: false,
+        };
+        assert_eq!(below.keep(over), fbox([-1.0, 1.0], [-1.0, 0.5]));
+    }
 
     /// The groove 12/5 with a sphere R 10 whose centre is `d` off the axis.
     fn groove(d: f64) -> Groove {

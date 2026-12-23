@@ -19,20 +19,26 @@
     clippy::panic
 )]
 
+use std::sync::Arc;
+
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, RollWhy, Size, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, UseGeom};
 use scx_check::Scope;
+use scx_curve::{Curve2, Line2};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::NurbsCurve;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
@@ -1407,6 +1413,110 @@ fn past_or_on_a_chamfered_rim(seam: f64) {
             }
         }
     }
+}
+
+/// The cut chamfer's round does not turn on how its two pieces are written (row PF7079, t2
+/// 1230J): `u` and `v` exchanged on the net of either piece at a seam or of both, and the edge's
+/// fins the other way round. The volume added is [`a_round_goes_past_or_rolls_on_a_chamfered_rim`]'s.
+#[test]
+fn a_chamfer_cut_at_the_seam_is_one_face_however_its_pieces_are_written() {
+    let rim = chamfered(&body(), 0.2);
+    let edges = upper(&rim, true);
+    let twin = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
+    let joints = joints(&rim);
+    assert_eq!(joints.len(), 1);
+    let base = volume(&twin);
+    let faces: Vec<_> = twin
+        .edge(joints[0])
+        .unwrap()
+        .fins()
+        .map(|f| f.face)
+        .collect();
+    let [a, b] = faces[..] else {
+        panic!("{faces:?}")
+    };
+    let ways: [(&[_], bool); 5] = [
+        (&[a], false),
+        (&[b], false),
+        (&[a, b], false),
+        (&[], true),
+        (&[a], true),
+    ];
+    for (turned, fins) in ways {
+        let part = rewritten(&twin, turned, fins.then_some(joints[0]));
+        full_clean(&part);
+        let got = as_stored(
+            &part,
+            &edges,
+            1.2,
+            EdgeOverflow::RollPast,
+            Proofs::Sample,
+            true,
+        );
+        let got = got.unwrap_or_else(|e| panic!("{turned:?} {fins}: {e:?}"));
+        full_clean(&got);
+        let v = volume(&got) - base;
+        assert!(
+            (v - 14.295_369_042).abs() < 5e-5,
+            "{turned:?} {fins}: adds {v}"
+        );
+    }
+}
+
+/// The upper edges between two pieces of the rim's chamfer where the groove's seam ends.
+fn joints(b: &Brep) -> Vec<EdgeId> {
+    let on_wall = |e: &scx_brep::Edge<'_>| {
+        let mut on = e.fins().filter_map(|f| b.face(f.face));
+        on.all(|f| matches!(f.surface(), Surface::Torus(_)))
+    };
+    let cut = |v: scx_brep::Vertex<'_>| v.point().z > 0.0 && v.edges().any(|e| on_wall(&e));
+    let chamfer = |e: &scx_brep::Edge<'_>| {
+        let mut on = e.fins().filter_map(|f| b.face(f.face));
+        on.all(|f| matches!(f.surface(), Surface::Procedural(_)))
+    };
+    let found = b
+        .edges()
+        .filter(|e| chamfer(e) && (cut(e.start()) || cut(e.end())));
+    found.map(scx_brep::Edge::id).collect()
+}
+
+/// `b` with `u` and `v` exchanged on the nets of `turned`, the new `u` negated so that
+/// the normals and the loops stand, and the order of the fins of `fins` reversed.
+fn rewritten(b: &Brep, turned: &[scx_brep::FaceId], fins: Option<EdgeId>) -> Brep {
+    let mut draft = b.edit();
+    for f in turned {
+        let edited = draft.edit_face(*f, |r| {
+            let Surface::Nurbs(n) = &r.surface else {
+                panic!("no net")
+            };
+            let at = |x: f64, y: f64| [-y, x];
+            let turn = |c: &Curve2| match c {
+                Curve2::Line(l) => {
+                    let (p, d) = (l.point(0.0), l.direction());
+                    let p = at(p.x, p.y);
+                    Curve2::Line(Line2::new(Point2::new(p[0], p[1]), Vec2::new(-d.y, d.x)).unwrap())
+                }
+                Curve2::Nurbs(n) => {
+                    let points = n.points().iter().map(|[x, y]| at(*x, *y)).collect();
+                    let weights = n.weights().map(<[f64]>::to_vec);
+                    let turned = NurbsCurve::new(n.knot_vector().clone(), points, weights);
+                    Curve2::Nurbs(Arc::new(turned.unwrap()))
+                }
+                other => panic!("{other:?}"),
+            };
+            for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                if let UseGeom::Pcurve { curve, .. } = &mut u.geom {
+                    *curve = turn(curve);
+                }
+            }
+            r.surface = Surface::Nurbs(Arc::new(n.swapped().reversed(ParamAxis::U)));
+        });
+        edited.unwrap();
+    }
+    if let Some(e) = fins {
+        draft.adjacency_mut(e).unwrap().fins.reverse();
+    }
+    draft.finish(&Document::default()).unwrap().0
 }
 
 /// Sections with the chamfer run on that are not one arc between the run's two ends: at 0.3 it

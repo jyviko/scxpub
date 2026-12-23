@@ -20187,14 +20187,8 @@ impl Insert<'_> {
                         let edges = [a.sole(), b.sole()];
                         // an overlap that runs from meetings past free ends of both edges alone
                         let runs_past = |x: &crate::touch::InBand| {
-                            let mut met = x.meets.iter().flatten().peekable();
-                            past_ends
-                                && met.peek().is_some()
-                                && met.all(|&q| {
-                                    edges
-                                        .iter()
-                                        .all(|&e| past_free_end(body, e, &blended, q, reach))
-                                })
+                            let free = |e, q| past_free_end(body, e, &blended, q, reach);
+                            past_ends && x.runs_from(|q| edges.iter().all(|&e| free(e, q)))
                         };
                         // whether a sample inside the band lies on rail `a`'s face
                         let mut counted = false;
@@ -32675,6 +32669,58 @@ mod tests {
             }
             let off = at(30.0) + Vec3::new(0.0, 0.0, 1.0);
             assert_eq!(through(off, at(-30.0)), [true; 2], "body {n}: no place");
+        }
+    }
+
+    /// Row PF7080 (t2 1230J): a size named for asks of several sizes is judged on bodies with
+    /// its own edge at that size. An edge chamfered 2 by 1, with chamfers of 1 and 3 beside it
+    /// and 1 named on it: not the 3 brought down to 1 with the first left at 2. A single length
+    /// is at the number named to the bit (`0.1 / 0.3 * 0.3` is not 0.1), and every larger one of
+    /// its kind at a smaller ask's own size.
+    #[test]
+    fn a_size_named_is_built_with_its_edge_at_it() {
+        use super::{InsertError, of_several_sizes};
+        use crate::{BlendAsk, Chamfer, Size};
+        use scx_brep::{EdgeId, FaceId};
+        use scx_num::units::Length;
+        use scx_surface::blend::Section;
+
+        let mm = Length::from_mm;
+        let edge = |i: usize| EdgeId::from_raw(u32::try_from(i).unwrap());
+        let readings = |sizes: &[Size], fits: f64| -> Vec<Vec<Size>> {
+            let ask = |(i, size): (usize, &Size)| BlendAsk {
+                edges: vec![edge(i)],
+                size: size.clone(),
+                section: Section::Chord,
+            };
+            let asks: Vec<BlendAsk> = sizes.iter().enumerate().map(ask).collect();
+            let refused = InsertError::too_large(edge(0), fits);
+            let got = of_several_sizes(&asks, &refused).unwrap();
+            let sizes = |a: Vec<BlendAsk>| a.into_iter().map(|a| a.size).collect();
+            got.into_iter().map(sizes).collect()
+        };
+        let equal = |d: f64| Size::Chamfer(Chamfer::Equal(mm(d)));
+        let two = |first: f64, second: f64| {
+            Size::Chamfer(Chamfer::Distances {
+                first: mm(first),
+                second: mm(second),
+                along: FaceId::from_raw(0),
+            })
+        };
+        assert_eq!(
+            readings(&[two(2.0, 1.0), equal(1.0), equal(3.0)], 1.0),
+            [
+                vec![two(1.0, 0.5), equal(0.5), equal(1.5)],
+                vec![two(1.0, 0.5), equal(1.0), equal(3.0)],
+            ]
+        );
+        let round = |r: f64| Size::Radius(mm(r));
+        assert_eq!(
+            readings(&[round(0.6), round(0.4), round(0.6)], 0.4)[1],
+            [round(0.4), round(0.4), round(0.4)]
+        );
+        for got in readings(&[round(0.3), round(0.7)], 0.1) {
+            assert_eq!(got[0].scale().mm().to_bits(), 0.1_f64.to_bits());
         }
     }
 

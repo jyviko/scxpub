@@ -2912,6 +2912,9 @@ impl Work<'_, '_, '_> {
             .and_then(scx_brep::Face::accuracy)
             .unwrap_or(floor);
         // a blend's face is its net, on the same parameters
+        // perf: PF7078: a round no chamfer carried on ends is refused after this trace, not
+        // before it: chamfer 0.2, round 1.4 rolled past with the groove's seam at 45 degrees,
+        // 0.61G -> 1.21G instructions under Sample, 5.28G -> 5.87G under Prove
         let net = match surface {
             Surface::Procedural(p) => p.exact_net().map(|_| Arc::clone(p.shared_net())),
             _ => None,
@@ -3865,6 +3868,74 @@ mod tests {
             _ => None,
         });
         found.unwrap()
+    }
+
+    /// Row PF7080 (t2 1230J): a rim's round gives way to the junction in its own groove, and its
+    /// meeting with another junction's round bounds both. The part of [`rim_round`] with its ball
+    /// of radius 10, both rims and both junctions rounded 1: over the ball's middle and under it
+    /// each junction's round reaches the round of the rim beside it (from 0.6687 on), and not the
+    /// one across the groove.
+    #[test]
+    fn a_rims_round_gives_way_to_the_junction_beside_it_alone() {
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mm = Length::from_mm;
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let cube = made::block(&at(-10.0, -10.0, -10.0), [mm(20.0); 3], &doc).unwrap();
+        let cylinder = made::cylinder(&at(0.0, 0.0, -11.0), mm(11.0), mm(22.0), &doc).unwrap();
+        let ring = made::torus(&at(0.0, 0.0, 0.0), mm(12.0), mm(5.0), &doc).unwrap();
+        let ball = made::sphere(&at(0.0, 0.0, 0.0), mm(10.0), &doc).unwrap();
+        let body = boolean(&cube.body, &cylinder.body, BooleanOp::Intersect, &mut cx).unwrap();
+        let body = boolean(&body.body, &ring.body, BooleanOp::Subtract, &mut cx).unwrap();
+        let body = boolean(&body.body, &ball.body, BooleanOp::Union, &mut cx).unwrap();
+        let body = body.body;
+        let edges = |junction: bool, up: bool| -> Vec<EdgeId> {
+            let pick = |e: &scx_brep::Edge<'_>| {
+                let on = |f: fn(&Surface) -> bool| {
+                    e.fins().any(|x| f(body.face(x.face).unwrap().surface()))
+                };
+                let sphere = on(|s| matches!(s, Surface::Sphere(_)));
+                let outer = on(|s| !matches!(s, Surface::Sphere(_) | Surface::Torus(_)));
+                on(|s| matches!(s, Surface::Torus(_)))
+                    && (if junction { sphere } else { outer })
+                    && (e.start().point().z > 0.0) == up
+            };
+            body.edges().filter(pick).map(scx_brep::Edge::id).collect()
+        };
+        let ask = |edges: &[EdgeId]| BlendAsk {
+            edges: edges.to_vec(),
+            size: crate::Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        let of = [true, false].map(|up| (edges(true, up), edges(false, up)));
+        let asks: Vec<BlendAsk> = of.iter().flat_map(|(j, r)| [ask(j), ask(r)]).collect();
+        let mut budget = Budget::unlimited();
+        let tol = doc.resolution().approx();
+        let plan = crate::plan::plan_after(
+            &body,
+            &asks,
+            crate::plan::Earlier::default(),
+            tol,
+            &mut budget,
+            &stop,
+            cx.settings.proofs,
+        );
+        let plan = plan.unwrap();
+        let with = merging(&body, &plan, &asks, &mut budget, &cx)
+            .unwrap()
+            .unwrap();
+        assert_eq!(with.junctions.len(), 2);
+        for (i, (junction, _)) in of.iter().enumerate() {
+            for (k, (_, rim)) in of.iter().enumerate() {
+                let gives = rim.iter().any(|&r| with.gives_way(&plan, [junction[0], r]));
+                assert_eq!(gives, i == k, "junction {i}, rim {k}");
+                let back = rim.iter().any(|&r| with.gives_way(&plan, [r, junction[0]]));
+                assert_eq!(back, gives);
+            }
+        }
     }
 
     fn groove(centre: Point3, axis: Vec3) -> Groove {
