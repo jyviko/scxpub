@@ -763,7 +763,7 @@ fn the_strip_grown_alone_owns_its_side_past_the_corner() {
         // The side past the corner is the strip's: its far edge and that side on one face.
         let strip = face_of_edge(&out, [20.0 + 5.0 * fmath::cos(a), 22.5, 2.5]);
         assert_eq!(face_of_edge(&out, [20.0, 22.5, 0.0]), strip);
-        let area = |f: FaceId| common::one_area(&out, f);
+        let area = |f: FaceId| one_area(&out, f);
         assert!(rel(area(strip), 125.0) < 1e-12, "{}", area(strip));
         let floor = face_of_edge(&out, [10.0, 0.0, 0.0]);
         assert!(rel(area(floor), 400.0) < 1e-12);

@@ -502,7 +502,7 @@ fn a_two_distance_chamfer_whose_line_meets_the_boss_before_its_foot_builds() {
     use crate::sc::b3::{blend, edge_at, face_of, sides_ask};
     let body = boss_on_rounded_plate();
     let e = edge_at(&body, p3(26.796_894_836_538_296, -10.5, -12.0));
-    let plate = face_of(&body, e, |s| matches!(s, scx_surface::Surface::Plane(_)));
+    let plate = face_of(&body, e, |s| matches!(s, Surface::Plane(_)));
     let out = blend(&body, &[sides_ask(vec![e], 5.0, 16.0, plate)])
         .unwrap_or_else(|e| panic!("refused: {e}"));
     full_clean(&out, "5 and 16");

@@ -16,10 +16,9 @@
 
 use core::f64::consts::TAU;
 
-use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId, RegionId};
+use scx_brep::{Brep, Document, FaceId};
 use scx_mass::{RelAccuracy, area, face_area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -150,29 +149,6 @@ fn patched_area(p: &Patch) -> f64 {
     assert!(!p.hole.faces.is_empty());
     let b = p.body.solid().unwrap().body.body();
     p.hole.faces.iter().map(|&f| area_of(b, f)).sum()
-}
-
-/// The height of `b`'s top over `(x, y)`: where the vertical line from inside the cup at
-/// z = 1 leaves the body, by bisection on point classification (independent of the patch's
-/// faces).
-fn height_over(b: &Brep, x: f64, y: f64) -> f64 {
-    let inside = |z: f64| {
-        matches!(
-            classify_point(b, Point3::new(x, y, z), &mut Budget::unlimited(), &Stop::new()).unwrap(),
-            PointClass::In(r) if r != RegionId::OUTSIDE
-        )
-    };
-    let (mut lo, mut hi) = (1.0, 60.0);
-    assert!(inside(lo) && !inside(hi));
-    while hi - lo > 1e-10 {
-        let m = 0.5 * (lo + hi);
-        if inside(m) {
-            lo = m;
-        } else {
-            hi = m;
-        }
-    }
-    0.5 * (lo + hi)
 }
 
 /// `b` passes the Full check as a solid with nothing found.
