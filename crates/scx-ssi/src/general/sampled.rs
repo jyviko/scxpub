@@ -98,7 +98,13 @@ pub fn refit(
 /// whose cone's axis stands `5.5e-12` beside the loft's (row PF7191). Where the node is on both
 /// surfaces within the bar a solved end is held to and they touch at the end's own feet
 /// ([`feet`], [`touches`]), it is a solution as it stands and the end is the node, its direction
-/// the branch's own, owing `Owed::TangentContact`; else it is solved as any other end. The pin ends such a trace the same way: at the shared side's
+/// the branch's own; else it is solved as any other end. That direction is sampled, not proved,
+/// and the answer says so in [`Taken`]: it owes `Owed::TangentContact`. What the edge then
+/// records depends on why the boolean's `Found::traced` asked for the refit. A branch re-traced
+/// because its certificate is loose keeps that debt. One already within the bar, re-traced only
+/// into the pin's Hermite form (`pin_form`, under Sample), takes from the refit its deviation
+/// alone and records the march's own sampled decision (`Basis::Decided`, `Owed::MarchCert`),
+/// which covers the kept end too. The pin ends such a trace the same way: at the shared side's
 /// point, with the tangent it came with (`shared_boundary_end`,
 /// `intersect/surface_intersector/p3.rs`).
 ///

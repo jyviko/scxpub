@@ -149645,7 +149645,11 @@ Tests and evidence only; no kernel code.
 - Open: under Prove the cone off the whole, unsplit circle is refused as before (`EdgeSurface`), and the cut's Full check leaves pairs
   undecided. A cone moved 3e-6 aside, its circle within the resolution of the loft's and not on it, is refused as before
   (`AfterFoot`) and the pin builds it (Intersect 6151107.197766221); 1e-5 aside both refuse, 3e-5 aside both build.
-- sampled: no new site; `refit_keeping`'s ends owe `Owed::TangentContact`, as before. retries: none. splits: none. No pin function's state changes.
+- sampled: no new site. A kept end's direction is sampled and `refit_keeping` returns it owing `Owed::TangentContact`, as before. Two arms of
+  `Found::traced` (`faceface.rs`) call it and record it differently: the refit of a loose branch, under either mode, keeps `TangentContact` on the
+  edge; the Sample arm that rewrites a branch already within the bar as the pin's Hermite spans (`pin_form`) records the march's decision
+  (`Basis::Decided`, `Owed::MarchCert`) at the refit's deviation, and the kept end is under that debt. retries: none. splits: none. No pin
+  function's state changes.
 
 ## PF7103 as built (2026-12-23): an open conic's NURBS form from its parameters
 
