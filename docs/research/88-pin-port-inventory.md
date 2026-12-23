@@ -153356,3 +153356,25 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   three values long that dropped a point of the surface, and a foot 1/16 off was proved the nearest. The proof keeps intervals that hold where each piece's net ends (`Ends`) and
   gives up at a piece that would become its edges (`Piece::collapses`). The other searches that halve so are as they were: PF7831.
 - sampled: none new. retries: none; the whole search where the proof fails. splits: none. No pin function was ported.
+
+
+## PF7262, first part, as built (2026-12-23): two uses of one edge on a net, and an end past its seam
+
+- `scx-brep` `draft/heal.rs` `step_between`, every merge of a pair of faces: two uses of one edge, read at one parameter of it, are in one
+  window of the surface's parameters where they are under half a wrap apart and either within 1e-7, as before, or joined by a way on the
+  surface proved no longer than the sum of their own bounds. It was the fixed 1e-7 alone, so two fits 8.6e-7 apart read as a seam crossing
+  and the merge refused.
+  - The way (`Surface::within_reach`, scx-surface) runs along `u` and then `v`, cut at the knots and arc breaks: on each piece its width times
+    an upper bound of the partial, in outward intervals. It stops at the piece that takes it over the bounds. What is not proved short is a
+    step apart: a partial with no enclosure, or one that holds zero.
+  - The speed at one place does not tell (review 1235A): a net that winds round a unit square with a side of 1e-6 in it is slow at both
+    uses, and the square lies between them. Nor does a chord, for the laps lie on each other.
+  - The 1e-7 is a length of the parameters. A seam is told from it by the half wrap in a domain of any width; a net that winds more than
+    once in a domain of a few 1e-7 is not.
+- `scx-brep` `pcurve.rs` `Seams::meet`, every loop on a closed net with no period: an end past the seam by no more than its own budget is put
+  on the seam, and the moved use proved against its edge over its whole interval as before. An end 1.03e-6 mm past, with 3.07e-5 allowed,
+  refused the last cut of 5.5 rounded 1 with the leaning bore's seam at 45 degrees.
+- Both read bounds already recorded; no tolerance is raised. sampled: none. retries: none.
+- Tests: scx-brep `two_fits_of_one_image_are_in_one_window`, `a_seam_crossing_is_not_one_window`,
+  `a_turn_between_two_slow_places_is_seen`, `the_way_between_two_uses_is_counted_piece_by_piece`, `a_seam_of_a_narrow_domain_is_not_one_window`,
+  `a_rim_that_starts_past_a_closed_nets_seam_is_put_on_it_within_its_reach`.

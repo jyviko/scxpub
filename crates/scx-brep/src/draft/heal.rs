@@ -62,10 +62,13 @@ use crate::pcurve::{
     ExactLoop, KeptUses, PcurveWriteError, gap_work, placed, pole_segment, use_ends,
 };
 use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, Fin, LoopRecord, UseGeom};
+use crate::slit::{places, under_half_a_wrap};
 use crate::tables::Tables;
 
-/// Two uses of one edge whose middles are this close in uv lie in one window of the
-/// surface; further apart (a whole period) they meet across its seam.
+/// Two uses of one edge whose middles are this close in uv, and under half a wrap apart, lie in
+/// one window of the surface ([`close`]); others only where a short way on it joins them
+/// ([`step_between`]). It is a length of the parameters, so it is not independent of their scale:
+/// a net that winds more than once in a domain of a few 1e-7 is not told from one that does not.
 const SAME_UV: f64 = 1e-7;
 
 /// How far the end of one edge's interval may be from the start of the next's, relative,
@@ -355,6 +358,40 @@ fn use_mid(g: &UseGeom) -> Point2 {
         UseGeom::Pcurve { curve, interval } => curve.point(interval.mid()),
         UseGeom::Point(p) => *p,
     }
+}
+
+/// Whether a step `d` between two uses' places on `surface` is none: within [`SAME_UV`], and
+/// under half a wrap, which a seam's never is however narrow the surface's domain.
+fn close(surface: &Surface, d: Vec2) -> bool {
+    d.length() <= SAME_UV && under_half_a_wrap(surface, d)
+}
+
+/// The step in uv from the use `y` of an edge to the use `x`, by two faces on `face`'s surface:
+/// `None` where they lie in one window of its parameters. Each traces the edge to within its
+/// own bound (or `zone`), so two fits of one image can stand farther apart than [`SAME_UV`]
+/// (row `PF7262`). They are in one window where, at one parameter of the edge, they are under
+/// half the surface's wrap apart (across a seam they are a whole one, however small the
+/// surface is there), and
+/// - within [`SAME_UV`], or
+/// - joined by a way on the surface proved no longer than the two bounds
+///   ([`Surface::within_reach`]). A net that winds more than one turn has a wrap wider than a
+///   turn, and its turns may lie on each other in space; the way between them is the turn.
+///
+/// Uses not proved to be in one window are a step apart.
+fn step_between(face: &FaceRecord, x: &EdgeUse, y: &EdgeUse, zone: f64) -> Option<Vec2> {
+    let bound = |u: &EdgeUse| {
+        u.bound
+            .as_ref()
+            .map_or(zone, |r| r.acc.length().mm().max(zone))
+    };
+    let shared = places(x, y);
+    let [p, q] = shared.unwrap_or_else(|| [use_mid(&x.geom), use_mid(&y.geom)]);
+    let d = p - q;
+    let one = close(&face.surface, d)
+        || (shared.is_some()
+            && under_half_a_wrap(&face.surface, d)
+            && face.surface.within_reach(p, q, bound(x) + bound(y)));
+    (!one).then_some(d)
 }
 
 /// `uses` with a pole that two merged faces each passed passed once: where the edge between
@@ -878,7 +915,8 @@ impl Draft {
             let (Some(ux), Some(uy)) = (use_at(x), use_at(y)) else {
                 return Err(Skip::Silent);
             };
-            if (use_mid(&ux.geom) - use_mid(&uy.geom)).length() > SAME_UV {
+            let rec = recs.get(&x.0).ok_or(Skip::Silent)?;
+            if !close(&rec.surface, use_mid(&ux.geom) - use_mid(&uy.geom)) {
                 return Err(Skip::Silent);
             }
             twin.insert(x, y);
@@ -1528,32 +1566,38 @@ impl Draft {
         // one window is in step; one a period apart meets across a seam. The twins in step
         // with the first one that is in one window (else with the lowest) go; the others
         // stay as seams.
-        let offset = |tw: EdgeId| -> Option<Vec2> {
+        let zone = doc.resolution().zone().mm();
+        // perf: a twin whose uses are farther apart than SAME_UV and under half a wrap has the
+        // way between them enclosed, up to the piece where it is over the two bounds.
+        let step = |tw: EdgeId| -> Option<Option<Vec2>> {
             let Some([Some(x), Some(y)]) = at.get(&tw) else {
                 return None;
             };
-            let (ux, uy) = (use_at(*x)?, use_at(*y)?);
-            Some(use_mid(&ux.geom) - use_mid(&uy.geom))
+            Some(step_between(fa, use_at(*x)?, use_at(*y)?, zone))
         };
-        let offsets: Vec<(EdgeId, Vec2)> = twins
+        let steps: Vec<(EdgeId, Option<Vec2>)> = twins
             .iter()
-            .filter_map(|&tw| Some((tw, offset(tw)?)))
+            .filter_map(|&tw| Some((tw, step(tw)?)))
             .collect();
         // An asked edge goes itself, and the twins in step with it; the pin takes the one edge
         // out and keeps the other as the seam.
-        let reference = offsets
+        let reference = steps
             .iter()
             .find(|(tw, _)| asked && *tw == e)
-            .or_else(|| offsets.iter().find(|(_, o)| o.length() <= SAME_UV))
-            .or_else(|| offsets.first())
-            .map(|&(_, o)| o);
+            .or_else(|| steps.iter().find(|(_, d)| d.is_none()))
+            .or_else(|| steps.first())
+            .map(|&(_, d)| d);
         let Some(reference) = reference else {
             return Err(Skip::Silent);
         };
-        let exact = reference.length() > SAME_UV;
-        let removed: Vec<EdgeId> = offsets
+        let exact = reference.is_some();
+        let removed: Vec<EdgeId> = steps
             .iter()
-            .filter(|(_, o)| (*o - reference).length() <= SAME_UV)
+            .filter(|(_, d)| match (*d, reference) {
+                (None, None) => true,
+                (Some(d), Some(r)) => close(&fa.surface, d - r),
+                _ => false,
+            })
             .map(|&(tw, _)| tw)
             .collect();
         let mut twin: BTreeMap<At, At> = BTreeMap::new();
@@ -2463,15 +2507,20 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use std::sync::Arc;
 
-    use scx_curve::Curve;
+    use scx_curve::{Circle, Curve, Curve2, Line2};
+    use scx_num::cert::{Basis, Recorded};
     use scx_num::extent1d::Extent1d;
-    use scx_nurbs::{KnotVector, NurbsCurve};
-
-    use scx_curve::Circle;
     use scx_num::frame::{Frame, Sense};
-    use scx_num::units::Length;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Cylinder, Surface};
 
-    use super::{link, run_on};
+    use super::{link, run_on, step_between};
+    use crate::id::{EdgeId, ShellId};
+    use crate::record::{EdgeUse, FaceRecord, UseGeom};
 
     /// Two pieces of one spline whose joint is stored one rounding apart, the second ending at
     /// the spline's last knot (a rail along a line and an arc, row `PF6656`): the joined
@@ -2521,5 +2570,148 @@ mod tests {
         let acc = record.unwrap().acc.length().mm();
         assert!(acc >= 100.0 * step && acc < 101.0 * step, "{acc}");
         assert!(link(&large, over(0.0, 1.0), over(1.0 + step, 2.0), None, none).is_none());
+    }
+
+    /// Whether `surface`'s lines `v` at `u` and `u + apart`, two uses of one edge each traced
+    /// to within `bound`, are read as in one window.
+    fn in_one_window(surface: &Surface, u: f64, apart: f64, bound: f64) -> bool {
+        let face = FaceRecord::new(surface.clone(), [ShellId::from_raw(0); 2], Vec::new());
+        let at = |u: f64, sense| {
+            let line = Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0)).unwrap();
+            EdgeUse {
+                bound: Some(Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(bound)).unwrap(),
+                    basis: Basis::Stated,
+                })),
+                ..EdgeUse::new(
+                    EdgeId::from_raw(0),
+                    sense,
+                    UseGeom::Pcurve {
+                        curve: Curve2::Line(line),
+                        interval: Extent1d::new(0.0, 1.0).unwrap(),
+                    },
+                )
+            }
+        };
+        let (x, y) = (at(u, Sense::Forward), at(u + apart, Sense::Reversed));
+        let one = step_between(&face, &x, &y, 1e-8).is_none();
+        assert_eq!(one, step_between(&face, &y, &x, 1e-8).is_none());
+        one
+    }
+
+    /// The prism over the open path `path`, a knot at each corner: `u` along it, `v` up.
+    fn prism(path: &[[f64; 2]]) -> Surface {
+        prism_by(path, 1.0)
+    }
+
+    /// [`prism`] with its knots `step` apart.
+    fn prism_by(path: &[[f64; 2]], step: f64) -> Surface {
+        let n = path.len();
+        let mut u: Vec<f64> = (0..n).map(|i| i as f64 * step).collect();
+        u.insert(0, 0.0);
+        u.push((n - 1) as f64 * step);
+        let points = path
+            .iter()
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(
+                KnotVector::new(1, u).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(n, 2, points).unwrap(),
+                None,
+            )
+            .unwrap(),
+        ))
+    }
+
+    /// Two fits of one edge's image, 8.6e-7 apart in the parameters (row `PF7262`), are in one
+    /// window where their bounds allow it, by the surface's speed there, and not where they
+    /// do not.
+    #[test]
+    fn two_fits_of_one_image_are_in_one_window() {
+        for size in [1.0, 40.0] {
+            let net = prism(&[[0.0, 0.0], [size, 0.0], [size, size]]);
+            let far = 8.6e-7 * size;
+            assert!(in_one_window(&net, 0.4, 8.6e-7, 0.51 * far), "{size}");
+            assert!(!in_one_window(&net, 0.4, 8.6e-7, 0.49 * far), "{size}");
+        }
+    }
+
+    /// A seam crossing stays one however near the whole turn comes to the two bounds: a
+    /// cylinder, and a net that closes, whose turn is a hair over the bounds and a hair
+    /// under them; and a net that winds two and a half turns, a turn of which is under half
+    /// its domain.
+    #[test]
+    fn a_seam_crossing_is_not_one_window() {
+        let turn = 1e-5;
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let radius = Length::from_mm(turn / core::f64::consts::TAU);
+        let pipe = Surface::Cylinder(Cylinder::new(frame, radius, Sense::Forward).unwrap());
+        let s = turn / 4.0;
+        let ring = [[0.0, 0.0], [s, 0.0], [s, s], [0.0, s], [0.0, 0.0]];
+        for share in [0.49, 0.51] {
+            let bound = share * turn;
+            assert!(!in_one_window(&pipe, 0.0, core::f64::consts::TAU, bound));
+            assert!(!in_one_window(&prism(&ring), 0.0, 4.0, bound));
+        }
+        let coil: Vec<[f64; 2]> = ring.iter().take(4).copied().cycle().take(11).collect();
+        assert!(!in_one_window(&prism(&coil), 0.5, 4.0, 0.49 * turn));
+    }
+
+    /// A net that winds round a unit square with a side of 1e-6 in it, read in that side on
+    /// two laps (review 1235A): the two lines are one in space, slow in the parameters, and
+    /// under half the domain apart, and a whole square lies between them.
+    #[test]
+    fn a_turn_between_two_slow_places_is_seen() {
+        let lap = [[0.0, 0.0], [1e-6, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let coil: Vec<[f64; 2]> = lap.iter().copied().cycle().take(13).collect();
+        assert!(!in_one_window(&prism(&coil), 0.5, 5.0, 1e-5));
+        // The side halved: another speed, the same square.
+        let halved = [
+            [0.0, 0.0],
+            [5e-7, 0.0],
+            [1e-6, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ];
+        let coil: Vec<[f64; 2]> = halved.iter().copied().cycle().take(15).collect();
+        assert!(!in_one_window(&prism(&coil), 0.5, 6.0, 1e-5));
+        // The short side on the first lap only: slow at one use, not at the other.
+        let plain = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let coil: Vec<[f64; 2]> = lap
+            .iter()
+            .chain(plain.iter().cycle().take(8))
+            .copied()
+            .collect();
+        assert!(!in_one_window(&prism(&coil), 0.5, 4.5 + 5e-7, 1e-5));
+    }
+
+    /// The way between two uses is counted on each piece it passes, not at one end's speed: a
+    /// side 1e-6 long in a whole knot, then an ordinary one, by bounds either side of the way.
+    #[test]
+    fn the_way_between_two_uses_is_counted_piece_by_piece() {
+        let net = prism(&[[0.0, 0.0], [1e-6, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]]);
+        // Half the short side and 2e-6 of the next.
+        let way = 0.5e-6 + 2e-6 * (1.0 - 1e-6);
+        assert!(in_one_window(&net, 0.5, 0.5 + 2e-6, 0.501 * way));
+        assert!(!in_one_window(&net, 0.5, 0.5 + 2e-6, 0.499 * way));
+    }
+
+    /// A closed net over a domain narrower than the parameters' own tolerance: its two ends are
+    /// a turn apart all the same.
+    #[test]
+    fn a_seam_of_a_narrow_domain_is_not_one_window() {
+        let ring = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+        for step in [1e-8, 1.0] {
+            let net = prism_by(&ring, step);
+            assert!(!in_one_window(&net, 0.0, 4.0 * step, 1e-5), "{step}");
+        }
     }
 }

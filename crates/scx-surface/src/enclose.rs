@@ -140,6 +140,66 @@ impl Surface {
         }
     }
 
+    /// Whether some path on the surface from `S(p)` to `S(q)` is proved no longer than `most`:
+    /// along `u` and then `v`, from whichever of the two comes first by `u`, so the answer is
+    /// the same with `p` and `q` swapped. Each leg is cut at the surface's knots and arc
+    /// breaks, and each piece counts its width times an upper bound of the partial along it,
+    /// rounded up. A short path says the two parameters are one place of the surface, which a
+    /// short chord does not: a surface that closes or winds passes one point many times.
+    ///
+    /// `false` is no proof of a long way. It is also the answer where a partial has no
+    /// enclosure, or one that holds zero (a pole's line of parameters is one point, however
+    /// far apart they are).
+    #[must_use]
+    pub fn within_reach(&self, p: Point2, q: Point2, most: f64) -> bool {
+        let (p, q) = if (q.x, q.y) < (p.x, p.y) {
+            (q, p)
+        } else {
+            (p, q)
+        };
+        self.leg(ParamAxis::U, [p.x, q.x], p.y, 0.0, most)
+            .and_then(|gone| self.leg(ParamAxis::V, [p.y, q.y], q.x, gone, most))
+            .is_some()
+    }
+
+    /// `gone` and an upper bound of the length of the surface's line along `axis` between the
+    /// parameters `ends`, the other parameter `at`; `None` as soon as that is over `most`, or
+    /// where a piece's partial is not kept off zero.
+    fn leg(&self, axis: ParamAxis, ends: [f64; 2], at: f64, gone: f64, most: f64) -> Option<f64> {
+        let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+        if lo == hi {
+            return Some(gone);
+        }
+        let exact = self.exact();
+        let mut cuts = exact.piece_breaks(axis, lo, hi)?;
+        cuts.push(hi);
+        let (mut from, mut sum) = (lo, Ivl::from(gone));
+        for to in cuts {
+            let corner = |x: f64| match axis {
+                ParamAxis::U => Point2::new(x, at),
+                ParamAxis::V => Point2::new(at, x),
+            };
+            let cell = Extent2d::from_corners(corner(from), corner(to))?;
+            let (su, sv) = if matches!(*exact, Self::Procedural(_)) {
+                exact.swept_jet_over(cell).map(|j| (j.su, j.sv))?
+            } else {
+                exact.jet1_over(cell).map(|j| (j.su, j.sv))?
+            };
+            let d = if axis == ParamAxis::U { su } else { sv };
+            let d = [d.x, d.y, d.z];
+            if d.iter().all(|c| c.lo <= 0.0 && 0.0 <= c.hi) {
+                return None;
+            }
+            let speed = Ivl::from(scx_num::interval::norm3_upper(d.map(Ivl::mag)));
+            sum = sum + speed * (Ivl::from(to) - Ivl::from(from));
+            if sum.hi.is_nan() || sum.hi > most {
+                return None;
+            }
+            from = to;
+        }
+        Some(sum.hi)
+    }
+
     /// Certified boxes of the pieces of `uv`: a NURBS surface's cut at its knot lines (each
     /// piece's box as [`Surface::box_over`] gives it, so met with the control points that act
     /// on it), any other kind's the one box over the whole. Their union holds the surface
