@@ -151428,9 +151428,12 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   both forms and 5774.620559591 under Prove on the analytic body, against 5774.620559589 by an integral apart from the kernel; at 0.5
   5846.810239187 and 5846.810236950, against 5846.810236950. Its nets under Prove are refused at a knot line (`trace_rail`).
 - Upright and one curve on the nets is refused `blend_corner_solve` (`ThreeTwo`) as before; the pin builds it (7584.672036, 7587.729961).
-- Open, the disc cut off at 2.6 of 3 on the analytic body: at the ball's volume (9601.831490 at uprights 0.5, 9601.969086 at 1; truths
-  9601.831492 and 9601.969088), but the check names an internal pole (and at 1 a crease) on the rounds beside the arc wall. Main's body was
-  clean and 0.0023 and 0.0045 off. Its twin is right and clean.
-- Left refused, with main's body wrong: the quarter disc on the analytic body (`Apart`, a second-pass corner on the arc wall; Prove `EndSliver`)
-  and at uprights from 1.2 up to the limit in both forms (`NoCrossing` on the short piece left); the pin refuses those from 1.2 too.
+- A joint beside a knot: the first pass's cut curve has a knot 3e-13 from the vertex the second pass's spine joins at. Both were breaks of
+  the spine, so the net had a span that long: an inner pole (and at uprights 1 a crease) on the rounds beside an arc wall. `Spine::joined` now
+  puts the joint on a knot of either curve that stands within the curve check's inner pole zone, where the two curves still meet within
+  the edges' accuracy. The disc cut off at 2.6 of 3, analytic, is clean in both modes and at the ball's volume (9601.831492 at uprights 0.5,
+  9601.969088 at 1; main clean and 0.0023 and 0.0045 off), and the quarter disc at uprights 1 builds under Sample (9812.236741061 against
+  9812.236741429; main clean at 9811.692948, the pin 9811.936454).
+- Left refused by name, with main's body wrong: the quarter disc under Prove (a rail step not enclosed, `Rail`), and at uprights from 1.2 up to
+  the limit (`NoCrossing` on the short piece left under Sample, `Rail` under Prove); the pin refuses those from 1.2 too.
 - sampled: none new; the traces are the plan's own. retries: none. slow-downs: the net corners now take two blends.

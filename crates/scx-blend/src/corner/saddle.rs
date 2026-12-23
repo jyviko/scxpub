@@ -272,12 +272,11 @@ pub(crate) fn rolled(
         let room = ROOM * body.resolution().approx().mm();
         for c in &found {
             let why = match c.ends {
-                None => continue,
                 Some(Err(why)) => why,
                 Some(Ok(_)) if (0..2).any(|j| run_left(body, &found, c, j) <= room) => {
                     RollRefusedWhy::NoRoom
                 }
-                Some(Ok(_)) => continue,
+                None | Some(Ok(_)) => continue,
             };
             doubt = Some((c.corner.vertex, why));
             break;

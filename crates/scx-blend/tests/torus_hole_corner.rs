@@ -147,28 +147,63 @@ fn a_leaning_box_s_corners_are_rolled_in_either_form() {
     }
 }
 
-/// The disc's hole on the analytic body, in both modes, against the same truths. The first
-/// pass's cut curve has a knot `3e-13` from the vertex the second pass's spine joins at: its net
-/// had a span that long, an inner pole of four faces, and the check was not clean. The one pass
-/// gave 9601.829151 and 9601.964626 with a clean check.
+/// The holes on the analytic body against the same truths. The first pass's cut curve has a knot
+/// `3e-13` from the vertex the second pass's spine joins at: the net had a span that long, an
+/// inner pole of the disc's four faces beside the arc wall, and the quarter disc was refused.
+/// The one pass gave 9601.829151, 9601.964626 and 9811.692948, each with a clean check; the pin
+/// gives the quarter disc 9811.936454.
 #[test]
 fn a_hole_whose_cut_curve_has_a_knot_at_the_corner_is_clean() {
-    let b = holed(most_of_a_disc(), 0.0);
-    for (k, truth) in [(0.5, 9_601.831_491_810), (1.0, 9_601.969_088_218)] {
-        for proofs in [Proofs::Sample, Proofs::Prove] {
+    use Proofs::{Prove, Sample};
+    for (what, plan, k, truth, modes) in [
+        (
+            "disc",
+            most_of_a_disc(),
+            0.5,
+            9_601.831_491_810,
+            &[Sample, Prove][..],
+        ),
+        (
+            "disc",
+            most_of_a_disc(),
+            1.0,
+            9_601.969_088_218,
+            &[Sample, Prove],
+        ),
+        ("quarter", quarter(), 1.0, 9_812.236_741_429, &[Sample]),
+    ] {
+        let b = holed(plan, 0.0);
+        for &proofs in modes {
             let v = vol(&rounded(&b, false, proofs, [0.5, k]).unwrap());
             assert!(
                 (v - truth).abs() < 1e-8 * truth,
-                "{k} {proofs:?}: {v} against {truth}"
+                "{what} {k} {proofs:?}: {v} against {truth}"
             );
         }
     }
 }
 
+/// Under Prove the quarter disc is refused by name (a rail step not enclosed), never built off
+/// the ball's volume. When it builds, its volume is the truth above.
+#[test]
+fn the_quarter_disc_s_hole_is_refused_by_name_proving() {
+    let e = rounded(&holed(quarter(), 0.0), false, Proofs::Prove, [0.5, 1.0]).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            InsertError::Plan(scx_blend::PlanError::Trace {
+                cause: scx_blend::TraceError::Rail { .. },
+                ..
+            })
+        ),
+        "{e:?}"
+    );
+}
+
 /// What the traces the choice was read off owe stays on the result, though both passes trace
 /// again: noted on the body where they are sampled, a net's. On the analytic body the odd
 /// rounds are the closed form, whose crossings owe nothing in either mode, so nothing of them
-/// is noted.
+/// is noted. The nets' `ExitSamples` is the choice's own: neither pass's body has it.
 #[test]
 fn a_sampled_choice_is_noted_on_the_body() {
     let b = holed(rect([-16.0, -16.0], [16.0, 16.0]), 0.0);
