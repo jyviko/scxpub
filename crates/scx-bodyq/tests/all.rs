@@ -50,6 +50,7 @@ mod nurbs_pick;
 mod offset_wall;
 mod one_surface;
 mod outline_cuts;
+mod parallel_cylinders;
 mod pencil;
 mod pick;
 mod pick_at;

@@ -26,15 +26,17 @@
 //! box of a node); the gap between the parts' certified ranges along the line joining
 //! their boxes' centres ([`Surface::range_along`] for a cell, a mean-value form for a
 //! piece), which closes in second order as the parts shrink; for a cell of a sphere or
-//! cylinder, the other part's least reach along the normal less the radius; and for two
-//! round parts (a cylinder or sphere cell, a circle piece) the gap between their axes or
-//! centres less their radii; for a spline edge beside a cylinder, the certified range of its
-//! distance from the axis (`contact/cylinder.rs`), exact along the rims of a coped tube, where
-//! the others close only as the parts shrink all along it (PF6170); and the gap between the
-//! certified ranges along the line of the
-//! nearest pair of points found so far, asked when a pair is made and again when it comes up
-//! (the pin's `pair_lower` along the witness's `axis`). The bracket's lower end is the least
-//! lower bound still on the heap.
+//! cylinder, the other part's least reach along the normal less the radius (for a plane, its
+//! least height over it); and for two round parts (a cylinder or sphere cell, a circle piece)
+//! the gap between their axes or centres less their radii; for a spline edge beside a cylinder,
+//! the certified range of its distance from the axis (`contact/cylinder.rs`), exact along the
+//! rims of a coped tube, where the others close only as the parts shrink all along it (PF6170);
+//! and the gap between the certified ranges along the line of the nearest pair of points found
+//! so far, asked when a pair is made and again when it comes up (the pin's `pair_lower` along
+//! the witness's `axis`). The bracket's lower end is the least lower bound still on the heap.
+//! Each closed form is worked out from the parts' own places, in intervals or relative to one of
+//! them, and carries what its arithmetic's rounding takes off: a bracket no wider than that and
+//! the points' own rounding ends the search with [`Short::Precision`].
 //!
 //! **Upper bounds** are witnessed: from a cell's centre inside its face (or a piece's
 //! middle), the point is projected onto the other part and back, three times each way (on
@@ -270,8 +272,8 @@ impl<R: Reached + core::fmt::Debug> core::error::Error for ContactError<R> {}
 /// # Errors
 ///
 /// [`ContactError::Short`] with the bracket reached when the budget runs out, `stop` is
-/// set, or the bracket cannot be cut finer before `aim` holds (an interiors test cut short
-/// gives the bracket it had met); [`ContactError::Query`] with
+/// set, or the bracket is as narrow as the rounding of its two ends before `aim` holds (an
+/// interiors test cut short gives the bracket it had met); [`ContactError::Query`] with
 /// [`BodyqRefusal::Tolerance`] for an aim that is not finite and positive where it must
 /// be, [`BodyqRefusal::EmptyBody`] for a body with no face, and the classification's and
 /// projections' own errors.
@@ -492,7 +494,7 @@ pub(crate) fn faces_within(
     while let Some((pa, pb)) = todo.pop() {
         stop.check()?;
         budget.charge(1)?;
-        if lower(&pa, &pb) > within {
+        if lower(&pa, &pb).least > within {
             continue;
         }
         let split_a = match (&pa, &pb) {
@@ -599,30 +601,32 @@ enum On {
     Probe(f64),
 }
 
+impl On {
+    /// The body's foot at `point`, `None` for a probe's point.
+    fn foot(self, point: Point3) -> Option<Foot> {
+        match self {
+            Self::Body(entity) => Some(Foot { entity, point }),
+            Self::Probe(_) => None,
+        }
+    }
+}
+
 /// A point of a search and where it lies.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Spot {
     on: On,
     point: Point3,
+    /// How far `point`, as computed, may lie from the stored face's or curve's own point.
+    off: f64,
 }
 
 impl Spot {
     /// A point of a body's face, edge or vertex.
-    fn body(entity: Entity, point: Point3) -> Self {
+    fn body(entity: Entity, point: Point3, off: f64) -> Self {
         Self {
             on: On::Body(entity),
             point,
-        }
-    }
-
-    /// The body's foot, `None` for a probe's point.
-    fn foot(self) -> Option<Foot> {
-        match self.on {
-            On::Body(entity) => Some(Foot {
-                entity,
-                point: self.point,
-            }),
-            On::Probe(_) => None,
+            off,
         }
     }
 }
@@ -632,7 +636,7 @@ impl Spot {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Found {
     gap: Bracket,
-    witness: Option<[Spot; 2]>,
+    witness: Option<[(On, Point3); 2]>,
 }
 
 impl Found {
@@ -642,8 +646,8 @@ impl Found {
             gap: self.gap,
             witness: self.witness.and_then(|[a, b]| {
                 Some(Witness {
-                    a: a.foot()?,
-                    b: b.foot()?,
+                    a: a.0.foot(a.1)?,
+                    b: b.0.foot(b.1)?,
                 })
             }),
         }
@@ -680,9 +684,72 @@ impl Part<'_> {
     }
 }
 
+/// A proved lower bound on a distance.
+#[derive(Clone, Copy)]
+struct Bound {
+    /// The bound, rounded down.
+    least: f64,
+    /// The most rounding may have taken off it: how far it may lie under the bound exact
+    /// arithmetic gives.
+    round: f64,
+}
+
+impl Bound {
+    /// What every distance is at least.
+    const NOUGHT: Self = Self {
+        least: 0.0,
+        round: 0.0,
+    };
+
+    /// The bound `gap`, computed to within `off`.
+    fn new(gap: f64, off: f64) -> Self {
+        Self {
+            least: gap - off,
+            round: 2.0 * off,
+        }
+    }
+
+    /// The bound enclosed by `gap`.
+    fn of(gap: Ivl) -> Self {
+        Self {
+            least: gap.lo,
+            round: gap.hi - gap.lo,
+        }
+    }
+
+    /// The bound less `by`, a rounding it left out.
+    fn less(self, by: f64) -> Self {
+        Self {
+            least: (Ivl::from(self.least) - Ivl::from(by)).lo,
+            round: self.round + 2.0 * by,
+        }
+    }
+
+    /// The higher of two bounds, `self` where `o` is no higher or not a number.
+    fn max(self, o: Self) -> Self {
+        if o.least > self.least { o } else { self }
+    }
+}
+
+/// `v` as intervals.
+fn exact(v: Vec3) -> Vec3<Ivl> {
+    v.map(Ivl::from)
+}
+
+/// `a - b`, enclosed.
+fn from_to(b: Point3, a: Point3) -> Vec3<Ivl> {
+    exact(a.to_vec()) - exact(b.to_vec())
+}
+
+/// The distances from its axis or centre of the points of a round surface or curve of radius
+/// `r`: its frame's axes are unit and square to a few ulps.
+fn radii(r: f64) -> Ivl {
+    Ivl::new(r * (1.0 - ROUND), r * (1.0 + ROUND))
+}
+
 /// A pair of parts on the heap.
 struct Pair<'a> {
-    lower: f64,
+    lower: Bound,
     keys: (Option<FaceId>, Option<FaceId>),
     seq: u64,
     a: Part<'a>,
@@ -707,7 +774,8 @@ impl Ord for Pair<'_> {
     /// Reversed, so the max-heap gives the least (lower bound, keys, seq) first.
     fn cmp(&self, o: &Self) -> Ordering {
         o.lower
-            .total_cmp(&self.lower)
+            .least
+            .total_cmp(&self.lower.least)
             .then_with(|| o.keys.cmp(&self.keys))
             .then_with(|| o.seq.cmp(&self.seq))
     }
@@ -1021,17 +1089,16 @@ fn scale(b: &Extent3d) -> f64 {
 
 /// The boxes' distance, rounded down and never past the largest or below the least number:
 /// the pin's `pair_lower` reads `boxes_apart` (#32523).
-fn box_gap(a: &Extent3d, b: &Extent3d) -> f64 {
-    boxes_apart(a, b) - ROUND * (scale(a) + scale(b))
+fn box_gap(a: &Extent3d, b: &Extent3d) -> Bound {
+    Bound::new(boxes_apart(a, b), ROUND * (scale(a) + scale(b)))
 }
 
 /// A proved lower bound on the distance between a point of `a` and one of `b`.
 /// The most of the boxes' distance ([`boxes_apart`]), the parts' ranges along the line between
 /// the boxes' middles, [`level_gap`], [`round_gap`] and the profiles about a shared axis
 /// ([`profile::profile_gap`]).
-fn lower(a: &Part<'_>, b: &Part<'_>) -> f64 {
+fn lower(a: &Part<'_>, b: &Part<'_>) -> Bound {
     let (ba, bb) = (a.bx(), b.bx());
-    let round = ROUND * (scale(&ba) + scale(&bb));
     let mut lo = box_gap(&ba, &bb);
     if let Some(g) = (bb.mid() - ba.mid())
         .normalized()
@@ -1042,12 +1109,22 @@ fn lower(a: &Part<'_>, b: &Part<'_>) -> f64 {
     for la in levels(a) {
         for lb in levels(b) {
             if let Some(g) = level_gap(la, &ba, lb, &bb) {
-                lo = lo.max(g * (1.0 - ROUND) - round);
+                lo = lo.max(g);
             }
         }
     }
     let rounds = [(a, b), (b, a)].map(|(r, x)| match r {
-        Part::Cell(c) => round_gap(c, x),
+        Part::Cell(c) => {
+            let s = c.face.surface();
+            let lean = match s {
+                Surface::Plane(k) => {
+                    let f = k.frame();
+                    plane_lean([f.x(), f.y(), f.z()].map(UnitVec3::as_vec), &c.uv)
+                }
+                _ => 0.0,
+            };
+            round_gap(s, x).map(|g| g.less(lean))
+        }
         _ => None,
     });
     // perf: two band bounds a pair, each a few box reads (a plane cell's also reads its
@@ -1060,30 +1137,60 @@ fn lower(a: &Part<'_>, b: &Part<'_>) -> f64 {
         .chain([profile::profile_gap(a, &ba, b, &bb)])
         .flatten()
     {
-        lo = lo.max(g * (1.0 - ROUND) - round);
+        lo = lo.max(g);
     }
-    lo.max(0.0)
+    Bound {
+        least: lo.least.max(0.0),
+        round: lo.round,
+    }
 }
 
 /// How far apart `a` and `b` are proved along `n`: the gap between their certified ranges.
-fn along_gap(a: &Part<'_>, b: &Part<'_>, n: Vec3) -> Option<f64> {
+fn along_gap(a: &Part<'_>, b: &Part<'_>, n: Vec3) -> Option<Bound> {
     Some(apart_along(range(a, n)?, range(b, n)?, n))
+}
+
+/// How far short of the gap between their middles a pair's [`box_gap`] stays however small its
+/// parts are cut: what the middles' own boxes reach along the line between them, their origins'
+/// rounding and no fit's error, which a range along the line may keep.
+fn point_loss(a: &Part<'_>, b: &Part<'_>) -> f64 {
+    let Some(n) = (b.bx().mid() - a.bx().mid()).normalized() else {
+        return 0.0;
+    };
+    let n = n.as_vec();
+    let lost = |p: &Part<'_>| {
+        let at = match p {
+            Part::Node(_) => None,
+            Part::Cell(c) => Extent2d::from_corners(c.uv.mid(), c.uv.mid())
+                .and_then(|uv| c.face.surface().box_over(uv))
+                .map(|b| b.size()),
+            Part::Piece(e) => e.span.map(|(c, t0, t1)| {
+                let p = c.point_over(Ivl::from(0.5 * (t0 + t1)));
+                Vec3::new(p.x, p.y, p.z).map(|x| x.hi - x.lo)
+            }),
+        };
+        at.map_or(0.0, |w| n.map(f64::abs).dot(w)) + 2.0 * ROUND * scale(&p.bx())
+    };
+    lost(a) + lost(b)
 }
 
 /// How far apart two sets are whose ranges along `n` are `ra` and `rb`, whichever is further
 /// along it. Negative where the ranges overlap.
-fn apart_along(ra: Ivl, rb: Ivl, n: Vec3) -> f64 {
-    let g = (rb.lo - ra.hi - ROUND * (rb.lo.abs() + ra.hi.abs()))
-        .max(ra.lo - rb.hi - ROUND * (ra.lo.abs() + rb.hi.abs()));
-    g / (n.length() * (1.0 + ROUND)) * (1.0 - ROUND)
+fn apart_along(ra: Ivl, rb: Ivl, n: Vec3) -> Bound {
+    let over = |lo: f64, hi: f64| Bound::new(lo - hi, ROUND * (lo.abs() + hi.abs()));
+    let g = over(rb.lo, ra.hi).max(over(ra.lo, rb.hi));
+    Bound {
+        least: g.least / (n.length() * (1.0 + ROUND)) * (1.0 - ROUND),
+        ..g
+    }
 }
 
 /// How far apart `a` and `b` are proved square to either of them at its middle: along a cell's
 /// normal there, and along the line between the boxes' middles less its part along a piece's
 /// tangent. Two parts beside each other across a narrow gap, but not face to face, overlap along
 /// the line between their middles, which runs mostly along them; square to them each one's range
-/// closes in second order. Zero where neither has such a direction.
-fn square_gap(a: &Part<'_>, b: &Part<'_>) -> f64 {
+/// closes as the square of its size. `None` where neither has such a direction.
+fn square_gap(a: &Part<'_>, b: &Part<'_>) -> Option<Bound> {
     let d = b.bx().mid() - a.bx().mid();
     let square = |p: &Part<'_>| match p {
         Part::Node(_) => None,
@@ -1098,7 +1205,7 @@ fn square_gap(a: &Part<'_>, b: &Part<'_>) -> f64 {
     [a, b]
         .into_iter()
         .filter_map(|p| along_gap(a, b, square(p)?.as_vec()))
-        .fold(0.0, f64::max)
+        .reduce(Bound::max)
 }
 
 /// The line through the nearest pair found so far (the pin's `axis` of `pair_lower`), and how
@@ -1131,7 +1238,7 @@ impl Axis {
     /// caps whose rims face each other across a strip part there at once, where the cells
     /// astride the rims reach past them. `None` before a pair is found, or for one of no
     /// length.
-    fn gap(&mut self, a: &Part<'_>, b: &Part<'_>, whole: bool) -> Option<f64> {
+    fn gap(&mut self, a: &Part<'_>, b: &Part<'_>, whole: bool) -> Option<Bound> {
         let n = self.along?;
         let [of_a, of_b] = &mut self.reach;
         let met = |x: &Part<'_>, kept: &mut BTreeMap<FaceId, Option<Ivl>>| {
@@ -1226,35 +1333,69 @@ fn range(part: &Part<'_>, n: Vec3) -> Option<Ivl> {
 /// radius from it, so the two are at least the least of `n . p` over `x` (its certified
 /// range) less `n . o` and the radius apart. Seen along its normal a cell's range closes in
 /// second order, so this closes a sphere or post over a face where the cells' padded boxes
-/// stop at the padding. `None` for other surfaces.
-fn round_gap(r: &Cell<'_>, x: &Part<'_>) -> Option<f64> {
+/// stop at the padding. For a plane cell, `n` the plane's normal toward `x`, it is `x`'s least
+/// height over the plane, whatever the cell's size: a rim's nearest point to a leaning face.
+/// `None` for other surfaces. A plane is read by its origin and normal alone: its cell's points
+/// may lie off that by [`plane_lean`].
+fn round_gap(r: &Surface, x: &Part<'_>) -> Option<Bound> {
     let xb = x.bx();
     let m = xb.mid();
-    let (o, rad, n, slack) = match r.face.surface() {
+    let (o, rad, n, slack) = match r {
         Surface::Sphere(s) => {
             let o = s.frame().origin();
-            (o, s.radius().mm(), (m - o).normalized()?.as_vec(), 0.0)
+            (
+                o,
+                radii(s.radius().mm()),
+                (m - o).normalized()?.as_vec(),
+                0.0,
+            )
         }
         Surface::Cylinder(c) => {
             let (o, d) = (c.frame().origin(), c.frame().z().as_vec());
-            let w = m - o;
-            let n = (w - d * w.dot(d)).normalized()?.as_vec();
+            // taken off twice: from an origin far along the axis the first leaves the
+            // rounding of all that way
+            let across = |w: Vec3| w - d * w.dot(d);
+            let n = across(across(m - o)).normalized()?.as_vec();
             // `n` is across the axis to rounding: what is left of it along the axis, times
             // how far along the axis `x` reaches
-            let [t0, t1] = xb.span_along(o, d);
-            (
-                o,
-                c.radius().mm(),
-                n,
-                n.dot(d).abs() * t0.abs().max(t1.abs()),
-            )
+            let along = exact(n).dot(exact(d)) * heights(&xb, o, d);
+            (o, radii(c.radius().mm()), n, along.mag())
+        }
+        Surface::Plane(k) => {
+            let (o, n) = (k.frame().origin(), k.frame().z().as_vec());
+            let n = if n.dot(m - o) < 0.0 { -n } else { n };
+            (o, Ivl::from(0.0), n, 0.0)
         }
         _ => return None,
     };
-    let lo = range(x, n)?.lo;
-    let off = n.dot(o.to_vec());
-    let reach = (lo - off) / (n.length() * (1.0 + ROUND));
-    Some(reach - rad - slack - ROUND * (lo.abs() + off.abs() + rad))
+    let (lo, n) = (range(x, n)?.lo, exact(n));
+    let g = (Ivl::from(lo) - n.dot(exact(o.to_vec()))) / n.norm() - rad - Ivl::from(slack);
+    let g = Bound::of(g);
+    Some(Bound {
+        // and the slack's own, and the rounding of the range's end
+        round: g.round + slack + ROUND * lo.abs(),
+        ..g
+    })
+}
+
+/// How far the points `o + u x + v y` of a plane's cell over `uv` may lie from the plane through
+/// `o` with unit normal `n`: the axes are square to it only to a few ulps.
+fn plane_lean([x, y, n]: [Vec3; 3], uv: &Extent2d) -> f64 {
+    let [x, y] = [x, y].map(|a| exact(a).dot(exact(n)));
+    let (lo, hi) = (uv.min(), uv.max());
+    let off = x * Ivl::new(lo.x, hi.x) + y * Ivl::new(lo.y, hi.y);
+    off.mag() * (1.0 + ROUND)
+}
+
+/// The heights along the unit `d` from `o` of the points of box `b`, enclosed.
+fn heights(b: &Extent3d, o: Point3, d: Vec3) -> Ivl {
+    let (lo, hi) = (b.min(), b.max());
+    let w = Vec3::new(
+        Ivl::new(lo.x, hi.x),
+        Ivl::new(lo.y, hi.y),
+        Ivl::new(lo.z, hi.z),
+    );
+    (w - exact(o.to_vec())).dot(exact(d))
 }
 
 /// A lower bound on the gap from a part `r` that keeps its distance from an axis within a
@@ -1265,16 +1406,16 @@ fn round_gap(r: &Cell<'_>, x: &Part<'_>) -> Option<f64> {
 /// closes a coil about a post inside it, or a post inside a tube, where the boxes of a
 /// turning face stay wide until its cells are small (row PF4304: a coil's inner wall 0.8
 /// off a post took 1.7M units cut finer). `None` where `r` keeps no band.
-fn band_gap(r: &Part<'_>, x: &Part<'_>) -> Option<f64> {
+fn band_gap(r: &Part<'_>, x: &Part<'_>) -> Option<Bound> {
     let (o, d, r0, r1) = band(r)?;
     let (rb, xb) = (r.bx(), x.bx());
-    let (m0, m1) = part_reach(x, &xb, o, d)?;
+    let (m0, m1, far) = part_reach(x, &xb, o, d)?;
     let across = (r0 - m1).max(m0 - r1).max(0.0);
     let [za0, za1] = rb.span_along(o, d);
     let [zx0, zx1] = xb.span_along(o, d);
     let along = (zx0 - za1).max(za0 - zx1).max(0.0);
-    let slack = 4.0 * ROUND * (scale(&xb) + scale(&rb) + o.to_vec().max_dimension().abs() + r1);
-    Some(scx_num::fmath::hypot(across, along) - slack)
+    let slack = 4.0 * ROUND * (far + rb.max_distance_to_point(o) + r1);
+    Some(Bound::new(scx_num::fmath::hypot(across, along), slack))
 }
 
 /// The least and greatest distance from the line through `o` along the unit `d` of a point
@@ -1284,11 +1425,14 @@ fn band_gap(r: &Part<'_>, x: &Part<'_>) -> Option<f64> {
 /// ([`cylinder::curve_radii`]: tight on a rim cut by a cylinder about this axis, which no
 /// box of it is, PF6170), and for a plane cell by its face's edges (the distance from a line is
 /// convex, so over a plane face it is greatest on the face's boundary: its trims, each within
-/// its use's [`proved_gap`] of the edge; not narrowed where a use has none).
-fn part_reach(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f64)> {
+/// its use's [`proved_gap`] of the edge; not narrowed where a use has none). With them, the
+/// farthest from `o` of what they are read from, which their rounding goes by: the edges are
+/// read only where they narrow the box's by more than theirs.
+fn part_reach(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f64, f64)> {
     let (mut m0, mut m1) = axis_reach(xb, o, d)?;
+    let mut far = xb.max_distance_to_point(o);
     if let Some((ox, dx, s0, s1)) = band(x) {
-        let e = axis_spread(xb, ox, dx, o, d);
+        let e = axis_spread(xb, ox, dx, o, d).hi;
         m0 = m0.max(s0 - e);
         m1 = m1.min(s1 + e);
     }
@@ -1301,35 +1445,45 @@ fn part_reach(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f
     if let Part::Cell(c) = x
         && let Surface::Plane(_) = c.face.surface()
     {
-        let mut rim = 0.0_f64;
+        let (mut rim, mut rim_far) = (0.0_f64, 0.0_f64);
         for u in c.face.uses() {
             let (Some(off), Some(e)) = (proved_gap(u), whole_edge(u.edge())) else {
-                return Some((m0, m1));
+                return Some((m0, m1, far));
             };
             let e = Part::Piece(e);
             let eb = e.bx();
             let mut hi = axis_reach(&eb, o, d)?.1;
             if let Some((ox, dx, _, s1)) = band(&e) {
-                hi = hi.min(s1 + axis_spread(&eb, ox, dx, o, d));
+                hi = hi.min(s1 + axis_spread(&eb, ox, dx, o, d).hi);
             }
             rim = rim.max(hi + off);
+            rim_far = rim_far.max(eb.max_distance_to_point(o));
         }
-        m1 = m1.min(rim);
+        if rim + 4.0 * ROUND * rim_far < m1 {
+            m1 = rim;
+            far = far.max(rim_far);
+        }
     }
-    Some((m0, m1))
+    Some((m0, m1, far))
 }
 
 /// How far the distance from the line `A` (through `oa` along the unit `da`) and from `B`
-/// may differ at a point `q` of box `b`: `d(q, B) - d(q, A)` is at most the distance from
-/// `q`'s foot on `A` to `B` and the other way about, each convex along its axis, so
+/// may differ at a point `q` of box `b`, enclosed: `d(q, B) - d(q, A)` is at most the distance
+/// from `q`'s foot on `A` to `B` and the other way about, each convex along its axis, so
 /// greatest at an end of the box's span; the larger of the two. Nought, to rounding, for
 /// one line.
-fn axis_spread(b: &Extent3d, oa: Point3, da: Vec3, ob: Point3, db: Vec3) -> f64 {
+fn axis_spread(b: &Extent3d, oa: Point3, da: Vec3, ob: Point3, db: Vec3) -> Ivl {
+    let most = |x: Ivl, y: Ivl| Ivl::new(x.lo.max(y.lo), x.hi.max(y.hi));
     let spread = |o: Point3, d: Vec3, o2: Point3, d2: Vec3| {
-        let [t0, t1] = b.span_along(o, d);
-        off_line(o + d * t0, o2, d2).max(off_line(o + d * t1, o2, d2))
+        let t = heights(b, o, d);
+        let off = |t: f64| {
+            let w = from_to(o2, o) + exact(d) * Ivl::from(t);
+            // the axis is unit to a few ulps
+            w.cross(exact(d2)).norm() * radii(1.0)
+        };
+        most(off(t.lo), off(t.hi))
     };
-    spread(oa, da, ob, db).max(spread(ob, db, oa, da))
+    most(spread(oa, da, ob, db), spread(ob, db, oa, da))
 }
 
 /// The axis (a point, a unit direction) and the band of distances from it that every point
@@ -1446,7 +1600,7 @@ type PushFn<'a, 'f> = dyn FnMut(
         &mut [bool; 2],
         Part<'a>,
         Part<'a>,
-        f64,
+        Bound,
         &Best,
         &mut Axis,
     ) -> Option<f64>
@@ -1527,27 +1681,27 @@ fn off_line(p: Point3, o: Point3, d: Vec3) -> f64 {
 
 /// A lower bound on the gap between the parts of two surfaces in boxes `ba` and `bb`, from
 /// a distance both surfaces keep constant: the distance from an axis for two cylinders, from
-/// a centre for two spheres (or circles on them, see [`levels`]). Each is 1-Lipschitz, so two points with levels `ra` and `rb`
-/// of nearly the same function are at least `|ra - rb|` apart, less how far the two
-/// functions differ over the boxes. This is what closes a coaxial or concentric pair, whose
-/// whole surfaces are at the least gap (a peg in its hole), where the boxes and ranges
-/// close only as the cells shrink. `None` for other pairs.
-fn level_gap(la: Level, ba: &Extent3d, lb: Level, bb: &Extent3d) -> Option<f64> {
+/// a centre for two spheres (or circles on them, see [`levels`]). Each is 1-Lipschitz, so two
+/// points with levels `ra` and `rb` of nearly the same function are at least `|ra - rb|` apart,
+/// less how far the two functions differ over the boxes. This is what closes a coaxial or
+/// concentric pair, whose whole surfaces are at the least gap (a peg in its hole), where the
+/// boxes and ranges close only as the cells shrink. `None` for other pairs.
+fn level_gap(la: Level, ba: &Extent3d, lb: Level, bb: &Extent3d) -> Option<Bound> {
+    let apart = |ra: f64, rb: f64| {
+        let d = radii(ra) - radii(rb);
+        Ivl::new(d.mig(), d.mag())
+    };
     match (la, lb) {
         (Level::Axis(oa, da, ra), Level::Axis(ob, db, rb)) => {
-            // |d(q, A) - d(q, B)| is at most the distance from the foot of q on one axis to
-            // the other axis, which is convex along the axis: its greatest over a box's span
-            // is at an end of the span (by symmetry either part's box will do)
-            let spread = |b: &Extent3d, o: Point3, d: Vec3, o2: Point3, d2: Vec3| {
-                let [t0, t1] = b.span_along(o, d);
-                off_line(o + d * t0, o2, d2).max(off_line(o + d * t1, o2, d2))
-            };
-            // over either box: |p - q| >= |d(p, A) - d(q, A)| for p on A, q on B
-            let over = |b: &Extent3d| spread(b, oa, da, ob, db).max(spread(b, ob, db, oa, da));
-            let e = over(bb).min(over(ba));
-            Some((ra - rb).abs() - e)
+            // over either box: |p - q| >= |d(p, A) - d(q, A)| for p on A, q on B, and by
+            // symmetry either part's box will do
+            let [x, y] = [ba, bb].map(|b| axis_spread(b, oa, da, ob, db));
+            let e = Ivl::new(x.lo.min(y.lo), x.hi.min(y.hi));
+            Some(Bound::of(apart(ra, rb) - e))
         }
-        (Level::Centre(oa, ra), Level::Centre(ob, rb)) => Some((ra - rb).abs() - oa.distance(ob)),
+        (Level::Centre(oa, ra), Level::Centre(ob, rb)) => {
+            Some(Bound::of(apart(ra, rb) - from_to(oa, ob).norm()))
+        }
         _ => None,
     }
 }
@@ -1610,13 +1764,16 @@ fn onto(
             .point_near(p, start, budget, stop)
             .map_err(|e| BodyqError::of_surface(e, face.id()))?
             .filter(|&uv| face.contains_uv(uv) == Some(UvSide::Inside))
-            .map(|uv| face.surface().point(uv))
+            .map(|uv| surface_spot(face, uv))
     } else {
         let f = face_foot(face, p, budget, stop)?;
-        (f.side == Some(UvSide::Inside)).then_some(f.point)
+        (f.side == Some(UvSide::Inside)).then(|| {
+            let off = rounding(f.point, surface_origin(face.surface()));
+            Spot::body(Entity::Face(face.id()), f.point, off)
+        })
     };
-    if let Some(q) = inside {
-        return Ok(Some(Spot::body(Entity::Face(face.id()), q)));
+    if inside.is_some() {
+        return Ok(inside);
     }
     let mut best: Option<(f64, Spot)> = None;
     for u in face.uses() {
@@ -1638,10 +1795,11 @@ fn onto(
 }
 
 /// The nearest point of `edge` to `p` this method finds: its curve's foot inside its
-/// interval, else the nearer end ([`ends`]); `None` for a collapsed edge with no one place. On a NURBS curve of degree 2 or more the foot is
-/// Newton's from `start` (a piece's middle), or from the nearest of [`EDGE_STARTS`] points
-/// spread over the interval, alone ([`Curve::point_near`]), not the certified search: as on
-/// a face ([`onto`]), a witness needs only points of the boundary (row PF4304).
+/// interval, else the nearer end ([`ends`]); `None` for a collapsed edge with no one place.
+/// On a NURBS curve of degree 2 or more the foot is Newton's from `start` (a piece's middle),
+/// or from the nearest of [`EDGE_STARTS`] points spread over the interval, alone
+/// ([`Curve::point_near`]), not the certified search: as on a face ([`onto`]), a witness needs
+/// only points of the boundary (row PF4304).
 fn onto_edge(
     edge: Edge<'_>,
     p: Point3,
@@ -1701,7 +1859,10 @@ fn onto_edge_at(
     } else {
         edge_foot(edge, p, budget, stop)?.map(|(t, q, d)| (d, q, t))
     };
-    let mut best = foot.map(|(d, q, t)| (d, Spot::body(Entity::Edge(edge.id()), q), Some(t)));
+    let mut best = foot.map(|(d, q, t)| {
+        let spot = Spot::body(Entity::Edge(edge.id()), q, edge_rounding(edge, q));
+        (d, spot, Some(t))
+    });
     for spot in ends.of(edge).into_iter().flatten() {
         let d = spot.point.distance(p);
         if best.is_none_or(|(e, _, _)| d < e) {
@@ -1760,7 +1921,12 @@ fn collapsed(edge: Edge<'_>) -> Option<(Extent3d, Option<Point3>)> {
 fn ends(edge: Edge<'_>) -> [Option<Spot>; 2] {
     let spot = |v: scx_brep::Vertex<'_>, q: Point3| {
         let held = v.point().distance(q) <= ROUND * v.point().to_vec().max_dimension();
-        Spot::body(Entity::Vertex(v.id()), if held { v.point() } else { q })
+        let off = edge_rounding(edge, q);
+        Spot::body(
+            Entity::Vertex(v.id()),
+            if held { v.point() } else { q },
+            off,
+        )
     };
     let (start, end) = (edge.start(), edge.end());
     match edge.shape() {
@@ -1810,6 +1976,8 @@ fn onto_part(
 #[derive(Clone, Copy)]
 struct Best {
     upper: f64,
+    /// What `upper` holds for the rounding of its two points and their distance.
+    round: f64,
     witness: Option<[Spot; 2]>,
 }
 
@@ -1831,18 +1999,21 @@ fn witness(
         Part::Cell(c) => {
             let m = c.uv.mid();
             (c.side == UvSide::Inside || c.face.contains_uv(m) == Some(UvSide::Inside))
-                .then(|| Spot::body(Entity::Face(c.face.id()), c.face.surface().point(m)))
+                .then(|| surface_spot(c.face, m))
         }
         Part::Piece(e) => match (e.span, e.of) {
-            (Some((c, t0, t1)), Of::Edge(edge)) => Some(Spot::body(
-                Entity::Edge(edge.id()),
-                c.point(0.5 * (t0 + t1)),
-            )),
+            (Some((c, t0, t1)), Of::Edge(edge)) => {
+                let q = c.point(0.5 * (t0 + t1));
+                let off = rounding(q, curve_origin(c));
+                Some(Spot::body(Entity::Edge(edge.id()), q, off))
+            }
             (Some((c, t0, t1)), Of::Probe(..)) => {
                 let t = 0.5 * (t0 + t1);
+                let point = c.point(t);
                 Some(Spot {
                     on: On::Probe(t),
-                    point: c.point(t),
+                    point,
+                    off: rounding(point, curve_origin(c)),
                 })
             }
             (None, Of::Edge(edge)) => {
@@ -1957,16 +2128,84 @@ fn witness(
     Ok(())
 }
 
+/// The rounding of the point `q` worked out from an origin of largest coordinate `origin`.
+fn rounding(q: Point3, origin: f64) -> f64 {
+    ROUND * q.max_dimension().max(origin)
+}
+
+/// Where `uv` lies on `face`, with its rounding.
+fn surface_spot(face: Face<'_>, uv: Point2) -> Spot {
+    let s = face.surface();
+    let q = s.point(uv);
+    Spot::body(Entity::Face(face.id()), q, surface_rounding(s, uv, q))
+}
+
+/// The rounding of the surface's point `q` at `uv`: a procedural one's is the width of its
+/// definition's own formula there in intervals, whatever origins, axes and generator it reads.
+fn surface_rounding(s: &Surface, uv: Point2, q: Point3) -> f64 {
+    let Surface::Procedural(p) = s else {
+        return rounding(q, surface_origin(s));
+    };
+    let at = p.eval(Ivl::from(uv.x), Ivl::from(uv.y), uv);
+    let wide = Vec3::new(at.x, at.y, at.z).map(|x| x.hi - x.lo);
+    wide.length() * (1.0 + ROUND) + rounding(q, 0.0)
+}
+
+/// The rounding of the point `q` of `edge`: its curve's, or for a collapsed edge the most of its
+/// uses' surfaces', on which its one point is.
+fn edge_rounding(edge: Edge<'_>, q: Point3) -> f64 {
+    match edge.shape() {
+        EdgeShape::Curve { curve, .. } => rounding(q, curve_origin(curve)),
+        EdgeShape::Collapsed => edge
+            .uses()
+            .map(|u| {
+                let uv = match u.geom() {
+                    UseGeom::Point(p) => *p,
+                    UseGeom::Pcurve { curve, interval } => curve.point(interval.min()),
+                };
+                surface_rounding(u.face().surface(), uv, q)
+            })
+            .fold(0.0, f64::max),
+    }
+}
+
+/// The largest coordinate of the origin an analytic surface's points are worked out from; nought
+/// for a NURBS surface, whose poles are about it.
+fn surface_origin(s: &Surface) -> f64 {
+    match s {
+        Surface::Plane(s) => s.frame().origin().max_dimension(),
+        Surface::Cylinder(s) => s.frame().origin().max_dimension(),
+        Surface::Cone(s) => s.frame().origin().max_dimension(),
+        Surface::Sphere(s) => s.frame().origin().max_dimension(),
+        Surface::Torus(s) => s.frame().origin().max_dimension(),
+        _ => 0.0,
+    }
+}
+
+/// The largest coordinate of the origin a curve's points are worked out from; nought for a
+/// NURBS curve, whose poles are about it.
+fn curve_origin(c: &Curve) -> f64 {
+    match c {
+        Curve::Line(k) => k.origin().max_dimension(),
+        Curve::Circle(k) => k.frame().origin().max_dimension(),
+        Curve::Ellipse(k) => k.frame().origin().max_dimension(),
+        Curve::Parabola(k) => k.frame().origin().max_dimension(),
+        Curve::Hyperbola(k) => k.frame().origin().max_dimension(),
+        _ => 0.0,
+    }
+}
+
 /// Keeps the pair of a start-side point `s` and its foot `t` when nearer than `best` (the
 /// start on the first body when `from_a`), and returns their distance rounded up.
 fn keep_pair(from_a: bool, s: Spot, t: Spot, best: &mut Best) -> f64 {
     let (pa, pb) = if from_a { (s, t) } else { (t, s) };
     let (p, q) = (pa.point, pb.point);
-    let up = p.distance(q) * (1.0 + ROUND)
-        + ROUND * (p.to_vec().max_dimension() + q.to_vec().max_dimension());
+    let d = p.distance(q);
+    let up = d * (1.0 + ROUND) + s.off + t.off;
     if up < best.upper {
         *best = Best {
             upper: up,
+            round: up - d,
             witness: Some([pa, pb]),
         };
     }
@@ -2015,7 +2254,7 @@ fn search<'a>(
                     aside: &mut [bool; 2],
                     pa: Part<'a>,
                     pb: Part<'a>,
-                    floor: f64,
+                    floor: Bound,
                     best: &Best,
                     axis: &mut Axis|
      -> Option<f64> {
@@ -2025,7 +2264,7 @@ fn search<'a>(
         // (a pair cut from others is asked whatever its boxes say, even no nearer than the best:
         // the edges a part is set aside for find a crossing that cells only close on, two balls'
         // by their seams)
-        if lo <= enough || seq >= started {
+        if lo.least <= enough || seq >= started {
             for (i, (p, q)) in [(&pa, &pb), (&pb, &pa)].into_iter().enumerate() {
                 if let Part::Cell(c) = p
                     && no_inner_least(c, &q.bx())
@@ -2039,19 +2278,22 @@ fn search<'a>(
                 }
             }
         }
-        if lo >= best.upper {
+        if lo.least >= best.upper {
             return None;
         }
-        if lo <= enough {
+        if lo.least <= enough {
             lo = lo.max(lower(&pa, &pb));
-            if lo < best.upper {
-                let along = axis.gap(&pa, &pb, false).filter(|&g| g > telling);
-                lo = lo.max(along.unwrap_or(0.0));
+            if lo.least < best.upper
+                && let Some(g) = axis.gap(&pa, &pb, false).filter(|g| g.least > telling)
+            {
+                lo = lo.max(g);
             }
             // perf: at most two normals and four ranges, only for a pair no other bound parts.
             // Walls a gap `g` apart part in cells of size `sqrt(g r)`, not `g`
-            if lo <= telling {
-                lo = lo.max(square_gap(&pa, &pb));
+            if lo.least <= telling
+                && let Some(g) = square_gap(&pa, &pb)
+            {
+                lo = lo.max(g);
             }
         }
         heap.push(Pair {
@@ -2062,16 +2304,25 @@ fn search<'a>(
             b: pb,
         });
         seq += 1;
-        Some(lo)
+        Some(lo.least)
     };
     let mut best = Best {
         upper: f64::INFINITY,
+        round: 0.0,
         witness: None,
     };
     let mut axis = Axis::default();
     for &pa in tops_a {
         for &pb in tops_b {
-            push(&mut heap, &mut aside, pa, pb, 0.0, &best, &mut axis);
+            push(
+                &mut heap,
+                &mut aside,
+                pa,
+                pb,
+                Bound::NOUGHT,
+                &best,
+                &mut axis,
+            );
         }
     }
     // once a pair is set aside on a body's side, that body's edges stand for its faces'
@@ -2110,9 +2361,9 @@ fn search<'a>(
                 let others = tops.iter().chain(theirs);
                 for &o in others {
                     if first {
-                        push(heap, aside, e, o, 0.0, best, axis);
+                        push(heap, aside, e, o, Bound::NOUGHT, best, axis);
                     } else {
-                        push(heap, aside, o, e, 0.0, best, axis);
+                        push(heap, aside, o, e, Bound::NOUGHT, best, axis);
                     }
                 }
             }
@@ -2130,12 +2381,12 @@ fn search<'a>(
     let reached = |heap: &BinaryHeap<Pair<'a>>, best: &Best, stuck: f64| {
         let floor = heap
             .peek()
-            .map_or(f64::INFINITY, |p| p.lower)
+            .map_or(f64::INFINITY, |p| p.lower.least)
             .min(stuck)
             .min(best.upper);
         Bracket::new(floor, best.upper).map(|gap| Found {
             gap,
-            witness: best.witness,
+            witness: best.witness.map(|w| w.map(|s| (s.on, s.point))),
         })
     };
     if let Err(e) = add_rims(&mut heap, &mut aside, &mut push, &best, &mut axis, budget) {
@@ -2156,10 +2407,16 @@ fn search<'a>(
         if met(aim, &now.gap) {
             return Ok(now);
         }
-        // the bounds are rounded by a few ulps of the coordinates each way: a bracket that
-        // narrow is as narrow as this arithmetic makes it, and cutting finer only adds pairs
-        if now.gap.upper().is_finite() && now.gap.width() <= 4.0 * ROUND * (reach + now.gap.upper())
-        {
+        // a bracket no wider than the rounding of the parts' boxes, or than what the least bound,
+        // its parts' middles and the witness lose, is all rounding: cutting hardly narrows it.
+        // No pair stands still wider, as its box gap closes on its middles' to `point_loss`
+        let boxes = 4.0 * ROUND * (reach + now.gap.upper());
+        let stated = heap
+            .peek()
+            .map_or(0.0, |p| p.lower.round + point_loss(&p.a, &p.b))
+            + best.round;
+        let narrowest = boxes.max(stated);
+        if now.gap.upper().is_finite() && now.gap.width() <= narrowest {
             return Err(ContactError::Short {
                 reached: now,
                 why: Short::Precision,
@@ -2171,7 +2428,7 @@ fn search<'a>(
                 why: Short::Precision,
             });
         };
-        if top.lower >= best.upper {
+        if top.lower.least >= best.upper {
             continue;
         }
         // a witness found since the pair was queued can part it uncut; it goes back at that
@@ -2179,7 +2436,7 @@ fn search<'a>(
         axis.follow(&best);
         if let Some(g) = axis
             .gap(&top.a, &top.b, true)
-            .filter(|&g| g > top.lower && g > telling)
+            .filter(|g| g.least > top.lower.least && g.least > telling)
         {
             top.lower = g;
             heap.push(top);
@@ -2202,7 +2459,7 @@ fn search<'a>(
                     let before = best.upper;
                     witness(&top.a, &top.b, best, &mut ends, budget, stop)?;
                     // (an infinite `before` is always a gain, a NaN never)
-                    turn.ran(before - best.upper > GAIN * (before - top.lower));
+                    turn.ran(before - best.upper > GAIN * (before - top.lower.least));
                     Ok(())
                 };
             // the first witness of all comes before the split: the pairs are dropped against it
@@ -2243,13 +2500,13 @@ fn search<'a>(
             if !first {
                 seen(true, &mut best, budget)?;
             }
-            stuck = stuck.min(top.lower);
+            stuck = stuck.min(top.lower.least);
             Ok(())
         })();
         let step = step
             .and_then(|()| add_rims(&mut heap, &mut aside, &mut push, &best, &mut axis, budget));
         if let Err(e) = step {
-            let now = reached(&heap, &best, stuck.min(top.lower)).unwrap_or(now);
+            let now = reached(&heap, &best, stuck.min(top.lower.least)).unwrap_or(now);
             return Err(cut(e, now));
         }
     }
@@ -2846,22 +3103,17 @@ impl<R: scx_brep::Located> scx_brep::Located for ContactError<R> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    //! [`arc_box`] against points of the arc (row PF4304).
+    //! [`arc_box`] against points of the arc (row PF4304), [`round_gap`] against its
+    //! surface's own numbers.
 
-    use super::{
-        Of, Part, Piece, Sides, arc_box, band_gap, face_reach, part_reach, rim_box, rims, search,
-        split, tops, whole_edge,
-    };
-    use scx_brep::{Brep, Document, EdgeShape, Face, UseGeom};
-    use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
-    use scx_num::budget::{Budget, Stop};
-    use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
-    use scx_num::extent1d::Extent1d;
-    use scx_num::extent3d::Extent3d;
+    use super::*;
+    use scx_brep::Document;
+    use scx_curve::{Circle2, Curve2, Line, Line2};
+    use scx_num::cert::{Basis, Cert, Method, Owed, Reads, Recorded};
+    use scx_num::expansion::Expansion;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Accuracy, Length};
-    use scx_num::vector3d::{Point3, Vec3};
-    use scx_surface::{Aim, Surface};
+    use scx_surface::{Cylinder, Plane, Procedural, Revolution};
     use scx_testkit::bodies::made::{block, cylinder};
     use std::sync::Arc;
 
@@ -3084,7 +3336,7 @@ mod tests {
             let (inner, _) = d.finish(&Document::default()).unwrap();
             let line = Part::Piece(whole_edge(inner.edge(seam).unwrap()).unwrap());
             for (r, x) in [(&line, &wall), (&wall, &line)] {
-                if let Some(low) = band_gap(r, x) {
+                if let Some(low) = band_gap(r, x).map(|g| g.least) {
                     assert!(low <= 2.0 - OFF, "{name}: {low}");
                     assert!(low > 2.0 - 3.0 * OFF, "{name}: {low}");
                 }
@@ -3103,9 +3355,9 @@ mod tests {
         for (name, record) in records() {
             let inner = trimmed_past_its_edge(record);
             let cap = cell_of(&inner, |s| matches!(s, Surface::Plane(_)));
-            let (_, most) = part_reach(&cap, &cap.bx(), Point3::ORIGIN, Vec3::Z).unwrap();
+            let (_, most, _) = part_reach(&cap, &cap.bx(), Point3::ORIGIN, Vec3::Z).unwrap();
             assert!(most >= 20.0 + OFF, "{name}: {most}");
-            let low = band_gap(&wall, &cap).unwrap();
+            let low = band_gap(&wall, &cap).unwrap().least;
             assert!(low <= 2.0 - OFF, "{name}: {low}");
             if name == "proof" {
                 assert!(low > 2.0 - 1.5 * OFF, "{name}: {low}");
@@ -3142,5 +3394,223 @@ mod tests {
         // no record: exact to rounding
         assert!(rim_box(cap.face).unwrap().max().x < 20.0 + 1e-9);
         assert!(face_reach(cap.face, Vec3::X).unwrap().hi < 20.0 + 1e-9);
+    }
+
+    /// The sum of `x[i] y[i]`, to its last digit.
+    fn sum(terms: &[(f64, f64)]) -> f64 {
+        terms
+            .iter()
+            .map(|&(x, y)| Expansion::of(x).mul(&Expansion::of(y)))
+            .fold(Expansion::of(0.0), |s, t| s.add(&t))
+            .enclosure()
+            .mid()
+    }
+
+    /// The bound of a plane and of a cylinder is under the gap of their stored numbers wherever
+    /// on the plane or the axis the origin was put: far off, `n . o` is large and cancels.
+    #[test]
+    fn a_far_origin_leaves_the_bound_under_the_gap() {
+        for k in 0..40_u32 {
+            let t = 0.1 + f64::from(k) * 0.15;
+            let z = Vec3::new(scx_num::fmath::cos(t), scx_num::fmath::sin(t), 0.3 * t);
+            let f = Frame::new(Point3::new(3.0, -5.0, 2.0), z, Vec3::Z).unwrap();
+            let (x, z) = (f.x().as_vec(), f.z().as_vec());
+            let c = f.origin() + z * 7.0 + x * 9.0;
+            let curve = Curve::Line(Line::new(c, x * 1e-6).unwrap());
+            let part = Part::Piece(
+                piece(
+                    Of::Probe(&curve, Extent1d::new(0.0, 1.0).unwrap()),
+                    Some((&curve, 0.0, 1.0)),
+                )
+                .unwrap(),
+            );
+            for far in [0.0, 1e3, 1e6] {
+                let on = Frame::new(f.origin() + x * far, z, x).unwrap();
+                let (o, n) = (on.origin(), on.z().as_vec());
+                let flat = sum(&[
+                    (c.x, n.x),
+                    (c.y, n.y),
+                    (c.z, n.z),
+                    (-o.x, n.x),
+                    (-o.y, n.y),
+                    (-o.z, n.z),
+                ]);
+                let g = round_gap(&Surface::Plane(Plane::new(on)), &part).unwrap();
+                assert!(g.least <= flat + 4e-15, "{k} {far}: {} {flat}", g.least);
+                assert!(flat - g.least <= 32.0 * ROUND * (far + 20.0), "{k} {far}");
+
+                let on = Frame::new(f.origin() + z * far, z, x).unwrap();
+                let (o, d) = (on.origin(), on.z().as_vec());
+                let across = |p: f64, q: f64, u: f64, v: f64, a: f64, b: f64| {
+                    sum(&[(p, v), (-u, v), (-q, b), (a, b)])
+                };
+                // (c - o) x d, component by component
+                let w = [
+                    across(c.y, c.z, o.y, d.z, o.z, d.y),
+                    across(c.z, c.x, o.z, d.x, o.x, d.z),
+                    across(c.x, c.y, o.x, d.y, o.y, d.x),
+                ];
+                let wall = Vec3::from_array(w).length() - 2.4;
+                let s = Cylinder::new(on, Length::from_mm(2.4), Sense::Forward).unwrap();
+                let g = round_gap(&Surface::Cylinder(s), &part).unwrap();
+                assert!(g.least <= wall + 8e-15, "{k} {far}: {} {wall}", g.least);
+                assert!(wall - g.least <= 32.0 * ROUND * (far + 20.0), "{k} {far}");
+            }
+        }
+    }
+
+    /// Two parallel lines whose origins lie far down them: their witness's distance, rounded
+    /// up, is no less than their own.
+    #[test]
+    fn a_far_origin_leaves_the_witness_over_the_gap() {
+        for k in 0..40_u32 {
+            let t = 0.1 + f64::from(k) * 0.15;
+            let z = Vec3::new(scx_num::fmath::cos(t), scx_num::fmath::sin(t), 0.3 * t);
+            let f = Frame::new(Point3::new(3.0, -5.0, 2.0), z, Vec3::Z).unwrap();
+            let (x, d) = (f.x().as_vec(), f.z().as_vec());
+            let far = 1e6;
+            let [o, q] = [0.0, 5.0].map(|h| f.origin() + x * h - d * far);
+            let lines = [o, q].map(|p| Curve::Line(Line::new(p, d).unwrap()));
+            let [a, b] = lines.each_ref().map(|c| {
+                let over = Extent1d::new(far, far + 10.0).unwrap();
+                let span = Some((c, far, far + 10.0));
+                Part::Piece(piece(Of::Probe(c, over), span).unwrap())
+            });
+            let across = |i: usize, j: usize| {
+                let (o, q, d) = (o.to_vec().to_array(), q.to_vec().to_array(), d.to_array());
+                sum(&[(q[i], d[j]), (-o[i], d[j]), (-q[j], d[i]), (o[j], d[i])])
+            };
+            let gap = Vec3::new(across(1, 2), across(2, 0), across(0, 1)).length() / d.length();
+            let mut best = Best {
+                upper: f64::INFINITY,
+                round: 0.0,
+                witness: None,
+            };
+            let mut ends = [Ends::default(), Ends::default()];
+            let mut budget = Budget::new(1_000);
+            witness(&a, &b, &mut best, &mut ends, &mut budget, &Stop::new()).unwrap();
+            assert!(best.upper >= gap - 4e-15, "{k}: {} {gap}", best.upper);
+            assert!(best.upper - gap <= 64.0 * ROUND * far, "{k}");
+        }
+    }
+
+    /// Two plates 3 apart, the lower one's top face with an edge whose line starts 1e6 back along
+    /// it, clear of the nearest points: the gap is met to 1e-9, which the rounding of that
+    /// edge's own points is past.
+    #[test]
+    fn a_far_edge_origin_does_not_widen_a_gap_inside_the_face() {
+        let doc = Document::default();
+        let plate = |o: Point3, side: f64| {
+            let on = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+            let sizes = [side, side, 2.0].map(Length::from_mm);
+            block(&on, sizes, &doc).unwrap()
+        };
+        let (low, high) = (
+            plate(Point3::ORIGIN, 10.0),
+            plate(Point3::new(2.0, 2.0, 5.0), 6.0),
+        );
+        let top = low.faces.top;
+        let far = 1e6;
+        let edge = low.body.face(top).unwrap().uses().next().unwrap().edge();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            panic!("a plate's edge is a line")
+        };
+        let [p, q] = [interval.min(), interval.max()].map(|t| curve.point(t));
+        let along = (q - p).normalized().unwrap().as_vec();
+        let back = Curve::Line(Line::new(p - along * far, along).unwrap());
+        let over = Extent1d::new(far, far + p.distance(q)).unwrap();
+        let id = edge.id();
+        let mut d = low.body.edit();
+        d.attach_curve(id, back, over).unwrap();
+        // its images in its faces run by the same parameter
+        for face in low.body.edge(id).unwrap().uses().map(|u| u.face().id()) {
+            let uses = d.face_mut(face).unwrap().loops.iter_mut();
+            for u in uses.flat_map(|l| &mut l.uses).filter(|u| u.edge == id) {
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    panic!("a line's image is a line")
+                };
+                let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
+                let along = (b - a) / p.distance(q);
+                let curve = Curve2::Line(Line2::new(a - along * far, along).unwrap());
+                u.geom = UseGeom::Pcurve {
+                    curve,
+                    interval: over,
+                };
+            }
+        }
+        let body = d.finish(&doc).unwrap().0;
+        assert!(edge_rounding(body.edge(id).unwrap(), p) > 1e-9);
+        let g = faces_contact(
+            &body,
+            &[top],
+            &high.body,
+            &[high.faces.bottom],
+            Aim::Width(1e-9),
+            &mut Budget::new(10_000),
+            &Stop::new(),
+        )
+        .unwrap()
+        .gap;
+        assert!(g.lower() <= 3.0 && 3.0 <= g.upper(), "{g:?}");
+        assert!(g.width() <= 1e-9, "{g:?}");
+    }
+
+    /// The point of a surface revolved about an axis whose origin lies 1e6 down it is within its
+    /// stated rounding of its generator's distance from the axis, and past the rounding of its
+    /// own coordinates.
+    #[test]
+    fn a_revolved_point_far_from_its_origin_is_within_its_rounding() {
+        let mut past = 0;
+        for k in 0..40_u32 {
+            let t = 0.1 + f64::from(k) * 0.15;
+            let z = Vec3::new(scx_num::fmath::cos(t), scx_num::fmath::sin(t), 0.3 * t);
+            let f = Frame::new(Point3::new(3.0, -5.0, 2.0), z, Vec3::Z).unwrap();
+            let (x, d) = (f.x().as_vec(), f.z().as_vec());
+            let c = f.origin() + x * 5.0;
+            let line = Curve::Line(Line::new(c, d).unwrap());
+            let over = Extent1d::new(0.0, 10.0).unwrap();
+            let turned = Revolution::new(&line, over, f.origin() - d * 1e6, d).unwrap();
+            let (o, d) = (turned.origin(), turned.axis().as_vec());
+            // |(p - o) x d|, each component to its last digit
+            let from_axis = |p: Point3| {
+                let w = |a: f64, b: f64, u: f64, v: f64, s: f64, t: f64| {
+                    sum(&[(a, t), (-u, t), (-b, s), (v, s)])
+                };
+                Vec3::new(
+                    w(p.y, p.z, o.y, o.z, d.y, d.z),
+                    w(p.z, p.x, o.z, o.x, d.z, d.x),
+                    w(p.x, p.y, o.x, o.y, d.x, d.y),
+                )
+                .length()
+            };
+            let s = Surface::Procedural(Arc::new(Procedural::new(turned).unwrap()));
+            let uv = Point2::new(0.2, 0.0);
+            let p = s.point(uv);
+            let off = (from_axis(p) - from_axis(c)).abs();
+            let stated = surface_rounding(&s, uv, p);
+            assert!(off <= stated && stated < 1e-7, "{k}: {off} {stated}");
+            past += u32::from(off > rounding(p, 0.0));
+        }
+        assert!(past > 0);
+    }
+
+    /// A plane's own points far from its origin stay within its lean of its normal's plane.
+    #[test]
+    fn a_planes_lean_holds_its_far_points() {
+        let mut most = 0.0_f64;
+        for k in 0..40_u32 {
+            let t = 0.1 + f64::from(k) * 0.15;
+            let z = Vec3::new(scx_num::fmath::cos(t), scx_num::fmath::sin(t), 0.3 * t);
+            let f = Frame::new(Point3::new(3.0, -5.0, 2.0), z, Vec3::Z).unwrap();
+            let axes = [f.x(), f.y(), f.z()].map(UnitVec3::as_vec);
+            let [x, y, n] = axes;
+            let (u, v) = (1e6, -1e6);
+            let uv = Extent2d::from_bounds(0.0, v, u, 0.0).unwrap();
+            let along = |a: Vec3| sum(&[(a.x, n.x), (a.y, n.y), (a.z, n.z)]);
+            let off = (along(x) * u + along(y) * v).abs();
+            assert!(off <= plane_lean(axes, &uv), "{k}: {off}");
+            most = most.max(off);
+        }
+        assert!(most > 1e-11, "{most}");
     }
 }

@@ -30,7 +30,8 @@ use scx_num::vector3d::Point3;
 use scx_surface::{Aim, Bracket};
 
 use super::{
-    ContactError, Foot, Found, Of, On, Part, Reached, Spot, check_aim, piece, rims, search, tops,
+    ContactError, Foot, Found, Of, On, Part, Reached, Spot, check_aim, curve_origin, piece, rims,
+    rounding, search, tops,
 };
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::geom::curve_foot;
@@ -70,11 +71,11 @@ impl Found {
     fn probe(self) -> CurveGap {
         CurveGap {
             gap: self.gap,
-            witness: self.witness.and_then(|[a, b]| match a.on {
+            witness: self.witness.and_then(|[(on, point), b]| match on {
                 On::Probe(at) => Some(CurveWitness {
                     at,
-                    on_curve: a.point,
-                    on_body: b.foot()?,
+                    on_curve: point,
+                    on_body: b.0.foot(b.1)?,
                 }),
                 On::Body(_) => None,
             }),
@@ -210,5 +211,6 @@ pub(super) fn onto_probe(
     Ok(Spot {
         on: On::Probe(t),
         point: q,
+        off: rounding(q, curve_origin(curve)),
     })
 }

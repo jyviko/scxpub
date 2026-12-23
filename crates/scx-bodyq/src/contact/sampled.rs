@@ -292,7 +292,10 @@ fn search(
                 let edge = u.edge();
                 // an edge whose box is no nearer the other face's than the best pair, to the
                 // settled width, holds no nearer one
-                let apart = edge.bounding_box().zip(over).map(|(x, y)| box_gap(&x, &y));
+                let apart = edge
+                    .bounding_box()
+                    .zip(over)
+                    .map(|(x, y)| box_gap(&x, &y).least);
                 if best.is_some_and(|(d, _)| apart.is_some_and(|g| g >= d - contact))
                     || !walked.insert((first, edge.id(), other.id()))
                 {
