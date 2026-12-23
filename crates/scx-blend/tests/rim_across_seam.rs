@@ -421,3 +421,68 @@ fn a_blend_over_several_bites_is_one_band() {
     let far = disc(2000.0, 0.0, &[-30.0, 60.0]);
     one_band_over(2, "x 2000", &far, rim(&far), ROUND, Proofs::Sample);
 }
+
+/// Row PF7107: the bitten disc as nets (its NURBS twin), its rim blended by every size: each is
+/// built on the planes and cylinders the nets are proved to be, a small one too, so the solid,
+/// its counts and its one band are the analytic disc's.
+#[test]
+fn a_bitten_discs_nurbs_twin_is_blended_as_the_disc() {
+    let twin = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    let b = twin(&disc(0.0, 0.0, &[-30.0]));
+    let small = [Ask::Round(5.0, KEEP), Ask::Bevel(5.0)];
+    for ask in PAST_THE_BITE.into_iter().chain(small) {
+        one_band("twin", &b, rim(&b), ask, Proofs::Sample);
+    }
+    one_band("twin, prove", &b, rim(&b), ROUND, Proofs::Prove);
+    for law in [KEEP, EdgeOverflow::RollPast] {
+        let ask = Ask::Round(22.0, law);
+        let out = blended(&b, rim(&b), ask, Proofs::Sample).unwrap();
+        assert_eq!((bands(&out), counts(&out)), (1, [4, 6, 4]), "{ask:?}");
+        let (got, want) = (vol(&out), truth(ask, 1.0));
+        assert!(
+            (got - want).abs() < 1e-9 * want,
+            "{ask:?}: {got} for {want}"
+        );
+    }
+    let across = twin(&disc(0.0, 0.0, &[180.0]));
+    one_band("twin, 180", &across, rim(&across), ROUND, Proofs::Sample);
+    let two = twin(&disc(0.0, 0.0, &[-30.0, 60.0]));
+    one_band_over(2, "twin", &two, rim(&two), ROUND, Proofs::Sample);
+}
+
+/// With geometry promotion off no net is read as the cylinder it is: the twin's round past the
+/// bite keeps its named refusal, and a small one is built on the nets.
+#[test]
+fn a_twin_is_left_on_its_nets_with_promotion_off() {
+    let b = scx_bodyq::nurbs_twin(&disc(0.0, 0.0, &[-30.0]), &[])
+        .unwrap()
+        .body;
+    let run = |r: f64| {
+        let doc = Document::default();
+        let settings = Settings::new().with_geometry_promotion_disabled(true);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: rim(&b),
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }];
+        blend_with(&b, &asks, &BlendOptions::default(), cx).map(|d| d.done.body)
+    };
+    let past = run(12.0).map(|b| counts(&b));
+    assert!(
+        matches!(
+            past,
+            Err(scx_blend::InsertError::Geom {
+                cause: scx_blend::GeomError::RunOut { .. },
+                ..
+            })
+        ),
+        "{past:?}"
+    );
+    let small = run(5.0).unwrap();
+    let nets = small
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)));
+    assert!(nets.count() >= 4);
+}

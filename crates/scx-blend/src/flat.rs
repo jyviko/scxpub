@@ -1012,6 +1012,157 @@ fn leaving_rim(body: &Brep, plan: &Plan) -> BTreeSet<EdgeId> {
     links.filter(|e| body.edge(*e).is_some()).collect()
 }
 
+/// The nets of the ends of the picked edges on the walls of openings ([`ends_on_openings`]).
+#[derive(Default)]
+struct OnOpening {
+    /// Those that are planes.
+    planes: BTreeMap<FaceId, Plane>,
+    /// Those that are cylinders.
+    walls: BTreeMap<FaceId, Surface>,
+}
+
+/// The nets to put on the planes and cylinders they are before the blend of `asks`, where a run
+/// of the picked edges ends on the wall of an opening cut through the part and that wall is a
+/// net (row `PF7107`), with the first such end; `None` where there is none. Such an end has one
+/// face across it, a NURBS surface proved a cylinder the part lies outside there, and the
+/// edge's two faces are each a plane or a cylinder, as they are or proved ([`Flats::plane`],
+/// [`Flats::wall`]: every edge stays on it). It is what
+/// [`crate::past_opening::round_over_opening`]'s plan asks of the exact faces, read here
+/// before anything is planned. The blend's size is not read: whether its rail passes over the
+/// wall is a matter of the size, and the nets' own ends say so for some sizes only, so a small
+/// blend that would end on the net is made on the closed forms as a large one is.
+///
+/// With them go the faces beside the wall, which bound what the opening took.
+///
+/// perf: topology only, but at such an end on a net: then a recognition of each of those
+/// faces (under 0.05 % of a round of 2 on a box of nets). The answer costs what the analytic
+/// part's does, which for a round inside the bite's radius is more than on the nets: 57.8G
+/// instructions against 2.4G at 5, all but 2 % of it the room check's corner balls
+/// (`scx_check`'s `edge_ball`) on the band's cut, as on the analytic disc (58.7G).
+///
+/// # Errors
+///
+/// [`InsertError`] where the budget runs out or the call is stopped.
+pub(crate) fn ends_on_openings(
+    body: &Brep,
+    asks: &[crate::BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<(VertexId, OnPlanes)>, InsertError> {
+    if !cx.promotes() {
+        return Ok(None);
+    }
+    // the picked edges' vertices, each with how many of their ends it is and the last's edge
+    let mut at: BTreeMap<VertexId, (usize, EdgeId)> = BTreeMap::new();
+    for &e in asks.iter().flat_map(|a| &a.edges) {
+        for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+            let seen = at.entry(v).or_insert((0, e));
+            *seen = (seen.0 + 1, e);
+        }
+    }
+    let mut flats = Flats::default();
+    let mut found = OnOpening::default();
+    let mut first = None;
+    for (v, (n, edge)) in at {
+        if n != 1 {
+            continue;
+        }
+        let own = faces_beside(body, &BTreeSet::from([edge]));
+        let across: Vec<FaceId> = faces_at_ends(body, &BTreeSet::from([edge]))
+            .into_iter()
+            .filter(|f| !own.contains(f) && touches(body, *f, v))
+            .collect();
+        let (&[wall], 2) = (across.as_slice(), own.len()) else {
+            continue;
+        };
+        let Some(s) = Flats::wall(body, wall, budget, cx)? else {
+            continue;
+        };
+        if !part_outside(body, wall, &s, v) {
+            continue;
+        }
+        let mut on = OnOpening::default();
+        on.walls.insert(wall, s);
+        let mut all = true;
+        for face in own {
+            all &= on.put(body, face, &mut flats, budget, cx)?;
+        }
+        if !all {
+            continue;
+        }
+        let rims = body
+            .face(wall)
+            .into_iter()
+            .flat_map(|f| f.uses().map(|u| u.record().edge).collect::<Vec<_>>())
+            .collect();
+        for face in faces_beside(body, &rims) {
+            // a face beside it of another kind is left as it is
+            on.put(body, face, &mut flats, budget, cx)?;
+        }
+        first.get_or_insert(v);
+        found.planes.extend(on.planes);
+        found.walls.extend(on.walls);
+    }
+    let mut on = surfaces(found.planes);
+    on.extend(found.walls);
+    on.sort_by_key(|(f, _)| *f);
+    Ok(first.map(|v| (v, on)))
+}
+
+/// Whether `face` has the vertex `v`.
+fn touches(body: &Brep, face: FaceId, v: VertexId) -> bool {
+    body.vertex(v)
+        .is_some_and(|v| v.edges().any(|e| e.fins().any(|f| f.face == face)))
+}
+
+impl OnOpening {
+    /// Whether `face` is a plane or a cylinder, as it is or proved, a net among the faces to
+    /// put on it.
+    fn put(
+        &mut self,
+        body: &Brep,
+        face: FaceId,
+        flats: &mut Flats,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        match body.face(face).map(Face::surface) {
+            Some(Surface::Plane(_) | Surface::Cylinder(_)) => return Ok(true),
+            Some(Surface::Nurbs(_)) => {}
+            _ => return Ok(false),
+        }
+        if self.walls.contains_key(&face) {
+            return Ok(true);
+        }
+        budget.charge(1)?;
+        if let Some(p) = flats.plane(body, face, 0, budget, cx)? {
+            self.planes.insert(face, p);
+            return Ok(true);
+        }
+        match Flats::wall(body, face, budget, cx)? {
+            Some(s @ Surface::Cylinder(_)) => {
+                self.walls.insert(face, s);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
+/// Whether the part lies outside the cylinder `s`, which `face` is proved to be, at the vertex
+/// `v`: `face`'s outward normal there leans toward the axis. `false` for another surface.
+fn part_outside(body: &Brep, face: FaceId, s: &Surface, v: VertexId) -> bool {
+    let (Surface::Cylinder(c), Some(v)) = (s, body.vertex(v)) else {
+        return false;
+    };
+    let d = v.point() - c.frame().origin();
+    let z: Vec3 = c.frame().z().into();
+    let radial = d - z * d.dot(z);
+    // `s` has the net's own side ([`sided`]), so the face's sense is the same for both
+    let normal = radial * c.sense().sign();
+    crate::chain::outward(body, face, normal).is_some_and(|n| n.dot(radial) < 0.0)
+}
+
 /// The faces of `edges`.
 fn faces_beside(body: &Brep, edges: &BTreeSet<EdgeId>) -> BTreeSet<FaceId> {
     edges

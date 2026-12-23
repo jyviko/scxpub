@@ -4329,6 +4329,26 @@ fn blend_asked(
             Err(_) => {}
         }
     }
+    // a run of picked edges ending on the wall of an opening, nets that are proved a cylinder
+    // and the planes and cylinders beside it, is blended on those (row PF7107): chosen from the
+    // faces alone, whatever the size, before anything is planned; its answer stands
+    if let Some((vertex, on)) = crate::flat::ends_on_openings(body, asks, &mut cx.budget(), cx)? {
+        let tol = cx.doc.resolution().approx().mm();
+        let (flat, first) = match crate::flat::flatten(body, &on, tol, cx) {
+            Ok(made) => made,
+            Err(e) if crate::carry_on::stops(e.kind()) => {
+                return Err(crate::carry_on::stopped(e.kind(), cx));
+            }
+            Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
+        };
+        let Blended { done, made, fills } = blend_asked(&flat, asks, opts, pass, cx)?;
+        let changes = first.then(done.changes, &done.body, |o| o);
+        return Ok(Blended::new(
+            Done::new(done.body, changes, done.report),
+            made,
+            fills,
+        ));
+    }
     // two picked edges of a narrow flat that are one corner, rounded as one across it (row
     // `PF3962`), decided from closed forms before anything is read
     if let Some(found) = crate::flat_corner::find(body, asks, opts, cx.doc.resolution()) {

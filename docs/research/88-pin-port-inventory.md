@@ -156354,3 +156354,48 @@ the offset surface", `LoopOpen`). The lower rim's half circles end 1e-6 apart; w
 
 sampled: none. retries: none.
 slow-downs: none on what built before; the cases above were refused. One blend an edge and one Boolean an edge but the first.
+
+## PF7107 as built (12-24, area-lab-bite-rims-5)
+
+- Case: the NURBS twin of the bitten disc (`disc_rim_overflow`, nurbs on). Rounds 11, 12, 19, 22 and the chamfer of 12 were refused on the nets, by three names; `round_over_opening` reads only
+  exact planes, cylinders and cones, as the pin does (`exact_implicit_of`).
+- `flat::ends_on_openings`, asked by `blend_asked` before anything is planned: the end of a run of picked edges with one face across it, a NURBS surface proved a cylinder (`Flats::wall`, PF7233) that the
+  part lies outside, and the edge's two faces each a plane or a cylinder, as they are or proved. Those nets go on their surfaces and the blend is made on that body; its answer stands. No second pass after a refusal.
+- **Which faces go** (t2 1246H). Each one, the edge's own two, the wall and those beside the wall alike, only where every edge of it is proved within half the tolerance of the plane or cylinder and its
+  record allows it (`edges_stay`, below). It is then changed in place (`put_on`: its surface and its pcurves), no edge met again, so nothing is asked of the faces across its edges: a procedural round at a
+  pocket's mouth on the bottom stopped the whole blend before (`replace_faces_given` refuses a changed face's edge beside a procedural one). A face beside the wall not so proved stays on its
+  net; a small blend does not need it, one past the opening does and keeps its named refusal. An end whose own faces or wall are not so proved is left on its nets.
+- **Records** (t2 1253F). An edge with no record, or with a mark alone (`Recorded::stated` is none), keeps what it has, its debt too. A stated zero (measured, given, or certified against its surfaces) said the edge lay
+  on the net, which the plane need not hold: `put_on` retires it to no record, which says the edge is within the body's resolution, as was just proved. Any other record (an accuracy above zero, an unproven or
+  another claim's certificate) leaves the face on its net. PF7233's walls go the same way.
+- The size is not read: whether the rail passes over the wall is a matter of the size, and on a net the plan names it only at some (19, not 11 or 12). With geometry promotion off nothing is recognized.
+- The pin refuses the past-the-bite sizes on the analytic disc and on its twin (TooLarge); rounds and chamfers of 5 it builds.
+- Tests: scx-blend `a_bitten_discs_nurbs_twin_is_blended_as_the_disc`, `a_twin_is_left_on_its_nets_with_promotion_off`, `a_procedural_round_across_the_bottom_does_not_stop_the_rim`,
+  `a_bottom_not_proved_flat_to_its_edges_is_left_on_its_net`,
+  `a_mark_alone_stays_on_an_edge_of_a_bottom_put_on_its_plane`, `a_stated_zero_is_retired_from_an_edge_of_a_bottom_put_on_its_plane`. The lab blends a twin with promotion disabled (PF6194), so its two twin points keep the refusal and stay known.
+- Cost, the blend alone, release, Sample, one core, M instructions (pin c72e97cac7):
+
+  | body, blend | main | this | pin |
+  |---|---|---|---|
+  | twin, round 5 | 742 | 844 | 22162 |
+  | twin, round 5, Prove | 8242 | 845 | |
+  | twin, chamfer 5 | 1085 | 66 | 15619 |
+  | twin, round 12 | 1922, refused | 502 | 39162, refused |
+  | analytic, round 5 | 838 | 838 | 11366 |
+
+  The 2.4G to 57.7G reported for the round of 5 was a build with debug assertions, whose room check also asks each new face against its neighbours (row BL28); a release build does not run that part.
+- sampled: none. retries: none. splits: none. slow-downs: the twin's round of 5 in Sample, +14 % (`// perf:` at `ends_on_openings`).
+
+## PF7996 as built (12-24, area-lab-bite-rims-5)
+
+- What was dear: the check of a face pair sizes a ball at each corner, and the ball's bound reads how far each face's trim lies from the shared edge. On the round of 5 the band meets the bite in two cubic cuts
+  of some 3800 knots. Each trim's lift is a search of 22000 to 27000 points (1.9G instructions), and four such lifts were searched eight times each.
+- `gaps::KeptLifts`: a pair searches a use's lift once, for its bands and all its corners. The lift is of the use alone and charges no budget, so no bound and no verdict changes.
+- Blend and `Full` check, release, M instructions, main then this (the pin's blend and its own check: 11390 analytic, 22193 twin):
+
+  | body, round | Sample | Prove |
+  |---|---|---|
+  | analytic, 5 | 60249, 19546 | 71198, 30492 |
+  | twin, 5 | 32445, 16769 | 101902, 27711 |
+
+- Test: scx-check `a_kept_lift_is_the_one_searched`. sampled: none. retries: none. slow-downs: none.
