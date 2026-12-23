@@ -38,7 +38,7 @@ use scx_bodyq::BodyqError;
 use scx_brep::op::Cx;
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin, OpenError, RegionId, ShellId,
-    ShellRecord, VertexId,
+    ShellRecord,
 };
 use scx_mass::{Sign, solid_sign};
 use scx_num::budget::Budget;
@@ -356,8 +356,8 @@ impl Build<'_> {
     /// the sets with a space of their own in `closed`. Every set whose box meets the space's is
     /// proved clear of the space's faces first, and classified by a vertex, but one with a vertex
     /// past the space's box: a box is only an enclosure, so one that reaches past the space's
-    /// does not put its set outside. A lone vertex or a wire
-    /// of the outside is no set of faces: each is put outside on its own.
+    /// does not put its set outside. A lone vertex or a wire of the outside is no set of
+    /// faces: each is put outside on its own.
     fn nothing_held(
         &self,
         body: &Brep,
