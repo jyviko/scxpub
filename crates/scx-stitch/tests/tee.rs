@@ -20,7 +20,7 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceRecord, LoopRecord,
     RegionId, ShellRecord, UseGeom, VertexRecord,
 };
-use scx_check::Scope;
+use scx_check::{Finding, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
@@ -35,7 +35,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_stitch::{Left, Stitched, Want, stitch};
 use scx_surface::sweep_along::SMOOTH_ANGLE;
-use scx_surface::{Cylinder, Plane, Surface};
+use scx_surface::{Cylinder, Flaw, Plane, Surface};
 use scx_testkit::bodies::made;
 
 /// The shared line's start, its direction and the two directions square to it.
@@ -1128,6 +1128,28 @@ fn folded(left: bool, own: f64, past: f64) -> Brep {
         .0
 }
 
+/// The full check finds `folds` surfaces creased, and nothing else: it judges a face's whole
+/// surface, the part past the face too, so a [`folded`] one has its fold named.
+fn assert_only_folds(b: &Brep, folds: usize, case: &str) {
+    let doc = Document::default();
+    let found = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    let creased = |f: &Finding| {
+        matches!(
+            f,
+            Finding::SurfaceFlaw {
+                flaw: Flaw::Crease { .. },
+                ..
+            }
+        )
+    };
+    assert!(
+        found.list.len() == folds && found.list.iter().all(creased) && found.undecided.is_empty(),
+        "{case}: {folds} folds, {:?} {:?}",
+        found.list,
+        found.undecided
+    );
+}
+
 /// A floor half whose surface folds along the line runs on into the other half where its own
 /// side of the fold does: level, whatever the surface does past the line, and not at a climb of
 /// 10 in 40 (14 degrees), though past the line it is level. Either half folded, facing either
@@ -1165,7 +1187,11 @@ fn a_half_whose_surface_folds_along_the_line_faces_by_its_own_side_of_the_fold()
                         assert!(rib.is_plus(&on, &b), "{case}");
                         let many: Vec<_> = b.edges().filter(|e| e.fins().len() == 3).collect();
                         assert_eq!(many.len(), 1, "{case}");
-                        assert_clean(&b, &case);
+                        assert_only_folds(
+                            &b,
+                            usize::from(own != past) + usize::from(form == 2),
+                            &case,
+                        );
                         runs.extend(many[0].uses().filter_map(|u| {
                             let net = matches!(u.face().surface(), Surface::Nurbs(_));
                             net.then_some(u.sense())
