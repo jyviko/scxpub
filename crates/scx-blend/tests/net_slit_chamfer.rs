@@ -562,6 +562,58 @@ fn a_chamfer_whose_net_wall_twists_along_the_rim_is_refused() {
     }
 }
 
+/// A wall ruled as the one above but turning by `1e-8`: its corners `1e-7` off a
+/// plane, at home and moved off by a kilometre alike. The chamfer 3 takes the triangle of its
+/// legs less what stands past the wall behind, 29/7 of the section, 120 by 60 long.
+#[test]
+fn a_chamfer_on_a_near_plane_net_wall_is_built_at_home_and_moved_off() {
+    const OFF: f64 = 1e-7;
+    for x0 in [0.0, 1e6] {
+        let level = |z: f64| Frame::new(Point3::new(x0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let outline = |foot: f64| {
+            let p = [(10.0, 0.0), (foot, 0.0), (20.0, 20.0), (18.0, 20.0)]
+                .map(|(x, y)| Point2::new(x, y));
+            (0..4)
+                .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+                .collect::<Vec<_>>()
+        };
+        let body = within(Proofs::Prove, |cx| {
+            loft(
+                &[
+                    Profile::new(level(0.0), outline(20.0 - OFF)),
+                    Profile::new(level(LONG), outline(20.0 + OFF)),
+                ],
+                &Loft::new(),
+                cx,
+            )
+        })
+        .unwrap()
+        .body;
+        let body = all_nets(&body);
+        let e = body
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()].iter().all(|v| {
+                    (v.point().x - x0 - 20.0).abs() < 1e-9 && (v.point().y - 20.0).abs() < 1e-9
+                })
+            })
+            .map(scx_brep::Edge::id)
+            .unwrap();
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let name = format!("from {x0} {proofs:?}");
+            let ask = BlendAsk {
+                edges: vec![e],
+                size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
+                section: Section::Chord,
+            };
+            let got = within(proofs, |cx| blend(&body, &[ask], cx))
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let want = LONG * (120.0 - 29.0 / 7.0);
+            holds(&got.done.body, 6, want, proofs, &name);
+        }
+    }
+}
+
 /// The near rim chamfered 3 and the bottom edge under the far side rounded 2, in either order: each
 /// is cut by its own region, the round off `r^2 (1 - pi / 4)` of the section.
 #[test]
