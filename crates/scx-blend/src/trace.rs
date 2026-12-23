@@ -2038,6 +2038,14 @@ fn trace_links(
                 continue;
             }
         };
+        // the swap onto a neighbour was picked at stations: its run says whether it holds
+        let (first, r) = if neighbours && n > 1 && past.is_empty() && !ran_on {
+            let own = own_stretch_start(&ask, &r, tv, budget)
+                .map_err(|e| first_waiting(&waiting, e))?;
+            own.map_or((first, r), |(t, own)| (Some(t), own))
+        } else {
+            (first, r)
+        };
         if let Some(t) = first {
             restarted.push((link.sole(), t));
         }
@@ -3584,6 +3592,71 @@ fn started_on_its_own<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
             off,
         })
     })
+}
+
+/// Row `PF7374`: the station in the stretch of the link along `tv` where the ball of `run`,
+/// traced on a smooth neighbour of one of the edge's `own` two faces, is back on both of
+/// those: past where the neighbour's rail leaves toward an end, and before the other rail
+/// leaves its face or the edge ends there. `None` where no end has such a stretch, or both do
+/// (the run is then on the neighbour between them).
+fn own_stretch(run: &Run, own: &[FaceId], [ta, tb]: [f64; 2]) -> Option<f64> {
+    let [f0, f1] = run.faces();
+    let (on, off) = match (own.contains(&f0), own.contains(&f1)) {
+        (false, true) => (0, 1),
+        (true, false) => (1, 0),
+        _ => return None,
+    };
+    let exit = |rail: usize, end: usize| match run.ends().get(rail)?.get(end)? {
+        TraceEnd::Boundary { bracket: [_, out] } => Some(*out),
+        _ => None,
+    };
+    let stretch = |end: usize, at_end: f64| {
+        let back = exit(on, end)?;
+        let toward = if end == 0 { -1.0 } else { 1.0 };
+        let last = exit(off, end)
+            .filter(|t| (at_end - t) * toward > 0.0)
+            .unwrap_or(at_end);
+        ((last - back) * toward > 0.0).then_some(0.5 * (back + last))
+    };
+    match (stretch(0, ta), stretch(1, tb)) {
+        (Some(t), None) | (None, Some(t)) => Some(t),
+        _ => None,
+    }
+}
+
+/// Row `PF7374`: the link of `ask` started on its edge's own two faces where `run`, swapped
+/// onto a smooth neighbour of one, shows its ball back on both ([`own_stretch`]): its station
+/// and run, or `None` where `run` stands. The stations of [`started_on_its_own`] pick the swap
+/// and prove nothing between them; the run does, its rail's exits read all along the link (the
+/// march's own proof of them, or `ExitSamples`' sampled arm). A rail that never leaves the
+/// neighbour has the ball there the whole length; one that leaves back over the seam shows a
+/// stretch the stations stepped over, and the link starts in it, as from a station of theirs.
+/// perf: marched a second time, only where there is such a stretch.
+fn own_stretch_start(
+    ask: &LinkAsk<'_, '_>,
+    run: &Run,
+    tv: [f64; 2],
+    budget: &mut Budget,
+) -> Result<Option<(f64, Run)>, TraceError> {
+    let own: Vec<FaceId> = ask
+        .body
+        .edge(ask.e)
+        .ok_or(TraceError::NoEdge { edge: ask.e })?
+        .fins()
+        .map(|f| f.face)
+        .collect();
+    let Some(t) = own_stretch(run, &own, tv) else {
+        return Ok(None);
+    };
+    budget.charge(1)?;
+    match ask.run_with::<FirstStation>(Some(t), false, [None; 2], false, budget) {
+        Ok(()) => {}
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+        // the rail left the neighbour for another face than the edge's own
+        Err(_) => return Ok(None),
+    }
+    ask.run_with::<Whole>(Some(t), false, [None; 2], false, budget)
+        .map(|r| Some((t, r)))
 }
 
 /// The intervals a link is cut into to tell where its ball's contacts lie (the pin's
