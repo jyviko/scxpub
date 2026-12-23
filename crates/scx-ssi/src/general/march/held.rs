@@ -28,7 +28,8 @@ const LEAST_SHARE: f64 = 1.0 / 256.0;
 /// An arm is shown from its node no nearer than to this share of the resolution.
 const LEAST_CONE: f64 = 1.0 / 4096.0;
 
-/// A solved point is this share of the coincidence from its section at most.
+/// A solved point is within this share of the coincidence of its section and of the arc, as
+/// solved; where the arc is beside it, its proved box says.
 const POINT: f64 = 1.0 / 64.0;
 
 /// A crossing of the surfaces on a section across an arc.
@@ -37,8 +38,6 @@ struct Root {
     st: Box<State>,
     /// It is in here.
     at: Boxes,
-    /// The only one in here.
-    alone: Boxes,
 }
 
 /// A stretch of an arc between two sections.
@@ -168,7 +167,7 @@ impl March<'_, '_> {
             x0: np + d * x,
             n: d,
         };
-        match self.correct_to(guess, fix, POINT * self.tol, 0.0) {
+        match self.correct_to(guess, fix, POINT * self.tol, POINT * self.tol) {
             Corr::Done(q) => Some(q),
             _ => None,
         }
@@ -248,34 +247,35 @@ impl March<'_, '_> {
             .all(|(a, w)| a.lo > w.lo && a.hi < w.hi);
         inside.then(|| Root {
             at: Self::about(&st, at),
-            alone,
             st,
         })
     }
 
     /// Whether every crossing on the section `x` in the boxes `end` is `q`'s: the interval Newton
-    /// method takes them into the boxes `q` is alone in.
+    /// method takes boxes about `q`'s that hold `end` and `q` inside themselves, so they hold one
+    /// crossing.
     fn carried(&self, np: Point3, d: Vec3, x: f64, end: Boxes, q: &Root) -> bool {
-        let mut end = end;
-        // Each pass about squares the boxes' width against the angle's; past a few it is stuck.
-        for _ in 0..4 {
-            let mut pairs = end.iter().flatten().zip(q.alone.iter().flatten());
-            if pairs.all(|(e, a)| e.lo >= a.lo && e.hi <= a.hi) {
-                return true;
-            }
-            let Some(off) = self.newton(np, d, x, &q.st, &end) else {
-                return false;
-            };
-            let next = Self::about(&q.st, off);
-            for (e, n) in end.iter_mut().flatten().zip(next.iter().flatten()) {
-                let (lo, hi) = (e.lo.max(n.lo), e.hi.min(n.hi));
-                if lo > hi {
-                    return false;
-                }
-                *e = Ivl::new(lo, hi);
-            }
+        let ([ua, ub], [ea, eb], [qa, qb]) = (q.st.uv, end, q.at);
+        let far = |at: f64, e: Ivl, q: Ivl| {
+            let both = e.hull(q) - iv(at);
+            both.mag()
+        };
+        let mut r = [
+            far(ua.x, ea[0], qa[0]),
+            far(ua.y, ea[1], qa[1]),
+            far(ub.x, eb[0], qb[0]),
+            far(ub.y, eb[1], qb[1]),
+        ];
+        let about = |r: [f64; 4]| Self::about(&q.st, r.map(|r| Ivl::new(-r, r)));
+        let Some(first) = self.newton(np, d, x, &q.st, &about(r)) else {
+            return false;
+        };
+        // A parameter may move with another's box: room for that, before the one test.
+        for (r, k) in r.iter_mut().zip(first) {
+            *r = up(1.5 * k.mag()).max(*r);
         }
-        false
+        self.newton(np, d, x, &q.st, &about(r))
+            .is_some_and(|k| k.iter().zip(r).all(|(k, r)| k.mag() < r))
     }
 
     /// The arc's point `h` along its direction `d` from the node at `np`, solved from `guess`: `None`
@@ -431,7 +431,7 @@ impl March<'_, '_> {
     /// The solved point `st` as read, where nothing is enclosed.
     fn read_root(st: Box<State>) -> Root {
         let at = Self::about(&st, [iv(0.0); 4]);
-        Root { st, at, alone: at }
+        Root { st, at }
     }
 
     /// The arc's crossing on the section `x` along `d` from the node at `np`, from its crossing `p`
