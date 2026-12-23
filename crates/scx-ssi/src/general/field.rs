@@ -5473,7 +5473,7 @@ fn split_at_joins(chains: &mut Vec<Chain>, tangent: &[Chain], abouts: &[Extent2d
             {
                 continue;
             }
-            let near = |p: Point2| scx_num::fmath::hypot(p.x - tip.0.x, p.y - tip.0.y);
+            let near = |p: Point2| fmath::hypot(p.x - tip.0.x, p.y - tip.0.y);
             let at = chains
                 .iter()
                 .enumerate()
