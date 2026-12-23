@@ -150740,12 +150740,13 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
   and each part is proved off (more than `Z` from the whole other patch), on a rim (within `Z` of the other patch's rim, between the feet of the part's ends:
   `Curve::coincident_within`), on a slope, or nothing. On a slope the side, standing over the other patch at one end of the part, is proved
   nowhere on it from there on: the cross product of the patch's partials times the side's tangent has one sign, all three enclosed over one
-  rectangle of the patch's parameters that holds every piece near the part and the feet of its ends. The side whose height it needs is read at each end, to the
-  rounding of the two points. Where the other patch bends away from the side at the rim, tangent to it there, the slope is nought on the rim
-  and no part a little over `Z` from it is on a strict one: such a part is shown from its nearer end alone, by a height there that
+  rectangle of the patch's parameters that holds every piece near the part and the feet of its ends. Where the part starts is shown not to be on the far side of
+  the patch: the cross product times the way to it from a place of the patch has a lower bound of nought or more, both points enclosed from their surfaces with what
+  evaluation may lack. A start a hair under is not let go: a shallow slope makes a hair up only far inside the rim, and the crossing is there (t2's control). Where the other patch bends away from the side at the rim, tangent to it there, the slope is nought on the rim
+  and no part a little over `Z` from it is on a strict one: such a part is shown from its nearer end alone, by a start that
   outweighs what the slope may lack over its length. A part is shown off along the way to it from the nearest place of the other patch too: past a rim
   askew, the two may be nearer than `Z` along the patch's normal and square to its rim at once. Parts neither off nor on a rim are let go only where they are at most `Z / 2` long next to a part
-  that is off, or where they leave a rim on slopes that all go one way, each from nought or over it, and go off (or the same read back).
+  that is off, or where they leave a rim on slopes that all go one way, each started so, and go off (or the same read back).
   Everything else is undecided, and the pair's refusal stands. No use is made of a patch that may go on from the side, and no strip or
   count of ends decides anything.
   A pole is passed over. Second, inside both patches: the surviving pairs are cut until both pieces are flat and taken by region,
@@ -150772,7 +150773,7 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
 - Tests: `ball_on_wall`: the seam tangent either way round, near tangent, three radii, off the cylinder's seam, the exact ball,
   Prove and Sample, against the volume by quadrature of the closed lens area and a clean Full check; and a ball of radius
   0.1 whose cut is not found, refused or right. scx-make `sweep_stadium`: a disc of one whole circle, its seam four ways, along a stretch and its end and
-  round the stadium (one seam is tangent to the end's wall at the rim). scx-ssi: a wall whose foot leaves a rim askew, three ways; a crossing on a row of the grid, one narrower than the grid under each rule, the
+  round the stadium (one seam is tangent to the end's wall at the rim). scx-ssi: a wall whose foot leaves a rim askew, three ways; one that starts a hair under the rim and comes up through three or eight coincidences in, at three slopes and up to 1000 from the origin; a crossing on a row of the grid, one narrower than the grid under each rule, the
   budget and the stop in both looks, two walls that leave one line, going on or turned back, against one that ends on a plane and one through it; t2's controls (a crossing
   on two cells' joint, a side on a flat, a bowed and a leaning sheet) and a crossing 1e-7 long, each both ways round; 64 strips across 64 against 65; runs of a side with one end and two; a direction off the axes and
   off unit length either side of the coincidence; and an
