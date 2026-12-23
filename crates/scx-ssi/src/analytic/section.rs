@@ -356,6 +356,19 @@ pub(super) fn cut_heights(face: [f64; 2], span: [f64; 2]) -> Option<[f64; 2]> {
     (v0 <= v1).then_some([v0, v1])
 }
 
+/// Whether a line along a cylinder's axis, clipped by a plane face, runs past the heights the
+/// two faces share by more than `tol` (PF7630): `nz` and `s` the plane normal's parts along the
+/// axis and across it, `hh` half those heights.
+///
+/// The plane face clips the line by the line's projection onto the plane, not by its height: a
+/// point `h` along it from where it meets the plane has its foot at `s^2 h`, so the line reaches
+/// `hh / s^2`, past the heights by `hh nz^2 / s^2`. For a plane along the axis that is nothing.
+/// For one nearly square to it, whose narrow face spans next to no height, what was read over the
+/// heights says nothing of the line, and no line stands for the section.
+fn runs_on(nz: f64, s: f64, hh: f64, tol: f64) -> bool {
+    nz * nz * hh > tol * s * s
+}
+
 /// A cylinder: an ellipse, a circle, two lines or a tangent line; its face over `se` read
 /// only over the heights `span` (a plane face's, [`heights`]; unbounded for a whole plane).
 pub(super) fn cylinder(
@@ -404,9 +417,6 @@ pub(super) fn cylinder(
         let delta = |v: f64| (d - nz * v) / s;
         let half = |dl: f64| ((r - dl.abs()) * (r + dl.abs())).max(0.0).sqrt();
         let dm = delta(vm);
-        if dm.abs() - r > tol {
-            return Some(());
-        }
         // The plane within the tolerance of the generator at the deepest over the whole
         // height (row PF839): one tangent line, by the depth rule. The depth `s (r - |delta|)`
         // is linear in `v` while the plane stays on one side of the axis, so its two ends
@@ -416,7 +426,9 @@ pub(super) fn cylinder(
         // within 1e-9 of the generator.
         let ends = [delta(v0), delta(v1)];
         let one_side = ends[0].signum() == ends[1].signum();
-        let thin = one_side && ends.iter().all(|dl| (s * (r - dl.abs())).abs() <= tol);
+        let thin = one_side
+            && !runs_on(nz, s, hh, tol)
+            && ends.iter().all(|dl| (s * (r - dl.abs())).abs() <= tol);
         let tangent = |found: &mut Found| {
             let deepest = scale(e_r, dm.signum());
             let dir =
@@ -447,14 +459,19 @@ pub(super) fn cylinder(
             return Some(());
         }
         let hm = half(dm);
-        // Compare both coordinates of the section with the generator.
-        // A narrow overlap can make the two half-chords equal even
-        // when the arc runs across the generator. The radial component
-        // changes by |nz| hh / s, not the plane distance |nz| hh.
-        // Conversely, clipping a generator to the plane uses its
-        // projection. At height vm + h the foot is at vm + s^2 h,
-        // between vm and the point, hence in both height intervals.
-        // Bound the plane distance |nz h| over that longer line too.
+        // The line as the plane face clips it reaches `hh / s^2` from `vm` ([`runs_on`]), where it
+        // stands `|nz| hh / s^2` off the plane: within the tolerance.
+        //
+        // The section at height `v` is `(delta(v), +-half(delta(v)))` across the axis, on the
+        // circle of radius `r`; the generator is its point at `vm`. Both coordinates count: a
+        // narrow overlap about the axis has equal half-chords at its ends while the section
+        // runs across the generator (PF7630). The ends bound the whole overlap: `delta` is
+        // linear in `v`, each side's point `r (cos a, +-sin a)` keeps to its half circle, `a`
+        // in `[0, pi]` monotone in `delta`, and the chord `2 r sin(|a - a_m| / 2)` grows with
+        // `|a - a_m|` up to `pi`. Past `|delta| = r` there is no section, and the end's
+        // `hypot` with a half-chord of 0 only grows from its value at `r`. A middle past `r` has
+        // `hm = 0`, and its squared distance from the section, `r^2 + dm^2 - 2 dm delta`, is
+        // linear in `delta`: largest at an end too.
         if nz.abs() * hh <= tol * s * s
             && ends
                 .iter()

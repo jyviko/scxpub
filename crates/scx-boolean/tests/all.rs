@@ -78,6 +78,7 @@ mod mass_memo;
 mod merge;
 mod merge_reach;
 mod mouth_at_walls_end;
+mod narrow_kerf;
 mod near_records;
 mod near_touch_tilt;
 mod nodal_mass;

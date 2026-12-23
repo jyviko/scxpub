@@ -51,7 +51,9 @@ use super::super::Intersection;
 use super::super::clip::{Axes, Clip, Part, step_bounds};
 use super::super::coaxial::Revolution;
 use super::super::quadric::Parallel;
-use super::{Found, Order, Transversal, Z, add, clipped, cut_heights, heights, lean, scale};
+use super::{
+    Found, Order, Transversal, Z, add, clipped, cut_heights, heights, lean, runs_on, scale,
+};
 
 /// The mouth of `s` over `se` against `plane` over `pe` (module docs), its curves oriented by
 /// `order`; `None` where the pair is no near-tangent plane and cylinder along it, plane and
@@ -184,6 +186,9 @@ fn cylinder(
     let [v0, v1] = cut_heights(face, heights(&axes, plane, pe))?;
     let (vm, hh) = (0.5 * (v0 + v1), 0.5 * (v1 - v0));
     if s == 0.0 {
+        return None;
+    }
+    if runs_on(nz, s, hh, tol) {
         return None;
     }
     let dm = (d - nz * vm) / s;

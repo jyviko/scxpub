@@ -542,6 +542,59 @@ fn a_narrow_plane_strip_across_a_cylinder_keeps_its_arcs() {
     }
 }
 
+/// The same narrow strips beside the cylinder's side (PF7630), where the plane passes the
+/// generator nearest it by less than the tolerance only because it is nearly square to it: the
+/// strip inside the wall holds two arcs, each `2e-3` long and no touch, and the strip whose middle
+/// misses the wall by `1e-6` still cuts the one arc that joins them. Clear of the wall it has none.
+#[test]
+fn a_narrow_plane_strip_at_a_cylinders_side_is_no_touch() {
+    let ellipse = (Class::Ellipse, Contact::Transversal);
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let c = cylinder(world(), 2.0, sense, [-3.0, 3.0], [-3.0, 3.0]);
+        for slope in [-0.006, 0.006] {
+            for (at, width, arcs) in [
+                (2.0 - 1.1e-6, 1e-6, 2),
+                (2.0 + 1e-6, 2e-6, 1),
+                (2.0 + 4e-6, 1e-6, 0),
+            ] {
+                let strip = plane_side(
+                    frame(p(at, 0.0, 0.0), v(slope, 0.0, 1.0), Vec3::Y),
+                    [-2.5, 2.5],
+                    [-width, width],
+                );
+                let got = check(&format!("strip at {at}"), &c, &strip, Expect::Truth);
+                assert_eq!(kinds(&got), vec![ellipse; arcs], "{sense:?} {slope} {at}");
+            }
+        }
+    }
+}
+
+/// A strip across the cylinder's middle and one just inside its side, on the NURBS forms: the
+/// traced arcs lie on both exact surfaces and end where the strip's sides cut the wall (PF7630).
+#[test]
+fn a_narrow_plane_strip_across_a_nurbs_cylinder_keeps_its_arcs() {
+    let slope: f64 = 0.006;
+    let c = cylinder(world(), 2.0, Sense::Forward, TURN, [-3.0, 3.0]);
+    let f = frame(p(0.7, 0.0, 0.0), v(slope, 0.0, 1.0), Vec3::Y);
+    let width = 1e-3;
+    let strip = plane_side(f, [-2.5, 2.5], [-width, width]);
+    let ends = [-width, width]
+        .map(|w| {
+            let q = p(0.7, 0.0, 0.0) + *f.y() * w;
+            let y = (4.0 - q.x * q.x).sqrt();
+            [p(q.x, y, q.z), p(q.x, -y, q.z)]
+        })
+        .concat();
+    let n = *f.z();
+    let on = |q: Point3| {
+        [
+            n.dot(q - f.origin()).abs(),
+            (fmath::hypot(q.x, q.y) - 2.0).abs(),
+        ]
+    };
+    planar_net("strip", &strip, &c, 2, on, &ends);
+}
+
 /// A plane square to a cylinder's axis only within the tolerance (PF2776): the circle of the
 /// cylinder's radius about the axis's point in the plane, written in the plane, its points on
 /// the plane to rounding and within `r s^2 / 2` of the cylinder. Square to the axis instead it
