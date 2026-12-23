@@ -748,10 +748,11 @@ fn crossing_by(
     )
 }
 
-/// [`moved_in`]'s answer, refused where it is tangent curves alone for a wall along a plane that may
-/// meet the plane beside them (PF7402): a tangent curve claims to be near both surfaces, not that no
-/// crossing is beyond the coincidence from it ([`CurveBound::ToSurfaces`]), and the wall's own
-/// heights tell where one may be ([`analytic::tangents_stand`]).
+/// [`moved_in`]'s answer, owing [`Owed::BesideTangent`] where it is tangent curves alone for a wall
+/// along a plane that may meet the plane beside them (PF7402): a tangent curve claims to be near both
+/// surfaces, not that no crossing is beyond the coincidence from it ([`CurveBound::ToSurfaces`]), and
+/// the wall's own heights tell where one may be ([`analytic::beside_tangents`]). Where the tracing owes
+/// too, the lesser kind is kept, one record an answer ([`sampled_seeds`]).
 ///
 /// [`CurveBound::ToSurfaces`]: traced::CurveBound::ToSurfaces
 fn moved(
@@ -771,7 +772,7 @@ fn moved(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, Option<Owed>), SsiError> {
-    let (t, owed) = moved_in(
+    let (mut t, owed) = moved_in(
         a,
         ae,
         b,
@@ -792,8 +793,11 @@ fn moved(
     if !t.branches.is_empty() && t.coincident.is_empty() && t.branches.iter().all(tangent) {
         let tol = coincident(res, acc[0], acc[1]);
         let curves: Vec<&NurbsCurve<3>> = t.branches.iter().map(|b| &*b.curve).collect();
-        if let Some(at) = analytic::beside_tangents([a, b], [ae, be], tol, &curves) {
-            return Err(SsiError::Unresolved { at, size: tol });
+        if analytic::beside_tangents([a, b], [ae, be], tol, &curves).is_some() {
+            t.owed = Some(
+                t.owed
+                    .map_or(Owed::BesideTangent, |o| o.min(Owed::BesideTangent)),
+            );
         }
     }
     Ok((t, owed))

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -1704,6 +1705,8 @@ fn holds_or_says([a, b]: [&Surface; 2], [ae, be]: [&Extent2d; 2], at: &[Point3])
         let got = crate::intersect(x, xe, y, ye, acc, res(), within, &mut budget, &stop);
         let curves: Vec<(Curve, Extent1d)> = match &got {
             Err(_) => continue,
+            // it says so
+            Ok(crate::Answer::Traced(t)) if t.owed == Some(Owed::BesideTangent) => continue,
             Ok(crate::Answer::Closed(Intersection::Pieces { curves, .. })) => {
                 curves.iter().map(|c| (c.curve.clone(), c.span)).collect()
             }
@@ -1790,6 +1793,33 @@ fn a_wall_whose_weights_change_along_it_has_no_ruling_for_its_section() {
             }
         }
         let se = rect(0.0, 0.0, 1.0, 1.0);
+        // the whole wall is answered by one tangent curve, which says that it may not be all
+        let s = Surface::Nurbs(Arc::new(net([1.0 - d, 1.0 + d], turned)));
+        for ([a, b], [ae, be]) in [([&s, &p], [&se, &whole]), ([&p, &s], [&whole, &se])] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let within = Length::from_mm(TOL);
+                let mut budget = Budget::new(1 << 40);
+                let got = crate::general::intersect_within_under(
+                    a,
+                    ae,
+                    b,
+                    be,
+                    acc(),
+                    res(),
+                    within,
+                    proofs,
+                    &mut budget,
+                    &Stop::new(),
+                );
+                let t = got.unwrap().settle_with(|_| ());
+                assert_eq!(
+                    t.owed,
+                    Some(Owed::BesideTangent),
+                    "{turned} {proofs:?}: {t:?}"
+                );
+                assert!(!t.branches.is_empty(), "{turned} {proofs:?}");
+            }
+        }
         // alike in both rows: over the plane by d / 2, on it, and past it by as much
         for (w, off) in [(1.0 - d, None), (1.0, Some(0.0)), (1.0 + d, Some(x))] {
             let s = Surface::Nurbs(Arc::new(net([w, w], turned)));

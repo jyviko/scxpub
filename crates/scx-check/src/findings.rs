@@ -1015,6 +1015,9 @@ pub struct Findings {
     /// [`Proofs::Sample`](scx_num::cert::Proofs::Sample) lists so each face of a pair it asked
     /// and could not settle (row `PF4322`), where Prove and Defer leave it in
     /// [`Findings::undecided`].
+    /// Each face of a wall and a plane read as touching along tangent curves alone, where a meeting
+    /// beside them is not ruled out, is listed in every mode and every scope that asks the pair,
+    /// owing [`Owed::BesideTangent`] (row `PF7402`).
     /// Each edge whose curve's or trims' radius reading was passed as a true knee
     /// ([`Findings::knees`]) on a [`Basis::Sampled`] record owing `Owed::TracedSpan` (row
     /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
@@ -1083,7 +1086,7 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1126,7 +1129,7 @@ pub fn faces_cross_new(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1207,7 +1210,7 @@ pub fn faces_cross_since(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1269,7 +1272,7 @@ pub fn faces_cross_of_capped(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1318,7 +1321,7 @@ pub fn faces_cross_lifted(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })?;
@@ -1369,7 +1372,7 @@ pub fn faces_cross_except(
             },
             knees: Vec::new(),
             vanishing_touches: crossed.touches,
-            unchecked: Vec::new(),
+            unchecked: listed(crossed.owed),
             short: false,
         })
     })
@@ -1531,6 +1534,13 @@ fn owed_pairs(unasked: &[FacePair]) -> Vec<(Entity, Owed)> {
     };
     let faces: BTreeSet<FaceId> = unasked.iter().flat_map(|&(a, b)| [a, b]).collect();
     faces.into_iter().map(|f| (Entity::Face(f), owed)).collect()
+}
+
+/// What the crossing test's answers owe ([`Findings::unchecked`]), each once, in order.
+fn listed(mut owed: Vec<(Entity, Owed)>) -> Vec<(Entity, Owed)> {
+    owed.sort();
+    owed.dedup();
+    owed
 }
 
 /// Each face of a pair the crossing test asked and could not settle, owing
@@ -2271,6 +2281,8 @@ fn checked(
             if let Some(pairs) = pairs {
                 let crossed = cross::run_pairs(body, &pairs, true, budget, cx.stop)?;
                 list.extend(crossed.list);
+                // a doubt the intersector's answer states is owed in every mode (PF7402)
+                unchecked.extend(crossed.owed);
                 // Under Proofs::Sample a pair the crossing test could not settle is owed, not
                 // undecided (row PF4322, ruled 12-15); a proved crossing stays a finding.
                 if samples {

@@ -210,4 +210,5 @@ owed_kinds! {
     RunsBack = 89, "runs_back", "none", pending;
     WallColumnOrder = 92, "wall_column_order", "none", pending;
     WallFoot = 83, "wall_foot", "solidcore::blend::fillet_solver::p5::rails_fit::FilletSolver::rails_fit_their_faces_judged_with_ops", decision;
+    BesideTangent = 97, "beside_tangent", "none", pending;
 }

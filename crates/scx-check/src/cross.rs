@@ -666,10 +666,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, ContactError, FaceUv, face_uv, faces_contact};
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, UseGeom, UvSide, VertexId};
+use scx_brep::{
+    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, UseGeom, UvSide, VertexId,
+};
 use scx_curve::circle_gap::{arc_apart, arc_gap, circle_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -3154,6 +3157,12 @@ fn pair<'n, 'b: 'n>(
                 // A net within a bound of its face widens each branch's distance from the
                 // faces' intersection by both bounds (module doc, "Procedural faces as their nets").
                 Ok(t) => {
+                    // The tangent curves are read as they stand; that the faces may meet beside
+                    // them is listed, not passed over (row PF7402).
+                    if t.owed == Some(Owed::BesideTangent) {
+                        out.owed
+                            .extend([ia, ib].map(|f| (Entity::Face(f), Owed::BesideTangent)));
+                    }
                     // perf: two box enclosures per ask that finds a shared piece.
                     let images = if t.coincident.is_empty() {
                         [None, None]
@@ -8779,7 +8788,7 @@ mod tests {
         // a record made only to carry a debt states no accuracy either
         let owes = scx_brep::op::owing(
             scx_num::cert::Basis::Decided {
-                owed: scx_num::cert::Owed::PointClass,
+                owed: Owed::PointClass,
             },
             None,
         );
