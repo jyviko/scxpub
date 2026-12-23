@@ -618,3 +618,228 @@ fn a_square_wall_whose_surface_turns_past_its_face_is_read_to_the_last_bit() {
         }
     }
 }
+
+/// `b` with each `(edge, size)` of `asks` rounded in one call: a clean solid with `counts`
+/// (faces, edges, vertices) and of volume `want`, short of it by no more than `left_out`.
+fn sound(
+    b: &Brep,
+    asks: &[(Point3, f64)],
+    proofs: Proofs,
+    counts: [usize; 3],
+    [want, left_out]: [f64; 2],
+    what: &str,
+) -> Brep {
+    let asks: Vec<BlendAsk> = asks
+        .iter()
+        .map(|&(at, r)| BlendAsk {
+            edges: vec![edge_at(b, at)],
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        })
+        .collect();
+    let out = with_cx(Settings::new().with_proofs(proofs), |cx| {
+        blend(b, &asks, cx)
+    })
+    .unwrap_or_else(|e| panic!("{what}: {e}"))
+    .done
+    .body;
+    let found = with_cx(Settings::new(), |cx| {
+        scx_check::check(&out, cx, Scope::Full)
+    })
+    .unwrap();
+    assert!(found.is_clean(), "{what}: {found:?}");
+    assert_eq!(found.class, Class::Solid, "{what}");
+    let got = [
+        out.faces().count(),
+        out.edges().count(),
+        out.vertices().count(),
+    ];
+    assert_eq!(got, counts, "{what}: faces, edges, vertices");
+    let v = volume(
+        &out,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!(
+        (v - want).abs() <= REL * want + left_out,
+        "{what}: volume {v:.9} against {want:.9}"
+    );
+    out
+}
+
+/// A wedge's end, 10 deep, its far edge `y` = 0 the longer side by `2 s 10`: the outline
+/// `(0, 0)`, `(10, 10 s)`, `(10, 10 s + 20)`, `(0, 20 s + 20)`.
+fn wedge(s: f64) -> Brep {
+    prism(&[
+        [0.0, 0.0],
+        [10.0, 10.0 * s],
+        [10.0, 10.0 * s + 20.0],
+        [0.0, 20.0 * s + 20.0],
+    ])
+}
+
+/// The volume of [`wedge`] with its 20 edge rounded by `r = 10 - w`. The section `y` is
+/// `20 s + 20 - 2 s y` long and loses `r - sqrt(r^2 - (y - w)^2)` of its 100:
+/// `(20 s + 20 - 2 s w) k r^2 - s r^3 / 3` in all, the `s r^3 / 3` what the slant spares.
+fn wedge_rounded(s: f64, w: f64) -> f64 {
+    let (r, long) = (10.0 - w, 20.0 * s + 20.0);
+    100.0 * 10.0 * (0.5 * long + 10.0) - (long - 2.0 * s * w) * K * r * r + s * r * r * r / 3.0
+}
+
+/// What is left of a wedge's end beside the rail is `w` wide, and its short sides slant: at a
+/// slope of 2 they are `w sqrt 5` long, past the reach at which the insert makes two vertices one
+/// though `w` is within the zone. No edge collapses, so nothing but the resting rail itself
+/// says the end is used up. The end was left a face of no width, whose loops the check
+/// could not tell apart; the round takes it whole. The two sides are longer than the reach, so
+/// they stay edges, now the round's with the slanting faces: two more edges and vertices than the
+/// round `r` = 10 has.
+#[test]
+fn a_wedge_s_end_within_the_zone_is_taken_whole_though_no_side_of_it_collapses() {
+    let zone = wedge(2.0).resolution().zone().mm();
+    let nurbs = scx_bodyq::nurbs_twin(&wedge(2.0), &[]).unwrap().body;
+    for (b, kind) in [(wedge(2.0), "plane"), (nurbs, "nurbs")] {
+        for w in [0.9 * zone, zone * (1.0 - 1e-8), zone] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let r = 10.0 - w;
+                let want = [wedge_rounded(2.0, w), 60.0 * 10.0 * w];
+                let what = format!("{kind} w {w:e} {proofs:?}");
+                let at = [(Point3::new(100.0, 10.0, 30.0), r)];
+                sound(&b, &at, proofs, [6, 14, 10], want, &what);
+            }
+        }
+    }
+}
+
+/// A strip wider than the zone, with no side that collapses, is face and keeps its width, though
+/// all of it is within the reach of the far edge.
+#[test]
+fn a_wedge_s_end_wider_than_the_zone_keeps_its_width() {
+    let zone = wedge(1.0).resolution().zone().mm();
+    for (s, w) in [(1.0, 1.5 * zone), (2.0, 1.2 * zone), (2.0, 1.5 * zone)] {
+        let nurbs = scx_bodyq::nurbs_twin(&wedge(s), &[]).unwrap().body;
+        for (b, kind) in [(wedge(s), "plane"), (nurbs, "nurbs")] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{kind} slope {s} w {w:e} {proofs:?}");
+                let mid = Point3::new(100.0, 10.0, 10.0 * s + 10.0);
+                let want = [wedge_rounded(s, w), 0.0];
+                let out = sound(&b, &[(mid, 10.0 - w)], proofs, [7, 15, 10], want, &what);
+                // the rail's two ends, `w` in from the far edge
+                let on_rail = out
+                    .vertices()
+                    .map(scx_brep::Vertex::point)
+                    .filter(|p| (p.x - 100.0).abs() < 1e-9 && (p.y - w).abs() < 0.01 * w)
+                    .count();
+                assert_eq!(on_rail, 2, "{what}");
+            }
+        }
+    }
+}
+
+/// A square end down to two edges is made one edge whichever of them its loop comes to first:
+/// the outline started at each corner, either way up.
+#[test]
+fn a_strip_of_two_edges_is_taken_in_either_order_of_its_loop() {
+    let corners = [[0.0, 0.0], [40.0, 0.0], [40.0, 20.0], [0.0, 20.0]];
+    let zone = one_lip().resolution().zone().mm();
+    let mut first = std::collections::BTreeSet::new();
+    for start in 0..4 {
+        // the rounded edge at y = 0, then at y = 40
+        for (far, near) in [(40.0, 0.0), (0.0, 40.0)] {
+            let mut p = corners;
+            p.rotate_left(start);
+            let b = prism(&p);
+            let end = b
+                .faces()
+                .find(|f| {
+                    f.record().loops[0].uses.iter().all(|u| {
+                        let e = b.edge(u.edge).unwrap();
+                        e.ends()
+                            .iter()
+                            .all(|v| (b.vertex(*v).unwrap().point().x - 100.0).abs() < 1e-9)
+                    })
+                })
+                .unwrap();
+            let [of, across] = [near, far].map(|y: f64| edge_at(&b, Point3::new(100.0, y, 10.0)));
+            let place = |e: EdgeId| {
+                let uses = &end.record().loops[0].uses;
+                uses.iter().position(|u| u.edge == e).unwrap()
+            };
+            first.insert(place(of) < place(across));
+            let nurbs = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+            for (b, kind) in [(&b, "plane"), (&nurbs, "nurbs")] {
+                for w in [0.25 * zone, 0.5 * zone] {
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        let r = 40.0 - w;
+                        let want = [80_000.0 - 20.0 * K * r * r, 20.0 * 40.0 * w];
+                        let what = format!("{kind} from {start} near {near} w {w:e} {proofs:?}");
+                        let at = [(Point3::new(100.0, near, 10.0), r)];
+                        sound(b, &at, proofs, [6, 12, 8], want, &what);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(first.len(), 2, "both orders");
+}
+
+/// The end `x` = 100, 40 by 60, is used up by a round of its edge at `y` = 0, and its far edge
+/// `(100, 40)` carries a second rail on the back `y` = 40, over `z` 20..40 alone: the round of
+/// a notch's edge at `x` = 70 (`x` 0..70, `y` 5..40), as wide as the back's part beside it.
+/// The far edge is cut there twice, inside the strip the first round takes. The strip's rail is
+/// then one edge with each of the three pieces.
+///
+/// The body: 10 faces, 16 vertices, `240000 - 70 x 35 x 20 = 191000`. The end goes, the back is
+/// parted in two, two rounds: 12 faces. Each rounded edge's two vertices go; two feet on
+/// `y` = 0, two on the notch's wall, two on the far edge: 18 vertices, 28 edges.
+#[test]
+fn a_far_edge_cut_by_the_rail_of_the_face_across_still_closes_the_strip() {
+    let slab = |y: [f64; 2], x: [f64; 2], z: [f64; 2]| {
+        let p = [[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]]
+            .map(|[x, y]| Point2::new(x, y));
+        let segs = (0..4)
+            .map(|k| Segment::line(p[k], p[(k + 1) % 4]))
+            .collect();
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, z[0]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        with_cx(Settings::new(), |cx| {
+            let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
+            let span = Span::new(Length::from_mm(0.0), Length::from_mm(z[1] - z[0]));
+            scx_make::extrude(&region, &frame, span, cx).unwrap().body
+        })
+    };
+    let block = slab([0.0, 40.0], [0.0, 100.0], [0.0, 60.0]);
+    let notch = slab([5.0, 50.0], [-10.0, 70.0], [20.0, 40.0]);
+    let b = with_cx(Settings::new(), |cx| {
+        let merge = MergeFaces::AcrossOperandEdges;
+        boolean_with(&block, &notch, BooleanOp::Subtract, merge, cx)
+            .unwrap()
+            .body
+    });
+    let zone = b.resolution().zone().mm();
+    let nurbs = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    for (b, kind) in [(&b, "plane"), (&nurbs, "nurbs")] {
+        for w in [0.0, 0.5 * zone] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let (r, q) = (40.0 - w, 30.0 - w);
+                let end = (Point3::new(100.0, 0.0, 30.0), r);
+                let back = (Point3::new(70.0, 40.0, 30.0), q);
+                let want = [
+                    191_000.0 - K * (60.0 * r * r + 20.0 * q * q),
+                    (60.0 * 40.0 + 20.0 * 30.0) * w,
+                ];
+                for (asks, order) in [([end, back], "end first"), ([back, end], "back first")] {
+                    let what = format!("{kind} w {w:e} {proofs:?} {order}");
+                    sound(b, &asks, proofs, [12, 28, 18], want, &what);
+                }
+            }
+        }
+    }
+}

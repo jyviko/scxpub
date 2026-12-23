@@ -149042,9 +149042,17 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
 - At one zone the two gap searches between the rail and the far edge were nine tenths of the round (1186.8 M under Sample,
   3847.1 M under Prove): they bracket a gap at the very distance they ask about. Two straight runs are now bounded by their
   ends (`straight_gap`), and searched only where that does not decide (row PF6867).
-- With PF6353 (12-23): a face that is all strip is not cut here. `consume` takes it whole, given to its round or its two edges made
-  one (`is_strip` asks which before any edge is cut). A cut at the rail's end took the strip apart: case 39 at r 9.99999 to
-  10 - 1e-11, whose far edge runs `sqrt(2 R w)` past the rail, was refused (`tests/runon_inclusive.rs`).
+- With PF6353 (12-23): a face that is all strip is not cut here, `consume` takes it whole. A cut at the rail's end took the strip
+  apart: case 39 at r 9.99999 to 10 - 1e-11, whose far edge runs `sqrt(2 R w)` past the rail, was refused (`tests/runon_inclusive.rs`).
+  Which face it is, is read before any edge is cut, noted (`Insert::strips`) and held to: one still there after `consume` is refused.
+  - A side of it collapsed: a strip within the reach once those sides have left (`strip_to_be`), whose two edges, if two are left, will
+    have the same ends. `consume` visits it for the collapse, and joins the two only on its own coincidence test.
+  - No side collapsed: a rail rests on an edge of it and all of it is within the zone of one edge. Nothing brought `consume` to it, so it
+    is put on its list. A wedge's end of slope 2, `w` 0.9 to 1 zone wide, has sides `w sqrt 5` long, past the reach: main left it a
+    face of no width (7 faces, `LoopsCross` undecided). It is now 6 faces, clean, on plane and NURBS faces, in both modes (14 edges: the two sides stay). Past the
+    zone it has a width and is kept (slope 1 at 1.5 zones, 7 faces).
+  - A rail of the face across may cut a strip's far edge: the strip's rail is cut at the same vertices (`cut_pairs`), and the pieces
+    become one edge pair by pair.
 - sampled: none. retries: none. slow-downs: a strip of the zone itself on NURBS faces, 4% over main under Sample (1.22 times
   the pin) and 2% under Prove (0.29 of the pin's). Elsewhere: 2.6% on the fixed case, 13% on planes at r 30 (2.4 times under the pin),
   2.0% on the plate's NURBS twin under Prove, up to 0.8% on rounds it does not change.
