@@ -654,3 +654,55 @@ fn a_circle_moved_aside_is_not_twisted() {
         "{upright} {aside}"
     );
 }
+
+/// An arch from a circle to one beside it in the same plane, facing the other way, and on to a
+/// third (PF7234): the two planes are half a turn apart, and of all half turns the one about the
+/// line square to the way between the centres leaves the wall straight. Every circle then has its
+/// point `t` at `c + r (u cos t + y sin t)`, `u` pointing away from the arch's middle, so the slices
+/// of the skin are ellipses and its volume is `pi r^2` times the integral of `c' . (u x y)`,
+/// whatever start each circle was given.
+#[test]
+fn an_arch_between_circles_in_one_plane_is_not_twisted() {
+    let (r, y) = (5.0, Vec3::new(0.0, 1.0, 0.0));
+    let at = [[0.0; 3], [30.0, 0.0, 0.0], [15.0, 0.0, -15.0]];
+    let out = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+    let [c, u] = [at, out].map(|s| s.map(|[x, y, z]| Vec3::new(x, y, z)));
+    let faces = [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [-1.0, 0.0, 0.0]];
+    // The chord lengths between the circles' control points: a square's corners and middles.
+    let column = |k: usize, i: usize| {
+        let (a, b) = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 0.0),
+        ][i];
+        c[k] + (u[k] * a + y * b) * r
+    };
+    let chord = |k: usize| {
+        (0..9)
+            .map(|i| (column(k + 1, i) - column(k, i)).length())
+            .sum::<f64>()
+    };
+    let m = chord(0) / (chord(0) + chord(1));
+    // The integrand is a polynomial of degree 3, which Simpson's rule takes exactly.
+    let flux = |v: f64| lagrange(m, c, v).1.dot(lagrange(m, u, v).0.cross(y));
+    let want = PI * r * r * (flux(0.0) + 4.0 * flux(0.5) + flux(1.0)) / 6.0;
+    for turn in [0.0, 1.0, PI, 4.0] {
+        let sections = [0, 1, 2].map(|k| {
+            let (s, c) = (fmath::sin(turn * k as f64), fmath::cos(turn * k as f64));
+            let [fx, fy, fz] = faces[k];
+            let frame = Frame::new(p(at[k]), Vec3::new(fx, fy, fz), u[k] * c + y * s).unwrap();
+            vec![PatchSide::new(
+                Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()),
+                Extent1d::new(0.0, TAU).unwrap(),
+            )]
+        });
+        let got = volume(&built(&sections, 2).body);
+        assert!((got - want).abs() <= 1e-9 * want, "{turn}: {got} vs {want}");
+    }
+}

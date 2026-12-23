@@ -1000,6 +1000,11 @@ fn spans(c: &NurbsCurve<3>) -> Vec<(f64, f64)> {
 /// circle is moved aside or tilted, and twists the wall, by half a turn for a circle far aside; the
 /// loops of one section, of other radii, by other angles. The turn is the planes' alone, so
 /// loops in one plane keep together.
+///
+/// Between two planes half a turn apart every line in them is the hinge of a least turn. The
+/// circles then lie in one plane (else the second faces back and is turned round), and the hinge is
+/// the line square to the way from one centre to the other: an arch stands on both without a
+/// twist, and planes a little less than half a turn apart about that line have the same start.
 fn turn(chains: &mut [Chain], starts: Starts, zone: f64) -> Result<(), LoftError> {
     for c in chains.iter_mut().filter(|c| c.point.is_none()) {
         c.plane = c.area(zone)?;
@@ -1024,8 +1029,16 @@ fn turn(chains: &mut [Chain], starts: Starts, zone: f64) -> Result<(), LoftError
         if starts == Starts::Nearest && (back || seam_only || n0.cross(n).length() > PARALLEL) {
             // a full circle starts where the one before does about its own middle, exactly
             // (PF1720, PF7234); other sections at their joint or knot lying nearest
-            let from = before.ends(End::Start) - before.centre(m0);
-            let at = now.centre(m) + carried(from, n0, now.plane.map_or(n, |(_, n)| n));
+            let (c0, c) = (before.centre(m0), now.centre(m));
+            let from = before.ends(End::Start) - c0;
+            let to = now.plane.map_or(n, |(_, n)| n);
+            let hinged = match (c - c0).normalized() {
+                Some(way) if n0.dot(to) < 0.0 && n0.cross(to).length() <= PARALLEL => {
+                    from - *way * (2.0 * way.dot(from))
+                }
+                _ => from,
+            };
+            let at = c + carried(hinged, n0, to);
             if let Some(pieces) = now.restarted(at)? {
                 now.pieces = pieces;
                 continue;
