@@ -18500,3 +18500,29 @@ The pin moves from SolidCraft 4ea5c83307 to 6fc7c8262c, whose `solidcore/` is th
 **Tests.** 188 `#[test]` functions under `solidcore/` (141 added, 47 changed) and 333 in SolidCraft outside it (209 added, 117 changed, 7 removed): 75 kernel geometry, 258 app only.
 
 **The lab.** Its 26 points files (851 points) are recorded at the new pin. No outcome, count or name changes, so no expectation or twin changes. Six volumes of `groove_tip_in_sphere` move by one ULP each (at most 2.11e-16 of themselves), and the area of `box_sphere_cap` `touch_round` by 4.4e-6 mm² (2153.863168437 to 2153.863164054) at the same volume; the cause was not traced.
+
+## repin-c28 as built (pin 0711cd35e3, 12-23)
+
+The pin moves from SolidCraft 6fc7c8262c to 0711cd35e3, whose `solidcore/` is the public mirror at bdb43052a2 (tree 6b39ae94f2). 100 first-parent PRs touch `solidcore/` in the range (+48491/-2697).
+
+**Rows.** P: PF7214 offset, shell and draft; PF7215 #28777, a revolved spline offset past 90 degrees; PF7216 and PF7217 blend (PF7217 is S, #34856 first); PF7218 and PF7219 sweeps; PF7220 lofts; PF7221 mesh and hidden lines; PF7222 and PF7223 boolean; PF7224 STEP and IGES; PF7225 `cad-geom`; PF7226 surfaces, facets, sheet metal and threads; PF7227 kernel queries; PF7228 SolidCraft's own kernel tests; PF7212 draft's refusal causes; PF7213 #36095. Q: PF7229, scx's speed on the cases of nine PRs. #36160 goes to PF1992. The dispositions come from the PRs' messages, partly read diffs and greps, not from running scx on each.
+
+**Five cases run on scx** (at b10f858fd4, the tests' default mode; the expected values are the pin's own tests').
+- #33443: right at r 1, 2 and 2.5.
+- #35469: two equal rounds build at the origin; at (30000, -60000, 15000) and (100000, -200000, 50000) scx refuses them, and it refuses sizes 1.5e-11 above or 2.9e-11 either side at the origin.
+- #34291: right at tilts of 0 and of 1e-6 and more; refused as thinner than the resolution at the ten between.
+- #36790: refused with the corner on the sphere's pole. On the equator it builds, 4.5e-7 to 6.3e-6 below the pin's volumes; at r 4 the check is not clean.
+- #36160: builds, but the chamfer's width runs from 0.333 to 1 where 1 is asked.
+
+**Cases.** `sync-pin-cases` adds eight files and changes two: seven cases (#33656's and #32785's among them) and the record of `25210-chamfer-ceiling-rim-of-sealed-spline-cavity`, whose answer stays. Of the seven, scx meets the truth of `cov-loft-ellipses-ending-past-their-start` and of the refusal `27668-chamfer-tube-window-past-the-wall-3-2`. It has no route yet for `32311-subtract-tangent-quadratic-extrusions` (`nurbs`), nor for the other three 27668 windows (`blend_corner`), two of which must build. `t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall` misses its truth on both kernels.
+
+**Re-record.** `record --all` at the new pin. No call flips between built and refused.
+- 18 chamfers of the pin's own tests move by 1.2e-5 to 7.5e-4 of their volume, `2893-chamfer-two-distances-elliptical-rim` by 1.3e-3 and `15858-chamfer-spline-loft-larger-end-rim` by 1.1e-7. #36160, which holds a closed rim's chamfer station by station, is the likely cause. scx still agrees with the old answers, so these calls now read `differs=`. For 2893 the truth was derived: 1726.1765, with scx 0.95 below and the pin 1.36 above (docs/12 `equal-chamfer-distance-held-at-one-station`).
+- `curve_nurbs_tangent`: #33582 mends 13 of the 17 answers on which the pin was wrong.
+- 13 other volumes move by at most 1.7e-11 of themselves, and two refusals name a size 6e-8 larger.
+
+**Pin's API.** `loft_leaving` takes a switch to the spacing before #33625, for designs saved with it. The case lab passes `false`, today's spacing. scx has no second spacing rule, so #36876's five tests of old designs are not ported.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 316 bodies changed (101 ported rows turn partial; the others are noted), 526 rows added, 12 gone. The ledger lines of PF5098, PF6811 and PF6994 are taken in.
+
+**Tests.** 416 `#[test]` functions under `solidcore/` (342 added, 67 changed, 7 removed) and 900 in SolidCraft outside it (650 added, 241 changed, 9 removed), 697 of them app only.

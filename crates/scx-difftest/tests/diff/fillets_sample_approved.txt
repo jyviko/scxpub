@@ -139,7 +139,7 @@
 2852-fillet-outer-round-concentric-with-inner#3 built truth pin=built -
 2893-chamfer-distance-and-angle-past-the-wall-refused#3 refused truth pin=refused trace_size (at the edge: the chamfer's angle 1.580797063408824 at the edge is not below 1.5707963267948963, pi less the wedge)
 2893-chamfer-two-distances-across-the-whole-top-is-a-cone#3 built truth pin=built -
-2893-chamfer-two-distances-elliptical-rim#3 built - pin=built -
+2893-chamfer-two-distances-elliptical-rim#3 built - pin=built - differs=1e-2
 2893-chamfer-two-distances-past-the-bottom#3 built truth pin=built -
 2893-chamfer-two-distances-past-the-top-refused#3 refused truth pin=refused trace_too_tight (the face curves tighter than the offset 12 off it at the edge: an offset below 10 fits)
 2903-edited-rim-chamfer#0 built truth pin=built -
@@ -389,3 +389,4 @@ rim-round-cone-end-runs-out-into-chamfer-r1#0 built truth pin=built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#13 built - pin=built -
 round-slot-back-wall-across-a-rounded-groove-r0-9#25 built sampled pin=built owed=ScxRetry
 s3267-round-notched-top-loop-auto-turn#2 built sampled pin=built owed=RailBand
+t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1 built MISSED pin=built owed=RibTrace
