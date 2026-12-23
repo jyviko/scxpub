@@ -403,7 +403,7 @@ pub(crate) fn new_area(body: &Brep, out: &Brep) -> f64 {
 fn only_the_law_is_sampled(out: &Brep, what: &str) {
     use scx_brep::op::WarningKind::Sampled;
     let law = Sampled {
-        owed: scx_num::cert::Owed::ChamferAlong,
+        owed: Owed::ChamferAlong,
     };
     for w in scx_brep::op::sampled_warnings(out) {
         assert_eq!(w.kind, law, "{what}: {:?}", w.entity);

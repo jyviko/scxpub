@@ -76,10 +76,14 @@ fn a_chained_chamfer_into_a_rounded_corner_builds_below_the_radius() {
     let rounded = fillet(&cube, &[p3(10.0, 0.0, 20.0), p3(20.0, 10.0, 20.0)], 2.0).unwrap();
     let edges = chain(&rounded, &[p3(20.0, 0.0, 10.0)]);
     assert_eq!(edges.len(), 2);
-    for d in [1.0, 1.999] {
+    // each foot `d` along its face in the plane square to the edge (D59), integrated apart from
+    // both kernels
+    for (d, want) in [(1.0, 10.360_116_108), (1.999, 41.035_666_531)] {
         let b = blend(&rounded, &[chamfer_ask(edges.clone(), d)])
             .unwrap_or_else(|e| panic!("d = {d}: {e}"));
         full_clean(&b, &format!("d = {d}"));
+        let removed = vol(&rounded) - vol(&b);
+        assert!((removed - want).abs() < 2e-5, "d = {d}: {removed}");
     }
     for (d, name) in [(2.0, "trace_stands_still"), (4.0, "trace_too_tight")] {
         let e = blend(&rounded, &[chamfer_ask(edges.clone(), d)]).expect_err("built");
