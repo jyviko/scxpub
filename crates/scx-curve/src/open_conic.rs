@@ -434,7 +434,8 @@ fn hyp_coeffs<T: Trig>(k: usize, a: T, b: T, sh: T, ch: T) -> (T, T) {
 /// Where the tangents of `(a t^2, b t)` at `lo` and `hi` meet, `(a lo hi, b (lo + hi) / 2)` (the
 /// blossom of a quadratic), and its weight 1. With `lo` and `hi` as given, each coordinate is
 /// within `gamma(2)` of itself; placed in a frame at `O`, each coordinate of the point is
-/// within `gamma(5) (|O| + |x| + |y|)`, as a point of the curve is.
+/// within `gamma(5) (|O| + |x| + |y|)`, as a point of the curve is, plus `(a + |b| + 2) eta`
+/// where a product falls under the normal range (`eta` the least positive double).
 fn para_corner(a: f64, b: f64, lo: f64, hi: f64) -> ((f64, f64), f64) {
     ((a * (lo * hi), b * (0.5 * lo + 0.5 * hi)), 1.0)
 }
@@ -443,11 +444,18 @@ fn para_corner(a: f64, b: f64, lo: f64, hi: f64) -> ((f64, f64), f64) {
 /// `w = cosh h`, `h = (hi - lo) / 2`: `(a cosh m, b sinh m) / w` for the middle `m`.
 ///
 /// It is computed as the mean of the ends over `w^2` (`cosh lo + cosh hi = 2 cosh m cosh h`,
-/// and `sinh` likewise): `m` itself, rounded, would move the point by `|m|` roundings. With
-/// `sinh` and `cosh` within `gamma(2)`, `h` rounded once moves `w` by `gamma(3 + h)` of itself,
-/// so `x` is within `gamma(11 + 2 h)` of itself and `y` within that of `|b| cosh m / w` (the
-/// ends' `sinh` may cancel); placed in a frame at `O`, each coordinate of the point is within
-/// `gamma(14 + 2 h) (|O| + (a + |b|) cosh m / w)`. Finite wherever the arc's ends are.
+/// and `sinh` likewise): `m` itself, rounded, would move the point by `|m|` roundings.
+///
+/// The roundings, counted: `h` is rounded once, which moves `log cosh h` by at most `h` units
+/// (`|tanh| <= 1`), so with `sinh` and `cosh` within `gamma(2)`, `w` is within `gamma(2 + h)`. A
+/// coordinate has two from the ends' function, one multiplication, one sum, two divisions and
+/// `w` twice: `10 + 2 h`. That is of `x` itself, and for `y` of `|b| cosh m / w`, as the ends'
+/// `sinh` may cancel (`|sinh lo| + |sinh hi| <= 2 cosh m cosh h`). Placing it in a frame at `O`
+/// adds three, `13 + 2 h`, and the stored `w P` one more. So with `S = |O| + (a + |b|) cosh m /
+/// w` each coordinate of the point is within `gamma(13 + 2 h) S + 6 eta` and of `w P` within
+/// `gamma(14 + 2 h) w S + 7 w eta` of the exact point (times the computed `w`), `eta` the least
+/// positive double: half of one for each product or quotient under the normal range. Finite
+/// wherever the arc's ends are.
 fn hyp_corner(a: f64, b: f64, lo: f64, hi: f64) -> ((f64, f64), f64) {
     let ((s0, c0), (s1, c1)) = (fmath::sinh_cosh(lo), fmath::sinh_cosh(hi));
     let w = fmath::cosh(0.5 * (hi - lo));

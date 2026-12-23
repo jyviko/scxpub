@@ -17,13 +17,15 @@
 //!   scaled by its semi-axes, exact because its parameter is the eccentric angle.
 //! - **Parabola:** the quadratic Bezier through the ends, its middle control point where the
 //!   end tangents meet, from the parameters in closed form (as the hyperbola's; the pin
-//!   intersects the two tangents, which loses it as the arc gets straight: PF7103). The parabola is quadratic in its parameter, so the form is exact on
-//!   the same parameter.
+//!   intersects the two tangents, which loses it as the arc gets straight: PF7103). The
+//!   parabola is quadratic in its parameter, so the form is exact on the same parameter.
 //! - **Hyperbola:** the rational quadratic Bezier through the ends, its middle control point
 //!   where the end tangents meet and its middle weight `cosh h` (`h` half the extent), which
 //!   puts the extent's middle on the form. The form's parameter `s` over the same extent
 //!   `[a, b]` maps to the hyperbola's by `t = m + 2 atanh(tanh(h/2) (2u - 1))`, `u = (s -
 //!   a) / (b - a)`, `m` the middle: the hyperbolic twin of a circle's arc (`tan` to `tanh`).
+//!   [`FormMap`] takes it from the nearer end, where `tanh` would round to its limit over a
+//!   wide extent and `m` off the middle of a short one.
 //! - **NURBS:** the curve restricted to the extent, on its own parameter.
 //!
 //! Deviations from the pin: the pin's ellipse twin was SMLib's approximation within an angle
@@ -33,7 +35,7 @@
 //! revolution) were unported dispatch gaps there; the surface builds its own form here
 //! (`scx-surface` `to_nurbs`).
 
-use core::f64::consts::TAU;
+use core::f64::consts::{LN_2, TAU};
 use std::sync::Arc;
 
 use scx_num::certified::gamma;
@@ -70,33 +72,97 @@ pub enum FormMap {
 }
 
 impl FormMap {
-    /// The form's parameter at the curve's parameter `t`.
+    /// The form's parameter at the curve's parameter `t`. A [`FormMap::Boost`] takes the
+    /// extent's ends to themselves exactly and never decreases over it.
     #[must_use]
     pub fn to_form(self, t: f64) -> f64 {
         match self {
             Self::Same => t,
             Self::Arcs(arcs) => arcs.parameter(t),
-            Self::Boost { a, b } => {
-                let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
-                let u = 0.5 * (1.0 + fmath::tanh(0.5 * (t - m)) / fmath::tanh(0.5 * h));
-                a + u * (b - a)
-            }
+            Self::Boost { a, b } => boost_to_form(a, b, t),
         }
     }
 
-    /// The curve's parameter at the form's parameter `s`.
+    /// The curve's parameter at the form's parameter `s`. A [`FormMap::Boost`] takes the
+    /// extent's ends to themselves exactly and never decreases over it. It undoes
+    /// [`FormMap::to_form`] only as far as `s` resolves `t`: over a wide extent the ends of the
+    /// curve's parameter crowd into few doubles of the form's.
     #[must_use]
     pub fn from_form(self, s: f64) -> f64 {
         match self {
             Self::Same => s,
             Self::Arcs(arcs) => arcs.angle(s),
-            Self::Boost { a, b } => {
-                let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
-                let u = (s - a) / (b - a);
-                m + 2.0 * fmath::atanh(fmath::tanh(0.5 * h) * (2.0 * u - 1.0))
-            }
+            Self::Boost { a, b } => boost_from_form(a, b, s),
         }
     }
+}
+
+/// The form's parameter at a hyperbola's `t`, for its form over `[lo, hi]`. With `p` and `q`
+/// half the distances from `t` to `lo` and to `hi`, the module's map is `u = sinh p / (sinh p +
+/// sinh q)`; `s` is laid off from the nearer end, `sinh` of the nearer over the farther taken as
+/// a ratio of `1 - e^(-2 x)` times `e^(near - far)`, so nothing cancels or overflows.
+///
+/// Within `gamma(12 + 2 h)` of its distance to the nearer end, `h` half the extent, plus the
+/// rounding of `s` itself: `2 h` and one for the exponential, two for each `1 - e^(-2 x)`, seven
+/// for the arithmetic. At `lo` and `hi` a distance is zero and the end comes back. Every step
+/// is correctly rounded and monotone in `t`, and both halves stop at one middle, so the result
+/// never decreases.
+fn boost_to_form(lo: f64, hi: f64, t: f64) -> f64 {
+    let (p, q) = (0.5 * (t - lo), 0.5 * (hi - t));
+    let share = |near: f64, far: f64| {
+        let grown = |x: f64| -fmath::exp_m1(-2.0 * x);
+        let r = grown(near.abs()).copysign(near) / grown(far) * fmath::exp(near.abs() - far);
+        // `r / (1 + r)`, `r` once
+        (hi - lo) * (1.0 / (1.0 + 1.0 / r))
+    };
+    if p <= q {
+        no_more(lo + share(p, q), middle(lo, hi))
+    } else {
+        no_less(hi - share(q, p), middle(lo, hi))
+    }
+}
+
+/// The hyperbola's parameter at its form's `s` over `[lo, hi]`, the inverse of
+/// [`boost_to_form`]: from the nearer end, `r` the nearer distance of `s` over the farther,
+/// `log(1 + 2 r sinh h / (1 + r e^-h))`.
+///
+/// Within `gamma(7 + h)` of the smaller of 1 and its distance to the nearer end, plus the
+/// rounding of that distance and of `t`: the logarithm's argument has two and `h` from `sinh h`,
+/// four from its denominator and one from the division, and passes on at most that. The ends and the order are kept as there. `sinh h` is
+/// finite for every form there is, whose weight is `cosh h`.
+fn boost_from_form(lo: f64, hi: f64, s: f64) -> f64 {
+    let h = 0.5 * (hi - lo);
+    let (sh, e) = (fmath::sinh(h), fmath::exp(-h));
+    let run = |near: f64, far: f64| {
+        let x = far / near + e;
+        if (2.0 * sh).is_finite() {
+            fmath::ln_1p(2.0 * sh / x)
+        } else {
+            // `2 sinh h` overflows in the last `log 2` of `h`; exactly 0 at the end
+            LN_2 + fmath::ln(0.5 + sh / x)
+        }
+    };
+    let (l, r) = (s - lo, hi - s);
+    if l <= r {
+        no_more(lo + run(l, r), middle(lo, hi))
+    } else {
+        no_less(hi - run(r, l), middle(lo, hi))
+    }
+}
+
+/// The middle of `[lo, hi]`, where the two halves of a boost map meet.
+fn middle(lo: f64, hi: f64) -> f64 {
+    0.5 * (lo + hi)
+}
+
+/// `x`, or `most` past it; not a number stays so.
+fn no_more(x: f64, most: f64) -> f64 {
+    if x > most { most } else { x }
+}
+
+/// `x`, or `least` short of it; not a number stays so.
+fn no_less(x: f64, least: f64) -> f64 {
+    if x < least { least } else { x }
 }
 
 /// A curve's NURBS form over an extent ([`Curve::nurbs_form`]).

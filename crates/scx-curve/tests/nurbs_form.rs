@@ -29,8 +29,8 @@ use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
 use scx_nurbs::arc_length::{ArcLengthError, AtLength};
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_testkit::dd::{self, Dd};
 
 fn tilted() -> Frame {
@@ -674,9 +674,10 @@ fn off_by<const D: usize>(
 /// at every parameter (an enclosure over the arc, [`off_by`], not chosen places) within the
 /// rounding of its control data, for arcs from a wide one to one 1e-14 long in the parameter,
 /// out on the branch where it is nearly its asymptote, and with the conic 2000 and 1e6 from
-/// the origin. The bound is the one derived at `Hyperbola::corner`: `gamma(14 + 2 h)` of the
-/// terms a coordinate adds, and the weight's `gamma(4 + h)`. No arc is refused. (Found from
-/// the two end tangents' intersection, the corner was up to 116 mm off or missing.)
+/// the origin. The whole arc is held to the largest of its terms, the ends' among them; the
+/// middle control point by itself to its own ([`corner_is_within_its_count`]). No arc is
+/// refused. (Found from the two end tangents' intersection, the corner was up to 116 mm off or
+/// missing.)
 #[test]
 fn an_open_conic_s_form_is_the_conic_over_the_whole_arc() {
     for conic in [
@@ -748,6 +749,7 @@ fn form_is_the_arc(conic: Open, e: &Exact, [lo, hi]: [f64; 2], far: f64, sense: 
     let w = n.weights().map_or(1.0, |w| w[1]);
     let off = off_by(e, origin, [x.to_array(), y.to_array()], n.points(), w);
     assert!(off <= bound, "{c:?} {over:?}: {off:e} past {bound:e}");
+    corner_is_within_its_count(conic, e, origin, [x.to_array(), y.to_array()], n, h);
 
     let n = c2
         .nurbs_over(over)
@@ -762,4 +764,274 @@ fn form_is_the_arc(conic: Open, e: &Exact, [lo, hi]: [f64; 2], far: f64, sense: 
         w,
     );
     assert!(off <= bound, "{c2:?} {over:?}: {off:e} past {bound:e}");
+    corner_is_within_its_count(conic, e, [far, -0.5 * far], [[x.x, x.y], [y.x, y.y]], &n, h);
+}
+
+/// The least positive double.
+const ETA: f64 = f64::from_bits(1);
+
+/// The middle control point of `n`, and its stored homogeneous `w P` (which `NurbsCurve::new`
+/// rounds once more), within the count of roundings at `hyp_corner` and `para_corner`, each
+/// coordinate of the terms that coordinate itself adds: not of the arc's ends, which are up to
+/// `cosh^2 h` times larger. `h` is half the extent, rounded up.
+fn corner_is_within_its_count<const D: usize>(
+    conic: Open,
+    e: &Exact,
+    origin: [f64; D],
+    axes: [[f64; D]; 2],
+    n: &NurbsCurve<D>,
+    h: usize,
+) {
+    let [x, y] = e.points[1];
+    let (terms, count, eta) = match conic {
+        Open::Parabola { f } => (x.hi.abs() + y.hi.abs(), 5, 3.0 * f + 2.0),
+        // `(a + b) cosh m / w`
+        Open::Hyperbola { a, b } => (x.hi * (1.0 + b / a), 13 + 2 * h, 6.0),
+    };
+    for i in 0..D {
+        let want = x * axes[0][i] + y * axes[1][i] + Dd::new(origin[i]);
+        let size = origin[i].abs() + terms;
+        let off = (want - Dd::new(n.points()[1][i])).abs().hi;
+        let most = gamma(count) * size + eta * ETA;
+        assert!(off <= most, "{conic:?} {h} at {i}: {off:e} past {most:e}");
+        let (Some(w), Some(stored)) = (n.weights(), n.weighted_points()) else {
+            continue;
+        };
+        let w = w[1];
+        let off = (want * w - Dd::new(stored[1][i])).abs().hi;
+        let most = w * (gamma(count + 1) * size + (eta + 1.0) * ETA);
+        assert!(off <= most, "{conic:?} {h} w P {i}: {off:e} past {most:e}");
+    }
+}
+
+/// Where the middle control point falls under the normal range its error is a part of the least
+/// positive double, not of itself: `a = b = 1e-6` over `[-710, 710]`, where it is `1e-6 / cosh
+/// 710`, about 8.95e-315. The point is within the count's `6 eta`, and 2.5e-325 off, past what
+/// `gamma(13 + 2 h)` alone allows; the stored `w P` is `1e-6` within its count.
+#[test]
+fn a_corner_under_the_normal_range_is_within_the_absolute_term() {
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let c: Curve = Hyperbola::new(f, mm(1e-6), mm(1e-6), Sense::Forward)
+        .unwrap()
+        .into();
+    let form = c.nurbs_form(ext(-710.0, 710.0)).unwrap().curve;
+    let (got, w) = (form.points()[1][0], form.weights().unwrap()[1]);
+    // `1 / cosh 710 = 2 e^-710` to `e^-1420`; both sides times 2^1000, which is exact
+    let (d, n) = dd::exp(Dd::new(-710.0));
+    let want = (d * 1e-6).scale(n + 1001);
+    let up = |v: f64| v * dd::pow2(1000);
+    let off = (Dd::new(up(got)) - want).abs().hi;
+    let relative = gamma(13 + 1420) * want.hi;
+    assert!(got > 0.0 && got < f64::MIN_POSITIVE, "{got:e}");
+    assert!(
+        off > relative && off <= relative + 6.0 * up(ETA),
+        "{off:e} {relative:e}"
+    );
+    let stored = form.weighted_points().unwrap()[1][0];
+    // `w` itself is within `gamma(2 + h)`
+    let most = gamma(16 + 3 * 710) * 1e-6 + 7.0 * (w * ETA);
+    assert!((stored - 1e-6).abs() <= most, "{stored:e}");
+}
+
+/// The extents the maps are tried on: a few doubles long, straight, uneven, and wide enough
+/// that `tanh` of a quarter of the extent rounds to 1 or `2 sinh h` overflows.
+fn boost_extents() -> Vec<Extent1d> {
+    let mut all: Vec<Extent1d> = [25.0, -25.0, 0.3, 1e-3, -6.0, 700.0]
+        .into_iter()
+        .flat_map(|lo: f64| [1, 2, 3, 5, 8, 41].map(|n| ext(lo, ahead(lo, n))))
+        .collect();
+    all.extend(
+        [
+            (5.98, 6.02),
+            (-0.7, 1.9),
+            (0.0, 20.0),
+            (-1e-3, 5.0),
+            (-40.0, 40.0),
+            (-39.0, 2.5),
+            (-300.0, 700.0),
+            (-709.5, 709.5),
+            (-710.0, 710.0),
+        ]
+        .map(|(lo, hi)| ext(lo, hi)),
+    );
+    all
+}
+
+/// The double `n` after `x`.
+fn ahead(x: f64, n: usize) -> f64 {
+    (0..n).fold(x, |x, _| x.next_up())
+}
+
+/// Parameters of `over` in order: every double of a short extent; of a longer one the doubles
+/// next to its ends, its middle and its quarters, and 400 spread over it.
+fn places(over: Extent1d) -> Vec<f64> {
+    let (lo, hi) = (over.min(), over.max());
+    if ahead(lo, 60) >= hi {
+        return (0..=60)
+            .map(|n| ahead(lo, n))
+            .take_while(|&t| t <= hi)
+            .collect();
+    }
+    let mut all: Vec<f64> = (0..=400)
+        .map(|k| lo + (hi - lo) * f64::from(k) / 400.0)
+        .collect();
+    for k in 0..=4 {
+        let c = lo + (hi - lo) * f64::from(k) / 4.0;
+        let (mut up, mut down) = (c, c);
+        for _ in 0..200 {
+            all.extend([up, down]);
+            (up, down) = (up.next_up(), down.next_down());
+        }
+    }
+    all.retain(|&t| lo <= t && t <= hi);
+    all.extend([lo, hi]);
+    all.sort_by(f64::total_cmp);
+    all.dedup();
+    all
+}
+
+/// `1 - e^(-2 x)`, `x >= 0`, in double-double.
+fn grown(x: Dd) -> Dd {
+    let e_to = |z: Dd| {
+        let (d, n) = dd::exp(z);
+        d.scale(n)
+    };
+    if x.hi == 0.0 {
+        Dd::new(0.0)
+    } else if x.hi < 0.4 {
+        dd::sinh_cosh(x).0 * 2.0 * e_to(-x)
+    } else {
+        Dd::new(1.0) - e_to(x * -2.0)
+    }
+}
+
+/// How far a hyperbola's form's parameter at `t` is from its nearer end, in double-double: `u =
+/// sinh p / (sinh p + sinh q)` of the extent.
+fn form_from_end(over: Extent1d, t: f64) -> Dd {
+    let (l, r) = (Dd::diff(t, over.min()) * 0.5, Dd::diff(over.max(), t) * 0.5);
+    let (near, far) = if l.hi <= r.hi { (l, r) } else { (r, l) };
+    let (d, n) = dd::exp(near - far);
+    let ratio = grown(near) / grown(far) * d.scale(n);
+    Dd::diff(over.max(), over.min()) * ratio / (Dd::new(1.0) + ratio)
+}
+
+/// How far the hyperbola's parameter at its form's `s` is from its nearer end, in double-double:
+/// `log((1 + r e^h) / (1 + r e^-h))`, `r` the nearer distance over the farther.
+fn curve_from_end(over: Extent1d, s: f64) -> Dd {
+    let (l, r) = (Dd::diff(s, over.min()), Dd::diff(over.max(), s));
+    let ratio = if l.hi <= r.hi { l / r } else { r / l };
+    let h = Dd::diff(over.max(), over.min()) * 0.5;
+    let (d, n) = dd::exp(-h);
+    let fall = d.scale(n);
+    let under = Dd::new(1.0) + ratio * fall;
+    if h.hi > 30.0 {
+        h + dd::ln_dd((ratio + fall) / under)
+    } else {
+        dd::ln_dd(Dd::new(1.0) + ratio * dd::sinh_cosh(h).0 * 2.0 / under)
+    }
+}
+
+/// PF7103: the map between a hyperbola's parameter and its form's keeps the extent's ends to
+/// the bit both ways, stays inside, never turns back between neighbouring doubles, and is within
+/// its counted rounding of the exact map (double-double). By `tanh` of the distance from a
+/// rounded middle, `[25, 25.000000000000004]` ended a double past its end one way and at its
+/// start the other, and `[-40, 40]` at infinity.
+#[test]
+fn a_hyperbola_s_map_keeps_the_ends_and_the_order() {
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let u = 0.5 * f64::EPSILON;
+    for over in boost_extents() {
+        // `a` small enough that the ends are finite with room
+        let c: Curve = Hyperbola::new(f, mm(1e-3), mm(2e-12), Sense::Forward)
+            .unwrap()
+            .into();
+        let form = c.nurbs_form(over).unwrap();
+        let (lo, hi) = (over.min(), over.max());
+        assert_eq!(form.curve.domain(), over);
+        assert_eq!(form.map, FormMap::Boost { a: lo, b: hi });
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 <= h <= 710
+        let h = (0.5 * (hi - lo)).ceil() as usize;
+        let all = places(over);
+        type Way<'a> = (
+            &'a str,
+            &'a dyn Fn(f64) -> f64,
+            &'a dyn Fn(f64) -> (Dd, f64),
+        );
+        let ways: [Way<'_>; 2] = [
+            ("to", &|t| form.map.to_form(t), &|t| {
+                let d = form_from_end(over, t);
+                (d, gamma(12 + 2 * h) * d.hi)
+            }),
+            ("from", &|s| form.map.from_form(s), &|s| {
+                let d = curve_from_end(over, s);
+                (d, gamma(7 + h) * d.hi.min(1.0) + 2.0 * u * d.hi)
+            }),
+        ];
+        for (name, map, exact) in ways {
+            assert_eq!(map(lo).to_bits(), lo.to_bits(), "{name} {over:?}");
+            assert_eq!(map(hi).to_bits(), hi.to_bits(), "{name} {over:?}");
+            let mut last = lo;
+            for &x in &all {
+                let got = map(x);
+                assert!(last <= got && got <= hi, "{name} {over:?} at {x}: {got}");
+                last = got;
+                let (d, most) = exact(x);
+                let nearer_lo = Dd::diff(x, lo).hi <= Dd::diff(hi, x).hi;
+                let off = if nearer_lo {
+                    Dd::diff(got, lo) - d
+                } else {
+                    Dd::diff(hi, got) - d
+                };
+                // the result's own rounding, and that of the middle both halves stop at
+                let most = most + 2.0 * u * got.abs().max((0.5 * (lo + hi)).abs());
+                assert!(
+                    off.abs().hi <= most,
+                    "{name} {over:?} at {x}: {:e} past {most:e}",
+                    off.abs().hi
+                );
+            }
+        }
+    }
+}
+
+/// PF7103: what the maps are for: a hyperbola's point at a parameter is its form's at the mapped
+/// one and back, on the arc of two neighbouring doubles (ends 1.2e-4 mm apart, which the map
+/// used to swap) and on the wide flat one whose ends came back at infinity.
+#[test]
+fn a_hyperbola_s_form_meets_its_curve_at_both_ends() {
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    for (a, b, over) in [
+        (1.0, 1.0, ext(25.0, 25.0_f64.next_up())),
+        (1e-3, 2e-12, ext(-40.0, 40.0)),
+    ] {
+        let c: Curve = Hyperbola::new(f, mm(a), mm(b), Sense::Forward)
+            .unwrap()
+            .into();
+        let form = c.nurbs_form(over).unwrap();
+        let d = form.curve.domain();
+        for (t, s, side) in [
+            (over.min(), d.min(), Approach::Above),
+            (over.max(), d.max(), Approach::Below),
+        ] {
+            let on_form = |s: f64| Point3::from(form.curve.point(s, side).unwrap());
+            assert_eq!(on_form(s), c.point(t));
+            assert_eq!(on_form(form.map.to_form(t)), c.point(t));
+            assert_eq!(c.point(form.map.from_form(s)), on_form(s));
+        }
+    }
 }
