@@ -151421,6 +151421,9 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
 - The support is one face for the whole chain where it holds enough of the direction, else a face an edge (the pin's `support_faces`): a solid box's rim now
   blends upwards from its walls, where it was refused.
 - `boundary_gap` also cuts a row's spans beside its chain's vertices: a chain of several edges could not be decided unless a station stood at each vertex.
-- Differs from the pin on purpose: `bug:blend-between-cuts-corners`.
+- Differs from the pin on purpose: `bug:blend-between-strays-at-corners`.
 - Not done: a corner inside one edge's curve is not read; a ring of lines and arcs stays one cubic, whose gap at the jumps of curvature falls only as the square
   of the stations' spacing.
+- Cost, five blends of two whole circles at 41 stations, main against this (instructions, Sample): radius 100 to 100, 70.65 G to 70.81 G (+0.2%); 25 to 15,
+  26.94 G to 27.22 G (+1.0%), for moving the second ring's start. Nearly all of either is the certified gap.
+- sampled: none. retries: none (the refinement by the certified gap, SD393, is as it was, now a face at a time).

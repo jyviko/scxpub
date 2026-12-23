@@ -224,7 +224,7 @@ fn square_skirt() -> f64 {
 
 /// SolidCraft's case `tube-unstitch`: boxes 40 x 40 x 20 and 24 x 24 x 20 above it, blended G1
 /// between their square rims, the caps there taken off. Four faces meeting in edges at the
-/// corners, sewn to one solid of 14 faces; the pin's one face cuts the corners off by 0.33 mm
+/// corners, sewn to one solid of 14 faces; the pin's one face strays 0.33 mm beside the corners
 /// and is sewn over that (11 faces).
 #[test]
 fn two_square_rims_blend_with_a_face_to_each_side() {

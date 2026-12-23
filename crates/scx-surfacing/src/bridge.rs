@@ -19,7 +19,7 @@
 //! | `bridge::chain`, `ChainLine` stations | the caller's `EdgeId` chain, [`scx_make::section_frames`] stations (the pin picked edges by points: app level) |
 //! | `bridge::pair_with` | `cuts` and `least_start` (private): the pin's rule for the way round and the start, moved between the stations; corners pair in order, which the pin does not see |
 //! | `bridge::support_faces` (a face per edge) | [`scx_make::ChainLine::new`]: one face bounding every chain edge where it holds enough of the direction, else a face per edge |
-//! | `bridge::blend_between` | [`blend_between`] (a face a run between corners, where the pin's one face cuts them off) and [`stitch_blend`] |
+//! | `bridge::blend_between` | [`blend_between`] (a face a run between corners, where the pin's one face strays from the edges beside them) and [`stitch_blend`] |
 //! | `bridge::bridge_round` (closed) | [`scx_make::section_blend_closed`]: the periodic cubic along closed chains (#3458) |
 //! | `bridge::boundary_gap` | [`boundary_gap`]: the certified distance both ways between the chains and the blend surface's boundary rows, not the pin's 257 samples; [`blend_between`] refines its stations until it is within the zone, else refuses [`BridgeError::GapPastZone`], and [`stitch_blend`] sews within it, unpadded (row PF3068) |
 //! | `boundary::boundary_patch`, `check_input`, `boundary_length` | [`boundary_patch`] (whole) |
@@ -1227,7 +1227,8 @@ fn between_pairs(
 /// along the line both support faces continue in, or the mitre of the two edges' own
 /// directions where the support is one plane ([`ChainLine::corner`]); a corner with no such
 /// direction is refused by name ([`BridgeError::ChainCorner`]). The pin fits one cubic past the
-/// corners, which cuts each off (by 0.33 mm round a 40 mm square at its 41 stations), and
+/// corners, which strays from the edges beside each (by 0.33 mm round a 40 mm square at its
+/// 41 stations), and
 /// closes the difference by sewing within it.
 ///
 /// **Pairing.** A closed chain does not blend to an open one. Two rings run the same way round
