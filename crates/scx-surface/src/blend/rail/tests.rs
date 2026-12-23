@@ -2001,9 +2001,9 @@ fn a_sampled_knot_between_two_close_turns_reads_its_own_piece() {
     }
 }
 
-/// Row PF6732 (t2 1222fE, 2): where the feet of a side asked for are not found, or no
-/// parameter is left on it before the next turn, its rate is not read, and the other side's
-/// is not given in its place.
+/// Row PF6732 (t2 1222fE, 2): where the feet of a side asked for are not found its rate is not
+/// read, and the other side's is not given in its place. Two turns a rounding apart are one (row
+/// PF1992): the side asked for is the piece past both, no piece being between them.
 #[test]
 fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
     let gap = 1.0 / 1_048_576.0;
@@ -2034,6 +2034,16 @@ fn a_sampled_side_with_no_step_of_its_own_is_not_read() {
     let end = 1.0 + f64::EPSILON;
     let any = |u: f64| Ok::<_, f64>([u; 4]);
     for (t, side) in [(1.0, Approach::Above), (end, Approach::Below)] {
-        assert_eq!(b.sampled_dx(t, [t; 4], side, any), Ok(None));
+        let got = b.sampled_dx(t, [t; 4], side, any).unwrap().unwrap();
+        assert!(got.iter().all(|d| (d - 1.0).abs() < 1e-9), "{got:?}");
+        let sign = if side == Approach::Above { 1.0 } else { -1.0 };
+        let other_only = |u: f64| {
+            if sign * (u - t) > 0.0 {
+                Err(u)
+            } else {
+                Ok([u; 4])
+            }
+        };
+        assert!(b.sampled_dx(t, [t; 4], side, other_only).is_err());
     }
 }

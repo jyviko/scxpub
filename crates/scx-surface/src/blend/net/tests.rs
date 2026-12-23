@@ -3095,7 +3095,8 @@ fn a_station_beside_a_cut_is_that_cut() {
 }
 
 /// Row PF1992: two breaks of the spine a rounding apart (an edge's end beside a knot of its curve)
-/// are one to a sampled net, the first of them, or the run's end where they stand beside it.
+/// are one to a sampled net, the first of them. One beside the run's own end stays, for
+/// [`super::drop_end_slivers`] to hand the end its side.
 #[test]
 fn two_breaks_a_rounding_apart_are_one() {
     let b = square(1.0, Section::Circle, bent(1.0));
@@ -3105,10 +3106,8 @@ fn two_breaks_a_rounding_apart_are_one() {
     };
     let near = 1.5 + 8e-10;
     assert_eq!(kept(vec![1.2, 1.5, near, 1.8]), [1.2, 1.5, 1.8]);
-    assert_eq!(
-        kept(vec![1.2, 1.2 + 8e-10, 1.5, 1.8 - 8e-10, 1.8]),
-        [1.2, 1.5, 1.8]
-    );
+    let ends = vec![1.2, 1.2 + 8e-10, 1.5, 1.8 - 8e-10, 1.8];
+    assert_eq!(kept(ends.clone()), ends);
     // 1.1e-5 mm along the circle of radius 11: two breaks
     let clear = vec![1.2, 1.5, 1.5 + 1e-6, 1.8];
     assert_eq!(kept(clear.clone()), clear);

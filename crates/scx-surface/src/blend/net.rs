@@ -4261,27 +4261,19 @@ fn cuts(spine: &Spine, along: Extent1d) -> Vec<f64> {
     out
 }
 
-/// `cuts` (in order) with each break that stands on the one before it, or on the run's end, left
-/// out ([`breaks::one_break`]): an edge cut from a curve ends a rounding off a knot of that
-/// curve, and the row pair there bounds a span no control point could shape (row `PF1992`: a slit
-/// torus's rim, knots 8.2e-9 and 1.8e-14 apart, on which two chamfers' cut was not certified).
-/// Only where the net is sampled: a certified span may not hold a knot of the spine.
+/// `cuts` (the run's ends first and last, in order) with each break inside the run that stands on
+/// the one before it left out ([`breaks::one_break`]): an edge cut from a curve ends a rounding
+/// off a knot of that curve, and the row pair there bounds a span no control point could shape
+/// (row `PF1992`: a slit torus's rim, knots 8.2e-9 and 1.8e-14 apart, on which two chamfers' cut
+/// was not certified). Only where the net is sampled: a certified span may not hold a knot of
+/// the spine. A break beside the run's own end is [`drop_end_slivers`]'.
 fn one_break(spine: &Spine, cuts: &mut Vec<f64>, tolerance: f64) {
-    let Some(&end) = cuts.last() else {
+    let (Some(&start), Some(&end)) = (cuts.first(), cuts.last()) else {
         return;
     };
-    cuts.dedup_by(|t, kept| breaks::one_break(spine, *kept, *t, tolerance));
-    // the run's end is the one kept
-    if cuts.len() > 1
-        && cuts
-            .last()
-            .is_some_and(|&t| breaks::one_break(spine, t, end, tolerance))
-    {
-        cuts.pop();
-        cuts.push(end);
-    } else if cuts.last() != Some(&end) {
-        cuts.push(end);
-    }
+    cuts.dedup_by(|t, kept| {
+        *t != end && *kept != start && breaks::one_break(spine, *kept, *t, tolerance)
+    });
 }
 
 /// The shortest span, per unit of `1 + |t|` of the spine parameter, a station may leave
