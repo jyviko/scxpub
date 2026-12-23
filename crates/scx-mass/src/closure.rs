@@ -218,7 +218,9 @@ fn ruled_rounding(
 /// With `rounding` (the surface's [`Terms`] and the bounds' slice), also the value's
 /// rounding from the two points' ([`ruled_rounding`]) and the reference's subtraction.
 /// `references` are the reference as the surface's points and as the edge's are read: zero for
-/// a rail already moved to it ([`surface_about`], [`edge_about`]).
+/// a rail already moved to it ([`surface_about`], [`edge_about`]). The rounding is stated for
+/// the rails in the world whichever way they are read, `reference` being theirs there and the
+/// terms the unmoved forms': the corner fans beside the strip are read there and state none.
 ///
 /// Returns the strip's width there, which the records promise is within its `tol`.
 #[allow(clippy::too_many_arguments)]
@@ -227,6 +229,7 @@ pub(crate) fn strip_at(
     surface: &Surface,
     strip: &Strip<'_>,
     sign: f64,
+    reference: Vec3,
     references: [Vec3; 2],
     (uv, duv): (Point2, Vec2),
     t: f64,
@@ -246,8 +249,9 @@ pub(crate) fn strip_at(
     ruled(set, p, dp, c, de * sign, -1.0, out);
     if let Some((terms, r)) = rounding {
         let ab = |v: Vec3| Vec3::new(v.x.abs(), v.y.abs(), v.z.abs());
-        let (at, _) = terms.rounding(j.point(), su, sv);
-        let d = at + strip.terms.rounding(e.point) + (ab(p) + ab(c)) * gamma(1);
+        let (at, _) = terms.rounding(j.point() + (reference - face), su, sv);
+        let d =
+            at + strip.terms.rounding(e.point + (reference - edge)) + (ab(p) + ab(c)) * gamma(1);
         ruled_rounding(set, (p, dp), (c, de * sign), d, r);
     }
     Ok((c - p).length())

@@ -150553,7 +150553,7 @@ SolidCraft's small wrap on a rod, made face by face, changed the rod's volume by
 - `scx-mass` `closure::{surface_about, edge_about}`: for a face more than 1024 times its size from the origin (`LOCAL_REACH`, as the nets' local frame), the analytic surface and the
   edge's curve are moved to the face's reference before the strip is read; a net's strip is read on the net moved already. Nearer faces read as before, to the bit.
 - After: 3.2e-12 at 1e6, 3.5e-11 at 1e7 (`scx-step/tests/wrap_refeed.rs`), as before the gaps were recorded.
-- The corner fans still read their points in the world. Cost: one move of the surface a face and of the curve a use, only far out; not measured.
+- The error stated is as before, for rails read in the world: the corner fans still read their points there and state no rounding of their own. Cost: one move of the surface a face and of the curve a use, only far out; not measured.
 - sampled: none. retries: none. splits: none.
 
 

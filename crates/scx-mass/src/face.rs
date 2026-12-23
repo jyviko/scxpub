@@ -2121,16 +2121,12 @@ fn attempt(
                 (None, Some(s)) => (s, still),
                 (None, None) => (surface, shift),
             };
-            let strip_terms = Terms::of(rail);
+            let strip_terms = Terms::of(surface);
             let edge = far
                 .then(|| closure::edge_about(strip.edge, shift))
                 .flatten();
             let edge_reference = if edge.is_some() { still } else { shift };
-            let near = edge.as_ref().map_or(strip, |edge| Strip {
-                edge,
-                terms: closure::EdgeTerms::of(edge),
-                ..strip
-            });
+            let near = edge.as_ref().map_or(strip, |edge| Strip { edge, ..strip });
             let mut ends = ends.clone();
             if let Curve::Nurbs(c) = strip.edge {
                 ends.extend(c.knots().iter().copied().filter(|&k| p.lo < k && k < p.hi));
@@ -2168,6 +2164,7 @@ fn attempt(
                             rail,
                             &near,
                             sign,
+                            shift,
                             [face_reference, edge_reference],
                             at,
                             t,
