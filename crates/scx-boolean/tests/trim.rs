@@ -1797,7 +1797,7 @@ fn two_nets_touch_and_dip_as_the_kinds_they_are_the_images_of() {
                     * if flat_cut {
                         (2.0 * r * d - d * d).sqrt()
                     } else {
-                        r * (1.0 - d / r).acos()
+                        r * scx_num::fmath::acos(1.0 - d / r)
                     };
                 // the cut's place along the dip is the root of its 1e-8 rounding
                 if got.len() != 3 || (middle - want).abs() > 1e-2 * want {
@@ -1873,7 +1873,7 @@ fn a_dip_within_the_coincidence_leaves_the_crossing_beside_it() {
         let m = 0.5 * (lo + hi);
         if y(m) < 0.0 { lo = m } else { hi = m }
     }
-    let speed = |x: f64| (k * x * (3.0 * x - 2.0 * a)).hypot(1.0);
+    let speed = |x: f64| scx_num::fmath::hypot(k * x * (3.0 * x - 2.0 * a), 1.0);
     let n = 2000;
     let h = (lo + 3.0) / f64::from(n);
     let sum: f64 = (0..=n)

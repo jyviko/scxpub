@@ -487,22 +487,14 @@ impl<'a> Beside<'a> {
     fn heights(&self, s: &Surface, uv: Extent2d) -> Option<Ivl> {
         let from = |d: Vec3, r: Ivl| r - dot(d, self.at);
         let [d0, d1] = self.dual;
-        let want = [
-            from(d0, s.range_along(d0, uv)?),
-            from(d1, s.range_along(d1, uv)?),
-        ];
+        let w0 = from(d0, s.range_along(d0, uv)?);
+        let w1 = from(d1, s.range_along(d1, uv)?);
         let domain = self.on.domain();
         // The box's image to first order, grown for the surface's bend: an eighth on each
         // side, and in a direction it has no size in, by its size in the other.
-        let sizes = want.map(|w| w.hi - w.lo);
-        let span = |k: usize| -> Option<(f64, f64)> {
-            let (w, at, dom) = match k {
-                0 => (want[0], self.foot.x, domain.u),
-                _ => (want[1], self.foot.y, domain.v),
-            };
-            let length = [self.along[0].length(), self.along[1].length()];
-            let other = sizes[1 - k] * length[1 - k] / length[k];
-            let pad = 0.125 * sizes[k].max(0.25 * other) + 1e-9 * (1.0 + at.abs());
+        let [l0, l1] = self.along.map(Vec3::length);
+        let span = |w: Ivl, at: f64, dom: ParamDomain, length: f64, across: f64| {
+            let pad = 0.125 * (w.hi - w.lo).max(0.25 * across / length) + 1e-9 * (1.0 + at.abs());
             let (lo, hi) = (at + w.lo - pad, at + w.hi + pad);
             Some(match dom {
                 ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
@@ -512,7 +504,8 @@ impl<'a> Beside<'a> {
             })
             .filter(|(lo, hi)| lo < hi)
         };
-        let ((u0, u1), (v0, v1)) = (span(0)?, span(1)?);
+        let (u0, u1) = span(w0, self.foot.x, domain.u, l0, (w1.hi - w1.lo) * l1)?;
+        let (v0, v1) = span(w1, self.foot.y, domain.v, l1, (w0.hi - w0.lo) * l0)?;
         let whole = Extent2d::from_bounds(u0, v0, u1, v1)?;
         // How far short of the box's products the surface's stay at the sides.
         let short = |d: Vec3, w: Ivl, low: Extent2d, high: Extent2d| {
@@ -523,13 +516,13 @@ impl<'a> Beside<'a> {
         };
         let e0 = short(
             d0,
-            want[0],
+            w0,
             Extent2d::from_bounds(u0, v0, u0, v1)?,
             Extent2d::from_bounds(u1, v0, u1, v1)?,
         )?;
         let e1 = short(
             d1,
-            want[1],
+            w1,
             Extent2d::from_bounds(u0, v0, u1, v0)?,
             Extent2d::from_bounds(u0, v1, u1, v1)?,
         )?;
