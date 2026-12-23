@@ -27,6 +27,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_p21::error::{Counted, Limit};
 use scx_p21::part42::read::Reader;
 use scx_p21::{Exchange, P21Error};
@@ -910,10 +911,15 @@ fn run_under(
                     }
                 }
             }
-            let mids = waiting
-                .iter()
-                .map(|w| b.half(&seen, &w.0, &w.1, shell))
-                .collect::<Result<Vec<_>>>()?;
+            let mut mids = Vec::with_capacity(waiting.len());
+            for w in &waiting {
+                let mut rec = geom::Recognize {
+                    accuracy,
+                    budget: &mut *work,
+                    stop: cx.stop,
+                };
+                mids.push(b.half(&seen, &w.0, &w.1, shell, &mut rec)?);
+            }
             for (either, mid) in waiting.into_iter().zip(mids) {
                 let mut rec = geom::Recognize {
                     accuracy,
@@ -2029,7 +2035,9 @@ impl Reading<'_> {
     /// against that normal along the axis. Exactly one half doing so is the face's, where the
     /// other says the opposite or is off the rim's circle past the allowance; both, or
     /// neither, or a half that says nothing, and no seam, is refused
-    /// ([`BuildError::EitherHalf`]): the file does not say which. Each face is decided by
+    /// ([`BuildError::EitherHalf`]): the file does not say which. A face whose rims are holes
+    /// in it, off the axis, is decided by a hole's disk instead ([`Reading::pierced_half`]).
+    /// Each face is decided by
     /// its own disk, each shell (a void too) on its own, so no choice waits on another's
     /// (t2 1218zzHF, row PF5745).
     fn half(
@@ -2038,6 +2046,7 @@ impl Reading<'_> {
         part: &Part,
         e: &Either,
         shell: &ShellPlan,
+        rec: &mut geom::Recognize<'_>,
     ) -> Result<Option<f64>> {
         let region_up = self
             .disk(faces, part.id, e)
@@ -2060,11 +2069,156 @@ impl Reading<'_> {
             ([Some(_), None], &[m]) if e.off[1] => Ok(Some(m)),
             ([None, Some(_)], &[m]) if e.off[0] => Ok(Some(m)),
             _ if e.seam => Ok(None),
-            _ => Err(BuildError::EitherHalf {
-                shell: shell.entity,
-                face: part.id,
-            }),
+            _ => {
+                let pierced = if sheet {
+                    None
+                } else {
+                    self.pierced_half(faces, part, e, shell, rec)?
+                };
+                pierced.map(Some).ok_or(BuildError::EitherHalf {
+                    shell: shell.entity,
+                    face: part.id,
+                })
+            }
         }
+    }
+
+    /// The half of the face `part` whose loops go round no axis: each is a hole through the
+    /// side of the whole revolved conic (a squashed ball cut flat beside its axis, row PF7477),
+    /// so no rim lies on one half more than the other, and only their surfaces' normals differ.
+    ///
+    /// A loop with a disk beside it decides ([`Reading::flat_beside`]): the face runs from the
+    /// rim to the left of the loop about its own normal, and into the region the shell bounds,
+    /// so against the disk's outward normal. The half whose normal, with the face's sense, does
+    /// so is the face's. `None` where a loop goes round the axis or its turn is not resolved,
+    /// no loop has a disk, both halves or neither fit, or two disks disagree.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError`] where the budget runs out or the caller stops.
+    fn pierced_half(
+        &self,
+        faces: &[Seen],
+        part: &Part,
+        e: &Either,
+        shell: &ShellPlan,
+        rec: &mut geom::Recognize<'_>,
+    ) -> Result<Option<f64>> {
+        let (centre, fo, v) = e.axis;
+        let hint = if v.x.abs() <= v.y.abs().min(v.z.abs()) {
+            Vec3::X
+        } else if v.y.abs() <= v.z.abs() {
+            Vec3::Y
+        } else {
+            Vec3::Z
+        };
+        let Some(axis) = Frame::new(centre - fo, v, hint) else {
+            return Ok(None);
+        };
+        if part
+            .loops
+            .iter()
+            .any(|l| self.asm.turns_about(&axis, &l.uses) != Some(0))
+        {
+            return Ok(None);
+        }
+        let flats: Vec<(Point3, Vec3, Vec3)> = part
+            .loops
+            .iter()
+            .filter_map(|l| {
+                let (at, along, out) = self.flat_beside(faces, part.id, &l.uses)?;
+                let turned = shell.reversed != (shell.role == ShellRole::Void);
+                Some((at, along, if turned { -out } else { out }))
+            })
+            .collect();
+        if flats.is_empty() {
+            return Ok(None);
+        }
+        let (read, _) = geom::untrimmed(&part.trimmed);
+        let mut fits = Vec::new();
+        for mid in e.mids {
+            let made = geom::cornered_on(read, rec, &part.corners, part.reach.as_ref(), mid);
+            let Some(Ok((surface, _))) = made else {
+                return Ok(None);
+            };
+            let mut every = true;
+            for &(at, along, out) in &flats {
+                let foot = surface
+                    .invert(at, None, None, rec.budget, rec.stop)
+                    .map_err(|e| BuildError::Geometry {
+                        entity: part.surface,
+                        cause: GeomCause::Surface(e),
+                    })?
+                    .into_foot();
+                let Some(n) = surface.normal(foot.at, [Approach::Above; 2]) else {
+                    return Ok(None);
+                };
+                let n = if part.natural {
+                    n.as_vec()
+                } else {
+                    -n.as_vec()
+                };
+                let into = n.cross(along).dot(out);
+                if into == 0.0 || into.is_nan() {
+                    return Ok(None);
+                }
+                every &= into < 0.0;
+            }
+            if every {
+                fits.push(mid);
+            }
+        }
+        Ok(match fits[..] {
+            [mid] => Some(mid),
+            _ => None,
+        })
+    }
+
+    /// The disk beside the loop `rim` of face `id`: the one other face using any of its edges,
+    /// on a plane, bounded by one loop that is the whole rim, run against it, every edge within
+    /// the allowance of the plane (the control points of its exact NURBS form). A point of the
+    /// rim, the way the loop runs there, and the disk's normal as its face has it.
+    fn flat_beside(
+        &self,
+        faces: &[Seen],
+        id: u64,
+        rim: &[(EdgeId, Sense)],
+    ) -> Option<(Point3, Vec3, Vec3)> {
+        let on_rim = |x: EdgeId| rim.iter().any(|&(r, _)| r == x);
+        let mut beside = faces
+            .iter()
+            .filter(|f| f.entity != id && f.loops.iter().flatten().any(|&(x, _)| on_rim(x)));
+        let (Some(f), None) = (beside.next(), beside.next()) else {
+            return None;
+        };
+        let ([l], (o, n)) = (f.loops.as_slice(), f.plane?) else {
+            return None;
+        };
+        let whole = l.len() == rim.len()
+            && rim.iter().all(|&(x, s)| {
+                let mut on = l.iter().filter(|&&(y, _)| y == x);
+                matches!((on.next(), on.next()), (Some(&(_, t)), None) if t != s)
+            });
+        let acc = self.asm.allowance();
+        let flat = rim.iter().all(|&(x, _)| {
+            self.asm.edge_run(x).is_some_and(|(curve, over)| {
+                curve.nurbs_form(over).is_ok_and(|form| {
+                    form.curve
+                        .points()
+                        .iter()
+                        .all(|&p| (Point3::from_array(p) - o).dot(n).abs() <= acc)
+                })
+            })
+        });
+        let &(x, sense) = rim.first()?;
+        let (curve, over) = self.asm.edge_run(x)?;
+        let j = curve.jet::<1>(over.min() + 0.5 * over.length(), Approach::Above);
+        let along = if sense == Sense::Forward {
+            j.d[0]
+        } else {
+            -j.d[0]
+        };
+        (whole && flat).then_some((j.point, along, if f.natural { n } else { -n }))
     }
 
     /// The rim's disk of the face `id` ([`Reading::half`]): whether its outward normal, as
