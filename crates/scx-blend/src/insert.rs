@@ -12154,14 +12154,17 @@ fn passes(
             });
         }
     }
-    mixed_passes(body, plan, routes, asks, opts, cx, budget, &[])
+    mixed_passes(body, plan, routes, asks, opts, cx, budget)
 }
 
 /// [`passes`] at a plan with Mixed corners: each connected group of chains in the order its own
-/// corners ask ([`crate::mixed_order`], row `PF7198`), chosen up front from the plan. The
-/// corners of `forced` are filled where they can be: a wrap the second pass could not take (row
-/// `PT67f`), the one second try here ([`Owed::ScxRetry`]).
-#[allow(clippy::too_many_arguments)]
+/// corners ask ([`crate::mixed_order`], row `PF7198`), chosen up front from the plan.
+///
+/// A group whose wrap a later pass cannot take (row `PT67f`) is built in one call instead, its
+/// corners filled, and the blend starts again from `body`: the one second try here
+/// ([`Owed::ScxRetry`]). Every such group of a pass is found before that start (row `PF7456`),
+/// so groups apart cost one, and a start after it comes only for a pass the last one did not
+/// reach ([`starts`]).
 fn mixed_passes(
     body: &Brep,
     plan: &Plan,
@@ -12170,22 +12173,75 @@ fn mixed_passes(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-    forced: &[VertexId],
 ) -> Result<Blended, InsertError> {
+    starts(cx, |forced, cx| {
+        ordered_passes(body, plan, routes, asks, opts, cx, budget, forced)
+    })
+}
+
+/// `start` with the corners filled so far, until it builds. The plan, its routes and its groups
+/// stay as they are, and each [`Started::Filling`] forces at least one group not forced before,
+/// so with `G` such groups there are at most `G` restarts, `G + 1` starts with the first. Each
+/// start drops the last one's bodies. However many restarts, the result owes one
+/// [`Owed::ScxRetry`], settled from the mark taken at the first.
+fn starts(
+    cx: &mut Cx<'_>,
+    mut start: impl FnMut(&[VertexId], &mut Cx<'_>) -> Result<Started, InsertError>,
+) -> Result<Blended, InsertError> {
+    let mut forced: Vec<VertexId> = Vec::new();
+    let mut first = None;
+    loop {
+        match start(&forced, cx)? {
+            Started::Built(b) => {
+                return Ok(match first {
+                    Some(mark) => settled(*b, cx, mark),
+                    None => *b,
+                });
+            }
+            Started::Filling(more) => {
+                forced.extend(more);
+                if first.is_none() {
+                    // Owed::ScxRetry (row PT67f, no pin twin): the seam is read on the first
+                    // pass's body, so its group is built again in one call after that pass was
+                    // drawn. To go, the seam's plane must be decided from the asked body
+                    first = Some(cx.scratch.owed_mark());
+                    cx.scratch.owe(Owed::ScxRetry, None);
+                }
+            }
+        }
+    }
+}
+
+/// One start of [`mixed_passes`].
+enum Started {
+    /// Every pass was built.
+    Built(Box<Blended>),
+    /// A pass holds wraps it cannot take: the Mixed corners of their groups, to be filled, at
+    /// least one of them not in `forced`.
+    Filling(Vec<VertexId>),
+}
+
+/// The passes of [`mixed_passes`], the corners of `forced` filled where they can be.
+#[allow(clippy::too_many_arguments)]
+fn ordered_passes(
+    body: &Brep,
+    plan: &Plan,
+    routes: &[(VertexId, CornerRoute)],
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    forced: &[VertexId],
+) -> Result<Started, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     let order = crate::mixed_order::order(plan, asks, routes, forced)
         .map_err(|vertex| InsertError::MixedOrder { vertex })?;
     if order.count() == 1 {
         let routes = filled(routes, &order);
         let (out, changes, made, fills) = once(body, plan, asks, &routes, opts, budget, cx)?;
-        return Ok(Blended::new(
-            {
-                let report = reported(&out, budget.used());
-                Done::new(out, changes, report)
-            },
-            made,
-            fills,
-        ));
+        let report = reported(&out, budget.used());
+        let done = Done::new(out, changes, report);
+        return Ok(Started::Built(Box::new(Blended::new(done, made, fills))));
     }
     // the convex rounds of a later pass, for the first pass's tangent cliffs
     let convex_edges: Vec<EdgeId> = plan
@@ -12230,23 +12286,24 @@ fn mixed_passes(
         let found = wraps(body, &p, &part);
         if !found.is_empty() {
             // row PT67f: a link the wrap's rib cannot take is found before the second pass is drawn
-            if let Some((vertex, asked)) = off_section(&at, &part, &found, tolerance.mm()) {
+            let mut again: Vec<VertexId> = Vec::new();
+            for (vertex, asked) in off_section(&at, &part, &found, tolerance.mm()) {
                 // the pin blends every round in one pass, each such corner its concave
                 // N x N corner (row PT67g'a): so the group of that round, the others in
                 // their own order; a Mixed corner of another kind stays refused
-                let again = order.group_corners(plan, asked);
-                if again.iter().all(|v| forced.contains(v)) || !fillable(plan, asks, routes, &again)
+                let group = order.group_corners(plan, asked);
+                if group.iter().all(|v| forced.contains(v)) || !fillable(plan, asks, routes, &group)
                 {
                     return Err(InsertError::WrapSeam { vertex });
                 }
-                let forced = [forced, &again].concat();
-                // Owed::ScxRetry (row PT67f, no pin twin): the seam is read on the first pass's
-                // body, so the group is built again in one call after that pass was drawn. To
-                // go, the seam's plane must be decided from the asked body
-                let mark = cx.scratch.owed_mark();
-                cx.scratch.owe(Owed::ScxRetry, None);
-                return mixed_passes(body, plan, routes, asks, opts, cx, budget, &forced)
-                    .map(|b| settled(b, cx, mark));
+                for v in group {
+                    if !again.contains(&v) {
+                        again.push(v);
+                    }
+                }
+            }
+            if !again.is_empty() {
+                return Ok(Started::Filling(again));
             }
             for &(ask, arc, asked) in &found {
                 if let Some(a) = part.get_mut(ask) {
@@ -12379,14 +12436,9 @@ fn mixed_passes(
         }
     }
     made.sort_by_key(|m| m.chain);
-    Ok(Blended::new(
-        {
-            let report = reported(&at, budget.used());
-            Done::new(at, changes, report)
-        },
-        made,
-        fills,
-    ))
+    let report = reported(&at, budget.used());
+    let done = Done::new(at, changes, report);
+    Ok(Started::Built(Box::new(Blended::new(done, made, fills))))
 }
 
 /// The second pass's end of a 3x2 corner split across the mixed passes (row `PF2005`): the
@@ -12492,9 +12544,9 @@ fn wraps(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Vec<(usize, EdgeId, Edg
     out
 }
 
-/// The first end of a wrapped arc of `found` ([`wraps`]) on `at`, the concave pass's body,
-/// whose seam leaves the section plane there (row `PT67f`), with the asked edge the arc runs
-/// on from; `None` where every link's does not.
+/// Each wrapped arc of `found` ([`wraps`]) on `at`, the concave pass's body, with an end whose
+/// seam leaves the section plane there (row `PT67f`): the first such end and the asked edge the
+/// arc runs on from.
 ///
 /// The wrap cuts its rib at each link vertex in the plane through it normal to the asked
 /// chain's tangent there, between the two supports the convex rounds share and swap. The rails
@@ -12510,7 +12562,8 @@ fn off_section(
     asks: &[BlendAsk],
     found: &[(usize, EdgeId, EdgeId)],
     tol: f64,
-) -> Option<(VertexId, EdgeId)> {
+) -> Vec<(VertexId, EdgeId)> {
+    let mut off = Vec::new();
     let asked = |x: EdgeId| asks.iter().any(|a| a.edges.contains(&x));
     for &(_, arc, from) in found {
         let Some(edge) = at.edge(arc) else {
@@ -12543,11 +12596,12 @@ fn off_section(
                     .any(|t| (curve.point(t) - o).dot(*normal).abs() > tol)
             });
             if leaves {
-                return Some((v, from));
+                off.push((v, from));
+                break;
             }
         }
     }
-    None
+    off
 }
 
 /// `routes` with each Mixed corner `order` fills routed as the pin's concave N x N corner
@@ -32794,5 +32848,60 @@ mod input_entities_tests {
         };
         assert!(e.loci().contains(&Locus::Entity(Entity::Face(f))));
         assert_eq!(e.input_entities(), vec![Entity::Edge(edge)]);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod starts_tests {
+    use super::{Blended, Changes, Started, reported, starts};
+    use scx_brep::op::{Done, PlainCx, WarningKind};
+    use scx_brep::{Document, VertexId};
+    use scx_num::cert::Owed;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    /// Two starts that each ask for a group more, then one that builds (row `PF7456`): each start
+    /// has every corner asked for so far, and the result owes one `ScxRetry`, with none left
+    /// pending in the scratch.
+    #[test]
+    fn two_restarts_leave_one_retry_on_the_result_and_none_pending() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let mm = Length::from_mm;
+        let size = [mm(1.0), mm(1.0), mm(1.0)];
+        let body = scx_make::block(&Frame::WORLD, size, &mut cx).unwrap().body;
+        let corners: Vec<VertexId> = body.vertices().map(scx_brep::Vertex::id).take(2).collect();
+        let before = cx.scratch.owed_mark();
+        let mut seen: Vec<Vec<VertexId>> = Vec::new();
+        let done = starts(&mut cx, |forced, _| {
+            let next = corners.get(seen.len()).copied();
+            seen.push(forced.to_vec());
+            Ok(match next {
+                Some(v) => Started::Filling(vec![v]),
+                None => Started::Built(Box::new(Blended::new(
+                    Done::new(body.clone(), Changes::default(), reported(&body, 0)),
+                    Vec::new(),
+                    Vec::new(),
+                ))),
+            })
+        })
+        .unwrap()
+        .done;
+        let asked = [&corners[..0], &corners[..1], &corners[..2]];
+        assert_eq!(seen, asked);
+        assert!(cx.scratch.take_owed(before).is_empty());
+        let retries = (done.report.warnings.iter())
+            .filter(|w| {
+                matches!(
+                    w.kind,
+                    WarningKind::Sampled {
+                        owed: Owed::ScxRetry
+                    }
+                )
+            })
+            .count();
+        assert_eq!(retries, 1);
     }
 }

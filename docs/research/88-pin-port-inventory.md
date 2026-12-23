@@ -150710,3 +150710,17 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
   `a_rail_along_a_rational_curve_is_built`, `a_rail_s_reach_is_its_own_not_its_control_points`.
 - sampled: none. retries: none. slow-downs: a rail across such a knot takes the fits its true distance asks for; a rail
   that crosses none reads its base's knots once. No pin function was ported (the pin samples the rail's distance).
+
+## PF7456 as built (12-23): PT67f's restart names every group at once
+
+`off_section` gave the first wrap whose seam leaves its section plane, and `mixed_passes` called itself on the whole body with that
+one group filled. Two such groups apart cost three starts, each kept on the stack of the last.
+
+- Now a pass names every such group before the blend starts again, and the starts run in one loop (`mixed_passes` over `ordered_passes`)
+  on one budget. A start after the second comes only for a pass the last one did not reach. Each forces at least one group not forced
+  before, so with G such groups there are at most G restarts.
+- A half pipe sunk in a slab is such a group. Work units, Prove / Sample: one pipe 1790 / 1818, two pipes apart 3492 / 3548, so two starts; before, 5700 under Sample.
+- Tests: `two_half_pipes_start_again_once_beside_a_post`: the debt, twice one pipe's volume, the work, and a post's closed form beside
+  them in both ask orders.
+- sampled: none new. retries: the same one, `ScxRetry`, now at `starts`: noted once, at the first restart, and settled from there
+  (`two_restarts_leave_one_retry_on_the_result_and_none_pending`); at most one start for each group, as before.
