@@ -1759,6 +1759,28 @@ fn stall_named_too_large(
     }
 }
 
+/// Row `PF7178`: whether run `k`'s rails leave toward its end `end` at `v`, every smooth
+/// crossing there onto a face the next link's run at `v` lies on: each rolls on to that run
+/// ([`roll_on`]'s piece from the crossing to the join, refused by name where it does not reach
+/// it), so a stall of the march past them is no part of the round.
+fn all_onto_next(
+    body: &Brep,
+    runs: &[Run],
+    k: usize,
+    ls: &[Leave],
+    end: usize,
+    v: VertexId,
+) -> bool {
+    let mut any = false;
+    for l in ls.iter().filter(|l| l.end() == end) {
+        if !l.smooth() || crate::trace::roll_on_next_on(body, runs, k, l.onto(), v).is_none() {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 /// Row PF2414: whether the smooth crossing `l` of a rail of `run` is cut by the cap at `v`,
 /// where the chain ends (no other run's edge meets `v`): the crossing lies on the End's plane
 /// ([`at_cap`]), so the rail reaches its seam just where the cap cuts the round and nothing
@@ -1780,9 +1802,20 @@ fn capped_at_end(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
-    if !at_cap(body, run, v, l) {
-        return Ok(false);
-    }
+    Ok(at_cap(body, run, v, l) && cap_holds(body, runs, run, v, budget, stop)?)
+}
+
+/// Whether the chain ends at `v` (no other run's edge meets it) and the End's cap there, the
+/// plane square to the edge of `run`, holds: no edge beyond `v` turns the round out of the
+/// part ([`run_on_leaves`]).
+fn cap_holds(
+    body: &Brep,
+    runs: &[Run],
+    run: &Run,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
     for other in runs {
         if !run.pieces().meets(other.pieces()) && ends(body, other.sole())?.contains(&v) {
             return Ok(false);
@@ -1797,6 +1830,37 @@ fn capped_at_end(
         }
     }
     Ok(true)
+}
+
+/// Row `PF7176`: whether the smooth crossing `l` of a rail of `run` lies past the End's cap at
+/// `v`, where the chain ends at a smooth vertex: the round's edge runs on there along a crease
+/// not asked ([`unasked_run_on`]), so the End is the plane square to it, and that cap holds
+/// ([`cap_holds`]). The round is cut there before its rail reaches the seam: the rail stays on
+/// its face to the End, whichever face the march past the End crosses onto. The pin's End
+/// drops its trace past the cap (`make_end_at_smooth_vertex`).
+fn past_the_cap(
+    body: &Brep,
+    runs: &[Run],
+    run: &Run,
+    l: &Leave,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let past =
+        ahead_of_cap(body, run, v, l).is_some_and(|ahead| ahead < -body.resolution().approx().mm());
+    if !past || !cap_holds(body, runs, run, v, budget, stop)? {
+        return Ok(false);
+    }
+    match unasked_run_on(body, runs, run.sole(), v, budget, stop) {
+        Ok(on) => Ok(on.is_some()),
+        Err(TraceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+        Err(TraceError::Stopped) => Err(PlanError::Stopped),
+        Err(cause) => Err(PlanError::Read {
+            edge: run.lead(),
+            cause,
+        }),
+    }
 }
 
 /// Row `PF5638`: whether the smooth crossing `l` of a rail of `run`, past the End's plane at
@@ -3759,9 +3823,15 @@ fn plan_body(
                     // toward the end having left on that plane ([`stall_capped`]), is cut by the
                     // End's cap before the stall
                     for end in 0..2 {
+                        // row PF7178: the crossing [`onto_links`] would read, read by the
+                        // march itself, settles the stall the same way
                         let rolls_on = rolled
                             .as_ref()
-                            .is_some_and(|on| on.iter().any(|l| l.end() == end && l.smooth()));
+                            .is_some_and(|on| on.iter().any(|l| l.end() == end && l.smooth()))
+                            || run.stall(end).is_some()
+                                && ev.get(end).is_some_and(|&v| {
+                                    all_onto_next(body, t.runs(), k, &ls, end, v)
+                                });
                         let turn_end = match ev.get(end) {
                             Some(&v) => turn_of_two(body, v, run.sole(), &order, &links)?,
                             None => false,
@@ -3845,6 +3915,20 @@ fn plan_body(
                                     .is_some_and(|&v| face_holds(body, l.onto(), v))
                         });
                     }
+                    // row PF7176: a crossing past the End's cap at a smooth vertex is not the
+                    // round's (after the stall above, which reads it)
+                    let mut kept = Vec::with_capacity(ls.len());
+                    for l in ls {
+                        let past = l.smooth()
+                            && match ev.get(l.end()) {
+                                Some(&v) => past_the_cap(body, t.runs(), run, &l, v, budget, stop)?,
+                                None => false,
+                            };
+                        if !past {
+                            kept.push(l);
+                        }
+                    }
+                    let mut ls = kept;
                     // row BL23: a rail that leaves only past its end face's plane, the end
                     // face cutting it first, runs out there (row BL35's end) on the retry;
                     // row PF1160: one past a tangent seam's continuation at once, as no roll
