@@ -11,12 +11,13 @@
 //! none read from a rounded one. Where the part stands does not enter: only differences do.
 //!
 //! **A touch.** A drawn touch is stored rounded (a disc of `50 sqrt 2` by a plane `50 / sqrt 2`
-//! off), so its height is not exactly none. It counts as a touch where one stored input, rounded
-//! as it was written, can account for it: `2^-52` of the greatest length the height is made of
-//! (a root and a product each round by half that), measured from the plane's place on the path.
-//! Past that it is a height, however small. The sums' own error is far under that unit: some
-//! `2^-94` of the lengths, by `1e12` at worst where an end's plane runs along the piece and a
-//! corner doubles back, both kept to `1e-6` ([`Swept::past`], [`halving`]).
+//! off), so its height is not exactly none. A height is a sum of lengths along the plane's
+//! normal: how far the path stands from the plane (round an arc its centre's distance and the
+//! arc's radius), and the section's reach. They count as equal and opposite where they are so to
+//! `2^-52` of the greatest of them, a double's last place; past that it is a height, however
+//! small. Only what lies along the normal is asked: how far a piece runs along the plane, or
+//! where it is drawn in two, is no part of it. Lengths that all but vanish leave no room, so a
+//! touch there is one only where the sums give none exactly.
 //!
 //! **What is not told** is taken to go past, so the sweep is kept and the corner named: a
 //! section with a free-form curve reaching farthest, known to a bound only, within that bound of
@@ -325,123 +326,135 @@ impl Axes {
 }
 
 /// A piece of the path as swept: itself, the section at its start, and the unit normals of the
-/// planes its sweep ends on, at its start and its end (at a joint the plane halving it, at a
-/// free end the section's own).
+/// planes halving its joints, at its start and its end; `None` at a free end, where the sweep
+/// ends on the section as it stands, leaning or square.
 #[derive(Clone, Debug)]
 struct Swept {
     piece: Piece,
     axes: Axes,
-    ends: [V; 2],
+    ends: [Option<V>; 2],
 }
 
 impl Swept {
-    /// Whether the section, its path point `out` from the plane's place, goes on along the unit
-    /// `d` to the end's plane of unit normal `k` through that point past the plane of unit normal
-    /// `n`: each of its points goes furthest there, and its height is linear in the point, so the
-    /// greatest is the section's reach. `true` where it runs along the end's plane.
-    fn past(axes: &Axes, outer: &[Segment], (out, d): (&V, &V), k: &V, n: &V, unit: f64) -> bool {
+    /// Whether the section, its path point standing off the plane of unit normal `n` by the sum
+    /// of `parts`, goes on along the unit `d` to the end's plane of unit normal `k` through that
+    /// point past the plane: each of its points goes furthest there, and its height is linear in
+    /// the point, so the greatest is the section's reach. `true` where it runs along the end's
+    /// plane.
+    fn past(axes: &Axes, outer: &[Segment], parts: &[Fine], (d, k): (&V, &V), n: &V) -> bool {
         let dk = d.dot(k);
         if dk.get().abs() <= LEAST {
             return true;
         }
         // the direction whose reach is the height gained
         let w = n.sub(&k.times(&d.dot(n).over(&dk)));
-        Self::over(axes, outer, out, (n, &w), unit)
+        Self::over(axes, outer, parts, &w)
     }
 
-    /// Whether the height `out . n` and the section's reach along `w` are more than a touch:
-    /// `unit` is the greatest length of the path the height is made of.
-    fn over(axes: &Axes, outer: &[Segment], out: &V, (n, w): (&V, &V), unit: f64) -> bool {
+    /// Whether the heights `parts` and the section's reach along `w` come to more than a touch:
+    /// than the last place of the greatest of them (module docs).
+    fn over(axes: &Axes, outer: &[Segment], parts: &[Fine], w: &V) -> bool {
         let Some(reach) = axes.reach(outer, w) else {
             return true;
         };
-        let touch = f64::EPSILON * unit.max(reach.get().abs());
+        let mut greatest = reach.get().abs();
+        let mut height = reach;
+        for part in parts {
+            greatest = greatest.max(part.get().abs());
+            height = height.add(part);
+        }
         // a height that is no number is told of nothing
-        let height = out.dot(n).add(&reach).get();
-        height.is_nan() || height > touch
+        let height = height.get();
+        height.is_nan() || height > f64::EPSILON * greatest
     }
 
     /// What a section off square to its arc may stand over the heights [`Swept::reaches`] reads.
     /// The frames let it lean by `1e-8`; a point `b` along the unit tangent `t` and `a` out from
     /// the axis along the unit `e` goes round at `hypot(a, b)`, over `a` by at most `b^2 / 2 a`,
-    /// and by at most `b` where the section comes to the axis. `None` where it has no bound.
-    fn leaning(
-        &self,
-        outer: &[Segment],
-        t: &V,
-        (e, radius): (&V, &Fine),
-        unit: f64,
-    ) -> Option<Fine> {
+    /// and by at most `b`. `None` where it has no bound.
+    fn leaning(&self, outer: &[Segment], t: &V, (e, radius): (&V, &Fine)) -> Option<Fine> {
         let back = |v: &V| v.times(&Fine::of(-1.0));
         let b = self
             .axes
             .reach(outer, t)?
             .most(self.axes.reach(outer, &back(t))?);
         let least = radius.sub(&self.axes.reach(outer, &back(e))?);
-        if least.get() <= f64::EPSILON * unit {
+        let twice = least.add(&least);
+        if twice.get() <= b.get() {
             return Some(b);
         }
-        Some(b.mul(&b).over(&least.add(&least)))
+        Some(b.mul(&b).over(&twice))
     }
 
     /// Whether the sweep goes past the plane through `at` with the unit normal `n` by more than
     /// a touch.
     ///
-    /// A line's sweep is furthest at one of its two ends' planes ([`Swept::past`]). Round an arc
-    /// the section stands square to the path ([`Swept::leaning`] for what it is off), so it holds
-    /// the axis' direction, and its height at
-    /// a turn is its reach along a direction that is linear in the cosine of the turn from the
-    /// plane's normal: convex in that cosine, whatever the section, and so greatest where the
-    /// cosine is, at the arc's ends or where the turn passes the normal or its opposite. The
-    /// arc's straight way on to a corner's plane is a line's end; what that plane takes off the
-    /// arc's inner side is not taken off here, so there the answer may be `true` for a sweep
-    /// just short of the plane.
+    /// A line's sweep is furthest at one of its two ends: on a joint's plane ([`Swept::past`]),
+    /// or at a free end on the section where it stands. Round an arc a point of the section
+    /// goes up and down with the cosine of its own turn from the plane's normal, so it is
+    /// highest at an end of the arc, or where it passes the normal or its opposite. The section
+    /// is asked at both ends as it stands, and where the path's own point passes them as if it
+    /// were square to the arc, when its reach is convex in that cosine and so greatest there.
+    /// What it leans moves a point's turn from the path's, and the point's distance from the
+    /// axis: both within [`Swept::leaning`], charged at the ends too, since a point may pass the
+    /// normal just inside an end that the path's point has not come to. The arc's straight way
+    /// on to a corner's plane is a line's end; what that plane takes off the arc's inner side is
+    /// not taken off here, so there the answer may be `true` for a sweep just short of the plane.
     fn reaches(&self, outer: &[Segment], at: Point3, n: &V) -> bool {
-        let far = |p: Point3| (p - at).length();
-        let [k0, k1] = &self.ends;
         let Some([t0, t1]) = tangents(&self.piece) else {
             return true;
         };
+        let [k0, k1] = &self.ends;
         match self.piece {
-            Piece::Line { from, to } => {
-                let unit = far(from).max(far(to));
-                [(from, k0), (to, k1)].into_iter().any(|(e, k)| {
-                    let out = V::between(at, e);
-                    Self::past(&self.axes, outer, (&out, &t0), k, n, unit)
-                })
-            }
+            Piece::Line { from, to } => [(from, k0), (to, k1)].into_iter().any(|(e, k)| {
+                let parts = [V::between(at, e).dot(n)];
+                match k {
+                    Some(k) => Self::past(&self.axes, outer, &parts, (&t0, k), n),
+                    None => Self::over(&self.axes, outer, &parts, n),
+                }
+            }),
             Piece::Arc {
                 centre,
                 axis,
                 start,
                 angle,
             } => {
-                let unit = far(centre).max(far(start)).max((start - centre).length());
                 let Some(k) = V::of(axis.as_vec()).unit() else {
                     return true;
                 };
                 let (middle, arm) = (V::between(at, centre), V::between(centre, start));
+                // the arm along the axis, none but for the rounding of the places, and square to it
+                let along = k.times(&k.dot(&arm));
+                let Some(e) = arm.sub(&along).unit() else {
+                    return true;
+                };
+                let radius = arm.dot(&e);
+                let Some(lean) = self.leaning(outer, &t0, (&e, &radius)) else {
+                    return true;
+                };
+                let middle = middle.dot(n);
                 let turn = sine_and_versine(angle);
                 let end = self.axes.each(|v| v.turned(&k, &turn));
-                let (out0, out1) = (V::between(at, start), middle.add(&arm.turned(&k, &turn)));
-                for (axes, out, t, plane) in [(&self.axes, &out0, &t0, k0), (&end, &out1, &t1, k1)]
-                {
-                    // square to the arc, and on past it to its end's plane
-                    if Self::past(axes, outer, (out, t), t, n, unit)
-                        || Self::past(axes, outer, (out, t), plane, n, unit)
+                let start = [V::between(at, start).dot(n)];
+                let stop = [middle.clone(), arm.turned(&k, &turn).dot(n)];
+                for (axes, parts, t, plane) in [
+                    (&self.axes, &start[..], &t0, k0),
+                    (&end, &stop[..], &t1, k1),
+                ] {
+                    let leant: Vec<Fine> = parts.iter().chain([&lean]).cloned().collect();
+                    if Self::over(axes, outer, &leant, n)
+                        || plane
+                            .as_ref()
+                            .is_some_and(|plane| Self::past(axes, outer, parts, (t, plane), n))
                     {
                         return true;
                     }
                 }
-                // where the arm stands along the plane's normal, up or down
-                let along = k.times(&k.dot(&arm));
-                let (Some(e), Some(up)) =
-                    (arm.sub(&along).unit(), n.sub(&k.times(&k.dot(n))).unit())
-                else {
+                // the plane's normal, up or down, as the arm passes it
+                let Some(up) = n.sub(&k.times(&k.dot(n))).unit() else {
                     return false;
                 };
-                let radius = arm.dot(&e);
-                let lean = self.leaning(outer, &t0, (&e, &radius), unit);
+                let middle = middle.add(&along.dot(n));
                 [1.0, -1.0].into_iter().any(|side| {
                     let up = up.times(&Fine::of(side));
                     let phi = fmath::atan2(up.dot(&t0).get(), up.dot(&e).get());
@@ -454,10 +467,8 @@ impl Swept {
                             .add(&k.times(&v.dot(&k)))
                             .add(&ahead.times(&v.dot(&t0)))
                     });
-                    let out = middle.add(&along).add(&up.times(&radius));
-                    lean.as_ref().is_none_or(|by| {
-                        Self::over(&axes, outer, &out.add(&n.times(by)), (n, n), unit)
-                    })
+                    let parts = [middle.clone(), up.dot(n).mul(&radius), lean.clone()];
+                    Self::over(&axes, outer, &parts, n)
                 })
             }
             Piece::Helix { .. } => true,
@@ -516,12 +527,12 @@ impl Route<'_> {
         let piece = *self.piece(i)?;
         let [t0, t1] = tangents(&piece)?;
         let start = match self.before(i) {
-            Some(j) => halving(&tangents(self.piece(j)?)?[1], &t0)?,
-            None => t0,
+            Some(j) => Some(halving(&tangents(self.piece(j)?)?[1], &t0)?),
+            None => None,
         };
         let end = match self.after(i) {
-            Some(j) => halving(&t1, &tangents(self.piece(j)?)?[0])?,
-            None => t1,
+            Some(j) => Some(halving(&t1, &tangents(self.piece(j)?)?[0])?),
+            None => None,
         };
         Some(Swept {
             piece,
@@ -580,7 +591,7 @@ mod tests {
         Swept {
             piece: Piece::Line { from, to },
             axes: axes(Vec3::Y, Vec3::Z),
-            ends: [unit(1.0, 0.0, 0.0), last],
+            ends: [Some(unit(1.0, 0.0, 0.0)), Some(last)],
         }
     }
 
@@ -596,7 +607,7 @@ mod tests {
                 angle: FRAC_PI_2,
             },
             axes: axes(Vec3::X, Vec3::Z),
-            ends: [unit(0.0, 1.0, 0.0), last],
+            ends: [None, Some(last)],
         }
         .reaches(outer, at + shift, n)
     }
@@ -661,6 +672,101 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// How far the line runs on is no part of its height over a plane along it (the review's
+    /// 1230P): begun 4,096 mm back, whole or drawn in two, the disc a hair past the touch is
+    /// past it, and the disc of `50 sqrt 2` touches.
+    #[test]
+    fn a_long_line_s_touch_is_the_short_one_s() {
+        let n = unit(0.0, 1.0, 1.0);
+        let on = |x: f64| Point3::new(x, 0.0, 0.0);
+        let mut wrong = Vec::new();
+        for shift in PLACES {
+            for (from, to) in [(-4096.0, 100.0), (-4096.0, 0.0), (0.0, 100.0)] {
+                for (more, reaches) in [(1e-12, true), (0.0, false), (-1e-12, false)] {
+                    let outer = disc(25.0 * SQRT_2 + more / 2.0);
+                    let at = Point3::new(150.0, 0.0, 50.0) + shift;
+                    for (from, to) in [(from, to), (to, from)] {
+                        let swept = line(on(from) + shift, on(to) + shift, unit(1.0, 0.0, 0.0));
+                        if swept.reaches(&outer, at, &n) != reaches {
+                            wrong.push((shift, from, to, more));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// At a free end the section stands as it leans, not square to the path (the review's
+    /// 1230P): the bend's start is passed by the lean's sine of the disc's radius, `1.6e-7` over
+    /// the two axes, where the section squared reaches 120. The same at the far end, and at a
+    /// line's two ends.
+    #[test]
+    fn a_leaning_section_reaches_past_a_free_end() {
+        const LEAN: f64 = 8e-9;
+        let mut wrong = Vec::new();
+        for (lean, past, reaches) in [
+            (LEAN, 8e-8, true),
+            (LEAN, 1.59e-7, true),
+            (LEAN, 1.61e-7, false),
+            (-LEAN, 8e-8, false),
+            (-LEAN, -1.59e-7, true),
+            (-LEAN, -1.61e-7, false),
+        ] {
+            let (sin, cos) = fmath::sin_cos(lean);
+            let (far, square) = (120.0 + past, Vec3::Z);
+            let bend = |x: Vec3| Swept {
+                piece: Piece::Arc {
+                    centre: Point3::ORIGIN,
+                    axis: UnitVec3::Z,
+                    start: Point3::new(100.0, 0.0, 0.0),
+                    angle: FRAC_PI_2,
+                },
+                axes: axes(x, square),
+                ends: [None, None],
+            };
+            let straight = |x: Vec3| Swept {
+                piece: Piece::Line {
+                    from: Point3::ORIGIN,
+                    to: Point3::new(100.0, 0.0, 0.0),
+                },
+                axes: axes(x, square),
+                ends: [None, None],
+            };
+            for (what, swept, at, n) in [
+                (
+                    "bend's start",
+                    bend(Vec3::new(cos, -sin, 0.0)),
+                    Point3::new(far, 0.0, 0.0),
+                    unit(1.0, -1.0, 0.0),
+                ),
+                (
+                    "bend's end",
+                    bend(Vec3::new(cos, sin, 0.0)),
+                    Point3::new(0.0, far, 0.0),
+                    unit(-1.0, 1.0, 0.0),
+                ),
+                (
+                    "line's end",
+                    straight(Vec3::new(sin, cos, 0.0)),
+                    Point3::new(far, 0.0, 0.0),
+                    unit(1.0, 1.0, 0.0),
+                ),
+                (
+                    "line's start",
+                    straight(Vec3::new(-sin, cos, 0.0)),
+                    Point3::new(100.0 - far, 0.0, 0.0),
+                    unit(-1.0, 1.0, 0.0),
+                ),
+            ] {
+                if swept.reaches(&disc(20.0), at, &n) != reaches {
+                    wrong.push((what, lean, past));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     /// An end's plane that all but holds the line, `2^-17` from it: the disc of 20 runs on
@@ -745,7 +851,7 @@ mod tests {
                         angle: FRAC_PI_2,
                     },
                     axes: axes(Vec3::X, Vec3::Z),
-                    ends: [unit(-1.0, 1.0, 0.0), unit(-1.0, 0.0, 0.0)],
+                    ends: [Some(unit(-1.0, 1.0, 0.0)), None],
                 };
                 let at = Point3::new(0.0, past - 20.0, 0.0) + shift;
                 assert_eq!(
@@ -772,7 +878,7 @@ mod tests {
                 angle: FRAC_PI_2,
             },
             axes: axes(Vec3::new(cos, sin, 0.0), Vec3::Z),
-            ends: [unit(0.0, 1.0, 0.0), unit(-1.0, 0.0, 0.0)],
+            ends: [None, None],
         };
         for (r, past, reaches) in [
             (20.0, 1e-9, true),
