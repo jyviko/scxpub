@@ -143962,7 +143962,8 @@ Retries: none.
   `three-sheets-on-one-edge-joins-two`). Not ported: the answer depends on the order, and two edges in one place fail
   scx's full check (`EdgesWithinCoincidence`).
 - **Facing.** The faces joined in pairs are turned one way before the groups are joined. Faces that meet only at an edge of
-  three or more keep the way each faces: no parity is read there.
+  three or more keep the way each faces: no parity is read there. (Since PF7242 two that run on smoothly into each other
+  there face one way: "PF7242 as built".)
 - **Callers.** `Want::Solid` still refuses such an edge as `SolidFault::Open`, which `offset_sheets` reads;
   `Want::Closed` leaves the sheets open, as before. A STEP file's edge of three sheets still gets copies (PF3094).
 - **Tests.** `scx-stitch` `tee.rs`: the T, turned and tilted, three at angles, a cross, each in every order and on planes,
@@ -149747,3 +149748,38 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
 - Tests: scx-blend `a_bulge_that_peaks_off_its_spans_middle_is_read_at_its_peak`,
   `a_use_past_its_recorded_bound_is_refused_as_it_is_and_names_no_size`; the lab point, now held to the truth.
 - sampled: no new site; `sampled_gap` reads more. retries: none.
+
+## PF7242 as built (2026-12-23, area-tee-facing-2): sheets that run on smoothly across an edge of three or more face one way
+
+- **Case.** SolidCraft's midsurface tee: a floor's two halves and a rib on their joint. Three sheets on one edge have no parity
+  to read, so each kept the side it was given, and an offset of the body moved the two halves apart where they differed.
+- **Rule** (`scx_stitch` `runs_on.rs`, `Build::run_on`), for a result left as sheets (`Want::Solid` is untouched):
+  - *Partners.* Two faces at such an edge that leave it to opposite sides, their normals proved within `SMOOTH_ANGLE` (half a
+    degree) of each other all along it (`scx_bodyq::tangent_between`), neither with another possible partner there. A
+    pair the proof leaves open is no pair, and spoils the uniqueness of a proved one. The side is read from the uses' senses:
+    two sheets tangent on the same side (`z = x^2` and `z = -x^2`, both `x > 0`) face against each other in that reading.
+  - *Groups.* Faces joined over edges of two fins are one set, their relative sides fixed. Partners link sets into groups. Of
+    a group's sheets with a partner the first given keeps its side; every set follows, with all that hangs on it. This is
+    first in the group, not at each edge: a floor in three strips over two ribs cannot keep the first of each.
+  - *The vote* (the smaller side turned over, PF3566) decides a set's side only where no partner does. So splitting a face
+    into two never turns a sheet at such an edge. No face's id is read: the order is the operands'.
+  - *Left to the vote:* a group whose links contradict each other; one where the first sheet's own faces, or a set that may
+    not turn, disagree on the side to keep. A set that closes on itself may not turn, nor one gathered in parts (PF3634).
+  - Sheets with no partner (the rib) keep their side.
+- **One solve, from the given sides.** Nothing is turned before it. It reads the joined draft and not the separate edges,
+  because the joined edge has one curve with every face's pcurve on it at its own parameter, which `tangent_between` needs for
+  two NURBS faces; sheets whose edges run apart or at another pace have none before.
+- **`Draft::turn_over`** takes a sheet face at an edge of more than two fins (it refused one). A face leaves the edge along
+  `sense * N x T`, and turning flips both, so the fins keep their order. `turn_inside_out`, on solids, still refuses. So
+  `reverse_sheet` turns a whole tee over, and `scx_make`'s `sheet_side` and the `.sc` reader no longer fail on one.
+- **Also changed.** A set touching such an edge is now voted like any other wherever the edge came from; before, one that came
+  with an operand was left. A twice-sided set (`GatheredBothSides`) under `Want::Solid` with such an edge is now refused as open.
+- **The pin** (6fc7c8262c) makes no such edge. `glue_edges_at_vertex` joins two of the three, `orient_body` turns the later
+  given of those two, and which two depends on the way the edges run (docs/12 `three-sheets-on-one-edge-joins-two`). Counted
+  against it, all three sides alike: the 48 orders and sides of one tee, 24 as given and 28 by this rule; 24 tees its own
+  Midsurface makes, 6 and 14. A rule that agrees with it more follows its edge directions; the rib is not derived.
+- **Tests.** `scx-stitch` `tee.rs`: the midsurface tee; the 48 cases on planes, NURBS, mixed and tilted; a cross; angled sheets;
+  a half split in two; a wing that outvotes the first half; a floor over two ribs in all orders; a box with a flange; a
+  one-sided band through one ribbed joint and through two; a curved half at 0, 0.3, 1 and -1 degrees; two sheets to one side; a tee in two steps and as
+  one body; a closed rim; faces turned at edges of three and four fins.
+- sampled: none. retries: none.
