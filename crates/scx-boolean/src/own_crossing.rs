@@ -721,7 +721,7 @@ impl<'a> Walls<'a> {
             f.uses()
                 .flat_map(|u| u.edge().ends())
                 .filter_map(|v| b.vertex(v))
-                .map(scx_brep::Vertex::point)
+                .map(Vertex::point)
         });
         for p in ends.chain(walls.iter().map(|c| c.frame().origin())) {
             if size_of(&[p]) > size_of(&[at]) {
