@@ -11,7 +11,7 @@
 
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Changes, Document, Entity, FaceId, Operand, Origin};
+use scx_brep::{Brep, Changes, Document, Entity, EntityChanges, FaceId, Operand, Origin, Tracked};
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -300,4 +300,112 @@ fn a_merge_joined_through_a_group_union_names_the_bodies_it_started_from() {
     assert_eq!(named(&h, &d.body), named(&direct.changes, &direct.body));
     // Six faces of each box: C's three inner faces each keep an L outside A.
     assert_eq!(named(&h, &d.body).len(), 18);
+}
+
+/// Where an entity of a box-sided body lies: the coordinates all its vertices share, each to
+/// 1e-6 (one for a face, two for an edge, three for a vertex), `None` for the others.
+fn place(body: &Brep, e: Entity) -> [Option<i64>; 3] {
+    let at: Vec<Point3> = match e {
+        Entity::Face(f) => body
+            .face(f)
+            .unwrap()
+            .loops()
+            .flat_map(|l| l.uses().map(|u| u.start().point()))
+            .collect(),
+        Entity::Edge(e) => {
+            let e = body.edge(e).unwrap();
+            vec![e.start().point(), e.end().point()]
+        }
+        Entity::Vertex(v) => vec![body.vertex(v).unwrap().point()],
+        other => panic!("{other:?}"),
+    };
+    let at: Vec<[f64; 3]> = at.iter().map(|p| [p.x, p.y, p.z]).collect();
+    [0, 1, 2].map(|i| {
+        #[allow(clippy::cast_possible_truncation)]
+        at.iter()
+            .all(|p| (p[i] - at[0][i]).abs() < 1e-9)
+            .then(|| (at[0][i] * 1e6).round() as i64)
+    })
+}
+
+/// `changes` maps `from` to `to` by where things lie, both ways: each of `from`'s entities to
+/// exactly those of `to` in its place (none where none is there, and then it is `removed`), and
+/// each of `to`'s back to exactly those of `from`.
+fn maps_by_place<I: Tracked>(k: &EntityChanges<I>, from: (&Brep, &[I]), to: (&Brep, &[I])) {
+    let ((p, old), (u, new)) = (from, to);
+    for &e in old {
+        let mut went = k.kept(e);
+        went.sort_unstable();
+        let mut there: Vec<I> = new
+            .iter()
+            .copied()
+            .filter(|&n| place(u, n.into()) == place(p, e.into()))
+            .collect();
+        there.sort_unstable();
+        assert_eq!(went, there, "{e:?} at {:?}", place(p, e.into()));
+        // once: live under its own id, or gone and listed once
+        let gone = k.removed.iter().filter(|&&r| r == e).count()
+            + k.merged.iter().filter(|m| m.absorbed.contains(&e)).count();
+        assert_eq!(gone, usize::from(!new.contains(&e)), "{e:?}");
+    }
+    for &n in new {
+        let made = k.created.iter().filter(|(c, _)| *c == n).count();
+        assert_eq!(made, usize::from(!old.contains(&n)), "{n:?} made or kept");
+        let mut from: Vec<I> = old
+            .iter()
+            .copied()
+            .filter(|&e| k.kept(e).contains(&n))
+            .collect();
+        from.sort_unstable();
+        let mut there: Vec<I> = old
+            .iter()
+            .copied()
+            .filter(|&e| place(p, e.into()) == place(u, n.into()))
+            .collect();
+        there.sort_unstable();
+        assert_eq!(from, there, "{n:?} at {:?}", place(u, n.into()));
+    }
+}
+
+/// Row `PF7095`: a bar cut two ways, its two parts united. Whatever is left in both, in one, or
+/// in neither, each face, edge and vertex of the bar is accounted for once and by its place,
+/// whichever part leads.
+#[test]
+fn two_cuts_of_one_body_united_are_one_edit_of_it() {
+    let bar = cuboid([0.0; 3], [30.0, 10.0, 10.0]);
+    let slab = |a: f64, b: f64| cuboid([a, -1.0, -1.0], [b, 11.0, 11.0]);
+    let less = |t: &Brep| run(&bar, t, BooleanOp::Subtract);
+    for (what, one, two, lumps) in [
+        // the two ends each left in one part only: the whole bar again
+        ("ends", slab(-1.0, 10.0), slab(20.0, 31.0), 1),
+        // the middle out of both, more of it out of each: two pieces of every long face
+        ("middle", slab(14.0, 18.0), slab(12.0, 16.0), 2),
+        // one part holds the other: the first cut alone
+        ("held", slab(20.0, 31.0), slab(15.0, 31.0), 1),
+        // one end gone from both
+        ("end", slab(-1.0, 10.0), slab(-1.0, 5.0), 1),
+    ] {
+        for (a, b) in [(&one, &two), (&two, &one)] {
+            let (a, b) = (less(a), less(b));
+            let union = run(&a.body, &b.body, BooleanOp::Union);
+            let u = &union.body;
+            assert_eq!(u.lumps().count(), lumps, "{what}");
+            let c = a.changes.reunite(&b.changes, union.changes, u);
+            let (f, g): (Vec<_>, Vec<_>) = (
+                bar.faces().map(|x| x.id()).collect(),
+                u.faces().map(|x| x.id()).collect(),
+            );
+            maps_by_place(&c.faces, (&bar, &f), (u, &g));
+            let (f, g): (Vec<_>, Vec<_>) = (
+                bar.edges().map(|x| x.id()).collect(),
+                u.edges().map(|x| x.id()).collect(),
+            );
+            maps_by_place(&c.edges, (&bar, &f), (u, &g));
+            let (f, g): (Vec<_>, Vec<_>) = (
+                bar.vertices().map(|x| x.id()).collect(),
+                u.vertices().map(|x| x.id()).collect(),
+            );
+            maps_by_place(&c.vertices, (&bar, &f), (u, &g));
+        }
+    }
 }
