@@ -150404,6 +150404,10 @@ The Full check does not call the rolled bodies clean: it leaves pairs of a torus
 beside it undecided (`SsiRefused`, `Unresolved`; row PF7239), and nothing else, which the test holds
 (`x::only_turns_left_open`). The mitred bodies are Full clean.
 
+**The slot's mouth stored as nets (PF7233).** The case lab's slot in a post, its whole mouth rounded 1, all nets: main filled the
+corners at the back's two uprights, 5916.083081. They are rolled now: 5915.471915, the derived volume 5915.471934 to 2e-5, as beside
+planes. The pin mitres them, 5915.430786.
+
 **An undecided pair away from the pole, traced (PF7239; r 9, joined, Sample).** Three pairs of a round and a torus report a
 region 9.09 across about z 4.5. That is no place on either face: it is the middle of the union of the boxes of the two
 windows asked, taken because the boxes do not overlap. The faces share the section between them, from the pole to the floor. Read at
