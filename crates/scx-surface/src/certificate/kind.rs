@@ -4,6 +4,7 @@
 //! module docs give the bounds).
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::interval::{Ivl, round_down};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -372,32 +373,56 @@ fn ratio_range(net: &[Hb], k: usize) -> Option<(f64, f64)> {
 /// A lower bound of `rho = |(x, y)|` over the piece (0 where none is found): the piece is
 /// inside its control points' hull, so `rho >= e . p` for the unit `e` along their mean,
 /// at the least of the points.
+///
+/// Each point is taken in intervals, its weight's error with its coordinates' (the weight
+/// divides the whole of the point, so its error is as large a part of that as of the weight).
 pub(super) fn radial_floor(net: &[Hb]) -> f64 {
-    let pts: Vec<(f64, f64, f64)> = net
-        .iter()
-        .map(|(h, e)| {
-            let wl = h[3] - e[3];
-            let slack = if wl > 0.0 {
-                (e[0] + e[1]) / wl + 4.0 * EPS * (h[0].abs() + h[1].abs()) / wl
-            } else {
-                f64::INFINITY
-            };
-            (h[0] / h[3], h[1] / h[3], slack)
-        })
-        .collect();
-    let (mx, my) = pts
-        .iter()
-        .fold((0.0, 0.0), |(a, b), &(x, y, _)| (a + x, b + y));
+    let (mx, my) = net.iter().fold((0.0, 0.0), |(a, b), (h, _)| {
+        (a + h[0] / h[3], b + h[1] / h[3])
+    });
     let len = (mx * mx + my * my).sqrt();
     if !(len > 0.0) {
         return 0.0;
     }
-    let (ex, ey) = (mx / len, my / len);
-    let lo = pts.iter().fold(f64::INFINITY, |m: f64, &(x, y, sl)| {
-        m.min(ex * x + ey * y - sl - 4.0 * EPS * (x.abs() + y.abs()))
-    });
-    if lo.is_finite() { lo.max(0.0) } else { 0.0 }
+    let (ex, ey) = (Ivl::from(mx / len), Ivl::from(my / len));
+    let within = |h: f64, e: f64| Ivl::from(h) + Ivl::new(-e, e);
+    let mut lo = f64::INFINITY;
+    for (h, e) in net {
+        let w = within(h[3], e[3]);
+        if !(w.lo > 0.0) {
+            return 0.0;
+        }
+        let along = (ex * within(h[0], e[0]) + ey * within(h[1], e[1])) / w;
+        if !(along.lo > 0.0) {
+            return 0.0;
+        }
+        lo = lo.min(along.lo);
+    }
+    // `(ex, ey)` is a unit vector to within a few roundings
+    if lo.is_finite() {
+        round_down(lo * (1.0 - 4.0 * EPS))
+    } else {
+        0.0
+    }
 }
+
+/// A lower bound of `|G| / delta` for a torus over a piece whose distance `delta` from it is at
+/// most `dm`, `G = (a^2 - r^2)(b^2 - r^2)` its implicit form, `a` and `b` the distances from the
+/// near and the far side of its core; `floor` a lower bound of the piece's `rho`.
+///
+/// `(a^2 - r^2) / delta` is `a + r`, at least `2 r - dm`. `b^2 = (rho + R)^2 + z^2`, so `b^2 - r^2`
+/// is at least `(rho + (R - r)) (rho + (R + r))`: that product, never the difference of the
+/// squares, whose rounding is of `R^2` where the first factor is as small as `rho` (a horn torus
+/// near its pole). `rho` is at least `floor`, and on a ring torus at least `R - r - delta`. Not
+/// above zero where there is no such bound.
+fn torus_lead(big: f64, small: f64, floor: f64, dm: f64) -> f64 {
+    let (big, small, dm) = (Ivl::from(big), Ivl::from(small), Ivl::from(dm));
+    let gap = big - small;
+    let rho = Ivl::from(floor.max((gap - dm).lo));
+    let near = Ivl::from(2.0) * small - dm;
+    (near * ((rho + gap) * (rho + (big + small)))).lo
+}
+
 /// The distance of the local point `(x, y, z)` from the kind, in floating point, and its
 /// radial part `delta` (the quantity whose branch the bound needs).
 fn distance(local: &Local, p: Vec3) -> (f64, f64) {
@@ -565,10 +590,7 @@ fn bound(
                 small
             };
             let dm = (room / 8.0).min(2.0 * acc);
-            // `d_t'^2 >= (rho + R)^2`, with `rho` at least `R - r - delta` and at least the
-            // piece's least reach from the axis along its control points' mean direction.
-            let far = (2.0 * big - small - dm).max(radial_floor(net) + big);
-            let lead = (2.0 * small - dm) * (far * far - small * small);
+            let lead = torus_lead(big, small, radial_floor(net), dm);
             if !(lead > 0.0) {
                 return Ok(Verdict::Bounded {
                     bound: None,
@@ -679,4 +701,58 @@ fn corner_slack(h: Option<&Hb>, p: Vec3) -> f64 {
     }
     let sum = p.x.abs() + p.y.abs() + p.z.abs();
     up((e[0] + e[1] + e[2] + sum * e[3]) / wl + 4.0 * EPS * sum)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EPS, Hb, radial_floor, torus_lead};
+
+    /// On the horn torus `R = r = 1` the second factor at `z = 0` is `rho (2 + rho)`: the lead is at
+    /// most twice that, and within the intervals' own rounding of it.
+    #[test]
+    fn a_horn_torus_lead_is_below_the_exact_factor_at_tiny_radii() {
+        for rho in [5.0 * EPS / 8.0, 1e-280, 1e-20, 1e-16, 1e-10] {
+            // two roundings from the exact one, `2.3e-16` of it each, where the lead is six under
+            let exact = 2.0 * rho * (2.0 + rho);
+            let lead = torus_lead(1.0, 1.0, rho, 0.0);
+            assert!(lead <= exact, "{rho:e}: {lead:e}");
+            assert!(lead >= exact * (1.0 - 1e-14), "{rho:e}: {lead:e}");
+        }
+        // dyadic, so exact in integers: rho = 2^-20, rho (2 + rho) = (2^21 + 1) / 2^40
+        let exact = 2.0 * 2_097_153.0 / 1_099_511_627_776.0;
+        let lead = torus_lead(1.0, 1.0, 1.0 / 1_048_576.0, 0.0);
+        assert!(lead <= exact && lead >= exact * (1.0 - 1e-14), "{lead:e}");
+        // at the pole there is none
+        assert!(!(torus_lead(1.0, 1.0, 0.0, 0.0) > 0.0));
+    }
+
+    /// A ring torus whose radii differ by `2^-50`: `(rho + h) (rho + 2 + h)`, `rho` read from the hole.
+    #[test]
+    fn a_ring_torus_lead_is_below_the_exact_factor_of_a_tiny_hole() {
+        let h = 4.0 * EPS;
+        let lead = torus_lead(1.0 + h, 1.0, 0.0, 0.0);
+        // 2 * 2h * (2 + 2h), above 8h by a relative h, under a rounding
+        assert!(lead <= 8.0 * h * (1.0 + h), "{lead:e}");
+        assert!(lead >= 8.0 * h * (1.0 - 1e-14), "{lead:e}");
+    }
+
+    /// A point whose weight may be larger is nearer the axis by as much; one whose weight may be
+    /// zero has no floor, nor has a piece about the axis.
+    #[test]
+    fn the_radial_floor_takes_the_weights_error() {
+        let at = |x: f64, y: f64, ew: f64| -> Hb { ([x, y, 0.0, 1.0], [0.0, 0.0, 0.0, ew]) };
+        let floor = radial_floor(&[at(4.0, 0.0, 0.25), at(4.0, 0.0, 0.25)]);
+        assert!(floor <= 3.2 && floor > 3.2 * (1.0 - 1e-14), "{floor}");
+        let sharp = radial_floor(&[at(3.0, 4.0, 0.0), at(3.0, 4.0, 0.0)]);
+        assert!(sharp <= 5.0 && sharp > 5.0 * (1.0 - 1e-14), "{sharp}");
+        let tiny = radial_floor(&[at(1e-10, 0.0, 0.0), at(1.0, 0.0, 0.5)]);
+        assert!(tiny <= 1e-10 && tiny > 1e-10 * (1.0 - 1e-14), "{tiny:e}");
+        for net in [
+            [at(4.0, 0.0, 1.0), at(4.0, 0.0, 0.0)],
+            [at(1.0, 0.0, 0.0), at(-1.0, 0.0, 0.0)],
+            [at(0.0, 0.0, 0.0), at(1.0, 0.0, 0.0)],
+        ] {
+            assert!(!(radial_floor(&net) > 0.0));
+        }
+    }
 }
