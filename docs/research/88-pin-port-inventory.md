@@ -150151,3 +150151,29 @@ approximation tolerance stays apart; the crease's band comes from the crease in 
 - Cost, instructions of the round alone in M, main then this (Prove; Sample), and the pin's: plain box R7 3.88, 3.91; 3.02, 3.02; pin 32.4.
   One cavity missed R5 4.06, 4.40; 2.89, 3.24; pin 124.4. Eight missed R5 7.89, 8.70; 4.76, 5.58; pin 353.6. 64 cavities out of reach R1
   29.56, 34.07; 10.86, 15.37; pin 3459.1: the whole boxes of a box's faces hold every cavity in it, so each is asked.
+
+
+
+## PF7176, PF7178 as built (2026-12-23)
+
+`angled_corner_block`, the breakout edges rounded 1.65: the round of the bore's rim runs over the rounds beside it. At rim
+1.3 scx's rails were cut in two where solidcore's are whole (55 edges, not 51), and other sizes were refused. Six rules:
+
+- **One section at a join** (`geom/groups.rs`, `on_one_section`). Two members of one shared net that meet at a join end on
+  the same section, so their rails' edges join. Where the two sections' centres lie more than the body's zone apart, the
+  two are not cut from one surface at one section: the group is not made, each face keeps its own net, and the join is
+  checked at its rib. (Measured in this case: 1.3e-7 and 2.8e-8 mm, against a zone of 1e-5.)
+- **Joints from either end**. A chain walked from its other end has its joints read for the blend's size too.
+- **A start on the link's own faces** (`trace.rs`, `own_stretch_start`). A link started on a smooth neighbour of one of its
+  edge's faces, whose ball touches both own faces further along, is started again in the middle of that stretch. The rail
+  then rolls on over the seam part way, as the pin's one trace does (`ProcessRollOver`). The link is marched twice.
+- **A settled joint stays** (`trace_links`, `settled`). A joint of two links both kept from the trace before is not moved again.
+- **A stall every rail rolls on from** (`plan.rs`, `all_onto_next`). A march that stalls toward a join is settled where every
+  smooth crossing at that end goes onto a face the next link's run lies on.
+- **A crossing past the End's cap** (`plan.rs`, `past_the_cap`). Where the chain ends at a smooth vertex and an unasked crease
+  runs on, the End is the plane square to the edge; a smooth crossing past it is not the round's. The pin drops its trace
+  past the cap too (`make_end_at_smooth_vertex`).
+
+Checked against an integral made without a kernel, within 5e-6 mm3, Sample: cut 15 at 1.25, 1.3, 1.35, 1.4 and 1.5, cut 10 at
+0.8 and 1.3; all 21 faces, 51 edges, 32 vertices, as solidcore. Prove builds the same sizes but 1.5. Still refused by
+`trace_station`: cut 10 at 1.5, cut 15 at 1.5 under Prove, and the NURBS twin of cut 15 at 1.5. solidcore builds both sizes (row PF7374).
