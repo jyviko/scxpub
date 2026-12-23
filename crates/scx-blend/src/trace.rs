@@ -1725,11 +1725,17 @@ fn trace_links(
     // row PF101: links whose start at a join waits for the link across it ([`Begun::Waits`]),
     // with their refusal at the middle; the first such refusal is the trace's where none starts
     let mut waiting: Vec<(usize, LinkAsk<'_, '_>, [f64; 2], TraceError)> = Vec::new();
+    // row PF7176: the links whose run is the trace before's, its joints with each other settled
+    // there
+    let mut kept = vec![false; n];
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
         let same = |first| before.and_then(|b| b.same_across_seams(link.sole(), centred, first));
         let (joins, beside) = link_context(body, chain, k, link)?;
         if let Some(r) = same(None) {
             *off |= off_own(body, r);
+            if let Some(k) = kept.get_mut(k) {
+                *k = true;
+            }
             if let Some(slot) = slots.get_mut(k) {
                 *slot = Some((r.clone(), (m, None, joins, beside, [None; 2], [false; 2])));
             }
@@ -1791,11 +1797,22 @@ fn trace_links(
                 continue;
             }
         };
+        let (first, r, ran_on) = if neighbours && n > 1 && past.is_empty() {
+            match own_stretch_start(&ask, &r, tv, budget).map_err(|e| first_waiting(&waiting, e))? {
+                Some((t, own)) => (Some(t), own, false),
+                None => (first, r, ran_on),
+            }
+        } else {
+            (first, r, ran_on)
+        };
         if let Some(t) = first {
             restarted.push((link.sole(), t));
         }
         if n == 1 {
             lone_off = middle_off.map(|f| (link.sole(), f));
+        }
+        if let Some(k) = kept.get_mut(k) {
+            *k = ran_on;
         }
         // the trace before ran a restarted link on already
         let most_on = if ran_on { 0 } else { crate::runout::RUN_ON };
@@ -1864,6 +1881,11 @@ fn trace_links(
     // section both reach (the pin's Join). The next link moves where its spine has that
     // section, else the one before
     let pairs = n - usize::from(!chain.is_closed());
+    // row PF7176: a joint of two links the trace before ran is as that trace left it: moved
+    // again from runs that end at it already, one link would be marched without the crossing
+    // it was moved onto
+    let settled =
+        |k: usize, next: usize| kept.get(k) == Some(&true) && kept.get(next) == Some(&true);
     // row PF2362: whether link `k`'s end `end` takes a radial section
     let on_radial = |k: usize, end: usize| {
         sections
@@ -1890,7 +1912,7 @@ fn trace_links(
         } else {
             edge.start().id()
         };
-        if still(a) || still(b) || !chain.turns_at(v) {
+        if settled(k, next) || still(a) || still(b) || !chain.turns_at(v) {
             continue;
         }
         let (ea, eb) = (usize::from(la.is_forward()), usize::from(!lb.is_forward()));
@@ -1956,7 +1978,7 @@ fn trace_links(
         // (below), as the pin's one spine of the smooth sequence; one joined across a sharp
         // side edge is not (row `PF2333`)
         let turned = chain.turns_at(v);
-        if still(a) || still(b) || chain.across_at(v) {
+        if settled(k, next) || still(a) || still(b) || chain.across_at(v) {
             continue;
         }
         let (ea, eb) = (usize::from(la.is_forward()), usize::from(!lb.is_forward()));
@@ -3062,6 +3084,75 @@ fn own_face_start<O, C: ?Sized>(
         }
     }
     None
+}
+
+/// Row `PF7176`: the stretch of the link along `tv` where the ball of `run`, traced on a smooth
+/// neighbour `onto` of one of the edge's own two faces, `own`, touches both of those: past
+/// where the neighbour's rail leaves toward an end, back over the seam, and before the other
+/// rail leaves its face or the edge ends there. `None` where no end has such a stretch, or
+/// both do (the run is then on the neighbour between them).
+fn own_stretch(run: &Run, own: &[FaceId], [ta, tb]: [f64; 2]) -> Option<f64> {
+    let [f0, f1] = run.faces();
+    let (on, off) = match (own.contains(&f0), own.contains(&f1)) {
+        (false, true) => (0, 1),
+        (true, false) => (1, 0),
+        _ => return None,
+    };
+    let exit = |rail: usize, end: usize| match run.ends().get(rail)?.get(end)? {
+        TraceEnd::Boundary { bracket: [_, out] } => Some(*out),
+        _ => None,
+    };
+    let stretch = |end: usize, at_end: f64| {
+        let back = exit(on, end)?;
+        let toward = if end == 0 { -1.0 } else { 1.0 };
+        let last = exit(off, end).map_or(at_end, |t| {
+            if (at_end - t) * toward > 0.0 {
+                t
+            } else {
+                at_end
+            }
+        });
+        ((last - back) * toward > 0.0).then_some(0.5 * (back + last))
+    };
+    match (stretch(0, ta), stretch(1, tb)) {
+        (Some(t), None) | (None, Some(t)) => Some(t),
+        _ => None,
+    }
+}
+
+/// Row `PF7176`: the link of `ask` started on its edge's own two faces where `run`, started on
+/// a smooth neighbour of one, shows its ball touching both ([`own_stretch`]), as row `PF5771`
+/// starts it where one of its fixed stations does ([`own_face_start`]): its station and run.
+/// The rail then rolls on over the seam onto the neighbour part way, as the pin's one trace of
+/// the smooth sequence does (`ProcessRollOver`). `None` where `run` stands; a refusal of the
+/// station chosen stands, as there.
+/// perf: the link is marched a second time, only where it started on a neighbour and has such
+/// a stretch.
+fn own_stretch_start(
+    ask: &LinkAsk<'_, '_>,
+    run: &Run,
+    tv: [f64; 2],
+    budget: &mut Budget,
+) -> Result<Option<(f64, Run)>, TraceError> {
+    let own: Vec<FaceId> = ask
+        .body
+        .edge(ask.e)
+        .ok_or(TraceError::NoEdge { edge: ask.e })?
+        .fins()
+        .map(|f| f.face)
+        .collect();
+    let Some(t) = own_stretch(run, &own, tv) else {
+        return Ok(None);
+    };
+    budget.charge(1)?;
+    match ask.run_with::<FirstStation>(Some(t), false, [None; 2], false, budget) {
+        Ok(()) => {}
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+        // a station off its own faces is no start there
+        Err(_) => return Ok(None),
+    }
+    ask.run_with::<Whole>(Some(t), false, [None; 2], false, budget)
+        .map(|r| Some((t, r)))
 }
 
 /// Where a link starts ([`started`]): the station it is first traced from (`None` at its
