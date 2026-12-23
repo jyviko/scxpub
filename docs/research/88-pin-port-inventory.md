@@ -149470,12 +149470,18 @@ Tests and evidence only; no kernel code.
 - **Why the Full check was undecided on the leaning lugs:** the carried side is a longer record of the same net, and the Boolean merges faces on equal records only, so the wall was left as two faces with an edge at the foot, and the check
   could not tell where one net meets itself. They are merged now (`made_merge::carried_sides`): the two nets are compared by their control points on the shorter one's domain (`run_on`, 2.6e-13 mm apart here). One face fewer, all clean.
 - `side_strip`: one side against itself, where neighbouring end tangents run together. Height strictly monotone down the side and every normal within a right angle of one level direction, so each section is a graph; else pieces apart along an
-  axis. Certified enclosures, halved up to a cap; what is left is refused.
+  axis. Certified enclosures, halved up to a cap; what is left is refused. Every column is proved to run from the foot to the blend's own depth, nothing let off at either end; the sides are carried 1/8 past it, so what the proof does not
+  read is cut away. A side runs on over its seam only where its surface is joined there along every column and the side takes all of it (`joined`: a whole period, or a net whose end rows are one to rounding); a side cropped short of
+  that is read pair by pair.
 - `sides_meet` also reads the lowest point of a circle or ellipse two sides cross along, and a ring torus's turn, so a lens is carried to just short of where it closes.
 - Two walls each upright within the tilt may cross along a line that leans many times as far; the foot's corners are read too (`corners_lean`). Walls y = +-(0.01 x + 2e-7 z): the tip stays where it was, 40 up.
-- A torus about the support's normal is lowest along a whole circle. One point of it is asked: from it along the circle to any point in the face, the face's boundary is crossed at that height, and the edges are read as well.
+- A torus about the support's normal, or nearly, is lowest along a whole circle or nearly. The lowest point is built from the normal's components in the torus's frame, so it is on the tube at any tilt; it is known round the axis only as well
+  as those components are, and over that angle the surface rises by less than `2 R e`, `e` a few roundings. A lowest point in the face with the read one outside it has the face's boundary between them within that rise, and the edges are
+  read as well (`lowest_point`). R 10000, r 2.5, 1e-7 off the normal, 60 degrees each way: the middle dips 0.00025 under the plane with every edge above it, and is found.
 - Limits, refused by name: sides are carried 9/8 of the depth, so sides that meet between the blend and that depth are refused unless the meeting is read in closed form; a turned spline side (a procedural surface) has no continuation.
 - Limits of the Boolean, refused by name (`KeepError::Boolean`), found on a boss with a closed spline outline whose sides narrow to its foot: the outline cut inside one smooth curve (the body and the carried boss share
   that wall, `EdgeSurface`), and a chamfer whose own line runs through the outline's joints (`AfterFoot(Build)`). Meeting the carried boss with the body less its boss, grown by a slab above the support, would leave no wall shared by both.
+- Neither limit takes a right body away. On 48 calls (that boss, lean -0.05 to 0.15, drawn or cut, chamfer 4 and 5, round 5 and 9, three modes each) main leaves nothing under the boss at 4 and 5, in silence and Full clean, where 0.76 to 8.17
+  belongs, and refuses round 9 (`Consumed`). The pin (0711cd35e3) refuses 4 and 5 where the sides lean and goes straight down at 9.
 - Not covered: a cut through the part under a concave round reads its walls upright over the foot's width.
 - sampled: none added. retries: none.

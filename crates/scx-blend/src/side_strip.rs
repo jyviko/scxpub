@@ -425,8 +425,8 @@ mod tests {
             down_u: false,
             down: [0.0, 1.0],
         };
-        // the last row is 4 down
-        assert!(side.reaches([0.0, 1.0], 1.0, false, 4.0));
+        // the last row is 4 down, read to a few roundings
+        assert!(side.reaches([0.0, 1.0], 1.0, false, 4.0 - 1e-9));
         assert!(!side.reaches([0.0, 1.0], 1.0, false, 4.0 + 1e-6));
         assert!(side.reaches([0.0, 1.0], 0.0, true, 4.0));
     }

@@ -1659,8 +1659,9 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Truth: one rule for every size. The sides carried on along their own slopes leave 2.038271 of what the round of 3 would take and 61.919183 at 8; straight down leaves 1.952484 and 55.725070.
 - solidcore (4ea5c83307, fixes on, release probe): 2.038271 at 3 and 55.725070 at 8, the first rule and then the second. At 4.5, where the round's line passes the foot's back, the two differ by 11.5 to 10.8. At a lean of 3 in 4 it builds 3 and refuses 8; cones of any lean over 19 degrees are refused.
 - Mechanism (source read): the line running into the foot is refused as into material and built by `round_into_wall`, along the walls; the whole foot inside the band goes to `keep_features`, which sweeps the footprint along the face's normal, by its own comment a stand-in "until leaning walls are continued along their own lean".
-- scx: the walls' own slopes at every size.
-- Row: `PF6778` (scx follows one rule). Evidence: scx-blend `tests/wall_foot_setting.rs` `a_leaning_lug_s_sides_go_on_below_its_foot`. Seen: pin 4ea5c83307.
+- The same on curved sides: a boss with a closed spline outline (6 x 4.6, about 5 from the edge) on the block 40 x 30 x 14, `1 + 4 g` as large 4 up. solidcore (0711cd35e3) refuses chamfers 4 and 5 and the round 5 at every `g` but 0 (`TooLarge`, 3.10), and the round 9 leaves 18.676435 under it, straight down, at `g` -0.05, 0.02, 0.05 and 0.1 alike; at 0.15 it refuses that too. Along the sides (the integral of the section) 20.292219, 18.103251, 17.307851 and 16.126527 stay.
+- scx: the walls' own slopes at every size, or a refusal by name.
+- Row: `PF6778`, `PF7036` (scx follows one rule). Evidence: scx-blend `tests/wall_foot_setting.rs` `a_leaning_lug_s_sides_go_on_below_its_foot`, `tests/boss_sides.rs` `end_tangents_that_run_together_carry_a_boss_until_they_meet`. Seen: pins 4ea5c83307, 0711cd35e3.
 
 ## Wrong intersections, projections and sections
 
