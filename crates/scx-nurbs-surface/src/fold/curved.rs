@@ -1379,6 +1379,9 @@ impl Search<'_> {
     /// Whether the sheet folds about the one place of `cell` where the normal turns over between
     /// the middles of two sides of it, if it does so in a bend closer than two sides of a sheet
     /// may lie over each other in. It finds a fold in few pieces and settles nothing else.
+    // perf: a look ahead, and so a place asked twice: the cells of a turn that is no fold are asked
+    // by the search again in their order. At most [`PROBES`] places of a surface, charged as the
+    // rest; without it five of the nine folds of the tests are not reached within [`MOST_WORK`].
     fn probed(
         &mut self,
         key: Key,
