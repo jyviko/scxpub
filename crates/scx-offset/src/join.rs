@@ -76,7 +76,7 @@ use crate::error::{
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
-use crate::meets::{Meet, continued_ruled, folds_first, meet_revolved, meet_surface};
+use crate::meets::{Meet, MeetFits, continued_ruled, folds_first, meet_revolved, meet_surface};
 use crate::moved_round;
 use crate::planar::{Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
@@ -919,6 +919,8 @@ fn replaced_on_nets(
     // Row PF3762: the certified fit is also the cheaper here, the sampled rule's twice the
     // largest sample asking about three times the spans of the forms' bound on a thread's
     // flank, and every later march walking them.
+    // A revolution's meridian is the caller's in either case (row PF6906): the pin fits it by
+    // samples in every mode (`Owed::FitWithin`), and certifying it was most of a local move.
     let proofs = if matches!(offsetting, Offsetting::Faces) {
         Proofs::Prove
     } else {
@@ -926,8 +928,13 @@ fn replaced_on_nets(
     };
     // Revolutions first: offset on their own domain, their base is not continued (`meets`
     // module docs, "A revolution").
+    let fits = MeetFits {
+        aim,
+        revolution: cx.settings.proofs,
+        screw: proofs,
+    };
     let mut revolved = offsets_by(body, asks, stop, |face, along| {
-        meet_revolved(face, along, &distances, (aim, proofs), zone, budget, stop)
+        meet_revolved(face, along, &distances, fits, zone, budget, stop)
     })
     .map_err(OffsetError::Faces)?
     .into_iter()

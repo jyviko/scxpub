@@ -10,13 +10,13 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, deferred};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::{Bound, Turn, Wall};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -290,22 +290,27 @@ fn swapped_half() -> (Brep, FaceId) {
 }
 
 /// Row PF5863: the wall on a net whose turn runs along `v` moves as the other does, to the exact
-/// offset's volume, in and out.
+/// offset's volume, in and out. Under Sample its meridian is fitted by samples, which the moved
+/// body says it owes; Prove certifies it (row PF6906).
 #[test]
 fn a_revolved_arcs_wall_turning_along_v_moves_the_same() {
     let (b, wall) = swapped_half();
     // half the turn, with no bore: `exact_volume` leaves out the bore's 4 pi
     let exact = |d: f64| 0.5 * (exact_volume(d) + 4.0 * PI);
     assert!((vol(&b) - exact(0.0)).abs() < 1e-8);
-    for d in [-0.50_f64, -0.25, 0.25] {
-        let done = with_cx(|cx| offset_faces(&b, &[(wall, Length::from_mm(d))], Join::Extend, cx))
-            .unwrap_or_else(|e| panic!("d {d}: {e:?}"));
-        let r = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap());
-        assert!(r.is_clean() && r.class == Class::Solid, "d {d}: {r:?}");
-        let (got, want) = (vol(&done.body), exact(d));
-        // tighter than the zone over the wall, whose area is 9.8 pi at -0.50 and 13.1 pi at
-        // +0.25: a regression's bar
-        assert!((got - want).abs() < 6e-5, "d {d}: volume {got} vs {want}");
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for d in [-0.50_f64, -0.25, 0.25] {
+            let what = format!("{proofs:?} d {d}");
+            let done = moved(&b, &[(wall, d)], proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let r = with_cx(|cx| scx_check::check(&done, cx, Scope::Full).unwrap());
+            assert!(r.is_clean() && r.class == Class::Solid, "{what}: {r:?}");
+            let (got, want) = (vol(&done), exact(d));
+            // tighter than the zone over the wall, whose area is 9.8 pi at -0.50 and 13.1 pi at
+            // +0.25: a regression's bar
+            assert!((got - want).abs() < 6e-5, "{what}: volume {got} vs {want}");
+            let owed = deferred(&done).iter().any(|(_, o)| *o == Owed::FitWithin);
+            assert_eq!(owed, proofs.samples(), "{what}");
+        }
     }
 }
 
