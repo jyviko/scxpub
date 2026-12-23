@@ -190,6 +190,7 @@ use crate::error::SsiError;
 use held::Held;
 
 mod certify;
+mod cone;
 mod held;
 
 pub(super) use certify::{inv4, jacobian, radius, reach, rounding_floor};
@@ -3313,7 +3314,7 @@ impl March<'_, '_> {
         d: Vec3,
         at: &mut [Point2; 2],
     ) -> Result<Option<(State, f64, f64)>, SsiError> {
-        let Some(np) = self.nodes.get(n).map(|r| r.point) else {
+        let Some((np, err)) = self.nodes.get(n).map(|r| (r.point, r.err)) else {
             return Ok(None);
         };
         // The first step stops short of every other node, so the next one ahead is met
@@ -3334,7 +3335,7 @@ impl March<'_, '_> {
                 *at = over;
                 continue;
             }
-            let mut held = self.held_about(at, far);
+            let mut held = self.held_about(np, err, d, at, &vel, far)?;
             let mut h = far;
             while h >= self.res {
                 self.budget.charge(1)?;
@@ -3360,8 +3361,12 @@ impl March<'_, '_> {
                     && let Some(sign) = self.leaves_along(np, d, &q, h)
                     && self.passed_from_node(n, d, at, &q, sign).is_some()
                 {
+                    // The step's end is the point shown to be the arc's, not the one read.
                     self.hold(&mut held, n, d, at, &vel, h)?;
-                    if held.holds(&q.uv, h, |k, axis| self.uv_tol(&q, k, axis)) {
+                    if let Some(q) = self.on_arc(&held, np, d, &q, h)
+                        && let Some(q) = self.within_rounding(&q)
+                        && frame(&q).is_some_and(|f| f.t.dot(d) * sign > 0.0)
+                    {
                         return Ok(Some((q, sign, h)));
                     }
                 }
@@ -3429,11 +3434,11 @@ impl March<'_, '_> {
                 if held.left || held.stuck() {
                     break;
                 }
-                if held.holds(&q.uv, h, |k, axis| self.uv_tol(&q, k, axis))
-                    && self.within_rounding(&q).is_some()
-                    && self.passed_from_node(n, d, at, &q, sign).is_some()
+                if let Some(p) = self.on_arc(&held, np, d, &q, h)
+                    && self.within_rounding(&p).is_some()
+                    && self.passed_from_node(n, d, at, &p, sign).is_some()
                 {
-                    last = Some((*q, h));
+                    last = Some((p, h));
                 }
                 if self.off_edges(&q) > 1.0 {
                     break;
@@ -6715,7 +6720,7 @@ mod node_tests {
                 });
                 let st = m.state(AT).unwrap();
                 let vel = [0, 1].map(|k| st.j[k].velocity(Vec3::X).unwrap());
-                let mut held = m.held_about(&AT, 8.0 * r);
+                let mut held = m.held_about(st.p, r, Vec3::X, &AT, &vel, 8.0 * r).unwrap();
                 m.hold(&mut held, 0, Vec3::X, &AT, &vel, 8.0 * r).unwrap();
                 assert_eq!(held.left, !stays, "{deep}: {held:?}");
                 if stays {
@@ -6749,10 +6754,135 @@ mod node_tests {
             });
             let st = m.state(AT).unwrap();
             let vel = [0, 1].map(|k| st.j[k].velocity(Vec3::X).unwrap());
-            let mut held = m.held_about(&AT, 64.0 * r);
-            assert!(held.to < 2.0 * r, "{held:?}");
+            let mut held = m.held_about(st.p, r, Vec3::X, &AT, &vel, 64.0 * r).unwrap();
             m.hold(&mut held, 0, Vec3::X, &AT, &vel, 64.0 * r).unwrap();
             assert!(held.to >= 64.0 * r && !held.ended(), "{held:?}");
+        }
+    }
+
+    /// The floor, and `z = k x (y - g(x))` over `[-1, 1]^2`, `g` the dip `-deep (4 t (1 - t))^3`
+    /// at `x = t long` between 0 and `long` and zero elsewhere: they cross at the origin along the
+    /// `y` axis and `y = g(x)`, which dips and comes back, its joins twice differentiable.
+    fn dipping(k: f64, long: f64, deep: f64) -> [Surface; 2] {
+        const P: usize = 7;
+        let knots = [vec![-1.0; 8], vec![0.0; 5], vec![long; 5], vec![1.0; 8]].concat();
+        // `x (y - g)` in powers of `t = x / long`, on the three pieces.
+        let z = |y: f64, piece: usize| {
+            let mut c = [0.0; P + 1];
+            c[1] = k * long * y;
+            if piece == 1 {
+                for (c, b) in c[4..].iter_mut().zip([1.0, -3.0, 3.0, -1.0]) {
+                    *c = k * long * deep * 64.0 * b;
+                }
+            }
+            c
+        };
+        // The blossom of a polynomial at seven knots: its powers' symmetric means.
+        let blossom = |c: &[f64; P + 1], at: &[f64]| {
+            let mut e = [0.0; P + 1];
+            e[0] = 1.0;
+            for t in at {
+                for m in (1..=P).rev() {
+                    e[m] += e[m - 1] * t / long;
+                }
+            }
+            let of = [1.0, 7.0, 21.0, 35.0, 35.0, 21.0, 7.0, 1.0];
+            (0..=P).map(|m| c[m] * e[m] / of[m]).sum::<f64>()
+        };
+        let count = knots.len() - P - 1;
+        let mut points = Vec::new();
+        for i in 0..count {
+            let at = &knots[i + 1..=i + P];
+            // A piece the control point serves.
+            let span = (i..=i + P).find(|&j| knots[j] < knots[j + 1]).unwrap();
+            let piece = usize::from(knots[span] >= 0.0) + usize::from(knots[span] >= long);
+            let x = at.iter().sum::<f64>() / 7.0;
+            for y in [-1.0, 1.0] {
+                points.push([x, y, blossom(&z(y, piece), at)]);
+            }
+        }
+        let kv = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(count, 2, points).unwrap();
+        let s = NurbsSurface::new(KnotVector::new(P, knots).unwrap(), kv, net, None).unwrap();
+        [graph(0.0, 0.0, 0.0), Surface::Nurbs(Arc::new(s))]
+    }
+
+    /// The arm along `x` leaves the floor's window and is back before its first step's end, where the
+    /// step's guess is exact and its tangent straight ([`dipping`]): at the resolution, `deep` ten
+    /// times it, and in a chart near isometric where the way there is twenty times the step. No step
+    /// goes over the dip, the arc is held to where it leaves at most, and the start where it comes
+    /// back is left to its own walk. So in both orders.
+    #[test]
+    fn an_arm_that_dips_out_within_its_first_step_is_not_walked_over_the_dip() {
+        let r = 1e-5;
+        for (long, floor, k) in [(r, 0.25, 1.0 / r), (1e3 * r, 4.0, 1.0)] {
+            let deep = 10.0 * long;
+            let [flat, dip] = dipping(k, long, deep);
+            // `(4 t (1 - t))^3` is a tenth of the floor's depth where it leaves and comes back.
+            let part = (floor / 10.0_f64).cbrt();
+            let leaves = 0.5 * (1.0 - (1.0 - part).sqrt());
+            let y = |t: f64| -deep * (4.0 * t * (1.0 - t)).powi(3);
+            let (at, off) = (Point2::new(0.5 * long, y(0.5)), y(0.5) + floor * long);
+            let on = [&flat, &dip].map(|s| s.point(at));
+            assert!(
+                (on[0] - on[1]).length() < 1e-9 * long && off < -5.0 * long,
+                "{on:?}"
+            );
+            let (cut, whole) = (above(-floor * long), above(-1.0));
+            for swap in [false, true] {
+                let (s, e) = if swap {
+                    ([&dip, &flat], [&whole, &cut])
+                } else {
+                    ([&flat, &dip], [&cut, &whole])
+                };
+                let back = Point2::new((1.0 - leaves) * long, -floor * long);
+                for seeded in [false, true] {
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+                    m.hmax = long;
+                    if seeded {
+                        m.seeds.push(SeedRec {
+                            point: Point3::new(back.x, back.y, 0.0),
+                            uv: [back; 2],
+                            rim: Some(if swap { Rim::B } else { Rim::A }),
+                            end: true,
+                            used: false,
+                        });
+                        m.by_x = vec![0];
+                    }
+                    m.nodes.push(NodeRec {
+                        point: Point3::new(0.0, 0.0, 0.0),
+                        uv: AT,
+                        slots: [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y].map(|d| (d, false)),
+                        err: r,
+                    });
+                    let case = format!("{long} {swap} {seeded}");
+                    let st = m.state(AT).unwrap();
+                    let vel = [0, 1].map(|k| st.j[k].velocity(Vec3::X).unwrap());
+                    let mut held = m.held_about(st.p, r, Vec3::X, &AT, &vel, long).unwrap();
+                    m.hold(&mut held, 0, Vec3::X, &AT, &vel, long).unwrap();
+                    // A coincidence past the edge, it has left.
+                    let past = (0.1 * (floor + r / long)).cbrt();
+                    let past = 0.5 * (1.0 - (1.0 - past).sqrt()) * long;
+                    assert!(
+                        held.left && held.to > 0.0 && held.to <= past,
+                        "{case}: {held:?}"
+                    );
+                    let mut from = AT;
+                    if let Ok(Some((q, ..))) = m.first_station(0, Vec3::X, &mut from) {
+                        assert!(q.p.x <= past, "{case}: {q:?}");
+                    }
+                    match m.leave_node(0, Vec3::X, &[]) {
+                        Ok(arm) => {
+                            let to = arm.last().map_or(0.0, |r| r.verts.last().unwrap().p.x);
+                            assert!(to <= past, "{case}: {to}");
+                        }
+                        Err(SsiError::Stalled { .. }) => {}
+                        Err(e) => panic!("{case}: {e:?}"),
+                    }
+                    assert!(!m.seeds.iter().any(|s| s.used), "{case}");
+                }
+            }
         }
     }
 

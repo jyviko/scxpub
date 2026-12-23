@@ -73,6 +73,13 @@ fn jets<const N: usize>(
         .ok()
 }
 
+/// The points and the first partials of `n` over the box `uv` ([`jets`]), as `[p, u, v]`,
+/// every piece it meets.
+pub(super) fn tangents(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Vec3<Ivl>; 3]> {
+    let j = jets::<1>(n, uv, 0)?;
+    Some([part(&j, 0, 0)?, part(&j, 1, 0)?, part(&j, 0, 1)?])
+}
+
 /// The first partials of `n` over the box `uv` ([`jets`]), every piece it meets.
 pub(super) fn firsts(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Vec3<Ivl>; 2]> {
     let j = jets::<1>(n, uv, 0)?;

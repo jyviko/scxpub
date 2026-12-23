@@ -4,16 +4,19 @@
 //! The points a first step from a node ends at say nothing of the way to them: a patch may turn
 //! back in its parameter, so the arc leaves the extent and comes back. A step over that would
 //! join two arcs across the gap, and take the seed the second starts from. So the way is
-//! enclosed, not looked at. By the node, no curve on the surfaces of twice the step's length
-//! gets to an edge ([`March::clear_about`]). From there, or from the resolution on, the arc is
-//! taken in pieces between two planes across its direction, each from a solved point of it, with
-//! its parameters' rates enclosed over a box it is shown not to leave ([`March::rates_along`]).
+//! enclosed, not looked at. From the node to its first regular section the arc is one graph over
+//! its direction ([`March::cone`]). From there it is taken in pieces between two sections, planes
+//! across its direction. On each its crossing is proved in a box ([`March::root`]); its
+//! parameters' rates are enclosed over a box it is shown not to leave ([`March::rates_along`]),
+//! which carries the first crossing to the second section, and only one crossing there is in
+//! reach ([`March::carried`]). So each section's crossing is the same arc's.
 //!
 //! An arc past an edge by no more than the coincidence counts as within: there each of its
 //! points has a point of the extent within the coincidence, as an edge only touched has
-//! ([`March::touches`]). So does its start within the resolution of the node, or within the
-//! node's own distance to the curve: that part stands for the node.
+//! ([`March::touches`]). So does the stretch by the node that no graph is shown over, no longer
+//! than the resolution or the node's own distance to the curve: it stands for the node.
 
+use super::cone::{Boxes, Cone};
 use super::{
     Corr, Fix, Frame, Ivl, March, NEAR, Point2, Point3, SsiError, State, Vec2, Vec3, ahead,
     certify, coord, frame, iv, up,
@@ -22,8 +25,31 @@ use super::{
 /// A piece of the way is cut no shorter than this share of its distance from the node.
 const LEAST_SHARE: f64 = 1.0 / 256.0;
 
-/// A solved point of the arc is this share of the coincidence from it at most.
+/// An arm is shown from its node no nearer than to this share of the resolution.
+const LEAST_CONE: f64 = 1.0 / 4096.0;
+
+/// A solved point is this share of the coincidence from its section at most.
 const POINT: f64 = 1.0 / 64.0;
+
+/// A crossing of the surfaces on a section across an arc.
+#[derive(Debug)]
+struct Root {
+    st: Box<State>,
+    /// It is in here.
+    at: Boxes,
+    /// The only one in here.
+    alone: Boxes,
+}
+
+/// A stretch of an arc between two sections.
+#[derive(Debug)]
+struct Piece {
+    from: f64,
+    to: f64,
+    /// The arc's parameters at `from`, and their rates along the direction from there on.
+    start: Boxes,
+    rates: Boxes,
+}
 
 /// How far along its direction an arc from a node is shown to stay within the extents.
 #[derive(Debug)]
@@ -37,12 +63,14 @@ pub(super) struct Held {
     /// Followed to here: past `to` where it runs on neither shown within the coincidence of an
     /// edge nor past it by more.
     seen: f64,
-    /// The arc's point at `seen`; `None` before the first piece.
-    at: Option<Box<State>>,
+    /// The arc's point at `seen`; `None` before any.
+    at: Option<Root>,
     /// The next piece's length as a share of `seen`.
     share: f64,
-    /// The pieces' ends and where the arc's parameters are in each.
-    pieces: Vec<(f64, [[Ivl; 2]; 2])>,
+    /// The arc from the node to its first section.
+    cone: Option<Cone>,
+    /// The pieces from there on.
+    pieces: Vec<Piece>,
 }
 
 impl Held {
@@ -55,110 +83,245 @@ impl Held {
     pub(super) fn ended(&self) -> bool {
         self.left || self.stuck || self.seen > self.to
     }
-
-    /// Whether the point at `uv`, `h` along the direction, is where the arc is shown to be,
-    /// within `reach` in each parameter.
-    pub(super) fn holds(
-        &self,
-        uv: &[Point2; 2],
-        h: f64,
-        reach: impl Fn(usize, usize) -> f64,
-    ) -> bool {
-        if h > self.to {
-            return false;
-        }
-        let Some((_, bx)) = self.pieces.iter().find(|(end, _)| h <= *end) else {
-            return true;
-        };
-        bx.iter().enumerate().all(|(k, b)| {
-            b.iter().enumerate().all(|(axis, i)| {
-                let (x, e) = (coord(uv, k, axis), reach(k, axis));
-                x >= i.lo - e && x <= i.hi + e
-            })
-        })
-    }
 }
 
 impl March<'_, '_> {
-    /// The arc from the node at `at` along `d` before any piece of it: shown within the
-    /// extents to the greatest halving of `far` that [`Self::clear_about`] shows.
-    pub(super) fn held_about(&self, at: &[Point2; 2], far: f64) -> Held {
-        let mut to = far;
-        while to >= self.res && !self.clear_about(at, 2.0 * to) {
-            to *= 0.5;
-        }
-        let to = if to >= self.res { to } else { 0.0 };
-        Held {
-            to,
-            seen: to,
+    /// The arc from the node at `at`, its point `np`, along `d` before any piece of it: shown
+    /// within the extents to the greatest halving of `far` over which it is one graph
+    /// ([`Self::cone`]) and that graph is within them, or no further than the coincidence from
+    /// the node.
+    ///
+    /// perf: two enclosures of second partials and one crossing proved a node's arm, and again
+    /// for each halving the arm's direction does not already take past an edge.
+    pub(super) fn held_about(
+        &mut self,
+        np: Point3,
+        err: f64,
+        d: Vec3,
+        at: &[Point2; 2],
+        vel: &[Vec2; 2],
+        far: f64,
+    ) -> Result<Held, SsiError> {
+        let mut held = Held {
+            to: 0.0,
+            seen: 0.0,
             left: false,
             stuck: false,
             at: None,
             share: 0.5,
+            cone: None,
             pieces: Vec::new(),
-        }
-    }
-
-    /// Whether no curve on either surface from `at`, `l` long, gets to an edge or a seam of its
-    /// extent: over a box within the extent no parameter moves faster than `|S_v| / |S_u x S_v|`
-    /// (and the like), nor so out of the box in `l`.
-    fn clear_about(&self, at: &[Point2; 2], l: f64) -> bool {
-        let Some(st) = self.state(*at) else {
-            return false;
         };
-        (0..2).all(|k| {
-            let sd = self.side(k);
-            let Some(j) = st.j.get(k) else { return false };
-            let area = j.su.cross(j.sv).length();
-            let room = [j.sv, j.su].map(|s| 1.5 * l * s.length() / area);
-            let [ru, rv] = room;
-            let bx = [(0, ru), (1, rv)].map(|(axis, r)| {
-                let x = coord(at, k, axis);
-                Ivl::new(x - r, x + r)
-            });
-            let [bu, bv] = bx;
-            let within = |b: Ivl, axis: usize| b.lo >= sd.lo(axis) && b.hi <= sd.hi(axis);
-            if !(within(bu, 0) && within(bv, 1)) {
-                return false;
+        if (0..2).any(|k| self.side(k).n.is_none()) {
+            return Ok(held);
+        }
+        let least = LEAST_CONE * self.res;
+        let mut x = far;
+        while x >= least {
+            let ends = ahead(at, vel, x).map(|q| [iv(q.x), iv(q.y)]);
+            if x <= self.res || self.within_coincidence(&ends) {
+                self.budget.charge(1)?;
+                self.stop.check()?;
+                if let Some(cone) = self.cone(np, d, at, x)
+                    && cone.stands_from() <= 2.0 * self.res.max(err)
+                    && (self.within_coincidence(&cone.on) || self.about_node(at, &cone.on))
+                    && let Some(st) = self.arc_point(np, d, ahead(at, vel, x), x)
+                    && let Some(root) = self.root(np, d, x, st)
+                    && self.in_cone(&cone, &root.st, &root.at, x)
+                {
+                    (held.to, held.seen) = (x, x);
+                    held.cone = Some(cone);
+                    held.at = Some(root);
+                    return Ok(held);
+                }
             }
-            let Some([su, sv]) = sd.n.as_deref().and_then(|n| certify::firsts(n, bx)) else {
-                return false;
-            };
-            let area = su.cross(sv).norm().lo;
-            area > 0.0
-                && [(sv, ru), (su, rv)]
-                    .iter()
-                    .all(|(s, r)| up(up(s.norm().hi / area) * l) < *r)
-        })
+            x *= 0.5;
+        }
+        held.stuck = true;
+        Ok(held)
     }
 
-    /// The point of the arc `x` along `d` from `np`, solved from `guess`. Near the node the
-    /// surfaces' gap says little of the distance to the arc, which is the gap over the sine of
-    /// their angle: that is held to [`POINT`] of the coincidence.
+    /// Whether every point in the boxes `on` is within the coincidence of the node at `at`, which
+    /// is within the extents.
+    fn about_node(&self, at: &[Point2; 2], on: &Boxes) -> bool {
+        self.inside(at)
+            && (0..2).all(|k| {
+                let (Some(b), Some(uv)) = (on.get(k), at.get(k)) else {
+                    return false;
+                };
+                let off = [b[0] - iv(uv.x), b[1] - iv(uv.y)];
+                self.moves(k, *b, *uv, off).is_some_and(|l| l <= self.tol)
+            })
+    }
+
+    /// How far surface `k`'s points go at most for the uv displacements `off`, over the box `b` and
+    /// `uv` beside it.
+    fn moves(&self, k: usize, b: [Ivl; 2], uv: Point2, off: [Ivl; 2]) -> Option<f64> {
+        let over = [b[0].hull(iv(uv.x)), b[1].hull(iv(uv.y))];
+        let [su, sv] = certify::firsts(self.side(k).n.as_deref()?, over)?;
+        Some((su * off[0] + sv * off[1]).norm().hi)
+    }
+
+    /// The point of the arc `x` along `d` from `np`, solved from `guess`.
     fn arc_point(&self, np: Point3, d: Vec3, guess: [Point2; 2], x: f64) -> Option<Box<State>> {
         let fix = Fix::Free {
             x0: np + d * x,
             n: d,
         };
-        let off = POINT * self.tol;
-        let Corr::Done(q) = self.correct_to(guess, fix, self.tol, off) else {
-            return None;
-        };
-        let [ja, jb] = &q.j;
-        let sin = ja.normal()?.cross(jb.normal()?).length();
-        (q.gap <= off * sin).then_some(q)
+        match self.correct_to(guess, fix, POINT * self.tol, 0.0) {
+            Corr::Done(q) => Some(q),
+            _ => None,
+        }
     }
 
-    /// How far the arc's parameters may be from a solved point's, as a share of a length's in
-    /// them: the surfaces' gap there, and its rounding, over the sine of their angle; four times
-    /// that, for a patch whose parameter lines are not square to each other.
-    fn point_error(st: &State) -> f64 {
-        let [ja, jb] = &st.j;
-        let (Some(na), Some(nb)) = (ja.normal(), jb.normal()) else {
-            return f64::INFINITY;
+    /// The step of the interval Newton method for the crossing of the surfaces on the section `x`
+    /// along `d` from `np`, about the solved `st`: how far from `st` any crossing in the boxes
+    /// `over` is. The four equations are the surfaces' difference and the place of the first's
+    /// point along `d`, with their rounding.
+    fn newton(&self, np: Point3, d: Vec3, x: f64, st: &State, over: &Boxes) -> Option<[Ivl; 4]> {
+        let [na, nb] = [self.side(0).n.as_deref()?, self.side(1).n.as_deref()?];
+        let [ua, ub] = st.uv;
+        let [pa, au, av] = certify::tangents(na, [iv(ua.x), iv(ua.y)])?;
+        let [pb, bu, bv] = certify::tangents(nb, [iv(ub.x), iv(ub.y)])?;
+        let (d, zero) = (d.map(iv), iv(0.0));
+        let rows = |au: Vec3<Ivl>, av: Vec3<Ivl>, bu: Vec3<Ivl>, bv: Vec3<Ivl>| {
+            [
+                [au.x, av.x, zero - bu.x, zero - bv.x],
+                [au.y, av.y, zero - bu.y, zero - bv.y],
+                [au.z, av.z, zero - bu.z, zero - bv.z],
+                [au.dot(d), av.dot(d), zero, zero],
+            ]
         };
-        let size = ja.p.max_dimension().max(jb.p.max_dimension());
-        4.0 * (st.gap + 16.0 * f64::EPSILON * size) / na.cross(nb).length()
+        let inv = certify::inv4(&rows(au, av, bu, bv).map(|r| r.map(Ivl::mid)))?;
+        let gap = pa - pb;
+        let along = (pa - Vec3::new(np.x, np.y, np.z).map(iv)).dot(d) - iv(x);
+        let f = [gap.x, gap.y, gap.z, along];
+        let ([oa, ob], at) = (over, [ua.x, ua.y, ub.x, ub.y]);
+        let [au, av] = certify::firsts(na, *oa)?;
+        let [bu, bv] = certify::firsts(nb, *ob)?;
+        let j = rows(au, av, bu, bv);
+        let mut off = [oa[0], oa[1], ob[0], ob[1]];
+        for (o, at) in off.iter_mut().zip(at) {
+            *o = *o - iv(at);
+        }
+        let mut out = [zero; 4];
+        for (i, (m, out)) in inv.iter().zip(&mut out).enumerate() {
+            for (m, f) in m.iter().zip(f) {
+                *out = *out - f * iv(*m);
+            }
+            for (c, o) in off.iter().enumerate() {
+                let mut a = iv(if i == c { 1.0 } else { 0.0 });
+                for (m, row) in m.iter().zip(&j) {
+                    a = a - *row.get(c)? * iv(*m);
+                }
+                *out = *out + a * *o;
+            }
+        }
+        out.iter().all(|x| x.is_finite()).then_some(out)
+    }
+
+    /// The boxes `off` from the parameters of `st`.
+    fn about(st: &State, off: [Ivl; 4]) -> Boxes {
+        let ([ua, ub], [a, b, c, e]) = (st.uv, off);
+        [[iv(ua.x) + a, iv(ua.y) + b], [iv(ub.x) + c, iv(ub.y) + e]]
+    }
+
+    /// The crossing of the surfaces beside the solved `st`, on the section `x` along `d` from
+    /// `np`: shown to be there, and the only one near.
+    fn root(&self, np: Point3, d: Vec3, x: f64, st: Box<State>) -> Option<Root> {
+        let point = Self::about(&st, [iv(0.0); 4]);
+        let first = self.newton(np, d, x, &st, &point)?;
+        let size = st
+            .uv
+            .iter()
+            .fold(1.0_f64, |m, q| m.max(q.x.abs()).max(q.y.abs()));
+        // Twice as wide as a step at the point, and over the parameters' own rounding.
+        let wide = first.map(|x| {
+            let r = up(2.0 * x.mag() + 8.0 * f64::EPSILON * size);
+            Ivl::new(-r, r)
+        });
+        let alone = Self::about(&st, wide);
+        let at = self.newton(np, d, x, &st, &alone)?;
+        let inside = at
+            .iter()
+            .zip(&wide)
+            .all(|(a, w)| a.lo > w.lo && a.hi < w.hi);
+        inside.then(|| Root {
+            at: Self::about(&st, at),
+            alone,
+            st,
+        })
+    }
+
+    /// Whether every crossing on the section `x` in the boxes `end` is `q`'s: the interval Newton
+    /// method takes them into the boxes `q` is alone in.
+    fn carried(&self, np: Point3, d: Vec3, x: f64, end: Boxes, q: &Root) -> bool {
+        let mut end = end;
+        // Each pass about squares the boxes' width against the angle's; past a few it is stuck.
+        for _ in 0..4 {
+            let mut pairs = end.iter().flatten().zip(q.alone.iter().flatten());
+            if pairs.all(|(e, a)| e.lo >= a.lo && e.hi <= a.hi) {
+                return true;
+            }
+            let Some(off) = self.newton(np, d, x, &q.st, &end) else {
+                return false;
+            };
+            let next = Self::about(&q.st, off);
+            for (e, n) in end.iter_mut().flatten().zip(next.iter().flatten()) {
+                let (lo, hi) = (e.lo.max(n.lo), e.hi.min(n.hi));
+                if lo > hi {
+                    return false;
+                }
+                *e = Ivl::new(lo, hi);
+            }
+        }
+        false
+    }
+
+    /// The arc's point `h` along its direction `d` from the node at `np`, solved from `guess`: `None`
+    /// where it is not shown to be the arc's, or `h` is past what is shown.
+    pub(super) fn on_arc(
+        &self,
+        held: &Held,
+        np: Point3,
+        d: Vec3,
+        guess: &State,
+        h: f64,
+    ) -> Option<State> {
+        if h > held.to {
+            return None;
+        }
+        if let Some(r) = &held.at
+            && h == held.seen
+        {
+            return Some(*r.st);
+        }
+        let st = self.arc_point(np, d, guess.uv, h)?;
+        let piece = held.pieces.iter().find(|p| p.from <= h && h <= p.to);
+        if (0..2).any(|k| self.side(k).n.is_none()) {
+            return Some(*st);
+        }
+        let root = self.root(np, d, h, st)?;
+        let its = match piece {
+            Some(p) => {
+                let end = Self::along(&p.start, &p.rates, iv(h) - iv(p.from));
+                self.carried(np, d, h, end, &root)
+            }
+            None => {
+                let cone = held.cone.as_ref()?;
+                self.in_cone(cone, &root.st, &root.at, h)
+            }
+        };
+        its.then_some(*root.st)
+    }
+
+    /// Where parameters that start in `start` with the rates `rates` are after `way`.
+    fn along(start: &Boxes, rates: &Boxes, way: Ivl) -> Boxes {
+        let mut on = *start;
+        for (b, r) in on.iter_mut().flatten().zip(rates.iter().flatten()) {
+            *b = *b + *r * way;
+        }
+        on
     }
 
     /// The coincidence in surface `k`'s parameter across `axis` at `st`.
@@ -169,8 +332,8 @@ impl March<'_, '_> {
     /// Takes `held`, of the arc from node `n` at `at` along `d` with the uv velocities `vel`,
     /// on to `to`, or to where the arc leaves or nothing is shown.
     ///
-    /// perf: a solve and two enclosures of first partials a piece, about two pieces a doubling
-    /// of the distance from the node; none where the node is clear of the edges.
+    /// perf: a crossing proved and two enclosures of second partials a piece, about two pieces a
+    /// doubling of the distance from the node; none where the arm's first graph reaches `to`.
     pub(super) fn hold(
         &mut self,
         held: &mut Held,
@@ -187,48 +350,30 @@ impl March<'_, '_> {
             self.budget.charge(1)?;
             self.stop.check()?;
             let Some(p) = held.at.take() else {
-                // The first point: where the node is clear to, or the first past what stands
-                // for the node.
-                let clear = held.to >= self.res;
-                let mut x = if clear { held.to } else { self.res };
-                let least = 2.0 * self.res.max(err);
-                let mut first = self.arc_point(np, d, ahead(at, vel, x), x);
-                while first.is_none() && !clear && 2.0 * x <= least {
-                    self.budget.charge(1)?;
-                    x *= 2.0;
-                    first = self.arc_point(np, d, ahead(at, vel, x), x);
-                }
-                match first {
-                    Some(p) if self.off_edges(&p) < -1.0 / NEAR => held.left = true,
-                    Some(p) => {
-                        (held.to, held.seen) = (x, x);
-                        held.at = Some(p);
-                    }
-                    None => held.stuck = true,
-                }
+                self.first_read(held, np, err, d, at, vel)?;
                 continue;
             };
             let most = held.share * held.seen;
             // The last piece ends at `to` itself.
-            let (x, dx) = if held.seen + most < to {
-                (held.seen + most, most)
+            let x = if held.seen + most < to {
+                held.seen + most
             } else {
-                (to, to - held.seen)
+                to
             };
-            if let Some((q, bx)) = self.piece(np, d, &p, x, dx) {
+            if let Some((q, on, piece)) = self.piece(np, d, &p, held.seen, x) {
                 let on_edge = held.seen > held.to;
-                let off = self.off_edges(&q);
-                if off < -1.0 / NEAR {
+                if self.past_coincidence(&q) {
                     held.left = true;
                     continue;
                 }
-                if !on_edge && self.within_coincidence(&bx, &p, &q) {
-                    held.pieces.push((x, bx));
+                if !on_edge && self.within_coincidence(&on) {
+                    held.pieces.push(piece);
                     (held.to, held.seen) = (x, x);
                     held.share = (2.0 * held.share).min(0.5);
                     held.at = Some(q);
                     continue;
                 }
+                let off = self.off_edges(&q.st);
                 // About a coincidence past the edge, where neither can be shown: followed on, no
                 // more of it held, until it is clearly out. Back toward the edge: undecided.
                 if off > -0.5 / NEAR && on_edge {
@@ -248,62 +393,108 @@ impl March<'_, '_> {
         Ok(())
     }
 
-    /// The arc's next point, `x` along `d` from the node at `np` and `dx` past `p`, and where
-    /// its parameters are on the way; `None` where that is not shown.
-    ///
-    /// The point solved is the arc's own: on the plane across `d` through it, the crossings of
-    /// the two surfaces in the box follow each other with the sign of `(N_A x N_B) . d` changing,
-    /// and [`Self::rates_along`] shows one sign at all of them, so there is one.
+    /// The first point of an arc of surfaces with no NURBS form to enclose, under the sampled rule
+    /// alone (`Owed::MarchCert`'s arm, as [`Self::read_way`]): at the resolution, or up to twice
+    /// the node's own distance to the curve.
+    fn first_read(
+        &mut self,
+        held: &mut Held,
+        np: Point3,
+        err: f64,
+        d: Vec3,
+        at: &[Point2; 2],
+        vel: &[Vec2; 2],
+    ) -> Result<(), SsiError> {
+        held.stuck = true;
+        if !self.rule.samples() || (0..2).all(|k| self.side(k).n.is_some()) {
+            return Ok(());
+        }
+        let mut x = self.res;
+        while x <= 2.0 * self.res.max(err) {
+            self.budget.charge(1)?;
+            if let Some(q) = self.arc_point(np, d, ahead(at, vel, x), x) {
+                let q = Self::read_root(q);
+                held.stuck = false;
+                if self.off_edges(&q.st) < -1.0 / NEAR {
+                    held.left = true;
+                } else {
+                    (held.to, held.seen) = (x, x);
+                    held.at = Some(q);
+                }
+                break;
+            }
+            x *= 2.0;
+        }
+        Ok(())
+    }
+
+    /// The solved point `st` as read, where nothing is enclosed.
+    fn read_root(st: Box<State>) -> Root {
+        let at = Self::about(&st, [iv(0.0); 4]);
+        Root { st, at, alone: at }
+    }
+
+    /// The arc's crossing on the section `x` along `d` from the node at `np`, from its crossing `p`
+    /// on the section `x0`, with where its parameters are on the way; `None` where that is not
+    /// shown.
     fn piece(
         &self,
         np: Point3,
         d: Vec3,
-        p: &State,
+        p: &Root,
+        x0: f64,
         x: f64,
-        dx: f64,
-    ) -> Option<(Box<State>, [[Ivl; 2]; 2])> {
+    ) -> Option<(Root, Boxes, Piece)> {
         let toward = |st: &State| {
             let f = frame(st)?;
             let along = f.t.dot(d);
             (along != 0.0).then(|| f.vel.map(|v| v * (1.0 / along)))
         };
-        let v = toward(p)?;
-        let q = self.arc_point(np, d, ahead(&p.uv, &v, dx), x)?;
+        let dx = x - x0;
+        let v = toward(&p.st)?;
+        let q = self.arc_point(np, d, ahead(&p.st.uv, &v, dx), x)?;
+        if (0..2).any(|k| self.side(k).n.is_none()) {
+            let on = self.read_way(d, &p.st, &q)?;
+            let piece = Piece {
+                from: x0,
+                to: x,
+                start: on,
+                rates: [[iv(0.0); 2]; 2],
+            };
+            return Some((Self::read_root(q), on, piece));
+        }
         let w = toward(&q)?;
-        let error = Self::point_error(p);
-        let mut bx = [[Ivl::whole(); 2]; 2];
+        let q = self.root(np, d, x, q)?;
+        let mut bx = p.at;
         for (k, b) in bx.iter_mut().enumerate() {
             for (axis, i) in b.iter_mut().enumerate() {
-                let (a, b) = (coord(&p.uv, k, axis), coord(&q.uv, k, axis));
+                let (a, b) = (*i, coord(&q.st.uv, k, axis));
                 let of = |v: &[Vec2; 2]| v.get(k).map(|v| if axis == 0 { v.x } else { v.y });
                 let turn = (of(&w)? - of(&v)?).abs() * dx;
-                // Room for the solved point's own error twice over, and aside for an eighth of the
+                // Room for the first crossing's box over again, and aside for an eighth of the
                 // piece: the arms of a node may be close, so it shrinks with the piece.
-                let aside = (2.0 * error + 0.125 * dx) * self.coincidence(p, k, axis) / self.tol;
-                let r = 0.25 * ((b - a).abs() + turn) + aside;
-                *i = Ivl::new(a.min(b) - r, a.max(b) + r);
+                let aside =
+                    (a.hi - a.lo) + 0.125 * dx * self.coincidence(&p.st, k, axis) / self.tol;
+                let r = 0.25 * ((b - a.mid()).abs() + turn) + aside;
+                *i = Ivl::new(a.lo.min(b) - r, a.hi.max(b) + r);
             }
         }
-        if (0..2).any(|k| self.side(k).n.is_none()) {
-            let on = self.read_way(d, p, &q)?;
-            return Some((q, on));
+        let rates = self.rates_along(bx, &p.st, d)?;
+        let on = Self::along(&p.at, &rates, Ivl::new(0.0, up(dx)));
+        let mut pairs = on.iter().flatten().zip(bx.iter().flatten());
+        if !pairs.all(|(o, b)| o.lo > b.lo && o.hi < b.hi) {
+            return None;
         }
-        let rates = self.rates_along(bx, p, d)?;
-        let way = iv(up((q.p - p.p).dot(d)).max(0.0));
-        let way = Ivl::new(0.0, way.hi);
-        let mut on = bx;
-        for (k, (b, r)) in on.iter_mut().zip(rates).enumerate() {
-            for (axis, (i, r)) in b.iter_mut().zip(r).enumerate() {
-                let x = coord(&p.uv, k, axis);
-                let e = error * self.coincidence(p, k, axis) / self.tol;
-                let to = Ivl::new(x - e, x + e) + r * way;
-                if !(to.lo > i.lo && to.hi < i.hi) {
-                    return None;
-                }
-                *i = to;
-            }
-        }
-        Some((q, on))
+        let end = Self::along(&p.at, &rates, iv(x) - iv(x0));
+        self.carried(np, d, x, end, &q).then(|| {
+            let piece = Piece {
+                from: x0,
+                to: x,
+                start: p.at,
+                rates,
+            };
+            (q, on, piece)
+        })
     }
 
     /// Where the arc's parameters are from `p` to `q` where a surface has no NURBS form to
@@ -374,8 +565,9 @@ impl March<'_, '_> {
     fn tangent_about(&self, bx: [[Ivl; 2]; 2], p: &State) -> Option<Vec3<Ivl>> {
         let [na, nb] = [self.side(0).n.as_deref()?, self.side(1).n.as_deref()?];
         let ([ba, bb], [ua, ub]) = (bx, p.uv);
-        let at = |n, uv: Point2| certify::firsts(n, [iv(uv.x), iv(uv.y)]);
-        let ([au0, av0], [bu0, bv0]) = (at(na, ua)?, at(nb, ub)?);
+        let at = |n, uv: Point2| certify::tangents(n, [iv(uv.x), iv(uv.y)]);
+        let ([pa, au0, av0], [pb, bu0, bv0]) = (at(na, ua)?, at(nb, ub)?);
+        let gap = pa - pb;
         let (ja, jb) = (certify::seconds(na, ba)?, certify::seconds(nb, bb)?);
         let ([au, av, ..], [bu, bv, ..]) = (ja, jb);
         let (n_a, n_b) = (au.cross(av), bu.cross(bv));
@@ -397,9 +589,6 @@ impl March<'_, '_> {
             (mv * e - mu * f) * (1.0 / det),
         ];
         let inv = inv.map(|v| v.map(iv));
-        let size = p.j.iter().fold(0.0_f64, |m, j| m.max(j.p.max_dimension()));
-        let gap = up(p.gap + 16.0 * f64::EPSILON * size);
-        let gap = Vec3::splat(Ivl::new(-gap, gap));
         let step = |b: [Ivl; 2], at: Point2| [b[0] - iv(at.x), b[1] - iv(at.y)];
         let (da, db) = (step(ba, ua), step(bb, ub));
         // `T_b P`, of a displacement.
@@ -414,18 +603,225 @@ impl March<'_, '_> {
         t.to_array().iter().all(|x| x.is_finite()).then_some(t)
     }
 
-    /// Whether the arc from `p` to `q`, its parameters in `bx`, is past no edge by more than the
-    /// coincidence. A seam is no edge.
-    fn within_coincidence(&self, bx: &[[Ivl; 2]; 2], p: &State, q: &State) -> bool {
-        bx.iter().enumerate().all(|(k, b)| {
+    /// Whether no point of the surfaces in the boxes `on` is past an edge by more than the
+    /// coincidence: the point of the extent beside it, each parameter held at the edge it is past,
+    /// is that near, both parameters' parts together. A seam is no edge.
+    fn within_coincidence(&self, on: &Boxes) -> bool {
+        on.iter().enumerate().all(|(k, b)| {
             let sd = self.side(k);
-            b.iter().enumerate().all(|(axis, i)| {
-                let e = self
-                    .coincidence(p, k, axis)
-                    .min(self.coincidence(q, k, axis));
-                sd.seam.get(axis).copied().unwrap_or(false)
-                    || (i.lo >= sd.lo(axis) - e && i.hi <= sd.hi(axis) + e)
+            let mut off = [iv(0.0); 2];
+            let mut held = *b;
+            for (axis, ((i, o), h)) in b.iter().zip(&mut off).zip(&mut held).enumerate() {
+                if !sd.seam.get(axis).copied().unwrap_or(false) {
+                    let (lo, hi) = (sd.lo(axis), sd.hi(axis));
+                    *o = Ivl::new(
+                        (iv(i.lo) - iv(lo)).lo.min(0.0),
+                        (iv(i.hi) - iv(hi)).hi.max(0.0),
+                    );
+                    *h = i.hull(iv(i.lo.clamp(lo, hi))).hull(iv(i.hi.clamp(lo, hi)));
+                }
+            }
+            if off.iter().all(|o| o.lo == 0.0 && o.hi == 0.0) {
+                return true;
+            }
+            let Some(n) = sd.n.as_deref() else {
+                // Read, not enclosed: by the speeds at the box's middle.
+                let mid = Point2::new(b[0].mid(), b[1].mid());
+                return sd.eval(mid).is_some_and(|j| {
+                    (j.su.length() * off[0].mag()).hypot(j.sv.length() * off[1].mag()) <= self.tol
+                });
+            };
+            certify::firsts(n, held)
+                .is_some_and(|[su, sv]| (su * off[0] + sv * off[1]).norm().hi <= self.tol)
+        })
+    }
+
+    /// Whether the crossing `q` is past an edge by more than the coincidence: no point of the
+    /// extent beside it on that surface is that near, whatever its other parameter.
+    fn past_coincidence(&self, q: &Root) -> bool {
+        (0..2).any(|k| {
+            let sd = self.side(k);
+            let (Some(b), Some(j), Some(uv)) = (q.at.get(k), q.st.j.get(k), q.st.uv.get(k)) else {
+                return false;
+            };
+            let area = j.su.cross(j.sv).length();
+            (0..2).any(|axis| {
+                if sd.seam.get(axis).copied().unwrap_or(false) {
+                    return false;
+                }
+                let i = if axis == 0 { b[0] } else { b[1] };
+                let past = (iv(sd.lo(axis)) - iv(i.hi))
+                    .lo
+                    .max((iv(i.lo) - iv(sd.hi(axis))).lo);
+                if past <= 0.0 {
+                    return false;
+                }
+                // Square to the other parameter's lines, only this one moves a point.
+                let (own, other) = if axis == 0 {
+                    (j.su, j.sv)
+                } else {
+                    (j.sv, j.su)
+                };
+                let Some(other) = other.normalized().map(Vec3::from) else {
+                    return false;
+                };
+                let across = own - other * own.dot(other);
+                let Some(across) = across.normalized().map(Vec3::from) else {
+                    return false;
+                };
+                let Some(n) = sd.n.as_deref() else {
+                    return past * own.dot(across).abs() > self.tol;
+                };
+                // Beside it: as far as four coincidences take each parameter.
+                let r = [j.sv, j.su].map(|s| 4.0 * self.tol * s.length() / area);
+                let near = |x: f64, r: f64| Ivl::new(x - r, x + r);
+                let over = [near(uv.x, r[0]).hull(b[0]), near(uv.y, r[1]).hull(b[1])];
+                let Some([su, sv]) = certify::firsts(n, over) else {
+                    return false;
+                };
+                let (own, other) = if axis == 0 { (su, sv) } else { (sv, su) };
+                let c = across.map(iv);
+                let reach = if axis == 0 { r[1] } else { r[0] };
+                past * own.dot(c).mig() > up(self.tol + 1.01 * reach * other.dot(c).mag())
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::super::*;
+    use super::{Boxes, iv};
+    use scx_nurbs_surface::Net;
+
+    const TOL: f64 = 1e-5;
+
+    /// The patch of degree 2 by 1 over `[-w, w]^2` with the corners and the middles `at(u, v)`, the
+    /// blossom of its points in `u` for `(-w, -w)`, `(-w, w)` and `(w, w)`.
+    fn patch(w: f64, at: impl Fn([f64; 2], f64) -> [f64; 3]) -> Surface {
+        let kv = |p: usize| KnotVector::new(p, [vec![-w; p + 1], vec![w; p + 1]].concat()).unwrap();
+        let us = [[-w, -w], [-w, w], [w, w]];
+        let points = us.iter().flat_map(|&u| [-w, w].map(|v| at(u, v)));
+        let net = Net::new(3, 2, points.collect()).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(kv(2), kv(1), net, None).unwrap(),
+        ))
+    }
+
+    /// The plane `(u + v, k v, 0)`.
+    fn skew(k: f64) -> Surface {
+        patch(2.0, |[a, b], v| [0.5 * (a + b) + v, k * v, 0.0])
+    }
+
+    fn march_of<'a>(
+        [a, b]: &'a [Surface; 2],
+        [ae, be]: &'a [Extent2d; 2],
+        budget: &'a mut Budget,
+        stop: &'a Stop,
+    ) -> March<'a, 'a> {
+        March::new([a, b], [ae, be], &[], TOL, TOL, None, budget, stop)
+    }
+
+    fn square(w: f64) -> Extent2d {
+        Extent2d::from_bounds(-w, -w, w, w).unwrap()
+    }
+
+    /// On the planes `(u + v, v / 100, 0)` and `(s, 0, t)` the points at `(-100 g, 100 g)` and `(0, 0)`
+    /// are `g` apart, the section is met and the planes square, but the crossing is `100 g` away in
+    /// each of the first's parameters: its box holds it.
+    #[test]
+    fn a_root_on_a_skew_chart_is_in_its_box() {
+        let s = [skew(0.01), patch(2.0, |[a, b], v| [0.5 * (a + b), 0.0, v])];
+        let (e, mut budget, stop) = ([square(1.0); 2], Budget::unlimited(), Stop::new());
+        let m = march_of(&s, &e, &mut budget, &stop);
+        let g = TOL / 1024.0;
+        let st = m
+            .state([Point2::new(-100.0 * g, 100.0 * g), Point2::new(0.0, 0.0)])
+            .unwrap();
+        assert!((st.gap - g).abs() < 1e-3 * g);
+        let root = m
+            .root(Point3::new(0.0, 0.0, 0.0), Vec3::X, 0.0, Box::new(st))
+            .unwrap();
+        assert!(
+            root.at.iter().flatten().all(|i| i.lo <= 0.0 && i.hi >= 0.0),
+            "{root:?}"
+        );
+        assert!(
+            root.at.iter().flatten().all(|i| i.hi - i.lo < g),
+            "{root:?}"
+        );
+    }
+
+    /// Past the corner of a square window by 0.8 coincidences each way a point is 1.13 from it, past
+    /// it by 0.6 each way 0.85.
+    #[test]
+    fn a_corner_is_as_far_as_both_parameters_take_it() {
+        let s = [patch(2.0, |[a, b], v| [0.5 * (a + b), v, 0.0]), skew(1.0)];
+        let (e, mut budget, stop) = ([square(1.0), square(2.0)], Budget::unlimited(), Stop::new());
+        let m = march_of(&s, &e, &mut budget, &stop);
+        for (off, within) in [(0.6, true), (0.8, false)] {
+            let x = iv(1.0 + off * TOL);
+            let on: Boxes = [[x, x], [iv(0.0), iv(0.0)]];
+            assert_eq!(m.within_coincidence(&on), within, "{off}");
+        }
+    }
+
+    /// Three coincidences past the edge `u = 0` in the parameter, a point of the plane
+    /// `(u + v, v / 100, 0)` is 0.03 from a point of the window at another `v`; on the plane
+    /// `(u, v, 0)` it is three from any.
+    #[test]
+    fn a_parameter_past_an_edge_is_out_only_by_its_distance() {
+        for (s, out) in [
+            (skew(0.01), false),
+            (patch(2.0, |[a, b], v| [0.5 * (a + b), v, 0.0]), true),
+        ] {
+            let s = [s, patch(2.0, |[a, b], v| [0.5 * (a + b), 0.0, v])];
+            let e = [
+                Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap(),
+                square(1.0),
+            ];
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let m = march_of(&s, &e, &mut budget, &stop);
+            let x = -3.0 * TOL;
+            let st = m.state([Point2::new(x, 0.0), Point2::new(x, 0.0)]).unwrap();
+            let root = m
+                .root(Point3::new(0.0, 0.0, 0.0), Vec3::X, x, Box::new(st))
+                .unwrap();
+            assert_eq!(m.past_coincidence(&root), out);
+            assert!(!m.within_coincidence(&root.at) || !out);
+        }
+    }
+
+    /// The floor and `(s^2 - 1 + t, s, s t)` cross on the section `x = 0` at `s = -1` and at `s = 1`,
+    /// both with the normals' product to one side of it: a box about both does not lead to
+    /// either, one about the second alone does.
+    #[test]
+    fn a_section_crossed_twice_the_same_way_carries_no_arc() {
+        let s = [
+            patch(2.0, |[a, b], v| [0.5 * (a + b), v, 0.0]),
+            patch(2.0, |[a, b], t| {
+                [a * b - 1.0 + t, 0.5 * (a + b), 0.5 * (a + b) * t]
+            }),
+        ];
+        let (e, mut budget, stop) = ([square(2.0); 2], Budget::unlimited(), Stop::new());
+        let m = march_of(&s, &e, &mut budget, &stop);
+        let np = Point3::new(0.0, 0.0, 0.0);
+        let one = |s: f64| {
+            let st = m.state([Point2::new(0.0, s), Point2::new(s, 0.0)]).unwrap();
+            let f = |k: usize| st.j[k].normal().unwrap();
+            assert!(f(0).cross(f(1)).x > 0.0, "{s}");
+            m.root(np, Vec3::X, 0.0, Box::new(st)).unwrap()
+        };
+        let (low, high) = (one(-1.0), one(1.0));
+        let about = |lo: f64, hi: f64| {
+            let (y, x) = (Ivl::new(lo, hi), Ivl::new(-0.1, 0.1));
+            [[x, y], [y, x]]
+        };
+        for q in [&low, &high] {
+            assert!(!m.carried(np, Vec3::X, 0.0, about(-1.2, 1.2), q));
+        }
+        assert!(m.carried(np, Vec3::X, 0.0, about(0.9, 1.1), &high));
+        assert!(!m.carried(np, Vec3::X, 0.0, about(0.9, 1.1), &low));
     }
 }
