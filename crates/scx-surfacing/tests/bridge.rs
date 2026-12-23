@@ -24,12 +24,11 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_stitch::Want;
 use scx_surface::Surface;
 use scx_surfacing::bridge::{
     Between, BetweenFace, Boundary, BoundaryCurve, BridgeError, BridgeUnsupported, Bridged,
     ChainSide, CurveSource, FaceEnd, blend_between, boundary_gap, boundary_join, boundary_patch,
-    boundary_surface, loft_blend, stitch_blend,
+    boundary_surface, loft_blend,
 };
 use scx_testkit::bodies::made::block;
 

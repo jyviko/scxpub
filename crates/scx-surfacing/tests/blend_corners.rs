@@ -664,16 +664,25 @@ fn a_rim_of_tangent_lines_and_arcs_stays_one_face() {
     };
     let (low, high) = (slot(0.0, 10.0), slot(30.0, 7.0));
     let (rl, rh) = (ring(&low, 10.0), ring(&high, 30.0));
-    let out = blend(
-        &side(&low, &rl, EndOrder::G1),
-        &side(&high, &rh, EndOrder::G1),
-        41,
-    )
-    .unwrap();
+    let (a, b) = (
+        side(&low, &rl, EndOrder::G1),
+        side(&high, &rh, EndOrder::G1),
+    );
+    let out = blend(&a, &b, 41).unwrap();
     assert_eq!(out.faces.len(), 1);
     let f = &out.faces[0];
     assert_eq!(f.ends, [[FaceEnd::Round; 2]; 2]);
     assert_eq!([f.edges[0].len(), f.edges[1].len()], [4, 4]);
+    // Where a line runs into an arc the curvature jumps, so the cubic's gap falls only as the
+    // square of the spacing: past the zone at the most stations, said so, and not sewn.
+    assert_eq!(out.gap.exceeds(zone()), Some(true), "{:?}", out.gap);
+    assert_eq!(
+        with_cx(|cx| stitch_blend(&a, &b, &out, Want::Solid, cx)).unwrap_err(),
+        BridgeError::GapPastZone {
+            gap: out.gap,
+            stations: f.stations
+        }
+    );
 }
 
 /// The cylinder's wall of radius 100, `z0` up to `z0 + 40`, as a NURBS sheet or as it is.
