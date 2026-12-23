@@ -155,7 +155,9 @@ pub use extend_exact::{
     square_to, uneven_by,
 };
 pub use extend_side::{EXTEND_REMOVAL, KNOT_SNAP, MAX_EXTEND_DEPTH, SideContinuity};
-pub use fold::{FoldCertificate, MAX_REGULARITY_PATCHES, NotProvedReason, Regularity};
+pub use fold::{
+    FoldCertificate, MAX_REGULARITY_PATCHES, NotProvedReason, PlanarFold, Regularity, TrimSide,
+};
 pub use jets::Jets;
 pub use net::Net;
 pub use pole_factor::{CornerTerms, PlaneReading, PoleFactor};

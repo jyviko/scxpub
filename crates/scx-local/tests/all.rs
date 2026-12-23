@@ -22,6 +22,7 @@ mod extend_each_other;
 mod extend_step;
 mod face_rebuild;
 mod fans;
+mod fold_in_plane;
 mod junction;
 mod local_events;
 mod mate;

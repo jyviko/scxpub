@@ -61,10 +61,11 @@ use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::grid_parameters;
 use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::skin::Skinned;
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Regularity};
+use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::Surface;
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::leave::sound;
 
 /// The angle (radians) below which two sections' planes are parallel: the pin's `EFF_ZERO_DEG`,
 /// `1e-4` degrees.
@@ -256,8 +257,8 @@ impl Slab {
         if !witnessed {
             return Ok(false);
         }
-        match level.certify_regular(stop) {
-            Ok(r) => Ok(r == Regularity::Regular),
+        match sound(level, zone, stop) {
+            Ok(sound) => Ok(sound),
             Err(NurbsSurfaceError::Stopped(s)) => Err(LoftError::Stopped(s)),
             Err(_) => Ok(false),
         }

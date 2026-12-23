@@ -504,7 +504,8 @@ fn uncapped_within(
     let mut plan = Plan::build(sections, how.ends, to, *cx.doc, budget, cx.stop)?;
     plan.owe(cx);
     if let Some(leaves) = leave::leaves_of(plan.ends)? {
-        plan.turn(leaves, how.swell, cx.stop)?;
+        let zone = cx.doc.resolution().zone().mm();
+        plan.turn(leaves, how.swell, zone, cx.stop)?;
     }
     made(&plan, cx)
 }
@@ -534,7 +535,7 @@ fn loft_within(
         let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
         plan.owe(cx);
         if let Some(leaves) = leave::leaves_of(plan.ends)? {
-            plan.turn(leaves, how.swell, stop)?;
+            plan.turn(leaves, how.swell, doc.resolution().zone().mm(), stop)?;
         }
         Ok(plan)
     };
@@ -784,10 +785,23 @@ impl Plan {
     }
 
     /// Its skin turned at its ends as `leaves` say, its swell as `swell` does.
-    fn turn(&mut self, leaves: [Leave; 2], swell: Swell, stop: &Stop) -> Result<(), MakeError> {
+    fn turn(
+        &mut self,
+        leaves: [Leave; 2],
+        swell: Swell,
+        zone: f64,
+        stop: &Stop,
+    ) -> Result<(), MakeError> {
         stop.check()?;
-        (self.plain, self.limited) =
-            leave::left(&self.curves, &self.v, &self.plain, leaves, swell, stop)?;
+        (self.plain, self.limited) = leave::left(
+            &self.curves,
+            &self.v,
+            &self.plain,
+            leaves,
+            swell,
+            zone,
+            stop,
+        )?;
         Ok(())
     }
 

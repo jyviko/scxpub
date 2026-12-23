@@ -484,7 +484,8 @@ mod tests {
             end: Edge::Point,
         };
         let free = skin(&wires, v, (v.len() - 1).min(DEGREE), &open).unwrap();
-        let (turned, limit) = left(&wires, v, &free, leaves, Swell::AsAsked, &Stop::new()).unwrap();
+        let (turned, limit) =
+            left(&wires, v, &free, leaves, Swell::AsAsked, 1e-5, &Stop::new()).unwrap();
         assert_eq!(limit, None);
         [free, turned]
     }

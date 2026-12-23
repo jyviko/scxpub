@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Row `PF3003`: a planar NURBS face that folds over itself is found by the full check
-//! (`scx_check::Finding::FaceFolds`), exactly, and a face that does not fold is not.
+//! (`scx_check::Finding::FaceFolds`), and a face that does not fold is not (row `PF6936`: a fold
+//! away from the corners, trims, and folds shallower than the zone).
 //!
 //! The dart is the quadrilateral `(0,0), (4,0), (t,t), (0,4)`, reflex at `(t,t)` for `t < 2`.
 //! Its bilinear patch over the unit square has the Jacobian `16 - 4(4 - t)(u + v) + ...`,
@@ -17,9 +18,10 @@
 
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
-use scx_check::{Finding, Scope};
+use scx_check::{Finding, Scope, Undecided};
 use scx_make::{Bound, EditableError, EditableUnsupported, editable_sheet, nurbs_sheet, sheet};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath::powi;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -81,11 +83,11 @@ fn folds(b: &Brep, scope: Scope) -> Vec<[Point2; 2]> {
         .collect()
 }
 
-/// The reflex corner `(1, 1)` and the origin `(0, 0)` turn opposite ways.
-fn at_the_dart(at: [Point2; 2]) {
-    let corners: Vec<(f64, f64)> = at.iter().map(|p| (p.x, p.y)).collect();
-    assert!(corners.contains(&(1.0, 1.0)), "{corners:?}");
-    assert_ne!(corners[0], corners[1]);
+/// The dart's Jacobian `4 (4 - (4 - t)(u + v))` at `at[0]` and `at[1]` has opposite signs.
+/// (`S = 4u + (t - 4) u v, 4v + (t - 4) u v`, so `J = 16 + 4 (t - 4)(u + v)`.)
+fn at_the_dart(t: f64, at: [Point2; 2]) {
+    let [a, b] = at.map(|p| 16.0 + 4.0 * (t - 4.0) * (p.x + p.y));
+    assert!(a * b < 0.0, "{at:?}: {a} {b}");
 }
 
 #[test]
@@ -104,7 +106,7 @@ fn a_dart_sheet_that_folds_is_found_at_its_reflex_corner() {
         }
         let full = folds(&b, Scope::Full);
         assert_eq!(full.len(), 1, "t {t}: {full:?}");
-        at_the_dart(full[0]);
+        at_the_dart(t, full[0]);
         // the feature scope asks it too; the import scope does not
         assert_eq!(folds(&b, Scope::Feature), full);
         assert!(folds(&b, Scope::Import).is_empty());
@@ -116,7 +118,7 @@ fn a_tilted_dart_is_found_through_its_rounding() {
     let b = sheet_of(dart(1.8, tilted), None);
     let full = folds(&b, Scope::Full);
     assert_eq!(full.len(), 1, "{full:?}");
-    at_the_dart(full[0]);
+    at_the_dart(1.8, full[0]);
 }
 
 #[test]
@@ -144,6 +146,113 @@ fn a_fold_past_the_trim_is_not_listed() {
     let bx = Bound::Box(Extent2d::from_bounds(0.0, 0.0, 0.4, 0.4).unwrap());
     let b = sheet_of(dart(1.8, |p| p), Some(&bx));
     assert!(folds(&b, Scope::Full).is_empty());
+}
+
+/// The top of a box 2 by 3 as a bicubic of one span, at height 1, its inner control point
+/// `(2/3, 1)` moved by `-s` along x: `x = 2u - s B1(u) B1(v)`, `y = 3v` (`B1 = 3t(1-t)^2`).
+/// The Jacobian `3 (2 - s B1'(u) B1(v))` is least on `u = 0` at `v = 1/3`: `3 (2 - 4s/3)`,
+/// zero at `s = 1.5`, and 6 at every corner. Past 1.5 the top turns back over `x < 0` by
+/// `-min x(u, 1/3)`: 8.95e-6 at 1.509, 1.10e-5 at 1.51, about `(s - 1.5)^2 / 9`.
+fn pushed(s: f64, weights: bool, place: impl Fn([f64; 3]) -> [f64; 3]) -> NurbsSurface<3> {
+    let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = (0..4)
+        .flat_map(|i| (0..4).map(move |j| (i, j)))
+        .map(|(i, j)| {
+            let push = if (i, j) == (1, 1) { s } else { 0.0 };
+            place([2.0 * f64::from(i) / 3.0 - push, f64::from(j), 1.0])
+        })
+        .collect();
+    // weights a^i b^j are the same surface in other parameters
+    let w = weights.then(|| {
+        let w = (0..4).flat_map(|i| (0..4).map(move |j| powi(1.5, i) * powi(0.75, j)));
+        Net::new(4, 4, w.collect()).unwrap()
+    });
+    NurbsSurface::new(k(), k(), Net::new(4, 4, points).unwrap(), w).unwrap()
+}
+
+/// What the full check says of the sheet's fold: found, or (`false`) clean; never undecided.
+fn found(b: &Brep) -> bool {
+    let f = scx_check::check(b, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+    let open = |u: &Undecided| matches!(u, Undecided::FaceFolds { .. });
+    assert!(!f.undecided.iter().any(open), "{:?}", f.undecided);
+    !folds(b, Scope::Full).is_empty()
+}
+
+/// A turn, then a shift far along x.
+fn far(p: [f64; 3]) -> [f64; 3] {
+    let [x, y, z] = tilted(p);
+    [x + 2000.0, y, z]
+}
+
+/// The row's case: the fold lies on one side of the box, away from the corners, and is
+/// reported once it turns back by more than the zone, 1e-5: at 1.51, not at 1.509 (within a
+/// few hundredths of the zone the search may leave it undecided). At 1.5 the Jacobian touches
+/// zero at a point, no fold; at 1.501 the top turns back by 1.1e-7, one place.
+#[test]
+fn a_fold_away_from_the_corners_is_found_past_the_zone() {
+    for (s, folded) in [
+        (0.0, false),
+        (1.0, false),
+        (1.4, false),
+        (1.49, false),
+        (1.5, false),
+        (1.501, false),
+        (1.509, false),
+        (1.51, true),
+        (1.52, true),
+        (1.6, true),
+        (2.0, true),
+        (4.67, true),
+    ] {
+        for weights in [false, true] {
+            let name = format!("s {s}, weights {weights}");
+            assert_eq!(
+                found(&sheet_of(pushed(s, weights, |p| p), None)),
+                folded,
+                "{name}"
+            );
+            assert_eq!(
+                found(&sheet_of(pushed(s, weights, tilted), None)),
+                folded,
+                "{name}, turned"
+            );
+            assert_eq!(
+                found(&sheet_of(pushed(s, weights, far), None)),
+                folded,
+                "{name}, turned at x 2000"
+            );
+        }
+    }
+}
+
+/// The places it names turn opposite ways, by the closed form of the Jacobian.
+#[test]
+fn the_fold_s_two_places_turn_opposite_ways() {
+    for s in [1.51, 1.6, 2.0, 4.67] {
+        let at = folds(&sheet_of(pushed(s, false, |p| p), None), Scope::Full);
+        let [a, b] = at[0].map(|p| {
+            let (u, v) = (p.x, p.y);
+            2.0 - s * 3.0 * (1.0 - u) * (1.0 - 3.0 * u) * 3.0 * v * (1.0 - v) * (1.0 - v)
+        });
+        assert!(a * b < 0.0, "s {s}: {at:?}");
+    }
+}
+
+/// Cut from the same net, a face that leaves the folded part out does not fold, and one that
+/// keeps some of it does. At `s = 2` the Jacobian is `6 - 18 (1-u)(1-3u) B1(v)`, positive
+/// for `u > 0.1` (`18 . 0.9 . 0.7 . 4/9 = 5.04`) and zero at `u = 0.0657` on `v = 1/3`.
+#[test]
+fn a_trim_that_leaves_the_fold_out_does_not_fold() {
+    for (u0, folded) in [(0.1, false), (0.07, false), (0.03, true)] {
+        let bx = Bound::Box(Extent2d::from_bounds(u0, 0.0, 1.0, 1.0).unwrap());
+        for place in [(|p| p) as fn([f64; 3]) -> [f64; 3], tilted] {
+            let b = sheet_of(pushed(2.0, false, place), Some(&bx));
+            assert_eq!(found(&b), folded, "from u {u0}");
+        }
+    }
+    // a face wholly on the folded part is one sheet, turned over
+    let bx = Bound::Box(Extent2d::from_bounds(0.0, 0.3, 0.03, 0.36).unwrap());
+    assert!(!found(&sheet_of(pushed(2.0, false, |p| p), Some(&bx))));
 }
 
 /// A net that is not planar to the zone is not asked: the dart with its reflex corner raised

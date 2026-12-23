@@ -831,3 +831,40 @@ fn small_square_patches_are_checked_for_point_size_in_model_units() {
     assert!(flaws.is_empty(), "a flat square is healthy: {flaws:?}");
     assert_eq!(nurbs_health(&square(0.000_000_5)).flaws, vec![Flaw::Point]);
 }
+
+/// Row PF7028: a sheet 2 by 3, bicubic of one span, its inner control point moved by
+/// `(-s, 0, h)`. It turns back over itself from `s = 1.5`; its control line does from 2/3, so
+/// test 5 asks the proof. At `h = 1e-15`, a refitted flat face's rounding, the normal is nowhere
+/// zero and the sheet is folded all the same: flagged. Where it does not turn back, or leans
+/// over with room under it (`h = 0.02`), it is not.
+#[test]
+fn a_fold_flat_to_rounding_keeps_its_flag() {
+    let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let flaws = |s: f64, h: f64| {
+        let points = (0..4)
+            .flat_map(|i| (0..4).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                let on = if (i, j) == (1, 1) { 1.0 } else { 0.0 };
+                [
+                    2.0 * f64::from(i) / 3.0 - s * on,
+                    f64::from(j),
+                    1.0 + h * on,
+                ]
+            })
+            .collect();
+        nurbs_health(&NurbsSurface::new(k(), k(), Net::new(4, 4, points).unwrap(), None).unwrap())
+            .flaws
+    };
+    for s in [1.6, 2.0, 3.0] {
+        for h in [0.0, 1e-15, 1e-12, 1e-6] {
+            assert_eq!(flaws(s, h), vec![Flaw::Folds], "s {s} h {h}");
+        }
+        assert_eq!(flaws(s, 0.02), vec![], "s {s}");
+    }
+    // at 1.5 the normal touches zero at a point; at 1.501 the sheet turns back by 1.1e-7
+    for s in [1.0, 1.49, 1.5, 1.501] {
+        for h in [0.0, 1e-15, 0.02] {
+            assert_eq!(flaws(s, h), vec![], "s {s} h {h}");
+        }
+    }
+}

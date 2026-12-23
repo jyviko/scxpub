@@ -148892,3 +148892,54 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   `thin_places` and scx-check's touch of two shells.
 - Tests: `a_mirrored_cell_meets_every_circle_on_it` (ball, torus, rod, cone, both senses), scx-bodyq `mirrored_seat`.
 - sampled: none. retries: none. slow-downs: none expected (one product a cell), not measured.
+
+
+
+## PF6936 as built (12-22): a planar face that folds away from its corners
+
+- Case: the box 2 x 3 x 1, its top a bicubic of one span, the inner control point moved by s along the top. The Jacobian is
+  negative first on the side u = 0 at v = 1/3, from s = 1.5, and 6 at every corner. `scx_check::fold` read the corners of an untrimmed net only.
+- `NurbsSurface::planar_fold` (scx-nurbs-surface `fold/planar.rs`), no pin counterpart: the forms of `certify_regular`, their
+  normal along the plane's, one scalar per Bezier patch, weights included. Halved until one disc wider than the zone is proved
+  covered by two sheets of opposite orientation, joined inside the trims (`Folds`, `fold/overlap.rs`), or one orientation is proved nowhere
+  that wide (`Unfolded`). Both wide is not enough: `(u, u v)` on [-1, 1]^2 is drawn to a point between two halves beside each other, which
+  stays undecided. It takes the trims as a question.
+- A fold that turns back by less than the zone is no fold: on the case, from s = 1.51 (1.1e-5) it is one, at 1.509 (9.0e-6) not.
+- Trimmed faces are asked too, and a fold cut away does not count. A curved face is still not asked.
+- The union of an orientation's pieces has the trims as part of its boundary. A piece the trims cross is halved only where its image
+  comes near the other sheet, across both ways in turn, so a long trimmed net is searched at its fold and not along its whole trim.
+  The boundary and the first forms are charged before they are made.
+- Not settled within 20,000 pieces: `Undecided::FaceFolds`, new; seen only for a fold within a few hundredths of the zone deep.
+- Rounding is a bound of a form's values and never its sign: a piece is free of an orientation only where the Jacobian plus its bound
+  is not past zero; one in between goes to the test of paths, which is a bound in space, or ends undecided. Each patch is taken about a
+  point of its own, blossomed from its own control points (`fold/local.rs`), with the bound from what goes into the extraction. A piece's
+  place is a whole number of 2^-52 of its span, so halves and columns are as wide as they are said to be. The search charges the check's
+  budget as it goes and before what it charges for. Found in review: a panel 1.5e-5 wide turned back at the end of one 2e9 long was
+  called no fold.
+- The two places a finding names are rounded after the proof and are no part of it: on a span one double wide they fall on the fold line.
+- Cost cases to keep, instructions of the Full check alone (release, one core), main against this, measured before the last rebases:
+  - `fold-just-past-the-zone`: the case at s = 1.51, 1.1 zones deep. 99 M, 291 M (2.9 times), and the fold is found. s = 1.6: 99 M, 31 M.
+  - `long-clean-strip`: a planar strip of 50, 500, 2000 spans, trimmed along its length, no fold. 159, 1627, 7483 M; 189, 1904, 8909 M (+17 to 19%).
+  - Beside them: the same strip with a fold at its end +8%, a pipe wall of 4512 patches +4.6%, the replayed calls +0.18%.
+- `nurbs_health`'s `Folds` missed it on the box too: PF7028 below.
+- pin-shape: none. sampled: none. retries: none.
+
+## PF7028 as built (12-22): a proof of regularity that a folded flat net passed
+
+- `certify_unfolded` clears `nurbs_health`'s `Folds` flag where the surface is proved regular. A flat top pushed in its own plane by
+  `-s B` folds from s = 1.5; refitted, its net is flat to 1e-15 and not exactly, so its normal is about 1e-15 along the plane where the
+  Jacobian is zero. That is not zero and was proved not to be: the proof is right about the stored net and says nothing of the fold.
+- Now `certify_regular` and `certify_unfolded` take a distance `within` and prove the normal of every surface whose control points lie
+  within it. With half the zone, a sheet folded on itself in a slab thinner than the zone is never certified: one whose normal vanishes
+  lies in reach. Beyond the pin, whose `certify_regular` proves the stored net only.
+- The forms are of the stored `w P` (`scx_num::eft::less_product`), not of the products of the control points and weights. At
+  X = 2^38 + 2^-14, rows at X - 1, X, X of weights 1, 3, 5 turn back by 3.26e-5 in the stored products alone; read from the control
+  points that was called no fold. Where the proof is asked `within` a distance, how far the two stand apart is added.
+- The rounding of the Bezier extraction is counted, as in PF6936 (`fold/local.rs`); the pin does not count it. The offset's proof
+  (`certify_offset_regular`) counts it too, at `within` 0.
+- A net planar to the zone is asked `planar_fold` in place of `certify_unfolded` in test 5: at s = 1.5 the normal touches zero and at
+  1.501 the top turns back by 1.1e-7, no fold, which a proof about the normal cannot clear.
+- Users: `nurbs_health` tests 3 and 5 (the Full check, `scx-paths`' fold test, a procedural surface's health) at half the zone, where
+  not proving it only keeps a flag. A loft's leave (`loft/leave.rs`) and slab (`loft/slab.rs`) refuse on it, so they ask the stored
+  surface, as before, and `planar_fold` too where it is planar: at half the zone the near-cusp lofts of PF6128 were refused.
+  `Offset`'s regularity through `certify_offset_regular`.
