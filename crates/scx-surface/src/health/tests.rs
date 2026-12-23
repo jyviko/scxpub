@@ -339,6 +339,37 @@ fn point_and_curve_are_flagged() {
     assert_eq!(nurbs_health(&curve).flaws, vec![Flaw::Curve]);
 }
 
+/// Row `PF7499`: a curve is told by how wide the surface is, not by how fast its parameters run: a
+/// bent patch 20 by 1 is sound on knots from `1e-9` to `1e9` long, and one `1e-7` wide is a curve on
+/// each.
+#[test]
+fn a_curve_is_told_by_its_width_whatever_the_knots() {
+    for to in [1e-9, 1e-7, 1e-4, 1.0, 1e4, 1e7, 1e9] {
+        let on = |degree: usize| {
+            let ends = [0.0, to].map(|k| vec![k; degree + 1]);
+            KnotVector::new(degree, ends.concat()).unwrap()
+        };
+        let strip = |wide: f64| {
+            let row = |[x, z]: [f64; 2]| [[x, 0.0, z], [x, wide, z]];
+            let points = [[0.0, 0.0], [10.0, 4.0], [20.0, 0.0]].map(row).concat();
+            NurbsSurface::new(
+                on(2),
+                clamped(1, &[]),
+                Net::new(3, 2, points).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        let sound = nurbs_health(&strip(1.0));
+        assert!(sound.is_healthy(), "{to:e}: {sound:?}");
+        assert_eq!(
+            nurbs_health(&strip(1e-7)).flaws,
+            vec![Flaw::Curve],
+            "{to:e}"
+        );
+    }
+}
+
 /// The unit normal of `s` at `uv` from the side `side`.
 fn normal(s: &NurbsSurface<3>, uv: [f64; 2], side: Approach) -> [f64; 3] {
     let j = s.jet::<1>(uv, [side; 2]).unwrap();

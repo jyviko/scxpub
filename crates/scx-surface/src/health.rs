@@ -276,10 +276,11 @@ fn partials(s: &NurbsSurface<3>, uv: [f64; 2]) -> Option<[Vec3; 2]> {
 
 /// `SmSurface::IsDegenerateCurve` (the base body, which the B-spline surface keeps): at the
 /// corners, four interior points, four diagonal points and the centre of the domain, in
-/// that order, the partials are all parallel within `EFF_ZERO_DEG`, or all `Su` (or all
-/// `Sv`) are zero within `tol` (or within the scaled zero of the corners when the length
-/// they span across the domain is too). A surface that cannot be evaluated is not shown a
-/// curve.
+/// that order, the partials are all parallel within `EFF_ZERO_DEG`, or the lengths all `Su` (or
+/// all `Sv`) span across the domain are zero within `tol`, or within the scaled zero of the
+/// corners. A length, not the partial itself (row `PF7499`): the pin holds the partial to `tol`,
+/// and calls a 20 mm round a curve where its edge runs `2e-7` mm to a unit of parameter. A
+/// surface that cannot be evaluated is not shown a curve.
 fn is_curve(s: &NurbsSurface<3>, tol: f64) -> bool {
     let (u0, u1) = s.knot_vector(ParamAxis::U).ends();
     let (v0, v1) = s.knot_vector(ParamAxis::V).ends();
@@ -314,20 +315,16 @@ fn is_curve(s: &NurbsSurface<3>, tol: f64) -> bool {
     if d.iter().all(|[su, sv]| su.is_parallel_to(*sv, angle)) {
         return true;
     }
-    let tol = tol.max(EFF_ZERO);
     // the scaled zero of the corners (0, 0) and (0, 1), as the pin's `d0[0]` and `d0[2]`
     let size = |uv| {
         s.point(uv, [Approach::Above; 2])
             .map_or(0.0, |p| Point3::from_array(p).max_dimension())
     };
     let scaled_zero = EFF_ZERO * (1.0 + size(at(0.0, 0.0)).max(size(at(0.0, 1.0))));
+    let zero = tol.max(scaled_zero);
     [(0, u1 - u0), (1, v1 - v0)].into_iter().any(|(k, side)| {
-        d.iter().all(|pair| {
-            let speed_sq = pair.get(k).map_or(0.0, |v| v.length_squared());
-            speed_sq <= tol * tol
-                || (speed_sq <= scaled_zero * scaled_zero
-                    && speed_sq * side * side <= scaled_zero * scaled_zero)
-        })
+        d.iter()
+            .all(|pair| pair.get(k).map_or(0.0, |v| v.length()) * side <= zero)
     })
 }
 
