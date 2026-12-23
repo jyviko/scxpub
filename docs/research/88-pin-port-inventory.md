@@ -154871,8 +154871,7 @@ Cases are NURBS twins with geometry promotion off, unless said otherwise: no fac
   where the ball's seam ends on the junction: 27 faces, 57 edges, 31 vertices for 26, 55, 30.
 - `trace/joined_run.rs`: the group's march refused a first run already traced on past its join, and left out the last member's own pieces past its far end. Both are
   taken now, so the two links are one march.
-- `geom/groups.rs` `one_joint`: neighbours read their joint at two parameters (1.4e-8 to 1.9e-6 apart). The later member takes the earlier one's, where the two points are within the zone.
-  Nothing records that move. Both members then read the one shared net there.
+- `geom/groups.rs`: neighbours read their joint at two parameters (1.4e-8 to 1.9e-6 apart). PF7176's `on_one_section` puts the later member on the earlier one's; this row's own copy of that is gone.
 - `scx-curve` `OnChart::serves`, `heal.rs` `joined_geom`: two pieces of one rail are one curve lifted over two spans. One pcurve serves both only where the other's values are proved, by intervals,
   within a quarter period of its line. This is shared code: other bodies lose edges that parted nothing.
 - `geom.rs` `analytic_rail`, `closed.rs` `arc_about`: an exact round's rail on a fitted centre curve is the circle about the round's axis. `holds` accepts it at stations, as the older `coaxial` and `rigid` routes are accepted.
