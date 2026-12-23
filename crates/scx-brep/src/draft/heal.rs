@@ -602,7 +602,8 @@ fn unproved(r: &Recorded) -> Recorded {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. }) => other,
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => other,
     };
     Recorded { acc: r.acc, basis }
 }
@@ -663,7 +664,8 @@ fn restated(r: &Recorded, acc: Accuracy) -> Recorded {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. }) => other,
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => other,
     };
     Recorded { acc, basis }
 }

@@ -480,6 +480,19 @@ fn recorded(w: &mut dyn Words, r: Option<&Recorded>) {
             w.word(6);
             w.word(*owed as u64);
         }
+        Basis::Several(debts) => {
+            w.word(7);
+            w.len(debts.iter().count());
+            for b in debts.iter() {
+                let (how, owed) = match b {
+                    Basis::Decided { owed } => (6, Some(owed)),
+                    Basis::Sampled { owed } => (4, Some(owed)),
+                    _ => (5, b.owes()),
+                };
+                w.word(how);
+                w.word(owed.map_or(u64::MAX, |o| o as u64));
+            }
+        }
     }
 }
 

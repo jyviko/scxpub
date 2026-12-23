@@ -629,7 +629,8 @@ impl Brep {
             | Basis::Certified(_)
             | Basis::Unproven(_)
             | Basis::Stated
-            | Basis::Sampled { .. } => r.is_none_or(|r| r.basis.owes().is_none()),
+            | Basis::Sampled { .. }
+            | Basis::Several(_) => r.is_none_or(|r| r.basis.owes().is_none()),
         };
         let edges: Vec<EdgeId> = match at {
             Some(Entity::Vertex(id)) if self.t.vertices.get(id).is_some() => {
@@ -723,7 +724,8 @@ impl Brep {
             | Basis::Unproven(_)
             | Basis::Stated
             | Basis::Sampled { .. }
-            | Basis::Deferred { .. } => None,
+            | Basis::Deferred { .. }
+            | Basis::Several(_) => None,
         }
         .or_else(|| {
             edges.iter().copied().find(|&e| {

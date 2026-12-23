@@ -601,7 +601,8 @@ fn on_surfaces(rec: Arc<Recorded>) -> Arc<Recorded> {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. } => None,
+        | Basis::Decided { .. }
+        | Basis::Several(_) => None,
     };
     match basis {
         Some(basis) => Arc::new(Recorded {
@@ -745,7 +746,8 @@ impl Bounds {
                 | Basis::Stated
                 | Basis::Sampled { .. }
                 | Basis::Deferred { .. }
-                | Basis::Decided { .. }) => b,
+                | Basis::Decided { .. }
+                | Basis::Several(_)) => b,
             };
             rebound(rec, basis, |b| b * self.grow, entity)?
         };
@@ -847,7 +849,8 @@ fn rebound(
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. }) => b,
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => b,
     };
     let acc = Accuracy::new(to(rec.acc.length())).ok_or(TransformError::Overflow { entity })?;
     Ok(Arc::new(Recorded { acc, basis }))

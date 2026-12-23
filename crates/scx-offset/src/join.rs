@@ -2345,7 +2345,7 @@ fn faces_verdict(list: &[Finding], undecided: &[Undecided]) -> Result<(), Offset
 /// about 200 s each). Chosen from the body's records before anything is asked.
 fn met_at_stations(basis: Basis) -> bool {
     matches!(
-        basis,
+        basis.lead(),
         Basis::Sampled {
             owed: Owed::CreaseStations
         }
@@ -2368,7 +2368,7 @@ fn met_at_stations(basis: Basis) -> bool {
 // the op (about 1 s each) once the section was cut in closed form.
 fn met_in_closed_form(basis: Basis) -> bool {
     matches!(
-        basis,
+        basis.lead(),
         Basis::Decided {
             owed: Owed::ScrewCylinderSampled
         }

@@ -84,12 +84,7 @@ fn junction(body: &Brep) -> Vec<EdgeId> {
 
 /// The junction rounded with `fillet`, the seam left in place, asked in the body's order or
 /// `reversed`.
-fn blended(
-    (w, d, turn): (f64, f64, f64),
-    fillet: f64,
-    proofs: Proofs,
-    reversed: bool,
-) -> Brep {
+fn blended((w, d, turn): (f64, f64, f64), fillet: f64, proofs: Proofs, reversed: bool) -> Brep {
     let body = joined(w, d, turn, proofs);
     let mut edges = junction(&body);
     if reversed {

@@ -107,6 +107,59 @@ fn sampled_records_round_trip_with_their_owed_proof() {
     assert_eq!(e.cause, ReadCause::BadToken { expected: "owed" });
 }
 
+/// Row PF7569: a record that owes several proofs round-trips with all of them; a list that is not
+/// as the writer spells it (one proof, a proof twice, another order) is refused; and a record
+/// whose entities owe one proof each is version 28's to the byte but for its number, and a
+/// version 28 record reads the same.
+#[test]
+fn a_record_that_owes_several_proofs_keeps_them() {
+    let sampled = |owed| Basis::Sampled { owed };
+    let owing = |basis: Basis| {
+        let mut d = body(Kind::Cylinder, 0, 3).edit();
+        let e = d.edges().next().unwrap().id();
+        let v = d.vertices().next().unwrap().id();
+        d.edge_mut(e).unwrap().accuracy = recorded(1e-6, basis);
+        d.vertex_mut(v).unwrap().accuracy = recorded(2e-6, basis);
+        let done = d.finish(&doc());
+        done.unwrap_or_else(|u| panic!("{:?}", u.cause)).0
+    };
+    let net = Basis::Deferred {
+        owed: Owed::BlendNet,
+    };
+    let march = Basis::Decided {
+        owed: Owed::MarchCert,
+    };
+    let two = sampled(Owed::TraceAtSeam).join(sampled(Owed::RibTrace));
+    for basis in [two, two.join(net).join(march)] {
+        let b = owing(basis);
+        round_trip(&b, "several");
+        let back = dec_text(&write_text(&b).unwrap()).unwrap();
+        let v = back.vertices().next().unwrap();
+        assert_eq!(v.accuracy().unwrap().basis, basis);
+    }
+    let text = write_text(&owing(two)).unwrap();
+    let list = "several 2 sampled rib_trace sampled trace_at_seam";
+    assert!(text.contains(list), "{text}");
+    for bad in [
+        "several 1 sampled rib_trace",
+        "several 2 sampled rib_trace sampled rib_trace",
+        "several 2 sampled trace_at_seam sampled rib_trace",
+    ] {
+        let e = dec_text(&text.replacen(list, bad, 1)).unwrap_err();
+        assert_eq!(
+            e.cause,
+            ReadCause::NonCanonical { record: "debts" },
+            "{bad}"
+        );
+    }
+    let one = write_text(&owing(march)).unwrap();
+    assert!(!one.contains("several"));
+    let now = format!("SCXB {} ", scx_record::FORMAT_VERSION);
+    let old = one.replacen(&now, "SCXB 28 ", 1);
+    assert_ne!(old, one);
+    assert_eq!(write_text(&dec_text(&old).unwrap()).unwrap(), one);
+}
+
 /// Research 99 §5 (fast mode): a Deferred record round-trips with its skipped proof
 /// (`deferred <owed>`), apart from a Sampled one.
 #[test]
