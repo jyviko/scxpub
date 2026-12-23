@@ -1630,7 +1630,7 @@ fn a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it() {
             assert!((v - want).abs() <= 1e-7 * want, "{label}: {v} vs {want}");
             // PF7023: at 1e-5 the vertex stands at the reach to the last digit. The seam only
             // nears the drill's wall from there to its crossing, so that end decides the stretch,
-            // as stage 2 read it, and nothing is left undecided.
+            // compared exactly, and nothing is left undecided.
             assert!(
                 got.edges()
                     .filter_map(|e| e.accuracy()?.basis.owed())

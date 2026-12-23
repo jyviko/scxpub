@@ -74,8 +74,8 @@ use scx_ssi::general::{
     Taken, Traced, refit_keeping,
 };
 use scx_surface::{
-    Aim, Closed, GapError, Short, Surface, SurfaceKind, curve_surface_end_gaps, curve_surface_gap,
-    one_period, read_as,
+    Aim, Closed, GapError, Short, Surface, SurfaceKind, curve_point_past, curve_surface_end_gaps,
+    curve_surface_gap, one_period, read_as,
 };
 
 use crate::ball_ring::seam_dip;
@@ -1132,16 +1132,7 @@ fn stretch_leaves(
     let Some(over) = over else {
         return Ok(false);
     };
-    match window_within(
-        edge,
-        over,
-        gaps,
-        [false; 2],
-        other.face.surface(),
-        reach,
-        budget,
-        stop,
-    ) {
+    match window_within(edge, over, gaps, other.face.surface(), reach, budget, stop) {
         Ok(within) => Ok(!within),
         Err(GapError::Undecided {
             why: Short::Stopped,
@@ -10139,7 +10130,7 @@ fn window_leaves(
         return Ok(false);
     };
     let gaps = [held_gap(ops, p), held_gap(ops, q)];
-    match window_within(line, over, gaps, [false; 2], surface, reach, budget, stop) {
+    match window_within(line, over, gaps, surface, reach, budget, stop) {
         Ok(within) => Ok(!within),
         Err(GapError::Undecided {
             why: Short::Stopped,
@@ -10275,15 +10266,10 @@ fn crossing_runs(
                     if face_foot(other.face, other.side, mid, budget, stop)?.distance > reach {
                         continue;
                     }
-                    // Both ends are contacts of the face; stage 2 read the surface at the edge's own
-                    // ends only.
-                    let hit = [over.min(), over.max()]
-                        .map(|t| t == interval.min() || t == interval.max());
                     let proved = match window_within(
                         curve,
                         over,
                         ends,
-                        hit,
                         other.face.surface(),
                         reach,
                         budget,
@@ -10333,21 +10319,15 @@ fn crossing_runs(
 /// alone: one end's gap read over the whole window let a cap's rim, standing 1.02e-5 off a
 /// base's bottom over most of a turn, lie on it between two crossings whose vertices hold
 /// 4.1e-6 and 1e-5 (PF3261: an extra lens and a four-fin edge). The interior is asked first:
-/// it is where a window that does not lie on the surface leaves it. `hit` says which of
-/// `over`'s ends stage 2 read as a contact of the face, for a tie there ([`stays_within`]).
+/// it is where a window that does not lie on the surface leaves it.
 ///
 /// # Errors
 ///
 /// The first [`GapError`] of a piece's search.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the window, its ends and the surface"
-)]
 fn window_within(
     curve: &Curve,
     over: Extent1d,
     ends: [f64; 2],
-    hit: [bool; 2],
     surface: &Surface,
     reach: f64,
     budget: &mut Budget,
@@ -10358,7 +10338,7 @@ fn window_within(
     // is no answer: the pieces are asked as before (not a retry: the pieces are the proof).
     // perf: PF3601 (SD415): one reading ([`stays_within`]) per window, the pieces' (up to
     // three) only where it is not proved within the reach
-    match stays_within(curve, &over, surface, reach, hit, budget, stop) {
+    match stays_within(curve, &over, surface, reach, budget, stop) {
         Ok(true) => return Ok(true),
         Err(
             e @ GapError::Undecided {
@@ -10384,15 +10364,7 @@ fn window_within(
         let Some(piece) = Extent1d::new(from, to) else {
             continue;
         };
-        if !stays_within(
-            curve,
-            &piece,
-            surface,
-            reach + slack,
-            [false; 2],
-            budget,
-            stop,
-        )? {
+        if !stays_within(curve, &piece, surface, reach + slack, budget, stop)? {
             return Ok(false);
         }
     }
@@ -10404,22 +10376,19 @@ fn window_within(
 /// search over all of it; which of the two is the curve's own shape there, never how the other
 /// ended.
 ///
-/// PF7023, a tie: an end that stands at `within` to the last digit is decided by no enclosure. Where
-/// `hit` names that end, stage 2 has read this very place, the edge's own end, as a contact of the face, and
-/// that reading stands: the rest of the piece is proved nearer. (A cut ball's seam from its vertex `1e-5`
-/// off a drill's wall to where it crosses the wall; the edge owed
-/// [`Owed::ScxRetry`](scx_num::cert::Owed::ScxRetry).) Nowhere else does a tie count: not at a turn, not at an
-/// end stage 2 did not read.
+/// An end whose bracket holds `within` is compared exactly ([`curve_point_past`], PF7023): a cut ball's
+/// seam runs from its vertex, `1e-5` off a drill's wall to the last digit, to where it crosses the
+/// wall, and which side of `1e-5` it starts on is a fact of the stored numbers. What stage 2 read there
+/// says nothing of it: that reading rounds too, by the more the farther the bodies are from the origin.
 ///
 /// # Errors
 ///
-/// [`GapError::Undecided`] at any other tie, and as the search.
+/// [`GapError::Undecided`] at an end that comparison leaves open, and as the search.
 fn stays_within(
     curve: &Curve,
     piece: &Extent1d,
     surface: &Surface,
     within: f64,
-    hit: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, GapError> {
@@ -10427,17 +10396,27 @@ fn stays_within(
         let gap = curve_surface_gap(curve, piece, surface, Aim::Against(within), budget, stop)?;
         return Ok(gap.exceeds(within) == Some(false));
     };
+    // An end past it settles the piece, whatever the other is.
     if ends.iter().any(|gap| gap.exceeds(within) == Some(true)) {
         return Ok(false);
     }
-    let tied = |(gap, hit): &(scx_surface::Bracket, bool)| !hit && gap.exceeds(within).is_none();
-    match ends.into_iter().zip(hit).find(tied) {
-        Some((reached, _)) => Err(GapError::Undecided {
+    let mut open = None;
+    for (reached, t) in ends.into_iter().zip([piece.min(), piece.max()]) {
+        if reached.exceeds(within).is_some() {
+            continue;
+        }
+        match curve_point_past(curve, t, surface, within) {
+            Some(true) => return Ok(false),
+            Some(false) => {}
+            None => open = Some(reached),
+        }
+    }
+    open.map_or(Ok(true), |reached| {
+        Err(GapError::Undecided {
             reached,
             why: Short::Precision,
-        }),
-        None => Ok(true),
-    }
+        })
+    })
 }
 
 /// The length of parameter from either end of `over` over which `curve` stays within `gap` of
@@ -15061,22 +15040,17 @@ mod window_tests {
     }
 
     /// [`window_within`] with no gap held at either end.
-    fn within(
-        c: &Curve,
-        (lo, hi): (f64, f64),
-        s: &Surface,
-        hit: [bool; 2],
-    ) -> Result<bool, GapError> {
+    fn within(c: &Curve, (lo, hi): (f64, f64), s: &Surface) -> Result<bool, GapError> {
         let over = Extent1d::new(lo, hi).unwrap();
         let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
-        window_within(c, over, [0.0; 2], hit, s, REACH, &mut budget, &stop)
+        window_within(c, over, [0.0; 2], s, REACH, &mut budget, &stop)
     }
 
     /// PF7023 (t2 1222zA): a window `2^-14` long at the parameter `2^36`, narrower there than places
     /// on a curve are told apart by their parameters (`8 eps t`). A line up from `5e-6` over a plane
     /// to `6.6e-5` leaves it by its other end. A line inside a rod of radius 1e-4 is `6.7e-6` under
-    /// its wall at both ends and `1.2e-5` between them. Neither way along the line, nor where its
-    /// parameter starts, nor which ends stage 2 read changes that.
+    /// its wall at both ends and `1.2e-5` between them. Neither the way along the line nor
+    /// where its parameter starts changes that.
     #[test]
     fn a_window_narrower_than_its_parameters_rounding_is_read_at_every_extreme() {
         let (far, long) = (fmath::powi(2.0, 36), fmath::powi(2.0, -14));
@@ -15094,32 +15068,25 @@ mod window_tests {
         let axis = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
         let rod = Cylinder::new(axis, Length::from_mm(1e-4), Sense::Forward).unwrap();
         let rod = Surface::Cylinder(rod);
-        let hits = [[false, false], [true, false], [false, true], [true, true]];
-        for hit in hits {
-            for (c, over) in ways(0.0, 0.0) {
-                assert_eq!(
-                    within(&c, over, &floor(-5e-6), hit),
-                    Ok(false),
-                    "{c:?} {hit:?}"
-                );
-            }
-            for (c, over) in ways(8.8e-5, -long / 2.0) {
-                assert_eq!(within(&c, over, &rod, hit), Ok(false), "{c:?} {hit:?}");
-            }
-            // The rod's wall 3e-6 nearer: within the reach between the ends too.
-            for (c, over) in ways(9.1e-5, -long / 2.0) {
-                assert_eq!(within(&c, over, &rod, hit), Ok(true), "{c:?} {hit:?}");
-            }
+        for (c, over) in ways(0.0, 0.0) {
+            assert_eq!(within(&c, over, &floor(-5e-6)), Ok(false), "{c:?}");
+        }
+        for (c, over) in ways(8.8e-5, -long / 2.0) {
+            assert_eq!(within(&c, over, &rod), Ok(false), "{c:?}");
+        }
+        // The rod's wall 3e-6 nearer: within the reach between the ends too.
+        for (c, over) in ways(9.1e-5, -long / 2.0) {
+            assert_eq!(within(&c, over, &rod), Ok(true), "{c:?}");
         }
     }
 
     /// PF7023: a circle of radius 2 about `y`, its centre `up` over the plane, so `z = up + 2 cos t`
     /// from its top. Its top `1.2e-5` over the plane and both ends `9e-6` is past the reach between
-    /// them, however the ends were read. On one side of the top it only falls: an end at the reach to the
-    /// last digit counts where stage 2 read that end, and leaves the window undecided where it read
-    /// the other one or none.
+    /// them. On one side of the top it only falls, and an end at the reach to the last digit is
+    /// read as it stands: at 0.1 `4.5e-17` under it, at 0.2 `7.1e-17` past it (exact rational sums),
+    /// where the double's own point is `6.6e-17` past it at both.
     #[test]
-    fn a_tie_at_the_reach_counts_only_at_an_end_that_was_read() {
+    fn an_end_at_the_reach_to_the_last_digit_is_read_exactly() {
         let circle = |up: f64, sense: Sense| {
             let f = Frame::new(Point3::new(0.0, 0.0, up), Vec3::Y, Vec3::Z).unwrap();
             Curve::Circle(Circle::new(f, Length::from_mm(2.0), sense).unwrap())
@@ -15128,29 +15095,34 @@ mod window_tests {
         let half = 3e-6_f64.sqrt();
         for sense in [Sense::Forward, Sense::Reversed] {
             let over = circle(1.2e-5 - 2.0, sense);
-            for hit in [[false, false], [true, true]] {
-                assert_eq!(within(&over, (-half, half), &flat, hit), Ok(false));
+            assert_eq!(within(&over, (-half, half), &flat), Ok(false));
+            // From the reach over the plane down to it or past it, 5e-5 on.
+            for (t, want) in [(0.1, true), (0.2, false)] {
+                let c = circle(REACH - circle(0.0, sense).point(t).z, sense);
+                assert!(c.point(t).z > REACH && c.point(t).z - REACH < 1e-15);
+                assert_eq!(within(&c, (t, t + 5e-5), &flat), Ok(want), "{t}");
+                assert_eq!(within(&c, (-t - 5e-5, -t), &flat), Ok(want), "-{t}");
             }
-            // From the reach over the plane at 0.1 down to the plane, 5e-5 on.
-            let c = circle(0.0, sense);
-            let c = circle(REACH - c.point(0.1).z, sense);
-            let window = (0.1, 0.1 + 5e-5);
-            assert!((c.point(0.1).z - REACH).abs() < 1e-15);
-            assert_eq!(within(&c, window, &flat, [true, false]), Ok(true));
-            for hit in [[false, false], [false, true]] {
-                let got = within(&c, window, &flat, hit);
-                let why = Short::Precision;
-                assert!(
-                    matches!(got, Err(GapError::Undecided { why: w, .. }) if w == why),
-                    "{got:?}"
-                );
+        }
+    }
+
+    /// PF7023 (t2 1223W): a circle about `y` whose height over the plane falls from `1.0001` reach at 0.1
+    /// to `-3.5e-8` at 0.10005 (exact rational sums), and one from `0.9999` reach. Moved up by
+    /// `2^26` with its plane, where a double's point is `1.5e-8` coarse, the first end's bracket
+    /// is a hundredth of the reach either side of it; the answer is the same.
+    #[test]
+    fn an_end_beside_the_reach_is_read_alike_far_from_the_origin() {
+        for up in [0.0, fmath::powi(2.0, 26), -fmath::powi(2.0, 40)] {
+            for (r, want) in [(2.010_051_888_015_116, false), (2.010_051_886_005_1, true)] {
+                for sense in [Sense::Forward, Sense::Reversed] {
+                    let at = Point3::new(0.0, 0.0, up - 2.0);
+                    let f = Frame::new(at, Vec3::Y, Vec3::Z).unwrap();
+                    let c = Curve::Circle(Circle::new(f, Length::from_mm(r), sense).unwrap());
+                    let flat = floor(up);
+                    assert_eq!(within(&c, (0.1, 0.100_05), &flat), Ok(want), "{up} {r}");
+                    assert_eq!(within(&c, (-0.100_05, -0.1), &flat), Ok(want), "{up} {r}");
+                }
             }
-            // Past the reach by more than its rounding, no reading of the end helps.
-            let past = circle(
-                REACH * (1.0 + 1e-6) - circle(0.0, sense).point(0.1).z,
-                sense,
-            );
-            assert_eq!(within(&past, window, &flat, [true, true]), Ok(false));
         }
     }
 }

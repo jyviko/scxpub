@@ -2017,6 +2017,116 @@ pub fn curve_surface_end_gaps(
     Ok(Some([a, b]))
 }
 
+/// Whether the point of `curve` at `t` is farther than `within` from `surface` (the kind's whole
+/// surface): the comparison of an end that [`curve_surface_end_gaps`]'s bracket leaves open. For a circle or an
+/// ellipse against a plane, a sphere or a cylinder; `None` for any other pair, and where this
+/// reading too leaves it open.
+///
+/// Read from the stored numbers, summed exactly from the surface's origin on, so neither the
+/// roundings of a double nor the place of the two in space is in it: only the sine and cosine
+/// round, at `2^-150`, and what is dropped of a coordinate past its three leading doubles. A
+/// point at `within` exactly is not past it.
+///
+/// perf: a sine and a cosine at 256 bits and some hundred exact sums, for an end at the
+/// allowance to rounding alone.
+#[must_use]
+pub fn curve_point_past(curve: &Curve, t: f64, surface: &Surface, within: f64) -> Option<bool> {
+    let (kind, axes) = kind_of(surface)?;
+    let (frame, a, b, sense) = match curve {
+        Curve::Circle(c) => (c.frame(), c.radius(), c.radius(), c.sense()),
+        Curve::Ellipse(c) => (c.frame(), c.semi_x(), c.semi_y(), c.sense()),
+        _ => return None,
+    };
+    if !(t.is_finite() && within.is_finite()) {
+        return None;
+    }
+    let (a, b) = (a.mm(), b.mm() * sense.sign());
+    let of = <Expansion as Exact>::of;
+    let sum = |v: [f64; 3]| v.iter().fold(of(0.0), |s, &x| s.plus(&of(x)));
+    let (sin, cos) = fmath::sin_cos_terms(t);
+    let (sin, cos) = (sum(sin).times(&of(b)), sum(cos).times(&of(a)));
+    let dot = |v: [Expansion; 3], w: Vec3| {
+        let [x, y, z] = v;
+        x.times(&of(w.x))
+            .plus(&y.times(&of(w.y)))
+            .plus(&z.times(&of(w.z)))
+    };
+    let (o, about) = (frame.origin(), axes.o);
+    let from = [
+        <Expansion as Exact>::difference(o.x, about.x),
+        <Expansion as Exact>::difference(o.y, about.y),
+        <Expansion as Exact>::difference(o.z, about.z),
+    ];
+    let plain = |v: Vec3| [of(v.x), of(v.y), of(v.z)];
+    let (ex, ey) = (plain(frame.x().as_vec()), plain(frame.y().as_vec()));
+    // `2^-140`, over every relative rounding below.
+    let eps = fmath::powi(2.0, -140);
+    // A coordinate along `w`, and how far it may be off: the sine's and cosine's share, and
+    // what its three leading doubles leave.
+    let along = |w: Vec3| {
+        let whole = dot(from.clone(), w)
+            .plus(&dot(ex.clone(), w).times(&cos))
+            .plus(&dot(ey.clone(), w).times(&sin));
+        let (mut kept, mut rest) = (of(0.0), whole);
+        for _ in 0..3 {
+            let head = of(rest.quotient(&of(1.0)));
+            (kept, rest) = (kept.plus(&head), rest.minus(&head));
+        }
+        let dropped = if rest.sign() == 0 {
+            0.0
+        } else {
+            kept.enclosed().mag() * eps
+        };
+        let turned = if t == 0.0 {
+            0.0
+        } else {
+            2.0 * (a + b.abs()) * eps
+        };
+        (kept, dropped + turned)
+    };
+    // Whether `f`, off by `err` at most, is above zero.
+    let above = |f: &Expansion, err: f64| {
+        let v = f.enclosed();
+        if v.lo > err {
+            Some(true)
+        } else if v.hi < -err {
+            Some(false)
+        } else {
+            (err == 0.0).then(|| f.sign() > 0)
+        }
+    };
+    let (r, coordinates) = match kind {
+        Kind::Plane => {
+            let (z, err) = along(axes.z);
+            let size = if z.sign() < 0 { z.neg() } else { z };
+            return above(&size.minus(&of(within)), err);
+        }
+        Kind::Sphere { r } => (r, vec![axes.x, axes.y, axes.z]),
+        Kind::Cylinder { r } => (r, vec![axes.x, axes.y]),
+        Kind::Cone { .. } | Kind::Torus { .. } => return None,
+    };
+    let (mut square, mut err) = (of(0.0), 0.0);
+    for w in coordinates {
+        let (x, off) = along(w);
+        // `(x + e)^2 - x^2` for `|e| <= off`, doubled over its own rounding.
+        err += 2.0 * off * (2.0 * x.enclosed().mag() + off);
+        square = square.plus(&x.times(&x));
+    }
+    let far = of(r).plus(&of(within));
+    let past = above(&square.minus(&far.times(&far)), err);
+    let near = of(r).minus(&of(within));
+    let short = if near.sign() > 0 {
+        above(&near.times(&near).minus(&square), err)
+    } else {
+        Some(false)
+    };
+    match (past, short) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
 /// A number [`line_closed_form`] reads its gap in: an interval (cheap, the rounding of each
 /// step outward) or an exact sum ([`Expansion`], read once).
 trait Exact: Sized {

@@ -35,9 +35,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{
-    Aim, Cone, Contact, CurveSurfaceHit, Cylinder, OnSurface, Plane, Sphere, Surface, SurfaceError,
-    Torus, closed_crossing, curve_on_surface, curve_surface_end_gaps, curve_surface_gap,
-    intersect_curve, intersect_curve_apart,
+    Aim, Bracket, Cone, Contact, CurveSurfaceHit, Cylinder, OnSurface, Plane, Sphere, Surface,
+    SurfaceError, Torus, closed_crossing, curve_on_surface, curve_point_past,
+    curve_surface_end_gaps, curve_surface_gap, intersect_curve, intersect_curve_apart,
 };
 use scx_testkit::analytic;
 use scx_testkit::curve_surface::{self as t2, CurveKind, Meeting, SurfaceKind};
@@ -1476,9 +1476,79 @@ fn a_line_through_a_cone_s_axis_is_placed_by_its_radii_only_at_the_apex() {
     assert!(hits.is_empty(), "{hits:?}");
 }
 
+/// An allowance under the bracket `g` of the end `t` is passed and one over it is not; between
+/// them, a double at a time where the bracket is narrow, the answer turns once. Only for the pairs
+/// read exactly.
+fn past_turns_once(c: &Curve, t: f64, s: &Surface, g: Bracket, read: bool) {
+    let past = |w: f64| curve_point_past(c, t, s, w);
+    let at = format!("{c:?} at {t} on {s:?}: {g:?}");
+    if !read {
+        assert_eq!(past(g.upper()), None, "{at}");
+        return;
+    }
+    let step = (g.width() / 64.0).max(g.upper() * f64::EPSILON);
+    let (mut w, mut was) = (g.lower() - 2.0 * step, Some(true));
+    if w <= 0.0 {
+        return;
+    }
+    assert_eq!(past(w), was, "{at}");
+    while w < g.upper() + step {
+        let now = past(w);
+        assert!(
+            now.is_some() && now <= was,
+            "{at}: {w} {now:?} after {was:?}"
+        );
+        (w, was) = (w + step, now);
+    }
+    assert_eq!(was, Some(false), "{at}");
+}
+
+/// A point at the allowance exactly is not past it: over a plane, outside and inside a cylinder and
+/// a sphere, all at `t = 0`, where every number is a sum of powers of two; one unit in the last
+/// place less is.
+#[test]
+fn a_point_at_the_allowance_exactly_is_not_past_it() {
+    let frame = |x: f64| Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let circle = |x: f64| {
+        Curve::Circle(Circle::new(frame(x), Length::from_mm(1.0), Sense::Forward).unwrap())
+    };
+    let two = Length::from_mm(2.0);
+    let within = 0.125;
+    let far = 1024.0;
+    let wall = Frame::new(Point3::new(far, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let surfaces = [
+        (Surface::Plane(Plane::new(wall)), 0.0),
+        (
+            Surface::Cylinder(Cylinder::new(frame(far), two, Sense::Forward).unwrap()),
+            2.0,
+        ),
+        (
+            Surface::Sphere(Sphere::new(frame(far), two, Sense::Forward).unwrap()),
+            2.0,
+        ),
+    ];
+    for (s, r) in surfaces {
+        for off in [within, -within] {
+            let c = circle(far + r + off - 1.0);
+            assert_eq!(
+                curve_point_past(&c, 0.0, &s, within),
+                Some(false),
+                "{s:?} {off}"
+            );
+            let less = within * (1.0 - f64::EPSILON);
+            assert_eq!(
+                curve_point_past(&c, 0.0, &s, less),
+                Some(true),
+                "{s:?} {off}"
+            );
+        }
+    }
+}
+
 /// PF7023: [`curve_surface_end_gaps`] against the certified gap search, on random conics cut into
 /// eighths and planes, cylinders, spheres, cones and tori: where the largest distance is proved to
-/// be at an end, the larger end bracket and the search's meet. The turns are many, so some
+/// be at an end, the larger end bracket and the search's meet; and each end's exact comparison
+/// agrees with its bracket ([`past_turns_once`]). The turns are many, so some
 /// pieces are left to the search, and one across a turn it finds past both ends always is.
 #[test]
 fn a_largest_distance_proved_at_an_end_is_the_search_s() {
@@ -1514,6 +1584,14 @@ fn a_largest_distance_proved_at_an_end_is_the_search_s() {
                     assert!(a.lower().max(b.lower()) <= gap.upper(), "{at}");
                     assert!(a.upper().max(b.upper()) >= gap.lower(), "{at}");
                     assert!(a.width().max(b.width()) <= 1e-9, "{at}");
+                    let read = matches!(p.c, Curve::Circle(_) | Curve::Ellipse(_))
+                        && matches!(
+                            s.s,
+                            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_)
+                        );
+                    for (g, t) in [(a, over.min()), (b, over.max())] {
+                        past_turns_once(&p.c, t, &s.s, g, read);
+                    }
                 }
             }
         }
