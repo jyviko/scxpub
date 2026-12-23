@@ -7470,6 +7470,8 @@ fn between_walls(body: &Brep, m: &Meeting, tol: f64) -> bool {
 /// name a fit at all (its pairs, and [`chamfer_bands_fit`]'s, are such edges). Topology
 /// only, read before any ball.
 fn bands_share_a_face(body: &Brep, asks: &[BlendAsk]) -> bool {
+    // each edge's own ends: across a seam's vertex this says yes too often, and
+    // `bands_meetings` then finds no meeting there
     let edges: Vec<([VertexId; 2], [FaceId; 2])> = asks
         .iter()
         .filter(|a| !matches!(a.size, crate::Size::Law(_)))
@@ -7536,6 +7538,51 @@ fn named_meeting(
         .map(|m| InsertError::too_large_at(m.edges[0], m.fits, Some(m.site))))
 }
 
+/// The vertices along the round asked on edge `e`: its two ends, and past each those of the
+/// pieces the round goes on over ([`crate::chain::side_chain`]): across a seam's vertex whether
+/// the next piece is asked or not (a round never ends at a seam), across a bare vertex only onto
+/// a piece that is asked too. Rounds that end at a common corner are trimmed there and do not
+/// meet as overlapping bands do; two edges have that corner in common whether or not a seam ends
+/// between it and one of them.
+///
+/// Only [`bands_fit`]'s naming of a round that failed reads this. A second meeting away from the
+/// common corner goes unnamed with the pair, and the failed blend is refused by its own cause.
+/// The chamfers' check decides before the build whether to build at all, so it goes by each
+/// edge's own ends ([`chamfer_bands_meet`]).
+fn run_vertices(
+    body: &Brep,
+    e: EdgeId,
+    asks: &[BlendAsk],
+    stop: &Stop,
+) -> Result<Vec<VertexId>, InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    let Some(edge) = body.edge(e) else {
+        return Ok(Vec::new());
+    };
+    let mut on = vec![edge.start().id(), edge.end().id()];
+    for v in edge.ends() {
+        let steps = match crate::chain::side_chain(body, e, v) {
+            Ok(steps) => steps,
+            Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+            // no walk reads: the edge stands by its own ends
+            Err(_) => continue,
+        };
+        let asked = |n: EdgeId| asks.iter().any(|a| a.edges.contains(&n));
+        for w in steps
+            .iter()
+            .take_while(|s| s.seam.is_some() || asked(s.next))
+            .filter_map(|s| body.edge(s.next))
+            .flat_map(scx_brep::Edge::ends)
+        {
+            if !on.contains(&w) {
+                on.push(w);
+            }
+        }
+    }
+    Ok(on)
+}
+
 /// [`bands_fit`]'s every meeting of two asked edges' bands: the rounds' (and chamfers'
 /// whose offsets are one) by the search, then the chamfers' closed forms.
 fn bands_meetings(
@@ -7576,7 +7623,7 @@ fn bands_meetings(
             let Some(edge) = body.edge(e) else {
                 continue;
             };
-            let ends = [edge.start().id(), edge.end().id()];
+            let ends = run_vertices(body, e, asks, cx.stop)?;
             let accuracy = crate::chain::accuracy(body, edge);
             rolls.push((
                 e,
@@ -31703,6 +31750,186 @@ mod fit_named {
                 "{text}"
             );
         }
+    }
+
+    /// A corner is no meeting of bands where a face's seam parts one of its edges (row PF7311).
+    /// A 10 x 10 box stands out of a ball's top, turned 15 degrees, so the ball's seam ends on
+    /// the junction under one wall. The upright edge at that wall's corner shares no vertex with
+    /// the junction's piece past the seam, and the search named 0.18 for the two, whatever the
+    /// turn. The upright and junction edges at 3 meet nowhere. A true overlap on that wall is
+    /// still named: at 5.5 its two uprights, 10 apart, meet at 5. Read alike on the walls and
+    /// ball as NURBS.
+    #[test]
+    fn a_seam_beside_a_corner_makes_it_no_meeting_of_bands() {
+        use crate::{BlendAsk, Size};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Vec3;
+        use scx_surface::blend::Section;
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let (s, c) = scx_num::fmath::sin_cos(15.0_f64.to_radians());
+        // the ball's height under the box's corners, less 2
+        let bottom = 50.0_f64.sqrt() - 2.0;
+        let at = Point3::new(-5.0 * c + 5.0 * s, -5.0 * s - 5.0 * c, bottom);
+        let f = Frame::new(at, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+        let post = scx_make::block(&f, [10.0, 10.0, 15.0 - bottom].map(mm), &mut cx)
+            .unwrap()
+            .body;
+        let ball = scx_make::sphere(&Frame::WORLD, mm(10.0), &mut cx)
+            .unwrap()
+            .body;
+        let body = scx_boolean::boolean(&ball, &post, scx_boolean::BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        for body in [&body, &twin] {
+            // all but the ball's seam and pole, and the box's top edges
+            let edges: Vec<EdgeId> = body
+                .edges()
+                .filter(|e| {
+                    let on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+                    let top = |v| (body.vertex(v).unwrap().point().z - 15.0).abs() < 1e-9;
+                    on.len() == 2 && on[0] != on[1] && !e.ends().into_iter().all(top)
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            // four uprights, and the junction's four edges with one parted by the seam
+            assert_eq!(edges.len(), 9);
+            let named = |r: f64| {
+                let asks = [BlendAsk {
+                    edges: edges.clone(),
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                }];
+                super::bands_fit(body, &asks, false, &cx).unwrap()
+            };
+            assert_eq!(named(3.0), None);
+            let Some(InsertError::TooLarge { fits, .. }) = named(5.5) else {
+                panic!("no size named at 5.5");
+            };
+            assert!((fits - 5.0).abs() < 1e-6, "{fits}");
+        }
+    }
+
+    /// Two bands that overlap away from a corner overlap, though the curve one lies on runs back
+    /// to that corner past a vertex where nothing but the edge is parted. The cap's lower rim is
+    /// straight from (0, 0) to (20, 0); the opposite rim leaves (0, 0) upward, bends over to (4, 2)
+    /// and runs on to (20, 2), bowed down to 1.7 at x = 12, all on one wall (an exactly straight
+    /// piece would be a plane of its own), its top edge split at (4, 2). Asked are the lower rim and
+    /// the bowed piece, never the bend. Chamfers of 1.1 and 1.2 are 0.6 too wide for the 1.7 at
+    /// x = 12, square across and 8 from every corner, and touch at 1.7 / 2.3 of their size: refused
+    /// before the build, in either order. Rounds of 1.15 touch at 0.85.
+    #[test]
+    fn a_bare_vertex_beside_a_corner_hides_no_overlap() {
+        use crate::{BlendAsk, BlendOptions, Chamfer, Size};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector2d::Point2;
+        use scx_planar::{Region, Segment};
+        use scx_surface::blend::Section;
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let p = Point2::new;
+        let cubic = |c: [Point2; 4]| Segment::cubic(c[0], c[1], c[2], c[3]);
+        // from the right end: the bow, `2 - 3 t (1 - t) 0.4` high, least 1.7 at its middle, then
+        // the bend, which leaves (4, 2) along the bow's own tangent, (-16/3, 0.4)
+        let x = |k: f64| 20.0 - 16.0 / 3.0 * k;
+        let segs = vec![
+            Segment::line(p(0.0, 0.0), p(20.0, 0.0)),
+            Segment::line(p(20.0, 0.0), p(20.0, 2.0)),
+            cubic([p(20.0, 2.0), p(x(1.0), 1.6), p(x(2.0), 1.6), p(4.0, 2.0)]),
+            cubic([p(4.0, 2.0), p(2.0, 2.15), p(0.0, 6.0), p(0.0, 0.0)]),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let joins = [vec![false, false, false, true]];
+        let span = scx_make::Span::new(mm(0.0), mm(10.0));
+        let made = scx_make::extrude_joined(&region, &joins, &Frame::WORLD, span, &mut cx);
+        let body = made.unwrap().body;
+        let top = |b: &scx_brep::Brep, far: Point3| -> EdgeId {
+            let near = |v: VertexId| b.vertex(v).unwrap().point().distance(far) < 1e-9;
+            let level = |v: VertexId| b.vertex(v).unwrap().point().z > 9.0;
+            b.edges()
+                .find(|e| {
+                    e.ends().into_iter().any(near)
+                        && e.ends().into_iter().all(level)
+                        && !e
+                            .ends()
+                            .map(|v| b.vertex(v).unwrap().point().x)
+                            .iter()
+                            .all(|x| *x > 19.0)
+                })
+                .unwrap()
+                .id()
+        };
+        let far = Point3::new(20.0, 2.0, 10.0);
+        let whole = top(&body, far);
+        let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(whole).unwrap().shape()
+        else {
+            panic!("no curve");
+        };
+        // the parameter where the rim is at x = 4: x falls or rises all along it
+        let (mut lo, mut hi) = (interval.min(), interval.max());
+        let rises = curve.point(hi).x > curve.point(lo).x;
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if (curve.point(mid).x < 4.0) == rises {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let mut draft = body.edit();
+        draft.split_edge(whole, 0.5 * (lo + hi)).unwrap();
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let upper = top(&body, far);
+        let lower = top(&body, Point3::new(20.0, 0.0, 10.0));
+        let corner = body
+            .vertices()
+            .find(|v| v.point().distance(Point3::new(0.0, 0.0, 10.0)) < 1e-9)
+            .unwrap()
+            .id();
+        let ends = |e: EdgeId| body.edge(e).unwrap().ends();
+        // the case is what it says: the walk from the upper piece reaches the lower one's corner
+        assert!(ends(lower).contains(&corner) && !ends(upper).contains(&corner));
+        let other = ends(upper)
+            .into_iter()
+            .find(|&v| body.vertex(v).unwrap().point().distance(far) < 1e-9);
+        let steps = crate::chain::side_chain(&body, upper, other.unwrap()).unwrap();
+        assert!(matches!(&*steps, [s] if s.seam.is_none() && ends(s.next).contains(&corner)));
+
+        let ask = |edge, size, section| BlendAsk {
+            edges: vec![edge],
+            size,
+            section,
+        };
+        let wide = |edge, w: f64| ask(edge, Size::Chamfer(Chamfer::Equal(mm(w))), Section::Chord);
+        for (asks, first) in [
+            ([wide(lower, 1.1), wide(upper, 1.2)], 1.1),
+            ([wide(upper, 1.2), wide(lower, 1.1)], 1.2),
+        ] {
+            let before = super::bands_before(&body, &asks, &BlendOptions::default(), &cx).unwrap();
+            let super::Before::Refused(InsertError::TooLarge { fits, .. }) = before else {
+                panic!("the overlap is not refused before the build");
+            };
+            // named in the size of either edge, short of its touch by the pin's margin on an
+            // unequal pair, a thousand tolerances of the gap: these edges are good to a zone
+            let margin = 1000.0 * body.resolution().zone().mm();
+            let near = |own: f64| (fits - own * (1.7 - margin) / 2.3).abs() < 0.5 * margin;
+            assert!(near(1.1) || near(1.2), "{first} first: {fits}");
+        }
+        let round = |e| ask(e, Size::Radius(mm(1.15)), Section::Circle);
+        let asks = [round(lower), round(upper)];
+        let Some(InsertError::TooLarge { fits, .. }) =
+            super::bands_fit(&body, &asks, false, &cx).unwrap()
+        else {
+            panic!("no size named for the rounds");
+        };
+        assert!((fits - 0.85).abs() < 1e-4, "{fits}");
     }
 
     /// A wall a chamfer of edge A is cut under names a size only where the refusal is of A's own

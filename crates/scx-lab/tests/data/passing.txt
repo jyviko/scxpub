@@ -94,6 +94,8 @@ doubt slanted_cut chamfer_pair_nurbs
 doubt slanted_cut chamfer_pair_seam_y
 doubt slanted_cut chamfer_pair_seam_y_nurbs
 doubt sphere_box chamfer_junction_nurbs
+doubt sphere_box edges_all_seam_15_nurbs
+doubt sphere_box edges_all_seam_20_nurbs
 doubt sphere_box edges_all_seam_short_link_nurbs
 doubt torus_box_corner fold_15_75_r_1_5
 doubt torus_box_corner fold_16_25_r_1
