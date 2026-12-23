@@ -17,7 +17,7 @@
 //! first).
 //!
 //! The pin stops the wall at the tangent circle for a cut up to 13.1 of the ball's 15 and runs it
-//! on for one at 14 (its `a_capsule_open_at_a_split_dome_keeps_the_dome_up_to_the_inner_wall`,
+//! on for one at 13.5 (its `a_split_dome_cut_off_below_the_crossing_is_bridged_as_a_whole_one`,
 //! solidcraft#34154, asserts the first at 12).
 
 use std::collections::{BTreeMap, BTreeSet};

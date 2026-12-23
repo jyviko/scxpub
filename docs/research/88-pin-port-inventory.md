@@ -152799,7 +152799,7 @@ pin-shape: none.
 ## PF7214 as built, the wall under a dome cut off flat (2026-12-23)
 
 - A cylinder (radius 5, 10 high) under a half ball cut off flat, wall 1, the dome and the flat both open. scx refused every cut up to 13; the pin (#34154)
-  ends the wall at the tangent circle up to a cut at 13.1 and runs it on at 14. Brett, D126: it runs up to the outside of the body at every height
+  ends the wall at the tangent circle up to a cut at 13.1 and runs it on at 13.5. Brett, D126: it runs up to the outside of the body at every height
   (docs/12 `capsule-cut-flat-wall-stops-short`), as under a whole dome, a flat open alone and a cone band.
 - `scx-offset` `capped.rs`: for an open plane whose every edge is on one open ball, the material on the ball's side, the cavity's source is the body with
   the dome written whole from its other rim (`scx_local::cap_run_on`), so the cavity is that of the dome run on over the flat. Chosen from the faces before
