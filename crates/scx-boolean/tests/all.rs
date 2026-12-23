@@ -188,6 +188,7 @@ mod thin_wall;
 mod tilt_area;
 mod tilted_bore;
 mod tilted_film;
+mod tilted_tangent_wall;
 mod tilted_touch_split;
 mod torus_circle_touch;
 mod torus_run_on;
