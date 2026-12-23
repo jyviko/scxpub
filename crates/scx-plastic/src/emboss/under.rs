@@ -44,10 +44,10 @@ pub(super) fn leaning(
 ) -> Result<BTreeSet<FaceId>, BodyqError> {
     let mut out = BTreeSet::new();
     for side in piece.faces() {
-        let Some(From::Beside(by)) = faces.get(&side.id()) else {
+        let Some(From::Beside(edges)) = faces.get(&side.id()) else {
             continue;
         };
-        for &by in slab.along(*by) {
+        for by in slab.along(edges) {
             let Some(beside) = body.face(by) else {
                 continue;
             };
@@ -444,7 +444,7 @@ pub(super) fn on_top(
         let of = if top.contains(&f.id()) {
             From::Wall
         } else {
-            From::Beside(f.id())
+            From::Beside(BTreeSet::new())
         };
         (f.id(), of)
     };

@@ -20,8 +20,9 @@
 
 use std::f64::consts::PI;
 
+use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -524,6 +525,80 @@ fn a_badge_across_a_slanted_flats_edge_is_refused() {
         EmbossCause::NotFitting { profiles }
             if matches!(profiles[..], [Missed { profile: 2, at: Some(_), why: Miss::Off }])
     ));
+}
+
+/// A profile no corner or middle of whose sides is on the wall is said to be off it only where no other
+/// point of it can be: one that runs across the wall, and one drawn round the whole of it, are refused as
+/// crossing it.
+#[test]
+fn a_profile_is_off_a_partial_wall_only_where_none_of_it_can_be_on_it() {
+    let body = slanted_flat();
+    let across = polygon(&[[-2.0, -30.0], [2.0, -30.0], [2.0, 25.0], [-2.0, 25.0]]);
+    let round = polygon(&[[-60.0, -60.0], [60.0, -60.0], [60.0, 50.0], [-60.0, 50.0]]);
+    let clear = polygon(&[[-2.0, 25.0], [2.0, 25.0], [2.0, 30.0], [-2.0, 30.0]]);
+    // 4e-6 short of the wall's end, and 1e-3
+    let close = |gap: f64| {
+        let z = 20.0 + gap;
+        polygon(&[[-2.0, z], [2.0, z], [2.0, 30.0], [-2.0, 30.0]])
+    };
+    for depth in [1.0, -1.0] {
+        for r in [&across, &round, &close(4e-6)] {
+            assert_eq!(
+                wrap(&body, std::slice::from_ref(r), sketch(true), depth).unwrap_err(),
+                EmbossCause::CrossesEdge { profile: 1 }
+            );
+        }
+        for r in [&clear, &close(1e-3)] {
+            let got = wrap(&body, std::slice::from_ref(r), sketch(true), depth).unwrap_err();
+            assert!(
+                matches!(&got, EmbossCause::NotFitting { profiles }
+                    if matches!(profiles[..], [Missed { profile: 1, at: Some(_), why: Miss::Off }])),
+                "{got:?}"
+            );
+        }
+        // beside a profile that is on the wall
+        assert_eq!(
+            wrap(&body, &[badge(), round.clone()], sketch(true), depth).unwrap_err(),
+            EmbossCause::CrossesEdge { profile: 2 }
+        );
+    }
+}
+
+/// Stopped, or out of work, while it looks for where a profile lies off the wall, the wrap says so, and does
+/// not call the profile off the wall.
+#[test]
+fn an_interrupted_search_for_a_miss_is_no_miss() {
+    let body = slanted_flat();
+    let past = polygon(&[[-14.0, 8.0], [-10.0, 8.0], [-10.0, 12.0], [-14.0, 12.0]]);
+    for regions in [vec![past.clone()], vec![badge(), past]] {
+        let profile = regions.len();
+        let e = CylinderEmboss {
+            regions: &regions,
+            plane: sketch(true),
+            at: None,
+            depth: 1.0,
+        };
+        let d = doc();
+        let stop = Stop::new();
+        stop.set();
+        let stopped = emboss_cylinder(&body, &e, &mut PlainCx::new().cx_stopping(&d, &stop));
+        let spent = emboss_cylinder(&body, &e, &mut PlainCx::with_budget(0).cx(&d));
+        for (got, want) in [
+            (stopped, BodyqError::Cancelled),
+            (spent, BodyqError::Exhausted { limit: 0 }),
+        ] {
+            let Err(FeatureError::Op { cause, .. }) = got else {
+                panic!("{:?}", got.map(|_| ()));
+            };
+            let EmbossCause::Interrupted {
+                profile: of, why, ..
+            } = cause
+            else {
+                panic!("{cause:?}");
+            };
+            assert_eq!((of, why), (profile, want));
+        }
+    }
 }
 
 #[test]

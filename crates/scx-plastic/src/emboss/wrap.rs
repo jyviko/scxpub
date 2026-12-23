@@ -32,7 +32,7 @@
 
 use core::f64::consts::{PI, TAU};
 
-use scx_bodyq::closest_to_point;
+use scx_bodyq::{BodyqError, closest_to_point};
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId, FaceSide};
@@ -155,6 +155,12 @@ impl Laid {
     /// A sketch point's arc length and height on the wall.
     fn point(&self, p: Point2) -> Vec2 {
         self.at + self.x * p.x + self.y * p.y
+    }
+
+    /// The sketch point that [`Laid::point`] lays at `q`: the sketch touches the wall, so its axes keep
+    /// their lengths and stay square to one another.
+    fn back(&self, q: Vec2) -> Point2 {
+        Point2::ORIGIN + self.pull(q - self.at)
     }
 
     /// The sketch direction that reads as `d` (arc length, height) on the wall.
@@ -460,6 +466,7 @@ fn chosen_wall(
         // read exactly, on the turn of the wall the first profile's points lie on.
         let loops = outline::read(body, w.face, &w, near).ok_or_else(shape)?;
         let laid = Laid::new(&e.plane, w.o, w.round, w.axis);
+        let first = e.regions.first();
         let probes = e
             .regions
             .first()
@@ -470,16 +477,27 @@ fn chosen_wall(
             .map(|p| laid.point(p))
             .find_map(|p| outline::placed(&loops, p, w.r))
         else {
+            // None of its points tried is on the wall. It is off it only if no other can be.
+            let off = first.map_or(Some(true), |r| outline::apart(&loops, r, &laid, tol, w.r));
+            if off != Some(true) {
+                let cause = match off {
+                    Some(_) => EmbossCause::CrossesEdge { profile: 1 },
+                    None => EmbossCause::Unsettled {
+                        profile: 1,
+                        at: None,
+                    },
+                };
+                return Err(fail(Stage::Params, cause));
+            }
             if qualify {
                 return Ok(Found::NoMatch);
             }
             return Err(fail(
                 Stage::Params,
                 EmbossCause::NotFitting {
-                    profiles: e
-                        .regions
-                        .first()
+                    profiles: first
                         .map(|r| off_wall(body, &w, &laid, 1, r, cx))
+                        .transpose()?
                         .into_iter()
                         .collect(),
                 },
@@ -491,8 +509,13 @@ fn chosen_wall(
     Ok(Found::Wall(Box::new(w), (lo, hi), whole, read))
 }
 
-/// A profile clear of the wall `w`: of its segments' ends and middles as they are laid on it, the
-/// one nearest the face.
+/// A profile known to be clear of the wall `w`: of its segments' ends and middles as they are laid on it,
+/// the one nearest the face.
+///
+/// # Errors
+///
+/// [`EmbossCause::Interrupted`] where the search ran out of work or was stopped, with the nearest so far;
+/// [`EmbossCause::Fit`] for a face it does not take.
 fn off_wall(
     body: &Brep,
     w: &Wall,
@@ -500,7 +523,7 @@ fn off_wall(
     profile: usize,
     region: &Region,
     cx: &Cx<'_>,
-) -> Missed {
+) -> Result<Missed, EmbossError> {
     let mut budget = cx.budget();
     let mut best: Option<(Point3, f64)> = None;
     for s in region.outer().segments() {
@@ -508,18 +531,28 @@ fn off_wall(
             let q = laid.point(p);
             let (st, ct) = fmath::sin_cos(q.x / w.r);
             let q = w.o + w.axis * q.y + (w.radial * ct + w.round * st) * w.r;
-            if let Ok(Some(foot)) = closest_to_point(body, &[w.face], &[], q, &mut budget, cx.stop)
+            let foot =
+                closest_to_point(body, &[w.face], &[], q, &mut budget, cx.stop).map_err(|why| {
+                    match why {
+                        BodyqError::Exhausted { .. } | BodyqError::Cancelled => {
+                            let at = best.map(|(q, _)| q);
+                            fail(Stage::Params, EmbossCause::Interrupted { profile, at, why })
+                        }
+                        e => fail(Stage::Params, EmbossCause::Fit(e)),
+                    }
+                })?;
+            if let Some(foot) = foot
                 && best.is_none_or(|(_, d)| foot.distance.mm() < d)
             {
                 best = Some((q, foot.distance.mm()));
             }
         }
     }
-    Missed {
+    Ok(Missed {
         profile,
         at: best.map(|(q, _)| q),
         why: Miss::Off,
-    }
+    })
 }
 
 /// The wall, its heights and the raised radius, checked against the depth and the pick, and
@@ -607,7 +640,13 @@ fn place(
             && let Some(first) = reg.outer().segments().first()
             && !outline::holds(loops, laid.point(first.start()))
         {
-            off.push(off_wall(body, &w, &laid, i + 1, reg, cx));
+            if outline::encloses(loops, reg, &laid) {
+                return Err(fail(
+                    Stage::Params,
+                    EmbossCause::CrossesEdge { profile: i + 1 },
+                ));
+            }
+            off.push(off_wall(body, &w, &laid, i + 1, reg, cx)?);
         }
     }
     if !off.is_empty() {

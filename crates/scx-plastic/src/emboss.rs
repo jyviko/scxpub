@@ -39,7 +39,7 @@
 
 use core::f64::consts::TAU;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::BodyqError;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
@@ -69,6 +69,7 @@ pub const MAX_PROFILES: usize = 4096;
 pub const MAX_COORD: f64 = 1e9;
 mod clip;
 mod footprint;
+mod rims;
 mod slab;
 mod under;
 pub mod wrap;
@@ -168,6 +169,18 @@ pub enum EmbossCause {
     Unsettled {
         /// The profile (from 1).
         profile: usize,
+        /// The nearest it was found to come to the wall, where that is what is not decided.
+        at: Option<Point3>,
+    },
+    /// The search for where a profile with none of the wall found under it lies ended before it was
+    /// known: the work ran out or was stopped.
+    Interrupted {
+        /// The profile (from 1).
+        profile: usize,
+        /// The nearest point to the wall it had reached.
+        at: Option<Point3>,
+        /// What ended it.
+        why: BodyqError,
     },
     /// Sunk past the wall's edge, a profile (from 1) comes to a face that falls away from the wall in one
     /// part and rises or turns under in another, and where it turns is not found.
@@ -207,7 +220,7 @@ pub struct Missed {
     pub profile: usize,
     /// The point of it nearest the face, on its way along the sketch's normal to the face; of one too
     /// wide, its point furthest across; on the exact wrap, the nearest of its segments' ends and
-    /// middles as they are laid on the wall. `None` where the search ran out of work first.
+    /// middles as they are laid on the wall. `None` where none was found.
     pub at: Option<Point3>,
     /// Why.
     pub why: Miss,
@@ -217,7 +230,8 @@ pub struct Missed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Miss {
-    /// It lies clear of the face: past its end, or in an opening of it.
+    /// It is proved to lie clear of the face, by more than the resolution: past its end, or in an
+    /// opening of it.
     Off,
     /// It comes to the face, and what is left of it there is no wider than the resolution.
     Sliver,
@@ -234,7 +248,7 @@ impl Caused for EmbossCause {
             | Self::Turns { .. }
             | Self::FlatUnread { .. }
             | Self::Outline { .. } => ErrorKind::Unsupported,
-            Self::Fit(e) => e.kind(),
+            Self::Fit(e) | Self::Interrupted { why: e, .. } => e.kind(),
             Self::Deform(e) => wrap::deform_kind(e),
             Self::Make(e) => e.kind(),
             Self::Sheet(e) => e.kind(),
@@ -262,7 +276,7 @@ impl Caused for EmbossCause {
             Self::Meets { .. } => "meets",
             Self::Deform(e) => e.name(),
             Self::Make(e) => e.name(),
-            Self::Fit(e) => e.name(),
+            Self::Fit(e) | Self::Interrupted { why: e, .. } => e.name(),
             Self::Unsettled { .. } => "unsettled",
             Self::Turns { .. } => "turns",
             Self::FlatUnread { .. } => "flat_unread",
@@ -289,7 +303,7 @@ fn unread(e: Unread, profile: usize) -> EmbossError {
         Stage::Params,
         match e {
             Unread::Query(e) => EmbossCause::Fit(e),
-            Unread::Unsettled => EmbossCause::Unsettled { profile },
+            Unread::Unsettled => EmbossCause::Unsettled { profile, at: None },
         },
     )
 }
@@ -677,7 +691,15 @@ pub fn emboss(
     let once = plane.is_some() || matches!(face.surface(), Surface::Cylinder(_));
     for (i, prism) in prisms.iter().enumerate() {
         let sketch: Labels = prism.faces().map(|f| (f.id(), From::Sketch)).collect();
-        let unsettled = || fail(Stage::Boolean, EmbossCause::Unsettled { profile: i + 1 });
+        let unsettled = || {
+            fail(
+                Stage::Boolean,
+                EmbossCause::Unsettled {
+                    profile: i + 1,
+                    at: None,
+                },
+            )
+        };
         let cut = |slab: &Slab, cx: &mut Cx<'_>| -> Result<Option<(Brep, Labels)>, EmbossError> {
             let done = boolean(prism, &slab.body, BooleanOp::Intersect, cx)
                 .map_err(|e| fail(Stage::Boolean, EmbossCause::Boolean(e)))?;
@@ -687,13 +709,14 @@ pub fn emboss(
         let Some((mut piece, mut faces)) = cut(&slab, cx)? else {
             missed.push(
                 clip::missed(i + 1, prism, body, &wall, zone, cx)
-                    .map_err(|e| fail(Stage::Make, EmbossCause::Fit(e)))?,
+                    .map_err(|e| fail(Stage::Make, e))?,
             );
             continue;
         };
         // Sunk text takes the material past the wall's edge too, where the next face is not square.
         let mut more = None;
         let mut past = None;
+        let mut over = None;
         if e.depth < 0.0 {
             let leaning = under::leaning(body, plane, &slab, (&piece, &faces), d, zone)
                 .map_err(|e| fail(Stage::Make, EmbossCause::Fit(e)))?;
@@ -710,15 +733,29 @@ pub fn emboss(
                 if !falling.faces.is_empty() {
                     let slab = slab::outlined(&falling.body, (&wall, on), &falling.faces, -d, cx)?;
                     (piece, faces) = cut(&slab, cx)?.ok_or_else(unsettled)?;
+                    over = Some(slab);
                 }
                 past = Some(falling);
             } else if !leaning.is_empty() {
                 more = Some(moved.under(prism, body, &wall, d, cx)?);
             }
         }
-        for (by, at) in clip::clips(&piece, &faces) {
+        // The slab the piece was cut from, and the body it was made from.
+        let of = match (&over, &past) {
+            (Some(slab), Some(p)) => (&p.body, &slab.rims),
+            _ => (body, &slab.rims),
+        };
+        let mut cuts: BTreeMap<FaceId, Point3> = BTreeMap::new();
+        for (by, at) in clip::clips((&piece, &faces), of, zone, cx)
+            .map_err(|e| fail(Stage::Boolean, EmbossCause::Fit(e)))?
+        {
+            // two parts of one face of the body are one
+            let by = past.as_ref().map_or(by, |p| p.of(by));
+            cuts.entry(by).or_insert(at);
+        }
+        for (by, at) in cuts {
             warnings.push(Warning {
-                entity: Entity::Face(past.as_ref().map_or(by, |p| p.of(by))),
+                entity: Entity::Face(by),
                 kind: WarningKind::ProfileClipped {
                     profile: i + 1,
                     at: [at.x, at.y, at.z].map(Mm::new),

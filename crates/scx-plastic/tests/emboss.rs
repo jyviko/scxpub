@@ -15,7 +15,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_bodyq::{PointClass, classify_point, nurbs_twin};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::{Finding, Scope, check};
@@ -1092,12 +1092,227 @@ fn a_leaning_side_on_a_hole_s_rim_leaves_a_touch_that_is_named() {
             let v = out.vertex(vertex).unwrap().point();
             near((v - p(21.0, 15.0, 10.0)).length(), 0.0, 1e-5);
             assert_eq!(named, [v]);
+            // Off by `t`, the side meets the hole's wall there `t` / tan 30 below the rim, or stands `t` short
+            // of the rim, which bulges past it between two points 0.0028 either side of the vertex. What the
+            // vertex and its edges stand for holds both: each edge ends at the vertex, and the side's edges on
+            // the top are nowhere further than `t` from the arc they stand in for.
+            let t: f64 = at - 24.0;
+            let zone = doc().resolution().zone().mm();
+            let reach = |r: Option<&scx_num::Recorded>| {
+                r.and_then(scx_num::Recorded::stated)
+                    .map_or(zone, |a| a.length().mm().max(zone))
+            };
+            let at_vertex = out.vertex(vertex).unwrap();
+            let holds = reach(at_vertex.accuracy());
+            assert!(holds >= t.abs() * cos / sin && holds >= t.abs(), "{holds}");
+            let mut sides = 0;
+            for edge in at_vertex.edges() {
+                let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    panic!("{:?}", edge.id());
+                };
+                let ends = [interval.min(), interval.max()].map(|s| (curve.point(s) - v).length());
+                assert!(ends[0].min(ends[1]) <= holds, "{ends:?}");
+                let mid = curve.point(0.5 * (interval.min() + interval.max()));
+                if (mid.z - 10.0).abs() < 1e-9 && mid.x > 20.5 {
+                    sides += 1;
+                    near(mid.x, at - 3.0, 1e-9);
+                    assert!(reach(edge.accuracy()) >= t.abs());
+                }
+            }
+            assert_eq!(sides, 2);
         } else {
             assert!(found.is_clean(), "{at}: {found:?}");
             assert_eq!(named, []);
         }
         assert!(open_at(out, p(20.0, 15.0, 9.0)) && open_at(out, p(21.0, 15.0, 9.0)));
         assert!(!open_at(out, p(20.9, 16.2, 9.9)));
+    }
+}
+
+/// `body` cut by the faces of the box from `lo` to `hi`, its solid as it was.
+fn cut_along(body: &Brep, lo: [f64; 3], hi: [f64; 3], how: Imprint) -> Brep {
+    let tool = block(
+        &frame(lo, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]].map(Length::from_mm),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| imprint(body, &tool, how, cx)).unwrap().body
+}
+
+/// The face of `body` for which `of` holds; there is one.
+fn the_face(body: &Brep, of: impl Fn(&scx_brep::Face<'_>) -> bool) -> FaceId {
+    let found: Vec<FaceId> = body.faces().filter(of).map(scx_brep::Face::id).collect();
+    let [one] = found[..] else {
+        panic!("{found:?}");
+    };
+    one
+}
+
+/// The slab of [`drilled_slab`] cut along y = 15, so that its hole's wall is two faces: a profile is said
+/// to be cut off by the half it runs into, by both where it runs into both, each with a point of its cut
+/// over or under that half.
+#[test]
+fn a_hole_s_wall_in_two_faces_is_named_by_the_one_that_cuts() {
+    let body = cut_along(
+        &drilled_slab().0,
+        [-1.0, 15.0, -1.0],
+        [41.0, 32.0, 11.0],
+        Imprint::Edges,
+    );
+    let half = |upper: bool| {
+        the_face(&body, |f| {
+            matches!(f.surface(), Surface::Cylinder(_))
+                && (f.inner_point().unwrap().y > 15.0) == upper
+        })
+    };
+    let (lower, upper) = (half(false), half(true));
+    let tops: Vec<FaceId> = body
+        .faces()
+        .filter(|f| f.bounding_box().unwrap().min().z > 9.0)
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(tops.len(), 2);
+    // the profile's middle and height, and the halves it is cut off by
+    for (x, y, h, by) in [
+        (20.0, 14.0, 1.0, vec![lower]),
+        (20.0, 16.0, 1.0, vec![upper]),
+        (20.0, 15.0, 4.0, vec![lower, upper]),
+        // its side ends on the line between the halves, 4e-6 past it, and 0.01 past it
+        (21.0, 14.5, 1.0, vec![lower]),
+        (21.0, 14.500_004, 1.0, vec![lower]),
+        (21.0, 14.51, 1.0, vec![lower, upper]),
+    ] {
+        for &face in &tops {
+            for depth in [1.0, -1.0] {
+                let r = rect(1.0, h);
+                let e = Emboss {
+                    regions: std::slice::from_ref(&r),
+                    plane: frame([x, y, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                    face,
+                    at: p(5.0, 5.0, 10.0),
+                    depth,
+                };
+                let (_, cut) = built(&body, &e).unwrap();
+                let mut want = by.clone();
+                want.sort();
+                let named: Vec<FaceId> = cut.iter().map(|c| c.1).collect();
+                assert_eq!(named, want, "{x} {y} by {depth}");
+                for (_, by, at) in cut {
+                    near((at.x - 20.0).hypot(at.y - 15.0), 1.0, 1e-9);
+                    assert_eq!(at.y > 15.0, by == upper, "{at:?}");
+                    assert!((at.x - x).abs() < 0.5 + 1e-5 && (at.y - y).abs() < 0.5 * h + 1e-5);
+                    let up = (at.z - 10.0) / depth;
+                    assert!((-1e-9..=1.0 + 1e-9).contains(&up), "{at:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The same of a drilled rod's hole, whose wall the cut along y = 0 leaves in one face on one side and, at its
+/// seam at height 10.8, in two on the other, and of the rod's end in two halves: the hole goes on through the
+/// ring, and the ring's end is one face along both halves.
+#[test]
+fn a_rod_s_end_and_hole_in_several_faces_are_named_by_those_that_cut() {
+    let rod = cut_along(
+        &drilled(Round::Rod, 0.0).0,
+        [-41.0, 0.0, -1.0],
+        [41.0, 41.0, 21.0],
+        Imprint::Edges,
+    );
+    let wall = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 30.0).abs() < 1e-9);
+    let face = rod.faces().find(wall).unwrap().id();
+    assert_eq!(rod.faces().filter(wall).count(), 2);
+    let bore = |at: Point3| {
+        the_face(&rod, |f| {
+            let q = f.inner_point().unwrap();
+            matches!(f.surface(), Surface::Cylinder(_))
+                && !wall(f)
+                && (q.y > 0.0) == (at.y > 0.0)
+                && (at.y < 0.0 || (q.z > 10.8) == (at.z > 10.8))
+        })
+    };
+    let end = |at: Point3| {
+        the_face(&rod, |f| {
+            f.bounding_box().unwrap().min().z > 19.0
+                && (f.inner_point().unwrap().y > 0.0) == (at.y > 0.0)
+        })
+    };
+    // the profile's middle, width and height, and how many faces cut it off
+    for (y, z, w, h, count) in [
+        (0.5, 10.8, 0.5, 0.5, 2),
+        (0.5, 11.05, 0.5, 0.4, 1),
+        (-0.5, 10.8, 0.5, 0.5, 1),
+        (0.0, 10.8, 2.0, 0.5, 3),
+        (2.0, 20.0, 2.0, 3.0, 1),
+        (-2.0, 20.0, 2.0, 3.0, 1),
+        (0.4, 20.0, 2.0, 3.0, 2),
+    ] {
+        for depth in [1.0, -1.0] {
+            let r = rect(w, h);
+            let e = Emboss {
+                regions: std::slice::from_ref(&r),
+                plane: frame([30.0, y, z], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                face,
+                at: p(30.0, 0.0, z),
+                depth,
+            };
+            let (_, cut) = built(&rod, &e).unwrap();
+            assert_eq!(cut.len(), count, "{y} {z} by {depth}: {cut:?}");
+            for (_, by, at) in cut {
+                let want = if z < 20.0 { bore(at) } else { end(at) };
+                assert_eq!(by, want, "{at:?}");
+            }
+        }
+    }
+}
+
+/// A block's side in two faces under one edge line of its top, which is whole: the slab has one side
+/// along both.
+#[test]
+fn a_block_s_side_in_two_faces_is_named_by_the_one_that_cuts() {
+    let (block, _) = slab();
+    let body = cut_along(
+        &block,
+        [20.0, -5.0, -1.0],
+        [41.0, 0.0, 11.0],
+        Imprint::EdgesAndFaces,
+    );
+    let half = |far: bool| {
+        the_face(&body, |f| {
+            f.bounding_box().unwrap().max().y < 1.0 && (f.inner_point().unwrap().x > 20.0) == far
+        })
+    };
+    let (low, high) = (half(false), half(true));
+    let top = the_face(&body, |f| f.bounding_box().unwrap().min().z > 9.0);
+    for (x, by) in [
+        (15.0, vec![low]),
+        (25.0, vec![high]),
+        (20.0, vec![low, high]),
+    ] {
+        for depth in [1.0, -1.0] {
+            let r = rect(4.0, 4.0);
+            let e = Emboss {
+                regions: std::slice::from_ref(&r),
+                plane: frame([x, 0.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                face: top,
+                at: p(5.0, 5.0, 10.0),
+                depth,
+            };
+            let (out, cut) = built(&body, &e).unwrap();
+            near(volume(&out) - volume(&body), 8.0 * depth, 1e-9);
+            let mut want = by.clone();
+            want.sort();
+            let named: Vec<FaceId> = cut.iter().map(|c| c.1).collect();
+            assert_eq!(named, want, "{x} by {depth}");
+            for (_, by, at) in cut {
+                near(at.y, 0.0, 1e-9);
+                assert_eq!(at.x > 20.0, by == high, "{at:?}");
+                assert!((at.x - x).abs() < 2.0 + 1e-9);
+            }
+        }
     }
 }
 

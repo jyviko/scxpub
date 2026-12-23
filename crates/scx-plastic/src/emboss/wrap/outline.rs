@@ -18,9 +18,9 @@ use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::Point3;
-use scx_planar::Segment;
+use scx_planar::{Place, Region, Segment};
 
-use super::{Laid, Wall};
+use super::{Laid, Wall, segments};
 
 /// The most edge uses a wall's boundary is read over (the pin's).
 const MAX_EDGES: usize = 4096;
@@ -45,6 +45,14 @@ impl WallEdge {
         match *self {
             Self::Line(a, b) => a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x),
             Self::Wave { wave, .. } => wave.height(x),
+        }
+    }
+
+    /// One of its ends.
+    fn start(&self) -> Vec2 {
+        match *self {
+            Self::Line(a, _) => a,
+            Self::Wave { xa, wave, .. } => Vec2::new(xa, wave.height(xa)),
         }
     }
 
@@ -255,12 +263,53 @@ pub(super) fn read(body: &Brep, face: FaceId, w: &Wall, near: &Near) -> Option<V
     Some(out)
 }
 
+/// The whole turns of a wall of radius `r` a point is looked for on, as shifts of the outline.
+fn turns(r: f64) -> impl Iterator<Item = f64> {
+    [0.0, -1.0, 1.0, -2.0, 2.0]
+        .into_iter()
+        .map(move |k| k * TAU * r)
+}
+
+/// Whether `region`, none of whose points tried is on the face, has none on it on any of the turns
+/// [`placed`] looks on: its boundary clear of every edge of the face by `tol`, and the face not inside it.
+/// `None` where the halvings run out before that is known.
+pub(super) fn apart(
+    loops: &[WallLoop],
+    region: &Region,
+    laid: &Laid,
+    tol: f64,
+    r: f64,
+) -> Option<bool> {
+    let mut known = Some(true);
+    for dx in turns(r) {
+        let loops: Vec<WallLoop> = loops.iter().map(|l| l.shifted(dx)).collect();
+        for s in segments(region) {
+            match crosses(&loops, s, laid, tol) {
+                Some(true) => return Some(false),
+                Some(false) => {}
+                None => known = None,
+            }
+        }
+        if encloses(&loops, region, laid) {
+            return Some(false);
+        }
+    }
+    known
+}
+
+/// Whether a loop of the face lies inside `region`, whose boundary is clear of them all; also where that
+/// is not decided.
+pub(super) fn encloses(loops: &[WallLoop], region: &Region, laid: &Laid) -> bool {
+    loops
+        .iter()
+        .filter_map(|l| l.edges.first())
+        .any(|e| region.classify(laid.back(e.start())) != Ok(Place::Outside))
+}
+
 /// The outline moved by the whole turns that put `probe` on the face (the wall repeats every
 /// `tau r` round), or `None` when no such turn does.
 pub(super) fn placed(loops: &[WallLoop], probe: Vec2, r: f64) -> Option<Vec<WallLoop>> {
-    [0.0, -1.0, 1.0, -2.0, 2.0]
-        .into_iter()
-        .map(|k| k * TAU * r)
+    turns(r)
         .find(|dx| on_face(loops, Vec2::new(probe.x - dx, probe.y)))
         .map(|dx| loops.iter().map(|l| l.shifted(dx)).collect())
 }
@@ -291,11 +340,19 @@ struct Piece<'a> {
 
 impl Piece<'_> {
     /// A box round the piece on the wall: its middle point padded by the most the segment's
-    /// parameter can carry a point in half the piece (a bound on its speed: the length for a
-    /// line, an arc, a circle or an ellipse arc, three times the control polygon's for a
+    /// parameter can carry a point in half the piece (a bound on its speed: the length for
+    /// an arc, a circle or an ellipse arc, three times the control polygon's for a
     /// cubic and `n` times for a Bezier of degree `n`, `2 (w + 1/4)` times for a hyperbola arc
     /// of weight `w`, `8 / (1 + w)^2` times for a held ellipse arc), through the laying's map.
     fn bounds(&self, laid: &Laid) -> (Vec2, Vec2) {
+        // A straight piece's own box: beside an edge it runs level with, no halving parts the padded ones.
+        if let Segment::Line { .. } = self.seg {
+            let [a, b] = [self.s0, self.s1].map(|s| laid.point(self.seg.point_at(s)));
+            return (
+                Vec2::new(a.x.min(b.x), a.y.min(b.y)),
+                Vec2::new(a.x.max(b.x), a.y.max(b.y)),
+            );
+        }
         let speed = match self.seg {
             Segment::Cubic { .. } => 3.0 * self.seg.length_bound(),
             // the hodograph's control points are `n` times the legs
@@ -352,13 +409,26 @@ fn meets(edge: WallEdge, piece: Piece<'_>, laid: &Laid, tol: f64, budget: &mut u
 
 /// Whether profile segment `seg` stays clear by `tol` of every edge of the face.
 pub(super) fn clear(loops: &[WallLoop], seg: &Segment, laid: &Laid, tol: f64) -> bool {
+    crosses(loops, seg, laid, tol) == Some(false)
+}
+
+/// Whether profile segment `seg` comes within `tol` of an edge of the face; `None` where the halvings ran
+/// out before that was known of one, and it comes to no other.
+fn crosses(loops: &[WallLoop], seg: &Segment, laid: &Laid, tol: f64) -> Option<bool> {
     let whole = Piece {
         seg,
         s0: 0.0,
         s1: 1.0,
     };
-    !loops.iter().flat_map(|l| &l.edges).any(|&e| {
+    let mut known = Some(false);
+    for &e in loops.iter().flat_map(|l| &l.edges) {
         let mut budget = MEET_HALVINGS;
-        meets(e, whole, laid, tol, &mut budget)
-    })
+        if meets(e, whole, laid, tol, &mut budget) {
+            if budget > 0 {
+                return Some(true);
+            }
+            known = None;
+        }
+    }
+    known
 }
