@@ -75,6 +75,92 @@ pub(crate) fn passed(
     None
 }
 
+/// The closed face round which two shared rails of the turn at `v` run a whole turn with no
+/// crossing, where its mitre was not found: past the size at which the two turns meet on the
+/// face's far side the strip between the rails goes all the way round, and there is no crossing
+/// for a mitre to end at. `None` where they cross, a rail runs less than a turn, or they come
+/// within `within` of each other: the mitre's own failure stands.
+///
+/// Read at [`PIECES`] places round the face, the rails' places across it compared at each; between
+/// two places they may come nearer by as much as from one to the next.
+pub(crate) fn uncrossed(
+    body: &Brep,
+    all: &[Vec<BlendFace>],
+    v: VertexId,
+    within: f64,
+) -> Option<FaceId> {
+    let at_v = |f: &&BlendFace| {
+        body.edge(f.edge)
+            .is_some_and(|e| e.ends().contains(&v))
+    };
+    let faces: Vec<&BlendFace> = all.iter().flatten().filter(at_v).collect();
+    for (i, fa) in faces.iter().enumerate() {
+        for fb in faces.iter().skip(i + 1).filter(|f| f.edge != fa.edge) {
+            for a in &fa.rails {
+                let Some(b) = fb.rails.iter().find(|b| b.face == a.face) else {
+                    continue;
+                };
+                let s = body.face(a.face).map(scx_brep::Face::surface)?;
+                let round = [ParamAxis::U, ParamAxis::V]
+                    .into_iter()
+                    .filter_map(|axis| Some((axis, turn(s, axis, within)?)))
+                    .any(|(axis, l)| apart_round([a, b], axis, l, within));
+                if round {
+                    return Some(a.face);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether rail `b` stands to one side of rail `a`, further than `within`, all the way round the
+/// turn `l` along `axis` ([`uncrossed`]).
+fn apart_round([a, b]: [&FaceRail; 2], axis: ParamAxis, l: f64, within: f64) -> bool {
+    let along = |p: Point2| if axis == ParamAxis::U { p.x } else { p.y };
+    let across = |p: Point2| if axis == ParamAxis::U { p.y } else { p.x };
+    // each place of `r` at `w` along, however many turns on, with its place across
+    let places = |r: &FaceRail, w: f64| -> Vec<(f64, Point3)> {
+        let ends = [r.over.min(), r.over.max()].map(|t| along(r.on_support.point(t)));
+        let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+        let mut out = Vec::new();
+        let mut at = w + ((lo - w) / l).ceil() * l;
+        while at <= hi {
+            for t in level(r, |t| along(r.on_support.point(t)) - at) {
+                out.push((across(r.on_support.point(t)), r.curve.point(t)));
+            }
+            at += l;
+        }
+        out
+    };
+    // how far `b` stands from `a` at `w` and to which side; `None` where one has no place there
+    // or they are not told apart
+    let stands = |k: u32| {
+        let w = l * f64::from(k) / f64::from(PIECES);
+        let (on_a, on_b) = (places(a, w), places(b, w));
+        let mut side = 0.0_f64;
+        let mut near = f64::INFINITY;
+        for (xa, pa) in &on_a {
+            for (xb, pb) in &on_b {
+                let to = (xb - xa).signum();
+                if side != 0.0 && to != side {
+                    return None;
+                }
+                side = to;
+                near = near.min(pa.distance(*pb));
+            }
+        }
+        (near.is_finite() && near > within).then_some(side * near)
+    };
+    let read: Option<Vec<f64>> = (0..=PIECES).map(stands).collect();
+    read.is_some_and(|r| {
+        r.windows(2).all(|w| match w {
+            [p, q] => p * q > 0.0 && p.abs().min(q.abs()) - (p - q).abs() > within,
+            _ => false,
+        })
+    })
+}
+
 /// The length of `s`'s turn along `axis`, where it closes.
 fn turn(s: &Surface, axis: ParamAxis, within: f64) -> Option<f64> {
     let d = s.domain();

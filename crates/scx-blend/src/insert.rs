@@ -13377,7 +13377,14 @@ fn once_routed(
                         cx.stop,
                         cx.settings.proofs,
                     )
-                    .map_err(solve)?,
+                    .map_err(|cause| {
+                        // rails that go all the way round their face without crossing have no
+                        // mitre to find (row PF1992)
+                        let passed = matches!(cause, CornerError::Trace(_))
+                            .then(|| crate::turns_passed::uncrossed(body, &all, *v, reach))
+                            .flatten();
+                        solve(passed.map_or(cause, |face| CornerError::TurnsPassed { face }))
+                    })?,
                 );
             }
             CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)) => {
