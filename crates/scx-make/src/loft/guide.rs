@@ -237,7 +237,9 @@ impl Ways {
     /// past the one before along any rail (each meets both at one point), so the rails do not
     /// say how far apart they are and the plain loft's parameters stay.
     // perf: a length per rail and section, and one per rail and station, only for a loft that has
-    // a station.
+    // a station: 1.15 times the whole loft of 9 wires along a straight and a curved rail (42.6M ->
+    // 49.1M instructions). Along polyline rails the span bound's cuts slide along the rail and ask
+    // for stations no distance does: 1.6 times, 33 wires for 11, on two rails of 80 pieces (PF7735).
     fn new(rails: &[NurbsCurve<3>], wires: &[Held]) -> Result<Option<Self>, LoftError> {
         let mut out = Vec::with_capacity(rails.len());
         for (rail, r) in rails.iter().enumerate() {

@@ -1376,6 +1376,53 @@ fn a_rail_ending_off_a_straight_bow_toward_the_loft_keeps_the_plane_on_the_bow()
     }
 }
 
+/// Either side of the tolerance a loft's first station is asked for at (PF7529): squares of
+/// half-side 5, 7 and 5 at `z = 0`, `10` and `40`, a straight rail from middle to middle of their
+/// sides at `x < 0` and at `x > 0`, 10.2 long below the middle square and 30.1 above it. The plain
+/// loft runs 1.3 to 1.5 off them. At 1.5 it is the loft, on its three wires and at its own
+/// parameters; at 1.3 there are stations, and every wire is at its way along the rails. On both
+/// sides the loft holds the squares and is within the tolerance of the rails, and so are the walls
+/// at `y` that no rail touches, whose middles run as the rails do, the squares being scaled about
+/// their middles.
+#[test]
+fn a_loft_either_side_of_its_first_station_holds_its_sections_and_far_walls() {
+    let drawn = [(0.0, 5.0), (10.0, 7.0), (40.0, 5.0)];
+    let s = sections(&drawn.map(|(z, h)| (z, square(h))));
+    let rails: Vec<Vec<Point3>> = [-1.0, 1.0]
+        .map(|x| drawn.iter().map(|&(z, h)| p3(x * h, 0.0, z)).collect())
+        .to_vec();
+    let curves: Vec<NurbsCurve<3>> = rails.iter().map(|r| polyline(r)).collect();
+    let unrailed = volume(&plain(&s));
+    for (tol, stations) in [(1.5, false), (1.3, true)] {
+        let within = Accuracy::new(Length::from_mm(tol)).unwrap();
+        let made =
+            run(|cx| loft_rails(&s, &Loft::new(), &curves, RailFit::Scale, within, cx)).unwrap();
+        let wires = made.faces.certificate.wires;
+        assert_eq!(wires > 3, stations, "{tol}: {wires} wires");
+        let b = made.body;
+        clean(&b);
+        let v = volume(&b);
+        assert_eq!(
+            close(v, unrailed, 1e-12),
+            !stations,
+            "{tol}: {v} {unrailed}"
+        );
+        let w = worst(&b, &section_points(&s));
+        assert!(w < 1e-9, "{tol}: a section is {w} off");
+        for w in drawn.windows(2) {
+            let [(z0, h0), (z1, h1)] = [w[0], w[1]];
+            for i in 0..=16 {
+                let f = f64::from(i) / 16.0;
+                let (z, h) = (z0 + (z1 - z0) * f, h0 + (h1 - h0) * f);
+                for q in [p3(h, 0.0, z), p3(-h, 0.0, z), p3(0.0, h, z), p3(0.0, -h, z)] {
+                    let d = off(&b, q);
+                    assert!(d <= tol, "{tol}: {q:?} is {d} off");
+                }
+            }
+        }
+    }
+}
+
 /// Four level squares about (`x`, `y`) at the heights `rise (k/3)^3`, 10 mm half-side at the
 /// lowest, each corner 10 mm from the corner below: heights and half-sides.
 fn dish(rise: f64) -> Vec<(f64, f64)> {

@@ -154070,12 +154070,25 @@ The case is a dish: four level squares at `z = rise (k/3)^3`, each corner 10 mm 
 - The number and places of the stations decide the volume, not the spacing. With 10 wires every station stood before a section, none
   behind, and the volume was 6.95 mm3 over 1320.00. A span refined on one side of a wire where a rail turns a corner is now refined on
   the other (`beside_corners`): 16 wires, 2.50 over (solidcore 2.19).
+- A loft whose rails ask for no station keeps the plain loft's parameters, and so does one whose sections all its rails meet at one point,
+  at every refinement. So walls away from the rails move at the tolerance the first station is asked for at.
+- The two rails of `two_rails_carry_the_sections_between_them` take 33 wires where they took 11, at a tolerance of 1e-3. 9 wires hold
+  both rails within 9.5e-4 (sampled), but are bounded at 8.3e-3. The rails are polylines of 80 pieces and the span bound cuts at each of
+  their knots, by even shares of the span. The skin now runs unevenly along a rail, the cuts slide up to 8.3e-3 along it, and a piece with
+  such an end keeps its bound unhalved. Even shares of the plain step did not slide. Of the 22 more wires 20 are this and 2 are
+  `beside_corners`. The bound is right but loose; finding the cuts' own points on the skin is PF7735.
+- Instructions, one loft, release, main then now: two squares on two straight rails 26.2 M, 26.1 M; one straight and one curved rail (9
+  wires both) 42.6 M, 49.1 M; the polylines above 125 M, 204 M.
 - A way needs no certified length (any increasing parameters make a skin, and every span is bounded on it): eight Gauss points a knot span.
 - The areas of bow and stern sheets moved in six tests, by up to 1.3e-5 relative, inside the tolerance and not always toward the figure the
   two spacings share at a finer one: a rail ending off the bow is 1.6e-5 from it where it was 2e-6. Two are held to the pin's area, now to
   3e-6 (2.8e-6 and 2.1e-6 over).
 - PF7610: a section drawn as one curve was written as two walls, cut at the middle of the curve, so a square's other corners lay inside
   them (Crease, and Kink on the caps' edges). A tube is cut where its skin creases, as the section loft's walls are (`creases`). A rail
-  that stands on the seam no longer moves it. Corners the sections share a rounding apart are one knot (`on_shared_knots`).
+  that stands on the seam no longer moves it. Corners the sections share a rounding apart are one knot: the sections go through
+  `unify_columns`, as the pin's do before its rails (`unified`). Their spans are apart when a break moves, so its curve keeps its shape
+  and changes its parameter. Knots within a fixed share of the parameter were made one before, which moved a section with a first span of
+  16 roundings by 0.011 mm. A foot is taken to the seam only where the seam's point is within the resolution of it, and its distance from
+  the rail is measured there (`on_seam`).
 - Volumes, mm3 off the three frustums, rises 0.5, 0.9, 5: scx +2.50, +1.01, +0.43; solidcore +2.19, +1.10, +0.23.
 - Left: `loft_rails_space` turns no loft round, so the dish given top first as one curve a section is refused `InsideOut`, as before.

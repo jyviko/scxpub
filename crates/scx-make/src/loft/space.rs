@@ -884,7 +884,6 @@ fn on_seam(c: &NurbsCurve<3>, hit: &Hit, res: f64) -> Result<Foot, LoftError> {
         at: 0.0,
         point: start,
         distance: start.distance(hit.point),
-        ..foot
     })
 }
 
@@ -1237,6 +1236,40 @@ mod tests {
     /// The degree-1 knots of a square loop: corners at the quarters.
     fn square() -> KnotVector {
         KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap()
+    }
+
+    /// A foot within roundings of `u = 0` or `1` is the seam's only where it is that point: on a
+    /// square whose first side is four roundings of the parameter long, a foot half along it
+    /// stays, and one at either end is the corner, its distance from the rail's point kept.
+    #[test]
+    fn a_foot_goes_to_the_seam_only_where_it_is_that_point() {
+        let side = 4.0 * f64::EPSILON;
+        let k = vec![0.0, 0.0, side, 0.5, 0.75, 1.0, 1.0];
+        let pts = [
+            [0.0; 3],
+            [20.0, 0.0, 0.0],
+            [20.0, 20.0, 0.0],
+            [0.0, 20.0, 0.0],
+            [0.0; 3],
+        ];
+        let c = NurbsCurve::new(KnotVector::new(1, k).unwrap(), pts.to_vec(), None).unwrap();
+        for (at, seam) in [(0.0, true), (0.5 * side, false), (1.0, true)] {
+            let point = point_at(&c, at).unwrap();
+            let rail = Point3::new(point.x, point.y - 0.5, 0.0);
+            let foot = Foot {
+                at,
+                point,
+                distance: 0.5,
+            };
+            let hit = Hit {
+                t: 0.0,
+                point: rail,
+                foot,
+            };
+            let got = on_seam(&c, &hit, 1e-6).unwrap();
+            assert_eq!(got.at, if seam { 0.0 } else { at });
+            assert_eq!((got.point, got.distance), (point, 0.5), "at {at}");
+        }
     }
 
     #[test]

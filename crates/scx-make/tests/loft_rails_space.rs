@@ -788,8 +788,8 @@ fn squares_drawn_as_one_curve_loft_to_a_block_of_four_walls() {
 /// PF7529's review: two quadratics on one set of control points, `16` and `15` steps of `2^-49`
 /// to their first knot. The knots differ by a rounding of the parameter, but the first spans are
 /// 16 roundings long, so taking one section's knot for the other's moves it 0.011 mm. The end rows
-/// of the sheet are the curves as drawn, in either order: each point of a drawn curve is on its
-/// row, and `x - y`, `2 s (1 - s)` on the first span and nothing after it, never passes a half.
+/// of the sheet are the curves as drawn, in either order; `x - y` of the one with its first knot
+/// midway, `2 s (1 - s)` on the first span and nothing after it, never passes a half.
 #[test]
 fn sections_whose_knots_nearly_agree_stay_as_drawn() {
     let step = fmath::powi(2.0, -49);
@@ -831,14 +831,18 @@ fn sections_whose_knots_nearly_agree_stay_as_drawn() {
         .unwrap();
         let s = sheet(&made);
         for (c, v) in curves.iter().zip([0.0, 1.0]) {
-            let row = places(&s.iso(ParamAxis::V, v).unwrap(), 256);
-            let widest = row.iter().fold(0.0_f64, |m, p| m.max(p.x - p.y));
-            assert!(widest <= 0.5 + 1e-12, "{low} at {v}: {widest}");
-            for p in places(c, 4) {
-                let d = row.iter().fold(f64::MAX, |m, q| m.min(q.distance(p)));
-                // The row's points stand under 0.02 apart; a drawn one is on one of them or
-                // on the bow between two.
-                assert!(d <= 0.01, "{low} at {v}: {p:?} is {d} off");
+            let row = places(&s.iso(ParamAxis::V, v).unwrap(), 1024);
+            let own = places(c, 1024);
+            // Each way: neighbouring points of either stand under 0.004 apart.
+            for (of, to) in [(&own, &row), (&row, &own)] {
+                for p in of.iter().step_by(8) {
+                    let d = to.iter().fold(f64::MAX, |m, q| m.min(q.distance(*p)));
+                    assert!(d <= 3e-3, "{low} at {v}: {p:?} is {d} off");
+                }
+            }
+            if c.knots()[3] == 16.0 * step {
+                let widest = row.iter().fold(0.0_f64, |m, p| m.max(p.x - p.y));
+                assert!(widest <= 0.5 + 1e-12, "{low} at {v}: {widest}");
             }
         }
     }
