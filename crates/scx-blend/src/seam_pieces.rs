@@ -86,6 +86,7 @@ use crate::Size;
 use crate::corner::BlendOptions;
 use crate::insert::InsertError;
 use crate::plan::BlendAsk;
+use crate::pole_fault::unfinished;
 
 /// The body with the seams taken off the chains, its changes, and the asks on it.
 pub(crate) struct Off {
@@ -2633,7 +2634,7 @@ pub(crate) fn off_seam_splits(
         .collect();
     let (body, changes) = draft
         .finish(cx.doc)
-        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+        .map_err(unfinished(cx.doc.resolution()))?;
     Ok(Some(Off {
         body,
         changes,

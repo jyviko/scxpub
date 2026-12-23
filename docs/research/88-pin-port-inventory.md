@@ -151837,3 +151837,57 @@ another net had no route at all.
 - sampled: none new. What a surface's extension owes is carried to the result. A grown offset's net is fitted again and proved in either
   mode, so its edges rest on a bound (`a_grown_offset_s_net_is_proved_in_either_mode`).
 - retries: none new. slow-downs: a face taken alone and an intersection for each other face, only where a side runs free.
+
+- The case: the block 31 x 29 x 10 less a cylinder of radius 25 whose axis leans `t` toward its side y = 29, tangent to that side's plane at z = -1.
+  At `t` of 1e-10 to 5e-7 and -1e-7 stage 4 reads the side and the wall as one place over a strip, the side's strip is dropped, and the result is
+  two horns. `sheets_held` refused it (`ThinnerThanResolution`): the strip was not proved thinner than the resolution.
+- Why not: no route read a flat piece against a cylinder (`film_bound` has no such pair).
+- `guard::flat_within_wall` does: the piece's corners at their feet on its own plane bound its farthest point from the axis (a convex distance), the
+  axis's height over the plane its nearest. Closed form; no sample. The bound has its rounding and must be under the zone, as every other proof
+  there. The strip ends on the rulings where the wall is 1e-5 from the side's plane; the wall's normal leans there, so the strip is nearer to
+  the wall by `Z^2 / R`, 4e-12. That is under the coordinates' rounding 1000 mm out, so no place is formed in them: each edge's stored origin
+  (a straight NURBS edge's control points) is taken from a point of the axis first, and every step from there on is an outward interval.
+  The wall's section is a circle only as nearly as its frame's axes are unit and square, and y, the rounded cross product of the two stored, can be longer than `AXIS_TOLERANCE`
+  allows either of them (8.53 ulps for t2's frame, 1231P). `guard::section_off_round` bounds it from the Gram matrix of x and y across z, in outward intervals: 2 to 3.4 ulps of the
+  radius on the four frames tried. With coordinates 1000 to 2000 mm out, a strip that ends
+  so is proved at radius 100 and not at 150 (refused as before), at any distance along an axis parallel to a coordinate axis (8000 tried).
+  Along a leaning axis radius 25 is proved 2000 out and not 4000.
+- Control: a triangle whose tip is 0.00158 past a wall of radius 0.125, 2000 mm out, is over the zone by 2.9e-16 by its edges' numbers and under
+  it once the tip is rounded in world coordinates. It is not proved under (`guard::tests::a_tip_far_out_is_read_from_its_edges_numbers`).
+- Control: a frame whose x and z are each as long as a frame takes them; by exact arithmetic `AXIS_TOLERANCE` is short of its y, the section's bound and a strip's square to y are not
+  (`guard::tests::a_wall_whose_y_is_longer_than_its_stored_axes_is_bounded_from_above`).
+- The dropped strip is named (`FeatureRemoved`, opened) and recorded: its area, and that times the zone, which bounds its thickness. The volume is
+  the exact cut's to 1e-3 at 16 tilts, 0 and 1e-6 to 1e-5 among them, which built before.
+- PF3189's `a_hole_tilted_a_hair_at_a_blocks_side_is_refused_as_the_touch_is` held the refusal for the same body at seven tilts and pivots, by the rule of
+  12-10 that stood until splits were built (PF3319). It is `..._parts_it_and_names_the_wall` now: two posts, clean, named, at the exact cut's volume.
+- Tests: scx-boolean `tilted_tangent_wall`. sampled: none added. retries: none. slow-downs: a corner read for a dropped flat piece beside a cylinder
+  (`// perf:` in `build.rs`).
+
+## PF7287 as built, the witness (2026-12-23): a blend that fails at a ball's pole, named by what shows it
+
+Names only: nothing more builds. Case: a ball with a square post's upright out of its pole (joined or cut), the ball's seam at 0, 30, 90 and 200 degrees,
+six sets of the corner's edges, radii 2 and 4: 96 trials, 8 of which build, 88 not; 32 of the 88 are named here.
+
+- The failing step reads the pole before its draft or rail is dropped (`pole_fault.rs`, `DraftFault`: the face's ball and uses, the pole, `PoleLink`), and the blend is then
+  refused as `InsertError::AtPole` (`blend_at_pole`, Unsupported, its cause kept) where that pole is an end of an asked edge:
+  - `Over` (24 trials): `OutsideDomain`, the use's pcurve crosses the pole's line and its edge passes the pole within the zone. Edge, sense, parameter
+    there. One arc asked: the other, a great circle through the pole, is extended over it. The upright asked, the seam at 200: the seam is.
+  - `Rail` (8): `CornerSolve`, the corner's contact on the ball runs through the pole (`CornerError::OverPole`). The rail's parameter.
+- 24 trials (all three edges, or the upright alone, the seam at 0, 30 or 90) end in `LoopOpenInUv`, by a whole turn: the round takes the vertex at the
+  pole away and leaves the pole inside the face, with no seam to it. They are not named: they stay the defect they are, the pole told beside it
+  (`InsertError::BesidePole`). A misplaced chart copy ends the same way, and telling the two apart takes a proof over the whole face. They are to be
+  built instead (slice 1).
+- The rest are refused before anything is drawn, as before: `Corner End(RunsOut)` 28, `MixedOfFourEdges` 4.
+- Any other defect at the vertex on the pole, or on a draft's face whose uses lead back to the ball's face there, keeps its kind, name and row too,
+  the pole told beside it. A draft's face id alone tells nothing: it is that step's own, and may be another face's of the body asked.
+- Vertex and face are named together (`asked_end`), read on the body asked before the picks: the faces that have a use the witness's face kept (same
+  edge, curve and sense; an edge between two faces may be trimmed since), which must all lie on the witness's ball (its centre and radius). With no such use (a rail keeps none) any face on that ball
+  may be the witness's, and the face is not told. Either way those faces must have one vertex at the pole, and an asked edge must end there; else the
+  defect stays, as it does where an edge both have runs along another curve in each (no draft of this body: its ids agree by chance). Two balls that touch at the pole are told apart by their centres; two halves of one ball only by their uses.
+- Against the pin: it turns the sphere's seam off the corner first (`sphere_seam_turns_off_corners`), ruled out here (a seam or pole is never turned out
+  of the way). From solidcraft#36573 it takes no turn where three asked edges meet on the axis.
+- Tests: `sphere_pole_named` (all 96 by case), `pole_fault::tests` (either order of two poles' picks; an empty loop, a pcurve off its edge, a use off the
+  chart and an open loop elsewhere on the ball; a corner fault of another cause at the vertex; a hemisphere with one use a turn off; several faces of one
+  ball on the pole; two balls touching at the pole and two halves of one ball, one or both asked, the uses kept its own, none or the other's; an open
+  loop of another draft whose face has the ball's id).
+- sampled: none. retries: none. slow-downs: none (read only on a failure).

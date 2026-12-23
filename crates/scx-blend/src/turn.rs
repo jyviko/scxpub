@@ -62,6 +62,7 @@ use scx_surface::{
 };
 
 use crate::corner::{At, CornerError};
+use crate::pole_fault::over_pole;
 use crate::retried::Retried;
 use crate::rib_march::Miss;
 use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
@@ -988,7 +989,7 @@ pub(crate) fn trim(
             {
                 rail.on_support.clone()
             }
-            Err(e) => return Err(CornerError::Pcurve(e)),
+            Err(e) => return Err(over_pole(support, &rail.curve, res, e)),
         };
     }
     rail.over = over;
@@ -1030,7 +1031,8 @@ fn run_on_to(
     .filter(|x| x.length() > 0.0)
     .ok_or(bad)?;
     let support = body.face(rail.face).ok_or(bad)?.surface();
-    rail.on_support = pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
+    rail.on_support = pcurve_of(&rail.curve, support, over, res)
+        .map_err(|e| over_pole(support, &rail.curve, res, e))?;
     rail.over = over;
     Ok(())
 }
