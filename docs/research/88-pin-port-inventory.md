@@ -144415,6 +144415,10 @@ it and from R 14.1422 up round 1 builds. In between some sizes are refused (`ble
   (`blend_too_large`); the pin refuses all of them (docs/12 `pin-ball-rim-circles-blend-stops-where-they-cross`).
 - `crease/rings.rs` starts from that crossing too (`Overflow::Crosses`), read from the circles before anything is built:
   the body less one turned region a circle, the bands meeting in a sharp line (D97). Circles that stand apart stay as they were.
+  Two bands run together where `g <= p + q` for feet at the angles `p`, `q` from axes `g` apart, the rims clear and neither foot
+  reaching over the other (`run_together`): also where the feet never cross because the bands together cover the ball
+  (`g > 2 pi - p - q`: radius 10, two cuts 5 from the centre, axes 175 degrees apart, chamfers 6), or the axes are opposed. The
+  place named is on the ball in what both bands take. The feet's own crossings, for `seam_at`, are `feet_cross`.
 - `taken_whole.rs` `ball_flat_taken`: a chamfer as wide as the flat's radius, `sqrt(R^2 - 100)`, leaves nothing of the flat
   and is refused ahead of the plan, the size it names short of that radius by the fit margin, so that it builds.
 - PF7130: a chamfer's own seam starts at a corner its boundary has anyway (`seam_at`), chosen from the circles before the build:

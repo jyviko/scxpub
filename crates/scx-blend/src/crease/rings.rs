@@ -55,7 +55,7 @@
 //! circles or balls.
 //!
 //! **Below the touch** (row `PF7129`) the ball's circles stand apart, each whole, and past some
-//! size the rounds of two of them cross over the ball between ([`crossing`]). Nothing else
+//! size the rounds of two of them run into each other over the ball between ([`crossing`]). Nothing else
 //! differs: every circle's region is taken away together, and two rounds meet in the same sharp
 //! line. Each may there reach over the other's edge onto its plane, which it may then change.
 
@@ -223,9 +223,10 @@ pub(crate) fn rings(
         return Ok(None);
     };
     let mut runs = Vec::new();
-    let seams: Vec<Option<f64>> = (0..circles.len())
-        .map(|k| seam_at(body, &circles, k, zone, tol))
-        .collect();
+    let mut seams = Vec::with_capacity(circles.len());
+    for k in 0..circles.len() {
+        seams.push(seam_at(body, &circles, k, (zone, tol), budget)?);
+    }
     for ((c, over), seam) in circles.into_iter().zip(reached).zip(seams) {
         budget.charge(1)?;
         let Some(of) = runs_of(c, seam) else {
@@ -816,16 +817,89 @@ fn one_ball(body: &Brep, a: FaceId, b: FaceId, tol: f64) -> bool {
     }
 }
 
-/// The [`Overflow::Crosses`] of two whole circles of one ball that stand apart, where their
-/// rounds' feet on the ball cross (row `PF7129`): below the size of the touch no edge and no
-/// vertex joins the two circles, and the rounds run into each other over the ball.
+/// A whole circle seen from its ball's centre: the directions at the angle `rim` from `axis`,
+/// and those at the angle `foot` where its round ends on the ball.
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    axis: Vec3,
+    rim: f64,
+    foot: f64,
+}
+
+/// `c` seen from the centre `o` of its ball.
+fn seen(c: &Circle1, o: Point3) -> Option<Seen> {
+    let t = c.round.turned?;
+    let h = (t.centre - o).dot(c.rail.up);
+    Some(Seen {
+        axis: c.rail.up,
+        rim: fmath::atan2(t.radius, h),
+        foot: fmath::atan2(c.rail.foot, h - c.rail.depth),
+    })
+}
+
+/// The angle between two unit directions.
+fn between(u: Vec3, v: Vec3) -> f64 {
+    fmath::atan2(u.cross(v).length(), u.dot(v))
+}
+
+/// A direction in which the rounds of `a` and `b` run into each other over the ball between
+/// their circles, `None` where the circles do not stand clear of each other, the rounds do not
+/// meet, or the one round reaches over the other's altogether. `band` is one zone as an angle;
+/// `beside` is any direction square to `a.axis`.
 ///
-/// Seen from the ball's centre a circle about the unit direction `u` is the directions at one
-/// angle from `u`. Two such circles, angles `p` and `q` about directions `g` apart, stand clear
-/// of each other where `p + q < g`, and cross where `p + q > g` and neither holds the other. The
-/// ball left between the feet is `(g - p - q) R` wide; no more than one zone of it counts as
-/// none, as for a straight edge ([`reach`]). The feet are read to `tol`, far under the zone, so
-/// the reading moves that limit by `tol` and no body: either side of it the strip is one zone.
+/// With the axes `g` apart the ball between the circles is, on the great circle through both
+/// axes, the angles from `a.rim` to `g - b.rim` from `a.axis`. The rounds take it up to `a.foot`
+/// from the one side and down to `g - b.foot` from the other: they meet where those pass each
+/// other, and the middle of what both take is the place named. That holds whether the feet's
+/// circles cross ([`feet_cross`]) or the two rounds cover the ball together and the feet never
+/// meet. Opposed axes have a great circle through them in every direction: `beside`'s is read.
+fn run_together(a: &Seen, b: &Seen, band: f64, beside: Vec3) -> Option<Vec3> {
+    let g = between(a.axis, b.axis);
+    let clear = g - a.rim - b.rim > band;
+    let meet = g - a.foot - b.foot <= band && (a.foot - b.foot).abs() < g;
+    if !(clear && meet) {
+        return None;
+    }
+    let across = a.axis.cross(b.axis);
+    // axes closer to opposed than one zone over the ball: any direction is right to a zone
+    let toward = if across.length() <= band {
+        beside
+    } else {
+        across.cross(a.axis)
+    };
+    let toward = unit(toward - a.axis * toward.dot(a.axis))?;
+    let mid = 0.5 * (a.rim.max(g - b.foot) + a.foot.min(g - b.rim));
+    Some(a.axis * fmath::cos(mid) + toward * fmath::sin(mid))
+}
+
+/// The two directions in which the feet of the rounds of `a` and `b` cross on the ball, the one
+/// on the side of the axes' cross product first; `None` where they do not cross by more than
+/// `band`: one holds the other, they stand apart, or together they cover the ball
+/// (`|p - q| < g < min(p + q, 2 pi - p - q)` for feet `p`, `q` and axes `g` apart).
+fn feet_cross(a: &Seen, b: &Seen, band: f64) -> Option<[Vec3; 2]> {
+    let (p, q, g) = (a.foot, b.foot, between(a.axis, b.axis));
+    let most = (p + q).min(std::f64::consts::TAU - p - q);
+    if !(g - (p - q).abs() > band && most - g > band) {
+        return None;
+    }
+    // `g` is so more than `band` from 0 and from pi: the axes are neither alike nor opposed
+    let across = unit(a.axis.cross(b.axis))?;
+    let toward = across.cross(a.axis);
+    let (sin, cos) = (fmath::sin(g), fmath::cos(g));
+    let along = (fmath::cos(q) - fmath::cos(p) * cos) / sin;
+    let off = fmath::sin(p);
+    let rise = (off * off - along * along).max(0.0).sqrt();
+    let flat = a.axis * fmath::cos(p) + toward * along;
+    Some([flat + across * rise, flat - across * rise])
+}
+
+/// The [`Overflow::Crosses`] of two whole circles of one ball that stand apart, where their
+/// rounds run into each other over the ball (row `PF7129`): below the size of the touch no edge
+/// and no vertex joins the two circles. No more than one zone of the ball left between the
+/// rounds counts as none, as for a straight edge ([`reach`]). The feet are read to `tol`, far
+/// under the zone, so the reading moves that limit by `tol` and no body: either side of it the
+/// strip is one zone. The place named is on the ball, in what both rounds take away
+/// ([`run_together`]).
 fn crossing(body: &Brep, a: &Circle1, b: &Circle1, zone: f64, tol: f64) -> Option<Overflow> {
     let whole = |c: &Circle1| c.arcs.iter().all(|x| x.picked.is_some());
     let (x, y) = (a.arcs.first()?, b.arcs.first()?);
@@ -836,35 +910,13 @@ fn crossing(body: &Brep, a: &Circle1, b: &Circle1, zone: f64, tol: f64) -> Optio
         return None;
     };
     let (o, r) = (ball.frame().origin(), ball.radius().mm());
-    // the angles about the ball's centre of the circle and of the round's foot
-    let angles = |c: &Circle1| {
-        let t = c.round.turned?;
-        let h = (t.centre - o).dot(c.rail.up);
-        Some((
-            fmath::atan2(t.radius, h),
-            fmath::atan2(c.rail.foot, h - c.rail.depth),
-        ))
-    };
-    let ((rim_a, foot_a), (rim_b, foot_b)) = (angles(a)?, angles(b)?);
-    let (u, v) = (a.rail.up, b.rail.up);
-    let across = u.cross(v);
-    let apart = fmath::atan2(across.length(), u.dot(v));
-    let clear = (apart - rim_a - rim_b) * r > zone;
-    let meet = (apart - foot_a - foot_b) * r <= zone && (foot_a - foot_b).abs() < apart;
-    if !(clear && meet) {
-        return None;
-    }
-    // one of the two points where the feet's circles cross (where they only touch, that point)
-    let (p, q, c) = (fmath::cos(foot_a), fmath::cos(foot_b), u.dot(v));
-    let det = 1.0 - c * c;
-    let flat = u * ((p - q * c) / det) + v * ((q - p * c) / det);
-    let rise = (1.0 - flat.dot(flat)).max(0.0).sqrt();
-    let at = o + (flat + unit(across)? * rise) * r;
+    let beside = a.round.start - a.round.turned?.centre;
+    let at = run_together(&seen(a, o)?, &seen(b, o)?, zone / r, beside)?;
     Some(Overflow::Crosses {
         chain: x.picked?.0,
         other: y.picked?.0,
         face: x.ball,
-        at,
+        at: o + at * r,
     })
 }
 
@@ -1292,83 +1344,109 @@ fn turned_to(r: &Round, turn: Turned, from: f64) -> Round {
 /// where the ball is gone and three alike rounds meet, the direction as far from all three
 /// axes. The first in the order of the plane faces, on the side of the two axes' cross product
 /// first, so a part moved as a whole has it at the same corner.
-fn seam_at(body: &Brep, circles: &[Circle1], at: usize, zone: f64, tol: f64) -> Option<f64> {
-    let c = circles.get(at)?;
+///
+/// # Errors
+///
+/// [`InsertError`] where the budget is spent.
+fn seam_at(
+    body: &Brep,
+    circles: &[Circle1],
+    at: usize,
+    (zone, tol): (f64, f64),
+    budget: &mut Budget,
+) -> Result<Option<f64>, InsertError> {
+    let Some(c) = circles.get(at) else {
+        return Ok(None);
+    };
     // rounds keep their seam where it was (row PF7211): two tori cross at a small angle at such
     // a corner, and with the seam there too the Boolean leaves some sizes unsettled that it
     // builds with the seam elsewhere (R 13.4, round 1.8)
     if c.round.circle.is_some() {
-        return None;
+        return Ok(None);
     }
-    let ball = c.arcs.first()?.ball;
-    let Some(Surface::Sphere(s)) = body.face(ball).map(scx_brep::Face::surface) else {
-        return None;
+    let (Some(first), Some(t)) = (c.arcs.first(), c.round.turned) else {
+        return Ok(None);
+    };
+    let Some(Surface::Sphere(s)) = body.face(first.ball).map(scx_brep::Face::surface) else {
+        return Ok(None);
     };
     let (o, r) = (s.frame().origin(), s.radius().mm());
-    let t = c.round.turned?;
-    // each whole circle of this ball: its axis, its foot's angle and its rail on the plane
+    let band = zone / r;
+    // each whole circle of this ball as seen from its centre, and its lengths: how far its plane
+    // is, its rail's radius on the plane and its foot's on the ball
     let read = |x: &Circle1| {
         let own = x.arcs.first()?.ball;
         let whole = x.arcs.iter().all(|a| a.picked.is_some());
         let h = (x.round.turned?.centre - o).dot(x.rail.up);
-        (whole && one_ball(body, ball, own, tol)).then(|| {
-            let foot = fmath::atan2(x.rail.foot, h - x.rail.depth);
-            (x.rail.up, foot, [h, x.rail.radius, x.rail.foot])
-        })
+        (whole && one_ball(body, first.ball, own, tol))
+            .then(|| Some((seen(x, o)?, [h, x.rail.radius, x.rail.foot])))?
     };
-    let (u, p, own) = read(c)?;
-    let others: Vec<(Vec3, f64, [f64; 3])> = circles
-        .iter()
-        .enumerate()
-        .filter(|(k, _)| *k != at)
-        .filter_map(|(_, x)| read(x))
-        .collect();
-    let x0 = unit(c.round.start - t.centre)?;
+    let Some((me, own)) = read(c) else {
+        return Ok(None);
+    };
+    let Some(x0) = unit(c.round.start - t.centre) else {
+        return Ok(None);
+    };
     let y0 = t.axis.cross(x0);
     let angle = |d: Vec3| fmath::atan2(d.dot(y0), d.dot(x0));
-    let about = |d: Vec3, v: Vec3| fmath::atan2(d.cross(v).length(), d.dot(v));
-    let band = zone / r;
-    for (j, &(v, q, _)) in others.iter().enumerate() {
-        let Some(across) = unit(u.cross(v)) else {
+    let mut others: Vec<(Seen, bool)> = Vec::with_capacity(circles.len());
+    for (k, x) in circles.iter().enumerate() {
+        budget.charge(1)?;
+        if k != at
+            && let Some((x, lengths)) = read(x)
+        {
+            let alike = lengths.iter().zip(own).all(|(a, b)| (a - b).abs() <= tol);
+            others.push((x, alike));
+        }
+    }
+    let all = others.len() as u64;
+    // perf: every other circle is asked about each place, and there is a place or two for each
+    // other circle whose round crosses this one's: the square of the circles beside it
+    for (j, (x, _)) in others.iter().enumerate() {
+        let Some(places) = feet_cross(&me, x, band) else {
             continue;
         };
-        let (cp, cq, dot) = (fmath::cos(p), fmath::cos(q), u.dot(v));
-        let det = 1.0 - dot * dot;
-        let flat = u * ((cp - cq * dot) / det) + v * ((cq - cp * dot) / det);
-        let rise = 1.0 - flat.dot(flat);
-        if rise.is_nan() || rise <= band * band {
-            continue;
-        }
-        for side in [1.0, -1.0] {
-            let d = flat + across * (side * rise.sqrt());
+        for d in places {
+            budget.charge(all)?;
             let open = others
                 .iter()
                 .enumerate()
-                .all(|(k, &(w, f, _))| k == j || about(d, w) > f + band);
+                .all(|(k, (w, _))| k == j || between(d, w.axis) > w.foot + band);
             if open {
-                return Some(angle(d));
+                return Ok(Some(angle(d)));
             }
         }
     }
-    let alike = |x: &[f64; 3]| x.iter().zip(own).all(|(a, b)| (a - b).abs() <= tol);
-    for (j, (v, _, a)) in others.iter().enumerate() {
-        for (w, _, b) in others.iter().skip(j + 1) {
+    // only circles alike this one whose rounds meet its can end it at such a corner
+    let beside: Vec<Vec3> = others
+        .iter()
+        .filter(|(x, alike)| *alike && between(me.axis, x.axis) < me.foot + x.foot)
+        .map(|(x, _)| x.axis)
+        .collect();
+    let u = me.axis;
+    for (j, v) in beside.iter().enumerate() {
+        for w in beside.iter().skip(j + 1) {
+            budget.charge(1)?;
             // as far from all three axes: square to the differences of each two
             let Some(d) = unit((*v - u).cross(*w - u)) else {
                 continue;
             };
             let d = if d.dot(u) < 0.0 { -d } else { d };
-            let near = about(d, u);
+            let near = between(d, u);
             // the corner is on the round itself, and no other round is nearer
-            let on = near < p
-                && others.iter().all(|&(x, _, _)| about(d, x) >= near - band)
-                && near * r > fmath::atan2(own[1], own[0]) * r + zone;
-            if alike(a) && alike(b) && on {
-                return Some(angle(d));
+            if near >= me.foot || near * r <= fmath::atan2(own[1], own[0]) * r + zone {
+                continue;
+            }
+            budget.charge(all)?;
+            let on = others
+                .iter()
+                .all(|(x, _)| between(d, x.axis) >= near - band);
+            if on {
+                return Ok(Some(angle(d)));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// The runs of picked arcs of a circle, each one round: the whole circle where every arc is
@@ -1472,6 +1550,66 @@ mod tests {
     fn plane(at: Point3, n: Vec3) -> Plane {
         let x = if n.x.abs() < 0.5 { Vec3::X } else { Vec3::Y };
         Plane::new(Frame::new(at, n, x).unwrap())
+    }
+
+    /// A circle whose axis is `lean` from z toward x, its angles in degrees.
+    fn cap(lean: f64, rim: f64, foot: f64) -> Seen {
+        Seen {
+            axis: Vec3::new(fmath::sin(lean), 0.0, fmath::cos(lean)),
+            rim: rim.to_radians(),
+            foot: foot.to_radians(),
+        }
+    }
+
+    /// The place where two rounds run together is a direction between the two circles that both
+    /// rounds take, to the zone `BAND`, whether their feet cross, only touch or never meet.
+    #[test]
+    fn rounds_run_together_at_a_place_both_take() {
+        const BAND: f64 = 1e-6;
+        let pi = std::f64::consts::PI;
+        let wide = 60.0 + (0.6_f64).to_degrees();
+        // the axes' angle, the two feet over rims of 40 and 60, do they run together, do the
+        // feet cross
+        for (g, p, q, meets, crosses) in [
+            // R 10, cut 5 from the centre, chamfer 6: together they cover the ball
+            (175_f64.to_radians(), wide, wide, true, false),
+            (pi - 1e-9, wide, wide, true, false),
+            (pi - 1e-17, wide, wide, true, false),
+            (pi, wide, wide, true, false),
+            // opposed: they meet all round, at one angle
+            (pi, 90.0, 90.0, true, false),
+            (pi, 80.0, 80.0, false, false),
+            // a true crossing, and one zone more or less than none
+            (2.0, 65.0, 70.0, true, true),
+            (135_f64.to_radians() + 0.5 * BAND, 65.0, 70.0, true, false),
+            (135_f64.to_radians() + 2.0 * BAND, 65.0, 70.0, false, false),
+            (135_f64.to_radians() - 2.0 * BAND, 65.0, 70.0, true, true),
+            // the one round reaches over the other's altogether
+            (1.8, 170.0, 61.0, false, false),
+        ] {
+            let what = format!("axes {g} apart, feet {p} and {q}");
+            let (a, b) = (cap(0.0, 40.0, p), cap(g, 60.0, q));
+            for (a, b) in [(a, b), (b, a)] {
+                let beside = a.axis.cross(Vec3::Y);
+                let at = run_together(&a, &b, BAND, beside);
+                assert_eq!(at.is_some(), meets, "{what}");
+                if let Some(d) = at {
+                    assert!((d.length() - 1.0).abs() < 1e-12, "{what}: {d:?}");
+                    for x in [a, b] {
+                        let from = between(d, x.axis);
+                        assert!(from > x.rim && from <= x.foot + BAND, "{what}: {from}");
+                    }
+                }
+                let places = feet_cross(&a, &b, BAND);
+                assert_eq!(places.is_some(), crosses, "{what}");
+                for d in places.into_iter().flatten() {
+                    for x in [a, b] {
+                        let off = between(d, x.axis) - x.foot;
+                        assert!(off.abs() < 1e-9, "{what}: off by {off}");
+                    }
+                }
+            }
+        }
     }
 
     /// The verdict for a ball `r` about the origin on the cube of half side `a`, the wall's

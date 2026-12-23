@@ -1006,6 +1006,55 @@ fn a_chamfer_that_uses_up_the_flat_is_refused_with_the_flats_radius() {
     }
 }
 
+/// A ball of radius 10 about the origin cut flat 5 from its centre, square to each of `axes`.
+fn ball_cut(axes: &[Vec3]) -> Brep {
+    under(Proofs::Prove, |cx| {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let at = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+        let mut ball = scx_make::sphere(&at, mm(10.0), cx).unwrap().body;
+        for &z in axes {
+            let y = Vec3::Y;
+            let x = y.cross(z);
+            let corner = Frame::new(o - z * 25.0 - x * 15.0 - y * 15.0, z, x).unwrap();
+            let below = scx_make::block(&corner, [mm(30.0); 3], cx).unwrap().body;
+            ball = boolean(&ball, &below, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+        }
+        ball
+    })
+}
+
+/// Two flats 5 from the centre of a ball of radius 10, both chamfered 6. The rims stand clear
+/// of each other and each flat keeps the radius `sqrt(75) - 6`, but each foot is 94.38 degrees
+/// from its axis: together the chamfers take all of the ball, their feet's circles never cross,
+/// and the two cones meet in one line all round.
+///
+/// Truth: twice a third of the cube of the reach over the directions nearer the one axis, by
+/// Gauss's rule. For opposed axes it is two cone frusta, `2 pi h (a^2 + a m + m^2) / 3` with
+/// `a = sqrt(75) - 6`, `h = 5` and `m` where the chamfer's section passes the middle: the same
+/// to 1e-10.
+#[test]
+fn two_chamfers_that_take_all_of_the_ball_meet_all_round() {
+    for (apart, truth) in [
+        (175.0_f64, 1_179.197_872_123),
+        (178.0, 1_174.520_200_745),
+        (180.0, 1_173.633_757_107),
+    ] {
+        let g = apart.to_radians();
+        let b = ball_cut(&[Vec3::Z, Vec3::new(fmath::sin(g), 0.0, fmath::cos(g))]);
+        let edges = arcs(&b).into_iter().map(|x| x.0).collect::<Vec<_>>();
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("axes {apart} apart, {proofs:?}");
+            let got = built(&b, &[chamfer(edges.clone(), 6.0)], proofs)
+                .unwrap_or_else(|e| panic!("{what}: {e} ({e:?})"));
+            holds(&got, truth, WITHIN, &edges, &what);
+            let out = &got.done.body;
+            assert_eq!(out.faces().count(), 4, "{what}:\n{}", listed(out));
+        }
+    }
+}
+
 /// Row `PF7130`: a chamfer that runs all the way round its flat has one seam, and that seam ends
 /// at a corner the round has anyway, so no edge or vertex is there for nothing. Counted from the
 /// shape: 8 triangles of the ball give 24 corners and 24 arcs, 12 sharp lines join them, and
