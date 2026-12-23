@@ -149947,3 +149947,48 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
 - **What a cut is charged.** A rib made on another continuation than the one its side ended up on owes the distance between the two (`Grown::owed`, row PF6348), on its edge and on every use of it. The uses of a cut with a record and no traced distance were left out, so read as exact (`stands_further` adds it now).
   A marched cut (`side_march`) holds the gap of its images on its edge alone. A use of it with no record takes the edge's as the cut was made, on its sampled basis, and the growth once (t2 1223Q); the growth alone, proved, is kept for an exact cut. A use that has its own record keeps it. The one-sheet check adds a closed form's first distance to its charge. Tests: `a_marched_cut_s_uses_hold_its_images_gap_and_the_growth`, and both uses and their basis in `ribs_hold_their_sides_growth`. The three net tests below ask at least one charged cut of each body, through their helper `twin_rounds_as_the_seam_free_solid`.
 - sampled: none new. retries: none. slow-downs: none. The normal search over the continued strips is more than paid for by the two faces fewer at each corner: the round on a 6 x 4 net sphere takes 2.86 G instructions (4.25 G before), 29.28 G under Prove (38.78 G); the analytic body and a 4 x 4 net are unchanged (measured before the rebase onto PF6656's last base).
+
+
+## PF7151, first part, as built (12-23, area-blend-offset-2): the order at an offset face's own seam
+
+The offset of a blend round two closed rims was built with the right area, and the full check left
+the order at its seam undecided (`RadialOrder`, `Enclosure`): an offset's own partials have no
+enclosure, so `Surface::normal_over` gave none. `scx-check` `radial.rs` now reads an offset's normal
+from its base (`Surface::normal_direction_over`: a positive multiple where the offset is proved free
+of folds, else none). As a ball's normal read about its axis, it is of another scale than a chart's,
+so the centred form, the tie's stretch and the degenerate excuse do not use it (`Normal::Scaled`).
+
+Tests: `scx-surfacing/tests/blend_seam_offset.rs`, the closed cubic through 41 stations round two rims
+of radius 8, offset by 0.02 and 0.5 both ways: areas `A + 2 pi d 10` within 5e-6, Full clean; and
+the seam's order decided by itself. Open: the offset's time (6.4 s at 0.02 and 14.8 s at 0.5 at the
+origin, release; past 400 s at x = 2000; the pin 1.1, 1.0 and 1.4 s).
+
+### PF7328: the direction where the fold check did not look
+
+`Offset::normal_direction_over` gave the base's normal wherever the fold check had said `Clear` and the
+box lay on the net. The check runs over the face's box (`Offset::regular`), or over the face's part of it
+alone (`Offset::on_region`); past that the offset may fold, and its normal then runs against the base's.
+On `(x, v, x^2)` moved by 1 and cleared for `u` in [3/4, 1], the normal at `u = 1/4` is `-2 Z` and the base's
+gave `+2 Z`. Now the check's answer is used inside its box, where it covered the whole of it, and any other
+box is asked the check's own test of a piece (`Phi` and `Psi` above zero over it): no direction without it.
+An offset of an offset asks each in turn.
+
+The test's centred form reads the piece's middle at a point. In a piece one unit wide the middle rounds to an
+end, and at a knot the point is read on the next piece: the parabola `z = x^2` running on to a plane, moved by
+1, folds on its own side alone and was cleared by the plane's. Such a side is no longer centred, the middle
+being read over all of it by the piece's own enclosure; and a query of one point on a break is read as the unit
+either side of it.
+
+The checked box may itself end on a knot inside the net's box. The check looked at one side of that border, so
+a query of no width on it is asked the test of a piece on both sides, whichever side was checked.
+
+- Tests, red on the old helper: `no_direction_is_given_where_an_offset_folds_past_its_face` (reversed, mirrored
+  and nested too), `no_direction_is_given_where_an_offset_folds_off_its_region` and
+  `a_piece_is_not_cleared_by_the_far_side_of_a_knot`; and, red with that rule alone,
+  `a_checked_box_s_border_on_a_knot_does_not_speak_for_the_far_side`.
+- The other callers, by reading: `scx-blend` `wedge.rs` reads the normals over the boxes of an edge's pcurves,
+  whose points are on the face, where the check holds; only the box round them can pass it. It also reads one
+  over the foot of a followed point, which can leave the face: there the old answer could be backwards.
+  `recognize/agree.rs` reads the pieces of the asked box. No wrong body was found through any of them.
+- sampled: none. retries: none. slow-downs: one shape enclosure for each piece of the base in a box past the
+  proved one, where there was none; not measured.

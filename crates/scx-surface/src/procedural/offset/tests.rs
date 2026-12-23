@@ -1190,6 +1190,251 @@ fn the_normals_direction_is_only_where_no_fold_is_proved() {
     assert!(o.normal_direction_over(over).is_none());
 }
 
+/// `(x, v, x^2)`, `x = 2 u - 1/2`: a parabola's cylinder over the unit square, its least radius
+/// of curvature 1/2 at `u = 1/4`, and its offsets by 1 one way folding about there.
+fn valley() -> Surface {
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = [(-0.5, 0.25), (0.5, -0.75), (1.5, 2.25)]
+        .into_iter()
+        .flat_map(|(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let n = NurbsSurface::new(ku, kv, Net::new(3, 2, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// The direction `o` gives over a small box about each of a grid of points of `over`, against
+/// the normal of its own partials: how many boxes got one and how many none. No answer may hold
+/// only directions against the normal, and none is given where the normal runs against the
+/// base's (the offset is past its fold).
+fn directions(o: &Offset, over: Extent2d) -> (usize, usize) {
+    let (mut some, mut none) = (0, 0);
+    let (lo, w) = (over.min(), (over.max() - over.min()) * (1.0 / 1024.0));
+    for c in grid(over, 16) {
+        let (x, y) = (c.x.min(lo.x + 1023.0 * w.x), c.y.min(lo.y + 1023.0 * w.y));
+        let cell = boxed(x, y, x + w.x, y + w.y);
+        let Some(n) = o.normal_direction_over(cell) else {
+            none += 1;
+            continue;
+        };
+        some += 1;
+        let j = o.jet::<1>(cell.mid(), ABOVE);
+        let m = j.get(1, 0).unwrap().cross(j.get(0, 1).unwrap());
+        let along = n.x * Ivl::from(m.x) + n.y * Ivl::from(m.y) + n.z * Ivl::from(m.z);
+        assert!(along.lo > 0.0, "{cell:?}: {n:?} against {m:?}");
+    }
+    (some, none)
+}
+
+/// Row PF7328: an offset cleared over a part of its net's box ([`Offset::regular_on`]) folds
+/// past it, and its normal runs against the base's there. No direction is given on that side, nor
+/// over a box reaching it from the cleared part; past the cleared part, short of the fold, it is
+/// read piece by piece. Reversed and mirrored alike, and for an offset of such an offset.
+#[test]
+fn no_direction_is_given_where_an_offset_folds_past_its_face() {
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    let face = boxed(0.75, 0.0, 1.0, 1.0);
+    let made = |base: &Surface, d: f64| {
+        Offset::regular_on(
+            base.clone(),
+            Length::from_mm(d),
+            whole,
+            (face, &WholeBox),
+            (0.25, Proofs::Sample),
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let o = made(&valley(), 1.0);
+    assert_eq!((o.proof().fold(), o.regular()), (Fold::Clear, face));
+    // at u = 1/4 the parabola's bottom: S_u = -2 X, S_v = Y, the normal -Z, the base's +2 Z
+    let bottom = Point2::new(0.25, 0.5);
+    let j = o.jet::<1>(bottom, ABOVE);
+    let m = j.get(1, 0).unwrap().cross(j.get(0, 1).unwrap());
+    assert!((m - Vec3::new(0.0, 0.0, -2.0)).length() < 1e-9, "{m:?}");
+    assert!(
+        o.normal_direction_over(boxed(0.25, 0.5, 0.25, 0.5))
+            .is_none()
+    );
+    assert!(
+        o.normal_direction_over(boxed(0.24, 0.1, 0.26, 0.9))
+            .is_none()
+    );
+    assert!(o.normal_direction_over(whole).is_none());
+    // the radius is (1 + 4 x^2)^(3/2) / 2, 1 at x = 0.3832: the fold is at u = 0.4416
+    assert!(o.normal_direction_over(boxed(0.4, 0.0, 0.8, 1.0)).is_none());
+    assert!(
+        o.normal_direction_over(boxed(0.5, 0.0, 0.51, 1.0))
+            .is_some()
+    );
+    assert!(o.normal_direction_over(face).is_some());
+    let mirror = Affine::from_axes(
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, -1.0),
+        Point3::new(0.0, 0.0, 0.0),
+    );
+    let placed = o.transformed(&mirror).unwrap();
+    let nested = made(
+        &Surface::Procedural(Arc::new(Procedural::new(o.clone()).unwrap())),
+        0.125,
+    );
+    for q in [
+        o.reversed(ParamAxis::U),
+        o.reversed(ParamAxis::V),
+        placed.reversed(ParamAxis::U),
+        placed,
+        nested,
+        o,
+    ] {
+        let (some, none) = directions(&q, q.over());
+        assert!(some > 0 && none > 0, "{some} {none}");
+        assert_eq!(directions(&q, q.regular()).1, 0);
+    }
+}
+
+/// `(x, v, z)`, `x = u - 1/2`: the parabola `z = x^2` before the knot `u = 1/2` and the plane
+/// `z = 0` after it. One tangent plane at the knot, two curvatures.
+fn half_valley() -> Surface {
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = [(-0.5, 0.25), (-0.25, 0.0), (0.25, 0.0), (0.5, 0.0)]
+        .into_iter()
+        .flat_map(|(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let n = NurbsSurface::new(ku, kv, Net::new(4, 2, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// Row PF7328: a piece one unit wide has no double inside it, so its middle rounds to an end.
+/// Where that end is a knot the curvature steps at, the middle's own value is the next
+/// piece's: moved by 1, the parabola's side of the knot folds and the plane's does not. The
+/// piece is judged by its own side.
+#[test]
+fn a_piece_is_not_cleared_by_the_far_side_of_a_knot() {
+    let base = half_valley();
+    let (a, z) = (0.5_f64.next_down(), 0.5_f64.next_up());
+    assert_eq!(a + (0.5 - a) / 2.0, 0.5);
+    let clear = |u0, u1, v0, v1| piece_shape(&base, &[], 1.0, [u0, u1, v0, v1]).1;
+    assert!(!clear(a, 0.5, 0.5, 0.5));
+    assert!(!clear(a, 0.5, 0.0, 1.0));
+    assert!(clear(0.5, z, 0.5, 0.5));
+    assert!(clear(0.5, z, 0.0, 1.0));
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    let made = |base: &Surface, d: f64| {
+        Offset::regular_on(
+            base.clone(),
+            Length::from_mm(d),
+            whole,
+            (boxed(0.75, 0.0, 1.0, 1.0), &WholeBox),
+            (0.25, Proofs::Sample),
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let o = made(&base, 1.0);
+    let nested = made(
+        &Surface::Procedural(Arc::new(Procedural::new(o.clone()).unwrap())),
+        0.125,
+    );
+    // the nested one is read over narrow boxes: an offset base's own formula has no finite
+    // enclosure over the sheet's whole width
+    let near = 1.0 / 1024.0;
+    for (q, wide) in [(o, 0.5), (nested, near)] {
+        for v1 in [0.5, 0.5 + wide] {
+            for (u0, u1) in [
+                (a, 0.5),
+                (a, z),
+                (0.5 - near, 0.5),
+                (a, 0.5 + near),
+                (0.5, 0.5),
+            ] {
+                let n = q.normal_direction_over(boxed(u0, 0.5, u1, v1));
+                assert!(n.is_none(), "{u0} {u1} {v1}: {n:?}");
+            }
+            // the plane's side, from the knot on
+            for (u0, u1) in [(0.5, z), (0.5, 0.5 + near), (z, z)] {
+                let n = q.normal_direction_over(boxed(u0, 0.5, u1, v1));
+                assert!(n.is_some(), "{} {u0} {u1} {v1}", q.distance);
+            }
+        }
+    }
+}
+
+/// Row PF7328: the fold check over a box that ends on a knot looked at one side of it. A box of
+/// no width on that border holds both sides' normals, so it is asked the other side too, whichever
+/// side was checked. One with width on the checked side keeps its direction, and so does one of no
+/// width where the net's own box ends.
+#[test]
+fn a_checked_box_s_border_on_a_knot_does_not_speak_for_the_far_side() {
+    // the plane before the knot, the parabola `z = x^2` after it
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = [(-0.5, 0.0), (-0.25, 0.0), (0.25, 0.0), (0.5, 0.25)]
+        .into_iter()
+        .flat_map(|(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let n = NurbsSurface::new(ku, kv, Net::new(4, 2, pts).unwrap(), None).unwrap();
+    let flat_first = Surface::Nurbs(Arc::new(n));
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    for (base, flat, end) in [
+        (flat_first, (0.0, 0.5), 0.0),
+        (half_valley(), (0.5, 1.0), 1.0),
+    ] {
+        let o = Offset::regular_on(
+            base,
+            Length::from_mm(1.0),
+            whole,
+            (boxed(flat.0, 0.0, flat.1, 1.0), &WholeBox),
+            (0.25, Proofs::Sample),
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(o.proof().fold(), Fold::Clear);
+        for q in [o.reversed(ParamAxis::U), o] {
+            let at = |u: f64| if q.flip()[0] { -u } else { u };
+            let dir = |a: f64, b: f64, v0, v1| {
+                let (a, b) = (at(a).min(at(b)), at(a).max(at(b)));
+                q.normal_direction_over(boxed(a, v0, b, v1))
+            };
+            for (v0, v1) in [(0.5, 0.5), (0.25, 0.75), (0.0, 1.0)] {
+                assert!(dir(0.5, 0.5, v0, v1).is_none(), "{flat:?} {v0} {v1}");
+                assert!(dir(flat.0, flat.1, v0, v1).is_some(), "{flat:?} {v0} {v1}");
+                let near = 0.5 + (end - 0.5) / 1024.0;
+                assert!(dir(0.5, near, v0, v1).is_some(), "{flat:?} {v0} {v1}");
+                assert!(dir(near, near, v0, v1).is_some(), "{flat:?} {v0} {v1}");
+                assert!(dir(end, end, v0, v1).is_some(), "{flat:?} {v0} {v1}");
+            }
+        }
+    }
+}
+
+/// Row PF7328: an offset cleared over a face's region alone gives no direction where it folds
+/// off the face, though that lies in the box the check was asked over ([`Offset::on_region`]).
+#[test]
+fn no_direction_is_given_where_an_offset_folds_off_its_region() {
+    let whole = boxed(0.0, 0.0, 10.0, 10.0);
+    let o = Offset::regular_on(
+        dipped_patch(),
+        Length::from_mm(-3.0),
+        whole,
+        (whole, &Triangle),
+        (AIM, Proofs::Prove),
+        &mut Budget::new(50_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(o.on_region() && o.regular() == whole);
+    assert!(o.normal_direction_over(whole).is_none());
+    let (some, none) = directions(&o, whole);
+    assert!(some > 0 && none > 0, "{some} {none}");
+    // on the face, clear of its slanted side, every box has one
+    assert_eq!(directions(&o, boxed(0.0, 0.0, 4.5, 4.5)).1, 0);
+}
+
 /// The net of `o`, fitted closed across its seam, with its second row moved by 1e-5 (within
 /// [`AIM`]): a net whose two ends meet at an angle at the cut, as one recorded before the fit
 /// closed its seams.
