@@ -8,7 +8,7 @@
 //! side face `y = 0`. A chamfer 3 takes a right triangle of area 9/2 off the far rim; off the
 //! near one the same less the triangle of legs 1 that stands past the side face, 4.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
 use scx_bodyq::{nurbs_twin, nurbs_twin_of};

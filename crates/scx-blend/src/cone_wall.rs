@@ -1038,7 +1038,11 @@ fn asked_distances(size: &Size, faces: [FaceId; 2]) -> Option<[f64; 2]> {
 ///   one;
 /// - the edge and the rail are enclosed along the direction in the plane square to the edge,
 ///   each over its whole length, so the distance between them holds at every station;
-/// - the rail's record off the wall, the edge's and the tolerant line's own spread widen it.
+/// - the rail is enclosed along the wall's normal too, within the tolerance of its plane: the wall's
+///   point nearest a rail's point stands where that point does along the wall, so how far the rail
+///   is off the wall does not enter the distance. (The trace's own record of the rail is an
+///   allowance, the whole tolerance, not what the rail does.)
+/// - the edge's record widens the distance.
 ///
 /// Any other wall is not proved.
 fn keeps_distances(p: &Pieces<'_>, edge_off: f64, asked: [f64; 2]) -> bool {
@@ -1050,10 +1054,9 @@ fn keeps_distances(p: &Pieces<'_>, edge_off: f64, asked: [f64; 2]) -> bool {
     p.supports
         .iter()
         .zip(p.rails)
-        .zip(p.off)
         .zip(asked)
-        .all(|(((s, rail), off), d)| {
-            let (Some(n), Some(off)) = (flat_normal(s), off) else {
+        .all(|((s, rail), d)| {
+            let Some((on, n)) = flat_wall(s) else {
                 return false;
             };
             let Some(m) = n
@@ -1065,9 +1068,10 @@ fn keeps_distances(p: &Pieces<'_>, edge_off: f64, asked: [f64; 2]) -> bool {
             };
             // from the edge's own start, so the products round at the size of the part's reach
             let at = line.point(over.min());
-            let (Some(edge), Some(foot)) = (
+            let (Some(edge), Some(foot), Some(off)) = (
                 spread(line, over, at, m),
                 spread(rail.curve(), rail.over(), at, m),
+                spread(rail.curve(), rail.over(), on, n),
             ) else {
                 return false;
             };
@@ -1078,17 +1082,23 @@ fn keeps_distances(p: &Pieces<'_>, edge_off: f64, asked: [f64; 2]) -> bool {
             } else {
                 (-gap.hi, -gap.lo)
             };
-            let slack = off + edge_off;
-            scx_num::certified::above(p.tol, (Ivl::from(hi) + slack - d).hi)
-                && scx_num::certified::above(p.tol, (Ivl::from(d) + slack - lo).hi)
+            let (slack, d) = (Ivl::from(edge_off), Ivl::from(d));
+            [
+                (Ivl::from(hi) + slack - d).hi,
+                (d + slack - Ivl::from(lo)).hi,
+                off.hi,
+                -off.lo,
+            ]
+            .into_iter()
+            .all(|x| scx_num::certified::above(p.tol, x))
         })
 }
 
-/// The unit normal of the plane `s` lies in: a plane's, or that of a net whose control points
-/// all lie in one plane to the rounding of their coordinates. `None` for any other surface.
-fn flat_normal(s: &Surface) -> Option<Vec3> {
+/// A point and the unit normal of the plane `s` lies in: a plane's, or that of a net whose control
+/// points all lie in one plane to the rounding of their coordinates. `None` for any other surface.
+fn flat_wall(s: &Surface) -> Option<(Point3, Vec3)> {
     let net = match s {
-        Surface::Plane(q) => return Some(q.frame().z().into()),
+        Surface::Plane(q) => return Some((q.frame().origin(), q.frame().z().into())),
         Surface::Nurbs(net) => net,
         _ => return None,
     };
@@ -1108,7 +1118,7 @@ fn flat_normal(s: &Surface) -> Option<Vec3> {
         .points()
         .iter()
         .all(|q| (Point3::from(*q) - on).dot(n).abs() <= room)
-        .then_some(n)
+        .then_some((on, n))
 }
 
 /// How far from `at` along `m` the curve `c` runs over `over`: a line by its ends, a NURBS curve
