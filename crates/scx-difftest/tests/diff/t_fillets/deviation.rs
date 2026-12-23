@@ -406,13 +406,11 @@ fn a_round_grazing_a_boss_is_not_cut_without_end() {
             let top = stats.unshaped.iter().find(|u| u.face.index() == 0);
             assert!(top.is_none(), "{share}: {top:?}");
             // the round, one face across the drum's seam (row PF7072)
-            for face in [6] {
-                let u = stats.unshaped.iter().find(|u| u.face.index() == face);
-                assert!(
-                    u.is_some_and(|u| u.limits.contains(&scx_tess::ShapeLimit::Narrow)),
-                    "{share}: face {face}: {u:?}"
-                );
-            }
+            let round = stats.unshaped.iter().find(|u| u.face.index() == 6);
+            assert!(
+                round.is_some_and(|u| u.limits.contains(&scx_tess::ShapeLimit::Narrow)),
+                "{share}: {round:?}"
+            );
         }
     })
     .unwrap_or_else(|l| panic!("{}", l.why()));
