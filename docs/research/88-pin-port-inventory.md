@@ -150363,3 +150363,32 @@ sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured
 - Tests: scx-p21 `broken_records_are_left_out_and_say_why`; scx-step `a_placement_link_of_a_broken_usage_joins_no_shapes`, `a_definition_without_its_product_is_named_and_the_solids_are_read`, and the pin's `an_orphan_chain_is_not_called_a_cycle`,
   `a_cycle_no_top_level_product_reaches_is_said`, `a_cycle_under_a_top_level_product_is_not_called_unreachable`.
 - sampled: none. retries: none.
+
+## PF7437 as built (12-23): a held chamfer's rail takes the feet's own slope at its net's knots
+- Case: the case lab's `hole_rim_over_round`, chamfers on NURBS sides under Prove (block 50 x 50 x 10, its top edge rounded R, a hole r 5 at hx, its rim chamfered d). The volumes were right; the Full check left the bodies undecided. At hx 11,
+  d 8.1 the rail's pcurve on the round ran 2.18e-3 mm along the face from its edge, at hx 10, d 8 1.76e-3.
+- **Which curve is out:** the pcurve. Against the feet solved at 61 places of the rail (hx 11, d 8.1) the edge is within 5.5e-7 and the traced rail within 1.4e-6; the pcurve is off between its nodes and right at them.
+- **Cause.** The pcurve is the Hermite through the feet at the net's knots, with the slope `Blend::feet_jet` gives there. That slope came from the station's series, which holds a held chamfer's lengths (`Size::Chords`) still along the edge
+  (the gap PF5550 names for the nets). At this rail's knots it was up to 3e-2 off. Sample had the same slopes: at hx 14.5, d 8 its rail stood 2.2e-3 off as well, stated and warned, never refused.
+- Now: where a chamfer is held along its faces' sections (`Blend::held_along`), `feet_jet` takes the differences of the feet themselves, as the sampled trace's knots do. Every other blend keeps the series.
+- The pin is no comparison for these bodies: it holds the feet by its setback law, and its volumes are 6.6 to 164 mm^3 off at the points held to the truth (docs/12 `chamfer-held-at-feet-short-on-a-round`).
+- **33 sizes, NURBS and elementary sides, both modes.** Under Prove on NURBS sides main leaves 22 bodies undecided, now 5. No built body is lost, no refusal changes, and no volume moves by more than 1e-6 mm^3. Volumes, with a quadrature of
+  its own (the flux of the height through the top's strip and the chord surface; the cone's closed form at hx 30 to 1e-6):
+
+  | R, hx, d | Prove, nets | Sample, nets | quadrature |
+  |---|---:|---:|---:|
+  | 10, 11, 8.1 | 21619.443940 | 21619.444021 | 21619.443627 |
+  | 10, 10, 8 | 21698.958356 | 21698.958397 | 21698.958082 |
+  | 10, 10, 2 | 23084.589702 | 23084.589692 | 23084.589673 |
+  | 10, 12, 9 | 21160.927070 | 21160.927230 | 21160.926638 |
+  | 8, 10, 8 | 22054.899043 | 22054.899141 | 22054.898673 |
+  | 6, 8, 5 | 23333.720121 | 23333.720173 | 23333.719953 |
+- **Still undecided under Prove on NURBS sides, volumes right:**
+  - R 10, hx 13 and 14 at d 8.1, and hx 14 at d 8: two crossings of the chamfer's face with a rib's neighbour each (`SsiRefused`, PF6580). At hx 14 main leaves one, here two.
+  - R 10, hx 14.5, d 8 and R 6, hx 6, d 5: the certified trace itself. It takes its knots' slopes from the same series and claims 5.2e-6 and 7.3e-6 where the traced rails stand 6.4e-4 and 2.7e-4 off the feet (PF6732, a false bound).
+- Not changed: `Blend::feet_sides`, the slope at a net's exact stations, reads the same series. It ran at none of the sizes printed for it (hx 11 and 14); how far it is off elsewhere is not measured. The record of an enclosed gap is still the
+  enclosure's upper end, which the check cannot decide when it is that near the gap.
+- Cost, instructions of the whole lab run with its checks, main to here: Prove on NURBS sides hx 11, d 8.1 57.8G to 44.0G; hx 10, d 8 85.2G to 28.2G; hx 12, d 4 33.9G to 32.1G. Sample there -6.1%, +1.1% and +1.8%. Elementary sides within 0.01%.
+- Tests: scx-surface `a_held_chamfers_feet_jet_is_the_slope_of_its_feet` (a cone and the plane through its axis; the series there is 3.4e-3 off); scx-blend `a_use_past_its_recorded_bound_passes_the_fits_by` (t2 1225V: the refusal of a bound read
+  short, asked at the dispatch); four lab points under Prove, held to the truth.
+- sampled: no new site; a slope, whose rail's gap is measured after it (certified under Prove). retries: none.
