@@ -408,7 +408,7 @@ fn sweep_crosses(
             let wide = |e: Vec3| sec.reach(centre, e).max(sec.reach(centre, -e));
             let far = fmath::hypot(wide(e1.as_vec()), wide(e2));
             let leans = k.cross(n).length() + 8.0 * f64::EPSILON;
-            let limit = over.touch(
+            let limit = Heights::touch(
                 (centre - at).length() + (sec.origin - centre).length() + over.size,
                 &[(at, n), (centre, n), (sec.origin, n)],
             );
@@ -454,7 +454,7 @@ impl<'a> Heights<'a> {
     /// for the search of a general curve's reach, the rest for some twenty roundings of half a
     /// unit), and by each place it is taken from, 4 units of its coordinates along the direction
     /// they are measured in.
-    fn touch(&self, local: f64, places: &[(Point3, Vec3)]) -> f64 {
+    fn touch(local: f64, places: &[(Point3, Vec3)]) -> f64 {
         let carried: f64 = places
             .iter()
             .map(|(p, d)| (p.x * d.x).abs() + (p.y * d.y).abs() + (p.z * d.z).abs())
@@ -478,7 +478,7 @@ impl<'a> Heights<'a> {
         let local =
             (e - self.at).length() + ((sec.origin - from).length() + self.size) * (1.0 + on.abs());
         let places = [(self.at, self.n), (e, self.n), (sec.origin, w), (from, w)];
-        let touch = self.touch(local, &places);
+        let touch = Self::touch(local, &places);
         // a reach with no bound is past every plane
         !touch.is_finite() || height.is_nan() || height > touch
     }
