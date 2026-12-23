@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::seam::plane_crossings_at;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, UvSide};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
@@ -1363,7 +1363,7 @@ struct Met<'a, 'b> {
 impl Met<'_, '_> {
     /// A place where the target's face and the tool's are cut by each other, by its uv on each:
     /// on `l` where it is of both, else on the first cut that is; `None` without one, or where the
-    /// place has no foot within the reach on the faces themselves.
+    /// place is not within the reach of both, its foot on the tool inside the tool's face.
     fn meets(
         &self,
         l: &Line<'_>,
@@ -1382,16 +1382,21 @@ impl Met<'_, '_> {
             return Ok(None);
         };
         let [t, ..] = FROM;
-        let p = curve.point(interval.min() + t * (interval.max() - interval.min()));
-        let mut at = [Point2::new(0.0, 0.0); 2];
-        for (at, (sheet, f)) in at.iter_mut().zip([(&self.on.sheet, face), (self.tool, by)]) {
-            let foot = face_foot(sheet.face(f)?, sheet.side, p, budget, stop)?;
-            if foot.side == Some(UvSide::Outside) || foot.distance > self.reach {
-                return Ok(None);
-            }
-            *at = foot.uv;
-        }
-        Ok(Some(at))
+        let t = interval.min() + t * (interval.max() - interval.min());
+        let p = curve.point(t);
+        // The cut bounds the target's face, whose own foot may fall outside it by the image's
+        // recorded gap: the image says where on the face it is.
+        let mut uses = l.edge.uses_on(|f| f.id() == face);
+        let Some(UseGeom::Pcurve { curve, .. }) = uses.next().map(|u| u.geom()) else {
+            return Ok(None);
+        };
+        let on = curve.point(t);
+        let of = face_foot(self.tool.face(by)?, self.tool.side, p, budget, stop)?;
+        let near = self.on.sheet.face(face)?.surface().point(on).distance(p) <= self.reach;
+        Ok(
+            (near && of.side != Some(UvSide::Outside) && of.distance <= self.reach)
+                .then_some([on, of.uv]),
+        )
     }
 }
 
