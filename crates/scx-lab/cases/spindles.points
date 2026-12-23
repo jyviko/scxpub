@@ -1,5 +1,5 @@
 points 1
-pin 6fc7c8262c
+pin 0711cd35e3
 
 point one_turned_45
   note A spindle joined with itself turned 45 degrees about its own axis: the spindle, 309.235462178 (closed form). The two are one surface with seams apart; scx refuses it.
@@ -394,7 +394,7 @@ point star_made_45
   param tilt 0.0
   param turn 45.0
   param valleys none
-  pin {"area":715.693331428637,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.57801678458}
+  pin {"area":715.6933314250747,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.57801678458}
   expect known
   scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":13,"outcome":"ssi_pair","rank":0,"volume":null}
 
@@ -411,7 +411,7 @@ point star_made_45_nurbs
   param tilt 0.0
   param turn 45.0
   param valleys none
-  pin {"area":715.693344892659,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.5780167845729}
+  pin {"area":715.693344872584,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.5780167845727}
   expect known
   scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":13,"outcome":"ssi_pair","rank":0,"volume":null}
   twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic

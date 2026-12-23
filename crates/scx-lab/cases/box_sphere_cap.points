@@ -1,5 +1,5 @@
 points 1
-pin 6fc7c8262c
+pin 0711cd35e3
 
 point unblended
   note The cube and the sphere in common, no blend: 6 planes and 8 sphere triangles (closed form in tests/ext.rs).

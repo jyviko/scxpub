@@ -1,5 +1,5 @@
 points 1
-pin 6fc7c8262c
+pin 0711cd35e3
 
 point square_union
   note Two cylinders crossing square, united, no blend.
@@ -46,26 +46,30 @@ point square_round_nurbs
   expect match
 
 point lean60_chamfer
-  note The second cylinder leaning to 60 degrees, the rims chamfered 0.1.
+  note The second cylinder leaning to 60 degrees, the rims chamfered 0.1. Open question: the wedge varies round the rims, and scx reads the chamfer's distance at one station (docs/12 equal-chamfer-distance-held-at-one-station), as the pin did up to 6fc7c8262c (20.454172). Since #36160 the pin holds a closed rim station by station: 20.466009. No truth is derived.
+  row PF1992
   mode sample
   param blend chamfer
   param lean 60.0
   param nurbs off
   param rb 0.5
   param size 0.1
-  pin {"area":50.26430337584082,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.454172089518444}
-  expect match
+  pin {"area":50.216819283879275,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.46600928299323}
+  expect known
+  scx {"area":50.26430181808266,"edges":8,"faces":6,"outcome":"warned","rank":3,"vertices":5,"volume":20.454172096850396}
 
 point lean60_chamfer_nurbs
-  note NURBS twin of lean60_chamfer: The second cylinder leaning to 60 degrees, the rims chamfered 0.1.
+  note NURBS twin of lean60_chamfer: The second cylinder leaning to 60 degrees, the rims chamfered 0.1. Open question: the wedge varies round the rims, and scx reads the chamfer's distance at one station (docs/12 equal-chamfer-distance-held-at-one-station), as the pin did up to 6fc7c8262c (20.454172). Since #36160 the pin holds a closed rim station by station: 20.466009. No truth is derived.
+  row PF1992
   mode sample
   param blend chamfer
   param lean 60.0
   param nurbs on
   param rb 0.5
   param size 0.1
-  pin {"area":50.26429053485108,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.454172089518448}
-  expect match
+  pin {"area":50.21680644288954,"edges":8,"faces":6,"outcome":"valid","rank":4,"vertices":5,"volume":20.46600928299324}
+  expect known
+  scx {"area":50.26430162663476,"edges":8,"faces":6,"outcome":"warned","rank":3,"vertices":5,"volume":20.45417209684857}
 
 point lean15_round
   note A shallow lean (15 degrees), a small round: the rims turn sharply.
