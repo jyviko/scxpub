@@ -1011,7 +1011,11 @@ impl Made {
                 continue;
             }
             let (mut lo, mut hi) = (ASIDE, 1.0 - ASIDE);
-            let by = [ParamAxis::U, ParamAxis::V][axis];
+            let by = if axis == 0 {
+                ParamAxis::U
+            } else {
+                ParamAxis::V
+            };
             let place = |x: f64| if axis == 0 { [x, 0.5] } else { [0.5, x] };
             let of = |x: f64| slope.at(place(x)[0], place(x)[1]);
             for _ in 0..TURN_HALVINGS {
