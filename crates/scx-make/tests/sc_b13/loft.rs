@@ -960,7 +960,8 @@ fn a_loft_to_a_point_that_thins_to_nothing_on_the_way_is_refused() {
 }
 
 /// An L is seen whole from no point near its middle, so a loft to a point that goes by height
-/// owes that its slices are free of themselves (PF6872); a rectangle's and a circle's are proved.
+/// owes that its slices are free of themselves (PF6872). A circle's owes that they are apart: its
+/// stored rows are level but for rounding, which is no proof. A rectangle's is proved.
 #[test]
 fn a_loft_placed_by_height_owes_only_what_is_not_proved_of_its_slices() {
     use scx_num::cert::Owed;
@@ -987,7 +988,7 @@ fn a_loft_placed_by_height_owes_only_what_is_not_proved_of_its_slices() {
     let rect = || super::rect([-10.0, -5.0], [10.0, 5.0]);
     assert!(!owed([rect(), rect()]));
     let round = || circle([0.0; 2], 10.0);
-    assert!(!owed([round(), round()]));
+    assert!(owed([round(), round()]));
 }
 
 /// Lofts whose wall comes back through an end face between their sections, or whose
