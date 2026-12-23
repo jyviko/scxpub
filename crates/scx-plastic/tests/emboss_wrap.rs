@@ -28,7 +28,7 @@ use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_plastic::FeatureError;
@@ -667,7 +667,7 @@ fn a_window_is_seen_on_whichever_turn_its_outline_starts() {
 }
 
 /// A profile that passes 1e-3 above the wall's end and comes down past its side is off it. Drawn with a
-/// cubic for the long side beside that end, whose pieces are read by a bound on how far they bend, the
+/// cubic, bowed up by 1.5e-3, for the long side beside that end, whose pieces are read by a bound on how far they bend, the
 /// halvings run out before that is known: it is undecided, not off the wall and not across its edge.
 #[test]
 fn a_profile_not_told_from_the_wall_s_edge_is_undecided() {
@@ -685,7 +685,8 @@ fn a_profile_not_told_from_the_wall_s_edge_is_undecided() {
         let side = |i: usize| {
             let (a, b) = (c[i], c[(i + 1) % c.len()]);
             if curved && i == 2 {
-                Segment::cubic(a, a + (b - a) * (1.0 / 3.0), a + (b - a) * (2.0 / 3.0), b)
+                let bow = |t: f64| a + (b - a) * t + Vec2::new(0.0, 0.002);
+                Segment::cubic(a, bow(1.0 / 3.0), bow(2.0 / 3.0), b)
             } else {
                 Segment::line(a, b)
             }
