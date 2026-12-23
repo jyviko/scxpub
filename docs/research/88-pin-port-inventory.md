@@ -151759,3 +151759,29 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   look alike, and the look at the turn that tells them apart proves a fold only. The limit bounds the search.
 - pin-shape: none. sampled: none (a search that ends with none is said to be no proof). retries: none; a turn seen in a tight bend is looked
   at at once and again in its order (`Search::probed`, `// perf:`), 32 places a surface at most.
+## PF7012 as built (12-23): the check's asks beside a net's rim, cut a rounding apart
+
+**The case.** A block's two boss foot rounds touching at a seam (23835), on its exact NURBS image. Main proved it until PF6562 gave
+a flat net's rim its exact pcurve; then the flat face against one round was undecided (`SsiRefused`, `Unresolved`).
+
+- The exact pcurves are right: within 1.5e-14 of the edge over the whole rim, where the fitted ones were 1.5e-6 off. They only moved
+  the tube boxes' sides. The fault is older, in how the rest of the face is cut into asks.
+- Two tube boxes ending at one place but for a rounding left an ask 6.4e-14 wide across the rim. `corner::unslivered` now gives a
+  slab that thin to both its neighbours, where they hold it. The boxes only grow, so nothing is left unasked. Thin is `SLIVER`, the
+  root of the rounding unit, of the box the sweep cuts: two edges' tubes cut at the same parameters stood 3e-14 to 1e-12 apart.
+  The tubes of all a pair's shared edges are swept together (`band::beyond_all`), as two edges' tubes left such a strip too.
+- The sweep's axis is chosen from the slabs as cut, before the slivers are left out. A first form chose it after: the sweep then
+  turned on faces whose cuts were nearly even, and another cut of the face was asked. It lost `17600-..-four-edge-corner#12`
+  (undecided) and took `4505-join-coil-through-cylinder-wall#6` from 119 s to over 300 s.
+- The same ask left the plate's top against the boss's wall undecided on `sc_ends`' radius 12 twin; it is decided now.
+
+**Measured**, each twin alone on one CI runner: 17600#12, 23835#9 held, 4505#6 held in 117 s (main 132 s, the runners differ).
+Sweeping each edge's tubes in turn holds the same three, 4505#6 in 128 s.
+
+**Not covered.** Half a torus (1500, 400) on its flat ring, both rims rounded 40 (`pt-12643e9c2fce47b2#0`), is still undecided:
+a tube box's side runs through the stretch the tube leaves open at the rim's vertex (PF7313).
+
+Tests: `corner::holes_cut_an_ulp_apart_leave_no_box_that_wide`, scx-blend `sc_ends::a_blend_ends_on_a_boss_of_any_seam_and_radius`;
+the axis by the form twins 17600#12 and 4505#6 alone.
+
+sampled: none. retries: none. pin-shape: none.
