@@ -151403,3 +151403,21 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   By the numbers alone: `a_rise_under_the_places_rounding_is_recorded_by_a_revolve` and `_by_a_sweep`,
   `a_tip_under_the_places_rounding_is_recorded_by_a_revolve`, `a_side_drawn_square_to_a_bends_axis_records_nothing_in_any_frame`.
 - sampled: none. retries: none. splits: none added. solidcore bugs: the one above.
+
+## PF7480 as built (2026-12-23): a boss run up to the crest of a round held as a net ends on it
+
+- Fault: an extrude to the next face takes a face as its stop when every normal of it is at most a quarter turn (and 1e-7) from the way
+  run. A round's piece ends at its crest, square to the way, and a cone about each piece of its normals passes them by up to `FINE_ANGLE`:
+  `RunsOnPast` for a boss that runs past nothing. A round held as a torus was cured by `round_normal_range` (PF5712); one held as a net was not.
+- Pin: it holds an imported round as a revolution, finds the exact torus in it (`analytic_of`) and reads the torus's closed form over its two
+  arcs (`normal_angle_interval_on_arcs`). A net it does not recognise has no such bound.
+- Here `prism_to_next` asks `normals_past` (PF7213, the pin's `normals_past`) whether the kept piece's normals turn past `BLOCKING_ANGLE`
+  anywhere on the trimmed face, in place of the most of `face_normal_angle`'s range. A net is judged by `N . d` itself, whose Bernstein
+  coefficients along a crest square to `d` are zero to rounding. A refusal as `RunsOnPast` now has a proved point past the angle; a face
+  neither within nor past it is `Unproved`. `BLOCKING_ANGLE` is as it was.
+- Volume: 1208.407120147 mm3, by closed form across and Simpson's rule up the disc; the pin gives the same on nets. The number in the report
+  and in the pin's test, 1208.407224228, is 1.04e-4 too large; the pin's test allows for it.
+- Open (PF7658, the check's): the Full check leaves one pair undecided, the boss's wall and the round, beside the vertex where the two are
+  tangent: where the case is turned, and on nets with the drum's seam away from the crest. No defect is found. Main left the same pair of the
+  torus undecided before this.
+- PF4983 (a round on a cylinder's top rim proved free of overhang) was the same width; its test runs again.
