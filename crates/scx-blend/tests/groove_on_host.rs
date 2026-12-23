@@ -424,7 +424,14 @@ fn a_slits_chamfer_accounts_for_every_face_and_edge_once() {
             size: Size::Chamfer(Chamfer::Equal(mm(s))),
             section: Section::Chord,
         };
-        let out = with_cx(|cx| blend(&body, &[ask], cx).unwrap());
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(Proofs::Sample),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = blend(&body, &[ask], &mut cx).unwrap_or_else(|e| panic!("{what}: {e}"));
         let (u, c) = (&out.done.body, &out.done.changes);
         for f in body.faces() {
             let mut went = c.faces.kept(f.id());
