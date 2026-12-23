@@ -1390,3 +1390,93 @@ point slab_both_no_room_nurbs
   expect match
   twin scx PF6656 verdict right=analytic
   equivalence required the solid is the same whatever the faces are made of; scx builds it on the stored planes, where the one pass is the ball itself, and refuses the NURBS images by name (blend_roll_refused), whose two passes have no room
+
+point edges_all_seam_15
+  note Every edge rounded 3, the ball's seam meeting the junction beside a corner's round. Truth 4675.087043517724, one volume at every angle (docs/12); scx refuses.
+  row PF7074
+  mode sample
+  param angle 15.0
+  param base sphere
+  param blend round
+  param d 10.0
+  param edges all
+  param fillet 3.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 10.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_trim","node":3,"outcome":"blend_trim","rank":0,"volume":null}
+
+point edges_all_seam_15_nurbs
+  note NURBS twin of edges_all_seam_15: Every edge rounded 3, the ball's seam meeting the junction beside a corner's round. Truth 4675.087043517724, one volume at every angle (docs/12); scx refuses.
+  row PF7311
+  mode sample
+  param angle 15.0
+  param base sphere
+  param blend round
+  param d 10.0
+  param edges all
+  param fillet 3.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 10.0
+  pin {"area":1424.4317251932653,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4684.308342751618}
+  pin_wrong pin-sphere-box-all-edges-volume-moves-with-seam truth 4675.087043517724
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_trim","node":3,"outcome":"blend_trim","rank":0,"volume":null}
+  twin pin pin-sphere-box-all-edges-volume-moves-with-seam verdict right=undecided
+  equivalence required the images are the same faces and the solid is one at every angle, 4675.087043517724: the pin refuses the analytic faces and builds the images 9 mm3 too full
+
+point edges_all_seam_20
+  note Every edge rounded 3, the ball's seam meeting the junction beside a corner's round. Truth 4675.087043517724, one volume at every angle (docs/12); scx refuses.
+  row PF7074
+  mode sample
+  param angle 20.0
+  param base sphere
+  param blend round
+  param d 10.0
+  param edges all
+  param fillet 3.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 10.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_loop","node":3,"outcome":"blend_loop","rank":0,"volume":null}
+
+point edges_all_seam_20_nurbs
+  note NURBS twin of edges_all_seam_20: Every edge rounded 3, the ball's seam meeting the junction beside a corner's round. Truth 4675.087043517724, one volume at every angle (docs/12); scx refuses.
+  row PF7311
+  mode sample
+  param angle 20.0
+  param base sphere
+  param blend round
+  param d 10.0
+  param edges all
+  param fillet 3.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 10.0
+  pin {"area":1424.3475601031234,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4684.345361680652}
+  pin_wrong pin-sphere-box-all-edges-volume-moves-with-seam truth 4675.087043517724
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_loop","node":3,"outcome":"blend_loop","rank":0,"volume":null}
+  twin pin pin-sphere-box-all-edges-volume-moves-with-seam verdict right=undecided
+  equivalence required the images are the same faces and the solid is one at every angle, 4675.087043517724: the pin refuses the analytic faces and builds the images 9 mm3 too full
