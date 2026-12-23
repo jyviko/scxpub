@@ -214,10 +214,16 @@ fn corner_at(rail: &NurbsCurve<3>, t: f64, tol: f64) -> Result<bool, LoftError> 
 }
 
 /// How far along the rails a wire is (the [module](self), "Where a wire is on the skin").
-struct Ways {
-    /// Per rail that moves: its index, its length from the first section to the last, and at
-    /// each section its parameter and the length before it.
-    rails: Vec<(usize, f64, Vec<(f64, f64)>)>,
+struct Ways(Vec<Way>);
+
+/// One rail's part of [`Ways`].
+struct Way {
+    /// The rail's index.
+    rail: usize,
+    /// Its length from the first section to the last, over 0.
+    whole: f64,
+    /// At each section, the rail's parameter and its length before it.
+    at: Vec<(f64, f64)>,
 }
 
 impl Ways {
@@ -244,22 +250,18 @@ impl Ways {
             }
             let whole = at.last().map_or(0.0, |&(_, l)| l);
             if whole > 0.0 {
-                out.push((rail, whole, at));
+                out.push(Way { rail, whole, at });
             }
         }
-        let ways = Self { rails: out };
+        let ways = Self(out);
         let apart = (1..wires.len()).all(|k| ways.section(k - 1) < ways.section(k));
         Ok(apart.then_some(ways))
     }
 
-    /// The mean of `at` over the rails.
-    fn mean(&self, at: impl Fn(&(usize, f64, Vec<(f64, f64)>)) -> f64) -> f64 {
-        self.rails.iter().map(at).sum::<f64>() / self.rails.len() as f64
-    }
-
     /// Section `k`'s way, 0 at the first and 1 at the last.
     fn section(&self, k: usize) -> f64 {
-        self.mean(|(_, whole, at)| at.get(k).map_or(1.0, |&(_, before)| before / whole))
+        let share = |w: &Way| w.at.get(k).map_or(1.0, |&(_, before)| before / w.whole);
+        self.0.iter().map(share).sum::<f64>() / self.0.len() as f64
     }
 
     /// The way of a station after section `span` through `nodes`.
@@ -270,15 +272,15 @@ impl Ways {
         nodes: &[RailNode],
     ) -> Result<f64, LoftError> {
         let mut sum = 0.0;
-        for (rail, whole, at) in &self.rails {
+        for w in &self.0 {
             let (Some(r), Some(node), Some(&(t0, before))) =
-                (rails.get(*rail), nodes.get(*rail), at.get(span))
+                (rails.get(w.rail), nodes.get(w.rail), w.at.get(span))
             else {
                 return Err(LoftError::Defect(LoftDefect::Matching));
             };
-            sum += (before + way(r, t0, node.t)?) / whole;
+            sum += (before + way(r, t0, node.t)?) / w.whole;
         }
-        Ok(sum / self.rails.len() as f64)
+        Ok(sum / self.0.len() as f64)
     }
 }
 
