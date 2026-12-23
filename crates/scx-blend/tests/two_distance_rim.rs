@@ -57,6 +57,11 @@ fn full_clean(b: &Brep, what: &str) {
 
 /// The plate with its leaning hole, the hole's rim on the top (one closed edge) and the top.
 fn plate() -> (Brep, EdgeId, FaceId) {
+    leaning(5.0, 15.0)
+}
+
+/// [`plate`] with a hole of radius `r` cut by a rod reaching `reach` either way along its axis.
+fn leaning(r: f64, reach: f64) -> (Brep, EdgeId, FaceId) {
     let (sn, cs) = (0.5_f64, 3f64.sqrt() / 2.0);
     let at = Frame::new(
         Point3::new(-20.0, -20.0, -10.0),
@@ -68,12 +73,12 @@ fn plate() -> (Brep, EdgeId, FaceId) {
         .unwrap()
         .body;
     let axis = Frame::new(
-        Point3::new(-15.0 * sn, 0.0, -15.0 * cs),
+        Point3::new(-reach * sn, 0.0, -reach * cs),
         Vec3::new(sn, 0.0, cs),
         Vec3::new(cs, 0.0, -sn),
     )
     .unwrap();
-    let rod = with_cx(|cx| scx_make::cylinder(&axis, mm(5.0), mm(30.0), cx))
+    let rod = with_cx(|cx| scx_make::cylinder(&axis, mm(r), mm(2.0 * reach), cx))
         .unwrap()
         .body;
     let b = with_cx(|cx| boolean(&block, &rod, BooleanOp::Subtract, cx))
@@ -89,7 +94,7 @@ fn plate() -> (Brep, EdgeId, FaceId) {
                 let p = curve.point(interval.min() + interval.length() * f64::from(i) / 4.0);
                 let t = p.x * sn + p.z * cs;
                 let off = Vec3::new(p.x - t * sn, p.y, p.z - t * cs).length();
-                p.z.abs() < 1e-7 && (off - 5.0).abs() < 1e-6
+                p.z.abs() < 1e-7 && (off - r).abs() < 1e-6
             })
         })
         .map(scx_brep::Edge::id)
@@ -106,7 +111,10 @@ fn plate() -> (Brep, EdgeId, FaceId) {
 }
 
 fn chamfered(d1: f64, d2: f64) -> Brep {
-    let (b, rim, top) = plate();
+    chamfered_on(plate(), d1, d2)
+}
+
+fn chamfered_on((b, rim, top): (Brep, EdgeId, FaceId), d1: f64, d2: f64) -> Brep {
     let ask = BlendAsk {
         edges: vec![rim],
         size: Size::Chamfer(Chamfer::Distances {
@@ -152,6 +160,105 @@ fn a_leaning_holes_rim_chamfered_by_two_distances_holds_them_at_every_station() 
             "{d1} / {d2}: {removed} vs {expect} ({:+e})",
             removed - expect
         );
+    }
+}
+
+/// How far a held chamfer's foot may stand from its distance: the tolerance its rails are traced
+/// to.
+const WIDTH_TOL: f64 = 1e-5;
+
+/// Row PF1992, from solidcraft #36151 (its fix #36160): a chamfer round a closed slanted rim is as
+/// wide as asked all round. The hole of radius 8 leaning 30 degrees, its rim one closed edge whose
+/// wedge runs from 60 to 120 degrees. Measured on the body, at points along both of the chamfer's
+/// edges: from the station of the old rim whose square plane holds the point, the foot on the top
+/// stands `d1` straight out from the rim, and the foot on the wall `d2` along the wall's section
+/// from it (marched here on the cylinder, apart from the kernel). Before D70 = B the chamfer kept
+/// the offsets of the narrowest wedge, and 1 asked was 0.333 to 1.000 wide on the top.
+///
+/// The volumes removed are an integral apart from the kernel too, the one of
+/// [`a_leaning_holes_rim_chamfered_by_two_distances_holds_them_at_every_station`] (which it gives
+/// to all digits at radius 5): 26.279295240 at 1 / 1, 19.738081490 at 1 / 0.75.
+#[test]
+fn a_chamfer_round_a_closed_slanted_rim_is_as_wide_as_asked_all_round() {
+    const R: f64 = 8.0;
+    let (sn, cs) = (0.5_f64, 3f64.sqrt() / 2.0);
+    let out_of_axis = |p: Point3| {
+        let t = p.x * sn + p.z * cs;
+        Vec3::new(p.x - t * sn, p.y, p.z - t * cs)
+    };
+    // the rim at the angle `f` round the hole, and its unit tangent
+    let rim = |f: f64| Point3::new(R * fmath::cos(f) / cs, R * fmath::sin(f), 0.0);
+    let along = |f: f64| {
+        let t = Vec3::new(-R * fmath::sin(f) / cs, R * fmath::cos(f), 0.0);
+        t * (1.0 / t.length())
+    };
+    // the angle of the rim's station whose square plane holds `q`
+    let station = |q: Point3| {
+        let mut f = fmath::atan2(q.y, q.x * cs);
+        for _ in 0..50 {
+            let g = |f: f64| (q - rim(f)).dot(along(f));
+            let slope = (g(f + 1e-6) - g(f - 1e-6)) / 2e-6;
+            f -= g(f) / slope;
+        }
+        f
+    };
+    // the point `d` along the wall's section down from the rim at `f`
+    let down_wall = |f: f64, d: f64| {
+        let t = along(f);
+        let way = |p: Point3| {
+            let w = t.cross(out_of_axis(p));
+            w * (if w.z < 0.0 { 1.0 } else { -1.0 } / w.length())
+        };
+        let (n, mut p) = (64, rim(f));
+        let h = d / f64::from(n);
+        for _ in 0..n {
+            let k1 = way(p);
+            let k2 = way(p + k1 * (0.5 * h));
+            let k3 = way(p + k2 * (0.5 * h));
+            let k4 = way(p + k3 * h);
+            p += (k1 + (k2 + k3) * 2.0 + k4) * (h / 6.0);
+        }
+        p
+    };
+    for (d1, d2, expect) in [(1.0, 1.0, 26.279295240), (1.0, 0.75, 19.738081490)] {
+        let what = format!("{d1} / {d2}");
+        let part = leaning(R, 30.0);
+        let before = vol(&part.0);
+        let b = chamfered_on(part, d1, d2);
+        full_clean(&b, &what);
+        let removed = before - vol(&b);
+        assert!((removed - expect).abs() < RIM_TOL, "{what}: {removed}");
+        // which twelfths of the rim were measured, on the top and on the wall
+        let mut seen = [[false; 12]; 2];
+        for e in b.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let points: Vec<Point3> = (0..=48)
+                .map(|i| curve.point(interval.min() + interval.length() * f64::from(i) / 48.0))
+                .collect();
+            let near = |p: &Point3| p.x.abs() < 19.0 && p.y.abs() < 19.0;
+            let top = points.iter().all(|p| near(p) && p.z.abs() < 1e-6);
+            let wall = points
+                .iter()
+                .all(|p| p.z < -1e-3 && p.z > -5.0 && (out_of_axis(*p).length() - R).abs() < 1e-5);
+            if !top && !wall {
+                continue;
+            }
+            for q in points {
+                let f = station(q);
+                let off = if top {
+                    (q - rim(f)).length() - d1
+                } else {
+                    (q - down_wall(f, d2)).length()
+                };
+                assert!(off.abs() < WIDTH_TOL, "{what} top {top} at {f}: {off:e}");
+                let twelfth =
+                    (f.rem_euclid(core::f64::consts::TAU) * 6.0 / core::f64::consts::PI) as usize;
+                seen[usize::from(wall)][twelfth.min(11)] = true;
+            }
+        }
+        assert_eq!(seen, [[true; 12]; 2], "{what}: measured all round");
     }
 }
 
