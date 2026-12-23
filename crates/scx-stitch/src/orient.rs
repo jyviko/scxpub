@@ -38,7 +38,9 @@
 //!
 //! A result left as sheets is oriented too, without regions ([`Build::face_one_way`], row
 //! `PF3566`): each connected set of sheet faces labelled by the same parity, and the smaller
-//! set facing differently turned over, as the pin's stitch unifies a sheet's normals.
+//! set facing differently turned over, as the pin's stitch unifies a sheet's normals. Sets that
+//! run on smoothly into each other across an edge of three or more sheets then face as the
+//! first given (`runs_on.rs`, row `PF7242`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -61,6 +63,7 @@ use crate::error::{
     StitchUnsupported, too_large,
 };
 use crate::report::Left;
+use crate::runs_on::FaceSet;
 use crate::stitch::Build;
 
 /// A connected set of faces of one sheet shell, closed and labelled by parity.
@@ -406,10 +409,19 @@ impl Build<'_> {
     /// twice in one sense) is labelled again as the pin gathers it again (row PF3634): across
     /// only the edges whose uses' normals lie within 165 degrees of each other, each part
     /// then made one way on its own; [`StitchRefusal::GatheredBothSides`] where a part still
-    /// takes both sides. A set with an edge of more than two fins is left as it is (the pin
-    /// follows the radial order there; scx reads none).
-    pub(crate) fn face_one_way(&mut self, doc: Document) -> Result<(), StitchError> {
-        let turn = self.facing_apart()?;
+    /// takes both sides.
+    ///
+    /// Across an edge of more than two fins no parity is read. Sets that run on smoothly into
+    /// each other there have their sides from the first given sheet of them in place of this
+    /// vote ([`Build::run_on`], row PF7242); the two are solved together, before any face is
+    /// turned.
+    pub(crate) fn face_one_way(
+        &mut self,
+        doc: Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), StitchError> {
+        let turn = self.facing_apart(budget, stop)?;
         if turn.is_empty() {
             return Ok(());
         }
@@ -422,14 +434,13 @@ impl Build<'_> {
                 let (operand, face) = self.name_face(face);
                 StitchError::Unsupported(StitchUnsupported::Turn { operand, face })
             }
-            // Only sheet faces of edges of at most two fins are listed, on a draft whose
-            // edges all have their curves.
+            // Only sheet faces are listed, on a draft whose edges all have their curves.
             _ => lost(),
         })
     }
 
     /// The faces [`Build::face_one_way`] turns over, ascending.
-    fn facing_apart(&self) -> Result<Vec<FaceId>, StitchError> {
+    fn facing_apart(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<FaceId>, StitchError> {
         let d = &self.draft;
         let sheet = |sides: [ShellId; 2]| {
             sides[0] == sides[1]
@@ -444,15 +455,16 @@ impl Build<'_> {
             .collect();
         // Whether each face faces apart from its set's least face.
         let mut apart: BTreeMap<FaceId, bool> = BTreeMap::new();
-        let mut turn = Vec::new();
+        let mut turn = BTreeSet::new();
+        let mut sets = Vec::new();
         for &seed in &faces {
             if apart.contains_key(&seed) {
                 continue;
             }
             let (unit, met) = gather(d, &faces, seed, None, &mut apart)?;
+            let whole = matches!(met, Met::OneWay);
             let units = match met {
-                Met::OneWay => vec![unit],
-                Met::ManyFins => continue,
+                Met::OneWay => vec![unit.clone()],
                 // The pin's `orient_body`: a gather of more face uses than faces are left
                 // took both sides of a face; it gathers again from the same use, crossing
                 // only edges whose face uses' normals at the edge's ends and middle lie
@@ -496,9 +508,10 @@ impl Build<'_> {
                     against
                 });
             }
+            sets.push(FaceSet { faces: unit, whole });
         }
-        turn.sort_unstable();
-        Ok(turn)
+        self.run_on(&sets, &mut turn, budget, stop)?;
+        Ok(turn.into_iter().collect())
     }
 
     /// The sheet and sheet edge a draft edge stands for (a piece names the edge it was
@@ -511,7 +524,7 @@ impl Build<'_> {
     }
 
     /// The sheet and sheet face a draft face stands for.
-    fn name_face(&self, f: FaceId) -> (Operand, FaceId) {
+    pub(crate) fn name_face(&self, f: FaceId) -> (Operand, FaceId) {
         self.face_name
             .get(&f)
             .copied()
@@ -708,8 +721,6 @@ const REGATHER: f64 = core::f64::consts::PI * (11.0 / 12.0);
 enum Met {
     /// Every edge crossed agreed.
     OneWay,
-    /// An edge of more than two fins (no labelling is read there).
-    ManyFins,
     /// The edge where the labelling took both sides of a face: a one-sided sheet, or a
     /// seam used twice in one sense.
     BothSides(EdgeId),
@@ -749,15 +760,9 @@ fn gather(
                 continue;
             }
             let fins: Vec<_> = edge.fins().collect();
-            let (a, b) = match fins.as_slice() {
-                [a, b] => (a, b),
-                [_] => continue,
-                _ => {
-                    if matches!(met, Met::OneWay) {
-                        met = Met::ManyFins;
-                    }
-                    continue;
-                }
+            // An open edge, or one of more than two fins: no labelling is read there.
+            let [a, b] = fins.as_slice() else {
+                continue;
             };
             // One sense: the two uses face apart.
             let flip = a.sense == b.sense;

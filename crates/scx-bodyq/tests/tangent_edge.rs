@@ -711,12 +711,12 @@ fn tangent_between_a_plane_and_a_nurbs_cylinder_reads_the_net_through_a_pcurve()
     let span = Extent1d::new(0.0, 5.0).unwrap();
     let pcurve = pcurve_of(&ruling, &net, span, Resolution::default()).unwrap();
     let (fn_, fp) = (FaceId::from_raw(0), FaceId::from_raw(1));
-    let run = |turned: bool, pc| {
+    let run = |turned: bool, pc: Option<&scx_curve::Curve2>| {
         tangent_between(
             &ruling,
             span,
             [(&net, fn_, false), (&plane, fp, turned)],
-            [pc, None],
+            [pc.map(|p| (p, Sense::Forward)), None],
             SMOOTH,
             &mut Budget::unlimited(),
             &Stop::new(),
@@ -733,5 +733,82 @@ fn tangent_between_a_plane_and_a_nurbs_cylinder_reads_the_net_through_a_pcurve()
             assert_eq!(at, Entity::Face(fn_));
         }
         other => panic!("expected Unsupported, got {other:?}"),
+    }
+}
+
+/// A net that folds along a knot line (level for `y < 0`, climbing 10 in 40 past it), read along
+/// the fold against the level plane: the face is on one side of the fold, left of its loop, so
+/// its use's sense decides which half is read. Level where the loop has the level half on its
+/// left, `atan(10 / 40)` where it has the other, along the line and against it, the net given
+/// first or second. The senses compare no normals: the plane turned over is `pi` away or `pi`
+/// less the climb.
+#[test]
+fn tangent_between_reads_a_folded_net_on_the_side_its_use_is_on() {
+    use scx_bodyq::tangent_between;
+    use scx_brep::FaceId;
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::frame::Sense;
+    use scx_num::units::Resolution;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Plane, Surface, pcurve_of};
+    use std::sync::Arc;
+    let points = [0.0, 100.0]
+        .iter()
+        .flat_map(|&x| [[x, -40.0, 0.0], [x, 0.0, 0.0], [x, 40.0, 10.0]])
+        .collect();
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = NurbsSurface::new(u, v, Net::new(2, 3, points).unwrap(), None).unwrap();
+    let net = Surface::Nurbs(Arc::new(net));
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let span = Extent1d::new(0.0, 100.0).unwrap();
+    let climb = fmath::atan(0.25);
+    // Along `+x` the level half is on the right, along `-x` on the left.
+    for (from, way, level) in [
+        (0.0, Vec3::X, Sense::Reversed),
+        (100.0, -Vec3::X, Sense::Forward),
+    ] {
+        let line = Curve::Line(Line::new(Point3::new(from, 0.0, 0.0), way).unwrap());
+        let image = pcurve_of(&line, &net, span, Resolution::default()).unwrap();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for turned in [false, true] {
+                for swapped in [false, true] {
+                    let mut faces = [
+                        (&net, FaceId::from_raw(0), false),
+                        (&plane, FaceId::from_raw(1), turned),
+                    ];
+                    let mut images = [Some((&image, sense)), None];
+                    if swapped {
+                        faces.reverse();
+                        images.reverse();
+                    }
+                    let got = tangent_between(
+                        &line,
+                        span,
+                        faces,
+                        images,
+                        SMOOTH,
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap();
+                    let own = if sense == level { 0.0 } else { climb };
+                    let want = if turned { PI - own } else { own };
+                    let case = format!("from {from} {sense:?} turned {turned} swapped {swapped}");
+                    match got {
+                        Tangency::Tangent { .. } => assert!(want == 0.0, "{case}"),
+                        Tangency::NotTangent { angle, .. } => assert!(
+                            angle.lo <= want + 1e-9 && angle.hi >= want - 1e-9 && want > 0.0,
+                            "{case}: {angle:?} for {want}"
+                        ),
+                        other @ Tangency::Undecided { .. } => panic!("{case}: {other:?}"),
+                    }
+                }
+            }
+        }
     }
 }

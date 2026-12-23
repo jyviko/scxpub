@@ -449,7 +449,7 @@ fn trimmed(
                 if j == i {
                     continue;
                 }
-                if smooth_along(work, &s.curve, s.ivl, [ri, nth(&rings, j)?])? {
+                if smooth_along(work, s, [ri, nth(&rings, j)?])? {
                     return Err(refuse(NoClosure::TangentNeighbours));
                 }
             }
@@ -475,8 +475,7 @@ fn trimmed(
                         continue;
                     }
                     // The smoothness first: it rules most sides out before the trim's cells.
-                    if smooth_along(work, &s.curve, s.ivl, [ri, rj])? && lies_on(work, s, rj, tol)?
-                    {
+                    if smooth_along(work, s, [ri, rj])? && lies_on(work, s, rj, tol)? {
                         return Err(refuse(NoClosure::TangentNeighbours));
                     }
                 }
@@ -936,15 +935,12 @@ pub(super) fn feature_patch(
     Ok(Some(parts.fold(first, Extent3d::union)))
 }
 
-/// Whether rings `r` meet smooth all along `curve` over `ivl`, their oriented normals within
-/// the parallel angle ([`tangent_between`], the pin's `tangent_all_along` within `ang_tol`).
-/// Not proved (refuted, undecided, or a surface with no closed-form normal) is `false`.
-fn smooth_along(
-    work: &mut Work<'_, '_>,
-    curve: &Curve,
-    ivl: Extent1d,
-    r: [&Ring; 2],
-) -> Result<bool, LocalError> {
+/// Whether rings `r` meet smooth all along `s`, a side of a piece of the first past which the
+/// second runs on, their oriented normals within the parallel angle ([`tangent_between`], the
+/// pin's `tangent_all_along` within `ang_tol`). Not proved (refuted, undecided, or a surface
+/// with no closed-form normal) is `false`.
+fn smooth_along(work: &mut Work<'_, '_>, s: &Side, r: [&Ring; 2]) -> Result<bool, LocalError> {
+    let (curve, ivl) = (&s.curve, s.ivl);
     // A NURBS ring is read through the curve's exact image on its surface (the pin's
     // `tangent_all_along` reads the merged patch edge's pcurve there); with no exact image
     // (`pcurve_of`'s typed refusal) the ring is not read and the side is not proved smooth.
@@ -953,11 +949,22 @@ fn smooth_along(
         _ => None,
     };
     let [pa, pb] = r.map(pcurve);
+    // The second runs on past the side, so its loop, read the way out, runs it the other way;
+    // on a ring's own surface a loop runs backwards where the ring's front is not the surface's.
+    let [ra, rb] = r;
+    let run = |forward: bool, r: &Ring| {
+        if forward == r.flip {
+            Sense::Reversed
+        } else {
+            Sense::Forward
+        }
+    };
+    let (sa, sb) = (run(s.forward, ra), run(!s.forward, rb));
     let t = tangent_between(
         curve,
         ivl,
         r.map(|r| (&r.surface, r.face, r.flip)),
-        [pa.as_ref(), pb.as_ref()],
+        [pa.as_ref().map(|p| (p, sa)), pb.as_ref().map(|p| (p, sb))],
         PARALLEL_ANGLE_RAD,
         work.budget,
         work.stop,

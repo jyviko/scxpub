@@ -316,7 +316,7 @@ pub use straight::{
     FaceRun, Straight, StraightBy, StraightCandidates, edge_inward, face_run, face_straying,
     inside, straight_candidates, straight_direction,
 };
-pub use tangent::{Tangency, tangent_all_along, tangent_between};
+pub use tangent::{Image, Tangency, tangent_all_along, tangent_between};
 pub use tangent_sampled::{
     STATIONS as TANGENT_STATIONS, SampledJoin, join_sampled, proof_reads, tangent_sampled,
 };
