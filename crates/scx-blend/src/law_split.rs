@@ -1051,6 +1051,9 @@ fn chain(
             && !matches!(curve, Curve::Line(_) | Curve::Circle(_))
         {
             let over = [interval.min(), interval.max()];
+            // perf: about 3.5M instructions a knot span (each of its 32 pieces read by 40 points of
+            // quadrature), once an edge: 17.6M on a quartic edge, 1.5% of its chain's blend under
+            // Sample (0.9% under Prove); 1.73G on an edge of 500 spans (PF5833)
             let made = ArcLengthMap::for_edge_paid(curve, over, LAW_RUN_ON, pay)?;
             lengths.insert(e, made.map(Arc::new));
         }

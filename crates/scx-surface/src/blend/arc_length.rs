@@ -231,7 +231,7 @@ impl ArcLengthMap {
             Ok(nodes) => nodes,
             Err(why) => return Ok(Err(why)),
         };
-        Self::refined(&Source(curve), interval, nodes, pay)
+        Self::refined(&Source(curve), interval, &nodes, pay)
     }
 
     /// The table's nodes before refinement, their lengths left 0.
@@ -316,7 +316,7 @@ impl ArcLengthMap {
     fn refined<E>(
         source: &Source<'_>,
         interval: [f64; 2],
-        nodes: Vec<Node>,
+        nodes: &[Node],
         pay: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Result<Self, Unmapped>, E> {
         let (t0, t1) = (interval[0].min(interval[1]), interval[0].max(interval[1]));
@@ -879,18 +879,15 @@ fn run_in<E>(
     let mut start = start;
     let mut out = vec![start];
     for &next in rest.iter().chain(core::iter::once(&first)) {
-        match held(source, start, next, pay)? {
-            Some(more) => {
-                if let Some(&end) = more.last() {
-                    start = end;
-                }
-                out.extend(more);
+        if let Some(more) = held(source, start, next, pay)? {
+            if let Some(&end) = more.last() {
+                start = end;
             }
+            out.extend(more);
+        } else {
             // a piece that cannot be refined: the table starts after it
-            None => {
-                start = next;
-                out = vec![start];
-            }
+            start = next;
+            out = vec![start];
         }
     }
     let whole = start.s;
