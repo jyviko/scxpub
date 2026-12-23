@@ -74,6 +74,14 @@
 //!
 //! A centre or pole reached, or passed, is refused ([`ExtendRefusal::PastCentre`]).
 //!
+//! **Flat** ([`Continuation::Ruled`], the pin's): the surface goes on straight along its tangent
+//! across the edge. Where the surface is itself straight there (a plane, a cylinder or cone past a
+//! circle square to its axis, a net's rulings past an edge square to them) that is the surface
+//! itself; a face that is its surface's whole box is continued by its B-spline form's rows, each
+//! straight on, one face, and the faces of a sheet each so, face by face; any other edge has no
+//! run-off on its surface and is [`ExtendUnsupported::FlatRunOff`], for the caller to build the
+//! strip from the edge (`scx_surfacing::law::law_extend` at 0).
+//!
 //! The surfaces themselves are extended through LO1 ([`scx_surface::extend`]), which is the
 //! identity on analytic kinds: an analytic face stores no uv box, so only its trim moves, and
 //! the trim moves exactly. On an analytic surface every [`Continuation`] is the surface
@@ -188,6 +196,10 @@ pub enum Continuation {
     Tangent,
     /// Curvature-continuous across the old edge.
     Curvature,
+    /// Tangent and flat: the surface goes on straight along its tangent across the old edge,
+    /// where Tangent mirrors a NURBS surface, which bends back the way it came, and carries on
+    /// an analytic one, which bends as it does (the pin's `Continuation::Ruled`).
+    Ruled,
 }
 
 impl From<Continuation> for scx_surface::ContinueAs {
@@ -196,6 +208,7 @@ impl From<Continuation> for scx_surface::ContinueAs {
             Continuation::Natural => Self::Natural,
             Continuation::Tangent => Self::Tangent,
             Continuation::Curvature => Self::Curvature,
+            Continuation::Ruled => Self::Ruled,
         }
     }
 }
@@ -320,6 +333,11 @@ pub enum ExtendUnsupported {
     /// A NURBS face asked to continue other than naturally past a side inside its net: the
     /// pin's Tangent and Curvature mirrors start at the net's end.
     Continuation(FaceId),
+    /// A flat run-off ([`Continuation::Ruled`]) of an edge whose surface bends across it and is
+    /// not grown past it by its rows (an edge trimmed within the surface, a cone's ruling, a
+    /// torus's or sphere's meridian, a closed edge): the flat strip is built from the edge
+    /// instead (the pin's `FLAT_RUN_OFF_OF_A_TRIMMED_EDGE`).
+    FlatRunOff(EdgeId),
     /// The picked edge of a one-face NURBS sheet is not all of one side of its surface's box,
     /// or a side of the box is not on the face's edges (the face is not its surface's whole
     /// box), or a side beside the grown one is collapsed to a point.
@@ -394,7 +412,8 @@ pub enum Measure {
 }
 
 /// `sheet` grown by `by` past each of `edges` (module docs), the neighbours carried along.
-/// `how` is honoured exactly: on an analytic surface every continuation is the surface.
+/// `how` is honoured exactly: on an analytic surface every continuation but Ruled is the
+/// surface.
 /// `measure` says where along an edge `by` is met; one is never answered with the other, so
 /// several edges of a one-face sheet, one of them uneven and two meeting at a corner, are refused
 /// all along ([`ExtendRefusal::SeveralUneven`]), and so is a sheet of several faces, one of which would
@@ -417,10 +436,6 @@ pub fn extend_sheet(
     measure: Measure,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Extended>, LocalError> {
-    // Every continuation of an analytic surface is the surface itself.
-    match how {
-        Continuation::Natural | Continuation::Tangent | Continuation::Curvature => {}
-    }
     let res = cx.doc.resolution();
     if sheet.resolution() != res {
         return Err(LocalRefusal::OtherDocument.into());
@@ -453,7 +468,14 @@ pub fn extend_sheet(
     let mut x = Grow::new(sheet, res, &mut budget, stop, d, None, measure);
     x.corners = x.corners()?;
     let band = NEAR * x.work.tol;
-    let wise = face_wise(sheet, &picked, band);
+    // A flat run-off that is every grown face's own surface is that surface continued.
+    let how = if how == Continuation::Ruled && x.straight_on(&picked)? {
+        Continuation::Natural
+    } else {
+        how
+    };
+    let wise = face_wise(sheet, &picked, band)
+        || (how == Continuation::Ruled && sheet.faces().count() > 1 && !several_nurbs(sheet));
     let pieces = if !wise && several_nurbs(sheet) {
         one_surface(sheet, band)?
     } else {
@@ -2498,7 +2520,8 @@ fn one_procedural(sheet: &Brep) -> bool {
 /// The NURBS surface that stands for `s` over its face box `dom` where the extension reads
 /// sides, partials and iso curves: a NURBS surface itself; a blend's net (its points
 /// exactly); an offset's net (within its certified bound, over its box); a revolution's or an
-/// extrusion's exact form over `dom`. `None` for any other kind.
+/// extrusion's exact form over `dom`, and an analytic surface's (a face run off flat, whose
+/// ends in uv are its form's). `None` for any other kind.
 fn net_view(s: &Surface, dom: Extent2d) -> Option<Cow<'_, NurbsSurface<3>>> {
     match s {
         Surface::Nurbs(n) => Some(Cow::Borrowed(&**n)),
@@ -2510,7 +2533,24 @@ fn net_view(s: &Surface, dom: Extent2d) -> Option<Cow<'_, NurbsSurface<3>>> {
             }
             _ => None,
         },
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => {
+            s.to_nurbs(&dom).ok().map(Cow::Owned)
+        }
         _ => None,
+    }
+}
+
+/// Whether pcurve `c` of a face on `s` stays in the box of its two ends, so that ends on one side
+/// of a box put all of it there: a line, and on an analytic surface a circle's pcurve, which goes
+/// one way in each parameter ([`Curve2::AngleLine`]).
+fn straight_between(s: &Surface, c: &Curve2) -> bool {
+    match c {
+        Curve2::Line(_) => true,
+        Curve2::AngleLine(_) => matches!(
+            s,
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
+        ),
+        _ => false,
     }
 }
 
@@ -2521,10 +2561,7 @@ fn pcurve_box(f: scx_brep::Face<'_>) -> Option<Extent2d> {
     for u in f.uses() {
         match u.geom() {
             UseGeom::Point(_) => {}
-            UseGeom::Pcurve {
-                curve: c @ Curve2::Line(_),
-                interval,
-            } => {
+            UseGeom::Pcurve { curve: c, interval } if straight_between(f.surface(), c) => {
                 pts.push(c.point(interval.min()));
                 pts.push(c.point(interval.max()));
             }
@@ -2562,7 +2599,10 @@ fn curved_of(body: &Brep, e: EdgeId) -> Result<(FaceId, EdgeId), LocalError> {
         .ok_or(ExtendRefusal::NotBoundary(e))?
         .face;
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-    if matches!(face.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
+    // A one-face sheet is its own, of any kind (an analytic face run off flat by its form's rows).
+    if matches!(face.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
+        || body.faces().count() == 1
+    {
         return Ok((f, e));
     }
     let ends = edge.ends();
@@ -2682,10 +2722,7 @@ fn use_sides(
     for u in face.uses() {
         match u.geom() {
             UseGeom::Point(_) => {}
-            UseGeom::Pcurve {
-                curve: c @ Curve2::Line(_),
-                interval,
-            } => {
+            UseGeom::Pcurve { curve: c, interval } if straight_between(face.surface(), c) => {
                 let ends = [c.point(interval.min()), c.point(interval.max())];
                 let (side, _) = box_side(n, dom, ends, band)?;
                 out.push((u.record().edge, side));
@@ -2823,6 +2860,12 @@ impl Grow<'_, '_> {
         let dom = match f.surface() {
             Surface::Nurbs(n) => n.domain(),
             Surface::Procedural(_) => pcurve_box(f).ok_or(ExtendUnsupported::Surface(face))?,
+            // An analytic face run off flat ([`Grow::flat`]), by its B-spline form.
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
+                if how == Continuation::Ruled =>
+            {
+                pcurve_box(f).ok_or(ExtendUnsupported::FlatRunOff(e))?
+            }
             _ => return Err(ExtendUnsupported::Surface(face).into()),
         };
         if f.loops().count() != 1 {
@@ -2893,13 +2936,83 @@ impl Grow<'_, '_> {
         how: Continuation,
     ) -> Result<Plan, LocalError> {
         let sheet = self.work.body;
-        if curved::takes_curved_trim(sheet, picked, NEAR * self.work.tol) {
+        let band = NEAR * self.work.tol;
+        let trim = curved::takes_curved_trim(sheet, picked, band);
+        let (how, rows) = if how == Continuation::Ruled {
+            self.flat(picked, trim, band)?
+        } else {
+            (how, false)
+        };
+        if trim {
             self.curved_trim(picked, proofs, how)
-        } else if nurbs_and_planes(sheet) || one_procedural(sheet) {
+        } else if rows || nurbs_and_planes(sheet) || one_procedural(sheet) {
             self.nurbs(picked, how)
         } else {
             self.plan(picked.clone())
         }
+    }
+
+    /// Whether every face `picked` grows ([`steps`]) is, past its edge, its own flat run-off
+    /// ([`curved::straight_across`]), and none is a NURBS or procedural face, whose rows run on
+    /// flat by themselves ([`Grow::flat`]).
+    fn straight_on(&mut self, picked: &BTreeSet<EdgeId>) -> Result<bool, LocalError> {
+        let sheet = self.work.body;
+        for (f, e) in steps(
+            sheet,
+            picked,
+            &mut self.seams,
+            self.work.budget,
+            self.work.stop,
+        )? {
+            let f = sheet.face(f).ok_or_else(|| absent(f.into()))?;
+            if matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
+                || !curved::straight_across(f, e, self.d, self.work.tol)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// How a flat run-off ([`Continuation::Ruled`]) of `picked` is grown, decided from the
+    /// geometry (`trim`: the face grows its trim, [`curved::takes_curved_trim`]): as the surface
+    /// itself (Natural) where every picked edge's surface is straight across it
+    /// ([`curved::straight_across`]) and is not a NURBS face growing by its rows, else by the
+    /// face's rows, `true` for an analytic face, which takes [`Grow::nurbs`] by its B-spline
+    /// form. [`ExtendUnsupported::FlatRunOff`] where neither is so.
+    fn flat(
+        &self,
+        picked: &BTreeSet<EdgeId>,
+        trim: bool,
+        band: f64,
+    ) -> Result<(Continuation, bool), LocalError> {
+        let sheet = self.work.body;
+        let mut itself = true;
+        for &e in picked {
+            let f = sheet
+                .edge(e)
+                .and_then(|x| x.fins().next())
+                .and_then(|fin| sheet.face(fin.face))
+                .ok_or(ExtendRefusal::NotBoundary(e))?;
+            if !trim && matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
+                return Ok((Continuation::Ruled, false));
+            }
+            if curved::straight_across(f, e, self.d, self.work.tol) {
+                continue;
+            }
+            itself = false;
+            let closed = sheet.edge(e).is_some_and(|x| x.ends()[0] == x.ends()[1]);
+            let alone = picked.len() == 1 && sheet.faces().count() == 1;
+            if trim || closed || !alone || curved::uneven(f, e, band, self.d, Continuation::Ruled)?
+            {
+                return Err(ExtendUnsupported::FlatRunOff(e).into());
+            }
+        }
+        Ok(if itself {
+            (Continuation::Natural, false)
+        } else {
+            (Continuation::Ruled, true)
+        })
     }
 
     /// A sheet grown face by face (SolidCraft's kernel `surface_extend::continued` over
@@ -3354,6 +3467,14 @@ impl Grow<'_, '_> {
             let dom = match fv.surface() {
                 Surface::Nurbs(n) => n.domain(),
                 Surface::Procedural(_) => pcurve_box(fv).ok_or(ExtendUnsupported::Surface(f))?,
+                Surface::Cylinder(_)
+                | Surface::Cone(_)
+                | Surface::Sphere(_)
+                | Surface::Torus(_)
+                    if how == Continuation::Ruled =>
+                {
+                    pcurve_box(fv).ok_or(ExtendUnsupported::FlatRunOff(e))?
+                }
                 _ => return Err(ExtendUnsupported::Surface(f).into()),
             };
             let n = net_view(fv.surface(), dom).ok_or(ExtendUnsupported::Surface(f))?;
@@ -4435,6 +4556,7 @@ impl scx_brep::Located for ExtendUnsupported {
             | Self::CornerStill(c0)
             | Self::CornerUnmet(c0) => c0.loci(),
             Self::NotSide(c0)
+            | Self::FlatRunOff(c0)
             | Self::NotExact(c0)
             | Self::Curve(c0)
             | Self::Offset(c0)

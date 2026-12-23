@@ -69,6 +69,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::invert::Inversion;
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{
     Aim, GapError, GeodesicOffsetError, HoldError, Ray, Short, Side, curve_surface_gap,
     extend_to_hold, geodesic_end, geodesic_from, geodesic_leaves, geodesic_offset, spans_period,
@@ -159,13 +160,19 @@ pub(super) fn steps_unevenly(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, LocalError> {
+    // An analytic face run off flat is judged by [`Grow::flat`]: this route follows the
+    // surface, which bends.
+    let off_surface = |f: scx_brep::Face<'_>| {
+        how == Continuation::Ruled
+            && !matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
+    };
     if let Some((f, e)) = one_of_each(sheet, picked) {
-        return Ok(!trims_within(f, e, band) && uneven(f, e, band, d, how)?);
+        return Ok(!off_surface(f) && !trims_within(f, e, band) && uneven(f, e, band, d, how)?);
     }
     let mut faces = sheet.faces();
     if let (Some(f), None) = (faces.next(), faces.next()) {
         let mut any = false;
-        for &e in picked {
+        for &e in picked.iter().filter(|_| !off_surface(f)) {
             any |= uneven(f, e, band, d, how)?;
         }
         let mut corners: BTreeSet<VertexId> = BTreeSet::new();
@@ -186,11 +193,90 @@ pub(super) fn steps_unevenly(
     }
     for (f, e) in super::steps(sheet, picked, seams, budget, stop)? {
         let f = sheet.face(f).ok_or_else(|| absent(f.into()))?;
-        if !trims_within(f, e, band) && uneven(f, e, band, d, how)? {
+        if !off_surface(f) && !trims_within(f, e, band) && uneven(f, e, band, d, how)? {
             return Err(ExtendRefusal::UnevenInSheet(f.id()).into());
         }
     }
     Ok(false)
+}
+
+/// Whether face `f`'s surface is straight square to its edge `e` however far it runs on (the
+/// pin's `straight_across`), by their forms: a plane; a cylinder or cone past a circle square to
+/// its axis; a net that is one straight span across, its rulings all one way, past an edge
+/// square to them. Continued as itself there it is its flat run-off. Square within the angle that
+/// moves the end of a run `d` long by `tol`.
+///
+/// Read off the curve's control points, not stations along the edge as the pin's; a net whose
+/// rulings turn (a cone's form) is not told straight.
+pub(super) fn straight_across(f: scx_brep::Face<'_>, e: EdgeId, d: f64, tol: f64) -> bool {
+    let tilt = tol / d.max(tol);
+    let Some(edge) = f.uses().find(|u| u.record().edge == e) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, .. } = &edge.edge().geometry().shape else {
+        return false;
+    };
+    let square_circle = |axis: Vec3| {
+        matches!(curve, Curve::Circle(c)
+            if c.frame().z().as_vec().cross(axis).length() <= tilt)
+    };
+    match f.surface() {
+        Surface::Plane(_) => true,
+        Surface::Cylinder(c) => square_circle(c.frame().z().as_vec()),
+        Surface::Cone(c) => square_circle(c.frame().z().as_vec()),
+        Surface::Nurbs(n) => {
+            let Some(along) = rulings(n, tilt) else {
+                return false;
+            };
+            match curve {
+                Curve::Line(l) => {
+                    let t = l.direction();
+                    t.dot(along).abs() <= tilt * t.length()
+                }
+                Curve::Circle(c) => c.frame().z().as_vec().cross(along).length() <= tilt,
+                Curve::Ellipse(c) => c.frame().z().as_vec().cross(along).length() <= tilt,
+                Curve::Nurbs(c) => {
+                    c.points()
+                        .iter()
+                        .zip(c.points().iter().skip(1))
+                        .all(|(a, b)| {
+                            let leg = Vec3::from_array(*b) - Vec3::from_array(*a);
+                            leg.dot(along).abs() <= tilt * leg.length()
+                        })
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// The one direction (unit) of the rulings of `n`, a net of one straight span one way, where
+/// they are parallel within `tilt`; `None` for any other net.
+fn rulings(n: &scx_nurbs_surface::NurbsSurface<3>, tilt: f64) -> Option<Vec3> {
+    let net = n.points();
+    let leg = |a: &[f64; 3], b: &[f64; 3]| Vec3::from_array(*b) - Vec3::from_array(*a);
+    let straight = |axis: ParamAxis, legs: &[Vec3]| {
+        let along = legs.iter().find_map(|l| l.normalized())?.as_vec();
+        let parallel =
+            |l: &Vec3| l.cross(along).length() <= tilt * l.length() && l.dot(along) > 0.0;
+        (n.degree(axis) == 1 && legs.iter().all(parallel)).then_some(along)
+    };
+    if net.ncols() == 2 {
+        let legs: Vec<Vec3> = net
+            .rows()
+            .filter_map(|w| Some(leg(w.first()?, w.last()?)))
+            .collect();
+        if let Some(along) = straight(ParamAxis::V, &legs) {
+            return Some(along);
+        }
+    }
+    if net.nrows() == 2 {
+        let (first, last) = (net.row(0)?, net.row(1)?);
+        let legs: Vec<Vec3> = first.iter().zip(last).map(|(a, b)| leg(a, b)).collect();
+        return straight(ParamAxis::U, &legs);
+    }
+    None
 }
 
 /// Whether growing face `f`'s surface past its edge `e` by one step would not make `d` one distance
@@ -199,7 +285,7 @@ pub(super) fn steps_unevenly(
 /// from; and an edge along a side of a NURBS or procedural face's box whose rows across it
 /// differ ([`scx_surface::distance_is_uniform`]). An edge along no one side is not this route's
 /// to judge.
-fn uneven(
+pub(super) fn uneven(
     f: scx_brep::Face<'_>,
     e: EdgeId,
     band: f64,
@@ -1683,7 +1769,7 @@ mod tests {
         let iso = s
             .to_nurbs(&from)
             .unwrap()
-            .iso(scx_nurbs_surface::ParamAxis::U, from.x_min())
+            .iso(ParamAxis::U, from.x_min())
             .unwrap();
         (probe, Curve::Nurbs(iso.into()))
     }

@@ -997,6 +997,7 @@ impl fmt::Display for ExtendUnsupported {
             Self::Vertex(_) => "a vertex has an arrangement of edges this build does not follow",
             Self::Continuation(_) => "a NURBS face continues other than naturally only past the end of its net",
             Self::NotSide(_) => "the picked edge is not all of one side of the NURBS face's whole box",
+            Self::FlatRunOff(_) => "the surface bends across the picked edge, so a flat run-off is not on it: build the strip from the edge",
             Self::NotExact(_) => "the length across the NURBS face's side is not measured to the stop",
             Self::Offset(_) => "a curved edge on a plane has no offset proved within a tenth of the tolerance",
             Self::Unchecked(_) => "a planar face has an edge other than a line, an arc, an ellipse arc or a polynomial cubic, so its loops are not checked",
