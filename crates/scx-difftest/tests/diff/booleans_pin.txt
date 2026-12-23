@@ -1,4 +1,4 @@
-# pin 6fc7c8262cbb9e9fc5b3a422383a502256fde73f driver 17ab19625204da2a
+# pin 0711cd35e30b0694b45a8c231c66a4ec02447339 driver 17ab19625204da2a
 booleans%2f1107-join-hollow-hub-with-nine-blades%2330 3f2358f75e2656bf built 0 ok 40b1f3ace94c80b4 ok 40ba9f097334f28b
 booleans%2f114-extrude-join-on-curved-body-coincident-wall%236 c69c147a2e05e077 built 0 ok 40b268639437ef05 ok 40988b2f70498700
 booleans%2f1140-hollow-lofted-tube-cut-in-half-and-joined%236 c212d1d3f5df3f1c built 0 ok 415f1e5e94d778c5 ok 41358b1f37102c11
@@ -66,6 +66,7 @@ booleans%2f307-tangent-hole-contacts-ring-against-grid%236 253c68ee625b100b buil
 booleans%2f308-blind-cut-ending-inside-a-cylinder%236 b0f52aa5a38ba9a3 built 0 ok 40b2af1dea6cdde9 ok 40b00e4979c0d315
 booleans%2f3092-ring-on-perforated-plate%236 d846bf82978868a0 built 0 ok 40ba58c6b7767ba4 ok 40cbd8f26c48e594
 booleans%2f3175-cut-beside-sealed-void%236 a92a522682511ffa built 0 ok 40fa56aaed12b915 ok 40c8e59c9661c2d2
+booleans%2f32311-subtract-tangent-quadratic-extrusions%232 b0efecdb987ca221 unsupported operand%20is%20a%20built%20step
 booleans%2f3243-rim-and-rounded-tooth-join%236 9e0493de25fc1a2b built 0 ok 409f22e7944ec4c9 ok 40a446d9de4a2709
 booleans%2f3303-inward-cut-of-frustum-top-face%236 39f81c73082681a9 built 0 ok 40559b405007f16d ok 405d1d8025e445ae
 booleans%2f3327-cut-ending-flush-with-side-wall%236 06e13fe8f2f3a81c built 0 ok 40c0cbffffffffff ok 40a9a00000000000
@@ -156,6 +157,12 @@ fillets%2f20450-two-chamfers-that-exactly-use-up-the-face-between-them%2332 e67e
 fillets%2f20450-two-chamfers-that-exactly-use-up-the-face-between-them%238 eb5ce5d81310ed3f built 0 ok 40a6800000000000 ok 409b400000000000
 fillets%2f22797-chamfer-notched-top-loop-4-by-2%234 5866bf24fc171c00 built 0 ok 40ed3a0000000000 ok 40c3420000000000
 fillets%2f22797-chamfer-notched-top-loop-equal-4%234 5c78203d802e3b66 built 0 ok 40ed3a0000000000 ok 40c3420000000000
+fillets%2f27668-chamfer-tube-window-past-slivers-2-9%232 fb5ce73947ca6f82 unsupported operand%20is%20a%20built%20step
+fillets%2f27668-chamfer-tube-window-past-slivers-2-9%234 f6e3dc631a8dd743 unsupported operand%20is%20a%20built%20step
+fillets%2f27668-chamfer-tube-window-past-the-wall-3-2%232 53486858f0f4a4d4 unsupported operand%20is%20a%20built%20step
+fillets%2f27668-chamfer-tube-window-past-the-wall-3-2%234 6241c82892bf960d unsupported operand%20is%20a%20built%20step
+fillets%2f27668-chamfer-window-past-filled-corners-2-8%232 de55cd45bc3a6d53 unsupported operand%20is%20a%20built%20step
+fillets%2f27668-round-window-past-filled-corners-r2-8%232 b4d5a7ce8bf75027 unsupported operand%20is%20a%20built%20step
 fillets%2fchamfer-slot-back-wall-across-a-rounded-groove-0-2-fits%2321 8934c9673fa5e102 built 0 ok 40befbf23a75063a ok 40a4627a8170f995
 fillets%2fchamfer-slot-back-wall-across-a-rounded-groove-0-2-fits%239 1207993189b72fe9 built 0 ok 40bf202b505d2031 ok 40a4102d238ef56d
 fillets%2fchamfer-slot-back-wall-across-a-rounded-groove-0-4%2321 568cd6324c9b1a15 built 0 ok 40befbf23a75063a ok 40a4627a8170f995
