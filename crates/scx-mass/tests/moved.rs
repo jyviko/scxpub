@@ -99,7 +99,7 @@ fn a_moved_copy_s_mass_is_the_one_it_measures_itself() {
             assert_eq!(from.area.to_bits(), own.area.to_bits());
             let direct = measured(&placed(&b, a), Some(from.about));
             // The bound stays of use: a millionth of what the body's size allows.
-            let most = 1e-6 * (own.volume + own.area) * (1.0 + own.reach.powi(2));
+            let most = 1e-6 * (own.volume + own.area) * (1.0 + own.reach * own.reach);
             for ((what, x, ex), (_, y, ey)) in integrals(&from).into_iter().zip(integrals(&direct))
             {
                 assert!(

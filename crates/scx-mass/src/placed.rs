@@ -152,7 +152,13 @@ fn off_frame(a: &Affine, f: &Frame, g: &Frame) -> (f64, f64) {
         (f.y().as_vec(), g.y().as_vec()),
         (f.z().as_vec(), g.z().as_vec()),
     ];
-    let sum: f64 = axes.iter().map(|&(p, q)| off_dir(a, p, q).powi(2)).sum();
+    let sum: f64 = axes
+        .iter()
+        .map(|&(p, q)| {
+            let d = off_dir(a, p, q);
+            d * d
+        })
+        .sum();
     (off_point(a, f.origin(), g.origin()), sum.sqrt())
 }
 
@@ -405,7 +411,7 @@ fn net_patch(
     }
     let h = net.weighted_points().unwrap_or_else(|| net.points());
     let g = copy.weighted_points().unwrap_or_else(|| copy.points());
-    let weights = net.weights().map(|w| w.points());
+    let weights = net.weights().map(scx_nurbs_surface::Net::points);
     // The middle of the points' box: the derivative of a rational net is read about it.
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for p in net.points().points() {
@@ -424,7 +430,7 @@ fn net_patch(
             None => 1.0,
         };
         // A negative weight leaves the surface outside its points' hull.
-        if !(w > 0.0) {
+        if w.is_nan() || w <= 0.0 {
             return None;
         }
         let (d, slack) = off(a, p, w, q);
@@ -557,7 +563,7 @@ fn off_curve(a: &Affine, c: &Curve, d: &Curve, (lo, hi): (f64, f64)) -> Option<[
                     Some(w) => *w.get(i)?,
                     None => 1.0,
                 };
-                if !(w > 0.0) {
+                if w.is_nan() || w <= 0.0 {
                     return None;
                 }
                 let (v, slack) = off(a, p, w, q);
