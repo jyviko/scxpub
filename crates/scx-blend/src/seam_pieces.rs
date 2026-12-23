@@ -442,6 +442,7 @@ pub(crate) fn off_near_ends(
         .filter_map(|&e| body.edge(e))
         .flat_map(Edge::ends)
         .collect();
+    let asked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.clone()).collect();
     let mut budget = cx.budget();
     let mut seams: Vec<FaceId> = Vec::new();
     for a in asks {
@@ -456,7 +457,7 @@ pub(crate) fn off_near_ends(
                     }
                     let mut near = false;
                     for w in seam_ends(body, f) {
-                        if ends.contains(&w) {
+                        if ends.contains(&w) || foot_beside(body, &asked, v, f, w) {
                             continue;
                         }
                         let Some(q) = body.vertex(w).map(scx_brep::Vertex::point) else {
@@ -520,6 +521,28 @@ pub(crate) fn off_near_ends(
         return Ok(None);
     }
     Ok(mapped(draft, &joins, &asks, cx))
+}
+
+/// Whether seam vertex `w` of `f`, a face of an asked edge that ends at `v`, stands on a side edge
+/// of `f` that runs on from there (row `PF7144`): the insert ends that seam on the round's rail
+/// where it lies (rows `PF7121`, `PF5718`), and a turn could take it further into the round. `f` need
+/// not be a face of every asked edge there: at the corner of a cut across a post, the
+/// edge across the top has only its end on the wall.
+fn foot_beside(
+    body: &Brep,
+    asked: &[EdgeId],
+    v: scx_brep::Vertex<'_>,
+    f: FaceId,
+    w: VertexId,
+) -> bool {
+    let on = |x: Edge<'_>| x.fins().any(|fin| fin.face == f);
+    v.edges().any(|x| asked.contains(&x.id()) && on(x))
+        && v.edges()
+            .filter(|x| !asked.contains(&x.id()) && on(*x))
+            .any(|x| {
+                crate::chain::side_chain(body, x.id(), v.id())
+                    .is_ok_and(|steps| steps.iter().any(|s| s.at == w))
+            })
 }
 
 /// Whether seam vertex `w` (at `q`) of end face `f` at asked `edge`'s end `v` lies within the
