@@ -367,6 +367,13 @@ impl ArcLengthMap {
         self.interval
     }
 
+    /// The curve's length over the interval, as the table has it.
+    #[must_use]
+    pub fn length(&self) -> f64 {
+        let [t0, t1] = self.interval;
+        (t1 - t0) / self.scale
+    }
+
     /// `s(t0)` and `(t1 - t0) / (s(t1) - s(t0))`: the table's length taken to `u`.
     #[must_use]
     pub const fn normal(&self) -> [f64; 2] {

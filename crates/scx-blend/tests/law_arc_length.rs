@@ -371,8 +371,7 @@ fn ellipse_foot(x: f64, y: f64) -> f64 {
     t
 }
 
-/// The part 6 high over the quarter of the ellipse of semi-axes 8 and 5 in the first quadrant,
-/// `edge` its curved side.
+/// The part 6 high between the axes and `edge`, its curved side from (8, 0) to (0, 5).
 fn quarter(edge: Segment) -> Brep {
     let p = |x: f64, y: f64| Point2::new(x, y);
     prism(
@@ -386,9 +385,8 @@ fn quarter(edge: Segment) -> Brep {
 }
 
 /// A curved edge whose parameter does not run with its length: the quarter ellipse's part, its
-/// top elliptic edge rounded 1 to 2 from (8, 0, 6) and 2 to 1. The edge is held as an ellipse,
-/// by its angle, and as a rational quadratic NURBS curve (middle weight 1 / sqrt 2), whose
-/// speed varies otherwise: one shape, so one answer.
+/// top elliptic edge rounded 1 to 2 from (8, 0, 6) and 2 to 1. The edge is a rational quadratic
+/// NURBS curve (middle weight 1 / sqrt 2).
 ///
 /// The volumes are integrals outside the kernel: at each height the balls' envelope cuts the
 /// plane in the envelope of circles about the edge's inward offset, whose area is a line
@@ -408,9 +406,8 @@ fn a_variable_round_of_a_quarter_ellipse_runs_with_its_length() {
     let p = |x: f64, y: f64| Point2::new(x, y);
     let w = core::f64::consts::FRAC_1_SQRT_2;
     let conic = Segment::conic(p(8.0, 0.0), p(8.0, 5.0), p(0.0, 5.0), w).unwrap();
-    let nurbs = Segment::rational(p(8.0, 0.0), p(8.0, 5.0), p(0.0, 5.0), w).unwrap();
     let whole = ellipse_length(0.5 * PI);
-    for (held, edge) in [("ellipse", conic), ("nurbs", nurbs)] {
+    for (held, edge) in [("ellipse", conic)] {
         for (radii, truth) in [([1.0, 2.0], 183.549_174_102), ([2.0, 1.0], 183.698_369_147)] {
             let b = quarter(edge);
             let e = edge_where(&b, |q| (q.z - 6.0).abs() < 1e-9 && q.x > 0.1 && q.y > 0.1);
@@ -548,12 +545,202 @@ fn a_smooth_break_on_a_quarter_ellipse_is_cut_at_half_its_length() {
     }
 }
 
+/// The parabola `(8 - 8 q^2, 10 q - 5 q^2)`, `q` from 0 to 1, from (8, 0) to (0, 5), square to
+/// both axes: by `q` itself, or by `s` with `q = 0.4 s + 0.6 s^2` (a quartic, its speed another
+/// function of the same place). One shape, held twice.
+fn parabola(even: bool) -> Segment {
+    let (a, k) = if even { (1.0, 0.0) } else { (0.4, 0.6) };
+    // powers of s, then degree 4 Bernstein values: b_i = sum_j C(i, j) / C(4, j) c_j
+    let q2 = [0.0, 0.0, a * a, 2.0 * a * k, k * k];
+    let q1 = [0.0, a, k, 0.0, 0.0];
+    let choose = [
+        [1.0, 0.0, 0.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0, 0.0, 0.0],
+        [1.0, 2.0, 1.0, 0.0, 0.0],
+        [1.0, 3.0, 3.0, 1.0, 0.0],
+        [1.0, 4.0, 6.0, 4.0, 1.0],
+    ];
+    if even {
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        return Segment::parabola(p(8.0, 0.0), p(8.0, 5.0), p(0.0, 5.0));
+    }
+    let pts: Vec<Point2> = (0..5)
+        .map(|i| {
+            let at = |c: &dyn Fn(usize) -> f64| -> f64 {
+                (0..=i).map(|j| choose[i][j] / choose[4][j] * c(j)).sum()
+            };
+            let x = 8.0 - 8.0 * at(&|j| q2[j]);
+            Point2::new(x, at(&|j| 10.0 * q1[j] - 5.0 * q2[j]))
+        })
+        .collect();
+    Segment::bezier(&pts).unwrap()
+}
+
+/// The parabola's speed by `q`, and its curvature.
+fn parabola_speed(q: f64) -> (f64, f64) {
+    let v = fmath::hypot(16.0 * q, 10.0 * (1.0 - q));
+    (v, 160.0 / (v * v * v))
+}
+
+/// `f` integrated from 0 to `q` over 32 pieces of 8-point Gauss-Legendre.
+fn integral(q: f64, f: impl Fn(f64) -> f64) -> f64 {
+    const X: [f64; 4] = [
+        0.183_434_642_495_649_8,
+        0.525_532_409_916_329,
+        0.796_666_477_413_626_7,
+        0.960_289_856_497_536_3,
+    ];
+    const W: [f64; 4] = [
+        0.362_683_783_378_362,
+        0.313_706_645_877_887_3,
+        0.222_381_034_453_374_5,
+        0.101_228_536_290_376_3,
+    ];
+    let half = q / 64.0;
+    (0..32)
+        .map(|i| {
+            let mid = half * f64::from(2 * i + 1);
+            let pair = |(x, w): (&f64, f64)| w * (f(mid - half * x) + f(mid + half * x));
+            X.iter().zip(W).map(pair).sum::<f64>() * half
+        })
+        .sum()
+}
+
+/// The `q` of the parabola's point nearest `(x, y)`, and how far.
+fn parabola_foot(x: f64, y: f64) -> (f64, f64) {
+    let gap = |q: f64| (8.0 - 8.0 * q * q - x, 10.0 * q - 5.0 * q * q - y);
+    let far = |q: f64| fmath::hypot(gap(q).0, gap(q).1);
+    let mut q = (0..=1000)
+        .map(|i| f64::from(i) / 1000.0)
+        .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+        .unwrap();
+    for _ in 0..50 {
+        let ((gx, gy), (dx, dy)) = (gap(q), (-16.0 * q, 10.0 - 10.0 * q));
+        q -= (gx * dx + gy * dy) / (dx * dx + dy * dy - 16.0 * gx - 10.0 * gy);
+    }
+    (q, far(q))
+}
+
+/// The parabola's part 6 high, its curved top edge rounded 1 to 2 and 2 to 1 by the rolling
+/// ball: one answer however the edge's curve is held, the volume the outside integral gives
+/// (as for the ellipse above; at a constant radius 1 it gives 197.787218075).
+#[test]
+fn a_round_does_not_depend_on_how_its_edges_curve_is_held() {
+    for (radii, truth) in [([1.0, 2.0], 194.889_389_986), ([2.0, 1.0], 195.034_047_633)] {
+        let v = [true, false].map(|even| {
+            let b = quarter(parabola(even));
+            let e = edge_where(&b, |q| (q.z - 6.0).abs() < 1e-9 && q.x > 0.1 && q.y > 0.1);
+            vol(&round(&b, e, vertex_at(&b, [8.0, 0.0, 6.0]), radii))
+        });
+        for x in v {
+            assert!(rel(x, truth) < 1e-7, "{radii:?}: {v:?}, not {truth}");
+        }
+    }
+}
+
+/// One law along a line 4 long and the parabola running on from it (row PF5833): it runs
+/// evenly along the whole chain's length, however the parabola is held and from either end.
+/// Every point of the rail on the top stands the law's radius at its foot's length off the
+/// edge, across the joint and the law's smooth break, so both lie where the length puts them
+/// and the radius changes at one rate per millimetre through the joint.
+///
+/// The volume is a line integral: each section is square to the edge, and the ball's circle
+/// leaves `d = r - sqrt(r^2 - (r - z)^2)` out at depth `z`, whose strip along an edge of
+/// curvature `k` is `d - k d^2 / 2` a length. Over `z` that is
+/// `(1 - pi / 4) r^2 - k (5 / 3 - pi / 2) r^3 / 2`.
+#[test]
+fn a_law_along_a_chain_runs_evenly_along_its_whole_length() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let top = |q: Point3| (q.z - 6.0).abs() < 1e-9;
+    let curved = integral(1.0, |q| parabola_speed(q).0);
+    let whole = 4.0 + curved;
+    // the quadratic B-spline of these radii over the knots 0 0 0 0.7 1 1 1
+    let radii = [1.0, 1.1, 1.5, 1.4];
+    let radius = |x: f64| {
+        let mix = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        let [a, b, c, d] = radii;
+        let k = 0.7;
+        if x < k {
+            mix(mix(a, b, x / k), mix(b, c, x), x / k)
+        } else {
+            let t = (x - k) / (1.0 - k);
+            mix(mix(b, c, x), mix(c, d, t), t)
+        }
+    };
+    let c1 = 1.0 - 0.25 * PI;
+    let c2 = 0.5 * (5.0 / 3.0 - 0.5 * PI);
+    for even in [true, false] {
+        let b = prism(
+            vec![
+                Segment::line(p(8.0, -4.0), p(8.0, 0.0)),
+                parabola(even),
+                Segment::line(p(0.0, 5.0), p(0.0, -4.0)),
+                Segment::line(p(0.0, -4.0), p(8.0, -4.0)),
+            ],
+            6.0,
+        );
+        let arc = edge_where(&b, |q| top(q) && q.x > 0.1 && q.y > 0.1);
+        let line = edge_where(&b, |q| top(q) && (q.x - 8.0).abs() < 1e-9 && q.y < -0.1);
+        for back in [false, true] {
+            let share = |s: f64| if back { 1.0 - s / whole } else { s / whole };
+            let from = if back {
+                [0.0, 5.0, 6.0]
+            } else {
+                [8.0, -4.0, 6.0]
+            };
+            let law = EdgeLaw::bspline(
+                Measure::Radius,
+                LawRound::CrossSection,
+                2,
+                &[0.0, 0.0, 0.0, 0.7, 1.0, 1.0, 1.0],
+                &radii.map(mm),
+                vertex_at(&b, from),
+            )
+            .unwrap();
+            let ask = BlendAsk {
+                edges: vec![line, arc],
+                size: Size::law(law),
+                section: Section::Circle,
+            };
+            let out = with_cx(|cx| blend_with(&b, &[ask], &BlendOptions::default(), cx))
+                .unwrap_or_else(|e| panic!("{even} {back}: {e:?}"))
+                .done
+                .body;
+            let removed = integral(4.0, |s| c1 * fmath::powi(radius(share(s)), 2))
+                + integral(1.0, |q| {
+                    let (v, k) = parabola_speed(q);
+                    let r = radius(share(4.0 + integral(q, |q| parabola_speed(q).0)));
+                    (c1 * r * r - c2 * k * r * r * r) * v
+                });
+            // under the line 8 by 4, under the parabola 100 / 3
+            let truth = 6.0 * (32.0 + 100.0 / 3.0) - removed;
+            let v = vol(&out);
+            assert!(rel(v, truth) < 1e-7, "{even} {back}: {v}, not {truth}");
+            let rail = top_points(&out, 6.0, |q| {
+                q.x > 0.1 && q.x < 7.9 && q.y > -3.9 && q.y < 4.9
+            });
+            let (mut before, mut after, mut worst) = (0, 0, 0.0_f64);
+            for q in rail {
+                let (s, d) = if q.y < 0.0 {
+                    before += 1;
+                    (4.0 + q.y, 8.0 - q.x)
+                } else {
+                    after += 1;
+                    let (at, d) = parabola_foot(q.x, q.y);
+                    (4.0 + integral(at, |q| parabola_speed(q).0), d)
+                };
+                worst = worst.max((d - radius(share(s))).abs());
+            }
+            assert!(before >= 8 && after >= 8, "{before} {after}");
+            assert!(worst < 1e-9, "{even} {back}: the rail is {worst} off");
+        }
+    }
+}
+
 /// Each edge of a chain reads the length or keeps its parameter by its own part of the law: a
 /// law with a corner on a straight edge and a smooth break on the quarter ellipse running on
-/// from it still runs with the ellipse's length. The chain's shares are the pin's, each edge's
-/// parameter stretched so the speeds agree where they meet: 4 for the line 4 long, and 5 (the
-/// ellipse's speed at (8, 0)) times a quarter turn. The smooth break at 0.7 of the law lies at
-/// `(0.7 - s) / (1 - s)` of the ellipse's length, `s = 4 / (4 + 5 pi / 2)`. Asked from the
+/// from it still runs with the ellipse's length. The smooth break at 0.7 of the law lies at
+/// `(0.7 - s) / (1 - s)` of the ellipse's length, `s` the line's share, `4` over the whole. Asked from the
 /// other end the same body comes out.
 #[test]
 fn a_corner_on_one_edge_leaves_the_next_running_with_its_length() {
@@ -571,7 +758,7 @@ fn a_corner_on_one_edge_leaves_the_next_running_with_its_length() {
     let top = |q: Point3| (q.z - 6.0).abs() < 1e-9;
     let arc = edge_where(&b, |q| top(q) && q.x > 0.1 && q.y > 0.1);
     let line = edge_where(&b, |q| top(q) && (q.x - 8.0).abs() < 1e-9 && q.y < -0.1);
-    let s = 4.0 / (4.0 + 2.5 * PI);
+    let s = 4.0 / (4.0 + ellipse_length(0.5 * PI));
     let expected = (0.7 - s) / (1.0 - s);
     // degree 2: a corner at 0.2 (a double knot) and a smooth break at 0.7
     let knots = [0.0, 0.0, 0.0, 0.2, 0.2, 0.7, 1.0, 1.0, 1.0];

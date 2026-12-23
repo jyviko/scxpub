@@ -533,34 +533,29 @@ impl EdgeLaw {
         varies && !turns
     }
 
-    /// The arc-length map of the original edge `edge`, of `curve` over `interval`, which takes
-    /// the law's share `share`: where the law reads the length there
-    /// ([`EdgeLaw::reads_length`]) and the curve's parameter does not run with it. `pay` is
-    /// called for each step of the map's refinement.
+    /// How the law runs along the original edge `edge`, which takes its share `share` and whose
+    /// length's map is `made`: along the length where the law reads it there
+    /// ([`EdgeLaw::reads_length`]) and the curve's parameter does not run with it.
     ///
     /// # Errors
     ///
-    /// What `pay` returns; within, [`SizeError::LawLength`] for an interval or a length no law
-    /// can be placed on.
-    pub(crate) fn length_map<E>(
+    /// [`SizeError::LawLength`] for an interval or a length no law can be placed on.
+    pub(crate) fn lengthwise(
         &self,
         edge: EdgeId,
-        curve: &Curve,
-        interval: [f64; 2],
+        made: Result<Arc<ArcLengthMap>, Unmapped>,
         share: [f64; 2],
-        pay: &mut impl FnMut() -> Result<(), E>,
-    ) -> Result<Result<Lengthwise, SizeError>, E> {
+    ) -> Result<Lengthwise, SizeError> {
         if !self.reads_length(share) {
-            return Ok(Ok(Lengthwise::Own));
+            return Ok(Lengthwise::Own);
         }
-        let made = ArcLengthMap::for_edge_paid(curve, interval, LAW_RUN_ON, pay)?;
-        Ok(match made {
-            Ok(map) => Ok(Lengthwise::Mapped(Arc::new(map))),
+        match made {
+            Ok(map) => Ok(Lengthwise::Mapped(map)),
             Err(Unmapped::ConstantSpeed) => Ok(Lengthwise::Own),
             Err(Unmapped::NoSpeed) => Ok(Lengthwise::NotMade(LawUnmapped::NoSpeed)),
             Err(Unmapped::NotRefined) => Ok(Lengthwise::NotMade(LawUnmapped::NotRefined)),
             Err(cause) => Err(SizeError::LawLength { edge, cause }),
-        })
+        }
     }
 
     /// The definition's law on `edge`, whose parameter runs over `interval` from its vertex
@@ -602,10 +597,11 @@ impl EdgeLaw {
             Some(Along::Kept(map)) => map.clone(),
             Some(Along::Own) | None => {
                 let share = [(ta - tf) / (to - tf), (tb - tf) / (to - tf)];
-                let mut free = || Ok::<(), core::convert::Infallible>(());
-                match self.length_map(edge, curve, interval, share, &mut free) {
-                    Ok(made) => made?.map(),
-                    Err(never) => match never {},
+                if self.reads_length(share) {
+                    let made = ArcLengthMap::for_edge(curve, interval, LAW_RUN_ON);
+                    self.lengthwise(edge, made.map(Arc::new), share)?.map()
+                } else {
+                    None
                 }
             }
         };
@@ -645,7 +641,7 @@ impl EdgeLaw {
 /// rounding of a chain's shares.
 pub(crate) const BREAK_SLACK: f64 = 1e-9;
 
-/// How a law runs along an original edge ([`EdgeLaw::length_map`]).
+/// How a law runs along an original edge ([`EdgeLaw::lengthwise`]).
 #[derive(Debug, Clone)]
 pub(crate) enum Lengthwise {
     /// In the edge's own parameter, as it should: that runs with the length, or the law does

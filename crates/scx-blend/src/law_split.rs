@@ -14,10 +14,11 @@
 //! trace step lands on the break, as the pin's does on a law corner (pin #22016,
 //! `landed_on_through_point`): the join's limit is the vertex.
 //!
-//! An edge's share is the pin's (#19147): its parameter interval, stretched so the chain's
-//! speed agrees where two edges meet (each edge's stretch is the one before's times its
-//! entry speed over the one before's exit speed), so the law is one function of the joined
-//! curve's parameter; for lines and arcs, of length along the chain.
+//! An edge's share is its length over the chain's (row `PF5833`), so the law runs evenly along
+//! the whole chain: a break falls at one place and the radius changes at one rate per
+//! millimetre across a joint, however the edges' curves are parametrised. The pin's share
+//! (#19147) is the parameter interval stretched so the speeds agree where two edges meet:
+//! the same for lines and arcs, but on another curve it moves with the curve's parameter.
 //!
 //! The pin cuts its round only at the law's corners and marches a smooth knot through; here
 //! every break is cut, smooth or not (a span's series may not cross a polynomial break), so a
@@ -32,6 +33,7 @@
 //! Asks with no law of several pieces or edges cost one scan of the asks and nothing else.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, LawUnmapped};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, SplitError, VertexId};
@@ -41,7 +43,9 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::blend::{BlendError, LawRound, Measure, Section, linear};
+use scx_surface::blend::{
+    ArcLengthMap, BlendError, LAW_RUN_ON, LawRound, Measure, Section, Unmapped, linear,
+};
 
 use crate::corner::{CornerEvent, SetbackWhy, reflex_at};
 use crate::error::{PlanError, TraceError};
@@ -122,7 +126,17 @@ pub(crate) fn cut(
         if ask.edges.is_empty() {
             continue;
         }
-        let links = chain(body, &ask.edges, law.from()).map_err(|(e, c)| refuse(i, e, c))?;
+        let mut pay = || {
+            stop.check()?;
+            budget.charge(1)?;
+            Ok::<(), InsertError>(())
+        };
+        // a constant law reads the same whatever its shares
+        let measured = law.constant().is_none();
+        let links = chain(body, &ask.edges, law.from(), measured, &mut pay)?
+            .map_err(|(e, c)| refuse(i, e, c))?;
+        // the shares rest on the sampled lengths too, whatever each edge's own part reads
+        mapped |= links.len() > 1 && links.iter().any(|l| l.made.is_ok());
         let total: f64 = links.iter().map(|l| l.share).sum();
         let mut placed_law = crate::EdgeLaw::clone(law);
         let mut pieces = Vec::with_capacity(links.len() + law.pieces());
@@ -149,12 +163,9 @@ pub(crate) fn cut(
                 link.ends[0].max(link.ends[1]),
             ];
             // decided on this edge's share of the whole law, before any cut
-            let made = law.length_map(e, &link.curve, [lo, hi], [s0, s1], &mut || {
-                stop.check()?;
-                budget.charge(1)?;
-                Ok::<(), InsertError>(())
-            })?;
-            let made = made.map_err(|c| refuse(i, e, c))?;
+            let made = law
+                .lengthwise(e, link.made.clone(), [s0, s1])
+                .map_err(|c| refuse(i, e, c))?;
             if let Lengthwise::NotMade(why) = made {
                 not_mapped.push((e, why));
             }
@@ -929,11 +940,15 @@ fn not_positive(ask: usize, edge: EdgeId) -> InsertError {
     })
 }
 
+/// The width, in millimetres, asked of an edge's length where its table is not made.
+const SHARE_WIDTH: f64 = 1e-9;
+
 /// One edge of a law's chain.
+#[derive(Debug)]
 struct Link {
     edge: EdgeId,
-    /// The edge's curve.
-    curve: Curve,
+    /// The map of the edge's length, or why none is made.
+    made: Result<Arc<ArcLengthMap>, Unmapped>,
     /// The edge's parameters at its end toward the law's `from` and at its other end.
     ends: [f64; 2],
     /// Its share of the chain (module docs).
@@ -955,7 +970,40 @@ fn place([ts, te]: [f64; 2], s0: f64, s1: f64) -> Option<(f64, f64)> {
 
 /// `edges` walked as one open chain from vertex `from`, each with its share (module docs),
 /// or the edge that refuses and why.
-fn chain(body: &Brep, edges: &[EdgeId], from: VertexId) -> Result<Vec<Link>, (EdgeId, SizeError)> {
+///
+/// Each edge that is no line or circle is measured where `measured`, `pay` called for each step.
+///
+/// # Errors
+///
+/// What `pay` returns; within, the edge that refuses.
+fn chain(
+    body: &Brep,
+    edges: &[EdgeId],
+    from: VertexId,
+    measured: bool,
+    pay: &mut impl FnMut() -> Result<(), InsertError>,
+) -> Result<Result<Vec<Link>, (EdgeId, SizeError)>, InsertError> {
+    let mut lengths = BTreeMap::new();
+    for &e in edges {
+        if let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape)
+            && measured
+            && !matches!(curve, Curve::Line(_) | Curve::Circle(_))
+        {
+            let over = [interval.min(), interval.max()];
+            let made = ArcLengthMap::for_edge_paid(curve, over, LAW_RUN_ON, pay)?;
+            lengths.insert(e, made.map(Arc::new));
+        }
+    }
+    Ok(links(body, edges, from, &lengths))
+}
+
+/// [`chain`], its uneven edges' lengths read.
+fn links(
+    body: &Brep,
+    edges: &[EdgeId],
+    from: VertexId,
+    lengths: &BTreeMap<EdgeId, Result<Arc<ArcLengthMap>, Unmapped>>,
+) -> Result<Vec<Link>, (EdgeId, SizeError)> {
     let mut left = edges.to_vec();
     let mut links: Vec<Link> = Vec::with_capacity(edges.len());
     let mut at = from;
@@ -987,8 +1035,9 @@ fn chain(body: &Brep, edges: &[EdgeId], from: VertexId) -> Result<Vec<Link>, (Ed
             [a, _] => ([hi, lo], [Approach::Below, Approach::Above], a),
         };
         let speed = |t: f64, s: Approach| curve.jet::<1>(t, s).d[0].length();
-        // an edge alone is the whole chain, whatever its speed
-        let (entry, leave) = if edges.len() == 1 {
+        // an edge alone is the whole chain, and a chain with an uneven edge takes its
+        // edges' lengths, whatever the speeds at their ends
+        let (entry, leave) = if edges.len() == 1 || !lengths.is_empty() {
             (1.0, 1.0)
         } else {
             (speed(ends[0], side[0]), speed(ends[1], side[1]))
@@ -1000,13 +1049,30 @@ fn chain(body: &Brep, edges: &[EdgeId], from: VertexId) -> Result<Vec<Link>, (Ed
             stretch *= entry / before;
         }
         exit = Some(leave);
-        let share = (hi - lo) * stretch;
+        let made = lengths
+            .get(&e)
+            .cloned()
+            .unwrap_or(Err(Unmapped::ConstantSpeed));
+        // on lines and arcs alone the speeds' stretch is the length over the first edge's
+        // speed: the pin's arithmetic, kept to the bit
+        let share = if edges.len() == 1 || lengths.is_empty() {
+            (hi - lo) * stretch
+        } else {
+            match &made {
+                Ok(map) => map.length(),
+                Err(Unmapped::ConstantSpeed) => (hi - lo) * speed(ends[0], side[0]),
+                // no table: the length itself is bounded all the same
+                Err(_) => curve
+                    .length_bracket(*interval, SHARE_WIDTH)
+                    .map_or(f64::NAN, |b| 0.5 * (b.lower + b.upper)),
+            }
+        };
         if !(share.is_finite() && share > 0.0) {
             return Err((e, SizeError::LawChain { edge: e }));
         }
         links.push(Link {
             edge: e,
-            curve: curve.clone(),
+            made,
             ends,
             share,
         });

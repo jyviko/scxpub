@@ -391,3 +391,20 @@ fn a_law_smooth_where_an_edge_closes_is_smooth_along_its_length() {
     let (a, b) = (law.rate(0.0) / v0, law.rate(1.0) / v1);
     assert!((a + b).abs() < 1e-11 * a.abs(), "{a} {b}");
 }
+
+/// An ellipse by its angle (semi-axes 8 and 5): the eighth turn lies at this share of the
+/// quarter's length (Simpson's rule outside the kernel), and the quarter's ends stay.
+#[test]
+fn an_ellipse_by_its_angle_maps_to_its_length() {
+    let mm = scx_num::units::Length::from_mm;
+    let e = scx_curve::Ellipse::new(
+        scx_num::frame::Frame::WORLD,
+        mm(8.0),
+        mm(5.0),
+        scx_num::frame::Sense::Forward,
+    );
+    let c = Curve::Ellipse(e.unwrap());
+    let map = ArcLengthMap::for_edge(&c, [0.0, 0.5 * PI], LAW_RUN_ON).unwrap();
+    assert!((map.map(0.25 * PI) / (0.5 * PI) - 0.42815399477408594).abs() < 1e-11);
+    assert!(map.map(0.0).abs() < 1e-14 && (map.map(0.5 * PI) - 0.5 * PI).abs() < 1e-14);
+}
