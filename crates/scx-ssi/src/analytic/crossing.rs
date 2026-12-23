@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! Two cylinders whose axes are not parallel, at any angle and any radii (row PF7179): their
-//! section as one explicit curve per branch, from axes square to each other down to axes a
-//! hair of an angle apart. The equal pair whose axes meet ([`super::quadric`]) and the
+//! Two nearly equal cylinders whose axes are not parallel (row PF7179): radii and axes apart by
+//! no more than two tolerances together ([`Pair::alike`]; past it the general method traces
+//! the pair). Their section as one explicit curve per branch, from axes square to each other
+//! down to axes a hair of an angle apart. The equal pair whose axes meet ([`super::quadric`]) and the
 //! tangent tee ([`super::nodal`]), whose branches cross, are asked first.
 //!
 //! **The section.** Let `n` be the axes' common normal, `d >= 0` the axes' distance along it
@@ -631,7 +632,7 @@ fn hermite(from: &Place, to: &Place) -> Option<([[f64; 3]; 4], f64)> {
 /// general way: branches passing within the tolerance of each other, walls overlapping by no
 /// more than it, a curve grazing a side of an extent, or a cubic that cannot be proved.
 ///
-/// perf: replaces the general method's trace of every such pair.
+/// perf: replaces the general method's trace of such pairs, and the ellipses of nearer ones.
 pub(super) fn section(pair: &Pair, clip: &Clip<'_>, tol: f64) -> Option<Closed<Intersection>> {
     let [ra, rb] = pair.r;
     if pair.d - (ra + rb) > tol + pair.rounding {

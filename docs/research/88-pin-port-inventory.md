@@ -152114,45 +152114,24 @@ A pipe's corner is refused no more where its end circle touches the next bend be
 
 ## PF7179 as built (2026-12-23): two crossing cylinders have one section in closed form
 
+## PF7179 as built (2026-12-23): two nearly equal cylinders' section in closed form
+
 Two rods of radius 3 on nearly one axis, their radii 1e-7 apart, were refused ("a component took two answers"). The pair was read as
-the equal pair of Miller and Goldman, two ellipses crossing in two nodes, because `b` moved onto `a`'s sphere moves no point by more than
-the tolerance. The branches do not cross there: they pass `2 sqrt(|G| / (s + d / r_a))` apart, 0.08 mm at a lean of 4.5e-4.
-- **The section** (`scx_ssi::analytic::crossing`, its module docs have the derivation): in the frame of the axes' common normal it is
-  `y'^2 - y^2 = G(x)`, `G = (r_b - r_a)(r_b + r_a) + d (2x - d)`, `z = (y' - c y) / s`. Nothing cancels however alike the two are.
-  It is written as C1 cubics, each proved within the stated `near` of the section, by Bernstein bounds of the two walls'
-  sextics and a gradient argument. `near` is 1/256 of the tolerance, or of the neck where
-  that is less, and no cubic turns more than 0.12 rad (the marcher's step bound; blends read the curve's curvature).
-- **The node** is decided by where the branches run: the ellipses are taken only where both necks are within the tolerance, or the pair
-  is equal to the rounding of the inputs, and then they state half the neck. Every other pair of cylinders with axes not
-  parallel takes the section, square tees too; before it the general method traced them.
-- **Left to the general method:** walls overlapping by no more than two tolerances, one neck within the tolerance and the other not
-  (the tangent tee is `nodal`'s, asked first).
-- **Nets** read as cylinders take a curve that states its distance; its bound is that and the reading's gap (`Found::read`). Before, any
-  fitted curve sent the pair to the marcher.
-- A curve is cut at the extents' sides only where it enters or leaves both. Two rods' ends cross it within a hair of each other, and a
-  cut at each left a cubic so short that the shape check read its control points as one. An end cubic a cut leaves within a hair of a
-  joint is joined to its neighbour and proved again: joints stand at quarter turns and their halves, where ordinary rims lie.
-- A cubic at a knee tighter than the shape check's least radius is short enough for the check's own knee rule (`Pair::follows`).
-- **Expectations changed:** equal cylinders with a radius or an axis 0.4 of the tolerance apart, axes 1.1 rad apart, had two nodes and
-  have none (their branches pass 6e-3 mm apart); 2 tolerances apart they were `General` and are solved. Skew pairs in `coaxial.rs` and the
-  near tee in `nodal/tests.rs` were `General` and are solved.
-- **Truth:** 17 pairs (leans 4.5e-3 to 1e-5, `dr` 1e-11 to 1e-3), three operations, at x 0 and 2000 in both modes, and as nets at x 0
-  in Sample: every volume within the integral's slack and the body's own bound.
-- **What the Full check still says,** let through by name in `near_axes.rs`:
-  - `VertexNotManifold` on differences, at the rods' ends on the axes' common normal, where both walls and both end planes pass within the
-    resolution of one point (`pinch`). Main says it of the same bodies.
-  - Undecided: `EdgeOffFace` at the allowance where `dr` is the resolution (main too); `RadialOrder` of two walls under 1e-4 rad apart;
-    in Prove `SsiRefused`, the check's own search of two walls a hair apart.
-- **Pin:** no function ported. It builds the same volumes from a lean of 4.5e-4 up and refuses below it (docs/12
-  `rods-on-nearly-one-axis-refused`).
-- **Open, not mergeable yet** (the first four pass on main):
-  - `consumed.rs`, "at the rail": a hole's mouth touching the round's contact line. Main refuses; here the blend builds a body
-    0.0636 mm3 short and says nothing. The touch lies on a joint of the curve. Why the refusal is passed over: not traced.
-  - `closed_tangent_rim.rs`: four tests refused at hole radius 1, x 1.66 (`Unbounded`, `NoBox`, `NoSection`). Not traced.
-  - The wedge's tangent rim gate (`NotSmooth`), and `pot_handle_round.rs`'s count of seam joints.
-  - `thicken_cylinder_rim.rs`: a round 0.00075 thick is 1.9e-7 off its volume, relative, against 1e-7.
-  - At a goal of 1/256 the section gives up (`General`) on pairs it had at 1/16: equal cylinders an axis or a radius 0.4 of the
-    tolerance apart, and a lean of 0.01 with the axes 1e-3 apart. Not traced.
-- sampled: none. retries: none. slow-downs: pairs with radii 1e-9 and 1e-7 apart that main answered with ellipses take 30 to 370 ms (at a goal of 1/16; more cubics now, not measured) for
-  the operation and 10 to 80 before, in a debug-assertions build on a loaded machine. The pin takes 100 to 270 at a lean of 4.5e-3. Pairs main
-  traced went from 6 to 20 s to 70 to 210 ms.
+the equal pair, two ellipses crossing in two nodes, because `b` moved onto `a`'s sphere moves no point by more than the tolerance.
+The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a lean of 4.5e-4. At 1e-5 apart the trace ran out of budget.
+- **The section** (`scx_ssi::analytic::crossing`, derivation in its module docs): `y'^2 - y^2 = G(x)`, `z = (y' - c y) / s`, as C1 cubics each
+  proved within the stated `near`, a sixteenth of the tolerance or of the neck. At 1/256 the section gave up on knees of long pairs.
+- **Which pairs, decided from the two cylinders** (`Pair::alike`): radii apart plus axes apart at most two tolerances. The trace proves two walls
+  apart only past `tol + shift + delta`, and at a neck they stand no farther apart than that sum. Within it: ellipses where both necks are
+  within the tolerance, else the section. Past it: the trace, as before. Two methods for one curve, split by range.
+- **The gate against runs** (main, unions and differences, both modes, leans 5e-6 to 0.1): at exactly 1e-5 apart main refuses; from 1.01e-5 up it
+  gives the true volume, but at a lean of 1e-5 with radii 1.95e-5 to 2.7e-5 apart, refused by the pcurve writer (`pcurve_loop_winds`). That band
+  crosses the gate, so the gate's argument does not explain it; past 2e-5 it is still refused. Not traced.
+- **One rod in the other, touching at one side** (`d = r_b - r_a`): left with the equal pair's answer. The section's proof has no rate at a node.
+  Refused on nearly one axis, as before (1e-7 apart at a lean of 1e-3).
+- **Nets** read as cylinders take a curve that states its distance (`Found::read`).
+- **Expectation changed:** equal cylinders with a radius or an axis 0.4 of the tolerance apart, axes 1.1 rad apart, had two nodes and have none:
+  their branches pass 6e-3 mm apart. 2 tolerances apart they were `General` and are solved.
+- **Pin:** no function ported; it refuses more of these (docs/12 `rods-on-nearly-one-axis-refused`).
+- A wider form, for any two crossing cylinders, is on branch `area-near-axis-1`: it changed curves in ordinary parts and was not finished.
+- sampled: none. retries: none.
