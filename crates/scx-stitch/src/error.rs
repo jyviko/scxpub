@@ -70,7 +70,8 @@ pub enum StitchRefusal {
         /// The sheet the entity is of.
         operand: Operand,
         /// The sheet entity: an edge for [`SolidFault::Open`], [`SolidFault::Wire`],
-        /// [`SolidFault::NotOrientable`] and [`SolidFault::Spine`], a vertex for [`SolidFault::LoneVertex`].
+        /// [`SolidFault::NotOrientable`] and [`SolidFault::Spine`], a vertex for
+        /// [`SolidFault::LoneVertex`], a face for [`SolidFault::Sheet`].
         at: Entity,
         /// Why.
         why: SolidFault,
@@ -104,6 +105,10 @@ pub enum SolidFault {
     /// a sheet closes there is material: a sheet runs on past the closed space, or a partition
     /// would stand in one solid (row PF6547).
     Spine,
+    /// A face with material on neither side, beside a solid: its sheet is closed with no edge
+    /// left open, but is joined to no solid, and only a space closed off with a solid is made
+    /// material there (row PF6547).
+    Sheet,
 }
 
 impl SolidFault {
@@ -116,6 +121,7 @@ impl SolidFault {
             Self::LoneVertex => "lone_vertex",
             Self::NotOrientable => "not_orientable",
             Self::Spine => "spine",
+            Self::Sheet => "sheet",
         }
     }
 }

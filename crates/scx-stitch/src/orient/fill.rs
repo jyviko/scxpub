@@ -19,12 +19,19 @@
 //!    solid on both sides that had not before is inside and is removed, the solids on its two
 //!    sides one; a partition the body came with stays.
 //!
+//! The signs settle one connected set of faces. Between sets, a closed space is made material
+//! only where every other set, one with a space of its own to fill among them, is proved
+//! outside it: by boxes that do not meet, or by a vertex of the set classified against the
+//! space (the sets' faces do not cross, so one point stands for the set). A set inside is
+//! [`NestingPending::Buried`]; an answer that cannot be proved is refused by its own name.
+//!
 //! Everything is done on copies of the draft: where the pass gives nothing, the stitched draft
 //! is what it was. A sheet in a solid's cavity, or inside its material, does not get here: its
 //! join is [`StitchRefusal::RegionsMeet`](crate::StitchRefusal::RegionsMeet).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_algo::box_tree::BoxTree;
 use scx_brep::op::Cx;
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin, RegionId, ShellId, ShellRecord,
@@ -35,7 +42,7 @@ use scx_num::budget::Budget;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 
-use super::{Plan, Unit, finish_defect, inside, lost, not_solid, unit_alone};
+use super::{Plan, Unit, finish_defect, lost, not_solid, unit_alone};
 use crate::error::{NestingPending, SolidFault, StitchError, StitchUnsupported, too_large};
 use crate::report::Left;
 use crate::single::find;
@@ -59,6 +66,34 @@ struct Parted {
     faces: Vec<FaceId>,
     /// Each class's sides, ascending; the largest class first.
     classes: Vec<Vec<Side>>,
+}
+
+/// A space the sheets close off.
+struct Space {
+    /// A face of the connected set it is of.
+    set: FaceId,
+    /// The faces that bound it.
+    unit: Unit,
+}
+
+/// The faces that bound the space of `class`: each with one side on it. A face with both sides
+/// on it hangs into the space and bounds nothing.
+fn bounding(class: &[Side]) -> Unit {
+    let mut sides: BTreeMap<FaceId, Option<FaceSide>> = BTreeMap::new();
+    for &(f, side) in class {
+        sides
+            .entry(f)
+            .and_modify(|s| *s = None)
+            .or_insert(Some(side));
+    }
+    Unit {
+        // read by no caller: the unit is boxed and classified against
+        shell: ShellId::from_raw(0),
+        faces: sides
+            .into_iter()
+            .filter_map(|(f, side)| Some((f, side? == FaceSide::Front)))
+            .collect(),
+    }
 }
 
 /// The side of a fin's face that the sector after the fin lies on (the draft's rule).
@@ -310,7 +345,7 @@ impl Build<'_> {
         }
         split_shells(&mut trial, &touched)?;
         let (body, _) = trial.finish_unoriented(&doc).map_err(finish_defect)?;
-        let mut closed: Vec<Unit> = Vec::new();
+        let mut closed: Vec<Space> = Vec::new();
         let mut spaces = Vec::new();
         for (p, shells) in parted.iter().zip(&made) {
             // The class that bounds the outside: the first, unless another's sign says so.
@@ -350,49 +385,44 @@ impl Build<'_> {
                 if !sheet {
                     continue;
                 }
-                closed.push(Unit {
-                    // read by no caller: the unit is boxed and classified against
-                    shell: ShellId::from_raw(0),
-                    faces: class
-                        .iter()
-                        .map(|&(f, side)| (f, side == FaceSide::Front))
-                        .collect(),
+                closed.push(Space {
+                    set: *p.faces.first().ok_or_else(lost)?,
+                    unit: bounding(class),
                 });
                 spaces.push(class.clone());
             }
         }
-        self.nothing_held(&body, closed, parted, cx, budget)?;
+        self.nothing_held(&body, closed, cx, budget)?;
         Ok(spaces)
     }
 
-    /// Refuses where a body the sheets are not joined to lies in a space of `closed`: made
-    /// material, the space would bury it.
+    /// Refuses where another connected set of faces lies in a space of `closed`: made
+    /// material, the space would bury it. The other sets are the free bodies and sheets, and
+    /// the sets with a space of their own in `closed`. Every set whose box meets the space's is
+    /// classified: a box is only an enclosure, so one that reaches past the space's does not
+    /// put its set outside.
     fn nothing_held(
         &self,
         body: &Brep,
-        closed: Vec<Unit>,
-        parted: &[Parted],
+        closed: Vec<Space>,
         cx: &Cx<'_>,
         budget: &mut Budget,
     ) -> Result<(), StitchError> {
+        if closed.is_empty() {
+            return Ok(());
+        }
         let d = &self.draft;
-        // Every other connected set of faces in the outside.
-        let mine: BTreeSet<FaceId> = parted
-            .iter()
-            .flat_map(|p| p.faces.iter().copied())
-            .collect();
+        // Each connected set of faces in the outside.
         let mut set = connected(d);
-        let mut others: BTreeMap<usize, Unit> = BTreeMap::new();
+        let mut sets: BTreeMap<usize, Unit> = BTreeMap::new();
         for f in d.faces() {
             let f = f.id();
-            if mine.contains(&f)
-                || (region_of(d, (f, FaceSide::Front))? != RegionId::OUTSIDE
-                    && region_of(d, (f, FaceSide::Back))? != RegionId::OUTSIDE)
+            if region_of(d, (f, FaceSide::Front))? != RegionId::OUTSIDE
+                && region_of(d, (f, FaceSide::Back))? != RegionId::OUTSIDE
             {
                 continue;
             }
-            others
-                .entry(find(&mut set, f.index()))
+            sets.entry(find(&mut set, f.index()))
                 .or_insert_with(|| Unit {
                     shell: ShellId::from_raw(0),
                     faces: Vec::new(),
@@ -400,12 +430,16 @@ impl Build<'_> {
                 .faces
                 .push((f, false));
         }
-        if others.is_empty() {
+        if sets.len() < 2 {
             return Ok(());
         }
-        let spaces = closed.len();
-        let mut units = closed;
-        units.extend(others.into_values());
+        let others = sets.len();
+        let (roots, mut units): (Vec<usize>, Vec<Unit>) = sets.into_iter().unzip();
+        let mut own = Vec::with_capacity(closed.len());
+        for s in closed {
+            own.push(find(&mut set, s.set.index()));
+            units.push(s.unit);
+        }
         let mut boxes: Vec<Extent3d> = Vec::with_capacity(units.len());
         for u in &units {
             let mut bx: Option<Extent3d> = None;
@@ -418,12 +452,13 @@ impl Build<'_> {
             }
             boxes.push(bx.ok_or_else(lost)?);
         }
+        let tree = BoxTree::new(boxes.get(..others).ok_or_else(lost)?);
         let plan = Plan::trivial(units.len());
-        for (k, outer) in boxes.iter().enumerate().take(spaces) {
+        for ((k, outer), own) in boxes.iter().enumerate().skip(others).zip(own) {
             let mut alone = None;
-            for (j, inner) in boxes.iter().enumerate().skip(spaces) {
+            for j in tree.overlapping(outer, 0.0) {
                 budget.charge(1)?;
-                if !inside(inner, outer) {
+                if roots.get(j) == Some(&own) {
                     continue;
                 }
                 cx.stop.check()?;
@@ -603,8 +638,8 @@ impl Build<'_> {
             .ok_or_else(lost)
     }
 
-    /// Whether the filled draft is solids and nothing else; what is left open otherwise, as
-    /// [`Want::Solid`](crate::Want::Solid) refuses it.
+    /// Whether the draft is solids and nothing else, every face with material on a side of it;
+    /// what is left open or a sheet otherwise, as [`Want::Solid`](crate::Want::Solid) refuses it.
     pub(crate) fn solids_only(&self, left: &[Left]) -> Result<(), StitchError> {
         let d = &self.draft;
         for e in d.edges() {
@@ -624,6 +659,14 @@ impl Build<'_> {
                     Entity::Vertex(vertex),
                     SolidFault::LoneVertex,
                 ));
+            }
+        }
+        // A sheet closed on its own passes all of that with material on neither side.
+        for f in d.faces().map(scx_brep::Face::id) {
+            let [front, back] = FaceSide::BOTH.map(|side| region_of(d, (f, side)));
+            if !is_solid(d, front?)? && !is_solid(d, back?)? {
+                let (operand, face) = self.name_face(f);
+                return Err(not_solid(operand, Entity::Face(face), SolidFault::Sheet));
             }
         }
         Ok(())

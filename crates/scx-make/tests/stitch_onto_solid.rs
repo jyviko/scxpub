@@ -101,16 +101,22 @@ impl At {
             .body
     }
 
-    /// The four walls and the top of `[0, 10]^2 x [z, z + 5]`, five sheets, open below.
-    fn cap(&self, z: f64) -> Vec<Brep> {
+    /// The four walls and the top of the box from `lo` of `size`, five sheets, open below.
+    fn hood(&self, lo: [f64; 3], size: [f64; 3]) -> Vec<Brep> {
         let (x, y, up) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        let ([a, b, c], [dx, dy, dz]) = (lo, size);
         vec![
-            self.rect([0.0, 0.0, z], (x, 10.0), (up, 5.0)),
-            self.rect([0.0, 10.0, z], (x, 10.0), (up, 5.0)),
-            self.rect([0.0, 0.0, z], (y, 10.0), (up, 5.0)),
-            self.rect([10.0, 0.0, z], (y, 10.0), (up, 5.0)),
-            self.rect([0.0, 0.0, z + 5.0], (x, 10.0), (y, 10.0)),
+            self.rect([a, b, c], (x, dx), (up, dz)),
+            self.rect([a, b + dy, c], (x, dx), (up, dz)),
+            self.rect([a, b, c], (y, dy), (up, dz)),
+            self.rect([a + dx, b, c], (y, dy), (up, dz)),
+            self.rect([a, b, c + dz], (x, dx), (y, dy)),
         ]
+    }
+
+    /// The hood of `[0, 10]^2 x [z, z + 5]`.
+    fn cap(&self, z: f64) -> Vec<Brep> {
+        self.hood([0.0, 0.0, z], [10.0, 10.0, 5.0])
     }
 
     fn cube(&self) -> Brep {
@@ -443,6 +449,135 @@ fn a_body_in_the_closed_space_is_not_buried() {
     assert_eq!(solids(&b), 2);
 }
 
+#[track_caller]
+fn refused_buried(got: &Result<Stitched, StitchError>) {
+    assert!(
+        matches!(
+            got,
+            Err(StitchError::Unsupported(StitchUnsupported::Nesting {
+                why: NestingPending::Buried,
+                ..
+            }))
+        ),
+        "{got:?}"
+    );
+}
+
+/// The small cube has a hood of its own, so there are two spaces to fill. One in the other, the
+/// outer would bury the inner's solid and count its material twice: refused for a solid, both
+/// hoods left joined and unfilled otherwise. Apart, both fill: 1500 and 2.
+#[test]
+fn two_closed_spaces_fill_only_where_neither_holds_the_other() {
+    let at = At::all()[0];
+    let (cube, cap) = (at.cube(), at.cap(10.0));
+    for (x, nested) in [(4.0, true), (20.0, false)] {
+        let small = at.block([x, 4.0, 12.0], [1.0; 3]);
+        let hood = at.hood([x, 4.0, 13.0], [1.0; 3]);
+        let mut first = refs(&cube, &cap);
+        first.extend(refs(&small, &hood));
+        let mut inner_first = refs(&small, &hood);
+        inner_first.extend(refs(&cube, &cap));
+        let mut last = first.clone();
+        last.reverse();
+        for sheets in [&first, &inner_first, &last] {
+            if nested {
+                refused_buried(&sewn(sheets, Want::Solid));
+                let s = sewn(sheets, Want::Closed).unwrap();
+                assert!(s.report.inside.is_empty());
+                assert_eq!(s.done.body.faces().len(), 22);
+                assert!((vol(&s.done.body) - 1001.0).abs() < 1e-7);
+                continue;
+            }
+            for want in [Want::Solid, Want::Closed] {
+                let s = sewn(sheets, want).unwrap();
+                is_solid(&s.done.body, 1502.0, [20, 40, 24]);
+                assert_eq!(solids(&s.done.body), 2);
+                assert_eq!(s.report.inside.len(), 2);
+            }
+        }
+    }
+}
+
+/// A cylinder of radius and height 1 in the space, `g` off its wall at `x = 0`, its axes turned
+/// so that its box is loose and reaches past the space's: it is in the space all the same.
+/// Beside the far wall, where its box reaches into the space's, it is a solid of its own.
+#[test]
+fn a_cylinder_whose_box_reaches_past_the_space_is_not_buried() {
+    let at = At::all()[0];
+    let (cube, cap) = (at.cube(), at.cap(10.0));
+    let cylinder = |x: f64| {
+        let f = at.frame([x, 5.0, 12.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0]);
+        let one = Length::from_mm(1.0);
+        scx_make::cylinder(&f, one, one, &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body
+    };
+    for g in [0.2, 0.01, 0.0005] {
+        let inner = cylinder(1.0 + g);
+        let mut sheets = refs(&cube, &cap);
+        sheets.push(&inner);
+        for _ in 0..2 {
+            sheets.reverse();
+            refused_buried(&sewn(&sheets, Want::Solid));
+            let left = sewn(&sheets, Want::Closed).unwrap();
+            assert!(left.report.inside.is_empty());
+            let want = 1000.0 + core::f64::consts::PI;
+            assert!((vol(&left.done.body) - want).abs() < 1e-7);
+        }
+        let beside = cylinder(11.0 + g);
+        let mut sheets = refs(&cube, &cap);
+        sheets.push(&beside);
+        let b = sewn(&sheets, Want::Solid).unwrap().done.body;
+        is_solid(&b, 1500.0 + core::f64::consts::PI, [13, 23, 14]);
+        assert_eq!(solids(&b), 2);
+    }
+}
+
+/// Six sheets that close on their own beside the cube and its cap have no open edge, and no
+/// material on either side: no part of a solid, so refused by a face of theirs. Otherwise the
+/// cap's space fills and they are left the sheet they are. In the space, they are buried.
+#[test]
+fn a_closed_sheet_joined_to_no_solid_is_no_solid() {
+    let at = At::all()[0];
+    let (cube, cap) = (at.cube(), at.cap(10.0));
+    let shell = |x: f64| {
+        let mut six = at.hood([x, 4.0, 13.0], [1.0; 3]);
+        six.push(at.rect(
+            [x, 4.0, 13.0],
+            ([1.0, 0.0, 0.0], 1.0),
+            ([0.0, 1.0, 0.0], 1.0),
+        ));
+        six
+    };
+    let six = shell(20.0);
+    let mut sheets = refs(&cube, &cap);
+    sheets.extend(&six);
+    for _ in 0..2 {
+        sheets.reverse();
+        let got = sewn(&sheets, Want::Solid);
+        assert!(
+            matches!(
+                got,
+                Err(StitchError::Refused(StitchRefusal::NotSolid {
+                    at: Entity::Face(_),
+                    why: SolidFault::Sheet,
+                    ..
+                }))
+            ),
+            "{got:?}"
+        );
+        let s = sewn(&sheets, Want::Closed).unwrap();
+        assert_eq!(s.report.inside.len(), 1);
+        assert_eq!(s.done.body.faces().len(), 16);
+        assert_eq!(solids(&s.done.body), 1);
+        assert!((vol(&s.done.body) - 1500.0).abs() < 1e-7);
+    }
+    let six = shell(4.0);
+    let mut sheets = refs(&cube, &cap);
+    sheets.extend(&six);
+    refused_buried(&sewn(&sheets, Want::Solid));
+}
+
 /// A flange on the cap's rim: two sheets' edges lie on one edge of the cube, so neither is
 /// joined, and nothing is filled.
 #[test]
@@ -493,5 +628,10 @@ fn a_second_sheet_from_the_rim_is_refused_outside_and_inside_the_space() {
         assert!(left.report.inside.is_empty());
         assert_eq!(left.done.body.faces().len(), 12);
         assert!((vol(&left.done.body) - 1000.0).abs() < 1e-7);
+        // with a free body to place against the space, which the fin does not bound
+        let free = at.block([2.0, 4.0, 11.0], [1.0; 3]);
+        let mut sheets = refs(&cube, &cap);
+        sheets.push(&free);
+        refused_buried(&sewn(&sheets, Want::Solid));
     }
 }
