@@ -455,8 +455,8 @@ impl Swept {
                             .add(&ahead.times(&v.dot(&t0)))
                     });
                     let out = middle.add(&along).add(&up.times(&radius));
-                    lean.is_none_or(|by| {
-                        Self::over(&axes, outer, &out.add(&n.times(&by)), (n, n), unit)
+                    lean.as_ref().is_none_or(|by| {
+                        Self::over(&axes, outer, &out.add(&n.times(by)), (n, n), unit)
                     })
                 })
             }

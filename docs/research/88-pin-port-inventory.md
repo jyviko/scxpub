@@ -152182,6 +152182,8 @@ plane runs along the line, `50 / sqrt 2` from it, so it reaches the line's pipe 
   rounded, a height of some 1e-14, and is a touch; 1e-12 more on the diameter is past it, at each place tried. A path whose places are themselves rounded where it stands (turned, or far out on numbers that do not hold there) is decided on what is stored, so a
   touch drawn before such a move may come out on either side; past it the sweep is kept and the corner named. Not told, and so kept and named: a free-form section curve
   within its bound (some 1e-14 of its size) of the plane, and an end's plane within 1e-6 of holding the piece.
+  The cutter's hull still rules a piece out first, in world coordinates, but only where it is clear by more than their rounding (`clear_of`): its face lies on the mitre plane, so
+  8,388,608 mm out it could rule out what the section goes 2.5e-10 past. A section leaning on its arc within the frames' 1e-8 is allowed what that lean can add (`leaning`).
   On this path the touch is `d` = `50 sqrt 2` = 70.710678: mitred there (1,321,977.315), every swept point from the least past it (1,323,433.5). With the rounded first bend the
   plane leans by 2.3e-5 rad and the threshold is 70.712315; the slow test asks 70.7 and 70.73. It was the zone at first (`50 sqrt 2` + 2e-5): with exact arcs the
   mitre was then refused from about 1e-5 to 1.9e-5 past the touch, `SsiPair` `Unresolved` between the bend's torus and the mitre plane 5e-6 to 1e-5 into it, sizes main

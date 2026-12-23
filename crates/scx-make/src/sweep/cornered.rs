@@ -1832,6 +1832,17 @@ fn prisms_apart(a: (Vec<Point3>, Vec<Vec3>), b: (Vec<Point3>, Vec<Vec3>), zone: 
     })
 }
 
+/// Whether the hull `b` is apart from the cutter `a` by more than the rounding of the places
+/// both are read in: so near a cutter's face, on its mitre plane, only the section tells
+/// (`super::touch`, PF6845). A corner is a place and three products, a span three more, each
+/// of some units in the last place of the greatest coordinate: 64 of them hold all.
+fn clear_of(a: &Hull, b: Hull) -> bool {
+    let far = a.0.iter().chain(&b.0).fold(0.0_f64, |m, p| {
+        m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())
+    });
+    prisms_apart(a.clone(), b, 64.0 * f64::EPSILON * far)
+}
+
 /// One run: its given pieces in order, the corner it leaves and the one it arrives at.
 struct Run {
     pieces: Vec<usize>,
@@ -2745,12 +2756,9 @@ fn swept(
                             _ => axis,
                         };
                         let hulls = sweep_hulls(i, q, across, by_sides)?;
-                        // a hull under the zone into the cutter is not ruled out: the
+                        // a hull that may be into the cutter at all is not ruled out: the
                         // section says whether it only touches
-                        Ok(hulls
-                            .into_iter()
-                            .any(|h| !prisms_apart(cut.clone(), h, 0.0))
-                            && crosses(i))
+                        Ok(hulls.into_iter().any(|h| !clear_of(&cut, h)) && crosses(i))
                     };
                     // the piece the run's own piece meets at its other end, in this run or past
                     // the cut corner there (PF6806: a kink of 2.3e-5 rad where a line meets a
@@ -4175,6 +4183,40 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
+
+    /// The cutter's face lies on its mitre plane, so what is a hair past the plane is a hair
+    /// into the cutter: far out, where a coordinate's last place is more than that hair, the
+    /// cutter may not rule the piece out before the section is asked (PF6845).
+    #[test]
+    fn a_piece_a_hair_into_a_cutter_far_out_is_not_ruled_out() {
+        let disc = [Segment::circle(
+            Point2::new(0.0, 0.0),
+            25.0 * core::f64::consts::SQRT_2 + 2.5e-10,
+            scx_num::frame::Sense::Forward,
+        )];
+        let n = Vec3::new(0.0, 1.0, 1.0);
+        for k in 0..64 {
+            let far = 8_388_608.0 + 1000.0 * f64::from(k);
+            let shift = Vec3::new(far, -far, far);
+            let [from, to, at] = [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [150.0, 0.0, 50.0]]
+                .map(|[x, y, z]| Point3::new(x, y, z) + shift);
+            let sec = Section {
+                outer: &disc,
+                origin: from,
+                x: Vec3::Y,
+                y: Vec3::Z,
+                zone: 1e-5,
+            };
+            let across = n.normalized().unwrap().as_vec();
+            // the plane's normal is the box's width, the line its height
+            let face = Frame::new(at - Vec3::X * 150.0, Vec3::X, across).unwrap();
+            let past = [(0.0, -200.0), (90.0, -200.0), (90.0, 200.0), (0.0, 200.0)]
+                .map(|(x, y)| Point2::new(x, y));
+            let cut = prism(&face, &past, 100.0);
+            let band = sec.band(from, to, across).unwrap();
+            assert!(!clear_of(&cut, band), "{far}");
+        }
+    }
 
     fn boxed(at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Made<crate::BlockFaces> {
         let frame = Frame::new(
