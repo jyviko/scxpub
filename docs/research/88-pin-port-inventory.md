@@ -150791,7 +150791,7 @@ one group filled. Two such groups apart cost three starts, each kept on the stac
 - perf: user instructions of the op alone, Sample / Prove, after against before (before kept the shelf). The column's chamfer: 0.5 2.94M / 4.43M
   (2.89M / 4.38M), 5 4.35M / 5.97M (5.49M / 7.11M), 9 4.37M / 5.99M (5.53M / 7.15M), 10 37.1M / 56.5M (30.6M / 27.4M: 1.2x and 2.1x, the
   side taken whole, where the shelf was built). The rib's, asked by distance: 2.2 3.45M / 5.29M (3.41M / 5.24M), 3 52.4M / 50.6M, the same.
-  The pin: the column at 0.5 55.9M, refused past 1; the rib at 2.2 68.5M, at 3 180.8M. Rounds cost what they did.
+  The pin (before bce254529d): the column at 0.5 55.9M, refused past 1 (it builds the shelf at 2, 5 and 9 since bce254529d, not measured); the rib at 2.2 68.5M, at 3 180.8M. Rounds cost what they did.
 - Tests: `runon_inclusive` `a_chamfer_runs_down_past_its_foot_as_a_round_does`, `a_chamfer_of_two_distances_runs_down_too`,
   `a_chamfer_past_the_sides_whole_width_ends_on_the_top`,
   `a_chamfer_beside_a_square_step_ends_on_the_top`, `a_chamfer_leaves_no_ledge_under_the_cubes_top`,
