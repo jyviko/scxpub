@@ -41,6 +41,10 @@
 //! instead, and refuses the moves whose space is no straight prism; the truth of those is
 //! the same Boolean, so they build here.
 //!
+//! A closed shell apart from the moved faces (a hollow, a loose lump) is not counted: what a move
+//! passes of it, the edit takes out and puts back ([`crate::engulfed`]). Where another face is
+//! passed too, the Boolean with the swept space cuts the shell with the rest.
+//!
 //! perf: a move past a face whose box only comes near pays the space and one Boolean before the
 //! replacement.
 //!
@@ -372,6 +376,7 @@ fn through<K>(
     let mut near: Vec<BTreeSet<FaceId>> = Vec::with_capacity(with.len());
     let mut land: Vec<Option<Landing>> = Vec::with_capacity(with.len());
     let mut ways: BTreeMap<FaceId, Extent3d> = BTreeMap::new();
+    let loose = crate::engulfed::loose(body, &moved);
     for (f, to) in with {
         let next = beside(body, *f);
         if !next.is_disjoint(&moved) {
@@ -410,7 +415,7 @@ fn through<K>(
         let mut onto: Option<Landing> = None;
         let mut met = BTreeSet::new();
         for g in body.faces() {
-            if moved.contains(&g.id()) || next.contains(&g.id()) {
+            if moved.contains(&g.id()) || next.contains(&g.id()) || loose.contains(&g.id()) {
                 continue;
             }
             let Some(b) = g.surface_box() else {

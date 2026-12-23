@@ -149860,6 +149860,7 @@ A cylinder of radius 10, its wall ending at `y = s`; a bar whose square ridge to
 
 
 
+
 ## PF6944 as built (12-22, area-cone-reach-4): a face that leaves out the ruling a cone and a rod share
 
 Row PF6944 (tier S). A cone and a rod turned a hair about a shared ruling cross on it and once more beside it, with a crescent under the tolerance between. Where a face ended between the two, the closed form still named the ruling for the touch, clipped it away and answered `Empty`, which the full check reads as "these faces do not meet". Section at radius 2.5, turn 1e-3: the walls' distance changes sign 1.47e-3 off the ruling.
@@ -155535,3 +155536,42 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   beside a film go with the order), `removed_features.rs` (a film's own tilt).
 - sampled: none. retries: none. slow-downs: a box test and a closed form per wall beside a film left out; 256 boxes and normals for a wall that is a
   net or a torus near it (`// perf:`).
+
+## PF7269 as built (12-23): a hollow or a loose lump a moved face passes whole
+
+A hole's wall grown or moved over a hollow in the material left the hollow's shell standing in the hole's air: a void inside a void, its volume
+taken off a second time, and the full check found nothing, since no face crosses another. One picked face was enough. A loose lump that a
+raised face takes in was counted twice the same way.
+
+- `scx_local::without_engulfed` (`engulfed.rs`), after the replacement in both routes: `move_faces` and `scx_offset`'s direct edit. The faces
+  joined by edges and vertices are one set, and the regions say which set lies in which. A closed set (each face parts two regions) the
+  edit left as it was, with nothing changed in it, is a candidate; what holds a changed face, the skin round a cavity whose wall moved
+  among it, stays where it is.
+- The edit is made on the body without the candidates its faces come near (boxes), and they are put back by a Boolean: the lumps loose in
+  its air added, the hollows in its material cut out, each with what lies in it. A face that takes space away takes material of that body, so
+  it can cut a hollow and a lump in that hollow (the lump is what cutting the hollow's air out leaves, so the cut goes through it too), and
+  no loose lump. A face that adds space can take in a loose lump and a hollow in it, and no hollow of the body. No point of a set stands for
+  the rest of it: the Boolean settles contacts at edges, at vertices and along faces.
+- Nothing of a set left: it is removed. All of every set left: the edit stands as it was, ids and all. Part of one left (a hollow the wall
+  opens, a lump that stands out of the raised roof): the Boolean's body is the answer. A set goes with all that holds it and lies in it:
+  a group whose sets are all whole is left in place and keeps its ids, a group with a cut or passed set is made anew, what in it is not cut
+  too, and the changes name one successor of each entity there; where the Boolean removed a feature under the resolution, every group near is
+  made anew. This closes the partly cut hollow and lump of PF7238 too.
+- A flat face that passes nothing but such shells is moved by the replacement and this step; PF7149's swept space counts the faces of the moved
+  faces' own shell only (`engulfed::loose`). Taken by the swept space, a roof stopped where two parts of a lump meet was a Boolean's
+  `Defect(Build)`, and a hollow it did not reach got new ids.
+- A web or a cap thinner than the resolution that goes with a set is on the Boolean's record and in its warnings, and the edit carries both.
+- The Boolean refuses: its refusal is the edit's, in both routes. An open sheet near the edit stands and owes `Owed::EditPairs`. A changed
+  shell that leaves the hollow it lies in whole (a loose lump moved out through the material) is not asked (PF7238).
+- Open (PF4173): a cap thinner than the resolution that a ball stands over a flat face goes without a warning, as in any union or subtract.
+- `offset_faces` was right already: its join and its winding count the hollow.
+- The pin on the same four inputs: the hole grown is right, the hole moved wrong (12, `moved-hole-keeps-swallowed-hollow`), the floor with a
+  wall and the flat on a ball refused.
+
+Tests: scx-offset `tests/swallowed_hollow.rs`, closed forms, both routes, Full clean. Sampled: none. Retries: none.
+Cost: a body of one closed shell, whatever holes it has, reads its shell count and stops. One of more shells reads its sets and boxes. A
+candidate near the moved faces pays the body without the candidates and one Boolean for the lumps, one for the hollows, twice where one shell
+is cut and another not.
+Measured (instructions:u, release, this step alone, a plate 100 x 100 x 20 whose hole grows from 3 to 3.3, or to 3.9 to cut a hollow): 49 holes
+and no hollow 2.2k beside a replacement of 5.7M; a hollow in the far corner 0.18M and one 0.3 clear of the wall 0.28M beside 0.96M; a
+hollow the wall cuts 200M, one hole or 49, nearly all of it the Boolean of the ball and the wall. That move gave a crossing body before.

@@ -1150,12 +1150,12 @@ fn a_web_is_read_over_the_face_not_at_a_far_origin() {
 /// What the reading cost before it left the move to the replacement is in the move's work.
 #[test]
 fn a_move_handed_on_reports_what_its_reading_cost() {
-    // A closed hollow in a corner of the box of the round pocket's way, and clear of the way.
+    // A blind hole from below in a corner of the box of the round pocket's way, clear of the way.
     let b = cut(
         &block([0.0; 3], [60.0, 50.0, 20.0]),
         &cylinder([24.0, 25.0, 8.0], Z, 5.0, 20.0),
     );
-    let b = cut(&b, &cylinder([28.6, 29.6, 5.0], Z, 0.5, 2.0));
+    let b = cut(&b, &cylinder([28.6, 29.6, -1.0], Z, 0.5, 8.0));
     let floor = level(&b, [24.0, 25.0, 8.0]);
     let Surface::Plane(p) = b.face(floor).unwrap().surface().clone() else {
         panic!()
@@ -1175,7 +1175,7 @@ fn a_move_handed_on_reports_what_its_reading_cost() {
     let done = move_faces(&b, &[floor], down(-4.0), &mut cx).unwrap();
     assert!(done.report.work >= read, "{} of {read}", done.report.work);
     assert_eq!(cx.scratch.unreported(), 0);
-    holds(&done.body, 60000.0 - PI * 25.0 * 16.0 - PI * 0.25 * 2.0, 11);
+    holds(&done.body, 60000.0 - PI * 25.0 * 16.0 - PI * 0.25 * 7.0, 10);
 }
 
 /// The face `f` of `b` put on the plane of height `mid + rise (x - 24)` by the sweep alone.

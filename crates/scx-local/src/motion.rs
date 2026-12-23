@@ -571,7 +571,7 @@ fn moved_as_given(
         if let Some(plan) = plan {
             let mut done = plan.apply(body, cx)?;
             done.report.work += read;
-            return Ok(done);
+            return crate::engulfed::without_engulfed(body, done, cx);
         }
     }
     // A rigid motion carries the edges and vertices between the faces it moves (LO3s).
@@ -581,14 +581,13 @@ fn moved_as_given(
     // The replacement already read this body's records in Done::new.
     // A clean report has exactly the work the move returns. For any
     // other report rebuild the move's own warnings as before.
-    if done.report.is_clean() {
-        return Ok(done.kind());
-    }
-    Ok(Done::new(
-        done.body,
-        done.changes,
-        Report::empty(done.report.work),
-    ))
+    let done = if done.report.is_clean() {
+        done.kind()
+    } else {
+        Done::new(done.body, done.changes, Report::empty(done.report.work))
+    };
+    // The hollows and lumps the faces passed or cut go with the space they swept (PF7269).
+    crate::engulfed::without_engulfed(body, done, cx)
 }
 
 /// The share of a NURBS face's uv width its offset is made past each side of the face: the
