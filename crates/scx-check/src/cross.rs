@@ -10117,37 +10117,6 @@ mod tests {
         (body, [ids[0], ids[1]])
     }
 
-    /// Row `PF6664`: a flat net turned over beside a line that is one point by rounding only is not read
-    /// as its plane here, where the plane's side stands for the face's. The patch `(u (v - e), v, 1)`,
-    /// `e = 2^-52`, faces down below `v = e` and up above, on its plane throughout. With the line one
-    /// point as numbers (`e = 0`) it is read.
-    #[test]
-    fn a_flat_net_turned_over_beside_a_rounded_pole_is_not_read_as_its_plane() {
-        let (body, [a, _]) = flat_sheet();
-        let zone = body.resolution().zone().mm();
-        for e in [0.0, f64::EPSILON] {
-            let row = |u: f64| [0.0, 3.0].map(|v: f64| [u * (v - e), v, 1.0]);
-            let knots = |end: f64| KnotVector::new(1, vec![0.0, 0.0, end, end]).unwrap();
-            let points = [row(0.0), row(5.0)].concat();
-            let net = scx_nurbs_surface::Net::new(2, 2, points).unwrap();
-            let patch = NurbsSurface::new(knots(5.0), knots(3.0), net, None).unwrap();
-            let patch = Surface::Nurbs(Arc::new(patch));
-            let run = |v: f64| patch.point(Point2::new(5.0, v)).x;
-            assert!(run(1.5) > 0.0 && run(0.5 * e) <= 0.0 && (run(0.5 * e) < 0.0) == (e > 0.0));
-            let mut d = body.clone().into_draft();
-            d.face_mut(a).unwrap().surface = patch.clone();
-            let turned = d
-                .finish(&Document::default())
-                .map_err(|u| u.cause)
-                .unwrap()
-                .0;
-            let (stop, mut budget) = (Stop::new(), Budget::new(1 << 20));
-            let face = turned.face(a).unwrap();
-            let read = read_as(face, Read::Plane, zone, &stop, &mut budget);
-            assert_eq!(read.is_some(), e == 0.0, "{e}: {read:?}");
-        }
-    }
-
     /// Row PF2832: two flat NURBS faces across a smooth joint are read as their planes, which
     /// the closed forms prove one plane, and the pair is clean by the coincident rule with
     /// nothing undecided. A NURBS face that is no plane (a cylinder's side) is not flat.

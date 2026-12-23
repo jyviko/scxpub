@@ -150680,7 +150680,7 @@ sampled: none. retries: none.
   `a_strip_lost_to_the_knots_rounding_claims_nothing` (knots at `2^40`), `a_span_inside_the_strip_is_left_out_with_it`,
   `a_missing_side_is_owed_however_near_a_point_its_row_is`, `a_cone_with_a_rounded_apex_is_still_found`; scx-import-sc `build`:
   `a_form_crossing_over_itself_at_a_light_line_is_refused`, `a_form_turned_over_at_a_light_line_owes_its_side_there`,
-  `a_ball_whose_poles_were_rounded_owes_its_side_there`; scx-check `cross`:
-  `a_flat_net_turned_over_beside_a_rounded_pole_is_not_read_as_its_plane` (a caller that takes the side, on the reversed strip).
+  `a_ball_whose_poles_were_rounded_owes_its_side_there`; scx-boolean `ellipse_kind`:
+  `an_octant_whose_pole_is_a_point_by_rounding_keeps_its_net` (a caller that takes the side, on a reversed strip).
 - Slow-downs: each piece on such a row is asked again short of it (a ball with two such poles: 586 pieces, 578 before) and each strip enclosed once. A surface with no such row costs what it did.
 - sampled: none. retries: none. Pin route: none, the pin proves no side.

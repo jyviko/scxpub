@@ -31,7 +31,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Boundary, Net, NurbsSurface, ParamAxis};
 use scx_surface::{Sphere, Surface};
 
 fn read(net: NurbsSurface<3>) -> Option<Surface> {
@@ -100,12 +100,52 @@ fn octant() -> NurbsSurface<3> {
     ball.to_nurbs(&over).unwrap()
 }
 
+/// `octant` with its pole's control points moved to `at(i)` for the `i`th of them, the pole at `z` 5.
+fn octant_to(at: impl Fn(usize, [f64; 3]) -> [f64; 3]) -> NurbsSurface<3> {
+    let net = octant();
+    let cols = net.points().ncols();
+    let mut k = 0;
+    let points = net.points().map(|&p| {
+        let (i, j) = (k / cols, k % cols);
+        k += 1;
+        if j + 1 == cols { at(i, p) } else { p }
+    });
+    net.with_points(points).unwrap()
+}
+
+/// An octant whose pole is one point as numbers is its sphere.
 #[test]
 fn a_spheres_octant_is_its_sphere() {
-    match read(octant()) {
+    match read(octant_to(|_, _| [0.0, 0.0, 5.0])) {
         Some(Surface::Sphere(s)) => assert!((s.radius().mm() - 5.0).abs() < 1e-9, "{s:?}"),
         other => panic!("not the sphere: {other:?}"),
     }
+}
+
+/// Row `PF6664`: a Boolean writes a face as the sphere in the net's place, side and all, so it keeps a
+/// net whose side is not proved to its pole. The octant's own pole is a point by rounding only (its
+/// control points there are some `1e-16` mm apart); with those points on the far side of the axis the
+/// net does face the other way beside the pole. The sphere was read in both.
+#[test]
+fn an_octant_whose_pole_is_a_point_by_rounding_keeps_its_net() {
+    let ends = |n: &NurbsSurface<3>| {
+        let d = n.domain();
+        [
+            n.one_point_exactly(ParamAxis::U, d.y_max()),
+            n.boundary_collapsed(Boundary::VMax, 0.0).unwrap(),
+        ]
+    };
+    let own = octant();
+    assert_eq!(ends(&own), [false, true]);
+    assert_eq!(read(own), None);
+    let e = 5.0 * f64::EPSILON;
+    let turned = octant_to(|i, _| match i {
+        0 => [-e, 0.0, 5.0],
+        1 => [-e, -e, 5.0],
+        _ => [0.0, -e, 5.0],
+    });
+    assert_eq!(ends(&turned), [false, true]);
+    assert_eq!(read(turned), None);
 }
 
 #[test]
