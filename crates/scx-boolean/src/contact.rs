@@ -3685,12 +3685,11 @@ fn on_rails(
             return Ok(OnRails::Ordinary);
         };
         let reach = ops.coincidence(recorded(ee.accuracy()), recorded(re.accuracy()));
-        // looked for in pieces of a quarter of the reach, so that a few of them left undecided
-        // side by side are still one place for the reach. Where the two
-        // run nearly along each other the crossings are read off the gap between them, each
-        // proved however near the next, and a touch is one short place (row `PF7469`: searched
-        // for at the rounding, a touch took millions of pieces, some `2 sqrt(2 r tol)` over
-        // `tol`)
+        // Where the two run nearly along each other the crossings are read off the gap between
+        // them, each proved however near the next, and a touch is one short place (row `PF7469`:
+        // searched for at the rounding, a touch took millions of pieces, some `2 sqrt(2 r tol)`
+        // over `tol`). What that leaves is searched in pieces of a quarter of the reach, then,
+        // for so many halvings, down to the rounding, where a crossing of two nets is proved
         let zeros = match ec.pair_crossings(
             *ei,
             rc,

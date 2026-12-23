@@ -32,7 +32,7 @@
 //! | errors of the solve ignored | the range, tolerance, budget and stop as typed causes |
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -558,9 +558,11 @@ impl Curve {
     /// it, found in a few steps. A place left wider than that is one where the gap is not known
     /// to bend one way: any number of crossings may lie in it.
     ///
-    /// Two curves within `tol` of each other over a length are first looked at in at most
-    /// 256 smaller pieces for crossings of their own, unless they are within `exact`, the
-    /// rounding, there; past those pieces they are one stretch.
+    /// What neither settles at `tol` (a piece as small as that, or two curves within it of each
+    /// other over a length) is searched on down to `exact`, the rounding, the widest pieces
+    /// first, for at most 2048 halvings in all: a crossing there is proved once the pieces are
+    /// small enough. What is left after them is answered as at `tol`, an unproved place or a
+    /// stretch.
     ///
     /// # Errors
     ///
@@ -622,17 +624,16 @@ impl Curve {
     }
 }
 
-/// How many pieces of a run within the tolerance, but not within the rounding, are halved for
-/// crossings of their own ([`Curve::pair_crossings`]): a bend that turns once is told apart in
-/// some tens; a run that weaves all along is a stretch after these.
-const LOOKS: usize = 256;
+/// How many halvings below the tolerance [`Curve::pair_crossings`] makes: a crossing of two nets
+/// at a small angle takes some tens to some hundreds.
+const LOOKS: usize = 2048;
 
 /// How crossings are read off the gap of two curves running along each other ([`fold`]).
 #[derive(Clone, Copy)]
 struct Folds {
     /// The view they are seen along.
     view: Vec3,
-    /// The gap within which a run is a stretch at once.
+    /// The tolerance what is left undecided is searched on to.
     exact: f64,
 }
 
@@ -666,22 +667,27 @@ fn zero_search(
     let mut proved: Vec<PairZero> = Vec::new();
     let mut near: Vec<[[f64; 2]; 2]> = Vec::new();
     let mut pieces = Vec::new();
-    let mut looks = folds.map_or(0, |_| LOOKS);
-    // whether the two run together within the rounding there
-    let runs = |ranges, limits| {
-        folds.is_some_and(|f| {
-            matches!(
-                stretch::stretch(sys, ranges, limits, f.exact),
-                Stretch::Line(_)
-            )
-        })
-    };
+    let mut looks = LOOKS;
+    // the pairs undecided at the tolerance, searched on below it first come first served, so
+    // the widest first and none at the cost of the rest
+    let mut later = VecDeque::new();
     // each pair carries whether its answers are already proved isolated (no stretch in it,
     // nor in its parts), so the stretch test is not run again on its parts
-    while let Some((ranges, limits, isolated)) = stack.pop() {
+    loop {
+        let (next, below) = match stack.pop() {
+            Some(next) => (next, None),
+            None => match later.pop_front() {
+                Some(next) => (next, folds.map(|f| f.exact)),
+                None => break,
+            },
+        };
+        let (ranges, limits, isolated) = next;
         if !keep(ranges) {
             continue;
         }
+        // whether what stays undecided here is searched on
+        let more = folds.is_some() && looks > 0;
+        let tol = below.filter(|_| more).unwrap_or(tol);
         let test = normal_test(sys, ranges, limits, tol);
         // widened as a small pair is, so that a crossing on the pair's edge is inside; what
         // lies in the widening alone is its neighbour's to find
@@ -726,18 +732,27 @@ fn zero_search(
                     });
                 }
             }
+            Normal::Small if more && below.is_none() => {
+                later.push_back((ranges, limits, isolated));
+            }
             Normal::Small if isolated => near.push(ranges),
             Normal::Small => match stretch::stretch(sys, ranges, limits, tol) {
-                Stretch::Line(_) if looks > 0 && !runs(ranges, limits) => near.push(ranges),
                 Stretch::Line(piece) => pieces.push(piece),
                 Stretch::Isolated | Stretch::Open => near.push(ranges),
             },
+            // the halvings below the tolerance are spent: answered as at the tolerance
+            Normal::Split(_) if below.is_some() && !more => {
+                match stretch::stretch(sys, ranges, limits, tol) {
+                    Stretch::Line(piece) if !isolated => pieces.push(piece),
+                    _ => near.push(ranges),
+                }
+            }
             Normal::Split(spread) => {
                 let isolated = isolated
                     || match stretch::stretch(sys, ranges, limits, tol) {
-                        Stretch::Line(_) if looks > 0 && !runs(ranges, limits) => {
-                            looks -= 1;
-                            false
+                        Stretch::Line(_) if more && below.is_none() => {
+                            later.push_back((ranges, limits, false));
+                            continue;
                         }
                         Stretch::Line(piece) => {
                             pieces.push(piece);
@@ -748,6 +763,11 @@ fn zero_search(
                     };
                 charge(budget, stop)?;
                 match halves(ranges, spread) {
+                    Some([lo, hi]) if below.is_some() => {
+                        looks -= 1;
+                        later.push_back((lo, limits, isolated));
+                        later.push_back((hi, limits, isolated));
+                    }
                     Some([lo, hi]) => {
                         stack.push((hi, limits, isolated));
                         stack.push((lo, limits, isolated));
