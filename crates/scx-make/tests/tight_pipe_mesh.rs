@@ -26,7 +26,7 @@ use scx_brep::{Brep, Document};
 use scx_make::{Path, PathFrame, Piece, Shape, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{atan2, cos, sin};
+use scx_num::fmath::atan2;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
