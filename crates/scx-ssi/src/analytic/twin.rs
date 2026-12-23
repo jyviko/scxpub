@@ -255,18 +255,17 @@ pub(super) fn one_turned(
             .map(|t| (t, tol - t.gap))
     };
     let (ra, rb) = (turning(x)?, turning(y)?);
-    let (ra, rb, (t, left)) = match one(&ra, &rb) {
-        Some(t) => (ra, rb, t),
+    let (ra, rb, (t, left)) = if let Some(t) = one(&ra, &rb) {
+        (ra, rb, t)
+    } else {
         // The nets of two trimmed faces of one surface are cut at each face's own `v`: over
         // the stretch both hold, they are one where they keep the surface's own parameter.
-        None => {
-            let (a, b) = (ra.revolution.range(), rb.revolution.range());
-            let both = Extent1d::new(a.min().max(b.min()), a.max().min(b.max()))
-                .filter(|v| a != b && v.length() > 0.0)?;
-            let (ra, rb) = (ra.over(both)?, rb.over(both)?);
-            let t = one(&ra, &rb)?;
-            (ra, rb, t)
-        }
+        let (a, b) = (ra.revolution.range(), rb.revolution.range());
+        let both = Extent1d::new(a.min().max(b.min()), a.max().min(b.max()))
+            .filter(|v| a != b && v.length() > 0.0)?;
+        let (ra, rb) = (ra.over(both)?, rb.over(both)?);
+        let t = one(&ra, &rb)?;
+        (ra, rb, t)
     };
     // each patch's window: the turning parameter's, the generator's
     let window = |r: &Turning<'_>, e: &Extent2d| {
