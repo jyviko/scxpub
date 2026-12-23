@@ -603,6 +603,20 @@ impl Assembler<'_> {
         sweep(&self.fine_pieces(about, l)?, self.allowance())
     }
 
+    /// Whether loop `l`, which does not go round the axis through `centre` along `axis`, runs
+    /// anticlockwise about the normal away from that axis; `None` where it goes round it or
+    /// the area it encloses does not certainly tell. On a surface whose height along the axis
+    /// goes one way from pole to pole.
+    pub(crate) fn rims_run(
+        &self,
+        centre: Point3,
+        axis: Vec3,
+        l: &[(EdgeId, Sense)],
+    ) -> Option<bool> {
+        let s = self.sweep(&about_axis(centre, axis)?, l)?;
+        (s.turns == 0 && s.area.abs() > s.error).then_some(s.area > 0.0)
+    }
+
     /// The Bezier pieces of loop `l` about an axis, in its order, each edge read in [`PARTS`]
     /// parts. An edge the loop runs both ways, a seam, is passed over. `None` for an edge with
     /// no NURBS form.

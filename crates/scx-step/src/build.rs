@@ -2041,8 +2041,8 @@ impl Reading<'_> {
     /// other says the opposite or is off the rim's circle past the allowance; both, or
     /// neither, or a half that says nothing, and no seam, is refused
     /// ([`BuildError::EitherHalf`]): the file does not say which. A face no such
-    /// disk decides is decided by its shell where that lies all inside the conic's surface
-    /// ([`Reading::enclosed_half`]). Each face is decided by its own disk, each shell (a void too) on its own, so no choice waits on another's
+    /// disk decides is decided by its rims together, or by a shell all inside the conic's surface
+    /// ([`Reading::ellipsoid_half`]). Each face is decided by its own disk, each shell (a void too) on its own, so no choice waits on another's
     /// (t2 1218zzHF, row PF5745).
     fn half(
         &self,
@@ -2074,12 +2074,12 @@ impl Reading<'_> {
             ([None, Some(_)], &[m]) if e.off[0] => Ok(Some(m)),
             _ if e.seam => Ok(None),
             _ => {
-                let enclosed = if sheet {
+                let proved = if sheet {
                     None
                 } else {
-                    self.enclosed_half(faces, part, e, shell, rec)?
+                    self.ellipsoid_half(faces, part, e, shell, rec)?
                 };
-                enclosed.map(Some).ok_or(BuildError::EitherHalf {
+                proved.map(Some).ok_or(BuildError::EitherHalf {
                     shell: shell.entity,
                     face: part.id,
                 })
@@ -2087,25 +2087,27 @@ impl Reading<'_> {
         }
     }
 
-    /// The half of the face `part` of a shell that lies all inside the revolved conic, an
-    /// ellipsoid (rows PF7477, PF7600, PF7601: a squashed ball with a hole in its side, or cut
-    /// by a plane however it lies).
+    /// The half of the face `part` on a revolved conic that is an ellipsoid, where the file
+    /// proves whether the face's normal points out of it (rows PF7477, PF7600, PF7601: a
+    /// squashed ball with a hole in its side, or cut by a plane however it lies). It is the
+    /// half whose normal, with the face's sense, does so. Two statements prove it:
     ///
-    /// The shell's other faces are each on a plane, a cylinder or a cone, so inside the hull of
-    /// their edges (and the cone's tip), or on this same surface. Where every edge is inside
-    /// the ellipsoid, which is convex, so is the shell and the region it bounds. The region is
-    /// then on the ellipsoid's inner side of this face, whose outward normal is so the
-    /// ellipsoid's own: the half whose normal, with the face's sense, is that one is the face's.
-    /// No rim is asked which way it runs, nor which face is beside it.
+    /// - **Its rims, two or more**, none going round the axis and all running the same way
+    ///   round: the face, which reaches them all, is outside each, for inside each it would be
+    ///   as many pieces. So they run clockwise about its normal ([`Assembler::rims_run`]).
+    /// - **Its shell**: the other faces are each on a plane, a cylinder or a cone, so inside the
+    ///   hull of their edges (and the cone's tip), or on this same surface. Where every edge is
+    ///   inside the ellipsoid, which is convex, so is the shell and the region it bounds. The
+    ///   region is then on the ellipsoid's inner side of this face, whose outward normal is so
+    ///   the ellipsoid's own.
     ///
-    /// `None` where some of this is not shown (a block with a dimple, a bowl with a flat floor:
-    /// the shell reaches past the ellipsoid and may be on either side of it), or where the
-    /// halves' normals do not tell them apart.
+    /// `None` where neither holds (a block with one dimple: its rim bounds a dimple or a knob,
+    /// and the file does not say which), or where the halves' normals do not tell them apart.
     ///
     /// # Errors
     ///
     /// [`BuildError`] where the budget runs out or the caller stops.
-    fn enclosed_half(
+    fn ellipsoid_half(
         &self,
         faces: &[Seen],
         part: &Part,
@@ -2116,18 +2118,32 @@ impl Reading<'_> {
         let Some(ball) = Ellipsoid::of(e, self.asm.allowance()) else {
             return Ok(None);
         };
-        if !self.shell_inside(&ball, faces, part) {
+        let rims = || {
+            let [first, _, ..] = part.loops.as_slice() else {
+                return None;
+            };
+            let way = self.asm.rims_run(ball.centre, ball.axis, &first.uses)?;
+            let same = |l: &BoundSpec| self.asm.rims_run(ball.centre, ball.axis, &l.uses);
+            part.loops
+                .iter()
+                .all(|l| same(l) == Some(way))
+                .then_some(!way)
+        };
+        // The face's normal as the file has it leaves the region, but for a shell the file
+        // reverses, and again for a void, whose region is the cavity.
+        let region = || {
+            self.shell_inside(&ball, faces, part)
+                .then_some(shell.reversed == (shell.role == ShellRole::Void))
+        };
+        let Some(leaves) = rims().or_else(region) else {
             return Ok(None);
-        }
+        };
         let Some(at) = part.loops.iter().flat_map(|l| &l.uses).find_map(|&(x, _)| {
             let (curve, over) = self.asm.edge_run(x)?;
             Some(curve.point(over.min() + 0.5 * over.length()))
         }) else {
             return Ok(None);
         };
-        // The face's normal as the file has it leaves the region, but for a shell the file
-        // reverses, and again for a void, whose region is the cavity.
-        let leaves = shell.reversed == (shell.role == ShellRole::Void);
         let (read, _) = geom::untrimmed(&part.trimmed);
         let mut fits = Vec::new();
         for mid in e.mids {
@@ -2160,7 +2176,7 @@ impl Reading<'_> {
     }
 
     /// Whether every face of the shell `faces` but `part` is inside the ellipsoid `ball` of
-    /// `part`'s surface or on it ([`Reading::enclosed_half`]).
+    /// `part`'s surface or on it ([`Reading::ellipsoid_half`]).
     fn shell_inside(&self, ball: &Ellipsoid, faces: &[Seen], part: &Part) -> bool {
         let own: BTreeSet<EdgeId> = part
             .loops

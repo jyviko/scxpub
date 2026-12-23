@@ -152865,11 +152865,12 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
 
 ## PF7600, PF7601 as built (2026-12-23, area-step-seamless-ball): a squashed ball with a round hole in its side, or cut by a leaning plane
 
-- A whole ellipse turned about its own axis covers its ellipsoid twice, with opposite normals, so a face on it is on one half or the other. `Reading::enclosed_half` proves which: the shell's other faces are each on a plane, a
-  cylinder or a cone (inside the hull of their edges and tip) or on the same surface; where every edge is inside the ellipsoid, which is convex, so is the solid, and the face's outward normal is the ellipsoid's own.
-- It asks no rim which way it runs and takes any number of them, so it also covers the flat cuts beside the axis of PF7477.
+- A whole ellipse turned about its own axis covers its ellipsoid twice, with opposite normals, so a face on it is on one half or the other. `Reading::ellipsoid_half` proves which, by either of two
+  statements. Two rims or more that go round no axis and run the same way round have the face outside them all, so they run clockwise about its normal. Or the shell's other faces are each on a plane, a cylinder or a cone (inside
+  the hull of their edges and tip) or on the same surface: where every edge is inside the ellipsoid, which is convex, so is the solid, and the face's outward normal is the ellipsoid's own.
+- The second asks no rim which way it runs, so it also covers the single flat cut beside the axis of PF7477.
 - Not the pin's rule: `revolution_of` takes the half the ellipse's parameter starts on, and reads these same solids as the piece cut away where the file starts the ellipse on the other side
   (bug:step-squashed-ball-half-by-where-its-ellipse-starts).
-- Still refused (`EitherHalf`): a shell that reaches past the ellipsoid (a dimple or a bowl in a block), or with a face on another kind of surface (a rounded rim).
-- Tests, in `sc_b17_step.rs`: the hole (against its integral) and the cut at four angles (closed form), with the ellipse started on either side; a bowl with a flat floor, never read as the ball.
+- Still refused (`EitherHalf`): one rim, in a shell that reaches past the ellipsoid (a dimple in a block, which the file does not tell from a knob) or has a face on another kind of surface (a rounded rim).
+- Tests, in `sc_b17_step.rs`: the hole (against its integral) and the cut at four angles (closed form), with the ellipse started on either side; a bowl with a flat floor, in the four ways to write its start and sense.
 - sampled: none. retries: none.

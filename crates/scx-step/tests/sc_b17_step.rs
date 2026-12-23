@@ -1696,13 +1696,13 @@ fn a_squashed_ball_cut_by_a_leaning_plane_imports_whole() {
         (85.0, false),
     ] {
         let (nx, nz) = fmath::sin_cos(degrees.to_radians());
-        let l = nx.hypot(0.6 * nz);
+        let l = fmath::hypot(nx, 0.6 * nz);
         let (ux, uz) = (nx / l, 0.6 * nz / l);
         // The plane is `n . p = nz`: at h = nz / l from the centre in the ball.
         let h = nz / l;
         let r = (25.0 - h * h).sqrt();
         let at = [h * ux, 0.0, 0.6 * h * uz];
-        let short = r * uz.hypot(0.6 * ux);
+        let short = r * fmath::hypot(uz, 0.6 * ux);
         let mut w = E::default();
         let ball = squashed_ball(&mut w, far);
         // Its longer axis is along y, square to the lean.
@@ -1730,42 +1730,47 @@ fn a_squashed_ball_cut_by_a_leaning_plane_imports_whole() {
 }
 
 /// A block with a bowl in its top, the squashed ball's side between planes at 3 on either side
-/// of its centre, the lower the bowl's flat floor. The floor's face looks into the bowl, and the
-/// bowl's wall goes the way it looks: the wall read as if the ball were the solid would be on
-/// the wrong half. Nothing in the file says the half outright, so the bowl may be refused, but
-/// built it is the block's `13 x 20 x 20` less `0.6 x 132 pi`.
+/// of its centre, the lower the bowl's flat floor: `13 x 20 x 20` less `0.6 x 132 pi`. The shell
+/// reaches past the ball, so it does not say which half of the ellipse the bowl's face is on;
+/// its two rims do, whichever way its sense is written and wherever the ellipse starts.
 #[test]
-fn a_bowl_with_a_flat_floor_is_never_read_as_the_ball() {
-    let mut w = E::default();
-    let ball = squashed_ball(&mut w, false);
-    let rim = |w: &mut E, x: f64| {
-        let a = w.axis([x, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        let e = w.add(format!("ELLIPSE('',#{a},4.,2.4)"));
-        let v = w.vertex([x, 4.0, 0.0]);
-        let e = w.add(format!("EDGE_CURVE('',#{v},#{v},#{e},.T.)"));
-        (e, w.add(format!("PLANE('',#{a})")))
-    };
-    let ((mouth, top), (foot, floor)) = (rim(&mut w, 3.0), rim(&mut w, -3.0));
-    let mut block = Block::new(&mut w, [[-10.0, 3.0], [-10.0, 10.0], [-10.0, 10.0]], |p| p);
-    let mut faces: Vec<usize> = [0, 2, 3, 4, 5].map(|k| block.side(&mut w, k)).into();
-    let l = block.ring(&mut w, 1);
-    let (outer, hole) = (
-        w.bound(&l, true, true),
-        w.bound(&[(mouth, false)], false, true),
-    );
-    faces.push(w.face(&[outer, hole], top, true));
-    let disc = w.bound(&[(foot, true)], false, true);
-    faces.push(w.face(&[disc], floor, true));
-    let (upper, lower) = (
-        w.bound(&[(mouth, true)], false, true),
-        w.bound(&[(foot, false)], false, true),
-    );
-    faces.push(w.face(&[upper, lower], ball, false));
-    let volume = 5200.0 - 0.6 * 132.0 * PI;
-    match whole_solid(&w.solid(&faces, 1e-7)) {
-        Ok(b) => assert!(rel(vol(&b), volume) < 1e-6, "{} of {volume}", vol(&b)),
-        Err(e) => assert!(e.contains("EitherHalf"), "{e}"),
+fn a_bowl_of_a_squashed_ball_with_a_flat_floor_imports_whole() {
+    let mut failed = Vec::new();
+    for (far, sense) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("far {far}, sense {sense}");
+        let mut w = E::default();
+        let ball = squashed_ball(&mut w, far);
+        let rim = |w: &mut E, x: f64| {
+            let a = w.axis([x, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            let e = w.add(format!("ELLIPSE('',#{a},4.,2.4)"));
+            let v = w.vertex([x, 4.0, 0.0]);
+            let e = w.add(format!("EDGE_CURVE('',#{v},#{v},#{e},.T.)"));
+            (e, w.add(format!("PLANE('',#{a})")))
+        };
+        let ((mouth, top), (foot, floor)) = (rim(&mut w, 3.0), rim(&mut w, -3.0));
+        let mut block = Block::new(&mut w, [[-10.0, 3.0], [-10.0, 10.0], [-10.0, 10.0]], |p| p);
+        let mut faces: Vec<usize> = [0, 2, 3, 4, 5].map(|k| block.side(&mut w, k)).into();
+        let l = block.ring(&mut w, 1);
+        let (outer, hole) = (
+            w.bound(&l, true, true),
+            w.bound(&[(mouth, false)], false, true),
+        );
+        faces.push(w.face(&[outer, hole], top, true));
+        let disc = w.bound(&[(foot, true)], false, true);
+        faces.push(w.face(&[disc], floor, true));
+        let (upper, lower) = (
+            w.bound(&[(mouth, true)], false, true),
+            w.bound(&[(foot, false)], false, true),
+        );
+        faces.push(w.face(&[upper, lower], ball, sense));
+        let volume = 5200.0 - 0.6 * 132.0 * PI;
+        match whole_solid(&w.solid(&faces, 1e-7)) {
+            Ok(b) if b.faces().len() == 8 && rel(vol(&b), volume) < 1e-6 => {}
+            Ok(b) => failed.push(format!("{what}: volume {} of {volume}", vol(&b))),
+            Err(e) => failed.push(format!("{what}: {e}")),
+        }
     }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// SolidCraft's
