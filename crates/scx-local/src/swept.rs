@@ -43,19 +43,22 @@
 //!
 //! A closed shell apart from the moved faces (a hollow, a loose lump) counts as any other face
 //! ([`moved_through`]), so a move past one is the Boolean's. The moves of this crate do not count
-//! it ([`moved_through_beside`]): they end by taking out and putting back what they passed of it
+//! it ([`Apart::Left`]): they end by taking out and putting back what they passed of it
 //! ([`crate::engulfed`]). Where another face is passed too, the Boolean with the swept space cuts
 //! the shell with the rest.
 //!
 //! perf: a move past a face whose box only comes near pays the space and one Boolean before the
 //! replacement.
 //!
-//! The move is not taken here (`None`) where the space is not made: moved faces beside one
-//! another, a moved plane that is not wholly to one side of where it was, an outline or side of
-//! a kind the makers do not take.
+//! The move is not taken here where the space is not made: moved faces beside one another, a
+//! moved plane that is not wholly to one side of where it was, an outline or side of a kind the
+//! makers do not take. The replacement then makes it and is asked whether its faces cross
+//! ([`crate::motion`]). Where they do and all the moved faces are flat, they are taken in turn
+//! ([`moved_in_turn`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_bodyq::Convexity;
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, Entity, EntityChanges, Face, FaceId, Origin, VertexId};
@@ -103,6 +106,16 @@ struct Space {
 /// A face the way ends less than the zone short of, over all of the way: its plane and the most
 /// that is left, mm.
 type Landing = (Surface, f64);
+
+/// What [`read_through`] makes of a move.
+pub(crate) enum Swept<K> {
+    /// The body with the swept spaces added and cut: a face was passed or landed on.
+    Made(Done<K>),
+    /// No face not beside the moved ones is passed: the replacement is the move.
+    Clear,
+    /// Not read: moved faces beside one another, a face or side that is not taken.
+    Unread,
+}
 
 /// Whether two planes are one direction to rounding: over any body their tilt is no length.
 fn same_way(a: Vec3, b: Vec3) -> bool {
@@ -356,48 +369,148 @@ pub fn moved_through<K>(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<K>>, LocalError> {
-    reported(body, with, Apart::Counted, cx)
-}
-
-/// [`moved_through`], with no closed shell apart from the moved faces counted: only for a caller
-/// that hands the body it then makes to [`crate::without_engulfed`]. Without that a hollow the
-/// move passed whole would stay, in the air.
-///
-/// # Errors
-///
-/// As [`moved_through`].
-pub(crate) fn moved_through_beside<K>(
-    body: &Brep,
-    with: &[(FaceId, Surface)],
-    cx: &mut Cx<'_>,
-) -> Result<Option<Done<K>>, LocalError> {
-    reported(body, with, Apart::Left, cx)
+    Ok(match read_through(body, with, Apart::Counted, cx)? {
+        Swept::Made(done) => Some(done),
+        Swept::Clear | Swept::Unread => None,
+    })
 }
 
 /// What becomes of the closed shells apart from the moved faces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Apart {
+pub(crate) enum Apart {
     /// They are passed as any other face is.
     Counted,
-    /// They are left to the caller, who puts right what the move passed of them.
+    /// They are left to the caller, who puts right what the move passed of them: only for one
+    /// that hands the body it then makes to [`crate::without_engulfed`]. Without that a hollow
+    /// the move passed whole would stay, in the air.
     Left,
 }
 
-/// [`through`] with its work reported.
-fn reported<K>(
+/// [`moved_through`], saying where it makes no body whether the way is clear.
+pub(crate) fn read_through<K>(
     body: &Brep,
     with: &[(FaceId, Surface)],
     apart: Apart,
     cx: &mut Cx<'_>,
-) -> Result<Option<Done<K>>, LocalError> {
+) -> Result<Swept<K>, LocalError> {
     let since = cx.scratch.unreported();
     let mut done = through(body, with, apart, cx)?;
     // What the reading cost goes with the body it made. Where the move is left to the caller it
     // stays with the scratch, for the caller's own report.
-    if let Some(done) = &mut done {
+    if let Swept::Made(done) = &mut done {
         done.report.work += cx.scratch.take_unreported(since);
     }
     Ok(done)
+}
+
+/// `body` with its plane faces moved onto the planes `with`, some of them beside one another,
+/// where the plain move is known to pass a face through another; `None` where a space is not
+/// made. Each face sweeps its space on the body the faces before it moved in, so two beside one
+/// another make the corner between them once, and the spaces count as those of any others do
+/// (module docs).
+///
+/// # Errors
+///
+/// As [`moved_through`].
+pub(crate) fn moved_in_turn<K>(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<K>>, LocalError> {
+    let since = cx.scratch.unreported();
+    let mut spaces = Vec::with_capacity(with.len());
+    let mut moved: Option<Brep> = None;
+    let turns = turns(body, with)?;
+    let with: Vec<(FaceId, Surface)> = turns
+        .into_iter()
+        .filter_map(|i| with.get(i).cloned())
+        .collect();
+    let with = with.as_slice();
+    for (i, (f, to)) in with.iter().enumerate() {
+        let on = moved.as_ref().unwrap_or(body);
+        let Some(mut s) = space(on, *f, to, None, cx)? else {
+            return Ok(None);
+        };
+        // A step wall of a face moved before is no face of the body.
+        s.lies.retain(|_, g| body.face(*g).is_some());
+        spaces.push(s);
+        if i + 1 == with.len() {
+            break;
+        }
+        match replace_faces(on, &[(*f, to.clone())], cx) {
+            Ok(done) => {
+                cx.scratch.note_unreported(done.report.work);
+                moved = Some(done.body);
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
+                return Err(e);
+            }
+            Err(_) => return Ok(None),
+        }
+    }
+    let Some(order) = order(body, &spaces, cx)? else {
+        return Err(MoveRefusal::SweepsOverlap {
+            faces: with.iter().map(|w| w.0).collect(),
+        }
+        .into());
+    };
+    let Some(made) = summed(body, &spaces, order, cx)? else {
+        return Ok(None);
+    };
+    let mut made = sound(body, made, with, &spaces, cx)?;
+    made.report.work += cx.scratch.take_unreported(since);
+    Ok(Some(made))
+}
+
+/// The least angle between two moved faces for their edge to be a corner.
+const CORNER: f64 = 1e-6;
+
+/// The order the faces of `with` are taken in, as its indices. Of two beside one another, one
+/// adding and one cutting, the one that makes the other smaller goes first: the adding one in a
+/// corner of the air (a pocket's), the cutting one on a corner of the material (a boss's). Their
+/// spaces then lie beside each other and not over. Any order counts the same; where the faces
+/// ask for a ring of them, the rest are taken as given.
+fn turns(body: &Brep, with: &[(FaceId, Surface)]) -> Result<Vec<usize>, LocalError> {
+    let mut adds = Vec::with_capacity(with.len());
+    for (f, to) in with {
+        let rise = match (body.face(*f), to) {
+            (Some(face), Surface::Plane(q)) => match face.surface() {
+                Surface::Plane(p) => rises(face, p, q).map(|[a, b]| a + b),
+                _ => None,
+            },
+            _ => None,
+        };
+        let out = out_side(body, *f)?;
+        adds.push(rise.zip(out).map(|(r, o)| r * o > 0.0));
+    }
+    let mut before: Vec<(usize, usize)> = Vec::new();
+    for (i, (f, _)) in with.iter().enumerate() {
+        for (j, (g, _)) in with.iter().enumerate() {
+            if adds.get(i) != Some(&Some(true)) || adds.get(j) != Some(&Some(false)) {
+                continue;
+            }
+            for u in body.face(*f).into_iter().flat_map(Face::uses) {
+                let e = u.edge();
+                if !e.fins().any(|x| x.face == *g) {
+                    continue;
+                }
+                match scx_bodyq::convex_mid(body, e.id(), CORNER) {
+                    Ok(Convexity::Concave) => before.push((i, j)),
+                    Ok(Convexity::Convex) => before.push((j, i)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut left: Vec<usize> = (0..with.len()).collect();
+    let mut out = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        let free = left
+            .iter()
+            .position(|&i| !before.iter().any(|&(a, b)| b == i && left.contains(&a)));
+        out.push(left.remove(free.unwrap_or(0)));
+    }
+    Ok(out)
 }
 
 /// [`moved_through`], what it only read noted as unreported.
@@ -406,7 +519,7 @@ fn through<K>(
     with: &[(FaceId, Surface)],
     apart: Apart,
     cx: &mut Cx<'_>,
-) -> Result<Option<Done<K>>, LocalError> {
+) -> Result<Swept<K>, LocalError> {
     let zone = cx.doc.resolution().zone().mm();
     let moved: BTreeSet<FaceId> = with.iter().map(|w| w.0).collect();
     // The cheap reading first: a face past the moved one's plane, before its new one.
@@ -420,20 +533,20 @@ fn through<K>(
     for (f, to) in with {
         let next = beside(body, *f);
         if !next.is_disjoint(&moved) {
-            return Ok(None);
+            return Ok(Swept::Unread);
         }
         let (Some(Surface::Plane(p)), Surface::Plane(q)) = (body.face(*f).map(Face::surface), to)
         else {
-            return Ok(None);
+            return Ok(Swept::Unread);
         };
         let (from, z) = (p.frame().origin(), p.frame().z().as_vec());
         let Some(own) = body.face(*f).and_then(Face::bounding_box) else {
-            return Ok(None);
+            return Ok(Swept::Unread);
         };
         let (o, n) = (q.frame().origin(), q.frame().z().as_vec());
         let up = z.dot(n);
         if up.abs() < SQUARE {
-            return Ok(None);
+            return Ok(Swept::Unread);
         }
         let reach = own
             .corners()
@@ -447,7 +560,7 @@ fn through<K>(
             .filter_map(|c| Extent3d::from_corners(c, c))
             .reduce(Extent3d::union);
         let Some(way) = way else {
-            return Ok(None);
+            return Ok(Swept::Unread);
         };
         ways.insert(*f, way);
         let parallel = same_way(z, n) || same_way(z, -n);
@@ -514,16 +627,16 @@ fn through<K>(
     open.sort_unstable();
     open.dedup();
     if open.is_empty() && near.iter().all(BTreeSet::is_empty) {
-        return Ok(None);
+        return Ok(Swept::Clear);
     }
     let mut spaces = Vec::with_capacity(with.len());
     let mut passed = BTreeSet::new();
     for (((f, to), near), land) in with.iter().zip(near).zip(&land) {
         let Some(s) = space(body, *f, to, land.as_ref(), cx)? else {
-            return Ok(None);
+            return Ok(Swept::Unread);
         };
         let Some(room) = s.body.bounding_box() else {
-            return Ok(None);
+            return Ok(Swept::Unread);
         };
         passed.extend(near.into_iter().filter(|g| {
             ways.get(g)
@@ -544,7 +657,7 @@ fn through<K>(
         }
     }
     if passed.is_empty() {
-        return Ok(None);
+        return Ok(Swept::Clear);
     }
     let Some(order) = order(body, &spaces, cx)? else {
         // Two sweeps whose overlap the targets do not settle. Where neither passes anything the
@@ -559,8 +672,25 @@ fn through<K>(
                 .into());
             }
         }
-        return Ok(None);
+        return Ok(Swept::Clear);
     };
+    let Some(made) = summed::<K>(body, &spaces, order, cx)? else {
+        return Ok(Swept::Clear);
+    };
+    if !touches(&made.changes.faces, &passed) {
+        cx.scratch.note_unreported(made.report.work);
+        return Ok(Swept::Clear);
+    }
+    sound(body, made, with, &spaces, cx).map(Swept::Made)
+}
+
+/// `body` with `spaces` added and cut in `order`; `None` where there is none.
+fn summed<K>(
+    body: &Brep,
+    spaces: &[Space],
+    order: Vec<usize>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<K>>, LocalError> {
     let mut made: Option<Done<K>> = None;
     for i in order {
         let Some(s) = spaces.get(i) else {
@@ -583,16 +713,26 @@ fn through<K>(
             Some(d) => d.then(next),
         });
     }
-    let Some(made) = made else {
-        return Ok(None);
-    };
-    if !touches(&made.changes.faces, &passed) {
-        cx.scratch.note_unreported(made.report.work);
-        return Ok(None);
-    }
+    Ok(made)
+}
+
+/// `made`, `body` with the faces of `with` moved by their `spaces`, where it is one body that
+/// does not meet itself, with the webs on its record.
+///
+/// # Errors
+///
+/// As [`moved_through`]'s refusals.
+fn sound<K>(
+    body: &Brep,
+    made: Done<K>,
+    with: &[(FaceId, Surface)],
+    spaces: &[Space],
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, LocalError> {
+    let faces = || with.iter().map(|w| w.0).collect::<BTreeSet<_>>();
     if made.body.lumps().count() > body.lumps().count() {
         return Err(MoveRefusal::Separates {
-            faces: moved.into_iter().collect(),
+            faces: faces().into_iter().collect(),
         }
         .into());
     }
@@ -600,11 +740,11 @@ fn through<K>(
     loops_hold(&made.body, &changed(&made))?;
     if touches_itself(&made.body, body) {
         return Err(MoveRefusal::Touches {
-            faces: moved.into_iter().collect(),
+            faces: faces().into_iter().collect(),
         }
         .into());
     }
-    webs_gone(made, with, &spaces, cx).map(Some)
+    webs_gone(made, with, spaces, cx)
 }
 
 /// `a` with the space `s` added or cut.

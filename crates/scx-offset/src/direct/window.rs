@@ -551,7 +551,7 @@ fn supports(
         budget,
         |cx| {
             match request {
-                Request::Motion(by) => scx_local::move_faces(body, ids, by, cx),
+                Request::Motion(by) => scx_local::move_faces_unread(body, ids, by, cx),
                 Request::Supports(with) => scx_local::replace_faces(body, with, cx)
                     .and_then(|d| scx_local::without_engulfed(body, d, cx))
                     .map(Done::kind),

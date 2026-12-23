@@ -212,7 +212,7 @@ pub(super) fn translate(
             cx,
             &mut budget,
             |cx| {
-                scx_local::move_faces(body, &picked, scx_local::Motion::Translate(v), cx)
+                scx_local::move_faces_unread(body, &picked, scx_local::Motion::Translate(v), cx)
                     .map_err(OffsetError::Local)
             },
             |d| Some(&d.report),

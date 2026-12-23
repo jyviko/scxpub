@@ -568,7 +568,7 @@ pub fn without_engulfed<K>(
 }
 
 /// `done` owing the question, on the body as a whole: it says nothing of any edge's accuracy.
-fn owed<K>(mut done: Done<K>, cx: &mut Cx<'_>) -> Done<K> {
+pub(crate) fn owed<K>(mut done: Done<K>, cx: &mut Cx<'_>) -> Done<K> {
     let mark = cx.scratch.owed_mark();
     cx.scratch.owe(Owed::EditPairs, None);
     let mut warnings = core::mem::take(&mut done.report.warnings);

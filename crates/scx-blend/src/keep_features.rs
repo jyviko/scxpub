@@ -3487,7 +3487,8 @@ fn carried_boss(
         .map_or(past, |meet| past.min(meet * (1.0 - 1.0 / 1024.0)));
     let up: Vec3 = frame.z().into();
     let down = scx_local::Motion::Translate(up * -depth);
-    let moved = scx_local::move_faces(&boss, &[cap], down, cx).map_err(|e| refuse(Some(e)))?;
+    let moved =
+        scx_local::move_faces_unread(&boss, &[cap], down, cx).map_err(|e| refuse(Some(e)))?;
     let cap = moved
         .changes
         .faces

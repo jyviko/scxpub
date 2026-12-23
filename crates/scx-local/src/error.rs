@@ -663,6 +663,9 @@ impl fmt::Display for MoveRefusal {
                 "the moved face, or one beside it, is a NURBS surface, the move passes other faces, and reading \
                  such a face as the analytic surface it is is turned off",
             ),
+            Self::PassesThrough { .. } => {
+                f.write_str("the move would take a face through another face of the body")
+            }
             Self::SweepsOverlap { .. } => f.write_str(
                 "one moved face adds material where another cuts it away, past other faces of \
                  the body; move them one at a time",
