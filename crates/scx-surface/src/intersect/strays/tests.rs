@@ -129,9 +129,7 @@ fn a_curve_near_at_every_event_lies_on_the_cone_only_within_the_tolerance() {
 /// `c` over `[lo, hi]` as [`stray`](super::stray) takes it.
 fn strips(c: &Curve, lo: f64, hi: f64, target: &Target) -> Vec<Strip> {
     let path = Path::of(c, &Extent1d::new(lo, hi).unwrap()).unwrap();
-    path.pieces(target)
-        .map(|p| Strip::of(&p, &path, target).unwrap())
-        .collect()
+    Strip::all(&path, target).unwrap()
 }
 
 /// A spent budget and a stop end the search.
@@ -380,15 +378,79 @@ fn a_stretch_takes_the_spans_it_runs_over() {
     assert!(still.farthest(&at(ZONE), &at(ZONE - 3e-12), 1.0) < ZONE);
 }
 
-/// A curve that runs at the tolerance itself, to the last bits, is near where its ends are; one a
-/// ten-thousandth of the tolerance over is found, also where both are moved `2^26` along y, which
-/// has no part in the distance.
+/// t2's quadratic beside the world cone `R = 1 + z` (1223G), all of it moved `along` along x:
+/// its ends stand `948 u / sqrt(2)` off (`u = 2^-26`), its middle `952 u / sqrt(2)`, which is
+/// `1.0031` of the tolerance, and the cone's equation has neither root nor turn between.
+/// The middle is found from either end, by both readings, also `2^26` out, where one rounding
+/// of a world coordinate is as large as what is looked for. With the middle at the ends' height it
+/// lies on the cone within the tolerance.
 #[test]
-fn a_curve_at_the_tolerance_itself_is_read_as_its_ends() {
+fn a_rise_of_a_few_roundings_of_the_world_is_found() {
     let q = 1e-5;
-    for up in [0.0, FAR_UP] {
+    let u = 1.0 / FAR_UP;
+    let res = Resolution::new(Length::from_mm(q)).unwrap();
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    for (along, flip, bump, lies) in [0.0, FAR_UP].into_iter().flat_map(|along| {
+        [false, true]
+            .into_iter()
+            .flat_map(move |flip| [(8.0, false), (0.0, true)].map(|(b, l)| (along, flip, b, l)))
+    }) {
+        let mut points = vec![
+            [along + 1.0 + 948.0 * u, 0.0, 0.0],
+            [along + 1.5 + (948.0 + bump) * u, 0.0, 0.5],
+            [along + 2.0 + 948.0 * u, 0.0, 1.0],
+        ];
+        let [first, _, last] = points.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(
+            (first[0] - along - 1.0, last[0] - along - 2.0),
+            (948.0 * u, 948.0 * u)
+        );
+        if flip {
+            points.reverse();
+        }
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let c = Curve::Nurbs(std::sync::Arc::new(
+            NurbsCurve::new(knots, points, None).unwrap(),
+        ));
+        let middle = c.point(0.5);
+        let off = (middle.x - along - 1.0 - middle.z) / SQRT_2;
+        assert!(
+            (off - (948.0 + 0.5 * bump) * u / SQRT_2).abs() < 1e-14,
+            "{off}"
+        );
+        assert_eq!(off <= q, lies);
         let frame = Frame::from_axes(
-            Point3::new(0.0, up, 0.0),
+            Point3::new(along, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        let r = Length::from_mm(1.0);
+        let cone = Surface::Cone(Cone::new(frame, r, FRAC_PI_4, Sense::Forward).unwrap());
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let on = curve_on_surface(&c, &over, &cone, &whole(), res, budget, stop).unwrap();
+        assert_eq!(
+            !matches!(on, OnSurface::Leaves(_)),
+            lies,
+            "{along} {flip}: {on:?}"
+        );
+        let hits = intersect_curve(&c, &over, &cone, &whole(), res, budget, stop).unwrap();
+        let overlap = |h: &CurveSurfaceHit| matches!(h, CurveSurfaceHit::Overlap { .. });
+        assert_eq!(hits.iter().any(overlap), lies, "{along} {flip}: {hits:?}");
+    }
+}
+
+/// A ruling's parallel at the tolerance is near a hair inside it and found a ten-thousandth
+/// over; a hair over it is never taken as near. Also where both are moved `2^26` along y or x.
+#[test]
+fn a_line_a_hair_over_the_tolerance_is_never_read_as_near() {
+    let q = 1e-5;
+    for from in [[0.0, 0.0], [0.0, FAR_UP], [FAR_UP, 0.0]] {
+        let [ox, oy] = from;
+        let frame = Frame::from_axes(
+            Point3::new(ox, oy, 0.0),
             Vec3::new(1.0, 0.0, 0.0),
             Vec3::new(0.0, 0.0, 1.0),
         )
@@ -396,19 +458,20 @@ fn a_curve_at_the_tolerance_itself_is_read_as_its_ends() {
         let r = Length::from_mm(1.0);
         let cone = Surface::Cone(Cone::new(frame, r, FRAC_PI_4, Sense::Forward).unwrap());
         let target = Target::of(&cone).unwrap();
-        for (at, far) in [
-            (1.0 - 1e-11, false),
-            (1.0, false),
-            (1.0 + 1e-11, false),
-            (1.0001, true),
-        ] {
-            let x = 1.0 + SQRT_2 * q * at;
-            let from = Point3::new(x, up, 0.0);
-            let line = Curve::Line(Line::new(from, Vec3::new(1.0, 0.0, 1.0)).unwrap());
+        for at in [1.0 - 1e-3, 1.0 - 1e-9, 1.0 + 1e-9, 1.0001, 1.003] {
+            let at_x = ox + 1.0 + SQRT_2 * q * at;
+            // What the coordinate itself holds: `2^26` out, one of its roundings is 1.5e-8.
+            let off = (at_x - ox - 1.0) / SQRT_2;
+            let line = Line::new(Point3::new(at_x, oy, 0.0), Vec3::new(1.0, 0.0, 1.0));
+            let line = Curve::Line(line.unwrap());
             let strips = strips(&line, 0.0, 1.0, &target);
             let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
             let read = super::stray(&line, &target, &strips, [0.0, 1.0], q, budget, stop);
-            assert_eq!(read.map(|t| t.is_some()), Ok(far), "{up} {at}");
+            if off <= q * (1.0 - 1e-10) {
+                assert_eq!(read, Ok(None), "{from:?} {at}");
+            } else {
+                assert!(matches!(read, Ok(Some(_))), "{from:?} {at}: {read:?}");
+            }
         }
     }
 }

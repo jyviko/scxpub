@@ -1052,11 +1052,7 @@ fn isolate(
         a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * f64::EPSILON * a.t.abs().max(1.0)
     });
     let period = path.closed.then_some(TAU);
-    let strips = || {
-        path.pieces(target)
-            .map(|piece| strays::Strip::of(&piece, path, target))
-            .collect()
-    };
+    let strips = || strays::Strip::all(path, target);
     let pace = strays::Pace {
         speed: path.speed(),
         rounding: path.rounding(target),
@@ -1516,34 +1512,50 @@ impl Path {
         ROUNDING * (curve + o + size)
     }
 
-    /// A bound on the error of each of a control point's coordinates in the target's axes
-    /// ([`Path::pieces`], before the weight), from the world coordinates that axis takes: one it
-    /// has no part of, however large, adds nothing to it.
-    fn coordinate_errors(&self, target: &Target) -> [f64; 3] {
-        /// Ulps of the size: the point (its hyperbolic functions within a few ulps), the shift
-        /// to the axes' origin and the dot product.
+    /// The curve in the target's axes, and a bound on the error of each coordinate of its
+    /// [`Path::pieces`]' control points there, before the weight: roundings of that coordinate's
+    /// own size in the axes, however far off the model stands.
+    fn in_axes(&self, target: &Target) -> (Self, [f64; 3]) {
+        /// Ulps of a coordinate: its (hyperbolic) functions within a few, a product and a sum.
         const STEPS: f64 = 24.0 * f64::EPSILON;
         let s = self.extent.min().abs().max(self.extent.max().abs());
         let ax = &target.axes;
-        let size = |o: Point3, a: Vec3, fa: f64, b: Vec3, fb: f64| {
-            let of =
-                |o: f64, a: f64, b: f64, z: f64| o.abs() + a.abs() * fa + b.abs() * fb + z.abs();
-            [
-                of(o.x, a.x, b.x, ax.o.x),
-                of(o.y, a.y, b.y, ax.o.y),
-                of(o.z, a.z, b.z, ax.o.z),
-            ]
+        let mut err = [0.0; 3];
+        // A vector of the curve is its frame's times a size: one more rounding, in `along`'s bound.
+        let mut taken = |o: Point3, a: Vec3, fa: f64, b: Vec3, fb: f64| {
+            let ((o, eo), (a, ea), (b, eb)) = (ax.local_within(o), ax.along(a), ax.along(b));
+            for (k, e) in err.iter_mut().enumerate() {
+                let most = |[o, a, b]: [&[f64; 3]; 3]| {
+                    let of = |v: &[f64; 3]| v.get(k).copied().unwrap_or(f64::NAN).abs();
+                    of(o) + of(a) * fa + of(b) * fb
+                };
+                *e = (most([&eo, &ea, &eb]) + STEPS * most([&o, &a, &b]))
+                    * (1.0 + 16.0 * f64::EPSILON);
+            }
+            let v = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+            (Point3::ORIGIN + v(o), v(a), v(b))
         };
-        let [x, y, z] = match self.kind {
-            PathKind::Line { origin, direction } => size(origin, direction, s, direction, 0.0),
-            PathKind::Conic { centre, a, b } => size(centre, a, 1.0, b, 1.0),
-            PathKind::Parabola { vertex, a, b } => size(vertex, a, s * s, b, s),
+        let none = Vec3::new(0.0, 0.0, 0.0);
+        let kind = match self.kind {
+            PathKind::Line { origin, direction } => {
+                let (origin, direction, _) = taken(origin, direction, s, none, 0.0);
+                PathKind::Line { origin, direction }
+            }
+            PathKind::Conic { centre, a, b } => {
+                let (centre, a, b) = taken(centre, a, 1.0, b, 1.0);
+                PathKind::Conic { centre, a, b }
+            }
+            PathKind::Parabola { vertex, a, b } => {
+                let (vertex, a, b) = taken(vertex, a, s * s, b, s);
+                PathKind::Parabola { vertex, a, b }
+            }
             PathKind::Hyperbola { centre, a, b } => {
                 let most = fmath::cosh(s);
-                size(centre, a, most, b, most)
+                let (centre, a, b) = taken(centre, a, most, b, most);
+                PathKind::Hyperbola { centre, a, b }
             }
         };
-        [ax.x, ax.y, ax.z].map(|v| STEPS * (v.x.abs() * x + v.y.abs() * y + v.z.abs() * z))
+        (Self { kind, ..*self }, err)
     }
 
     /// No less than the curve's speed in its parameter anywhere on the extent.

@@ -55,7 +55,7 @@ use super::strays::{Strip, part_strays};
 use super::{
     Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, Shape, SidePlane, Target, classify,
 };
-use crate::certificate::{curve_spans, max_ratio};
+use crate::certificate::{curve_spans, curve_spans_sharp, max_ratio};
 use crate::error::SurfaceError;
 use crate::gap::{Aim, GapError, Short, curve_surface_gap};
 use crate::nurbs_invert::{Hb, up};
@@ -212,13 +212,11 @@ pub(super) fn isolate(
                 lo: span.lo,
                 hi: span.hi,
             };
-            forms(&span.net).map(|forms| Strip {
-                forms,
-                map,
-                near,
-            })
+            forms(&span.net).map(|forms| Strip { forms, map, near })
         };
-        spans.iter().zip(&flat).map(strip).collect()
+        let ax = &target.axes;
+        let sharp = cut_to(curve_spans_sharp(n, ax.o, [ax.x, ax.y, ax.z]), ce);
+        sharp.iter().zip(&flat).map(strip).collect()
     };
     part_strays(
         c,
@@ -398,7 +396,11 @@ pub(super) fn clip_whole(
 /// their knot's point to the bit: the larger error of the two, plus their difference.
 fn spans_over(n: &NurbsCurve<3>, ce: &Extent1d, target: &Target) -> Vec<Span> {
     let ax = &target.axes;
-    let mut all = curve_spans(n, ax.o, [ax.x, ax.y, ax.z]);
+    cut_to(curve_spans(n, ax.o, [ax.x, ax.y, ax.z]), ce)
+}
+
+/// [`spans_over`] of the spans `all` in the target's axes.
+fn cut_to(mut all: Vec<(f64, f64, Vec<Hb>)>, ce: &Extent1d) -> Vec<Span> {
     for i in 1..all.len() {
         let prev = all.get(i - 1).and_then(|(_, _, net)| net.last().copied());
         if let (Some(p), Some((_, _, net))) = (prev, all.get_mut(i))

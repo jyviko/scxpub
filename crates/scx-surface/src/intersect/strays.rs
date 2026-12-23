@@ -34,9 +34,11 @@ use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 
 use super::{Event, Kind, Map, Path, Shape, Target};
+use crate::common::Axes;
 use crate::error::SurfaceError;
 use crate::nurbs_invert::up;
 
@@ -321,13 +323,20 @@ struct Cell {
 }
 
 impl Strip {
-    /// A piece the analytic arms read: `path`'s, whose coordinates are each within
-    /// [`Path::coordinate_errors`] of the curve's, times the weight.
-    pub(super) fn of(
-        piece: &super::Piece,
-        path: &Path,
-        target: &Target,
-    ) -> Result<Self, SurfaceError> {
+    /// The pieces of a curve the analytic arms read, taken into the surface's axes first, each
+    /// coordinate within [`Path::in_axes`]'s bound of the curve's, times the weight.
+    pub(super) fn all(path: &Path, target: &Target) -> Result<Vec<Self>, SurfaceError> {
+        let (path, errors) = path.in_axes(target);
+        let there = Target {
+            axes: Axes::new(&Frame::WORLD, Sense::Forward),
+            shape: target.shape,
+        };
+        path.pieces(&there)
+            .map(|piece| Self::of(&piece, errors))
+            .collect()
+    }
+
+    fn of(piece: &super::Piece, errors: [f64; 3]) -> Result<Self, SurfaceError> {
         let form = |b: &super::Bern| {
             let c = b.coefficients().to_vec();
             defect(Bernstein2::new(b.n, 0, c)).map(|f| Bounded { f, err: 0.0 })
@@ -339,7 +348,6 @@ impl Strip {
             form(&piece.h)?,
         ];
         let weight = forms[3].f.max_abs_coefficient();
-        let errors = path.coordinate_errors(target);
         let [x, y, z, h] = &mut forms;
         for (f, err) in [x, y, z].into_iter().zip(errors) {
             f.err = up(err * weight.max(1.0));
@@ -392,12 +400,7 @@ impl Strip {
 
     /// Whether every place of the strip over `[a, b]` is proved within `tol` of the surface;
     /// `false` proves nothing.
-    fn clear(
-        &self,
-        target: &Target,
-        ab: [f64; 2],
-        tol: f64,
-    ) -> Result<bool, SurfaceError> {
+    fn clear(&self, target: &Target, ab: [f64; 2], tol: f64) -> Result<bool, SurfaceError> {
         let Some(cell) = self.over(ab, tol)? else {
             return Ok(false);
         };
