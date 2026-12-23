@@ -2424,6 +2424,7 @@ fn pair<'n, 'b: 'n>(
                 boxes,
                 lifts,
                 budget,
+                stop,
             )
         };
         out.asked.short |= short;
