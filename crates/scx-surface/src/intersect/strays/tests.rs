@@ -1160,13 +1160,12 @@ fn a_circle_over_the_axis_meets_a_wall_where_its_places_are_near() {
         for i in 0..240 {
             let x = f64::from(i);
             let s = 0.9 * fmath::sin(1.7 * x);
-            let (z, reach) = match target.shape {
+            let (z, reach) = if matches!(target.shape, Shape::Cone { .. }) {
                 // Its centre `(z + 2 - |s|) / sqrt(2)` from the nearer wall.
-                Shape::Cone { .. } => (6.0, (8.0 - s.abs()) / SQRT_2),
-                _ => {
-                    let z = 1.5 * fmath::sin(0.9 * x);
-                    (z, fmath::hypot(3.0 - s.abs(), z) - 1.0)
-                }
+                (6.0, (8.0 - s.abs()) / SQRT_2)
+            } else {
+                let z = 1.5 * fmath::sin(0.9 * x);
+                (z, fmath::hypot(3.0 - s.abs(), z) - 1.0)
             };
             // From well short of the surface to well past it, most of them about the tolerance.
             let r = reach + q * 3.0 * fmath::sin(2.3 * x);
@@ -1208,7 +1207,7 @@ fn a_circle_over_the_axis_meets_a_wall_where_its_places_are_near() {
             // The run a contact is in, the last one round the start.
             let of = |hit: f64| {
                 let before = runs.iter().rposition(|&from| from <= hit + 1e-9);
-                before.unwrap_or(runs.len().wrapping_sub(1))
+                before.unwrap_or_else(|| runs.len().wrapping_sub(1))
             };
             let mut seen: Vec<usize> = hits.iter().map(|h| of(h.0)).collect();
             seen.sort_unstable();
