@@ -1372,18 +1372,25 @@ fn a_part_all_of_nurbs_faces_is_rounded_the_same() {
 /// round goes over the cut (row PF7079).
 #[test]
 fn a_round_goes_past_or_rolls_on_a_chamfered_rim() {
-    let turned = [45.0, 0.0].map(|seam| body_turned(Point3::ORIGIN, 0.0, seam));
+    past_or_on_a_chamfered_rim(45.0);
+}
+
+/// [`a_round_goes_past_or_rolls_on_a_chamfered_rim`] with the chamfers cut at the seam.
+#[test]
+fn a_round_goes_past_or_rolls_on_a_chamfered_rim_cut_at_the_seam() {
+    past_or_on_a_chamfered_rim(0.0);
+}
+
+fn past_or_on_a_chamfered_rim(seam: f64) {
+    let b = body_turned(Point3::ORIGIN, 0.0, seam);
     let (keep, past) = (EdgeOverflow::KeepEdges, EdgeOverflow::RollPast);
     let cases = [
         (0.3, 0.9, keep, 7.484_496_642),
         (0.2, 1.2, keep, 13.985_282_080),
         (0.2, 1.2, past, 14.295_369_042),
     ];
-    let each = turned
-        .iter()
-        .flat_map(|b| cases.iter().map(move |c| (b, *c)));
-    for (b, (chamfer, r, how, added)) in each {
-        let rim = chamfered(b, chamfer);
+    for (chamfer, r, how, added) in cases {
+        let rim = chamfered(&b, chamfer);
         let edges = upper(&rim, true);
         let far = away_from_the_groove(&rim);
         let twin = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
@@ -1400,13 +1407,23 @@ fn a_round_goes_past_or_rolls_on_a_chamfered_rim() {
             }
         }
     }
-    // sections with the chamfer run on that are not one arc between the run's two ends: at 0.3
-    // it meets the round again by the sphere, at 0.5 it would cut it through; at 0.2 a cube
-    // face's middle reaches rounds up to 1.318554 only (the ball's circle there touches the
-    // chamfer's line at that size), so 1.4 passes the chamfer by and nothing ends it
-    let none = [(0.3, 0.9, 0), (0.5, 1.2, 0), (0.2, 1.4, 0), (0.2, 1.4, 1)];
+}
+
+/// Sections with the chamfer run on that are not one arc between the run's two ends: at 0.3 it
+/// meets the round again by the sphere, at 0.5 it would cut it through. At 0.2 the chamfer at a
+/// cube face's middle reaches rounds up to 1.318554 only (the ball's circle there touches the
+/// chamfer's line at that size), so 1.4 passes it by and nothing ends the round.
+#[test]
+fn a_round_past_a_chamfered_rim_ends_on_the_chamfer_or_is_refused() {
+    let past = EdgeOverflow::RollPast;
+    let none = [
+        (0.3, 0.9, 45.0),
+        (0.5, 1.2, 45.0),
+        (0.2, 1.4, 45.0),
+        (0.2, 1.4, 0.0),
+    ];
     for (chamfer, r, seam) in none {
-        let rim = chamfered(&turned[seam], chamfer);
+        let rim = chamfered(&body_turned(Point3::ORIGIN, 0.0, seam), chamfer);
         let edges = upper(&rim, true);
         let twin = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
         for (part, nurbs) in [(&rim, false), (&twin, true)] {

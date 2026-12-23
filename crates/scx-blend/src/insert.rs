@@ -2715,7 +2715,8 @@ enum FitIn {
 // 85.6M instructions, the pin 376.9M), measured in its 88 section. A ball folding round rounds
 // of its own ask (PF7081): two to seven blends on the torus's corner, all but the last stopping
 // at the folding. Asks of several sizes (PF7080): one blend more, or two where the first reading
-// does not build; not measured.
+// does not build (the wall 2 wide, instructions under Sample / Prove: two chamfers 0.5M -> 4.9M /
+// 7.1M, the pin 31M; four, both readings refused, 1.0M -> 2.9M, the pin 59M).
 fn fit_named_if_built(
     body: &Brep,
     asks: &[BlendAsk],
@@ -8308,7 +8309,9 @@ fn bands_meetings(
 /// refuse the blend (row `PF7080`: the top edges' rounds crossing, refused as 0.6687 of the
 /// groove's, at which they still cross).
 // perf: plans the blend once more, only on a refusal where two bands meet on a torus or a NURBS
-// face
+// face (PF7080, the groove's rim and junction at 1 with the top edges at 5, instructions with the
+// band test before the turns: 20.0G -> 20.6G under Sample, 46.9G -> 49.1G under Prove, the pin
+// 80.6G)
 fn past_rims(
     body: &Brep,
     asks: &[BlendAsk],
