@@ -150049,7 +150049,8 @@ a query of no width on it is asked the test of a piece on both sides, whichever 
   over the foot of a followed point, which can leave the face: there the old answer could be backwards.
   `recognize/agree.rs` reads the pieces of the asked box. No wrong body was found through any of them.
 - sampled: none. retries: none. slow-downs: one shape enclosure for each piece of the base in a box past the
-  proved one, where there was none; not measured.
+  proved one, where there was none: 211,500 instructions a call there against 4,200 inside the checked box, on a
+  parabola of one piece. The offsets of a blend round two rims never reach it.
 ## PF7147, PF7148 (rim-turned-1) as built (12-23): a rim chamfer through its wall's foot turns with its body
 - Case: a block 50 x 50 x 10, its top edge at x = 0 rounded 10, a through hole of 5 at (10, 25), the hole's rim chamfered 9.7 to 9.9999. Built as drawn, refused on some turned bodies (`imprint_curves`, `pcurve_loop_winds`).
 - Cause: the chamfer's foot is cut into the wall in pieces, one of which starts on the wall's seam. A rounding of that start put its image in one period or the next, and its other end was met only with the wall's edges of the
@@ -150653,3 +150654,59 @@ corners, all 16; rp 9, 10, 12, 30; r 0.2; Sample), all refused before and all bu
 - Against the derived volumes the twins are at most 2.8e-5 off (rp 12, roots), as the walls' own form.
 - Rounds between two walls that are both proved plain tori still come out as exact tori in the twin: `stand_in.rs` reads them (the
   pin's `BlendQuadric::from_surface`) and does not ask the promotion switch yet (research 112).
+
+
+
+## PF7151, second part, as built (12-23): the offset's time
+
+The time went into the rails: each edge's image on the offset is a cubic fitted within the aim, its bound proved
+by halving pieces, and a piece's enclosure read the net in its basis form about the world's origin.
+
+- `NurbsSurface::point_over` over a box takes its control points about the piece's first one, as the curve's does:
+  an enclosure no longer widens with the distance from the origin. Points are read as before.
+- A rail along one of the net's parameter lines is read by the net's Taylor form about the piece's middle
+  (`CurveFn::jet`, `Procedural::offset_jet_over`), whose second derivative narrows as the piece is halved, where
+  the basis form's keeps an excess. Any other rail is read as before.
+- Both are enclosures of the same curve: a rail's bound is proved as it was. The fitted knots may differ.
+
+Release, wall time, one run each, on two machines, so the ratios are rough:
+
+| offset | before | local origin | and the Taylor form | pin |
+|---|---|---|---|---|
+| x 0, 0.02 | 6.4 s | 4.1 s | 0.99 s | 1.1 s |
+| x 0, 0.5 | 14.8 s | 8.4 s | 1.36 s | 1.0 s |
+| x 2000, 0.02 | past 400 s | 4.3 s | 0.89 s | 1.4 s |
+| x 2000, 0.5 | not run | 6.3 s | 1.32 s | 2.5 s |
+
+- Tests: `a_blend_between_two_closed_rims_offsets_far_from_the_origin`,
+  `an_iso_rail_s_jet_holds_the_curve_and_narrows_with_the_piece`,
+  `enclosures_do_not_grow_with_the_distance_from_the_origin`.
+- sampled: none. retries: none. slow-downs: a subtraction for each coordinate of a box's control points, not
+  measured by itself.
+
+
+## PF7538 as built (12-23): a rail across a knot where its base is only once differentiable
+
+An offset is one derivative less smooth than its base. Where a net is only once differentiable at a knot its normal
+turns at another rate on either side, so a rail across the knot turns a corner or changes speed at once. The rail's
+fit is certified by the chord bound, which reads the second derivative on either side and nothing of the jump: over a
+piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be too small by that.
+
+- `Procedural::smoothness`: the lines across which a definition is not known to be twice differentiable, and how often it
+  is, from the knots' multiplicities alone, through in-volume, nested and flipped offsets and the generators' knots.
+- `CurveFn::joined`: every piece of the certificate asks its source what it is known to be inside. The rail answers from
+  the piece's own uv enclosure, so no crossing is missed by rounding, for any pcurve either way.
+- The lines are looked for in a box round the rail's uv, read from the pcurve's control hull and halved, under the budget
+  and the stop, where a part is not finite or wider than a period: a rational pcurve's quotient over its whole range can be
+  infinite though every piece of it is short (review 1229V).
+- `vector_bound_lipschitz`: a piece with a corner in it is bounded by its ends and `h / 4` times the width of its
+  slopes, which holds any number of jumps of any size. Where the offset itself may jump (a crease of the base) the piece
+  is bounded by its direct enclosure alone.
+- A straight pcurve is also cut close on each side of the crossing. That is for speed only: the bound asks each piece.
+- The gap read from a finished body (`pcurve_edge_gap`) reads an offset through its net, cut at the net's knots, and is
+  not affected.
+- Tests: `a_rail_s_bound_holds_across_a_jump_of_the_base_s_curvature` (the offset worked out by hand),
+  `an_offset_is_one_derivative_less_smooth_than_its_base`, `a_corner_is_held_by_its_slopes_width`,
+  `a_rail_along_a_rational_curve_is_built`, `a_rail_s_reach_is_its_own_not_its_control_points`.
+- sampled: none. retries: none. slow-downs: a rail across such a knot takes the fits its true distance asks for; a rail
+  that crosses none reads its base's knots once. No pin function was ported (the pin samples the rail's distance).

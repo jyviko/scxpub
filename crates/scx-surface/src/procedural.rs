@@ -95,6 +95,7 @@ use crate::invert::{self, Closest, Inversion, Periods};
 
 pub(crate) mod base;
 mod blend;
+
 mod draft;
 pub(crate) mod dual;
 mod fold;
@@ -107,6 +108,7 @@ mod same_revolution;
 mod screw;
 mod screwed;
 mod series;
+mod smoothness;
 mod turned_twin;
 
 use base::{Depth, Top};
@@ -133,6 +135,7 @@ pub use screwed::{
     ScrewedOffset, Separator, as_screw, continued_along_profile, controls_in_meridian,
     meridian_rail, net_screw, offset_screwed, screw_line,
 };
+pub use smoothness::Smoothness;
 pub use turned_twin::{RevolutionTwin, revolution_twin};
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over
@@ -2874,6 +2877,23 @@ impl Procedural {
     pub fn near_arcs(&self) -> [Option<Arcs>; 2] {
         let ((u, _), (v, _)) = self.cuts(1);
         [u, v]
+    }
+
+    /// The point and partials to order 2 over every `(u, v)` in `uv`, certified, of an offset
+    /// whose base is a net: from the definition, by the base's Taylor form about the middle of
+    /// each of its pieces in the box, so the excess falls with the box's size. [`Procedural::eval`]
+    /// over a jet reads the net in its basis form, whose second derivative's excess does not
+    /// (row PF7151).
+    ///
+    /// `None` for any other definition, for a box of no width along an axis that stands on an
+    /// inner knot of the base there (its two sides may part, and only one is read), and where a
+    /// partial has no finite enclosure.
+    #[must_use]
+    pub fn offset_jet_over(&self, uv: Extent2d) -> Option<crate::patch::Jet> {
+        match self.definition() {
+            Definition::Offset(o) => o.jet_beside(uv),
+            _ => None,
+        }
     }
 
     /// `S(u, v)` from the definition.
