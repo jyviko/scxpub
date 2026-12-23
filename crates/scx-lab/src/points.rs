@@ -1147,7 +1147,7 @@ impl PointFile {
                             let known = TwinKnown::parse(rest).ok_or_else(|| {
                                 bad("`twin scx PFxxxx DIMS right=SIDE` or `twin pin <row or \
                                      docs/12 slug> DIMS right=SIDE`: DIMS of verdict, readback, \
-                                     patches, volume, shape, undecided-patches, \
+                                     patches, faces:OFF/ON, volume, shape, undecided-patches, \
                                      undecided-volume, undecided-shape (`,` between), SIDE analytic, \
                                      nurbs, both or undecided")
                             })?;
@@ -1364,6 +1364,10 @@ pub enum Dim {
     /// The merged topology's patch count ([`crate::split`]: faces joined across seams, poles
     /// and edges between faces on one surface, as the pin's `merged_topology` merges them).
     Patches,
+    /// The same patches in another number of faces, `[off, on]` as read back: one body parts a
+    /// patch the other keeps whole, a face more to pick (row `PF6495`). The pair is part of the
+    /// dimension, so a line recorded for one difference does not stand for another.
+    Faces([usize; 2]),
     /// The volumes, past the warning threshold ([`twin_compare`]).
     Volume,
     /// The shapes, measured apart by sampled distances both ways ([`crate::deviation`]).
@@ -1379,10 +1383,10 @@ pub enum Dim {
 }
 
 impl Dim {
-    /// Every dimension, in order. Each undecided one is kept apart from the others, so a
-    /// recorded shape uncertainty cannot waive a newly missing body or measurement (t2
-    /// 1220zzKW).
-    pub const ALL: [Self; 8] = [
+    /// Every dimension but [`Self::Faces`], in order. Each undecided one is kept apart from the
+    /// others, so a recorded shape uncertainty cannot waive a newly missing body or measurement
+    /// (t2 1220zzKW).
+    const PLAIN: [Self; 8] = [
         Self::Verdict,
         Self::Readback,
         Self::Patches,
@@ -1393,25 +1397,32 @@ impl Dim {
         Self::UndecidedShape,
     ];
 
-    /// Its word in the file.
+    /// Its word in the file: the face counts' `faces:OFF/ON`.
     #[must_use]
-    pub const fn word(self) -> &'static str {
+    pub fn word(self) -> String {
         match self {
             Self::Verdict => "verdict",
             Self::Readback => "readback",
             Self::Patches => "patches",
+            Self::Faces([off, on]) => return format!("faces:{off}/{on}"),
             Self::Volume => "volume",
             Self::Shape => "shape",
             Self::UndecidedPatches => "undecided-patches",
             Self::UndecidedVolume => "undecided-volume",
             Self::UndecidedShape => "undecided-shape",
         }
+        .to_string()
     }
 
-    /// The dimension named `w`.
+    /// The dimension named `w`; `None` for face counts that are equal.
     #[must_use]
     pub fn from_word(w: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|d| d.word() == w)
+        if let Some(pair) = w.strip_prefix("faces:") {
+            let (off, on) = pair.split_once('/')?;
+            let (off, on) = (off.parse().ok()?, on.parse().ok()?);
+            return (off != on).then_some(Self::Faces([off, on]));
+        }
+        Self::PLAIN.into_iter().find(|d| d.word() == w)
     }
 }
 
@@ -1464,6 +1475,8 @@ pub fn dims_word(dims: &BTreeSet<Dim>) -> String {
 ///   shape it leaves uncompared are **undecided-patches** and **undecided-shape**; then
 ///   - **patches**: the merged topology's patch counts, read whether or not the raw face
 ///     counts differ (a face cut at a NURBS image's seam is one patch);
+///   - **faces**: where the patches agree, the raw face counts of the bodies read back, the
+///     pair recorded;
 ///   - **volume**, a warning threshold: `reach` (mm, the two results' resolutions summed)
 ///     plus the largest recorded face accuracy of either body, times the larger area (a
 ///     first-order estimate of the volume between two boundaries that far apart), plus
@@ -1492,6 +1505,16 @@ pub fn twin_compare(
                             let [p0, p1] = [shape.layouts[0].patches, shape.layouts[1].patches];
                             if p0 != p1 {
                                 diff(Dim::Patches, format!("{p0} off, {p1} on ({raw})"));
+                            }
+                            // counted on the bodies read back, so a count missing from an
+                            // answer is never read as agreement
+                            let faces = shape.layouts.map(|l| l.faces);
+                            if p0 == p1 && faces[0] != faces[1] {
+                                let by = shape.verdict.name();
+                                diff(
+                                    Dim::Faces(faces),
+                                    format!("{p0} and {p1} patches, their shapes {by}"),
+                                );
                             }
                         }
                         Err(e) => {
@@ -1644,8 +1667,8 @@ fn twin_standing(diffs: &[TwinDiff], known: Option<&TwinKnown>) -> Result<(), St
             k.line()
         )),
         Some(k) => {
-            let new: Vec<&str> = now.difference(&k.dims).map(|d| d.word()).collect();
-            let gone: Vec<&str> = k.dims.difference(&now).map(|d| d.word()).collect();
+            let new: Vec<String> = now.difference(&k.dims).map(|d| d.word()).collect();
+            let gone: Vec<String> = k.dims.difference(&now).map(|d| d.word()).collect();
             Err(format!(
                 "the NURBS twin's discrepancies are now {} where `{}` records {}{}{}: {}",
                 dims_word(&now),
@@ -1801,7 +1824,8 @@ fn standing(p: &TestPoint, kernel: Kernel, made: bool) -> Standing {
         None => {}
     }
     let apart = |d: &Dim| matches!(d, Dim::Verdict | Dim::Volume | Dim::Shape);
-    let patches = |d: &Dim| matches!(d, Dim::Patches | Dim::UndecidedPatches);
+    // the same patches, or those in another number of faces: no evidence against the solid
+    let patches = |d: &Dim| matches!(d, Dim::Patches | Dim::UndecidedPatches | Dim::Faces(_));
     let twin = p.twin_known.iter().find(|t| t.kernel == kernel);
     match twin.map(|t| (t.right, &t.dims)) {
         Some((Right::Analytic, dims)) if dims.iter().any(apart) => Standing::Fails,
@@ -2582,6 +2606,20 @@ mod tests {
                 "{lost:?}"
             );
         }
+        // a recorded face count stands for that pair alone
+        let faces = TwinKnown {
+            dims: [Dim::Faces([10, 14])].into(),
+            ..known.clone()
+        };
+        assert_eq!(
+            twin_standing(&[diff(Dim::Faces([10, 14]))], Some(&faces)),
+            Ok(())
+        );
+        assert!(
+            twin_standing(&[diff(Dim::Faces([10, 30]))], Some(&faces)).is_err_and(|w| w
+                .contains("new: faces:10/30")
+                && w.contains("resolved: faces:10/14"))
+        );
         assert!(twin_standing(&[], Some(&known)).is_err_and(|w| w.contains("now agrees")));
         assert!(twin_standing(&[diff(Dim::Shape)], None).is_err());
     }
@@ -2599,7 +2637,12 @@ mod tests {
             super::TwinKnown {
                 kernel: super::Kernel::Pin,
                 owner: "round-recognises-planes".to_string(),
-                dims: [super::Dim::Volume, super::Dim::Shape].into(),
+                dims: [
+                    super::Dim::Faces([10, 9]),
+                    super::Dim::Volume,
+                    super::Dim::Shape,
+                ]
+                .into(),
                 right: super::Right::Undecided,
             },
         ];
@@ -2615,7 +2658,7 @@ mod tests {
         assert!(
             text.contains(
                 "  twin scx PF6001 verdict right=analytic\n  twin pin round-recognises-planes \
-                 volume,shape right=undecided\n  equivalence required the chamfer stays on the \
+                 faces:10/9,volume,shape right=undecided\n  equivalence required the chamfer stays on the \
                  inputs' trims\n"
             ),
             "{text}"
@@ -2628,11 +2671,13 @@ mod tests {
             "twin scx PF1 right=analytic",
             "twin scx PF1 verdict",
             "twin scx PF1 faces right=analytic",
+            "twin scx PF1 faces:9 right=analytic",
+            "twin scx PF1 faces:9/9 right=analytic",
             "twin scx PF1 verdict right=off",
             "twin scx PF1 verdict right=nurbs\n  twin scx PF2 verdict right=nurbs",
         ] {
             let t = text.replace(
-                "  twin pin round-recognises-planes volume,shape right=undecided",
+                "  twin pin round-recognises-planes faces:10/9,volume,shape right=undecided",
                 &format!("  {bad}"),
             );
             assert!(PointFile::parse(&t).is_err(), "{bad} read");

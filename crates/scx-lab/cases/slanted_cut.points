@@ -121,6 +121,8 @@ point body_across_base_nurbs
   param t 0.3
   pin {"area":2342.8500775962725,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":3557.263436721952}
   expect match
+  twin scx PF6548 faces:3/4 right=undecided
+  equivalence required the same cut of the same cone, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and the twin has one more face, as the pin has in both forms (PF6548; cause not checked)
 
 point round_1_across_base
   note Both edges rounded 1: 3345.5949 by the rounds' integral. Refused under Sample until 12-22 at 0.5, 1, 1.5 and 2, not at the sizes beside them.
