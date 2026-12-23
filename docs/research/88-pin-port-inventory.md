@@ -150062,10 +150062,14 @@ generator stands in another half plane. `same_surface` and the closed forms took
 - `scx-blend` `nested.rs`, asked in `blend_with` of the finished blend: one point of each connected piece of the boundary, certified off the
   blended one, must lie on the side of it that the body's regions record. Else `BreaksThrough`, with the size at which the round reaches it
   where the closed form reads its walls. A piece with no point certified is refused too.
-- Only pieces whose box meets the box of what the blend changed are asked: what a blend takes or fills has its farthest points there.
+- What a blend takes or fills is bounded by faces it changed, so it lies in the whole boxes of those, before and after (planes too), with
+  those of changed edges and vertices and of the faces on a changed edge. A piece whose box is off theirs is not asked; a missing box leaves
+  none out (review 1225D: a plane's or a line's farthest point can be a corner that no record names).
+- It settles whether a piece stands whole on the wrong side. One that a new face crosses is the room check's, and stays undecided where that
+  leaves it so.
+- Its work is in the operation's report.
 - Review 1223T asked for this check. It is no operation checking its own result: it decides a refusal that the room check cannot see.
-- Not proved: that the pieces do not cross, which is the room check's.
-- Tests: `swallowed_shells.rs`. sampled: none. retries: none. slow-downs: on a body of more than one piece, joining them and reading their
+- Tests: `swallowed_shells.rs`; `nested::tests`: far corners named by no record, a missing box, the same answers with nothing left out. sampled: none. retries: none. slow-downs: on a body of more than one piece, joining them and reading their
   boxes, and a point classified for each piece met (`// perf:`).
 - Cost, instructions of the round alone in M, main then this (Prove; Sample), and the pin's: plain box R7 3.88, 3.91; 3.02, 3.02; pin 32.4.
   One cavity missed R5 4.05, 4.38; 2.89, 3.22; pin 124.4. Eight missed R5 7.89, 8.69; 4.76, 5.57; pin 353.6. 64 cavities out of reach R1
