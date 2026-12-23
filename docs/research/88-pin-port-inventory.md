@@ -150655,19 +150655,24 @@ sampled: none. retries: none.
   `2^-52`; and the row's length beside its coordinates changes as the part is moved square to its plane, which turns nothing over. (A first
   build cleared it within `16 eps` of the largest coordinate, by the side of the net with its row drawn to one point: that net's side, not the
   given one's. Taken out.)
-- **Who clears it.** A caller whose face lies wholly in the box (`form_opposes` in scx-import-sc). Every other caller that takes the side keeps the
-  net: `Recognized::side_reaches_ends`, or `owed` empty. The kind and the whole deviation stay on the answer for the callers that read only those.
+  Equal control points with rounded products do not clear it either: `0.1` with weights 1 and 2.5 is stored as `0.1` and `0.25`, `2^-56` past the
+  product, and a flat patch on that row faces the other way beside it (t2, 1227R). Stored ratios equal by exact cross multiplication do
+  (`one_point_exactly`): the row then is one point, no strip is left out, and the side is still proved, to the row.
+- **Who clears it.** A caller whose face lies wholly in the box: `Recognized::side_holds` against the face's `uv_enclosure`, its trim's own proved box
+  (scx-boolean `add` and `reading::read`, scx-local `mouths`, scx-blend `still`, scx-bodyq `prism`), and `form_opposes` in scx-import-sc. Every other
+  caller that takes the side keeps the net: `Recognized::side_reaches_ends`, or `owed` empty. The kind and the whole deviation stay on the answer for the callers that read only those.
 
 | Caller | What it takes | Where the sign is missing |
 |---|---|---|
 | scx-step `geom::cornered` | the quadric, on the net's side, for every face on it | the file's net is kept |
 | scx-import-sc `natural`, `placed_quadric` | the sense the labelled quadric is built in | exact, the kind being the record's own, with `RoundedPole` owed; not owed where the face's extent lies in the box. `SingularPiece` and `UnreadSpan` stay as they are |
-| scx-local `replace::continued`, `delete::mouths` | the plane, or the cylinder, in the net's place | the net is kept |
-| scx-boolean `analytics::read`, `reading::read` | the operand's face as the quadric, its normal the net's | the net is used: a ball's octant whose own pole is a point by rounding only (control points some `1e-16` mm apart, `ellipse_kind`) is written with its net now, not as its sphere |
+| scx-local `replace::continued` | the plane in the net's place, to the pole the face reaches | the net is kept |
+| scx-local `delete::mouths` | the cylinder in the net's place | the net is kept where the face reaches the strip |
+| scx-boolean `analytics::read`, `reading::read` | the operand's face as the quadric, its normal the net's | the net is used where the face reaches the strip; a face clear of it is the quadric |
 | scx-blend `flat::read_as`, `plane_over` | the face as the plane, cylinder or cone | the net is used |
-| scx-blend `closed::still::recognised` | the cylinder or torus the ball is put on one side of | read by its curvature |
+| scx-blend `closed::still::recognised` | the cylinder or torus the ball is put on one side of | read by its curvature where the face reaches the strip |
 | scx-check `cross::read_as`, `crossing_planes` | the face as a plane or cylinder at a smooth joint, or a flat face crossing another | asked as itself |
-| scx-bodyq `recognize::prism` | the end plane's normal | refused, as for any free-form net |
+| scx-bodyq `recognize::prism` | the end plane's normal | refused where the face reaches the strip, as for any free-form net |
 | scx-bodyq `measure::read_plane` | the plane, and whether its normal is on the face's side | the plane, not `sided` |
 | scx-blend `runout` (sign changes only), `geom::continued_holds`, `fill_past_rim` (outward given apart); scx-weld `foot`; scx-offset `holes`; scx-hlr `silhouette`; scx-lab `split`; scx-surface `continuation_for` | the kind and the distance | unchanged: they read no debt |
 | scx-surface `on_side`, `StandIn::of` | a claim | unchanged: allows no strip (`within` 0), or asks clear of the row |
@@ -150681,6 +150686,7 @@ sampled: none. retries: none.
   `a_missing_side_is_owed_however_near_a_point_its_row_is`, `a_cone_with_a_rounded_apex_is_still_found`; scx-import-sc `build`:
   `a_form_crossing_over_itself_at_a_light_line_is_refused`, `a_form_turned_over_at_a_light_line_owes_its_side_there`,
   `a_ball_whose_poles_were_rounded_owes_its_side_there`; scx-boolean `ellipse_kind`:
-  `an_octant_whose_pole_is_a_point_by_rounding_keeps_its_net` (a caller that takes the side, on a reversed strip).
+  `a_face_at_a_pole_that_is_a_point_by_rounding_keeps_its_net` (a caller that takes the side, on a rounded and on a reversed strip, and a face clear of both);
+  scx-surface `a_row_of_one_point_with_rounded_products_still_owes_its_side`; scx-difftest `t_rounded_pole_boolean` (the two recorded bodies, cut in two along each axis).
 - Slow-downs: each piece on such a row is asked again short of it (a ball with two such poles: 586 pieces, 578 before) and each strip enclosed once. A surface with no such row costs what it did.
 - sampled: none. retries: none. Pin route: none, the pin proves no side.
