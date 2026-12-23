@@ -10,7 +10,7 @@ use super::super::{
 use super::{Pace, Strip};
 use crate::common::Axes;
 use crate::error::SurfaceError;
-use crate::{Cone, Surface, Torus};
+use crate::{Cone, Extrusion, Procedural, Surface, Torus};
 use scx_curve::{Circle, Curve, Line, Parabola};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -489,17 +489,19 @@ fn a_line_a_hair_over_the_tolerance_is_never_read_as_near() {
 /// axis is read by [`intersect_curve`] by the gap of the radii, by `curve_on_surface` square to
 /// the wall.)
 fn round(c: &Curve, s: &Surface, tol: f64) -> (Vec<Contact>, bool) {
-    over_turn(c, s, tol, 0.3, TAU).unwrap()
+    let (hits, lies) = over_turn(c, s, tol, 0.3, TAU).unwrap();
+    (hits.into_iter().map(|h| h.1).collect(), lies)
 }
 
-/// `c`'s contacts with `s` from `from` on over `long`, and whether it lies on it.
+/// `c`'s contacts with `s` from `from` on over `long`, each at its parameter, and whether it lies
+/// on it.
 fn over_turn(
     c: &Curve,
     s: &Surface,
     tol: f64,
     from: f64,
     long: f64,
-) -> Result<(Vec<Contact>, bool), SurfaceError> {
+) -> Result<(Vec<(f64, Contact)>, bool), SurfaceError> {
     let res = Resolution::new(Length::from_mm(tol)).unwrap();
     let over = Extent1d::new(from, from + long).unwrap();
     let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
@@ -511,7 +513,7 @@ fn over_turn(
     let hits = intersect_curve(c, &over, s, &all, res, budget, stop)?;
     let on = curve_on_surface(c, &over, s, &all, res, budget, stop)?;
     let contact = |h: &CurveSurfaceHit| match h {
-        CurveSurfaceHit::Point { contact, .. } => Some(*contact),
+        CurveSurfaceHit::Point { t, contact, .. } => Some((*t, *contact)),
         CurveSurfaceHit::Overlap { .. } => None,
     };
     let lies = !matches!(on, OnSurface::Leaves(_));
@@ -664,14 +666,21 @@ fn a_circle_that_reaches_the_tolerance_at_its_farthest_place_is_decided_however_
                 if touch.is_none() && matches!(read, Err(SurfaceError::Undecided { .. })) {
                     continue;
                 }
-                let (hits, _) = read.unwrap();
-                let touches = vec![Contact::Tangent; sides];
-                let crossings = vec![Contact::Crossing; 2 * sides];
-                match touch {
-                    Some(true) => assert_eq!(hits, touches, "{o:?} {off:e}"),
-                    Some(false) => assert_eq!(hits, crossings, "{o:?} {off:e}"),
-                    // Each side by itself.
-                    None => assert!((sides..=2 * sides).contains(&hits.len()), "{hits:?}"),
+                let hits = read.unwrap().0;
+                let right = |t: f64| (c.point(t) - at).dot(fx) > 0.0;
+                for side in [true, false].into_iter().take(sides) {
+                    let here: Vec<Contact> = hits
+                        .iter()
+                        .filter(|(t, _)| sides == 1 || right(*t) == side)
+                        .map(|(_, contact)| *contact)
+                        .collect();
+                    let touches = here == [Contact::Tangent];
+                    let crosses = here == [Contact::Crossing; 2];
+                    // At the tolerance each side is one or the other, by itself.
+                    assert!(touches || crosses, "{o:?} {off:e}: {hits:?}");
+                    if let Some(touch) = touch {
+                        assert_eq!(touches, touch, "{o:?} {off:e}: {hits:?}");
+                    }
                 }
             }
         }
@@ -702,6 +711,98 @@ fn a_circle_leaning_in_a_tube_is_parted_where_it_leaves_the_wall() {
             assert!(!lies, "{sense:?} {long}");
             assert!(hits.len() >= least, "{sense:?} {long}: {hits:?}");
         }
+    }
+}
+
+/// An oblique cylinder is not turned about its axis: a circle square to it with its centre on it
+/// crosses the wall like any other (t2 1233A). The unit circle extruded along (1, 0, 1), and the
+/// one at z = 1 about the axis: `(x - 1)^2 + y^2 = 1` meets it at `cos t = 1/2` alone. Either way
+/// round, and wherever the turn is begun, at a crossing too.
+#[test]
+fn a_circle_square_to_an_oblique_cylinders_axis_crosses_it() {
+    let mm = Length::from_mm;
+    let turn = Extent1d::new(0.0, TAU).unwrap();
+    let rod = Circle::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+    let up = Extent1d::new(0.0, 2.0).unwrap();
+    let along = Vec3::new(1.0, 0.0, 1.0);
+    let wall = Extrusion::new(&Curve::Circle(rod), turn, along, up).unwrap();
+    let (u, v) = (wall.range(), wall.v_range());
+    let all = Extent2d::from_intervals(u, v);
+    let wall = Surface::Procedural(std::sync::Arc::new(Procedural::new(wall).unwrap()));
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let at = Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let c = Curve::Circle(Circle::new(at, mm(1.0), sense).unwrap());
+        for from in [0.0, 1.0, PI / 3.0, 4.0] {
+            let over = Extent1d::new(from, from + TAU).unwrap();
+            let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+            let hits = intersect_curve(&c, &over, &wall, &all, res, budget, stop).unwrap();
+            let mut ts = Vec::new();
+            for h in &hits {
+                match h {
+                    CurveSurfaceHit::Point {
+                        t,
+                        contact: Contact::Crossing,
+                        ..
+                    } => ts.push(t.rem_euclid(TAU)),
+                    h => panic!("{sense:?} {from}: {h:?}"),
+                }
+            }
+            ts.sort_by(f64::total_cmp);
+            assert_eq!(ts.len(), 2, "{sense:?} {from}: {hits:?}");
+            for (t, want) in ts.iter().zip([PI / 3.0, 5.0 * PI / 3.0]) {
+                assert!((t - want).abs() < 1e-12, "{sense:?} {from}: {t}");
+            }
+            let on = curve_on_surface(&c, &over, &wall, &all, res, budget, stop).unwrap();
+            assert!(matches!(on, OnSurface::Leaves(_)), "{sense:?} {from}");
+        }
+    }
+}
+
+/// A tube's section circle a rounding off the tube's middle, off the plane through the axis, or
+/// leaning from it: where its distance turns is not told, and no stretch of it is taken as near
+/// that a rounding could take past the tolerance (t2 1233A). A thousandth of the tolerance either
+/// side is decided.
+#[test]
+fn a_circle_a_rounding_off_a_plane_through_the_axis_is_near_only_with_its_departure() {
+    let mm = Length::from_mm;
+    let q = 1e-5;
+    let torus = Torus::new(Frame::WORLD, mm(2.0), mm(1.0), Sense::Forward).unwrap();
+    let torus = Surface::Torus(torus);
+    let target = Target::of(&torus).unwrap();
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let (bit, tiny) = (2.0_f64.next_up(), f64::EPSILON);
+    for (centre, normal) in [
+        ([2.0, 0.0], [0.0, 1.0, 0.0]),
+        ([bit, 0.0], [0.0, 1.0, 0.0]),
+        ([2.0, tiny], [0.0, 1.0, 0.0]),
+        ([2.0, 0.0], [0.0, 1.0, tiny]),
+        ([bit, -tiny], [0.0, 1.0, -tiny]),
+    ] {
+        let [cx, cy] = centre;
+        let at = Frame::new(Point3::new(cx, cy, 0.0), Vec3::from(normal), x).unwrap();
+        let ring = |r: f64| Curve::Circle(Circle::new(at, mm(r), Sense::Forward).unwrap());
+        for (r, lies) in [(1.0 + 0.999 * q, true), (1.0 + 1.001 * q, false)] {
+            let read = over_turn(&ring(r), &torus, q, 0.3, TAU).unwrap();
+            assert_eq!(read.1, lies, "{centre:?} {normal:?} {r}");
+            assert!(read.0.is_empty(), "{read:?}");
+        }
+        // How far it goes, exactly: `r - 1` beside what the centre and the lean add.
+        let off = (cx - 2.0) + cy.abs() + normal[2].abs();
+        let mut r = 1.0 + q - 64.0 * tiny;
+        let mut skipped = 0;
+        while r < 1.0 + q + 64.0 * tiny {
+            let c = ring(r);
+            let turns = super::circle::Turns::of(&c, &target, q).unwrap();
+            let [a, b] = [0.3, 1.4].map(|t| Event::new(&c, &target, t, Kind::Probe, q));
+            if turns.falls(&c, &target, [&a, &b], b.t, q, 0.0) {
+                skipped += 1;
+                assert!((r - 1.0) + off <= q, "{centre:?} {normal:?} {r}");
+            }
+            r = r.next_up();
+        }
+        assert!(skipped > 0, "{centre:?} {normal:?}");
     }
 }
 

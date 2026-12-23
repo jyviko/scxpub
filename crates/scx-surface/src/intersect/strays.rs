@@ -90,9 +90,9 @@ impl Pace {
 ///
 /// perf: nothing on a plane, cylinder or sphere. A stretch too short to leave `tol` at `pace`
 /// (an end beside its root) is read from its ends alone, which proves the same.
-/// A line that lies on a cone pays for its proof, 3.2 times the call (5.8 k to 18.8 k
-/// instructions); a line that crosses, up to a sixth more (4.2 k to 4.9 k); a circle square to the
-/// axis, 4 to 15 % more; a ball's seam on a cone, a third (194 k to 258 k).
+/// A line that lies on a cone pays for its proof, 3.2 times the call (5.8 k to 18.7 k
+/// instructions); a line that crosses, up to a sixth more (4.2 k to 4.8 k); a circle square to the
+/// axis, 4 to 19 % more; a ball's seam on a cone, 14 % (194 k to 221 k).
 ///
 /// # Errors
 ///
@@ -117,6 +117,7 @@ pub(super) fn part_strays(
         return Ok(());
     }
     let pace = pace();
+    let rounding = pace.map_or(f64::INFINITY, |p| p.rounding);
     let turns = Turns::of(c, target, tol);
     if let Some(turns) = &turns {
         if turns.about_axis() {
@@ -152,7 +153,7 @@ pub(super) fn part_strays(
         }
         if turns
             .as_ref()
-            .is_some_and(|q| q.falls(target, [a.t, to], c, tol))
+            .is_some_and(|q| q.falls(c, target, [&a, &b], to, tol, rounding))
         {
             continue;
         }

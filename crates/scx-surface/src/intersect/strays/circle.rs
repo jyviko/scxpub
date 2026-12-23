@@ -49,6 +49,12 @@ enum How {
         z: f64,
         x: [f64; 2],
         y: [f64; 2],
+        /// No less than how far a place of the circle stands from the one in that plane it is
+        /// read as.
+        off: f64,
+        /// Where it is all but about a torus's tube's middle, and turns nowhere that can be told:
+        /// the side of the axis, and how far from the surface it is there at most.
+        about: Option<(f64, f64)>,
     },
 }
 
@@ -72,7 +78,9 @@ impl Turns {
         let normal = k.frame().z().as_vec();
         // Square to the axis exactly: the same stored direction, or no part of it beside.
         let square = normal == axis || normal == -axis || [nx, ny, ex, ey] == [0.0; 4];
-        if square && [x, y, cx, cy] == [0.0; 4] {
+        // (An oblique cylinder is not turned about its axis.)
+        let turned = !matches!(target.shape, Shape::Oblique { .. });
+        if turned && square && [x, y, cx, cy] == [0.0; 4] {
             return Some(Self {
                 extremes: Vec::new(),
                 how: How::About,
@@ -134,13 +142,22 @@ impl Turns {
         let level = fmath::hypot(nx, ny);
         let (ux, uy) = (-ny / level, nx / level);
         let s = m.copysign(x * ux + y * uy);
-        // Exact where the axes are the world's; else a rounding of each direction too.
-        let turned = if ex + ey == 0.0 { 0.0 } else { TILT * radius };
-        let off = [pad(cx + cy + skew + turned), pad(cz + turned)];
+        // What the circle's plane leans, and the roundings of each direction.
+        let lean = (nz.abs() + TILT) * radius;
+        let off = [pad(cx + cy + skew + lean), pad(cz + lean)];
+        let depart = pad(off[0] + off[1]);
+        let mut about = None;
         let mut out = Vec::with_capacity(4);
         for way in [1.0, -1.0] {
             let side = target.axes.x * (way * ux) + target.axes.y * (way * uy);
-            for ([ds, dz], near) in parting([way * s, z], off, radius, target, tol) {
+            let places = match parting([way * s, z], off, radius, target, tol) {
+                Ok(places) => places,
+                Err(most) => {
+                    about = Some((way, pad(most + depart)));
+                    continue;
+                }
+            };
+            for ([ds, dz], near) in places {
                 let (ps, pz) = (way * s + radius * ds, z + radius * dz);
                 let on_wall = match target.shape {
                     Shape::Cone { r, k, .. } => r + k * cone_foot(ps, pz, r, k) > 0.0,
@@ -162,6 +179,8 @@ impl Turns {
                 z,
                 x: [ax * ux + ay * uy, az],
                 y: [sign * (bx * ux + by * uy), sign * bz],
+                off: depart,
+                about,
             },
             radius,
         })
@@ -246,10 +265,22 @@ impl Turns {
     /// Square to the axis: `rho` is monotone between its turns, and at one height the distance
     /// falls to the surface and rises from it as `rho` grows, but inside a torus's tube, where it
     /// is largest over the middle. In a plane through the axis: on one side of it, and with its
-    /// feet on a cone's nappe, the circle's distance from the wall's line, or from the
-    /// tube's middle, is monotone between its turns.
-    pub(super) fn falls(&self, target: &Target, [a, b]: [f64; 2], c: &Curve, tol: f64) -> bool {
+    /// feet on a cone's nappe, the distance from the wall's line, or from the tube's middle, of
+    /// the circle in that plane is monotone between its turns. The circle asked stands within
+    /// `off` of that one, and so does its distance: at each end, and between them.
+    /// (`rounding`: no less than that of an event's distance.)
+    pub(super) fn falls(
+        &self,
+        c: &Curve,
+        target: &Target,
+        [a, b]: [&Event; 2],
+        to: f64,
+        tol: f64,
+        rounding: f64,
+    ) -> bool {
         let r = self.radius;
+        let far = a.distance.max(b.distance);
+        let (a, b) = (a.t, to);
         match self.how {
             How::About => true,
             How::Band(near) => near,
@@ -265,14 +296,32 @@ impl Turns {
                 let slack = 32.0 * f64::EPSILON * (big + r);
                 depth <= tol || (pa > slack && pb > slack) || (pa < -slack && pb < -slack)
             }
-            How::Meridian { s, z, x, y } => {
+            How::Meridian {
+                s,
+                z,
+                x,
+                y,
+                off,
+                about,
+            } => {
                 let [xs, xz] = x;
                 let [ys, yz] = y;
                 let way = (s + r * (xs * fmath::cos(a) + ys * fmath::sin(a))).signum();
                 let size = s.abs() + z.abs() + r;
                 let out = least(way * s, [way * r * xs, way * r * ys], [a, b]);
-                let slack = 32.0 * f64::EPSILON * size;
+                let slack = off + 32.0 * f64::EPSILON * size;
                 if out.is_nan() || out <= slack {
+                    return false;
+                }
+                if let Some((side, most)) = about
+                    && side == way
+                {
+                    return most <= tol;
+                }
+                // Twice from the one circle to the other and back, and once for a turn placed a
+                // rounding beside: `off / g` round where the tube's middle is `g` from the centre,
+                // which moves the distance by less than `off`.
+                if pad(far + 3.0 * off + rounding) > tol {
                     return false;
                 }
                 let Shape::Cone { r: r0, k, .. } = target.shape else {
@@ -440,16 +489,25 @@ impl Square {
     }
 }
 
+/// A direction in a plane through the axis in which a circle turns against the surface, and whether
+/// its place there is within the tolerance.
+type Parting = ([f64; 2], Option<bool>);
+
 /// In a plane through the axis, a circle about `(s, z)` (give or take `off`): the directions in
 /// which it turns against a cone's wall line or a torus's tube circle, each with whether its place
-/// there is within `tol`. None where it is about the tube's own middle.
+/// there is within `tol`.
+///
+/// # Errors
+///
+/// Where it may be about the tube's own middle, where it turns is not told: how far from the surface
+/// it is at most.
 fn parting(
     [s, z]: [f64; 2],
     [es, ez]: [f64; 2],
     radius: f64,
     target: &Target,
     tol: f64,
-) -> Vec<([f64; 2], Option<bool>)> {
+) -> Result<Vec<Parting>, f64> {
     let of = Ivl::from;
     let (si, zi) = (
         of(s) * Ivl::new(1.0 - f64::EPSILON, 1.0 + f64::EPSILON) + around(0.0, es),
@@ -463,25 +521,26 @@ fn parting(
             let off = si - (of(r) + of(k) * zi);
             let l = lean.mid();
             let d = [1.0 / l, -k / l];
-            vec![
+            Ok(vec![
                 (d, within(size(off + reach), by)),
                 (d.map(|d| -d), within(size(off - reach), by)),
-            ]
+            ])
         }
         Shape::Torus { big, small } => {
             let off = ((si - of(big)).square() + zi.square()).sqrt();
             if off.lo.is_nan() || off.lo <= 0.0 {
-                return Vec::new();
+                let reach = around(radius, off.hi);
+                return Err(size(reach - of(small)).hi);
             }
             let o = off.mid();
             let d = [(s - big) / o, z / o];
             let gap = |q: Ivl| within(size(q - of(small)), of(tol));
-            vec![
+            Ok(vec![
                 (d, gap(off + of(radius))),
                 (d.map(|d| -d), gap(size(off - of(radius)))),
-            ]
+            ])
         }
-        _ => Vec::new(),
+        _ => Err(f64::INFINITY),
     }
 }
 
