@@ -51,15 +51,17 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_surface::Surface;
+use scx_surface::{Aim, Bracket, GapError, Surface, curve_surface_gap, pcurve_edge_gap};
 
 use super::Draft;
 use super::curve_join;
 use crate::document::Document;
 use crate::error::Absent;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
-use crate::pcurve::{ExactLoop, KeptUses, PcurveWriteError, placed, pole_segment, use_ends};
-use crate::record::{EdgeGeom, EdgeShape, EdgeUse, Fin, LoopRecord, UseGeom};
+use crate::pcurve::{
+    ExactLoop, KeptUses, PcurveWriteError, gap_work, placed, pole_segment, use_ends,
+};
+use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, Fin, LoopRecord, UseGeom};
 use crate::tables::Tables;
 
 /// Two uses of one edge whose middles are this close in uv lie in one window of the
@@ -506,6 +508,55 @@ pub(crate) fn larger(
     }
 }
 
+/// How far the curve of edge `id`, which bounds the face of `rec`, may lie from its surface: the
+/// upper end of its distance from the surface, or from a use's image where that is less (a
+/// surface's nearest point is found from a net only slowly, so the image is read first). `zone`
+/// where neither search bounds it closer: an edge that states no accuracy is within it. Where
+/// the distance is proved to be more than `zone`, its own upper end. A figure at or under
+/// `floor` is not made finer.
+fn off_face(
+    rec: &FaceRecord,
+    id: EdgeId,
+    curve: &Curve,
+    interval: &Extent1d,
+    floor: f64,
+    zone: f64,
+) -> f64 {
+    let aim = Aim::Width(zone / 1024.0);
+    let mut least = zone;
+    for u in rec.loops.iter().flat_map(|l| &l.uses) {
+        if u.edge != id || least <= floor {
+            continue;
+        }
+        if let UseGeom::Pcurve { curve: pc, .. } = &u.geom {
+            let surface = &rec.surface;
+            let mut budget = Budget::new(gap_work(pc, curve));
+            let image =
+                pcurve_edge_gap(surface, pc, curve, interval, aim, &mut budget, &Stop::new());
+            least = reached(image).map_or(least, |g| least.min(g.upper()));
+            if least > floor {
+                let mut budget = Budget::new(gap_work(pc, curve));
+                let whole =
+                    curve_surface_gap(curve, interval, surface, aim, &mut budget, &Stop::new());
+                match reached(whole) {
+                    Some(g) if g.exceeds(zone) == Some(true) => return g.upper(),
+                    Some(g) => least = least.min(g.upper()),
+                    None => {}
+                }
+            }
+        }
+    }
+    least
+}
+
+/// The bracket a gap search gives, met or not: each end is proved either way.
+fn reached(gap: Result<Bracket, GapError>) -> Option<Bracket> {
+    match gap {
+        Ok(g) | Err(GapError::Undecided { reached: g, .. }) => Some(g),
+        Err(_) => None,
+    }
+}
+
 fn unproved(r: &Recorded) -> Recorded {
     let basis = match r.basis {
         Basis::Certified(c) => Basis::Unproven(c),
@@ -560,7 +611,12 @@ fn moved(
     // rounded up
     let sum = (k.acc.length().mm().max(off) + by) * (1.0 + f64::EPSILON);
     let acc = Accuracy::new(Length::from_mm(sum))?;
-    let basis = match unproved(&k).basis {
+    Some(Some(Arc::new(restated(&k, acc))))
+}
+
+/// `r` stating `acc` in place of its own accuracy: no longer proved, its bound written anew.
+fn restated(r: &Recorded, acc: Accuracy) -> Recorded {
+    let basis = match unproved(r).basis {
         Basis::Unproven(c) => Basis::Unproven(Cert {
             bound: acc.length(),
             ..c
@@ -572,7 +628,7 @@ fn moved(
         | Basis::Deferred { .. }
         | Basis::Decided { .. }) => other,
     };
-    Some(Some(Arc::new(Recorded { acc, basis })))
+    Recorded { acc, basis }
 }
 
 /// [`run_on`] for a join whose caller names no gap: the interval, and the record of the edge
@@ -1081,7 +1137,8 @@ impl Draft {
     /// [`Draft::join_edges_at`] does. The lower id keeps the joined curve, and the faces of
     /// the two edges get their exact pcurves anew ([`Draft::write_pcurves`]), as
     /// [`Draft::join_edges_at_anew`] writes them. The joined edge's accuracy is the larger
-    /// of the two, a bound no longer proved, grown by how far the kept curve may lie from
+    /// of the two (one that states none counts its measured distance from its faces, row
+    /// PF7512), a bound no longer proved, grown by how far the kept curve may lie from
     /// the curves it replaces; Sampled where either is. The two edges must meet at a vertex
     /// nothing else ends at, bound by the same faces the same way. Where both run into the
     /// vertex or both out of it, the higher id is first turned to run the other way
@@ -1824,6 +1881,16 @@ impl Draft {
             return Err(Skip::Left(Why::Interval));
         }
         let certified = (joined.grown == joined.removed).then_some(joined.method);
+        // a mark alone states no figure, and nothing here gives it one unless the join moves it
+        let kept = match kept {
+            Some(k) if joined.grown > 0.0 || k.stated().is_some() => {
+                let zone = doc.resolution().zone().mm();
+                let pair = [(first, g_first), (second, g_second)];
+                let k = self.over_unstated(k, pair, &faces, zone);
+                Some(k.ok_or(Skip::Left(Why::Interval))?)
+            }
+            k => k,
+        };
         // an exact spline pair's knot removal is its own (PF2139)
         let off = if joined.method == Method::Interval && joined.grown > 0.0 {
             self.stood_off([first, second], &faces)
@@ -1880,6 +1947,51 @@ impl Draft {
             let own = (!matches!(r.basis, Basis::Certified(_))).then_some(r.basis);
             (r.acc.length().mm().max(off), unproved.or(own))
         })
+    }
+
+    /// `kept`, the record of an edge joined from `pair`, raised to how far each of them that
+    /// states no accuracy ([`Recorded::stated`]: no record, or a mark alone) lies from `faces`'
+    /// surfaces (row PF7512): stating none says within the resolution, not exact, so the other's
+    /// figure does not hold on its piece. A boolean's traced joint `2.3e-6` off its cylinder,
+    /// joined to a marched continuation read to `6.4e-9`, recorded the `6.4e-9` over the whole
+    /// edge. Each figure is [`off_face`]'s: the zone where no search bounds the piece closer (an
+    /// allowance the edge had before the join), more only where more is proved. The basis is
+    /// kept. `None` for a distance that is no accuracy.
+    ///
+    /// perf: PF7512: one or two gap searches a face of each such edge, only where the record
+    /// kept states less than the zone. Each search has a budget of its own ([`gap_work`]), not the
+    /// operation's, so many joins in one operation are bounded one by one, not together.
+    fn over_unstated(
+        &self,
+        kept: Arc<Recorded>,
+        pair: [(EdgeId, &EdgeGeom); 2],
+        faces: &[FaceId],
+        zone: f64,
+    ) -> Option<Arc<Recorded>> {
+        let had = kept.acc.length().mm();
+        if had >= zone {
+            return Some(kept);
+        }
+        let mut most = had;
+        for (id, g) in pair {
+            let EdgeShape::Curve { curve, interval } = &g.shape else {
+                continue;
+            };
+            if g.accuracy.as_deref().and_then(Recorded::stated).is_some() {
+                continue;
+            }
+            for f in faces {
+                let Some(rec) = self.t.faces.get(*f) else {
+                    continue;
+                };
+                most = most.max(off_face(rec, id, curve, interval, most, zone));
+            }
+        }
+        if most <= had {
+            return Some(kept);
+        }
+        let acc = Accuracy::new(Length::from_mm(most))?;
+        Some(Arc::new(restated(&kept, acc)))
     }
 
     fn plan_join(
