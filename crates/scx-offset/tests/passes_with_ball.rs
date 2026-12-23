@@ -9,7 +9,7 @@ use core::f64::consts::PI;
 
 use scx_brep::Brep;
 use scx_local::GapCause;
-use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces, TopologyCause};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, offset_faces};
 
 use crate::sc_b11::{
     chamfer, extrude_xy, face_at, mm, polygon, sound, sphere, union, vol, with_cx,

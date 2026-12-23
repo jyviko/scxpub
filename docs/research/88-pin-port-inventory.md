@@ -150613,3 +150613,11 @@ under Prove and on the NURBS twin) and cut 10 at 1.5 (`trace_station`). Tried an
 both of its edge's own faces further along, started again there. It built cut 15 up to 1.5, and broke four `notch` tests and
 one of `chain_beside_a_window`: there the neighbour's start is the right one, and a rail started on the edge's own faces
 leaves over an edge the run-out does not take (`Unrolled`).
+
+## PF7212 as built (12-23): a gap that does not close names its cause
+
+- `ReplaceRefusal::GapDoesNotClose` carries a `GapCause` beside its faces: `EdgeVanishes` (an edge's new ends meet or pass each other), `FaceCloses` (a face that closes on the way and cannot be taken out), `NoCurve` (no one curve of the two new surfaces through an edge's new ends), `NoPoint` (no common point for a vertex) and `OffSurface` (a vertex off one of its faces). Each names its edge, face or vertex, an id of the input body.
+- `OffsetUnsupported::TopologyChanges` carries an optional `TopologyCause`: the gap's cause, or `LoopCrossesItself`. `None` where the route that refuses knows the faces only (lenses, the round join, thicken, faces that pass through each other).
+- The pin's `OffsetCause` `FaceCloses`, `EdgeVanishes` and `LoopsCross` map to these and to `LoopsCross`, `LoopCrossesItself`, `ClosesBand`, `EndsPassed` and `ConePastApex`, which already named theirs. `NoCurve`, `NoPoint` and `OffSurface` are what the pin calls `LoopGap`.
+- Nothing is decided by the cause: what builds and what refuses is as before.
+- sampled: none. retries: none.
