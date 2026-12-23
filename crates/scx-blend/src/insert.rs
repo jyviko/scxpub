@@ -16627,7 +16627,7 @@ impl Insert<'_> {
             let mut on: Vec<(EdgeId, EdgeId)> = Vec::new();
             for (faces, chain) in all.iter().zip(&rails) {
                 for (f, sides) in faces.iter().zip(chain) {
-                    on.extend(sides.iter().flatten().map(|p| (p.0, f.edge())));
+                    on.extend(sides.iter().flatten().map(|p| (p.0, f.lead())));
                 }
             }
             self.rest_on_edges(&on, &corners, &mut new_edges, budget)?
