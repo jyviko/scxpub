@@ -29,7 +29,7 @@ fn holds(at: &[(&str, &str)], want: f64) {
 
 #[test]
 fn a_rounded_spline_side_takes_off_its_volume() {
-    holds(&[("tool", "none")], 10935.084_632_829);
+    holds(&[("tool", "none")], 10_935.084_632_829);
     holds(&[("tool", "none"), ("side", "s")], 7_949.080_748_620);
     holds(
         &[("tool", "none"), ("side", "s"), ("sides", "both")],
