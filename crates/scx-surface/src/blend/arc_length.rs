@@ -13,8 +13,10 @@
 //! `s` the arc length along the curve. The law as a function of `u` is the law it was, so
 //! the user's Bernstein law is kept apart from the map (no fit knots, no new faces).
 //!
-//! On a curve of constant speed (a line, a circle by its angle) `u(t) = t` exactly and no
-//! map is made ([`Unmapped::ConstantSpeed`]). Otherwise the map is the pin's table: `s`,
+//! On a curve of constant speed (a line, a circle by its angle, a spline whose speed is
+//! proved to be one over every knot span: [`even`]) `u(t) = t` and no map is made
+//! ([`Unmapped::ConstantSpeed`]); a table whose samples alone are flat is a map like any
+//! other, sampled. Otherwise the map is the pin's table: `s`,
 //! `s' = |C'|` and `s'' = C'·C''/|C'|` at nodes along the curve (32 per knot span of a NURBS
 //! curve, 32 over the edge for an analytic one), `s` integrated between nodes by 8-point
 //! Gauss-Legendre, read between them by the quintic Hermite of the nodes' values (each piece
@@ -65,6 +67,12 @@ const CONSTANT_SPEED: f64 = 1.0e-12;
 /// How many times [`refine`] may halve a piece of the table (the pin's `MAX_REFINE`).
 const MAX_REFINE: u32 = 12;
 
+/// The shortest piece the table's quadrature and halving read, in units of the last place of
+/// its ends: the outermost point of a quarter piece's quadrature lies a two-hundredth of the
+/// piece from its end, so a shorter piece's points round onto its ends, or past a knot. Such a
+/// piece is held whole ([`bridged`]).
+const LEAST_PIECE_ULPS: f64 = 512.0;
+
 /// The share of the arc length a piece of the table is held to (the pin's `TABLE_FIT`).
 const TABLE_FIT: f64 = 1.0e-12;
 
@@ -94,14 +102,16 @@ struct Node {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Unmapped {
-    /// The curve's speed is constant over the table (a line, a circle): `u(t) = t` already.
+    /// The curve's speed is constant over the table (a line, a circle) or proved so ([`even`]):
+    /// `u(t) = t` already.
     ConstantSpeed,
     /// The interval is empty or not finite.
     Interval,
     /// The curve has no speed (zero or not finite) at a node on the edge.
     NoSpeed,
     /// A piece of the table on the edge does not refine to an increasing map that holds the
-    /// length ([`refine`]; a curve whose weights vary wildly).
+    /// length ([`refine`]; a curve whose weights vary wildly), is too short in the parameter to
+    /// be read ([`bridged`]), or the edge's length is lost beside the table's lengths.
     NotRefined,
     /// The table's length over the edge is not above zero.
     NoLength,
@@ -205,8 +215,8 @@ impl ArcLengthMap {
         }
     }
 
-    /// [`ArcLengthMap::for_edge`], `pay` called before each piece's refinement step (a
-    /// caller's budget and stop).
+    /// [`ArcLengthMap::for_edge`], `pay` called before each knot span's first nodes and before
+    /// each piece's refinement step (a caller's budget and stop).
     ///
     /// # Errors
     ///
@@ -217,7 +227,7 @@ impl ArcLengthMap {
         run_on: f64,
         pay: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Result<Self, Unmapped>, E> {
-        let nodes = match Self::nodes(curve, interval, run_on) {
+        let nodes = match Self::nodes(curve, interval, run_on, pay)? {
             Ok(nodes) => nodes,
             Err(why) => return Ok(Err(why)),
         };
@@ -225,65 +235,69 @@ impl ArcLengthMap {
     }
 
     /// The table's nodes before refinement, their lengths left 0.
-    fn nodes(curve: &Curve, interval: [f64; 2], run_on: f64) -> Result<Vec<Node>, Unmapped> {
+    fn nodes<E>(
+        curve: &Curve,
+        interval: [f64; 2],
+        run_on: f64,
+        pay: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Result<Vec<Node>, Unmapped>, E> {
         let (t0, t1) = (interval[0].min(interval[1]), interval[0].max(interval[1]));
         if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
-            return Err(Unmapped::Interval);
+            return Ok(Err(Unmapped::Interval));
         }
         // a line's and a circle's speed is constant (by its angle): no table to build
-        if matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
-            return Err(Unmapped::ConstantSpeed);
+        let round = |a: f64, b: f64| (a - b).abs() <= CONSTANT_SPEED * a.max(b);
+        match curve {
+            Curve::Line(_) | Curve::Circle(_) => return Ok(Err(Unmapped::ConstantSpeed)),
+            Curve::Ellipse(e) if round(e.semi_x().mm(), e.semi_y().mm()) => {
+                return Ok(Err(Unmapped::ConstantSpeed));
+            }
+            _ => {}
         }
-        let length = t1 - t0;
-        let breaks: Vec<f64> = match curve {
-            Curve::Nurbs(n) => n.knots().to_vec(),
-            _ => Vec::new(),
-        };
-        let reach = (run_on.max(0.0) * length).max(0.0);
+        let reach = (run_on.max(0.0) * (t1 - t0)).max(0.0);
         let source = Source(curve);
-        let near = |x: f64, y: f64| (x - y).abs() <= 1.0e-14 * (1.0 + x.abs() + y.abs());
         let (a, b) = (t0 - reach, t1 + reach);
-        // the breakpoints: the table's ends, the edge's ends and the knots between
+        // the breakpoints: the table's ends, the edge's ends and every knot between, however
+        // near another (the pin merges knots a rounding apart; a span that short may hold any
+        // share of the length)
+        let knots = match curve {
+            Curve::Nurbs(n) => n.knots(),
+            _ => &[],
+        };
         let mut cuts: Vec<f64> = [a, t0, t1, b]
             .into_iter()
-            // (a knot within a rounding of an edge's end is that end, kept exactly)
-            .chain(
-                breaks
-                    .into_iter()
-                    .filter(|&t| t > a && t < b && !near(t, t0) && !near(t, t1)),
-            )
+            .chain(knots.iter().copied().filter(|&t| t > a && t < b))
             .collect();
         cuts.sort_by(f64::total_cmp);
-        cuts.dedup_by(|x, y| near(*x, *y));
-        let mut ts = Vec::new();
-        for pair in cuts.windows(2) {
+        cuts.dedup();
+        // the nodes on the edge itself must all evaluate; past its ends the table starts after
+        // the last node before it that does not, and stops at the first past it
+        let mut nodes: Vec<Node> = Vec::new();
+        'spans: for pair in cuts.windows(2) {
             let [lo, hi] = *pair else {
                 continue;
             };
-            for i in 0..PIECES_PER_SPAN {
-                ts.push(lo + (hi - lo) * (i as f64) / (PIECES_PER_SPAN as f64));
+            pay()?;
+            let pieces = if narrow(lo, hi) { 1 } else { PIECES_PER_SPAN };
+            for i in 0..pieces {
+                let t = lo + (hi - lo) * (i as f64) / (pieces as f64);
+                match source.node(t) {
+                    Some(n) => nodes.push(n),
+                    None if t < t0 => nodes.clear(),
+                    None if t <= t1 => return Ok(Err(Unmapped::NoSpeed)),
+                    None => break 'spans,
+                }
             }
-        }
-        ts.push(b);
-        // the nodes on the edge itself must all evaluate; past its ends the table stops at
-        // the first node that does not
-        let first_on_edge = ts.iter().position(|&t| t >= t0).unwrap_or(0);
-        let mut nodes: Vec<Node> = ts
-            .iter()
-            .take(first_on_edge)
-            .rev()
-            .map_while(|&t| source.node(t))
-            .collect();
-        nodes.reverse();
-        for &t in ts.iter().skip(first_on_edge) {
-            match source.node(t) {
-                Some(n) => nodes.push(n),
-                None if t <= t1 => return Err(Unmapped::NoSpeed),
-                None => break,
+            if hi == b {
+                match source.node(b) {
+                    Some(n) => nodes.push(n),
+                    None if b <= t1 => return Ok(Err(Unmapped::NoSpeed)),
+                    None => {}
+                }
             }
         }
         if nodes.len() < 2 {
-            return Err(Unmapped::NoSpeed);
+            return Ok(Err(Unmapped::NoSpeed));
         }
         let (lo, hi) = nodes.iter().fold((f64::INFINITY, 0.0_f64), |(lo, hi), n| {
             (
@@ -291,10 +305,11 @@ impl ArcLengthMap {
                 hi.max(n.below.ds).max(n.above.ds),
             )
         });
-        if hi - lo <= CONSTANT_SPEED * hi {
-            return Err(Unmapped::ConstantSpeed);
+        // flat at the nodes: no map only where the speed is proved the same between them too
+        if hi - lo <= CONSTANT_SPEED * hi && even(curve, &cuts, pay)? {
+            return Ok(Err(Unmapped::ConstantSpeed));
         }
-        Ok(nodes)
+        Ok(Ok(nodes))
     }
 
     /// The map of the table `nodes` refined.
@@ -305,33 +320,27 @@ impl ArcLengthMap {
         pay: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Result<Self, Unmapped>, E> {
         let (t0, t1) = (interval[0].min(interval[1]), interval[0].max(interval[1]));
-        // the arc length from the table's start, each piece refined until the interpolant
-        // is increasing and holds the length; a run-on piece that cannot be ends the table
-        // there, a piece on the edge leaves the law on the edge's parameter
-        let mut refined: Vec<Node> = Vec::new();
-        let mut pieces = nodes.into_iter();
-        let Some(mut start) = pieces.next() else {
+        // the arc length from the edge's start, so that a short piece beside it keeps its own
+        // length whatever the run-in's, each piece refined until the interpolant is increasing
+        // and holds the length; a run-on piece that cannot be ends the table there, a piece on
+        // the edge leaves the law on the edge's parameter
+        let split = nodes.partition_point(|n| n.t < t0);
+        let (before, on) = nodes.split_at(split);
+        let Some((&first, rest)) = on.split_first() else {
             return Ok(Err(Unmapped::NoSpeed));
         };
-        start.s = 0.0;
+        let mut refined = run_in(source, before, first, pay)?;
+        let mut start = first;
         refined.push(start);
-        for next in pieces {
-            match refine(source, start, next, MAX_REFINE, pay)? {
+        for &next in rest {
+            match held(source, start, next, pay)? {
                 Some(more) => {
                     if let Some(&end) = more.last() {
                         start = end;
                     }
                     refined.extend(more);
                 }
-                None if next.t <= t1 && start.t >= t0 => return Ok(Err(Unmapped::NotRefined)),
-                None if start.t < t0 => {
-                    // a run-in piece that cannot be refined: the table starts after it
-                    refined.clear();
-                    let mut fresh = next;
-                    fresh.s = 0.0;
-                    refined.push(fresh);
-                    start = fresh;
-                }
+                None if next.t <= t1 => return Ok(Err(Unmapped::NotRefined)),
                 None => break,
             }
         }
@@ -357,7 +366,7 @@ impl ArcLengthMap {
         Ok(if map.normalised() {
             Ok(map)
         } else {
-            Err(Unmapped::NoLength)
+            Err(Unmapped::NotRefined)
         })
     }
 
@@ -445,16 +454,25 @@ impl ArcLengthMap {
     }
 
     /// Whether the table covers the edge's interval and `s0` and the scale take its two ends
-    /// to themselves, within a rounding.
+    /// to themselves, within a rounding of the interval's own length, whatever the size of its
+    /// ends: `(s(t0) - s0) scale` is 0 and `(s(t1) - s0) scale` is `t1 - t0`, read before the
+    /// origin `t0` is added. `false` too where the edge's length is lost in the rounding of the
+    /// table's lengths, or a value is not finite.
     fn normalised(&self) -> bool {
         let [t0, t1] = self.interval;
         let [first, last] = self.reach();
-        let slack = 1.0e-12 * (t0.abs() + t1.abs() + (t1 - t0));
-        first <= t0
+        let width = t1 - t0;
+        let slack = 1.0e-12 * width;
+        let [sa, sb] = [t0, t1].map(|t| self.arc(t, Approach::Above)[0]);
+        let share = |s: f64| (s - self.s0) * self.scale;
+        // the lengths' own rounding, taken to the parameter
+        let lost = f64::EPSILON * sa.abs().max(sb.abs()).max(self.s0.abs()) * self.scale;
+        width.is_finite()
+            && first <= t0
             && last >= t1
-            && [t0, t1]
-                .into_iter()
-                .all(|t| (self.map(t) - t).abs() <= slack)
+            && lost <= slack
+            && share(sa).abs() <= slack
+            && (share(sb) - width).abs() <= slack
     }
 
     /// The table's first and last parameters: past them `s` runs on linearly.
@@ -815,12 +833,119 @@ fn hermite(n0: Node, n1: Node, t: f64) -> [f64; 3] {
     [dot6(&b), dot6(&d) / h, dot6(&dd) / (h * h)]
 }
 
+/// Whether the piece `[a, b]` of the parameter is too short to be halved and read inside
+/// ([`LEAST_PIECE_ULPS`]).
+fn narrow(a: f64, b: f64) -> bool {
+    b - a < LEAST_PIECE_ULPS * f64::EPSILON * a.abs().max(b.abs())
+}
+
+/// Whether the curve's speed is proved constant over every piece between the breaks `cuts`, to
+/// [`CONSTANT_SPEED`] of it: its enclosures over all of them lie that near together. `pay` is
+/// called before each.
+fn even<E>(
+    curve: &Curve,
+    cuts: &[f64],
+    pay: &mut impl FnMut() -> Result<(), E>,
+) -> Result<bool, E> {
+    let (mut lo, mut hi) = (f64::INFINITY, 0.0_f64);
+    for pair in cuts.windows(2) {
+        let [a, b] = *pair else {
+            continue;
+        };
+        pay()?;
+        let [d] = curve.enclose_derivs_continued::<1>(Ivl::new(a, b)).d;
+        let speed = d.dot(d).sqrt();
+        lo = lo.min(speed.lo);
+        hi = hi.max(speed.hi);
+        // (a speed not enclosed proves nothing)
+        if !(speed.lo > 0.0 && speed.hi.is_finite() && hi - lo <= CONSTANT_SPEED * hi) {
+            return Ok(false);
+        }
+    }
+    Ok(hi > 0.0)
+}
+
+/// The nodes of the run-in up to the edge's first, `first` (its `s` 0, itself left out), their
+/// lengths below zero: from the last of `nodes` on which every piece to `first` holds.
+fn run_in<E>(
+    source: &Source<'_>,
+    nodes: &[Node],
+    first: Node,
+    pay: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Vec<Node>, E> {
+    let Some((&start, rest)) = nodes.split_first() else {
+        return Ok(Vec::new());
+    };
+    let mut start = start;
+    let mut out = vec![start];
+    for &next in rest.iter().chain(core::iter::once(&first)) {
+        match held(source, start, next, pay)? {
+            Some(more) => {
+                if let Some(&end) = more.last() {
+                    start = end;
+                }
+                out.extend(more);
+            }
+            // a piece that cannot be refined: the table starts after it
+            None => {
+                start = next;
+                out = vec![start];
+            }
+        }
+    }
+    let whole = start.s;
+    for n in &mut out {
+        n.s -= whole;
+    }
+    // (moved, a piece's length is rounded afresh: the table starts after one no longer shown to
+    // rise)
+    let from = out
+        .windows(2)
+        .rposition(|w| !matches!(w, [a, b] if rises(*a, *b)))
+        .map_or(0, |i| i + 1);
+    out.pop();
+    Ok(out.split_off(from.min(out.len())))
+}
+
+/// The piece from `a` to `b` (`a.s` set) as nodes after `a` that hold it: [`bridged`] where it is
+/// [`narrow`], else [`refine`]d.
+fn held<E>(
+    source: &Source<'_>,
+    a: Node,
+    b: Node,
+    pay: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Option<Vec<Node>>, E> {
+    if narrow(a.t, b.t) {
+        pay()?;
+        return Ok(bridged(source, a, b).map(|end| vec![end]));
+    }
+    refine(source, a, b, MAX_REFINE, pay)
+}
+
+/// `b` with its length set, for the [`narrow`] piece from `a` to `b` (`a.s` set): the middle of the
+/// speed's enclosure over the whole piece, times its width. `None` where that enclosure leaves the
+/// length open by more than [`TABLE_FIT`], or the length is lost in the rounding of `a.s`: the
+/// parameter, or the table, has no place to tell what the curve does there.
+fn bridged(source: &Source<'_>, a: Node, b: Node) -> Option<Node> {
+    let h = b.t - a.t;
+    let [d] = source.0.enclose_derivs_continued::<1>(Ivl::new(a.t, b.t)).d;
+    let speed = d.dot(d).sqrt();
+    let length = h * (0.5 * speed.lo + 0.5 * speed.hi);
+    let tol = TABLE_FIT * (1.0 + a.s.abs() + length);
+    if !(speed.lo > 0.0 && (speed.hi - speed.lo) * h <= tol) {
+        return None;
+    }
+    let mut end = b;
+    end.s = a.s + length;
+    rises(a, end).then_some(end)
+}
+
 /// The table's piece from `a` to `b` (`a.s` set): the nodes after `a` up to `b`, their `s`
 /// set, the piece halved until on each part the Gauss-Legendre length agrees with its
 /// halves' sum, the quintic Hermite meets the length at a quarter, the middle and three
 /// quarters, all to [`TABLE_FIT`], and it is proved increasing ([`rises`]; the pin reads its
-/// slope at seven points inside); `None` where that takes more than `halvings` halvings or
-/// the curve has no speed at a middle (the pin's `refine`: an adaptive subdivision by a
+/// slope at seven points inside); `None` where that takes more than `halvings` halvings or a
+/// [`narrow`] piece, or the curve has no speed at a middle (the pin's `refine`: an adaptive subdivision by a
 /// stated error, no retry). `pay` is called once a call.
 fn refine<E>(
     source: &Source<'_>,
@@ -865,6 +990,9 @@ enum Step {
 
 /// [`refine`]'s reading of the piece from `a` to `b`; `None` where the curve has no speed.
 fn halves(source: &Source<'_>, a: Node, b: Node) -> Option<Step> {
+    if narrow(a.t, b.t) {
+        return None;
+    }
     let m = 0.5 * (a.t + b.t);
     let whole = source.length(a.t, b.t)?;
     let left = source.length(a.t, m)?;

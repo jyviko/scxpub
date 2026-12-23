@@ -419,3 +419,119 @@ fn an_ellipse_by_its_angle_maps_to_its_length() {
     assert!((map.map(0.25 * PI) / (0.5 * PI) - 0.42815399477408594).abs() < 1e-11);
     assert!(map.map(0.0).abs() < 1e-14 && (map.map(0.5 * PI) - 0.5 * PI).abs() < 1e-14);
 }
+
+/// A straight edge of length 2 along x whose speed is 1 but for a span `2^-50` wide in the
+/// parameter that holds half of it, just past `from` (t2's edge, review 1227F).
+fn fast_span(from: f64) -> Curve {
+    let h = scx_num::fmath::powi(2.0, -50);
+    let (a, b) = (from + h, from + 2.0 * h);
+    let knots = vec![0.0, 0.0, a, b, 1.0, 1.0];
+    let points = vec![
+        [0.0; 3],
+        [a, 0.0, 0.0],
+        [1.0 + b, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+    ];
+    let knots = KnotVector::new(1, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// However short its span in the parameter, a stretch of the edge counts by its length: three
+/// quarters of the edge lie before its middle, and a radius running 1 to 2 is 1.75 there, 1.25
+/// the other way. So it is with the span beside the edge's start, where the parameter resolves
+/// it finely, and at 0.25, where it is eight floats wide.
+#[test]
+fn a_span_of_hardly_any_parameter_counts_by_its_length() {
+    for from in [0.0, 0.25] {
+        let c = fast_span(from);
+        let map = Arc::new(ArcLengthMap::for_edge(&c, [0.0, 1.0], LAW_RUN_ON).unwrap());
+        assert!((map.length() - 2.0).abs() < 1e-11, "{}", map.length());
+        assert!((map.map(0.5) - 0.75).abs() < 1e-12, "{}", map.map(0.5));
+        assert!((map.inverse(0.75) - 0.5).abs() < 1e-12);
+        for (origin, scale, want) in [(0.0, 1.0, 1.75), (1.0, -1.0, 1.25)] {
+            let (measure, round) = (Measure::Radius, LawRound::CrossSection);
+            let law = Law::new(measure, round, &[1.0, 2.0], origin, scale).unwrap();
+            let r = law.along(Arc::clone(&map)).at(0.5);
+            assert!((r - want).abs() < 1e-12, "{from} {origin}: {r}");
+        }
+    }
+}
+
+/// A span of a few floats over which the speed changes by more than the table holds has no
+/// place to read it at: no map, and named so.
+#[test]
+fn a_span_too_short_to_read_is_no_map() {
+    let b = 0.5 + 4.0 * f64::EPSILON;
+    let knots = vec![0.0, 0.0, 0.0, 0.5, 0.5, b, b, 1.0, 1.0, 1.0];
+    let x = [0.0, 0.25, 0.5, 0.5 + 1e-3, 1.0, 1.25, 1.5];
+    let points = x.map(|x| [x, 0.0, 0.0]).to_vec();
+    let knots = KnotVector::new(2, knots).unwrap();
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let made = ArcLengthMap::for_edge(&c, [0.0, 1.0], LAW_RUN_ON);
+    assert_eq!(made, Err(Unmapped::NotRefined));
+}
+
+/// A curve is known to run with its length by a proof, not by its nodes: a line held as an even
+/// cubic is, whatever its knots, and a curve whose speed at the nodes alone is one is not.
+#[test]
+fn constant_speed_is_proved_not_sampled() {
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 1.0, 1.0];
+    // the Greville abscissae: the line at speed 3
+    let points = [0.0, 0.1, 13.0 / 30.0, 23.0 / 30.0, 1.0].map(|t| [3.0 * t, 1.0, 0.0]);
+    let knots = KnotVector::new(3, knots).unwrap();
+    let c = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+    ));
+    let made = ArcLengthMap::for_edge(&c, [0.0, 1.0], LAW_RUN_ON);
+    assert_eq!(made, Err(Unmapped::ConstantSpeed));
+    let mut calls = 0_u32;
+    let mut pay = || {
+        calls += 1;
+        Ok::<(), Infallible>(())
+    };
+    let cuts = [0.0, 1.0];
+    assert_eq!(even(&rational_line(1.0, 1.1), &cuts, &mut pay), Ok(false));
+    assert_eq!(calls, 1);
+}
+
+/// The first nodes are paid for span by span: a caller out of budget stops there.
+#[test]
+fn the_first_nodes_are_paid_for() {
+    let mut left = 2;
+    let mut pay = || {
+        left -= 1;
+        if left < 0 { Err(()) } else { Ok(()) }
+    };
+    let made = ArcLengthMap::for_edge_paid(&half_circle(), [0.0, 1.0], LAW_RUN_ON, &mut pay);
+    assert_eq!(made, Err(()));
+}
+
+/// t2's shifted rows (review 1227F): a scale that takes the end past the interval's is refused
+/// however far the parameter's origin lies, and the identity there is taken.
+#[test]
+fn a_bad_scale_is_refused_far_from_the_origin() {
+    for a in [0.0, scx_num::fmath::powi(2.0, 40)] {
+        let rows = [
+            [a, 0.0, 1.0, 0.0, 1.0, 0.0],
+            [a + 1.0, 1.0, 1.0, 0.0, 1.0, 0.0],
+        ];
+        let made = |normal| ArcLengthMap::from_table([a, a + 1.0], &rows, normal);
+        assert!(made([0.0, 1.0]).is_ok(), "{a}");
+        for bad in [
+            [0.0, 2.0],
+            [0.0, 1.0 + 1e-9],
+            [1e-9, 1.0],
+            [1e300, 1.0],
+            [0.0, 1e308],
+        ] {
+            assert_eq!(made(bad), Err(Unmapped::Table), "{a} {bad:?}");
+        }
+        // the edge's length lost beside the table's
+        let far = rows.map(|[t, s, r @ ..]| {
+            let [b, c, d, e] = r;
+            [t, s + 1e13, b, c, d, e]
+        });
+        let made = ArcLengthMap::from_table([a, a + 1.0], &far, [1e13, 1.0]);
+        assert_eq!(made, Err(Unmapped::Table), "{a}");
+    }
+}

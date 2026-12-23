@@ -52,7 +52,7 @@ use crate::error::{PlanError, TraceError};
 use crate::geom::{BlendFace, FaceEnd, FaceRail};
 use crate::plan::{CornerKind, EndKind, Plan};
 use crate::runout::{leaving, outward};
-use crate::size::{BREAK_SLACK, Lengthwise};
+use crate::size::Lengthwise;
 use crate::tight::faces_of;
 use crate::{BlendAsk, InsertError, Size, SizeError};
 
@@ -66,8 +66,9 @@ pub(crate) struct Cut {
     pub asks: Vec<BlendAsk>,
     /// Each piece of a cut edge to the asked edge it is part of.
     pub back: BTreeMap<EdgeId, EdgeId>,
-    /// Whether a law runs along an edge through its sampled arc-length map (row `PF5833`):
-    /// the blend built owes [`scx_num::cert::Owed::LawArcLength`].
+    /// Whether a law runs along an edge through its sampled arc-length map, or an edge's share
+    /// of a chain rests on such a map or on the estimate of a length that has none (row
+    /// `PF5833`): the blend built owes [`scx_num::cert::Owed::LawArcLength`].
     pub mapped: bool,
     /// The asked edges a law runs on in their own parameter because no map of their length
     /// could be made, with why.
@@ -136,8 +137,12 @@ pub(crate) fn cut(
         let links = chain(body, &ask.edges, law.from(), measured, &mut pay)?
             .map_err(|(e, c)| refuse(i, e, c))?;
         // the shares rest on the sampled lengths too, whatever each edge's own part reads
-        mapped |= links.len() > 1 && links.iter().any(|l| l.made.is_ok());
+        // (an edge with no map takes the middle of a bracket of its length: an estimate that
+        // moves every other edge's part of the law)
+        mapped |= links.len() > 1 && links.iter().any(|l| l.made.is_ok() || l.unsure > 0.0);
         let total: f64 = links.iter().map(|l| l.share).sum();
+        // how far a joint's place in the law may lie from where the shares put it
+        let unsure = links.iter().map(|l| l.unsure).sum::<f64>() / total;
         let mut placed_law = crate::EdgeLaw::clone(law);
         let mut pieces = Vec::with_capacity(links.len() + law.pieces());
         let mut run = 0.0;
@@ -171,37 +176,42 @@ pub(crate) fn cut(
             }
             let map = made.map();
             mapped |= map.is_some();
-            // cut from the top of the parameter down: `e` keeps the bottom each time; a break
-            // within a rounding of a chain vertex is that vertex
-            let slack = BREAK_SLACK;
-            let mut at: Vec<f64> = law
-                .breaks()
-                .iter()
-                .skip(1)
-                .take(law.pieces().saturating_sub(1))
-                .filter(|&&b| b > s0 + slack && b < s1 - slack)
-                .map(|b| {
-                    let u = tf + b * length;
-                    map.as_ref().map_or(u, |m| m.inverse(u))
+            let breaks = || refuse(i, e, SizeError::LawBreaks { edge: e });
+            let Some((first, inner)) = inner_breaks(law, [s0, s1], unsure) else {
+                return Err(breaks());
+            };
+            // each break's parameter, in the law's order, with the piece that starts there
+            let mut at: Vec<(f64, usize)> = inner
+                .map(|j| {
+                    let u = tf + law.breaks().get(j).copied().unwrap_or(f64::NAN) * length;
+                    (map.as_ref().map_or(u, |m| m.inverse(u)), j)
                 })
                 .collect();
-            if at.iter().any(|t| !(t.is_finite() && *t > lo && *t < hi)) {
-                return Err(refuse(i, e, SizeError::LawBreaks { edge: e }));
+            if !apart(body, e, [lo, hi], &at) {
+                return Err(breaks());
             }
-            at.sort_by(|a, b| b.total_cmp(a));
-            let mut cut = vec![e];
-            for t in at {
+            // cut from the top of the parameter down: `e` keeps the bottom each time. The
+            // stretch above a cut lies on the piece starting there where the law runs up the
+            // parameter, on the one ending there where it runs down
+            let up = length > 0.0;
+            at.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let mut cut = Vec::with_capacity(at.len() + 1);
+            let mut bottom = if up { first } else { first + at.len() };
+            for &(t, j) in &at {
                 let (_, new) = draft.split_edge(e, t).map_err(|c| match c {
                     SplitError::Full(_) => InsertError::Full,
-                    _ => refuse(i, e, SizeError::LawBreaks { edge: e }),
+                    _ => breaks(),
                 })?;
                 back.insert(new, e);
-                cut.push(new);
+                cut.push((new, if up { j } else { j - 1 }));
+                bottom = if up { first } else { j };
             }
-            for &piece in &cut {
-                placed_law = placed_law.placed_along(piece, [tf, tf + length], map.clone());
+            cut.push((e, bottom));
+            for &(piece, j) in &cut {
+                placed_law = placed_law.placed_along(piece, [tf, tf + length], map.clone(), j);
             }
-            pieces.extend(cut);
+            pieces.push(e);
+            pieces.extend(cut.iter().map(|c| c.0).filter(|&x| x != e));
         }
         ask.size = Size::law(placed_law);
         ask.edges = pieces;
@@ -943,6 +953,54 @@ fn not_positive(ask: usize, edge: EdgeId) -> InsertError {
 /// The width, in millimetres, asked of an edge's length where its table is not made.
 const SHARE_WIDTH: f64 = 1e-9;
 
+/// The law's inner breaks an edge taking the share `[s0, s1]` is cut at, and the piece its share
+/// starts on: those inside the share, less the ones at its ends ([`crate::EdgeLaw::break_at`]:
+/// the vertex there is the break). `None` where a break is neither: it lies nearer an end than
+/// the shares are known, `unsure` in fractions of the law, yet the law tells the two apart.
+fn inner_breaks(
+    law: &crate::EdgeLaw,
+    [s0, s1]: [f64; 2],
+    unsure: f64,
+) -> Option<(usize, core::ops::Range<usize>)> {
+    let b = |j: usize| law.breaks().get(j).copied();
+    let last = law.pieces();
+    let mut from = 1;
+    while from < last && b(from).is_some_and(|x| x <= s0 || law.break_at(from, s0)) {
+        from += 1;
+    }
+    let mut to = last;
+    while to > from && b(to - 1).is_some_and(|x| x >= s1 || law.break_at(to - 1, s1)) {
+        to -= 1;
+    }
+    // (the chain's own two ends are the law's exactly)
+    let clear = |j: usize| {
+        b(j).is_some_and(|x| (s0 == 0.0 || x - s0 > unsure) && (s1 == 1.0 || s1 - x > unsure))
+    };
+    (from..to).all(clear).then_some((from - 1, from..to))
+}
+
+/// Whether the edge `e` of `body`, over the parameters `ends`, can be cut at the places `at`:
+/// each lies inside it, no two one parameter, and each piece reaches farther from its start than
+/// the zone of the body's resolution at its middle or its end, so that it is an edge of the body
+/// and not one point of it.
+fn apart(body: &Brep, e: EdgeId, [lo, hi]: [f64; 2], at: &[(f64, usize)]) -> bool {
+    let Some(EdgeShape::Curve { curve, .. }) = body.edge(e).map(scx_brep::Edge::shape) else {
+        return false;
+    };
+    let least = body.resolution().zone().mm();
+    let mut ts: Vec<f64> = at.iter().map(|a| a.0).collect();
+    ts.push(hi);
+    ts.sort_by(f64::total_cmp);
+    let mut from = lo;
+    at.is_empty()
+        || ts.into_iter().all(|t| {
+            let (a, start) = (from, curve.point(from));
+            from = t;
+            let far = |x: f64| (curve.point(x) - start).length() > least;
+            a < t && t <= hi && (far(0.5 * a + 0.5 * t) || far(t))
+        })
+}
+
 /// One edge of a law's chain.
 #[derive(Debug)]
 struct Link {
@@ -953,6 +1011,9 @@ struct Link {
     ends: [f64; 2],
     /// Its share of the chain (module docs).
     share: f64,
+    /// How far, in the share's unit, the share may lie from the edge's own where it is an
+    /// estimate: half the width of the bracket of its length, for an edge with no map.
+    unsure: f64,
 }
 /// The edge parameter where the law's `s = 0` falls and the edge length of a unit of `s`, for an edge of the chain
 /// running `ends` (edge parameters, its far end second, so a reversed edge runs down) over
@@ -1055,16 +1116,19 @@ fn links(
             .unwrap_or(Err(Unmapped::ConstantSpeed));
         // on lines and arcs alone the speeds' stretch is the length over the first edge's
         // speed: the pin's arithmetic, kept to the bit
-        let share = if edges.len() == 1 || lengths.is_empty() {
-            (hi - lo) * stretch
+        let (share, unsure) = if edges.len() == 1 || lengths.is_empty() {
+            ((hi - lo) * stretch, 0.0)
         } else {
             match &made {
-                Ok(map) => map.length(),
-                Err(Unmapped::ConstantSpeed) => (hi - lo) * speed(ends[0], side[0]),
-                // no table: the length itself is bounded all the same
+                Ok(map) => (map.length(), 0.0),
+                Err(Unmapped::ConstantSpeed) => ((hi - lo) * speed(ends[0], side[0]), 0.0),
+                // no table: the length itself is bounded all the same, as widely as the bracket
+                // found says, whatever width was asked
                 Err(_) => curve
                     .length_bracket(*interval, SHARE_WIDTH)
-                    .map_or(f64::NAN, |b| 0.5 * (b.lower + b.upper)),
+                    .map_or((f64::NAN, 0.0), |b| {
+                        (0.5 * (b.lower + b.upper), 0.5 * (b.upper - b.lower))
+                    }),
             }
         };
         if !(share.is_finite() && share > 0.0) {
@@ -1075,6 +1139,7 @@ fn links(
             made,
             ends,
             share,
+            unsure,
         });
         at = far;
         // an open chain: it does not come back to its start
@@ -1310,5 +1375,222 @@ mod tests {
         assert_eq!(place([0.0, 1.0], 0.5, 0.5), None);
         assert_eq!(place([2.0, 4.0], 0.25, 0.75), Some((1.0, 4.0)));
         assert_eq!(place([4.0, 2.0], 0.25, 0.75), Some((5.0, -4.0)));
+    }
+
+    /// Bodies whose straight edges are held unevenly, cut for a law.
+    mod shares {
+        use std::sync::Arc;
+
+        use scx_brep::op::{LawUnmapped, PlainCx};
+        use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+        use scx_curve::Curve;
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::cert::Proofs;
+        use scx_num::fmath;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector2d::Point2;
+        use scx_num::vector3d::Point3;
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use scx_surface::blend::{LawRound, Measure, Section};
+        use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+        use super::super::{Cut, cut};
+        use crate::{BlendAsk, EdgeLaw, InsertError, Size};
+
+        /// How the first piece of the asked edge is held.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Held {
+            /// As its line.
+            Line,
+            /// By a degree-one spline whose span `2^-50` wide holds its middle half.
+            Fast,
+            /// By a quadratic that stands still at its start.
+            Still,
+        }
+
+        /// The box 3 long, its edge along x cut at `joint` (none where 3) and the part before it
+        /// held as `held`.
+        fn bar(joint: f64, held: Held) -> Brep {
+            let doc = Document::default();
+            let q = Point2::new;
+            let c = [q(0.0, 0.0), q(3.0, 0.0), q(3.0, 3.0), q(0.0, 3.0)];
+            let sides =
+                (c.iter().zip(c.iter().cycle().skip(1))).map(|(a, b)| Segment::line(*a, *b));
+            let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+            let span = Span::new(Length::from_mm(0.0), Length::from_mm(3.0));
+            let b = made::extrude(&region, &Frame::WORLD, span, &doc)
+                .unwrap()
+                .body;
+            let mut draft = b.edit();
+            let whole = along(&b)[0];
+            if joint < 3.0 {
+                let EdgeShape::Curve { curve, interval } = b.edge(whole).unwrap().shape() else {
+                    panic!("a line")
+                };
+                let x = |t: f64| curve.point(t).x;
+                let (lo, hi) = (interval.min(), interval.max());
+                let t = lo + (hi - lo) * (joint - x(lo)) / (x(hi) - x(lo));
+                draft.split_edge(whole, t).unwrap();
+            }
+            let b = draft.finish(&doc).unwrap().0;
+            if held == Held::Line {
+                return b;
+            }
+            let first = along(&b)[0];
+            let start = b.edge(first).unwrap().start().point().x;
+            let place = |x: f64| [if start == 0.0 { x } else { start - x }, 0.0, 0.0];
+            let h = fmath::powi(2.0, -50);
+            let half = 0.5 * joint;
+            let (degree, knots, xs) = match held {
+                Held::Fast => (
+                    1,
+                    vec![0.0, 0.0, h, 2.0 * h, 1.0, 1.0],
+                    vec![0.0, half * h, half * (1.0 + 2.0 * h), joint],
+                ),
+                _ => (2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, joint]),
+            };
+            let points = xs.into_iter().map(place).collect();
+            let n = NurbsCurve::new(KnotVector::new(degree, knots).unwrap(), points, None).unwrap();
+            let mut draft = b.edit();
+            draft.edge_mut(first).unwrap().shape = EdgeShape::Curve {
+                interval: n.domain(),
+                curve: Curve::Nurbs(Arc::new(n)),
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            for f in b.faces() {
+                draft
+                    .write_pcurves_fitting(f.id(), &doc, Proofs::Prove, &mut budget, &stop)
+                    .unwrap();
+            }
+            draft.finish(&doc).unwrap().0
+        }
+
+        /// The edges along the bar's asked side, from x = 0.
+        fn along(b: &Brep) -> Vec<EdgeId> {
+            let on = |p: Point3| p.y.abs() < 1e-9 && p.z.abs() < 1e-9;
+            let mut found: Vec<(f64, EdgeId)> = b
+                .edges()
+                .map(|e| (e.start().point(), e.end().point(), e.id()))
+                .filter(|(p, q, _)| on(*p) && on(*q))
+                .map(|(p, q, e)| (p.x.min(q.x), e))
+                .collect();
+            found.sort_by(|a, b| a.0.total_cmp(&b.0));
+            found.into_iter().map(|f| f.1).collect()
+        }
+
+        /// The bar cut for the law of `radii` over `knots` from the asked side's end at x = `from`.
+        fn cut_by(b: &Brep, from: f64, knots: &[f64], radii: &[f64]) -> Result<Cut, InsertError> {
+            let at = Point3::new(from, 0.0, 0.0);
+            let from = b.vertices().find(|v| (v.point() - at).length() < 1e-9);
+            let radii: Vec<Length> = radii.iter().map(|&r| Length::from_mm(r)).collect();
+            let law = EdgeLaw::bspline(
+                Measure::Radius,
+                LawRound::CrossSection,
+                knots.len() - radii.len() - 1,
+                knots,
+                &radii,
+                from.unwrap().id(),
+            )
+            .unwrap();
+            let ask = BlendAsk {
+                edges: along(b),
+                size: Size::law(law),
+                section: Section::Circle,
+            };
+            let doc = Document::default();
+            Ok(cut(b, &[ask], &mut PlainCx::new().cx(&doc))?.unwrap())
+        }
+
+        /// Where the asked side's vertices lie, its two ends left out.
+        fn inner(b: &Brep) -> Vec<f64> {
+            let mut xs: Vec<f64> = along(b)
+                .iter()
+                .flat_map(|&e| b.edge(e).unwrap().ends())
+                .map(|v| b.vertex(v).unwrap().point().x)
+                .filter(|x| *x > 1e-9 && *x < 3.0 - 1e-9)
+                .collect();
+            xs.sort_by(f64::total_cmp);
+            xs.dedup();
+            xs
+        }
+
+        /// t2's edge (review 1227F), 2 long, half of it in a span `2^-50` wide in the parameter,
+        /// and a line 1 long after it: a break at half the law lies half way along the whole, at
+        /// 1.5, from either end; and one at three quarters of the edge alone at its three
+        /// quarters. Each rests on the sampled length.
+        #[test]
+        fn a_break_lies_by_length_past_a_span_of_hardly_any_parameter() {
+            let b = bar(2.0, Held::Fast);
+            let knots = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+            for from in [0.0, 3.0] {
+                let c = cut_by(&b, from, &knots, &[0.4, 0.4, 0.6, 0.6]).unwrap();
+                let xs = inner(&c.body);
+                assert!(xs.len() == 2 && c.mapped, "{from}: {xs:?}");
+                assert!((xs[0] - 1.5).abs() < 1e-9 && xs[1] == 2.0, "{from}: {xs:?}");
+            }
+            let b = bar(3.0, Held::Fast);
+            for (from, at) in [(0.0, 0.75), (3.0, 0.25)] {
+                let knots = [0.0, 0.0, 0.0, at, 1.0, 1.0, 1.0];
+                let c = cut_by(&b, from, &knots, &[0.4, 0.4, 0.6, 0.6]).unwrap();
+                let xs = inner(&c.body);
+                assert!(xs.len() == 1 && c.mapped, "{from}: {xs:?}");
+                assert!((xs[0] - 2.25).abs() < 1e-9, "{from}: {xs:?}");
+            }
+        }
+
+        /// A last (or first) piece of the law no longer than a point, running to a radius of its
+        /// own, is refused by name, not left out: alone, and at a joint of two edges.
+        #[test]
+        fn a_piece_too_short_to_cut_is_refused_not_lost() {
+            let g = 5e-10;
+            let one = bar(3.0, Held::Line);
+            let two = bar(1.0, Held::Line);
+            let third = 1.0 / 3.0;
+            for (b, knots, radii) in [
+                (&one, vec![0.0, 0.0, 1.0 - g, 1.0, 1.0], vec![0.4, 0.4, 0.8]),
+                (&one, vec![0.0, 0.0, g, 1.0, 1.0], vec![0.8, 0.4, 0.4]),
+                (
+                    &two,
+                    vec![0.0, 0.0, third, third + g, 1.0, 1.0],
+                    vec![0.4, 0.4, 0.8, 0.8],
+                ),
+            ] {
+                let refused = cut_by(b, 0.0, &knots, &radii)
+                    .err()
+                    .map(|e| format!("{e:?}"));
+                assert!(
+                    refused.as_ref().is_some_and(|e| e.contains("LawBreaks")),
+                    "{knots:?}: {refused:?}"
+                );
+            }
+            // a short piece that is an edge of the body is cut
+            let c = cut_by(&one, 0.0, &[0.0, 0.0, 0.99, 1.0, 1.0], &[0.4, 0.4, 0.8]).unwrap();
+            assert!((inner(&c.body)[0] - 2.97).abs() < 1e-12);
+        }
+
+        /// A break within a rounding of a joint, the law running gently on both its sides, is the
+        /// joint: no edge is cut there.
+        #[test]
+        fn a_break_at_a_joint_is_the_joint() {
+            let b = bar(1.0, Held::Line);
+            for off in [0.0, 3e-10, -3e-10] {
+                let knots = [0.0, 0.0, 1.0 / 3.0 + off, 1.0, 1.0];
+                let c = cut_by(&b, 0.0, &knots, &[0.4, 0.6, 0.5]).unwrap();
+                assert_eq!(inner(&c.body), [1.0], "{off}");
+            }
+        }
+
+        /// An edge that stands still has no map; the middle of a bracket of its length moves the
+        /// other edge's part of the law, so the body owes the length all the same.
+        #[test]
+        fn a_share_that_is_an_estimate_is_owed() {
+            let b = bar(1.0, Held::Still);
+            let knots = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
+            let c = cut_by(&b, 0.0, &knots, &[0.4, 0.4, 0.6, 0.6]).unwrap();
+            let xs = inner(&c.body);
+            assert!((xs[1] - 1.5).abs() < 1e-8 && c.mapped, "{xs:?}");
+            assert_eq!(c.not_mapped, [(along(&b)[0], LawUnmapped::NoSpeed)]);
+        }
     }
 }
