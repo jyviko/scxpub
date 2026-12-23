@@ -150561,6 +150561,12 @@ SolidCraft's small wrap on a rod, made face by face, changed the rod's volume by
   is stored with: at x = 2^30 + 2^-22 with weight 3 the rail stands a third of 2^-22 past its control point, a corner of 4e-13 read as nothing. What the move rounds is carried into the
   strips, the fans and the face's own integral, there in the point and, over the knot gaps, in the first partials (`face::Polygon::moved`). A net whose move rounds is now moved all the
   same, where it was read in the world before.
+- Those gaps are the ones read (`face::NetRead`). The bounds were taken over the extent of 17 samples of each trim, and a trim may run past it between two of them: into a span 2^-20 wide,
+  where a partial was 4.8e-10 off and the bound read a gap of 1. The extent's bound is kept, and a line or a node outside it, or on a knot at its end, is bounded over its own span too, on
+  the side it is read from, taken into the domain where the net repeats, and grown where the net's end piece runs on past its end. The polygon's rounding is bounded with it, for exact
+  moves as well, where main has the same gap.
+- The normal's error has the partials' errors' own product in it, and each component is read at the far end of its move (`Inner::sample_rounding`). A strip's has the rails' derivatives'
+  errors, each over the span read and with its move (`closure::ruled_rounding`), times the strip's width. The pcurve's own rounding is not in a strip's, as before.
 - A fan's point on the face is as far off as the far side of the surface's box over every place its pcurve's end may be (`FaceRail::point`, on `Surface::box_over_whole_arcs`): the partials at the
   one place read could be another span's.
 - Which reading a face takes is decided once, before its integral (`face::Near`). Only the frames' origins and the control points move, what each rounds counted;

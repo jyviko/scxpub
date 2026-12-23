@@ -519,3 +519,244 @@ fn a_moved_nets_terms_cover_every_place_of_its_points() {
     // not so wide that it says nothing
     assert!(tight.iter().all(|t| *t > 0.05), "{tight:?}");
 }
+
+/// A net moved with a rounding is read wherever the trim goes, not only where its samples fall.
+///
+/// Along `u` the net's first span is `2^-20` wide and `x` stands still over it but for the rounding
+/// of the move, `4.6e-16`: a partial `4.8e-10` off. The face is a strip past that span, and
+/// its side runs to the span's start and back between two of the trim's samples. The exact flux of
+/// `(0, 0, 1)` is the closed form of the stored numerators, `F + 4` less.
+#[test]
+fn a_trim_between_its_samples_states_the_span_it_reads() {
+    let k = 1.0 / 1_048_576.0;
+    // the uv are small, so the pcurve's own rounding is
+    let top = 1.0 / 16_384.0;
+    let (w, dw) = (1.9375, f64::EPSILON);
+    let rows = [
+        (FAR + 8.25, 1.0 / 262_144.0, w + dw),
+        (FAR + 8.25, 0.0, w),
+        (FAR + 7.5, 0.0, w),
+    ];
+    let points = rows.map(|(x, z, _)| [[x, 0.0, z], [x, 0.125, z]]).concat();
+    let weights = rows.map(|(.., w)| [w; 2]).concat();
+    let surface = Surface::from(
+        NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, k, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, top, top]).unwrap(),
+            Net::new(3, 2, points).unwrap(),
+            Some(Net::new(3, 2, weights).unwrap()),
+        )
+        .unwrap(),
+    );
+    let (left, right) = (k + 1.0 / 65_536.0, k + 1.0 / 16_384.0);
+    let trim = [
+        (0.0, right, 0.0),
+        (0.1, right, 1.0),
+        (0.25, left, 1.0),
+        (0.44, left, 0.98),
+        (0.45, k, 0.96),
+        (0.46, 0.0, 0.94),
+        (0.48, 0.0, 0.06),
+        (0.49, k, 0.04),
+        (0.499, left, 0.02),
+        (0.75, left, 0.0),
+        (1.0, right, 0.0),
+    ]
+    .map(|(t, u, v)| (t, u, v * top));
+    let body = one_face(&surface, &trim);
+    let face = body.faces().next().unwrap();
+    let near = Near {
+        net: Local::of(&surface, Point3::new(FAR, 0.0, 0.0)),
+        ..Near::WORLD
+    };
+    let net = near.net.as_ref().unwrap();
+    assert_eq!((net.c.x, net.off > 0.0), (FAR + 4.0, true));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let meter = &mut Meter::new(&mut budget, &stop);
+    let of = attempt(
+        face,
+        Set::Volume,
+        1e-10,
+        0.0,
+        &near,
+        InnerError::Carried,
+        meter,
+    )
+    .unwrap();
+    // past the knot `x` falls by `0.75 / (1 - k)` per unit of `u`; before it, by what is lost
+    let first = 0.75 / (1.0 - k) * ((right - left) + (left - k) * 0.5 * (0.96 + 0.92));
+    let rise = (-4.0 * dw - 4.25 * dw) / (w + dw);
+    let last = rise * 0.5 * (0.92 + 0.88);
+    let off = of.value[0].abs() - 0.125 * (first + last);
+    assert!(
+        off.abs() <= of.error[0],
+        "{off:e} off, {:e} stated",
+        of.error[0]
+    );
+}
+
+/// A sheet of one face on `surface`, its loop one closed edge: straight in `uv` between the places
+/// `(t, u, v)` of `trim`.
+fn one_face(surface: &Surface, trim: &[(f64, f64, f64)]) -> scx_brep::Brep {
+    use scx_brep::{EdgeGeom, EdgeUse, FaceRecord, LoopRecord, ShellRecord, VertexRecord};
+    let ts = trim.iter().map(|p| p.0);
+    let knots: Vec<f64> = [0.0].into_iter().chain(ts).chain([1.0]).collect();
+    let knots = KnotVector::new(1, knots).unwrap();
+    let uv: Vec<[f64; 2]> = trim.iter().map(|&(_, u, v)| [u, v]).collect();
+    let at = |&[u, v]: &[f64; 2]| surface.point(Point2::new(u, v));
+    let xyz = uv.iter().map(|q| at(q).to_array()).collect();
+    let edge = NurbsCurve::new(knots.clone(), xyz, None).unwrap();
+    let pcurve = NurbsCurve::new(knots, uv.clone(), None).unwrap();
+    let interval = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+    let mut d = scx_brep::Draft::new();
+    let shell = d
+        .add_shell(ShellRecord::new(scx_brep::RegionId::OUTSIDE))
+        .unwrap();
+    let v = d.add_vertex(VertexRecord::new(at(&uv[0]))).unwrap();
+    let curve = EdgeShape::Curve {
+        curve: edge.into(),
+        interval,
+    };
+    let e = d.add_edge(EdgeGeom::new(curve, [v, v])).unwrap();
+    let along = UseGeom::Pcurve {
+        curve: Curve2::Nurbs(Arc::new(pcurve)),
+        interval,
+    };
+    let lp = LoopRecord::new(vec![EdgeUse::new(e, Sense::Forward, along)]);
+    d.add_face(FaceRecord::new(surface.clone(), [shell; 2], vec![lp]))
+        .unwrap();
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// Wherever a net is read, its terms cover what its points' errors move there: past the extent
+/// its terms were bounded over, on a knot from either side, a hair past its ends, and a period on.
+#[test]
+fn a_nets_terms_cover_each_place_it_is_read_at() {
+    let mut state = 23_u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 11) as f64 / (1_u64 << 52) as f64 - 1.0
+    };
+    let k = 1.0 - 1.0 / 1024.0;
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, k, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, k, 1.0, 1.0]).unwrap();
+    let off = 1e-3;
+    let mut tight = 0.0_f64;
+    for turn in 0..200 {
+        let closed = turn % 4 >= 2;
+        // a closed net's last row and its weights are its first's
+        let wrap = |i: usize| if closed && i >= 12 { i - 12 } else { i };
+        let w: Vec<f64> = (0..15).map(|_| 1.5 + next()).collect();
+        let weights =
+            (turn % 2 == 0).then(|| Net::new(5, 3, (0..15).map(|i| w[wrap(i)]).collect()).unwrap());
+        let points: Vec<[f64; 3]> = (0..15).map(|_| [next(), next(), next()]).collect();
+        let by: Vec<[f64; 3]> = (0..15)
+            .map(|_| [(); 3].map(|()| off * next().signum()))
+            .collect();
+        let of = |by: &dyn Fn(usize, usize) -> f64| {
+            let p = (0..15).map(|i| core::array::from_fn(|a| points[wrap(i)][a] + by(wrap(i), a)));
+            let net = Net::new(5, 3, p.collect()).unwrap();
+            let s = NurbsSurface::new(ku.clone(), kv.clone(), net, weights.clone()).unwrap();
+            if closed {
+                s.with_period(ParamAxis::U).unwrap()
+            } else {
+                s
+            }
+        };
+        let (read, exact) = (of(&|_, _| 0.0), of(&|i, a| by[i][a]));
+        let terms = NetRead::of(&read, off, (0.1, 0.4), (0.2, 0.3));
+        let (at, to) = (Surface::from(read.clone()), Surface::from(exact));
+        let hair = 1e-9 / 1024.0;
+        let us = [
+            0.0,
+            0.2,
+            0.4,
+            0.5,
+            0.7,
+            k,
+            0.5 + 0.5 * k,
+            1.0,
+            -hair,
+            1.0 + hair,
+        ];
+        let us = us
+            .into_iter()
+            .chain([1.2, 1.0 + 0.5 * k, 2.0 - 1e-4, -1e-4, -0.7]);
+        for u in us.filter(|u| closed || (-hair..=1.0 + hair).contains(u)) {
+            for side in [Approach::Above, Approach::Below] {
+                for v in [0.0, 0.25, 0.6, k, 0.5 + 0.5 * k, 1.0, 1.0 + hair] {
+                    let jets =
+                        [&at, &to].map(|s| s.jet::<1>(Point2::new(u, v), [side, Approach::Above]));
+                    let part = |k: usize, l: usize| jets.each_ref().map(|s| s.get(k, l).unwrap());
+                    let (su, sv) = (part(1, 0), part(0, 1));
+                    let p = [0, 1].map(|k| jets[k].point());
+                    let there = terms.node(terms.line(u, side), v);
+                    let (point, d) = there.rounding(p[0], su[0], sv[0]);
+                    let (du, dv) = d.unwrap();
+                    for (k, ([a, b], stated)) in [(p, point), (su, du), (sv, dv)].iter().enumerate()
+                    {
+                        let apart = max_abs(*a - *b);
+                        let least = stated.x.min(stated.y).min(stated.z);
+                        assert!(
+                            apart <= least,
+                            "{turn} ({u}, {v}) {side:?} {k}: {apart:e} against {least:e}"
+                        );
+                        tight = tight.max(apart / least);
+                    }
+                }
+            }
+        }
+    }
+    assert!(tight > 0.05, "{tight}");
+}
+
+/// A strip's stated rounding holds for any rails whose points and derivatives lie within their
+/// own errors of the ones read, also where a derivative's error is above the derivative.
+#[test]
+fn a_strips_rounding_covers_every_place_of_its_rails() {
+    let mut state = 31_u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 11) as f64 / (1_u64 << 52) as f64 - 1.0
+    };
+    let mut any = |scale: f64| Vec3::new(next() * scale, next() * scale, next() * scale);
+    let mut tight = 0.0_f64;
+    for set in [Set::Volume, Set::Full] {
+        for (width, off, slope) in [(1e-2, 1e-6, 1e-3), (1e-3, 0.0, 10.0), (1e-9, 1e-4, 1e-6)] {
+            for _ in 0..200 {
+                let lever = any(2.0);
+                let read = [lever, any(1.0), lever + any(width), any(1.0)];
+                let (d, e) = (abs3(any(off)), abs3(any(slope)));
+                // both rails' errors together are the stated ones
+                let mut to = read;
+                for (x, by) in to.iter_mut().zip([d, e, d, e]) {
+                    let s = any(0.5);
+                    *x += Vec3::new(s.x * by.x, s.y * by.y, s.z * by.z);
+                }
+                let mut at = [[0.0; MAX_COMPONENTS]; 3];
+                for (at, [a, da, c, dc]) in at.iter_mut().zip([read, to]) {
+                    closure::ruled(set, a, da, c, dc, 1.0, at);
+                }
+                let [a, da, c, dc] = read;
+                closure::ruled_rounding(set, (a, da), (c, dc), (d, e), &mut at[2]);
+                for i in set.volume_start()..set.len() {
+                    let apart = (at[0][i] - at[1][i]).abs();
+                    assert!(
+                        apart <= at[2][i],
+                        "{width:e} {off:e} {slope:e} {i}: {apart:e} {:e}",
+                        at[2][i]
+                    );
+                    tight = tight.max(apart / at[2][i]);
+                }
+            }
+        }
+    }
+    assert!(tight > 0.05, "{tight}");
+}

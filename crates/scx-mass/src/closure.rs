@@ -41,7 +41,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
-use crate::face::{EVAL_ROUNDINGS, POINT_ROUNDINGS, Terms, abs3, two_sum_error};
+use crate::face::{
+    EVAL_ROUNDINGS, NetRead, POINT_ROUNDINGS, Terms, abs3, derivative_error_at, two_sum_error,
+};
 use crate::integrand::{FIRST_MONOMIAL, MONOMIALS, Set};
 use crate::kronrod::{Fail, MAX_COMPONENTS};
 use crate::rounding::gamma;
@@ -68,6 +70,9 @@ pub(crate) struct Strip<'a> {
 pub(crate) struct EdgeTerms {
     size: Vec3,
     rounds: f64,
+    /// A conic's largest semi-axis, which its derivative is summed from; a NURBS curve's
+    /// derivative is bounded from its polygon instead ([`EdgeRail::slope`]).
+    turn: f64,
 }
 
 impl EdgeTerms {
@@ -80,6 +85,7 @@ impl EdgeTerms {
         let curved = |o: Point3, r: f64| Self {
             size: Vec3::new(o.x.abs() + r, o.y.abs() + r, o.z.abs() + r),
             rounds: gamma(POINT_ROUNDINGS),
+            turn: r,
         };
         match curve {
             Curve::Nurbs(c) => {
@@ -94,6 +100,7 @@ impl EdgeTerms {
                 Self {
                     size,
                     rounds: gamma(rounds),
+                    turn: 0.0,
                 }
             }
             Curve::Circle(c) => curved(c.frame().origin(), c.radius().mm()),
@@ -217,6 +224,8 @@ pub(crate) struct FaceRail<'a> {
     /// What the face's own surface rounds at, in the world, where the reference is `whole`.
     world: Terms,
     whole: Vec3,
+    /// The net read, for its derivatives' errors on the span each place is read on.
+    net: Option<NetRead<'a>>,
 }
 
 impl<'a> FaceRail<'a> {
@@ -235,6 +244,8 @@ impl<'a> FaceRail<'a> {
             off,
             world,
             whole,
+            // (a net's move rounds alike on every axis)
+            net: NetRead::on(surface, off.x),
         }
     }
 
@@ -305,6 +316,16 @@ impl<'a> EdgeRail<'a> {
         let (p, sub) = less(e - ORIGIN, self.reference);
         (p, self.terms.rounding(e) + self.off + sub)
     }
+
+    /// How far the derivative `d` read at `t` is from the exact one, on every axis: a conic's
+    /// rounding at its size, its axes and radii moved to the bit; a NURBS curve's over the span
+    /// it is read on, its move in it.
+    fn slope(&self, t: f64, d: Vec3) -> f64 {
+        match &*self.edge {
+            Curve::Nurbs(c) => derivative_error_at(c, t, self.off.x),
+            _ => self.terms.rounds * self.terms.turn.max(d.length()),
+        }
+    }
 }
 
 /// A vertex about the face's reference, as [`EdgeRail::point`].
@@ -332,7 +353,7 @@ fn add(set: Set, x: Vec3, n: Vec3, weight: f64, out: &mut [f64]) {
 
 /// The ruled patch `X = (1 - w) a + w c` of rails `a(t)`, `c(t)` with derivatives `da`, `dc`,
 /// at one `t`, its area vector `X_t x X_w`, over `w` in `[0, 1]`, times `weight`.
-fn ruled(set: Set, a: Vec3, da: Vec3, c: Vec3, dc: Vec3, weight: f64, out: &mut [f64]) {
+pub(crate) fn ruled(set: Set, a: Vec3, da: Vec3, c: Vec3, dc: Vec3, weight: f64, out: &mut [f64]) {
     let xw = c - a;
     for (node, wg) in GAUSS3 {
         let w = 0.5 + 0.5 * node;
@@ -342,37 +363,35 @@ fn ruled(set: Set, a: Vec3, da: Vec3, c: Vec3, dc: Vec3, weight: f64, out: &mut 
     }
 }
 
-/// The rounding of [`ruled`]'s value, into `out`, its rails' points each off by up to `d`
-/// per axis (both together): each node's point by up to `d`, and the ruling `c - a` by up
-/// to `d`, carried through the area vector `X_t x X_w` with the cross product's own, moved
-/// through each component ([`Set::rounding`]). Where the rails run a few roundings apart
-/// the ruling is mostly rounding, and so is the value.
-fn ruled_rounding(
+/// The rounding of [`ruled`]'s value, into `out`, its rails' points each off by up to `d` per
+/// axis and their derivatives by up to `slope` (both rails together): each node's point by up to
+/// `d`, and the area vector `X_t x X_w` of vectors off by `slope` and `d` by
+/// `|X_t| d + slope |X_w| + slope d` with the cross product's own, moved through each component
+/// at the far end of the move ([`Set::rounding`]). Where the rails run a few roundings apart the
+/// ruling is mostly rounding, and so is the value; and over a short span of a rail its derivative
+/// may be, which the strip's width then multiplies.
+pub(crate) fn ruled_rounding(
     set: Set,
     (a, da): (Vec3, Vec3),
     (c, dc): (Vec3, Vec3),
-    d: Vec3,
+    (d, slope): (Vec3, Vec3),
     out: &mut [f64],
 ) {
     let len = set.len();
-    let ab = |v: Vec3| Vec3::new(v.x.abs(), v.y.abs(), v.z.abs());
     let xw = c - a;
-    let b = ab(xw);
-    let g2 = gamma(2);
+    let slope = slope + (abs3(da) + abs3(dc)) * gamma(3);
     for (node, wg) in GAUSS3 {
         let w = 0.5 + 0.5 * node;
         let x = a * (1.0 - w) + c * w;
         let xt = da * (1.0 - w) + dc * w;
-        let t = ab(xt);
-        let dn = Vec3::new(
-            t.y * d.z + t.z * d.y + g2 * (t.y * b.z + t.z * b.y),
-            t.z * d.x + t.x * d.z + g2 * (t.z * b.x + t.x * b.z),
-            t.x * d.y + t.y * d.x + g2 * (t.x * b.y + t.y * b.x),
-        );
+        let dn = cross_sizes(xt, d)
+            + cross_sizes(slope, xw)
+            + cross_sizes(slope, d)
+            + cross_sizes(xt, xw) * gamma(2);
         let mut at = [0.0; MAX_COMPONENTS];
         let mut along = [0.0; MAX_COMPONENTS];
         set.rounding(
-            (x, xt.cross(xw)),
+            (abs3(x) + d, abs3(xt.cross(xw)) + dn),
             (d, dn),
             Vec3::new(0.0, 0.0, 0.0),
             gamma(EVAL_ROUNDINGS),
@@ -390,10 +409,11 @@ fn ruled_rounding(
 /// derivative and `sign` the use's, in the loop's direction). Minus, because the patch lies
 /// beyond the face's boundary, on the side its normal does not point to.
 ///
-/// With `rounding`, also the value's rounding from the two points' ([`ruled_rounding`]) and the
-/// reference's subtraction. It is stated for the rails in the world whichever way they are
-/// read, their moves' roundings added: the world's rounding is the floor of what a far face's
-/// closure claims.
+/// With `rounding`, also the value's rounding from the two points' and the two derivatives'
+/// ([`ruled_rounding`]) and the reference's subtraction. The points' is stated for the rails in
+/// the world whichever way they are read, their moves' roundings added: the world's rounding is
+/// the floor of what a far face's closure claims. The derivatives' is that of the rails as read,
+/// each over the span it is read on and its move with it; the pcurve's own rounding is not in it.
 ///
 /// Returns the strip's width there, which the records promise is within its `tol`.
 pub(crate) fn strip_at(
@@ -416,10 +436,20 @@ pub(crate) fn strip_at(
     ruled(set, p, dp, c, de * sign, -1.0, out);
     if let Some(r) = rounding {
         let s = j.point() + (face.whole - face.reference);
-        let (at, _) = face.world.rounding(s, su, sv);
+        let (at, own) = face.world.rounding(s, su, sv);
+        // perf: the span's gap is found per sample, on a net's rail and on a NURBS edge
+        let slopes = match &face.net {
+            Some(n) => n.at(uv).rounding(j.point(), su, sv).1,
+            None => own,
+        };
+        let zero = Vec3::new(0.0, 0.0, 0.0);
+        let (eu, ev) = slopes.unwrap_or((zero, zero));
+        let slope = |e: Vec3, s: Vec3, d: f64| (e + abs3(s) * gamma(2)) * d.abs();
+        let turn = edge.slope(t, de);
+        let slope = slope(eu, su, duv.x) + slope(ev, sv, duv.y) + Vec3::new(turn, turn, turn);
         let on = edge.world.rounding(e.point + (edge.whole - edge.reference));
         let d = at + on + face.off + edge.off + (abs3(p) + abs3(c)) * gamma(1);
-        ruled_rounding(set, (p, dp), (c, de * sign), d, r);
+        ruled_rounding(set, (p, dp), (c, de * sign), (d, slope), r);
     }
     Ok((c - p).length())
 }
@@ -450,7 +480,7 @@ pub(crate) fn fan(set: Set, points: &[Vec3], out: &mut [f64]) {
 }
 
 /// `a x b` with every product taken absolutely.
-fn cross_sizes(a: Vec3, b: Vec3) -> Vec3 {
+pub(crate) fn cross_sizes(a: Vec3, b: Vec3) -> Vec3 {
     let (a, b) = (abs3(a), abs3(b));
     Vec3::new(
         a.y * b.z + a.z * b.y,
