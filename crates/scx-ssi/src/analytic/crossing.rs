@@ -241,6 +241,13 @@ impl Pair {
         (wide <= tol).then_some(0.5 * wide)
     }
 
+    /// Whether the branches cross, within the tolerance, at one neck and pass each other at the
+    /// other: one rod inside the other and touching it, `d = r_b - r_a`.
+    pub(super) fn touches(&self, tol: f64) -> bool {
+        let [n0, n1] = self.necks();
+        (n0 <= tol) != (n1 <= tol)
+    }
+
     /// Whether the walls, where they run alike (`x = +-r_a`, `y = 0`), stand within two
     /// tolerances of each other, `r_b - r_a + d` at most: the pairs taken here.
     ///

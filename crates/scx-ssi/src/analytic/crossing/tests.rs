@@ -229,12 +229,12 @@ fn rods_whose_axes_pass_each_other() {
     }
 }
 
-/// One rod inside the other and touching it there (`d = r_b - r_a`, both within the
-/// tolerance): the branches cross at that side alone, and the pair is answered.
+/// One rod inside the other and touching it at one side (`d = r_b - r_a`): not this module's, whose
+/// proof has no rate at a node. Answered as the equal pair, with its two nodes.
 #[test]
-fn nearly_equal_rods_touching_at_one_side_have_one_node() {
+fn nearly_equal_rods_touching_at_one_side_are_the_equal_pair() {
     for lean in [1.5, 0.1, 1e-2] {
-        for d in [1e-7, 1e-6, 5e-6] {
+        for d in [1e-9, 1e-7, 1e-6] {
             let a = Rod::new(Point3::ORIGIN, 0.0, 0.0, 3.0, 1e3);
             let b = Rod {
                 o: Point3::new(0.0, d, 0.0),
@@ -243,10 +243,14 @@ fn nearly_equal_rods_touching_at_one_side_have_one_node() {
             };
             for (p, q) in [(a, b), (b, a)] {
                 let answer = solve(&p, &q);
-                let Some(Intersection::Pieces { points, .. }) = answer.as_solved() else {
+                let Some(Intersection::Pieces { curves, points }) = answer.as_solved() else {
                     panic!("lean {lean} d {d}: {answer:?}")
                 };
-                assert_eq!(points.len(), 1, "lean {lean} d {d}");
+                assert_eq!(points.len(), 2, "lean {lean} d {d}");
+                assert!(
+                    curves.iter().all(|c| matches!(c.curve, Curve::Ellipse(_))),
+                    "lean {lean} d {d}"
+                );
             }
         }
     }

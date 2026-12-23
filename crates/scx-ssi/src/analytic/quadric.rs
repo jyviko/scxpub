@@ -766,6 +766,13 @@ fn cylinders(
     if !pair.alike(tol) {
         return Closed::General;
     }
+    // Owed: the lobes of a node at one side alone. The section's proof has no rate at a node, and
+    // `nodal`'s near tee takes the radii's difference only well past the opening. Read as two
+    // nodes, the pair builds where the other neck is short beside what it bounds, and is refused
+    // on nearly one axis.
+    if pair.touches(tol) {
+        return miller_goldman((a, ae), [ra, rb], clip, tol);
+    }
     let Some(near) = pair.node(tol) else {
         return crossing::section(&pair, clip, tol).unwrap_or(Closed::General);
     };
