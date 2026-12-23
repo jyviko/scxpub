@@ -757,7 +757,7 @@ fn loose_beside_the_cap(at: &At, solid: &Brep, clear: bool) {
         assert!((vol(b) - want).abs() < 1e-9 * want, "{} vs {want}", vol(b));
         let loose: Vec<RegionId> = b
             .shells()
-            .map(|s| s.record())
+            .map(scx_brep::Shell::record)
             .filter(|r| !r.lone_vertices.is_empty() || !r.wires.is_empty())
             .map(|r| r.region)
             .collect();
@@ -851,7 +851,7 @@ fn a_corner_known_too_loosely_is_no_witness_for_its_sheet() {
             ([0.0, 0.0, 1.0], 3.0),
         );
         let mut d = b.edit();
-        for (i, v) in b.vertices().map(|v| v.id()).enumerate() {
+        for (i, v) in b.vertices().map(scx_brep::Vertex::id).enumerate() {
             if all || i == 0 {
                 d.vertex_mut(v).unwrap().accuracy = Some(recorded(1.2));
             }
