@@ -70,6 +70,7 @@ mod imprint_op;
 mod interference;
 mod intersect;
 mod iso_tool;
+mod junction;
 mod lump;
 mod merge;
 mod mouth;

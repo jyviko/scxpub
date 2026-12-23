@@ -893,3 +893,290 @@ fn a_wire_between_the_corners_of_two_blocks_joins_their_shells() {
         close(&attached(&r), &[(2.0, false)]);
     }
 }
+
+/// A wire edge of the tests of junctions: its ends' curve points, and each end's vertex as given
+/// (its point and the accuracy it records, in mm).
+type Given = ([[f64; 3]; 2], [([f64; 3], Option<f64>); 2]);
+
+/// The wire from `a` to `b` whose vertices are at its ends, with no record.
+fn exact(a: [f64; 3], b: [f64; 3]) -> Given {
+    ([a, b], [(a, None), (b, None)])
+}
+
+/// A body of straight wires, each its own shell.
+fn wires_of(given: &[Given], doc: Document) -> Brep {
+    use scx_brep::{Draft, EdgeGeom, RegionId, ShellRecord, VertexRecord};
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+
+    let mut draft = Draft::new();
+    for &([a, b], ends) in given {
+        let v = ends.map(|(p, acc)| {
+            let mut rec = VertexRecord::new(pt(p));
+            rec.accuracy = acc.map(|mm| {
+                std::sync::Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+                    basis: Basis::Measured,
+                })
+            });
+            draft.add_vertex(rec).unwrap()
+        });
+        let d = pt(b) - pt(a);
+        let line = Line::new(pt(a), d * (1.0 / d.length())).unwrap();
+        let shape = EdgeShape::Curve {
+            curve: Curve::Line(line),
+            interval: Extent1d::new(0.0, d.length()).unwrap(),
+        };
+        let e = draft.add_edge(EdgeGeom::new(shape, v)).unwrap();
+        let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+        shell.wires.push(e);
+        draft.add_shell(shell).unwrap();
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// What a body of wires is, whatever the order of its parts: how many edges each shell of wires
+/// has, each vertex's point and record, the ends' gaps, and the full check's findings by kind.
+#[derive(Debug, PartialEq)]
+struct Pieces {
+    shells: Vec<usize>,
+    vertices: Vec<([f64; 3], f64)>,
+    gaps: Vec<f64>,
+    not_manifold: usize,
+    close: usize,
+}
+
+fn pieces(body: &Brep, doc: Document) -> Pieces {
+    let acc = |v: scx_brep::Vertex<'_>| v.accuracy().map_or(0.0, |r| r.acc.length().mm());
+    let mut shells: Vec<usize> = body
+        .shells()
+        .map(|s| s.record().wires.len())
+        .filter(|&n| n > 0)
+        .collect();
+    shells.sort_unstable();
+    let mut vertices: Vec<_> = body
+        .vertices()
+        .map(|v| ([v.point().x, v.point().y, v.point().z], acc(v)))
+        .collect();
+    vertices.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut gaps = Vec::new();
+    for e in body.edges().filter(|e| e.is_wire()) {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("not a curve")
+        };
+        for (t, v) in [interval.min(), interval.max()]
+            .into_iter()
+            .zip(e.geometry().ends)
+        {
+            gaps.push(curve.point(t).distance(body.vertex(v).unwrap().point()));
+        }
+    }
+    gaps.sort_by(f64::total_cmp);
+    let (mut not_manifold, mut close) = (0, 0);
+    for f in checked(body, doc) {
+        match f {
+            scx_check::Finding::VertexNotManifold { .. } => not_manifold += 1,
+            scx_check::Finding::VerticesWithinCoincidence { .. } => close += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    Pieces {
+        shells,
+        vertices,
+        gaps,
+        not_manifold,
+        close,
+    }
+}
+
+/// The union of the wires `a` and `b`, the same in either order of the two and of `a`'s edges.
+fn joined_in_every_order(a: &[Given], b: &[Given], doc: Document) -> Pieces {
+    let turned: Vec<Given> = a.iter().rev().copied().collect();
+    let b = wires_of(b, doc);
+    let mut all = Vec::new();
+    for a in [a, &turned] {
+        let a = wires_of(a, doc);
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            all.push(pieces(&run(x, y, BooleanOp::Union, doc), doc));
+        }
+    }
+    let first = all.remove(0);
+    for other in all {
+        assert_eq!(first, other);
+    }
+    first
+}
+
+/// Which ends of wires are one vertex does not hang on the order of the operands or of their
+/// edges (PF7354). Three ends in a row, the middle one within coincidence of both others and those
+/// not of each other, are no one place: each keeps its vertex, and the check names both pairs.
+/// Nearer, they are one.
+#[test]
+fn wire_ends_in_a_row_are_joined_alike_in_every_order() {
+    let doc = Document::default();
+    let z = doc.resolution().zone().mm();
+    let up = exact([0.0; 3], [0.0, 1.0, 0.0]);
+    for (left, right, one) in [
+        (-0.75, 0.75, false),
+        (-0.7, 0.8, false),
+        (-0.45, 0.45, true),
+        (-0.3, 0.6, true),
+    ] {
+        let a = [
+            exact([left * z, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+            exact([right * z, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        ];
+        let got = joined_in_every_order(&a, &[up], doc);
+        let what = format!("{left}, {right}: {got:?}");
+        if one {
+            assert_eq!(
+                (&got.shells[..], got.vertices.len()),
+                (&[3][..], 4),
+                "{what}"
+            );
+            assert_eq!((got.not_manifold, got.close), (0, 0), "{what}");
+            // the one of least coordinates stands for them
+            assert!(got.gaps.iter().all(|&g| g <= (right - left) * z), "{what}");
+            assert!(
+                got.vertices.contains(&([left * z, 0.0, 0.0], 0.0)),
+                "{what}"
+            );
+        } else {
+            assert_eq!(
+                (&got.shells[..], got.vertices.len()),
+                (&[1, 1, 1][..], 6),
+                "{what}"
+            );
+            assert_eq!((got.not_manifold, got.close), (0, 2), "{what}");
+            assert!(got.gaps.iter().all(|&g| g < 1e-12), "{what}");
+        }
+    }
+}
+
+/// An end moved to a junction's vertex is within what the check allows it there: the widest record
+/// of the ends is kept, and an end whose own gap and the move are more than that is not joined.
+#[test]
+fn a_junction_keeps_the_widest_record_and_every_end_near_it() {
+    let doc = Document::default();
+    let z = doc.resolution().zone().mm();
+    let at = |x: f64| [x * z, 0.0, 0.0];
+    let left = exact(at(0.0), [-1.0, 0.0, 0.0]);
+    // the second ray's start is known to 4 zones
+    let wide = (
+        [at(3.0), [1.0, 0.0, 0.0]],
+        [(at(3.0), Some(4.0 * z)), ([1.0, 0.0, 0.0], None)],
+    );
+    let got = joined_in_every_order(&[wide], &[left], doc);
+    assert_eq!(
+        (&got.shells[..], got.vertices.len()),
+        (&[2][..], 3),
+        "{got:?}"
+    );
+    assert!(got.vertices.contains(&(at(3.0), 4.0 * z)), "{got:?}");
+    assert_eq!((got.not_manifold, got.close), (0, 0), "{got:?}");
+    assert!((got.gaps[3] - 3.0 * z).abs() < 1e-12, "{got:?}");
+
+    // The left one's start is off its curve already, by its own record: at the other's vertex it
+    // would be 7.4 zones off, with 5 allowed.
+    let off = (
+        [at(-4.4), [-1.0, 0.0, 0.0]],
+        [(at(0.0), Some(3.5 * z)), ([-1.0, 0.0, 0.0], None)],
+    );
+    let got = joined_in_every_order(&[wide], &[off], doc);
+    assert_eq!(
+        (&got.shells[..], got.vertices.len()),
+        (&[1, 1][..], 4),
+        "{got:?}"
+    );
+    assert_eq!((got.not_manifold, got.close), (0, 1), "{got:?}");
+}
+
+/// The same at a vertex of a block's faces, which stays where it is: it takes a wire's wide record
+/// where only that brings the wire's end to it.
+#[test]
+fn a_wide_wire_end_at_a_corner_gives_it_its_record() {
+    let doc = Document::default();
+    let z = doc.resolution().zone().mm();
+    let block = unit(doc);
+    let at = |x: f64| [-x * z, 0.0, 0.0];
+    let far = [-1.0, 0.0, 0.0];
+    for (acc, joined) in [(None, false), (Some(4.0 * z), true)] {
+        let w = wires_of(&[([at(3.0), far], [(at(3.0), acc), (far, None)])], doc);
+        for (a, b) in [(&block, &w), (&w, &block)] {
+            let r = run(a, b, BooleanOp::Union, doc);
+            let got = pieces(&r, doc);
+            let what = format!("{acc:?}: {got:?}");
+            assert_eq!(got.vertices.len(), if joined { 9 } else { 10 }, "{what}");
+            assert_eq!(got.not_manifold, usize::from(joined), "{what}");
+            assert_eq!(got.close, 0, "{what}");
+            if joined {
+                assert!(got.vertices.contains(&([0.0; 3], 4.0 * z)), "{what}");
+                assert!((got.gaps[1] - 3.0 * z).abs() < 1e-12, "{what}");
+            }
+        }
+    }
+    // Two wires within a zone of the corner, on either side of it and not of each other: it is
+    // the corner that both are at.
+    let two = [
+        exact([-0.75 * z, 0.0, 0.0], far),
+        exact([0.0, -0.75 * z, 0.0], [0.0, -1.0, 0.0]),
+    ];
+    for given in [two, [two[1], two[0]]] {
+        let w = wires_of(&given, doc);
+        for (a, b) in [(&block, &w), (&w, &block)] {
+            let r = run(a, b, BooleanOp::Union, doc);
+            clean("two at a corner", &r, &[([0.0; 3], 2)], doc);
+            assert_eq!(r.vertices().len(), 10);
+        }
+    }
+}
+
+/// PF7263 with PF7354: a wire that passes a corner the result keeps more than once, with void on
+/// both sides each time, would be cut there on each pass, so it is refused, in both unions. The
+/// circle of radius 2 meets the block at that corner alone, at `pi / 4`. Also where the wire starts
+/// at the corner. Passed once it is cut there; a face it touches, or a corner that goes, does not
+/// cut it.
+#[test]
+fn a_wire_past_a_kept_corner_twice_is_refused() {
+    use core::f64::consts::{FRAC_PI_4, PI, SQRT_2, TAU};
+
+    let doc = Document::default();
+    let block = cuboid([SQRT_2, SQRT_2, 0.0], [3.0, 3.0, 1.0], doc);
+    let long =
+        |lo: f64, hi: f64| wire(&circle_of(2.0), Extent1d::new(lo, hi).unwrap(), &doc).unwrap();
+    for (lo, hi) in [
+        (0.0, 3.0 * PI),
+        (1.0, 1.0 + 5.0 * PI),
+        (FRAC_PI_4, FRAC_PI_4 + 3.0 * PI),
+        (FRAC_PI_4 - 1.0, FRAC_PI_4 + TAU),
+    ] {
+        let w = long(lo, hi);
+        assert!(
+            turned_away(&w, &block, BooleanOp::Union, 0, doc),
+            "{lo}, {hi}"
+        );
+        assert!(
+            turned_away(&block, &w, BooleanOp::Union, 1, doc),
+            "{lo}, {hi}"
+        );
+        // the corner goes with its block
+        let r = run(&w, &block, BooleanOp::Subtract, doc);
+        assert_eq!(intervals(&r), [(lo, hi)]);
+        // the wire goes
+        assert_eq!(intervals(&run(&block, &w, BooleanOp::Subtract, doc)), []);
+    }
+    // a turn and a quarter that passes it once
+    let w = long(1.0, 1.0 + 2.25 * PI);
+    for (a, b) in [(&w, &block), (&block, &w)] {
+        let got = intervals(&run(a, b, BooleanOp::Union, doc));
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!((got[0].1 - (FRAC_PI_4 + TAU)).abs() < 1e-9, "{got:?}");
+        assert!(got[0].1 == got[1].0, "{got:?}");
+    }
+    let face = cuboid([-1.0, 2.0, -1.0], [1.0, 3.0, 1.0], doc);
+    let w = long(0.0, 3.0 * PI);
+    assert_eq!(
+        intervals(&run(&w, &face, BooleanOp::Union, doc)),
+        [(0.0, 3.0 * PI)]
+    );
+}
