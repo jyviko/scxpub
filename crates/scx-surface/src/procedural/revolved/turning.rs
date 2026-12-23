@@ -262,11 +262,9 @@ fn arcs(r: &NurbsRevolution, n: &NurbsSurface<3>) -> Option<Vec<NetArc>> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
-    use std::sync::Arc;
-
-    use scx_curve::{Curve, Line};
+    use scx_curve::Line;
     use scx_num::extent2d::Extent2d;
-    use scx_num::vector3d::{Point3, Vec3};
+    use scx_num::vector3d::Vec3;
 
     use super::*;
     use crate::Procedural;

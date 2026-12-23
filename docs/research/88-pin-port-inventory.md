@@ -151517,8 +151517,14 @@ well, were still refused as a thin wall.
 - **The decision** is PF7134's: `revolution_twin` on the two readings, both gaps off the tolerance first. `twin::one_turned` now takes
   surfaces, so a net meets a net or a record. Every vertex of an answer is held to the tolerance on the two surfaces themselves.
 - **Route**: for two nets, after the exact coincidence certificate (`certify`) and before the general intersector.
-- **Not read**: `same_surface` still tells two nets apart unless they are equal; nets whose generators have different knots.
-- Tests: scx-surface `a_turn_s_angle_is_its_point_s`, scx-ssi `the_nets_of_a_revolution_and_its_turned_copy_cover_each_other`, scx-make
+- **Faces trimmed at different heights** (joined stars of spindles): each face's net is cut at its own face's `v`, so the two generators have different
+  ends. Where their whole ranges are not one, both are cut to the stretch they share (`Turning::over`, the cut's rounding counted in the gap) and compared there.
+- **A joined face's pole**: two wedges at a spindle's tip, joined across the other copy's seam, gave the merged loop one wedge's pole pcurve
+  (`pcurve_pole_needs_edge`). On a surface with a period the merge now leaves poles to the writer, which places them from the uses either side as it does an
+  elementary surface's.
+- **Not read**: `same_surface` still tells two nets apart unless they are equal; nets whose generators have different knots over the stretch they share.
+- Tests: scx-surface `a_turn_s_angle_is_its_point_s`, scx-ssi `the_nets_of_a_revolution_and_its_turned_copy_cover_each_other`,
+  `nets_of_one_revolution_cut_at_different_heights_cover_their_common_stretch`, scx-make
   `a_spindles_net_turned_about_its_own_axis_is_one_body`.
 - Cost: one pass over each net of a pair of nets the certificate left; not measured.
 - sampled: none. retries: none. No pin function was ported.

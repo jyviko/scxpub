@@ -594,6 +594,53 @@ fn the_nets_of_a_revolution_and_its_turned_copy_cover_each_other() {
     assert!(!one_surface(&ask(&na, &e, &nurbs(net(&off)), &e)));
 }
 
+/// PF6060: the images of two trimmed faces of one revolution, each cut at its own face's height,
+/// keep the revolution's parameter and cover each other over the stretch both hold, as does one
+/// of them and the record; the same nets 4.5e-4 apart are two surfaces, and two that share no
+/// stretch of height are not one.
+#[test]
+fn nets_of_one_revolution_cut_at_different_heights_cover_their_common_stretch() {
+    use scx_nurbs_surface::ParamAxis;
+    let (o, z) = (Point3::new(5.0, 1.0, -2.0), Vec3::Z);
+    let angle = 45f64.to_radians();
+    let start = Vec3::new(fmath::cos(angle), fmath::sin(angle), 0.0);
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    let part = |v0: f64, v1: f64| Extent2d::from_intervals(whole, Extent1d::new(v0, v1).unwrap());
+    let net = |s: &Surface, e: &Extent2d| {
+        let n = s.to_nurbs(e).unwrap().with_period(ParamAxis::U).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    };
+    let (a, b) = (vase(o, z, Vec3::X, &VASE), vase(o, z, start, &VASE));
+    for (ea, eb, common) in [
+        (part(0.0, 0.6), part(0.25, 1.0), 0.35),
+        (part(0.0, 0.3), part(0.0, 0.5), 0.3),
+        (part(0.2, 0.4), part(0.0, 1.0), 0.2),
+    ] {
+        let (na, nb) = (net(&a, &ea), net(&b, &eb));
+        for (x, ex, y, ey) in [
+            (&na, &ea, &nb, &eb),
+            (&nb, &eb, &na, &ea),
+            (&a, &ea, &nb, &eb),
+            (&na, &ea, &b, &eb),
+        ] {
+            let ps = pieces(ask(x, ex, y, ey));
+            one_place(x, y, &ps);
+            let area: f64 = ps
+                .iter()
+                .map(|p| {
+                    let [q0, q1, q2] = [p.on_a[0], p.on_a[1], p.on_a[2]];
+                    (q1 - q0).cross(q2 - q1).abs()
+                })
+                .sum();
+            assert!((area - common).abs() < 1e-12, "{area}, want {common}");
+        }
+        let off = vase(o + Vec3::X * 4.5e-4, z, start, &VASE);
+        assert!(!one_surface(&ask(&na, &ea, &net(&off, &eb), &eb)));
+    }
+    let (ea, eb) = (part(0.0, 0.3), part(0.5, 1.0));
+    assert!(!one_surface(&ask(&net(&a, &ea), &ea, &net(&b, &eb), &eb)));
+}
+
 /// Parts of one revolution, one turned: the stretch of angle and height they share, a side
 /// where they meet end to end, and no coincidence where they stand apart or are two surfaces.
 #[test]
