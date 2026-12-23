@@ -2230,6 +2230,17 @@ impl Target {
         }
     }
 
+    /// Whether the point at `l` in the axes is on the axis's side of the surface, or in a torus's
+    /// tube.
+    fn inside(&self, (x, y, z): (f64, f64, f64)) -> bool {
+        let rho = fmath::hypot(x, y);
+        match self.shape {
+            Shape::Cone { r, k, .. } => rho < r + k * z,
+            Shape::Torus { big, small } => fmath::hypot(rho - big, z) < small,
+            _ => self.implicit([x, y, z]).0 < 0.0,
+        }
+    }
+
     /// Whether a root at `l` is on the surface itself: every root but the cone's on its
     /// far nappe.
     fn on_sheet(&self, (_, _, z): (f64, f64, f64)) -> bool {

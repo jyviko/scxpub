@@ -259,8 +259,8 @@ pub(super) fn part_strays(
             if let Some(ask) = ask.take() {
                 strips = ask()?;
             }
-            for t in approaches(c, target, &strips, [&a, &b], to, tol, budget, stop)? {
-                found.push(approach(c, target, t, home(t), tol));
+            for (t, kind) in approaches(c, target, &strips, [&a, &b], to, tol, budget, stop)? {
+                found.push(approach(c, target, (t, kind), home(t), tol));
             }
             continue;
         }
@@ -304,8 +304,8 @@ pub(super) fn part_strays(
         };
         // It may come back, and go, on either side of the far place.
         for (from, last, to) in [(&a, &far, t), (&far, &b, to)] {
-            for t in approaches(c, target, &strips, [from, last], to, tol, budget, stop)? {
-                found.push(approach(c, target, t, home(t), tol));
+            for (t, kind) in approaches(c, target, &strips, [from, last], to, tol, budget, stop)? {
+                found.push(approach(c, target, (t, kind), home(t), tol));
             }
         }
         found.push(Event { t: home(t), ..far });
@@ -334,17 +334,19 @@ fn leaves(c: &Curve, target: &Target, [a, b]: [&Event; 2], motion: &Motion<'_>, 
     bends.moves_off(c, target, from, up, tol + bends.rounding)
 }
 
-/// A touch at `t`, near by its cell's proof, as an event at `home`.
-fn approach(c: &Curve, target: &Target, t: f64, home: f64, tol: f64) -> Event {
+/// An approach at `t`, near by its cell's proof, as an event at `home`.
+fn approach(c: &Curve, target: &Target, (t, kind): (f64, Kind), home: f64, tol: f64) -> Event {
     Event {
         t: home,
         near: true,
-        ..Event::new(c, target, t, Kind::Turn, tol)
+        ..Event::new(c, target, t, kind, tol)
     }
 }
 
 /// The nearest place of each near run of `c` between `a` and `b` at `to`, one of them far, that holds
-/// neither.
+/// neither: a turn, or a root where the far places beside it are one inside the surface and one
+/// outside. (The equation has a root there, lost in its rounding: a torus's of large radius has
+/// terms of its fourth power.)
 ///
 /// # Errors
 ///
@@ -359,7 +361,7 @@ fn approaches(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<f64>, SurfaceError> {
+) -> Result<Vec<(f64, Kind)>, SurfaceError> {
     let runs = sides(target, strips, ends, to, tol, budget, stop)?;
     let last = runs.len().saturating_sub(1);
     let mut out = Vec::new();
@@ -371,7 +373,13 @@ fn approaches(
         let lo = at.checked_sub(1).and_then(|k| runs.get(k));
         let lo = lo.map_or(run.over[0], |far| far.over[1]);
         let hi = runs.get(at + 1).map_or(run.over[1], |far| far.over[0]);
-        out.push(nearest(c, target, [lo, hi], run.over[0]));
+        let inside = |t: f64| target.inside(target.axes.local(c.point(t)));
+        let kind = if inside(lo) == inside(hi) {
+            Kind::Turn
+        } else {
+            Kind::Root
+        };
+        out.push((nearest(c, target, [lo, hi], run.over[0]), kind));
     }
     Ok(out)
 }
