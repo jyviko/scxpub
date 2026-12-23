@@ -4460,31 +4460,28 @@ fn plan_body(
                     // or crease reaches past a face that only touches its support
                     let mut pasts = Vec::with_capacity(ls.len());
                     for l in &ls {
-                        let v = ev.get(l.end()).copied();
-                        pasts.push(
-                            match v.filter(|&v| !l.smooth() && !face_holds(body, l.onto(), v)) {
-                                Some(v) => past_end_face(
-                                    body,
-                                    &rolled_over,
-                                    run,
-                                    l,
-                                    v,
-                                    tolerance.mm(),
-                                    budget,
-                                    stop,
-                                )?
-                                .owing(&mut retried),
-                                // row PF7421: one onto the far side of a cylinder whose arc
-                                // turned back runs out at its near side
-                                None => match v.filter(|_| !l.smooth()) {
-                                    Some(v) => {
-                                        crate::runout::turned_away(body, run, l, v, budget, stop)?
-                                            .map(Past::Turned)
-                                    }
-                                    None => None,
-                                },
-                            },
-                        );
+                        let v = ev.get(l.end()).copied().filter(|_| !l.smooth());
+                        // rows PF7421, PF7728: one behind a cylinder whose arc turned back runs
+                        // out at its near side, whichever face it leaves onto
+                        let behind = match v {
+                            Some(v) => crate::runout::turned_away(body, run, l, v, budget, stop)?,
+                            None => None,
+                        };
+                        pasts.push(match (behind, v) {
+                            (Some((end, side)), _) => Some(Past::Turned(end, side)),
+                            (None, Some(v)) if !face_holds(body, l.onto(), v) => past_end_face(
+                                body,
+                                &rolled_over,
+                                run,
+                                l,
+                                v,
+                                tolerance.mm(),
+                                budget,
+                                stop,
+                            )?
+                            .owing(&mut retried),
+                            _ => None,
+                        });
                     }
                     // `retain` visits each leave once, in order: `pasts` lines up with `ls`
                     let mut pasts = pasts.into_iter();
@@ -4495,9 +4492,9 @@ fn plan_body(
                         let (at_face, exit) = match past {
                             Past::EndFace(exit) => (true, exit),
                             Past::Seam => (false, None),
-                            Past::Turned(side) => {
+                            Past::Turned(end, side) => {
                                 if let Some(&v) = ev.get(l.end()) {
-                                    turned.push((v, l.onto(), side));
+                                    turned.push((v, end, side));
                                 }
                                 (false, None)
                             }
@@ -7361,8 +7358,8 @@ enum Past {
     /// Past a tangent seam's continuation on its support ([`past_tangent_seam`], row `PF1160`).
     Seam,
     /// On the far side of a cylinder whose arc turned back ([`crate::runout::turned_away`], row
-    /// `PF7421`): the rail runs out there instead. Its side edge there.
-    Turned(EdgeId),
+    /// `PF7421`): the rail runs out there instead. The end face and its side edge there.
+    Turned(FaceId, EdgeId),
 }
 
 /// Row `PF1160` (tangency-labs/solidcraft#17715, the pin's

@@ -154515,8 +154515,11 @@ shared side any more (no span lies in a strip), so none of the above applies. Un
   (PF3343 names a size only where it builds). 0.5, whose rail touches the top line, is refused.
   The pin (bce254529d) builds 0.49 too, 5.297487839 added in both, and names the same 0.49000000000062294 for a round of 2.
 - Open, as on main: an arc a few degrees over a half turn (r 5.01) reads as running on smoothly from the edge and the blend ends square,
-  as the pin's does below 10 degrees (PF7778, a choice of shape);
-  a chamfer of 9 on the nose tilted 5 degrees is wrong: its rail passes the nose and leaves over the block's bottom (PF7728).
+  as the pin's does below 10 degrees (PF7778, a choice of shape).
+- PF7728 (2026-12-24): a chamfer of 9 above the nose tilted 5 degrees took 3430.192 for 828.114, with a clean check: its rail passes the nose without
+  meeting the arc and leaves the support over the block's bottom, and that leave was taken as the end. `turned_away` now asks the corner's own end
+  face (`runs_out_onto`), not the face the leave goes onto: in `near_branch`'s family a leave past the chord's middle is behind the end whatever lies
+  there, and the rail ends at its near crossing. Sizes 3, 5, 6, 7, 9 and 9.9 are held to the integral, Prove and Sample.
 - Open, refused as on main: a net whose end is run past its first arc where the trace does not reach the far side (`past_last_arc` is not asked).
 - Open: the NURBS twin from 7 up is refused as on main (BL7n); two blends of 5 each on this plate, which touch in a line, are refused (the
   pin refuses too, "no room").

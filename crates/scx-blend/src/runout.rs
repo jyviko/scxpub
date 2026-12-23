@@ -1613,8 +1613,8 @@ pub(crate) fn end_surface_nearest(
 
 /// Row `PF7421` (the pin's #34329): where leave `l` of `run`, at its end vertex `v`, crosses the
 /// far side of a cylinder whose arc turned back ([`near_branch`]), the run-out the rail has
-/// instead, as the side edge that turned back, whose end is carried on past the vertex; `None` for
-/// any other leave.
+/// instead, as the end face and the side edge that turned back, whose end is carried on past the
+/// vertex; `None` for any other leave.
 ///
 /// The end face's edge on the rail's support leaves `v` away from the rail (the plate whose left
 /// side is an arc of more than half a turn, its bottom edge blended), so the rail met on that edge
@@ -1626,6 +1626,10 @@ pub(crate) fn end_surface_nearest(
 /// shorter than the cylinder is wide), the end is refused by name ([`crate::GeomError::RunOut`]),
 /// not cut behind the lobe.
 ///
+/// A leave past the chord's middle onto any other face is the same (row `PF7728`): a rail that
+/// passes the lobe without meeting the arc leaves the support over whatever lies beyond it (the
+/// tilted nose's, over the block's bottom), and is behind the end all the same.
+///
 /// # Errors
 ///
 /// The budget's and the stop's: nothing else leaves the question open.
@@ -1636,8 +1640,11 @@ pub(crate) fn turned_away(
     v: VertexId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<EdgeId>, Halt> {
-    let (f, k) = (l.onto(), l.rail());
+) -> Result<Option<(FaceId, EdgeId)>, Halt> {
+    let k = l.rail();
+    let Some(f) = runs_out_onto(body, v, run.sole(), &run.faces()) else {
+        return Ok(None);
+    };
     let Some(EdgeShape::Curve { interval, .. }) = body.edge(run.sole()).map(scx_brep::Edge::shape)
     else {
         return Ok(None);
@@ -1664,7 +1671,7 @@ pub(crate) fn turned_away(
     };
     // a leave on the near side itself: the trimmed face is there, and is the end as it stands
     let near = branch.is_near(s.surface().point(s.rail().point(inside)));
-    Ok((!near).then_some(side))
+    Ok((!near).then_some((f, side)))
 }
 
 /// The two points where a straight rail meets the cylinder an end face carries on

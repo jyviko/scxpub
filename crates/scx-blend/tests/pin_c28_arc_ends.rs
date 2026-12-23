@@ -384,8 +384,7 @@ fn a_chamfer_whose_two_crossings_are_as_far_from_the_corner_ends_on_the_near_one
 /// `s = 10 tan 5`, bulging out past it. The upright edge above the nose is chamfered `d` where the
 /// end cap meets it, and ends on the nose's cylinder carried on, `y = 10 + (r^2 - (x - s)^2)^1/2`:
 /// `int_0^d (d - x)(40 - y) dx`. Here the rail never meets the arc again, so a trace that runs past
-/// the cylinder leaves over the block's bottom: 9 still takes 3430.192 for 828.114, a wrong
-/// body (row `PF7728`), and is not covered here.
+/// the cylinder leaves over the block's bottom: 9 took 3430.192 for 828.114 (row `PF7728`).
 #[test]
 fn a_chamfer_above_a_tilted_nose_ends_on_its_near_side() {
     let s = 10.0 * fmath::tan(PI / 36.0);
@@ -404,7 +403,7 @@ fn a_chamfer_above_a_tilted_nose_ends_on_its_near_side() {
         100.0,
     );
     for proofs in BOTH {
-        for d in [3.0, 5.0] {
+        for d in [3.0, 5.0, 6.0, 7.0, 9.0, 9.9] {
             let n = 200_000;
             let h = d / f64::from(n);
             let want: f64 = (0..n)
