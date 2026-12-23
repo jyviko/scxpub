@@ -33,8 +33,9 @@
 //!
 //! **The edge.** Let `p` be the edge's pcurve on the NURBS face and `C` the edge's curve,
 //! over the same parameters. `S(p(t))` lies within `acc` of `C(t)` (the face's accuracy on
-//! this use, as the bands read it: the use's recorded bound, the edge's and its ends', or
-//! the image measured against the edge where that is smaller, `band::image_gap`), and
+//! this use, as the bands read it: `gaps::trim_bound`, or the image measured against the edge
+//! where that is smaller, `band::image_gap`; a record alone bounds nothing: one that is missing,
+//! or states less than the gaps' allowance, was proved by nobody), and
 //! `C(t)` within `acc'` of the plane's image of its own pcurve, whose height lies in `R`.
 //! So `h(p(t))` lies within `|n| (acc + acc')` of `R`.
 //!
@@ -87,6 +88,8 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::patch::Jet1;
 use scx_surface::{AlongKept, Surface, net_normal};
+
+use crate::gaps::trim_bound_charged;
 
 /// The most cells one pair is cut into: past it the pair is not decided here and is asked
 /// as before. A choice of method (the cells are a proof search; a cell left is never
@@ -419,17 +422,7 @@ fn crease<'a>(
     if t0 >= t1 {
         return None;
     }
-    // The edge's own and its end vertices' recorded accuracies, as the bands read them.
-    let own = [
-        edge.accuracy(),
-        edge.start().accuracy(),
-        edge.end().accuracy(),
-    ]
-    .into_iter()
-    .flatten()
-    .fold(0.0f64, |a, r| a.max(r.acc.length().mm()));
     let accuracy = |f: Face<'a>, use_: scx_brep::Use<'a>, budget: &mut Budget| {
-        let acc = use_.bound().map_or(own, |r| own.max(r.acc.length().mm()));
         let UseGeom::Pcurve {
             curve: pcurve,
             interval: on,
@@ -440,6 +433,11 @@ fn crease<'a>(
         if on.min() != t0 || on.max() != t1 {
             return None;
         }
+        // A bound on the image's distance from the edge, as the bands read it: the records raise it
+        // and never stand for it, since the gaps prove none under their allowance.
+        // perf: PF7318: the lift searched once per such edge side whose records are under its
+        // allowance, in place of taking them at their word; charged to the pair.
+        let acc = trim_bound_charged(use_, [edge.accuracy(), use_.bound()], zone, budget)?;
         // perf: one measured image per such edge side whose recorded accuracy is past the
         // zone, as the bands measure theirs (row PF1483).
         let acc = if acc > zone {
@@ -450,7 +448,8 @@ fn crease<'a>(
         } else {
             acc
         };
-        Some((pcurve, acc))
+        // Run out here, the proof is lost: nothing more is charged to it.
+        (budget.used() <= budget.limit()).then_some((pcurve, acc))
     };
     let (pcurve, acc) = accuracy(face, u, budget)?;
     let (_, acc_plane) = accuracy(plane_face, w, budget)?;
