@@ -296,6 +296,64 @@ fn a_blend_ends_on_a_leaning_cylinder_s_near_side() {
     }
 }
 
+/// A lobe leaning both ways, on which a chamfer of 1 meets the cylinder as far before the corner as
+/// behind it: 3 mm, three sizes, just what its trace runs past the corner. In the bottom plane
+/// the cylinder along (-3, -1, 1) through (12/11, 19/11) of radius^2 230/121 is
+/// `x = 12/11 + 1.5 w +- (5.5 (r^2 - w^2 / 2))^1/2`, `w = y - 19/11`: at the corner 0 and -3, at
+/// `y = 1` 3 and -3. A height `z` up it is that section moved by `(-3 z, -z)`, so the chamfer takes
+/// `int_0^d s (35 - 12/11 - 1.5 w - q) + 1.5 s^2 ds`, `w = s - 19/11`, `q` the root. The same plate
+/// mirrored in `x`, whose edge runs the other way.
+#[test]
+fn a_chamfer_whose_two_crossings_are_as_far_from_the_corner_ends_on_the_near_one() {
+    let (x0, y0) = (12.0 / 11.0, 19.0 / 11.0);
+    let r2 = 2.0 / 11.0 * 2.25 + 0.5 * y0 * y0;
+    let long = 11.0_f64.sqrt();
+    for m in [1.0, -1.0] {
+        let lobe = cylinder(
+            [m * (x0 + 30.0), y0 + 10.0, -10.0],
+            [-3.0 * m / long, -1.0 / long, 1.0 / long],
+            r2.sqrt(),
+            20.0 * long,
+        );
+        let slab = if m > 0.0 {
+            [-1.3, 0.0, 0.0]
+        } else {
+            [-35.0, 0.0, 0.0]
+        };
+        let whole = union(&block(slab, [36.3, 1.8, 1.4]), &lobe);
+        let b = common(&whole, &block([-60.0, -60.0, 0.0], [120.0, 120.0, 1.4]));
+        for proofs in BOTH {
+            for d in [
+                0.5,
+                0.9,
+                1.0 - 1e-6,
+                1.0 - 1e-9,
+                1.0,
+                1.0 + 1e-9,
+                1.0 + 1e-6,
+                1.1,
+            ] {
+                let n = 20_000;
+                let h = d / f64::from(n);
+                let want: f64 = (0..n)
+                    .map(|i| {
+                        let s = h * (f64::from(i) + 0.5);
+                        let w = s - y0;
+                        let q = (5.5 * (r2 - 0.5 * w * w)).sqrt();
+                        (s * (35.0 - x0 - 1.5 * w - q) + 1.5 * s * s) * h
+                    })
+                    .sum();
+                let what = format!("both ways {m}, chamfer {d} {proofs:?}");
+                let r = blended(&b, &[[m * 17.5, 0.0, 0.0]], true, d, proofs);
+                let o = r.unwrap_or_else(|e| panic!("{what}: {e}"));
+                let got = vol(&b) - vol(&o);
+                assert!((got - want).abs() < 1e-6, "{what}: took {got}, not {want}");
+                sound(&what, &o);
+            }
+        }
+    }
+}
+
 /// The nose tilted 5 degrees (the case lab's `cylinder_out_of_nowhere`, analytic): a block `x` 0
 /// to 30, `y` 0 to 40 and `z` 0 to 100 whose left side below `y = 20` is an arc about `(s, 10)`,
 /// `s = 10 tan 5`, bulging out past it. The upright edge above the nose is chamfered `d` where the

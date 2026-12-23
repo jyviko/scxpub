@@ -153368,9 +153368,14 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   (`cylinder_out_of_nowhere`, `drafted_f2_3_nurbs` and `drafted_f2_9_nurbs`) would then be built on the continued cylinder, 134035.376
   where 134035.450 is true and 133723.206 where 133729.368 is. Both stay refused (PF6136, PF6137).
 - D120: the end chosen here is what `Follow` means. For new rounds the tangent extension goes before it (PF6136), on this plate and the nose alike.
-- At exactly 2.25 the trace stops on the arc's far side itself; `runout::crossing` took that stop as the end. It runs out short of it too.
-- Open, wrong as on main: an arc a few degrees over a half turn (r 5.01) reads as running on smoothly from the edge and the blend ends square;
-  a chamfer of 9 on the nose tilted 5 degrees, whose rail passes the nose and leaves over the block's bottom (PF7728).
+- At exactly 2.25 the trace stops on the arc's far side itself; `runout::crossing` took that stop as the end. In the family it now picks its
+  search window once, before it reads anything (`runout::search`, `Branch::window`): from the middle of the chord the cylinder cuts of the
+  rail to as far the other side of the end's own crossing. Where the trace stopped plays no part, a run that does not hold that crossing is
+  a miss, and the crossing found is checked to be on its side. (First built by moving the stop and reading again, which could move it by nothing:
+  a lobe leaning two ways has the two crossings 3 before and 3 behind the corner at size 1.)
+- Open, as on main: an arc a few degrees over a half turn (r 5.01) reads as running on smoothly from the edge and the blend ends square,
+  as the pin's does below 10 degrees (PF7778, a choice of shape);
+  a chamfer of 9 on the nose tilted 5 degrees is wrong: its rail passes the nose and leaves over the block's bottom (PF7728).
 - Open, refused as on main: a net whose end is run past its first arc where the trace does not reach the far side (`past_last_arc` is not asked).
 - Open: the NURBS twin from 7 up is refused as on main (BL7n); two blends of 5 each on this plate, which touch in a line, are refused (the
   pin refuses too, "no room").

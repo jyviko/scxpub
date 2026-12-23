@@ -4233,8 +4233,7 @@ fn plan_body(
                                 // turned back runs out at its near side
                                 None => match v.filter(|_| !l.smooth()) {
                                     Some(v) => {
-                                        crate::runout::turned_away(body, run, l, v, budget, stop)
-                                            .or_else(unread)?
+                                        crate::runout::turned_away(body, run, l, v, budget, stop)?
                                             .map(Past::Turned)
                                     }
                                     None => None,
@@ -4248,14 +4247,14 @@ fn plan_body(
                         let Some(past) = pasts.next().flatten() else {
                             return true;
                         };
-                        let (at_face, exit, turned_at) = match past {
-                            Past::EndFace(exit) => (true, exit, None),
-                            Past::Seam => (false, None, None),
-                            Past::Turned(at) => {
+                        let (at_face, exit) = match past {
+                            Past::EndFace(exit) => (true, exit),
+                            Past::Seam => (false, None),
+                            Past::Turned(side) => {
                                 if let Some(&v) = ev.get(l.end()) {
-                                    turned.push((v, l.onto(), at.side));
+                                    turned.push((v, l.onto(), side));
                                 }
-                                (false, None, Some(at.t))
+                                (false, None)
                             }
                         };
                         if at_face {
@@ -4276,11 +4275,7 @@ fn plan_body(
                         }
                         // the last parameter on the face: the bracket's end nearer the edge
                         let [lo, hi] = l.t();
-                        let inside = match turned_at {
-                            Some(t) => t,
-                            None if l.end() == 0 => hi,
-                            None => lo,
-                        };
+                        let inside = if l.end() == 0 { hi } else { lo };
                         ran_out.push((k, l.rail(), l.end(), inside, exit));
                         false
                     });
@@ -6939,17 +6934,8 @@ enum Past {
     /// Past a tangent seam's continuation on its support ([`past_tangent_seam`], row `PF1160`).
     Seam,
     /// On the far side of a cylinder whose arc turned back ([`crate::runout::turned_away`], row
-    /// `PF7421`): the rail runs out there instead.
-    Turned(crate::runout::TurnedAway),
-}
-
-/// A crossing [`crate::runout::turned_away`] could not read: the leave stands as it is.
-fn unread(m: crate::runout::Missed) -> Result<Option<crate::runout::TurnedAway>, PlanError> {
-    match m {
-        crate::runout::Missed::Exhausted(x) => Err(PlanError::Exhausted(x)),
-        crate::runout::Missed::Stopped => Err(PlanError::Stopped),
-        _ => Ok(None),
-    }
+    /// `PF7421`): the rail runs out there instead. Its side edge there.
+    Turned(EdgeId),
 }
 
 /// Row `PF1160` (tangency-labs/solidcraft#17715, the pin's
