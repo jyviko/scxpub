@@ -773,7 +773,8 @@ impl RunOut {
             let Some(stop) = stop else { continue };
             for &(_, probe) in past {
                 let mut budget = cx.budget();
-                match classify_point(piece, probe, &mut budget, cx.stop) {
+                cx.rest_on_nets(piece);
+                match classify_point_under(piece, probe, cx.settings.proofs, &mut budget, cx.stop) {
                     Ok(PointClass::In(r))
                         if !piece.region(r).is_some_and(scx_brep::Region::is_solid) => {}
                     Ok(_) => {
@@ -1521,7 +1522,9 @@ fn carried(
 /// (the pin's `RunOut::shared`).
 fn built_already(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
     let mut budget = cx.budget();
-    let filled = match classify_point(out, p.inside, &mut budget, cx.stop) {
+    cx.rest_on_nets(out);
+    let filled = match classify_point_under(out, p.inside, cx.settings.proofs, &mut budget, cx.stop)
+    {
         Ok(PointClass::In(r)) => out.region(r).is_some_and(scx_brep::Region::is_solid),
         Ok(_) => return Ok(false),
         Err(e) => {
@@ -1532,7 +1535,7 @@ fn built_already(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Result<bool, Insert
     if filled != p.concave {
         return Ok(false);
     }
-    match classify_point(out, p.face_point, &mut budget, cx.stop) {
+    match classify_point_under(out, p.face_point, cx.settings.proofs, &mut budget, cx.stop) {
         Ok(at) => Ok(matches!(at, PointClass::On(_))),
         Err(e) => {
             failed(e, p.edge, cx)?;
