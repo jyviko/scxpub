@@ -76,7 +76,7 @@ use scx_nurbs_surface::{Net, ParamAxis};
 use scx_brep::FaceId;
 use scx_nurbs_surface::NurbsSurface;
 
-use super::build::LoftCertificate;
+use super::build::{LoftCertificate, creases};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds};
@@ -182,8 +182,9 @@ pub enum SpaceEnds {
 pub enum SpaceSkin {
     /// Through open sections: the skin's one face, rail 0 guiding its `u` as drawn.
     Sheet(FaceId),
-    /// Through closed sections (`PF28b`): the open tube's two walls round the sections,
-    /// sharing their seams, with no caps.
+    /// Through closed sections (`PF28b`): the open tube's walls round the sections, sharing
+    /// their seams, with no caps: one from each corner of the sections to the next, two where
+    /// they have none.
     Tube(Vec<FaceId>),
     /// Through closed sections, [`SpaceEnds::Capped`]: the tube's walls and the plane caps on
     /// its first and last sections, a solid.
@@ -203,8 +204,9 @@ enum Shape {
     Closed(Option<[Cap; 2]>),
 }
 
-/// The walls of `done`'s skin closed round its sections, cut at the middle of its `u`, with
-/// the plane `caps` on its first and last rows if given (a solid, as the closed planar
+/// The walls of `done`'s skin closed round its sections, cut where the skin creases (a corner of
+/// the sections, [`creases`]: a wall runs smooth from one to the next, PF7610), at the middle of
+/// its `u` where it creases nowhere, with the plane `caps` on its first and last rows if given (a solid, as the closed planar
 /// loft's [`Plan::body`](super::build::Plan::body)); every span is proved within the
 /// tolerance.
 fn tube(
@@ -214,7 +216,15 @@ fn tube(
 ) -> Result<Made<SpaceLoft>, MakeError> {
     let skin = &done.skinned.surface;
     let dom = skin.domain();
-    let us = [dom.x_min(), 0.5 * (dom.x_min() + dom.x_max()), dom.x_max()];
+    let (mut us, owed) = creases(skin, (dom.x_min(), dom.x_max()));
+    if let Some(owed) = owed {
+        cx.scratch.owe(owed, None);
+    }
+    if us.is_empty() {
+        us.push(0.5 * (dom.x_min() + dom.x_max()));
+    }
+    us.insert(0, dom.x_min());
+    us.push(dom.x_max());
     let mut asm = match caps {
         Some(_) => Assembly::new(cx.doc)?,
         None => Assembly::one_sheet(cx.doc)?,

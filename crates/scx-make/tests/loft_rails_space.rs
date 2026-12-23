@@ -539,7 +539,7 @@ fn a_closed_loop_in_space_along_a_straight_rail_sweeps_its_tube() {
     let sections = [space(skew_loop(0.0)), space(skew_loop(5.0))];
     let rail = bezier(vec![[1.0, 0.0, -1.0], [1.0, 0.0, 7.0]]);
     let made = lofted(&sections, &[rail], RailFit::Scale, 1e-6).unwrap();
-    assert_eq!(walls(&made).len(), 2);
+    assert_eq!(walls(&made).len(), 4);
     assert!(
         made.faces.certificate.spans.iter().all(|s| matches!(
             s.bound,
@@ -600,7 +600,7 @@ fn a_rail_across_the_seam_of_a_tube_is_proved() {
     let rail = bezier(vec![(a - ext).to_array(), (b + ext).to_array()]);
     let tol = 1e-4;
     let made = lofted(&sections, core::slice::from_ref(&rail), RailFit::Scale, tol).unwrap();
-    assert_eq!(walls(&made).len(), 2);
+    assert_eq!(walls(&made).len(), 4);
     let cert = &made.faces.certificate;
     for s in &cert.spans {
         let SpanBound::Bounded(b) = s.bound else {
@@ -723,6 +723,66 @@ fn capped_circles_along_a_rail_close_the_cylinder() {
     );
     let area = area_of(&made);
     assert!((area - 12.0 * PI).abs() <= 1e-6 * 12.0 * PI, "{area}");
+}
+
+/// `body`'s findings under Full, its proofs made as `proofs`.
+fn full_findings(body: &scx_brep::Brep, proofs: Proofs) -> String {
+    let doc = Document::default();
+    let set = Settings::new().with_proofs(proofs);
+    let report = scx_check::check(
+        body,
+        &mut Cx::new(&doc, &set, &mut Scratch::new(), &Stop::new(), &NoTrace),
+        scx_check::Scope::Full,
+    )
+    .unwrap();
+    if report.is_clean() && report.undecided.is_empty() {
+        String::new()
+    } else {
+        format!("{:?} undecided {:?}", report.list, report.undecided)
+    }
+}
+
+/// PF7610: squares of side 20 at `z = 0` and `20`, each one curve from corner to corner, lofted
+/// along a rail up each corner and capped, are the block `20 x 20 x 20`. Its walls part at the
+/// squares' corners, where the skin creases: cut at the middle of the curve alone, the other
+/// corners lay inside two walls and on the caps' edges, and Full found the creases and kinks.
+#[test]
+fn squares_drawn_as_one_curve_loft_to_a_block_of_four_walls() {
+    let corners = [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
+    let section = |z: f64| CurveSection {
+        curve: polyline(
+            corners
+                .iter()
+                .chain(corners.first())
+                .map(|c| [c[0], c[1], z])
+                .collect(),
+        ),
+        plane: Some((Point3::new(0.0, 0.0, z), UnitVec3::Z)),
+    };
+    let rails: Vec<NurbsCurve<3>> = corners
+        .iter()
+        .map(|c| polyline(vec![[c[0], c[1], 0.0], [c[0], c[1], 20.0]]))
+        .collect();
+    let sections = [section(0.0), section(20.0)];
+    let made = lofted_with(&sections, &rails, RailFit::Scale, 1e-4, SpaceEnds::Capped).unwrap();
+    let SpaceSkin::Solid { walls, .. } = &made.faces.skin else {
+        panic!("not a solid: {:?}", made.faces.skin);
+    };
+    assert_eq!(walls.len(), 4);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        assert_eq!(full_findings(&made.body, proofs), "", "{proofs:?}");
+    }
+    let volume = scx_mass::volume(
+        &made.body,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((volume - 8000.0).abs() <= 1e-6 * 8000.0, "{volume}");
+    assert!((area_of(&made) - 2400.0).abs() <= 1e-6 * 2400.0);
 }
 
 /// Caps need closed sections, and a plane on the first and last: each refusal names the
