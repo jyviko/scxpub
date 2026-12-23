@@ -147,6 +147,7 @@ impl Insert<'_> {
             }
             joins.sort_unstable();
             joins.dedup();
+            let strip = self.strip(all, chain);
             // a closed edge's rail is split at its own vertex (row BL33)
             joins.retain(|v| !closed.contains(v));
             for v in joins {
@@ -170,7 +171,7 @@ impl Insert<'_> {
                     };
                     spend(budget, self.stop)?;
                     out.read.push((x, v));
-                    let (exit, owed) = self.seam_exit((chain, got), (x, v), face, &run, budget)?;
+                    let (exit, owed) = self.seam_exit(&strip, (x, v), face, &run, budget)?;
                     if let (None, Some(owed)) = (&exit, owed) {
                         out.unproved.push((v, owed));
                     }
@@ -179,6 +180,37 @@ impl Insert<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// The chains whose rails border one strip with those of `chain`: itself, and each chain that
+    /// goes on from one of them at a Turn, where the two rounds' rails end at one mitre. A seam
+    /// whose foot is within a round of the corner leaves across the next chain's rail.
+    fn strip<'b>(&self, all: &'b [Vec<BlendFace>], chain: usize) -> Vec<(usize, &'b [BlendFace])> {
+        let turns = |got: &[BlendFace]| -> Vec<VertexId> {
+            got.iter()
+                .filter_map(|f| self.draft.edge(f.sole()))
+                .flat_map(scx_brep::Edge::ends)
+                .filter(|&v| (self.plan.corner(v)).is_some_and(|c| c.kind() == CornerKind::Turn))
+                .collect()
+        };
+        let Some(own) = all.get(chain) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(usize, &[BlendFace])> = vec![(chain, own)];
+        let mut open = turns(own);
+        while let Some(v) = open.pop() {
+            for (k, got) in all.iter().enumerate() {
+                if out.iter().any(|o| o.0 == k) {
+                    continue;
+                }
+                let at = turns(got);
+                if at.contains(&v) {
+                    out.push((k, got));
+                    open.extend(at);
+                }
+            }
+        }
+        out
     }
 
     /// The seam from edge `x` at its end `v`, on into the pieces a vertex of the seam alone
@@ -243,12 +275,12 @@ impl Insert<'_> {
         Some((one.sense == Sense::Reversed) != against)
     }
 
-    /// The one exit of the seam `run` of `face` from the strip of the chain `got`. `None`
+    /// The one exit of the seam `run` of `face` from the `strip` of its chains. `None`
     /// where no rail crosses it: the rails' common end by the foot is then its new end, or its
     /// re-end refuses. With it, what the readings owe where not all are proved.
     fn seam_exit(
         &self,
-        (chain, got): (usize, &[BlendFace]),
+        strip: &[(usize, &[BlendFace])],
         (x, v): (EdgeId, VertexId),
         face: FaceId,
         run: &[SeamEdge],
@@ -273,7 +305,10 @@ impl Insert<'_> {
         let mut standing: Vec<Standing> = Vec::new();
         let mut passed: Vec<Passage> = Vec::new();
         let mut owed = None;
-        for (i, f) in got.iter().enumerate() {
+        let links = strip
+            .iter()
+            .flat_map(|&(chain, got)| got.iter().enumerate().map(move |(i, f)| (chain, i, f)));
+        for (chain, i, f) in links {
             for (j, r) in f.rails().iter().enumerate() {
                 if r.is_pole() || r.face() != face {
                     continue;
@@ -439,6 +474,7 @@ impl Insert<'_> {
         if !along.is_empty() {
             return Ok(None);
         }
+        let mut owed = owed;
         let Some(back) = self.runs_back(f, r.face()) else {
             return Ok(None);
         };
@@ -457,10 +493,27 @@ impl Insert<'_> {
             }
             let point = r.curve().point(e.t);
             // so near an end that the cut's vertex is the end's
-            let at = ends
-                .iter()
-                .position(|p| p.distance(point) <= self.reach)
-                .map_or(At::Inside(e.t), At::End);
+            let near = ends.iter().position(|p| p.distance(point) <= self.reach);
+            // or the rail runs on from here to an end that itself stands within the zone of the
+            // seam: what lies between them is narrower than the zone, no face, so the seam ends at
+            // the rail's end. That the whole stretch is so near is read at its two ends only.
+            let along = || {
+                let last = [events.first(), events.last()];
+                (0..2).find(|&k| {
+                    on.get(k).is_some_and(Option::is_some)
+                        && last.get(k).copied().flatten().is_some_and(|l| l.t == e.t)
+                })
+            };
+            let at = match near {
+                Some(k) => At::End(k),
+                None => match along() {
+                    Some(k) => {
+                        owed = owes(owed, Some(Owed::RailEnd));
+                        At::End(k)
+                    }
+                    None => At::Inside(e.t),
+                },
+            };
             passed.push(Passage {
                 point,
                 piece,
