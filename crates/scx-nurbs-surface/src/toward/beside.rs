@@ -52,8 +52,8 @@ impl NurbsSurface<3> {
     ///
     /// # Errors
     ///
-    /// [`crate::NurbsSurfaceError::Collapse`] over [`CollapseCause::Range`] (no depth, as where the
-    /// surface stands still across the side) or [`CollapseCause::PoleSearch`] (a product past the
+    /// [`crate::NurbsSurfaceError::Collapse`] over [`CollapseCause::Range`] (no depth to
+    /// cut) or [`CollapseCause::PoleSearch`] (a product past the
     /// forms' degree); those of [`Self::jet`] and [`Self::bernstein_over`].
     pub fn beside_pole(
         &self,
