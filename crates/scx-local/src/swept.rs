@@ -41,9 +41,11 @@
 //! instead, and refuses the moves whose space is no straight prism; the truth of those is
 //! the same Boolean, so they build here.
 //!
-//! A closed shell apart from the moved faces (a hollow, a loose lump) is not counted: what a move
-//! passes of it, the edit takes out and puts back ([`crate::engulfed`]). Where another face is
-//! passed too, the Boolean with the swept space cuts the shell with the rest.
+//! A closed shell apart from the moved faces (a hollow, a loose lump) counts as any other face
+//! ([`moved_through`]), so a move past one is the Boolean's. The moves of this crate do not count
+//! it ([`moved_through_beside`]): they end by taking out and putting back what they passed of it
+//! ([`crate::engulfed`]). Where another face is passed too, the Boolean with the swept space cuts
+//! the shell with the rest.
 //!
 //! perf: a move past a face whose box only comes near pays the space and one Boolean before the
 //! replacement.
@@ -354,8 +356,42 @@ pub fn moved_through<K>(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<K>>, LocalError> {
+    reported(body, with, Apart::Counted, cx)
+}
+
+/// [`moved_through`], with no closed shell apart from the moved faces counted: only for a caller
+/// that hands the body it then makes to [`crate::without_engulfed`]. Without that a hollow the
+/// move passed whole would stay, in the air.
+///
+/// # Errors
+///
+/// As [`moved_through`].
+pub(crate) fn moved_through_beside<K>(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<K>>, LocalError> {
+    reported(body, with, Apart::Left, cx)
+}
+
+/// What becomes of the closed shells apart from the moved faces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Apart {
+    /// They are passed as any other face is.
+    Counted,
+    /// They are left to the caller, who puts right what the move passed of them.
+    Left,
+}
+
+/// [`through`] with its work reported.
+fn reported<K>(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    apart: Apart,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<K>>, LocalError> {
     let since = cx.scratch.unreported();
-    let mut done = through(body, with, cx)?;
+    let mut done = through(body, with, apart, cx)?;
     // What the reading cost goes with the body it made. Where the move is left to the caller it
     // stays with the scratch, for the caller's own report.
     if let Some(done) = &mut done {
@@ -368,6 +404,7 @@ pub fn moved_through<K>(
 fn through<K>(
     body: &Brep,
     with: &[(FaceId, Surface)],
+    apart: Apart,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<K>>, LocalError> {
     let zone = cx.doc.resolution().zone().mm();
@@ -376,7 +413,10 @@ fn through<K>(
     let mut near: Vec<BTreeSet<FaceId>> = Vec::with_capacity(with.len());
     let mut land: Vec<Option<Landing>> = Vec::with_capacity(with.len());
     let mut ways: BTreeMap<FaceId, Extent3d> = BTreeMap::new();
-    let loose = crate::engulfed::loose(body, &moved);
+    let loose = match apart {
+        Apart::Counted => BTreeSet::new(),
+        Apart::Left => crate::engulfed::loose(body, &moved),
+    };
     for (f, to) in with {
         let next = beside(body, *f);
         if !next.is_disjoint(&moved) {

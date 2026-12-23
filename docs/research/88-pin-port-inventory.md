@@ -155558,7 +155558,8 @@ raised face takes in was counted twice the same way.
   too, and the changes name one successor of each entity there; where the Boolean removed a feature under the resolution, every group near is
   made anew. This closes the partly cut hollow and lump of PF7238 too.
 - A flat face that passes nothing but such shells is moved by the replacement and this step; PF7149's swept space counts the faces of the moved
-  faces' own shell only (`engulfed::loose`). Taken by the swept space, a roof stopped where two parts of a lump meet was a Boolean's
+  faces' own shell only (`swept::moved_through_beside`). `scx_offset::offset_faces` has no such step after its sweep, so its sweep (the public
+  `moved_through`) counts those shells, whole or cut (t2 1228R). Taken by the swept space, a roof stopped where two parts of a lump meet was a Boolean's
   `Defect(Build)`, and a hollow it did not reach got new ids.
 - A web or a cap thinner than the resolution that goes with a set is on the Boolean's record and in its warnings, and the edit carries both.
 - The Boolean refuses: its refusal is the edit's, in both routes. An open sheet near the edit stands and owes `Owed::EditPairs`. A changed

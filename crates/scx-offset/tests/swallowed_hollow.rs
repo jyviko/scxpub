@@ -600,3 +600,42 @@ fn a_lump_in_the_clear_in_a_cut_hollow_is_followed_by_the_changes() {
         );
     }
 }
+
+/// t2 1228R: `offset_faces` sweeps with the same Boolean and has no pass that takes hollows out
+/// after it, so its sweep counts them: a roof lowered over a ball of 2 centred 5 under it, short
+/// of it, to its middle and past all of it.
+#[test]
+fn a_hollow_an_offset_roof_passes_is_gone() {
+    let hollow = 32.0 / 3.0 * PI;
+    for x in [0.0, 1.0] {
+        let b = cut(
+            &block([-10.0, -10.0, 0.0], [10.0, 10.0, 20.0]),
+            &ball([x, 0.0, 15.0], 2.0),
+        );
+        let roof = flat(&b, Z, 20.0, [0.0, 0.0, 20.0]);
+        for (by, want, count) in [
+            (-1.0, 7600.0 - hollow, 7),
+            (-5.0, 6000.0 - 0.5 * hollow, 7),
+            (-10.0, 4000.0, 6),
+        ] {
+            let doc = Document::default();
+            let done = scx_offset::offset_faces(
+                &b,
+                &[(roof, mm(by))],
+                scx_offset::Join::Extend,
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap();
+            let v = vol(&done.body);
+            assert!((v - want).abs() < 1e-8 * want, "{x} {by}: {v} for {want}");
+            assert_eq!(done.body.faces().len(), count, "{x} {by}");
+            let full = scx_check::check(
+                &done.body,
+                &mut PlainCx::new().cx(&doc),
+                scx_check::Scope::Full,
+            )
+            .unwrap();
+            assert!(full.is_clean(), "{x} {by}: {full:?}");
+        }
+    }
+}

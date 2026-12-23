@@ -424,10 +424,10 @@ fn swept(
         .flat_map(|x| x.uses().collect::<Vec<_>>())
         .flat_map(|u| u.edge().fins().map(|x| x.face).collect::<Vec<_>>());
     if !with.iter().map(|w| w.0).chain(beside).any(|f| net(&f)) {
-        return crate::swept::moved_through(body, with, cx);
+        return crate::swept::moved_through_beside(body, with, cx);
     }
     if !cx.promotes()
-        && let Some(done) = crate::swept::moved_through(body, with, cx)?
+        && let Some(done) = crate::swept::moved_through_beside(body, with, cx)?
     {
         return Ok(Some(done));
     }
@@ -441,7 +441,7 @@ fn swept(
     let Some(read) = read else {
         // No net of it is another surface: it is swept as it stands, or not at all.
         return if cx.promotes() {
-            crate::swept::moved_through(body, with, cx)
+            crate::swept::moved_through_beside(body, with, cx)
         } else {
             Ok(None)
         };
@@ -461,7 +461,7 @@ fn swept(
         };
         onto.push((*f, Surface::Plane(*p).transformed(&by)?.0));
     }
-    let done = crate::swept::moved_through(&read, &onto, cx)?;
+    let done = crate::swept::moved_through_beside(&read, &onto, cx)?;
     if done.is_some() && !cx.promotes() {
         return Err(MoveRefusal::PassesAsNet {
             faces: with.iter().map(|w| w.0).collect(),
