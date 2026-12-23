@@ -6715,7 +6715,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF7134): 1, 6, 14 and 26 faces at those volumes with `nurbs` on or off; its conversion leaves a revolution as it is.
 - Evidence: the case lab's comparison of the two bodies, which counts smooth patches (faces joined across seams). The pin lines of
   scx-lab `cases/spindles.points` hold the raw faces, 2, 8, 16 and 32 for both forms, and do not show the difference.
-- Row: PF7134. Seen: pin 6fc7c8262c.
+- Row: PF7134. Seen: pin 6fc7c8262c, 0711cd35e3.
 
 
 ### `pushed-control-point-refused-before-it-folds`
