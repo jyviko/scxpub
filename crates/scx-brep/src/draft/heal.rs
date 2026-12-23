@@ -1893,15 +1893,16 @@ impl Draft {
         }
         let of = |mm: f64| Accuracy::new(Length::from_mm(mm)).ok_or(Skip::Left(Why::Interval));
         let up = 1.0 + f64::EPSILON;
+        // An arc whose use says how far it stands from its face (a blend's rail on its group's
+        // one form) stands that far from the intersection before it moves, beside an edge with
+        // a record or not (a chain's third arc, whose first two just got one)
+        let (off, unproved) = if certified == Some(Method::Interval) {
+            self.stood_off(pair, faces)
+        } else {
+            (0.0, None)
+        };
         let Some(k) = kept else {
             let method = certified.ok_or(Skip::Left(Why::Interval))?;
-            // An arc whose use says how far it stands from its face (a blend's rail on its
-            // group's one form) stands that far from the intersection before it moves
-            let (off, unproved) = if method == Method::Interval {
-                self.stood_off(pair, faces)
-            } else {
-                (0.0, None)
-            };
             let acc = of(if off > 0.0 { (moved + off) * up } else { moved })?;
             let basis = unproved.unwrap_or_else(|| {
                 Basis::Certified(Cert {
@@ -1913,12 +1914,14 @@ impl Draft {
             });
             return Ok(Some(Arc::new(Recorded { acc, basis })));
         };
-        let acc = of((k.acc.length().mm() + moved) * up)?;
+        let acc = of((k.acc.length().mm().max(off) + moved) * up)?;
         let basis = match k.basis {
-            // a certificate stands for the sum where the move has one too
-            Basis::Certified(c) if certified.is_some() => Basis::Certified(Cert {
-                bound: acc.length(),
-                ..c
+            // a certificate stands for the sum where the move, and what the uses say, have one
+            Basis::Certified(c) if certified.is_some() => unproved.unwrap_or({
+                Basis::Certified(Cert {
+                    bound: acc.length(),
+                    ..c
+                })
             }),
             other => other,
         };
