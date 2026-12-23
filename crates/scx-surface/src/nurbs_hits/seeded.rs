@@ -30,9 +30,9 @@
 //!   boundary-iso coincidence check: such a call is answered by the certified search.
 //! - **Reading** (the combining): roots within `tol` of each other are one; two neighbours along
 //!   the curve whose middle lies within `tol` of the surface are one run. A run of more than one
-//!   root that reaches the curve's ends at both ends is an overlap, any
-//!   other a touch at its nearest root; a lone root at the curve's end is a crossing there, any
-//!   other a crossing where the curve's side of the surface differs either side of it, a touch
+//!   root that reaches the curve's ends at both ends is an overlap, one that reaches one of them
+//!   a touch at its nearest root; a lone root at the curve's end is a crossing there, any other,
+//!   and the nearest root of any other run, a crossing where the curve's side of the surface differs either side of it, a touch
 //!   where it does not. Each side is read where the curve's slope against the surface on that side
 //!   of the root takes it twice `tol` off, or at the middle to the neighbour there (or the
 //!   curve's end) where that is nearer, as for a touch, whose slope is none; at the next
@@ -961,6 +961,10 @@ impl Search<'_> {
             let (Some(first), Some(last)) = (run.first(), run.last()) else {
                 continue;
             };
+            let nearest = run
+                .iter()
+                .min_by(|a, b| a.gap.total_cmp(&b.gap))
+                .unwrap_or(first);
             if run.len() > 1 {
                 // A run on a side line of the extent that no stretch along the side explains
                 // (`seeded`) is given to the certified search (its PF1793, PF2048 readings).
@@ -977,14 +981,15 @@ impl Search<'_> {
                     }
                     continue;
                 }
-                let best = run
-                    .iter()
-                    .min_by(|a, b| a.gap.total_cmp(&b.gap))
-                    .unwrap_or(first);
-                hits.extend(self.point_hit(best.t, best.uv, Contact::Tangent));
-                continue;
+                if lo || hi {
+                    hits.extend(self.point_hit(nearest.t, nearest.uv, Contact::Tangent));
+                    continue;
+                }
             }
-            let r = first;
+            // The other roots of a run may be the same place found from the next cell, where a
+            // solve stops at the cell's wall within `tol` of the surface: a shallow crossing
+            // beside a wall. They say nothing of the curve's sides.
+            let r = nearest;
             if at_lo(r) || at_hi(r) {
                 hits.extend(self.point_hit(r.t, r.uv, Contact::Crossing));
                 continue;
@@ -1531,23 +1536,30 @@ mod tests {
     }
 
     /// The reading of the one root `t` of `c` with the flat sheet: `None` where undecided.
-    fn lone((c, ce): &(Curve, Extent1d), t: f64) -> Option<Contact> {
+    fn lone(c: &(Curve, Extent1d), t: f64) -> Option<Contact> {
+        reading(c, &[t]).map(|(_, contact)| contact)
+    }
+
+    /// The reading of the roots `ts` of `c` with the flat sheet, one place wanted: `None` where
+    /// undecided.
+    fn reading((c, ce): &(Curve, Extent1d), ts: &[f64]) -> Option<(Point3, Contact)> {
         let s = sheet(0.0);
         let Surface::Nurbs(n) = &s else { panic!() };
         let hulls = s.hulls().unwrap();
         let clip = Extent2d::from_bounds(0.0, 0.0, 8.0, 8.0).unwrap();
         let stop = Stop::new();
         let search = Search::new(c, ce, n, &hulls, clip, 1e-6, &stop).unwrap();
-        let foot = search.float_foot(t, [4.0, 4.0]).unwrap();
-        let uv = Point2::new(foot[0], foot[1]);
-        let gap = search.gap(uv, t);
-        assert!(gap <= 1e-6, "no root at {t}: {gap}");
-        match search
-            .read_roots(vec![Root { t, uv, gap }], &mut Budget::unlimited())
-            .unwrap()
-        {
+        let root = |&t: &f64| {
+            let foot = search.float_foot(t, [4.0, 4.0]).unwrap();
+            let uv = Point2::new(foot[0], foot[1]);
+            let gap = search.gap(uv, t);
+            assert!(gap <= 1e-6, "no root at {t}: {gap}");
+            Root { t, uv, gap }
+        };
+        let roots = ts.iter().map(root).collect();
+        match search.read_roots(roots, &mut Budget::unlimited()).unwrap() {
             Reading::Hits(hits) => match hits.as_slice() {
-                [CurveSurfaceHit::Point { contact, .. }] => Some(*contact),
+                [CurveSurfaceHit::Point { point, contact, .. }] => Some((*point, *contact)),
                 _ => panic!("one point wanted: {hits:?}"),
             },
             Reading::Undecided => None,
@@ -1582,6 +1594,35 @@ mod tests {
                     let got = lone(&c, t0 + off);
                     assert_eq!(got, Some(Contact::Tangent), "{up} {t0} {off}");
                 }
+            }
+        }
+    }
+
+    /// A shallow crossing with a second root beside it, where the next cell's solve stopped at
+    /// its wall within the tolerance of the sheet but farther than that from the crossing: the
+    /// crossing, at its own place (a thread's flank across a bore's rim, row PF7383).
+    #[test]
+    fn a_crossing_with_a_root_beside_it_is_a_crossing() {
+        for up in [1.0, -1.0] {
+            let c = over(1, &[-0.1 * up, 0.1 * up], 0.0, 1.0, 2.0);
+            for near in [8e-6, -8e-6] {
+                let (p, contact) = reading(&c, &[0.0, near]).unwrap();
+                assert_eq!(contact, Contact::Crossing, "{up} {near}");
+                assert!((p.x - 4.0).abs() < 1e-9 && p.z.abs() < 1e-9, "{p:?}");
+            }
+        }
+    }
+
+    /// Two roots of a curve that stays on one side of the sheet but for less than the
+    /// tolerance between them are one touch.
+    #[test]
+    fn two_roots_of_a_dip_under_the_tolerance_are_a_touch() {
+        for up in [1.0, -1.0] {
+            for dip in [0.0, 5e-7] {
+                let z = [0.25 - dip, -0.25 - dip, 0.25 - dip].map(|z| up * z);
+                let c = over(2, &z, 0.0, 0.5, 2.0);
+                let (_, contact) = reading(&c, &[-7e-4, 7e-4]).unwrap();
+                assert_eq!(contact, Contact::Tangent, "{up} {dip}");
             }
         }
     }
