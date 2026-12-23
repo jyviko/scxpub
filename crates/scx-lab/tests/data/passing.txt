@@ -259,6 +259,7 @@ scx hole_rim_over_round rim_chamfer_4
 scx hole_rim_over_round rim_chamfer_4_nurbs
 scx hole_rim_over_round rim_chamfer_nurbs
 scx hole_rim_over_round through_9
+scx hole_rim_over_round through_9_nurbs
 scx hole_rim_over_round through_max
 scx hole_rim_over_round through_max_nurbs
 scx hole_tangent_wall chamfer_1

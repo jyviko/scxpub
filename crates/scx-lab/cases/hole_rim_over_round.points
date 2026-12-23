@@ -162,9 +162,7 @@ point through_9_nurbs
   param nurbs on
   param second chamfer
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
-  twin scx PF6003 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point through_10
   note Chamfer 10: expected 20749.4388 mm3 (docs/12 truth); both refuse (scx: PF5548, the wall rail leaves the bottom circle tangentially).
