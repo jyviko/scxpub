@@ -7079,7 +7079,9 @@ fn planes_may_fold(
     // row PF7462: a spline run on past its end may stop there and turn back (the quartic `q =
     // 0.4 s + 0.6 s^2` along a parabola, at s = -1/3, within the reach of a round of radius 1).
     // Its stations' planes have no normal at the stop and turn back past it, so the edge's own
-    // march is no route over the run: the centre curve's is, decided up front as for a corner.
+    // march is no route over the run: the centre curve's is taken where a centre spine is
+    // available, decided up front as for a corner (else the edge's own march, as there). A
+    // candidate is enough to choose by: the route taken proves its own run.
     // Its curvature is no number there either, and the search for `κ far = 1` below would
     // halve toward it until its budget is out
     // perf: one enclosure of the speed a span on an edge that does not stop

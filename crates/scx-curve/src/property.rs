@@ -970,10 +970,15 @@ impl Curve {
         self.zeros_in(over, prop, tol, false, budget, stop)
     }
 
-    /// Where the curve stops within `over`, to `moves`: the middle of the first piece it runs
-    /// at most `moves` over without its speed being proved off zero, or `None` where the speed
-    /// is proved off zero over the whole range. An answer is a stop, or a stretch no longer
-    /// than `moves` over which the curve all but stops.
+    /// A place where the curve may stop within `over`, or `None` where its speed is proved off
+    /// zero over the whole range.
+    ///
+    /// `None` is the claim: no stop. `Some` is only a candidate, the middle of the first piece
+    /// left with every component of `C'` enclosed about zero that is not halved further: one the
+    /// curve runs at most `moves` over, or one with no parameter between its ends in `f64`,
+    /// however far the curve runs over it. Neither shows a stop: the components need not be zero
+    /// together, and such a piece may hold any length. A caller may choose a route by it, not
+    /// place anything.
     ///
     /// Row `PF7462`: the unit tangent and the curvature `|C' x C''| / |C'|^3` are `0 / 0` at a
     /// stop. Next to one, at `d` from it, the numerator's terms cancel to the third power of
@@ -982,7 +987,7 @@ impl Curve {
     /// `d`, down to the floats (a quartic run on past its end over its stop: its whole budget,
     /// over 13 minutes). This search reads the speed alone, whose enclosure narrows with the
     /// piece, and so ends within a few dozen halvings: asked first, it says where that one
-    /// has no answer to look for.
+    /// may have no answer to look for.
     ///
     /// # Errors
     ///

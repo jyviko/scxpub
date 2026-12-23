@@ -709,6 +709,22 @@ fn a_curve_that_stops_and_turns_back_is_found_at_its_stop() {
     assert_eq!(find(&ellipse(8.0, 5.0), ext(0.0, TAU)), None);
 }
 
+/// What [`Curve::stop_within`] answers is a candidate: a quadratic out to x = 1 and back over
+/// two neighbouring parameters has no parameter between them to halve at, so the piece is
+/// answered though the curve runs 2 mm over it, far past the 1e-5 asked.
+#[test]
+fn a_piece_with_no_parameter_inside_is_a_candidate_stop_however_long() {
+    let (a, b) = (1.0_f64, 1.0_f64.next_up());
+    let knots = KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap();
+    let points = vec![[0.0; 3], [2.0, 0.0, 0.0], [0.0; 3]];
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let mut budget = Budget::new(400);
+    let found = c
+        .stop_within(ext(a, b), 1e-5, &mut budget, &Stop::new())
+        .unwrap();
+    assert!(found.is_some_and(|t| t == a || t == b), "{found:?}");
+}
+
 /// The pin's `minimum_radius_at_an_undetermined_stationary_point_remains_a_refusal`
 /// (#23671): `(t², 0)` stops with `C''` and `C'''` parallel, and `(t³, 0)` with `C''`
 /// zero too; neither limit is decided by the derivatives, so both are refused by name,
