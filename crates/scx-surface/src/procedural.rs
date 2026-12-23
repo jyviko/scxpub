@@ -1918,8 +1918,9 @@ fn net_data<T: Trig>(
 /// test of the first ([`Revolution::poles`]), so no point moves past it, and the gap from the
 /// exact net that [`build`] bounds holds the move. A column whose copies are further apart
 /// (a generator whose first control point is not its end) is left as it is.
-fn joined_poles(r: &Revolution, f: &mut NetData<f64>) {
-    let (range, cols) = (r.profile.range, f.cols);
+/// `range` is the net's own along the generator.
+fn joined_poles(r: &Revolution, range: Extent1d, f: &mut NetData<f64>) {
+    let cols = f.cols;
     for pole in r.poles() {
         let col = if pole.v == range.min() {
             Some(0)
@@ -1971,8 +1972,12 @@ fn build(
         _ => {}
     }
     let mut f = net_data::<f64>(def, FRAC_1_SQRT_2, uq, vq);
-    if let (Definition::Revolution(r), None) = (def, vq) {
-        joined_poles(r, &mut f);
+    if let Definition::Revolution(r) = def {
+        match vq {
+            None => joined_poles(r, r.profile.range, &mut f),
+            Some(Cover::Range(over)) => joined_poles(r, over, &mut f),
+            Some(Cover::Quarters(..)) => {}
+        }
     }
     let x = net_data::<Ivl>(def, Ivl::from(0.5).sqrt(), uq, vq);
     let rational = f.w.iter().any(|&w| w != 1.0);
@@ -3306,19 +3311,26 @@ impl Procedural {
     /// ([`Arcs::runs_on`]). Cut out of whole quarter arcs, such an end would keep a span of its
     /// own a few ulps long, on which no Newton step or box test can place a point.
     fn runs_on(&self, axis: ParamAxis, want: Extent1d, pd: ParamDomain) -> bool {
-        let arcs = match (&self.def, axis) {
-            (Definition::Revolution(_), ParamAxis::U) => Some(TURN),
-            (Definition::Revolution(r), ParamAxis::V) => r.profile.arcs(),
-            (Definition::Extrusion(e), ParamAxis::U) => e.profile.arcs(),
-            _ => None,
-        };
         let (min, max) = (want.min(), want.max());
         let inside = match pd {
             ParamDomain::Periodic { .. } => true,
             ParamDomain::Bounded(b) => b.min() <= min && max <= b.max(),
             _ => false,
         };
-        inside && min.abs().max(max.abs()) < 1e9 && arcs.is_some_and(|a| a.runs_on(min, max))
+        inside
+            && min.abs().max(max.abs()) < 1e9
+            && self.arcs_along(axis).is_some_and(|a| a.runs_on(min, max))
+    }
+
+    /// The quarter arcs the exact net is made of along `axis`: a revolution's turn, and a
+    /// conic generator of a revolution or an extrusion.
+    fn arcs_along(&self, axis: ParamAxis) -> Option<Arcs> {
+        match (&self.def, axis) {
+            (Definition::Revolution(_), ParamAxis::U) => Some(TURN),
+            (Definition::Revolution(r), ParamAxis::V) => r.profile.arcs(),
+            (Definition::Extrusion(e), ParamAxis::U) => e.profile.arcs(),
+            _ => None,
+        }
     }
 
     /// The point and partials to order 2 over every `(u, v)` in `uv`, certified, read from the
@@ -4454,17 +4466,21 @@ mod tests {
     /// at least half a quarter arc long. Its points are the definition's, the ends' included.
     #[test]
     fn a_box_a_rounding_past_its_quarters_opens_no_sliver_span() {
-        let mut turned = 0;
+        let (mut turns, mut parts) = (0, 0);
         for s in all() {
             let (d, e, sc) = (s.domain(), s.net().domain(), scale(&s));
             for (axis, pd) in [(ParamAxis::U, d.u), (ParamAxis::V, d.v)] {
-                if !matches!(pd, ParamDomain::Periodic { .. }) {
+                if s.arcs_along(axis).is_none() {
                     continue;
                 }
-                turned += 1;
-                for (from, to) in [(0, 1), (0, 3), (1, 3), (-2, 1), (3, 5)] {
+                for (from, to) in [(0, 1), (0, 2), (0, 3), (1, 3), (-2, 1), (3, 5)] {
                     for (below, above) in [(3.5e-16, 6.7e-16), (0.0, 6.7e-16), (3.5e-16, 0.0)] {
                         let (lo, hi) = (f64::from(from) / 4.0 - below, f64::from(to) / 4.0 + above);
+                        match pd {
+                            ParamDomain::Periodic { .. } => turns += 1,
+                            ParamDomain::Bounded(b) if b.min() <= lo && hi <= b.max() => parts += 1,
+                            _ => continue,
+                        }
                         let b = match axis {
                             ParamAxis::U => Extent2d::from_bounds(lo, e.min().y, hi, e.max().y),
                             ParamAxis::V => Extent2d::from_bounds(e.min().x, lo, e.max().x, hi),
@@ -4494,7 +4510,43 @@ mod tests {
                 }
             }
         }
-        assert!(turned > 1, "{turned}");
+        assert!(turns > 0 && parts > 0, "{turns} {parts}");
+    }
+
+    /// Such a box from a pole keeps the pole one point of the net, as the whole net does: a
+    /// half circle turned about its own diameter, from its pole to a rounding past its middle.
+    #[test]
+    fn a_box_a_rounding_past_a_quarter_keeps_its_pole_one_point() {
+        let f = Frame::new(
+            Point3::new(3e4, 1e5, -2e4),
+            Vec3::new(0.2, 1.0, 0.1),
+            Vec3::X,
+        )
+        .unwrap();
+        let g = Curve::Circle(Circle::new(f, Length::from_mm(7.0), Sense::Forward).unwrap());
+        let r = Revolution::new(
+            &g,
+            ext(0.0, core::f64::consts::PI),
+            f.origin(),
+            f.x().as_vec(),
+        );
+        let s = Procedural::new(r.unwrap()).unwrap();
+        let n = s
+            .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 1.0, 0.25 + 6.7e-16).unwrap())
+            .unwrap();
+        let mut knots = n.knots(ParamAxis::V).to_vec();
+        knots.dedup();
+        assert_eq!(knots, [0.0, 0.25 + 6.7e-16]);
+        let points: Vec<_> = n
+            .points()
+            .rows()
+            .filter_map(|r| r.first().copied())
+            .collect();
+        assert_eq!(points.len(), 9);
+        assert!(
+            points.iter().all(|p| Some(p) == points.first()),
+            "{points:?}"
+        );
     }
 
     /// Reversal is exact and its own inverse; a transform maps every point.

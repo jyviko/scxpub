@@ -150346,3 +150346,21 @@ sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured
   the bridge; three ends in a row in four spacings, wide records and ends off their vertices, each in every order of operands and edges.
 - sampled: none. retries: none. slow-downs: for operands with wires only, 9,000 to 22,000 instructions a wire (the union of a block and 4,000 wires: 1.3 times
   main's where they are clear of it, 1.2 times where they go through it), in proportion to the wires.
+
+## PF7160 as built (2026-12-23)
+
+The rounds along the star's arc sweep with its walls as NURBS surfaces (user case 19's twin): 16 settings (tips, roots, hole
+corners, all 16; rp 9, 10, 12, 30; r 0.2; Sample), all refused before and all built now.
+- Cause: a face's uv box runs a few ulps past a quarter turn, and `Procedural::to_nurbs` cut that box out of whole quarter arcs.
+  Each end past its quarter kept a knot span of its own, 3e-16 to 7e-16 long. Newton's step and the box test of a round's station
+  find no root on such a span, and the run stopped at the edge's end (`trace_station`), or its end cut had no curve to meet
+  (`geom_rib_needs_general`, `geom_rib_trace`).
+- Now: a revolution's turn, and a conic generator of a revolution or an extrusion, take the analytic kinds' rule
+  (`Arcs::bezier`, shared): an end past a break by the rounding of the range's ends opens no span, and the arc before it runs on to
+  the end. The net covers the whole box. A range a whole turn long keeps its spans, so that its ends still close. A pole at an end
+  of the generator stays one point of the net. A sweep, a drafted wall, an offset and an in-volume surface have no exact net and
+  are not reached.
+- A NURBS surface from outside with such a span of its own is not mended: the round is still refused there.
+- Against the derived volumes the twins are at most 2.8e-5 off (rp 12, roots), as the walls' own form.
+- Rounds between two walls that are both proved plain tori still come out as exact tori in the twin: `stand_in.rs` reads them (the
+  pin's `BlendQuadric::from_surface`) and does not ask the promotion switch yet (research 112).
