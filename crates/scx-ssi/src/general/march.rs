@@ -175,6 +175,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
+use scx_surface::patch::{Jet, Patch};
 
 use super::loops::{Critical, Seed, Side as RimSide};
 use super::net::up;
@@ -2981,31 +2982,47 @@ impl March<'_, '_> {
         Ok(None)
     }
 
-    /// Whether the way from the node at `st` along the unit `d` leaves an extent within
-    /// [`NEAR`] coincidences of it, across an edge that is no seam (row PF7383). The extent of
-    /// a face trimmed through a crossing node ends at the node only to its trim curves' fit:
-    /// where it runs on past by less than the coincidence the node is a point inside it, not on
-    /// its rim, and two of the four ways from it have no length there. A way more along the
-    /// edge than that stays inside for a step and is walked.
+    /// Whether the way from the crossing node at `st` along the unit `d` is proved out of an
+    /// extent within [`NEAR`] coincidences of the node, across an edge that is no seam, and on
+    /// past it by more than the coincidence a point is taken as on the edge within
+    /// ([`Self::uv_tol`], row PF7383). The extent of a face trimmed through a crossing node
+    /// ends at the node only to its trim curves' fit: where it runs on past by less than the
+    /// coincidence the node is a point inside it, not on its rim, and two of the four ways from
+    /// it have no length there beyond the node's own.
+    ///
+    /// The proof is [`way_out`]'s, in both proof modes. Where it does not close (a way along the
+    /// edge or tangent to it, one that turns back, a node whose surfaces stand apart) the way is
+    /// walked. One that comes back from farther out crosses the edge there, at a rim seed.
     fn leaves_at_once(&self, st: &State, d: Vec3) -> bool {
-        (0..2).any(|k| {
-            let j = if k == 0 { &st.j[0] } else { &st.j[1] };
-            let Some(v) = j.velocity(d) else { return false };
-            let sd = self.side(k);
-            (0..2).any(|axis| {
-                if sd.seam.get(axis).copied().unwrap_or(false) {
+        [(0, 0), (0, 1), (1, 0), (1, 1)]
+            .into_iter()
+            .any(|(k, axis)| {
+                let Some(low) = self.on_edge(st, k, axis) else {
                     return false;
-                }
-                let rate = if axis == 0 { v.x } else { v.y };
-                let x = coord(&st.uv, k, axis);
-                let room = if rate > 0.0 {
-                    sd.hi(axis) - x
-                } else {
-                    x - sd.lo(axis)
                 };
-                rate != 0.0 && room <= NEAR * self.tol * rate.abs()
+                let (sd, x) = (self.side(k), coord(&st.uv, k, axis));
+                let (room, sign) = if low {
+                    (x - sd.lo(axis), -1.0)
+                } else {
+                    (sd.hi(axis) - x, 1.0)
+                };
+                let edge = Edge {
+                    k,
+                    axis,
+                    sign,
+                    room: up(room),
+                    clear: self.uv_tol(st, k, axis),
+                };
+                way_out(
+                    [self.side(0).s, self.side(1).s],
+                    st,
+                    d,
+                    &edge,
+                    NEAR * self.tol,
+                    self.hmax,
+                )
+                .unwrap_or(false)
             })
-        })
     }
 
     /// The arcs from node `n` along `d`, the arcs `found` so far already made.
@@ -4641,6 +4658,323 @@ pub(super) fn hermite_branch(
         .collect();
     let at = pts.first().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.0);
     assemble(&vs, ends, closed, certificate, swap, at)
+}
+
+/// An extent's edge as [`way_out`] reads it.
+struct Edge {
+    /// The surface, and the parameter the edge holds constant.
+    k: usize,
+    axis: usize,
+    /// 1 where the extent ends at the parameter's upper end, -1 at its lower.
+    sign: f64,
+    /// How far inside the edge the node stands, in the parameter (below 0 past it).
+    room: f64,
+    /// How far past the edge the way has to go.
+    clear: f64,
+}
+
+/// A surface over its tangent plane at a node, enclosed ([`chart`]).
+struct Chart {
+    /// The gradient at the node of the height along `n`.
+    slope: [Ivl; 2],
+    /// The height's second derivatives over the box.
+    bend: [Ivl; 3],
+    /// The rates of the edge's parameter in the plane's two coordinates over the box.
+    rate: [[Ivl; 2]; 2],
+}
+
+/// Whether the branch of `sa` and `sb` that leaves the crossing node `st` along the unit `d` is
+/// out of the extent past `edge` from `near` off the node on, and goes past it by `edge.clear`,
+/// proved; `None` or false where the proof does not close.
+///
+/// Over the node's tangent plane, `x` along `d` and `y` across, each surface is a graph near
+/// the node, and the branch is where the graphs' difference `f` is 0. On the wedge
+/// `|y| <= t x`, `x` in `[x0, h]`, `x0` where the wedge leaves the ball `near` round the node:
+/// - `f` has one sign on `y = t x`, the other on `y = -t x`, and `f_y` has one sign between, so
+///   one branch runs through the wedge from `x0` to `h` and nothing else does. `f` there is its
+///   Taylor form at the node: the gap and the slopes' difference, which are rounding, and the
+///   second derivatives enclosed over the whole box, so the third order is in them. Over `x^2`
+///   (over `x` for `f_y`) the first two are largest at `x0`: that end is the one read.
+/// - the parameter's rate along every line of the wedge, enclosed over the same box, has the
+///   branch past the edge at `x0` and by more than `clear` at `h`.
+///
+/// The box on each surface holds every point over the plane's disc of the wedge. Its pieces are
+/// hulled, each one's polynomial continued over the whole box, also past the surface's domain:
+/// there the branch is that of the continued surface, and out of the extent all the same.
+fn way_out(
+    surfaces: [&Surface; 2],
+    st: &State,
+    d: Vec3,
+    edge: &Edge,
+    near: f64,
+    longest: f64,
+) -> Option<bool> {
+    let n = st.j[0].normal()?;
+    let m = n.cross(d);
+    let own = st.j.get(edge.k)?;
+    let out = |w: Vec2| edge.sign * if edge.axis == 0 { w.x } else { w.y };
+    let (along, across) = (out(own.velocity(d)?), out(own.velocity(m)?));
+    if along.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    // Twice the length the least rate the wedge is given (half of `along`) needs.
+    let h = (4.0 * (edge.room.max(0.0) + edge.clear) / along).max(2.0 * near);
+    if h.partial_cmp(&longest) != Some(core::cmp::Ordering::Less) {
+        return None;
+    }
+    let [sa, sb] = surfaces;
+    let a = chart(sa, *st.uv.first()?, h, [d, m, n])?;
+    let b = chart(sb, *st.uv.get(1)?, h, [d, m, n])?;
+    let sym = |x: f64| Ivl::new(-x, x);
+    let ([a11, a12, a22], [b11, b12, b22]) = (a.bend, b.bend);
+    let (f11, f12, f22) = (a11 - b11, a12 - b12, a22 - b22);
+    // The wedge: under half the way round to the edge, and to where the forms turn.
+    let mut t = 0.125_f64;
+    if across != 0.0 {
+        t = t.min(0.5 * along / across.abs());
+    }
+    if f22.mag() > 0.0 {
+        t = t.min(f12.mid().abs() / f22.mag());
+    }
+    let x0 = Ivl::from(near) / (Ivl::from(1.0) + Ivl::from(t).square()).sqrt();
+    // The two points of the node: B's graph is expanded at its own, up to `gap` from A's.
+    let iv = |p: Point3| Vec3::new(Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z));
+    let whole = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
+    let apart = iv(st.j[0].p) - iv(st.j[1].p);
+    let gap = apart.dot(whole(d)).mag() + apart.dot(whole(m)).mag();
+    let gap = Ivl::new(0.0, up(gap));
+    let size = Ivl::new(
+        0.0,
+        up(st.j.iter().map(|j| j.p.max_dimension()).fold(0.0, f64::max)),
+    );
+    // The node's points are evaluated, not exact: each within the rounding of its size.
+    let round = size * Ivl::from(64.0 * f64::EPSILON);
+    let bend = Ivl::new(0.0, up(b.bend.iter().map(|x| x.mag()).sum::<f64>()));
+    let slope = Ivl::new(0.0, up(b.slope.iter().map(|x| x.mag()).sum::<f64>()));
+    let shift = gap + round;
+    let rest =
+        (apart.dot(whole(n)) + sym(round.hi)) + sym((slope * shift + bend * shift.square()).hi);
+    let (g1, g2) = (a.slope[0] - b.slope[0], a.slope[1] - b.slope[1]);
+    let bent = sym((bend * shift).hi);
+    let side = |t: f64| {
+        let t = Ivl::from(t);
+        rest / x0.square()
+            + (g1 + g2 * t + bent * Ivl::from(2.0)) / x0
+            + (f11 + f12 * t * Ivl::from(2.0) + f22 * t.square()) * Ivl::from(0.5)
+    };
+    let (up_side, low_side) = (side(t), side(-t));
+    let turn = (g2 + bent) / x0 + f12 + f22 * sym(t);
+    let one = |x: Ivl, y: Ivl| x.lo > 0.0 && y.hi < 0.0;
+    if !(one(up_side, low_side) || one(low_side, up_side)) || (turn.lo <= 0.0 && turn.hi >= 0.0) {
+        return Some(false);
+    }
+    let own = if edge.k == 0 { &a } else { &b };
+    let [rx, ry] = *own.rate.get(edge.axis)?;
+    let rate = (rx + ry * sym(t)) * Ivl::from(edge.sign);
+    let past = |x: Ivl| rate * x - Ivl::from(edge.room) - Ivl::from(rx.mag() + ry.mag()) * shift;
+    Some(past(x0).lo >= 0.0 && past(Ivl::from(h)).lo > edge.clear)
+}
+
+/// `s` over the plane of `e1, e2` about its point at `uv`, proved a graph of height along `n`
+/// over the disc of radius `1.01 h` there. Each piece the box meets is continued over all of it
+/// and the pieces hulled: a surface with a knot line has a gradient that is the integral of
+/// theirs.
+fn chart(s: &Surface, uv: Point2, h: f64, [e1, e2, n]: [Vec3; 3]) -> Option<Chart> {
+    let bx = touch_end::ball_box(s, uv, 1.1 * h)?;
+    let (u, v) = (
+        Ivl::new(bx.x_min(), bx.x_max()),
+        Ivl::new(bx.y_min(), bx.y_max()),
+    );
+    // Where on each axis a piece is named: the box's middle, or both sides of each knot in it.
+    let homes = |axis: ParamAxis, x: Ivl| -> Vec<(f64, Approach)> {
+        let mut at: Vec<f64> = match s {
+            Surface::Nurbs(n) => n.knot_vector(axis).knots().to_vec(),
+            _ => Vec::new(),
+        };
+        at.retain(|k| x.lo <= *k && *k <= x.hi);
+        at.dedup();
+        if at.is_empty() {
+            return vec![(x.mid(), Approach::Above)];
+        }
+        at.iter()
+            .flat_map(|&k| [(k, Approach::Below), (k, Approach::Above)])
+            .collect()
+    };
+    // Every jet is read in the plane's own frame: `x` along `e1`, `y` along `e2`, `z` along `n`.
+    let axes = [e1, e2, n].map(Vec3::to_array);
+    let turned = |j: &Jet| {
+        let [e1, e2, n] =
+            [e1, e2, n].map(|v| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)));
+        let t = |w: Vec3<Ivl>| Vec3::new(w.dot(e1), w.dot(e2), w.dot(n));
+        Jet {
+            p: t(j.p),
+            su: t(j.su),
+            sv: t(j.sv),
+            suu: t(j.suu),
+            suv: t(j.suv),
+            svv: t(j.svv),
+        }
+    };
+    let mut jets: Option<[Jet; 2]> = None;
+    for &(pu, su) in &homes(ParamAxis::U, u) {
+        for &(pv, sv) in &homes(ParamAxis::V, v) {
+            let piece = Patch::at_from(s, Point2::new(pu, pv), [su, sv])?;
+            // perf: the Bernstein form's products. Turned before it is boxed: a box taken in the
+            // world's axes and then turned is too wide for a way at a small angle to the edge.
+            let whole = match piece.jet_mapped(u, v, &axes) {
+                Some(j) => j,
+                None => turned(&piece.jet(u, v)?),
+            };
+            let node = turned(&piece.jet(Ivl::from(uv.x), Ivl::from(uv.y))?);
+            jets = Some(match jets {
+                Some([w, k]) => [w.hull(&whole), k.hull(&node)],
+                None => [whole, node],
+            });
+        }
+    }
+    let [over, node] = jets?;
+    let own = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let bend = touch_end::height_hessian_of(&over, own)?;
+    let rates = |j: &Jet| -> Option<[[Ivl; 2]; 2]> {
+        let (a11, a12, a21, a22) = (j.su.x, j.su.y, j.sv.x, j.sv.y);
+        let det = a11 * a22 - a12 * a21;
+        let zero = Ivl::from(0.0);
+        (det.lo > 0.0 || det.hi < 0.0).then(|| {
+            [
+                [a22 / det, (zero - a21) / det],
+                [(zero - a12) / det, a11 / det],
+            ]
+        })
+    };
+    let rate = rates(&over)?;
+    // No way over the disc leaves the box: each parameter moves by less than its half side.
+    let reach = 1.01 * h;
+    let holds = rate
+        .iter()
+        .zip([(uv.x, u), (uv.y, v)])
+        .all(|([p, q], (c, x))| up((p.mag() + q.mag()) * reach) < (c - x.lo).min(x.hi - c));
+    if !holds {
+        return None;
+    }
+    let [[u1, u2], [v1, v2]] = rates(&node)?;
+    let (gu, gv) = (node.su.z, node.sv.z);
+    Some(Chart {
+        slope: [u1 * gu + v1 * gv, u2 * gu + v2 * gv],
+        bend,
+        rate,
+    })
+}
+
+#[cfg(test)]
+mod node_way_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_nurbs_surface::Net;
+
+    const TOL: f64 = 1e-6;
+
+    /// Which of the ways `-x`, `+x`, `-y`, `+y` from the node at the origin are out of
+    /// `x >= -room` at once, at the coincidence `tol`: the plane `z = 0` against
+    /// `z = y (x - q(y))`, `q = q1 y + q2 y^2 + q3 y^3`, whose branches there are the line
+    /// `y = 0` and `x = q(y)`. Both are turned off the axes, so that no rate is 0 but by
+    /// rounding.
+    fn left([q1, q2, q3]: [f64; 3], room: f64, tol: f64) -> [bool; 4] {
+        let unit = |v: Vec3| Vec3::from(v.normalized().unwrap());
+        let ex = unit(Vec3::new(1.0, 0.3, -0.2));
+        let ez = unit(ex.cross(Vec3::new(0.1, 1.0, 0.4)));
+        let ey = ez.cross(ex);
+        let kv = |p: usize| {
+            let ends = [-1.0, 1.0].into_iter();
+            KnotVector::new(p, ends.flat_map(|t| vec![t; p + 1]).collect()).unwrap()
+        };
+        // Over [-1, 1]^2, bilinear in x and of degree 4 in y: the blossoms of y to y^4.
+        let blossoms = [
+            [-1.0, 1.0, -1.0, 1.0],
+            [-0.5, 0.0, 0.5, -1.0],
+            [0.0, -1.0 / 3.0, 0.0, 1.0],
+            [0.5, 0.0, -0.5, -1.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ];
+        let graph = |height: &dyn Fn(f64, [f64; 4]) -> f64| {
+            let mut pts = Vec::new();
+            for x in [-1.0, 1.0] {
+                for b in blossoms {
+                    pts.push((ex * x + ey * b[0] + ez * height(x, b)).to_array());
+                }
+            }
+            let net = Net::new(2, 5, pts).unwrap();
+            Surface::Nurbs(Arc::new(
+                NurbsSurface::new(kv(1), kv(4), net, None).unwrap(),
+            ))
+        };
+        let saddle = graph(&|x, [y, y2, y3, y4]| x * y - q1 * y2 - q2 * y3 - q3 * y4);
+        let flat = graph(&|_, _| 0.0);
+        let e = Extent2d::from_bounds(-room, -1.0, 1.0, 1.0).unwrap();
+        let whole = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let surfaces = [&saddle, &flat];
+        let m = March::new(
+            surfaces,
+            [&e, &whole],
+            &[],
+            tol,
+            1e-9,
+            None,
+            &mut budget,
+            &stop,
+        );
+        let st = m.state([Point2::new(0.0, 0.0); 2]).unwrap();
+        let (dirs, _) = null_directions(&st).unwrap();
+        let up = unit(ey + ex * q1);
+        [-ex, ex, -up, up].map(|w| {
+            let d = dirs.iter().find(|d| d.dot(w) > 0.999_999).unwrap();
+            m.leaves_at_once(&st, *d)
+        })
+    }
+
+    /// Row PF7383: an extent that ends at the node, or past or short of it by a trim's fit, has
+    /// no arc along the way straight out of it, and one along the way straight in.
+    #[test]
+    fn a_way_straight_out_of_the_extent_has_no_arc() {
+        for room in [0.0, 1e-10, -1e-10, 3.0 * TOL] {
+            for q2 in [0.0, 0.5, -0.5] {
+                let [out, into, ..] = left([0.0, q2, 0.0], room, TOL);
+                assert!(out && !into, "q2 {q2}, room {room}");
+            }
+        }
+        // Room for an arc longer than the node's own place.
+        assert_eq!(left([0.0, 0.5, 0.0], 5.0 * TOL, TOL), [false; 4]);
+    }
+
+    /// A way along the extent's edge, or tangent to it, is walked however little room it has at
+    /// the node: bending into the extent it is an arc of the crossing.
+    #[test]
+    fn a_way_along_the_edge_or_tangent_to_it_is_walked() {
+        for q2 in [0.0, 0.5, 1e-3, -1e-3] {
+            for room in [0.0, 1e-10, -1e-10] {
+                let [.., down, up] = left([0.0, q2, 0.0], room, TOL);
+                assert!(!down && !up, "q2 {q2}, room {room}");
+            }
+        }
+    }
+
+    /// Both ways of `x = q(y)`: at the slope 0.1 the way up goes out for good, and is proved to.
+    /// With `12 y^3` on it, nothing to second order at the node, it is back over the edge at
+    /// y = 0.091 and never farther out than 0.0035, under the 0.004 a point is on the edge
+    /// within: it is an arc of the extent, and walked.
+    #[test]
+    fn a_way_the_third_order_brings_back_is_walked() {
+        let [.., down, up] = left([-0.1, 0.0, 0.0], 0.0, 1e-3);
+        assert!(!down && up);
+        let deepest = 0.1 * (0.1_f64 / 36.0).sqrt() * (2.0 / 3.0);
+        assert!(deepest < NEAR * 1e-3 && 0.1 * 0.091 > 2.0 * NEAR * 1e-3);
+        let [.., down, up] = left([-0.1, 0.0, 12.0], 0.0, 1e-3);
+        assert!(!down && !up);
+    }
 }
 
 #[cfg(test)]
