@@ -151504,6 +151504,9 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
   the exact cut's to 1e-3 at 16 tilts, 0 and 1e-6 to 1e-5 among them, which built before.
 - PF3189's `a_hole_tilted_a_hair_at_a_blocks_side_is_refused_as_the_touch_is` held the refusal for the same body at seven tilts and pivots, by the rule of
   12-10 that stood until splits were built (PF3319). It is `..._parts_it_and_names_the_wall` now: two posts, clean, named, at the exact cut's volume.
+- A bore 2e-6 short of a block's four sides is the same case without a lean: at radius 1, 25, 100 and 120 it leaves the four corner posts, its four strips named and recorded, where main
+  refused; from 150 on it is refused as before, naming the side and the bore. At radius 1, 2 high, the volume is 1.7168395268710 in both modes, by hand
+  `2 (4 - pi 0.999998^2)` less 2.9867e-7 for the strips. scx-lab `named` holds the narrow bore's posts and the wide one's (radius 200) names.
 - Tests: scx-boolean `tilted_tangent_wall`. sampled: none added. retries: none. slow-downs: a corner read for a dropped flat piece beside a cylinder
   (`// perf:` in `build.rs`).
 ## PF7438 as built, first slice (12-23): a round's rail is ended where it is proved to cross a net end face first
