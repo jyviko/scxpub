@@ -12,18 +12,29 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_num::budget::Stop;
+use scx_check::{Class, Scope};
+use scx_make::{Span, extrude};
+use scx_mass::RelAccuracy;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
-use scx_testkit::bodies::made::Segment;
-
-use crate::sc::{clean, cuboid, frame, near, p, prism, volume};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_testkit::bodies::made::block;
 
 const LENGTH: f64 = 20.0;
 
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
 /// The tool, past the plate's ends by 2.
 fn flare() -> Brep {
+    let p = Point2::new;
     let cubic = |a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]| Segment::Cubic {
         start: p(a[0], a[1]),
         c1: p(b[0], b[1]),
@@ -39,14 +50,18 @@ fn flare() -> Brep {
         line([-1.0, -2.0], [1.0, -2.0]),
         cubic([1.0, -2.0], [2.0, -1.0], [3.0, 0.002], [4.0, 0.0]),
     ];
-    let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    prism(
-        outer,
-        Vec::new(),
-        &f,
-        -LENGTH / 2.0 - 2.0,
-        LENGTH / 2.0 + 2.0,
+    let doc = Document::default();
+    let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let half = LENGTH / 2.0 + 2.0;
+    extrude(
+        &region,
+        &frame,
+        Span::new(mm(-half), mm(half)),
+        &mut PlainCx::new().cx(&doc),
     )
+    .unwrap()
+    .body
 }
 
 /// The volume the tool takes from the plate: its width `2 (4 - 3 v)` over `-y'(v) dv` from
@@ -60,7 +75,14 @@ fn taken() -> f64 {
 #[test]
 fn a_spline_flare_cuts_the_plate_at_its_rim() {
     let doc = Document::default();
-    let plate = cuboid([-10.0, -3.0, -LENGTH / 2.0], [10.0, 0.0, LENGTH / 2.0]);
+    let corner = Point3::new(-10.0, -3.0, -LENGTH / 2.0);
+    let plate = block(
+        &Frame::new(corner, Vec3::Z, Vec3::X).unwrap(),
+        [20.0, 3.0, LENGTH].map(mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
     let tool = flare();
     let twin = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
     let (plate_net, tool_net) = (twin(&plate), twin(&tool));
@@ -77,14 +99,22 @@ fn a_spline_flare_cuts_the_plate_at_its_rim() {
             let what = format!("{proofs:?}, {name}");
             match boolean(a, b, BooleanOp::Subtract, &mut cx) {
                 Ok(done) => {
-                    clean(&done.body, 1, &what);
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let r = scx_check::check(&done.body, &mut cx, Scope::Full).unwrap();
+                    assert_eq!(r.class, Class::Solid, "{what}: {r:?}");
+                    assert!(r.list.is_empty() && r.undecided.is_empty(), "{what}: {r:?}");
+                    let got = scx_mass::volume(
+                        &done.body,
+                        RelAccuracy::new(1e-11).unwrap(),
+                        &mut Scratch::new(),
+                        &mut Budget::unlimited(),
+                        &stop,
+                    )
+                    .unwrap()
+                    .value;
                     // Each strip under the resolution holds 2.4e-7 mm3 over its length.
-                    near(
-                        volume(&done.body),
-                        20.0 * 3.0 * LENGTH - taken(),
-                        1e-8,
-                        &what,
-                    );
+                    let want = 20.0 * 3.0 * LENGTH - taken();
+                    assert!((got - want).abs() < 1e-5, "{what}: {got}, want {want}");
                     assert_eq!(done.body.faces().count(), 10, "{what}");
                 }
                 Err(e) => failed.push(format!("{what}: {e:?}")),
