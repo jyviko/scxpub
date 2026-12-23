@@ -150059,6 +150059,8 @@ generator stands in another half plane. `same_surface` and the closed forms took
 
 ## PF5712 and PF7213 as built (12-23, area-pull-side-1 to -3): a face's facts against a pull
 
+## PF5712 and PF7213 as built (12-23, area-pull-side-1 to -4): a face's facts against a pull
+
 Port of the pin's `query/pull_side.rs` and, for #36095, of `NetNormals::past`. The kernel gives
 the geometry of each face; the names (how it lies, its kind) and the thresholds are the
 caller's.
@@ -150100,7 +150102,14 @@ each):
 - A witness is met along the pull on both planes, with a square of the coincidence about it on
   both trims (a curved floor: its point inside the trim).
 - The ruling of a boss is read at every turn that comes within the face, and `Free` needs the
-  strip about each proved off the face but for lengths within coincidence.
+  strip about each proved off the face but for lengths within coincidence. The turns are counted
+  only where the error of a turn is under a quarter of one, so that no two can be one float, and
+  up to 4096 of them; all the strips of a face share one cap of 4096 cells. Past either the answer
+  is `Undecided`. A turn on the list is a candidate: `FacesBack` needs the place read, moved to
+  the face's end, within the coincidence of the true ruling with the turn's error counted.
+- A length compared with the coincidence (heights apart, a strip, strips joined) is an upper bound
+  of the difference of its ends, exact where the difference is a float. The square about a witness
+  is rounded outward.
 - A face's normals (`face_normal_angle`, `normals_past`) are read over `uv_enclosure`, and over
   `uv_box` where it has none. A circle's image on a cylinder is no line in `u`, and its enclosure
   passes the face's end by up to 0.016 rad: a half round square to the pull at its ends read as

@@ -4,11 +4,15 @@
 
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Surface, Torus};
 
-use super::{Strips, dot, grouped, lifts, longest, one_plane, square_to, tangent};
+use super::{
+    Floors, Given, PAIRS, Strips, dot, grouped, is_on_ruling, length_above, lifts, longest,
+    one_plane, square_to, tangent,
+};
 
 const Z: [f64; 3] = [0.0, 0.0, 1.0];
 
@@ -50,6 +54,11 @@ fn around(c: [f64; 3], half: f64) -> Extent3d {
 fn plane(n: [f64; 3], o: [f64; 3]) -> (Point3, Vec3) {
     let n = vec(n);
     (at(o), n * (1.0 / n.length()))
+}
+
+/// `2^e`, for `e` within `-1022..=1023`.
+fn two_to(e: i32) -> f64 {
+    f64::from_bits(u64::from((1023 + e).unsigned_abs()) << 52)
 }
 
 /// A cylinder and a plane along its side, a torus and the coaxial cylinder its tube meets, and a
@@ -184,14 +193,100 @@ fn strips_side_by_side_are_no_contact() {
     assert!(longest(&mut []) <= 0.0);
 }
 
-/// Every turn of a ruling that comes within the range is given, the ends included.
+/// Every turn of a ruling that comes within the range is given, the ends included, on either
+/// side of zero and far from it.
 #[test]
 fn a_ruling_is_looked_for_at_every_turn() {
-    let of = |u: f64, range: [f64; 2]| lifts(u, range, 10.0).collect::<Vec<_>>();
+    let of = |u: f64, range: [f64; 2]| lifts(u, range, 10.0).unwrap().1.collect::<Vec<_>>();
     assert_eq!(of(3.0, [0.0, 10.0]), [3.0]);
     assert_eq!(of(0.0, [0.0, 10.0]), [0.0, 10.0]);
     assert_eq!(of(3.0, [-28.0, -4.0]), [-27.0, -17.0, -7.0]);
     assert_eq!(of(3.0, [4.0, 12.0]), [0.0; 0]);
+    let far = 10.0 * two_to(30);
+    for a in [far, -far] {
+        assert_eq!(of(0.0, [a - 1.0, a + 21.0]), [a, a + 10.0, a + 20.0]);
+    }
+}
+
+/// Turns that floats do not tell apart, of either sign, more of them than are read, and ends or
+/// turns that are no number give no list, which would pass for a whole one.
+#[test]
+fn turns_that_cannot_be_counted_are_no_list() {
+    let none = |u: f64, range: [f64; 2], turn: f64| lifts(u, range, turn).is_none();
+    let far = 10.0 * two_to(54);
+    for a in [far, -far] {
+        assert!(none(0.0, [a, a + 64.0], 10.0), "{a}");
+    }
+    let most = 10.0 * PAIRS as f64;
+    assert!(none(0.0, [0.0, most], 10.0) && !none(0.0, [0.0, most - 30.0], 10.0));
+    for bad in [f64::INFINITY, f64::NAN] {
+        assert!(none(0.0, [0.0, bad], 10.0) && none(0.0, [-bad, 0.0], 10.0));
+        assert!(none(bad, [0.0, 10.0], 10.0) && none(0.0, [0.0, 10.0], bad));
+    }
+    assert!(none(0.0, [0.0, 10.0], 0.0));
+}
+
+/// A place counts as on the ruling only where the whole of the way there, with the error of the
+/// turn, is within the coincidence.
+#[test]
+fn a_place_is_on_a_ruling_to_the_error_of_its_turn() {
+    let near = 1e-5;
+    assert!(is_on_ruling(3.0, 3.0, 1e-14, near));
+    assert!(is_on_ruling(3.0, 3.0 + 0.9 * near, 1e-14, near));
+    assert!(!is_on_ruling(3.0, 3.0 + near, 1e-14, near));
+    assert!(!is_on_ruling(3.0, 3.0 + 0.5 * near, 0.5 * near, near));
+    let far = 10.0 * two_to(33);
+    for a in [far, -far] {
+        let (slack, all) = lifts(0.0, [a - 1.0, a + 1.0], 10.0).unwrap();
+        assert_eq!(all.collect::<Vec<_>>(), [a]);
+        assert!(!is_on_ruling(a, a, slack, near), "{slack}");
+    }
+}
+
+/// A length just over the coincidence whose difference rounds to it is over it; one equal to it
+/// is not. Of strips one way or the other, of strips joined, and of the height from a floor to a
+/// face.
+#[test]
+#[allow(clippy::float_cmp)] // the roundings are what is tested
+fn a_length_that_rounds_to_the_coincidence_is_over_it() {
+    let near = 1e-5;
+    let hair = -two_to(-71);
+    assert_eq!(near - hair, near);
+    assert!(length_above(hair, near) > near && length_above(0.0, near) == near);
+    let long = [0.0, 50.0];
+    for turned in [false, true] {
+        let way = |s: [f64; 2]| if turned { [long, s] } else { [s, long] };
+        assert!(!Strips::default().takes(way([hair, near]), near));
+        assert!(Strips::default().takes(way([0.0, near]), near));
+    }
+    assert!(longest(&mut [[hair, 0.0], [0.0, near]]) > near);
+    assert!(longest(&mut [[0.0, 0.5 * near], [0.5 * near, near]]) <= near);
+
+    let floors = Floors {
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        drift: [0.0; 2],
+        base: Ivl::from(0.0),
+        all: Vec::new(),
+    };
+    let pull = Given {
+        origin: Point3::ORIGIN,
+        p: Vec3::Z,
+        on_plane: 0.0,
+    };
+    let wide = Ivl::new(0.0, 1.0);
+    let meets = |floor: f64, face: f64| {
+        let at = |z: f64| [wide, wide, Ivl::from(z)];
+        floors.meet(&at(face), &at(floor), &pull, near).is_some()
+    };
+    let floor = 2.0 - near;
+    assert!(length_above(floor, 2.0) > near && meets(floor, 2.0));
+    assert!(!meets(floor.next_up(), 2.0));
+    let half = two_to(-17);
+    let even = |floor: f64| {
+        let at = |z: f64| [wide, wide, Ivl::from(z)];
+        floors.meet(&at(2.0), &at(floor), &pull, half).is_some()
+    };
+    assert!(!even(2.0 - half) && even((2.0 - half).next_down()));
 }
 
 /// The directions across a pull are square to it to rounding, from a wall's normal a little off

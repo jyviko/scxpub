@@ -29,8 +29,9 @@
 //!   wider than that are contact along lines and no floor ([`Strips::are_narrow`]), and wider
 //!   ones leave the face undecided, as narrow pieces side by side can be one wide floor. The
 //!   witness is a point of the floor with the face straight above it along the pull, both read
-//!   on the faces' own planes and trims, and a square of the coincidence about it on them. A
-//!   search that ends at neither within [`PAIRS`] is [`Catch::Undecided`].
+//!   on the faces' own planes and trims, with a square of the coincidence about it on the face
+//!   and on a flat floor; on a curved floor the point alone is proved inside. A search that ends
+//!   at neither within [`PAIRS`] is [`Catch::Undecided`].
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use std::collections::{BTreeSet, VecDeque};
@@ -38,6 +39,7 @@ use std::collections::{BTreeSet, VecDeque};
 use scx_brep::{Brep, EdgeId, Entity, Face, FaceId, FaceSide, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::eft::two_sum;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -61,8 +63,13 @@ const SQUARE: f64 = 1e-6;
 /// pin's `near`), and one plane's tolerance relative to the body's size past 1 mm.
 const TOUCH: f64 = 1e-7;
 
-/// The most pairs of cells one face's overhang search reads for one possible floor.
+/// The most pairs of cells one face's overhang search reads for one possible floor; also the
+/// most cells the ruling test reads for one face, over all its turns, and the most turns.
 const PAIRS: usize = 4096;
+
+/// The most millimetres a point of a cylinder moves for one of `u`: an arc's middle runs at
+/// `8 tan(PI / 8) / PI`, under 1.055, times its mean speed.
+const FASTEST: f64 = 1.06;
 
 /// A pull, and the plane square to it that it starts from.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -270,7 +277,8 @@ fn outward(f: Face<'_>) -> Option<f64> {
 /// The facts about each face of `body` against `pull`, in the body's face order (module docs).
 ///
 /// Work: what [`face_normal_angle`] charges for each face, a unit for each pair of cells an
-/// overhang search reads, and the pieces of one ruling for each boss across the pull.
+/// overhang search reads, and for each boss across the pull a
+/// unit for each turn of its ruling within the face, the pieces there and the cells about it.
 ///
 /// # Errors
 ///
@@ -582,27 +590,36 @@ fn faces_back(
     // `u` is a length: a ruling within coincidence of the face's end is on it
     let near = coincidence(body, f.accuracy());
     let ruling = c.arcs().of_direction(-x, -y);
+    let ends = near / FASTEST;
+    let Some((slack, lifts)) = lifts(ruling, [lo - ends, hi + ends], turn) else {
+        return Ok(Catch::Undecided);
+    };
     let mut undecided = false;
-    for lift in lifts(ruling, [lo - near, hi + near], turn) {
+    // of the strips of all the lifts together
+    let mut read = 0;
+    for lift in lifts {
         stop.check()?;
+        budget.charge(1)?;
         let u = lift.clamp(reach.min().x, reach.max().x);
-        let pieces = iso_pieces(body, f.id(), Running::V, u, budget, stop)?;
-        let widest = pieces
-            .iter()
-            .map(|p| p.span)
-            .max_by(|a, b| a.length().total_cmp(&b.length()));
-        if let Some(span) = widest
-            && span.length() > near
-        {
-            return Ok(Catch::FacesBack {
-                at: c.point(Point2::new(u, span.mid())),
-            });
+        if is_on_ruling(u, lift, slack, near) {
+            let pieces = iso_pieces(body, f.id(), Running::V, u, budget, stop)?;
+            let widest = pieces
+                .iter()
+                .map(|p| p.span)
+                .max_by(|a, b| a.length().total_cmp(&b.length()));
+            if let Some(span) = widest
+                && span.length() > near
+            {
+                return Ok(Catch::FacesBack {
+                    at: c.point(Point2::new(u, span.mid())),
+                });
+            }
         }
         // no piece found is no proof: the strip the ruling lies in, for its rounding, is off
         // the face but for lengths within coincidence
-        let slack = gamma(32) * (u.abs() + turn);
         let strip = [lift.min(u) - slack, lift.max(u) + slack];
-        undecided |= !is_strip_off(f, strip, [uv.min().y, uv.max().y], near, budget, stop)?;
+        let v = [uv.min().y, uv.max().y];
+        undecided |= !is_strip_off(f, strip, v, near, &mut read, budget, stop)?;
     }
     Ok(if undecided {
         Catch::Undecided
@@ -611,39 +628,60 @@ fn faces_back(
     })
 }
 
-/// `u` plus every whole number of turns that brings it within `[lo, hi]`, ascending; one past an
-/// end by the rounding of the count may be among them.
-fn lifts(u: f64, [lo, hi]: [f64; 2], turn: f64) -> impl Iterator<Item = f64> {
+/// Whether the points at `u` are proved within `near` of the true ruling, which lies within
+/// `slack` of `lift`.
+fn is_on_ruling(u: f64, lift: f64, slack: f64, near: f64) -> bool {
+    FASTEST * ((u - lift).abs() + slack) * (1.0 + gamma(4)) <= near
+}
+
+/// `u` plus every whole number of turns that brings it within `[lo, hi]`, ascending, with a
+/// bound on the error of each, that of `u` included; one past an end by that error may be among
+/// them, so each is a candidate only. `None` where they are not told apart or are more than
+/// [`PAIRS`]: nothing is known then.
+fn lifts(u: f64, [lo, hi]: [f64; 2], turn: f64) -> Option<(f64, impl Iterator<Item = f64>)> {
+    let slack = gamma(32) * (u.abs() + lo.abs() + hi.abs() + turn);
+    // With this, each lift passes the one before by over half a turn, and the counts, under
+    // `1 / gamma(32)`, are whole numbers that a step of 1 moves. False for a NaN.
+    let told_apart = slack < 0.25 * turn;
+    if !told_apart {
+        return None;
+    }
+    // one more at each end, for the rounding of the count
     let first = ((lo - u) / turn).ceil() - 1.0;
-    let slack = gamma(8) * (u.abs() + lo.abs() + hi.abs() + turn);
-    core::iter::successors(Some(first), |k| Some(k + 1.0))
-        .map(move |k| u + k * turn)
-        .skip_while(move |x| *x < lo - slack)
-        .take_while(move |x| *x <= hi + slack)
+    let last = ((hi - u) / turn).floor() + 1.0;
+    #[allow(clippy::cast_precision_loss)]
+    let most = PAIRS as f64;
+    if last - first > most {
+        return None;
+    }
+    let counts = core::iter::successors(Some(first), move |k| (*k < last).then_some(k + 1.0));
+    let within = move |x: &f64| lo - slack <= *x && *x <= hi + slack;
+    Some((slack, counts.map(move |k| u + k * turn).filter(within)))
 }
 
 /// Whether the strip `u` of the parameters of `f` over `v` is proved off the face but for
-/// stretches of `v` no longer than `near` once those that touch are joined.
+/// stretches of `v` no longer than `near` once those that touch are joined. `read` counts the
+/// cells, those of earlier strips included: past [`PAIRS`] nothing is proved.
 fn is_strip_off(
     f: Face<'_>,
     u: [f64; 2],
     v: [f64; 2],
     near: f64,
+    read: &mut usize,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BodyqError> {
     let mut sides = f.cell_sides();
     let mut left = Vec::new();
     let mut todo = VecDeque::from([v]);
-    let mut read = 0;
     while let Some([a, b]) = todo.pop_front() {
         stop.check()?;
         budget.charge(1)?;
-        read += 1;
+        *read += 1;
         let Some(cell) = Extent2d::from_bounds(u[0], a, u[1], b) else {
             return Ok(false);
         };
-        if read > PAIRS {
+        if *read > PAIRS {
             return Ok(false);
         }
         match sides.side_of(cell) {
@@ -659,7 +697,20 @@ fn is_strip_off(
     Ok(longest(&mut left) <= near)
 }
 
-/// The length of the longest interval the union of `parts` holds; zero for none.
+/// An upper bound on `hi - lo`: the difference itself where that is a float.
+fn length_above(lo: f64, hi: f64) -> f64 {
+    let (d, rest) = two_sum(hi, -lo);
+    if d.is_nan() {
+        f64::INFINITY
+    } else if rest > 0.0 {
+        d.next_up()
+    } else {
+        d
+    }
+}
+
+/// An upper bound on the length of the longest interval the union of `parts` holds
+/// ([`length_above`]); zero for none.
 fn longest(parts: &mut [[f64; 2]]) -> f64 {
     parts.sort_by(|a, b| a[0].total_cmp(&b[0]));
     let mut most = 0.0_f64;
@@ -669,7 +720,7 @@ fn longest(parts: &mut [[f64; 2]]) -> f64 {
             Some([lo, hi]) if a <= hi => [lo, hi.max(b)],
             _ => [a, b],
         };
-        most = most.max(joined[1] - joined[0]);
+        most = most.max(length_above(joined[0], joined[1]));
         run = Some(joined);
     }
     most
@@ -712,7 +763,7 @@ impl Strips {
     /// Whether the overlap `at` is no wider than `near` one way; it is then kept.
     fn takes(&mut self, at: [[f64; 2]; 2], near: f64) -> bool {
         for (kept, [lo, hi]) in self.0.iter_mut().zip(at) {
-            if hi - lo <= near {
+            if length_above(lo, hi) <= near {
                 kept.push([lo, hi]);
                 return true;
             }
@@ -775,10 +826,12 @@ fn on_plane_along(s: &Plane, from: Point3, p: Vec3) -> Option<(Point2, Point3)> 
     (uv.x.is_finite() && uv.y.is_finite()).then(|| (uv, s.point(uv)))
 }
 
-/// Whether the square of side `side` about `uv` is proved inside `f`.
+/// Whether the square of side `side` about `uv` is proved inside `f`: a cell that holds it, its
+/// sides rounded outward, is.
 fn holds_square(f: Face<'_>, uv: Point2, side: f64) -> bool {
     let h = 0.5 * side;
-    Extent2d::from_bounds(uv.x - h, uv.y - h, uv.x + h, uv.y + h)
+    let (lo, hi) = (|x: f64| (x - h).next_down(), |x: f64| (x + h).next_up());
+    Extent2d::from_bounds(lo(uv.x), lo(uv.y), hi(uv.x), hi(uv.y))
         .is_some_and(|c| f.side_of_cell(c) == Some(UvSide::Inside))
 }
 
@@ -922,7 +975,7 @@ impl<'a> Floors<'a> {
         pull: &Given,
         near: f64,
     ) -> Option<[[f64; 2]; 2]> {
-        if floor[2].lo >= face[2].hi - near || floor[2].hi <= self.start(pull, near) {
+        if length_above(floor[2].lo, face[2].hi) <= near || floor[2].hi <= self.start(pull, near) {
             return None;
         }
         // the floor's part that counts is between the parting plane and the face
@@ -995,8 +1048,10 @@ impl<'a> Floors<'a> {
     }
 
     /// A point of floor `g` that looks up along the pull, above the parting plane, and the point
-    /// of the face straight over it, a square of the coincidence about each on its face: for a
-    /// plane under the middle of the overlap `at`, else at the middle of the cell `b`.
+    /// of the face straight over it, proved to have a square of the coincidence about it on the
+    /// face. A flat floor's point is under the middle of the overlap `at` and has such a square
+    /// too; a curved floor's is the middle of the cell `b`, and that point alone is proved
+    /// inside its trim.
     fn witness(
         &self,
         over: &Ceiling<'_>,

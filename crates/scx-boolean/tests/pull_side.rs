@@ -246,6 +246,36 @@ fn a_rod_faces_back_where_its_lowest_ruling_is_on_the_face() {
     assert_eq!(wall(&flat), Catch::Free);
 }
 
+/// A wedge cut from a rod with one side on the ruling that faces the plane, where the wall's seam
+/// is, and its tip at the rod's end: the wall reaches round to the ruling both ways, along all of
+/// it one way and only at the tip the other. It faces back with the wedge on either side, so
+/// whichever of the two turns is read first.
+#[test]
+fn a_rod_that_only_touches_its_lowest_ruling_one_way_faces_back() {
+    let (o, r) = (Point3::new(0.0, 0.0, -4.5), Length::from_mm(4.0));
+    let seam_up = Frame::new(o, X, Z).unwrap();
+    let rod = made::cylinder(&seam_up, r, Length::from_mm(20.0), &Document::default());
+    let rod = rod.unwrap().body;
+    for side in [1.0, -1.0] {
+        let wedge = [[20.0, 0.0], [-1.0, 0.0], [-1.0, 1.05 * side]];
+        let b = less(&rod, &crate::corner_spur::prism(&wedge, false));
+        let walls = b.faces().filter_map(|f| match f.surface() {
+            Surface::Cylinder(c) => Some((f, c.arcs().length())),
+            _ => None,
+        });
+        let [(wall, turn)] = walls.collect::<Vec<_>>()[..] else {
+            panic!("{side}")
+        };
+        let round = wall.uv_extent().unwrap().size().x;
+        assert!((round - turn).abs() < 1e-9, "{side}: {round} of {turn}");
+        let found = of(&facts(&b, &pull(-Z)), wall.id()).catch;
+        let Catch::FacesBack { at } = found else {
+            panic!("{side}: {found:?}")
+        };
+        assert!(at.y.abs() < 1e-9 && (at.z + 0.5).abs() < 1e-9, "{at:?}");
+    }
+}
+
 /// A groove splits the block's top in two faces that share a plane, at the origin and a
 /// kilometre from it, where the body's nine planes stay nine.
 #[test]
