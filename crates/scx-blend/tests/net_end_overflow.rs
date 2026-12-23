@@ -145,7 +145,7 @@ fn rounds_at(body: &Brep, by: Vec3, r: f64, faces: usize, want: f64) {
         };
         let built = within(proofs, |cx| blend(body, &[ask], cx))
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        let rounds: Vec<FaceId> = built.made.iter().map(|m| m.face).collect();
+        let rounds: Vec<FaceId> = built.made.iter().map(|m| m.face()).collect();
         let got = built.done.body;
         rails_hold(&got, &rounds, by, r, proofs, &name);
         let report = within(proofs, |cx| scx_check::check(&got, cx, Scope::Full)).unwrap();
@@ -182,7 +182,7 @@ fn rails_hold(got: &Brep, rounds: &[FaceId], by: Vec3, r: f64, proofs: Proofs, n
             continue;
         }
         rails += 1;
-        for u in e.uses().flatten() {
+        for u in e.uses() {
             let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
                 panic!("{name}: a rail at a point");
             };
