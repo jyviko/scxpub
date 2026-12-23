@@ -574,7 +574,7 @@ pub fn tangent_tee(a: &Cylinder, b: &Cylinder) -> bool {
 
 /// The axes' common normal `a x b` and the triple `(o_b - o_a) . (a x b)`, exactly (its sign
 /// says on which side of `a`'s axis `b`'s lies).
-fn triple([(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) -> ([Expansion; 3], Expansion) {
+pub(super) fn triple([(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) -> ([Expansion; 3], Expansion) {
     let [a0, a1, a2] = [za.x, za.y, za.z].map(Expansion::of);
     let [b0, b1, b2] = [zb.x, zb.y, zb.z].map(Expansion::of);
     let axb = [

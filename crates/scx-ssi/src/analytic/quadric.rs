@@ -39,7 +39,10 @@
 //! points of the answer, and the curves are cut at them. Two cylinders of one radius whose
 //! axes meet are the plainest case: the planes bisect the axes, the conics are ellipses.
 //!
-//! The pair is a Miller-Goldman one when moving `b`'s axis onto `a`'s point nearest it and
+//! Two cylinders are one only where their branches cross in space, decided by
+//! [`super::crossing`], which gives the section of every other pair of nearly equal cylinders.
+//!
+//! Any other pair is a Miller-Goldman one when moving `b`'s axis onto `a`'s point nearest it and
 //! changing its size to the sphere's moves no point by more than the tolerance (the axes'
 //! distance plus the spheres' radii apart); past it the pair is [`Closed::General`], so the
 //! general path sees the near case. So is a pair whose sections hold a tangent piece or a
@@ -68,6 +71,7 @@ use scx_surface::{Closed, Surface};
 use super::Contact::{Tangent, Transversal};
 use super::clip::{Clip, Raw, Shape};
 use super::coaxial::{Depth, Form, Meet, Revolution, circles};
+use super::crossing;
 use super::section::{self, Found};
 use super::{Intersection, ThinLens};
 
@@ -116,6 +120,7 @@ pub(super) fn pair(
                 }
             })
         }
+        (Surface::Cylinder(_), Surface::Cylinder(_)) => cylinders((a, ae), [ra, rb], clip, tol),
         (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_) | Surface::Cone(_)) => {
             match miller_goldman((a, ae), [ra, rb], clip, tol) {
                 // A cone and a cylinder sharing a generator (PF1996). perf: a few dot
@@ -740,6 +745,39 @@ fn inscribed(rev: &Revolution, o: Point3) -> Option<(f64, Polar)> {
         }
         Form::Sphere { .. } | Form::Torus { .. } => None,
     }
+}
+
+/// Two cylinders whose axes are not parallel: where their branches cross, within the
+/// tolerance in space or the rounding of the inputs ([`crossing::Pair::node`]), the bisecting
+/// planes' ellipses, else the section itself ([`crossing`]). Decided by where the branches run,
+/// not by how near the two are to equal: radii `1e-7` apart on axes `3.4e-4` rad apart pass
+/// each other 0.08 mm apart, and cut as if they crossed a face there had two sides (PF7179).
+/// Walls that part by more than the marcher reads as touching ([`crossing::Pair::alike`]) are
+/// the general method's.
+fn cylinders(
+    (a, ae): (&Surface, &Extent2d),
+    [ra, rb]: [&Revolution; 2],
+    clip: &Clip<'_>,
+    tol: f64,
+) -> Closed<Intersection> {
+    let Some(pair) = crossing::Pair::of(ra, rb) else {
+        return Closed::General;
+    };
+    if !pair.alike(tol) {
+        return Closed::General;
+    }
+    let Some(near) = pair.node(tol) else {
+        return crossing::section(&pair, clip, tol).unwrap_or(Closed::General);
+    };
+    let mut answer = miller_goldman((a, ae), [ra, rb], clip, tol);
+    if near > 0.0
+        && let Closed::Solved(Intersection::Pieces { curves, .. }) = &mut answer
+    {
+        for k in curves {
+            k.near = Length::from_mm(near);
+        }
+    }
+    answer
 }
 
 /// Two cylinders or cones sharing an inscribed sphere within the tolerance: `a`'s sections
