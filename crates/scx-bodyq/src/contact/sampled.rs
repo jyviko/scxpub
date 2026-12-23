@@ -24,11 +24,14 @@
 //! one ([`Surface::point_near`], the first round from the certified foot, as the pin's first
 //! projection has no hint); an edge's is [`super::onto_edge_at`]'s (its curve's foot inside its
 //! interval, else the nearer end). A face point that settles off its face (its uv outside the
-//! face's loops) is dropped: the face's edges, offered too, carry the minimum there. The nearest
-//! kept pair is the witness; one within `1e-12` of the scale ends the search (a contact).
+//! face's loops) is dropped: the least distance is then on a rim. So every edge of either face,
+//! near the seed or not, is walked against the other face, and two edges near a seed along each
+//! other, to where the distance is least ([`rims`], row PF7091): where the gap changes slowly
+//! the rounds stay where they started, and the seeds, a chord off the faces, do not tell one
+//! end of such a rim from the other. The nearest kept pair is the witness; one within `1e-12` of the scale ends the search (a contact).
 //!
-//! Nothing is proved: a minimum no seed leads to is missed, and alternating projections may stop
-//! at a pair that is only locally nearest. The witness points are points of the boundaries, so
+//! Nothing is proved: a minimum no seed leads to is missed, and a search may stop at a pair that
+//! is only locally nearest. The witness points are points of the boundaries, so
 //! their distance bounds the gap above; the bracket's lower end is 0. Owed: a certified lower
 //! bound to the witness's distance (the Prove arm's search, which on a continuum of equal
 //! distances, a cope face coaxial with a tube, does not close in its budget).
@@ -42,12 +45,15 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::{Bracket, Short, Surface};
 
-use super::{BoundaryGap, ContactError, Ends, Foot, NearSeed, ROUND, Seeds, Witness, onto_edge_at};
+use super::{
+    BoundaryGap, ContactError, Ends, Foot, NearSeed, ROUND, Seeds, Witness, box_gap, onto_edge_at,
+};
 use crate::error::{BodyqDefect, BodyqError};
 use crate::geom::surface_foot;
 
 mod facing;
 mod joint;
+mod rims;
 
 /// Most face pairs near the nearest seeds whose points are settled (the pin adapter's
 /// `MAX_FACE_PAIRS`).
@@ -83,8 +89,9 @@ struct Hint {
     t: Option<f64>,
 }
 
-/// A feature's nearest point to a point: the point, its entity, and for a face point its uv,
-/// which may lie outside the face's loops ([`on`]).
+/// A point of a feature and the entity it lies on. With a uv it is a free foot on a face's
+/// surface, which may lie outside the face's loops ([`on`]); without, it is known to be on its
+/// entity: an edge's own point, or a rim's image on a face's boundary ([`rims`]).
 #[derive(Clone, Copy)]
 struct Near {
     point: Point3,
@@ -193,6 +200,7 @@ fn search(
     let reach = |chord: f64, size: f64| 2.0 * chord + 1e-9 * size.max(1.0);
     let (reach_a, reach_b) = (reach(seeds.chord[0], size_a), reach(seeds.chord[1], size_b));
     let mut tried = std::collections::BTreeSet::new();
+    let mut walked = std::collections::BTreeSet::new();
     for (far, s) in pairs {
         let (Some(face_a), Some(face_b)) = (a.face(s.a.0), b.face(s.b.0)) else {
             continue;
@@ -245,6 +253,70 @@ fn search(
                 let faced =
                     facing::facing(licence, ka, kb, (p, q), body_scale, &mut take, budget, stop)?;
                 if faced.is_break() {
+                    return Ok(());
+                }
+                // Two edges near the seed that run side by side: the first walked along the second.
+                if let (Feature::Edge(edge), Feature::Edge(_)) = (ka, kb) {
+                    let wanted = best.map_or(f64::INFINITY, |(d, _)| d - contact);
+                    let mut take =
+                        |(p, q): rims::Pair| keep(licence, (ka, p), (kb, q), contact, best);
+                    let end = rims::walk(
+                        licence,
+                        (edge, fa),
+                        kb,
+                        s.a.1,
+                        (body_scale, wanted),
+                        &mut take,
+                        budget,
+                        stop,
+                    )?;
+                    if end.is_break() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        if how == Search::RoundsOnly {
+            continue;
+        }
+        // Each face's whole rim against the other face, near the seed or not.
+        let sides = [
+            (face_a, s.a.1, face_b, true),
+            (face_b, s.b.1, face_a, false),
+        ];
+        for (face, seed, other, first) in sides {
+            let to = Feature::Face(other);
+            let over = other.bounding_box();
+            for u in face.uses() {
+                let edge = u.edge();
+                // an edge whose box is no nearer the other face's than the best pair, to the
+                // settled width, holds no nearer one
+                let apart = edge.bounding_box().zip(over).map(|(x, y)| box_gap(&x, &y));
+                if best.is_some_and(|(d, _)| apart.is_some_and(|g| g >= d - contact))
+                    || !walked.insert((first, edge.id(), other.id()))
+                {
+                    continue;
+                }
+                let wanted = best.map_or(f64::INFINITY, |(d, _)| d - contact);
+                let rim = Feature::Edge(edge);
+                let mut take = |(p, q): rims::Pair| {
+                    if first {
+                        keep(licence, (rim, p), (to, q), contact, best)
+                    } else {
+                        keep(licence, (to, q), (rim, p), contact, best)
+                    }
+                };
+                let end = rims::walk(
+                    licence,
+                    (edge, if first { fa } else { fb }),
+                    to,
+                    seed,
+                    (body_scale, wanted),
+                    &mut take,
+                    budget,
+                    stop,
+                )?;
+                if end.is_break() {
                     return Ok(());
                 }
             }
@@ -322,7 +394,7 @@ fn features<'a>(
 }
 
 /// Whether `n`, a point of `f`'s surface or edge, is on `f`: a face point inside or near the
-/// face's loops, any edge point.
+/// face's loops, any point without a uv ([`Near`]).
 fn on(_: &Licence<'_>, f: Feature<'_>, n: Near) -> bool {
     match (f, n.uv) {
         (Feature::Face(face), Some(uv)) => {

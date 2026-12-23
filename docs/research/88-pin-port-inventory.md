@@ -150151,3 +150151,39 @@ approximation tolerance stays apart; the crease's band comes from the crease in 
 - Cost, instructions of the round alone in M, main then this (Prove; Sample), and the pin's: plain box R7 3.88, 3.91; 3.02, 3.02; pin 32.4.
   One cavity missed R5 4.06, 4.40; 2.89, 3.24; pin 124.4. Eight missed R5 7.89, 8.70; 4.76, 5.58; pin 353.6. 64 cavities out of reach R1
   29.56, 34.07; 10.86, 15.37; pin 3459.1: the whole boxes of a box's faces hold every cavity in it, so each is asked.
+## PF7091 as built (12-23, area-near-pairs-3a): the sampled distance walks the rims
+
+- Case: a tube coped 2 off another, the cope's axis leaning 2.5e-5. Sample read 2.0005 for 1.9995. A round of alternating
+  projections moves by the gap times the slope, 5e-5 mm, so it stops where it started, and the gap changes by 1e-3 along the end,
+  less than the mesh's chord, so the seeds do not say which end is low. The pin's adapter stops short the same way.
+- Now (`contact/sampled/rims.rs`), in the same Sample arm (`Owed::SeededNearest`): each edge of a seeded face is walked against the
+  other face, and two edges near a seed along each other: nine points and the seed's, then golden sections where they could still end
+  nearer than the best pair. Run whatever the rounds did. A point is read where the edge's pcurve puts it on each asked face that has
+  the edge, and the farthest is taken. That image is the point returned, and its face the entity: it is on the face's boundary, and a
+  fitted edge's curve may pass it by the use's recorded bound. The fit's error is not cancelled: the image slides along its face by it.
+- First built with the edge's point put back on its faces by a free projection. On a net that turns back past the face's end that foot
+  landed off the trim and stood as a point of the edge: two flat sheets 0.25 apart read as touching (scx-bodyq `nearest_rims`).
+- Right to 1e-9 on the case from all the seeds and from each of the end's four sides alone, both orders, at 0 and x = 1800.
+- A second wrong value it cures: a rod of radius 5 leaning over a plate, its end's rim lowest, read 2.4751 for 1.0060 (the pin is right).
+- Not covered: a valley between two of the points read, a wide one too where the edge's parameter runs unevenly; giving a walk up is a
+  guess from the neighbours' chords and readings, not a bound; the nearer of two asked faces' images, as the farther is taken before the
+  other foot is asked for (both are lost where only the farther one's foot is off its face); a seam's second use; two free-form faces nearest inside both (PF6726).
+- Still sampled, the bracket's lower end 0. To prove it takes the Prove arm's bound: on this pair that runs out of 2M units on main, and
+  closes at 47G instructions with PF6170.
+- Cost of a call, instructions, millions: scx a test build, main and now on one machine from the same given seeds; the pin a release
+  build measured before, its own mesh seeds, which it finds again within the call, so the ratios to the pin flatter scx by that much.
+
+| pair | main | now | now / main | pin |
+|---|---|---|---|---|
+| blocks | 1.51 | 2.27 | 1.50 | 11.1 |
+| ball on block | 9.40 | 9.53 | 1.01 | 16.3 |
+| rod in a coaxial bore | 4.80 | 6.39 | 1.33 | 1206 |
+| skew rod by block | 4.65 | 5.40 | 1.16 | 9.5 |
+| skew rod over plate | 4.34 (wrong) | 5.12 | 1.18 | 117 |
+| rod along a plate | 7.91 | 9.08 | 1.15 | 226 |
+| parallel rods | 5.34 | 6.24 | 1.17 | 168 |
+| coped T | 20.77 | 41.77 | 2.01 | 287 |
+| leaning cope | 92.62 (wrong) | 305.08 | 3.29 | 312 (5e-5 too far) |
+
+- Tests: scx-make `sc_coped_distance`, scx-bodyq `nearest_rims`. sampled: prove+sample. retries: none; the least from the other face's surface is found first, and the
+  one on the face alone where that one's foot is off it. slow-downs: Sample, 1.0 to 3.3 times, above.

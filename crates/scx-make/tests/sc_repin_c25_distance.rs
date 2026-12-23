@@ -328,8 +328,9 @@ fn bodies_overlapping_by_a_hair_are_no_distance_apart() {
 
 /// A tube coped round another with a gap between them: its whole end is that far off the
 /// other's side. The cope's rims are splines fitted to the curves the walls meet in, so a pair
-/// on one may read nearer by the fit's own error (the pin's test allows 5e-6). The facing search
-/// changes nothing here: the answer is the rounds' own on the same input, to the bit.
+/// on one may read nearer by the fit's own error (the pin's test allows 5e-6). Every pair of the
+/// cope is as near, so the facing search and the walks along the rims find nothing nearer than
+/// the rounds do on the same input, to rounding: a rim is walked on its faces, not on its fit.
 #[test]
 fn a_tube_coped_round_another_stands_off_by_its_gap() {
     let mut failed = Vec::new();
@@ -354,7 +355,7 @@ fn a_tube_coped_round_another_stands_off_by_its_gap() {
                 let pairs = seeds(a, b, 0.1);
                 let (rounds, ..) = sampled((a, b), &pairs, 0.1, false, 1 << 28);
                 let rounds = between(&rounds).unwrap();
-                if d.to_bits() != rounds.to_bits() {
+                if (rounds - d).abs() > 1e-11 {
                     failed.push(format!(
                         "radius {outer} coped {gap} off, {order}: {d}, by the rounds {rounds}"
                     ));
