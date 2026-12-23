@@ -524,17 +524,30 @@ impl Candidates<'_> {
             best = Some(now);
             // `su du + sv dv + n t = to`
             let det = su.cross(sv).dot(n);
-            let next = Point2::new(
-                uv.x + to.cross(sv).dot(n) / det,
-                uv.y + su.cross(to).dot(n) / det,
-            );
-            if !(next.x.is_finite() && next.y.is_finite()) {
+            let (du, dv) = (to.cross(sv).dot(n) / det, su.cross(to).dot(n) / det);
+            // A step past a side ends on it, at the place of the side nearest `p`: the other parameter is solved for
+            // again, as the partials need not be square to each other.
+            let onto = |at: f64, step: f64, lo: f64, hi: f64| {
+                let end = (at + step).clamp(lo, hi);
+                (end, end - at, end != at + step)
+            };
+            let (u, du, past_u) = onto(uv.x, du, e.x_min(), e.x_max());
+            let dv = if past_u {
+                (to - su * du).dot(sv) / sv.dot(sv)
+            } else {
+                dv
+            };
+            let (v, dv, past_v) = onto(uv.y, dv, e.y_min(), e.y_max());
+            let u = if past_v && !past_u {
+                let du = (to - sv * dv).dot(su) / su.dot(su);
+                (uv.x + du).clamp(e.x_min(), e.x_max())
+            } else {
+                u
+            };
+            if !(u.is_finite() && v.is_finite()) {
                 break;
             }
-            uv = Point2::new(
-                next.x.clamp(e.x_min(), e.x_max()),
-                next.y.clamp(e.y_min(), e.y_max()),
-            );
+            uv = Point2::new(u, v);
         }
         best
     }
