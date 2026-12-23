@@ -2261,8 +2261,8 @@ fn own_stretch<K>(
 
 /// Of `edges`, the pieces of a parted edge of `moved` that the rounds `rivals` of `body` left,
 /// the one that the round `c` left: the piece ending on the faces that cap `c`, which the heal
-/// and the move keep. `None` unless that pairs every round with one piece and every piece with
-/// one round.
+/// and the move keep. `None` unless exactly one round, `c`, matches that piece. The other rounds
+/// must each match one piece, but two of them may match the same one.
 fn own_piece(
     body: &Brep,
     moved: &Brep,
