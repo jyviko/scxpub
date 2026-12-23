@@ -144429,8 +144429,7 @@ it and from R 14.1422 up round 1 builds. In between some sizes are refused (`ble
 - Volumes against an integral over the directions from the ball's centre, R 10.5 to 14.1, sizes 0.25 to 2.5, centred in both
   modes and off centre by 0.3 under Sample: 260 of 288 runs build, all within 5.3e-10. All 75 runs of crossing chamfers
   build. Left: 27 of 51 runs of crossing rounds (`blend_crease`, PF6453); one chamfer wider than its flat (rightly refused).
-  Not covered: R 14 round 1 off centre by 0.3 has a `CurveShape` finding, before this and after; two asks of unequal size, one
-  of them past an unpicked flat (2 beside 1 at R 13.4), are built one after the other and refused, as before; NURBS twins
+  Not covered: R 14 round 1 off centre by 0.3 has a `CurveShape` finding, before this and after; NURBS twins
   (PF6508); the size an overlap names (PF7200).
 - Cost (user instructions, release, Sample, the lab's run less the same run with no blend, so its checks are in it): chamfer 1
   at R 13.4 2.04e9 (20 faces), at R 14.6 2.02e9; chamfer 0.5 at R 13.4, bands apart, 1.51e9. The pin builds none of the first two.
@@ -144453,6 +144452,23 @@ it and from R 14.1422 up round 1 builds. In between some sizes are refused (`ble
   their exact writer runs under them (`Draft::write_pcurves_under`): under Sample a use that stands off its edge is measured as the
   pin measures a trim (site `PcurveEdgeGap`, PF3758). They always proved it, 88% of a crossing chamfer's cost (R 14 chamfer 1).
   A face that needs a fit is still written by proved fits only. The Boolean's turn at a crevice (SD321) passes its proofs too.
+
+## PF7338 as built (12-23, area-lab-unequal-caps-1): circles asked apart, one chamfer past a flat nobody picked
+
+- Case: the cube of half side 10 and the ball of radius 13.4 in common, two neighbouring rim circles chamfered 2 and 1 in two
+  asks. scx refused; the pin refuses every pair of such chamfers tried, and a chamfer or round of 2 alone.
+- Cause: from about 1.53 the wider chamfer's foot is off its flat's own reach, over the flats beside it. `overflow_first`
+  took that for a reason to cut it before the other ask, and the second then met a circle broken where the two cross.
+- `overflow_first` leaves the asks together where `crease/rings.rs` answers for them (`rings_meet`, the ring route's own
+  reading), so the picks are one blend whatever their sizes or order. `run_over`: a round of that route may change the flats
+  beside it that are not picked, wherever round the circle the plan read its foot.
+- Two rounds that stand clear are not of this route and are as before: 1|1, 1.5|1, 1.5|1.5, 1.55|1.5 and 2|1, which the pin
+  builds too, have the same volumes and the same made faces before and after.
+- Not covered: rounds that cross with unequal sizes where the two tori are `Unresolved` (2.5 beside 2, PF6453). From 1.55 the
+  circle that the ball's seam cuts in two is made one edge first (`seam_pieces::mapped`), so its one face names the lower arc
+  and the other picked arc has no `MadeFace` and no merge in the changes. That is so without this row too.
+- sampled: none new. retries: none. slow-downs: on a plan about to be split, one section read an arc of a ball's rims; on the
+  ring route, one look at each edge of the ball's face a circle's arc.
 
 ## PF6523 as built (12-22): a rail run on to a sharp edge near its arc's tangent, between two rounds
 

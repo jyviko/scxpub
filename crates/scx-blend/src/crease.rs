@@ -209,7 +209,7 @@ use crate::{
 
 mod own_seam;
 mod rings;
-pub(crate) use rings::{rims_touch, rings};
+pub(crate) use rings::{rims_touch, rings, rings_meet};
 
 /// Why a crease trim the checks took did not finish.
 #[derive(Debug, Clone, PartialEq)]
