@@ -7250,6 +7250,8 @@ fn between_walls(body: &Brep, m: &Meeting, tol: f64) -> bool {
 /// name a fit at all (its pairs, and [`chamfer_bands_fit`]'s, are such edges). Topology
 /// only, read before any ball.
 fn bands_share_a_face(body: &Brep, asks: &[BlendAsk]) -> bool {
+    // each edge's own ends: across a seam's vertex this says yes too often, and
+    // `bands_meetings` then finds no meeting there
     let edges: Vec<([VertexId; 2], [FaceId; 2])> = asks
         .iter()
         .filter(|a| !matches!(a.size, crate::Size::Law(_)))
@@ -7316,6 +7318,37 @@ fn named_meeting(
         .map(|m| InsertError::too_large_at(m.edges[0], m.fits, Some(m.site))))
 }
 
+/// The vertices of asked edge `e`'s smooth curve: its two ends, and past each the vertices of
+/// the pieces that carry it on where only a face's seam parts it ([`crate::chain::side_chain`]).
+/// Bands that end at a common corner are trimmed there and do not meet as overlapping bands do;
+/// two edges have that corner in common whether or not a seam ends between it and one of them.
+fn run_vertices(body: &Brep, e: EdgeId, stop: &Stop) -> Result<Vec<VertexId>, InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    let Some(edge) = body.edge(e) else {
+        return Ok(Vec::new());
+    };
+    let mut on = vec![edge.start().id(), edge.end().id()];
+    for v in edge.ends() {
+        let steps = match crate::chain::side_chain(body, e, v) {
+            Ok(steps) => steps,
+            Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+            // no walk reads: the edge stands by its own ends
+            Err(_) => continue,
+        };
+        for w in steps
+            .iter()
+            .filter_map(|s| body.edge(s.next))
+            .flat_map(scx_brep::Edge::ends)
+        {
+            if !on.contains(&w) {
+                on.push(w);
+            }
+        }
+    }
+    Ok(on)
+}
+
 /// [`bands_fit`]'s every meeting of two asked edges' bands: the rounds' (and chamfers'
 /// whose offsets are one) by the search, then the chamfers' closed forms.
 fn bands_meetings(
@@ -7356,7 +7389,7 @@ fn bands_meetings(
             let Some(edge) = body.edge(e) else {
                 continue;
             };
-            let ends = [edge.start().id(), edge.end().id()];
+            let ends = run_vertices(body, e, cx.stop)?;
             let accuracy = crate::chain::accuracy(body, edge);
             rolls.push((
                 e,
@@ -7908,18 +7941,17 @@ fn chamfer_bands_meet(
     let ends_of = |e: EdgeId| body.edge(e).map(|x| [x.start().id(), x.end().id()]);
     // each band read once for the pin's O(1) prune (#16645)
     let mut straights = Vec::with_capacity(chamfers.len());
+    let mut runs = Vec::with_capacity(chamfers.len());
     for (c, _) in chamfers {
+        runs.push(run_vertices(body, c.edge, stop)?);
         straights.push([
             straight(body, c, 0, &blended, budget, stop)?,
             straight(body, c, 1, &blended, budget, stop)?,
         ]);
     }
     let mut found = Vec::new();
-    for ((a, own), sa) in chamfers.iter().zip(&straights) {
-        for ((b, _), sb) in chamfers.iter().zip(&straights) {
-            let (Some(ends_a), Some(ends_b)) = (ends_of(a.edge), ends_of(b.edge)) else {
-                continue;
-            };
+    for (((a, own), sa), ends_a) in chamfers.iter().zip(&straights).zip(&runs) {
+        for (((b, _), sb), ends_b) in chamfers.iter().zip(&straights).zip(&runs) {
             if a.edge == b.edge || ends_a.iter().any(|v| ends_b.contains(v)) {
                 continue;
             }
@@ -31129,6 +31161,68 @@ mod fit_named {
                     ),
                 "{text}"
             );
+        }
+    }
+
+    /// A corner is no meeting of bands where a face's seam parts one of its edges (row PF7311).
+    /// A 10 x 10 box stands out of a ball's top, turned 15 degrees, so the ball's seam ends on
+    /// the junction under one wall. The upright edge at that wall's corner shares no vertex with
+    /// the junction's piece past the seam, and the search named 0.18 for the two, whatever the
+    /// turn. The upright and junction edges at 3 meet nowhere. A true overlap on that wall is
+    /// still named: at 5.5 its two uprights, 10 apart, meet at 5. Read alike on the walls and
+    /// ball as NURBS.
+    #[test]
+    fn a_seam_beside_a_corner_makes_it_no_meeting_of_bands() {
+        use crate::{BlendAsk, Size};
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::Vec3;
+        use scx_surface::blend::Section;
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let mut cx = own.cx(&doc);
+        let (s, c) = scx_num::fmath::sin_cos(15.0_f64.to_radians());
+        // the ball's height under the box's corners, less 2
+        let bottom = 50.0_f64.sqrt() - 2.0;
+        let at = Point3::new(-5.0 * c + 5.0 * s, -5.0 * s - 5.0 * c, bottom);
+        let f = Frame::new(at, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+        let post = scx_make::block(&f, [10.0, 10.0, 15.0 - bottom].map(mm), &mut cx)
+            .unwrap()
+            .body;
+        let ball = scx_make::sphere(&Frame::WORLD, mm(10.0), &mut cx)
+            .unwrap()
+            .body;
+        let body = scx_boolean::boolean(&ball, &post, scx_boolean::BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+        let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        for body in [&body, &twin] {
+            // all but the ball's seam and pole, and the box's top edges
+            let edges: Vec<EdgeId> = body
+                .edges()
+                .filter(|e| {
+                    let on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+                    let top = |v| (body.vertex(v).unwrap().point().z - 15.0).abs() < 1e-9;
+                    on.len() == 2 && on[0] != on[1] && !e.ends().into_iter().all(top)
+                })
+                .map(scx_brep::Edge::id)
+                .collect();
+            // four uprights, and the junction's four edges with one parted by the seam
+            assert_eq!(edges.len(), 9);
+            let named = |r: f64| {
+                let asks = [BlendAsk {
+                    edges: edges.clone(),
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                }];
+                super::bands_fit(body, &asks, false, &cx).unwrap()
+            };
+            assert_eq!(named(3.0), None);
+            let Some(InsertError::TooLarge { fits, .. }) = named(5.5) else {
+                panic!("no size named at 5.5");
+            };
+            assert!((fits - 5.0).abs() < 1e-6, "{fits}");
         }
     }
 
