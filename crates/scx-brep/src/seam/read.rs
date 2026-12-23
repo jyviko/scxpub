@@ -1554,6 +1554,17 @@ mod tests {
             assert!(is_undecided(&got), "{got:?}");
             let met = proved(read(&seam(-9.0, 9.0), &r, (a, b), 1e-8, [None; 2]));
             assert!(met.events.is_empty() && met.along.is_empty(), "{met:?}");
+            // At once: a thousand steps, not one for every reach of its length.
+            let on = OnWall {
+                curve: &r.0,
+                pcurve: &r.1,
+                over: over(a, b),
+                gap: Bound::Proved(1e-6),
+                held: [None; 2],
+            };
+            let mut budget = Budget::new(1000);
+            let got = seam(-9.0, 9.0).meets(&on, &mut budget, &Stop::new());
+            assert!(is_undecided(&got), "{got:?}");
         }
     }
 
@@ -1658,8 +1669,12 @@ mod tests {
             scx_curve::Circle::new(Frame::WORLD, Length::from_mm(big + small), Sense::Forward)
                 .unwrap()
                 .into();
+        // A torus counts its turns: `u` goes up by 1 in each.
         let line = |from: f64, way: f64| {
-            Curve2::Line(Line2::new(Point2::new(from, 0.0), Vec2::new(way, 0.0)).unwrap())
+            let end = 2.0 * TAU;
+            let knots = KnotVector::new(1, vec![0.0, 0.0, end, end]).unwrap();
+            let poles = vec![[from, 0.0], [from + 2.0 * way, 0.0]];
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, poles, None).unwrap()))
         };
         let piece = SeamPiece::new(&wall, &equator, &line(0.0, 1.0), over(1.0, 2.0), REACH);
         let back: Curve = scx_curve::Circle::new(
@@ -1671,7 +1686,7 @@ mod tests {
         .into();
         for (r, first) in [
             ((equator.clone(), line(0.0, 1.0)), 1.0),
-            ((back, line(TAU, -1.0)), TAU - 2.0),
+            ((back, line(1.0, -1.0)), TAU - 2.0),
         ] {
             for turns in [1, 2] {
                 let end = TAU * f64::from(turns);

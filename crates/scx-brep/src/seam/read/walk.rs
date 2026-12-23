@@ -30,6 +30,8 @@ enum Kind {
     Runs,
     /// On it all along.
     Flat,
+    /// In the band all along and never 0: the curve may meet the seam, its pcurve does not.
+    Beside,
     /// Within the reach of one point and in the band; no more is known.
     Lost,
     /// Not decided, and off the piece.
@@ -201,7 +203,14 @@ impl Walk<'_> {
         if flat && depth > 8 {
             return Some((arc(a, b, Kind::Flat, band), None));
         }
-        (!long && d.mag() <= band).then_some((arc(a, b, Kind::Lost, band), None))
+        if d.mag() > band {
+            return None;
+        }
+        if d.mig() > 0.0 {
+            // However long: cut finer it would say no more.
+            return Some((arc(a, b, Kind::Beside, band), None));
+        }
+        (!long).then_some((arc(a, b, Kind::Lost, band), None))
     }
 
     /// The pcurve's knot strictly inside `[a, b]` nearest its middle.
@@ -309,7 +318,7 @@ impl Walk<'_> {
                     close(&mut open, a, Beside::Past);
                     before = Beside::Past;
                 }
-                Kind::Flat | Kind::Lost => {
+                Kind::Flat | Kind::Lost | Kind::Beside => {
                     let n = open.get_or_insert_with(|| fresh(a, start));
                     n.over[1] = b;
                     n.band = n.band.max(arc.band);
@@ -319,6 +328,9 @@ impl Walk<'_> {
                             Some(f) if f[1] >= a => f[1] = b,
                             _ => n.flats.push([a, b]),
                         }
+                    } else if matches!(arc.kind, Kind::Beside) {
+                        n.sees(a, da.abs());
+                        n.sees(b, db.abs());
                     } else {
                         n.lost = true;
                     }
