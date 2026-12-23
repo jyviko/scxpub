@@ -1452,7 +1452,8 @@ impl Branch {
 }
 
 /// Whether `p`, within `tol` of the intersection, is on one of `branches`: no farther than
-/// `tol` and the branch's own bound together.
+/// `tol` and the branch's own bound together. [`Cut::Undecided`] where the distance to one of
+/// them decides nothing and no other holds `p`.
 pub(super) fn on_branch(
     p: Point3,
     branches: &[Branch],
@@ -1460,21 +1461,31 @@ pub(super) fn on_branch(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Cut> {
+    let mut undecided = false;
     for b in branches {
         let allowance = tol + b.certificate.curve.to_surfaces().mm();
         let (lo, hi) = b.curve.knot_vector().ends();
-        let over = Extent1d::new(lo, hi).ok_or(Cut::Undecided)?;
+        let Some(over) = Extent1d::new(lo, hi) else {
+            undecided = true;
+            continue;
+        };
         let aim = Aim::Decide {
             allowance,
             width: 1e-3 * tol,
         };
         let curve = Curve::Nurbs(Arc::clone(&b.curve));
-        let gap = point_curve_gap(p, &curve, &over, aim, budget, stop)?;
-        if gap.exceeds(allowance) == Some(false) {
-            return Ok(true);
+        match point_curve_gap(p, &curve, &over, aim, budget, stop).map_err(Cut::from) {
+            Ok(gap) if gap.exceeds(allowance) == Some(false) => return Ok(true),
+            Ok(_) => {}
+            Err(Cut::Undecided) => undecided = true,
+            Err(end @ Cut::End(_)) => return Err(end),
         }
     }
-    Ok(false)
+    if undecided {
+        Err(Cut::Undecided)
+    } else {
+        Ok(false)
+    }
 }
 
 /// A curve's boxes over the ranges [`runs_near`] halves it into, each worked out once and
