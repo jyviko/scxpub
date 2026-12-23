@@ -893,7 +893,7 @@ fn every_twin_line_of_a_kernel_judges_its_body() {
 
 #[test]
 fn a_nurbs_twin_is_judged_by_its_own_bodies() {
-    let twin = |kernel, dim, right| {
+    let twin_of = |kernel, dims: &[Dim], right| {
         let mut p = cube(
             "p_nurbs",
             2.0,
@@ -903,7 +903,7 @@ fn a_nurbs_twin_is_judged_by_its_own_bodies() {
         p.twin_known = vec![TwinKnown {
             kernel,
             owner: "PF5896".to_string(),
-            dims: [dim].into(),
+            dims: dims.iter().copied().collect(),
             right,
         }];
         p.equivalence = Some(Equivalence {
@@ -912,6 +912,7 @@ fn a_nurbs_twin_is_judged_by_its_own_bodies() {
         });
         passing(&p)
     };
+    let twin = |kernel, dim, right| twin_of(kernel, &[dim], right);
     // the same solid with a patch in two faces (row PF6495) is a right body, whoever is right
     // about the faces
     for right in [Right::Undecided, Right::Analytic] {
@@ -920,6 +921,16 @@ fn a_nurbs_twin_is_judged_by_its_own_bodies() {
             Passing::Scx,
             "{right:?}"
         );
+    }
+    // but not beside a shape nobody could compare (t2 1226Y): that one is still open, and a
+    // shape apart with the analytic one right is a wrong body
+    let faces = Dim::Faces([6, 7]);
+    for (other, right, want) in [
+        (Dim::UndecidedShape, Right::Undecided, Passing::Undecided),
+        (Dim::Shape, Right::Undecided, Passing::Undecided),
+        (Dim::Shape, Right::Analytic, Passing::Neither),
+    ] {
+        assert_eq!(twin_of(Kernel::Scx, &[faces, other], right), want);
     }
     // scx's twin has another volume and the analytic one is right: a wrong body
     assert_eq!(

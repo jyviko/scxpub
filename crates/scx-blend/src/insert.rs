@@ -22150,15 +22150,9 @@ impl Insert<'_> {
         on_step.accuracy.clone_from(&rib_geom.accuracy);
         let step = self.draft.add_edge(on_step)?;
         self.draft.derive(step, Origin::Vertex(v))?;
-        if let Some(&(_, off)) = self.stood.iter().find(|s| s.0 == rib) {
-            self.stood.push((step, off));
-        }
-        if let Some((_, rec)) = self.held.iter().find(|h| h.0 == rib).cloned() {
-            self.held.push((step, rec));
-        }
-        let more = self.run_past.iter().filter(|p| p.0 == rib);
-        let more: Vec<_> = more.map(|(_, past)| (step, past.clone())).collect();
-        self.run_past.extend(more);
+        noted_alike(&mut self.stood, rib, step);
+        noted_alike(&mut self.held, rib, step);
+        noted_alike(&mut self.run_past, rib, step);
         self.stepped.push((rib, step));
         // the step face takes the rib's piece in the gap the spoke would have closed
         let host_surface = self
@@ -23333,23 +23327,21 @@ impl Insert<'_> {
             let Some(first) = on().find(|r| r.run_on) else {
                 continue;
             };
-            let near = |id: EdgeId| {
-                let edge = self.draft.edge(id);
-                edge.and_then(scx_brep::Edge::accuracy)
-                    .is_none_or(|r| r.acc.length().mm() <= zone)
-                    && self.stood.iter().all(|&(e, off)| e != id || off <= zone)
-                    && self.use_off(made, id) <= zone
+            let ribs: Vec<_> = on().map(|r| (r.edge, r.used)).collect();
+            let offs = RibOffs {
+                stood: &self.stood,
+                made,
+                run_past: &self.run_past,
             };
-            let installed = self.draft.face(*face).map(|f| &f.record().surface);
-            let held = match (own, installed) {
-                (Surface::Nurbs(own), Some(on_it @ Surface::Nurbs(_)))
-                    if on().all(|r| near(r.edge)) =>
-                {
-                    let used: Vec<_> = on().map(|r| r.used).collect();
-                    crate::run_on::one_sheet(own, on_it, &used, budget, self.stop)
-                }
-                _ => Ok(false),
-            };
+            let held = on_one_sheet(
+                self.draft,
+                (*face, own),
+                &ribs,
+                offs,
+                zone,
+                budget,
+                self.stop,
+            );
             let cause = match held {
                 Ok(true) => continue,
                 Ok(false) => GeomError::RibNeedsGeneral {
@@ -23369,16 +23361,6 @@ impl Insert<'_> {
             });
         }
         Ok(())
-    }
-
-    /// How far cut `id`'s use on its end face stands off, by what it was made with (`made`)
-    /// and all it is charged for the face's growth ([`Self::run_past`]).
-    fn use_off(&self, made: &[(EdgeId, f64)], id: EdgeId) -> f64 {
-        let made = made.iter().filter(|f| f.0 == id).map(|f| f.1);
-        let more = self.run_past.iter().filter(|p| p.0 == id);
-        more.fold(made.fold(0.0, f64::max), |off, (_, past)| {
-            round_up(off + past.more)
-        })
     }
 
     /// A bevel gap thinner than the resolution gone ([`SideGap::Gone`], row `PF4342` option
@@ -29022,6 +29004,65 @@ struct RunPast {
     more: f64,
 }
 
+/// Notes for `step`, a piece split off the edge `rib`, all that `noted` holds for the edge.
+fn noted_alike<T: Clone>(noted: &mut Vec<(EdgeId, T)>, rib: EdgeId, step: EdgeId) {
+    let more = noted.iter().filter(|n| n.0 == rib);
+    let more: Vec<_> = more.map(|(_, what)| (step, what.clone())).collect();
+    noted.extend(more);
+}
+
+/// How far cuts' uses stand off, by where it is noted before the faces are written.
+#[derive(Clone, Copy)]
+struct RibOffs<'a> {
+    /// [`Insert::stood`].
+    stood: &'a [(EdgeId, f64)],
+    /// What a cut's use on its end face was made with.
+    made: &'a [(EdgeId, f64)],
+    /// [`Insert::run_past`].
+    run_past: &'a [(EdgeId, RunPast)],
+}
+
+impl RibOffs<'_> {
+    /// Whether cut `id` stands off by no more than `zone`: by a traced distance, or by what its
+    /// use on its end face was made with and all it is charged for the face's growth, together.
+    fn within(self, id: EdgeId, zone: f64) -> bool {
+        let made = self.made.iter().filter(|f| f.0 == id).map(|f| f.1);
+        let more = self.run_past.iter().filter(|p| p.0 == id);
+        let whole = more.fold(made.fold(0.0, f64::max), |off, (_, past)| {
+            round_up(off + past.more)
+        });
+        whole <= zone && self.stood.iter().all(|&(e, off)| e != id || off <= zone)
+    }
+}
+
+/// Whether `face`, whose own surface was `own`, is one sheet on the net it now has
+/// ([`crate::run_on::one_sheet`]) over `ribs`, each an edge and its box, all within `zone` of
+/// that net by their edges' accuracy and `offs` ([`Insert::one_sheets`]).
+fn on_one_sheet(
+    draft: &Draft,
+    (face, own): (FaceId, &Surface),
+    ribs: &[(EdgeId, Extent2d)],
+    offs: RibOffs<'_>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GeomError> {
+    let near = |id: EdgeId| {
+        let edge = draft.edge(id).and_then(scx_brep::Edge::accuracy);
+        edge.is_none_or(|r| r.acc.length().mm() <= zone) && offs.within(id, zone)
+    };
+    let installed = draft.face(face).map(|f| &f.record().surface);
+    match (own, installed) {
+        (Surface::Nurbs(own), Some(on_it @ Surface::Nurbs(_)))
+            if ribs.iter().all(|r| near(r.0)) =>
+        {
+            let used: Vec<_> = ribs.iter().map(|r| r.1).collect();
+            crate::run_on::one_sheet(own, on_it, &used, budget, stop)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// Adds `past` to the bound of every use of edge `id`: to its own where it has one, else to
 /// the cut's as it was made, on that basis; proved by the charge alone only where the cut was
 /// exact. An edge a later step replaced or removed has no uses to bound.
@@ -30780,6 +30821,129 @@ mod tests {
             allowed: Length::from_mm(1.120e-5),
         };
         assert_eq!(answer(short), "blend_finish");
+    }
+
+    /// Row `PF6495` (t2 1226Y): a flat net run on by a tenth for a cut is one sheet, and is held
+    /// to it only where the cut lies within the zone of it by all it stands off together: 0.6 of
+    /// the zone as it was made and 0.3 for the growth is within, 0.6 and 0.6 is not, though each
+    /// is alone. So with the growth in two charges, and with a traced distance past the zone.
+    #[test]
+    fn a_cut_s_first_distance_and_its_growth_count_together_against_the_zone() {
+        use std::sync::Arc;
+
+        use super::{RibOffs, RunPast, on_one_sheet};
+        use scx_brep::{Document, EdgeId};
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::extent2d::Extent2d;
+        use scx_num::frame::Frame;
+        use scx_num::units::{Length, Resolution};
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::Surface;
+
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let corners = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let net = Net::new(2, 2, corners).unwrap();
+        let flat = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+        let own = Surface::Nurbs(Arc::new(flat));
+        let to = Extent2d::from_bounds(0.0, 0.0, 1.1, 1.0).unwrap();
+        let used = Extent2d::from_bounds(0.9, 0.2, 1.1, 0.8).unwrap();
+
+        let doc = Document::default();
+        let one = Length::from_mm(1.0);
+        let block = scx_testkit::bodies::made::block(&Frame::WORLD, [one; 3], &doc)
+            .unwrap()
+            .body;
+        let mut draft = block.edit();
+        let face = block.faces().next().unwrap().id();
+        let cut = block.edges().next().unwrap().id();
+        let wide = scx_surface::extend(&own, to).unwrap().surface;
+        draft.edit_face(face, |r| r.surface = wide).unwrap();
+
+        let zone = Resolution::default().zone().mm();
+        let holds = |stood: &[(EdgeId, f64)], made: f64, grown: &[f64]| {
+            let run_past: Vec<_> = grown
+                .iter()
+                .map(|g| RunPast {
+                    made: None,
+                    more: g * zone,
+                })
+                .map(|p| (cut, p))
+                .collect();
+            let offs = RibOffs {
+                stood,
+                made: &[(cut, made * zone)],
+                run_past: &run_past,
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let ribs = [(cut, used)];
+            on_one_sheet(&draft, (face, &own), &ribs, offs, zone, &mut budget, &stop).unwrap()
+        };
+        assert!(holds(&[], 0.0, &[]));
+        assert!(holds(&[], 0.6, &[0.3]));
+        assert!(holds(&[], 0.6, &[]) && holds(&[], 0.0, &[0.6]));
+        assert!(!holds(&[], 0.6, &[0.6]));
+        assert!(!holds(&[], 0.6, &[0.3, 0.3]));
+        assert!(!holds(&[(cut, 1.2 * zone)], 0.0, &[]));
+    }
+
+    /// Row `PF6495` (t2 1226Y): the piece a step face splits off a rib has all that was noted for
+    /// the rib: what its march read, with its basis, and what it is charged. Both pieces' uses
+    /// then say the same. Another edge gets nothing.
+    #[test]
+    fn a_rib_s_piece_on_a_step_is_charged_as_the_rib_is() {
+        use std::sync::Arc;
+
+        use super::{RunPast, noted_alike, stands_further};
+        use scx_brep::Document;
+        use scx_num::cert::{Basis, Owed, Recorded};
+        use scx_num::frame::Frame;
+        use scx_num::units::{Accuracy, Length};
+
+        let doc = Document::default();
+        let one = Length::from_mm(1.0);
+        let block = scx_testkit::bodies::made::block(&Frame::WORLD, [one; 3], &doc)
+            .unwrap()
+            .body;
+        let ids: Vec<_> = block.edges().map(scx_brep::Edge::id).collect();
+        let (rib, step, other) = (ids[0], ids[1], ids[2]);
+        let made = Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(2e-8)).unwrap(),
+            basis: Basis::Sampled {
+                owed: Owed::SideFaceTurn,
+            },
+        });
+        let past = |more| RunPast {
+            made: Some(Arc::clone(&made)),
+            more,
+        };
+        // two charges on the rib, one on another edge
+        let mut noted = vec![(rib, past(1e-9)), (other, past(5e-9)), (rib, past(3e-9))];
+        noted_alike(&mut noted, rib, step);
+        assert_eq!(noted.len(), 5);
+        let mut draft = block.edit();
+        for (id, past) in &noted {
+            stands_further(&mut draft, *id, past).unwrap();
+        }
+        for (id, want) in [(rib, 2.4e-8), (step, 2.4e-8), (other, 2.5e-8)] {
+            let uses: Vec<_> = draft
+                .edge(id)
+                .unwrap()
+                .uses()
+                .flatten()
+                .map(|u| u.record().bound.clone().unwrap())
+                .collect();
+            assert_eq!(uses.len(), 2);
+            for u in uses {
+                assert!((u.acc.length().mm() - want).abs() < 1e-20, "{u:?}");
+                assert_eq!(u.basis, made.basis);
+            }
+        }
     }
 
     /// Row PF6835 (t2 1222sV): a rail on a plane, run on past both ends of its curve's knots and off
