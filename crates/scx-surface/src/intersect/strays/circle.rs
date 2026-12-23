@@ -17,7 +17,6 @@ use scx_num::vector3d::Vec3;
 
 use super::super::{Event, Kind, Shape, Target, cone_foot};
 use crate::error::SurfaceError;
-use crate::nurbs_invert::up;
 
 /// How far a sum of a few products of stored directions may be off, over their size.
 const TILT: f64 = 8.0 * f64::EPSILON;
@@ -98,12 +97,12 @@ impl Turns {
             let mut out = Vec::with_capacity(2);
             let place = Square {
                 m,
-                off: up(cx + cy),
+                off: pad(cx + cy),
                 z,
                 high: cz,
                 radius,
             };
-            if m <= up(cx + cy) {
+            if m <= pad(cx + cy) {
                 let near = place.all_near(target, tol)?;
                 return Some(Self {
                     extremes: out,
@@ -119,7 +118,7 @@ impl Turns {
                 });
             }
             let depth = match target.shape {
-                Shape::Torus { small, .. } => up(small - z.abs() + cz),
+                Shape::Torus { small, .. } => pad(small - z.abs() + cz),
                 _ => 0.0,
             };
             return Some(Self {
@@ -137,7 +136,7 @@ impl Turns {
         let s = m.copysign(x * ux + y * uy);
         // Exact where the axes are the world's; else a rounding of each direction too.
         let turned = if ex + ey == 0.0 { 0.0 } else { TILT * radius };
-        let off = [up(cx + cy + skew + turned), up(cz + turned)];
+        let off = [pad(cx + cy + skew + turned), pad(cz + turned)];
         let mut out = Vec::with_capacity(4);
         for way in [1.0, -1.0] {
             let side = target.axes.x * (way * ux) + target.axes.y * (way * uy);
@@ -311,6 +310,12 @@ fn least(mid: f64, [p, q]: [f64; 2], [a, b]: [f64; 2]) -> f64 {
     at(a).min(at(b))
 }
 
+/// `x`, a sum of a few error bounds, rounded up; none at all stays none, as it tells a number that is
+/// stored exactly.
+fn pad(x: f64) -> f64 {
+    x * (1.0 + 16.0 * f64::EPSILON)
+}
+
 /// `x` give or take `err`.
 fn around(x: f64, err: f64) -> Ivl {
     if err == 0.0 {
@@ -383,7 +388,7 @@ impl Square {
     /// Whether every place of a circle all but about the axis is proved within `tol`; `None` past
     /// a cone's apex.
     fn all_near(&self, target: &Target, tol: f64) -> Option<bool> {
-        let rho = around(self.radius, up(self.m + self.off));
+        let rho = around(self.radius, pad(self.m + self.off));
         if rho.lo.is_nan() || rho.lo <= 0.0 {
             return None;
         }
