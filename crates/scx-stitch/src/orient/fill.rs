@@ -37,8 +37,8 @@ use scx_algo::box_tree::BoxTree;
 use scx_bodyq::BodyqError;
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin, RegionId, ShellId, ShellRecord,
-    VertexId,
+    Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin, OpenError, RegionId, ShellId,
+    ShellRecord, VertexId,
 };
 use scx_mass::{Sign, solid_sign};
 use scx_num::budget::Budget;
@@ -190,56 +190,6 @@ fn make_solid(d: &mut Draft, class: &[Side]) -> Result<(RegionId, ShellId), Stit
     Ok((region, shell))
 }
 
-/// Each shell of `shells` that is in pieces made one shell a piece, in its region: sides that
-/// meet across a sector or at a vertex are one piece, as the finish check joins them. The piece
-/// of the least side keeps the shell; a shell left with nothing is removed.
-fn split_shells(d: &mut Draft, shells: &BTreeSet<ShellId>) -> Result<(), StitchError> {
-    let mut parent = sectors(d);
-    let mut held: BTreeMap<ShellId, Vec<Side>> = shells.iter().map(|&s| (s, Vec::new())).collect();
-    let mut at: BTreeMap<(ShellId, VertexId), usize> = BTreeMap::new();
-    for f in d.faces() {
-        for side in FaceSide::BOTH {
-            let shell = f.record().side(side);
-            let Some(sides) = held.get_mut(&shell) else {
-                continue;
-            };
-            sides.push((f.id(), side));
-            for u in f.record().loops.iter().flat_map(|l| &l.uses) {
-                for v in d.edge(u.edge).ok_or_else(lost)?.ends() {
-                    let here = slot((f.id(), side));
-                    let first = *at.entry((shell, v)).or_insert(here);
-                    join(&mut parent, first, here);
-                }
-            }
-        }
-    }
-    for (shell, sides) in held {
-        let rec = d.shell(shell).ok_or_else(lost)?.record();
-        let region = rec.region;
-        if sides.is_empty() && rec.wires.is_empty() && rec.lone_vertices.is_empty() {
-            d.remove_shell(shell).ok_or_else(lost)?;
-            continue;
-        }
-        let mut to: BTreeMap<usize, ShellId> = BTreeMap::new();
-        for s in sides {
-            let root = find(&mut parent, slot(s));
-            let shell = if let Some(&x) = to.get(&root) {
-                x
-            } else {
-                let x = if to.is_empty() {
-                    shell
-                } else {
-                    d.add_shell(ShellRecord::new(region)).map_err(too_large)?
-                };
-                to.insert(root, x);
-                x
-            };
-            set_shell(d, s, shell)?;
-        }
-    }
-    Ok(())
-}
-
 impl Build<'_> {
     /// The spaces the stitched sheets close off with the solids they are joined to made
     /// material, and the faces that leaves inside removed (see the [module](self)).
@@ -348,7 +298,7 @@ impl Build<'_> {
                 }));
             }
         }
-        split_shells(&mut trial, &touched)?;
+        trial.split_shells(&touched).map_err(open_error)?;
         let (body, _) = trial.finish_unoriented(&doc).map_err(finish_defect)?;
         let mut closed: Vec<Space> = Vec::new();
         let mut spaces = Vec::new();
@@ -548,90 +498,40 @@ impl Build<'_> {
             touched.insert(shell);
         }
         // The faces now between two solids, and the shells and solids they part.
-        let mut gone: Vec<FaceId> = Vec::new();
-        let mut shells: BTreeMap<ShellId, ShellId> = BTreeMap::new();
-        let mut regions: BTreeMap<RegionId, RegionId> = BTreeMap::new();
+        let mut gone: BTreeSet<FaceId> = BTreeSet::new();
         let faces: BTreeSet<FaceId> = new.iter().map(|s| s.0).collect();
         for &f in &faces {
             let [front, back] = FaceSide::BOTH.map(|side| region_of(&d, (f, side)));
-            let (front, back) = (front?, back?);
-            if !is_solid(&d, front)? || !is_solid(&d, back)? {
+            if !is_solid(&d, front?)? || !is_solid(&d, back?)? {
                 continue;
             }
-            let [a, b] = d.face(f).ok_or_else(lost)?.record().sides;
-            if a == b {
+            if is_sheet(&d, f)? {
                 // A sheet that hangs into the closed space: it would stand in the material.
                 return nothing(self.first_edge(f)?, SolidFault::Open);
             }
-            gone.push(f);
-            touched.extend([a, b]);
-            unite(&mut shells, a, b);
-            unite(&mut regions, front, back);
+            gone.insert(f);
         }
-        // Each merged shell and region put in its least.
-        let live: Vec<ShellId> = d.shells().map(scx_brep::Shell::id).collect();
-        for s in live {
-            let region = d.shell(s).ok_or_else(lost)?.record().region;
-            let to = root(&regions, region);
-            if to != region {
-                d.shell_mut(s).ok_or_else(lost)?.region = to;
-            }
-        }
-        for &r in regions.keys() {
-            if root(&regions, r) != r {
-                d.remove_region(r).ok_or_else(lost)?;
-            }
-        }
-        let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
-        for &f in &gone {
-            let rec = d.remove_face(f).ok_or_else(lost)?;
-            edges.extend(rec.loops.iter().flat_map(|l| &l.uses).map(|u| u.edge));
-        }
-        for &f in &faces {
-            if let Some(face) = d.face(f) {
-                edges.extend(
-                    face.record()
-                        .loops
-                        .iter()
-                        .flat_map(|l| &l.uses)
-                        .map(|u| u.edge),
-                );
-            }
-        }
-        let moved: Vec<(FaceId, [ShellId; 2])> = d
-            .faces()
-            .map(|f| (f.id(), f.record().sides))
-            .filter(|(_, s)| s.iter().any(|&s| root(&shells, s) != s))
+        let edges: BTreeSet<EdgeId> = faces
+            .iter()
+            .filter_map(|&f| d.face(f))
+            .flat_map(|f| f.record().loops.iter().flat_map(|l| &l.uses))
+            .map(|u| u.edge)
             .collect();
-        for (f, sides) in moved {
-            d.face_mut(f).ok_or_else(lost)?.sides = sides.map(|s| root(&shells, s));
-        }
-        for &s in shells.keys() {
-            let to = root(&shells, s);
-            if to != s {
-                let rec = d.remove_shell(s).ok_or_else(lost)?;
-                touched.remove(&s);
-                let keep = d.shell_mut(to).ok_or_else(lost)?;
-                keep.wires.extend(rec.wires);
-                keep.lone_vertices.extend(rec.lone_vertices);
-            }
-        }
+        // The faces go, the solids they part are one, and the shells are read again.
+        d.remove_faces(&gone, &BTreeSet::new(), &touched)
+            .map_err(open_error)?;
         // The edges about the closed spaces: none left hanging in the material, and none of
         // more than two faces that the solids did not have.
-        let mut ends: BTreeSet<VertexId> = BTreeSet::new();
         for &e in &edges {
-            let edge = d.edge(e).ok_or_else(lost)?;
+            // one only the faces removed used went with them
+            let Some(edge) = d.edge(e) else { continue };
             let fins: Vec<Fin> = edge.fins().collect();
             let curve = !matches!(edge.shape(), Some(EdgeShape::Collapsed));
             match fins.as_slice() {
-                [] => {
-                    ends.extend(edge.ends());
-                    d.remove_edge(e).ok_or_else(lost)?;
-                }
                 [fin] if curve && !is_sheet(was, fin.face)? => {
                     return nothing(e, SolidFault::Open);
                 }
-                [_] | [_, _] => {}
+                [] | [_] | [_, _] => {}
                 _ => {
                     let mut own = 0;
                     for fin in was.edge(e).ok_or_else(lost)?.fins() {
@@ -648,25 +548,14 @@ impl Build<'_> {
             let front = region_of(d, (f, FaceSide::Front))?;
             Ok(front == region_of(d, (f, FaceSide::Back))? && is_solid(d, front)?)
         };
-        if !regions.is_empty() {
+        if !gone.is_empty() {
             for f in d.faces().map(scx_brep::Face::id) {
                 if one(&d, f)? && !one(was, f)? {
                     return nothing(self.first_edge(f)?, SolidFault::Spine);
                 }
             }
         }
-        if !ends.is_empty() {
-            for e in d.edges() {
-                for v in e.ends() {
-                    ends.remove(&v);
-                }
-            }
-            for v in ends {
-                d.remove_vertex(v).ok_or_else(lost)?;
-            }
-        }
-        split_shells(&mut d, &touched)?;
-        Ok(Fill::Made(Box::new(d), gone))
+        Ok(Fill::Made(Box::new(d), gone.into_iter().collect()))
     }
 
     /// The least edge of the face `f`.
@@ -705,21 +594,9 @@ impl Build<'_> {
     }
 }
 
-fn root<I: Ord + Copy>(up: &BTreeMap<I, I>, mut i: I) -> I {
-    while let Some(&p) = up.get(&i)
-        && p != i
-    {
-        i = p;
+fn open_error(e: OpenError) -> StitchError {
+    match e {
+        OpenError::Full(e) => too_large(e),
+        OpenError::Absent(_) => lost(),
     }
-    i
-}
-
-/// `a` and `b` in one class, led by its least.
-fn unite<I: Ord + Copy>(up: &mut BTreeMap<I, I>, a: I, b: I) {
-    let (ra, rb) = (root(up, a), root(up, b));
-    up.entry(a).or_insert(ra);
-    up.entry(b).or_insert(rb);
-    let least = ra.min(rb);
-    up.insert(ra.max(rb), least);
-    up.entry(least).or_insert(least);
 }

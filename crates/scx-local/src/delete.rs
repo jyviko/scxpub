@@ -10113,8 +10113,7 @@ fn apply(
     // A loop left open opens the solid its piece bounded: the regions on the deleted faces'
     // two sides become one and the shells are read again, as `remove_faces` does (PF2132).
     if !plan.opened.is_empty() {
-        let regions = crate::remove::Regions::merged(body, &plan.opened);
-        crate::remove::reshell_draft(&mut draft, &regions)?;
+        draft.reshell(&scx_brep::JoinedRegions::across(body, &plan.opened))?;
     }
     // perf: one face merge for each flat but one of a cone's closed ring, ahead of the heal's own.
     if plan.kept.len() > 1 {

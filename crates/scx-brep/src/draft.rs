@@ -20,6 +20,7 @@
 mod curve_join;
 mod heal;
 mod lumps;
+mod open;
 mod radial;
 mod reverse;
 mod split;
@@ -56,6 +57,7 @@ use crate::touched::Touched;
 use crate::view::{At, Drafting, Edge, Face, Region, Shell, Vertex};
 
 pub use heal::{EdgeJoin, FaceMerge, Healed, Left, Refusal, Why};
+pub use open::{JoinedRegions, OpenError};
 pub use radial::{Coincident, FinOrderError, RadialOrder};
 pub use reverse::ReverseError;
 pub use split::SplitError;
