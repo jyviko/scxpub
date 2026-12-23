@@ -569,7 +569,7 @@ point side_round_1_65_cut_15_rim_round_1_3_nurbs
   expect match
 
 point side_round_1_65_cut_15_rim_round_1_4
-  note The bore's rim round runs over the breakout rounds beside it. scx refuses it (blend_loop); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.719187).
+  note The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_roll_on); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.719187).
   row PF7374
   mode sample
   param corner round
@@ -586,10 +586,10 @@ point side_round_1_65_cut_15_rim_round_1_4
   param side_size 1.65
   pin {"area":10401.719196573931,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613187}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_loop","node":8,"outcome":"blend_loop","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
 
 point side_round_1_65_cut_15_rim_round_1_4_nurbs
-  note NURBS twin of side_round_1_65_cut_15_rim_round_1_4: The bore's rim round runs over the breakout rounds beside it. scx refuses it (blend_loop); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.719187).
+  note NURBS twin of side_round_1_65_cut_15_rim_round_1_4: The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_roll_on); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.719187).
   row PF7374
   mode sample
   param corner round
@@ -606,10 +606,10 @@ point side_round_1_65_cut_15_rim_round_1_4_nurbs
   param side_size 1.65
   pin {"area":10401.719106626122,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.10582613178}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_loop","node":8,"outcome":"blend_loop","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
 
 point side_round_1_65_cut_15_rim_round_1_5
-  note The bore's rim round runs over the breakout rounds beside it. scx refuses it (blend_loop); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.834740).
+  note The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_roll_on); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.834740).
   row PF7374
   mode sample
   param corner round
@@ -626,7 +626,7 @@ point side_round_1_65_cut_15_rim_round_1_5
   param side_size 1.65
   pin {"area":10401.638723705348,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71388.99027354333}
   expect known
-  scx {"area":null,"kind":"defect","name":"blend_loop","node":8,"outcome":"blend_loop","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"trace_roll_on","node":8,"outcome":"trace_roll_on","rank":0,"volume":null}
 
 point side_round_1_65_cut_15_rim_round_1_5_nurbs
   note NURBS twin of side_round_1_65_cut_15_rim_round_1_5: The bore's rim round runs over the breakout rounds beside it. scx refuses it (trace_station); solidcore builds it, at the volume of an integral without a kernel (the rim's round removes 0.834740).
