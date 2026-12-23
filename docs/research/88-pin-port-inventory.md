@@ -152796,3 +152796,67 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+Two rods of radius 3 on nearly one axis, their radii 1e-7 apart, were refused ("a component took two answers"). The pair was read as
+the equal pair, two ellipses crossing in two nodes, because `b` moved onto `a`'s sphere moves no point by more than the tolerance.
+The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a lean of 4.5e-4. At 1e-5 apart the trace ran out of budget.
+- **The section** (`scx_ssi::analytic::crossing`, derivation in its module docs): `y'^2 - y^2 = G(x)`, `z = (y' - c y) / s`, as C1 cubics each
+  proved within the stated `near`, a sixteenth of the tolerance or of the neck. At 1/256 the section gave up on knees of long pairs.
+- **Which pairs, decided from the two cylinders** (`Pair::of`): radii apart plus axes apart at most two tolerances. The trace proves two walls
+  apart only past `tol + shift + delta`. The second tolerance is room, and a sum past two does not prove that the branches part: `d` can be the radii's
+  difference. Within it: ellipses where they are proved within the tolerance of the section, else the section. Past it: the trace, as before.
+  Two methods for one curve, split by range.
+- **Its frame** is read from exact products: the cosine from the axes' dot product, not from the sine (`1e-8` off square that lost it whole, and rods of
+  2000 had curves 2e-5 off a wall that said 6.25e-7), the foot of the common normal, and the way `y'` leans. The proof takes in the roundings of
+  the frame, the sizes and the point's place, so `near` is the distance from the two walls as given.
+- **A node is admitted by an upper bound** (`Pair::node`): the ellipses and the section stand within `sqrt(max |G| / s)` of each other on either wall,
+  and that is stated. The lower bound (`Pair::necks`) only proves that branches part. No pair counts as equal by the rounding of its inputs
+  any more: `1e-12` apart at a sine of 4.5e-4 the branches pass 2.3e-4 apart, at x 2000 as at 0.
+- **A node's curves are the ellipses themselves** (`section::cylinder_exact`). A plane's section by itself is read as a circle, or as two lines, within the
+  tolerance, and those stood off what the pair stated: rods of radius 0.001 at 0.016 rad, `1e-16` apart, stated 3.5e-9 for a circle 3.2e-8 off its own wall;
+  equal ones stated nothing; at 1.9e-5 rad over a half length of 1 the two lines stood 1.8e-7 off the other wall and stated nothing. A touch and a miss are read as before.
+- **The gate against runs** (main, unions and differences, both modes, leans 5e-6 to 0.1): at exactly 1e-5 apart main refuses; from 1.01e-5 up it
+  gives the true volume, but at a lean of 1e-5 with radii 1.95e-5 to 2.7e-5 apart, refused by the pcurve writer (`pcurve_loop_winds`). That band
+  crosses the gate and is refused on both sides of it, at 1.99e-5 by the closed form too: the trace is not its cause. Not found.
+  The band, leans 7e-6 to 1.4e-5, both modes, x 0 and 2000: it moves with the lean (1e-5: 1.95e-5 to 2.8e-5; 1.1e-5: 2.4e-5 to 3e-5;
+  1.4e-5: from 3.3e-5; 9e-6: up to 2.4e-5; 7e-6: up to 2.05e-5) and is the same before and after this row. solidcore refuses all of it.
+  Its cause is where a rod's seam lies: every refusal has the crescent one rod leaves outside the other less than the tolerance deep (0 to 1e-5) along a
+  seam, at the end it opens to. Each rod's seam turned by 0.6 to 1.6, the crescents deeper there or absent, all twelve pairs tried build. Not fixed: the crossing of the seam is to be handled.
+- **Equal rods at leans 1.2e-6 and 1.5e-6** (20 long; 9e-6 and 1.1e-5 apart at the ends) are refused, and at 1.5e-6 and x 2000 a union did not end
+  within ten minutes; the same with a node's circle and lines as before.
+- **Open: one rod in the other, touching at one side** (`d = r_b - r_a`): left with the equal pair's answer, two nodes where there is one, its ellipses
+  bounded by nothing and saying nothing. The section's proof has no rate at a node.
+  Refused on nearly one axis, as before (1e-7 apart at a lean of 1e-3).
+- **Nets** read as cylinders take a curve that states its distance (`Found::read`).
+  So does a torus net cut by a plane off its inner equator by a rounding: 1000 mm out the Full check left two `FacesCross` undecided under Prove (PF7509);
+  now none out to 16384 mm (`figure_eight_far.rs`; with the old rule back, the two return).
+- **Expectation changed:** equal cylinders with a radius or an axis 0.4 of the tolerance apart, axes 1.1 rad apart, had two nodes and have none:
+  their branches pass 6e-3 mm apart. 2 tolerances apart they were `General` and are solved.
+- **A tilted bore now builds** (`tilted_bore.rs`, leaning 3e-5, 7.5e-6 wider): it was refused as thinner than the resolution (PF2740), because the
+  walls were read as crossing in nodes and the floor's rim ran along the hole's wall about one. The branches pass 1.7 apart, and the
+  crescent is 3e-5 thick at the floor. Held to the closed form's volume, with 1.05e-5 built and 9.5e-6 refused beside it.
+- **The Full check under Prove** leaves no `FacesCross` undecided on any pair of `near_axes.rs`. Two unions with radii 1e-3 apart, traced pairs, had two each
+  until main's changes to the check of 12-23 (PF7012 and PF7236; which of them, not looked for).
+- **Cost:** booleans/1649 0.024 G (Sample), 0.023 G (Prove), as before; the pin 0.188 G.
+- **Pin:** no function ported; it refuses more of these (docs/12 `rods-on-nearly-one-axis-refused`).
+- A wider form, for any two crossing cylinders, is on branch `area-near-axis-1`: it changed curves in ordinary parts and was not finished.
+- sampled: none. retries: none.
+
+## PF7477 as built (2026-12-23, area-step-seamless-ball): a ball written without a seam is completed from its rims
+
+- A STEP file may write a ball with holes as one sphere face bounded by the holes' rims alone: no seam edge and no `VERTEX_LOOP` at a pole. Which side of a rim the face is, only the way the rim runs says. The seam pass
+  (`assemble/seam/outside.rs`) takes the face as the outside of its rims where another statement of the file proves it, as the pin does (#34324: `complete_sphere_outside`, `complete_revolved_outside`, `patch_beside`,
+  `runs_right`, `wall_areas`, `beyond`).
+- One rim is settled by a face beside it: one on the same sphere, or a plane, a cylinder or a cone whose own loops run the right way round and which runs the rim against the sphere's face. Before, only the same sphere or a plane
+  did. Two rims or more settle each other: each must have the next on its left.
+- The sphere is then turned about its centre to put its upper pole inside a rim, the first that leaves the seam a clear angle. Where none does (a C-shaped rim) the axis stays and the face gets a meridian clear of the rims.
+- A rim through the sphere's own pole is split there by the pole pass, as before; on the turned sphere it no longer passes a pole. The turned axis is the seat every such face gets, not a way round the pole.
+- A revolution closed at both poles (a squashed ball) cut flat beside its axis gets its seam on the first quarter line clear of the cuts. The half of the revolved conic such a face lies on is read from the flat disk beside a rim
+  (`Reading::pierced_half`, scx's own: the pin keeps the revolution as written, scx names its half first).
+- Where the face beside a lone rim is right itself and runs the rim the same way as the sphere's face, the rim is what is wrong: it is turned and noted (`Note::TurnedFace`), so a domed peg keeps its dome.
+- Decided on enclosures: turns and signed areas over the Bezier pieces of 16 parts of each edge, with the most each is off by (`about::sweep`). An answer inside that bound settles nothing and the face stays as read.
+- Tests: `outside/tests.rs`, the pin's three assembler tests (`a_sphere_face_between_rims_alone_...`, `a_wall_the_right_way_round_...` with its 16 walls, `a_sphere_face_round_a_c_shaped_rim_...`); in `sc_b17_step.rs` the pin's
+  `a_ball_with_holes_written_without_a_seam_imports_whole`, `a_revolved_ellipse_cut_flat_...` and `a_domed_peg_...`, and beyond them a hole over the pole, a hole and a cut whose rims pass through it, a hole right through, half a
+  ball split through its poles and the ball of `126 pi`. All volumes and areas are closed forms.
+- Still refused (`EitherHalf`): a round hole in the side of a squashed ball, and a squashed ball cut by a plane tilted to its axis. No flat disk square to the axis, or beside a rim off it, says which half of the conic the face
+  is on.
+- sampled: none. retries: none.

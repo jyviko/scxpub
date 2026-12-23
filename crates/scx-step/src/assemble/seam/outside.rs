@@ -124,6 +124,16 @@ impl Assembler<'_> {
         } else {
             nat.iter().map(|l| reversed(l)).collect()
         };
+        // A loop that runs anticlockwise about the outward normal is the face's outer bound: the
+        // face is inside it and needs no other (the pin's test of its patches' areas). A loop
+        // through a pole has no area about this axis, and is left to the proof.
+        let bounded = rims.iter().any(|l| {
+            self.sweep(&own, l)
+                .is_some_and(|s| s.turns == 0 && s.area > s.error)
+        });
+        if bounded {
+            return None;
+        }
         let proved = if rims.len() == 1 {
             let (radius, reach) = (sphere.radius().mm(), self.allowance());
             let mine = self.faces.get(fi)?.loops.first()?;
@@ -196,7 +206,10 @@ impl Assembler<'_> {
         let mut n = 0.0;
         for u in &lift.uses {
             let curve = &self.edge_in(u.edge)?.curve;
-            for &t in &u.ts {
+            // The last sample is the next use's first: counted once, a whole circle's mean is
+            // its centre.
+            let own = u.ts.len().saturating_sub(1);
+            for &t in u.ts.iter().take(own) {
                 sum += curve.point(t) - centre;
                 n += 1.0;
             }
@@ -542,7 +555,7 @@ impl Assembler<'_> {
             _ => return None,
         };
         let frame = Frame::new(
-            tip.unwrap_or(frame.origin()),
+            tip.unwrap_or_else(|| frame.origin()),
             frame.z().as_vec(),
             frame.x().as_vec(),
         )?;
@@ -650,3 +663,6 @@ fn off_the_pole(surface: &Surface) -> f64 {
         v - 1.0
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1104,6 +1104,8 @@ fn whole_solid(text: &str) -> Result<Brep, String> {
 #[test]
 fn a_ball_with_holes_written_without_a_seam_imports_whole() {
     type Holes<'a> = &'a dyn Fn(&mut PoleLoopBall);
+    // Its name, the ball's centre, its holes, its faces, and the volume and area each takes.
+    type Case<'a> = (&'a str, V, Holes<'a>, usize, Vec<(f64, f64)>);
     let (radius, r) = (10.5_f64, 3.0_f64);
     let hole = |r: f64, foot: f64, floor: f64| {
         let h = (radius * radius - r * r).sqrt();
@@ -1140,7 +1142,7 @@ fn a_ball_with_holes_written_without_a_seam_imports_whole() {
         hole(r, r, -h).0 + hole(r, r, h).0,
         hole(r, r, -h).1 - PI * r * r - 2.0 * PI * radius * (radius - h),
     );
-    let cases: [(&str, V, Holes<'_>, usize, Vec<(f64, f64)>); 16] = [
+    let cases: [Case<'_>; 16] = [
         (
             "a blind hole",
             origin,
@@ -1290,7 +1292,8 @@ fn a_ball_with_holes_written_without_a_seam_imports_whole() {
     for (case, centre, holes, faces, taken) in cases {
         let mut file = PoleLoopBall::bounded_by_rims(centre, radius);
         holes(&mut file);
-        let volume = 4.0 / 3.0 * PI * radius.powi(3) - taken.iter().map(|t| t.0).sum::<f64>();
+        let volume =
+            4.0 / 3.0 * PI * fmath::powi(radius, 3) - taken.iter().map(|t| t.0).sum::<f64>();
         let area = 4.0 * PI * radius * radius + taken.iter().map(|t| t.1).sum::<f64>();
         match whole_solid(&file.file()) {
             Err(e) => failed.push(format!("{case}: {e}")),
@@ -1308,7 +1311,7 @@ fn a_ball_with_holes_written_without_a_seam_imports_whole() {
     // rim's corners, at sqrt(R^2 - 8), and to the sphere's top.
     let mut file = PoleLoopBall::bounded_by_rims(origin, radius);
     file.square_pocket(2.0, 6.0);
-    let whole = 4.0 / 3.0 * PI * radius.powi(3);
+    let whole = 4.0 / 3.0 * PI * fmath::powi(radius, 3);
     let (least, most) = (
         whole - 16.0 * (radius - 6.0),
         whole - 16.0 * ((radius * radius - 8.0).sqrt() - 6.0),
