@@ -315,7 +315,8 @@ fn a_revolved_profile_trims_and_splits_with_its_walls_facing_out() {
 /// `surface_kind.rs::a_plane_face_square_to_the_axis_gives_its_lines`: a tube about the x axis
 /// (bore 40, wall 8) with a 60 degree V, a land 2 and its end at x = -1, its land the plane
 /// x = -1 from radius 40 to 42. Cut by the plane z = 0 through the axis, the land gives its two
-/// lines at x = -1, y from -42 to -40 and from 40 to 42.
+/// lines at x = -1, y from -42 to -40 and from 40 to 42. Cut by its own plane it has no lines:
+/// SolidCraft answers no section, scx the face itself, a sheet ([`scx_boolean::face_section`]).
 #[test]
 fn a_plane_face_square_to_the_axis_gives_its_lines() {
     use scx_num::vector3d::Vec3;
@@ -374,4 +375,18 @@ fn a_plane_face_square_to_the_axis_gives_its_lines() {
             "{got:?} {want:?}"
         );
     }
+    let own = tube.face(land[0]).unwrap().surface().clone();
+    let itself = scx_boolean::face_section(&tube, land[0], &own, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    eprintln!(
+        "LAND {} faces {} edges",
+        itself.faces().count(),
+        itself.edges().count()
+    );
+    assert_eq!(itself.faces().count(), 1);
+    assert!(
+        itself.edges().all(|e| e.fins().count() == 1),
+        "a line beside the land itself"
+    );
 }

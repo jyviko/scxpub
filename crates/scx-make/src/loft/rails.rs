@@ -1913,9 +1913,10 @@ mod tests {
     /// #12032): a keel on an upright plane and a sheer on a level one, at 90 degrees, face along
     /// the loft whichever way the keel's plane faces; sections within 60 degrees turn the short
     /// way, even where the loft's direction reverses; a first section along the loft takes its
-    /// facing from the next section the loft decides. The pin's case of a loft with no
-    /// direction at the first section is not portable: scx's direction is the plain loft's
-    /// central difference, which refuses where it has none (as every station there does).
+    /// facing from the next section the loft decides. Where the loft has no direction at the
+    /// first section the pin takes the facing from the next section too; scx's direction is the
+    /// plain loft's difference of middles, which refuses where it has none, and that refusal
+    /// stands.
     #[test]
     fn section_normals_face_along_the_loft_and_turn_the_short_way() {
         let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
@@ -1940,6 +1941,15 @@ mod tests {
         for first in [facing(x, z), facing(z, x)] {
             let n = normals(&[first, tilted], |_| z);
             assert!(n[0].dot(n[1]) > 0.0 && n[1].dot(z) > 0.0, "{n:?}");
+        }
+        // No loft direction at the first section.
+        for first in [facing(x, z), facing(z, x)] {
+            let none = LoftError::Refused(LoftRefusal::Shrinks { span: 0 });
+            let n = section_normals(&[first, tilted], |k| match k {
+                0 => Err(none.clone()),
+                _ => Ok(Vec3::new(0.0, 0.6, 0.8)),
+            });
+            assert_eq!(n, Err(none));
         }
     }
 

@@ -272,6 +272,11 @@ fn stitch_retains_exact_history_when_import_changes_loop_starts() {
         }
     }
     assert_eq!(from, vec![1; 6], "one face from each sheet");
+    // every edge is one of sheet 0's four, kept, or names the edges it came from
+    let edges = &out.done.changes.edges;
+    for e in body.edges() {
+        eprintln!("EDGE {:?} {:?}", e.id(), edges.origins(e.id()));
+    }
     assert!(
         body.edges().all(|e| e.fins().count() == 2),
         "every edge is shared by two faces"

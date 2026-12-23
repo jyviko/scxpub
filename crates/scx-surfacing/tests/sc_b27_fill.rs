@@ -30,7 +30,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_repair::Fill;
 use scx_surface::Surface;
-use scx_surfacing::fill::{Patch, PatchSpec, patch_edges};
+use scx_surfacing::FeatureError;
+use scx_surfacing::fill::{FillCause, Patch, PatchSpec, patch_edges};
 
 fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let d = Document::default();
@@ -79,6 +80,11 @@ fn cut_height(x: f64) -> f64 {
 /// SolidCraft's `cup`: the cut prism less its cut top (a sheet), and a point on each rim edge
 /// (the polygon sides' middles in plan, at the cut's height).
 fn cup(corners: &[[f64; 2]]) -> (Brep, Vec<Point3>) {
+    cup_from(corners, 0.0)
+}
+
+/// [`cup`] with its floor at `floor`: the same rim.
+fn cup_from(corners: &[[f64; 2]], floor: f64) -> (Brep, Vec<Point3>) {
     let d = Document::default();
     let n = corners.len();
     let q = |k: usize| Point2::new(corners[k % n][0], corners[k % n][1]);
@@ -88,7 +94,7 @@ fn cup(corners: &[[f64; 2]]) -> (Brep, Vec<Point3>) {
         scx_make::extrude(
             &r,
             &Frame::WORLD,
-            scx_make::Span::new(mm(0.0), mm(20.0)),
+            scx_make::Span::new(mm(floor), mm(20.0)),
             cx,
         )
     })
@@ -176,47 +182,57 @@ fn clean(b: &Brep, crown: f64) {
     assert!(r.list.is_empty(), "crown {crown}: {r:?}");
 }
 
-/// SolidCraft `a_crowned_patch_fills_its_middle_and_keeps_its_edges`: crowns of +-0.1 are
-/// free-form faces closing the cup Full-clean, their middles 2 x 0.1 x the loop's size apart
-/// (within 10%: the loop's plane is a little tilted); a planar loop is its plane whatever the
-/// crown. (SolidCraft crowns +-0.25 and checks the patch face alone:
-/// the cup's middle is about 55 across, so -0.25 drops the middle about 14 below a top 10
-/// high, through the floor; here the cup is closed and checked, so the crowns stay clear.)
+/// SolidCraft `a_crowned_patch_fills_its_middle_and_keeps_its_edges`: crowns of +-0.25 are one
+/// free-form face each closing the cup Full-clean (the loop's edges on it within tolerance), the
+/// middle of the height field's own box moved by the crown times that box's diagonal, to 1e-6
+/// of it; a planar loop is its plane whatever the crown; a crown out of range is refused by
+/// name. (The cup's floor is 20 lower than SolidCraft's, which leaves the loop as it is: -0.25
+/// drops the middle about 14 below a top 10 high, and here the cup is closed and checked.)
 #[test]
 fn a_crowned_patch_fills_its_middle_and_keeps_its_edges() {
-    let (open, rim) = cup(&regular(5, 0.3));
+    let (open, rim) = cup_from(&regular(5, 0.3), -20.0);
     let plain = patch(&open, &rim, 0.0);
     let pa = patched_area(&plain);
-    let base = height_over(plain.body.solid().unwrap().body.body(), 0.0, 0.0);
-    let mut bumps = Vec::new();
-    for crown in [0.1, -0.1] {
+    let field = |p: &Patch| {
+        let [f] = p.hole.faces.as_slice() else {
+            panic!("{} faces", p.hole.faces.len())
+        };
+        let b = p.body.solid().unwrap().body.body();
+        match b.face(*f).unwrap().surface() {
+            Surface::Nurbs(s) => std::sync::Arc::clone(s),
+            other => panic!("not a height field: {other:?}"),
+        }
+    };
+    let middle = |s: &scx_nurbs_surface::NurbsSurface<3>| {
+        let at = s.domain().mid();
+        Point3::from_array(
+            s.point([at.x, at.y], [scx_nurbs::Approach::Above; 2])
+                .unwrap(),
+        )
+    };
+    eprintln!(
+        "CROWN plain {:?} faces {}",
+        plain.hole.fill,
+        plain.hole.faces.len()
+    );
+    let base = field(&plain);
+    for crown in [0.25, -0.25] {
         let full = patch(&open, &rim, crown);
         let a = patched_area(&full);
-        let b = full.body.solid().unwrap().body.body();
-        assert!(
-            full.hole
-                .faces
-                .iter()
-                .all(|&f| !matches!(b.face(f).unwrap().surface(), Surface::Plane(_)))
-        );
-        clean(b, crown);
+        clean(full.body.solid().unwrap().body.body(), crown);
         assert!((a - pa).abs() > 1e-3 * pa, "crown {crown} changed nothing");
-        bumps.push(height_over(b, 0.0, 0.0) - base);
+        let s = field(&full);
+        assert_eq!(s.domain(), base.domain(), "crown {crown}");
+        let across = s.domain().max() - s.domain().min();
+        let size = across.x.hypot(across.y);
+        let moved = middle(&s) - middle(&base);
+        eprintln!("CROWN {crown} moved {moved:?} size {size}");
+        assert!(
+            (moved.length() - crown.abs() * size).abs() < 1e-6 * size,
+            "crown {crown}: the middle moved {moved:?}, the box is {size} across"
+        );
+        assert!(moved.z * crown > 0.0, "crown {crown}: moved {moved:?}");
     }
-    // Crowned, the fill is the loop's height field moved by crown x the size of its box (the
-    // pin's; the loop's box in plan and 1% more each way, about 55 here); the plain fill is
-    // scx's n-sided patch, so the two crowns are measured from each other: 2 x 0.1 x size apart.
-    let corners = regular(5, 0.3);
-    let span = |k: usize| {
-        let v = corners.iter().map(|c| c[k]);
-        v.clone().fold(f64::MIN, f64::max) - v.fold(f64::MAX, f64::min)
-    };
-    let size = 1.02 * span(0).hypot(span(1));
-    let apart = bumps[0] - bumps[1];
-    assert!(
-        (apart - 0.2 * size).abs() < 0.1 * 0.2 * size,
-        "{bumps:?} against 0.2 x {size}"
-    );
 
     // A box less its top: a planar loop is its plane, crowned or not.
     let boxed = with_cx(|cx| scx_make::block(&Frame::WORLD, [mm(10.0); 3], cx))
@@ -242,6 +258,21 @@ fn a_crowned_patch_fills_its_middle_and_keeps_its_edges() {
     ];
     let lid = patch(&lid_open, &picks, 1.0);
     assert_eq!(lid.hole.fill, Fill::Plane, "a planar loop is a plane");
+
+    for crown in [f64::NAN, f64::INFINITY, 3.01, -0.91, 1e300] {
+        let spec = PatchSpec {
+            crown,
+            ..PatchSpec::default()
+        };
+        let refused = with_cx(|cx| patch_edges(&lid_open, &picks, &spec, cx));
+        match refused {
+            Err(FeatureError::Op {
+                cause: FillCause::Crown { crown: named },
+                ..
+            }) => assert!(named.to_bits() == crown.to_bits(), "{crown}: names {named}"),
+            other => panic!("crown {crown}: {other:?}"),
+        }
+    }
 }
 
 /// SolidCraft `a_flat_corner_between_two_edges_is_kept`: a rim of five straight-in-plan edges,

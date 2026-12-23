@@ -2768,6 +2768,13 @@ fn the_tiny_knot_span_block_exports_its_knots_scaled_exactly_and_reads_back_as_t
         splines += 1;
     }
     eprintln!("{splines} splines written");
+    for l in out
+        .split(';')
+        .filter(|l| l.contains("B_SPLINE_CURVE_WITH") || l.contains("LINE("))
+        .take(6)
+    {
+        eprintln!("{l}");
+    }
     let again = import_text(&out);
     let b = the_solid(&again, "case 3098 again");
     let (v, a, _) = measure(&b.body);

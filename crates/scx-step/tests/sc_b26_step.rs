@@ -23,6 +23,7 @@
 use core::f64::consts::PI;
 
 use scx_bodyq::{Equivalence, prism_equivalent};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
@@ -364,9 +365,25 @@ fn actual_drilled_prism_and_step_reopen_are_certified_without_history() {
     assert_eq!(export(&source), before);
 }
 
+/// The plate's hole cut by a Boolean, the block less a cylinder of its own height (its ends on
+/// the block's faces), then moved, written and read: the same prism, and that of the plate
+/// extruded with its hole. (SolidCraft's wrong walls are `scx-make`'s `sc_b26/prism.rs`.)
 #[test]
 fn rotated_current_boolean_prism_step_and_wrong_surface_incidence() {
-    let source = drilled(6.0, 0.0);
+    let stock =
+        run(|cx| scx_make::block(&Frame::WORLD, [20.0, 20.0, 10.0].map(Length::from_mm), cx))
+            .unwrap()
+            .body;
+    let at = Frame::new(Point3::new(10.0, 10.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let cutter = run(|cx| scx_make::cylinder(&at, Length::from_mm(6.0), Length::from_mm(10.0), cx))
+        .unwrap()
+        .body;
+    let source = run(|cx| boolean(&stock, &cutter, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    full_clean("cut", &source);
+    assert_eq!(source.faces().count(), 7);
+    assert_eq!(same(&source, &drilled(6.0, 0.0)), Equivalence::Same);
     // moved by (30, 20, 10) and turned 0.7 about the axis (1, 2, 3) through the origin
     let doc = Document::default();
     let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();

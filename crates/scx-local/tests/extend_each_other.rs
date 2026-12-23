@@ -13,7 +13,7 @@
 
 use crate::common;
 
-use common::{class, doc, edge_through, plain, rel, total_area, with_cx};
+use common::{class, doc, edge_through, one_area, plain, rel, total_area, with_cx};
 use scx_brep::op::{Done, PlainCx};
 use scx_brep::{Brep, EdgeId, FaceId, Origin};
 use scx_check::Class;
@@ -71,6 +71,22 @@ fn plate() -> Brep {
     rect_in(&plain(), 0.0, 0.0, 20.0, 20.0)
 }
 
+/// The plate with the quarter disc of radius 5 about (0, 0) cut away: a face with an arc in
+/// its loop, 400 - 25 pi / 4, its corner (20, 20) and the edges there as the plate's.
+fn bitten_plate() -> Brep {
+    let segs = vec![
+        Segment::line(p2(5.0, 0.0), p2(20.0, 0.0)),
+        Segment::line(p2(20.0, 0.0), p2(20.0, 20.0)),
+        Segment::line(p2(20.0, 20.0), p2(0.0, 20.0)),
+        Segment::line(p2(0.0, 20.0), p2(0.0, 5.0)),
+        Segment::arc(p2(0.0, 0.0), p2(0.0, 5.0), p2(5.0, 0.0), Sense::Reversed),
+    ];
+    let r = Region::new(segs, vec![], doc().resolution()).unwrap();
+    sheet(&[r], &plain(), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
 /// The strip off the base's edge x = 20 at `deg` up from the base, `len` long, along y from
 /// `y0` to `y1`: the points (x0 + s cos, y, s sin), s in 0..len.
 fn strip_x(x0: f64, y0: f64, y1: f64, deg: f64, len: f64) -> Brep {
@@ -102,8 +118,13 @@ fn sewn(parts: &[&Brep]) -> Brep {
 /// The plate with strips off x = 20 (`a` degrees, `la` long) and y = 20 (`b`, `lb`), leaving
 /// a gap between them at the corner (20, 20, 0).
 fn with_strips(a: f64, la: f64, b: f64, lb: f64) -> Brep {
+    with_strips_on(&plate(), a, la, b, lb)
+}
+
+/// [`with_strips`] on another base whose edges x = 20 and y = 20 are the plate's.
+fn with_strips_on(base: &Brep, a: f64, la: f64, b: f64, lb: f64) -> Brep {
     sewn(&[
-        &plate(),
+        base,
         &strip_x(20.0, 0.0, 20.0, a, la),
         &strip_y(20.0, 1.0, b, lb),
     ])
@@ -168,14 +189,22 @@ fn grows() -> (f64, f64) {
 /// P = (20 + 8 sin 15 / tan 30, 20 + 8 cos 15, 8 sin 15), the taller running on along the line
 /// to its top Q = (20 + 5 cos 30, 20 + 2.5 / tan 15, 2.5). Three faces, as many edges and
 /// vertices as before; every continuation alike (a plane continues as itself); the picks in
-/// either order. The strips are each the face it was; the base is kept.
+/// either order. The strips are each the face it was, grown by its own triangle; the base is
+/// kept; the joint is the one edge they share, V to P; nothing reaches past Q. The same on the
+/// plate with a bite out of its far corner, whose loop holds an arc.
 #[test]
 fn two_strips_extended_at_each_other_meet_on_their_planes_line() {
+    strips_meet_on(&plate(), 400.0);
+    strips_meet_on(&bitten_plate(), 400.0 - 6.25 * core::f64::consts::PI);
+}
+
+fn strips_meet_on(base: &Brep, base_area: f64) {
     let (a, b) = (rad(30.0), rad(15.0));
     let (ga, gb) = grows();
-    let s = with_strips(30.0, 5.0, 15.0, 8.0);
+    assert!(rel(total_area(base), base_area) < 1e-9);
+    let s = with_strips_on(base, 30.0, 5.0, 15.0, 8.0);
     let picks = [end_on_x(30.0, 5.0), end_on_y(15.0, 8.0)];
-    let want = 400.0 + 260.0 + ga + gb;
+    let want = base_area + 260.0 + ga + gb;
     for how in [
         Continuation::Natural,
         Continuation::Tangent,
@@ -210,7 +239,8 @@ fn two_strips_extended_at_each_other_meet_on_their_planes_line() {
         .find(|f| *f != fa && *f != fb)
         .unwrap();
     assert!(o.face(base).is_some() && out.changes.faces.origins(base).is_none());
-    for f in [fa, fb] {
+    assert!(rel(one_area(o, base), base_area) < 1e-9);
+    let strips = [(fa, 100.0 + ga), (fb, 160.0 + gb)].map(|(f, area)| {
         let made: Vec<FaceId> = o
             .faces()
             .map(scx_brep::Face::id)
@@ -222,6 +252,28 @@ fn two_strips_extended_at_each_other_meet_on_their_planes_line() {
             })
             .collect();
         assert_eq!(made.len(), 1, "{f:?}: {:?}", out.changes.faces);
+        let got = one_area(o, made[0]);
+        assert!(rel(got, area) < 1e-9, "{f:?}: {got} vs {area}");
+        made[0]
+    });
+    let joint: Vec<_> = o
+        .edges()
+        .filter(|e| strips.iter().all(|f| e.fins().any(|u| u.face == *f)))
+        .map(|e| [e.start().point(), e.end().point()])
+        .collect();
+    let [[x, y]] = joint.as_slice() else {
+        panic!("the strips share {joint:?}")
+    };
+    let v = Point3::new(20.0, 20.0, 0.0);
+    let p = Point3::new(p[0], p[1], p[2]);
+    let runs = |x: &Point3, y: &Point3| x.distance(v) < 1e-9 && y.distance(p) < 1e-9;
+    assert!(runs(x, y) || runs(y, x), "the joint runs {x:?} to {y:?}");
+    // The certified box stands off the sheet by up to the resolution.
+    let top = with_cx(|cx| scx_bodyq::tight_body_box(o, cx))
+        .unwrap()
+        .max();
+    for (got, want) in [(top.x, q[0]), (top.y, q[1]), (top.z, q[2])] {
+        assert!((-1e-9..1.01e-6).contains(&(got - want)), "{top:?} vs {q:?}");
     }
     let swapped = met(&s, &[picks[1], picks[0]]);
     assert!(rel(total_area(&swapped.body), want) < 1e-6);
@@ -529,10 +581,21 @@ fn a_part_apart_stays_apart_when_two_strips_meet() {
     let joined = out.edges().filter(|e| e.fins().len() == 2).count();
     let before = s.edges().filter(|e| e.fins().len() == 2).count();
     assert_eq!(joined, before + 1);
+    let shelf = face_on(&out, [x + 5.0, 25.0, 2.5]);
+    assert!(rel(one_area(&out, shelf), 30.0) < 1e-9);
+}
+
+/// The one face of the boundary edge through `p`.
+fn face_on(b: &Brep, p: [f64; 3]) -> FaceId {
+    let mut fins = b.edge(edge_through(b, p)).unwrap().fins();
+    let face = fins.next().unwrap().face;
+    assert!(fins.next().is_none(), "an edge at {p:?} between two faces");
+    face
 }
 
 /// How far two faces are continued goes by their own size, not the sheet's: a rectangle
-/// apart 2e7 off (x = 2e7..+10, y = 0..10) leaves the meeting as without it.
+/// apart 2e7 off (x = 2e7..+10, y = 0..10) leaves the meeting as without it, the rectangle as
+/// it was.
 #[test]
 fn a_far_part_apart_does_not_stop_two_strips_meeting() {
     let (ga, gb) = grows();
@@ -545,6 +608,8 @@ fn a_far_part_apart_does_not_stop_two_strips_meeting() {
         total_area(&out)
     );
     assert_eq!(out.faces().len(), 4);
+    let apart = one_area(&out, face_on(&out, [far + 5.0, 0.0, 0.0]));
+    assert!(rel(apart, 100.0) < 1e-9, "{apart}");
 }
 
 /// The vertex at `p`.
