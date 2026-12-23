@@ -150663,7 +150663,7 @@ sampled: none. retries: none.
 | scx-step `geom::cornered` | the quadric, on the net's side, for every face on it | the file's net is kept |
 | scx-import-sc `natural`, `placed_quadric` | the sense the labelled quadric is built in | exact, the kind being the record's own, with `RoundedPole` owed; not owed where the face's extent lies in the box. `SingularPiece` and `UnreadSpan` stay as they are |
 | scx-local `replace::continued`, `delete::mouths` | the plane, or the cylinder, in the net's place | the net is kept |
-| scx-boolean `analytics::read`, `reading::read` | the operand's face as the quadric, its normal the net's | the net is used |
+| scx-boolean `analytics::read`, `reading::read` | the operand's face as the quadric, its normal the net's | the net is used: a ball's octant whose own pole is a point by rounding only (control points some `1e-16` mm apart, `ellipse_kind`) is written with its net now, not as its sphere |
 | scx-blend `flat::read_as`, `plane_over` | the face as the plane, cylinder or cone | the net is used |
 | scx-blend `closed::still::recognised` | the cylinder or torus the ball is put on one side of | read by its curvature |
 | scx-check `cross::read_as`, `crossing_planes` | the face as a plane or cylinder at a smooth joint, or a flat face crossing another | asked as itself |
