@@ -4408,23 +4408,25 @@ mod tests {
     /// number of them: one height all round under points far out, and a turn with no midpoint.
     #[test]
     fn a_height_not_told_from_the_limit_is_taken_to_pass_it() {
+        use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
         let stop = budget::Stop::new();
-        let read = core::cell::Cell::new(0_usize);
+        let read = AtomicUsize::new(0);
         let flat = |_: f64| {
-            read.set(read.get() + 1);
+            read.fetch_add(1, Relaxed);
             1.0
         };
         let limit = 1.0_f64.next_up();
         assert_eq!(turn_exceeds(&flat, 6.0, 1e6, limit, &stop), Ok(true));
-        assert!(read.get() <= TURN_HEIGHTS, "{}", read.get());
+        assert!(read.load(Relaxed) <= TURN_HEIGHTS, "{}", read.load(Relaxed));
         // the same with room for it is clear, in the halvings its room needs
-        read.set(0);
+        read.store(0, Relaxed);
         assert_eq!(turn_exceeds(&flat, 6.0, 1e6, 2.0, &stop), Ok(false));
-        assert!(read.get() < 1 << 13, "{}", read.get());
+        assert!(read.load(Relaxed) < 1 << 13, "{}", read.load(Relaxed));
         // a stretch down to neighbouring numbers, no midpoint between them
-        read.set(0);
+        read.store(0, Relaxed);
         assert_eq!(turn_exceeds(&flat, 6.0, 1e200, 2.0, &stop), Ok(true));
-        assert!(read.get() < 100, "{}", read.get());
+        assert!(read.load(Relaxed) < 100, "{}", read.load(Relaxed));
     }
 
     fn boxed(at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Made<crate::BlockFaces> {
