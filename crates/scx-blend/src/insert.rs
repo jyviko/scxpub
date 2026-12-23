@@ -8415,6 +8415,9 @@ fn runs_out_first(
     if !plan.beyond(chain, run, &leave) {
         return Ok(false);
     }
+    // row PF7438: past a net, the leave runs out only where the crease trim's own reading
+    // refuses it: a blend the trim builds keeps the trim's route
+    let plane = plan.beyond_plane(chain, run, &leave);
     let two = plan.corners().iter().zip(routes).any(|(c, (_, r))| {
         *r == CornerRoute::Built(CornerEvent::End(EndKind::OnEndFace)) && c.others().len() == 3
     });
@@ -8433,6 +8436,9 @@ fn runs_out_first(
             }
             _ => Ok(false),
         };
+    }
+    if !plane {
+        return Ok(false);
     }
     // the routed path: its setback corners' fills come first, and a refusal at a plane turn is
     // named by the corner. An end on two end faces (`two`) always takes this path, whose roll

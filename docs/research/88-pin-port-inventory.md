@@ -151308,3 +151308,37 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
   `a_chamfers_record_is_the_stored_lift_and_not_the_distance_to_its_plane`, `a_strip_wider_than_the_zone_is_kept_however_near_the_bevel_is`,
   `an_arc_is_read_as_far_as_the_rail_it_ends_on`, `a_strip_with_no_proved_lift_is_refused_before_anything_is_cut`; `rail_rests_on_edge`
   `a_strip_not_told_from_the_zone_keeps_its_width`.
+
+
+
+## PF7438 as built, first slice (12-23): a round's rail is ended where it is proved to cross a net end face first
+
+- Case: the case lab's `wedge_dimple_notch` with nurbs on. The rounds between the dimple and the notch leave across the dimple's rim onto the
+  slope. `plan::past_end_face` (row BL23) saw that the end face cuts a rail first only where the face is a plane as written, so on the slope's
+  net the leaves went to the crease trim, which refuses a ball's net (`blend_unrolled`).
+- The pin: `finish_nx1_end` extends the end face and `calc_rail_int_end_surface` takes the rail's crossing with it nearest the vertex, on any surface.
+- Now: `runout::exit_net` asks the same of the net carried on past its face, and `end_sheet::first_exit` proves the answer. The net is shown to
+  be the graph of a height over its tangent plane at the vertex, standing over the whole rail, its error round it, from the edge's middle to the
+  last parameter on its face. The rail's height over it is then walked from the edge: proved on the kept side, or proved to fall strictly until
+  it is proved past. The kept side is the one the edge's own middle is proved on. A bowed end face is decided as a flat one is.
+- The graph speaks of the sheet at the vertex alone, and a face that folds may be met earlier elsewhere (review 1233S: a cubic met three times).
+  So the rest of the face's own net is held off the rail up to the crossing by halving boxes of both (`end_sheet::apart`). Where that settles
+  nothing Prove refuses, and Sample takes the crossing nearest the vertex, as the pin does, owed `RailEnd`.
+- The run keeps the net, the crossing and an interval of the rail that holds it (`Run::sheet_exit`), and the cut takes that crossing
+  (`runout::crossing`); one found on the face's own edge is held to the same place along the rail, not to a small gap from the net. At such an end neither rail reads a plane in the net's place (`runout::continued`'s recognition).
+- All bounds are outward intervals. The stored rail is charged its run's bound and the tolerance everywhere, the edge's middle too; a sampled run's
+  bound is no enclosure, so there the proof is of the stored rail and the run keeps what it owes.
+- Not decided, so refused as before: a rail that touches the net or dips through it by less than it is known, a net that turns too far within
+  the rail's reach, a rail on a procedural support other than a net.
+- Such a leave runs out only where the crease trim's own reading refuses it (`Plan::beyond_plane`, `runs_out_first`): a blend the trim builds
+  keeps its route, so the lofted basin's walls are as they were.
+- Built: `round_1` 2803.706233 and `curves_round` 2809.601067, 14 and 13 faces, the pin's counts; the integrals are 2803.706215 and 2809.601056.
+  The excess (1.733e-5 and 1.074e-5 mm3) is Sample's fitted nets: Prove gives the integrals to 5e-10. The bound held in the test is the
+  approximation tolerance over the rounds' area, 5e-6 mm by 47.1 mm2 = 2.4e-4 mm3 (3.0e-4 with the edges' quarter).
+  Row PF6185's four corner patches do not appear.
+- Rounds only. A chamfer on nets would come out 1.85 to 12.69 mm3 off (row PF6008), so it stays refused by name.
+- Still refused (row PF7501): the dimple of 9.2 rounded 1.5 and 2. There the rail leaves between the edge's ends, and the crease trim's cutter is a section
+  turned about the ball's centre. A net needs a traced cutter for each round, joined at the corners.
+- Tests: scx-blend `dimple_notch_nurbs.rs`, `end_sheet`'s own (a bowed end, a touch, two roots, a near end, a short surface, a fold met first, a shallow rail's place, the edge's
+  side); the lab's eleven twins.
+- sampled: `runout::exit_net`, `RailEnd`, Sample alone (Prove refuses); no case of ours lands on it. retries: none. splits: none.

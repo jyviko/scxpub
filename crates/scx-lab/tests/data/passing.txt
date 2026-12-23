@@ -118,6 +118,10 @@ doubt twisted_star_sweeps arc9_hole_vertex
 doubt twisted_star_sweeps arc9_hole_vertex_nurbs
 doubt two_cylinders seam_beside_corner_15_nurbs
 doubt two_cylinders seam_beside_corner_16_nurbs
+doubt wedge_dimple_notch chamfer_1_nurbs
+doubt wedge_dimple_notch curves_chamfer_nurbs
+doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
+doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin angled_corner_block side_round_1_65_cut_10_rim_round_1_5
 pin angled_corner_block side_round_1_65_cut_10_rim_round_1_5_nurbs
 pin angled_corner_block side_round_1_65_cut_15_rim_round_1_4
@@ -172,6 +176,9 @@ pin twisted_star_sweeps root_vertex
 pin twisted_star_sweeps root_vertex_nurbs
 pin two_cylinders seam_beside_corner_15
 pin two_cylinders seam_beside_corner_16
+pin wedge_dimple_notch wide_round_1_5_nurbs
+pin wedge_dimple_notch wide_round_2_nurbs
+pin wedge_dimple_notch wide_round_2_prove_nurbs
 scx angled_corner_block side_round_nurbs
 scx box_sphere_cap ball_14_chamfer
 scx box_sphere_cap ball_14_round
@@ -530,3 +537,4 @@ undecided two_cylinders lean60_chamfer
 undecided two_cylinders lean60_chamfer_nurbs
 undecided two_cylinders seam_beside_corner_15_nurbs
 undecided two_cylinders seam_beside_corner_16_nurbs
+undecided wedge_dimple_notch curves_chamfer_nurbs

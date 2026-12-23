@@ -2033,10 +2033,11 @@ fn cut_rounds(
     };
     let tol = cx.doc.resolution().approx().mm();
     // a rail leaving past its planar end face: refused here, it runs out at the end face
-    // instead (row BL23), so the run-on ([`line_cap`]) is not taken
+    // instead (row BL23), so the run-on ([`line_cap`]) is not taken. Past a net the run-on is
+    // taken as it always was (row PF7438, [`Plan::beyond_plane`])
     let beyond = matches!(
         overflow,
-        Overflow::Leaves { chain, run, leave } if plan.beyond(chain, run, &leave)
+        Overflow::Leaves { chain, run, leave } if plan.beyond_plane(chain, run, &leave)
     );
     // the edge of the round whose rail leaves past its end face (row PF6220, t2 1221zzQF):
     // the sphere-wall rule below reads that round alone, never another chain's
