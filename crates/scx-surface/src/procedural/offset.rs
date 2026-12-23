@@ -1049,7 +1049,8 @@ impl Offset {
     /// The factors' signs are the fold check's inside the box it cleared whole
     /// ([`Offset::regular`]). Elsewhere on the net's box (past the face, or where the check left
     /// out pieces off a face, [`Offset::on_region`]) the offset may fold, and its normal then
-    /// runs against the base's (row PF7328): `uv` is asked the check's own test of a piece.
+    /// runs against the base's (row PF7328): `uv` is asked the check's own test of a piece. So is
+    /// a box of no width on the cleared box's border where the base breaks ([`one_sided`]).
     ///
     /// `None` past the net's box, where the check left a fold undecided, where neither proves
     /// both factors positive over the whole of `uv`, and where the base's normal is not enclosed
@@ -1069,7 +1070,9 @@ impl Offset {
             Extent2d::from_bounds(u0, v0, u1, v1)
         };
         let over = own(&uv)?;
-        let proved = !self.on_region && holds(&self.regular);
+        let proved = !self.on_region
+            && holds(&self.regular)
+            && !one_sided(&self.base, over, own(&self.regular)?, own(&self.over)?);
         // perf: past the proved box, one shape enclosure for each of the base's pieces in `uv`.
         if !proved
             && !unfolded(
@@ -2082,6 +2085,36 @@ fn piece_shape(
     (at, clear)
 }
 
+/// Whether `at` is one of the base's breaks along `axis`: its pieces there may bend differently.
+fn on_break(base: &Surface, axis: ParamAxis, at: f64) -> bool {
+    Extent1d::new(at.next_down(), at.next_up()).is_none_or(|b| !breaks(base, axis, b).is_empty())
+}
+
+/// Whether a side of `over` is one point on an end of `regular`, inside `within`, that is a
+/// break of the base: a fold check over `regular` looked at one of the two pieces that meet
+/// there, and the point is on both (row PF7328).
+fn one_sided(base: &Surface, over: Extent2d, regular: Extent2d, within: Extent2d) -> bool {
+    let along = |axis, over: Extent1d, regular: Extent1d, within: Extent1d| {
+        let t = over.min();
+        t == over.max()
+            && (t == regular.min() || t == regular.max())
+            && within.min() < t
+            && t < within.max()
+            && on_break(base, axis, t)
+    };
+    along(
+        ParamAxis::U,
+        over.x_interval(),
+        regular.x_interval(),
+        within.x_interval(),
+    ) || along(
+        ParamAxis::V,
+        over.y_interval(),
+        regular.y_interval(),
+        within.y_interval(),
+    )
+}
+
 /// Whether `base` moved by `d` is proved not to fold over the whole of `over`, a box in
 /// `within`, by one test of each piece between the base's breaks ([`piece_shape`]), none halved.
 ///
@@ -2096,8 +2129,7 @@ fn unfolded(
 ) -> bool {
     let cuts = |axis, over: Extent1d, within: Extent1d| {
         let (lo, hi) = (over.min(), over.max());
-        let beside = Extent1d::new(lo.next_down(), hi.next_up());
-        if lo == hi && beside.is_none_or(|b| !breaks(base, axis, b).is_empty()) {
+        if lo == hi && on_break(base, axis, lo) {
             let mut c = vec![
                 lo.next_down().max(within.min()),
                 lo,

@@ -149814,9 +149814,13 @@ end, and at a knot the point is read on the next piece: the parabola `z = x^2` r
 being read over all of it by the piece's own enclosure; and a query of one point on a break is read as the unit
 either side of it.
 
+The checked box may itself end on a knot inside the net's box. The check looked at one side of that border, so
+a query of no width on it is asked the test of a piece on both sides, whichever side was checked.
+
 - Tests, red on the old helper: `no_direction_is_given_where_an_offset_folds_past_its_face` (reversed, mirrored
   and nested too), `no_direction_is_given_where_an_offset_folds_off_its_region` and
-  `a_piece_is_not_cleared_by_the_far_side_of_a_knot`.
+  `a_piece_is_not_cleared_by_the_far_side_of_a_knot`; and, red with that rule alone,
+  `a_checked_box_s_border_on_a_knot_does_not_speak_for_the_far_side`.
 - The other callers, by reading: `scx-blend` `wedge.rs` reads the normals over the boxes of an edge's pcurves,
   whose points are on the face, where the check holds; only the box round them can pass it. It also reads one
   over the foot of a followed point, which can leave the face: there the old answer could be backwards.

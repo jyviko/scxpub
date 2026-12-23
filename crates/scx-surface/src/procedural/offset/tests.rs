@@ -1363,6 +1363,55 @@ fn a_piece_is_not_cleared_by_the_far_side_of_a_knot() {
     }
 }
 
+/// Row PF7328: the fold check over a box that ends on a knot looked at one side of it. A box of
+/// no width on that border holds both sides' normals, so it is asked the other side too, whichever
+/// side was checked. One with width on the checked side keeps its direction, and so does one of no
+/// width where the net's own box ends.
+#[test]
+fn a_checked_box_s_border_on_a_knot_does_not_speak_for_the_far_side() {
+    // the plane before the knot, the parabola `z = x^2` after it
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = [(-0.5, 0.0), (-0.25, 0.0), (0.25, 0.0), (0.5, 0.25)]
+        .into_iter()
+        .flat_map(|(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let n = NurbsSurface::new(ku, kv, Net::new(4, 2, pts).unwrap(), None).unwrap();
+    let flat_first = Surface::Nurbs(Arc::new(n));
+    let whole = boxed(0.0, 0.0, 1.0, 1.0);
+    for (base, flat, end) in [
+        (flat_first, (0.0, 0.5), 0.0),
+        (half_valley(), (0.5, 1.0), 1.0),
+    ] {
+        let o = Offset::regular_on(
+            base,
+            Length::from_mm(1.0),
+            whole,
+            (boxed(flat.0, 0.0, flat.1, 1.0), &WholeBox),
+            (0.25, Proofs::Sample),
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(o.proof().fold(), Fold::Clear);
+        for q in [o.reversed(ParamAxis::U), o] {
+            let at = |u: f64| if q.flip()[0] { -u } else { u };
+            let dir = |a: f64, b: f64, v0, v1| {
+                let (a, b) = (at(a).min(at(b)), at(a).max(at(b)));
+                q.normal_direction_over(boxed(a, v0, b, v1))
+            };
+            for (v0, v1) in [(0.5, 0.5), (0.25, 0.75), (0.0, 1.0)] {
+                assert!(dir(0.5, 0.5, v0, v1).is_none(), "{flat:?} {v0} {v1}");
+                assert!(dir(flat.0, flat.1, v0, v1).is_some(), "{flat:?} {v0} {v1}");
+                let near = 0.5 + (end - 0.5) / 1024.0;
+                assert!(dir(0.5, near, v0, v1).is_some(), "{flat:?} {v0} {v1}");
+                assert!(dir(near, near, v0, v1).is_some(), "{flat:?} {v0} {v1}");
+                assert!(dir(end, end, v0, v1).is_some(), "{flat:?} {v0} {v1}");
+            }
+        }
+    }
+}
+
 /// Row PF7328: an offset cleared over a face's region alone gives no direction where it folds
 /// off the face, though that lies in the box the check was asked over ([`Offset::on_region`]).
 #[test]
