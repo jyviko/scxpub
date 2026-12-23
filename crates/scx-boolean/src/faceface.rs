@@ -2883,7 +2883,9 @@ fn along_a_touch(
 }
 
 /// Whether `curve` passes from one side of the wall `w` to the other between its point nearest `q`
-/// and its open end `end`, whose own nearest point of the edge `ed` is within the edge.
+/// and its open end `end`, whose own nearest point of the edge `ed` is within the edge. Both
+/// sides must be told: a point off the wall by no more than the wall's own accuracy and the
+/// rounding of its foot is on neither, and the curve is not known to leave there.
 fn leaves_over(
     (w, side): (Face<'_>, Side),
     ed: Edge<'_>,
@@ -2911,7 +2913,10 @@ fn leaves_over(
         let Some(n) = w.surface().normal(uv, [Approach::Above; 2]) else {
             return Ok(false);
         };
-        *off = (p - at).dot(n.as_vec());
+        let size = 1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs());
+        let told = w.accuracy().map_or(0.0, |a| a.length().mm()) + 64.0 * f64::EPSILON * size;
+        let d = (p - at).dot(n.as_vec());
+        *off = if d.abs() > told { d.signum() } else { 0.0 };
     }
     let [inner, outer] = off;
     Ok(inner * outer < 0.0)
@@ -15901,5 +15906,57 @@ mod kept_at_touch_tests {
             panic!("a moved image taken")
         };
         assert!(at.distance(Point3::new(0.0, 1e-3 / 4.0, 0.0)) < 1e-12);
+    }
+}
+
+#[cfg(test)]
+mod leaves_over_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::{Document, EdgeShape};
+    use scx_curve::{Curve, Line};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Surface;
+    use scx_testkit::bodies::made;
+
+    use super::{Side, leaves_over};
+
+    /// A curve that starts inside a rod's wall leaves over its rim only where its end is told to
+    /// be outside: one that ends on the wall, an ulp to either side of it, is on neither side.
+    #[test]
+    fn an_end_on_the_wall_to_rounding_has_not_left_over_it() {
+        let mm = Length::from_mm;
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::Y).unwrap();
+        let rod = made::cylinder(&frame, mm(5.0), mm(20.0), &Document::default())
+            .unwrap()
+            .body;
+        let wall = (rod.faces())
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let rim = (rod.edges())
+            .find(|e| {
+                matches!(e.shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. }
+                    if c.frame().origin().z > 10.0)
+            })
+            .unwrap();
+        let at = |x: f64| Point3::new(x, 0.0, 20.0);
+        let curve = Curve::Line(Line::new(at(0.0), Vec3::X).unwrap());
+        let leaves = |from: f64, to: f64| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let ends = [at(from), at(to)];
+            leaves_over((wall, Side::A), rim, &curve, ends, &mut budget, &stop).unwrap()
+        };
+        let inside = 5.0 - 8e-6;
+        assert!(leaves(inside, 5.0 + 1e-6));
+        assert!(leaves(5.0 + 1e-6, inside));
+        assert!(!leaves(inside, 5.0 - 1e-6));
+        for end in [5.0_f64.next_down(), 5.0, 5.0_f64.next_up()] {
+            assert!(!leaves(inside, end), "{end:?}");
+            assert!(!leaves(end, inside), "{end:?}");
+            assert!(!leaves(end, 5.0 + 1e-6), "{end:?}");
+        }
     }
 }

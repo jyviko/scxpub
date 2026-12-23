@@ -153403,14 +153403,25 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   for a touch where the tool crosses it past that box: 23 tests of split faces and turned blends caught it.
   The piece must also come back to the rim, each end a merged point on that edge or past it through the rim's own wall: a groove's round lying a hair off a wedge's face
   touches it all along too, and the sliver beside it is real (`t_booleans`, the grooved target's wedges).
+- `leaves_over` counts an open end as past the wall only where both its feet are off the wall by more than the wall's accuracy and
+  the rounding of the foot, on opposite sides. An end on the wall is on neither, and the piece is kept.
 - Check (`cross/necked.rs`): the two rods left whole overlap by `d`, and the cap's pair with the other wall was scored by its
-  distance from the rim in the cap's plane, so the union read `FacesCross`. A stretch beside the rim, proved within the allowance
-  of the rim's own wall, where the two walls only touch, is the walls' touch and not a crossing. What is left is scored as
-  before; the same body at half the resolution is still found to cross.
+  distance from the rim in the cap's plane, so the union read `FacesCross`. A stretch is the walls' touch, not a crossing, only where
+  all of this holds: the cap is flat and its wall a plane, cylinder or ball; the stretch starts within `D` of a vertex the faces
+  share; it stays beside one connected run of rim edges leaving that vertex, short of the run's far end; it is proved within
+  the allowance of the rim's own wall; the two walls only touch. `D` is the allowance over the sine of the cap's angle to its wall,
+  less the wall's turn over the stretch: the lens's depth in the cap's plane. The module doc has the derivation. What is left is
+  scored as before; the same body at half the resolution is still found to cross.
+- The first form of that rule took a stretch by its far end's foot and the untrimmed wall alone: it forgave a rim that broke off and
+  came back, another rod at the wall's far side, and any shape of cap. Each is now a test of `cross::necked`.
 - The pin answers the same up to 45 degrees; past it its union fails (docs/12, `parallel-cylinders-zone-overlap-two-lumps`).
 - Sweep: slopes 0, 5, 17, 45, 73, 85, three headings, seams on and off the touch, seven overlaps 1e-6 to 1.1e-5, three operations,
   both orders, 3,024 cases against the closed form and the Full check: 2,280 right before, 2,776 now. The other 248 are all at
   1.0000001e-5: exact, with the check undecided at its allowance, as before and as for a square cap.
-- Tests: `scx-boolean/tests/slanted_cap_lens.rs` (3). Sampled: none. Retries: none.
+- Open: with the plain rod's own seam on the line the rods touch along, a cap of 45 degrees or more still fails under the resolution in
+  some arrangements (one solid for two, `Defect(Build)`, `Unsupported(Nesting)`). A second sweep that put the seam there
+  found them, the same cases before and after the check's rule was narrowed.
+- Tests: `scx-boolean/tests/slanted_cap_lens.rs` (3), `cross::necked` (4), `faceface::leaves_over_tests` (1). Sampled: none.
+  Retries: none.
 - Work added: per kept piece with a tangent merged point on an edge, one certified gap and one closed form; in the check, only for a
   pair found to cross.
