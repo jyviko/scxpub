@@ -4680,8 +4680,11 @@ pub(crate) fn join_link(
 /// (row `PF5145`) are measured from the edge's own points, so past the knot it is taken only where
 /// it is proved to be the curve, parameter by parameter: each coordinate to its own rounding, and
 /// no further off than the edge has left to spend ([`same_to_rounding`]); and where the curve runs
-/// in one direction either side of the knot ([`crate::chain::one_direction`]), and the piece at
-/// the end as the curve does, to rounding ([`crate::chain::runs_straight`]). Any other knot is kept, a corner however short its far side among them.
+/// in one direction either side of the knot, and the piece at the end as the curve does
+/// ([`crate::chain::one_direction`], read from the stored points' differences: a point's place
+/// proves nothing of a direction). A piece of one span is asked so at both its ends, as
+/// lengthening its one span moves the points beside each. Any other knot is kept, a corner
+/// however short its far side among them, and one where a direction is not proved.
 fn own_piece(curve: &Curve, [ta, tb]: [f64; 2], room: Room) -> Option<Curve> {
     let Curve::Nurbs(n) = curve else {
         return None;
@@ -4713,34 +4716,41 @@ fn own_piece(curve: &Curve, [ta, tb]: [f64; 2], room: Room) -> Option<Curve> {
     }
     let over = Extent1d::new(ja.unwrap_or(ta), jb.unwrap_or(tb))?;
     let whole = n.trimmed(over).ok()?;
-    let mut piece: Option<Curve> = None;
+    let mut piece: Option<scx_nurbs::NurbsCurve<3>> = None;
+    // the ends whose knot has gone
+    let mut gone = [false; 2];
     for (end, k) in near.into_iter().enumerate() {
         let Some(k) = k else { continue };
-        // the side of the knot the piece is kept on, and the one the end is on
-        let (inside, t, kept, past) = if end == 0 {
-            let r = Extent1d::new(k, over.max());
-            (r, ta, Approach::Above, Approach::Below)
+        let mut dropped = gone;
+        let inside = if end == 0 {
+            dropped[0] = true;
+            Extent1d::new(k, over.max())
         } else {
-            let r = Extent1d::new(over.min(), k);
-            (r, tb, Approach::Below, Approach::Above)
+            dropped[1] = true;
+            Extent1d::new(over.min(), k)
         };
-        let from = match &piece {
-            Some(Curve::Nurbs(p)) => p,
-            _ => &whole,
-        };
+        let from = piece.as_ref().unwrap_or(&whole);
         let run_on = inside
             .and_then(|r| from.trimmed(r).ok())
             .and_then(|p| p.lengthened(over).ok())
             .filter(|p| same_to_rounding(&whole, p, room.spare))
-            .map(|p| Curve::Nurbs(Arc::new(p)))
             .filter(|p| {
-                use crate::chain::{one_direction, runs_straight};
-                one_direction((curve, k, kept), (curve, k, past))
-                    && runs_straight((curve, t, kept), (p, t, kept))
+                use crate::chain::one_direction;
+                let one = p.knot_vector().span_count() == 1;
+                let ends = [(ta, Approach::Above), (tb, Approach::Below)];
+                one_direction((n, k, Approach::Below), (n, k, Approach::Above))
+                    && ends.into_iter().zip(dropped).all(|((t, side), gone)| {
+                        !(gone || one) || one_direction((n, t, side), (p, t, side))
+                    })
             });
-        piece = run_on.or(piece);
+        if run_on.is_some() {
+            piece = run_on;
+            gone = dropped;
+        }
     }
-    piece.or_else(|| at_joint.then(|| Curve::Nurbs(Arc::new(whole))))
+    piece
+        .or_else(|| at_joint.then_some(whole))
+        .map(|p| Curve::Nurbs(Arc::new(p)))
 }
 
 /// What [`own_piece`] measures by, both in mm.
@@ -13992,8 +14002,8 @@ mod tests {
                     .and_then(|p| p.lengthened(over))
                     .unwrap();
                 let turns = !crate::chain::one_direction(
-                    (&Curve::Nurbs(Arc::new(n.clone())), 1.0, Approach::Above),
-                    (&Curve::Nurbs(Arc::new(n.clone())), 1.0, Approach::Below),
+                    (&n, 1.0, Approach::Above),
+                    (&n, 1.0, Approach::Below),
                 );
                 assert!(turns, "{what}");
                 let same = rounding_apart(&whole, &run_on).unwrap();
@@ -14006,6 +14016,117 @@ mod tests {
                 assert!(own_piece(&back, [-2.0, -near], ROOM).is_none(), "{what}");
             }
         }
+    }
+
+    /// Row `PF7288` (t2 1232S): a curve slow at the edge's end, where it runs 45 degrees off
+    /// the polynomial past the knot: the two agree in place to the rounding of `y` and run in one
+    /// direction at the knot, but no agreement in place says how the curve runs where it all but
+    /// stops. The knot stays, forward and reversed.
+    #[test]
+    fn a_turn_at_a_slow_end_is_kept_however_well_the_places_agree() {
+        let pow = |k: i32| fmath::powi(2.0, k);
+        let (h, a, b, y, d) = (pow(-26), pow(-21), pow(-58), pow(-10), pow(-59));
+        let knots = [-1.0, -1.0, -1.0, 1.0, 1.0, 9.0, 9.0, 9.0].map(|k| h * k);
+        let points = vec![
+            [a - b, y + 4.0 * d, 0.0],
+            [-a, y, 0.0],
+            [a + b, y, 0.0],
+            [9.0 * a + 5.0 * b, y, 0.0],
+            [81.0 * a + 9.0 * b, y, 0.0],
+        ];
+        let knots = scx_nurbs::KnotVector::new(2, knots.to_vec()).unwrap();
+        let n = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+        let back = n.reversed();
+        for (n, over, k, end) in [(n, [0.0, 9.0 * h], h, 0), (back, [-9.0 * h, 0.0], -h, 1)] {
+            assert_eq!(n.pole_free_cut(0.0, ROOM.zone, false), Ok(k), "{k}");
+            let whole = Extent1d::new(over[0], over[1]).unwrap();
+            let past = if end == 0 {
+                Extent1d::new(k, over[1])
+            } else {
+                Extent1d::new(over[0], k)
+            };
+            let run_on = n
+                .trimmed(past.unwrap())
+                .and_then(|p| p.lengthened(whole))
+                .unwrap();
+            // everything but the end's direction lets the knot go
+            assert!(same_to_rounding(
+                &n.trimmed(whole).unwrap(),
+                &run_on,
+                ROOM.spare
+            ));
+            let along = crate::chain::one_direction;
+            assert!(along((&n, k, Approach::Below), (&n, k, Approach::Above)));
+            let side = [Approach::Above, Approach::Below][end];
+            assert!(!along((&n, 0.0, side), (&run_on, 0.0, side)));
+            assert!(
+                own_piece(&Curve::Nurbs(Arc::new(n)), over, ROOM).is_none(),
+                "{k}"
+            );
+        }
+    }
+
+    /// Row `PF7288` (t2 1232S): dropping the knot by one end lengthens the piece's one span, which
+    /// moves the points at its other end too. That end is slow: `(8, 1)` units of `2^-62` a half of
+    /// the span, `y` at `2^-10`, where a unit is its last place. Lengthened by `2^-24` the `x` of that
+    /// leg grows and its `y` cannot, a turn of 7e-9, so the knot stays though the end beside it and
+    /// both places agree. With no slope in `y` nothing turns and it goes. On a curve of ordinary
+    /// speed both knots go, one beside each end.
+    #[test]
+    fn a_piece_of_one_span_runs_as_its_curve_does_at_both_ends() {
+        let pow = |k: i32| fmath::powi(2.0, k);
+        let (a, b, h) = (pow(-3), pow(-58), pow(-24));
+        for (slope, goes) in [(0.0, true), (pow(-62), false)] {
+            // `(a t^2 + b t, 2^-10 + 2 slope t)` over `[0, 1]` and on over `[1, 2]`
+            let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+            let points = [
+                (0.0, 0.0),
+                (0.5 * b, 1.0),
+                (a + b, 2.0),
+                (2.0 * a + 1.5 * b, 3.0),
+                (4.0 * a + 2.0 * b, 4.0),
+            ]
+            .map(|(x, k)| [x, pow(-10) + k * slope, 0.0])
+            .to_vec();
+            let knots = scx_nurbs::KnotVector::new(2, knots).unwrap();
+            let n = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+            let whole = Extent1d::new(0.0, 1.0 + h).unwrap();
+            let run_on = n
+                .trimmed(Extent1d::new(0.0, 1.0).unwrap())
+                .and_then(|p| p.lengthened(whole))
+                .unwrap();
+            assert!(same_to_rounding(
+                &n.trimmed(whole).unwrap(),
+                &run_on,
+                ROOM.spare
+            ));
+            let along = |t, side| crate::chain::one_direction((&n, t, side), (&run_on, t, side));
+            assert!(along(1.0 + h, Approach::Below), "{slope}");
+            assert_eq!(along(0.0, Approach::Above), goes, "{slope}");
+            let back = n.reversed();
+            for (n, over) in [(n, [0.0, 1.0 + h]), (back, [-1.0 - h, 0.0])] {
+                let piece = own_piece(&Curve::Nurbs(Arc::new(n)), over, ROOM);
+                assert_eq!(piece.is_some(), goes, "{slope}, {over:?}");
+            }
+        }
+        // a cubic with a knot beside each end, one polynomial throughout
+        let one = scx_nurbs::KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+        let points = vec![
+            [0.0, 5.0, 0.0],
+            [1.0, 6.0, 0.0],
+            [2.0, 6.0, 1.0],
+            [3.0, 5.0, 2.0],
+        ];
+        let one = scx_nurbs::NurbsCurve::new(one, points, None).unwrap();
+        let wide = Extent1d::new(-1.0, 2.0).unwrap();
+        let n = one.extended(wide).unwrap();
+        let curve = Curve::Nurbs(Arc::new(n));
+        let over = [-1e-9, 1.0 + 1e-9];
+        let Some(Curve::Nurbs(p)) = own_piece(&curve, over, ROOM) else {
+            panic!("the curve as it is");
+        };
+        assert_eq!(p.knot_vector().span_count(), 1);
+        assert!(apart(&curve, &Curve::Nurbs(p), over) <= 1e-14);
     }
 
     /// Row `PF7288`: an edge whose record leaves less than the piece is proved within keeps its

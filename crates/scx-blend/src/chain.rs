@@ -454,26 +454,21 @@ impl Tangent {
     }
 }
 
-/// Whether two curves run in one direction where they are read, each at its parameter from its
-/// side: proved within [`ROUNDING`] of each other, the rounding each direction is read with
-/// counted against it and not for it (row `PF7288`). A direction that is not read is none.
+/// Whether two splines run in one direction where they are read, each at its parameter from its
+/// side: proved within [`ROUNDING`] of each other by their stored data, the rounding each
+/// direction is read with counted against it and not for it (row `PF7288`,
+/// [`scx_nurbs::deviation::heading`]). Where a direction is not read, or its rounding leaves the
+/// question open, they are not proved to.
 pub(crate) fn one_direction(
-    (a, ta, from): (&Curve, f64, Approach),
-    (b, tb, side): (&Curve, f64, Approach),
+    (a, ta, from): (&NurbsCurve<3>, f64, Approach),
+    (b, tb, side): (&NurbsCurve<3>, f64, Approach),
 ) -> bool {
-    let (a, b) = (tangent_at(a, ta, from, true), tangent_at(b, tb, side, true));
-    let turn = a.unit.cross(b.unit).length() + a.rounding + b.rounding;
-    a.unit.dot(b.unit) > 0.0 && turn <= ROUNDING
-}
-
-/// Whether two curves run on as one where they are read, to rounding: what [`Turns::joint`]
-/// asks of a joint's two edges before it is a straight one.
-pub(crate) fn runs_straight(
-    (a, ta, from): (&Curve, f64, Approach),
-    (b, tb, side): (&Curve, f64, Approach),
-) -> bool {
-    let (a, b) = (tangent_at(a, ta, from, true), tangent_at(b, tb, side, true));
-    a.unit.dot(b.unit) > 0.0 && a.parallel(b)
+    let read = scx_nurbs::deviation::heading;
+    let (Some((a, ea)), Some((b, eb))) = (read(a, ta, from), read(b, tb, side)) else {
+        return false;
+    };
+    let (a, b) = (Vec3::from(a), Vec3::from(b));
+    a.dot(b) > 0.0 && a.cross(b).length() + ea + eb + gamma(16) <= ROUNDING
 }
 
 /// The unit tangent of `link`'s edge at its end at the join, along the chain.

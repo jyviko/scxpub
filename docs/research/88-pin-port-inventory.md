@@ -152828,11 +152828,14 @@ pin-shape: none.
   - *no further than the edge has left*: the same function's bound of the distance, all rounding in it, is within two zones
     (the pin's intersection tolerance, which a joint of links is held to) less the edge's accuracy. One
     zone for an edge with nothing recorded, nothing for one that has recorded two;
-  - *one direction* (`chain::one_direction`): the curve either side of the knot within 1e-9, the
-    rounding of each direction counted against it. On the slit torus the two sides agree to 2.5e-16, with
-    2e-10 of rounding at x 2000. The piece and the curve are also parallel at the end, as the two edges of a
-    straight joint are (`chain::runs_straight`): 1e-9 and the rounding of both, 1e-9 more at x 2000, where
-    they are 1e-12 apart as read. The curve's own bend between knot and end, 1.2e-9, is no part of either.
+  - *one direction* (`chain::one_direction`): the curve either side of the knot within 1e-9, and the
+    piece and the curve so at the end, the rounding of each direction counted against it. A direction is
+    read from differences of the stored points alone (`scx_nurbs::deviation::heading`), so its rounding has
+    their size and not the curve's place; where it leaves the question open the knot stays. Agreement in
+    place says nothing of a direction: a curve that all but stops at the end can turn 45 degrees there
+    within the rounding of its place, which the form before let pass (t2 1232S). A piece of one span is
+    asked at both its ends, as lengthening that span moves the points beside each. The curve's own bend
+    between knot and end, 1.2e-9 on the slit torus, is no part of it.
   So a chamfer held from the edge (PF5145) measures from the edge's own points.
 - **Result.** 5 faces, no finding, in both places and both modes. Prove: 69059.89578154705 at
   x 2000, 69059.8957815472 at the origin (truth 69059.895782). Sample's bodies are unchanged there.
@@ -152843,7 +152846,8 @@ pin-shape: none.
   and 14.4 G, and so is one closed edge (`two_cylinders`, lean 35), 84.2 G and 21.5 G.
 - **Tests.** `trace::tests::a_links_piece_is_its_edges_curve_with_no_knot_an_inner_pole_from_its_end`,
   `a_corner_an_inner_pole_from_a_links_end_is_kept`, `a_corner_is_kept_however_far_out_its_curve_lies`,
-  `an_edge_with_no_room_left_keeps_its_knot`, `a_spine_run_on_along_a_link_reads_the_links_own_points`,
+  `an_edge_with_no_room_left_keeps_its_knot`, `a_turn_at_a_slow_end_is_kept_however_well_the_places_agree`,
+  `a_piece_of_one_span_runs_as_its_curve_does_at_both_ends`, `a_spine_run_on_along_a_link_reads_the_links_own_points`,
   `a_bend_a_few_roundings_of_the_parameter_long_stays_in_the_spine`,
   `a_knot_a_few_roundings_inside_an_edges_end_is_no_break_of_its_piece`,
   `toilet_rim_chamfer::the_toilet_rim_chamfer_is_the_same_with_knots_beside_its_edges_ends`,

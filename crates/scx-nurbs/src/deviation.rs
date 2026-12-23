@@ -14,6 +14,7 @@
 //! | `certified_hausdorff` | not here: FT1's row names the same-parameter distance; the Hausdorff bound has no row yet |
 //! | `norm_up` | [`norm_up`], for any dimension (the surfaces' distance in `scx-nurbs-surface` uses it too) |
 //! | none | [`rounding_apart`]: how far apart curves are that differ by rounding alone, each coordinate by its own |
+//! | none | [`heading`]: a curve's direction from differences of its stored points, with a bound of its rounding |
 //! | `InvalidInput` for a rational or 2D curve, a number not finite, knots not clamped | rational curves are bounded (below), any dimension `D`, no clamped-knot requirement (a built [`NurbsCurve`] is finite), [`DeviationError`] for the rest |
 //! | `QueryFailure::BoundOverflows` | [`DeviationError::BoundOverflows`] |
 //!
@@ -83,7 +84,7 @@ use scx_num::certified::{UNIT, gamma};
 use scx_num::eft::{two_prod, two_sum};
 use scx_num::error::ErrorKind;
 
-use crate::{MAX_DEGREE, NurbsCurve, NurbsError, bezier, weights_near_one};
+use crate::{Approach, MAX_DEGREE, NurbsCurve, NurbsError, bezier, weights_near_one};
 
 /// Combinations one control point of a Bezier piece is chained through, per degree, times
 /// this many `gamma` terms: each combination is a quotient of two differences (`gamma_3`),
@@ -390,6 +391,107 @@ pub fn rounding_apart<const D: usize>(a: &NurbsCurve<D>, b: &NurbsCurve<D>) -> R
         most = most.max(norm_up(&apart).ok_or(DeviationError::BoundOverflows)?);
     }
     finite(most).map(Some)
+}
+
+/// The unit direction in which `curve` runs at `t`, read from `side`, and a bound of the sine of
+/// the angle to the one its stored data (knots, points, weights, taken as exact) gives (row
+/// `PF7288`). `None` where the derivative is 0 or not read, or `t` is outside the domain.
+///
+/// The derivative is written in differences of the stored points alone, so the bound has the
+/// size of those differences and not of the curve's place: `sum_k M_k (P_k - P_{k-1}) / w_k`
+/// with `M_k` the basis one degree lower and `w_k` its knots' widths. A rational curve's, times
+/// its weight squared, is `sum_k sum_j M_k N_j (D(k, j) - D(k-1, j)) / w_k` on the homogeneous
+/// points, `D(a, j) = A_a W_j - W_a A_j`, each `D` from exact products ([`cross`]). Every `M`,
+/// `N` and width is positive, so each term keeps its relative accuracy and only the terms'
+/// cancelling against each other counts: where they cancel to their rounding the bound is large.
+#[must_use]
+pub fn heading<const D: usize>(
+    curve: &NurbsCurve<D>,
+    t: f64,
+    side: Approach,
+) -> Option<([f64; D], f64)> {
+    let (kv, p) = (curve.knot_vector(), curve.degree());
+    let (knots, points) = (
+        curve.knots(),
+        curve.weighted_points().unwrap_or_else(|| curve.points()),
+    );
+    let span = kv.span(t, side).ok()?;
+    let inside = *knots.get(span)? <= t && t <= *knots.get(span + 1)?;
+    if !inside {
+        return None;
+    }
+    let lower = basis_values(knots, span, p.checked_sub(1)?, t)?;
+    let whole = basis_values(knots, span, p, t)?;
+    let first = span - p;
+    let mut sum = [0.0_f64; D];
+    // the terms' sizes, and the errors of the differences beyond their relative ones
+    let mut size = [0.0_f64; D];
+    let mut lost = [0.0_f64; D];
+    for (k, m) in (first + 1..).zip(&lower) {
+        let c = m / (knots.get(k + p)? - knots.get(k)?);
+        let (at, before) = (points.get(k)?, points.get(k - 1)?);
+        let Some(w) = curve.weights() else {
+            for i in 0..D {
+                let d = c * (at.get(i)? - before.get(i)?);
+                *sum.get_mut(i)? += d;
+                *size.get_mut(i)? += d.abs();
+            }
+            continue;
+        };
+        for (j, n) in (first..).zip(&whole) {
+            let (pj, wj, f) = (points.get(j)?, *w.get(j)?, c * n);
+            for i in 0..D {
+                let x = *pj.get(i)?;
+                let (hi, e1) = cross(*at.get(i)?, wj, *w.get(k)?, x);
+                let (lo, e0) = cross(*before.get(i)?, wj, *w.get(k - 1)?, x);
+                *sum.get_mut(i)? += f * (hi - lo);
+                *size.get_mut(i)? += f * (hi.abs() + lo.abs());
+                *lost.get_mut(i)? += f * (e1 + e0);
+            }
+        }
+    }
+    // each term: its basis values ([`BASIS_UNITS`] a degree each), the width, the quotient, two
+    // products and the differences (a `cross` to `gamma_4`); then the sum over all the terms
+    let units = 2 * BASIS_UNITS * p + (p + 1) * (p + 1) + 4 * FORM_UNITS;
+    let mut off = [0.0_f64; D];
+    for ((o, s), l) in off.iter_mut().zip(size).zip(lost) {
+        *o = (gamma(units) * s + l) * (1.0 + gamma(2 * units)) + f64::MIN_POSITIVE;
+    }
+    let speed = norm_up(&sum)?;
+    let sine = norm_up(&off)? / speed * (1.0 + gamma(4 * FORM_UNITS + D)) + gamma(FORM_UNITS + D);
+    let unit = sum.map(|x| x / speed);
+    (speed > 0.0 && sine.is_finite() && unit.iter().all(|x| x.is_finite())).then_some((unit, sine))
+}
+
+/// `gamma` terms per degree of a basis value: two differences, a quotient, a product and a sum.
+const BASIS_UNITS: usize = 6;
+
+/// The `degree + 1` basis functions of `degree` on `span` that are not 0 at `t`, inside the
+/// span: the pin's recurrence (Piegl and Tiller, A2.2), every term of it at least 0.
+fn basis_values(knots: &[f64], span: usize, degree: usize, t: f64) -> Option<Vec<f64>> {
+    let mut n = vec![1.0_f64];
+    for d in 1..=degree {
+        let mut next = vec![0.0_f64; d + 1];
+        for (r, v) in n.iter().enumerate() {
+            let (lo, hi) = (*knots.get(span + r + 1 - d)?, *knots.get(span + r + 1)?);
+            let part = v / (hi - lo);
+            *next.get_mut(r)? += (hi - t) * part;
+            *next.get_mut(r + 1)? += (t - lo) * part;
+        }
+        n = next;
+    }
+    Some(n)
+}
+
+/// `a w - v b` from the exact products, and a bound of its error beyond `gamma_4` of itself.
+fn cross(a: f64, w: f64, v: f64, b: f64) -> (f64, f64) {
+    let ((p, ep), (q, eq)) = (two_prod(a, w), two_prod(v, b));
+    let (s, es) = two_sum(p, -q);
+    // the three small parts are each at most a rounding of the products
+    (
+        s + (es + (ep - eq)),
+        16.0 * UNIT * UNIT * (p.abs() + q.abs()),
+    )
 }
 
 /// A number that no bound of [`distance`] for `a` and another (polynomial) curve, and no

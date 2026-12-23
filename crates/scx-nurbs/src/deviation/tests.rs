@@ -229,6 +229,58 @@ fn each_coordinate_is_the_same_to_its_own_rounding_alone() {
     assert_eq!(rounding_apart(&c, &spline(&WAVE, 3)), Ok(None));
 }
 
+/// Row PF7288: the direction at a slow end is read from the points' differences, wherever the
+/// curve lies: `(b, -c)` at the start and at a place inside of a quadratic whose first leg is
+/// `2^-59` long, whose place in `y` is `2^-10`, and a rational one's 2000 out.
+#[test]
+fn a_heading_is_read_from_the_differences_of_the_stored_points() {
+    let pow = |k: i32| scx_num::fmath::powi(2.0, k);
+    let y = pow(-10);
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = [
+        [0.0, y + pow(-59), 0.0],
+        [pow(-59), y, 0.0],
+        [pow(-21), y, 0.0],
+    ];
+    let slow = NurbsCurve::new(k.clone(), points.to_vec(), None).unwrap();
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let (d, off) = heading(&slow, 0.0, Approach::Above).unwrap();
+    assert!(off < 1e-13, "{off}");
+    assert!(
+        (d[0] - half).abs() < 1e-13 && (d[1] + half).abs() < 1e-13,
+        "{d:?}"
+    );
+    // on past the first span's end the legs cancel to rounding, and the bound says so
+    let points = [[-pow(-21), 0.0, 0.0], [0.0, y, 0.0], [-pow(-21), 0.0, 0.0]];
+    let back = NurbsCurve::new(k.clone(), points.to_vec(), None).unwrap();
+    assert!(heading(&back, 0.5, Approach::Above).is_none_or(|(_, off)| off > 0.5));
+    // a quarter circle, moved: its direction at each end and in the middle
+    for at in [0.0, 2000.0] {
+        let points = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]
+            .map(|[x, y, z]| [x + at, y + at, z + at]);
+        let c = NurbsCurve::new(k.clone(), points.to_vec(), Some(vec![1.0, 1.0, 2.0])).unwrap();
+        // x = (1 - t^2) / (1 + t^2), y = 2 t / (1 + t^2)
+        for (t, side) in [
+            (0.0, Approach::Above),
+            (0.5, Approach::Above),
+            (0.5, Approach::Below),
+            (1.0, Approach::Below),
+        ] {
+            let (d, off) = heading(&c, t, side).unwrap();
+            let w = 1.0 + t * t;
+            let truth = [-2.0 * t / w, (1.0 - t * t) / w, 0.0];
+            let apart = norm_up(&[d[0] - truth[0], d[1] - truth[1], d[2]]).unwrap();
+            // the weighted points of the moved curve are rounded to their size
+            let stored = 4.0 * f64::EPSILON * (1.0 + at);
+            assert!(
+                off < 1e-13 && apart <= off + stored,
+                "{at} {t}: {d:?} {off}"
+            );
+        }
+    }
+    assert!(heading(&slow, 2.0, Approach::Below).is_none());
+}
+
 #[test]
 fn other_domains_are_refused_and_rational_ones_are_not() {
     let c = spline(&WAVE, 3);
