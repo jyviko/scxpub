@@ -926,6 +926,9 @@ fn nearest(points: &[ChainPoint], p: Point3) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// Two chains' corners in the order the blend runs over them, and which pair, as places in each.
+type Paired = ([Vec<ChainPoint>; 2], Vec<[usize; 2]>);
+
 /// Where the blend's faces end: at every corner of either chain, in order, with the partner of
 /// each on the other chain. Corners pair in order; where one chain turns more of them than the
 /// other, those left over stand against the point at the same share of the way between the
@@ -962,20 +965,19 @@ fn cuts(
             Ok(Way { from, backwards })
         };
         let wa = way(a, seams[0].is_some_and(|s| from_end(a, s)))?;
-        let wb = match seams[1] {
-            Some(s) => way(b, from_end(b, s))?,
-            None => {
-                let stations = along(a, wa, samples)?;
-                let cost = |w: Way| -> Result<f64, BridgeError> {
-                    Ok(stations
-                        .iter()
-                        .zip(along(b, w, samples)?)
-                        .map(|(p, q)| p.0.distance(q.0))
-                        .sum())
-                };
-                let (on, back) = (way(b, false)?, way(b, true)?);
-                if cost(back)? < cost(on)? { back } else { on }
-            }
+        let wb = if let Some(s) = seams[1] {
+            way(b, from_end(b, s))?
+        } else {
+            let stations = along(a, wa, samples)?;
+            let cost = |w: Way| -> Result<f64, BridgeError> {
+                Ok(stations
+                    .iter()
+                    .zip(along(b, w, samples)?)
+                    .map(|(p, q)| p.0.distance(q.0))
+                    .sum())
+            };
+            let (on, back) = (way(b, false)?, way(b, true)?);
+            if cost(back)? < cost(on)? { back } else { on }
         };
         let ends = |line: &ChainLine<'_>, w: Way| -> Result<[ChainPoint; 2], BridgeError> {
             let (s, e) = (line.start()?, line.end()?);
@@ -1102,7 +1104,7 @@ fn cuts(
         backwards: false,
     };
     let ca = in_order(a, wa, &corners[0]);
-    let mut best: Option<(f64, Way, [Vec<ChainPoint>; 2], Vec<[usize; 2]>)> = None;
+    let mut best: Option<(f64, Way, Paired)> = None;
     for &backwards in ways {
         let picked = sides[1].seam.and_then(|p| nearest(&corners[1], p));
         // a pick on the second chain pairs its corner with the first chain's start; otherwise
@@ -1136,11 +1138,11 @@ fn cuts(
                 .as_ref()
                 .is_none_or(|(c, ..)| cost < c - cx.doc.resolution().zone().mm())
             {
-                best = Some((cost, wb, ordered, pairs));
+                best = Some((cost, wb, (ordered, pairs)));
             }
         }
     }
-    let (_, wb, ordered, pairs) = best.ok_or(BridgeError::Coincide)?;
+    let (_, wb, (ordered, pairs)) = best.ok_or(BridgeError::Coincide)?;
     let mut out = Vec::new();
     let place = |p: [usize; 2]| -> Result<[ChainPoint; 2], BridgeError> {
         match (ordered[0].get(p[0]), ordered[1].get(p[1])) {
@@ -1198,8 +1200,8 @@ fn between_pairs(
         let whole = line.between(of(&from, i), of(&to, i), way.backwards);
         let theirs = other.between(of(&from, 1 - i), of(&to, 1 - i), of(&ways, 1 - i).backwards);
         let skip = of(&before, i).map_or(0, |k| k + 1);
-        let stop = of(&next, i).unwrap_or_else(|| of(&ordered, i).len());
-        for &c in of(&ordered, i).iter().take(stop).skip(skip) {
+        let stop = of(&next, i).unwrap_or_else(|| of(ordered, i).len());
+        for &c in of(ordered, i).iter().take(stop).skip(skip) {
             let share = line.between(of(&from, i), &c, way.backwards) / whole;
             let q = shared(
                 other,
@@ -2365,7 +2367,7 @@ impl scx_brep::Located for BridgeError {
             Self::FlatCorner { at, .. } | Self::Corner { at, .. } => at.loci(),
             Self::ChainCorner { edges, at, .. } => {
                 let mut out = at.loci();
-                out.extend(edges.iter().flat_map(|e| e.loci()));
+                out.extend(edges.iter().flat_map(scx_brep::Located::loci));
                 out
             }
             Self::Seam(c0) => c0.loci(),
