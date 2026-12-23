@@ -118,7 +118,7 @@ pub(super) fn joint_sections(
     // each pair's two ends, the corner's and its neighbour's, with their planes
     let mut pairs: Vec<[(usize, usize, EndPlane); 2]> = Vec::new();
     for (k, link) in links.iter().enumerate() {
-        let e = link.edge();
+        let e = link.sole();
         // cheap first: a corner has a cylinder face
         if !faces_of(body, e).iter().any(|f| is_cylinder(body, *f)) {
             continue;
@@ -126,7 +126,7 @@ pub(super) fn joint_sections(
         let Some(m) = measured.get(k) else {
             continue;
         };
-        let (joins, beside) = super::link_context(body, chain, k, *link)?;
+        let (joins, beside) = super::link_context(body, chain, k, link)?;
         // an end the link across may roll onto keeps its edge's plane
         let rolled = super::rolls_onto(
             body,
@@ -147,12 +147,12 @@ pub(super) fn joint_sections(
             if *x == e {
                 continue;
             }
-            let Some((kx, xlink)) = links.iter().enumerate().find(|(_, l)| l.edge() == *x) else {
+            let Some((kx, xlink)) = links.iter().enumerate().find(|(_, l)| l.covers(*x)) else {
                 continue;
             };
             // the neighbour's end at the same vertex, read first: cheap, and the corner's
             // proof (a centre solve and its enclosures) runs only where a neighbour may take it
-            let (jx, bx) = super::link_context(body, chain, kx, *xlink)?;
+            let (jx, bx) = super::link_context(body, chain, kx, xlink)?;
             let Some(xend) = (0..2).find(|&i| jx.get(i).copied().flatten() == Some(*v)) else {
                 continue;
             };

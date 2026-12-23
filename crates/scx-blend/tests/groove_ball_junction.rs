@@ -19,7 +19,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, RollWhy, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, RollWhy, Size, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -138,10 +140,33 @@ fn round_with(
     edge_overflow: EdgeOverflow,
     proofs: Proofs,
 ) -> Result<Brep, InsertError> {
+    let (size, section) = (Size::Radius(mm(r)), Section::Circle);
+    sized(b, edges, (size, section), edge_overflow, proofs)
+}
+
+/// The equal chamfer `d` of `edges`.
+fn chamfer(
+    b: &Brep,
+    edges: Vec<EdgeId>,
+    d: f64,
+    how: EdgeOverflow,
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
+    let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+    sized(b, edges, (size, Section::Chord), how, proofs)
+}
+
+fn sized(
+    b: &Brep,
+    edges: Vec<EdgeId>,
+    (size, section): (Size, Section),
+    edge_overflow: EdgeOverflow,
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
     let ask = BlendAsk {
         edges,
-        size: Size::Radius(mm(r)),
-        section: Section::Circle,
+        size,
+        section,
     };
     with_cx(proofs, |cx| {
         let opts = BlendOptions {
@@ -710,26 +735,406 @@ fn a_remote_pick_keeps_the_rims_policy() {
     );
 }
 
-/// The contact reaches the rim's corners, `q = (11, sqrt 24)` in `(rho, z)`, `|q|^2 = 145`,
-/// `n = (1, -sqrt 24) / 5`, `q.n = -13/5`: `r = 45 / 25.2 = 25 / 14`. Past it no wall is left
-/// at the corners: refused naming that size.
-#[test]
-fn past_the_rims_corners_names_25_14() {
-    let b = body();
-    for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
-        let e = round_with(&b, upper(&b, true), 1.8, how, Proofs::Sample).unwrap_err();
-        let InsertError::TooLarge { fits, .. } = e else {
-            panic!("{how:?}: {e:?}");
-        };
-        let limit = 25.0 / 14.0;
-        assert!(
-            fits < limit && limit - fits < 0.0101,
-            "{how:?}: {fits}, not {limit}"
+/// What the round past the rim's corners adds, `(r, kept, rolled past)`: quadrature of the exact
+/// region (the kept one by the flux through its faces, the other over the radius and the turn),
+/// both methods giving the values of the tests above at 1.1 and 1.5. Where the turn runs
+/// backwards past the line it turns about its flux counts against the rest.
+const PAST_CORNERS: [(f64, f64, f64); 5] = [
+    (25.0 / 14.0, 32.977_429, 36.739_233),
+    (1.8, 33.516_285, 37.457_053),
+    (1.85, 35.349_703, 40.039_123),
+    (2.0, 40.421_649, 48.412_129),
+    (3.0, 64.677_472, 127.366_860),
+];
+
+fn past_corners(b: &Brep, how: EdgeOverflow, proofs: Proofs) {
+    let base = volume(b);
+    for (r, kept, rolled) in PAST_CORNERS {
+        let got = round_with(b, upper(b, true), r, how, proofs)
+            .unwrap_or_else(|e| panic!("{r} {how:?}: {e:?}"));
+        full_clean(&got);
+        let (v, added) = (
+            volume(&got) - base,
+            if how == EdgeOverflow::KeepEdges {
+                kept
+            } else {
+                rolled
+            },
         );
-        let again = round_with(&b, upper(&b, true), fits, how, Proofs::Sample);
-        full_clean(&again.unwrap_or_else(|e| panic!("{how:?} at {fits}: {e:?}")));
+        // the quadrature's own error and the nets' distance from the round are under a millionth
+        assert!(
+            (v - added).abs() < 5e-6,
+            "{r} {how:?}: adds {v}, not {added}"
+        );
+        if how == EdgeOverflow::KeepEdges {
+            assert_rim_stands(b, &got);
+        }
     }
 }
+
+/// Row PF7062. The contact reaches the rim's corners, `q = (11, sqrt 24)` in `(rho, z)`,
+/// `|q|^2 = 145`, `n = (1, -sqrt 24) / 5`, `q.n = -13/5`: `r = 45 / 25.2 = 25 / 14`. From there
+/// on no wall is left and the ball rolls on the rim all the way round, turning about its corners.
+#[test]
+fn past_the_rims_corners_the_ball_rolls_on_the_whole_rim() {
+    past_corners(&body(), EdgeOverflow::KeepEdges, Proofs::Sample);
+    past_corners(&body(), EdgeOverflow::KeepEdges, Proofs::Prove);
+}
+
+/// At a corner `V` the balls on both sides of it pass through `V` and through the point `L`
+/// nearer the sphere's centre on the line to it, `L = 0.415227` at 2 (from the ball's centre in
+/// closed form). The two faces run into each other between the two and end in a crease there, one
+/// at each of the eight corners; at 3 the ball meets that line first at `V`, and there is none.
+#[test]
+fn the_faces_beside_a_corner_end_in_a_crease() {
+    let b = body();
+    for (r, count) in [(2.0, 8), (3.0, 0)] {
+        let got = round(&b, upper(&b, true), r, Proofs::Sample).unwrap();
+        let on_corner =
+            |p: Point3| (scx_num::fmath::hypot(p.x, p.y) - 11.0).abs() < 1e-6 && p.z > 0.0;
+        let creases = got
+            .edges()
+            .filter(|e| {
+                let (p, q) = (e.start().point(), e.end().point());
+                (on_corner(p) != on_corner(q)) && ((p - q).length() - 0.415_227).abs() < 2e-6
+            })
+            .count();
+        assert_eq!(creases, count, "at {r}");
+    }
+}
+
+/// The junction below, and both in one blend: each adds what the one above does.
+#[test]
+fn past_the_rims_corners_below_and_on_both_sides() {
+    let b = body();
+    let base = volume(&b);
+    let turned = |down: bool| -> Vec<EdgeId> {
+        let on = |f: scx_brep::FaceId, ball: bool| {
+            b.face(f).is_some_and(|f| match f.surface() {
+                Surface::Sphere(_) => ball,
+                Surface::Torus(_) => !ball,
+                _ => false,
+            })
+        };
+        b.edges()
+            .filter(|e| e.fins().any(|f| on(f.face, true)) && e.fins().any(|f| on(f.face, false)))
+            .filter(|e| !down || e.start().point().z < 0.0)
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    for (how, added) in [
+        (EdgeOverflow::KeepEdges, 35.349_703),
+        (EdgeOverflow::RollPast, 40.039_123),
+    ] {
+        for (edges, times) in [(turned(true), 1.0), (turned(false), 2.0)] {
+            let got = round_with(&b, edges, 1.85, how, Proofs::Sample)
+                .unwrap_or_else(|e| panic!("{how:?} x{times}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - base;
+            assert!(
+                (v - times * added).abs() < times * 5e-5,
+                "{how:?} x{times}: adds {v}"
+            );
+        }
+    }
+}
+
+/// The same sizes rolled past: the cube's sides and the cylinder cut the round.
+#[test]
+fn rolled_past_the_rims_corners_the_sides_cut_the_round() {
+    past_corners(&body(), EdgeOverflow::RollPast, Proofs::Sample);
+    past_corners(&body(), EdgeOverflow::RollPast, Proofs::Prove);
+}
+
+/// The ball's seam turned, the junction in two edges; and the part 2 m off.
+#[test]
+fn past_the_rims_corners_with_the_seam_turned_and_moved() {
+    for b in [
+        body_seamed(80.0),
+        body_at(Point3::new(2000.0, 0.0, 0.0), 0.0),
+    ] {
+        for (how, added) in [
+            (EdgeOverflow::KeepEdges, 35.349_703),
+            (EdgeOverflow::RollPast, 40.039_123),
+        ] {
+            let got = round_with(&b, upper(&b, true), 1.85, how, Proofs::Sample)
+                .unwrap_or_else(|e| panic!("{how:?}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - volume(&b);
+            assert!((v - added).abs() < 2e-4, "{how:?}: adds {v}, not {added}");
+        }
+    }
+}
+
+/// Just short of `25/14` a strip of wall is left at the corners, just past it the ball turns
+/// about them by a hair: both build, the volumes on one line through the limit's.
+#[test]
+fn either_side_of_the_rims_corners_is_one_law() {
+    let b = body();
+    let base = volume(&b);
+    let limit = 25.0 / 14.0;
+    for (how, at, slope) in [
+        (EdgeOverflow::KeepEdges, 32.977_429, 37.7),
+        (EdgeOverflow::RollPast, 36.739_233, 50.0),
+    ] {
+        for d in [-5e-3, -1e-4, -1e-6, 1e-6, 1e-4, 5e-3] {
+            let got = round_with(&b, upper(&b, true), limit + d, how, Proofs::Sample)
+                .unwrap_or_else(|e| panic!("{how:?} at 25/14 + {d}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - base;
+            let want = at + slope * d;
+            assert!(
+                (v - want).abs() < 5e-5 + 2.0 * d.abs(),
+                "{how:?} at {d}: {v}, not {want}"
+            );
+        }
+    }
+}
+
+/// Kept on the rim the ball needs no room between the sphere and the wall: past `7/2`, where none
+/// is left, it still rolls on the rim. What it adds, by the flux through its faces.
+#[test]
+fn a_kept_rim_takes_a_ball_wider_than_the_groove() {
+    let b = body();
+    let base = volume(&b);
+    for (r, added) in [
+        (2.2, 46.388_325),
+        (2.3, 49.101_286),
+        (3.45, 72.563_708),
+        (3.6, 74.934_356),
+        (4.9, 91.744_521),
+        (6.0, 102.447_723),
+    ] {
+        let got =
+            round(&b, upper(&b, true), r, Proofs::Sample).unwrap_or_else(|e| panic!("{r}: {e:?}"));
+        full_clean(&got);
+        assert_rim_stands(&b, &got);
+        let v = volume(&got) - base;
+        assert!((v - added).abs() < 5e-5, "{r}: adds {v}, not {added}");
+    }
+}
+
+/// Rolled past, the ball between the sphere and the tube is widest at `(12 + 5 - 10) / 2 = 7/2`:
+/// refused past it, naming a size that builds.
+#[test]
+fn rolled_past_the_widest_round_names_its_size() {
+    let b = body();
+    let how = EdgeOverflow::RollPast;
+    let e = round_with(&b, upper(&b, true), 3.6, how, Proofs::Sample).unwrap_err();
+    let InsertError::TooLarge { fits, .. } = e else {
+        panic!("{e:?}");
+    };
+    assert!(fits < 3.5 && 3.5 - fits < 0.0101, "{fits}, not 7/2");
+    let got = round_with(&b, upper(&b, true), fits, how, Proofs::Sample).unwrap();
+    full_clean(&got);
+}
+
+/// What an equal chamfer of the upper junction adds: the ring between the cone through its two
+/// feet, the sphere and the tube, cut by the cube's sides and the cylinder. Two quadratures of
+/// that ring over the radius and the turn agree to 1e-7. The band of wall runs out at the middle
+/// of the cube's faces at `5 (acos -0.575 - acos -0.4) = 1.0054365` and at the corners at
+/// `5 (acos -0.575 - acos -0.2) = 2.0562311`.
+const CHAMFERS: [(f64, f64); 9] = [
+    (1.0, 30.109_640),
+    (1.01, 30.734_271),
+    (1.1, 36.613_155),
+    (1.5, 66.833_667),
+    (1.85, 97.129_321),
+    (2.0, 110.908_675),
+    (2.1, 120.253_851),
+    (3.0, 188.753_298),
+    (4.0, 242.945_761),
+];
+
+/// Row PF7062. A chamfer keeps its size past the groove's rim and the cube's real sides cut it,
+/// whatever the overflow option, which is a round's.
+#[test]
+fn a_chamfer_past_the_rim_is_cut_by_the_sides() {
+    let b = body();
+    let base = volume(&b);
+    let ways = [
+        (EdgeOverflow::KeepEdges, Proofs::Sample),
+        (EdgeOverflow::RollPast, Proofs::Sample),
+        (EdgeOverflow::KeepEdges, Proofs::Prove),
+    ];
+    for (d, added) in CHAMFERS {
+        for (how, proofs) in ways {
+            let what = format!("{d} {how:?} {proofs:?}");
+            let got = chamfer(&b, upper(&b, true), d, how, proofs)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - base;
+            assert!((v - added).abs() < 5e-6, "{what}: adds {v}, not {added}");
+            let cones: Vec<_> = got
+                .faces()
+                .filter_map(|f| match f.surface() {
+                    Surface::Cone(c) => Some(c.half_angle().abs()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(cones.len(), 1, "{what}: one cone");
+        }
+    }
+}
+
+/// The same with geometry promotion disabled, in both proof modes; and on the part with every
+/// face a NURBS one, up to the size that leaves no wall at the corners: past it the sides must be
+/// read as flat along the axis, so the chamfer is refused.
+#[test]
+fn a_chamfer_past_the_rim_without_promotion() {
+    let b = body();
+    let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    let edges = upper(&b, true);
+    let ask = |b: &Brep, d: f64, proofs| {
+        let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+        let how = EdgeOverflow::default();
+        sized_as_stored(b, &edges, (size, Section::Chord), how, proofs, true)
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (d, added) in CHAMFERS {
+            let got = ask(&b, d, proofs).unwrap_or_else(|e| panic!("{d} {proofs:?}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - volume(&b);
+            assert!((v - added).abs() < 5e-6, "{d} {proofs:?}: adds {v}");
+        }
+        for (d, added) in [(1.1, 36.613_155), (1.85, 97.129_321)] {
+            let got = ask(&twin, d, proofs).unwrap_or_else(|e| panic!("{d} {proofs:?}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - volume(&twin);
+            assert!((v - added).abs() < 1e-4, "twin {d} {proofs:?}: adds {v}");
+        }
+        assert!(ask(&twin, 2.1, proofs).is_err());
+    }
+}
+
+/// Either side of the two sizes at which the band runs out, at the middles and at the corners:
+/// the volumes on one line through the limit's.
+#[test]
+fn a_chamfer_either_side_of_the_rim_is_one_law() {
+    let b = body();
+    let base = volume(&b);
+    let edge = scx_num::fmath::acos(-0.575);
+    for (cos, at, slope) in [(-0.4, 30.448_394, 62.6), (-0.2, 116.176_201, 94.1)] {
+        let limit = 5.0 * (edge - scx_num::fmath::acos(cos));
+        for d in [-5e-3, -1e-4, -1e-6, 0.0, 1e-6, 1e-4, 5e-3] {
+            let got = chamfer(
+                &b,
+                upper(&b, true),
+                limit + d,
+                EdgeOverflow::default(),
+                Proofs::Sample,
+            )
+            .unwrap_or_else(|e| panic!("{limit} + {d}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - base;
+            let want = at + slope * d;
+            assert!(
+                (v - want).abs() < 1e-4 + 2.0 * d.abs(),
+                "{limit} + {d}: {v}, not {want}"
+            );
+        }
+    }
+}
+
+/// The foot on the ball reaches the planes of the cube's sides, `x = 10`, level with its centre,
+/// `10 acos(0.9125) = 4.2144` round from the edge: refused a point's width short of it, naming a
+/// size that builds. Past it the ball on the feet's normals is wider than the tube, and the
+/// trace refuses it.
+#[test]
+fn a_chamfer_to_the_balls_middle_names_its_size() {
+    let b = body();
+    let ask = |d| {
+        chamfer(
+            &b,
+            upper(&b, true),
+            d,
+            EdgeOverflow::default(),
+            Proofs::Sample,
+        )
+    };
+    let e = ask(4.205).unwrap_err();
+    let InsertError::TooLarge { fits, .. } = e else {
+        panic!("{e:?}");
+    };
+    let most = 10.0 * scx_num::fmath::acos(0.9125);
+    // the foot is `10 (1 - cos t)` short of the plane at `t` from the middle: a point's width
+    assert!(fits < most && most - fits < 0.05, "{fits}, not {most}");
+    full_clean(&ask(fits).unwrap());
+    let e = ask(4.3).unwrap_err();
+    let tight = matches!(
+        &e,
+        InsertError::Plan(scx_blend::PlanError::Trace {
+            cause: scx_blend::TraceError::TooTight { .. },
+            ..
+        })
+    );
+    assert!(tight, "{e:?}");
+}
+
+/// The lower junction and both in one blend; the ball's seam turned; the part 2 m off.
+#[test]
+fn a_chamfer_past_the_rim_below_on_both_sides_turned_and_moved() {
+    let b = body();
+    let up = upper(&b, true);
+    let both: Vec<EdgeId> = junctions(&b);
+    let below: Vec<EdgeId> = both.iter().copied().filter(|e| !up.contains(e)).collect();
+    let turned = body_seamed(80.0);
+    let moved = body_at(Point3::new(2000.0, 0.0, 0.0), 0.0);
+    for (b, edges, times) in [
+        (&b, below, 1.0),
+        (&b, both, 2.0),
+        (&turned, upper(&turned, true), 1.0),
+        (&moved, upper(&moved, true), 1.0),
+    ] {
+        for (d, added) in [(1.1, 36.613_155), (1.85, 97.129_321), (2.1, 120.253_851)] {
+            let got = chamfer(b, edges.clone(), d, EdgeOverflow::default(), Proofs::Sample)
+                .unwrap_or_else(|e| panic!("{d} x{times}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - volume(b);
+            assert!((v - times * added).abs() < 2e-4, "{d} x{times}: adds {v}");
+        }
+    }
+}
+
+/// Every edge between the ball and the groove's wall.
+fn junctions(b: &Brep) -> Vec<EdgeId> {
+    let is = |f: scx_brep::FaceId, ball: bool| {
+        b.face(f).is_some_and(|f| match f.surface() {
+            Surface::Sphere(_) => ball,
+            Surface::Torus(_) => !ball,
+            _ => false,
+        })
+    };
+    b.edges()
+        .filter(|e| e.fins().any(|f| is(f.face, true)) && e.fins().any(|f| is(f.face, false)))
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// A round's size with the chord for its section is the cone through the ball's two feet, never
+/// the ball's torus.
+#[test]
+fn the_chord_of_a_ball_past_the_rim_is_a_cone() {
+    let b = body();
+    let base = volume(&b);
+    for (r, added) in BALL_CHORDS {
+        let ask = (Size::Radius(mm(r)), Section::Chord);
+        let how = EdgeOverflow::default();
+        let got = sized(&b, upper(&b, true), ask, how, Proofs::Sample)
+            .unwrap_or_else(|e| panic!("{r}: {e:?}"));
+        full_clean(&got);
+        let v = volume(&got) - base;
+        assert!((v - added).abs() < 5e-6, "{r}: adds {v}, not {added}");
+    }
+}
+
+/// What [`the_chord_of_a_ball_past_the_rim_is_a_cone`] adds, by the quadrature of [`CHAMFERS`].
+const BALL_CHORDS: [(f64, f64); 4] = [
+    (1.0, 24.377_156),
+    (1.1, 30.379_311),
+    (1.5, 61.191_401),
+    (2.0, 112.552_362),
+];
 
 /// A groove's round asked with the round of a plate's edge, wider than the plate is thick, whose
 /// far edge the option decides when it is asked alone. Asked with another edge the plate is
@@ -817,45 +1222,41 @@ fn one_nurbs_flat() -> Brep {
     twin.body
 }
 
-/// Only a flat side is a NURBS face. Read as its plane where the operation promotes geometry:
-/// the body of the plane sides. With promotion disabled it is no flat, so the rim there is not
-/// rolled on: the round past it is refused, in either proof mode.
+/// The rim kept on NURBS sides: read as planes where the operation promotes geometry, and with
+/// promotion disabled the ball turns about the rim edges' stored curves (row PF6827), no side
+/// read as a plane. Both are the body of the plane sides, whose volumes are two quadratures'
+/// outside the kernel. One flat side a NURBS face, and every face one.
 #[test]
-fn a_nurbs_flat_is_rolled_on_only_where_geometry_is_promoted() {
-    let b = one_nurbs_flat();
-    let base = volume(&b);
-    let ask = |r| BlendAsk {
-        edges: upper(&b, true),
-        size: Size::Radius(mm(r)),
-        section: Section::Circle,
-    };
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let at = |disabled: bool, r: f64| {
-            let doc = Document::default();
-            let settings = Settings::new()
-                .with_proofs(proofs)
-                .with_geometry_promotion_disabled(disabled);
-            let (mut scratch, stop) = (Scratch::new(), Stop::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            blend_with(&b, &[ask(r)], &BlendOptions::default(), &mut cx).map(|x| x.done.body)
-        };
-        let got = at(false, 1.1).unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
-        full_clean(&got);
-        let v = volume(&got) - base;
-        assert!((v - 11.730_144_982).abs() < 5e-5, "{proofs:?}: adds {v}");
-        let e = at(true, 1.1).unwrap_err();
-        assert!(
-            matches!(
-                e,
-                InsertError::TooLarge { .. }
-                    | InsertError::Unrolled {
-                        why: RollWhy::Concave,
-                        ..
-                    }
-            ),
-            "{proofs:?}: {e:?}"
-        );
+fn a_rim_on_nurbs_sides_is_kept_with_and_without_promotion() {
+    let b = body();
+    let edges = upper(&b, true);
+    let whole = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    let one = one_nurbs_flat();
+    let of_one = upper(&one, true);
+    for (r, added) in [(1.1, 11.730_144_982), (1.5, 22.969_412_883)] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for (part, asked, stored) in [
+                (&one, &of_one, false),
+                (&one, &of_one, true),
+                (&whole, &edges, true),
+            ] {
+                let at = format!("{r} {proofs:?} stored {stored}");
+                let how = EdgeOverflow::KeepEdges;
+                let got = as_stored(part, asked, r, how, proofs, stored);
+                let got = got.unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                full_clean(&got);
+                assert_rim_stands(&b, &got);
+                let v = volume(&got) - volume(part);
+                assert!((v - added).abs() < 5e-5, "{at}: adds {v}");
+            }
+        }
     }
+    // just past the size that stays on the wall: a short run, crossed at a shallow angle
+    let how = EdgeOverflow::KeepEdges;
+    let got = as_stored(&whole, &edges, 1.03, how, Proofs::Sample, true).unwrap();
+    full_clean(&got);
+    let v = volume(&got) - volume(&whole);
+    assert!((v - 10.116_493_273).abs() < 5e-5, "adds {v}");
 }
 
 /// Every face a NURBS one and promotion disabled: rolled past, the round cuts the sides as
@@ -958,33 +1359,45 @@ fn a_part_all_of_nurbs_faces_is_rounded_the_same() {
 }
 
 /// The junction rounded `r` past a rim whose chamfer is the chord of a ball `chamfer` in the
-/// material: the round is cut over the middle of each cube face by the chamfer's ruled face
-/// run on into the groove. What the round adds, by quadrature of its half-plane sections
-/// outside the kernel (which gives the sharp rim's 11.742318 at 1.1 and 24.179879 at 1.5 with
-/// the cube's face in the chamfer's place). The chamfer keeps its edges away from the groove.
-/// Every face a NURBS one with promotion disabled; past the chamfer as made it is refused, its
-/// face not run on past itself.
+/// material. Rolled past, the round is cut over the middle of each cube face by the chamfer's
+/// ruled face run on into the groove; kept, the ball rolls on the chamfer's edge on the wall.
+/// What the round adds, by quadrature outside the kernel: of its half-plane sections (which
+/// gives the sharp rim's 11.742318 at 1.1 and 24.179879 at 1.5 with the cube's face in the
+/// chamfer's place), and of the flux through the exact ball's strips. The chamfer keeps its
+/// edges away from the groove. The sides as made, and every face a NURBS one with promotion
+/// disabled; rolled past the chamfer as made is refused, its face not run on past itself.
 ///
 /// The groove's own seam is turned off the cube faces' middles, where it would cut a chamfer's
 /// face in two ([`a_chamfer_cut_at_the_grooves_seam_bounds_the_round`]).
 #[test]
-fn a_round_is_rolled_past_a_chamfered_rim() {
+fn a_round_goes_past_or_rolls_on_a_chamfered_rim() {
     let b = body_turned(Point3::ORIGIN, 0.0, 45.0);
-    let past = EdgeOverflow::RollPast;
-    let added = 14.295_369_042;
-    let rim = chamfered(&b, 0.2);
-    let edges = upper(&rim, true);
-    let far = away_from_the_groove(&rim);
-    let twin = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
-    let base = volume(&twin);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        not_exact(&as_stored(&rim, &edges, 1.2, past, proofs, false).unwrap_err());
-        let got = as_stored(&twin, &edges, 1.2, past, proofs, true)
-            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
-        full_clean(&got);
-        assert_stand(&rim, &far, &got);
-        let v = volume(&got) - base;
-        assert!((v - added).abs() < 5e-5, "{proofs:?}: adds {v}");
+    let (keep, past) = (EdgeOverflow::KeepEdges, EdgeOverflow::RollPast);
+    for (chamfer, r, how, added) in [
+        (0.3, 0.9, keep, 7.484_496_642),
+        (0.2, 1.2, keep, 13.985_282_080),
+        (0.2, 1.2, past, 14.295_369_042),
+    ] {
+        let rim = chamfered(&b, chamfer);
+        let edges = upper(&rim, true);
+        let far = away_from_the_groove(&rim);
+        let twin = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
+        for (part, nurbs) in [(&rim, false), (&twin, true)] {
+            let base = volume(part);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let at = format!("{chamfer} {r} {how:?} {proofs:?} nurbs {nurbs}");
+                let got = as_stored(part, &edges, r, how, proofs, nurbs);
+                if how == past && !nurbs {
+                    not_exact(&got.unwrap_err());
+                    continue;
+                }
+                let got = got.unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                full_clean(&got);
+                assert_stand(&rim, &far, &got);
+                let v = volume(&got) - base;
+                assert!((v - added).abs() < 5e-5, "{at}: adds {v}");
+            }
+        }
     }
     // sections with the chamfer run on that are not one arc between the run's two ends: at 0.3
     // it meets the round again by the sphere, at 0.5 it would cut it through
@@ -1012,19 +1425,63 @@ fn not_exact(e: &InsertError) {
 }
 
 /// The groove's seam at the middle of a cube face cuts the rim's chamfer there in two: a corner
-/// of the rim, which the round may not pass. It names the size that reaches it, in closed form
-/// for the chord of a ball 0.2 (module docs' `r` at the chamfer's foot on the wall,
-/// `rho = 9.8 + 0.2 * 2.2 / 5.2`).
+/// of the rim, which the round may not pass under either option. It names the size that reaches
+/// it, in closed form for the chord of a ball 0.2 (module docs' `r` at the chamfer's foot on the
+/// wall, `rho = 9.8 + 0.2 * 2.2 / 5.2`).
 #[test]
 fn a_chamfer_cut_at_the_grooves_seam_bounds_the_round() {
     let rim = chamfered(&body(), 0.2);
     let limit = 0.918_604_651;
-    let how = EdgeOverflow::RollPast;
-    let e = round_with(&rim, upper(&rim, true), 1.2, how, Proofs::Sample).unwrap_err();
-    let InsertError::TooLarge { fits, .. } = e else {
-        panic!("{e:?}");
+    for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+        let e = round_with(&rim, upper(&rim, true), 1.2, how, Proofs::Sample).unwrap_err();
+        let InsertError::TooLarge { fits, .. } = e else {
+            panic!("{how:?}: {e:?}");
+        };
+        assert!(fits < limit && limit - fits < 0.0101, "{how:?}: {fits}");
+    }
+}
+
+/// A third pick in the blend of the rim's round and the junction's: the junction adds what it
+/// adds without it (9.862565, the two rounds' quadrature), or, where the third pick meets the
+/// rim's round, the blend is refused.
+#[test]
+fn a_third_round_beside_the_rims_and_the_junctions() {
+    let b = body();
+    let how = EdgeOverflow::KeepEdges;
+    let (rim, junction) = (upper(&b, false), upper(&b, true));
+    let edges = |pick: &dyn Fn(Point3, Point3) -> bool| -> Vec<EdgeId> {
+        let ends = |e: &scx_brep::Edge<'_>| pick(e.start().point(), e.end().point());
+        b.edges().filter(ends).map(scx_brep::Edge::id).collect()
     };
-    assert!(fits < limit && limit - fits < 0.0101, "{fits}");
+    let rho = |p: Point3| scx_num::fmath::hypot(p.x, p.y);
+    // the upright edges over the groove, and the cube's straight top edges
+    let uprights = edges(&|p, q| {
+        (p.x - q.x).abs() + (p.y - q.y).abs() < 1e-6
+            && (rho(p) - 11.0).abs() < 1e-6
+            && p.z.min(q.z) > 1.0
+    });
+    let along = |a: f64, b: f64| (a - b).abs() < 1e-6 && (a.abs() - 10.0).abs() < 1e-6;
+    let tops = edges(&|p, q| {
+        (p.z - 10.0).abs() < 1e-6
+            && (q.z - 10.0).abs() < 1e-6
+            && (along(p.x, q.x) || along(p.y, q.y))
+    });
+    assert_eq!((uprights.len(), tops.len()), (8, 4));
+    for (name, third, r) in [("uprights", &uprights, 1.0), ("tops", &tops, 2.0)] {
+        let two = [(rim.clone(), 1.0), (third.clone(), r)];
+        let all = [two[0].clone(), two[1].clone(), (junction.clone(), 1.0)];
+        let without = asked(&b, &two, how, Proofs::Sample).unwrap();
+        let got = asked(&b, &all, how, Proofs::Sample).unwrap();
+        full_clean(&got);
+        let v = volume(&got) - volume(&without);
+        let added = 9.465_827_44 + 0.396_737_61;
+        assert!((v - added).abs() < 5e-5, "{name}: adds {v}");
+    }
+    // the tops' rounds at 5 and the rim's meet on the cube's faces, junction or not
+    let two = [(rim, 1.0), (tops, 5.0)];
+    let all = [two[0].clone(), two[1].clone(), (junction, 1.0)];
+    assert!(asked(&b, &two, how, Proofs::Sample).is_err());
+    assert!(asked(&b, &all, how, Proofs::Sample).is_err());
 }
 
 /// The edges above z = 0 on neither the groove nor the ball.
@@ -1060,6 +1517,19 @@ fn as_stored(
     proofs: Proofs,
     stored: bool,
 ) -> Result<Brep, InsertError> {
+    let ask = (Size::Radius(mm(r)), Section::Circle);
+    sized_as_stored(b, edges, ask, edge_overflow, proofs, stored)
+}
+
+/// `edges` blended, geometry promoted or (`stored`) not.
+fn sized_as_stored(
+    b: &Brep,
+    edges: &[EdgeId],
+    (size, section): (Size, Section),
+    edge_overflow: EdgeOverflow,
+    proofs: Proofs,
+    stored: bool,
+) -> Result<Brep, InsertError> {
     let doc = Document::default();
     let settings = Settings::new()
         .with_proofs(proofs)
@@ -1068,8 +1538,8 @@ fn as_stored(
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let ask = BlendAsk {
         edges: edges.to_vec(),
-        size: Size::Radius(mm(r)),
-        section: Section::Circle,
+        size,
+        section,
     };
     let opts = BlendOptions {
         edge_overflow,

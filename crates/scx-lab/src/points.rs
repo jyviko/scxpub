@@ -45,8 +45,7 @@
 //! - **a measured failure**: scx refuses what can be built, its body fails the check, or its
 //!   volume is off one derived from the construction (the note gives both figures);
 //! - **an open truth question**: scx builds a valid body and nothing derived says it is wrong. The
-//!   right volume is not derived yet, or the shape is free and has no one volume (a six-sided
-//!   corner patch, D104). A difference from the pin is not a failure by itself.
+//!   right volume is not derived yet. A difference from the pin is not a failure by itself.
 //!
 //! A note written or changed says "failure" (or "fails") or "open question" in so many words.
 //!
@@ -55,6 +54,12 @@
 //! the true volume (mm^3), was derived outside both kernels; `pin_wrong SLUG refuse` where nothing
 //! is to be built. The point is scx's gap, not a body only the pin builds, and a valid body of
 //! scx's there is judged by hand, never adopted for agreeing with the pin.
+//!
+//! A point with evidence against a kernel's body says how it was judged (PF7075): `wrong scx`,
+//! `wrong pin` or `wrong scx pin` where the body is known to be the wrong solid, from the note,
+//! its row or the docs/12 entry it names; `undecided` with the same words where nobody knows
+//! whether it is right. `pin_wrong` judges the pin's body already, so neither line names the pin
+//! beside it. [`passing`] reads all three to say which kernel passes at the point, and an answer that changes under a judgement becomes `undecided` ([`set_pin`], [`adopt`]).
 //!
 //! A `truth` point (PF6093) is for where both kernels may build but the pin is wrong, and the
 //! right answer is derived from the construction: `expect truth V tol T bug SLUG`, V the true
@@ -65,6 +70,16 @@
 //! reaching V is reported as the time to review the docs/12 entry (one volume does not
 //! retire an entry that names other cases).
 //!
+//! A `free` point (PF7097) is for a corner whose shape is free, so that no one volume is right
+//! (a six-sided corner patch, D104), and whose tangency is not. `expect free tol T`, T an
+//! allowance (mm^3). The case's script states the tangency (`expect(out, #{ smooth: .. })`,
+//! [`crate::case::SmoothNear`]). The point holds while scx's body is valid, that gate was run
+//! on it and held (a script without the gate fails the point), and its volume is within T of
+//! the pin's. T is a coarse comparison, not a truth: it neither certifies the rest of the body
+//! nor says which kernel is right, and errors can cancel in it. The point says nothing of the
+//! pin's corner, so it is counted neither ahead of the pin nor a failure. The note says where
+//! T comes from.
+//!
 //! A `refused` point (PF6665) is for where nothing is to be built and the pin builds something:
 //! `expect refused KIND NAME at NODE bug SLUG`, KIND and NAME the kernel's error that says so (a
 //! trim by a tool that only touches the sheet) and NODE the step it is met at, as in a known
@@ -73,7 +88,7 @@
 //! never rewrites V or T: a known point becomes a truth point by hand, from a derivation. The writer ([`PointFile::to_text`]) is canonical: parsing
 //! its text gives the file back and writing that gives the text back.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::Brep;
 
@@ -116,6 +131,9 @@ pub struct Answer {
     pub area: Option<f64>,
     /// The shown body's faces, edges and vertices.
     pub counts: Option<[usize; 3]>,
+    /// The script states a tangency gate for the shown shape ([`crate::case::SmoothNear`]) and
+    /// it held (PF7097): what a `free` point rests on. The pin's side judges none.
+    pub smooth: bool,
 }
 
 impl Answer {
@@ -132,6 +150,7 @@ impl Answer {
             volume: m.volume.map(|v| v.0),
             area: m.area.map(|a| a.0),
             counts: m.counts,
+            smooth: m.smooth == Some(true),
         }
     }
 
@@ -157,6 +176,9 @@ impl Answer {
         }
         if let Some([f, e, v]) = self.counts {
             j = j.with("faces", f).with("edges", e).with("vertices", v);
+        }
+        if self.smooth {
+            j = j.with("smooth", true);
         }
         j
     }
@@ -207,6 +229,7 @@ impl Answer {
             volume: num("volume")?,
             area: num("area")?,
             counts,
+            smooth: matches!(j.get("smooth"), Some(Json::Bool(true))),
         })
     }
 }
@@ -307,6 +330,8 @@ pub enum Expect {
     /// pin's miss is reported, never failed; the pin reaching the truth is reported too, so
     /// the docs/12 entry is due for review.
     Truth(Truth),
+    /// A corner whose shape is free ([`Free`]): scx builds a valid body, its corner tangent.
+    Free(Free),
     /// Nothing is to be built: scx refuses, by the name that says why, where the pin builds a
     /// body (a docs/12 entry, PF6665).
     Refused(Refused),
@@ -321,6 +346,7 @@ impl Expect {
             Self::Ahead => "ahead",
             Self::Known(_) => "known",
             Self::Truth(_) => "truth",
+            Self::Free(_) => "free",
             Self::Refused(_) => "refused",
         }
     }
@@ -330,9 +356,66 @@ impl Expect {
     pub fn line(&self) -> String {
         match self {
             Self::Truth(t) => format!("truth {}", t.words()),
+            Self::Free(f) => format!("free {}", f.words()),
             Self::Refused(r) => format!("refused {}", r.words()),
             _ => self.word().to_string(),
         }
+    }
+}
+
+/// A free corner a point expects of scx (PF7097, the module's docs). In the file:
+/// `expect free tol T`, written by hand.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Free {
+    /// How far scx's volume may be from the pin's (mm^3).
+    pub tol: f64,
+}
+
+impl Free {
+    /// Its words after `expect free `.
+    #[must_use]
+    pub fn words(&self) -> String {
+        format!("tol {}", self.tol)
+    }
+
+    /// The words after `expect free `: `tol T`, T above 0.
+    fn parse(rest: &str) -> Option<Self> {
+        let w: Vec<&str> = rest.split_whitespace().collect();
+        let ["tol", tol] = w.as_slice() else {
+            return None;
+        };
+        tol.parse::<f64>()
+            .ok()
+            .filter(|t| t.is_finite() && *t > 0.0)
+            .map(|tol| Self { tol })
+    }
+
+    /// Whether scx's body holds beside the pin's: valid, its script's tangency gate run on it
+    /// and held, and its volume within the allowance of the pin's.
+    #[must_use]
+    pub fn holds(&self, scx: &Answer, pin: &Answer) -> bool {
+        scx.valid()
+            && scx.smooth
+            && matches!((scx.volume, pin.volume), (Some(a), Some(b)) if (a - b).abs() <= self.tol)
+    }
+
+    /// The comparison in one line.
+    #[must_use]
+    pub fn report(&self, scx: &Answer, pin: &Answer) -> String {
+        let apart = match (scx.volume, pin.volume) {
+            (Some(a), Some(b)) => format!("{:+.6} mm^3 from the pin's", a - b),
+            _ => "a volume missing".to_string(),
+        };
+        format!(
+            "free corner: scx {}, {}, {apart} (allowed {})",
+            describe(scx),
+            if scx.smooth {
+                "tangent"
+            } else {
+                "no tangency gate held on it"
+            },
+            self.tol
+        )
     }
 }
 
@@ -592,6 +675,8 @@ pub struct TestPoint {
     pub pin_wrong: Option<PinWrong>,
     /// What scx is expected to do.
     pub expect: Expect,
+    /// The kernels with evidence against their body here, and how it was judged (PF7075).
+    pub judged: BTreeMap<Kernel, Judged>,
     /// The twin gate's known discrepancies at this point, a NURBS twin ([`twin_compare`]):
     /// each kernel whose nurbs=on answer differs from its nurbs=off one, with the row (or, for
     /// the pin, the row or docs/12 slug) that owns it, the dimensions apart and the side that
@@ -620,6 +705,16 @@ impl Kernel {
             Self::Pin => "pin",
         }
     }
+}
+
+/// How a kernel's body with evidence against it was judged at a point (PF7075).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Judged {
+    /// The wrong solid: by a truth, a docs/12 entry or a row the note names. A fit's error within
+    /// the kernels' accuracy is not a wrong solid.
+    Wrong,
+    /// Not known: no truth to judge it by, or it is not the body that was judged.
+    Undecided,
 }
 
 /// Which side of a NURBS twin's discrepancy gives what the user would expect, judged against
@@ -806,6 +901,7 @@ struct Draft {
     pin_wrong: Option<PinWrong>,
     expect: Option<String>,
     scx: Option<Answer>,
+    judged: BTreeMap<Kernel, Judged>,
     twin_known: Vec<TwinKnown>,
     equivalence: Option<Equivalence>,
 }
@@ -827,6 +923,16 @@ impl Draft {
                     )
                 })?)
             }
+            (Some(w), None) if w.starts_with("free ") => Expect::Free(
+                Free::parse(&w["free ".len()..])
+                    .filter(|_| pin.valid())
+                    .ok_or_else(|| {
+                        at(
+                            "`expect free tol T`: T the allowance from the pin's volume \
+                        (above 0; the pin's body valid)",
+                        )
+                    })?,
+            ),
             (Some(w), None) if w.starts_with("refused ") => {
                 Expect::Refused(Refused::parse(&w["refused ".len()..]).ok_or_else(|| {
                     at(
@@ -841,7 +947,7 @@ impl Draft {
             }
             (Some(w), _) => {
                 return Err(at(&format!(
-                    "expect {w}: match, ahead, known or truth V tol T bug SLUG, or refused KIND NAME at NODE bug SLUG"
+                    "expect {w}: match, ahead, known, truth V tol T bug SLUG, free tol T or refused KIND NAME at NODE bug SLUG"
                 )));
             }
             (None, _) => return Err(at("no expect line")),
@@ -852,6 +958,25 @@ impl Draft {
         if self.pin_wrong.is_some() && !(matches!(expect, Expect::Known(_)) && pin.valid()) {
             return Err(at(
                 "a pin_wrong line is for a known failure where the pin's body passes its check",
+            ));
+        }
+        if self.pin_wrong.is_some() && self.judged.contains_key(&Kernel::Pin) {
+            return Err(at(
+                "a pin_wrong line judges the pin's body: no wrong or undecided pin beside it",
+            ));
+        }
+        let valid = |k: &Kernel| match (k, &expect) {
+            // the truth, or a free corner's gate, judges scx's body, and at a refusal there is none
+            // to judge
+            (_, Expect::Refused(_)) | (Kernel::Scx, Expect::Truth(_) | Expect::Free(_)) => false,
+            (Kernel::Scx, Expect::Known(a)) => a.valid(),
+            // scx's own answer is not recorded here
+            (Kernel::Scx, Expect::Ahead | Expect::Match) => true,
+            (Kernel::Pin, _) => pin.valid(),
+        };
+        if !(self.judged.iter()).all(|(k, j)| *j == Judged::Undecided || valid(k)) {
+            return Err(at(
+                "a wrong line names a kernel with a valid body no truth or refusal judges",
             ));
         }
         if self.values.is_empty() {
@@ -871,6 +996,7 @@ impl Draft {
             pin,
             pin_wrong: self.pin_wrong,
             expect,
+            judged: self.judged,
             twin_known: self.twin_known,
             equivalence: self.equivalence,
             name: self.name,
@@ -1000,11 +1126,28 @@ impl PointFile {
                             once(d.expect.is_some())?;
                             d.expect = Some(rest.to_string());
                         }
+                        "wrong" | "undecided" => {
+                            let j = if key == "wrong" {
+                                Judged::Wrong
+                            } else {
+                                Judged::Undecided
+                            };
+                            once(d.judged.values().any(|v| *v == j))?;
+                            let who: &[Kernel] = match rest {
+                                "scx" => &[Kernel::Scx],
+                                "pin" => &[Kernel::Pin],
+                                "scx pin" => &[Kernel::Scx, Kernel::Pin],
+                                _ => return Err(bad("a judgement of `scx`, `pin` or `scx pin`")),
+                            };
+                            for k in who {
+                                once(d.judged.insert(*k, j).is_some())?;
+                            }
+                        }
                         "twin" => {
                             let known = TwinKnown::parse(rest).ok_or_else(|| {
                                 bad("`twin scx PFxxxx DIMS right=SIDE` or `twin pin <row or \
                                      docs/12 slug> DIMS right=SIDE`: DIMS of verdict, readback, \
-                                     patches, volume, shape, undecided-patches, \
+                                     patches, faces:OFF/ON, volume, shape, undecided-patches, \
                                      undecided-volume, undecided-shape (`,` between), SIDE analytic, \
                                      nurbs, both or undecided")
                             })?;
@@ -1062,6 +1205,13 @@ impl PointFile {
             let _ = writeln!(out, "  expect {}", p.expect.line());
             if let Expect::Known(a) = &p.expect {
                 let _ = writeln!(out, "  scx {}", a.json().line());
+            }
+            for (j, word) in [(Judged::Wrong, "wrong"), (Judged::Undecided, "undecided")] {
+                let of = p.judged.iter().filter(|(_, v)| **v == j);
+                let who: Vec<&str> = of.map(|(k, _)| k.word()).collect();
+                if !who.is_empty() {
+                    let _ = writeln!(out, "  {word} {}", who.join(" "));
+                }
             }
             for t in &p.twin_known {
                 let _ = writeln!(out, "  {}", t.line());
@@ -1214,6 +1364,10 @@ pub enum Dim {
     /// The merged topology's patch count ([`crate::split`]: faces joined across seams, poles
     /// and edges between faces on one surface, as the pin's `merged_topology` merges them).
     Patches,
+    /// The same patches in another number of faces, `[off, on]` as read back: one body parts a
+    /// patch the other keeps whole, a face more to pick (row `PF6495`). The pair is part of the
+    /// dimension, so a line recorded for one difference does not stand for another.
+    Faces([usize; 2]),
     /// The volumes, past the warning threshold ([`twin_compare`]).
     Volume,
     /// The shapes, measured apart by sampled distances both ways ([`crate::deviation`]).
@@ -1229,10 +1383,10 @@ pub enum Dim {
 }
 
 impl Dim {
-    /// Every dimension, in order. Each undecided one is kept apart from the others, so a
-    /// recorded shape uncertainty cannot waive a newly missing body or measurement (t2
-    /// 1220zzKW).
-    pub const ALL: [Self; 8] = [
+    /// Every dimension but [`Self::Faces`], in order. Each undecided one is kept apart from the
+    /// others, so a recorded shape uncertainty cannot waive a newly missing body or measurement
+    /// (t2 1220zzKW).
+    const PLAIN: [Self; 8] = [
         Self::Verdict,
         Self::Readback,
         Self::Patches,
@@ -1243,25 +1397,32 @@ impl Dim {
         Self::UndecidedShape,
     ];
 
-    /// Its word in the file.
+    /// Its word in the file: the face counts' `faces:OFF/ON`.
     #[must_use]
-    pub const fn word(self) -> &'static str {
+    pub fn word(self) -> String {
         match self {
             Self::Verdict => "verdict",
             Self::Readback => "readback",
             Self::Patches => "patches",
+            Self::Faces([off, on]) => return format!("faces:{off}/{on}"),
             Self::Volume => "volume",
             Self::Shape => "shape",
             Self::UndecidedPatches => "undecided-patches",
             Self::UndecidedVolume => "undecided-volume",
             Self::UndecidedShape => "undecided-shape",
         }
+        .to_string()
     }
 
-    /// The dimension named `w`.
+    /// The dimension named `w`; `None` for face counts that are equal.
     #[must_use]
     pub fn from_word(w: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|d| d.word() == w)
+        if let Some(pair) = w.strip_prefix("faces:") {
+            let (off, on) = pair.split_once('/')?;
+            let (off, on) = (off.parse().ok()?, on.parse().ok()?);
+            return (off != on).then_some(Self::Faces([off, on]));
+        }
+        Self::PLAIN.into_iter().find(|d| d.word() == w)
     }
 }
 
@@ -1314,6 +1475,8 @@ pub fn dims_word(dims: &BTreeSet<Dim>) -> String {
 ///   shape it leaves uncompared are **undecided-patches** and **undecided-shape**; then
 ///   - **patches**: the merged topology's patch counts, read whether or not the raw face
 ///     counts differ (a face cut at a NURBS image's seam is one patch);
+///   - **faces**: where the patches agree, the raw face counts of the bodies read back, the
+///     pair recorded;
 ///   - **volume**, a warning threshold: `reach` (mm, the two results' resolutions summed)
 ///     plus the largest recorded face accuracy of either body, times the larger area (a
 ///     first-order estimate of the volume between two boundaries that far apart), plus
@@ -1342,6 +1505,16 @@ pub fn twin_compare(
                             let [p0, p1] = [shape.layouts[0].patches, shape.layouts[1].patches];
                             if p0 != p1 {
                                 diff(Dim::Patches, format!("{p0} off, {p1} on ({raw})"));
+                            }
+                            // counted on the bodies read back, so a count missing from an
+                            // answer is never read as agreement
+                            let faces = shape.layouts.map(|l| l.faces);
+                            if p0 == p1 && faces[0] != faces[1] {
+                                let by = shape.verdict.name();
+                                diff(
+                                    Dim::Faces(faces),
+                                    format!("{p0} and {p1} patches, their shapes {by}"),
+                                );
                             }
                         }
                         Err(e) => {
@@ -1494,8 +1667,8 @@ fn twin_standing(diffs: &[TwinDiff], known: Option<&TwinKnown>) -> Result<(), St
             k.line()
         )),
         Some(k) => {
-            let new: Vec<&str> = now.difference(&k.dims).map(|d| d.word()).collect();
-            let gone: Vec<&str> = k.dims.difference(&now).map(|d| d.word()).collect();
+            let new: Vec<String> = now.difference(&k.dims).map(|d| d.word()).collect();
+            let gone: Vec<String> = k.dims.difference(&now).map(|d| d.word()).collect();
             Err(format!(
                 "the NURBS twin's discrepancies are now {} where `{}` records {}{}{}: {}",
                 dims_word(&now),
@@ -1590,6 +1763,13 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
                 Status::Regressed(format!("scx left the truth: {}", t.report(answer, &p.pin)))
             }
         }
+        Expect::Free(f) => {
+            if f.holds(answer, &p.pin) {
+                Status::Holds
+            } else {
+                Status::Regressed(f.report(answer, &p.pin))
+            }
+        }
         Expect::Refused(r) => {
             if r.holds(answer) {
                 Status::Holds
@@ -1600,6 +1780,220 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
     }
 }
 
+/// Which kernels pass at a point, from its recorded answers ([`passing`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Passing {
+    /// Both: the same answer, a valid body.
+    Both,
+    /// scx alone.
+    Scx,
+    /// The pin alone.
+    Pin,
+    /// Neither: each refuses, builds an invalid body or builds a wrong one.
+    Neither,
+    /// The right answer is a refusal (`expect refused`), so building is no pass.
+    Refusal,
+    /// Nobody can say: a body judged `undecided`, a match with evidence against one body, two
+    /// valid bodies that differ with neither known to be wrong, or a side the lab itself refused,
+    /// which is no kernel's answer.
+    Undecided,
+}
+
+/// How one kernel's answer stands at a point ([`standing`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// A valid body, not known to be wrong.
+    Passes,
+    /// No valid body, or a wrong one.
+    Fails,
+    /// A valid body nobody has judged where there is evidence against it.
+    Unknown,
+}
+
+/// How `kernel` stands at `p`, where it built a valid body (`made`) or not: by the point's own
+/// judgement, else by a NURBS twin's `twin` line. A twin line with the analytic side right makes
+/// this body wrong where the verdict, volume or shape is apart; one that is undecided there, or
+/// could not compare them, leaves it unknown.
+fn standing(p: &TestPoint, kernel: Kernel, made: bool) -> Standing {
+    if !made || (kernel == Kernel::Pin && p.pin_wrong.is_some()) {
+        return Standing::Fails;
+    }
+    match p.judged.get(&kernel) {
+        Some(Judged::Wrong) => return Standing::Fails,
+        Some(Judged::Undecided) => return Standing::Unknown,
+        None => {}
+    }
+    let apart = |d: &Dim| matches!(d, Dim::Verdict | Dim::Volume | Dim::Shape);
+    // the same patches, or those in another number of faces: no evidence against the solid
+    let patches = |d: &Dim| matches!(d, Dim::Patches | Dim::UndecidedPatches | Dim::Faces(_));
+    let twin = p.twin_known.iter().find(|t| t.kernel == kernel);
+    match twin.map(|t| (t.right, &t.dims)) {
+        Some((Right::Analytic, dims)) if dims.iter().any(apart) => Standing::Fails,
+        Some((Right::Undecided, dims)) if !dims.iter().all(patches) => Standing::Unknown,
+        _ => Standing::Passes,
+    }
+}
+
+/// Which kernels pass at `p` (PF7075), both by one rule: a kernel passes where it built a body
+/// its own check calls valid and that is not known to be wrong. A body is known to be wrong
+/// where it misses the point's truth, where the point's `wrong` or `pin_wrong` line names it, and at
+/// a NURBS twin whose `twin` line has it apart with the analytic side right. A body nobody can call
+/// right or wrong (an `undecided` line, or a `twin` line undecided) leaves the point
+/// [`Passing::Undecided`]: it is never shown as passing.
+///
+/// A `match` is agreement to the lab's measure ([`MEASURE_GAP`]), which does not make both bodies
+/// right: with one of the two judged against, it is undecided, never one kernel's pass.
+/// scx's answer is the one the point expects: the check holds scx to it, so a point whose
+/// result changes is sorted anew when its expectation is updated.
+#[must_use]
+pub fn passing(p: &TestPoint) -> Passing {
+    if lab_refusal(&p.pin).is_some() {
+        return Passing::Undecided;
+    }
+    let pin = standing(p, Kernel::Pin, p.pin.valid());
+    let scx = |made| standing(p, Kernel::Scx, made);
+    let (scx, pin) = match &p.expect {
+        Expect::Refused(_) => return Passing::Refusal,
+        Expect::Match => {
+            let scx = scx(p.pin.valid());
+            if scx != pin {
+                return Passing::Undecided;
+            }
+            (scx, pin)
+        }
+        // the truth is a volume: it settles no evidence against a body's shape
+        Expect::Truth(t) if t.reaches(&p.pin) => (scx(true), pin),
+        Expect::Truth(_) => (scx(true), Standing::Fails),
+        // the point says nothing of the pin's corner (PF7097): two bodies that differ, unless a
+        // judgement of its own names one wrong
+        Expect::Free(_) => {
+            let scx = scx(true);
+            if scx == pin {
+                return Passing::Undecided;
+            }
+            (scx, pin)
+        }
+        Expect::Ahead => (scx(true), pin),
+        Expect::Known(a) => {
+            let scx = scx(a.valid());
+            let both = scx == Standing::Passes && pin == Standing::Passes;
+            if lab_refusal(a).is_some() || (both && agreement(a, &p.pin) != Agreement::Match) {
+                return Passing::Undecided;
+            }
+            (scx, pin)
+        }
+    };
+    match (scx, pin) {
+        (Standing::Unknown, _) | (_, Standing::Unknown) => Passing::Undecided,
+        (Standing::Passes, Standing::Passes) => Passing::Both,
+        (Standing::Passes, Standing::Fails) => Passing::Scx,
+        (Standing::Fails, Standing::Passes) => Passing::Pin,
+        (Standing::Fails, Standing::Fails) => Passing::Neither,
+    }
+}
+
+/// A point where a body is due and scx builds no right one, though solidcore builds a body
+/// ([`missed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Missed {
+    /// solidcore's body passes ([`Passing::Pin`]).
+    Pin,
+    /// solidcore's body is known to be wrong, or nobody can say whether it is right.
+    Doubt,
+}
+
+impl Missed {
+    /// Its word in a list or a snapshot.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Pin => "pin",
+            Self::Doubt => "doubt",
+        }
+    }
+}
+
+/// Whether a user who has solidcore's body at `p` would miss one from scx (PF7075): a body is
+/// due, solidcore builds one its own check calls valid, and scx refuses or builds an invalid or
+/// wrong one. A mark on solidcore's body says only that it is no truth to compare with: it moves
+/// the point to [`Missed::Doubt`], never out of both. Not missed is a point where nothing is to
+/// be built (`expect refused`, `pin_wrong SLUG refuse`).
+#[must_use]
+pub fn missed(p: &TestPoint) -> Option<Missed> {
+    let nothing_due = p.pin_wrong.as_ref().is_some_and(|w| w.truth.is_none());
+    if nothing_due || !p.pin.valid() {
+        return None;
+    }
+    let scx = match &p.expect {
+        Expect::Refused(_) => return None,
+        // the lab's own refusal is no answer of scx's
+        Expect::Known(a) if lab_refusal(a).is_some() => return None,
+        Expect::Known(a) => a.valid(),
+        // scx's answer is a valid body: the pin's, or its own
+        Expect::Match | Expect::Truth(_) | Expect::Free(_) | Expect::Ahead => true,
+    };
+    if standing(p, Kernel::Scx, scx) != Standing::Fails {
+        return None;
+    }
+    Some(match passing(p) {
+        Passing::Pin => Missed::Pin,
+        _ => Missed::Doubt,
+    })
+}
+
+/// What a kernel did, in a word or two for a list: `builds`, `wrong body`, `invalid body`, or
+/// the name it refused by.
+fn did(a: &Answer, wrong: bool) -> String {
+    match &a.not_made {
+        Some((_, _, name)) => format!("refuses, {name}"),
+        None if !a.valid() => "invalid body".to_string(),
+        None if wrong => "wrong body".to_string(),
+        None => "builds".to_string(),
+    }
+}
+
+/// What each kernel did at a point only one of them passes at, or one scx misses
+/// ([`missed`]), scx's first, in a few words.
+#[must_use]
+pub fn passing_text(p: &TestPoint) -> [String; 2] {
+    let passing = passing(p);
+    let pin = if passing == Passing::Undecided && p.pin.valid() {
+        "not judged".to_string()
+    } else {
+        did(&p.pin, passing != Passing::Pin)
+    };
+    let scx = match &p.expect {
+        Expect::Known(a) => did(a, passing != Passing::Scx),
+        Expect::Refused(r) => format!("refuses, {}", r.name),
+        _ if passing == Passing::Scx => "builds".to_string(),
+        _ if missed(p).is_some() => "wrong body".to_string(),
+        _ => did(&p.pin, false),
+    };
+    [scx, pin]
+}
+
+/// The pin's answer at `p` replaced by `answer` (a repin). Where the point carries a judgement
+/// of either kernel and the pin's body is another than the one judged (its volume outside both
+/// integrations' errors, or a body where there was none), the pin's is `undecided` from here: a
+/// refresh never makes a pass. The mark stays while the pin refuses, for the body it may build
+/// again. Whether there is a new body to judge.
+pub fn set_pin(p: &mut TestPoint, answer: Answer) -> bool {
+    let same = match (answer.valid(), p.pin.valid()) {
+        (true, true) => match (answer.volume, p.pin.volume) {
+            (Some(a), Some(b)) => (a - b).abs() <= VOLUME_ACCURACY * (a.abs() + b.abs()),
+            _ => false,
+        },
+        (a, b) => a == b,
+    };
+    p.pin = answer;
+    let made = p.pin.valid();
+    if same || p.judged.is_empty() || !(made || p.judged.contains_key(&Kernel::Pin)) {
+        return false;
+    }
+    p.judged.insert(Kernel::Pin, Judged::Undecided);
+    made
+}
+
 /// What a point's check reports besides its status: for a truth point (PF6093), the truth,
 /// each kernel's distance from it and who is right (the pin reaching it is reported here,
 /// never failed, so its docs/12 entry is due for review).
@@ -1607,6 +2001,7 @@ pub fn judge(p: &TestPoint, answer: &Answer) -> Status {
 pub fn remark(p: &TestPoint, answer: &Answer) -> Option<String> {
     match &p.expect {
         Expect::Truth(t) => Some(t.report(answer, &p.pin)),
+        Expect::Free(f) => Some(f.report(answer, &p.pin)),
         Expect::Refused(r) => Some(r.report(answer, &p.pin)),
         _ => None,
     }
@@ -1739,7 +2134,9 @@ pub fn check(source: &str, file: &PointFile) -> Vec<Checked> {
 /// `match` (or `ahead`), the row it stands for kept. Other points are left as they are: a
 /// known point that records a valid body is judged by hand (it is never [`Status::Fixed`]); a
 /// truth point's volume and allowance come from its derivation, never from a run, so adopting
-/// never touches them (a truth point is never [`Status::Fixed`]).
+/// never touches them (a truth point is never [`Status::Fixed`]). Where the point carries a
+/// judgement of either kernel ([`Judged`]) the pin's is kept and scx's new answer is
+/// `undecided`, so adopting never makes a pass there.
 #[must_use]
 pub fn adopt(file: &PointFile, checked: &[Checked]) -> PointFile {
     let mut out = file.clone();
@@ -1751,6 +2148,10 @@ pub fn adopt(file: &PointFile, checked: &[Checked]) -> PointFile {
             } else {
                 Expect::Match
             };
+            // the point holds evidence against a body, and scx's is a new one: not judged yet
+            if !p.judged.is_empty() {
+                p.judged.insert(Kernel::Scx, Judged::Undecided);
+            }
         }
     }
     out
@@ -1812,6 +2213,7 @@ pub fn new_point(
         pin: pin.clone(),
         pin_wrong: None,
         expect: Expect::Match,
+        judged: BTreeMap::new(),
         twin_known: Vec::new(),
         equivalence: None,
     };
@@ -1845,7 +2247,7 @@ pub fn new_point(
 #[cfg(test)]
 mod tests {
     use super::{
-        Agreement, Answer, Checked, Expect, PinWrong, PointFile, Status, TestPoint, Truth,
+        Agreement, Answer, Checked, Expect, Free, PinWrong, PointFile, Status, TestPoint, Truth,
         TruthRight, adopt, judge, remark, report_line,
     };
     use crate::case::{Point, Value};
@@ -1859,6 +2261,7 @@ mod tests {
             volume: Some(volume),
             area: Some(100.0),
             counts: Some([6, 12, 8]),
+            smooth: false,
         }
     }
 
@@ -1870,6 +2273,7 @@ mod tests {
             volume: None,
             area: None,
             counts: None,
+            smooth: false,
         }
     }
 
@@ -1889,6 +2293,7 @@ mod tests {
             pin,
             pin_wrong: None,
             expect,
+            judged: std::collections::BTreeMap::new(),
             twin_known: Vec::new(),
             equivalence: None,
         }
@@ -2201,6 +2606,20 @@ mod tests {
                 "{lost:?}"
             );
         }
+        // a recorded face count stands for that pair alone
+        let faces = TwinKnown {
+            dims: [Dim::Faces([10, 14])].into(),
+            ..known.clone()
+        };
+        assert_eq!(
+            twin_standing(&[diff(Dim::Faces([10, 14]))], Some(&faces)),
+            Ok(())
+        );
+        assert!(
+            twin_standing(&[diff(Dim::Faces([10, 30]))], Some(&faces)).is_err_and(|w| w
+                .contains("new: faces:10/30")
+                && w.contains("resolved: faces:10/14"))
+        );
         assert!(twin_standing(&[], Some(&known)).is_err_and(|w| w.contains("now agrees")));
         assert!(twin_standing(&[diff(Dim::Shape)], None).is_err());
     }
@@ -2218,7 +2637,12 @@ mod tests {
             super::TwinKnown {
                 kernel: super::Kernel::Pin,
                 owner: "round-recognises-planes".to_string(),
-                dims: [super::Dim::Volume, super::Dim::Shape].into(),
+                dims: [
+                    super::Dim::Faces([10, 9]),
+                    super::Dim::Volume,
+                    super::Dim::Shape,
+                ]
+                .into(),
                 right: super::Right::Undecided,
             },
         ];
@@ -2234,7 +2658,7 @@ mod tests {
         assert!(
             text.contains(
                 "  twin scx PF6001 verdict right=analytic\n  twin pin round-recognises-planes \
-                 volume,shape right=undecided\n  equivalence required the chamfer stays on the \
+                 faces:10/9,volume,shape right=undecided\n  equivalence required the chamfer stays on the \
                  inputs' trims\n"
             ),
             "{text}"
@@ -2247,11 +2671,13 @@ mod tests {
             "twin scx PF1 right=analytic",
             "twin scx PF1 verdict",
             "twin scx PF1 faces right=analytic",
+            "twin scx PF1 faces:9 right=analytic",
+            "twin scx PF1 faces:9/9 right=analytic",
             "twin scx PF1 verdict right=off",
             "twin scx PF1 verdict right=nurbs\n  twin scx PF2 verdict right=nurbs",
         ] {
             let t = text.replace(
-                "  twin pin round-recognises-planes volume,shape right=undecided",
+                "  twin pin round-recognises-planes faces:10/9,volume,shape right=undecided",
                 &format!("  {bad}"),
             );
             assert!(PointFile::parse(&t).is_err(), "{bad} read");
@@ -2311,7 +2737,7 @@ mod tests {
             let t = text.replace(line, bad);
             assert!(
                 PointFile::parse(&t).is_err_and(|e| e.contains("expect truth V tol T bug SLUG")
-                    || e.contains("match, ahead, known or truth")),
+                    || e.contains("match, ahead, known, truth V")),
                 "{what} read"
             );
         }
@@ -2459,6 +2885,55 @@ mod tests {
         );
         // repaired, but not to the pin's body: judged by hand
         assert_eq!(adopted(clean(10.0), invalid, &clean(11.0)), None);
+    }
+
+    #[test]
+    fn a_free_corner_holds_on_a_valid_body_near_the_pins_and_no_other() {
+        let free = Free { tol: 2.0 };
+        let smooth = |volume| Answer {
+            smooth: true,
+            ..clean(volume)
+        };
+        let p = point(clean(3827.5), Expect::Free(free));
+        let file = PointFile {
+            pin_commit: "6b3886e7c2".to_string(),
+            points: vec![p.clone()],
+        };
+        let text = file.to_text();
+        assert_eq!(PointFile::parse(&text).as_ref(), Ok(&file), "{text}");
+        for bad in [
+            "expect free tol 0",
+            "expect free tol 2 bug a-slug",
+            "expect free tol inf",
+            "expect free",
+        ] {
+            let t = text.replace("expect free tol 2", bad);
+            assert!(t != text && PointFile::parse(&t).is_err(), "{bad}");
+        }
+        assert_eq!(judge(&p, &smooth(3827.0)), Status::Holds);
+        assert_eq!(
+            Answer::from_json(&smooth(3827.0).json()),
+            Ok(smooth(3827.0))
+        );
+        assert!(remark(&p, &smooth(3827.0)).is_some_and(|w| w.contains("-0.500000")));
+        // the corner creased: the script's own expectation unmet
+        let creased = Answer {
+            rank: 2,
+            outcome: "differs".to_string(),
+            ..clean(3827.0)
+        };
+        let mut unmeasured = smooth(3827.0);
+        unmeasured.volume = None;
+        // the last: the script's gate deleted, everything else as it was
+        for bad in [
+            creased,
+            unmeasured,
+            smooth(3820.0),
+            refused(3, "x"),
+            clean(3827.0),
+        ] {
+            assert!(matches!(judge(&p, &bad), Status::Regressed(_)), "{bad:?}");
+        }
     }
 
     #[test]

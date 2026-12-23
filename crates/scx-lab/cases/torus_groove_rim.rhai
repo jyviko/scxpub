@@ -27,15 +27,22 @@
 //     reaches the rim at the face middles at r = 35/34 = 1.0294118 and its corners at 25/14. Between
 //     them scx keeps the rim by default, the ball rolling on it where the wall has run out (+11.730145
 //     at 1.1, +22.969413 at 1.5), or rolls past it, the cube cutting the torus (+11.742318, +24.179879);
-//     past 25/14 it refuses naming that; the pin refuses past 35/34 (PF6362, D98);
+//     past 25/14 no wall is left (PF7062): kept, the ball rolls on the whole rim and turns about its
+//     corners (+35.349703 at 1.85, +40.421649 at 2), to 25/2, where it reaches the wall across the
+//     groove; rolled past, the cube and the cylinder cut the torus (+40.039123, +48.412129), to 7/2,
+//     the widest ball between sphere and tube. The pin refuses past 35/34 (PF6362, D98);
 //   after the upper rim's round 1, whose torus contact at the face middle is at tube angle 120 deg:
 //     the junction round's is there at r = 0.5 exactly (0.5 builds pinched, PF6363); past it the ball
 //     rolls on over the rim's round, to 29/22 (6548.500836 at r 1; PF6364). The pin refuses;
 //   rims and junction in one round: the two contacts meet at r = 0.6687369; past it the
 //     junction goes first and the rim's ball rolls on its round, to 35/34 (6549.563931 at r 1; PF6364).
 //     The two orders differ because the second round gives way to the first. The pin refuses;
-//   chamfer, one circle, d along each face's arc (D59): +30.109640 at d 1, largest d 1.0054365; the
+//   chamfer, one circle, d along each face's arc (D59): +30.109640 at d 1, on the wall to d 1.0054365; the
 //     pin measures d as a chord: +30.178212, largest 1.0037434 (docs/12 chamfer-section-chord-setback).
+//     Past that (PF7062) it keeps d, its foot on the torus carried on, and the cube and the cylinder cut
+//     its cone whatever the overflow option, which is a round's: +36.613155 at 1.1, +97.129321 at 1.85,
+//     +120.253851 at 2.1 (from 2.0562311 no wall is left), to 4.2144, where its foot on the sphere
+//     reaches the cube's faces. The pin refuses.
 //
 // One rim's chamfer 1 with the sphere (PF6575, a user's lower rim): D59 at every station removes
 // 29.65170, half of both rims' (the rims are mirror images; the feet stay on the torus band, 0.0054
@@ -57,7 +64,7 @@ let seam  = param("seam", 0.0, #{ min: 0.0, max: 359.0, unit: "deg" });
 // the junction blend, where the sphere meets the torus (needs rs > 0), and the circles it takes
 let jblend   = choice("jblend", "none", ["none", "round", "chamfer"]);
 let junction = choice("junction", "upper", ["upper", "lower", "both"]);
-let rj       = param("rj", 1.0, #{ min: 0.05, max: 2.0, unit: "mm" });
+let rj       = param("rj", 1.0, #{ min: 0.05, max: 4.0, unit: "mm" });
 // after: the junction blended after the rim blend; with: the rims (rims, rim_side) join the
 // junction's one blend at rj, and `blend` makes none of its own
 let order    = choice("order", "after", ["after", "with"]);
@@ -119,12 +126,12 @@ if jblend != "none" {
 sweep("grid", #{ rc: [10.5, 11.0, 11.5, 13.0], s: [0.5, 1.0, 1.5], blend: ["chamfer", "round"] });
 // the sphere's junction thresholds, each side of its derived value
 sweep("junction_round", #{ rs: [10.0], blend: ["none"], jblend: ["round"], rj: [0.5, 1.0, 1.02, 1.0294, 1.03, 1.1, 1.5] });
-sweep("junction_overflow", #{ rs: [10.0], blend: ["none"], jblend: ["round"], rj: [1.1, 1.5], overflow: ["keep_edges", "roll_past"] });
+sweep("junction_overflow", #{ rs: [10.0], blend: ["none"], jblend: ["round"], rj: [1.1, 1.5, 1.8, 1.85, 2.0], overflow: ["keep_edges", "roll_past"] });
 sweep("after_rim_round", #{ rs: [10.0], blend: ["round"], rim_side: ["upper"], jblend: ["round"], rj: [0.25, 0.499, 0.5, 0.501] });
 sweep("with_rim_round", #{ rs: [10.0], blend: ["round"], rim_side: ["upper"], jblend: ["round"], order: ["with"], rj: [0.6, 0.6687, 0.669] });
 sweep("after_rim_chamfer", #{ rs: [10.0], blend: ["chamfer"], rim_side: ["lower"], jblend: ["round"], junction: ["lower"], rj: [0.05, 0.1, 0.25] });
 sweep("after_design", #{ rs: [10.0], blend: ["design"], jblend: ["round"], junction: ["upper", "both"], rj: [0.25, 0.5] });
-sweep("junction_chamfer", #{ rs: [10.0], blend: ["none"], jblend: ["chamfer"], rj: [0.5, 1.0, 1.003, 1.005, 1.006] });
+sweep("junction_chamfer", #{ rs: [10.0], blend: ["none"], jblend: ["chamfer"], rj: [0.5, 1.0, 1.003, 1.005, 1.006, 1.1, 1.5, 1.85, 2.0, 2.1, 3.0, 4.0] });
 sweep("seam", #{ rs: [10.0], blend: ["none"], jblend: ["round"], seam: [0.0, 10.0, 45.0], rj: [1.0, 1.0294, 1.03] });
 sweep("sphere", #{ rs: [9.0, 9.5, 10.0], blend: ["none"], jblend: ["round"], junction: ["both"], rj: [0.5, 1.0, 1.5] });
 

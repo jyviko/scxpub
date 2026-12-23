@@ -38,7 +38,10 @@
 //! start (`total_s`, the point's line written): the point's line is the same with or without
 //! it, so it stays the same from run to run and a cache of it holds no time (row PF5877). A
 //! point's `pin_vs_scx` says where the two kernels stand; the summary
-//! counts the points by it and names the scope checked. Each command takes only its own
+//! counts the points by it and names the scope checked. Beside them it counts, as `pin_edges_off`,
+//! the points where an unpaired edge of the pin's stands past its body's resolution off its own
+//! faces: a diagnostic of points already counted by their standing, never an agreement, and the
+//! exit code does not read it. Each command takes only its own
 //! arguments: `k=v` values and `--check` belong to `run` alone (a sweep's grid and a gate's
 //! points carry their own; a sweep or gate always checks Full, a pass never resting on
 //! Feature), `--sweep` to `sweep`; any
@@ -379,6 +382,7 @@ fn main_() -> Result<bool, String> {
     let source = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let o = options(cmd, rest)?;
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut pin_edges_off = 0_usize;
     each_point(cmd, &source, &o, |p| {
         let mut first = |pin: &PinRun| {
             if o.body_first {
@@ -388,6 +392,7 @@ fn main_() -> Result<bool, String> {
         let s = compare_point_streamed(&source, p, o.mode, o.check, o.asks(), &wall, &mut first)
             .map_err(|e| e.to_string())?;
         emit(&s, &o, &mut counts);
+        pin_edges_off += usize::from(!s.pin_edges_off().is_empty());
         Ok(())
     })?;
     if cmd != "run" {
@@ -406,6 +411,7 @@ fn main_() -> Result<bool, String> {
             Json::obj()
                 .with("summary", summary)
                 .with("points", total)
+                .with("pin_edges_off", pin_edges_off)
                 .with("check", check_name(o.check))
                 .line()
         );

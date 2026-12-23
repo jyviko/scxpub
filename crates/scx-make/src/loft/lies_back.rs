@@ -20,9 +20,9 @@
 //! size of the point read from them bounds, so what decides is an enclosure of that point from
 //! its own control points and weights. A place it leaves open is passed over.
 //!
-//! Not decided here: a skin that meets a cap between two sections (`super::slab` looks for it
-//! between parallel planes), and a skin that leaves a point two sections share between the
-//! places it is read at ([`leaves`]). A sweep that marks its folds names the sections whose
+//! Not decided here: a skin that meets a cap between two sections (`super::crossing`), and a skin
+//! that leaves a point two sections share between the places it is read at ([`leaves`]). A sweep
+//! that marks its folds names the sections whose
 //! walls fold there ([`Loft::with_folds`](super::Loft::with_folds)); every other pair is read.
 
 use core::ops::Range;
@@ -126,9 +126,9 @@ pub(super) fn lies_back(
 /// A section's plane as its own curve holds it: through a point of the curve, not through its
 /// frame's origin, which may be so far off along the plane that a height over it rounds by a
 /// good part of the zone.
-struct CapPlane {
-    at: Point3,
-    n: Vec3,
+pub(super) struct CapPlane {
+    pub(super) at: Point3,
+    pub(super) n: Vec3,
     /// How far the curve's control points stand off the plane, stored as they are, at most.
     slack: f64,
     /// How far a winding about a point of the plane may misplace the curve, at most: it halves
@@ -138,7 +138,7 @@ struct CapPlane {
 
 impl CapPlane {
     /// The plane of `c`, of unit normal `n`; `None` for a curve without points.
-    fn new(c: &NurbsCurve<3>, n: Vec3) -> Option<Self> {
+    pub(super) fn new(c: &NurbsCurve<3>, n: Vec3) -> Option<Self> {
         let at = Point3::from_array(*c.points().first()?);
         let high = |p: &[f64; 3]| height(p.map(Ivl::from), at, n).mag();
         let reach = c.points().iter().flatten().fold(0.0, |r, x| x.abs().max(r));
@@ -162,7 +162,7 @@ impl CapPlane {
     /// Where the point `p` encloses is proved to be [`near`](Self::near): the middle of `p`, and
     /// how far from it a winding about it is to keep the curve on account of rounding. `None` is
     /// no answer.
-    fn holds(&self, p: [Ivl; 3], zone: f64) -> Option<(Point3, f64)> {
+    pub(super) fn holds(&self, p: [Ivl; 3], zone: f64) -> Option<(Point3, f64)> {
         let high = Ivl::from(height(p, self.at, self.n).mag()) + Ivl::from(self.slack);
         let mid = p.map(Ivl::mid);
         let off = Ivl::from(self.halved) + apart(p, mid.map(Ivl::from));

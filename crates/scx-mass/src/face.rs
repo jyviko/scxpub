@@ -81,7 +81,7 @@ impl scx_brep::op::Weigh for FaceIntegral {
 
 /// What a piece of a loop runs along.
 #[derive(Clone, Copy)]
-enum Path<'a> {
+pub(crate) enum Path<'a> {
     /// A pcurve, forward or negated.
     Curve { curve: &'a Curve2, sign: f64 },
     /// A straight path `a + t d`, `t` in `[0, 1]`.
@@ -90,19 +90,19 @@ enum Path<'a> {
 
 /// A piece of a loop: a path over `[lo, hi]`.
 #[derive(Clone, Copy)]
-struct Piece<'a> {
-    path: Path<'a>,
-    lo: f64,
-    hi: f64,
+pub(crate) struct Piece<'a> {
+    pub(crate) path: Path<'a>,
+    pub(crate) lo: f64,
+    pub(crate) hi: f64,
     /// The edge to close onto, for a use with a recorded accuracy.
-    strip: Option<Strip<'a>>,
+    pub(crate) strip: Option<Strip<'a>>,
 }
 
 /// A corner between two consecutive pieces, at least one with a recorded accuracy.
 #[derive(Clone, Copy)]
-struct Corner<'a> {
-    from: Piece<'a>,
-    to: Piece<'a>,
+pub(crate) struct Corner<'a> {
+    pub(crate) from: Piece<'a>,
+    pub(crate) to: Piece<'a>,
 }
 
 impl Piece<'_> {
@@ -162,7 +162,7 @@ impl Piece<'_> {
     }
 
     /// The parameter where the loop enters the piece, and where it leaves it.
-    fn params(&self) -> (f64, f64) {
+    pub(crate) fn params(&self) -> (f64, f64) {
         match self.path {
             Path::Curve { sign, .. } if sign < 0.0 => (self.hi, self.lo),
             _ => (self.lo, self.hi),
@@ -178,7 +178,7 @@ impl Piece<'_> {
     }
 
     /// Where the loop enters the piece.
-    fn start(&self) -> Point2 {
+    pub(crate) fn start(&self) -> Point2 {
         match self.path {
             Path::Curve { sign, .. } if sign < 0.0 => self.point(self.hi),
             _ => self.point(self.lo),
@@ -186,7 +186,7 @@ impl Piece<'_> {
     }
 
     /// Where the loop leaves it.
-    fn end(&self) -> Point2 {
+    pub(crate) fn end(&self) -> Point2 {
         match self.path {
             Path::Curve { sign, .. } if sign < 0.0 => self.point(self.lo),
             _ => self.point(self.hi),
@@ -217,6 +217,16 @@ impl Piece<'_> {
 
 /// The surface's periods: `u`, then `v`.
 type Periods = (Option<f64>, Option<f64>);
+
+/// A face's boundary as its integral reads it ([`pieces`]).
+pub(crate) struct Boundary<'a> {
+    pub(crate) pieces: Vec<Piece<'a>>,
+    /// The corners closed by a fan.
+    pub(crate) corners: Vec<Corner<'a>>,
+    /// The joins along `v` alone that no piece runs, their lengths in `v` summed: `du` is zero
+    /// there, so the integral has nothing to read, but the boundary does run along them.
+    pub(crate) unread: f64,
+}
 
 /// `x` less the whole multiple of `period` nearest it.
 fn reduce(x: f64, period: Option<f64>) -> f64 {
@@ -267,13 +277,11 @@ pub(crate) fn pole_turn(face: Face<'_>, lp: scx_brep::Loop<'_>) -> Option<(Point
 }
 
 /// The face's loops as pieces, joined; refuses the windings the integral cannot close.
-fn pieces(
-    face: Face<'_>,
-    periods: Periods,
-) -> Result<(Vec<Piece<'_>>, Vec<Corner<'_>>), MassError> {
+pub(crate) fn pieces(face: Face<'_>, periods: Periods) -> Result<Boundary<'_>, MassError> {
     let id = face.id();
     let mut out = Vec::new();
     let mut corners = Vec::new();
+    let mut unread = 0.0;
     let mut net_u = 0.0;
     for lp in face.loops() {
         if let Some((a, d)) = pole_turn(face, lp) {
@@ -312,6 +320,9 @@ fn pieces(
             wind_u += (e.x - s.x) + d.x;
             wind_v += (e.y - s.y) + d.y;
             out.push(*p);
+            if closing.is_none() {
+                unread += d.y.abs();
+            }
             out.extend(closing);
             if p.strip.is_some() || next.strip.is_some() {
                 corners.push(Corner {
@@ -334,7 +345,11 @@ fn pieces(
             face: id,
         }));
     }
-    Ok((out, corners))
+    Ok(Boundary {
+        pieces: out,
+        corners,
+        unread,
+    })
 }
 
 /// The distance within which `u` is closed onto its edge: the largest of the bounds recorded
@@ -1764,7 +1779,9 @@ fn attempt(
     let surface = face.surface();
     let domain = surface.domain();
     let periods = (domain.u.period(), domain.v.period());
-    let (pieces, corners) = pieces(face, periods)?;
+    let Boundary {
+        pieces, corners, ..
+    } = pieces(face, periods)?;
 
     // Each piece's samples: the extents, the base, the lengths and the crossings.
     let mut sampled = Vec::with_capacity(pieces.len());

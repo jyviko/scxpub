@@ -121,42 +121,43 @@ fn volume(b: &Brep) -> f64 {
 /// policy); scx sews exactly the gap asked. Asked 0.05, the edge x = 0 is sewn and the rest
 /// stay open (named too far); asked the widest gap widened by 5% as SolidCraft does, the box
 /// closes: no open edge (SolidCraft's no stale holes), six faces, a solid of volume within
-/// the lid's wedge of 6000 (6000..6015), the check clean.
+/// the lid's wedge of 6000 (6000..6015), the check clean. The same with the holes patched
+/// after the sew: none is left to fill, so the body is the same.
 #[test]
 fn stitching_that_closes_unpaired_free_edges_clears_holes_from_report() {
     let d = doc();
     let b = tilted_lid(&d);
     assert_eq!(open_edges(&b).len(), 8);
-    let run = |gap: f64| {
-        with_cx(&d, |cx| {
-            repair(
-                &b,
-                &[
-                    Step::Heal,
-                    Step::Sew {
-                        gap: Length::from_mm(gap),
-                    },
-                ],
-                OnItemFailure::Skip,
-                cx,
-            )
-        })
+    let run = |gap: f64, then: &[Step]| {
+        let sew = Step::Sew {
+            gap: Length::from_mm(gap),
+        };
+        let mut steps = vec![Step::Heal, sew];
+        steps.extend_from_slice(then);
+        with_cx(&d, |cx| repair(&b, &steps, OnItemFailure::Skip, cx))
     };
-    let short = run(0.05).unwrap();
+    let short = run(0.05, &[]).unwrap();
     assert!(!open_edges(&short.body).is_empty());
     assert!(!short.report.skipped.is_empty());
     let widest = 0.049 + 10.0 * scx_num::fmath::sin(0.00015);
-    let closed = run(widest * 1.05).unwrap();
-    assert!(open_edges(&closed.body).is_empty());
-    assert!(
-        closed.report.skipped.is_empty(),
-        "{:?}",
-        closed.report.skipped
-    );
-    assert_eq!(closed.body.faces().count(), 6);
-    let full = with_cx(&d, |cx| scx_check::check(&closed.body, cx, Scope::Full)).unwrap();
-    assert!(full.is_clean(), "{:?} {:?}", full.list, full.undecided);
-    assert_eq!(full.class, Class::Solid);
-    let v = volume(&closed.body);
-    assert!((6000.0..=6015.0).contains(&v), "{v}");
+    for then in [&[][..], &[Step::Patch]] {
+        let closed = run(widest * 1.05, then).unwrap();
+        assert!(open_edges(&closed.body).is_empty(), "{then:?}");
+        assert!(
+            closed.report.skipped.is_empty(),
+            "{then:?}: {:?}",
+            closed.report.skipped
+        );
+        assert_eq!(closed.body.faces().count(), 6, "{then:?}");
+        let full = with_cx(&d, |cx| scx_check::check(&closed.body, cx, Scope::Full)).unwrap();
+        assert!(
+            full.is_clean(),
+            "{then:?}: {:?} {:?}",
+            full.list,
+            full.undecided
+        );
+        assert_eq!(full.class, Class::Solid, "{then:?}");
+        let v = volume(&closed.body);
+        assert!((6000.0..=6015.0).contains(&v), "{then:?}: {v}");
+    }
 }

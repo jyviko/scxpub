@@ -29,6 +29,7 @@ use scx_curve::{Circle, Curve, Curve2};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig as _;
 use scx_num::vector2d::Point2;
@@ -345,6 +346,9 @@ fn cell_turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
                 (off_line(p, o, d), d.dot(p - o))
             };
             let ends = |o: Point3, d: Vec3| [lo.y, hi.y].map(|v| at(o, d, v));
+            // `v` runs along the axis, and against it on a face of reversed sense (a mirrored
+            // ball's)
+            let up = |f: &Frame, sense: Sense| f.z().as_vec() * sense.sign();
             let one = match s {
                 Surface::Cylinder(k) => {
                     let (o, d) = (k.frame().origin(), k.frame().z().as_vec());
@@ -370,7 +374,7 @@ fn cell_turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
                     })
                 }
                 Surface::Torus(k) => {
-                    let (o, d) = (k.frame().origin(), k.frame().z().as_vec());
+                    let (o, d) = (k.frame().origin(), up(k.frame(), k.sense()));
                     let (c, r) = ((k.major().mm(), 0.0), k.minor().mm());
                     let arc = Arc::over(c, r, [lo.y, hi.y].map(|v| TUBE.angle(v)));
                     Some(Turn::Axial {
@@ -380,7 +384,7 @@ fn cell_turns<'a>(part: &Part<'a>) -> [Option<Turn<'a>>; 2] {
                     })
                 }
                 Surface::Sphere(k) => {
-                    let (o, d) = (k.frame().origin(), k.frame().z().as_vec());
+                    let (o, d) = (k.frame().origin(), up(k.frame(), k.sense()));
                     let r = k.radius().mm();
                     // (past a pole the sphere runs back over itself: the whole circle)
                     let over = [lo.y, hi.y].map(|v| LATITUDE.angle(v));
@@ -1197,13 +1201,8 @@ mod tests {
     #[test]
     fn a_circle_s_stretch_maps_between_its_heights() {
         let z = Vec3::Z;
-        let frame = scx_num::frame::Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
-        let k = Circle::new(
-            frame,
-            scx_num::units::Length::from_mm(2.0),
-            scx_num::frame::Sense::Forward,
-        )
-        .unwrap();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+        let k = Circle::new(frame, scx_num::units::Length::from_mm(2.0), Sense::Forward).unwrap();
         for (t0, t1) in [(0.1, 0.6), (0.3, 2.0), (-1.0, 0.4), (2.0, 5.0)] {
             let a = band_of(&k, [t0, t1], z, 1.0).unwrap();
             let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -1227,9 +1226,9 @@ mod tests {
     }
 
     fn circle(o: Point3, z: Vec3, x: Vec3, r: f64) -> Curve {
-        let frame = scx_num::frame::Frame::new(o, z, x).unwrap();
+        let frame = Frame::new(o, z, x).unwrap();
         let r = scx_num::units::Length::from_mm(r);
-        Curve::Circle(Circle::new(frame, r, scx_num::frame::Sense::Forward).unwrap())
+        Curve::Circle(Circle::new(frame, r, Sense::Forward).unwrap())
     }
 
     /// Both orders' bounds on the distance between `a` and `b`.
@@ -1264,6 +1263,66 @@ mod tests {
         }
     }
 
+    /// Every level circle on a cell of a ball, torus, rod or cone meets it, as made and
+    /// mirrored, where `v` runs against the frame's axis: no bound parts them. A ball's and
+    /// a torus's profile read along the axis alone put the mirrored cell at the other end, and
+    /// proved a gap to what it touches (row PF7298).
+    #[test]
+    fn a_mirrored_cell_meets_every_circle_on_it() {
+        use scx_num::math::Affine;
+        use scx_num::units::Length;
+        use scx_testkit::bodies::made::{cone, cylinder, sphere, torus};
+        let (doc, mm) = (scx_brep::Document::default(), Length::from_mm);
+        let o = Point3::new(0.0, 0.0, 3.0);
+        let f = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+        let mirror = Affine::reflection(o, Vec3::Z).unwrap();
+        for (name, made) in [
+            ("ball", sphere(&f, mm(10.0), &doc).unwrap().body),
+            ("ring", torus(&f, mm(20.0), mm(10.0), &doc).unwrap().body),
+            ("rod", cylinder(&f, mm(5.0), mm(8.0), &doc).unwrap().body),
+            (
+                "cone",
+                cone(&f, [mm(5.0), mm(2.0)], mm(8.0), &doc).unwrap().body,
+            ),
+        ] {
+            let mut draft = made.edit();
+            draft.transform(&mirror, &doc).unwrap();
+            let mirrored = draft.finish(&doc).unwrap().0;
+            let mut senses = Vec::new();
+            for body in [&made, &mirrored] {
+                let round = |f: &Face<'_>| !matches!(f.surface(), Surface::Plane(_));
+                let face = body.faces().find(round).unwrap();
+                let s = face.surface();
+                senses.push(match s {
+                    Surface::Sphere(k) => k.sense(),
+                    Surface::Torus(k) => k.sense(),
+                    Surface::Cylinder(k) => k.sense(),
+                    Surface::Cone(k) => k.sense(),
+                    _ => panic!("{name}"),
+                });
+                let whole = face.uv_box().unwrap();
+                let (lo, size) = (whole.min(), whole.size());
+                for (a, b) in [(0.0, 0.25), (0.5, 0.625), (0.75, 1.0), (0.1, 0.3)] {
+                    let (v0, v1) = (lo.y + size.y * a, lo.y + size.y * b);
+                    let uv = Extent2d::from_bounds(lo.x, v0, lo.x + 0.25 * size.x, v1).unwrap();
+                    let bx = s.box_over(uv).unwrap();
+                    let side = UvSide::Inside;
+                    let cell = Part::Cell(super::super::Cell { face, uv, bx, side });
+                    for i in 1..16 {
+                        let v = v0 + (v1 - v0) * f64::from(i) / 16.0;
+                        let p = s.point(Point2::new(lo.x + 0.1 * size.x, v));
+                        let r = off_line(p, o, Vec3::Z);
+                        let k = circle(Point3::new(0.0, 0.0, p.z), Vec3::Z, Vec3::X, r);
+                        let level = part(&k, 0.0, core::f64::consts::TAU);
+                        let what = format!("{name} {:?} {a}..{b} at {v}", senses.last());
+                        assert_eq!(both(&cell, &level), [0.0; 2], "{what}");
+                    }
+                }
+            }
+            assert_ne!(senses[0], senses[1], "{name}");
+        }
+    }
+
     /// Every level circle on a ball's cell or a torus's meets it, wherever the cell's `v` starts
     /// and ends and however far off the origin: no bound parts them. `v` is not in step with the
     /// angle, so a stretch read from the point at the cell's middle `v` left out up to 0.3 at one
@@ -1275,7 +1334,7 @@ mod tests {
         let doc = scx_brep::Document::default();
         for up in [0.0, 1e6] {
             let o = Point3::new(0.0, 0.0, up);
-            let frame = scx_num::frame::Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+            let frame = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
             let mm = Length::from_mm;
             let ball = sphere(&frame, mm(10.0), &doc).unwrap().body;
             let ring = torus(&frame, mm(20.0), mm(10.0), &doc).unwrap().body;

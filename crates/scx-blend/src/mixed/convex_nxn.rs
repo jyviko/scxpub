@@ -168,7 +168,7 @@ pub(crate) fn corner(
     let at = ends_at(all, v);
     let mut found: [Option<At>; 3] = [None; 3];
     for &x in &at {
-        let edge = face_at(all, x)?.edge;
+        let edge = face_at(all, x)?.sole();
         if let Some(k) = edges.iter().position(|&e| e == edge)
             && let Some(slot) = found.get_mut(k)
         {
@@ -353,7 +353,7 @@ pub(crate) fn corner(
     {
         let x = x_of(i)?;
         let f = face_at(all, x)?;
-        let (s, edge) = (f.surface.clone(), f.edge);
+        let (s, edge) = (f.surface.clone(), f.sole());
         for r in &mut f.rails {
             let p = ends(i)
                 .into_iter()
@@ -1041,7 +1041,7 @@ fn rail_hull(
     let Some(trace) = planned.trace() else {
         return Ok(None);
     };
-    for run in trace.runs().iter().filter(|r| r.edge() == edge) {
+    for run in trace.runs().iter().filter(|r| r.covers(edge)) {
         let Some(k) = run.faces().iter().position(|&f| f == face) else {
             return Ok(None);
         };

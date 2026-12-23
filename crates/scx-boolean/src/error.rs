@@ -330,14 +330,14 @@ pub enum BooleanUnsupported {
         /// The result's edge, or the operand's entity the classification met.
         at: Entity,
     },
-    /// Kept stretches of an operand's wires, joined to each other, end at vertices of two
-    /// different face shells of the result: the two shells would become one, which the
-    /// result's shells do not record (PF1294; a wire at one face shell's vertex joins it).
-    WireInFaceShell {
-        /// The operand whose wires these are.
+    /// A wire edge is longer than its closed curve's period, and the other operand crosses it, or
+    /// bounds a part of it, at a place it passes more than once: cut there, its passes would be
+    /// edges lying on each other, which no valid body holds (PF7263).
+    WireTurns {
+        /// The wire's operand.
         operand: Operand,
-        /// The result's shell the second join met.
-        shell: scx_brep::ShellId,
+        /// The wire edge.
+        edge: EdgeId,
     },
     /// A face of a horn torus that the other operand cuts: its pole is one vertex with a
     /// collapsed edge at each end of the face's `v` range (two lobes meeting), and the cut
@@ -624,7 +624,7 @@ impl BooleanError {
                 | BooleanUnsupported::Pcurve { operand, .. }
                 | BooleanUnsupported::HornPole { operand, .. }
                 | BooleanUnsupported::PoleBetweenFaces { operand, .. }
-                | BooleanUnsupported::WireInFaceShell { operand, .. }
+                | BooleanUnsupported::WireTurns { operand, .. }
                 | BooleanUnsupported::PoleEdgeAlong { operand, .. }
                 | BooleanUnsupported::LoopSense { operand, .. }
                 | BooleanUnsupported::PlanarEdge { operand, .. },
@@ -725,6 +725,7 @@ impl BooleanError {
                     vec![(*operand, (*face).into())]
                 }
                 BooleanUnsupported::PlanarEdge { operand, edge, .. }
+                | BooleanUnsupported::WireTurns { operand, edge }
                 | BooleanUnsupported::PoleEdgeAlong { operand, edge, .. } => {
                     vec![(*operand, (*edge).into())]
                 }
@@ -736,7 +737,6 @@ impl BooleanError {
                 | BooleanUnsupported::SectionBesidePole { faces }
                 | BooleanUnsupported::LoopNotClosed { faces } => pair(*faces),
                 BooleanUnsupported::NonManifold { .. }
-                | BooleanUnsupported::WireInFaceShell { .. }
                 | BooleanUnsupported::PlanarUndecided
                 | BooleanUnsupported::Unbounded
                 | BooleanUnsupported::Cut(_)
@@ -844,7 +844,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::Pcurve { .. }) => "no_exact_pcurve",
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
             Self::Unsupported(BooleanUnsupported::PoleBetweenFaces { .. }) => "pole_between_faces",
-            Self::Unsupported(BooleanUnsupported::WireInFaceShell { .. }) => "wire_in_face_shell",
+            Self::Unsupported(BooleanUnsupported::WireTurns { .. }) => "wire_turns",
             Self::Unsupported(BooleanUnsupported::PoleEdgeAlong { .. }) => "pole_edge_along",
             Self::Unsupported(BooleanUnsupported::LoopSense { .. }) => "loop_sense",
             Self::Exhausted { .. } => "exhausted",
@@ -1206,9 +1206,10 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::NonManifold { at }) => {
                 write!(f, "{at}: a non-manifold result is not built yet")
             }
-            Self::Unsupported(BooleanUnsupported::WireInFaceShell { operand, shell }) => write!(
+            Self::Unsupported(BooleanUnsupported::WireTurns { operand, edge }) => write!(
                 f,
-                "{operand}: wires join {shell} to another face shell"
+                "{operand}: {edge}: a wire that goes more than once round its closed curve is cut \
+                 at a place it passes more than once"
             ),
             Self::Unsupported(BooleanUnsupported::HornPole { operand, face }) => write!(
                 f,
@@ -1405,7 +1406,9 @@ impl scx_brep::Located for BooleanUnsupported {
             Self::Pcurve { face, .. }
             | Self::HornPole { face, .. }
             | Self::LoopSense { face, .. } => face.loci(),
-            Self::PlanarEdge { edge, .. } | Self::PoleEdgeAlong { edge, .. } => edge.loci(),
+            Self::PlanarEdge { edge, .. }
+            | Self::PoleEdgeAlong { edge, .. }
+            | Self::WireTurns { edge, .. } => edge.loci(),
             Self::PoleBetweenFaces { vertex, .. } => vertex.loci(),
             Self::Cut(c0) => c0.loci(),
             Self::Split(c0) => c0.loci(),
@@ -1416,11 +1419,9 @@ impl scx_brep::Located for BooleanUnsupported {
             | Self::LoopNotClosed { faces } => faces.loci(),
             Self::Mass(c0) => c0.loci(),
             Self::Dropped(c0) => c0.loci(),
-            Self::WireInFaceShell { .. }
-            | Self::PlanarUndecided
-            | Self::Unbounded
-            | Self::Section(..)
-            | Self::Nesting => Vec::new(),
+            Self::PlanarUndecided | Self::Unbounded | Self::Section(..) | Self::Nesting => {
+                Vec::new()
+            }
         }
     }
 }

@@ -4,6 +4,7 @@
 //! Natively there is no address: nothing is read or written.
 
 use crate::display::View;
+use crate::picker::Passes;
 use scx_lab::{Mode, Point};
 
 /// The case, the parameters (as text) and the mode the address names.
@@ -23,10 +24,48 @@ pub fn parse(fragment: &str) -> Link {
             "mode" => mode = Some(v.to_string()),
             // the display view (PF5922) is read by [`View::of_fragment`], not a parameter
             _ if View::is_key(k) => {}
+            // the case browser (PF7075), read by [`Browser::of_fragment`]
+            "passes" | "browse" => {}
             _ => point.push((k.to_string(), v.to_string())),
         }
     }
     (case, point, mode)
+}
+
+/// The case browser as a link carries it (PF7075): `passes=scx` or `passes=solidcore` where it
+/// lists one kernel's points, and `browse=1` while it is open on that list, so the link opens it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Browser {
+    /// What it lists.
+    pub passes: Passes,
+    /// Whether it is open.
+    pub open: bool,
+}
+
+impl Browser {
+    /// Its part of a fragment; empty where every case is listed.
+    #[must_use]
+    pub fn fragment(self) -> String {
+        match self.passes.key() {
+            None => String::new(),
+            Some(k) => format!("&passes={k}{}", if self.open { "&browse=1" } else { "" }),
+        }
+    }
+
+    /// The browser an address fragment names.
+    #[must_use]
+    pub fn of_fragment(fragment: &str) -> Self {
+        let mut b = Self::default();
+        for pair in fragment.trim_start_matches('#').split('&') {
+            match pair.split_once('=') {
+                Some(("passes", w)) => b.passes = Passes::named(w),
+                Some(("browse", v)) => b.open = v == "1",
+                _ => {}
+            }
+        }
+        b.open &= b.passes != Passes::All;
+        b
+    }
 }
 
 /// The fragment naming `case` at `point` under `mode`.
@@ -86,39 +125,38 @@ pub fn missing_text(name: &str) -> String {
     format!("{shown} is a local edit, not available here")
 }
 
-/// The display view the page's address names (PF5922).
-pub fn read_view() -> View {
+/// The page's address fragment; empty natively, where there is none.
+fn address() -> String {
     #[cfg(target_arch = "wasm32")]
     {
-        let hash = web_sys::window()
+        web_sys::window()
             .and_then(|w| w.location().hash().ok())
-            .unwrap_or_default();
-        View::of_fragment(&hash)
+            .unwrap_or_default()
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        View::default()
+        String::new()
     }
+}
+
+/// The display view the page's address names (PF5922).
+pub fn read_view() -> View {
+    View::of_fragment(&address())
+}
+
+/// The case browser the page's address names (PF7075).
+pub fn read_browser() -> Browser {
+    Browser::of_fragment(&address())
 }
 
 /// What the page's address names.
 pub fn read() -> Link {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let hash = web_sys::window()
-            .and_then(|w| w.location().hash().ok())
-            .unwrap_or_default();
-        parse(&hash)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        (None, Vec::new(), None)
-    }
+    parse(&address())
 }
 
 /// Puts the view into the page's address (replacing, not adding, a history entry).
-pub fn write(case: &str, point: &Point, mode: Mode, view: View) {
-    let f = fragment(case, point, mode, view);
+pub fn write(case: &str, point: &Point, mode: Mode, view: View, browser: Browser) {
+    let f = fragment(case, point, mode, view) + browser.fragment().as_str();
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(h) = web_sys::window().and_then(|w| w.history().ok()) {
@@ -133,9 +171,10 @@ pub fn write(case: &str, point: &Point, mode: Mode, view: View) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Opens, fragment, missing_text, opens, parse};
+    use super::{Browser, Opens, fragment, missing_text, opens, parse};
     use crate::Offered;
     use crate::display::{DisplayMode, View};
+    use crate::picker::Passes;
     use scx_lab::{Mode, Point, Value};
 
     #[test]
@@ -181,6 +220,31 @@ mod tests {
         assert_eq!(View::of_fragment(&f), v);
         let (_, point, _) = parse(&f);
         assert_eq!(point, [("fillet".into(), "0.5".into())]);
+    }
+
+    #[test]
+    fn the_list_chosen_is_in_the_link_and_is_not_a_parameter() {
+        for passes in Passes::EACH {
+            for open in [false, true] {
+                let b = Browser { passes, open };
+                let f = fragment("c", &Point::new(), Mode::Sample, View::default())
+                    + b.fragment().as_str();
+                let (_, point, _) = parse(&f);
+                assert!(point.is_empty(), "{f}");
+                let read = Browser::of_fragment(&f);
+                assert_eq!(read.passes, passes, "{f}");
+                assert_eq!(read.open, open && passes != Passes::All, "{f}");
+            }
+        }
+        let b = Browser {
+            passes: Passes::Solidcore,
+            open: true,
+        };
+        assert_eq!(b.fragment(), "&passes=solidcore&browse=1");
+        assert_eq!(
+            Browser::of_fragment("#passes=other&browse=1"),
+            Browser::default()
+        );
     }
 
     fn cases(names: &[&str]) -> Vec<Offered> {

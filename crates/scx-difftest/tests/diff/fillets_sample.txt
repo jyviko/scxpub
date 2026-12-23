@@ -1,6 +1,6 @@
 1213-round-end-circle-of-bent-tube#3 built sampled pin=built owed=PinRetry
 14755-round-between-cone-and-plane-chamfers#0 built truth pin=built -
-15858-chamfer-spline-loft-larger-end-rim#4 built - pin=built -
+15858-chamfer-spline-loft-larger-end-rim#4 built - pin=built - differs=1e-6
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 built - pin=built -
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 built - pin=built -
 15858-round-spline-loft-equal-sections-rim#4 built - pin=built -

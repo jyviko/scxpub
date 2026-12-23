@@ -34,6 +34,8 @@
 //! No clock: a run reports the work its context charged, the same on every machine; the
 //! command line times a run around it.
 
+mod smooth;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{
@@ -159,6 +161,9 @@ pub struct ModeReport {
     pub warnings: Vec<String>,
     /// The expectations not met, each as `node: what`.
     pub unmet: Vec<String>,
+    /// Whether the shown shape's tangency gate ([`crate::case::SmoothNear`], PF7097) held;
+    /// `None` where the script states none for it.
+    pub smooth: Option<bool>,
     /// The work the operations and checks charged.
     pub work: u64,
     /// What the NURBS switch converted before the final operation (PF5895): `None` with the
@@ -291,6 +296,9 @@ fn mode_json(m: &ModeReport) -> Json {
         .with("volume_error", m.volume.map(|v| v.1))
         .with("area", m.area.map(|a| a.0))
         .with("area_error", m.area.map(|a| a.1));
+    if let Some(held) = m.smooth {
+        j = j.with("smooth", held);
+    }
     if let Some(c) = &m.nurbs {
         j = j.with("nurbs", c.json());
     }
@@ -798,6 +806,15 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
         }
         Some(Node::Loft(l)) => crate::loft::build(l, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Swept(s)) => crate::swept::build(s, i, cx).map(|b| Made::new(b, i, &[])),
+        Some(Node::Revolved(r)) => crate::revolved::build(r, i, cx).map(|b| Made::new(b, i, &[])),
+        Some(Node::Turned(t)) => {
+            let from = get(t.body)?;
+            // every id is kept, so the faces' origins hold
+            crate::revolved::turned(&from.body, t, i, cx).map(|body| Made {
+                body,
+                ..from.clone()
+            })
+        }
         Some(Node::Sheet(s)) => crate::sheet::build(s, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Trim { body, tool, keep }) => {
             let (a, b) = (get(*body)?, get(*tool)?);
@@ -864,6 +881,10 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             let (size, section, asked) = match (kind, law) {
                 (BlendKind::Round, Some(law)) if law.along => {
                     let asks = along_asks(i, &m.body, &edges, law, cx.stop)?;
+                    return blended(i, *body, m, &edges, &asks, &options, cx);
+                }
+                (BlendKind::Round, Some(law)) if law.each => {
+                    let asks = each_asks(i, &m.body, &edges, law)?;
                     return blended(i, *body, m, &edges, &asks, &options, cx);
                 }
                 (BlendKind::Round, Some(law)) => {
@@ -1003,6 +1024,39 @@ fn along_asks(
         });
     }
     Ok(asks)
+}
+
+/// The asks of a round whose `edges` each take the whole law, from the edge's own end nearest
+/// the law's start ([`crate::law::Law::each`], PF7169): one ask per edge.
+fn each_asks(
+    i: usize,
+    body: &Brep,
+    edges: &[EdgeId],
+    law: &crate::law::Law,
+) -> Result<Vec<BlendAsk>, NotMade> {
+    let spline = law.spline();
+    let values: Vec<Length> = spline.radii.iter().map(|&r| Length::from_mm(r)).collect();
+    edges
+        .iter()
+        .map(|&e| {
+            let (from, _) = law_run(body, &[e], law.start)
+                .ok_or_else(|| lab_refusal(i, "lab_law_edge_not_in_body"))?;
+            let law = EdgeLaw::bspline(
+                Measure::Radius,
+                LawRound::RollingBall,
+                spline.degree,
+                &spline.knots,
+                &values,
+                from,
+            )
+            .map_err(|e| not_made!(i, e, no_entities))?;
+            Ok(BlendAsk {
+                edges: vec![e],
+                size: Size::law(law),
+                section: Section::Circle,
+            })
+        })
+        .collect()
 }
 
 /// `edges` in the order one law runs along them, each with the vertex it is entered at: as
@@ -1302,6 +1356,7 @@ fn needed(case: &Case) -> BTreeSet<usize> {
                 todo.extend([*body, *tool]);
             }
             Some(Node::Blend { body, .. }) => todo.push(*body),
+            Some(Node::Turned(t)) => todo.push(t.body),
             _ => {}
         }
     }
@@ -1751,6 +1806,7 @@ fn report_on(
             .into_iter()
             .collect(),
         unmet: Vec::new(),
+        smooth: None,
         work: 0,
         nurbs: None,
     };
@@ -1826,6 +1882,19 @@ fn report_on(
             && let Some(why) = rails_unmet(&m.body, &m.rounds, law, rails)
         {
             report.unmet.push(format!("{n}: {why}"));
+        }
+        if let Some(s) = &e.smooth {
+            let input = match case.nodes.get(n) {
+                Some(Node::Blend { body, .. }) => made(*body),
+                _ => None,
+            };
+            let unmet = smooth::unmet(case, n, input, m, s, stop);
+            if case.shown() == Some(n) {
+                report.smooth = Some(unmet.is_empty() && report.smooth != Some(false));
+            }
+            report
+                .unmet
+                .extend(unmet.into_iter().map(|w| format!("{n}: {w}")));
         }
     }
     let t3 = clock();
@@ -1948,6 +2017,7 @@ mod tests {
             owed: owed.iter().map(|s| (*s).to_string()).collect(),
             warnings: warnings.iter().map(|s| (*s).to_string()).collect(),
             unmet: Vec::new(),
+            smooth: None,
             work: 0,
             nurbs: None,
         }

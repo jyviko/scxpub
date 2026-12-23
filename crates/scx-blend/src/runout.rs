@@ -398,7 +398,7 @@ pub(crate) fn cut_on_trace(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    let tv = match body.edge(run.edge()).map(scx_brep::Edge::shape) {
+    let tv = match body.edge(run.sole()).map(scx_brep::Edge::shape) {
         Some(EdgeShape::Curve { interval, .. }) if end == 0 => interval.min(),
         Some(EdgeShape::Curve { interval, .. }) => interval.max(),
         _ => return Ok(false),
@@ -497,7 +497,7 @@ fn crossing_owing(
     let s = run.blend().supports().get(k).ok_or(Missed::NoCrossing)?;
     let vertex = body.vertex(v).ok_or(Missed::NoCrossing)?;
     // the side edge, from the vertex it leaves the end from
-    let (ek, v) = match side_edge(body, run.edge(), v, support, f) {
+    let (ek, v) = match side_edge(body, run.sole(), v, support, f) {
         Some((x, w)) => (Some(x), w),
         None => (None, v),
     };
@@ -1374,7 +1374,7 @@ pub(crate) fn run_on(
     stop: &Stop,
 ) -> Result<[Option<f64>; 2], Missed> {
     let mut further = [None; 2];
-    let Some(edge) = body.edge(run.edge()) else {
+    let Some(edge) = body.edge(run.sole()) else {
         return Ok(further);
     };
     let verts = [edge.start().id(), edge.end().id()];
@@ -1387,9 +1387,9 @@ pub(crate) fn run_on(
     let corner_at = |v: VertexId| {
         body.vertex(v).is_some_and(|x| {
             x.edges().any(|x| {
-                x.id() != run.edge()
+                !run.covers(x.id())
                     && asked(x.id())
-                    && !crate::plan::continues_at(body, run.edge(), x.id(), v)
+                    && !crate::plan::continues_at(body, run.sole(), x.id(), v)
             })
         })
     };
@@ -1404,7 +1404,7 @@ pub(crate) fn run_on(
         ) else {
             continue;
         };
-        if runs_out_onto(body, v, run.edge(), &run.faces()).is_none() {
+        if runs_out_onto(body, v, run.sole(), &run.faces()).is_none() {
             continue;
         }
         for (j, (ends, s)) in run.ends().iter().zip(run.blend().supports()).enumerate() {
@@ -1414,7 +1414,7 @@ pub(crate) fn run_on(
             let Some(&support) = run.faces().get(j) else {
                 continue;
             };
-            let Some((next, curve)) = support_edge(body, v, run.edge(), support) else {
+            let Some((next, curve)) = support_edge(body, v, run.sole(), support) else {
                 continue;
             };
             budget.charge(1).map_err(Missed::Exhausted)?;
@@ -1458,7 +1458,7 @@ pub(crate) fn run_on(
             let want = if (at - reached).abs() <= out.abs() {
                 // twice the secant's step, and at least as far again as the run already went
                 reached + out.signum() * (2.0 * (at - reached).abs()).max(out.abs())
-            } else if !matches!(crate::chain::runs_on(body, run.edge(), next, v), Ok(true)) {
+            } else if !matches!(crate::chain::runs_on(body, run.sole(), next, v), Ok(true)) {
                 // past where the secant is owed: one whose secant crossing lies within the
                 // reach the pin extends the round over to find where a rail ends (a short first
                 // run toward an edge that turns back short of the rail: row NG4's crest,
@@ -1478,11 +1478,11 @@ pub(crate) fn run_on(
                 // PF6523). A chain that runs on through the vertex is one round, not a corner
                 if (at - t_v).abs() > reach
                     || ((asked(next) || !corner_at(v))
-                        && crate::plan::continues_at(body, run.edge(), next, v)
+                        && crate::plan::continues_at(body, run.sole(), next, v)
                         && !crate::plan::run_on_leaves(
                             body,
                             v,
-                            run.edge(),
+                            run.sole(),
                             next,
                             crate::plan::Reach::of_run(run),
                             budget,
@@ -1552,7 +1552,7 @@ fn share_turn(
     mut further: [Option<f64>; 2],
     crossed: [Option<f64>; 2],
 ) -> [Option<f64>; 2] {
-    let Some(gap) = open_turn(body, run.edge(), joins, tv) else {
+    let Some(gap) = open_turn(body, run.sole(), joins, tv) else {
         return further;
     };
     for end in 0..2 {
@@ -1729,7 +1729,7 @@ pub(crate) fn end_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<usize> {
 pub(crate) fn run_of(plan: &Plan, e: EdgeId) -> Option<(&Run, &[Leave])> {
     for c in plan.chains() {
         let Some(trace) = c.trace() else { continue };
-        if let Some(i) = trace.runs().iter().position(|r| r.edge() == e) {
+        if let Some(i) = trace.runs().iter().position(|r| r.covers(e)) {
             let leaves = c.leaves().get(i).map_or(&[][..], Vec::as_slice);
             return Some((trace.runs().get(i)?, leaves));
         }

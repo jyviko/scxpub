@@ -21,6 +21,7 @@
 
 use scx_lab::json::Json;
 
+use crate::apart::Marks;
 use crate::scene::{EdgeInfo, FaceInfo, Scene};
 
 /// The solidcore view's sources.
@@ -349,6 +350,7 @@ pub fn full_scene(
             unresolved: false,
             named: false,
             about: Vec::new(),
+            why: Vec::new(),
         })
         .collect();
     scene.unmeshed = mesh
@@ -372,9 +374,9 @@ pub fn full_scene(
 
 impl PinView {
     /// The view's part of a comparison's JSON `j`, the pin's mesh's scene with the edges
-    /// named in `differ` (the comparison's pin edges with no scx partner) marked.
+    /// of `differ` (the comparison's pin edges with no scx partner) marked.
     #[must_use]
-    pub fn of(j: &Json, differ: &[String]) -> Self {
+    pub fn of(j: &Json, differ: &Marks) -> Self {
         let pin = j.get("pin");
         let opened = pin.and_then(|p| p.get("opened_ids"));
         let face_ids = ids(opened.and_then(|o| o.get("faces")));
@@ -397,7 +399,7 @@ impl PinView {
         let sources = j.get("sources");
         let full = match mesh {
             Some(m) if *m != Json::Null => full_scene(m, &faces, &edge_ids).map(|mut s| {
-                crate::pin::mark(&mut s, differ, &[]);
+                crate::pin::mark(&mut s, differ);
                 s
             }),
             _ => Err(
@@ -614,7 +616,7 @@ mod tests {
 
     use scx_lab::json::Json;
 
-    use super::{PinSource, PinView};
+    use super::{Marks, PinSource, PinView};
 
     /// A comparison's view part: a two-triangle face 0 and a one-triangle face 1 of the
     /// pin's mesh, face 1 opened as F7, edge 0 between them opened as E3; the pin's check
@@ -655,7 +657,13 @@ mod tests {
 
     #[test]
     fn the_pin_mesh_draws_each_triangle_on_its_record_face_named_as_opened() {
-        let v = PinView::of(&line(), &["E3".to_string()]);
+        let v = PinView::of(
+            &line(),
+            &Marks {
+                apart: vec!["E3".to_string()],
+                ..Marks::default()
+            },
+        );
         let s = v.full.as_ref().unwrap();
         assert_eq!(s.triangles.len(), 3);
         assert_eq!(s.face_of, [0, 0, 1]);
@@ -672,7 +680,7 @@ mod tests {
 
     #[test]
     fn a_faces_findings_come_from_both_checks_and_one_sided_ones_are_marked() {
-        let v = PinView::of(&line(), &[]);
+        let v = PinView::of(&line(), &Marks::default());
         let on0 = v.findings_on(0);
         assert_eq!(on0.len(), 1);
         assert!(on0[0].starts_with("solidcore: ") && on0[0].ends_with("[pin_only]"));
@@ -690,7 +698,7 @@ mod tests {
 
     #[test]
     fn a_pick_names_the_pins_face_kind_area_and_findings() {
-        let v = PinView::of(&line(), &[]);
+        let v = PinView::of(&line(), &Marks::default());
         let l = super::face_lines(&v, "F7");
         assert_eq!(l[0], "face F7 - solidcore record face 1");
         assert_eq!(l[1], "surface: cylinder");
@@ -706,7 +714,7 @@ mod tests {
 
     #[test]
     fn a_pick_maps_to_the_pins_record_face_on_either_source() {
-        let v = PinView::of(&line(), &[]);
+        let v = PinView::of(&line(), &Marks::default());
         // the pin's mesh: straight down onto the square (face 0), and along +y onto the
         // triangle in y = 0 (face 1), each named as its record face
         let full = v.full.as_ref().unwrap();
@@ -733,7 +741,7 @@ mod tests {
 
     #[test]
     fn an_older_comparison_says_it_has_no_mesh() {
-        let v = PinView::of(&Json::parse(r#"{"pin": {}}"#).unwrap(), &[]);
+        let v = PinView::of(&Json::parse(r#"{"pin": {}}"#).unwrap(), &Marks::default());
         assert!(v.full.unwrap_err().contains("older"));
         assert!(v.check.is_none());
     }

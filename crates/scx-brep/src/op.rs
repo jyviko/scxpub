@@ -274,6 +274,20 @@ impl<'a> Cx<'a> {
         (value, pending)
     }
 
+    /// [`Scratch::rest_on`] where the entities resting on the evidence are made only later: a
+    /// decision site's note, at body level until [`Cx::place`] moves it onto them; the memo's
+    /// decision count moves now, so a fill spanning the reading is kept decided. Any other
+    /// kind's note stays the body's.
+    pub fn rest_pending(&mut self, owed: Owed) -> Pending {
+        let mark = owed
+            .site()
+            .map(|site| (site, self.scratch.note_on_run(site)));
+        if mark.is_none() {
+            self.scratch.owe(owed, None);
+        }
+        Pending { mark }
+    }
+
     /// Places a pending decision's mark ([`Cx::settle_pending`]) on `entity`: the body-level
     /// note moves there the first time, and each later entity gets a note of its own.
     pub fn place(&mut self, pending: &Pending, entity: Entity) {

@@ -33,13 +33,13 @@
 //! both ends it is today's skin to rounding (today's skin lies in the space of the conditioned
 //! one and meets the same conditions); with every leave the default the loft never takes this
 //! path, so it is today's bit for bit. A conditioned skin whose normal is not proved to vanish
-//! nowhere ([`NurbsSurface::certify_regular`]) is refused ([`LoftRefusal::LeaveFolds`]).
+//! nowhere ([`NurbsSurface::certify_regular`]), or a flat one that folds, is refused ([`LoftRefusal::LeaveFolds`]).
 //!
 //! A corner's turned derivative is `1 / sin(θ/2)` long in the section's plane, `θ` the corner's
 //! angle, and the pin's skin follows it as far out as it goes. So does the loft, unless it is asked
 //! to limit its walls' swell ([`Swell::Limited`]; [`near`] draws them back).
 
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{UnitVec3, Vec3};
@@ -47,7 +47,9 @@ use scx_nurbs::fit::End as Held;
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis, Regularity};
+use scx_nurbs_surface::{
+    NurbsSurface, NurbsSurfaceError, ParamAxis, PlanarFold, Regularity, TrimSide,
+};
 use scx_surface::partials_flat;
 
 mod near;
@@ -202,7 +204,7 @@ pub(super) fn plain_only(ends: [LoftEnd; 2]) -> Result<(), LoftError> {
 
 /// The skin through `wires` at `v` that leaves the first and reaches the last as `leaves` say,
 /// measured against `free`, the skin through them at `v` with no end condition, and kept as near
-/// it as `swell` says; proved regular. With the limit it was held to, where `swell` sets one.
+/// it as `swell` says; proved regular, and folded back on itself nowhere within `zone`. With the limit it was held to, where `swell` sets one.
 ///
 /// # Errors
 ///
@@ -216,6 +218,7 @@ pub(super) fn left(
     free: &Skinned<3>,
     leaves: [Leave; 2],
     swell: Swell,
+    zone: f64,
     stop: &Stop,
 ) -> Result<(Skinned<3>, Option<LimitedSwell>), LoftError> {
     let defect = || LoftError::Defect(LoftDefect::Matching);
@@ -262,10 +265,33 @@ pub(super) fn left(
             .ok_or(folds)?;
         (made, limited) = (near, Some(limit));
     }
-    if made.surface.certify_regular(stop)? == Regularity::Regular {
+    if sound(&made.surface, zone, stop)? {
         return Ok((made, limited));
     }
     Err(folds)
+}
+
+/// Whether the skin `s` is proved to turn over nowhere: its normal vanishes nowhere and, where it
+/// is planar to `zone`, it does not fold back on itself by more than that. A flat skin that folds
+/// has a normal of its own rounding there, which is not zero (row `PF7028`). The proof is of `s` as
+/// it stands: held to every net within half the zone it refuses a sound wall beside a near cusp
+/// (a corner of 0.34 degrees, `PF6128`).
+///
+/// # Errors
+///
+/// Those of [`NurbsSurface::certify_regular`] and [`NurbsSurface::planar_fold`].
+pub(super) fn sound(
+    s: &NurbsSurface<3>,
+    zone: f64,
+    stop: &Stop,
+) -> Result<bool, NurbsSurfaceError> {
+    if s.certify_regular(0.0, stop)? != Regularity::Regular {
+        return Ok(false);
+    }
+    // the search has its own cap
+    let whole = &mut |_| TrimSide::Inside;
+    let fold = s.planar_fold(zone, whole, stop, &mut Budget::unlimited())?;
+    Ok(matches!(fold, PlanarFold::NotPlanar | PlanarFold::Unfolded))
 }
 
 /// A homogeneous derivative across a section at one control point: `(w P)'` and `w'` (0 on a
@@ -725,10 +751,18 @@ mod tests {
             angle: -20f64.to_radians(),
             strength: 1.2,
         };
-        let s = left(&wires, &v, &today, [l; 2], Swell::AsAsked, &Stop::new())
-            .unwrap()
-            .0
-            .surface;
+        let s = left(
+            &wires,
+            &v,
+            &today,
+            [l; 2],
+            Swell::AsAsked,
+            1e-5,
+            &Stop::new(),
+        )
+        .unwrap()
+        .0
+        .surface;
         let crease = |at: f64| {
             let n = |side| {
                 let j = s.jet::<1>([0.25, at], [side, Approach::Above]).unwrap();
@@ -772,6 +806,7 @@ mod tests {
                 &today,
                 [Leave::default(); 2],
                 Swell::AsAsked,
+                1e-5,
                 &Stop::new(),
             )
             .unwrap()
@@ -808,10 +843,18 @@ mod tests {
             },
             Leave::default(),
         ];
-        let s = left(&wires, &v, &today, leaves, Swell::AsAsked, &Stop::new())
-            .unwrap()
-            .0
-            .surface;
+        let s = left(
+            &wires,
+            &v,
+            &today,
+            leaves,
+            Swell::AsAsked,
+            1e-5,
+            &Stop::new(),
+        )
+        .unwrap()
+        .0
+        .surface;
         let tilt = |d: Vec3, out: Vec3| fmath::atan2(d.dot(out), d.dot(UP));
         let (east, north) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
         let above = [Approach::Above; 2];
@@ -853,10 +896,18 @@ mod tests {
                 strength: 1.5,
             },
         ];
-        let s = left(&wires, &v, &today, leaves, Swell::AsAsked, &Stop::new())
-            .unwrap()
-            .0
-            .surface;
+        let s = left(
+            &wires,
+            &v,
+            &today,
+            leaves,
+            Swell::AsAsked,
+            1e-5,
+            &Stop::new(),
+        )
+        .unwrap()
+        .0
+        .surface;
         let side = [Approach::Above, Approach::Below];
         let into = |surface: &NurbsSurface<3>| -across(surface, 0.125, 1.0, side);
         let (now, was) = (into(&s), into(&today.surface));
@@ -896,5 +947,34 @@ mod tests {
             let area = winding(&c, Vec3::new(0.0, 0.0, 1.0)).unwrap();
             assert!((area - 20.0).abs() < 1e-9, "{weights:?}: {area}");
         }
+    }
+
+    /// Row PF7028: a flat skin 2 by 3 with an inner control point moved by `(-s, 0, 1e-15)` folds
+    /// from `s = 1.5`, its normal nowhere zero: not sound. Before that, and where the point is
+    /// 0.02 up and the skin leans over with room under it, it is.
+    #[test]
+    fn a_flat_skin_that_folds_is_not_sound() {
+        let pushed = |s: f64, h: f64| {
+            let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = (0..4)
+                .flat_map(|i| (0..4).map(move |j| (i, j)))
+                .map(|(i, j)| {
+                    let on = if (i, j) == (1, 1) { 1.0 } else { 0.0 };
+                    [
+                        2.0 * f64::from(i) / 3.0 - s * on,
+                        f64::from(j),
+                        1.0 + h * on,
+                    ]
+                })
+                .collect();
+            let net = scx_nurbs_surface::Net::new(4, 4, points).unwrap();
+            let skin = NurbsSurface::new(k(), k(), net, None).unwrap();
+            sound(&skin, 1e-5, &Stop::new()).unwrap()
+        };
+        for s in [1.6, 2.0, 3.0] {
+            assert!(!pushed(s, 1e-15), "s {s}");
+            assert!(pushed(s, 0.02), "s {s}");
+        }
+        assert!(pushed(1.0, 0.0) && pushed(1.4, 1e-15));
     }
 }

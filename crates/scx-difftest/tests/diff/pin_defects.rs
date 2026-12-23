@@ -3252,8 +3252,9 @@ fn iges_answer(e: &Ent, built: &Option<Read>) -> Result<(), String> {
 /// `from_iges` where scx and the pin disagree. The pin's `N_Iges128Srf` refuses what is an
 /// entity: degrees 18 to 31 (its cap is 17) and weights outside `[1e-3, 100]` (the surface
 /// does not change when every weight is scaled). It reads a prefix of arrays longer than its
-/// counts say, builds from NaN weights, knots, bounds and points and from `w P` that overflows
-/// (`w < 1e-3 || w > 100` and `up > v[0]` are false for NaN; nothing checks a coordinate), and
+/// counts say, builds from NaN knots, bounds and points and from `w P` that overflows
+/// (`up > v[0]` is false for NaN; nothing checks a coordinate; a NaN weight is refused since
+/// #35741), and
 /// "repairs" by averaging control points: a break (an interior knot repeated `p + 1` times, two
 /// surfaces) and a surplus end knot (it drops the point after the first, where the first is the
 /// one whose basis function is zero on the domain). Both change the surface. Truth: the
@@ -3264,7 +3265,7 @@ fn iges_answer(e: &Ent, built: &Option<Read>) -> Result<(), String> {
 pub fn iges_128_surface() -> PinDefect<(Ent,), Option<Read>> {
     PinDefect {
         reason: "the pin refuses degrees above 17 and weights outside [1e-3, 100], reads a \
-                 prefix of long arrays, passes NaN weights, knots, bounds and points, and \
+                 prefix of long arrays, passes NaN knots, bounds and points, and \
                  averages away breaks and surplus end knots, changing the surface",
         applies: Applies::Disagreeing,
         check: |(e,), b| iges_answer(e, b),
@@ -3723,17 +3724,18 @@ fn jet_answer(a: &NurbsAt, from_left: bool, got: &[[f64; 3]]) -> Result<(), Stri
     Ok(())
 }
 
-/// `Curve::tangent_dir` on a NURBS curve where the pin's `non_zero_tangents` points the wrong
+/// `Curve::tangent_dir` on a NURBS curve where the pin's `non_zero_tangents` pointed the wrong
 /// way or nowhere: where the first derivative vanishes the pin takes the second, negated
 /// past the middle of the domain whichever side is asked, so a cusp at a double knot inside
 /// the domain's first half runs backwards from below and one past the middle backwards from
 /// above; where the second vanishes too (a tripled control point) the pin keeps the zero
 /// first derivative. scx reads the side and goes on to the first derivative that does not
-/// vanish. Truth: [`tangent_answer`].
+/// vanish. Truth: [`tangent_answer`]. The pin's #33582 (pin 0711cd35e3) reads the side and the
+/// later derivatives too, which leaves 4 of the 17 inputs differing.
 /// `bug:spline-tangent-backwards-at-cusp`.
 pub fn curve_nurbs_tangent() -> PinDefect<(NurbsAt, bool), Option<[f64; 3]>> {
     PinDefect {
-        reason: "the pin's zero-tangent fallback signs by the domain's middle, not the side",
+        reason: "the pin's zero-tangent fallback",
         applies: Applies::Disagreeing,
         check: |(a, from_left), r| tangent_answer(a, *from_left, r),
     }

@@ -468,6 +468,15 @@ pub(crate) fn continued_ruled(
     Ok(keeps.iter().any(|(_, _, _, keeps)| !keeps))
 }
 
+/// How [`meet_revolved`] fits an offset generator: within `aim`, a revolution's meridian and a
+/// screw's profile each proved or sampled.
+#[derive(Clone, Copy)]
+pub(crate) struct MeetFits {
+    pub(crate) aim: f64,
+    pub(crate) revolution: Proofs,
+    pub(crate) screw: Proofs,
+}
+
 /// A NURBS face read as a revolution, continued along its meridian by its margins and offset
 /// by `along` as one over all of it (module docs, "A revolution"), decided by the net before
 /// anything is fitted; else a screw sweep (a NURBS net read as one, or a procedural one),
@@ -485,12 +494,13 @@ pub(crate) fn meet_revolved(
     face: Face<'_>,
     along: Length,
     distances: &BTreeMap<FaceId, f64>,
-    (aim, proofs): (f64, Proofs),
+    fits: MeetFits,
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Meet>, OffsetSurfaceError> {
     let s = face.surface();
+    let aim = fits.aim;
     // perf: the certified meridian fit (`offset_revolved`) is most of the spheroid ring's
     // 30-40G op against the pin's 2.3-4.2G (docs/13, PF1737; SD row asked). Under
     // `Proofs::Defer` the fit is the pin's sampled one (row PF2826), noted by the caller.
@@ -514,7 +524,7 @@ pub(crate) fn meet_revolved(
         let Some((base, rest)) = continued_screw(&read, along, (fb, margins), budget, stop)? else {
             return Ok((None, None));
         };
-        let made = screwed(&base, along, (aim, proofs), budget, stop)?;
+        let made = screwed(&base, along, (aim, fits.screw), budget, stop)?;
         Ok::<_, OffsetSurfaceError>((
             made.map(|(made, bound)| (made, bound, None)),
             Some((fb, rest)),
@@ -537,7 +547,7 @@ pub(crate) fn meet_revolved(
         None => (s, None),
     };
     let (made, rest) = match s {
-        Surface::Nurbs(_) => match revolved(base, along, (aim, proofs), budget, stop)? {
+        Surface::Nurbs(_) => match revolved(base, along, (aim, fits.revolution), budget, stop)? {
             Some(made) => (Some(made), rest),
             // A thread's flank read as its screw (row PF3907, ruled 12-14).
             None => screw(budget)?,
@@ -1171,6 +1181,15 @@ mod tests {
 
     use super::*;
 
+    /// Every fit to `aim` under `proofs`.
+    fn fits_under(aim: f64, proofs: Proofs) -> MeetFits {
+        MeetFits {
+            aim,
+            revolution: proofs,
+            screw: proofs,
+        }
+    }
+
     /// The ball of radius `r` as one NURBS face (Piegl and Tiller §8.5's 9 x 5 net), read as
     /// a revolution about `z`.
     fn nurbs_ball(r: f64) -> Brep {
@@ -1235,7 +1254,7 @@ mod tests {
                 face,
                 Length::from_mm(d),
                 &distances,
-                (aim, proofs),
+                fits_under(aim, proofs),
                 zone,
                 &mut Budget::unlimited(),
                 &Stop::new(),
@@ -1933,7 +1952,7 @@ mod tests {
                 face,
                 along,
                 &distances,
-                (aim, Proofs::Prove),
+                fits_under(aim, Proofs::Prove),
                 zone,
                 &mut budget,
                 &stop,

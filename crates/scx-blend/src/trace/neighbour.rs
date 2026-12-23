@@ -65,6 +65,34 @@ pub(super) fn smooth_neighbours(
     Ok(out)
 }
 
+/// The smooth seams between `face` and `onto`, `known` (one of them) first: a hole or a notch
+/// through the joint of two faces cuts it into several edges.
+pub(super) fn smooth_seams(
+    tracer: &Tracer<'_>,
+    [face, onto]: [FaceId; 2],
+    known: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<EdgeId>, TraceError> {
+    let body = tracer.body;
+    let mut out = vec![known];
+    for lp in body.face(face).into_iter().flat_map(scx_brep::Face::loops) {
+        for u in lp.uses() {
+            let x = u.record().edge;
+            let joins = |e: scx_brep::Edge<'_>| e.fins().any(|fin| fin.face == onto);
+            if x == tracer.edge || out.contains(&x) || !body.edge(x).is_some_and(joins) {
+                continue;
+            }
+            match crate::sides(body, x, tracer.scale, budget, stop) {
+                Err(TraceError::Smooth { .. }) => out.push(x),
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The side of `onto`'s support across the smooth seam `seam` from `face`, whose support
 /// is on `side`: the same where the two surfaces' natural normals agree there, else the
 /// other. `None` where the seam cannot be read.

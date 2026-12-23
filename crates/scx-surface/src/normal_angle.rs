@@ -9,7 +9,10 @@
 //! angle between a normal and `a` is `|N x a| / N . a`). A sphere's piece also has the cone
 //! of the radial directions to the piece's certified 3D box ([`Surface::box_over`]): every
 //! point of a ball of radius `rho` is seen from the centre within `asin(rho / |m - c|)`, a
-//! cone that holds at a pole, where `S_u x S_v` vanishes. The piece's angle interval is the
+//! cone that holds at a pole, where `S_u x S_v` vanishes. A round kind's piece also has the
+//! closed-form range of its own normals ([`round_normal_range`]), as wide as they are but for
+//! rounding, so a round wall along the direction reads a quarter turn, not a quarter turn and
+//! [`FINE_ANGLE`]. The piece's angle interval is the
 //! angle `theta` between its axis and the direction, less and plus `h`, with the rounding of
 //! `theta` (`gamma_8` relative and absolute) added outward; the answer is the hull over the
 //! pieces, less those the caller proves outside (a face's trim). A piece is split while it has no cone, or while its cone is wider than
@@ -33,6 +36,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::error::SurfaceError;
+use crate::normal_range::round_normal_range;
 use crate::surface::Surface;
 
 /// The half angle (radians) below which a piece is not split further: its cone is then
@@ -126,14 +130,11 @@ impl Surface {
                 continue;
             }
             let last = depth >= ANGLE_SPLITS;
-            match surface.piece_cone(r) {
-                Some((a, h)) => {
-                    let theta = fmath::atan2(a.cross(d).length(), a.dot(d));
-                    if !theta.is_finite() {
+            match surface.piece_range(r, d) {
+                Some((down, up, h)) => {
+                    if !(down.is_finite() && up.is_finite()) {
                         return Ok(circle);
                     }
-                    let up = theta * (1.0 + gamma(8)) + gamma(8) + h;
-                    let down = theta * (1.0 - gamma(8)) - gamma(8) - h;
                     // a piece that can widen neither end is not split
                     if last || h <= FINE_ANGLE || (up <= hi && down >= lo) {
                         hi = hi.max(up);
@@ -320,6 +321,23 @@ impl Surface {
         self.piece_cone(uv)
     }
 
+    /// The proved range of the angle between `d` and the normals over `r`, at once: its two
+    /// ends, not yet held within `0..=PI`, and half its width. Its cone's, met with a round
+    /// kind's own ([`round_normal_range`]).
+    pub(crate) fn piece_range(&self, r: Extent2d, d: Vec3) -> Option<(f64, f64, f64)> {
+        let cone = self.piece_cone(r).map(|(a, h)| {
+            let theta = fmath::atan2(a.cross(d).length(), a.dot(d));
+            let up = theta * (1.0 + gamma(8)) + gamma(8) + h;
+            let down = theta * (1.0 - gamma(8)) - gamma(8) - h;
+            (down, up, h)
+        });
+        match (cone, round_normal_range(self, r, d)) {
+            (Some((a, b, _)), Some([lo, hi])) => Some((a.max(lo), b.min(hi), 0.5 * (hi - lo))),
+            (None, Some([lo, hi])) => Some((lo, hi, 0.5 * (hi - lo))),
+            (cone, None) => cone,
+        }
+    }
+
     /// The narrowest cone proved to hold the normal of every point over `r`: `(axis, half
     /// angle)`, the half angle below a quarter turn with its rounding (module docs).
     fn piece_cone(&self, r: Extent2d) -> Option<(Vec3, f64)> {
@@ -428,7 +446,7 @@ fn pow2_below(x: f64) -> Option<f64> {
 
 /// `direction` scaled by a power of two to its largest component in `[1, 2)`; `None` for
 /// one of no length or not finite.
-fn scaled(direction: Vec3) -> Option<Vec3> {
+pub(crate) fn scaled(direction: Vec3) -> Option<Vec3> {
     let top = direction
         .x
         .abs()
@@ -440,10 +458,14 @@ fn scaled(direction: Vec3) -> Option<Vec3> {
     if top == 0.0 {
         return None;
     }
-    // a subnormal direction is first brought up by `2^64`, exactly
+    // a subnormal direction is first brought up by `2^64`, exactly, and one at the top of the
+    // floats, whose power's reciprocal is subnormal, down by 2 (a part this makes subnormal is
+    // nothing beside the largest)
     let (d, top) = if top < f64::MIN_POSITIVE {
         let up = NET_SCALE.1;
         (direction * up, top * up)
+    } else if top >= f64::MAX / 2.0 {
+        (direction * 0.5, top * 0.5)
     } else {
         (direction, top)
     };
@@ -456,7 +478,7 @@ fn scaled(direction: Vec3) -> Option<Vec3> {
 /// size whose products neither underflow nor overflow. Exact: the homogeneous net the
 /// enclosures read is scaled by powers of two. `None` when no scaling is needed or the
 /// scaled net is refused.
-fn rescale(n: &NurbsSurface<3>) -> Option<Surface> {
+pub(crate) fn rescale(n: &NurbsSurface<3>) -> Option<Surface> {
     let largest = |xs: &mut dyn Iterator<Item = f64>| xs.fold(0.0_f64, |m, x| m.max(x.abs()));
     let top = largest(&mut n.points().points().iter().flatten().copied());
     let weight = n
@@ -500,7 +522,7 @@ pub(crate) fn cuts(lo: f64, hi: f64, breaks: Option<&[f64]>) -> Vec<[f64; 2]> {
 }
 
 /// `r` quartered, or halved across `u` when the normal does not depend on `v`.
-fn splits(r: Extent2d, split_v: bool) -> Vec<Extent2d> {
+pub(crate) fn splits(r: Extent2d, split_v: bool) -> Vec<Extent2d> {
     let (lo, hi, m) = (r.min(), r.max(), r.mid());
     let us = [[lo.x, m.x], [m.x, hi.x]];
     let vs: &[[f64; 2]] = if split_v {

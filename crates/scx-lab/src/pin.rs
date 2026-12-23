@@ -32,8 +32,9 @@
 //! apart from every candidate); else it is **inconclusive** (the work budget ran out first),
 //! which the gate counts as not holding. The report names each unpaired edge by id with its
 //! nearest edge of the other body and their sampled distance (a diagnostic), and the proof
-//! of distance where there is one. Ids are not compared: the kernel may number a rebuilt
-//! body otherwise.
+//! of distance where there is one. It also says how far each of the two stands off its own
+//! faces' surfaces ([`crate::own`]), which excuses nothing. Ids are not compared: the kernel may
+//! number a rebuilt body otherwise.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -46,6 +47,7 @@ use scx_record::Limits;
 use crate::case::{Point, Value};
 use crate::gap::{Gap, Track, WORK, Witness, gap};
 use crate::json::Json;
+use crate::own::{OWN_WORK, Off, Own, own};
 use crate::run::{Mode, counts, surfaces};
 
 /// The header's fields other than `param`, each given exactly once.
@@ -247,6 +249,16 @@ pub struct EdgeDiff {
     pub distance: f64,
     /// A point proved past the reach from that nearest edge, where one was found.
     pub apart: Option<Witness>,
+    /// How far the edge, then its nearest, stand off their own faces ([`crate::own`]).
+    pub own: [Option<Own>; 2],
+}
+
+impl EdgeDiff {
+    /// Which of the edge and its nearest is off its own faces.
+    #[must_use]
+    pub fn off(&self) -> Off {
+        Off::of(self.own[0], self.own[1])
+    }
 }
 
 /// A rebuild compared with its pin.
@@ -317,7 +329,14 @@ impl Comparison {
                                 .with("at_least", w.at_least),
                         );
                     }
-                    j
+                    let own = |o: Option<Own>| o.map(|o| o.json());
+                    j.with(
+                        "off",
+                        Json::obj()
+                            .with("which", d.off().name())
+                            .with("edge", own(d.own[0]))
+                            .with("nearest", own(d.own[1])),
+                    )
                 })
                 .collect::<Vec<_>>()
         };
@@ -501,9 +520,10 @@ pub fn compare_within(
             nearest: best.and_then(|(j, _)| to.get(j)).map(|t| t.id),
             distance: best.map_or(f64::INFINITY, |b| b.1),
             apart,
+            own: [None; 2],
         }
     };
-    let moved = (0..r.len())
+    let mut moved: Vec<EdgeDiff> = (0..r.len())
         .filter(|&i| possible.get(i).copied().flatten().is_none())
         .map(|i| diff(i, &r, &c, true))
         .collect();
@@ -513,11 +533,11 @@ pub fn compare_within(
             *t = true;
         }
     }
-    let extra = (0..c.len())
+    let mut extra: Vec<EdgeDiff> = (0..c.len())
         .filter(|&j| !taken.get(j).copied().unwrap_or(false))
         .map(|j| diff(j, &c, &r, false))
         .collect();
-    let unresolved = if verdict == Verdict::Inconclusive {
+    let mut unresolved: Vec<EdgeDiff> = if verdict == Verdict::Inconclusive {
         (0..r.len())
             .filter(|&i| proved.get(i).copied().flatten().is_none())
             .map(|i| diff(i, &r, &c, true))
@@ -525,6 +545,10 @@ pub fn compare_within(
     } else {
         Vec::new()
     };
+    measure_own(
+        [recorded, current],
+        [&mut moved, &mut extra, &mut unresolved],
+    );
     let worst = possible
         .iter()
         .enumerate()
@@ -544,6 +568,47 @@ pub fn compare_within(
         worst,
         work: budget.used() - start,
     })
+}
+
+/// Fills in how far the edges of each reported pair stand off their own faces
+/// ([`crate::own`]). `lists` are the moved, the extra and the unresolved. The work is its own,
+/// never the comparison's.
+fn measure_own(bodies: [&Brep; 2], lists: [&mut Vec<EdgeDiff>; 3]) {
+    let [moved, extra, unresolved] = lists;
+    if moved.is_empty() && extra.is_empty() && unresolved.is_empty() {
+        return;
+    }
+    let stop = Stop::new();
+    let mut left = OWN_WORK;
+    let edges = bodies.map(|b| {
+        b.edges()
+            .map(|e| (e.id().raw(), e))
+            .collect::<BTreeMap<u32, _>>()
+    });
+    let resolutions = bodies.map(resolution);
+    // each edge measured once, though the moved and the extra list name it
+    let mut known: BTreeMap<(usize, u32), Option<Own>> = BTreeMap::new();
+    let mut measure = |side: usize, id: Option<u32>, left: &mut u64| -> Option<Own> {
+        let id = id?;
+        if let Some(o) = known.get(&(side, id)) {
+            return *o;
+        }
+        let o = edges
+            .get(side)
+            .and_then(|m| m.get(&id))
+            .zip(resolutions.get(side))
+            .and_then(|(e, res)| own(*e, *res, left, &stop));
+        known.insert((side, id), o);
+        o
+    };
+    for (side, list) in [(0, &mut *moved), (1, &mut *extra), (0, unresolved)] {
+        for d in list.iter_mut() {
+            d.own = [
+                measure(side, Some(d.edge), &mut left),
+                measure(1 - side, d.nearest, &mut left),
+            ];
+        }
+    }
 }
 
 #[cfg(test)]

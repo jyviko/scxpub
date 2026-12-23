@@ -19,7 +19,7 @@ use core::f64::consts::FRAC_PI_2;
 
 use scx_boolean::trim;
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, FaceId, Origin};
+use scx_brep::{Brep, Document, Entity, FaceId, Origin};
 use scx_check::Class;
 use scx_make::{Span, extrude_sheet, sheet};
 use scx_mass::RelAccuracy;
@@ -272,6 +272,30 @@ fn stitch_retains_exact_history_when_import_changes_loop_starts() {
         }
     }
     assert_eq!(from, vec![1; 6], "one face from each sheet");
+    // every edge is one of sheet 0's four, kept, or names the edges of the two sheets it joins
+    let edges = &out.done.changes.edges;
+    let mut kept = 0;
+    for e in body.edges() {
+        let Some(o) = edges.origins(e.id()) else {
+            assert!(
+                rotated[0].edge(e.id()).is_some(),
+                "{:?} has no origin",
+                e.id()
+            );
+            kept += 1;
+            continue;
+        };
+        match o.as_slice() {
+            [
+                Origin::Operand(a, Entity::Edge(_)),
+                Origin::Operand(b, Entity::Edge(_)),
+            ] => {
+                assert_ne!(a, b, "{o:?}");
+            }
+            _ => panic!("{:?} comes from {o:?}", e.id()),
+        }
+    }
+    assert_eq!(kept, 4);
     assert!(
         body.edges().all(|e| e.fins().count() == 2),
         "every edge is shared by two faces"

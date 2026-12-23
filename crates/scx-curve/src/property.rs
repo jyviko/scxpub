@@ -36,7 +36,7 @@
 //! missed, and a stretch on which the property is zero was found only when three guesses
 //! landed on their own start. Here every zero is in an answer, and every answer holds one or
 //! cannot rule one out. One unit of the [`Budget`] for each piece looked at, more for a
-//! NURBS curve of high degree (`piece_units`, PF2125); the [`Stop`] is polled at the same
+//! NURBS curve of high degree (`enclosure_units`, PF2125); the [`Stop`] is polled at the same
 //! place.
 
 use core::fmt;
@@ -746,7 +746,8 @@ pub(crate) fn charge(budget: &mut Budget, stop: &Stop) -> Result<()> {
 /// a unit costs about the same at every degree and the budget bounds the search's time
 /// (PF2125: a degree-9 edge's radius search took 56 us a unit, about 940 s under 2^24; the
 /// measured figures are in [`Budget`]'s doc).
-pub(crate) fn piece_units(curve: &Curve) -> u64 {
+#[must_use]
+pub fn enclosure_units(curve: &Curve) -> u64 {
     match curve {
         Curve::Nurbs(n) => {
             let order = n.degree() as u64 + 1;
@@ -1267,7 +1268,7 @@ impl Search<'_> {
         let first = out.len();
         // Right halves wait under left ones, so the zeros come out in order.
         let mut stack = vec![(a, b)];
-        let units = piece_units(self.curve);
+        let units = enclosure_units(self.curve);
         while let Some((lo, hi)) = stack.pop() {
             charge_units(budget, stop, units)?;
             let e = self.over(lo, hi);
@@ -1520,7 +1521,7 @@ fn extreme(
     if !measure.defined() {
         return Err(PropertyError::Tolerance { tol: f64::NAN });
     }
-    let units = piece_units(curve);
+    let units = enclosure_units(curve);
     let cuts = pieces(curve, over)?;
     if matches!(measure, Measure::Curvature)
         && let Some(cusp) = stops(curve, &cuts, greatest)?

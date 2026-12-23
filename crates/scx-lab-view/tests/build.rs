@@ -548,6 +548,7 @@ fn the_build_workers_answer_is_the_scene_as_built() {
         unresolved: false,
         named: true,
         about: vec!["circle".into()],
+        why: Vec::new(),
     });
     s.vertices.push(scx_lab_view::scene::VertexMark {
         id: "tool v4".into(),

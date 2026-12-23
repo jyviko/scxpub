@@ -12,7 +12,9 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Chamfer, GeomError, InsertError, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, GeomError, InsertError, Size, Voids, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -521,15 +523,58 @@ fn a_line_that_misses_the_wall_is_refused() {
     }
 }
 
-/// A closed hollow across the wall's plane under the vertex: no cap there is the body's
-/// boundary, and the chamfer is refused, not cut by both walls (the pin builds a body that
-/// crosses itself: `bug:blend-end-through-a-hollow-crosses-itself`).
-#[test]
-fn a_face_in_the_way_is_refused() {
+/// The refusal of one blend asked to keep closed hollows.
+fn refused_keeping(body: &Brep, q: Point3, kind: Kind) -> InsertError {
+    let opts = BlendOptions {
+        voids: Voids::Keep,
+        ..BlendOptions::default()
+    };
+    match with(|cx| {
+        blend_with(body, &[ask(body, q, kind)], &opts, cx)
+            .map(|_| ())
+            .unwrap_err()
+    }) {
+        InsertError::EndFaces { cause, .. } => *cause,
+        e => e,
+    }
+}
+
+/// What a round of radius `r` takes, at `k = 1/4`, of the half `10 <= x <= 10.1` of the hollow
+/// `y` -7.8..-7.6, `z` 28.5..28.7. A point `a` in from the front and `b` in from the chamfer,
+/// whose normals make the angle of cosine `c = 1 / sqrt 34`, is past the ball where
+/// `a < r - c (r - b) - sqrt((1 - c^2) (2 r b - b^2))`. With `b = (39 - x - z) / sqrt 2` and
+/// `a = (y + 7.9 + (29 - z) / 4) / sqrt(17 / 16)`, that bounds `y` for each `x` and `z`: the depth
+/// between -7.8 and there, at most 0.2, by the midpoint rule on 400 x 400.
+fn round_share(r: f64) -> f64 {
+    let c = 1.0 / 34.0_f64.sqrt();
+    let n = 400;
+    let mid = |i: i32| (f64::from(i) + 0.5) / f64::from(n);
+    let mut sum = 0.0;
+    for i in 0..n {
+        for j in 0..n {
+            let (x, z) = (10.0 + 0.1 * mid(i), 28.5 + 0.2 * mid(j));
+            let b = (39.0 - x - z) / 2.0_f64.sqrt();
+            let a = r - c * (r - b) - ((1.0 - c * c) * (2.0 * r * b - b * b)).sqrt();
+            let y = a * (17.0_f64 / 16.0).sqrt() - 7.9 - (29.0 - z) / 4.0;
+            sum += (y + 7.8).clamp(0.0, 0.2);
+        }
+    }
+    let share = sum * 0.1 * 0.2 / f64::from(n * n);
+    assert!((share - 0.003_943_971).abs() < 1e-8, "{share}");
+    share
+}
+
+/// `solid` with a closed hollow across the wall's plane `x = 10` under the vertex, blended by 1.5.
+/// Asked to keep hollows, no cap there is the body's boundary and the blend is refused, not cut by
+/// both walls. Opened, it takes what it takes of `solid` less its share of the hollow: the half
+/// past `x = 10`, 0.004, for the chamfer; for the round, [`round_share`].
+/// (The pin builds a body that crosses itself: `bug:blend-end-through-a-hollow-crosses-itself`.)
+fn opens_the_hollow_under_the_vertex(solid: &Brep) {
     let hollow = block([9.9, -7.8, 28.5], [10.1, -7.6, 28.7]);
-    let body = both(&body(0.25), &hollow, BooleanOp::Subtract);
+    let body = both(solid, &hollow, BooleanOp::Subtract);
+    let q = middle(0.25);
     for kind in [Kind::Chamfer(1.5), Kind::Round(1.5)] {
-        let e = refused(&body, middle(0.25), kind);
+        let e = refused_keeping(&body, q, kind);
         assert!(
             matches!(
                 &e,
@@ -540,7 +585,18 @@ fn a_face_in_the_way_is_refused() {
             ),
             "{e:?}"
         );
+        let (takes, share) = match kind {
+            Kind::Chamfer(d) => (chamfer_takes(0.25, d, Stops::X), 0.004),
+            Kind::Round(r) => (round_takes(r), round_share(r)),
+        };
+        let want = vol(&body) - takes + share;
+        built(&body, &[ask(&body, q, kind)], want, "hollow");
     }
+}
+
+#[test]
+fn a_hollow_in_the_way_of_the_cap_opens() {
+    opens_the_hollow_under_the_vertex(&body(0.25));
 }
 
 /// Three edges at the vertex: an upright as wide as the slab's top has one wall there, and the
@@ -600,29 +656,12 @@ fn two_faces_between_the_walls_end_on_the_squarer() {
     built(&twice, &[ask(&twice, q, Kind::Round(1.0))], want, "round");
 }
 
-/// A face in the way of the cap at a five-edge end: the hollow of `a_face_in_the_way_is_refused`
-/// under the vertex, the corner cut off above it. No cap on `x = 10` is the body's boundary, and
-/// the blend is refused by that wall, not cut by both nor called crowded. (A plane face between
-/// the walls cannot reach the cap: a plane through the vertex that takes the upright's corner
-/// and keeps the edge and both side edges leaves the triangle of the vertex and its feet whole.)
+/// The same hollow at a five-edge end, the corner cut off above it. (A plane face between the
+/// walls cannot reach the cap: a plane through the vertex that takes the upright's corner and
+/// keeps the edge and both side edges leaves the triangle of the vertex and its feet whole.)
 #[test]
-fn a_face_in_the_way_at_five_edges_is_refused() {
-    let five = kept(&body(0.25), V, Vec3::new(1.0, -1.0, 1.5));
-    let hollow = block([9.9, -7.8, 28.5], [10.1, -7.6, 28.7]);
-    let body = both(&five, &hollow, BooleanOp::Subtract);
-    for kind in [Kind::Chamfer(1.5), Kind::Round(1.5)] {
-        let e = refused(&body, middle(0.25), kind);
-        assert!(
-            matches!(
-                &e,
-                InsertError::Geom {
-                    cause: GeomError::EndPlane { .. },
-                    ..
-                }
-            ),
-            "{e:?}"
-        );
-    }
+fn a_hollow_in_the_way_of_the_cap_at_five_edges_opens() {
+    opens_the_hollow_under_the_vertex(&kept(&body(0.25), V, Vec3::new(1.0, -1.0, 1.5)));
 }
 
 /// Two walls seven degrees apart, the back one leaning by 5 degrees and the front one, the

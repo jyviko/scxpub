@@ -17,6 +17,10 @@
 //!   `box(frame, sx, sy, sz)`;
 //! - `union(a, b)`, `subtract(a, b)`, `intersect(a, b)`, `imprint(a, b)` (`b`'s sections cut into
 //!   `a`'s faces, nothing added or removed);
+//! - `revolved(frame, profile)`, a profile turned the whole way round the frame's z, its points
+//!   `[distance from the axis, height along it]` ([`crate::revolved`], PF7134);
+//! - `turned(shape, point, axis, deg)`, a copy of a shape turned about the line through `point`
+//!   along `axis`, right-handed ([`crate::revolved::Turned`], PF7134);
 //! - `sheet(frame, path, width)`, a `line` or `arc_path` (as `swept` takes) pulled `width` along
 //!   the frame's `+y` into an open sheet; `trim(sheet, tool, [[x, y, z], ...])`, the regions of
 //!   `sheet` nearest the points, cut where the sheet `tool` crosses it; `split(body, tool,
@@ -58,14 +62,17 @@
 //!   fourth argument, the options map `#{ overflow: "keep_edges" | "roll_past" }` (what a round
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
 //!   `keep_edges` on both, when not given); a round's options may also give it a radius law,
-//!   `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool }`, `radius` then its
-//!   radius at the start, `along` one law round edges that meet at sharp corners
+//!   `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
+//!   each: bool }`, `radius` then its
+//!   radius at the start, `along` one law round edges that meet at sharp corners, `each` the
+//!   whole law on every edge by itself, from its own end nearest the start
 //!   ([`crate::law`], PF6354); and `setback: d` (without a law) sets every corner where
 //!   three or more of the edges meet `d` back along each of them, the corner then filled
 //!   (each kernel's own default when not given);
-//! - `expect(shape, #{check: "clean", faces, edges, vertices, rails, reduced})`, `show(shape)`,
+//! - `expect(shape, #{check: "clean", faces, edges, vertices, rails, smooth, reduced})`, `show(shape)`,
 //!   `rails` a variable round's gate `#{ path: [#{ line: [a, b] } | #{ arc: [centre, axis,
-//!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `reduced` why the shape is held to
+//!   from, sweep] }, ..], angle, tol }` ([`crate::law`]), `smooth` a free corner's tangency gate
+//!   `#{ near: [x, y, z], within: mm, angle: degrees }` ([`crate::case::SmoothNear`]), `reduced` why the shape is held to
 //!   less than the case's full gate (words the report shows);
 //! - `law_most(radius, law, smooth)`, the largest radius of a round's law, inside its spans too;
 //! - `sweep(name, #{param: [values]})`, `steps(lo, hi, n)`, `gate(#{param: value})`;
@@ -88,7 +95,7 @@ use scx_num::fmath;
 
 use crate::case::{
     Bend, BlendKind, Case, Edges, Expect, FaceName, NURBS, Node, Op, Overflow, Param, Pick, Place,
-    Point, Range, Sweep, Value,
+    Point, Range, SmoothNear, Sweep, Value,
 };
 use crate::law::{Law, Piece, Rails};
 
@@ -333,6 +340,12 @@ fn expect_of(node: usize, m: &Map) -> Fallible<Expect> {
                 };
                 e.rails = Some(rails_of(&r)?);
             }
+            "smooth" => {
+                let Some(r) = v.read_lock::<Map>() else {
+                    return fail("expect smooth: not a map of near, within and angle".to_string());
+                };
+                e.smooth = Some(smooth_of(&r)?);
+            }
             "reduced" => {
                 e.reduced = Some(
                     v.clone()
@@ -354,6 +367,36 @@ fn point3(d: &Dynamic, what: &str) -> Fallible<[f64; 3]> {
         return fail(format!("{what}: not a point"));
     };
     vec3(&a, what)
+}
+
+/// A tangency gate ([`SmoothNear`]): `#{ near: [x, y, z], within: mm, angle: degrees }`.
+fn smooth_of(m: &Map) -> Fallible<SmoothNear> {
+    let (mut near, mut within, mut angle) = (None, None, None);
+    for (k, v) in m {
+        let above_0 = || -> Fallible<f64> {
+            num(v, &format!("expect smooth {k}")).and_then(|x| {
+                if x.is_finite() && x > 0.0 {
+                    Ok(x)
+                } else {
+                    fail(format!("expect smooth {k}: not a number above 0"))
+                }
+            })
+        };
+        match k.as_str() {
+            "near" => near = Some(point3(v, "expect smooth near")?),
+            "within" => within = Some(above_0()?),
+            "angle" => angle = Some(above_0()?),
+            other => return fail(format!("expect smooth: no key {other}")),
+        }
+    }
+    let (Some(near), Some(within), Some(angle)) = (near, within, angle) else {
+        return fail("expect smooth: near, within and angle are all needed".to_string());
+    };
+    Ok(SmoothNear {
+        near,
+        within,
+        angle,
+    })
 }
 
 /// A rails gate ([`crate::law`]): `#{ path: [..], angle: degrees, tol: mm }`, each piece of
@@ -491,7 +534,7 @@ fn stations_of(name: &str, d: &Dynamic) -> Fallible<Vec<[f64; 2]>> {
 }
 
 /// What a blend's options map asks for: the overflow law, if any, and a round's radius law
-/// (`law`, `smooth`, `start`, `along`; [`crate::law`]) from `size`, its radius at the start, and
+/// (`law`, `smooth`, `start`, `along`, `each`; [`crate::law`]) from `size`, its radius at the start, and
 /// the setback of its corners.
 fn options_of(
     name: &str,
@@ -500,7 +543,8 @@ fn options_of(
     size: f64,
 ) -> Fallible<(Option<Overflow>, Option<Law>, Option<f64>)> {
     let (mut overflow, mut setback) = (None, None);
-    let (mut stations, mut smooth, mut start, mut along) = (None, None, None, None);
+    let (mut stations, mut smooth, mut start) = (None, None, None);
+    let (mut along, mut each) = (None, None);
     for (k, v) in m {
         match k.as_str() {
             "overflow" => {
@@ -529,6 +573,12 @@ fn options_of(
                         .map_err(|_| format!("{name} along: not true or false"))?,
                 );
             }
+            "each" => {
+                each = Some(
+                    v.as_bool()
+                        .map_err(|_| format!("{name} each: not true or false"))?,
+                );
+            }
             "start" => {
                 let Some(a) = v.read_lock::<Array>() else {
                     return fail(format!("{name} start: not a point"));
@@ -538,8 +588,13 @@ fn options_of(
             other => return fail(format!("{name} options: no key {other}")),
         }
     }
-    if along.is_some() && stations.is_none() {
-        return fail(format!("{name}: along goes with a law"));
+    if (along.is_some() || each.is_some()) && stations.is_none() {
+        return fail(format!("{name}: along and each go with a law"));
+    }
+    if along == Some(true) && each == Some(true) {
+        return fail(format!(
+            "{name}: along and each are two ways to give one law"
+        ));
     }
     let law = match (stations, smooth, start) {
         (None, None, None) => None,
@@ -550,6 +605,7 @@ fn options_of(
             let mut law = Law::new(size, &rest, smooth.unwrap_or(false), start)
                 .map_err(|e| format!("{name}: {e}"))?;
             law.along = along.unwrap_or(false);
+            law.each = each.unwrap_or(false);
             Some(law)
         }
         (None, _, _) => return fail(format!("{name}: smooth and start go with a law")),
@@ -832,6 +888,29 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             Ok(st.push(Node::Boolean { op, a, b }))
         });
     }
+    let s = Rc::clone(state);
+    e.register_fn(
+        "revolved",
+        move |at: Place, profile: crate::taper::Profile| -> Shape {
+            s.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Node::Revolved(crate::revolved::Revolved { at, profile }))
+        },
+    );
+    let s = Rc::clone(state);
+    e.register_fn(
+        "turned",
+        move |body: Shape, point: Array, axis: Array, angle: Dynamic| -> Fallible<Shape> {
+            let mut st = s.lock().unwrap_or_else(PoisonError::into_inner);
+            let node = Node::Turned(crate::revolved::Turned {
+                body: st.known(body)?,
+                point: vec3(&point, "turned point")?,
+                axis: vec3(&axis, "turned axis")?,
+                angle: finite(num(&angle, "turned angle")?, "turned angle")?,
+            });
+            Ok(st.push(node))
+        },
+    );
     let s = Rc::clone(state);
     e.register_fn(
         "sheet",

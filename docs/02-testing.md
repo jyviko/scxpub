@@ -594,7 +594,9 @@ answer and what scx must do there: `match` the pin, be `ahead` of it (the pin re
 invalid), build a derived `truth` the pin misses (`expect truth V tol T bug SLUG`: the volume from
 a derivation written in the point's note, the pin's miss in docs/12; the pin's distance is
 reported, never failed, and its reaching V is reported so the entry is reviewed (one volume does not retire an entry
-that names other cases); PF6093), or a
+that names other cases); PF6093), build a `free` corner (`expect free tol T`: a corner whose shape has no one right volume,
+D104, held to the tangency gate its script states, `smooth`, without which it fails: each round asked for, their joins and the patch
+between them; and, as a coarse comparison that certifies nothing, to within T of the pin's volume. It claims nothing of the pin's corner; PF7097), or a
 `known` point owned by an open row: a measured failure (scx refuses, its body fails the check, or is off a derived volume), or
 an open truth question (scx builds a valid body, and no derivation says yet whether it is right); its note is to say
 which, and it holds only while scx's volume is the recorded one (PF7099). CI's lab job checks them all; `scx-lab points adopt` records a
@@ -605,7 +607,13 @@ pin builds, and a body of scx's there is judged by a person too, never adopted f
 body wrong at a point marks it so in the same branch, its docs/12 entry holding the pin's figure, the truth and how the truth was derived
 outside both kernels (PF7275); with no such derivation the point stays unmarked. A NURBS twin gets its own judgment, never
 its base's. After a repin `scx-lab-pin points refresh` stops where a marked body changed: the new one is judged first. Where the pin's
-fault is a fold, a body of scx's becomes the truth only with the crease there and its patches regular, not by the volume alone. `scx-lab-pin
+fault is a fold, a body of scx's becomes the truth only with the crease there and its patches regular, not by the volume alone. Other
+evidence against a body is a `wrong` line (`scx`, `pin` or `scx pin`), or an `undecided` one where nobody can say (PF7075): neither is one
+kernel's pass. A mark on the pin's body says only that it is no truth to compare with, never that scx has nothing to do: where a
+body is due and scx builds no right one, the point stays a gap under its row, in the case browser's second list ("Solidcore in doubt,
+scx fails") beside the points only the pin passes at. The release notes give both counts and their sum, the points a user would
+miss, which no mark lowers unless nothing is to be built there (`pin_wrong SLUG refuse`, a refused point). The points only one kernel passes at and that second list, which the case browser shows, stand by name in `crates/scx-lab/tests/data/passing.txt`;
+a commit that moves a point judges it by its note and edits the lines the failing test names. `scx-lab-pin
 points twins --write` (and `points add`) writes one NURBS twin per input (mode and values), never
 for an input any truth point holds, whatever other names share it: that twin is written by hand.
 
@@ -678,8 +686,8 @@ starts after ordinary requests and is best effort: it can still hold a runner a 
 and never writes it.
 
 The pin is rebuilt in CI by `.github/scripts/pin.sh`: a one-commit repository at
-`../sc-wt/scx-pin-6fc7c8262c` holding the public mirror tangency-labs/solidcore at a commit whose tree is
-the pin's `solidcore/` tree (`c0818c5af9`). Its commit hash differs from the pin's, so the build scripts of
+`../sc-wt/scx-pin-bce254529d` holding the public mirror tangency-labs/solidcore at a commit whose tree is
+the pin's `solidcore/` tree (`0a1781e36f`). Its commit hash differs from the pin's, so the build scripts of
 `scx-bench` and the recorder accept either the pin commit or that tree. No build of the workspace needs it
 (80 QK14: the crates that link it are their own workspaces, and the difftest reads recorded answers
 and two derived copies of pin sources). Only `bench-compile` checks it out. The derivation records in file

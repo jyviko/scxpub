@@ -137,7 +137,7 @@ fn edges_of(plan: &Plan, chain: usize) -> Vec<EdgeId> {
         .chain()
         .links()
         .iter()
-        .map(scx_blend::Link::edge)
+        .map(scx_blend::Link::lead)
         .collect()
 }
 
@@ -254,7 +254,7 @@ fn a_tangent_line_and_arc_are_one_chain_in_path_order_whatever_the_ask_order() {
         // the run unsettled.)
         assert!(plan.overflows().is_empty(), "{:?}", plan.overflows());
         let runs = plan.chains()[0].trace().unwrap().runs();
-        let mut run_edges: Vec<_> = runs.iter().map(scx_blend::Run::edge).collect();
+        let mut run_edges: Vec<_> = runs.iter().map(scx_blend::Run::lead).collect();
         run_edges.sort();
         assert_eq!(run_edges, want);
         for (k, r) in runs.iter().enumerate() {

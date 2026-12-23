@@ -93,6 +93,12 @@ fn a_holed_boxs_edges_and_vertices_say_their_curve_length_faces_and_place() {
     let mut seams = 0;
     for d in &lines {
         assert!(has(d, "length 10"), "{d:?}");
+        if let Some(face) = d.iter().find_map(|l| l.strip_prefix("seam of ")) {
+            seams += 1;
+            assert!(face.starts_with('f') && !face.contains(','), "{d:?}");
+            assert!(has(d, "direction (0, 0, 12)"), "{d:?}");
+            continue;
+        }
         let faces = d
             .iter()
             .find_map(|l| l.strip_prefix("faces: "))
@@ -100,10 +106,7 @@ fn a_holed_boxs_edges_and_vertices_say_their_curve_length_faces_and_place() {
         let [a, b] = faces.split(", ").collect::<Vec<_>>()[..] else {
             unreachable!("two faces: {d:?}")
         };
-        if a == b {
-            seams += 1;
-            assert!(has(d, "direction (0, 0, 12)"), "{d:?}");
-        }
+        assert_ne!(a, b, "{d:?}");
     }
     assert_eq!(seams, 1, "{edges:?}");
     // the rims are circles of radius 2 about the axis; whole or in arcs, their lengths add

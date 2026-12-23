@@ -76,6 +76,7 @@
 //! checks that (PF2805, module `clear`); a square one and a framed chain stay unchecked, as
 //! in the pin.
 
+mod in_place;
 mod past_axis;
 
 use core::f64::consts::{PI, SQRT_2, TAU};
@@ -116,8 +117,17 @@ use crate::revolve::Wall;
 use crate::screw::arc_nurbs;
 
 /// Merged vertices by (section, outer-loop vertex): the place and its accuracy (mm) when
-/// past the zone, and what its turning in place collapses (PF3345, [`collapsed`]).
-type Turns = BTreeMap<(usize, usize), (Point3, Option<f64>, Option<Removed>)>;
+/// past the zone or [`Moved`], what its turning in place collapses (PF3345, [`collapsed`]), and
+/// where it moved (`None` where its places are one point).
+type Turns = BTreeMap<
+    (usize, usize),
+    (
+        Point3,
+        Option<f64>,
+        Option<Removed>,
+        Option<in_place::Moved>,
+    ),
+>;
 
 /// By `(piece, outer-loop vertex)`: the arc pieces of a turning run whose place there is short
 /// of the axis by less than the zone, between two arcs, where the exact ring tori's reach over
@@ -1552,7 +1562,7 @@ impl Plan {
                 .enumerate()
                 .filter(|(_, (_, on))| **on)
             {
-                turns.insert((p, j), (place.point(s.start()), None, None));
+                turns.insert((p, j), (place.point(s.start()), None, None, None));
             }
         }
 
@@ -3242,9 +3252,13 @@ fn turns(
             // has a cap at each end, each in a plane through that axis: the vertex is the
             // foot of its places on the axis, on both caps (their rims end on it exactly)
             let about = lone.filter(|_| a == 0 && b == n);
+            // whether the vertex stays on the plane there of the leg before the run, or of the
+            // path's cap; and after it
+            let mut legs = [false; 2];
             let point = if whole {
                 at
             } else if let Some((foot, axis)) = about {
+                legs = [true; 2];
                 foot + axis * axis.dot(at - foot)
             } else {
                 let (pa, pb) = (place(a)?, place(b)?);
@@ -3263,6 +3277,11 @@ fn turns(
                 let r = (uu * vw - uv * uw) / den;
                 let (m1, m2) = (at + u * s, to + v * r);
                 let met = m1 + (m2 - m1) * 0.5;
+                // on both legs' lines, not on a cap
+                legs = [
+                    met.is_finite() && (closed || a > 0),
+                    met.is_finite() && (closed || b < n),
+                ];
                 let met = if met.is_finite() { met } else { to + w * 0.5 };
                 // A run with a cap at one end of the open path and a wall at the other
                 // (PF3340, PF3822): the cap lies in a plane through the axis, the wall's line
@@ -3287,8 +3306,10 @@ fn turns(
                         let t = wall.ex.cross(wall.ey);
                         let meet = wp + t * ((c - wp).dot(n_cap) / t.dot(n_cap));
                         if meet.is_finite() && spread_of(meet)?.passes(zone) {
+                            legs = [true; 2];
                             meet
                         } else {
+                            legs = [false; 2];
                             let f = foot + axis * axis.dot(c - foot);
                             let off_cap = ((met - c).dot(n_cap) / n_cap.length()).abs();
                             let r = f - wp;
@@ -3424,7 +3445,29 @@ fn turns(
             } else {
                 None
             };
-            out.insert((a, j), (point, (acc > zone).then_some(acc), removed));
+            // places made one lie this far from it, the resolution or not. Only a vertex on every
+            // axis it turns about has one place: two sections' places equal to rounding do not
+            // tell, for between them it turns on its circle, whatever was collapsed.
+            let mut one = true;
+            let mut round = 0.0_f64;
+            let mut axes = Vec::with_capacity(b - a);
+            for k in a..b {
+                if let Some(&Run::Arc { foot, axis, .. }) = runs.get(k % n) {
+                    if !in_place::on_line(place(k)?, q, foot, axis) {
+                        one = false;
+                        let reach = in_place::ring_reach(place(k)?, q, (foot, axis), point)
+                            .ok_or(MakeError::Defect(Defect::Interval))?;
+                        round = round.max(reach);
+                    }
+                    axes.push(axis);
+                }
+            }
+            let moved = (!one).then(|| in_place::Moved::new(&axes, about.is_some(), legs));
+            let said = acc > zone || moved.is_some();
+            out.insert(
+                (a, j),
+                (point, said.then_some(acc.max(round)), removed, moved),
+            );
         }
     }
     Ok((out, snaps))
@@ -4311,7 +4354,7 @@ impl<'p, 'd> Build<'p, 'd> {
             None
         };
         let v = match turn {
-            Some((point, acc, removed)) => {
+            Some((point, acc, removed, _)) => {
                 let v = self.asm.vertex_within(point, acc)?;
                 if let Some(r) = removed {
                     self.asm.note_removed(r);
@@ -4598,6 +4641,12 @@ impl<'p, 'd> Build<'p, 'd> {
         {
             return self.general_wall(p, l, i, surface, sides);
         }
+        if l == 0
+            && matches!(seg, Segment::Line { .. })
+            && let Some(f) = self.beside_turned(p, i, &surface)?
+        {
+            return Ok(Wall::Face(f));
+        }
         let whole = self.plan.sections.len() == 1;
         if whole && matches!(surface, Surface::Plane(_)) {
             // A whole turn's plane is an annulus: a ring per end, the wider first.
@@ -4855,21 +4904,30 @@ impl<'p, 'd> Build<'p, 'd> {
         let normal = if end { end_out } else { start_out };
         let frame =
             Frame::new(place.at, normal, place.ex).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        let plane = Plane::new(frame);
         let mut loops = Vec::with_capacity(self.plan.loops.len());
+        let mut bounds = Vec::new();
         for l in 0..self.plan.loops.len() {
             let mut uses = Vec::with_capacity(self.count(l));
+            let mut reaches = Vec::with_capacity(self.count(l));
             for i in 0..self.count(l) {
-                uses.push(self.rim(k, l, i)?);
+                let rim = self.rim(k, l, i)?;
+                uses.push(rim);
+                reaches.push(self.off_cap((k, l, i), rim.0, &plane, end)?);
             }
             if !end {
                 uses.reverse();
                 for u in &mut uses {
                     u.1 = u.1.reversed();
                 }
+                reaches.reverse();
             }
             loops.push(uses);
+            bounds.extend(reaches);
         }
-        self.asm.face(Surface::Plane(Plane::new(frame)), &loops)
+        let sides = self.asm.sides()?;
+        self.asm
+            .face_within(Surface::Plane(plane), &loops, bounds, sides)
     }
 }
 
@@ -4912,5 +4970,73 @@ mod tests {
         assert!(!decide(&[[2.0, 1e-9], [5.0, 1e-9]]));
         // through the meeting: on the axis, refused
         assert!(!decide(&[[2.0, -1.0], [2.0, 1.0]]));
+    }
+
+    /// Row `PF7114`: a turn of 0.001 about an axis at `x = 2^16 + 2`, `z = 2^24`, the profile's
+    /// vertex `short` short of it: both sections place it at one rounded point, and between them it
+    /// still turns on a circle of radius `short`.
+    fn turned_at_one_rounded_place(short: f64) -> (Point3, Option<f64>, bool) {
+        let (x, z, turn) = (65_536.0, 16_777_216.0, 0.001);
+        let (s, c) = fmath::sin_cos(turn);
+        let place = |at: Point3, ex: Vec3| Place {
+            at,
+            ex,
+            ey: Vec3::Y,
+            rigid: true,
+        };
+        let from = place(Point3::new(x, 0.0, z), Vec3::X);
+        let to = place(
+            Point3::new(x + (2.0 - 2.0 * c), 0.0, z + 2.0 * s),
+            Vec3::new(c, 0.0, -s),
+        );
+        let after = to.at + Vec3::new(s, 0.0, c) * 10.0;
+        let sections = [
+            place(Point3::new(x, 0.0, z - 10.0), Vec3::X),
+            from,
+            to,
+            place(after, to.ex),
+        ];
+        let q = Point2::new(2.0 - short, 0.0);
+        assert_eq!(from.point(q), to.point(q), "one rounded place");
+        let runs = [
+            Run::Line,
+            Run::Arc {
+                foot: Point3::new(x + 2.0, 0.0, z),
+                axis: Vec3::Y,
+                u: Vec3::X * -1.0,
+                angle: turn,
+            },
+            Run::Line,
+        ];
+        let corners = [
+            Point2::new(-4.0, -3.0),
+            Point2::new(1.0, -3.0),
+            q,
+            Point2::new(1.0, 3.0),
+            Point2::new(-4.0, 3.0),
+        ];
+        let outer: Vec<Segment> = (0..5)
+            .map(|i| Segment::line(corners[i], corners[(i + 1) % 5]))
+            .collect();
+        let on = vec![Vec::new(), vec![false, false, true, false, false]];
+        let zone = Document::default().resolution().zone().mm();
+        let (turns, _) = turns(&on, &runs, &sections, &outer, (false, None), zone).unwrap();
+        let (at, acc, _, moved) = turns[&(1, 2)];
+        (at, acc, moved.is_some())
+    }
+
+    #[test]
+    fn a_vertex_turning_between_two_equal_rounded_places_says_so() {
+        let (_, acc, moved) = turned_at_one_rounded_place(5e-7);
+        assert!(moved, "it turns on a circle");
+        // the circle's far side from the vertex, less the rounding of `x`
+        assert!(acc.is_some_and(|a| a >= 4.9e-7), "{acc:?}");
+    }
+
+    #[test]
+    fn a_vertex_on_the_axis_does_not_turn() {
+        let (at, acc, moved) = turned_at_one_rounded_place(0.0);
+        assert_eq!(at, Point3::new(65_538.0, 0.0, 16_777_216.0));
+        assert!(acc.is_none() && !moved, "{acc:?}");
     }
 }

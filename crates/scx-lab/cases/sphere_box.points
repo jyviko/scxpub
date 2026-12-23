@@ -1,5 +1,5 @@
 points 1
-pin 6fc7c8262c
+pin 0711cd35e3
 
 point face_mid
   note The default: box square to x, the seam crossing the middle of its +x face (the old cross = face_mid). The pin's 13 faces are one more than its own clear (12) at the same volume: the seam's vertex parts the +x round (a pin bug in the face count, docs/12 pin-sphere-seam-adds-a-blend-face, PF6153; truth 10 faces).
@@ -21,7 +21,7 @@ point face_mid
   expect match
 
 point face_mid_nurbs
-  note NURBS twin of face_mid: The default: box square to x, the seam crossing the middle of its +x face (the old cross = face_mid). The pin's 13 faces are one more than its own clear (12) at the same volume: the seam's vertex parts the +x round (a pin bug in the face count, docs/12 pin-sphere-seam-adds-a-blend-face, PF6153; truth 10 faces). 14 faces here: a 1.5e-4 mm2 sliver at each box corner (PF6495).
+  note NURBS twin of face_mid: The default: box square to x, the seam crossing the middle of its +x face (the old cross = face_mid). The pin's 13 faces are one more than its own clear (12) at the same volume: the seam's vertex parts the +x round (a pin bug in the face count, docs/12 pin-sphere-seam-adds-a-blend-face, PF6153; truth 10 faces).
   mode sample
   param angle 0.0
   param base sphere
@@ -59,7 +59,7 @@ point face_near_corner
   expect ahead
 
 point face_near_corner_nurbs
-  note NURBS twin of face_near_corner: The seam crossing the +x face 90% of the way to a corner (the old cross = face_near_corner, at the default sizes); the pin refuses the round with NoRoom, scx builds it. 14 faces here: a 1.5e-4 mm2 sliver at each box corner (PF6495).
+  note NURBS twin of face_near_corner: The seam crossing the +x face 90% of the way to a corner (the old cross = face_near_corner, at the default sizes); the pin refuses the round with NoRoom, scx builds it.
   mode sample
   param angle 329.03624346792645
   param base sphere
@@ -97,7 +97,7 @@ point corner
   expect truth 4268.3279692979 tol 0.000001 bug sphere-seam-near-box-corner-round-refused
 
 point corner_nurbs
-  note NURBS twin of corner: The seam running exactly through a vertical corner edge (the old cross = corner, at the default sizes); on these NURBS faces the pin refuses the round with Status, scx builds it. 14 faces here: a 1.5e-4 mm2 sliver at each box corner (PF6495).
+  note NURBS twin of corner: The seam running exactly through a vertical corner edge (the old cross = corner, at the default sizes); the pin refuses the round with Status, scx builds it.
   mode sample
   param angle 326.30993247402023
   param base sphere
@@ -231,6 +231,7 @@ point small_square_corner_nurbs
   param w 4.0
   pin {"area":1306.8971398097503,"edges":29,"faces":13,"outcome":"valid","rank":4,"vertices":18,"volume":4239.461955487893}
   expect match
+  wrong pin
   twin pin sphere-seam-at-box-corner-round-volume patches,undecided-shape right=analytic
   equivalence required the NURBS faces are the same solid as the analytic ones, so the rounded body is the same, 4239.4612837793; the pin is 6.7e-4 over it here
 
@@ -271,6 +272,8 @@ point seam_in_turn_round_nurbs
   param w 2.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
   expect truth 4193.7294817081 tol 0.00001 bug sphere-box-capped-foot-round-refused
+  twin scx PF6548 faces:6/7 right=analytic
+  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; on the nets the box's top and the ring over the rounds, on one plane, stay two faces
 
 point face_mid_prove
   note The default under Prove: every bound proved, the same answer as Sample. The pin's 13 faces: the seam's extra round face (docs/12 pin-sphere-seam-adds-a-blend-face, PF6153; truth 10 faces).
@@ -292,7 +295,7 @@ point face_mid_prove
   expect match
 
 point face_mid_prove_nurbs
-  note NURBS twin of face_mid_prove: The default under Prove: every bound proved, the same answer as Sample. The pin's 13 faces: the seam's extra round face (docs/12 pin-sphere-seam-adds-a-blend-face, PF6153; truth 10 faces). 14 faces here: a 1.5e-4 mm2 sliver at each box corner (PF6495).
+  note NURBS twin of face_mid_prove: The default under Prove: every bound proved, the same answer as Sample. The pin's 13 faces: the seam's extra round face (docs/12 pin-sphere-seam-adds-a-blend-face, PF6153; truth 10 faces).
   mode prove
   param angle 0.0
   param base sphere
@@ -426,7 +429,8 @@ point edges_both_nurbs
   param w 10.0
   pin {"area":1472.2939546944087,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4742.171148788819}
   expect truth 4734.264041871 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  equivalence required the shape exists on either input: the pin builds the same body both ways; scx builds the truth both ways (PF6609)
+  twin scx PF6548 faces:19/18 right=undecided
+  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and one of them has more faces on the same patches (PF6548, cause not looked at)
 
 point edges_all
   note Every edge of the 10 mm square box rounded 3, the top edges in the same blend (was sphere_box_corner all). scx rolls the junction round the upright rounds. Truth derived in docs/12 pin-sphere-box-mixed-corner-not-rolled (the band and the opened box integrated); the pin's corner patch is 7.9 over.
@@ -467,7 +471,8 @@ point edges_all_nurbs
   param w 10.0
   pin {"area":1423.4180476258327,"edges":62,"faces":29,"outcome":"valid","rank":4,"vertices":35,"volume":4682.9941504187545}
   expect truth 4675.087043517724 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  equivalence required the shape exists on either input: the pin builds the same body both ways; scx builds the truth both ways (PF6609)
+  twin scx PF6548 faces:27/26 right=undecided
+  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and one of them has more faces on the same patches (PF6548, cause not looked at)
 
 point edges_both_small
   note Junction and vertical edges, fillet 1 on a 6 mm square box (was sphere_box_corner both_small): scx rolls the junction round the upright rounds, the truth 4376.818077141; the pin's corner patch is 0.1155 over (docs/12 pin-sphere-box-mixed-corner-not-rolled).
@@ -507,8 +512,9 @@ point edges_both_small_nurbs
   param w 6.0
   pin {"area":1376.3840370382495,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933567905189}
   expect truth 4376.818077141 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
+  twin scx PF6548 faces:19/18 right=undecided
   twin pin pin-sphere-box-mixed-corner-not-rolled shape right=undecided
-  equivalence required the shape exists on either input: the pin builds the same body both ways; scx builds the truth both ways (PF6609)
+  equivalence required the shape exists on either input: the pin builds the same body both ways, and so does scx, the truth
 
 point chamfer_vertical
   note The default box (6 x 4, rise 3, sink 1) with its 4 upright edges chamfered 1: both kernels at the closed form 4259.0490084866 (the union less 4 corner prisms cut by the sphere).
@@ -585,6 +591,7 @@ point chamfer_junction_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":1319.2446573514771,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4275.195693522075}
+  pin_wrong pin-chamfer-volume-changes-over-nurbs truth 4276.811307
   expect known
   scx {"area":1319.2448553924287,"edges":31,"faces":10,"outcome":"warned","rank":3,"vertices":22,"volume":4275.195666310015}
   twin scx PF6008 shape right=analytic
@@ -651,7 +658,7 @@ point seam_off_corner
   expect ahead
 
 point seam_off_corner_nurbs
-  note NURBS twin of seam_off_corner: Brett's repro (12-21): the box turned 40 degrees, the seam crossing the -y face 6.31 degrees past its corner. The seam rotated away (poles horizontal) gives 10 faces; scx gave 11 (a section across one round at the seam's vertex) before PF6154; the pin refuses NoRoom. 14 faces here: a 1.5e-4 mm2 sliver at each box corner (PF6495).
+  note NURBS twin of seam_off_corner: Brett's repro (12-21): the box turned 40 degrees, the seam crossing the -y face 6.31 degrees past its corner. The seam rotated away (poles horizontal) gives 10 faces; scx gave 11 (a section across one round at the seam's vertex) before PF6154; the pin refuses NoRoom.
   mode sample
   param angle 40.0
   param base sphere
@@ -1388,3 +1395,93 @@ point slab_both_no_room_nurbs
   expect match
   twin scx PF6656 verdict right=analytic
   equivalence required the solid is the same whatever the faces are made of; scx builds it on the stored planes, where the one pass is the ball itself, and refuses the NURBS images by name (blend_roll_refused), whose two passes have no room
+
+point edges_all_seam_15
+  note Every edge rounded 3, the ball's seam meeting the junction beside a corner's round. Truth 4675.087043517724, one volume at every angle (docs/12); scx refuses.
+  row PF7074
+  mode sample
+  param angle 15.0
+  param base sphere
+  param blend round
+  param d 10.0
+  param edges all
+  param fillet 3.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 10.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_trim","node":3,"outcome":"blend_trim","rank":0,"volume":null}
+
+point edges_all_seam_15_nurbs
+  note NURBS twin of edges_all_seam_15: Every edge rounded 3, the ball's seam meeting the junction beside a corner's round. Truth 4675.087043517724, one volume at every angle (docs/12); scx refuses.
+  row PF7311
+  mode sample
+  param angle 15.0
+  param base sphere
+  param blend round
+  param d 10.0
+  param edges all
+  param fillet 3.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 10.0
+  pin {"area":1424.4317251932653,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4684.308342751618}
+  pin_wrong pin-sphere-box-all-edges-volume-moves-with-seam truth 4675.087043517724
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_trim","node":3,"outcome":"blend_trim","rank":0,"volume":null}
+  twin pin pin-sphere-box-all-edges-volume-moves-with-seam verdict right=undecided
+  equivalence required the images are the same faces and the solid is one at every angle, 4675.087043517724: the pin refuses the analytic faces and builds the images 9 mm3 too full
+
+point edges_all_seam_20
+  note Every edge rounded 3, the ball's seam meeting the junction beside a corner's round. Truth 4675.087043517724, one volume at every angle (docs/12); scx refuses.
+  row PF7074
+  mode sample
+  param angle 20.0
+  param base sphere
+  param blend round
+  param d 10.0
+  param edges all
+  param fillet 3.0
+  param fillet_top off
+  param nurbs off
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 10.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_loop","node":3,"outcome":"blend_loop","rank":0,"volume":null}
+
+point edges_all_seam_20_nurbs
+  note NURBS twin of edges_all_seam_20: Every edge rounded 3, the ball's seam meeting the junction beside a corner's round. Truth 4675.087043517724, one volume at every angle (docs/12); scx refuses.
+  row PF7311
+  mode sample
+  param angle 20.0
+  param base sphere
+  param blend round
+  param d 10.0
+  param edges all
+  param fillet 3.0
+  param fillet_top off
+  param nurbs on
+  param poles vertical
+  param rise 5.0
+  param sink 2.0
+  param top_fillet 0.5
+  param w 10.0
+  pin {"area":1424.3475601031234,"edges":58,"faces":28,"outcome":"valid","rank":4,"vertices":32,"volume":4684.345361680652}
+  pin_wrong pin-sphere-box-all-edges-volume-moves-with-seam truth 4675.087043517724
+  expect known
+  scx {"area":null,"kind":"defect","name":"blend_loop","node":3,"outcome":"blend_loop","rank":0,"volume":null}
+  twin pin pin-sphere-box-all-edges-volume-moves-with-seam verdict right=undecided
+  equivalence required the images are the same faces and the solid is one at every angle, 4675.087043517724: the pin refuses the analytic faces and builds the images 9 mm3 too full

@@ -437,7 +437,7 @@ pub(crate) fn flat_past(
     if flat_off(&net).is_none_or(|(off, size)| off > FLAT * size + within) {
         return Ok(None);
     }
-    match net.certify_regular(stop) {
+    match net.certify_regular(within, stop) {
         Ok(Regularity::Regular) => Ok(Some([[to.min().x, to.max().x], [to.min().y, to.max().y]])),
         Err(NurbsSurfaceError::Stopped(s)) => Err(s),
         Ok(Regularity::NotCertified) | Err(_) => Ok(None),

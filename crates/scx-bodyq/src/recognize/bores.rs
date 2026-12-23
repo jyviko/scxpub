@@ -196,7 +196,7 @@ fn round(w: &Wall) -> Bore {
 }
 
 /// Whether a face's material lies on the side away from its axis and nothing on the axis side.
-fn material_outside(face: Face<'_>, sense: scx_num::frame::Sense) -> bool {
+pub(super) fn material_outside(face: Face<'_>, sense: scx_num::frame::Sense) -> bool {
     let away = if sense.sign() > 0.0 {
         FaceSide::Front
     } else {

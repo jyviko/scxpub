@@ -626,6 +626,117 @@ fn either_side_of_the_flattest_short_rail() {
     }
 }
 
+/// PF7001: a round whose end face stands a hair off its rail's support (the slab leaning 1e-5,
+/// the rail leaving the upright's end plane at a sine of 0.01). Its ends on that face lie on no
+/// common cut within the tolerance, and joined by their chord, which ran back along the round's
+/// own rail, the body had two edges in one place (`EdgesOverlap`). The smallest is refused by
+/// name; the larger two end on the end plane alone, Full clean at the closed form's volume.
+#[test]
+fn a_chord_back_along_the_rail_is_not_taken() {
+    let (sine, s, drop) = (1e-2_f64, 1e-5_f64, 9.0);
+    for at in [At::world(), At::turned()] {
+        let out = sine * drop * ((1.0 + s * s) / (1.0 - sine * sine)).sqrt();
+        let at = At { out, ..at };
+        let (b, e) = at.squared(s, drop);
+        for (part, builds) in [(0.02, false), (0.2, true), (0.5, true)] {
+            let d = part * out;
+            let got = blended(&b, &[e], d, true);
+            assert_eq!(got.is_ok(), builds, "size {part}: {:?}", got.err());
+            match got {
+                Ok(o) => {
+                    let [take, _] = at.squared_take(s, drop, d, true);
+                    assert_solid(&o, vol(&b) - take, "in step with the closed form");
+                    let full = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
+                    assert!(
+                        full.list.is_empty() && full.undecided.is_empty(),
+                        "size {part}: {:?} {:?}",
+                        full.list,
+                        full.undecided
+                    );
+                }
+                Err(InsertError::EndFaces { cause, .. }) => assert!(
+                    matches!(
+                        *cause,
+                        InsertError::Geom {
+                            cause: GeomError::Crossing { .. } | GeomError::RibNeedsGeneral { .. },
+                            ..
+                        }
+                    ),
+                    "size {part}: {cause:?}"
+                ),
+                Err(x) => panic!("size {part}: {x:?}"),
+            }
+        }
+    }
+}
+
+/// PF7001: the edge two end faces share crosses a chamfer beside its rail's end. Farther off than
+/// four of the blend's tolerances (5e-6), that crossing is its own vertex and the edge ends
+/// there. Nearer, it is one vertex with the rail's end, also where the edge's own line passes
+/// the rail's end by more than one tolerance (1.4e-5 at `eps` 1e-5, its crossing 1.7e-5 off):
+/// the cut is one face's then, and every edge there ends within what the body records of its
+/// vertex.
+///
+/// The block `x <= 0`, `y >= 0`, `z <= 0` is also cut by `x <= y + eps z`, which meets `x = 0`
+/// along the line `y = -eps z` down from the corner, `eps` beside the upright edge at the
+/// front. The chamfer of 1 of the top's front edge is the plane `y - z = 1`. The line crosses it at
+/// `(0, eps, -1) / (1 + eps)`; the chamfer's rail on the front ends at `(-eps, 0, -1)`, `eps
+/// sqrt(3)` from there to first order. It takes its section over 20 long, less
+/// the pyramid past the second cut: on the triangle of the corner, the rail's `(0, -1)` and the
+/// crossing, `eps / (1 + eps) / 2`, and `eps` high.
+#[test]
+fn an_end_edge_crossing_beside_a_rail_s_end_is_one_vertex_with_it_or_its_own() {
+    for (at, eps) in [At::world(), At::turned()]
+        .into_iter()
+        .flat_map(|at| [(at, 1e-5_f64), (at, 1.1e-5), (at, 1.3e-5), (at, 1e-2)])
+    {
+        let what = format!("{eps}");
+        // the second cut's plane, its frame's z out of the block, over the front corner
+        let out = Vec3::new(1.0, -1.0, -eps);
+        let along = Vec3::new(0.0, eps, -1.0);
+        let axes = |v: Vec3| at.point([v.x, v.y, v.z]) - at.frame.origin();
+        let side = At {
+            frame: Frame::new(at.frame.origin(), axes(out), axes(along)).unwrap(),
+            ..at
+        };
+        let block = at.block([-20.0, 0.0, -20.0], [0.0, 20.0, 0.0]);
+        let b = cut(&block, &side.block([-60.0, -60.0, 0.0], [60.0, 60.0, 60.0]));
+        assert_eq!(counts(&b), [7, 14, 9], "{what}");
+        let on = |p: Point3, want: [f64; 3]| (p - at.point(want)).length();
+        let edge = b
+            .edges()
+            .find(|e| {
+                let mut p = [e.start().point(), e.end().point()];
+                p.sort_by(|a, b| on(*a, [0.0; 3]).total_cmp(&on(*b, [0.0; 3])));
+                on(p[0], [0.0; 3]) < 1e-9 && on(p[1], [-20.0, 0.0, 0.0]) < 1e-9
+            })
+            .unwrap()
+            .id();
+        let o = blended(&b, &[edge], 1.0, false).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let k = 1.0 / (1.0 + eps);
+        assert_solid(&o, vol(&b) - 10.0 + eps * eps * k / 6.0, &what);
+        let near = |want: [f64; 3]| {
+            o.vertices()
+                .map(|v| on(v.point(), want))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let (own, rail) = (near([0.0, eps * k, -k]), near([-eps, 0.0, -1.0]));
+        assert!(rail < 1e-9, "{what}: no vertex at the rail's end, {rail}");
+        assert_eq!(
+            own < 1e-9,
+            eps * 3f64.sqrt() > 2e-5,
+            "{what}: nearest to the crossing {own}"
+        );
+        let full = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
+        assert!(
+            full.list.is_empty() && full.undecided.is_empty(),
+            "{what}: {:?} {:?}",
+            full.list,
+            full.undecided
+        );
+    }
+}
+
 /// A short rail at one end and a boss over the blend's corner at the other (PF819): the slab's
 /// end face carries the boss `(y, z)` inward and down of the edge's lower end, `lo` to `hi`.
 fn bossed(at: &At, s: f64, drop: f64, k: f64, lo: [f64; 2], hi: [f64; 2]) -> Brep {

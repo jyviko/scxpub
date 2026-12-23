@@ -21,13 +21,14 @@
 //! ([`Build::flat`]), which needs no corner on the axis at all. Where the profile passes the axis by
 //! no more than the resolution, it is three faces, as on a bend the profile only touches.
 
+use crate::assembly::runs_off_by;
+
 use super::{
-    Accuracy, AngleAxis, AngleLine2, Arc, Arc2, Arcs, BTreeMap, Basis, Build, Curve, Curve2,
-    Defect, EdgeId, EdgeUse, Extent1d, FaceId, Length, Line2, LoopRecord, MakeError, Place, Plane,
-    Point2, Point3, Recorded, Run, Segment, Sense, Spindle, Surface, TAU, Turning, Unsupported,
-    UseGeom, Vec2, Vec3, Verdict, VertexId, Wall, fmath, rail_length, rail_width,
+    AngleAxis, AngleLine2, Arc, Arc2, Arcs, BTreeMap, Build, Curve, Curve2, Defect, EdgeId,
+    EdgeUse, Extent1d, FaceId, Length, Line2, LoopRecord, MakeError, Place, Plane, Point2, Point3,
+    Run, Segment, Sense, Spindle, Surface, TAU, Turning, Unsupported, UseGeom, Vec2, Vec3, Verdict,
+    VertexId, Wall, fmath, rail_length, rail_width,
 };
-use scx_num::cert::{Cert, Claim, Method, Reads};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 
@@ -645,7 +646,7 @@ impl Bent {
 }
 
 /// The wall `surface` over a stretch of its turn at one `v`, enclosed.
-fn over(surface: &Surface, (u0, u1): (f64, f64), v: f64) -> Option<Point3<Ivl>> {
+pub(super) fn over(surface: &Surface, (u0, u1): (f64, f64), v: f64) -> Option<Point3<Ivl>> {
     let b = surface.box_over(Extent2d::from_bounds(u0, v, u1, v)?)?;
     let (lo, hi) = (b.min(), b.max());
     Some(Point3::new(
@@ -671,7 +672,7 @@ fn off_plane(plane: &Plane, p: Point3<Ivl>) -> f64 {
 /// An upper bound on how far the edge over `along` of `curve`, a line or a circle, runs off
 /// `plane`: a line is farthest off at an end, and a circle by no more than its centre and its
 /// radius times the plane's tilt to it.
-fn runs_off(plane: &Plane, curve: &Curve, along: Extent1d) -> Option<f64> {
+pub(super) fn runs_off(plane: &Plane, curve: &Curve, along: Extent1d) -> Option<f64> {
     let off = match curve {
         Curve::Line(_) => {
             let [a, b] =
@@ -692,21 +693,6 @@ fn runs_off(plane: &Plane, curve: &Curve, along: Extent1d) -> Option<f64> {
         _ => return None,
     };
     off.is_finite().then_some(off)
-}
-
-/// `off` ([`Bent::stands_off`]) as the reach of an edge or its use.
-fn reach_of(off: f64) -> Option<Recorded> {
-    let bound = Length::from_mm(off);
-    (off > 0.0).then_some(())?;
-    Some(Recorded {
-        acc: Accuracy::new(bound)?,
-        basis: Basis::Certified(Cert {
-            claim: Claim::PcurveOnSurface,
-            bound,
-            method: Method::Interval,
-            reads: Reads::NONE,
-        }),
-    })
 }
 
 /// What [`Build`] has made of the mitred bends.
@@ -790,7 +776,7 @@ impl Build<'_, '_> {
         }
         let place = if bit.far { mitre } else { place };
         let ends = [self.tip(k, p, bit.tips[0])?, self.tip(k, p, bit.tips[1])?];
-        let reach = reach_of(bit.off);
+        let reach = runs_off_by(bit.off);
         let e = match (&bit.circle, reach) {
             (None, None) => self.asm.line(ends[0], ends[1])?,
             (None, reach) => {
@@ -1084,11 +1070,11 @@ impl Build<'_, '_> {
                     .ok_or(MakeError::Defect(Defect::Interval))?;
                 let off =
                     runs_off(plane, curve, along).ok_or(MakeError::Defect(Defect::Interval))?;
-                bounds.push(reach_of(off).map(Arc::new));
+                bounds.push(runs_off_by(off));
             }
             return self
                 .asm
-                .face_within(s.surface.clone(), &uses, bounds, sides);
+                .face_within(s.surface.clone(), &[uses], bounds, sides);
         }
         let Some(Run::Arc { angle, .. }) = self.plan.runs.get(p).copied() else {
             return Err(MakeError::Defect(Defect::Interval));
@@ -1105,7 +1091,7 @@ impl Build<'_, '_> {
         let v = s.v.ok_or(MakeError::Defect(Defect::Interval))?;
         let unit = interval(0.0, 1.0)?;
         let with = |mut u: EdgeUse, off: f64| {
-            u.bound = reach_of(off).map(Arc::new);
+            u.bound = runs_off_by(off).map(Arc::new);
             u
         };
         let rim = |(e, sense): (EdgeId, Sense), bit: &Bit, u: f64, way: Sense| {

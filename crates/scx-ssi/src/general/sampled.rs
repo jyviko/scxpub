@@ -15,6 +15,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Owed, Unproved};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
+use scx_num::interval::round_up;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier::bezier_spans;
@@ -22,8 +24,9 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_surface::Surface;
 
+use super::local::Local;
 use super::rim_curves::{branch_reach, crossing_reach};
-use super::traced::{End, Ends, Node};
+use super::traced::{End, Ends, Node, NodeKind};
 use crate::analytic::Contact;
 use crate::error::SsiError;
 
@@ -55,6 +58,8 @@ pub fn refit(
         surfaces,
         tol,
         None,
+        false,
+        [false; 2],
         budget,
         stop,
     )
@@ -77,6 +82,26 @@ pub fn refit(
 /// the pin's point solve and span test take them (row PF4442, [`onto`], [`Span3::pin_measure`]),
 /// owing `Owed::TangentContact`; without it they are not.
 ///
+/// With `held`, the pcurves are held to the bounded directions of the surfaces' domains, as the
+/// pin clamps each point its span test evaluates: each span's points are clamped
+/// ([`into_domains`]) before the span is tested, so the deviation taken is the held pcurves'. A
+/// span whose curve grazes a side can have a control point well past it, and clamping that
+/// moves the image by far more than rounding: the test then halves the span (row PF6984). A
+/// span `walls` names whose own control points the clamp would move is not kept: its bound
+/// is of the pcurves as traced, so it is re-traced as any other, decided before any re-trace.
+///
+/// An end `shared` names (its start first, [`shared_side_ends`]) is a node on a side both
+/// surfaces share, where they touch: every curve of the answer ends there. The crossing is a
+/// double root there, and Newton stops wherever the residual falls under its bar, up to the
+/// root of that bar away: on a loft's flat wall and a cone off its round end, from uv `1.6e-6`
+/// apart on the two, it stopped `3.1e-6` from the node on one body and `3.0e-4` on another
+/// whose cone's axis stands `5.5e-12` beside the loft's (row PF7191). Where the node is on both
+/// surfaces within the bar a solved end is held to and they touch at the end's own feet
+/// ([`feet`], [`touches`]), it is a solution as it stands and the end is the node, its direction
+/// the branch's own, owing `Owed::TangentContact`; else it is solved as any other end. The pin ends such a trace the same way: at the shared side's
+/// point, with the tangent it came with (`shared_boundary_end`,
+/// `intersect/surface_intersector/p3.rs`).
+///
 /// [`Certificate::walls`]: super::traced::Certificate::walls
 #[allow(clippy::too_many_arguments)]
 pub fn refit_keeping(
@@ -87,6 +112,8 @@ pub fn refit_keeping(
     surfaces: [&Surface; 2],
     tol: f64,
     pin: Option<&Licence<'_>>,
+    held: bool,
+    shared: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
@@ -108,12 +135,14 @@ pub fn refit_keeping(
         surfaces,
         tol,
         pin.is_some(),
+        held,
+        shared,
         budget,
         stop,
     )
 }
 
-/// [`refit_keeping`] on the call's budget; `pin` with a sampled arm's licence.
+/// [`refit_keeping`] on the call's budget; `pin` with a sampled arm's licence, `hold` its `held`.
 #[allow(clippy::too_many_arguments)]
 fn refit_within(
     curve: &NurbsCurve<3>,
@@ -123,6 +152,8 @@ fn refit_within(
     surfaces: [&Surface; 2],
     tol: f64,
     pin: bool,
+    hold: bool,
+    shared: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
@@ -131,7 +162,7 @@ fn refit_within(
     };
     let uv: [&NurbsCurve<2>; 2] = [na, nb];
     let d = curve.domain();
-    let (kept, held) = kept_spans(curve, uv, walls, surfaces, tol).unwrap_or_default();
+    let (kept, held) = kept_spans(curve, uv, walls, surfaces, tol, hold).unwrap_or_default();
     // A branch with kept strip spans runs through a crossing strip: its re-traced pieces'
     // spans inside the strip are judged by both walls ([`strip_sample`]).
     let strip = !kept.is_empty();
@@ -158,6 +189,11 @@ fn refit_within(
                 strip,
                 &walled_t,
                 pin,
+                hold,
+                [
+                    shared[0] && from.0 == d.min() && from.1.is_none(),
+                    shared[1] && to.0 == d.max() && to.1.is_none(),
+                ],
                 budget,
                 stop,
             )?
@@ -217,7 +253,9 @@ fn refit_within(
 /// bound within the caller's bar `tol`, as traced: each knot span whose two ends are the
 /// points of one entry, its Bezier points, in order; and the largest bound of those kept. A
 /// span proved only looser than the bar is re-traced as any other (decided from its proved
-/// bound, before any re-trace). A point is at a knot where it is the curve's point there to
+/// bound, before any re-trace), and so, with `hold`, is one with a pcurve control point outside
+/// its surface's domain ([`into_domains`]): the bound is of the pcurve as traced, not of the
+/// one held (row PF6984). A point is at a knot where it is the curve's point there to
 /// the rounding of the points' size. A span whose end borders a re-traced piece is kept only
 /// where that end is within the bar by the samples' measure ([`sample_deviation`]). `None`
 /// where the curve's spans cannot be read (none kept: the whole is re-traced).
@@ -227,6 +265,7 @@ fn kept_spans(
     walls: &[([Point3; 2], f64)],
     surfaces: [&Surface; 2],
     tol: f64,
+    hold: bool,
 ) -> Option<(Vec<Span3>, f64)> {
     if walls.is_empty() {
         return None;
@@ -267,6 +306,10 @@ fn kept_spans(
         let (Some(ua), Some(ub)) = (polys(a), polys(b)) else {
             continue;
         };
+        let inside = |p: [[f64; 2]; 4], s: &Surface| p.iter().all(|&q| into_domains(q, s) == q);
+        if hold && !(inside(ua, surfaces[0]) && inside(ub, surfaces[1])) {
+            continue;
+        }
         // The walls proof encloses the span's points, not its direction: a span whose end
         // derivative runs against its own chord, on the curve or on either pcurve (a hook at
         // a node the strip leaves undirected, a fold the trims' check reads), is re-traced as
@@ -385,7 +428,14 @@ fn folds(p: &[[f64; 3]; 4]) -> bool {
 /// pin's tangent turn, [`PIN_SPAN_TURN`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Taken {
-    /// The largest deviation of a sample, in mm.
+    /// What the branch is recorded within, in mm (row PF7070): over its spans, the larger of
+    /// - the largest deviation of a sample, with the sag between the samples, and
+    /// - each image's distance from the curve and the images' from each other, at the span's two
+    ///   ends too, with the sag between the points
+    ///
+    /// ([`record`], as the march's own record is read, row PF3824). The samples alone admit the
+    /// branch, as the pin's do, so this can pass the bar they are held to, up to twice it. A
+    /// reading, not a bound: it is judged by second differences.
     pub dev: f64,
     /// The proof a record of the branch owes.
     pub owed: Owed,
@@ -544,7 +594,9 @@ fn ends_at(
 /// the strip's width. Not marked `tangent` for that: the normals are not parallel there.
 /// Sampled: the strip read at the end ([`crossing_reach`], `Owed::NetGap`). With `walls` (the
 /// end lies inside spans the branch's certificate proved against the walls) the end is in
-/// the strip whatever its reach (PF3776, ruling 12-13).
+/// the strip whatever its reach (PF3776, ruling 12-13). With `node` (an end of a crossing
+/// branch at a node on a side both surfaces share, [`refit_keeping`]) the point is the
+/// branch's own, not solved, where it lies on both surfaces within the bar and they touch there.
 #[allow(clippy::too_many_arguments)]
 fn onto(
     e: Ends3,
@@ -553,10 +605,11 @@ fn onto(
     tol: f64,
     chord: Option<Vec3>,
     side: Approach,
-    strip: bool,
-    walls: bool,
+    [strip, walls]: [bool; 2],
     pin: bool,
+    node: bool,
 ) -> Option<Ends3> {
+    let node = node && contact == Contact::Transversal;
     let v3 = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     let x0 = Point3::new(e.space.at[0], e.space.at[1], e.space.at[2]);
     let n = Vec3::from(v3(e.space.d1).normalized()?);
@@ -604,7 +657,21 @@ fn onto(
             uv,
         ));
     }
-    let steps = if touch.is_some() { 0 } else { ONTO_STEPS };
+    // A node on both surfaces is a solution already, of a system singular where they touch. Read
+    // at the end's own feet, not at the node's stored uv: the walls may read parallel at that and
+    // cross at a small angle here, where the solve is regular (`rod_into_thread`'s rods moved
+    // three microns down: the sine of their normals 7.5e-6; at a loft's node 3.5e-9).
+    if node
+        && let Some((at, residual)) = feet(x0, uv, surfaces).filter(|f| f.1 <= tol / 16.0)
+        && touches(at, surfaces) == Some(true)
+    {
+        let d1 = [
+            partials(surfaces[0], at[0]).map(|(_, u, v)| (u, v))?,
+            partials(surfaces[1], at[1]).map(|(_, u, v)| (u, v))?,
+        ];
+        settled = Some((x0, d1, residual, at));
+    }
+    let steps = if settled.is_some() { 0 } else { ONTO_STEPS };
     for step in 0..steps {
         let (pa, au, av) = partials(surfaces[0], uv[0])?;
         let (pb, bu, bv) = partials(surfaces[1], uv[1])?;
@@ -1016,6 +1083,30 @@ fn touching(
     within_bar
 }
 
+/// The feet of `p` on the two surfaces beside `uv`, and its larger distance from them: Gauss
+/// steps in each surface's own tangent plane, which settle at once for a point on it. `None`
+/// where a surface has no tangent plane there.
+fn feet(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> Option<([Point2; 2], f64)> {
+    let foot = |s: &Surface, mut q: Point2| {
+        for _ in 0..FOOT_STEPS {
+            let t = turn(s, q)?;
+            let (a, b, c) = (t.su.dot(t.su), t.su.dot(t.sv), t.sv.dot(t.sv));
+            let (det, d) = (a * c - b * b, p - t.p);
+            let (ru, rv) = (t.su.dot(d), t.sv.dot(d));
+            q = Point2::new(q.x + (c * ru - b * rv) / det, q.y + (a * rv - b * ru) / det);
+        }
+        let off = s.point(q).distance(p);
+        off.is_finite().then_some((q, off))
+    };
+    let ([a, b], [ua, ub]) = (surfaces, uv);
+    let ((qa, da), (qb, db)) = (foot(a, ua)?, foot(b, ub)?);
+    Some(([qa, qb], da.max(db)))
+}
+
+/// The Gauss steps [`feet`] takes: each squares the distance left for a point on the surface,
+/// and the guide starts within microns of it.
+const FOOT_STEPS: usize = 3;
+
 /// The share of the tolerance a step of [`touching`] moves its points by when it has settled.
 const CONTACT_STEP: f64 = 1e-3;
 
@@ -1132,6 +1223,8 @@ fn hermite_spans(
     strip: bool,
     walled: &[[f64; 2]],
     pin: bool,
+    hold: bool,
+    shared: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Vec<Span3>, bool)>, SsiError> {
@@ -1151,12 +1244,14 @@ fn hermite_spans(
                 tol,
                 None,
                 side,
-                strip,
-                in_walls(t),
+                [strip, in_walls(t)],
                 pin,
+                false,
             )
         })
     };
+    // An end of the branch at a node on a side both surfaces share ([`refit_keeping`]).
+    let at_node = |t: f64| (shared[0] && t == lo) || (shared[1] && t == hi);
     // The branch's own ends take the guide's derivative from inside any speck span there
     // ([`inside_specks`], row `PF3473`).
     let solved_end = |t: f64, side: Approach| {
@@ -1175,9 +1270,9 @@ fn hermite_spans(
             tol,
             None,
             side,
-            strip,
-            in_walls(t),
+            [strip, in_walls(t)],
             pin,
+            at_node(t),
         )
     };
     // An end at a kept span ([`refit_keeping`]) is the traced point, not solved. Its residual
@@ -1218,11 +1313,19 @@ fn hermite_spans(
                 tol,
                 Some(c),
                 side,
-                strip,
-                in_walls(e.t),
+                [strip, in_walls(e.t)],
                 pin,
+                at_node(e.t),
             )
         })
+    };
+    // Held before the span is tested, so what is tested is what is kept (row PF6984).
+    let in_domain = |p: [[f64; 2]; 4], s: &Surface| {
+        if hold {
+            p.map(|q| into_domains(q, s))
+        } else {
+            p
+        }
     };
     let Some(mut last) = end_at(lo, Approach::Above, fixed[0]) else {
         return Ok(None);
@@ -1280,8 +1383,8 @@ fn hermite_spans(
             to: next.t,
             space: hermite(&last.space, &next.space, h),
             uv: (
-                hermite(&last.uv.0, &next.uv.0, h),
-                hermite(&last.uv.1, &next.uv.1, h),
+                in_domain(hermite(&last.uv.0, &next.uv.0, h), surfaces[0]),
+                in_domain(hermite(&last.uv.1, &next.uv.1, h), surfaces[1]),
             ),
             strip: last.strip && next.strip,
             walls: covered(last.t, next.t),
@@ -1478,6 +1581,17 @@ pub fn sampled_deviation(
 /// (re-traced between two ends where the surfaces touch or nearly do, [`Span3::pin_measure`])
 /// has its samples judged by the pin's measure alone ([`pin_sample`]), and owes the tangent
 /// proof.
+///
+/// The samples admit a span against `tol`; what is recorded of it is read apart ([`Taken::dev`],
+/// row PF7070). That is at most 1.25 times the largest reading, second differences of readings in
+/// `[0, m]` being at most `2 m`: `1.25 tol` where every reading is within `tol`. The samples do not
+/// ask that of all of them: where the surfaces cross at an angle a sample does not read the two
+/// images' distance from each other, which can pass `tol` with both images within it, and no
+/// sample reads the span's ends. An image recorded past twice `tol` (the zone, where the bar is
+/// half of it) is `None`, never a large number.
+/// An end's distance to the crossing is not read: beside a touch it is the gap over the normals'
+/// angle, no accuracy of the curve.
+// perf: row PF7070: seven more readings of both images a span, once a refit (no normals).
 #[allow(clippy::too_many_arguments)]
 fn deviation_except(
     curve: &NurbsCurve<3>,
@@ -1507,41 +1621,44 @@ fn deviation_except(
     let mut tangent = false;
     for w in breaks.windows(2) {
         let &[k0, k1] = w else { continue };
+        let mut devs = [0.0_f64; SPAN_SAMPLES as usize];
         if skip.contains(&[k0, k1]) {
             // A kept span's bound is proved and its samples are not judged; but where the
             // surfaces touch on it (its ends included: a strip span runs up to the touch
             // node) its record owes the tangent proof all the same, as a sampled span's
             // does. Read by the caller's net shift, which divides by the faces' angle
             // except at a contact (ruling 12-12 after wedge-open-10 (a)).
-            for i in 0..=SPAN_SAMPLES + 1 {
-                let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+            for i in 0..SPAN_POINTS {
+                let t = span_point([k0, k1], i);
                 tangent |= touches([pcurves[0].point(t), pcurves[1].point(t)], surfaces)?;
             }
             continue;
         }
         if by_walls.contains(&[k0, k1]) {
-            for i in 1..=SPAN_SAMPLES {
-                let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+            for (i, at) in (1..).zip(&mut devs) {
+                let t = span_point([k0, k1], i);
                 let uv = [pcurves[0].point(t), pcurves[1].point(t)];
                 let [x, y, z] = curve.point(t, Approach::Above).ok()?;
                 let dev = walls_sample(Point3::new(x, y, z), uv, surfaces, tol)?;
-                worst = worst.max(dev.dev);
+                *at = dev.dev;
                 tangent |= dev.tangent;
             }
+            worst = worst.max(span_record(curve, pcurves, surfaces, [k0, k1], &devs, tol)?);
             continue;
         }
         if by_pin.contains(&[k0, k1]) {
-            for i in 1..=SPAN_SAMPLES {
-                let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+            for (i, at) in (1..).zip(&mut devs) {
+                let t = span_point([k0, k1], i);
                 let uv = [pcurves[0].point(t), pcurves[1].point(t)];
                 let [x, y, z] = curve.point(t, Approach::Above).ok()?;
                 let dev = pin_sample(Point3::new(x, y, z), uv, surfaces);
                 if dev.is_nan() || dev > tol {
                     return None;
                 }
-                worst = worst.max(dev);
+                *at = dev;
             }
             tangent = true;
+            worst = worst.max(span_record(curve, pcurves, surfaces, [k0, k1], &devs, tol)?);
             continue;
         }
         let walls = walled.iter().find(|(k, _)| *k == [k0, k1]);
@@ -1558,8 +1675,8 @@ fn deviation_except(
         } else {
             [(Point3::ORIGIN, None); 2]
         };
-        for i in 1..=SPAN_SAMPLES {
-            let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+        for (i, at) in (1..).zip(&mut devs) {
+            let t = span_point([k0, k1], i);
             let uv = [pcurves[0].point(t), pcurves[1].point(t)];
             let dev = if in_strip {
                 let [[x, y, z], [dx, dy, dz]] = curve.derivs::<2>(t, Approach::Above).ok()?;
@@ -1579,9 +1696,10 @@ fn deviation_except(
                 }
                 dev
             };
-            worst = worst.max(dev.dev);
+            *at = dev.dev;
             tangent |= dev.tangent;
         }
+        worst = worst.max(span_record(curve, pcurves, surfaces, [k0, k1], &devs, tol)?);
     }
     Some(if tangent {
         Taken {
@@ -1594,6 +1712,22 @@ fn deviation_except(
             owed: Owed::TracedSpan,
         }
     })
+}
+
+/// What a sampled span is recorded within ([`Taken::dev`], row PF7070), from its samples'
+/// deviations `devs` and its images read at its ends too. `None` where an image reads past twice
+/// `tol`, or a point does not evaluate.
+fn span_record(
+    curve: &NurbsCurve<3>,
+    pcurves: &[Curve2; 2],
+    surfaces: [&Surface; 2],
+    span: [f64; 2],
+    devs: &[f64],
+    tol: f64,
+) -> Option<f64> {
+    let read = images(curve, pcurves, surfaces, span)?;
+    let on = read.iter().fold(0.0_f64, |m, col| m.max(record(col)));
+    (on <= 2.0 * tol).then(|| on.max(record(devs)))
 }
 
 /// Whether an end of a branch with ends `ends` is one of `nodes` where the surfaces touch
@@ -1609,6 +1743,22 @@ pub fn ends_at_touch(ends: &Ends, nodes: &[Node], surfaces: [&Surface; 2]) -> bo
         End::Node(k) => nodes
             .get(k)
             .is_some_and(|n| touches(n.uv, surfaces) == Some(true)),
+        End::Rim(_) => false,
+    })
+}
+
+/// Which ends of a branch with ends `ends` (its start, its end) are a node on a side both
+/// surfaces share ([`NodeKind::Stretch`]) where they touch ([`touches`]): the pin's junction of
+/// a trace with such a side (`shared_boundary_end`). [`refit_keeping`] keeps such an end.
+#[must_use]
+pub fn shared_side_ends(ends: &Ends, nodes: &[Node], surfaces: [&Surface; 2]) -> [bool; 2] {
+    let Ends::Open { start, end } = *ends else {
+        return [false; 2];
+    };
+    [start, end].map(|e| match e {
+        End::Node(k) => nodes
+            .get(k)
+            .is_some_and(|n| n.kind == NodeKind::Stretch && touches(n.uv, surfaces) == Some(true)),
         End::Rim(_) => false,
     })
 }
@@ -1670,40 +1820,239 @@ pub fn runs_along_seam(pcurves: &[Curve2; 2], surfaces: [&Surface; 2], within: f
     })
 }
 
-/// `pcurves` held to the bounded directions of their `surfaces`' domains: each NURBS
-/// pcurve's control points clamped into the range (a periodic or unbounded direction is
-/// left as it is). The pin clamps every point its march places to the surfaces' uv domains
-/// (`SurfaceIntersector`'s `uv_domains[i].clamp_point`, in its march and its
-/// `refine_point`); under the march's sampled arm a refit's solved span ends
-/// ([`refit_keeping`]) and a branch kept as traced ([`ends_at_touch`]) may stand past a rim
-/// by the solve's rounding. The curve stays within the convex hull of its control
-/// points, so it lies inside the domain; it moves by no more than the largest clamp.
-#[must_use]
-pub fn within_domains(pcurves: &[Curve2; 2], surfaces: [&Surface; 2]) -> [Curve2; 2] {
+/// `uv` held to the bounded directions of `surface`'s domain (a periodic or unbounded direction
+/// is left as it is), as the pin clamps every point its march places or tests
+/// (`SurfaceIntersector`'s `uv_domains[i].clamp_point`).
+fn into_domains([u, v]: [f64; 2], surface: &Surface) -> [f64; 2] {
     let into = |d: &ParamDomain, x: f64| match *d {
         ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
         ParamDomain::AtLeast { from, .. } => x.max(from),
         ParamDomain::AtMost { to, .. } => x.min(to),
         _ => x,
     };
-    let mut out = pcurves.clone();
-    for (p, s) in out.iter_mut().zip(surfaces) {
+    let dom = surface.domain();
+    [into(&dom.u, u), into(&dom.v, v)]
+}
+
+/// The pcurves of a branch kept as traced ([`ends_at_touch`]) held to the bounded directions of
+/// their `surfaces`' domains, and what the images of the spans that moved read. Each NURBS
+/// pcurve's control points are clamped ([`into_domains`]): a traced end may stand past a rim by
+/// the solve's rounding, and the curve lies in the convex hull of its control points, so it is
+/// inside the domain.
+///
+/// `on` is what the branch's certificate states of each pcurve as traced, in mm. It says nothing
+/// of a span the clamp moved, whose control point may have stood well past a side the curve only
+/// grazes, so each such span is read again (row PF6984): each image's distance from `curve`
+/// and the two images' distance from each other, at the span's [`SPAN_POINTS`] with the sag
+/// between them ([`record`]). An image may stand off by the larger of `zone` and what was
+/// stated of it, the two apart by the larger of `zone` and what was stated of both. The sag is
+/// waived for a debt past the zone that was stated and is there ([`Channel::judged`]). The
+/// curve's own distance from the intersection is not asked here.
+///
+/// All are read in a frame at the branch ([`Local::about`]), where a coordinate the clamp does
+/// not touch adds no rounding. Each reading is known to what the move into it may have rounded
+/// ([`Local::surface`], [`Local::curve_in`]), and every comparison is made at the worst of that;
+/// nothing is allowed for rounding, so a branch far from the origin is judged as one beside it,
+/// and an excess that cannot be told from rounding is refused; so is a branch with a surface
+/// that has no such move.
+///
+/// The number is the largest reading, 0 where nothing moved: read by samples, not proved, as
+/// the sampled arm's record is. `None`, for the caller to refuse the branch, where an image
+/// stands farther off, a point or its distance is not finite, or a clamped pcurve cannot be
+/// built.
+#[must_use]
+pub fn held_as_traced(
+    curve: &NurbsCurve<3>,
+    pcurves: &[Curve2; 2],
+    on: [f64; 2],
+    surfaces: [&Surface; 2],
+    zone: f64,
+) -> Option<([Curve2; 2], f64)> {
+    let mut held = pcurves.clone();
+    for (p, s) in held.iter_mut().zip(surfaces) {
         let Curve2::Nurbs(n) = p else { continue };
-        let dom = s.domain();
-        let points: Vec<[f64; 2]> = n
-            .points()
-            .iter()
-            .map(|&[u, v]| [into(&dom.u, u), into(&dom.v, v)])
-            .collect();
+        let points: Vec<[f64; 2]> = n.points().iter().map(|&q| into_domains(q, s)).collect();
         if points.as_slice() == n.points() {
             continue;
         }
         let weights = n.weights().map(<[f64]>::to_vec);
-        if let Ok(c) = NurbsCurve::new(n.knot_vector().clone(), points, weights) {
-            *p = Curve2::Nurbs(Arc::new(c));
+        let c = NurbsCurve::new(n.knot_vector().clone(), points, weights).ok()?;
+        *p = Curve2::Nurbs(Arc::new(c));
+    }
+    let mut most = 0.0_f64;
+    if held == *pcurves {
+        return Some((held, most));
+    }
+    let [ona, onb] = on;
+    let stated = [ona, onb, ona + onb];
+    let first = Point3::from(*curve.points().first()?);
+    let (lo, hi) = curve.points().iter().fold((first, first), |(l, h), &p| {
+        let p = Point3::from(p);
+        (
+            Point3::new(l.x.min(p.x), l.y.min(p.y), l.z.min(p.z)),
+            Point3::new(h.x.max(p.x), h.y.max(p.y), h.z.max(p.z)),
+        )
+    });
+    let hull = Extent3d::from_corners(lo, hi)?;
+    // the curve and the surfaces, and what the move may have rounded of each
+    let here = match Local::about(hull) {
+        Some(l) => {
+            let [sa, sb] = surfaces;
+            let ((c, oc), (sa, oa), (sb, ob)) =
+                (l.curve_in(curve)?, l.surface(sa)?, l.surface(sb)?);
+            Some((c, sa, sb, [oa + oc, ob + oc, oa + ob]))
+        }
+        None => None,
+    };
+    let (curve, surfaces, slack) =
+        here.as_ref()
+            .map_or((curve, surfaces, [0.0; 3]), |(c, sa, sb, off)| {
+                let up = |x: f64| if x > 0.0 { round_up(x) } else { x };
+                (c, [sa, sb], off.map(up))
+            });
+    let breaks: Vec<f64> = curve.knot_vector().breakpoints().map(|(k, _)| k).collect();
+    for w in breaks.windows(2) {
+        let &[a, b] = w else { continue };
+        let same: [[bool; 2]; SPAN_POINTS] = core::array::from_fn(|i| {
+            let t = span_point([a, b], i);
+            let ([ha, hb], [pa, pb]) = (&held, pcurves);
+            [ha.point(t) == pa.point(t), hb.point(t) == pb.point(t)]
+        });
+        if same == [[true; 2]; SPAN_POINTS] {
+            continue;
+        }
+        // as held and as traced
+        let [now_a, now_b, now_ab] = images(curve, &held, surfaces, [a, b])?;
+        let [was_a, was_b, was_ab] = images(curve, pcurves, surfaces, [a, b])?;
+        let [sa, sb, sab] = slack;
+        let read = [
+            (now_a, was_a, same.map(|[a, _]| a), sa),
+            (now_b, was_b, same.map(|[_, b]| b), sb),
+            (now_ab, was_ab, same.map(|[a, b]| a && b), sab),
+        ];
+        for ((now, before, same, slack), stated) in read.into_iter().zip(stated) {
+            let channel = Channel {
+                now,
+                before,
+                same,
+                slack,
+            };
+            most = most.max(channel.judged(stated, zone)?);
         }
     }
-    out
+    Some((held, most))
+}
+
+/// One distance read along a span [`held_as_traced`] holds to the domain, at its
+/// [`SPAN_POINTS`].
+#[derive(Clone, Copy, Debug)]
+struct Channel {
+    /// The readings of the images as held.
+    now: [f64; SPAN_POINTS],
+    /// The readings of the images as traced.
+    before: [f64; SPAN_POINTS],
+    /// Where both read the same points of the surfaces, so the two distances are one number
+    /// whatever `slack` is.
+    same: [bool; SPAN_POINTS],
+    /// How far at most a reading stands from the distance it reads, either way; 0 where the
+    /// move into the frame was exact.
+    slack: f64,
+}
+
+impl Channel {
+    /// What the held images are recorded within ([`record_within`]), or `None` where that is
+    /// past both `zone` and `stated` and is no debt of the branch as traced.
+    ///
+    /// It is one, and its sag is waived, where the distances at the points read are certainly
+    /// so: each held one within `stated` and no larger than the traced one there, and one of
+    /// the traced past `zone`. Each comparison is of the least the traced distance can be with
+    /// the most the held one can, except where the two are the same distance.
+    fn judged(&self, stated: f64, zone: f64) -> Option<f64> {
+        // an exact reading is its own bound, so a tie stays one
+        let (most, least) = if self.slack > 0.0 {
+            let most = |d: f64| round_up(d + self.slack);
+            (
+                self.now.map(most),
+                self.before.map(|d| (d - self.slack).next_down()),
+            )
+        } else {
+            (self.now, self.before)
+        };
+        let d = record_within(&self.now, self.slack);
+        let debt = least.iter().any(|&o| o > zone)
+            && (most.iter().zip(&least).zip(&self.same))
+                .all(|((&d, &o), &same)| d <= stated && (same || d <= o));
+        (d <= zone.max(stated) || debt).then_some(d)
+    }
+}
+
+/// [`record`] of readings `col` that each stand within `slack` of the distance they read: the
+/// largest that rule gives for any such distances, rounded up. A second difference of them is
+/// off by up to `4 slack`. [`record`] itself, to the bit, where `slack` is 0. Of the points
+/// read only, as [`record`] is.
+fn record_within(col: &[f64], slack: f64) -> f64 {
+    if slack <= 0.0 {
+        return record(col);
+    }
+    let most = col.iter().fold(0.0_f64, |m, &x| m.max(x));
+    let bend = col.windows(3).fold(0.0_f64, |m, w| match *w {
+        [a, b, c] => {
+            let ends = a + c;
+            let over = round_up(round_up(ends) - 2.0 * b);
+            m.max(over).max(round_up(2.0 * b - ends.next_down()))
+        }
+        _ => m,
+    });
+    let sag = round_up(round_up(bend + 4.0 * slack) / 8.0);
+    round_up(round_up(most + slack) + sag)
+}
+
+/// The `i`-th of the [`SPAN_POINTS`] equally spaced points of the span `[a, b]`. The first and
+/// the last are `a` and `b` themselves: `a + (b - a)` may round to a number beside `b`, which can
+/// read far from the end where a weight is large (row PF7070). Every reading of a span takes its
+/// points from here, so the samples and the images are read at the same ones.
+fn span_point([a, b]: [f64; 2], i: usize) -> f64 {
+    if i == 0 {
+        a
+    } else if i + 1 >= SPAN_POINTS {
+        b
+    } else {
+        // usize to f64: a point's index, exact
+        #[allow(clippy::cast_precision_loss)]
+        let (i, n) = (i as f64, (SPAN_POINTS - 1) as f64);
+        a + (b - a) * i / n
+    }
+}
+
+/// What the images of `pcurves` read over the span `span` of `curve`, at its [`SPAN_POINTS`]:
+/// each image's distance from the curve, then the two images' from each other. `None` where a
+/// point does not evaluate or a distance is not finite.
+fn images(
+    curve: &NurbsCurve<3>,
+    pcurves: &[Curve2; 2],
+    surfaces: [&Surface; 2],
+    span: [f64; 2],
+) -> Option<[[f64; SPAN_POINTS]; 3]> {
+    let mut read = [[0.0_f64; SPAN_POINTS]; 3];
+    for i in 0..SPAN_POINTS {
+        let t = span_point(span, i);
+        let [x, y, z] = curve.point(t, Approach::Above).ok()?;
+        let p = Point3::new(x, y, z);
+        let qa = surfaces[0].point(pcurves[0].point(t));
+        let qb = surfaces[1].point(pcurves[1].point(t));
+        for (col, d) in read
+            .iter_mut()
+            .zip([qa.distance(p), qb.distance(p), qa.distance(qb)])
+        {
+            if !d.is_finite() {
+                return None;
+            }
+            if let Some(c) = col.get_mut(i) {
+                *c = d;
+            }
+        }
+    }
+    Some(read)
 }
 
 /// Whether the surfaces touch at `uv` (their normals parallel, [`SAMPLED_PARALLEL`], as
@@ -2048,6 +2397,146 @@ mod tests {
         assert!(r.bound.1 <= slack && r.dist <= slack);
     }
 
+    /// Row PF7070 (t2): a span is read at its ends themselves. On `[0.2, 0.9]` the last station
+    /// formed as `a + (b - a)` is one place short of `b`, and with a first weight of 2^54 the wall's
+    /// image reads there 0.62 of the bar where its end stands 2.4 off: past the zone, refused.
+    #[test]
+    fn a_span_is_read_at_its_ends_themselves() {
+        for [a, b] in [[0.2, 0.9], [0.1, 0.9], [-0.7, 0.1]] {
+            assert_eq!(span_point([a, b], 0), a);
+            assert_eq!(span_point([a, b], SPAN_POINTS - 1), b);
+        }
+        assert_ne!(0.2 + (0.9 - 0.2), 0.9);
+        let tol = 1e-6;
+        let kv = || KnotVector::new(1, vec![0.2, 0.2, 0.9, 0.9]).unwrap();
+        let w = || Some(vec![scx_num::fmath::powi(2.0, 54), 1.0]);
+        let uv = |y: f64| {
+            let c = NurbsCurve::new(kv(), vec![[0.0, 0.0], [10.0, y]], w()).unwrap();
+            Curve2::Nurbs(Arc::new(c))
+        };
+        let curve = NurbsCurve::new(kv(), vec![[0.0; 3], [10.0, 0.0, 0.0]], w()).unwrap();
+        let [floor, wall] = floor_and_wall();
+        let on = [uv(0.0), uv(-2.4 * tol)];
+        let read = images(&curve, &on, [&floor, &wall], [0.2, 0.9]).unwrap();
+        assert!(read[0].iter().all(|d| *d < 1e-14), "{read:?}");
+        for col in &read[1..] {
+            assert!((col[SPAN_POINTS - 1] - 2.4 * tol).abs() < 1e-14, "{col:?}");
+            assert!(col[..SPAN_POINTS - 1].iter().all(|d| *d < 1e-14), "{col:?}");
+        }
+        assert_eq!(sampled_deviation(&curve, &on, [&floor, &wall], tol), None);
+    }
+
+    /// Row PF7070 (t2): a record can pass 1.25 times the bar with both images within it. The two
+    /// slide along the crossing by `0.9 tol` at mid span, either way: each sample reads `0.9 tol`,
+    /// the images stand `1.8 tol` apart, and the parabola's sag, `1.8 tol / 36`, comes on top.
+    #[test]
+    fn images_that_slide_apart_are_recorded_as_far_as_they_stand() {
+        let tol = 1e-6;
+        let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        // the middle control of `10 t + s 4 t (1 - t)`
+        let uv = |s: f64| {
+            let c = NurbsCurve::new(
+                kv(),
+                vec![[0.0, 0.0], [5.0 + 2.0 * s, 0.0], [10.0, 0.0]],
+                None,
+            );
+            Curve2::Nurbs(Arc::new(c.unwrap()))
+        };
+        let line = vec![[0.0; 3], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+        let curve = NurbsCurve::new(kv(), line, None).unwrap();
+        let [floor, wall] = floor_and_wall();
+        let on = [uv(0.9 * tol), uv(-0.9 * tol)];
+        let taken = sampled_deviation(&curve, &on, [&floor, &wall], tol).unwrap();
+        assert!((taken.dev - 1.85 * tol).abs() < 1e-14, "{taken:?}");
+    }
+
+    /// The planes `z = 0` and `y = 0`, crossing along the x axis, which is `u` on both. The wall's
+    /// `v` runs down.
+    fn floor_and_wall() -> [Surface; 2] {
+        use scx_num::frame::Frame;
+        use scx_surface::Plane;
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let on = |n| Surface::Plane(Plane::new(Frame::new(Point3::ORIGIN, n, x).unwrap()));
+        [on(Vec3::new(0.0, 0.0, 1.0)), on(Vec3::new(0.0, 1.0, 0.0))]
+    }
+
+    /// Row PF6984 (t2): a record of readings that each stand within `e` of their distance covers
+    /// the record of any such distances. Three equal readings `a` of `a - e, a + e, a - e` read
+    /// no sag, and the distances themselves are recorded within `a + 1.5 e`.
+    #[test]
+    fn a_record_of_uncertain_readings_covers_their_second_differences() {
+        // exact in binary: every number below is a small multiple of `e`
+        let (a, e) = (1.0 / 65536.0, 1.0 / 1_048_576.0);
+        let worst = record(&[a - e, a + e, a - e]);
+        assert_eq!(worst, a + 1.5 * e);
+        for sign in [1.0, -1.0] {
+            let true_at = |i: usize| a + sign * if i.is_multiple_of(2) { -e } else { e };
+            let col: [f64; SPAN_POINTS] = std::array::from_fn(true_at);
+            assert!(record_within(&[a; SPAN_POINTS], e) >= record(&col));
+        }
+        let told = record_within(&[a; 3], e);
+        assert!((worst..worst + 1e-18).contains(&told), "{told} {worst}");
+        // no uncertainty: the reading's bits
+        let col = [0.1 * a, 0.7 * a, 0.3 * a, 0.9 * a];
+        assert_eq!(record_within(&col, 0.0), record(&col));
+    }
+
+    /// Row PF6984 (t2): the sag of a debt past the zone is waived only where the debt is
+    /// certain at the readings' uncertainty `e`: a traced distance past the zone, every held one
+    /// within what was stated, none larger than the traced one there.
+    #[test]
+    fn a_debt_is_waived_its_sag_only_where_it_is_certain() {
+        let zone = 1.0 / 65536.0;
+        let e = zone / 64.0;
+        // one point stands `rise` over the rest, so there is a sag past what is stated
+        let bent = |base: f64, rise: f64| {
+            let mut col = [base; SPAN_POINTS];
+            col[3] += rise;
+            col
+        };
+        let ask = |now, before, same: bool, slack: f64, stated: f64| {
+            let same = [same; SPAN_POINTS];
+            Channel {
+                now,
+                before,
+                same,
+                slack,
+            }
+            .judged(stated, zone)
+        };
+        let peak = 1.5 * zone;
+        let col = bent(peak - 8.0 * e, 8.0 * e);
+        // exact readings: a tie is a tie, and what was stated may be the peak itself
+        assert_eq!(ask(col, col, false, 0.0, peak), Some(record(&col)));
+        // a last place more than it was, or than was stated, is not
+        let grown = col.map(f64::next_up);
+        assert_eq!(ask(grown, col, false, 0.0, 1.01 * peak), None);
+        assert_eq!(ask(col, col, false, 0.0, peak.next_down()), None);
+
+        // uncertain by `e`: equal readings may hide a growth of `2 e`
+        let stated = peak + e + e / 1024.0;
+        assert!(record_within(&col, e) > stated);
+        assert_eq!(ask(col, col, false, e, stated), None);
+        // and do not where the clamp did not move that image: they are one distance
+        assert_eq!(ask(col, col, true, e, stated), Some(record_within(&col, e)));
+        // nor where every held reading is more than `2 e` under the traced one
+        let above = |by: f64| col.map(|d| d + by);
+        assert_eq!(ask(col, above(2.0 * e), false, e, stated), None);
+        assert!(ask(col, above(2.0 * e + e / 1024.0), false, e, stated).is_some());
+        // within what was stated at the most it can be, the same distance or not
+        assert_eq!(ask(col, col, true, e, peak + e), None);
+        assert_eq!(ask(col, above(4.0 * e), false, e, peak + e), None);
+
+        // a traced reading less than `e` past the zone need not have been outside it
+        let near = |past: f64| bent(zone + past - 8.0 * e, 8.0 * e);
+        let stated = zone + 1.5 * e;
+        assert!(record_within(&near(e / 2.0), e) > stated);
+        assert_eq!(ask(near(e / 2.0), near(e / 2.0), true, e, stated), None);
+        let (past, stated) = (e + e / 1024.0, zone + 2.0 * e + e / 256.0);
+        assert!(record_within(&near(past), e) > stated);
+        assert!(ask(near(past), near(past), true, e, stated).is_some());
+    }
+
     /// Row PF3905: an inner sample with no normal (a cone's apex, as the cabin's crossing node
     /// sits on a singular point of its net) reads the pin's measure, the surface points alone,
     /// as an end does. A generator of a cone through its apex on the plane holding its axis:
@@ -2175,5 +2664,103 @@ mod tests {
         assert_eq!(inside_specks(&c, 1.0 + 2e-9, Approach::Below, 1e-6), 1.0);
         let c = chain_along_x(&[0.0, 1e-9, 2e-9], 2e-9);
         assert_eq!(inside_specks(&c, 2e-9, Approach::Below, 1e-6), 1e-9);
+    }
+
+    /// A ball of radius 3 about the origin and a rod of radius `1 - thin` along z about (2, 0)
+    /// touch from inside at (3, 0, 0), where their one curve `(2 + cos t, sin t,
+    /// 2 sqrt(2) sin(t / 2))` crosses itself, its two arms not square to each other. The refit
+    /// of the arm from that node on, the node's end told as one where they touch.
+    fn refit_from_the_touch(thin: f64) -> Option<(NurbsCurve<3>, [Curve2; 2], Taken)> {
+        use scx_num::fmath::{cos, sin};
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_surface::{Cylinder, Sphere};
+        let about = |x: f64| {
+            let (z, u) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+            Frame::new(Point3::new(x, 0.0, 0.0), z, u).unwrap()
+        };
+        let a = Sphere::new(about(0.0), Length::from_mm(3.0), Sense::Forward).unwrap();
+        let b = Cylinder::new(about(2.0), Length::from_mm(1.0 - thin), Sense::Forward).unwrap();
+        let (a, b) = (Surface::Sphere(a), Surface::Cylinder(b));
+        // The point's foot on `s` and its velocity there along `t`.
+        let on = |s: &Surface, p: Point3, t: Vec3| {
+            let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+            let uv = s.chart_parameters(p, None, f64::INFINITY, budget, stop);
+            let uv = uv.unwrap().unwrap();
+            let j = s.jet::<1>(uv, [Approach::Above; 2]);
+            let (su, sv) = (j.get(1, 0).unwrap(), j.get(0, 1).unwrap());
+            Jet {
+                at: [uv.x, uv.y],
+                d1: [t.dot(su) / su.dot(su), t.dot(sv) / sv.dot(sv)],
+            }
+        };
+        let high = 2.0 * core::f64::consts::SQRT_2;
+        let at = |t: f64| {
+            let p = Point3::new(2.0 + cos(t), sin(t), high * sin(t / 2.0));
+            let d = Vec3::new(-sin(t), cos(t), high / 2.0 * cos(t / 2.0));
+            let space = Jet {
+                at: [p.x, p.y, p.z],
+                d1: [d.x, d.y, d.z],
+            };
+            (space, on(&a, p, d), on(&b, p, d))
+        };
+        let n = 32;
+        let h = 0.5 / f64::from(n);
+        let spans: Vec<Span3> = (0..n)
+            .map(|i| {
+                let (from, to) = (f64::from(i) * h, f64::from(i + 1) * h);
+                let ((p, pa, pb), (q, qa, qb)) = (at(from), at(to));
+                Span3 {
+                    from,
+                    to,
+                    space: hermite(&p, &q, h),
+                    uv: (hermite(&pa, &qa, h), hermite(&pb, &qb, h)),
+                    strip: false,
+                    walls: false,
+                    residual: [None; 2],
+                    pin_measure: false,
+                }
+            })
+            .collect();
+        let curve = chain(&spans, |s| s.space).unwrap();
+        let uv = [
+            chain(&spans, |s| s.uv.0).unwrap(),
+            chain(&spans, |s| s.uv.1).unwrap(),
+        ]
+        .map(|c| Curve2::Nurbs(Arc::new(c)));
+        refit_keeping(
+            &curve,
+            &uv,
+            Contact::Transversal,
+            &[],
+            [&a, &b],
+            5e-6,
+            None,
+            false,
+            [true, false],
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    /// Row PF7191: a branch's end at a node on both surfaces, where they touch, is the node to
+    /// the bit, and owes the tangent proof.
+    #[test]
+    fn an_end_at_a_shared_side_s_touch_is_the_node() {
+        let (curve, _, taken) = refit_from_the_touch(0.0).unwrap();
+        let [x, y, z] = curve.point(curve.domain().min(), Approach::Above).unwrap();
+        let off = Point3::new(x, y, z).distance(Point3::new(3.0, 0.0, 0.0));
+        assert!(off < 1e-12, "{off:e}");
+        assert!(taken.dev <= 5e-6, "{:e}", taken.dev);
+        assert_eq!(taken.owed, Owed::TangentContact);
+    }
+
+    /// The control: with the rod `2e-5` thinner, twice the resolution, the two do not
+    /// touch there and no curve of theirs starts at the node. Told that they do, the refit
+    /// still finds no end and gives nothing.
+    #[test]
+    fn an_end_said_to_be_a_node_where_the_surfaces_stand_apart_is_refused() {
+        assert!(refit_from_the_touch(2e-5).is_none());
     }
 }

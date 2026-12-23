@@ -653,16 +653,24 @@ mod wedge;
 /// torus beside a thread's flank: a tube angle box of 1.25 turns, which the general
 /// intersector could not cover in its share). Then the region's own enclosure
 /// ([`Face::uv_enclosure`], as tight as its extent), decided from the box before anything
-/// is asked. Other kinds keep their box (perf: the extent search is paid on such a torus face
-/// only).
+/// is asked.
+///
+/// A face on a cone always asks its enclosure: a rim charted through turned frames is enclosed
+/// loosely, and the box then passes the cone's end (row `PF6786`, by 0.263 of a height of 5). Past
+/// it the walls may meet as they do not on the face: a rod's far crossing of a cone runs on there
+/// into the crescent beside their shared ruling, and the pair had no closed form.
+/// perf: the extent of each pcurve of a cone's or such a torus's face, once a face; other kinds
+/// keep their box.
 fn asked_box(f: Face<'_>) -> Option<Extent2d> {
     let bx = f.uv_box()?;
-    let Surface::Torus(_) = f.surface() else {
-        return Some(bx);
-    };
     // a turn is 1 in both directions; past it by more than its rounding
     let past = |w: f64| w - 1.0 > 1e-9;
-    if past(bx.x_max() - bx.x_min()) || past(bx.y_max() - bx.y_min()) {
+    let loose = match f.surface() {
+        Surface::Cone(_) => true,
+        Surface::Torus(_) => past(bx.x_max() - bx.x_min()) || past(bx.y_max() - bx.y_min()),
+        _ => false,
+    };
+    if loose {
         return f.uv_enclosure().or(Some(bx));
     }
     Some(bx)
@@ -880,10 +888,25 @@ pub(crate) fn run_pairs_capped(
     Ok(out)
 }
 
-/// [`band::crease::plane_crease_clean`] within the units set aside for it
-/// (`PairAsked::crease`): a proof that does not come out in them leaves the pair to the search,
-/// which has the rest of the grant. Run out, it is a proof lost to the grant
-/// (`PairAsked::short`), as a band's is.
+/// A proof within the units set aside for it (`PairAsked::crease`): one that does not come out in
+/// them leaves the pair to the search, which has the rest of the grant. Run out, it is a proof
+/// lost to the grant (`PairAsked::short`), as a band's is.
+fn on_share<T>(
+    budget: &mut Budget,
+    asked: &mut crate::gaps::PairAsked,
+    proof: impl FnOnce(&mut Budget) -> T,
+) -> T {
+    let share = asked.crease.min(budget.remaining());
+    let mut own = Budget::new(share);
+    let proved = proof(&mut own);
+    asked.short |= own.used() > share;
+    let spent = own.used().min(share);
+    asked.crease -= spent;
+    budget.record(spent);
+    proved
+}
+
+/// [`band::crease::plane_crease_clean`] [`on_share`].
 fn crease_clean<'b>(
     faces: [Face<'b>; 2],
     shared: &[EdgeId],
@@ -892,15 +915,10 @@ fn crease_clean<'b>(
     budget: &mut Budget,
     asked: &mut crate::gaps::PairAsked,
 ) -> bool {
-    let share = asked.crease.min(budget.remaining());
-    let mut own = Budget::new(share);
-    let clean =
-        band::crease::plane_crease_clean(faces, shared, asked.allowed, zone, spans, &mut own);
-    asked.short |= own.used() > share;
-    let spent = own.used().min(share);
-    asked.crease -= spent;
-    budget.record(spent);
-    clean
+    let allowed = asked.allowed;
+    on_share(budget, asked, |own| {
+        band::crease::plane_crease_clean(faces, shared, allowed, zone, spans, own)
+    })
 }
 
 /// The part of the budget the crease proofs of a check may spend, and of its grant one pair's: at
@@ -2079,6 +2097,23 @@ fn pair<'n, 'b: 'n>(
     // twin took twice its work with both). Reading a net's heights costs a product a control
     // point, once a face.
     let plane = |f: Face<'_>| matches!(f.surface(), Surface::Plane(_));
+    // Two curved faces on shared edges, decided whole from both faces' enclosures (`band::both`,
+    // row PF6873): before the bands, whose many pieces and the search they leave are what it
+    // spares. The two proofs share one part of the grant, and no pair is tried by both.
+    // perf: PF6873: a pair the proof does not decide pays for its cells and is then asked as
+    // before: up to 1.3e9 instructions, at the most cells. A shallow joint whose bands were
+    // cheap costs more where it is proved too: one curved wall on one curved sheet, leaving it at
+    // slope 0.05, 0.07e9 -> 0.58e9 (at 0.1, 0.07e9 -> 0.24e9; upright, 0.046e9 -> 0.011e9).
+    if proved_one.is_none()
+        && !shared.is_empty()
+        && !band::crease::has_flat(faces, allowed, spans)
+        && on_share(budget, &mut out.asked, |own| {
+            band::both::joined_clean(faces, &shared, allowed, zone, own, stop)
+        })
+        .map_err(|_| CheckError::Cancelled)?
+    {
+        return Ok(());
+    }
     let mut creased = !plane(a) && !plane(b);
     if band::crease::across_the_box([a, b], &shared, allowed, spans) {
         creased = true;
@@ -2397,6 +2432,7 @@ fn pair<'n, 'b: 'n>(
                 boxes,
                 lifts,
                 budget,
+                stop,
             )
         };
         out.asked.short |= short;

@@ -528,7 +528,11 @@ impl NurbsSurface<3> {
     }
 }
 
+mod local;
+mod overlap;
+mod planar;
 mod regular;
+pub use planar::{PlanarFold, TrimSide};
 pub use regular::{MAX_REGULARITY_PATCHES, Regularity};
 
 #[cfg(test)]

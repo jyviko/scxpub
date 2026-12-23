@@ -43,25 +43,32 @@
 //! carry [`crate::PoleFactor::residual`] in their bounds. A collapsed side that is not smooth
 //! has no factor, and its patch is not certified, as before.
 //!
-//! **How.** Each patch's net is moved by the middle of its points' box first (`P − c w`, one
-//! fused multiply-add per coefficient, `gamma(1)` of the moved net), so the forms' rounding
-//! follows the patch's size, not its distance from the origin. The Bezier extraction's own
-//! rounding is not counted, as the pin does not.
+//! **Rounding is never a sign (row PF7028, beyond the pin).** Each patch is taken about a point
+//! of its own with the rounding of its extraction counted (`super::local`; the pin counts
+//! neither), so every coefficient's bound holds for the surface of the stored net. That is not
+//! enough to say that a surface does not turn back: where a flat sheet folds, its normal runs
+//! through zero, and a net flat to `1e-15` has there a normal of `1e-15`, along the plane, which
+//! is not zero and is proved not to be. The caller therefore says how closely the net stands for
+//! its shape: with `within` `e`, the proof is of every surface whose control points are within
+//! `e` along each axis of these (on a pole's band, of the factor's). A sheet that folds back on
+//! itself inside a slab thinner than `2 e` is within `e` of one that folds in the slab's middle
+//! plane, whose normal does vanish, so with half the zone for `e` no such sheet is certified. The
+//! forms are of the stored `w P`; how far those stand off the control points is added to `e`.
 //!
 //! | solidcore at the pin (`sheets.rs`) | here |
 //! |---|---|
 //! | `certify_regular(k, s, 0.0, None)`, `Regularity::{Regular, NotCertified}` | [`NurbsSurface::certify_regular`], [`Regularity`] |
 //! | `RegularityForms::{new, certified, middle, quarters}` at `d = 0` | `Forms` |
-//! | `own_frame`, `reduced_normal_bounded` | `own_frame`, `reduced_normal` |
+//! | `own_frame`, `reduced_normal_bounded` | `super::local`, `reduced_normal` |
 //! | `MAX_REGULARITY_PATCHES` | [`MAX_REGULARITY_PATCHES`] |
 //! | `detect_pole`, `RegularityForms::new_pole` at `d = 0` | [`NurbsSurface::pole_factors`], `Forms::new_pole` |
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Half, MAX_DEGREE, Poly3};
 use scx_num::budget::{Stop, Stopped};
 use scx_num::certified::gamma;
-use scx_num::eft::fma;
 use scx_num::extent2d::Extent2d;
 
+use super::local::LocalPatch;
 use crate::{BernsteinForm, NurbsSurface, NurbsSurfaceError, ParamAxis, PoleFactor, Result};
 
 /// The most patches [`NurbsSurface::certify_regular`] examines past the surface's own Bezier
@@ -105,9 +112,9 @@ struct Forms {
 }
 
 impl Forms {
-    /// The forms of the patch with homogeneous numerators `p` and weight `w`.
-    fn new(p: &[Bernstein2], w: Option<&Bernstein2>) -> Option<Self> {
-        let (p, w) = own_frame(p, w)?;
+    /// The forms of `patch`, for every net within `within` of its own.
+    fn new(patch: &LocalPatch, within: f64) -> Option<Self> {
+        let (p, w) = widened(patch, within)?;
         let n = reduced_normal(&p, w.as_ref())?;
         let x2 = n.dot(&n).ok()?;
         let q0 = x2.mul(&x2).ok()?;
@@ -115,13 +122,26 @@ impl Forms {
     }
 
     /// The forms of a patch on `pole`'s band from the factor's form over it, `M` for `N'`
-    /// (module docs).
-    fn new_pole(form: &BernsteinForm<3>, pole: &PoleFactor) -> Option<Self> {
+    /// (module docs), for every factor within `within` of it.
+    fn new_pole(form: &BernsteinForm<3>, pole: &PoleFactor, within: f64) -> Option<Self> {
         let [x, y, z] = form.coordinates() else {
             return None;
         };
+        // the factor's own net goes into the restriction, so its largest value bounds what
+        // the insertions round
+        let factor = pole.factor();
+        let size = factor
+            .weighted_points()
+            .unwrap_or_else(|| factor.points())
+            .points()
+            .iter()
+            .flatten()
+            .fold(0.0_f64, |m, x| m.max(x.abs()));
+        let levels = 16 * (factor.degree(ParamAxis::U) + factor.degree(ParamAxis::V));
+        let heaviest = form.weight().map_or(1.0, Bernstein2::max_coefficient);
+        let moved = (gamma(levels) * size + within * heaviest) * (1.0 + gamma(4));
         let bounded = |f: &Bernstein2| -> Option<Bounded> {
-            let err = gamma(1) * f.max_abs_coefficient() + pole.residual() + f64::MIN_POSITIVE;
+            let err = moved + pole.residual() + f64::MIN_POSITIVE;
             err.is_finite().then(|| Bounded { f: f.clone(), err })
         };
         // `λ` over the patch: 0 on the side, 1 at the band's other end, `λ_c = g`.
@@ -259,10 +279,9 @@ struct OffsetForms {
 }
 
 impl OffsetForms {
-    /// The forms of the patch with homogeneous numerators `p` and weight `w`, offset by `d`
-    /// along `S_u x S_v`.
-    fn new(p: &[Bernstein2], w: Option<&Bernstein2>, d: f64) -> Option<Self> {
-        let (p, w) = own_frame(p, w)?;
+    /// The forms of `patch` offset by `d` along `S_u x S_v`.
+    fn new(patch: &LocalPatch, d: f64) -> Option<Self> {
+        let (p, w) = widened(patch, 0.0)?;
         let w = w.as_ref();
         let (pu, pv) = (p.deriv_u(), p.deriv_v());
         let (au, av) = match w {
@@ -428,63 +447,34 @@ impl OffsetForms {
     }
 }
 
-/// The patch moved by minus the middle of its points' box: `P − c w` (`P − c` polynomial),
-/// each coefficient one fused multiply-add, bounded by `gamma(1)` of the moved net; the
-/// weight exact. `None` for a weight that is not positive or a point that is not finite.
-fn own_frame(p: &[Bernstein2], w: Option<&Bernstein2>) -> Option<(Bounded3, Option<Bounded>)> {
-    let [px, py, pz] = p else {
-        return None;
+/// The forms of `patch` with `within` more in the bound of each coordinate of each control
+/// point, times the weight. `None` for a weight not shown positive or a form not finite.
+fn widened(patch: &LocalPatch, within: f64) -> Option<(Bounded3, Option<Bounded>)> {
+    let heaviest = match &patch.w {
+        None => 1.0,
+        Some(w) if positive(w.f.min_coefficient() - w.err) => w.f.max_coefficient() + w.err,
+        Some(_) => return None,
     };
-    let ws: Vec<f64> = match w {
-        Some(w) => w.coefficients().to_vec(),
-        None => vec![1.0; px.coefficients().len()],
+    // of the control points, which the stored `w P` the forms are of stand off by the gap
+    let more = if within > 0.0 {
+        within * heaviest + patch.gap
+    } else {
+        0.0
     };
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for (i, &wi) in ws.iter().enumerate() {
-        if !positive(wi) || !wi.is_finite() {
-            return None;
-        }
-        for (k, c) in [px, py, pz].into_iter().enumerate() {
-            let x = c.coefficients().get(i).copied().unwrap_or(f64::NAN) / wi;
-            if !x.is_finite() {
-                return None;
-            }
-            if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
-                *l = l.min(x);
-                *h = h.max(x);
-            }
-        }
-    }
-    let moved = |c: &Bernstein2, k: usize| -> Option<Bounded> {
-        let mid = match (lo.get(k), hi.get(k)) {
-            (Some(&l), Some(&h)) => 0.5 * l + 0.5 * h,
-            _ => 0.0,
-        };
-        let coefficients = c
-            .coefficients()
-            .iter()
-            .zip(&ws)
-            .map(|(&x, &wi)| fma(-mid, wi, x))
-            .collect();
-        let (du, dv) = c.degrees();
-        let f = Bernstein2::new(du, dv, coefficients).ok()?;
-        let size = f.max_abs_coefficient();
-        let err = if size.is_finite() {
-            gamma(1) * size + f64::MIN_POSITIVE
+    let p = patch.p.map(|c| Bounded {
+        f: c.f.clone(),
+        err: if more > 0.0 {
+            (c.err + more) * (1.0 + gamma(4))
         } else {
-            f64::INFINITY
-        };
-        Some(Bounded { f, err })
-    };
-    Some((
-        Poly3::new(moved(px, 0)?, moved(py, 1)?, moved(pz, 2)?),
-        w.cloned().map(Bounded::exact),
-    ))
+            c.err
+        },
+    });
+    let finite = p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+    finite.then(|| (p, patch.w.clone()))
 }
 
 /// The reduced normal `N'` of the net `p` with weights `w`, with error bounds.
-fn reduced_normal(p: &Bounded3, w: Option<&Bounded>) -> Option<Bounded3> {
+pub(super) fn reduced_normal(p: &Bounded3, w: Option<&Bounded>) -> Option<Bounded3> {
     let (pu, pv) = (p.deriv_u(), p.deriv_v());
     let n = pu.cross(&pv).ok()?;
     match w {
@@ -499,8 +489,10 @@ fn reduced_normal(p: &Bounded3, w: Option<&Bounded>) -> Option<Bounded3> {
 }
 
 impl NurbsSurface<3> {
-    /// Whether the surface's normal vanishes nowhere (see the module): it neither folds to
-    /// a cusp nor turns over. [`Regularity::NotCertified`] where that is not proved.
+    /// Whether the normal vanishes nowhere (see the module), on this surface and on every one
+    /// whose control points are within `within` (mm) of its own along each axis: 0 asks it of the
+    /// surface alone; half the zone asks also that it nowhere folds back on itself within the
+    /// zone. [`Regularity::NotCertified`] where that is not proved.
     ///
     /// # Errors
     ///
@@ -508,15 +500,16 @@ impl NurbsSurface<3> {
     /// is set, read at every patch as the pin's `certify_regular_on` asks its cancel
     /// (`k.check_cancelled`) at every box it forms or examines (PF4625: a loft whose ends fold
     /// spends seconds here before it is refused).
-    pub fn certify_regular(&self, stop: &Stop) -> Result<Regularity> {
-        Ok(self.regular_over(&self.bernstein_patches()?, stop)?.0)
+    pub fn certify_regular(&self, within: f64, stop: &Stop) -> Result<Regularity> {
+        Ok(self.regular_over(&self.local_patches()?, within, stop)?.0)
     }
 
-    /// [`Self::certify_regular`] over `patches`, the surface's [`Self::bernstein_patches`],
+    /// [`Self::certify_regular`] over `patches`, the surface's [`Self::local_patches`],
     /// with the number of patches examined.
     fn regular_over(
         &self,
-        patches: &[(Extent2d, BernsteinForm<3>)],
+        patches: &[LocalPatch],
+        within: f64,
         stop: &Stop,
     ) -> Result<(Regularity, usize)> {
         let stopped = || {
@@ -528,17 +521,18 @@ impl NurbsSurface<3> {
         };
         let poles = self.pole_factors();
         let mut stack: Vec<(f64, u32, Forms)> = Vec::new();
-        for (b, form) in patches {
+        for patch in patches {
             stopped()?;
+            let b = &patch.uv;
             let (u0, u1, v0, v1) = (b.x_min(), b.x_max(), b.y_min(), b.y_max());
             let on_band = |p: &&PoleFactor| match p.across() {
                 ParamAxis::U => p.band() == (u0, u1),
                 ParamAxis::V => p.band() == (v0, v1),
             };
             let forms = if let Some(p) = poles.iter().find(on_band) {
-                Forms::new_pole(&p.factor().bernstein_over(b)?, p)
+                Forms::new_pole(&p.factor().bernstein_over(b)?, p, within)
             } else {
-                Forms::new(form.coordinates(), form.weight())
+                Forms::new(patch, within)
             };
             let Some(forms) = forms else {
                 return Ok((Regularity::NotCertified, 0));
@@ -635,8 +629,8 @@ impl NurbsSurface<3> {
                 if poles.iter().any(on_band) {
                     return Ok((Regularity::NotCertified, 0));
                 }
-                let form = self.bernstein_over(&b)?;
-                let Some(forms) = OffsetForms::new(form.coordinates(), form.weight(), d) else {
+                let patch = self.local_patch_over(&b)?;
+                let Some(forms) = OffsetForms::new(&patch, d) else {
                     return Ok((Regularity::NotCertified, 0));
                 };
                 stack.push((forms.middle(), 0, forms));
@@ -670,12 +664,12 @@ impl NurbsSurface<3> {
 /// ([`NurbsSurface::certify_unfolded`]).
 const MAX_JOIN_SPLITS: usize = 6;
 
-/// The reduced partial across `axis` of the patch with homogeneous numerators `p` and weight
-/// `w`: `P_a`, or `w P_a - w_a P` for a rational patch (`w^2 S_a`, a positive multiple of
-/// the partial wherever the weight is not zero). In the patch's own frame (`own_frame`),
-/// which leaves it unchanged: `w (P - c w)_a - w_a (P - c w) = w P_a - w_a P`.
-fn reduced_partial(p: &[Bernstein2], w: Option<&Bernstein2>, axis: ParamAxis) -> Option<Bounded3> {
-    let (p, w) = own_frame(p, w)?;
+/// The reduced partial across `axis` of `patch`, for every net within `within` of its own:
+/// `P_a`, or `w P_a - w_a P` for a rational patch (`w^2 S_a`, a positive multiple of the
+/// partial wherever the weight is not zero). The patch's own point leaves it unchanged:
+/// `w (P - c w)_a - w_a (P - c w) = w P_a - w_a P`.
+fn reduced_partial(patch: &LocalPatch, axis: ParamAxis, within: f64) -> Option<Bounded3> {
+    let (p, w) = widened(patch, within)?;
     let along = |f: &Bounded3| match axis {
         ParamAxis::U => f.deriv_u(),
         ParamAxis::V => f.deriv_v(),
@@ -759,7 +753,8 @@ impl NurbsSurface<3> {
     /// dot product of the two reduced partials (`w P_a - w_a P`, a positive multiple of
     /// `S_a`) along the line, less its running error bound, above 0; a line not proved is
     /// halved, at most `MAX_JOIN_SPLITS` times. [`Regularity::NotCertified`] where any of
-    /// this is not proved, or a weight is not positive.
+    /// this is not proved, or a weight is not positive. All of it is proved of every surface
+    /// whose control points are within `within` of these ([`Self::certify_regular`]).
     ///
     /// This certifies what `SmBSplineSurface` test 5 reads off the net ("a planar control
     /// net that doubles back on itself"): a control net may turn back where the surface does
@@ -770,12 +765,17 @@ impl NurbsSurface<3> {
     ///
     /// Those of [`NurbsSurface::bernstein_over`]; [`NurbsSurfaceError::Stopped`] as
     /// [`Self::certify_regular`].
-    pub fn certify_unfolded(&self, seams: &[ParamAxis], stop: &Stop) -> Result<Regularity> {
-        let patches = self.bernstein_patches()?;
-        if self.regular_over(&patches, stop)?.0 != Regularity::Regular {
+    pub fn certify_unfolded(
+        &self,
+        seams: &[ParamAxis],
+        within: f64,
+        stop: &Stop,
+    ) -> Result<Regularity> {
+        let patches = self.local_patches()?;
+        if self.regular_over(&patches, within, stop)?.0 != Regularity::Regular {
             return Ok(Regularity::NotCertified);
         }
-        // the spans along each direction, as `bernstein_patches` orders its boxes (U-major)
+        // the spans along each direction, as `local_patches` orders its patches (U-major)
         let spans = |axis: ParamAxis| -> Vec<(f64, usize)> {
             let breaks: Vec<(f64, usize)> = self.knot_vector(axis).breakpoints().collect();
             breaks
@@ -791,7 +791,7 @@ impl NurbsSurface<3> {
         if patches.len() != us.len() * vs.len() {
             return Ok(Regularity::NotCertified);
         }
-        let form = |iu: usize, iv: usize| patches.get(iu * vs.len() + iv).map(|(_, f)| f);
+        let form = |iu: usize, iv: usize| patches.get(iu * vs.len() + iv);
         for (axis, along, count_across) in
             [(ParamAxis::U, &us, vs.len()), (ParamAxis::V, &vs, us.len())]
         {
@@ -817,8 +817,8 @@ impl NurbsSurface<3> {
                     let (Some(below), Some(above)) = pair else {
                         return Ok(Regularity::NotCertified);
                     };
-                    let edge = |form: &BernsteinForm<3>, high: bool| -> Option<Bounded3> {
-                        let d = reduced_partial(form.coordinates(), form.weight(), axis)?;
+                    let edge = |patch: &LocalPatch, high: bool| -> Option<Bounded3> {
+                        let d = reduced_partial(patch, axis, within)?;
                         Some(Poly3::new(
                             side(&d.x, axis, high)?,
                             side(&d.y, axis, high)?,
@@ -870,15 +870,15 @@ mod tests {
         stop.set();
         let s = square(2.0, [0.0, 1.0, 1.0, 0.0]);
         assert_eq!(
-            s.certify_regular(&stop),
+            s.certify_regular(0.0, &stop),
             Err(NurbsSurfaceError::Stopped(Stopped))
         );
         assert_eq!(
-            s.certify_unfolded(&[], &stop),
+            s.certify_unfolded(&[], 0.0, &stop),
             Err(NurbsSurfaceError::Stopped(Stopped))
         );
         assert_eq!(
-            s.certify_regular(&Stop::new()).unwrap(),
+            s.certify_regular(0.0, &Stop::new()).unwrap(),
             Regularity::Regular
         );
     }
@@ -886,12 +886,14 @@ mod tests {
     #[test]
     fn a_flat_square_and_a_saddle_are_regular() {
         assert_eq!(
-            square(1.0, [0.0; 4]).certify_regular(&Stop::new()).unwrap(),
+            square(1.0, [0.0; 4])
+                .certify_regular(0.0, &Stop::new())
+                .unwrap(),
             Regularity::Regular
         );
         assert_eq!(
             square(2.0, [0.0, 1.0, 1.0, 0.0])
-                .certify_regular(&Stop::new())
+                .certify_regular(0.0, &Stop::new())
                 .unwrap(),
             Regularity::Regular
         );
@@ -901,7 +903,9 @@ mod tests {
     #[test]
     fn a_patch_with_no_normal_is_not_certified() {
         assert_eq!(
-            square(0.0, [0.0; 4]).certify_regular(&Stop::new()).unwrap(),
+            square(0.0, [0.0; 4])
+                .certify_regular(0.0, &Stop::new())
+                .unwrap(),
             Regularity::NotCertified
         );
     }
@@ -924,7 +928,7 @@ mod tests {
         .unwrap();
         let s = NurbsSurface::new(k.clone(), k, net, None).unwrap();
         assert_eq!(
-            s.certify_regular(&Stop::new()).unwrap(),
+            s.certify_regular(0.0, &Stop::new()).unwrap(),
             Regularity::NotCertified
         );
     }
@@ -945,11 +949,11 @@ mod tests {
 
     /// The forms of the surface's only Bezier patch.
     fn only_patch(s: &NurbsSurface<3>) -> Forms {
-        let patches = s.bernstein_patches().unwrap();
-        let [(_, form)] = patches.as_slice() else {
+        let patches = s.local_patches().unwrap();
+        let [patch] = patches.as_slice() else {
             panic!("one patch");
         };
-        Forms::new(form.coordinates(), form.weight()).unwrap()
+        Forms::new(patch, 0.0).unwrap()
     }
 
     /// Row PF6265: the strip whose section leaves along `a = (1, e)` and arrives along
@@ -969,7 +973,7 @@ mod tests {
         assert!(!forms.squared_certified());
         assert!(forms.separated());
         assert_eq!(
-            s.certify_regular(&Stop::new()).unwrap(),
+            s.certify_regular(0.0, &Stop::new()).unwrap(),
             Regularity::Regular
         );
         // a turn about `(1, 2, 3) / |.|` by 0.7 radians, then a move by `(1e3, -2e3, 5e2)`
@@ -989,9 +993,67 @@ mod tests {
         let s = strip([1.0, e], [-2.0, e], turned);
         assert!(only_patch(&s).separated());
         assert_eq!(
-            s.certify_regular(&Stop::new()).unwrap(),
+            s.certify_regular(0.0, &Stop::new()).unwrap(),
             Regularity::Regular
         );
+    }
+
+    /// Row PF7028: the top of a box 2 by 3 as a bicubic of one span, its inner control point moved
+    /// by `(-s, 0, h)`. Its normal is `(-3 h B_u, -2 h B_v, 6 - 3 s B_u)`, `B = B1(u) B1(v)`, which is
+    /// 0 nowhere for any `h` but 0: `B_u = 2 / s` where the last part is. So the surface is
+    /// proved regular, at `h = 1e-15` too, though it folds back over itself from `s = 1.5` as
+    /// the flat one does. Asked to within half the zone it is not, wherever `h` is within it.
+    #[test]
+    fn a_fold_flat_to_rounding_is_not_certified_within_the_zone() {
+        let net = |s: f64, h: f64| {
+            let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = (0..4)
+                .flat_map(|i| (0..4).map(move |j| (i, j)))
+                .map(|(i, j)| {
+                    let on = if (i, j) == (1, 1) { 1.0 } else { 0.0 };
+                    [
+                        2.0 * f64::from(i) / 3.0 - s * on,
+                        f64::from(j),
+                        1.0 + h * on,
+                    ]
+                })
+                .collect();
+            NurbsSurface::new(k(), k(), Net::new(4, 4, points).unwrap(), None).unwrap()
+        };
+        let zone = 1e-5;
+        for h in [4.0 * f64::EPSILON, 1e-12, 1e-8, 1e-5] {
+            for s in [1.6, 2.0, 3.0] {
+                let n = net(s, h);
+                assert_eq!(
+                    n.certify_regular(0.0, &Stop::new()).unwrap(),
+                    Regularity::Regular,
+                    "s {s} h {h}"
+                );
+                for got in [
+                    n.certify_regular(0.5 * zone, &Stop::new()).unwrap(),
+                    n.certify_unfolded(&[], 0.5 * zone, &Stop::new()).unwrap(),
+                ] {
+                    assert_eq!(got, Regularity::NotCertified, "s {s} h {h}");
+                }
+            }
+        }
+        // no fold, or a bend with room in it
+        for (s, h) in [
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (1.4, 0.0),
+            (1.6, 0.02),
+            (2.0, 0.02),
+            (3.0, 1.1),
+        ] {
+            assert_eq!(
+                net(s, h)
+                    .certify_unfolded(&[], 0.5 * zone, &Stop::new())
+                    .unwrap(),
+                Regularity::Regular,
+                "s {s} h {h}"
+            );
+        }
     }
 
     /// A strip whose section turns back on itself (`b = -a`) has a cusp along `u = 1/2`
@@ -1001,7 +1063,7 @@ mod tests {
         let s = strip([1.0, 0.0], [-1.0, 0.0], |p| p);
         assert!(!only_patch(&s).separated());
         assert_eq!(
-            s.certify_regular(&Stop::new()).unwrap(),
+            s.certify_regular(0.0, &Stop::new()).unwrap(),
             Regularity::NotCertified
         );
     }
@@ -1075,7 +1137,7 @@ mod tests {
             let net = Net::new(3, 3, pts).unwrap();
             let s = NurbsSurface::new(k.clone(), k.clone(), net, None).unwrap();
             let plain = s
-                .regular_over(&s.bernstein_patches().unwrap(), &Stop::new())
+                .regular_over(&s.local_patches().unwrap(), 0.0, &Stop::new())
                 .unwrap();
             let offset = s.offset_regular_counted(0.5, all).unwrap();
             for (what, (got, examined)) in [("plain", plain), ("offset", offset)] {
@@ -1137,7 +1199,7 @@ mod tests {
         use crate::pole_factor::tests::{cone, polar_cap, rational};
         let cap = polar_cap();
         assert_eq!(
-            cap.certify_regular(&Stop::new()).unwrap(),
+            cap.certify_regular(0.0, &Stop::new()).unwrap(),
             Regularity::Regular
         );
         let (pts, ws) = (cap.points(), cap.weights().unwrap());
@@ -1150,11 +1212,13 @@ mod tests {
             .collect();
         let rows: Vec<&[([f64; 3], f64)]> = rows.iter().map(Vec::as_slice).collect();
         assert_eq!(
-            rational(2, 2, &rows).certify_regular(&Stop::new()).unwrap(),
+            rational(2, 2, &rows)
+                .certify_regular(0.0, &Stop::new())
+                .unwrap(),
             Regularity::Regular
         );
         assert_eq!(
-            cone().certify_regular(&Stop::new()).unwrap(),
+            cone().certify_regular(0.0, &Stop::new()).unwrap(),
             Regularity::NotCertified
         );
     }

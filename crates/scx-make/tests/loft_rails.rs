@@ -403,7 +403,7 @@ fn a_fuselage_of_one_curve_ellipses_follows_a_rail_beside_its_seam() {
         (150.0, 5.0, 40.0, 40.0),
         (380.0, 5.0, 10.0, 10.0),
     ];
-    let sections: Vec<Section> = at
+    let whole: Vec<Section> = at
         .iter()
         .map(|&(x, z, a, b)| {
             let plane = Frame::new(
@@ -425,7 +425,8 @@ fn a_fuselage_of_one_curve_ellipses_follows_a_rail_beside_its_seam() {
                 };
                 vec![arc(start, half), arc(half, start)]
             };
-            Section::new(plane, segments)
+            let joins = (0..segments.len()).map(|i| i > 0).collect();
+            Section::new(plane, segments).with_joins(joins)
         })
         .collect();
     let rails = [
@@ -459,25 +460,29 @@ fn a_fuselage_of_one_curve_ellipses_follows_a_rail_beside_its_seam() {
         ]),
     ];
     let tol = 0.05;
-    let m = railed(&sections, &rails, tol).unwrap();
-    // scx has no whole ellipse of one segment: each section is two half-ellipses, so two walls
-    // where the pin's one curve makes one.
-    assert_eq!(m.faces.walls.len(), 2);
-    assert_valid(&m.body);
-    assert_certified(&m, 4, tol);
-    for rail in &rails {
-        let off = sampled_off(&m, rail, 50);
-        assert!(off <= tol, "{off}");
+    // scx has no whole ellipse of one segment: each section is two half-ellipses. Joined into the
+    // one curve they are they make one wall, as the pin's; not joined, two.
+    let apart = |s: &Section| Section::new(s.frame, s.segments.clone());
+    let halves: Vec<Section> = whole.iter().map(apart).collect();
+    for (sections, walls) in [(&whole, 1), (&halves, 2)] {
+        let m = railed(sections, &rails, tol).unwrap();
+        assert_eq!(m.faces.walls.len(), walls);
+        assert_valid(&m.body);
+        assert_certified(&m, 4, tol);
+        for rail in &rails {
+            let off = sampled_off(&m, rail, 50);
+            assert!(off <= tol, "{off}");
+        }
+        let d = fine();
+        let report = scx_check::check(
+            &m.body,
+            &mut PlainCx::new().cx(&d),
+            scx_check::Scope::Import,
+        )
+        .unwrap();
+        assert!(report.is_clean(), "{report:?}");
+        assert_eq!(report.class, scx_check::Class::Solid);
     }
-    let d = fine();
-    let report = scx_check::check(
-        &m.body,
-        &mut PlainCx::new().cx(&d),
-        scx_check::Scope::Import,
-    )
-    .unwrap();
-    assert!(report.is_clean(), "{report:?}");
-    assert_eq!(report.class, scx_check::Class::Solid);
 }
 
 /// The rational quadratic quarter arc from `a` round the corner `c` to `b`.

@@ -8,8 +8,8 @@
 //! it:
 //!
 //! - **A near miss.** Two curves run closer than their chords sag, and the chords cross. Both
-//!   segments are cut on their curves at the crossing (the pin's `untangle`), at most
-//!   [`MEND_ROUNDS`] times over. A pair is cut only where the two pieces of curve are proved
+//!   segments are cut on their curves at the crossing (the pin's `untangle`), and one that
+//!   crosses again in its middle ([`Place`]), at most [`MEND_ROUNDS`] times over. A pair is cut only where the two pieces of curve are proved
 //!   at least the body's zone apart ([`Curve::proved_apart`]): edges that meet are pinched (a
 //!   planar face) or refused, however fine their chords.
 //! - **A spike of no width.** One straight edge runs back along another, its end vertex inside
@@ -106,9 +106,18 @@ pub(crate) struct Cut {
     /// The fraction of the segment's parameters to put it at, strictly inside; at 1, with a
     /// vertex, the segment's end, a sample, is that vertex (a touch at a node).
     pub(crate) at: f64,
+    /// Which place of the segment that is, one name for it on every polyline that has the segment,
+    /// whichever way it runs: its fraction from the end of lower index ([`from_low`]), as it was
+    /// asked. Turned round twice, `at` may be another number.
+    pub(crate) place: f64,
     /// The vertex to put there, with a bound on its distance from the curve at `at`; `None` for
     /// the curve's own point.
     pub(crate) vertex: Option<(u32, f64)>,
+}
+
+/// The fraction from the end of lower index of the place `at` of the segment from `p` to `q`.
+pub(crate) fn from_low([p, q]: [u32; 2], at: f64) -> f64 {
+    if p <= q { at } else { 1.0 - at }
 }
 
 impl Cut {
@@ -118,6 +127,27 @@ impl Cut {
             .then(self.at.total_cmp(&other.at))
             .then(self.vertex.map(|v| v.0).cmp(&other.vertex.map(|v| v.0)))
     }
+}
+
+/// Where a chord that crosses another is cut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    /// At the crossing, in the first round: it parts the two there at once.
+    Crossing,
+    /// In the middle, in every later round.
+    ///
+    /// Two curves that meet at both ends along one tangent (a mitre's ellipse and the next
+    /// pipe's curve, PF7177) run nearer than their chords sag beside each end, and the chords
+    /// cross a hundredth or two from their ends. Cut there, all but that hundredth is left as
+    /// one chord, sagging as far and crossing again beside its new end: all [`MEND_ROUNDS`]
+    /// went on it. The pin cuts so too, and refuses or fills such a face with holes.
+    ///
+    /// Why this ends: only chords whose curves are proved the zone apart are cut. Chords within
+    /// half the zone of such curves cannot cross, and a halved chord sags about a quarter as
+    /// far, so a chord off by `c` is parted in about `log4(2 c / zone)` rounds: 9 for a chord of
+    /// 1 mm at a zone of 1e-5. Curves not proved apart are never cut here: a plane's take a
+    /// common node ([`pinch`]), and a face with neither is refused as it was, in its first round.
+    Middle,
 }
 
 /// A segment of a face's boundary.
@@ -150,6 +180,7 @@ impl Side<'_> {
             line: self.line,
             segment: self.segment,
             at,
+            place: from_low(self.ends, at),
             vertex: None,
         })
     }
@@ -181,7 +212,8 @@ fn plane_of(face: Face<'_>) -> Option<&Plane> {
 }
 
 /// Mends the polylines of the wireframe `on` ([`crate::wire::wire`]) for the planar faces of
-/// `ids`, sorted, by `put` ([`crate::face::cut_edges`]). Whether any changed; with `must`, not unless that face
+/// `ids`, sorted, by `put` ([`crate::face::cut_edges`], which answers whether it made any of the
+/// cuts: with none made, the next round would find the same). Whether any changed; with `must`, not unless that face
 /// has no fault left that is known.
 pub(crate) fn repair(
     body: &Brep,
@@ -190,19 +222,24 @@ pub(crate) fn repair(
     must: Option<FaceId>,
     on: &mut (Mesh, Vec<Vec<f64>>),
     line_of: &[usize],
-    mut put: impl FnMut(&mut (Mesh, Vec<Vec<f64>>), &[Cut]) -> Result<(), TessError>,
+    mut put: impl FnMut(&mut (Mesh, Vec<Vec<f64>>), &[Cut]) -> Result<bool, TessError>,
     stop: &Stop,
 ) -> Result<bool, TessError> {
     let mut look: BTreeSet<FaceId> = ids.iter().copied().collect();
     let mut changed = false;
     for round in 0..=MEND_ROUNDS {
         let mut cuts = Vec::new();
+        let place = if round == 0 {
+            Place::Crossing
+        } else {
+            Place::Middle
+        };
         // The refused face first: with no mend for it the rest is not looked at.
         let first = must.filter(|f| look.contains(f));
         let rest = look.iter().copied().filter(|f| Some(*f) != first);
         for id in first.into_iter().chain(rest) {
             stop.check()?;
-            match found(body, reach, id, on, line_of, stop)? {
+            match found(body, reach, id, on, line_of, place, stop)? {
                 // The refused face's fault is not one of these.
                 Some(found) if round == 0 && must == Some(id) && found.is_empty() => {
                     return Ok(false);
@@ -226,7 +263,9 @@ pub(crate) fn repair(
             .flat_map(|e| e.uses().map(|u| u.face().id()).collect::<Vec<_>>())
             .filter(|f| ids.binary_search(f).is_ok())
             .collect();
-        put(on, &cuts)?;
+        if !put(on, &cuts)? {
+            break;
+        }
         changed = true;
     }
     // Still crossing: the refused face's own refusal stands.
@@ -248,7 +287,7 @@ pub(crate) fn hopeful(
             return Ok(true);
         }
         stop.check()?;
-        let found = found(body, reach, id, on, line_of, stop)?;
+        let found = found(body, reach, id, on, line_of, Place::Crossing, stop)?;
         Ok(found.is_some_and(|cuts| !cuts.is_empty()))
     })
 }
@@ -261,6 +300,7 @@ fn found(
     id: FaceId,
     on: &(Mesh, Vec<Vec<f64>>),
     line_of: &[usize],
+    place: Place,
     stop: &Stop,
 ) -> Result<Option<Vec<Cut>>, TessError> {
     let Some(face) = body.face(id) else {
@@ -268,7 +308,7 @@ fn found(
     };
     let reach = reach.on(face);
     segments(body, on, line_of, face).map_or(Ok(None), |(s, rings)| {
-        faults(&s, &rings, &on.0, body.vertices().len(), reach, stop)
+        faults(&s, &rings, &on.0, body.vertices().len(), reach, place, stop)
     })
 }
 
@@ -359,6 +399,7 @@ fn faults(
     wire: &Mesh,
     vertices: usize,
     reach: Reach,
+    place: Place,
     stop: &Stop,
 ) -> Result<Option<Vec<Cut>>, TessError> {
     let zone = reach.zone;
@@ -427,6 +468,10 @@ fn faults(
         // A straight edge is its chord already.
         for (seg, at) in [(a, at[0]), (b, at[1])] {
             if !seg.straight() {
+                let at = match place {
+                    Place::Crossing => at,
+                    Place::Middle => 0.5,
+                };
                 let Some(cut) = seg.cut(at) else {
                     return Ok(None);
                 };
@@ -512,6 +557,7 @@ fn same_node(
         line: y.line,
         segment: y.segment,
         at: 1.0,
+        place: from_low(y.ends, 1.0),
         vertex: Some((e, off(y.curve, y.over[1], at(e)?))),
     })
 }
@@ -661,6 +707,7 @@ fn vertex_on(on: &Side<'_>, v: u32, wire: &Mesh, zone: Length) -> Option<Cut> {
         line: on.line,
         segment: on.segment,
         at,
+        place: from_low(on.ends, at),
         vertex: Some((v, off)),
     })
 }
@@ -759,6 +806,7 @@ fn pinch(on: &Side<'_>, rings: &[Ring], wire: &Mesh, chord: f64) -> Option<Cut> 
         line: on.line,
         segment: on.segment,
         at,
+        place: from_low(on.ends, at),
         vertex: Some((i, off)),
     })
 }
@@ -866,14 +914,23 @@ mod tests {
         let idle = |_: &mut (Mesh, Vec<Vec<f64>>), cuts: &[Cut]| {
             assert!(!cuts.is_empty());
             rounds += 1;
-            Ok(())
+            Ok(true)
         };
         let must = ids.iter().copied().find(|&id| {
             let face = b.face(id).unwrap();
             plane_of(face)
                 .and_then(|_| segments(&b, &on, &line_of, face))
                 .and_then(|(s, r)| {
-                    faults(&s, &r, &on.0, b.vertices().len(), reach, &Stop::new()).unwrap()
+                    faults(
+                        &s,
+                        &r,
+                        &on.0,
+                        b.vertices().len(),
+                        reach,
+                        Place::Crossing,
+                        &Stop::new(),
+                    )
+                    .unwrap()
                 })
                 .is_some_and(|cuts| !cuts.is_empty())
         });
@@ -950,9 +1007,15 @@ mod tests {
                 if seen > before {
                     for _ in 0..2 {
                         let n = b.vertices().len();
-                        let cuts =
-                            faults(&s, &rings, &on.0, n, reach.on(face), &Stop::new()).unwrap();
-                        assert_eq!(cuts.is_none(), cross);
+                        for place in [Place::Crossing, Place::Middle] {
+                            let reach = reach.on(face);
+                            let cuts =
+                                faults(&s, &rings, &on.0, n, reach, place, &Stop::new()).unwrap();
+                            assert_eq!(cuts.is_none(), cross);
+                            // A chord that crosses again is halved.
+                            let halved = cuts.is_some_and(|c| c.iter().all(|c| c.at == 0.5));
+                            assert_eq!(halved, !cross && place == Place::Middle);
+                        }
                         s.reverse();
                     }
                 }

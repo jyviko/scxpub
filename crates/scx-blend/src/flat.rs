@@ -36,16 +36,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::{Curve, Line};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, UseGeom, VertexId};
+use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::domain::ParamDomain;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Plane, RecognizeKinds, Recognized, Surface, SurfaceError, recognize, recognize_kinds,
 };
@@ -110,7 +112,7 @@ pub(crate) fn proved_plane(
     if !matches!(s, Surface::Nurbs(_)) {
         return Ok(None);
     }
-    let Some(over) = f.uv_box().and_then(|b| clipped(s, b)) else {
+    let Some(over) = patch(f) else {
         return Ok(None);
     };
     plane_over(s, &over, acc, budget, stop)
@@ -176,13 +178,134 @@ pub(crate) fn whole_plane(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Plane>, Halt> {
-    match body.face(face).map(scx_brep::Face::surface) {
+    match body.face(face).map(Face::surface) {
         Some(Surface::Plane(p)) => Ok(Some(*p)),
         Some(s @ Surface::Nurbs(n)) => match Accuracy::new(Length::from_mm(tol)) {
             Some(acc) => plane_over(s, &n.domain(), acc, budget, stop),
             None => Ok(None),
         },
         _ => Ok(None),
+    }
+}
+
+/// The patch of `f`'s surface [`proved_plane`] proves: the face's uv box clipped to the
+/// surface's own domain. `None` where there is no box, or nothing is left of it.
+fn patch(f: Face<'_>) -> Option<Extent2d> {
+    f.uv_box().and_then(|b| clipped(f.surface(), b))
+}
+
+/// The patch of the NURBS surface of `face` the face lies on, proved within `acc` of a plane
+/// as [`proved_plane`] proves it, for a caller that reads the plane off the patch itself.
+/// `None` where none is proved, or for another surface.
+///
+/// The box's sides are its loops' enclosures, rounded outward, so a face that ends on a knot
+/// has a box a few roundings past it, onto a span the face is not on. Such a side is put on
+/// the knot where the loops' own pcurves are proved to stay on the near side of it
+/// ([`trimmed`]). Elsewhere the box is kept whole: nearness to a knot does not tell the
+/// padding from the face.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn proved_patch(
+    body: &Brep,
+    face: FaceId,
+    acc: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, Halt> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let s = f.surface();
+    let (Surface::Nurbs(n), Some(over)) = (s, patch(f)) else {
+        return Ok(None);
+    };
+    let over = trimmed(f, n, &over);
+    Ok(plane_over(s, &over, acc, budget, stop)?.map(|_| over))
+}
+
+/// `over`, the uv box of `f` on its net `n`, with each side put on the last knot inside it
+/// where every pcurve of the face's loops is proved on the near side of that knot
+/// ([`stays`]): the face lies within its outer loop, so nothing of it is left out.
+///
+/// A side at the end of the net's domain is left alone (a face with no outer loop has the
+/// whole domain for its box, and its loops do not bound it), and so is a closed direction,
+/// where a loop may lie a period off.
+fn trimmed(f: Face<'_>, n: &NurbsSurface<3>, over: &Extent2d) -> Extent2d {
+    let domain = f.surface().domain();
+    let side = |axis: ParamAxis, d: ParamDomain, lo: f64, hi: f64| {
+        let ParamDomain::Bounded(d) = d else {
+            return (lo, hi);
+        };
+        let on = |k: f64, above: bool| f.uses().all(|u| stays(u.geom(), axis, k, above));
+        let inside = || n.knots(axis).iter().copied().filter(|k| lo < *k && *k < hi);
+        let first = inside().next().filter(|k| d.min() < lo && on(*k, true));
+        let last = inside()
+            .next_back()
+            .filter(|k| hi < d.max() && on(*k, false));
+        (first.unwrap_or(lo), last.unwrap_or(hi))
+    };
+    let (u0, u1) = side(ParamAxis::U, domain.u, over.x_min(), over.x_max());
+    let (v0, v1) = side(ParamAxis::V, domain.v, over.y_min(), over.y_max());
+    Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(*over)
+}
+
+/// Whether the whole of a use's image in uv is proved at `knot` or on one side of it along
+/// `axis`: `above` it or below. A line is read at its two ends and a NURBS curve by its
+/// control points (it lies in their hull), on the stored numbers with no rounding
+/// ([`Expansion`]); any other kind by its enclosure.
+///
+/// A rational curve is `sum N_i q_i / sum N_i w_i` of its stored homogeneous points `q_i`, so
+/// with positive weights it stays where every `q_i - knot w_i` does. Its points `P_i` do not
+/// tell: `q_i = P_i w_i` and `P_i = q_i / w_i` are rounded, and a curve whose points are all
+/// on the knot can cross it.
+fn stays(geom: &UseGeom, axis: ParamAxis, knot: f64, above: bool) -> bool {
+    let along = |x: f64, y: f64| match axis {
+        ParamAxis::U => x,
+        ParamAxis::V => y,
+    };
+    let side = |s: i32| if above { s >= 0 } else { s <= 0 };
+    let near = |x: &Expansion| side(x.sub(&Expansion::of(knot)).sign());
+    let (curve, over) = match geom {
+        UseGeom::Point(p) => return near(&Expansion::of(along(p.x, p.y))),
+        UseGeom::Pcurve { curve, interval } => (curve, *interval),
+    };
+    match curve {
+        Curve2::Line(l) => {
+            let (o, d) = (l.origin(), l.direction());
+            let (o, d) = (
+                Expansion::of(along(o.x, o.y)),
+                Expansion::of(along(d.x, d.y)),
+            );
+            [over.min(), over.max()]
+                .iter()
+                .all(|t| near(&o.add(&d.mul(&Expansion::of(*t)))))
+        }
+        Curve2::Nurbs(c)
+            if c.domain().min() <= over.min()
+                && over.max() <= c.domain().max()
+                && c.weights().is_none_or(|w| w.iter().all(|w| *w > 0.0)) =>
+        {
+            match c.weighted_points().zip(c.weights()) {
+                None => c
+                    .points()
+                    .iter()
+                    .all(|p| near(&Expansion::of(along(p[0], p[1])))),
+                Some((q, w)) => q.iter().zip(w).all(|(q, w)| {
+                    let on = Expansion::of(knot).mul(&Expansion::of(*w));
+                    side(Expansion::of(along(q[0], q[1])).sub(&on).sign())
+                }),
+            }
+        }
+        _ => {
+            let p = curve.enclose_over(over.min(), over.max());
+            let x = match axis {
+                ParamAxis::U => p.x,
+                ParamAxis::V => p.y,
+            };
+            if above { x.lo >= knot } else { x.hi <= knot }
+        }
     }
 }
 
@@ -548,8 +671,21 @@ fn cliff_refused(route: &CornerRoute) -> bool {
     )
 }
 
+/// NURBS faces to put on their planes, and the corner they are asked for by.
+pub(crate) struct CornerFlats {
+    /// The first corner whose faces are among them, in the plan's order.
+    pub vertex: VertexId,
+    /// Whether a turn of two net rounds that builds on its nets
+    /// ([`crate::corner::turns_on_nets`]) is among the corners whose faces these are: the planes
+    /// replace that route, and it is not tried after them.
+    pub replaces: bool,
+    /// Each face with its plane.
+    pub with: OnPlanes,
+}
+
 /// The NURBS faces, each with its plane, at the corners of `plan` that `routes` send to the
-/// setback as `NotPlanar` or refuse as a turn ([`flattens`]) where every round at the corner is a line edge between planes once
+/// setback as `NotPlanar` or refuse as a turn ([`flattens`]), or turn on two nets
+/// ([`crate::corner::turns_on_nets`]), where every round at the corner is a line edge between planes once
 /// its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
 /// ([`Flats::plane`]). A corner with a face or edge that is not so proved adds nothing, so
 /// its refusal stands; a corner with no NURBS face adds nothing (it is refused for another
@@ -557,7 +693,9 @@ fn cliff_refused(route: &CornerRoute) -> bool {
 /// cliff join refused (row `PT17`) the NURBS planes at its vertex are put on their planes,
 /// whatever its edges ([`Flats::at_vertex`]): the pin reads a planar B-spline face there as
 /// its plane (`plane_of`, WR-635), and the cliff shapes take planes.
-/// Sorted by face, each once.
+/// Sorted by face, each once. `None` where no corner adds a face. What the answer says of the
+/// corners is read from those that added one, whatever the plan's order: a corner left on its
+/// nets decides nothing.
 ///
 /// # Errors
 ///
@@ -565,20 +703,28 @@ fn cliff_refused(route: &CornerRoute) -> bool {
 pub(crate) fn corner_flats<R>(
     body: &Brep,
     plan: &Plan,
+    asks: &[crate::BlendAsk],
     routes: &[(R, CornerRoute)],
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Vec<(FaceId, Surface)>, InsertError> {
+) -> Result<Option<CornerFlats>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
+    let mut from: Vec<(VertexId, bool)> = Vec::new();
     let mut flats = Flats::default();
     let mut with: BTreeMap<FaceId, Plane> = BTreeMap::new();
     let mut edges = BTreeSet::new();
     for (corner, (_, route)) in plan.corners().iter().zip(routes) {
-        if !flattens(route) {
+        let builds = !flattens(route);
+        if builds && !crate::corner::turns_on_nets(body, plan, asks, corner, route) {
             continue;
         }
         if cliff_refused(route) {
-            flats.at_vertex(body, corner.vertex(), &mut with, budget, cx)?;
+            let mut own = BTreeMap::new();
+            flats.at_vertex(body, corner.vertex(), &mut own, budget, cx)?;
+            if !own.is_empty() {
+                from.push((corner.vertex(), builds));
+                with.extend(own);
+            }
             continue;
         }
         let mut found: Vec<(FaceId, Plane)> = Vec::new();
@@ -609,6 +755,9 @@ pub(crate) fn corner_flats<R>(
             }
         }
         if all {
+            if !found.is_empty() {
+                from.push((corner.vertex(), builds));
+            }
             with.extend(found);
             edges.extend(corner.blended());
         }
@@ -616,7 +765,11 @@ pub(crate) fn corner_flats<R>(
     if !with.is_empty() {
         flats.at_ends(body, &edges, &mut with, budget, cx)?;
     }
-    Ok(surfaces(with))
+    Ok(from.first().map(|&(vertex, _)| CornerFlats {
+        vertex,
+        replaces: from.iter().any(|&(_, builds)| builds),
+        with: surfaces(with),
+    }))
 }
 
 /// The NURBS faces, each with its plane, to put on their planes where the round of `edge`
@@ -635,7 +788,7 @@ pub(crate) fn run_out_flats(
     face: FaceId,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Option<(VertexId, OnPlanes)>, InsertError> {
+) -> Result<Option<CornerFlats>, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
     let net = body
         .face(face)
@@ -660,7 +813,11 @@ pub(crate) fn run_out_flats(
     }
     let mut with = BTreeMap::new();
     flats.at_ends(body, &[edge].into(), &mut with, budget, cx)?;
-    Ok(Some((end.id(), surfaces(with))))
+    Ok(Some(CornerFlats {
+        vertex: end.id(),
+        replaces: false,
+        with: surfaces(with),
+    }))
 }
 
 /// The NURBS planes about `edges` for their run-out (row `PF1926`, the pin's
@@ -799,12 +956,16 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_curve::Line2;
+    use scx_make::Span;
     use scx_num::budget::Stop;
     use scx_num::cert::{Basis, Recorded};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+    use scx_num::vector2d::Vec2;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_planar::{Region, Segment};
 
     const TOL: f64 = 5e-6;
 
@@ -842,6 +1003,99 @@ mod tests {
             read(&made.body, &off).is_some(),
             "a stored plane is not promotion"
         );
+    }
+
+    /// The twin of a block of 10 in nets, its side `bowed` bulged by a half in the middle, and its
+    /// four top edges asked round.
+    fn bowed_twin(bowed: usize) -> (Brep, [crate::BlendAsk; 1]) {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = scx_make::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &mut cx).unwrap();
+        let twin = scx_bodyq::nurbs_twin(&made.body, &[]).unwrap().body;
+        let side = twin.face(made.faces.sides[bowed]).unwrap();
+        let (s, over) = (side.surface().clone(), side.uv_box().unwrap());
+        let (i, j) = (over.x_interval(), over.y_interval());
+        let out = (s.point(over.mid()) - Point3::new(5.0, 5.0, 5.0)) * 0.4;
+        let knots = |e: Extent1d| {
+            let (a, b) = (e.min(), e.max());
+            KnotVector::new(2, vec![a, a, a, b, b, b]).unwrap()
+        };
+        let mut points = Vec::new();
+        for (a, u) in [0.0, 0.5, 1.0].into_iter().enumerate() {
+            for (b, v) in [0.0, 0.5, 1.0].into_iter().enumerate() {
+                let p = s.point(Point2::new(i.evaluate(u), j.evaluate(v)));
+                let p = if (a, b) == (1, 1) { p + out } else { p };
+                points.push(p.to_array());
+            }
+        }
+        let net = Net::new(3, 3, points).unwrap();
+        let net = NurbsSurface::new(knots(i), knots(j), net, None).unwrap();
+        let edges = twin
+            .edges()
+            .filter(|e| e.fins().any(|f| f.face == made.faces.top))
+            .map(scx_brep::Edge::id)
+            .collect();
+        let id = side.id();
+        let mut d = twin.into_draft();
+        d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        let ask = crate::BlendAsk {
+            edges,
+            size: crate::Size::Radius(Length::from_mm(1.0)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        (d.finish(&doc).unwrap().0, [ask])
+    }
+
+    /// Which corner asks for the planes, and whether they replace a route on the nets, is read
+    /// from the corners whose nets are planes, wherever the plan has the others: the two beside
+    /// the bowed side build on their nets and stay there, first in the plan or last.
+    #[test]
+    fn a_corner_left_on_its_nets_does_not_decide_for_the_others() {
+        use crate::{CornerEvent, TurnKind};
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let builds = CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre));
+        let refused = CornerRoute::Unsupported {
+            event: CornerEvent::Turn(TurnKind::Mitre),
+            row: "BL9",
+        };
+        let mut first_bowed = [false; 2];
+        for side in 0..4 {
+            let (body, asks) = bowed_twin(side);
+            let mut budget = Budget::unlimited();
+            let tol = doc.resolution().approx();
+            let plan = crate::plan(&body, &asks, tol, &mut budget, &stop).unwrap();
+            let flat = |c: &crate::Corner| {
+                let faces: BTreeSet<FaceId> = c
+                    .blended()
+                    .iter()
+                    .flat_map(|e| body.edge(*e).unwrap().fins().map(|f| f.face))
+                    .collect();
+                faces.into_iter().all(|f| {
+                    let Surface::Nurbs(n) = body.face(f).unwrap().surface() else {
+                        panic!("no net");
+                    };
+                    n.points().nrows() != 3
+                })
+            };
+            let corners = plan.corners();
+            assert_eq!(corners.iter().filter(|c| flat(c)).count(), 2);
+            let want = corners.iter().find(|c| flat(c)).unwrap().vertex();
+            first_bowed[usize::from(!flat(&corners[0]))] = true;
+            for (route, replaces) in [(&refused, false), (&builds, true)] {
+                let routes: Vec<((), CornerRoute)> = corners
+                    .iter()
+                    .map(|c| ((), if flat(c) { route } else { &builds }.clone()))
+                    .collect();
+                let got = corner_flats(&body, &plan, &asks, &routes, &mut budget, &cx)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!((got.vertex, got.replaces), (want, replaces), "side {side}");
+            }
+        }
+        assert_eq!(first_bowed, [true; 2], "both orders");
     }
 
     /// A block of 10, its front (y = 0) a bilinear net, and the edge of its top and front,
@@ -1001,5 +1255,261 @@ mod tests {
         let acc = Accuracy::new(Length::from_mm(1e-5)).unwrap();
         let strip = Extent2d::from_bounds(0.0, 0.0, 2.0, 20.0).unwrap();
         assert!(!spans_beyond_a_plane(&s, &strip, acc));
+    }
+
+    /// The spacing of the doubles from 1/2 to 1, 2^-53.
+    const STEP: f64 = 0.5 * f64::EPSILON;
+
+    /// The far side of [`wall`]'s loop in uv.
+    #[derive(Debug, Clone, Copy)]
+    struct Far {
+        /// The knot the net turns at, from 1/2 to 1.
+        knot: f64,
+        /// Where the side's ends are, in steps of 2^-53 past the knot.
+        to: f64,
+        /// How far the side bows out past its ends, in the same steps.
+        bow: f64,
+        /// The weights of its two ends where it is a rational line, which has no bow.
+        weights: Option<[f64; 2]>,
+    }
+
+    impl Far {
+        /// A side straight across at the knot 1/2.
+        const AT_HALF: Self = Self {
+            knot: 0.5,
+            to: 0.0,
+            bow: 0.0,
+            weights: None,
+        };
+    }
+
+    /// A prism over `z` 0..20 whose wall from `(0, 10)` is put on the degree-one net through
+    /// `(0, 10)`, `(100, 10)`, `(164, 74)` and `(200, 110)`, the turn at the knot of `far` and
+    /// the next knot 64 steps of 2^-53 on. The wall ends where the net is at `far.to`. Its loop
+    /// is written in uv by hand, round `u` 0 to there and `v` 0..1, its far side a line, as
+    /// the walls of PF6447 have it, or bowed out by a parabola, or a rational line. The edges in space are the prism's own: the uses record how
+    /// far the loop may stand off them, 4 mm where it goes past the knot and 8 mm where a
+    /// rational line runs along the edge at another speed. `reversed` has both parameters run
+    /// the other way.
+    fn wall(far: Far, reversed: bool) -> (Brep, FaceId) {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        // the net rises 1 mm in x and in y a step past the knot
+        let end = Point2::new(100.0 + far.to, 10.0 + far.to);
+        let to = far.knot + far.to * STEP;
+        let corners = [
+            Point2::new(0.0, 10.0),
+            end,
+            Point2::new(end.x, 40.0),
+            Point2::new(0.0, 40.0),
+        ];
+        let sides = (0..4)
+            .map(|k| Segment::line(corners[k], corners[(k + 1) % 4]))
+            .collect();
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(20.0));
+        let made = scx_make::extrude(&region, &Frame::WORLD, span, &mut cx).unwrap();
+        let near = |p: Point3, q: Point2| (p.x - q.x).abs().max((p.y - q.y).abs()) < 1e-9;
+        let on_wall = |p: Point3| near(p, corners[0]) || near(p, end);
+        let front = made
+            .body
+            .faces()
+            .find(|f| {
+                f.uses().all(|u| {
+                    let e = made.body.edge(u.record().edge).unwrap();
+                    on_wall(e.start().point()) && on_wall(e.end().point())
+                })
+            })
+            .unwrap()
+            .id();
+        let turn = |x: f64| if reversed { 1.0 - x } else { x };
+        let mut us = [0.0, 0.0, far.knot, far.knot + 64.0 * STEP, 1.0, 1.0]
+            .map(turn)
+            .to_vec();
+        let mut rows = [[0.0, 10.0], [100.0, 10.0], [164.0, 74.0], [200.0, 110.0]];
+        let mut zs = [0.0, 20.0];
+        if reversed {
+            us.reverse();
+            rows.reverse();
+            zs.reverse();
+        }
+        let pts = rows.iter().flat_map(|[x, y]| zs.map(|z| [*x, *y, z]));
+        let net = NurbsSurface::new(
+            KnotVector::new(1, us).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(4, 2, pts.collect()).unwrap(),
+            None,
+        )
+        .unwrap();
+        let at = |p: Point3| {
+            let u = if p.x < 50.0 { 0.0 } else { to };
+            let v = if p.z < 10.0 { 0.0 } else { 1.0 };
+            [turn(u), turn(v)]
+        };
+        let ends: BTreeMap<EdgeId, (Extent1d, [[f64; 2]; 2])> = made
+            .body
+            .edges()
+            .filter_map(|e| match e.shape() {
+                EdgeShape::Curve { interval, .. } => {
+                    let ends = [e.start(), e.end()].map(|v| at(v.point()));
+                    Some((e.id(), (*interval, ends)))
+                }
+                EdgeShape::Collapsed => None,
+            })
+            .collect();
+        let mut d = made.body.into_draft();
+        let f = d.face_mut(front).unwrap();
+        f.surface = Surface::Nurbs(Arc::new(net));
+        for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            let (interval, [a, b]) = ends[&u.edge];
+            let (t0, t1) = (interval.min(), interval.max());
+            let at_far = a[0] == b[0] && a[0] == turn(to);
+            let nurbs = |c| Curve2::Nurbs(Arc::new(c));
+            let curve = if let Some(w) = far.weights.filter(|_| at_far) {
+                let knots = KnotVector::new(1, vec![t0, t0, t1, t1]).unwrap();
+                nurbs(NurbsCurve::new(knots, vec![a, b], Some(w.to_vec())).unwrap())
+            } else if at_far && far.bow == 0.0 {
+                let along = (b[1] - a[1]) / (t1 - t0);
+                let start = Point2::new(a[0], a[1] - t0 * along);
+                Curve2::Line(Line2::new(start, Vec2::new(0.0, along)).unwrap())
+            } else {
+                let mid = if at_far {
+                    turn(to + 2.0 * far.bow * STEP)
+                } else {
+                    0.5 * (a[0] + b[0])
+                };
+                let pts = vec![a, [mid, 0.5 * (a[1] + b[1])], b];
+                let knots = KnotVector::new(2, vec![t0, t0, t0, t1, t1, t1]).unwrap();
+                nurbs(NurbsCurve::new(knots, pts, None).unwrap())
+            };
+            u.geom = UseGeom::Pcurve { curve, interval };
+            let off = if far.weights.is_some() { 8.0 } else { 4.0 };
+            if far.to > 0.0 || far.bow > 0.0 || far.weights.is_some() {
+                u.bound = Some(Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(off)).unwrap(),
+                    basis: Basis::Measured,
+                }));
+            }
+        }
+        (d.finish(&doc).map_err(|u| u.cause).unwrap().0, front)
+    }
+
+    /// The far side of the patch of [`wall`]'s face proved flat within 1e-10 mm, in steps of
+    /// 2^-53 past the knot, and that of the face's uv box.
+    fn reach(side: Far, reversed: bool) -> (Option<f64>, f64) {
+        let (body, face) = wall(side, reversed);
+        let far = |b: Extent2d| {
+            let past = if reversed {
+                (1.0 - side.knot) - b.x_min()
+            } else {
+                b.x_max() - side.knot
+            };
+            past / STEP
+        };
+        let acc = Accuracy::new(Length::from_mm(1e-10)).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let got = proved_patch(&body, face, acc, &mut budget, &stop).unwrap();
+        (
+            got.map(far),
+            far(body.face(face).unwrap().uv_box().unwrap()),
+        )
+    }
+
+    /// t2 1222oJ (PF6447): a face that ends on the knot its surface turns at has a uv box
+    /// past the knot, by the outward rounding of its loop alone. Its pcurves prove it stops
+    /// there, so its patch does.
+    #[test]
+    fn a_box_padded_past_a_knot_stops_at_the_knot_its_loop_stops_at() {
+        for reversed in [false, true] {
+            let (patch, padded) = reach(Far::AT_HALF, reversed);
+            assert!(padded > 0.0, "{reversed}: the box is padded, {padded}");
+            assert_eq!(patch, Some(0.0), "{reversed}");
+        }
+    }
+
+    /// t2 1222oJ (PF6447): a face that runs two steps of 2^-53 past the same knot, at its ends
+    /// or only where its side bows out between them, is 2 mm off the wall's plane there. The
+    /// box is kept whole, so no patch of it is proved flat.
+    #[test]
+    fn a_face_past_a_knot_keeps_the_part_past_it() {
+        for reversed in [false, true] {
+            let ends = Far {
+                to: 2.0,
+                ..Far::AT_HALF
+            };
+            let between = Far {
+                bow: 2.0,
+                ..Far::AT_HALF
+            };
+            for far in [ends, between] {
+                let what = format!("{reversed} {far:?}");
+                let (body, face) = wall(far, reversed);
+                let past = 0.5 + 2.0 * STEP;
+                let u = if reversed { 1.0 - past } else { past };
+                let p = body
+                    .face(face)
+                    .unwrap()
+                    .surface()
+                    .point(Point2::new(u, 0.0));
+                assert_eq!((p.x, p.y), (102.0, 12.0), "{what}");
+                assert_eq!(reach(far, reversed).0, None, "{what}");
+                assert_whole(&body, face, &what);
+            }
+        }
+    }
+
+    /// Asserts that no side of the uv box of `face`, a net, is moved.
+    fn assert_whole(body: &Brep, face: FaceId, what: &str) {
+        let f = body.face(face).unwrap();
+        let Surface::Nurbs(n) = f.surface() else {
+            unreachable!("the wall is a net");
+        };
+        let whole = f.uv_box().unwrap();
+        assert_eq!(trimmed(f, n, &whole), whole, "{what}");
+    }
+
+    /// t2 1222sC (PF6447): a rational side whose control points are both on the knot k = 0.6
+    /// (the double, 2^-53/5 under 3/5) with weights 5 and 1. Its first homogeneous point is
+    /// `5 k` rounded, 3, so the side starts at 3/5: past the knot by a fifth of a step, 0.2 mm
+    /// in x and in y on the net. The box is kept whole.
+    #[test]
+    fn a_rational_side_that_crosses_the_knot_its_points_are_on_keeps_the_box() {
+        let knot = 0.6;
+        assert_eq!(5.0 * knot, 3.0);
+        for reversed in [false, true] {
+            for weights in [[5.0, 1.0], [1.0, 5.0]] {
+                let far = Far {
+                    knot,
+                    weights: Some(weights),
+                    ..Far::AT_HALF
+                };
+                let what = format!("{reversed} {far:?}");
+                let (body, face) = wall(far, reversed);
+                assert_eq!(reach(far, reversed).0, None, "{what}");
+                assert_whole(&body, face, &what);
+            }
+        }
+    }
+
+    /// The same side with weights 4 and 1: `4 k` is a double, so the side is on the knot all
+    /// along, and the patch stops there though the box is padded past it.
+    #[test]
+    fn a_rational_side_exactly_on_a_knot_stops_the_patch_there() {
+        for reversed in [false, true] {
+            for weights in [[4.0, 1.0], [1.0, 4.0]] {
+                let far = Far {
+                    knot: 0.6,
+                    weights: Some(weights),
+                    ..Far::AT_HALF
+                };
+                let (patch, padded) = reach(far, reversed);
+                assert!(
+                    padded > 0.0,
+                    "{reversed} {far:?}: the box is padded, {padded}"
+                );
+                assert_eq!(patch, Some(0.0), "{reversed} {far:?}");
+            }
+        }
     }
 }

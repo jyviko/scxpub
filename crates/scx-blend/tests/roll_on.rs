@@ -178,10 +178,10 @@ fn a_front_edge_meets_the_round_at_the_seam_crossing() {
     .unwrap();
     let rides = |f: &BlendFace, s: FaceId| f.rails().iter().any(|r| r.face() == s);
     // no piece of B7 rides the round
-    assert!(!made.iter().any(|f| f.edge() == e7 && rides(f, round)));
-    let b7 = made.iter().find(|f| f.edge() == e7).unwrap();
+    assert!(!made.iter().any(|f| f.covers(e7) && rides(f, round)));
+    let b7 = made.iter().find(|f| f.covers(e7)).unwrap();
     assert!(rides(b7, top));
-    let b8 = made.iter().find(|f| f.edge() == e8).unwrap();
+    let b8 = made.iter().find(|f| f.covers(e8)).unwrap();
     let join_rib = |f: &BlendFace| -> Vec<Rib> {
         f.ends()
             .iter()
@@ -931,7 +931,7 @@ fn a_held_chamfers_rails_stand_within_their_bound_between_the_knots() {
                 let line = format!(
                     "{lean} to {tol:e} {proofs:?} {:?}: {} spans, off {worst:e}, past the bound \
                      by {over:e}, length off {length:e} (recorded {:e}), owes {:?}",
-                    run.edge(),
+                    run.lead(),
                     run.spans().len(),
                     run.bound(),
                     run.sampled()

@@ -28,7 +28,7 @@ use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_p21::units::Units;
 use scx_step::{
-    Built, Import, ImportWarning, MappedFault, Note, ReadOptions, SolidOrSheet, import,
+    Built, Import, ImportWarning, MappedFault, Note, ReadOptions, SolidOrSheet, World, import,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -1134,6 +1134,137 @@ fn assembly_cycles_are_bounded() {
     assert_eq!((imp.built.len(), imp.unbuilt.len()), (1, 0));
     assert!(imp.read.products.instances.is_empty());
     assert!(imp.read.products.placed.is_empty());
+}
+
+/// The pin's `unreached_file`: a cube in product A (#50), B (#70), Top (#90) and `usages`;
+/// what the read warns of.
+fn unreached(usages: &str) -> Vec<String> {
+    unreached_import(usages)
+        .read
+        .report
+        .warnings
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// The file of [`unreached`] read, its cube built.
+fn unreached_import(usages: &str) -> Import {
+    let mut t = String::from(HEAD);
+    t += "#8=PRODUCT_DEFINITION_CONTEXT('part definition',#9,'design');\n#9=APPLICATION_CONTEXT('');\n";
+    t += &cube_entities();
+    t += &context(20, "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
+    t += &product(50, "A");
+    t += &product(70, "B");
+    t += &product(90, "Top");
+    t += "#60=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#101),#20);\n#61=SHAPE_DEFINITION_REPRESENTATION(#54,#60);\n";
+    t += usages;
+    t += TAIL;
+    let imp = imported(&t);
+    assert_eq!((imp.built.len(), imp.unbuilt.len()), (1, 0));
+    imp
+}
+
+/// A link that places a component never joins two products' shapes, whatever became of the
+/// occurrence it was for (row PF7478). A's cube is in #60 and Top's own representation #192 is
+/// empty; #194 links the two without a transformation. With nothing said of it, #194 makes the
+/// cube Top's own. Named by a `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` it only places A: the
+/// cube is then never Top's, whether A's usage has its parent, names one the file has not, or
+/// is not to be found.
+#[test]
+fn a_placement_link_of_a_broken_usage_joins_no_shapes() {
+    let link = "#192=SHAPE_REPRESENTATION('',(),#20);\n#193=SHAPE_DEFINITION_REPRESENTATION(#94,#192);\n#194=REPRESENTATION_RELATIONSHIP('','',#60,#192);\n";
+    let usage = |id: u64, parent: u64| {
+        format!("#{id}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#{parent},#50,$);\n")
+    };
+    let shape = |id: u64, of: u64| format!("#{id}=PRODUCT_DEFINITION_SHAPE('','',#{of});\n");
+    let places = |id: u64, shape: &str| {
+        format!("#{id}=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#194,{shape});\n")
+    };
+    let broken = usage(190, 999) + &shape(191, 190) + &places(195, "#191");
+    let valid = usage(196, 90) + &shape(197, 196) + &places(198, "#197");
+    // For each placement of the cube: the product it is in, and whether it has a place.
+    for (what, records, expected) in [
+        ("a plain link", usage(190, 999), vec![("Top", true)]),
+        (
+            "a link given for A's own shape",
+            usage(190, 999) + &places(195, "#54"),
+            vec![("Top", true)],
+        ),
+        ("a usage without its parent", broken.clone(), vec![]),
+        ("a usage in Top", valid.clone(), vec![("A", false)]),
+        ("both", format!("{broken}{valid}"), vec![("A", false)]),
+        (
+            "a placement of a shape not in the file",
+            usage(190, 999) + &places(195, "#998"),
+            vec![],
+        ),
+        (
+            "a placement that names no shape",
+            usage(190, 999) + &places(195, "$"),
+            vec![],
+        ),
+    ] {
+        let imp = unreached_import(&format!("{link}{records}"));
+        let tree = &imp.read.products;
+        let found: Vec<(&str, bool)> = tree
+            .placements_of(101)
+            .map(|p| {
+                let part = tree.instances[p.instance].part;
+                (
+                    tree.parts[part].name.as_str(),
+                    matches!(p.world, World::Placed(_)),
+                )
+            })
+            .collect();
+        assert_eq!(found, expected, "{what}");
+    }
+}
+
+/// `an_orphan_chain_is_not_called_a_cycle` (row PF7478): a usage whose parent is not in the
+/// file is left out and named, the solid comes in, and the products under it are said to be
+/// reached by no top-level product.
+#[test]
+fn an_orphan_chain_is_not_called_a_cycle() {
+    let said = unreached(
+        "#190=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#999,#50,$);\n#191=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#50,#70,$);\n",
+    );
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said[0].starts_with("left out: ") && said[0].contains("#190") && said[0].contains("#999"),
+        "{said:?}"
+    );
+    assert!(
+        said[1].starts_with("2 product definition(s) are not reachable from any top-level product (first #50, \"A\")"),
+        "{said:?}"
+    );
+}
+
+/// `an_assembly_cycle_with_no_top_level_product_is_said` and
+/// `a_product_under_a_rootless_cycle_is_counted_and_the_cycle_named`.
+#[test]
+fn a_cycle_no_top_level_product_reaches_is_said() {
+    let two = "#190=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#70,$);\n#191=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#70,#50,$);\n";
+    let under = "#192=NEXT_ASSEMBLY_USAGE_OCCURRENCE('3','','',#70,#90,$);\n";
+    for (usages, n) in [(two.to_owned(), 2), (format!("{two}{under}"), 3)] {
+        let said = unreached(&usages);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with(&format!("{n} product definition(s) are not reachable from any top-level product, and some of them are components of one another (first #50, \"A\")")),
+            "{said:?}"
+        );
+    }
+}
+
+/// `a_cycle_under_a_top_level_product_is_not_called_unreachable`: it is walked and has its own
+/// warning.
+#[test]
+fn a_cycle_under_a_top_level_product_is_not_called_unreachable() {
+    let said = unreached(
+        "#190=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#50,#70,$);\n#191=NEXT_ASSEMBLY_USAGE_OCCURRENCE('2','','',#70,#50,$);\n#192=NEXT_ASSEMBLY_USAGE_OCCURRENCE('3','','',#90,#50,$);\n",
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("assembly: "), "{said:?}");
 }
 
 /// `exponential_assemblies_are_bounded`: P0 uses P1 twice, P1 uses P2 twice, … 30 levels,

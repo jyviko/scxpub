@@ -278,8 +278,9 @@ fn a_blend_at_a_flush_tabs_foot_builds_beside_a_boss_with_chamfered_feet() {
 /// The pin's `a_round_into_an_internal_void_sphere_is_refused_as_breaking_through` (#34696): a
 /// 40 x 30 x 20 block, its uprights rounded 5, with a void ball of radius 1.9 whose centre is
 /// 1.91 in from the front and the top. The top rim's round reaches the ball at the radius `r`
-/// where the round's middle does: `(r - 1.91) sqrt 2 + 1.9 = r`, 1.934144. At 2 it breaks in
-/// over 0.64 mm of a 30 mm edge; at 1.92 it builds and takes
+/// where the round's middle does: `(r - 1.91) sqrt 2 + 1.9 = r`, 1.934142. Asked to keep
+/// cavities, 2 breaks in over 0.64 mm of a 30 mm edge and is refused (asked to open them, as
+/// the pin does since #34856, it builds: `past_voids.rs`); at 1.92 it builds and takes
 /// `100 r^2 (1 - pi / 4) + 2 pi r^2 (5 (1 - pi / 4) - (5 / 6 - pi / 4) r)`. Open: the pin's
 /// second void, behind a curved corner, is not tested here.
 #[test]
@@ -292,7 +293,18 @@ fn a_round_reaching_a_void_ball_is_refused_and_one_short_of_it_builds() {
     let rim = level_edges(&b, 20.0);
     assert_eq!(rim.len(), 8);
     let limit = (1.91 * SQRT_2 - 1.9) / (SQRT_2 - 1.0);
-    let e = blend(&b, &[round_ask(&rim, 2.0)]).expect_err("2 opens the void");
+    let e = {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let opts = BlendOptions {
+            voids: scx_blend::Voids::Keep,
+            ..BlendOptions::default()
+        };
+        blend_with(&b, &[round_ask(&rim, 2.0)], &opts, &mut cx)
+            .map(|_| ())
+            .expect_err("2 opens the void")
+    };
     let InsertError::BreaksThrough(t) = &e else {
         panic!("{e:?}")
     };

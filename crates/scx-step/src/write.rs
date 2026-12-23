@@ -279,6 +279,8 @@ pub struct Written {
     /// Each face written and its `ADVANCED_FACE`, by part and body in the input's order.
     pub faces: Vec<Vec<Vec<(FaceId, u64)>>>,
     /// Each edge written and its `EDGE_CURVE`, by part and body.
+    /// A whole sphere's seam is not among them unless the part's PMI is on it or on an end of
+    /// it: the face is bounded by a pole instead.
     pub edges: Vec<Vec<Vec<(EdgeId, u64)>>>,
     /// Each vertex written and its `VERTEX_POINT`, by part and body.
     pub vertices: Vec<Vec<Vec<(VertexId, u64)>>>,
@@ -745,15 +747,24 @@ pub fn write(
                     .get(&(pi, bi, f))
                     .map_or_else(String::new, |n| (*n).to_owned())
             };
-            let written = topology::body(&mut w, b.body, b.name, &face_name, &mut budget, cx.stop)
-                .map_err(|f| match f {
-                    Fault::Body(cause) => WriteError::Body {
-                        part: pi,
-                        body: bi,
-                        cause,
-                    },
-                    Fault::Exchange(e) => e.into(),
-                })?;
+            let named = pmi::named(&p.pmi, bi);
+            let written = topology::body(
+                &mut w,
+                b.body,
+                b.name,
+                &face_name,
+                &named,
+                &mut budget,
+                cx.stop,
+            )
+            .map_err(|f| match f {
+                Fault::Body(cause) => WriteError::Body {
+                    part: pi,
+                    body: bi,
+                    cause,
+                },
+                Fault::Exchange(e) => e.into(),
+            })?;
             let items: Vec<u64> = written
                 .solids
                 .iter()

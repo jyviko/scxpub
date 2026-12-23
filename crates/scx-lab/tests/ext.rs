@@ -486,7 +486,7 @@ fn sharp_blend(r: f64, s: f64, blend: &str) -> f64 {
 ///
 /// At the touch and at R 14.1422 just above it scx builds that body:
 /// 20 faces, the 14 and a round for each circle (scx-blend's `arcs_used_up` holds the 12 sharp lines themselves). The rolling
-/// ball's body is no answer there. R 14, round 0.25 at R 14.1422 and scattered sizes within a few
+/// ball's body is no answer there. Round 0.25 at R 14.1422 and scattered sizes within a few
 /// nanometres above the touch (`arcs_used_up`, ignored test) are owed still (row PF6453).
 #[test]
 fn box_sphere_cap_rounds_that_run_into_each_other_meet_in_a_sharp_line() {
@@ -497,10 +497,12 @@ fn box_sphere_cap_rounds_that_run_into_each_other_meet_in_a_sharp_line() {
         (14.0, 0.25, "round", 7_673.377_659_908),
         (15.0, 1.0, "round", 7_895.887_371_890),
         (15.0, 1.0, "chamfer", 7_838.941_131_178),
-        // run into each other (points ball_14_round and ball_14_chamfer, owed; corners_collide,
+        // run into each other (points ball_14_round, ball_14_chamfer and caps_cross_*; corners_collide,
         // chamfer_too_big)
         (14.0, 1.0, "round", 7_665.846_737_604),
         (14.0, 1.0, "chamfer", 7_559.811_157_221),
+        (13.4, 1.0, "chamfer", 7_289.082_299_209),
+        (13.4, 2.0, "round", 7_378.600_553_305),
         (14.2, 1.5, "round", 7_720.732_413_355),
         (15.0, 2.0, "chamfer", 7_652.154_258_649),
         // the touch

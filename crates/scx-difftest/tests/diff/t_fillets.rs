@@ -130,7 +130,15 @@ const HANGS: [(&str, &str); 0] = [];
 /// The re-pin to bbb1e5b47b (research 80, "repin-c16 as built") moved the truths of the three
 /// #851 knife-edge chamfers: since #33301 the pin measures a knife edge's distances along its
 /// faces, as on any other edge. PF5657 ported it and took them off this list.
-const KNOWN: [(&str, &str); 0] = [];
+///
+/// The re-pin to 0711cd35e3 (research 80, "repin-c28 as built") brought the pin's own known
+/// failure #33656: a 3 mm chamfer along an open S-shaped edge whose wedge runs from 58 to 140
+/// degrees. Both kernels hold the 3 mm at one station and remove 442.6 mm³ where the truth is
+/// 492 to 556 (row PF1992).
+const KNOWN: [(&str, &str); 1] = [(
+    "t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1",
+    "bug:equal-chamfer-distance-held-at-one-station",
+)];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
@@ -145,7 +153,15 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 38] = [
+const DIFFERS: [(&str, &str); 40] = [
+    (
+        "15858-chamfer-spline-loft-larger-end-rim#4",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "2893-chamfer-two-distances-elliptical-rim#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF1119"),
     ("cov-fillet-g2-mixed-corner#0", "bug:g2-setback-fill-hooks"),
     (
@@ -3252,10 +3268,10 @@ fn a_cone_rib_s_end_round_meets_its_root_round_on_a_nurbs_cone_continued() {
         return;
     };
     assert!((v - PIN).abs() <= 1e-7 * PIN, "{v}, the pin's {PIN}");
-    // the pin's 12: its two pieces on the extended cone are the gap faces of the run-ons
-    // past the zone (row PF4342, the pin's `bevel_gap_patch`); the analytic cone, its own
-    // continuation, takes them in
-    assert_eq!(b.faces().count(), 12);
+    // the pin has 12: two gap faces on the extended cone where the run-ons end past the zone
+    // (row PF4342, its `bevel_gap_patch`). The cone runs on over them here, as the analytic
+    // cone, its own continuation, does (row PF6495)
+    assert_eq!(b.faces().count(), 10);
 }
 
 /// `body` with face `f`'s cone written as the procedural revolution of its generator line
@@ -3297,10 +3313,10 @@ fn a_cone_rib_s_end_round_meets_its_root_round_on_a_revolved_line_continued() {
         return;
     };
     assert!((v - PIN).abs() <= 1e-7 * PIN, "{v}, the pin's {PIN}");
-    // the pin's 12: its two pieces on the extended cone are the gap faces of the run-ons
-    // past the zone (row PF4342, the pin's `bevel_gap_patch`); the analytic cone, its own
-    // continuation, takes them in
-    assert_eq!(b.faces().count(), 12);
+    // the pin has 12: two gap faces on the extended cone where the run-ons end past the zone
+    // (row PF4342, its `bevel_gap_patch`). The cone runs on over them here, as the analytic
+    // cone, its own continuation, does (row PF6495)
+    assert_eq!(b.faces().count(), 10);
 }
 
 /// Rows PF1594, PF1613, PF1671 (#13911): `pt-63b3a26ffac56e55`, the radius-1 rounds of a

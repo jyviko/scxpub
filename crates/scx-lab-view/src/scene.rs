@@ -50,6 +50,9 @@ pub struct EdgeInfo {
     /// What the details say of it (PF5985: its curve and parameters, length, faces, ends), a
     /// line each ([`crate::about`]).
     pub about: Vec<String>,
+    /// What the comparison says of it where it marks it, a line each
+    /// ([`crate::apart`]). Set on the page; not sent between workers.
+    pub why: Vec<String>,
 }
 
 /// A vertex of the body, for hovering and picking (PF5985).
@@ -202,6 +205,7 @@ impl Scene {
                 unresolved: false,
                 named: false,
                 about: Vec::new(),
+                why: Vec::new(),
             })
             .collect();
         for line in lines {

@@ -472,6 +472,17 @@ fn loft_pairs_the_corners_of_two_profiles_that_each_have_a_vertex_the_other_lack
         "{:?} joins {ends:?}",
         HOOD_B[0]
     );
+    // the second profile's point on its right side pairs with a point of the first's right side
+    let lone = p2(HOOD_B[3].0, HOOD_B[3].1);
+    let at = starts(&m[1])
+        .iter()
+        .position(|s| s.distance(lone) < 1e-9)
+        .unwrap();
+    let partner = starts(&m[0])[at];
+    assert!(
+        (partner.x - 27.6).abs() < 1e-9 && partner.y > 40.8 && partner.y < 52.6,
+        "the right side's point pairs with {partner:?}"
+    );
     let ends = joined_to(&body, hood_at(29.0, HOOD_A[5]), 50.0);
     let (p, q) = (HOOD_B[11], HOOD_B[12]);
     let (dx, dy) = (q.0 - p.0, q.1 - p.1);

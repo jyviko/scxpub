@@ -485,7 +485,11 @@ impl Brep {
             };
             // Every slit of the face comes out whole, or none does: an edge no out-and-back
             // run parts must not go while the face still uses it.
-            let Some(loops) = crate::slit::without(rec, &slits) else {
+            let held = crate::slit::Held {
+                t: self.tables(),
+                zone: self.resolution().zone(),
+            };
+            let Some(loops) = crate::slit::without(rec, &slits, &held) else {
                 continue;
             };
             if let Some(face) = d.face_mut(f) {

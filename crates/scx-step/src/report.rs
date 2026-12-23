@@ -114,6 +114,23 @@ pub enum ImportWarning {
         /// The millimetres per file unit lengths are read as.
         mm: f64,
     },
+    /// A record of the product structure (or a styled item) names an entity the file does not
+    /// have, or one of the wrong kind, and is left out; the rest is read. A product definition
+    /// without its product is kept, unnamed
+    /// ([`ProductStructure::left_out`](scx_p21::product::ProductStructure::left_out)). The
+    /// error names the record, then the fault within it.
+    RecordLeftOut(Box<scx_p21::P21Error>),
+    /// No top-level product reaches these through the assembly's usages: their parent is not
+    /// in the file, or they are components of one another. Their structure is left out; their
+    /// bodies are read, placed by no product (the pin's `products_no_root_reaches`).
+    ProductsNotReached {
+        /// The product definitions (entity ids), in id order; at least one.
+        definitions: Vec<u64>,
+        /// The first one's part name.
+        name: String,
+        /// Whether some of them are components of one another.
+        looping: bool,
+    },
     /// Part of the assembly was not walked and is left out, the rest read (the pin's kernel
     /// walk, which warns and goes on): a use of a part that cycles back to itself
     /// (`EntityCause::Cycle`) or nests past `MAX_ASSEMBLY_DEPTH` (`Limit::TooDeep`), on the
@@ -178,6 +195,22 @@ impl core::fmt::Display for ImportWarning {
                     "length unit #{unit} has the SI prefix {shown}, which STEP does not define, so it is read as no prefix ({mm} mm per unit)"
                 )
             }
+            Self::RecordLeftOut(e) => write!(f, "left out: {}", e.one_line()),
+            Self::ProductsNotReached {
+                definitions,
+                name,
+                looping,
+            } => write!(
+                f,
+                "{} product definition(s) are not reachable from any top-level product{} (first #{}, \"{name}\"): their assembly structure is left out and their solids come in without it",
+                definitions.len(),
+                if *looping {
+                    ", and some of them are components of one another"
+                } else {
+                    ""
+                },
+                definitions.first().copied().unwrap_or_default(),
+            ),
             Self::AssemblyLeftOut(e) => {
                 write!(f, "assembly: some components were left out: {e}")
             }

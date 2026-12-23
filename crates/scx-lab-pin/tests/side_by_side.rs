@@ -442,3 +442,45 @@ fn a_pin_cone_of_no_angle_is_a_cylinder() {
     assert_eq!(s.pin.surfaces.get("cone"), None);
     assert_eq!(s.pin.surfaces.get("cylinder"), Some(&3));
 }
+
+/// Brett's report 9d40ffe9 (PF7153): a block's cut corner, both corners rounded at 15. scx's
+/// edge between the two rounds and the wall is on its own two cylinders; solidcore's stands
+/// 2.4e-5 mm off them at its end (sampled apart from either kernel: 2.388e-5, its ends at
+/// 0 and 2.388e-5), past the 1e-5 its body is built to and within the 4.9e-5 it states for the
+/// edge. The comparison fails as before, both edges reported.
+#[test]
+fn the_edge_between_two_rounds_is_off_on_solidcores_side() {
+    let path = format!(
+        "{}/../scx-lab/cases/angled_corner_block.rhai",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let source = std::fs::read_to_string(path).unwrap();
+    let point: Point = [
+        ("corner", text("round")),
+        ("corner_size", Value::Num(15.0)),
+        ("cut", text("round")),
+        ("cut_size", Value::Num(15.0)),
+        ("cut_angle", Value::Num(24.094842552110705)),
+        ("hole", text("none")),
+        ("side", text("none")),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let s = compare_point(&source, &point, Mode::Sample, Scope::Feature, &|| 0.0).unwrap();
+    let c = s.diff.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(c.verdict, scx_lab::pin::Verdict::Fails);
+    assert_eq!(c.reach, 2e-5);
+    let ([m], [x]) = (c.moved.as_slice(), c.extra.as_slice()) else {
+        panic!("one edge a side: {}", c.json().line())
+    };
+    assert_eq!(m.off(), scx_lab::own::Off::Nearest, "{m:?}");
+    assert_eq!(x.off(), scx_lab::own::Off::Edge, "{x:?}");
+    let (scx, pin) = (m.own[0].unwrap(), m.own[1].unwrap());
+    assert!(scx.upper < 1e-7, "{scx:?}");
+    assert!(pin.lower <= 2.3881e-5 && pin.upper >= 2.3880e-5, "{pin:?}");
+    assert!(pin.stated.unwrap() > pin.upper, "{pin:?}");
+    // counted as a diagnostic, never as agreement
+    assert_eq!(s.pin_edges_off(), [x.edge]);
+    assert_ne!(s.standing, Standing::Agree);
+}

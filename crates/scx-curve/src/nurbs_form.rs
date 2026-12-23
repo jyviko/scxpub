@@ -16,13 +16,16 @@
 //!   one frame has the same parameter at the same angle. An ellipse is the circle's form
 //!   scaled by its semi-axes, exact because its parameter is the eccentric angle.
 //! - **Parabola:** the quadratic Bezier through the ends, its middle control point where the
-//!   end tangents meet. The parabola is quadratic in its parameter, so the form is exact on
-//!   the same parameter.
+//!   end tangents meet, from the parameters in closed form (as the hyperbola's; the pin
+//!   intersects the two tangents, which loses it as the arc gets straight: PF7103). The
+//!   parabola is quadratic in its parameter, so the form is exact on the same parameter.
 //! - **Hyperbola:** the rational quadratic Bezier through the ends, its middle control point
 //!   where the end tangents meet and its middle weight `cosh h` (`h` half the extent), which
 //!   puts the extent's middle on the form. The form's parameter `s` over the same extent
 //!   `[a, b]` maps to the hyperbola's by `t = m + 2 atanh(tanh(h/2) (2u - 1))`, `u = (s -
 //!   a) / (b - a)`, `m` the middle: the hyperbolic twin of a circle's arc (`tan` to `tanh`).
+//!   [`FormMap`] takes it from the nearer end, where `tanh` would round to its limit over a
+//!   wide extent and `m` off the middle of a short one.
 //! - **NURBS:** the curve restricted to the extent, on its own parameter.
 //!
 //! Deviations from the pin: the pin's ellipse twin was SMLib's approximation within an angle
@@ -32,16 +35,16 @@
 //! revolution) were unported dispatch gaps there; the surface builds its own form here
 //! (`scx-surface` `to_nurbs`).
 
-use core::f64::consts::TAU;
+use core::cmp::Ordering;
+use core::f64::consts::{LN_2, TAU};
 use std::sync::Arc;
 
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Frame2};
-use scx_num::jet::CurveJet2;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Point3;
 use scx_nurbs::arc_length::{ArcLengthError, AtLength, point_rounding};
 use scx_nurbs::length::{LengthBracket, LengthError};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -70,33 +73,138 @@ pub enum FormMap {
 }
 
 impl FormMap {
-    /// The form's parameter at the curve's parameter `t`.
+    /// The form's parameter at the curve's parameter `t`. A [`FormMap::Boost`] takes the
+    /// extent's ends to themselves exactly and never decreases over it; past an end it answers
+    /// that end.
     #[must_use]
     pub fn to_form(self, t: f64) -> f64 {
         match self {
             Self::Same => t,
             Self::Arcs(arcs) => arcs.parameter(t),
-            Self::Boost { a, b } => {
-                let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
-                let u = 0.5 * (1.0 + fmath::tanh(0.5 * (t - m)) / fmath::tanh(0.5 * h));
-                a + u * (b - a)
-            }
+            Self::Boost { a, b } => boost_to_form(a, b, t),
         }
     }
 
-    /// The curve's parameter at the form's parameter `s`.
+    /// The curve's parameter at the form's parameter `s`. A [`FormMap::Boost`] takes the
+    /// extent's ends to themselves exactly and never decreases over it; past an end it answers
+    /// that end. It undoes [`FormMap::to_form`] only as far as `s` resolves `t`: over a wide
+    /// extent the ends of the curve's parameter crowd into few doubles of the form's.
     #[must_use]
     pub fn from_form(self, s: f64) -> f64 {
         match self {
             Self::Same => s,
             Self::Arcs(arcs) => arcs.angle(s),
-            Self::Boost { a, b } => {
-                let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
-                let u = (s - a) / (b - a);
-                m + 2.0 * fmath::atanh(fmath::tanh(0.5 * h) * (2.0 * u - 1.0))
-            }
+            Self::Boost { a, b } => boost_from_form(a, b, s),
         }
     }
+}
+
+/// `2^-64`: what the boost maps hold a ratio of distances at. Over an end's neighbourhood the
+/// ratio, or its reciprocal, passes the largest double while the distance it gives is an ordinary
+/// one; times this it does so only where that distance rounds to zero. A power of two, so it
+/// rounds nothing by itself.
+const HELD: f64 = f64::from_bits((1023 - 64) << 52);
+
+/// The form's parameter at a hyperbola's `t`, for its form over `[lo, hi]`. With `n` and `f` the
+/// distances from `t` to the nearer end and to the farther, the module's map puts `s` at
+/// `L / (1 + x)` from the nearer end, `x = sinh(f / 2) / sinh(n / 2)` and `L` the extent: `x` is
+/// taken as a ratio of `1 - e^-f` to `1 - e^-n` times `e^((f - n) / 2)`, the latter in two halves,
+/// which stay in the normal range, and all of it times [`HELD`].
+///
+/// Within `gamma(12 + 2 h)` of its distance to the nearer end, `h` half the extent, plus one
+/// least positive double, plus the rounding of `s` itself. Counted: two for each `1 - e^-d`; one
+/// and `h` for each half of the exponential; three divisions in `x`; then the sum, `L` and the last
+/// division. No step before the last rounds under the normal range unless the distance is under half
+/// the least positive double; the last, back from [`HELD`], may, by at most half of one.
+///
+/// `lo` and `hi`, and a parameter past them, answer the end as it was given. Between them every
+/// step is correctly rounded and monotone in `t`, one formula on each side of the middle, which
+/// goes to the middle and where both sides stop, so the result never decreases; and the map over
+/// `[-hi, -lo]` is this one mirrored, to the bit.
+fn boost_to_form(lo: f64, hi: f64, t: f64) -> f64 {
+    if t <= lo {
+        return lo;
+    }
+    if t >= hi {
+        return hi;
+    }
+    let share = |near: f64, far: f64| {
+        let grown = |d: f64| -fmath::exp_m1(-d);
+        let fall = fmath::exp(0.25 * (near - far));
+        // `x`, times `HELD`; past the largest double the distance is zero
+        let x = grown(far) / (grown(near) / HELD) / fall / fall;
+        (hi - lo) / (HELD + x) * HELD
+    };
+    let (l, r) = (t - lo, hi - t);
+    match l.partial_cmp(&r) {
+        Some(Ordering::Less) => no_more(lo + share(l, r), middle(lo, hi)),
+        Some(Ordering::Greater) => no_less(hi - share(r, l), middle(lo, hi)),
+        Some(Ordering::Equal) => middle(lo, hi),
+        // not a number stays so
+        None => f64::NAN,
+    }
+}
+
+/// The hyperbola's parameter at its form's `s` over `[lo, hi]`, the inverse of
+/// [`boost_to_form`]: from the nearer end, `log(1 + y)`, `y = 2 sinh h / (x + e^-h)`, `x` the
+/// farther distance of `s` over the nearer, held times [`HELD`].
+///
+/// Within `gamma(7 + h)` of the smaller of 1 and its distance to the nearer end, plus three least
+/// positive doubles, plus the rounding of that distance and of `t`: `y` has two and `h` from
+/// `sinh h`, four from its denominator and one from the division, and the logarithm passes on at
+/// most that. Under the normal range `h`, `y / 2` and the logarithm each round by at most half a
+/// least positive double, the first two counted twice in `y`. The ends and the order are kept as
+/// there. `sinh h` is finite for every form there is, whose weight is `cosh h`.
+fn boost_from_form(lo: f64, hi: f64, s: f64) -> f64 {
+    if s <= lo {
+        return lo;
+    }
+    if s >= hi {
+        return hi;
+    }
+    let h = 0.5 * (hi - lo);
+    let (sh, e) = (fmath::sinh(h), fmath::exp(-h));
+    // `HELD` back out of `x`: on `sinh h` where that is large, on the quotient where it is
+    // small, so neither passes the range of a double. One choice for the whole extent.
+    let (sh, back) = if sh >= 1.0 {
+        (sh * HELD, 1.0)
+    } else {
+        (sh, HELD)
+    };
+    let run = |near: f64, far: f64| {
+        let half = sh / (far / (near / HELD) + HELD * e) * back;
+        let y = 2.0 * half;
+        if y.is_finite() {
+            fmath::ln_1p(y)
+        } else {
+            // `y` overflows in the last `log 2` of `h`, beside the middle: `log y`, and no
+            // less than the other formula's last, which keeps the order
+            no_less(LN_2 + fmath::ln(half), fmath::ln_1p(f64::MAX))
+        }
+    };
+    let (l, r) = (s - lo, hi - s);
+    match l.partial_cmp(&r) {
+        Some(Ordering::Less) => no_more(lo + run(l, r), middle(lo, hi)),
+        Some(Ordering::Greater) => no_less(hi - run(r, l), middle(lo, hi)),
+        Some(Ordering::Equal) => middle(lo, hi),
+        // not a number stays so
+        None => f64::NAN,
+    }
+}
+
+/// The middle of `[lo, hi]`, where the two halves of a boost map meet.
+fn middle(lo: f64, hi: f64) -> f64 {
+    0.5 * (lo + hi)
+}
+
+/// `x`, or `most` past it; not a number stays so.
+fn no_more(x: f64, most: f64) -> f64 {
+    if x > most { most } else { x }
+}
+
+/// `x`, or `least` short of it; not a number stays so.
+fn no_less(x: f64, least: f64) -> f64 {
+    if x < least { least } else { x }
 }
 
 /// A curve's NURBS form over an extent ([`Curve::nurbs_form`]).
@@ -570,53 +678,36 @@ fn conic_form(
     ))
 }
 
-/// Where the tangent lines `p + a u` and `q + b v` meet, as `p + a u` (the end tangents of a
-/// conic arc, which lie in its plane and meet for an arc short of the turn).
-fn tangents_meet(p: Point3, a: Vec3, q: Point3, b: Vec3) -> Option<Point3> {
-    // Least squares in the plane: `a u - b v = q - p`.
-    let d = q - p;
-    let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
-    let (ad, bd) = (a.dot(d), b.dot(d));
-    let det = aa * bb - ab * ab;
-    let u = (ad * bb - bd * ab) / det;
-    (det > 0.0 && u.is_finite()).then(|| p + a * u)
-}
-
 /// The parabola over `[lo, hi]`: the quadratic Bezier through its ends whose middle point is
-/// where the end tangents meet (the pin's `Parabola::make_nurb`).
+/// where the end tangents meet (the pin's `Parabola::make_nurb`), from the parameters
+/// (`Parabola::corner`): intersecting the two tangents loses it as the arc gets straight.
 fn parabola_form(p: &Parabola, lo: f64, hi: f64) -> crate::Result<NurbsCurve<3>> {
-    let (s, e) = (
-        p.jet::<1>(lo, Approach::Above),
-        p.jet::<1>(hi, Approach::Below),
-    );
-    let mid = tangents_meet(s.point, s.d[0], e.point, e.d[0])
-        .ok_or(CurveError::Degenerate(Degenerate::Extent { at: lo }))?;
+    let (mid, _) = p.corner(lo, hi);
     let k = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi])?;
     Ok(NurbsCurve::new(
         k,
-        vec![s.point.to_array(), mid.to_array(), e.point.to_array()],
+        vec![
+            p.point(lo).to_array(),
+            mid.to_array(),
+            p.point(hi).to_array(),
+        ],
         None,
     )?)
 }
 
 /// The hyperbola over `[lo, hi]`: the rational quadratic Bezier through its ends whose middle
 /// point is where the end tangents meet, with middle weight `cosh h`, `h` half the extent (the
-/// pin's `Hyperbola::make_nurb`).
+/// pin's `Hyperbola::make_nurb`), both from the parameters (`Hyperbola::corner`).
 fn hyperbola_form(h: &Hyperbola, lo: f64, hi: f64) -> crate::Result<NurbsCurve<3>> {
-    let (s, e) = (
-        h.jet::<1>(lo, Approach::Above),
-        h.jet::<1>(hi, Approach::Below),
-    );
-    let w = fmath::cosh(0.5 * (hi - lo));
-    if !(s.point.is_finite() && e.point.is_finite() && w.is_finite()) {
+    let (s, e) = (h.point(lo), h.point(hi));
+    let (mid, w) = h.corner(lo, hi);
+    if !(s.is_finite() && e.is_finite() && w.is_finite()) {
         return Err(CurveError::NotFinite(crate::error::Part::Origin));
     }
-    let mid = tangents_meet(s.point, s.d[0], e.point, e.d[0])
-        .ok_or(CurveError::Degenerate(Degenerate::Extent { at: lo }))?;
     let k = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi])?;
     Ok(NurbsCurve::new(
         k,
-        vec![s.point.to_array(), mid.to_array(), e.point.to_array()],
+        vec![s.to_array(), mid.to_array(), e.to_array()],
         Some(vec![1.0, w, 1.0]),
     )?)
 }
@@ -659,18 +750,13 @@ impl Curve2 {
                 lo,
                 hi,
             ),
-            Self::Parabola(p) => quadratic2(
-                p.jet::<1>(lo, Approach::Above),
-                p.jet::<1>(hi, Approach::Below),
-                1.0,
-                [lo, hi],
-            ),
-            Self::Hyperbola(h) => quadratic2(
-                h.jet::<1>(lo, Approach::Above),
-                h.jet::<1>(hi, Approach::Below),
-                fmath::cosh(0.5 * (hi - lo)),
-                [lo, hi],
-            ),
+            Self::Parabola(p) => {
+                quadratic2([p.point(lo), p.corner(lo, hi).0, p.point(hi)], 1.0, over)
+            }
+            Self::Hyperbola(h) => {
+                let (mid, w) = h.corner(lo, hi);
+                quadratic2([h.point(lo), mid, h.point(hi)], w, over)
+            }
             Self::Nurbs(_) => match self.restrict(over).ok()? {
                 Self::Nurbs(n) => Some(Arc::unwrap_or_clone(n)),
                 _ => None,
@@ -698,33 +784,16 @@ fn conic2(frame: &Frame2, [rx, ry]: [f64; 2], lo: f64, hi: f64) -> Option<NurbsC
     NurbsCurve::new(KnotVector::new(2, knots).ok()?, points, Some(weights)).ok()
 }
 
-/// The rational quadratic through the ends `s` and `e` whose middle point is where their
-/// tangents meet, with middle weight `w` ([`parabola_form`], [`hyperbola_form`] in the plane).
-fn quadratic2(
-    s: CurveJet2<1>,
-    e: CurveJet2<1>,
-    w: f64,
-    [lo, hi]: [f64; 2],
-) -> Option<NurbsCurve<2>> {
-    let lift = |p: Point2| Point3::new(p.x, p.y, 0.0);
-    let (sd, ed) = (s.d[0], e.d[0]);
-    let mid = tangents_meet(
-        lift(s.point),
-        Vec3::new(sd.x, sd.y, 0.0),
-        lift(e.point),
-        Vec3::new(ed.x, ed.y, 0.0),
-    )?;
-    if !(s.point.is_finite() && e.point.is_finite() && w.is_finite()) {
+/// The rational quadratic of the control points `points` over `over`, the middle one's weight
+/// `w` ([`parabola_form`], [`hyperbola_form`] in the plane).
+fn quadratic2(points: [Point2; 3], w: f64, over: Extent1d) -> Option<NurbsCurve<2>> {
+    if !(points.iter().all(|p| p.is_finite()) && w.is_finite()) {
         return None;
     }
+    let (lo, hi) = (over.min(), over.max());
     let k = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).ok()?;
     let weights = (w != 1.0).then(|| vec![1.0, w, 1.0]);
-    NurbsCurve::new(
-        k,
-        vec![s.point.to_array(), [mid.x, mid.y], e.point.to_array()],
-        weights,
-    )
-    .ok()
+    NurbsCurve::new(k, points.iter().map(|p| p.to_array()).collect(), weights).ok()
 }
 
 #[cfg(test)]
@@ -735,6 +804,7 @@ mod tests {
     use crate::Circle;
     use scx_num::frame::Sense;
     use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
 
     fn frame() -> Frame {
         Frame::new(

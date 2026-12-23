@@ -14,7 +14,7 @@
 //! bounds what it comes to in the distance itself, on the piece the surface was grown by.
 
 use scx_num::certified::UNIT;
-use scx_num::eft::two_prod;
+use scx_num::eft::less_product;
 use scx_num::expansion::Expansion;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
@@ -105,10 +105,12 @@ fn restated(points: &Net<[f64; 3]>, weights: &Net<f64>, weighted: &Net<[f64; 3]>
     for i in 0..points.nrows() {
         for j in 0..points.ncols() {
             let (p, &w, h) = (points.get(i, j)?, weights.get(i, j)?, weighted.get(i, j)?);
-            let [(ax, bx), (ay, by), (az, bz)] = p.map(|x| two_prod(x, w));
-            let [hx, hy, hz] = *h;
-            // `w P` as stored is a rounding of the product, so each first difference is exact
-            let apart = Vec3::new((hx - ax) - bx, (hy - ay) - by, (hz - az) - bz);
+            let ([x, y, z], [hx, hy, hz]) = (*p, *h);
+            let [x, y, z] = [(hx, x), (hy, y), (hz, z)].map(|(h, x)| {
+                let (apart, err) = less_product(h, x, w);
+                apart.abs() + err
+            });
+            let apart = Vec3::new(x, y, z);
             most = most.max(apart.length() / w);
         }
     }

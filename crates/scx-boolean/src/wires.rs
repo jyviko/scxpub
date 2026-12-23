@@ -16,6 +16,7 @@
 //!    ([`wire_cuts`](crate::contact): the stage 2 tests of an edge against the other's faces,
 //!    edges and vertices), and the stretches between the cuts are each placed by the class of
 //!    the point in the middle of the stretch: no stretch crosses a face, so one point places it.
+//!    A wire that passes a place where it would be cut more than once is refused ([`cuts`]).
 //! 3. The selection decides which stay, by one rule for every operation: a stretch of operand
 //!    `i` lying where the other operands make the cell `m` stays when adding `i` to `m` changes
 //!    whether the cell is solid in the result (`rule.solid(m + i) != rule.solid(m)`), so the
@@ -35,12 +36,13 @@
 //!      others' dropped.
 //! 4. Each kept stretch is written into the result in the region it lies in (the class of its
 //!    middle against the result), the stretches that touch in one region joined into one shell.
-//!    Neighbouring stretches kept in one region are one edge. A stretch ending at an attached
-//!    end whose vertex the result kept (the result's vertex within coincidence of it) ends at
-//!    that vertex, and the stretches joined to it go into the result's shell in their region
-//!    that holds a face at the vertex. Stretches that would join two such shells are
-//!    [`BooleanUnsupported::WireInFaceShell`]: the two shells would become one, which
-//!    the result's shells do not record.
+//!    Neighbouring stretches kept in one region are one edge, unless a vertex of the result's
+//!    faces lies between them. Which ends are one vertex is decided for all of them together
+//!    (the `junction` module, PF7354): an end within coincidence of a vertex of the result's
+//!    faces, whichever operand it came from, is at that vertex, and the stretches
+//!    joined to it go into the result's shell in their region that holds a face at the vertex.
+//!    Ends within coincidence of each other in one region are one vertex. Stretches
+//!    that join two such shells make them one.
 //!
 //! The selection is the rule of [`merge`](crate::merge())'s `select`, `combine`, `boolean` and
 //! `boolean_all`, which fold through `boolean`. No sample places a stretch.
@@ -50,20 +52,22 @@ use std::collections::BTreeMap;
 use scx_bodyq::{BodyqError, PointClass, classify_point};
 use scx_brep::op::{Done, Report};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceSide, Operand, Origin, Region,
-    RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
+    Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityKind, FaceSide,
+    Operand, Origin, Region, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
-use scx_num::units::{Accuracy, coincident};
 use scx_num::vector3d::Point3;
 
 use crate::boolean::NoItems;
 use crate::cells::{Membership, Rule};
-use crate::contact::wire_cuts;
+use crate::contact::{once_round, wire_cuts};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{Operands, Side};
+use crate::intersect::{join, joined, merge_shells};
+use crate::junction::{Corners, End, Node, Place, settle};
 
 /// Whether `body` has a shell of wires or lone vertices.
 pub(crate) fn has_wires(body: &Brep) -> bool {
@@ -78,8 +82,6 @@ struct Wire {
     curve: Curve,
     interval: Extent1d,
     end_recs: [VertexRecord; 2],
-    /// Whether each end's vertex is also on an edge a face uses (PF1294).
-    attached: [bool; 2],
     geom: EdgeGeom,
 }
 
@@ -148,6 +150,14 @@ impl Wires {
         let mut budget = cx.budget();
         let mut kept: Vec<Kept<'_>> = Vec::new();
         let mut lone: Vec<(usize, VertexId, VertexRecord, RegionId)> = Vec::new();
+        let widest = self
+            .parts
+            .iter()
+            .flat_map(|p| &p.wires)
+            .flat_map(|w| &w.end_recs)
+            .filter_map(|r| r.accuracy.as_ref())
+            .fold(0.0, |most: f64, r| most.max(r.acc.length().mm()));
+        let corners = Corners::of(&done.body, widest);
         for (i, parts) in self.parts.iter().enumerate() {
             let own = Membership::of(i).unwrap_or(Membership::NONE);
             let Some(orig) = self.originals.get(i) else {
@@ -156,15 +166,27 @@ impl Wires {
             for w in &parts.wires {
                 let reach = Operands { a: orig, b: orig }.coincidence(None, None);
                 let mut ts: Vec<f64> = Vec::new();
+                let mut met: Vec<f64> = Vec::new();
                 for (j, other) in self.stripped.iter().enumerate() {
                     if j != i {
-                        let ops = Operands { a: orig, b: other };
-                        ts.extend(wire_cuts(ops, Side::A, w.edge, &mut budget, cx.stop)?);
+                        let on = &mut met;
+                        ts.extend(cuts(
+                            orig,
+                            (number(i), w),
+                            other,
+                            reach,
+                            on,
+                            cx,
+                            &mut budget,
+                        )?);
                     }
                 }
                 ts.sort_by(f64::total_cmp);
                 ts.dedup();
-                let ts = breaks(w, ts, reach);
+                let corner = |t: f64| corners.any(w.curve.point(t));
+                let ts = at_corners(w, ts, reach, corner);
+                let ts = breaks(&w.curve, w.interval, ts, reach);
+                let first = kept.len();
                 let mut run: Option<Kept<'_>> = None;
                 for (&t0, &t1) in ts.iter().zip(ts.iter().skip(1)) {
                     let mid = w.curve.point(0.5 * (t0 + t1));
@@ -175,7 +197,7 @@ impl Wires {
                         None
                     };
                     match (region, run.as_mut()) {
-                        (Some(r), Some(cur)) if cur.region == r => {
+                        (Some(r), Some(cur)) if cur.region == r && !corner(t0) => {
                             cur.at = [cur.at.first().copied().unwrap_or(t0), t1];
                         }
                         (Some(r), _) => {
@@ -191,6 +213,16 @@ impl Wires {
                     }
                 }
                 kept.extend(run.take());
+                let mine = kept.get(first..).unwrap_or_default();
+                if met
+                    .iter()
+                    .any(|&t| corner(t) && passed_again(w, mine, t, reach))
+                {
+                    return Err(BooleanError::Unsupported(BooleanUnsupported::WireTurns {
+                        operand: number(i),
+                        edge: w.edge,
+                    }));
+                }
             }
             for (v, rec) in &parts.lone {
                 if self.keeps(rule, i, own, rec.point, &mut budget, cx.stop)?
@@ -203,7 +235,10 @@ impl Wires {
         if kept.is_empty() && lone.is_empty() {
             return Ok(done);
         }
-        write(&kept, lone, done, budget.used(), cx)
+        let (body, changes) = write(&kept, lone, &done.body, &corners, cx)?;
+        let changes = done.changes.then(changes, &body, |o| o);
+        let work = done.report.work + budget.used();
+        Ok(Done::new(body, changes, Report::empty(work)))
     }
 
     /// Whether the selection keeps what operand `i` holds at `p`: where the other operands
@@ -282,7 +317,6 @@ fn strip(body: &Brep, doc: Document) -> Result<(Brep, Parts), BooleanError> {
                 let attached = g.ends.map(|v| on_a_face(body, v));
                 parts.wires.push(Wire {
                     end_recs: [rec(g.ends[0])?, rec(g.ends[1])?],
-                    attached,
                     edge: e,
                     curve: curve.clone(),
                     interval: *interval,
@@ -376,19 +410,209 @@ struct Kept<'p> {
     region: RegionId,
 }
 
-/// The parameters of `w`'s cuts that count: inside the interval and farther from each other
-/// and from the ends than `reach`, by the curve's points.
-fn breaks(w: &Wire, ts: Vec<f64>, reach: f64) -> Vec<f64> {
+/// The parameters where the wire `w` of `orig` meets `other` ([`wire_cuts`]).
+///
+/// A wire may be longer than its closed curve's period: it passes the places of `[lo, hi - period]`
+/// again a turn on ([`once_round`] says which are longer). Cut at such a place, or along a part of `other`'s boundary there, its passes
+/// would be edges lying on each other, which no valid body holds, so it is refused (PF7263). That
+/// is decided from the wire's range and the places where the curve meets `other`, before any cut.
+/// Else it is cut on the one turn from its start, which the readers of an edge answer for: every
+/// place it is cut at is there. Where such a wire meets `other` goes into `met`, on the curve's
+/// own turn: at a corner the result keeps it is cut too ([`passed_again`]).
+///
+/// # Errors
+///
+/// - [`BooleanUnsupported::WireTurns`] as above.
+/// - As [`wire_cuts`] otherwise.
+fn cuts(
+    orig: &Brep,
+    (operand, w): (Operand, &Wire),
+    other: &Brep,
+    reach: f64,
+    met: &mut Vec<f64>,
+    cx: &scx_brep::op::Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Vec<f64>, BooleanError> {
+    if let ParamDomain::Periodic { period, base, .. } = w.curve.domain()
+        && once_round(&w.curve, w.interval, reach).is_none()
+        && cut_again(w, (period, base), other, met, cx, budget)?
+    {
+        return Err(BooleanError::Unsupported(BooleanUnsupported::WireTurns {
+            operand,
+            edge: w.edge,
+        }));
+    }
+    let ops = Operands { a: orig, b: other };
+    wire_cuts(ops, Side::A, w.edge, budget, cx.stop)
+}
+
+/// Whether the wire `w`, longer than its curve's `period`, passes more than once a place where
+/// the curve goes from one side of `other` to another, or a stretch of `other`'s boundary the
+/// curve lies along for a part of its turn. A curve that lies against `other` in one way all
+/// round (apart from it, inside it, touching it, along it) is cut nowhere, however many its turns,
+/// but at a corner the result keeps: the places it meets `other` at go into `met`, with the turn's
+/// start, for [`passed_again`].
+///
+/// The curve is read on the one turn from `base`, where its parameters are as exact as they come.
+// perf: only for a wire of more than one turn: one more reading of a turn, and a point classed in
+// each stretch of it.
+fn cut_again(
+    w: &Wire,
+    (period, base): (f64, f64),
+    other: &Brep,
+    met: &mut Vec<f64>,
+    cx: &scx_brep::op::Cx<'_>,
+    budget: &mut Budget,
+) -> Result<bool, BooleanError> {
+    let mut end = base + period;
+    // no shorter than the period as its length is measured, so it is read with no ends
+    while end - base < period {
+        end = end.next_up();
+    }
+    let turn = Extent1d::new(base, end).ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+    let body = turn_of(w, turn, *cx.doc)?;
+    let ops = Operands { a: &body, b: other };
+    let reach = ops.coincidence(None, None);
+    let read = wire_cuts(ops, Side::A, w.edge, budget, cx.stop)?;
+    met.push(base);
+    met.extend(&read);
+    let places = breaks(&w.curve, turn, read, reach);
+    let mut stretches = Vec::with_capacity(places.len());
+    for (&t0, &t1) in places.iter().zip(places.iter().skip(1)) {
+        let mid = w.curve.point(0.5 * (t0 + t1));
+        let here = (
+            lies(other, mid, budget, cx.stop)?,
+            result_region(other, mid, budget, cx.stop)?,
+        );
+        stretches.push((t0, t1, here));
+    }
+    // the turn is a cycle: the stretch before the first is the last
+    let Some(&(_, _, mut before)) = stretches.last() else {
+        return Ok(false);
+    };
+    if stretches.iter().all(|s| s.2 == before) {
+        return Ok(false);
+    }
     let (lo, hi) = (w.interval.min(), w.interval.max());
+    let off = turned_off(w);
+    if off >= 0.25 * period {
+        // the turns are not told apart
+        return Ok(true);
+    }
+    let again = |a: f64, b: f64| {
+        let n = ((lo - off - b) / period).ceil();
+        a + n * period <= hi - period + off
+    };
+    for &(t0, t1, here) in &stretches {
+        let along = matches!(here.0, Lies::OnFace { .. } | Lies::OnEdge);
+        if (here != before && again(t0, t0)) || (along && again(t0, t1)) {
+            return Ok(true);
+        }
+        before = here;
+    }
+    Ok(false)
+}
+
+/// How far off a place of `w` moved by whole turns is: the period's own rounding (under a fifth of
+/// the machine epsilon of it, times the turns) and the roundings of the product and of the sum
+/// (half an epsilon each), within `2 eps |t|`.
+fn turned_off(w: &Wire) -> f64 {
+    2.0 * f64::EPSILON * w.interval.min().abs().max(w.interval.max().abs())
+}
+
+/// Whether the stretches `kept` of `w`, in order, pass the place `t` of its closed curve more than
+/// once, an end of theirs within `reach` of it counted. At a vertex the result keeps each pass
+/// would be cut, and the passes be edges lying on each other, as in [`cut_again`].
+fn passed_again(w: &Wire, kept: &[Kept<'_>], t: f64, reach: f64) -> bool {
+    let Some(period) = w.curve.domain().period() else {
+        return false;
+    };
+    let off = turned_off(w);
+    if off >= 0.25 * period {
+        // the turns are not told apart
+        return !kept.is_empty();
+    }
+    let near = |s: f64| w.curve.point(s).distance(w.curve.point(t)) <= reach;
+    let mut passes = 0.0;
+    // stretches end to end pass the place between them once
+    for span in kept.chunk_by(|a, b| a.at[1].total_cmp(&b.at[0]).is_eq()) {
+        let (Some(a), Some(b)) = (span.first(), span.last()) else {
+            continue;
+        };
+        let (lo, hi) = (a.at[0], b.at[1]);
+        let (from, to) = ((lo - off - t) / period, (hi + off - t) / period);
+        let (first, last) = (from.ceil(), to.floor());
+        passes += (last - first + 1.0).max(0.0);
+        // just outside the span by its parameters, at its end by its points
+        if first - from > 0.5 && near(lo) {
+            passes += 1.0;
+        }
+        if to - last > 0.5 && near(hi) {
+            passes += 1.0;
+        }
+    }
+    passes > 1.0
+}
+
+/// A body of the wire edge `w` over `turn` alone, under the edge's own id, so that a refusal
+/// names it.
+fn turn_of(w: &Wire, turn: Extent1d, doc: Document) -> Result<Brep, BooleanError> {
+    let mut d = Draft::new();
+    d.skip(EntityKind::Edge, w.edge.raw())
+        .map_err(draft_defect)?;
+    let v = d
+        .add_vertex(VertexRecord::new(w.curve.point(turn.min())))
+        .map_err(draft_defect)?;
+    let shape = EdgeShape::Curve {
+        curve: w.curve.clone(),
+        interval: turn,
+    };
+    let mut geom = EdgeGeom::new(shape, [v, v]);
+    geom.accuracy.clone_from(&w.geom.accuracy);
+    let e = d.add_edge(geom).map_err(draft_defect)?;
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.wires.push(e);
+    d.add_shell(shell).map_err(draft_defect)?;
+    d.finish(&doc)
+        .map(|(body, _)| body)
+        .map_err(|_| BooleanError::Defect(BooleanDefect::Build))
+}
+
+/// The cuts `ts` of `w` without those within `reach` of a cut at a vertex of the result
+/// (`corner`), so that of the two it is the vertex's that [`breaks`] keeps (PF7354).
+fn at_corners(w: &Wire, ts: Vec<f64>, reach: f64, corner: impl Fn(f64) -> bool) -> Vec<f64> {
+    let held: Vec<(f64, Point3)> = ts
+        .iter()
+        .filter(|&&t| corner(t))
+        .map(|&t| (t, w.curve.point(t)))
+        .collect();
+    ts.into_iter()
+        .filter(|&t| {
+            let p = w.curve.point(t);
+            held.iter().any(|&(h, _)| h.total_cmp(&t).is_eq())
+                || held.iter().all(|&(_, q)| p.distance(q) > reach)
+        })
+        .collect()
+}
+
+/// The cuts `ts` of an edge along `curve` over `interval` that count: inside the interval and farther from each other
+/// and from the ends than `reach`, by the curve's points. Two places half a turn of a closed
+/// curve apart or more are two, however near their points: the wire has gone round between.
+fn breaks(curve: &Curve, interval: Extent1d, ts: Vec<f64>, reach: f64) -> Vec<f64> {
+    let (lo, hi) = (interval.min(), interval.max());
+    let half = curve.domain().period().map(|p| 0.5 * p);
+    let one = |s: f64, t: f64| {
+        half.is_none_or(|h| t - s < h) && curve.point(t).distance(curve.point(s)) <= reach
+    };
     let mut out = vec![lo];
     for t in ts {
         let last = out.last().copied().unwrap_or(lo);
-        if t > lo && t < hi && w.curve.point(t).distance(w.curve.point(last)) > reach {
+        if t > lo && t < hi && !one(last, t) {
             out.push(t);
         }
     }
     if let Some(last) = out.last().copied()
-        && w.curve.point(hi).distance(w.curve.point(last)) <= reach
+        && one(last, hi)
         && out.len() > 1
     {
         out.pop();
@@ -417,18 +641,110 @@ fn result_region(
     }
 }
 
+/// What a node of the junctions is of its operand: ends that are one vertex there, or one cut, are
+/// one here (with the region they are in).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    Vertex(VertexId),
+    /// The cut of an edge at the parameter of these bits.
+    Cut(EdgeId, u64),
+}
+
+/// The nodes the ends of `kept` are, then those of `lone`, and each stretch's two.
+fn nodes(
+    kept: &[Kept<'_>],
+    lone: Vec<(usize, VertexId, VertexRecord, RegionId)>,
+    zone: f64,
+) -> (Vec<Node>, Vec<[usize; 2]>) {
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut known: BTreeMap<(RegionId, u32, Source), usize> = BTreeMap::new();
+    let mut of: Vec<[usize; 2]> = Vec::with_capacity(kept.len());
+    for (stretch, k) in kept.iter().enumerate() {
+        let w = k.wire;
+        let reach = zone.max(
+            w.geom
+                .accuracy
+                .as_ref()
+                .map_or(0.0, |r| r.acc.length().mm()),
+        );
+        of.push(k.at.map(|t| {
+            let point = w.curve.point(t);
+            let ([v0, v1], [r0, r1]) = (w.geom.ends, &w.end_recs);
+            let (source, rec) = if t == w.interval.min() {
+                (Source::Vertex(v0), r0.clone())
+            } else if t == w.interval.max() {
+                (Source::Vertex(v1), r1.clone())
+            } else {
+                (Source::Cut(w.edge, t.to_bits()), VertexRecord::new(point))
+            };
+            let at = *known
+                .entry((k.region, k.operand.raw(), source))
+                .or_insert_with(|| {
+                    nodes.push(Node {
+                        region: k.region,
+                        rec,
+                        from: Origin::Operand(k.operand, Entity::Edge(w.edge)),
+                        ends: Vec::new(),
+                    });
+                    nodes.len() - 1
+                });
+            if let Some(n) = nodes.get_mut(at) {
+                n.ends.push(End {
+                    stretch,
+                    point,
+                    reach,
+                });
+            }
+            at
+        }));
+    }
+    nodes.extend(lone.into_iter().map(|(i, v, rec, region)| Node {
+        region,
+        rec,
+        from: Origin::Operand(number(i), Entity::Vertex(v)),
+        ends: Vec::new(),
+    }));
+    (nodes, of)
+}
+
 /// Writes the kept stretches and lone vertices into the result.
 fn write(
     kept: &[Kept<'_>],
     lone: Vec<(usize, VertexId, VertexRecord, RegionId)>,
-    done: Done<NoItems>,
-    used: u64,
+    result: &Brep,
+    corners: &Corners<'_>,
     cx: &scx_brep::op::Cx<'_>,
-) -> Result<Done<NoItems>, BooleanError> {
-    let mut draft: Draft = done.body.edit();
-    // A vertex per (side, wire, parameter, region): a stretch's end shared with the next in
-    // its region is one vertex.
-    let mut vertices: BTreeMap<(u32, u32, u64, RegionId), VertexId> = BTreeMap::new();
+) -> Result<(Brep, Changes), BooleanError> {
+    let mut draft: Draft = result.edit();
+    let (nodes, of) = nodes(kept, lone, result.resolution().zone().mm());
+    let settled = settle(&nodes, corners);
+    for (v, rec) in settled.wider {
+        draft
+            .vertex_mut(v)
+            .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
+            .accuracy = rec;
+    }
+    // The vertex made for each node that stands for its junction.
+    let mut made: BTreeMap<usize, VertexId> = BTreeMap::new();
+    let mut make = |draft: &mut Draft, rep: usize| -> Result<(VertexId, bool), BooleanError> {
+        if let Some(&v) = made.get(&rep) {
+            return Ok((v, false));
+        }
+        let n = nodes
+            .get(rep)
+            .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+        let v = draft.add_vertex(n.rec.clone()).map_err(draft_defect)?;
+        draft.derive(v, n.from).map_err(draft_defect)?;
+        made.insert(rep, v);
+        Ok((v, true))
+    };
+    let place = |n: usize| {
+        settled
+            .places
+            .get(n)
+            .copied()
+            .ok_or(BooleanError::Defect(BooleanDefect::Draft))
+    };
     let mut shells: BTreeMap<(RegionId, usize), ShellRecord> = BTreeMap::new();
     // Union-find over the kept stretches, by the first stretch that reached a vertex.
     let mut parent: BTreeMap<usize, usize> = BTreeMap::new();
@@ -436,50 +752,16 @@ fn write(
     let mut written: Vec<(usize, RegionId, EdgeId)> = Vec::new();
     // The result's face shell each stretch attached at a kept vertex joins (PF1294).
     let mut joins: Vec<(usize, ShellId)> = Vec::new();
-    for (i, k) in kept.iter().enumerate() {
-        let mut made: Vec<VertexId> = Vec::with_capacity(2);
-        let [r0, r1] = &k.wire.end_recs;
-        for t in k.at {
-            let key = (k.operand.raw(), k.wire.edge.raw(), t.to_bits(), k.region);
-            let end = if t == k.wire.interval.min() {
-                Some((0, r0))
-            } else if t == k.wire.interval.max() {
-                Some((1, r1))
-            } else {
-                None
-            };
-            let at_face = end
-                .filter(|&(j, _)| k.wire.attached.get(j) == Some(&true))
-                .and_then(|(_, rec)| kept_vertex(&done.body, rec));
-            let v = if let Some(v) = at_face {
-                let shell = face_shell(&done.body, v, k.region)
-                    .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
+    for (i, (k, of)) in kept.iter().zip(&of).enumerate() {
+        let mut end = |n: usize| match place(n)? {
+            Place::Corner(v, shell) => {
                 joins.push((i, shell));
-                v
-            } else if let Some(&v) = vertices.get(&key) {
-                v
-            } else {
-                let rec = if t == k.wire.interval.min() {
-                    r0.clone()
-                } else if t == k.wire.interval.max() {
-                    r1.clone()
-                } else {
-                    VertexRecord::new(k.wire.curve.point(t))
-                };
-                let v = draft.add_vertex(rec).map_err(draft_defect)?;
-                draft
-                    .derive(v, Origin::Operand(k.operand, Entity::Edge(k.wire.edge)))
-                    .map_err(draft_defect)?;
-                vertices.insert(key, v);
-                v
-            };
-            made.push(v);
-        }
-        let [t0, t1] = k.at;
-        let ends: [VertexId; 2] = match made[..] {
-            [s, e] => [s, e],
-            _ => return Err(BooleanError::Defect(BooleanDefect::Draft)),
+                Ok(v)
+            }
+            Place::With(rep) => make(&mut draft, rep).map(|(v, _)| v),
         };
+        let ends = [end(of[0])?, end(of[1])?];
+        let [t0, t1] = k.at;
         let interval = Extent1d::new(t0, t1).ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
         let mut geom = EdgeGeom::new(
             EdgeShape::Curve {
@@ -494,7 +776,11 @@ fn write(
             .derive(id, Origin::Operand(k.operand, Entity::Edge(k.wire.edge)))
             .map_err(draft_defect)?;
         parent.insert(i, i);
+        // Stretches that meet at a vertex of the result's faces meet through its face shell.
         for v in ends {
+            if result.vertex(v).is_some() {
+                continue;
+            }
             match owner.get(&v).copied() {
                 Some(j) => {
                     let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
@@ -507,27 +793,23 @@ fn write(
         }
         written.push((i, k.region, id));
     }
-    // Each group of stretches joined at a kept vertex goes into that vertex's face shell.
+    // Each group of stretches joined at a kept vertex goes into that vertex's face shell; a
+    // group at vertices of two shells makes them one, as `intersect` does.
     let mut into: BTreeMap<usize, ShellId> = BTreeMap::new();
+    let mut merged: BTreeMap<ShellId, ShellId> = BTreeMap::new();
     for (i, shell) in joins {
         let root = find(&mut parent, i);
-        match into.get(&root) {
-            Some(&s) if s != shell => {
-                return Err(BooleanError::Unsupported(
-                    BooleanUnsupported::WireInFaceShell {
-                        operand: kept.get(i).map_or_else(|| number(0), |k| k.operand),
-                        shell,
-                    },
-                ));
-            }
-            _ => {
+        match into.get(&root).copied() {
+            Some(s) => join(&mut merged, s, shell),
+            None => {
                 into.insert(root, shell);
             }
         }
     }
+    merge_shells(&mut draft, &merged)?;
     for (i, region, edge) in written {
         let root = find(&mut parent, i);
-        if let Some(&s) = into.get(&root) {
+        if let Some(s) = into.get(&root).map(|&s| joined(&merged, s)) {
             draft
                 .shell_mut(s)
                 .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
@@ -541,44 +823,23 @@ fn write(
             .wires
             .push(edge);
     }
-    for (n, (i, v, rec, region)) in lone.into_iter().enumerate() {
-        let id = draft.add_vertex(rec).map_err(draft_defect)?;
-        draft
-            .derive(id, Origin::Operand(number(i), Entity::Vertex(v)))
-            .map_err(draft_defect)?;
-        let mut sh = ShellRecord::new(region);
-        sh.lone_vertices.push(id);
-        shells.insert((region, usize::MAX - n), sh);
+    for (n, node) in nodes.iter().enumerate().filter(|(_, n)| n.ends.is_empty()) {
+        let Place::With(rep) = place(n)? else {
+            continue;
+        };
+        // else a wire's end, or another lone vertex, is there
+        if let (id, true) = make(&mut draft, rep)? {
+            let mut sh = ShellRecord::new(node.region);
+            sh.lone_vertices.push(id);
+            shells.insert((node.region, usize::MAX - n), sh);
+        }
     }
     for (_, sh) in shells {
         draft.add_shell(sh).map_err(draft_defect)?;
     }
-    let (body, changes) = draft
+    draft
         .finish(cx.doc)
-        .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
-    let changes = done.changes.then(changes, &body, |o| o);
-    Ok(Done::new(
-        body,
-        changes,
-        Report::empty(done.report.work + used),
-    ))
-}
-
-/// The result's vertex standing for an attached wire end `rec`: the nearest vertex on an
-/// edge a face uses within the coincidence of the two; `None` where the result dropped it.
-fn kept_vertex(body: &Brep, rec: &VertexRecord) -> Option<VertexId> {
-    let res = body.resolution();
-    let acc = |r: Option<&scx_num::cert::Recorded>| r.map_or(Accuracy::ZERO, |r| r.acc);
-    let own = acc(rec.accuracy.as_deref());
-    body.vertices()
-        .filter(|v| v.edges().any(|e| !e.is_wire()))
-        .filter_map(|v| {
-            let d = v.point().distance(rec.point);
-            let c = coincident(res, own, acc(v.accuracy())).mm();
-            (d <= c).then_some((d, v.id()))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, v)| v)
+        .map_err(|_| BooleanError::Defect(BooleanDefect::Build))
 }
 
 /// The shell of `body` in `region` that holds a face at vertex `v`.

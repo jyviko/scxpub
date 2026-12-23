@@ -188,7 +188,7 @@ fn merges_globally(
         .chain()
         .links()
         .iter()
-        .map(crate::chain::Link::edge)
+        .map(crate::chain::Link::sole)
         .collect();
     for &e in &edges {
         let Some(edge) = body.edge(e) else {
@@ -395,6 +395,13 @@ pub enum RollWhy {
     },
     /// The ball's arc between its feet does not cross the face across the strip once.
     NoCrossing,
+    /// The blend's contact on a wall comes level with the flat face `face` the wall ends at,
+    /// neither shown past it nor short of it by the part's tolerance: whether the blend runs
+    /// past the face is not decided (row `PF7084`).
+    Level {
+        /// The flat face.
+        face: FaceId,
+    },
     /// The new boundary on `face` would cross another of its edges, or a new end falls off
     /// the edge it trims (as where both rails leave their faces).
     Blocked {
@@ -657,6 +664,11 @@ impl fmt::Display for RollWhy {
                     "the face the round is off runs on smoothly across the edge"
                 )
             }
+            Self::Level { .. } => write!(
+                f,
+                "the blend comes level with a flat face its walls end at, and whether it runs past \
+                 the face is not decided"
+            ),
             Self::Loose { .. } => {
                 write!(f, "the part cut off leaves a piece of the body loose")
             }
@@ -1305,7 +1317,7 @@ fn run_end(
         .get(chain)
         .and_then(crate::Planned::trace)
         .and_then(|t| t.runs().get(run))?;
-    let edge = body.edge(r.edge())?;
+    let edge = body.edge(r.sole())?;
     let EdgeShape::Curve { interval, .. } = edge.shape() else {
         return None;
     };
@@ -1314,7 +1326,7 @@ fn run_end(
     } else {
         edge.end().id()
     };
-    Some((v, r.edge(), *interval))
+    Some((v, r.sole(), *interval))
 }
 
 /// The plan's overflows built across, in plan order (rows `BL16`, research 80): each
@@ -1382,7 +1394,7 @@ pub fn plan_overflow(
         let Some(chain) = plan
             .chains()
             .iter()
-            .position(|c| c.chain().links().iter().any(|l| l.edge() == r.edge))
+            .position(|c| c.chain().links().iter().any(|l| l.covers(r.edge)))
         else {
             continue;
         };
@@ -1864,7 +1876,7 @@ impl At<'_> {
                 continue;
             }
             for link in other.chain().links() {
-                let x = link.edge();
+                let x = link.sole();
                 let fs = self.faces_of(x);
                 let ends = self.ends(x).unwrap_or([v0, v0]);
                 let touches = fs
@@ -2249,7 +2261,7 @@ impl At<'_> {
             closed: Some((
                 blend,
                 BlendFace {
-                    edge: e,
+                    edges: e.into(),
                     surface,
                     exact: Some(round),
                     ball,
@@ -2323,7 +2335,7 @@ impl At<'_> {
                 continue;
             }
             for link in other.chain().links() {
-                let fs = self.faces_of(link.edge());
+                let fs = self.faces_of(link.sole());
                 if fs
                     .iter()
                     .any(|f| *f == off || *f == onto || Some(*f) == on_face)
@@ -2576,7 +2588,7 @@ impl At<'_> {
             closed: Some((
                 blend,
                 BlendFace {
-                    edge: e,
+                    edges: e.into(),
                     surface,
                     exact: Some(round),
                     ball,
@@ -3043,6 +3055,7 @@ impl scx_brep::Located for RollWhy {
             | Self::TracedWall { face }
             | Self::NotStrip { face }
             | Self::Blocked { face }
+            | Self::Level { face }
             | Self::Folds { face }
             | Self::OffFace { face } => face.loci(),
             Self::ConeWall { face, cause } => [face.loci(), cause.loci()].concat(),

@@ -23,9 +23,12 @@ use scx_surface::{
 /// where the curve leaves the surface by more than this between its crossings. The upright
 /// round of `PF947` needs it to see 1.9e-8 (the radius 0.4175) to 1.0e-5 (0.4192, from where
 /// the zone tells them apart), and its crease's old vertex stands 6.9e-9 to 7.9e-6 off the
-/// round. Below lies only rounding: a coordinate of 1e3 mm is held to 1e-13, and its place on
-/// the surface to some times that.
-const APART: f64 = 1e-9;
+/// round. Row `PF6164` needs it finer: a generator beside a round's end crosses the round
+/// `sqrt(2 r h)` either side of it, `h` its distance off the round's rail plane, and at 2e-5
+/// (four of the blend's tolerances, where the crossing is no longer the end) a radius of 3
+/// makes `h` 6.7e-11. Below lies only rounding: a coordinate of 1e3 mm is held to 1e-13, and
+/// its place on the surface to some times that.
+const APART: f64 = 1e-11;
 
 /// The crossings of `curve` over `over` with `surface` in `on` that the contact at `t` stands
 /// for, which [`intersect_curve`] answered at `res`: those found at [`APART`] that the curve

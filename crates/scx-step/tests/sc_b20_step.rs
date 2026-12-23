@@ -35,11 +35,14 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_p21::error::{EntityCause, InvalidValue};
 use scx_p21::exchange::{Instance, Param};
-use scx_p21::{Exchange, parse};
+use scx_p21::{Exchange, P21Error, parse};
 use scx_planar::{Region, Segment};
 use scx_step::write::{Body, Child, Colour, Part, WriteError, WriteOptions, Written, write};
-use scx_step::{Built, Import, Note, ProvedTo, ReadOptions, SolidOrSheet, World, import};
+use scx_step::{
+    BuildError, Built, Import, Note, ProvedTo, ReadOptions, SolidOrSheet, World, import,
+};
 use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
 use scx_tess::{TessSpec, tessellate};
@@ -1415,8 +1418,8 @@ fn unsupported_face_is_left_out_and_reported() {
 /// case says: 1,000,000 knots of multiplicity 64, or of 2 (a list longer than the four a
 /// degree-1 curve of two points takes, refused before any multiplicity is read: the pin's
 /// #32001/#32070), two of 64 or two of 3 (past degree + 1), or three of 2 (2 + 2 + 2 is 6, not
-/// 4) are refused without expanding them; two of 2 and four of 1 read as the cube. (The
-/// reader's causes for each: `scx-p21`'s `part42_read.rs` knot rows.)
+/// 4) are refused without expanding them, each by its own cause; two of 2 and four of 1 read as
+/// the cube.
 #[test]
 fn knot_multiplicities_are_checked_before_they_are_expanded() {
     let file = |n: usize, mult: usize| {
@@ -1440,18 +1443,28 @@ fn knot_multiplicities_are_checked_before_they_are_expanded() {
         let b = the_solid(&imp, "spline edge");
         assert!(rel(vol(&b.body), 1.0) < 1e-12, "{n} x {mult}");
     }
-    for (n, mult) in [(1_000_000, 64), (1_000_000, 2), (2, 64), (2, 3), (3, 2)] {
-        let text = file(n, mult);
-        let ex = exchange(&text);
-        let refused = run(|cx| import(&ex, &ReadOptions::default(), cx));
-        match refused {
-            Err(e) => eprintln!("{n} x {mult}: {e:?}"),
-            Ok(imp) => {
-                assert!(imp.built.is_empty(), "{n} x {mult}: built");
-                assert_eq!(imp.unbuilt.len(), 1, "{n} x {mult}");
-                eprintln!("{n} x {mult}: {:?}", imp.unbuilt[0].why);
-            }
-        }
+    let count = EntityCause::Invalid(InvalidValue::KnotCount);
+    let multiplicity = EntityCause::BadParam {
+        index: 6,
+        expected: "knot multiplicities from 1 to the degree + 1",
+    };
+    for (n, mult, cause) in [
+        (1_000_000, 64, &count),
+        (1_000_000, 2, &count),
+        (2, 64, &multiplicity),
+        (2, 3, &multiplicity),
+        (3, 2, &count),
+    ] {
+        let imp = import_text(&file(n, mult));
+        assert!(imp.built.is_empty(), "{n} x {mult}: built");
+        assert_eq!(imp.unbuilt.len(), 1, "{n} x {mult}");
+        // refused on the spline, met while reading the edge on it
+        let want = P21Error::entity(300, cause.clone()).within(320);
+        assert_eq!(
+            imp.unbuilt[0].why,
+            BuildError::Malformed(Box::new(want)),
+            "{n} x {mult}"
+        );
     }
 }
 
@@ -2732,8 +2745,9 @@ fn synthetic_parts_read_back_their_formula_truth() {
 
 /// SolidCraft `kernel-solidcore/tests/step_export_bytes.rs::the_tiny_knot_span_block_exports_its_knots_scaled_exactly_and_reads_back_as_the_block`:
 /// kernel case 3098, a 30 x 20 x 10 block whose 12 edges are degree-1 splines on the knots
-/// (0, 1e-7), read and written again: every spline written keeps knots `(0, 1e-7 2^k)`
-/// exactly (the curve unchanged; a power-of-two rescale changes only the exponent), and the
+/// (0, 1e-7), read and written again. SolidCraft writes splines whose knots are the file's times
+/// a power of two exactly; scx writes no spline at all, each of the 12 edges being the `LINE` it
+/// is, so no knot of the file is left to scale. The
 /// file reads back as the block, `V = 6000`, `A = 2200`, box [0, 30] x [0, 20] x [0, 10], 6
 /// faces, 12 edges, 8 vertices.
 #[test]
@@ -2746,28 +2760,10 @@ fn the_tiny_knot_span_block_exports_its_knots_scaled_exactly_and_reads_back_as_t
     let block = the_solid(&imp, "case 3098");
     let out = step_text(&block.body);
     let ex = exchange(&out);
-    let mut splines = 0;
-    for (id, e) in ex.instances() {
-        if e.name() != "B_SPLINE_CURVE_WITH_KNOTS" {
-            continue;
-        }
-        let knots: Vec<f64> = e.params()[7]
-            .as_list()
-            .unwrap()
-            .iter()
-            .map(|k| k.as_f64().unwrap())
-            .collect();
-        let ends = (knots[0], *knots.last().unwrap());
-        let scale = (ends.1 - ends.0) / 1e-7;
-        let k = fmath::log2(scale).round() as i32;
-        assert_eq!(
-            ends.1 - ends.0,
-            1e-7 * fmath::powi(2.0, k),
-            "#{id}: {knots:?}"
-        );
-        splines += 1;
-    }
-    eprintln!("{splines} splines written");
+    let named = |name: &str| ex.instances().filter(|(_, e)| e.name() == name).count();
+    assert_eq!(named("EDGE_CURVE"), 12);
+    assert_eq!(named("LINE"), 12);
+    assert!(!out.contains("B_SPLINE_CURVE"), "a spline is written");
     let again = import_text(&out);
     let b = the_solid(&again, "case 3098 again");
     let (v, a, _) = measure(&b.body);
@@ -4621,7 +4617,7 @@ fn an_upright_cut_ellipsoid_is_its_upper_half_cap_first_and_with_its_rim_in_two_
 /// centroid `1.125`) or refused (`EitherHalf`); never the other half.
 #[test]
 fn an_upright_cut_ellipsoid_whose_rim_is_a_nonuniform_rational_circle_is_never_its_lower_half() {
-    use scx_step::{BuildError, build, read};
+    use scx_step::{build, read};
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
     let s3 = 8.660_254_037_844_386;
     let h3 = 4.330_127_018_922_193;
@@ -4720,7 +4716,7 @@ fn an_upright_cut_ellipsoid_whose_rim_arcs_are_near_one_circle_is_its_upper_half
 /// order or the other (t2's table).
 #[test]
 fn a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_from_either_arc() {
-    use scx_step::{BuildError, build, read};
+    use scx_step::{build, read};
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
     for x in ["1.", "-1."] {
         for g in ["0.", "5.E-06", "-5.E-06"] {
@@ -4800,7 +4796,7 @@ fn a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_from_either_arc() {
 /// undecided, the intersector unresolved (row PF6028).
 #[test]
 fn a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_however_its_rim_is_split() {
-    use scx_step::{BuildError, build, read};
+    use scx_step::{build, read};
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
     let (dx, dy, dz) = (
         "3.535533905929273",
@@ -4948,7 +4944,7 @@ fn a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_however_its_rim_is_split() {
 /// the allowance off the cap, it is refused (`EitherHalf`).
 #[test]
 fn a_cut_ellipsoid_far_from_the_origin_is_decided_alike_however_its_rim_is_split() {
-    use scx_step::{BuildError, build, read};
+    use scx_step::{build, read};
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
     for x in ["1.", "-1."] {
         let base = upright_whole(x)
@@ -5055,7 +5051,7 @@ fn a_cut_ellipsoid_far_from_the_origin_is_decided_alike_however_its_rim_is_split
 /// The rim `4.99999000001`, `1e-11` inside, builds alike too (t2 1220zzL6).
 #[test]
 fn a_cut_ellipsoid_far_along_y_is_decided_alike_from_either_vertex() {
-    use scx_step::{BuildError, build, read};
+    use scx_step::{build, read};
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
     for x in ["1.", "-1."] {
         for c in [0.0_f64, 50000.0] {
@@ -5365,7 +5361,7 @@ fn a_cut_ellipsoid_is_its_upper_half_wherever_at_the_allowance_its_vertex_lies()
 /// every placement. r16's slack grew with the axis point's distance from the conic.
 #[test]
 fn a_cut_ellipsoid_is_decided_alike_wherever_its_axis_is_written() {
-    use scx_step::{BuildError, build, read};
+    use scx_step::{build, read};
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
     let placed = |text: &str, c: &str| {
         let t = text.replace(
@@ -5534,7 +5530,7 @@ fn a_cut_ellipsoid_is_decided_alike_wherever_its_axis_is_written() {
 /// it is on it, and found one half off the rim and the other on it.
 #[test]
 fn a_cut_ellipsoid_is_decided_alike_however_far_along_its_axis_its_point_is_written() {
-    use scx_step::{BuildError, build, read};
+    use scx_step::{build, read};
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
     let placed = |text: &str, at: &str| {
         let t = text.replace(
@@ -5741,7 +5737,7 @@ fn a_cut_ellipsoid_is_decided_alike_however_far_along_its_axis_its_point_is_writ
 /// `2^20` rounds `1.2e-11` off the axis, and found one half off the rim.
 #[test]
 fn a_cut_ellipsoid_is_decided_against_the_allowance_and_wherever_it_is_moved() {
-    use scx_step::{BuildError, build, read};
+    use scx_step::{build, read};
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
     let refused = |file: &str, what: &str| {
         let ex = exchange(file);
@@ -5915,7 +5911,7 @@ fn annulus(x: &str, generator: &str) -> String {
 /// to `#110` through `-x` it is the recess, `334 pi`, centroid `-3.280688623` (t2's).
 #[test]
 fn an_annulus_on_a_whole_ellipse_is_refused() {
-    use scx_step::{BuildError, build, read};
+    use scx_step::{build, read};
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
     for x in ["1.", "-1."] {
         let whole = annulus(x, "#8");
@@ -6036,7 +6032,7 @@ fn a_cut_ellipsoid_with_a_cut_ellipsoid_cavity_on_the_other_half_imports() {
 #[test]
 fn a_face_on_either_half_under_a_tight_budget_is_the_same_whichever_half_runs_first() {
     use scx_num::cert::Proofs;
-    use scx_step::{BuildError, build, read};
+    use scx_step::{build, read};
     let (other, below) = tilted_cut_part(fmath::atan2(-200.0, 27.0) + PI);
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
     let turned = tilted_whole("4.79868703504135308").replace(

@@ -18,6 +18,7 @@ two_rotated_boxes
 tapered_stadium
 concave_square_loft
 cylinder_out_of_nowhere
+spindles
 slit_in_block
 ramp_pinched_round
 variable_fillets
@@ -28,3 +29,4 @@ trim_touch
 slanted_cut
 boss_over_edge
 cone_flat_rim
+three_cylinders

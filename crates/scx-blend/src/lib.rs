@@ -78,6 +78,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod apart;
+mod asked_rail;
 pub(crate) mod band_cut;
 mod blended_fans;
 mod capped_foot;
@@ -136,9 +137,11 @@ mod leave;
 mod made_merge;
 mod meridian;
 mod mixed;
+mod mixed_order;
 mod narrow_end;
 mod narrow_split;
 mod narrowing;
+mod nested;
 mod off_judge;
 mod on_edge;
 mod open_corners;
@@ -148,6 +151,8 @@ mod overflow;
 mod own_splits;
 mod past_ends;
 mod past_opening;
+mod past_voids;
+mod pieces;
 mod pinched_wall;
 mod plan;
 mod planar_bands;
@@ -172,6 +177,7 @@ mod seam_pieces;
 mod setback;
 mod short_box;
 mod short_seam;
+mod side_strip;
 mod size;
 mod split_back;
 mod split_support;
@@ -195,6 +201,7 @@ mod two_distance;
 mod unroll;
 mod vertex_chamfer;
 mod wedge;
+mod whole_rim;
 
 pub use band_cut::BAND_CUT_BASIS;
 pub use capped_foot::{CappedFootError, FootPart};
@@ -238,6 +245,8 @@ pub use mixed::{
 };
 pub use open_corners::{Hole, HoleEdge, OpenBlended, OpenError, blend_open};
 pub use overflow::{NoRoomWhy, OverflowPlan, Roll, RollWhy, SeamsHeld, WallCause, plan_overflow};
+pub use past_voids::Voids;
+pub use pieces::EdgePieces;
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
     plan_across_seams, plan_under,

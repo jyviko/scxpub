@@ -40,7 +40,8 @@
 //! by its radius `r`, does not. The pin keeps the flag on any closed net and on interior
 //! zigzags its refinement does not straighten; a surface that does fold has a cusp, where
 //! the normal vanishes, or reverses across a line, so the proof fails there and the flag
-//! stays. The verdict as a whole stays [`Basis::Sampled`]: the other tests are the pin's.
+//! stays. A net planar to the zone is asked [`NurbsSurface::planar_fold`] instead (PF7028): its
+//! normal has one direction, and one that only touches zero is no fold. The verdict as a whole stays [`Basis::Sampled`]: the other tests are the pin's.
 //!
 //! A second step past it (PF2123): a point-sized interior row that test 3 reads is cleared
 //! where the surface is proved regular ([`NurbsSurface::certify_regular`]: its normal
@@ -58,7 +59,7 @@
 //! next control points are one point too. The normal does vanish on the side, as on any pole,
 //! so the regularity proof cannot clear it.
 
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, gamma};
 use scx_num::consts::ZONE_DEFAULT;
@@ -67,7 +68,7 @@ use scx_num::math::{EFF_ZERO, EFF_ZERO_DEG};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::closure::{Tol, closes};
-use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, Regularity};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis, PlanarFold, Regularity, TrimSide};
 
 /// The pin's tolerance for the net tests, `SM_ZONE_TOL_3D / 10` (upstream: "need a real
 /// tolerance here - this one is just made up").
@@ -206,7 +207,7 @@ pub fn nurbs_health(s: &NurbsSurface<3>) -> Health {
         let closed_v = closes(s, ParamAxis::V, Tol::Within(NET_TOL));
         let folds = grid_folds(&net, closed_v, closed_u)
             && (closed_u || closed_v || !certify_monotone(s, &net))
-            && !certify_unfolded(s, closed_u, closed_v);
+            && !turns_back_nowhere(s, closed_u, closed_v);
         if folds {
             flaws.push(Flaw::Folds);
         }
@@ -618,6 +619,11 @@ fn advancing_lines(net: &[Vec<Point3>], interior: bool) -> bool {
         })
 }
 
+/// How closely a net stands for its shape in the two proofs that clear a flag (row PF7028): half
+/// the zone, so a sheet folded back on itself within the zone is not cleared, whatever the
+/// rounding of its net makes of its normal there.
+const HALF_ZONE: f64 = 0.5 * ZONE_DEFAULT;
+
 /// Whether the normal of `s` is proved to vanish nowhere ([`NurbsSurface::certify_regular`]),
 /// which clears a degenerate interior row (PF2123): the row pinches nothing.
 // perf: runs only on a net test 3 flags (one in the rig, the r20-r10-r20 loft); the
@@ -625,8 +631,22 @@ fn advancing_lines(net: &[Vec<Point3>], interior: bool) -> bool {
 // The surface health check takes no stop (as before PF4625): the proof runs to its patch cap
 // under a stop never set.
 fn proved_regular(s: &NurbsSurface<3>) -> bool {
-    s.certify_regular(&Stop::new())
+    s.certify_regular(HALF_ZONE, &Stop::new())
         .is_ok_and(|r| r == Regularity::Regular)
+}
+
+/// Whether `s` is proved to turn back nowhere, which clears test 5's flag. A net planar to the
+/// zone is asked whether it folds by more than the zone ([`NurbsSurface::planar_fold`]): there a
+/// normal that only touches zero, or turns back by less, is no fold. Any other is asked of its
+/// normal ([`certify_unfolded`]).
+fn turns_back_nowhere(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> bool {
+    // no stop and no budget here, as in `proved_regular`: the search has its own cap
+    let whole = &mut |_| TrimSide::Inside;
+    match s.planar_fold(ZONE_DEFAULT, whole, &Stop::new(), &mut Budget::unlimited()) {
+        Ok(PlanarFold::NotPlanar) => certify_unfolded(s, closed_u, closed_v),
+        Ok(fold) => fold == PlanarFold::Unfolded,
+        Err(_) => false,
+    }
 }
 
 /// Whether `s` is proved to turn back nowhere ([`NurbsSurface::certify_unfolded`]), the
@@ -642,7 +662,7 @@ fn certify_unfolded(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> bool
         .filter_map(|(a, closed)| closed.then_some(a))
         .collect();
     // No stop here either, as in `proved_regular`.
-    s.certify_unfolded(&seams, &Stop::new())
+    s.certify_unfolded(&seams, HALF_ZONE, &Stop::new())
         .is_ok_and(|r| r == Regularity::Regular)
 }
 

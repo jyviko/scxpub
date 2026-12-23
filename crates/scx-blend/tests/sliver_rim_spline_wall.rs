@@ -103,11 +103,7 @@ fn rails_join_at_the_crossings(body: &Brep) {
     .unwrap();
     assert!(p.overflows().is_empty(), "{:?}", p.overflows());
     let runs = p.chains()[0].trace().unwrap().runs();
-    let run = |e: u32| {
-        runs.iter()
-            .find(|r| r.edge() == EdgeId::from_raw(e))
-            .unwrap()
-    };
+    let run = |e: u32| runs.iter().find(|r| r.covers(EdgeId::from_raw(e))).unwrap();
     // the rails' points of `r` at its end joined at `v`, floor or lens first
     let at = |r: &scx_blend::Run, v: u32| -> [Point3; 2] {
         let join = TraceEnd::Join {
@@ -115,7 +111,7 @@ fn rails_join_at_the_crossings(body: &Brep) {
         };
         let end = (0..2)
             .find(|&k| r.ends().iter().all(|rail| rail[k] == join))
-            .unwrap_or_else(|| panic!("{:?} at {v}: {:?}", r.edge(), r.ends()));
+            .unwrap_or_else(|| panic!("{:?} at {v}: {:?}", r.lead(), r.ends()));
         [0, 1].map(|j| {
             let s = &r.blend().supports()[j];
             s.surface().point(s.rail().point(r.rails()[j][end]))

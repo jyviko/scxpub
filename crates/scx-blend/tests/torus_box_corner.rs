@@ -574,6 +574,8 @@ fn the_uprights_of_a_torus_box_s_twin_round_clean() {
 /// no asked edge runs on. With promotion on the nets are read back as the torus and the planes
 /// and the bodies build, which says nothing of the nets. When the nets build, their volumes are
 /// [`every_edge`]'s truths, 7545.050625303 and 7579.967341953, on 27 faces ([`on_twin`]).
+/// It is row `PF7176`'s negative control too: with the crossing onto the upright's round dropped as
+/// past an End's cap, both sizes built a clean solid of 27 faces, 3.26 and 0.27 mm3 too large.
 #[test]
 fn every_edge_of_a_torus_box_s_twin_is_refused_by_name() {
     let (mut picks, uprights) = every_pick();

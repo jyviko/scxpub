@@ -2233,12 +2233,11 @@ fn a_hollow_mitre_s_chamfer_starts_to_narrow_where_its_feet_reach_the_bars_top_l
     use scx_curve::Ellipse;
 
     let o = Point3::ORIGIN;
-    let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-        .map(|[x, y, z]| Vec3::new(x, y, z));
+    let [x, y, z] =
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|[x, y, z]| Vec3::new(x, y, z));
     let r = Length::from_mm(10.0);
-    let bar = |axis, from| {
-        Cylinder::new(Frame::new(o, axis, from).unwrap(), r, Sense::Forward).unwrap()
-    };
+    let bar =
+        |axis, from| Cylinder::new(Frame::new(o, axis, from).unwrap(), r, Sense::Forward).unwrap();
     let (down, along) = (bar(z, x), bar(x, z));
     let e = Vec3::new(1.0, 0.0, -1.0) * (1.0 / SQRT_2);
     let spine = Ellipse::new(
@@ -2259,14 +2258,22 @@ fn a_hollow_mitre_s_chamfer_starts_to_narrow_where_its_feet_reach_the_bars_top_l
         .unwrap()
         .narrowing_to([true; 2]);
         let seed = [
-            down.invert(Point3::new(10.0, 0.0, -10.0 - d), None).foot().at,
-            along.invert(Point3::new(10.0 + d, 0.0, -10.0), None).foot().at,
+            down.invert(Point3::new(10.0, 0.0, -10.0 - d), None)
+                .foot()
+                .at,
+            along
+                .invert(Point3::new(10.0 + d, 0.0, -10.0), None)
+                .foot()
+                .at,
         ];
         let want = d / (10.0 * SQRT_2);
         for end in [FRAC_PI_2, -FRAC_PI_2] {
             let found = b.narrows_from(0.0, end, seed, 1e-5).unwrap();
             let left = (end - found).abs();
-            assert!((left - want).abs() < 2.0 * want.powi(3), "{d} {end}: {left}, {want}");
+            assert!(
+                (left - want).abs() < 2.0 * want.powi(3),
+                "{d} {end}: {left}, {want}"
+            );
         }
     }
 }

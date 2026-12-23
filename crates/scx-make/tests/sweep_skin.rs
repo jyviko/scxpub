@@ -169,7 +169,8 @@ fn a_diverging_rail_scales_as_its_distance() {
 
 /// A unit circle stretched only across by a rail at slope `0.1` from `(4, 0, 0)`: an
 /// ellipse of semi-axes `1` (along y) and `s(x) = 1 + 0.1 z / 4` (along the rail), its area
-/// `pi s` linear in z, the volume `pi L (1 + k) / 2`. The circle's wall is its two halves.
+/// `pi s` linear in z, the volume `pi L (1 + k) / 2`. The circle's wall is one
+/// closed face, as the pin's (PF7366).
 #[test]
 fn a_stretching_rail_makes_a_circle_an_ellipse() {
     let frame = railed(p(4.0, 0.0, 0.0), p(5.0, 0.0, L), RailFit::Stretch);
@@ -194,7 +195,12 @@ fn a_stretching_rail_makes_a_circle_an_ellipse() {
         "elliptic frustum",
     );
     assert_eq!(made.faces.basis, SKIN);
-    assert!(matches!(made.faces.walls[0][0][0], Wall::Split { .. }));
+    assert!(matches!(made.faces.walls[0][0][0], Wall::Face(_)));
+    // the wall's seam and an edge round each end
+    assert_eq!(
+        (made.body.faces().count(), made.body.edges().count()),
+        (3, 3)
+    );
 }
 
 /// A disc of radius 1 along one and a half turns of a helix of radius 10 rising `5 / 2 pi`

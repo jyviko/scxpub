@@ -73,6 +73,38 @@ pub fn two_prod(a: f64, b: f64) -> (f64, f64) {
     }
 }
 
+/// `h - c * w` as `(x, err)`, the exact value within `err` of `x`: what a stored homogeneous
+/// coordinate `h = w P` is about the point `c` (its numerator `w (P - c)`, for weight `w`), and,
+/// for `c` its own control point, how far the two stand apart.
+///
+/// The product and the difference are each held in two numbers, so nothing is lost where they
+/// cancel: `h` is a double of its own, not the product `c * w`, and far from the origin the
+/// rounding between them is past any tolerance. Forming `(P - c) w` from the control point
+/// instead drops it. `err` is 0 where nothing rounds, and else about an ulp of `x`; it is infinite
+/// where the product or the difference overflows.
+#[inline]
+#[must_use]
+pub fn less_product(h: f64, c: f64, w: f64) -> (f64, f64) {
+    let (p, below) = two_prod(c, w);
+    let (d, e) = two_sum(h, -p);
+    let rest = e - below;
+    let x = d + rest;
+    // each of the two additions is within half an ulp of its own result; the product's lower
+    // part is exact unless the product is near the bottom of the range
+    let mut err = if d == 0.0 || (below == 0.0 && e == 0.0) {
+        0.0
+    } else {
+        f64::EPSILON * (rest.abs() + x.abs())
+    };
+    if c != 0.0 && w != 0.0 && p.abs() < SMALLEST_PRODUCT {
+        err += f64::MIN_POSITIVE;
+    }
+    (x, if x.is_finite() { err } else { f64::INFINITY })
+}
+
+/// The least product whose lower part [`two_prod`] holds exactly: `2^-968`.
+const SMALLEST_PRODUCT: f64 = f64::from_bits((1023 - 968) << 52);
+
 /// `a * b + c` rounded once (round to nearest, ties to even): IEEE 754's fused
 /// multiply-add, the same bits on every target (a hardware instruction or a library
 /// `fma`). Checked bit for bit against Berkeley `TestFloat`'s `f64_mulAdd` vectors
@@ -159,6 +191,36 @@ mod tests {
     /// `2^k` for a normal power of two.
     fn p2(k: i32) -> f64 {
         f64::from_bits(((1023 + k) as u64) << 52)
+    }
+
+    /// The three-row strip of weights 1, 3, 5 at `X = 2^38 + 2^-14`, and the square of weights 3
+    /// at `B = 2^36 + 2^-16` (rows `PF7028`, `PF6984`): the stored products stand off the exact
+    /// ones by `2^-14`, `-2^-14` and `2^-16`, exactly. From the control point about itself it is 0.
+    #[test]
+    fn a_stored_numerator_is_read_about_a_far_point_exactly() {
+        let x = p2(38) + p2(-14);
+        assert_eq!(less_product(x * 3.0, x, 3.0), (p2(-14), 0.0));
+        assert_eq!(less_product(x * 5.0, x, 5.0), (-p2(-14), 0.0));
+        let b = p2(36) + p2(-16);
+        assert_eq!(less_product(b * 3.0, b, 3.0), (p2(-16), 0.0));
+        // about another point: `(X + 2^-14 / 3 - 2^38) 3`
+        assert_eq!(less_product(x * 3.0, p2(38), 3.0), (p2(-12), 0.0));
+        // moved with it: nothing of the difference is lost
+        assert_eq!(less_product(7.0, 2.0, 3.0), (1.0, 0.0));
+    }
+
+    /// Where the value itself rounds, the bound holds it: `1 - (1 + 2^-52)^2` is
+    /// `-2^-51 - 2^-104`; and past either end of the range nothing is claimed.
+    #[test]
+    fn a_stored_numerator_that_rounds_carries_its_bound() {
+        let c = 1.0 + f64::EPSILON;
+        let (x, err) = less_product(1.0, c, c);
+        assert_eq!(x, -p2(-51));
+        assert!((p2(-104)..p2(-100)).contains(&err), "{err}");
+        let (_, err) = less_product(1.0, 1e300, 1e300);
+        assert!(!err.is_finite());
+        let (x, err) = less_product(0.0, 1e-200, 1e-200);
+        assert!(x == 0.0 && err >= 1e-308);
     }
 
     /// Exact rational check through integers: every value here is a small dyadic.

@@ -10,6 +10,7 @@
 //! window stack SolidCraft uses. Nothing depends on it (layers.txt `[lab]`).
 
 pub mod about;
+pub mod apart;
 pub mod app;
 pub mod camera;
 pub mod clock;

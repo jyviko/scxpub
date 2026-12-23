@@ -783,4 +783,28 @@ fn revolve_sheet_whole_curves_turns_one_face_over_the_spans_of_one_curve() {
     assert_eq!(whole.faces().count(), 1);
     checked("joined", &whole, Class::Sheet);
     near(area(&whole), area(&apart), 1e-9, "the same surface");
+    // the joined face is named as the wall of each of the three spans, the others each by one
+    let walls = |joins: &[bool]| -> Vec<scx_make::Wall> {
+        let doc = Document::default();
+        let chain = spans.iter().map(|&s| a.segment(s)).collect();
+        let profile = Polycurve::new(chain, doc.resolution()).unwrap();
+        let turn = Turn::Partial {
+            from: 0.0,
+            to: FRAC_PI_2,
+        };
+        let made = run(|cx| revolve_open(&profile, joins, &a.frame, turn, cx)).unwrap();
+        assert_eq!(made.faces.walls.len(), 1);
+        made.faces.walls[0].clone()
+    };
+    let joined = walls(&[false, true, true]);
+    let one = whole.faces().next().unwrap().id();
+    assert_eq!(joined, vec![scx_make::Wall::Face(one); 3]);
+    let each: std::collections::BTreeSet<_> = walls(&[false, false, false])
+        .iter()
+        .map(|w| match w {
+            scx_make::Wall::Face(f) => *f,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(each.len(), 3);
 }

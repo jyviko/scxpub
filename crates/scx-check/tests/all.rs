@@ -11,6 +11,7 @@ mod contract;
 mod curve_shape;
 mod edge_twins;
 mod faces_cross;
+mod faces_cross_curved_joint;
 mod faces_cross_far_end;
 mod faces_cross_flat_net;
 mod faces_cross_folded_net;

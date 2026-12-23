@@ -221,9 +221,16 @@ if fillet2_r > 0.0 {
     // counts where checked on scx (model.faces / model.edges): no fillet1, or one that leaves
     // both the lip's front and top faces, with the round short of the end cap's width (40 - t)
     let plain = nose == "fillet" && (r1 == 0.0 || (r1 < t && 2.0 * r1 < h));
-    if plain && fillet2_r < 40.0 - t {
+    // the strip of the end cap left beside the round. Within the zone (1e-5; exactly one zone
+    // too, PF6447) it has no width: the round's rail is the cap's far edge, one edge and one
+    // vertex fewer. Five zones wide it is kept. Between the two its short side closes on the
+    // reach the kernel joins new vertices at, and the counts are not asked.
+    let strip = 40.0 - t - fillet2_r;
+    let closed = strip >= 0.0 && strip <= 0.00001;
+    if plain && (closed || strip >= 0.00005) {
         let f = if r1 > 0.0 { 11 } else { 9 };
         let e = if r1 > 0.0 { 27 } else { 21 };
+        if closed { e -= 1; }
         expect(out, #{ check: "clean", faces: f, edges: e, vertices: e - f + 2 });
     } else {
         expect(out, #{ check: "clean" });

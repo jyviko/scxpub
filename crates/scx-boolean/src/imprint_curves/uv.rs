@@ -23,6 +23,9 @@
 //!    leave it to opposite sides (a chain's rail continued from one piece onto the next,
 //!    tangent at the joint, `PF2558`) meet there and nowhere near it (`shared_end`); only
 //!    the rest of their ranges is halved.
+//!    On a surface with a period the second of a pair is met at every whole period at which
+//!    its reach comes to the first's (`lifted_meets`, `PF7147`): the seam is crossed, and
+//!    which side of it a curve starting on it is written on decides nothing.
 //! 3. **What is kept.** Between consecutive meets a stretch is kept when its middle lies
 //!    inside the face ([`scx_brep::Face::contains_uv`], proved); a curve with nothing kept is
 //!    [`CutRefusal::Misses`], an open end inside the face that meets nothing
@@ -36,6 +39,7 @@ use core::f64::consts::TAU;
 use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
+use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{Brep, EdgeId, Face, UseGeom, UvSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -62,6 +66,12 @@ const DEPTH: u32 = 40;
 /// The most pairs of ranges one meeting of two curves looks at.
 const PAIRS: usize = 20_000;
 
+/// The most pairs of whole periods one meeting of two curves is looked at in.
+const LIFTS: f64 = 20_000.0;
+
+/// `2^53`: below it every whole number is an `f64`, and one more is the next one.
+const WHOLE: f64 = 9_007_199_254_740_992.0;
+
 /// The most Newton steps for one meet.
 const STEPS: usize = 40;
 
@@ -77,6 +87,8 @@ struct Read {
     /// Another curve whose ends are one point, over its span (given or its whole).
     closed: bool,
     pcurve: Curve2,
+    /// The uv box the pcurve reaches over the span ([`reach_of`]).
+    reach: Option<Extent2d>,
 }
 
 /// One use of the face's loops in uv: its pcurve over its edge's interval.
@@ -84,6 +96,8 @@ struct Rim {
     edge: EdgeId,
     pcurve: Curve2,
     t: Extent1d,
+    /// The uv box the pcurve reaches over `t` ([`reach_of`]).
+    reach: Option<Extent2d>,
 }
 
 /// A merged point of the cut: in uv, in space, and the face's edges it lies on.
@@ -117,16 +131,17 @@ pub(super) fn imprint_uv(
     let mut budget = cx.budget();
     let stop = cx.stop;
     let coin = coincidence(body, res);
-    let rims = rims(view);
+    let rims = rims(view, coin);
     let cuts = read(view, curves, res, coin, &mut budget, stop)?;
     let slack = uv_slack(view, coin);
     let mut marks: Vec<Mark> = Vec::new();
     let mut on: Vec<Vec<(f64, usize)>> = vec![Vec::new(); cuts.len()];
     for (i, c) in cuts.iter().enumerate() {
         for r in &rims {
-            let found = meets(
+            let found = lifted_meets(
                 [&c.pcurve, &r.pcurve],
                 [c.span, r.t],
+                [c.reach, r.reach],
                 surface,
                 slack,
                 coin,
@@ -145,9 +160,10 @@ pub(super) fn imprint_uv(
             }
         }
         for (j, d) in cuts.iter().enumerate().skip(i + 1) {
-            let found = meets(
+            let found = lifted_meets(
                 [&c.pcurve, &d.pcurve],
                 [c.span, d.span],
+                [c.reach, d.reach],
                 surface,
                 slack,
                 coin,
@@ -215,19 +231,21 @@ fn read(
             }
             Err(_) => return Err(unsupported(CutUnsupported::Pcurve(i))),
         };
+        let reach = reach_of(&pcurve, span, surface, coin);
         out.push(Read {
             curve: c.curve.clone(),
             span,
             turn,
             closed,
             pcurve,
+            reach,
         });
     }
     Ok(out)
 }
 
 /// The uses of the face's loops with a pcurve (a pole's point use bounds nothing).
-fn rims(view: Face<'_>) -> Vec<Rim> {
+fn rims(view: Face<'_>, coin: f64) -> Vec<Rim> {
     let mut out = Vec::new();
     for lp in &view.record().loops {
         for u in &lp.uses {
@@ -236,6 +254,7 @@ fn rims(view: Face<'_>) -> Vec<Rim> {
                     edge: u.edge,
                     pcurve: curve.clone(),
                     t: *interval,
+                    reach: reach_of(curve, *interval, view.surface(), coin),
                 });
             }
         }
@@ -292,7 +311,7 @@ pub(crate) fn meets(
     stop: &Stop,
 ) -> Result<Option<Vec<(f64, f64)>>, BooleanError> {
     let [a, b] = c;
-    if let Some(end) = end_to_end(c, t, surface, coin) {
+    if let Some(end) = end_to_end(c, t, surface, slack, coin) {
         return Ok(Some(vec![end]));
     }
     let poles: Vec<Point3> = if slack.is_none() {
@@ -305,12 +324,21 @@ pub(crate) fn meets(
     } else {
         Vec::new()
     };
-    let mut found: Vec<(f64, f64)> = Vec::new();
+    // two ends at one place of the surface meet there, one point of uv or two (across a seam,
+    // or at a pole, where u says nothing); that says nothing of the ranges beside them
+    let mut found: Vec<(f64, f64)> = joined_ends(c, t, surface, coin)
+        .map(|[(s, _), (u, _)]| (s, u))
+        .collect();
+    // the ends the two share in uv too: the meet of what lies in one's merge ball
+    let joints: Vec<(Point3, (f64, f64))> = joined_ends(c, t, surface, coin)
+        .filter(|&[(s, _), (u, _)]| one_place([a.point(s), b.point(u)], surface, slack))
+        .map(|[(s, _), (u, _)]| (surface.point(a.point(s)), (s, u)))
+        .collect();
     let whole = ([t[0].min(), t[0].max()], [t[1].min(), t[1].max()]);
     let mut stack = vec![(whole.0, whole.1, 0_u32)];
     // two curves that share an end and leave it apart (a chain's joint): that end is their
     // one meet near it, and only the rest of the two ranges is searched
-    if let Some(shared) = shared_end(c, t, surface, coin) {
+    if let Some(shared) = shared_end(c, t, surface, slack, coin) {
         found.push(shared.at);
         stack.clear();
         let [na, nb] = shared.near;
@@ -380,6 +408,25 @@ pub(crate) fn meets(
             }
             continue;
         }
+        // The slack is a bound by the surface's slowest speed: two curves that stay side by
+        // side within it are told apart in space, as at a pole. Where one of the pieces lies
+        // whole within `coin` of a shared end, every point the two have in common does too,
+        // and is that end's meet: a rail that comes to its joint almost at rest (a chamfer as
+        // large as the rim's radius of curvature) may pass it by a rounding. A pair with
+        // neither piece so near may hold another meet, and is halved.
+        if slack.is_some()
+            && let (Some(ka), Some(kb)) = (space_box(surface, ba), space_box(surface, bb))
+        {
+            if ka.min_distance(&kb) > coin {
+                continue;
+            }
+            if let Some((_, at)) = joints.iter().find(|(p, _)| {
+                ka.max_distance_to_point(*p) <= coin || kb.max_distance_to_point(*p) <= coin
+            }) {
+                found.push(*at);
+                continue;
+            }
+        }
         if depth >= DEPTH {
             return Ok(None);
         }
@@ -404,6 +451,158 @@ pub(crate) fn meets(
         out.push((s, u));
     }
     Ok(Some(out))
+}
+
+/// The uv box `c` reaches over `t`, each side within `coin` of its own, on a surface with a
+/// period; `None` on one with none, where no period is asked, and where it has no proved extent.
+/// Not the pcurve's enclosure, which over a wide range may have no end (a chart inverse
+/// whose own box holds the axis).
+fn reach_of(c: &Curve2, t: Extent1d, surface: &Surface, coin: f64) -> Option<Extent2d> {
+    let d = surface.domain();
+    if d.u.period().is_none() && d.v.period().is_none() {
+        return None;
+    }
+    c.extent_over(t.min(), t.max(), coin)
+}
+
+/// Where `c[0]` over `t[0]` and `c[1]` over `t[1]` meet on the surface ([`meets`]), whatever
+/// period of it each is written in: the second is met at every whole period along u and v
+/// at which its reach comes to the first's ([`lifts`]), none where those cannot be told or are
+/// more than [`LIFTS`]. Two curves written on either side of the
+/// surface's seam meet on it all the same, and which side a curve that starts on the seam
+/// is written on is one rounding of its start (PF7147: a hole's wall, turned in space).
+#[expect(clippy::too_many_arguments, reason = "the call's read-only context")]
+fn lifted_meets(
+    c: [&Curve2; 2],
+    t: [Extent1d; 2],
+    reach: [Option<Extent2d>; 2],
+    surface: &Surface,
+    slack: Option<f64>,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<(f64, f64)>>, BooleanError> {
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    if periods == [None, None] {
+        budget.charge(1)?;
+        stop.check()?;
+        return meets(c, t, surface, slack, coin, budget, stop);
+    }
+    let [Some(a), Some(b)] = reach else {
+        return Ok(None);
+    };
+    let (Some(us), Some(vs)) = (
+        lifts([a.x_interval(), b.x_interval()], periods[0], slack, coin),
+        lifts([a.y_interval(), b.y_interval()], periods[1], slack, coin),
+    ) else {
+        return Ok(None);
+    };
+    if us.count() == 0.0 || vs.count() == 0.0 {
+        return Ok(Some(Vec::new())); // no period to walk along one, however many along the other
+    }
+    if us.count() * vs.count() > LIFTS {
+        return Ok(None);
+    }
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for m in us.each() {
+        for n in vs.each() {
+            // a pair that `meets` answers from its ends alone is work too
+            budget.charge(1)?;
+            stop.check()?;
+            let at = if m == 0.0 && n == 0.0 {
+                None
+            } else {
+                let geom = UseGeom::Pcurve {
+                    curve: c[1].clone(),
+                    interval: t[1],
+                };
+                match moved_by_periods(surface, &geom, [m, n]) {
+                    Some(UseGeom::Pcurve { curve, .. }) => Some(curve),
+                    _ => return Ok(None),
+                }
+            };
+            let pair = [c[0], at.as_ref().unwrap_or(c[1])];
+            let Some(found) = meets(pair, t, surface, slack, coin, budget, stop)? else {
+                return Ok(None);
+            };
+            out.extend(found);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The whole numbers from `lo` to `hi` (none where `hi` is the less), each below [`WHOLE`] in
+/// size, so that a step of one from any of them is exact.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Lifts {
+    lo: f64,
+    hi: f64,
+}
+
+impl Lifts {
+    fn count(self) -> f64 {
+        (self.hi - self.lo + 1.0).max(0.0)
+    }
+
+    fn each(self) -> impl Iterator<Item = f64> {
+        core::iter::successors(Some(self.lo), |m| Some(m + 1.0)).take_while(move |m| *m <= self.hi)
+    }
+}
+
+/// The whole periods by which `x[1]` moves to come within `slack` of `x[0]`; 0 alone with no
+/// period. With no `slack` (a pole in the face, where uv does not bound a distance and
+/// [`meets`] tells the curves apart in space) within half a period: a place has an image
+/// that near every other's. Each of the two extents may stand `coin` past its curve, and the
+/// move may round by as much. The ends are rounded outward.
+///
+/// `None` where that rounding may be more, or a period's number is past the whole numbers an
+/// `f64` tells apart.
+fn lifts(x: [Extent1d; 2], period: Option<f64>, slack: Option<f64>, coin: f64) -> Option<Lifts> {
+    let Some(p) = period.filter(|p| *p > 0.0) else {
+        return Some(Lifts { lo: 0.0, hi: 0.0 });
+    };
+    let [a, b] = x;
+    let near = Ivl::from(slack.unwrap_or(0.5 * p)) + Ivl::from(3.0) * Ivl::from(coin);
+    let least = (Ivl::from(a.min()) - near - Ivl::from(b.max())) / Ivl::from(p);
+    let most = (Ivl::from(a.max()) + near - Ivl::from(b.min())) / Ivl::from(p);
+    let (lo, hi) = (least.lo.ceil(), most.hi.floor());
+    let far = lo.abs().max(hi.abs());
+    let size = b.min().abs().max(b.max().abs()) + far * p;
+    (lo.is_finite() && hi.is_finite() && far < WHOLE && size * f64::EPSILON <= coin)
+        .then_some(Lifts { lo, hi })
+}
+
+/// The pairs of an end of `c[0]` over `t[0]` and one of `c[1]` over `t[1]` whose points on
+/// the surface lie within `coin` of each other: each end's parameter, and the way its curve
+/// runs from it into its span.
+fn joined_ends<'a>(
+    c: [&'a Curve2; 2],
+    t: [Extent1d; 2],
+    surface: &'a Surface,
+    coin: f64,
+) -> impl Iterator<Item = [(f64, f64); 2]> + 'a {
+    let ends = |t: Extent1d| [(t.min(), 1.0), (t.max(), -1.0)];
+    ends(t[0])
+        .into_iter()
+        .flat_map(move |p| ends(t[1]).map(|q| [p, q]))
+        .filter(move |[(s, _), (u, _)]| {
+            let (p, q) = (surface.point(c[0].point(*s)), surface.point(c[1].point(*u)));
+            p.distance(q) <= coin
+        })
+}
+
+/// Whether two uv points at one place of the surface are one point of uv too, and not two
+/// across its seam: within `slack` each way ([`uv_slack`]), and with none (a pole, where one
+/// place has many u) less than half a period apart.
+fn one_place(at: [Point2; 2], surface: &Surface, slack: Option<f64>) -> bool {
+    let d = surface.domain();
+    let near = |gap: f64, period: Option<f64>| match (slack, period) {
+        (Some(slack), _) => gap.abs() <= slack,
+        (None, Some(p)) => gap.abs() < 0.5 * p,
+        (None, None) => true,
+    };
+    near(at[0].x - at[1].x, d.u.period()) && near(at[0].y - at[1].y, d.v.period())
 }
 
 /// Two curves' shared end ([`shared_end`]).
@@ -440,18 +639,11 @@ fn shared_end(
     c: [&Curve2; 2],
     t: [Extent1d; 2],
     surface: &Surface,
+    slack: Option<f64>,
     coin: f64,
 ) -> Option<SharedEnd> {
-    let ends = |t: Extent1d| [(t.min(), 1.0), (t.max(), -1.0)];
-    let ((s, sa), (u, sb)) = ends(t[0])
-        .into_iter()
-        .flat_map(|p| ends(t[1]).map(|q| (p, q)))
-        .find(|((s, _), (u, _))| {
-            surface
-                .point(c[0].point(*s))
-                .distance(surface.point(c[1].point(*u)))
-                <= coin
-        })?;
+    let [(s, sa), (u, sb)] = joined_ends(c, t, surface, coin)
+        .find(|[(s, _), (u, _)]| one_place([c[0].point(*s), c[1].point(*u)], surface, slack))?;
     // the first curve's direction into its range at the end
     let j = c[0].enclose_jet_over(s, s).d[0];
     let (dx, dy) = (sa * j.x.mid(), sa * j.y.mid());
@@ -493,6 +685,7 @@ fn end_to_end(
     c: [&Curve2; 2],
     t: [Extent1d; 2],
     surface: &Surface,
+    slack: Option<f64>,
     coin: f64,
 ) -> Option<(f64, f64)> {
     let [Curve2::Line(a), Curve2::Line(b)] = c else {
@@ -502,16 +695,12 @@ fn end_to_end(
     if (da.x * db.y - da.y * db.x).abs() > PARALLEL * da.length() * db.length() {
         return None;
     }
-    // each end with the way its line runs from it into its span
-    let ends = |t: Extent1d| [(t.min(), 1.0), (t.max(), -1.0)];
-    ends(t[0])
-        .into_iter()
-        .flat_map(|p| ends(t[1]).map(|q| (p, q)))
-        .find(|((s, sa), (u, sb))| {
-            let (p, q) = (surface.point(c[0].point(*s)), surface.point(c[1].point(*u)));
-            sa * sb * da.dot(db) < 0.0 && p.distance(q) <= coin
+    joined_ends(c, t, surface, coin)
+        .find(|[(s, sa), (u, sb)]| {
+            sa * sb * da.dot(db) < 0.0
+                && one_place([c[0].point(*s), c[1].point(*u)], surface, slack)
         })
-        .map(|((s, _), (u, _))| (s, u))
+        .map(|[(s, _), (u, _)]| (s, u))
 }
 
 /// The surface's certified box in space over the uv box `b`; `None` where it has none.
@@ -736,4 +925,227 @@ fn merged(body: &Brep, view: Face<'_>, marks: &[Mark]) -> Vec<Point> {
         });
     }
     out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use core::f64::consts::PI;
+    use std::sync::Arc;
+
+    use scx_curve::Line2;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Vec2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::{Cylinder, Plane, Sphere, Torus};
+
+    use super::*;
+
+    fn span(lo: f64, hi: f64) -> Extent1d {
+        Extent1d::new(lo, hi).unwrap()
+    }
+
+    fn line(at: [f64; 2], along: [f64; 2]) -> Curve2 {
+        let [x, y] = at;
+        let [dx, dy] = along;
+        Curve2::Line(Line2::new(Point2::new(x, y), Vec2::new(dx, dy)).unwrap())
+    }
+
+    fn wall() -> Surface {
+        let r = Length::from_mm(1.0);
+        Surface::Cylinder(Cylinder::new(Frame::WORLD, r, Sense::Forward).unwrap())
+    }
+
+    /// The meets' parameters on both curves, or `None` undecided.
+    type Found = Result<Option<Vec<(f64, f64)>>, BooleanError>;
+
+    /// What `lifted_meets` answers for lines on the unit wall within 1e-5, and the work spent.
+    fn on_the_wall(
+        c: [&Curve2; 2],
+        t: [Extent1d; 2],
+        mut budget: Budget,
+        stop: &Stop,
+    ) -> (Found, u64) {
+        let (wall, coin) = (wall(), 1e-5);
+        let reach = [
+            reach_of(c[0], t[0], &wall, coin),
+            reach_of(c[1], t[1], &wall, coin),
+        ];
+        assert!(reach[0].is_some() && reach[1].is_some());
+        let slack = Some(4.0 * coin);
+        let found = lifted_meets(c, t, reach, &wall, slack, coin, &mut budget, stop);
+        (found, budget.used())
+    }
+
+    /// The line `y = 0` and the quadratic `y = x (x - 1.5) / 8` on a plane, in units of the
+    /// merge distance: they share the end at 0, leave it the same way and cross again at 1.5.
+    /// All of the first `[0, 1.8]` of both lies within 2 of the end, and the crossing is
+    /// outside the end's merge ball: it is a meet of its own.
+    #[test]
+    fn a_crossing_past_a_shared_ends_merge_ball_is_met() {
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let far = 14.4;
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, far, far, far]).unwrap();
+        let y = |x: f64| x * (x - 1.5) / 8.0;
+        let points = vec![[0.0, 0.0], [0.5 * far, -0.75 * far / 8.0], [far, y(far)]];
+        let b = Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        assert!((b.point(3.0).y - y(3.0)).abs() < 1e-12);
+        let a = line([0.0, 0.0], [1.0, 0.0]);
+        let whole = span(0.0, far);
+        for c in [[&a, &b], [&b, &a]] {
+            let mut budget = Budget::unlimited();
+            let found = meets(
+                c,
+                [whole; 2],
+                &plane,
+                Some(4.0),
+                1.0,
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap();
+            let near = |x: f64| {
+                let on = |c: &Curve2, t: f64| c.point(t).distance(Point2::new(x, 0.0)) <= 1.0;
+                found
+                    .iter()
+                    .filter(|&&(s, u)| on(c[0], s) && on(c[1], u))
+                    .count()
+            };
+            assert_eq!((near(0.0), near(1.5)), (1, 1), "{found:?}");
+        }
+    }
+
+    /// Two curves from one point that both end at a pole, less than half a turn apart there:
+    /// they meet at both ends, though in uv only at the first (`u` a turn over `[0, 1]`, the
+    /// pole at `v = 1`).
+    #[test]
+    fn two_curves_to_a_pole_from_one_point_meet_at_both() {
+        let r = Length::from_mm(1.0);
+        let ball = Surface::Sphere(Sphere::new(Frame::WORLD, r, Sense::Forward).unwrap());
+        let (a, b) = (line([0.0, 0.5], [0.2, 0.5]), line([0.0, 0.5], [-0.2, 0.5]));
+        let t = [span(0.0, 1.0); 2];
+        let mut budget = Budget::unlimited();
+        let found = meets([&a, &b], t, &ball, None, 1e-5, &mut budget, &Stop::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(found, vec![(0.0, 0.0), (1.0, 1.0)]);
+    }
+
+    #[test]
+    fn a_line_is_met_whichever_period_it_is_written_in() {
+        let a = line([0.0, 0.0], [1.0, 0.0]);
+        for turns in [-3.0, 0.0, 2.0, 40.0] {
+            let b = line([1.0 + turns * TAU, -1.0], [0.0, 1.0]);
+            let t = [span(0.0, 2.0), span(0.0, 2.0)];
+            let (found, _) = on_the_wall([&a, &b], t, Budget::unlimited(), &Stop::new());
+            let found = found.unwrap().unwrap();
+            assert_eq!(found.len(), 1, "{turns}: {found:?}");
+            assert!((found[0].0 - 1.0).abs() < 1e-9 && (found[0].1 - 1.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn the_periods_asked_hold_both_ends_of_the_range() {
+        let of = |a: [f64; 2], b: [f64; 2], slack| {
+            let x = [span(a[0], a[1]), span(b[0], b[1])];
+            let l = lifts(x, Some(1.0), slack, 1e-9).unwrap();
+            l.each().collect::<Vec<_>>()
+        };
+        assert_eq!(of([0.0, 1.0], [0.25, 0.5], Some(0.0)), vec![0.0]);
+        assert_eq!(of([0.0, 1.0], [0.0, 1.0], Some(0.0)), vec![-1.0, 0.0, 1.0]);
+        assert_eq!(of([0.0, 0.1], [0.5, 0.6], Some(0.0)), Vec::<f64>::new());
+        // at a pole every place has an image within half a period of any other's
+        assert_eq!(of([0.0, 0.1], [0.5, 0.6], None), vec![-1.0, 0.0]);
+        let x = [span(0.0, 1.0), span(5.0, 6.0)];
+        let still = lifts(x, None, Some(0.0), 1e-9).unwrap();
+        assert_eq!(still.each().collect::<Vec<_>>(), vec![0.0]);
+    }
+
+    /// At `2^53` periods one more is the same number, and past the coincidence a move rounds:
+    /// no period is told there.
+    #[test]
+    fn a_period_no_number_tells_is_not_asked() {
+        for (at, coin) in [(WHOLE, 1e-5), (WHOLE, 10.0), (-WHOLE, 10.0), (1e13, 1e-5)] {
+            let far = Extent1d::new(at * TAU, at * TAU).unwrap();
+            let x = [far, span(0.0, 0.0)];
+            assert_eq!(lifts(x, Some(TAU), Some(0.0), coin), None, "{at} {coin}");
+        }
+        let huge = [span(-f64::MAX, f64::MAX), span(0.0, 0.0)];
+        assert_eq!(lifts(huge, Some(TAU), Some(0.0), 1e-5), None);
+        // the curve itself, a long way round
+        let a = line([WHOLE * TAU, 0.0], [0.0, 1.0]);
+        let b = line([0.0, 0.0], [0.0, 1.0]);
+        let t = [span(0.0, 1.0); 2];
+        let (found, spent) = on_the_wall([&a, &b], t, Budget::new(10), &Stop::new());
+        assert_eq!((found, spent), (Ok(None), 0));
+    }
+
+    /// Two lines round the wall 1,000 times, one going on where the other ends: at one period
+    /// their ends answer at once, and each period is charged and asks the stop all the same.
+    #[test]
+    fn every_period_is_charged_and_asks_the_stop() {
+        let round = 1_000.0 * TAU;
+        let a = line([0.0, 0.0], [1.0, 0.0]);
+        let up = line([0.0, 1.0], [1.0, 0.0]);
+        let t = [span(0.0, round), span(0.0, round)];
+        let (found, spent) = on_the_wall([&a, &up], t, Budget::new(50), &Stop::new());
+        assert_eq!(found, Err(BooleanError::Exhausted { limit: 50 }));
+        assert_eq!(spent, 51);
+        let on = line([round, 0.0], [1.0, 0.0]);
+        let short = [span(0.0, round), span(0.0, 1.0)];
+        let (found, _) = on_the_wall([&a, &on], short, Budget::new(0), &Stop::new());
+        assert_eq!(found, Err(BooleanError::Exhausted { limit: 0 }));
+        let stop = Stop::new();
+        stop.set();
+        for (c, t) in [([&a, &up], t), ([&a, &on], short)] {
+            let (found, _) = on_the_wall(c, t, Budget::unlimited(), &stop);
+            assert_eq!(found, Err(BooleanError::Cancelled));
+        }
+        // more periods than are looked at: undecided, before any work
+        let t = [span(0.0, 100.0 * round), span(0.0, PI)];
+        let (found, spent) = on_the_wall([&a, &up], t, Budget::new(50), &Stop::new());
+        assert_eq!((found, spent), (Ok(None), 0));
+    }
+
+    /// Two reaches on a torus (of period 1 each way) that no period brings together along one
+    /// parameter are met nowhere, at once, though along the other a billion and more would do.
+    #[test]
+    fn no_period_along_one_parameter_ends_the_search() {
+        let [major, minor] = [3.0, 1.0].map(Length::from_mm);
+        let ring = Torus::new(Frame::WORLD, major, minor, Sense::Forward).unwrap();
+        let ring = Surface::Torus(ring);
+        let c = line([0.0, 0.0], [1.0, 0.0]);
+        for (long, coin) in [(1e9, 1e-5), (4e13, 1e-2)] {
+            let (wide, start) = (span(0.0, long), span(0.0, 0.01));
+            let (low, high) = (span(0.0, 0.01), span(0.5, 0.51));
+            let period = ring.domain().u.period();
+            let periods = lifts([wide, start], period, Some(coin), coin).unwrap();
+            assert!(periods.count() >= long);
+            let along_u = [
+                Extent2d::from_intervals(wide, low),
+                Extent2d::from_intervals(start, high),
+            ];
+            let along_v = [
+                Extent2d::from_intervals(low, wide),
+                Extent2d::from_intervals(high, start),
+            ];
+            for reach in [along_u, along_v] {
+                let mut budget = Budget::new(0);
+                let found = lifted_meets(
+                    [&c, &c],
+                    [start; 2],
+                    reach.map(Some),
+                    &ring,
+                    Some(coin),
+                    coin,
+                    &mut budget,
+                    &Stop::new(),
+                );
+                assert_eq!(found, Ok(Some(Vec::new())), "{long}");
+                assert_eq!(budget.used(), 0);
+            }
+        }
+    }
 }

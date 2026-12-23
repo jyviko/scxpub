@@ -315,6 +315,10 @@ pub enum Node {
     Loft(crate::loft::Loft),
     /// A profile swept along a path, twisted and scaled ([`crate::swept`], PF6366).
     Swept(crate::swept::Swept),
+    /// A profile turned the whole way round an axis ([`crate::revolved`], PF7134).
+    Revolved(crate::revolved::Revolved),
+    /// A copy of a shape turned about a line ([`crate::revolved::Turned`], PF7134).
+    Turned(crate::revolved::Turned),
     /// An open sheet, a path pulled straight sideways ([`crate::sheet`], PF6665).
     Sheet(crate::sheet::Sheet),
     /// A sheet cut where a tool sheet crosses it, the regions picked kept
@@ -589,6 +593,21 @@ pub fn same_plane(origin: [f64; 3], n: [f64; 3], point: [f64; 3], normal: [f64; 
 /// script, last, as a choice of `off` (the default) and `on`.
 pub const NURBS: &str = "nurbs";
 
+/// A corner's tangency gate (PF7097), for a corner whose shape is free (the six-sided patch of
+/// D104), stated of a round's shape: every edge with any point near the corner joins its two
+/// faces smoothly, whatever surfaces those are; each round asked for that comes near is there,
+/// of its radius and smooth along both its rails and into the corner; and so is the patch
+/// between them. A corner rounded on all its edges has no other edge there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SmoothNear {
+    /// The corner.
+    pub near: [f64; 3],
+    /// How far from it the nearest point of an edge may lie for the edge to be held (mm).
+    pub within: f64,
+    /// The angle the two faces' normals are to stay within all along the edge (degrees).
+    pub angle: f64,
+}
+
 /// What a script expects of one shape.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Expect {
@@ -604,6 +623,8 @@ pub struct Expect {
     pub vertices: Option<usize>,
     /// A variable round's rails gate ([`crate::law`], PF6354): the shape is a round with a law.
     pub rails: Option<crate::law::Rails>,
+    /// A corner's tangency gate (PF7097).
+    pub smooth: Option<SmoothNear>,
     /// Why the shape is held to less than its case's full gate (PF6354): shown with the
     /// report, never a failure.
     pub reduced: Option<String>,
@@ -695,7 +716,8 @@ impl Case {
             .collect()
     }
 
-    /// The primitives (cylinders, spheres, tori, boxes, extrusions, lofts, sweeps and sheets) in `node`'s tree.
+    /// The primitives (cylinders, spheres, tori, boxes, extrusions, lofts, sweeps,
+    /// turned solids and sheets) in `node`'s tree.
     #[must_use]
     pub fn primitives(&self, node: usize) -> BTreeSet<usize> {
         let mut out = BTreeSet::new();
@@ -715,6 +737,7 @@ impl Case {
                     | Node::Tapered(_)
                     | Node::Loft(_)
                     | Node::Swept(_)
+                    | Node::Revolved(_)
                     | Node::Sheet(_),
                 ) => {
                     out.insert(n);
@@ -724,6 +747,7 @@ impl Case {
                     todo.extend([*body, *tool]);
                 }
                 Some(Node::Blend { body, .. }) => todo.push(*body),
+                Some(Node::Turned(t)) => todo.push(t.body),
                 None => {}
             }
         }
@@ -783,7 +807,7 @@ impl Case {
 
     /// The node whose inputs the NURBS switch converts and those inputs, once each in order:
     /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a blend's body). `None` for a
-    /// primitive shown, or no shape: there is no final operation to run on NURBS inputs.
+    /// primitive or a turned copy shown, or no shape: there is no final operation to run on NURBS inputs.
     #[must_use]
     pub fn final_operation(&self) -> Option<(usize, Vec<usize>)> {
         let n = self.shown()?;
@@ -802,6 +826,8 @@ impl Case {
             | Node::Tapered(_)
             | Node::Loft(_)
             | Node::Swept(_)
+            | Node::Revolved(_)
+            | Node::Turned(_)
             | Node::Sheet(_) => {
                 return None;
             }

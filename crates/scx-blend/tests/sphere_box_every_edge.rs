@@ -27,14 +27,12 @@
     clippy::panic
 )]
 
-use std::collections::BTreeMap;
-
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::Scope;
-use scx_make::{block, sphere};
+use scx_make::{block, cylinder, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -553,7 +551,7 @@ fn per_edge_asks_with_a_seam_link_in_the_setback_name_their_own_edges() {
                         .get(m.chain())
                         .unwrap_or_else(|| panic!("{what}: face {:?} no chain", m.face()));
                     assert!(
-                        chain.chain().links().iter().any(|l| l.edge() == m.edge()),
+                        chain.chain().links().iter().any(|l| l.covers(m.edge())),
                         "{what}: face {:?} chain {} lacks edge {:?}",
                         m.face(),
                         m.chain(),
@@ -612,67 +610,6 @@ fn an_oblong_box_s_seam_inside_the_setback_rolls_to_the_truth() {
     }
 }
 
-/// What the check left undecided on a box of `b` rounded `r`, counted by kind and by which
-/// faces: the floor (the sphere), a side, an upright's round, the junction's round along a side
-/// or about a corner, the top or its rounds.
-fn open_pairs(
-    out: &Brep,
-    undecided: &[scx_check::Undecided],
-    b: &Placed,
-    r: f64,
-) -> BTreeMap<String, usize> {
-    use scx_brep::{EdgeShape, FaceId};
-    use scx_check::Undecided;
-    let (sn, cs) = fmath::sin_cos(b.turn);
-    let part = |f: FaceId| -> &'static str {
-        // the boundary in the box's own axes
-        let pts: Vec<Point3> = out
-            .face(f)
-            .unwrap()
-            .uses()
-            .filter_map(|u| match u.edge().shape() {
-                EdgeShape::Curve { curve, interval } => Some((curve, *interval)),
-                EdgeShape::Collapsed => None,
-            })
-            .flat_map(|(c, i)| (0..=4).map(move |k| c.point(i.evaluate(f64::from(k) / 4.0))))
-            .map(|p| Point3::new(p.x * cs + p.y * sn, p.y * cs - p.x * sn, p.z))
-            .collect();
-        let all = |g: &dyn Fn(&Point3) -> bool| pts.iter().all(g);
-        let (w, d, top) = (b.w / 2.0, b.d / 2.0, R + b.rise);
-        if all(&|p| (p.to_vec().length() - R).abs() < 1e-4) {
-            "floor"
-        } else if all(&|p| p.z > top - r - 1e-4) {
-            "top"
-        } else if all(&|p| (p.x.abs() - w).abs() < 1e-4) || all(&|p| (p.y.abs() - d).abs() < 1e-4) {
-            "side"
-        } else if all(&|p| p.x.abs() < w + 1e-4 && p.y.abs() < d + 1e-4) {
-            "upright"
-        } else if all(&|p| p.x.abs() > w - r - 1e-4 && p.y.abs() > d - r - 1e-4) {
-            "corner"
-        } else {
-            "along"
-        }
-    };
-    let mut count = BTreeMap::new();
-    for u in undecided {
-        let (kind, a, b) = match u {
-            Undecided::SsiRefused { a, b, .. } => ("ssi", *a, *b),
-            Undecided::FacesCross { a, b, .. } => ("cross", *a, *b),
-            Undecided::FacesTangent { a, b, .. } => ("tangent", *a, *b),
-            other => {
-                *count.entry(format!("other {other:?}")).or_insert(0) += 1;
-                continue;
-            }
-        };
-        let mut pair = [part(a), part(b)];
-        pair.sort_unstable();
-        *count
-            .entry(format!("{kind} {} {}", pair[0], pair[1]))
-            .or_insert(0) += 1;
-    }
-    count
-}
-
 /// The NURBS twins rounded with geometry promotion disabled (row `PF6609`), under both proofs
 /// against the analytic bodies' truths: Brett's 6 mm box at turn 0 and with the sphere's seam
 /// through an upright edge, and the 10 mm box rounded 3, its top edges with the rest and left
@@ -680,10 +617,9 @@ fn open_pairs(
 /// face has to read as a line or a plane. Until then the twins kept the one pass, whose corner
 /// patches are tangent to their neighbours but no rounds of the asked radius: 4302.071379
 /// (Prove, clean) and 4302.153948 (Sample) at turn 0, both refused at 45 degrees, and 1.45
-/// and 1.86 over the 10 mm box's truths. Sample's bodies are Full-clean. The check finds nothing
-/// wrong with Prove's, and leaves pairs of faces undecided (row `PF6275`), each the intersector's
-/// refusal between a side's junction round and the floor or an upright's round, no more than
-/// counted.
+/// and 1.86 over the 10 mm box's truths. Both proofs' bodies are Full-clean: until row
+/// `PF6275` graded the bands' dropped runs by the balls that hold their images, Prove left up to
+/// nine pairs a body undecided at the junction rounds' ends.
 #[test]
 fn the_twins_with_promotion_disabled_round_to_the_truth() {
     let small = |turn: f64| Placed {
@@ -700,39 +636,11 @@ fn the_twins_with_promotion_disabled_round_to_the_truth() {
         sink: 2.0,
         turn: 0.0,
     };
-    for (b, r, top, truth, area, known) in [
-        (
-            small(0.0),
-            1.0,
-            true,
-            TRUTH_6,
-            80.0,
-            &[("ssi along floor", 4), ("ssi along upright", 4)][..],
-        ),
-        (
-            small(std::f64::consts::FRAC_PI_4),
-            1.0,
-            true,
-            TRUTH_6,
-            80.0,
-            &[("ssi along floor", 6), ("ssi along upright", 3)],
-        ),
-        (
-            big(),
-            3.0,
-            true,
-            4_675.087_043_517_72,
-            300.0,
-            &[("ssi along upright", 4)],
-        ),
-        (
-            big(),
-            3.0,
-            false,
-            4_734.264_041_870_8,
-            300.0,
-            &[("ssi along upright", 4)],
-        ),
+    for (b, r, top, truth, area) in [
+        (small(0.0), 1.0, true, TRUTH_6, 80.0),
+        (small(std::f64::consts::FRAC_PI_4), 1.0, true, TRUTH_6, 80.0),
+        (big(), 3.0, true, 4_675.087_043_517_72, 300.0),
+        (big(), 3.0, false, 4_734.264_041_870_8, 300.0),
     ] {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let what = format!("w {} turned {} top {top} {proofs:?}", b.w, b.turn);
@@ -754,23 +662,352 @@ fn the_twins_with_promotion_disabled_round_to_the_truth() {
                 scx_check::check(&out, cx, Scope::Full).unwrap()
             });
             assert!(found.list.is_empty(), "{what}: {found:?}");
-            let open = open_pairs(&out, &found.undecided, &b, r);
-            let known: &[(&str, usize)] = match proofs {
-                Proofs::Prove => known,
-                _ => &[],
-            };
-            let known: BTreeMap<String, usize> =
-                known.iter().map(|&(k, n)| (k.to_string(), n)).collect();
-            // no other kind and no more of any; a later proof may clear them
-            assert!(
-                open.iter()
-                    .all(|(k, n)| known.get(k).is_some_and(|m| n <= m)),
-                "{what}: {open:?}, {:?}",
-                found.undecided
-            );
+            assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
             let v = vol(&out);
             same_solid(v, truth, area);
             near(v, truth, NET, &what);
         }
+    }
+}
+
+/// The sphere of radius 50 united with a post 50 wide and deep to z 75, cut by a cylinder along z
+/// about (`x`, 0) of radius `r`: `op` of the post and the cylinder.
+fn post(x: f64, r: f64, op: BooleanOp) -> Brep {
+    with_cx(Proofs::Sample, |cx| {
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let ball = sphere(&Frame::WORLD, mm(50.0), cx).unwrap().body;
+        let sides = [mm(50.0), mm(50.0), mm(75.0)];
+        let square = block(&at(-25.0, -25.0, 0.0), sides, cx).unwrap().body;
+        let round = cylinder(&at(x, 0.0, -10.0), mm(r), mm(100.0), cx)
+            .unwrap()
+            .body;
+        let post = boolean(&square, &round, op, cx).unwrap().body;
+        boolean(&ball, &post, BooleanOp::Union, cx).unwrap().body
+    })
+}
+
+/// Rows `PF6099`, `PF6528`: a side need not be flat. The junction and the upright edges of a
+/// post with cylindrical sides rounded 5: the upright rounds first, the junction's ball then
+/// rolled round them, on the analytic body and its NURBS twin with promotion disabled. One side
+/// bitten in, one bowed out, or the four corners cut by one cylinder coaxial with the sphere,
+/// so eight upright edges, the four round sides on one surface (before, that analytic body kept
+/// the one pass, 31.29 over the truth). Truth: the post's outline opened by the 5 mm disc
+/// (lines, the cylinder's arcs, corner arcs tangent to both), the volume under the post over
+/// it by Green's theorem and the junction round's band integrated between the ball's two
+/// contacts along the outline, Gauss-Legendre at 20 and 32 points agreeing to 1e-12; the same
+/// integral gives the square post's own truth. The bitten post's twin under Prove is refused: the
+/// stations' planes fold along one of its edges. The solid exists, so that refusal is still open.
+#[test]
+fn a_post_with_curved_sides_rounds_to_the_rolling_ball() {
+    for (what, x, r, op, truth) in [
+        (
+            "bitten",
+            50.0,
+            40.0,
+            BooleanOp::Subtract,
+            577_186.013_613_595,
+        ),
+        (
+            "bowed",
+            -20.0,
+            40.0,
+            BooleanOp::Intersect,
+            584_252.368_959_491,
+        ),
+        ("coaxial", 0.0, 30.0, BooleanOp::Intersect, 592_887.619_376),
+    ] {
+        rounds_to(&post(x, r, op), 5.0, truth, what == "bitten", what);
+    }
+}
+
+/// `analytic` and its NURBS twin, promotion disabled, with every edge but the top's (at z 75)
+/// rounded `fillet`, under both proofs: Full-clean and within [`ANALYTIC`] of `truth`. With
+/// `folds`, the twin under Prove is refused at the fold of its stations' planes instead.
+fn rounds_to(analytic: &Brep, fillet: f64, truth: f64, folds: bool, what: &str) {
+    let net = scx_bodyq::nurbs_twin(analytic, &[]).unwrap().body;
+    for (body, name) in [(analytic, "analytic"), (&net, "net")] {
+        let on_top = |v| (body.vertex(v).unwrap().point().z - 75.0).abs() < 1e-9;
+        let edges: Vec<EdgeId> = body
+            .edges()
+            .filter(|e| {
+                let f: Vec<_> = e.fins().map(|f| f.face).collect();
+                f.len() == 2 && f[0] != f[1] && !e.ends().into_iter().all(on_top)
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Radius(mm(fillet)),
+            section: Section::Circle,
+        }];
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("{what}, {name}, {proofs:?}");
+            let got = with_cx_on(proofs, false, |cx| {
+                blend_with(body, &asks, &BlendOptions::default(), cx).map(|x| x.done.body)
+            });
+            if folds && name == "net" && proofs == Proofs::Prove {
+                use scx_blend::{InsertError, PlanError, TraceError};
+                assert!(
+                    matches!(
+                        got,
+                        Err(InsertError::Plan(PlanError::Trace {
+                            cause: TraceError::Folds { .. },
+                            ..
+                        }))
+                    ),
+                    "{what}: {:?}",
+                    got.map(|b| vol(&b))
+                );
+                continue;
+            }
+            let out = got.unwrap_or_else(|e| panic!("{what}: {e}"));
+            let found = with_cx_on(proofs, false, |cx| {
+                scx_check::check(&out, cx, Scope::Full).unwrap()
+            });
+            assert!(
+                found.list.is_empty() && found.undecided.is_empty(),
+                "{what}: {found:?}"
+            );
+            near(vol(&out), truth, ANALYTIC, &what);
+        }
+    }
+}
+
+/// The bar 7.2 wide and 40 long whose ends are arcs of radius 6 through its corners, standing on
+/// the sphere of radius 50 to z 75.
+fn arc_ended_bar() -> Brep {
+    with_cx(Proofs::Sample, |cx| {
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let mut bar = block(&at(-15.2, -3.6, 0.0), [30.4, 7.2, 75.0].map(mm), cx)
+            .unwrap()
+            .body;
+        for x in [-15.2, 15.2] {
+            let round = cylinder(&at(x, 0.0, -10.0), mm(6.0), mm(100.0), cx)
+                .unwrap()
+                .body;
+            let slab = block(&at(x - 10.0, -3.6, 0.0), [20.0, 7.2, 75.0].map(mm), cx)
+                .unwrap()
+                .body;
+            let end = boolean(&slab, &round, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+            bar = boolean(&bar, &end, BooleanOp::Union, cx).unwrap().body;
+        }
+        let ball = sphere(&Frame::WORLD, mm(50.0), cx).unwrap().body;
+        boolean(&ball, &bar, BooleanOp::Union, cx).unwrap().body
+    })
+}
+
+/// Row `PF6494`: a bar 7.2 wide and 40 long whose ends are arcs of radius 6 through its corners,
+/// standing on the sphere of radius 50, its junction and upright edges rounded 2. Along a flat
+/// side the ball of an upright round leaves the end's arc 1.13 from the corner, but touches the
+/// arc's cylinder again 8.5 on, where that cylinder lies inside the bar: at no one place is it
+/// clear of both ends' cylinders, though each round leaves some 37 of the side. The upright
+/// rounds go first there as on any post. Truth: as
+/// [`a_post_with_curved_sides_rounds_to_the_rolling_ball`]'s, agreeing to 1e-15 at 20, 32 and 48
+/// points; the same integral gives the 10 mm square box's own truth.
+#[test]
+fn a_bar_with_arc_ends_rounds_to_the_rolling_ball() {
+    let bar = arc_ended_bar();
+    rounds_to(&bar, 2.0, 531_584.805_774_23, false, "arc-ended bar");
+}
+
+/// Row `PF6494`: a ball of radius 6.5 is wider than the bar's ends, arcs of radius 6: it cannot
+/// roll inside them, so the upright edges have no round of it and the blend refuses, on the
+/// analytic body and on its NURBS twin alike, at an upright edge. (Read by the tangent plane at
+/// the end's own edge the twin's net said there was room for it.)
+#[test]
+fn a_ball_wider_than_the_bar_s_arc_ends_refuses_in_either_form() {
+    let bar = arc_ended_bar();
+    let net = scx_bodyq::nurbs_twin(&bar, &[]).unwrap().body;
+    for (body, name) in [(&bar, "analytic"), (&net, "net")] {
+        let ends = |e: &scx_brep::Edge| e.ends().map(|v| body.vertex(v).unwrap().point());
+        let upright = |e: &scx_brep::Edge| {
+            let [a, b] = ends(e);
+            (a - b).cross(Vec3::Z).length() < 1e-9
+        };
+        let edges: Vec<EdgeId> = body
+            .edges()
+            .filter(|e| {
+                let f: Vec<_> = e.fins().map(|f| f.face).collect();
+                f.len() == 2 && f[0] != f[1] && !ends(e).iter().all(|p| (p.z - 75.0).abs() < 1e-9)
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Radius(mm(6.5)),
+            section: Section::Circle,
+        }];
+        let said = with_cx_on(Proofs::Sample, false, |cx| {
+            blend_with(body, &asks, &BlendOptions::default(), cx).map(|_| ())
+        });
+        match said {
+            Err(scx_blend::InsertError::TooLarge { edge, .. }) => {
+                assert!(upright(&body.edge(edge).unwrap()), "{name}: {edge:?}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+/// The post 10 by 12 by 20 standing on a slab, its corner at the origin and its foot at z 0, its
+/// side `x = 0` stored as a net: flat over the whole face, and from the foot down the parabola
+/// `x = z^2 / 4`, which bends into the post's own half-space.
+fn post_with_a_side_that_bends_below_its_foot() -> Brep {
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+    let body = with_cx(Proofs::Sample, |cx| {
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let post = block(&at(0.0, 0.0, -2.0), [10.0, 12.0, 22.0].map(mm), cx).unwrap();
+        let slab = block(&at(-15.0, -15.0, -5.0), [40.0, 42.0, 5.0].map(mm), cx).unwrap();
+        boolean(&slab.body, &post.body, BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+    let on_side = |f: &scx_brep::Face| {
+        f.loops()
+            .flat_map(scx_brep::Loop::uses)
+            .all(|u| u.start().point().x.abs() < 1e-9)
+    };
+    let face = body.faces().find(on_side).unwrap();
+    // the plane's parameters are lengths, so the net keeps the face's parameter curves
+    let own = face.surface().clone();
+    let o = own.point(Point2::ORIGIN);
+    let unit = [Point2::new(1.0, 0.0), Point2::new(0.0, 1.0)].map(|p| own.point(p) - o);
+    let tall_axis = usize::from(unit[1].z.abs() > 0.5);
+    let (dz, dy) = (unit[tall_axis].z, unit[1 - tall_axis].y);
+    assert!((dz.abs() - 1.0).abs() < 1e-12 && (dy.abs() - 1.0).abs() < 1e-12);
+    let mut ups =
+        [(-10.0, 25.0), (-5.0, 0.0), (10.0, 0.0), (20.0, 0.0)].map(|(z, x)| ((z - o.z) / dz, x, z));
+    ups.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut outs = [0.0, 12.0].map(|y| ((y - o.y) / dy, y));
+    outs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (first, last, foot) = (ups[0].0, ups[3].0, (0.0 - o.z) / dz);
+    let tall = KnotVector::new(2, vec![first, first, first, foot, last, last, last]).unwrap();
+    let [a, b] = outs.map(|o| o.0);
+    let wide = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+    let net = if tall_axis == 0 {
+        let points = (ups.iter())
+            .flat_map(|&(_, x, z)| outs.map(|(_, y)| [x, y, z]))
+            .collect();
+        NurbsSurface::new(tall, wide, Net::new(4, 2, points).unwrap(), None)
+    } else {
+        let points = (outs.iter())
+            .flat_map(|&(_, y)| ups.iter().map(move |&(_, x, z)| [x, y, z]))
+            .collect();
+        NurbsSurface::new(wide, tall, Net::new(2, 4, points).unwrap(), None)
+    };
+    let mut draft = body.edit();
+    draft.face_mut(face.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net.unwrap()));
+    draft
+        .finish(&Document::with_resolution(body.resolution()))
+        .unwrap()
+        .0
+}
+
+/// Rows `PF6494`, `PF7008`: a whole blend of a post one of whose sides is a net flat over its face
+/// that bends just past its foot. The upright rounds run down to the foot on that net, and the
+/// foot's round takes their last `r`, so the net's bend is nowhere on the result: it is the plain
+/// post's. Radius 1.5 is inside the parabola's own radius at its tip, 2, and 3 outside it, where
+/// the upright ball meets the bend before the foot (at 3.25 along it, not 3).
+/// Truth: the post on its slab, each upright round taking `(1 - pi/4) r^2` off the outline, and
+/// the foot's cove, the same section along the straight stretches and turned about the uprights'
+/// axes at the corners, `2 pi ((R + r) (1 - pi/4) r^2 - r^3 / 6)` over the four with `R = r`.
+/// Built: under Prove at 1.5, and under Sample at 3 with geometry promotion. The other cases are
+/// refused at the first upright on the net, in the first pass, whose rounds end on the slab where
+/// the net has bent: under Prove the march stops on the net's knot line at the foot; under Sample
+/// the round's end has no cut, or its overflow no roll. The solid exists, so those refusals are
+/// open (row `PF7076`); each is held to its own cause and edge, and a case that comes to build is held to
+/// the truth.
+#[test]
+fn a_post_with_a_side_that_bends_below_its_foot_rounds_as_the_plain_post_or_is_refused() {
+    use scx_blend::{InsertError, PlanError, TraceError};
+    let body = post_with_a_side_that_bends_below_its_foot();
+    let ends = |e: EdgeId| {
+        let e = body.edge(e).unwrap();
+        e.ends().map(|v| body.vertex(v).unwrap().point())
+    };
+    let on_post = |p: &Point3| {
+        (p.x.abs() < 1e-9 || (p.x - 10.0).abs() < 1e-9)
+            && (p.y.abs() < 1e-9 || (p.y - 12.0).abs() < 1e-9)
+    };
+    // the foot and the uprights: every edge of the post but the top's
+    let edges: Vec<EdgeId> = (body.edges().map(scx_brep::Edge::id))
+        .filter(|&e| {
+            let p = ends(e);
+            p.iter().all(on_post) && !p.iter().all(|p| (p.z - 20.0).abs() < 1e-9)
+        })
+        .collect();
+    assert_eq!(edges.len(), 8);
+    let on_net = |e: EdgeId| ends(e).iter().all(|p| p.x.abs() < 1e-9);
+    let mut built = Vec::new();
+    for r in [1.5_f64, 3.0] {
+        let corner = (1.0 - core::f64::consts::FRAC_PI_4) * r * r;
+        let straight = 2.0 * (10.0 + 12.0) - 8.0 * r;
+        let turned = core::f64::consts::TAU * (2.0 * r * corner - r * r * r / 6.0);
+        let truth =
+            40.0 * 42.0 * 5.0 + (10.0 * 12.0 - 4.0 * corner) * 20.0 + corner * straight + turned;
+        for (proofs, promotes) in [
+            (Proofs::Prove, false),
+            (Proofs::Prove, true),
+            (Proofs::Sample, false),
+            (Proofs::Sample, true),
+        ] {
+            let what = format!("radius {r}, {proofs:?}, promotion {promotes}");
+            let asks = [BlendAsk {
+                edges: edges.clone(),
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            }];
+            let got = with_cx_on(proofs, promotes, |cx| {
+                blend_with(&body, &asks, &BlendOptions::default(), cx).map(|b| b.done.body)
+            });
+            let out = match got {
+                Ok(out) => out,
+                Err(InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::Rail { edge, .. },
+                    ..
+                })) if r > 2.0 && proofs == Proofs::Prove => {
+                    assert!(on_net(edge), "{what}: {edge:?}");
+                    continue;
+                }
+                Err(InsertError::Geom {
+                    cause: scx_blend::GeomError::RibNeedsGeneral { edge, .. },
+                    ..
+                }) if r < 2.0 && proofs == Proofs::Sample => {
+                    assert!(on_net(edge), "{what}: {edge:?}");
+                    continue;
+                }
+                Err(InsertError::Unrolled { .. })
+                    if r > 2.0 && proofs == Proofs::Sample && !promotes =>
+                {
+                    continue;
+                }
+                Err(e) => panic!("{what}: {e}"),
+            };
+            let found = with_cx_on(proofs, promotes, |cx| {
+                scx_check::check(&out, cx, Scope::Full).unwrap()
+            });
+            assert!(
+                found.list.is_empty() && found.undecided.is_empty(),
+                "{what}: {found:?}"
+            );
+            assert_eq!(out.faces().count(), 23, "{what}");
+            near(vol(&out), truth, ANALYTIC, &what);
+            built.push((r > 2.0, proofs == Proofs::Prove, promotes));
+        }
+    }
+    for case in [
+        (false, true, false),
+        (false, true, true),
+        (true, false, true),
+    ] {
+        assert!(built.contains(&case), "no longer built: {case:?}");
     }
 }

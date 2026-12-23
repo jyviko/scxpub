@@ -1719,9 +1719,18 @@ fn span_by_span(l: &NurbsCurve<3>, ends: [Point2; 2], zone: f64) -> Option<Vec<S
     Some(out)
 }
 
-/// Whether `curve` over `extent` lies in a plane parallel to `target` within `tol`: every
-/// control point of its exact form at the first's height within `tol` past its rounding (the
-/// curve lies in their hull). The pin's `spline_projection::has_parallel_projection` (its
+/// Whether `curve` over `extent` is proved to lie in a plane parallel to `target` within `tol`:
+/// every control point of its exact form at the first's height within `tol` past its rounding
+/// (the curve lies in their hull).
+///
+/// One-sided: `true` is a proof, `false` is only that there is none, never that the curve leaves
+/// every such plane. It is `false` too for a curve with no exact form (a circle past one turn,
+/// a form that overflows), for a net whose control points stand off the plane farther than the
+/// curve does, for a `tol` inside the rounding of far coordinates, and for a `tol` not finite
+/// and positive. A caller may read the edge by another route on `false`, or not read it; it
+/// may not conclude that the edge is out of plane.
+///
+/// The pin's `spline_projection::has_parallel_projection` (its
 /// `prism::read::parallel_curves`, which reads the same net with the same height check).
 ///
 /// One unit is charged to `budget` (`stop` polled) for each control point of the form read
@@ -1750,7 +1759,8 @@ pub fn has_parallel_projection(
     Ok(level(&l, target, tol))
 }
 
-/// [`has_parallel_projection`] for the readers that take no caller budget.
+/// [`has_parallel_projection`] for the readers that take no caller budget: one-sided as it is,
+/// so a reader answers `None` (not read) on `false`.
 fn parallel(curve: &Curve, extent: Extent1d, target: &Frame, tol: f64) -> bool {
     tol.is_finite()
         && tol > 0.0

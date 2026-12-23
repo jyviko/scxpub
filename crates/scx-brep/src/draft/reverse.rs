@@ -28,8 +28,13 @@
 //! A face of a solid (its sides in different shells, or in a solid region) is refused: with
 //! its sides kept its solid would be inside out. The one exception is a solid region laid out
 //! inside out already ([`Draft::turn_inside_out`]): every face on its shells turns, its sides
-//! kept, and the region comes the right way out. So is an edge of more than two fins, whose
-//! radial order depends on the surfaces' geometry and which this edit does not rewrite.
+//! kept, and the region comes the right way out.
+//!
+//! **An edge of more than two fins** keeps its radial order: a face leaves the edge along
+//! `sense * N x T`, and turning it over flips both the sense and the normal, so each fin stays
+//! where it was among the others with its sense flipped. That is so for sheet faces only
+//! ([`Draft::turn_over`]); [`Draft::turn_inside_out`] refuses such an edge, whose sectors lie
+//! in different regions.
 
 use core::fmt;
 use std::sync::Arc;
@@ -56,7 +61,7 @@ pub enum ReverseError {
         /// The face.
         face: FaceId,
     },
-    /// The edge has more than two fins.
+    /// The edge has more than two fins, and a face at it is a solid's.
     NonManifold {
         /// The edge.
         edge: EdgeId,
@@ -121,8 +126,7 @@ impl Draft {
     /// # Errors
     ///
     /// [`ReverseError`], leaving the draft unchanged: a face that is a side of a solid, an
-    /// edge of more than two fins, an edge with no curve yet, or a pcurve that cannot follow
-    /// the reversed surface.
+    /// edge with no curve yet, or a pcurve that cannot follow the reversed surface.
     pub fn reverse_sheet(&mut self, doc: &Document) -> Result<(), ReverseError> {
         let all: Vec<FaceId> = self.t.faces.iter().map(|(id, _)| id).collect();
         self.turn_over(doc, &all)
@@ -131,8 +135,8 @@ impl Draft {
     /// Turns each of `faces` over, as [`Draft::reverse_sheet`] turns every face (module docs),
     /// leaving the draft's other faces as they are: the pin's `Body::turn_over_listed`, which
     /// the record's reader uses for a face an open shell uses backward. Each listed face must be
-    /// a sheet face; an edge of a listed face may have at most two fins. A face listed twice is
-    /// turned once.
+    /// a sheet face. An edge of more than two fins keeps their radial order (module docs). A
+    /// face listed twice is turned once.
     ///
     /// # Errors
     ///
@@ -183,7 +187,8 @@ impl Draft {
     ///
     /// # Errors
     ///
-    /// As [`Draft::turn_over`] for the faces turned, leaving the draft unchanged.
+    /// As [`Draft::turn_over`] for the faces turned, and [`ReverseError::NonManifold`] for an
+    /// edge of theirs with more than two fins, leaving the draft unchanged.
     pub fn turn_inside_out(
         &mut self,
         doc: &Document,
@@ -215,8 +220,20 @@ impl Draft {
             .filter(|(_, f)| f.sides.iter().any(|s| shells.contains(s)))
             .map(|(id, _)| id)
             .collect();
+        for (_, f) in self.t.faces.iter().filter(|(id, _)| faces.contains(id)) {
+            for u in f.loops.iter().flat_map(|l| &l.uses) {
+                if self.fins_at(u.edge) > 2 {
+                    return Err(ReverseError::NonManifold { edge: u.edge });
+                }
+            }
+        }
         self.turn_faces(*doc, &faces)?;
         Ok(turned)
+    }
+
+    /// How many fins `edge` has.
+    fn fins_at(&self, edge: EdgeId) -> usize {
+        self.t.adjacency.get(edge).map_or(0, |a| a.fins.len())
     }
 
     /// Turns each of `faces` (each once, each in the draft) over, its sides kept (module
@@ -225,25 +242,10 @@ impl Draft {
         if let Some(&edge) = self.pending.first() {
             return Err(ReverseError::Pcurve(TransformError::Pending { edge }));
         }
-        for &id in picked {
-            let f = self
-                .t
-                .faces
-                .get(id)
-                .ok_or(ReverseError::NotSheet { face: id })?;
-            for u in f.loops.iter().flat_map(|l| &l.uses) {
-                if self
-                    .t
-                    .adjacency
-                    .get(u.edge)
-                    .is_some_and(|a| a.fins.len() > 2)
-                {
-                    return Err(ReverseError::NonManifold { edge: u.edge });
-                }
-            }
-        }
         let zone = doc.resolution().zone();
         let mut done = Vec::new();
+        // The radial orders of the edges of more than two fins, as they are to be.
+        let mut orders = std::collections::BTreeMap::new();
         for &id in picked {
             let f = self
                 .t
@@ -255,6 +257,17 @@ impl Draft {
             for l in &f.loops {
                 let mut uses = Vec::with_capacity(l.uses.len());
                 for u in l.uses.iter().rev() {
+                    if self.fins_at(u.edge) > 2
+                        && let Some(adj) = self.t.adjacency.get(u.edge)
+                    {
+                        orders
+                            .entry(u.edge)
+                            .or_insert_with(|| adj.fins.clone())
+                            .iter_mut()
+                            .zip(&adj.fins)
+                            .filter(|(_, was)| was.face == id)
+                            .for_each(|(fin, was)| fin.sense = flip(was.sense));
+                    }
                     let g = self.t.edges.get(u.edge).ok_or(ReverseError::Pcurve(
                         TransformError::MissingEdge {
                             face: id,
@@ -284,6 +297,11 @@ impl Draft {
                 f.surface = surface;
                 f.loops = loops;
             });
+        }
+        for (edge, fins) in orders {
+            if let Some(adj) = self.adjacency_mut(edge) {
+                adj.fins = fins;
+            }
         }
         Ok(())
     }

@@ -114,6 +114,17 @@ pub(super) fn meets(row: &Meets, plane: (Point3, Vec3), zone: f64) -> Vec<f64> {
     out
 }
 
+/// Where the height of `row` over `plane` may be stationary: the zeros of its numerator's
+/// derivative inside each span, exactly those of a row of one weight.
+pub(super) fn turns(row: &Meets, plane: (Point3, Vec3)) -> Vec<f64> {
+    let spans = row.spans.iter();
+    spans
+        .flat_map(|(span, [a, b])| {
+            bernstein_roots(&slope(&heights(span, plane)), *a, *b, RootLimits::DEFAULT).places
+        })
+        .collect()
+}
+
 /// The parameters inside `(lo, hi)`, increasing, where `skin`'s line across the sections is
 /// one point within `zone` though not beside it, the last section in the plane through
 /// `last`'s point square to its unit normal. The wall over `[lo, hi]` is to be cut at each. A

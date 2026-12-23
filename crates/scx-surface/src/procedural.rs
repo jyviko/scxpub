@@ -88,7 +88,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use crate::Pole;
 use crate::approximate::{ApproximateError, Ended};
 use crate::blend::NetError;
-use crate::edit::{UvMap, similar};
+use crate::edit::{UvMap, scale_of, similar};
 use crate::error::SurfaceError;
 use crate::extend::within;
 use crate::invert::{self, Closest, Inversion, Periods};
@@ -107,6 +107,7 @@ mod same_revolution;
 mod screw;
 mod screwed;
 mod series;
+mod turned_twin;
 
 use base::{Depth, Top};
 pub use blend::BlendSurface;
@@ -132,6 +133,7 @@ pub use screwed::{
     ScrewedOffset, Separator, as_screw, continued_along_profile, controls_in_meridian,
     meridian_rail, net_screw, offset_screwed, screw_line,
 };
+pub use turned_twin::{RevolutionTwin, revolution_twin};
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over
 /// `[0, 1]`.
@@ -3563,7 +3565,7 @@ impl Procedural {
                 if !similar(&axes) {
                     return Err(SurfaceError::NotSimilar);
                 }
-                let scale = axes[0].length();
+                let scale = scale_of(a, &[axes[0].length()]);
                 let z = a.apply_vec(s.axis().as_vec()) * det.signum();
                 let screw = s
                     .transformed(a.apply(s.origin()), z, scale, det < 0.0, |d| a.apply_vec(d))

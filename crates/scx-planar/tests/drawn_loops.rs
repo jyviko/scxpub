@@ -573,3 +573,42 @@ fn a_hole_given_with_a_corner_on_a_vertex_of_the_outline_is_pinched_there() {
         region.area()
     );
 }
+
+/// A chain's Bézier that turns exactly a half turn is held in halves that are pieces of the one
+/// segment given. A cubic whose two arms cross (at x = 1/2, t = 0.0303 and 0.9697) is refused, not
+/// taken: its halves meet twice. The refusal is [`PlanarError::Touching`], two curves not proved
+/// apart: a pair with a spline is never proved to cross.
+///
+/// [`PlanarError::Touching`]: scx_planar::PlanarError::Touching
+#[test]
+fn a_chain_holds_a_curve_turning_a_half_turn_in_halves() {
+    let res = Resolution::default();
+    let bell = [
+        p(-10.0, 2.0),
+        p(-10.0, 4.0),
+        p(-5.0, 6.0),
+        p(5.0, 6.0),
+        p(10.0, 4.0),
+        p(10.0, 2.0),
+    ];
+    let whole = Segment::bezier(&bell).unwrap();
+    let lead = Segment::line(p(-12.0, 2.0), p(-10.0, 2.0));
+    let c = scx_planar::Polycurve::new(vec![lead, whole], res).unwrap();
+    assert_eq!((c.segments().len(), c.sources().given_len()), (3, 2));
+    let given: Vec<_> = (0..3).map(|k| c.sources().given(k).unwrap()).collect();
+    assert_eq!(
+        given.iter().map(|g| g.segment).collect::<Vec<_>>(),
+        [0, 1, 1]
+    );
+    assert!(!c.sources().goes_on(1) && c.sources().goes_on(2));
+    // at the cut, t = 1/2: x = 0, y = (2 (2 + 5 * 4 + 10 * 6)) / 32
+    let cut = c.segments()[1].end();
+    assert!(
+        cut.x.abs() < 1e-14 && (cut.y - 5.125).abs() < 1e-14,
+        "{cut:?}"
+    );
+
+    let looped = Segment::cubic(p(0.0, 0.0), p(6.0, 5.0), p(-5.0, 5.0), p(1.0, 0.0));
+    let e = scx_planar::Polycurve::new(vec![looped], res).unwrap_err();
+    assert_eq!(e.name(), "Touching", "{e}");
+}

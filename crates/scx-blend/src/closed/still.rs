@@ -440,7 +440,7 @@ pub(crate) fn held_along(
     c: Point3,
     curve: &Spine,
 ) -> Result<Option<Held>, TraceError> {
-    let (_, over) = curve_of(body, run.edge())?;
+    let (_, over) = curve_of(body, run.sole())?;
     let (Some(&from), tm) = (over.get(end), 0.5 * (over[0] + over[1])) else {
         return Ok(None);
     };

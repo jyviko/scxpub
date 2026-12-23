@@ -446,7 +446,29 @@ pub enum LoftRefusal {
     /// beside an end section and comes back through that section's inside, so the wall would
     /// cross the end face, while the skin at the planes' heights swings farther out of the slab
     /// or the sections' box than it.
+    ///
+    /// Or, on any planes, a solid loft's wall proved to have a point on an end face, off that
+    /// face's own section (PF6872).
     BackThroughEnd,
+    /// A solid loft thins to nothing between its ends: a whole slice across it is within the zone
+    /// of a line, along which its wall would meet itself; or, of a loft to a point that only its
+    /// sections' heights can place, within the zone of a point (PF6872).
+    Pinched {
+        /// Where across the sections, in the skin's parameter.
+        at: f64,
+    },
+    /// A solid loft through level sections turns over on the way: the area its slices go round
+    /// changes sign, so its wall crosses itself and is inside out from there on (PF6872).
+    TurnsOver {
+        /// About where across the sections, in the skin's parameter.
+        at: f64,
+    },
+    /// Two neighbouring walls of a solid loft change places along the rail they share, so they
+    /// would cross beside it (PF6872).
+    WallsCross {
+        /// Where on the skin: the rail along the sections, and across them.
+        at: [f64; 2],
+    },
     /// A section of a solid loft reaches an end section's plane inside that section, so the
     /// wall would lie on the end face or go through it (PF3287).
     BackOnCap {
@@ -814,6 +836,9 @@ impl LoftError {
             Self::Refused(LoftRefusal::StationMap { .. }) => "loft_station_map",
             Self::Refused(LoftRefusal::BackThroughEnd) => "loft_back_through_end",
             Self::Refused(LoftRefusal::BackOnCap { .. }) => "loft_back_on_cap",
+            Self::Refused(LoftRefusal::Pinched { .. }) => "loft_pinched",
+            Self::Refused(LoftRefusal::TurnsOver { .. }) => "loft_turns_over",
+            Self::Refused(LoftRefusal::WallsCross { .. }) => "loft_walls_cross",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
             Self::Refused(LoftRefusal::Spiral { .. }) => "loft_spiral",
@@ -1125,7 +1150,19 @@ impl fmt::Display for LoftError {
             ),
             Self::Refused(LoftRefusal::BackThroughEnd) => write!(
                 f,
-                "the loft's wall would come back through an end section, and skinned at the planes' heights it swings past the sections"
+                "the loft's wall would come back through the inside of an end section"
+            ),
+            Self::Refused(LoftRefusal::Pinched { at }) => write!(
+                f,
+                "the loft would thin to nothing between its ends, at v = {at}"
+            ),
+            Self::Refused(LoftRefusal::TurnsOver { at }) => write!(
+                f,
+                "the loft would turn inside out between its sections, at v = {at}"
+            ),
+            Self::Refused(LoftRefusal::WallsCross { at: [u, v] }) => write!(
+                f,
+                "two neighbouring walls of the loft would cross beside the rail they share, at u = {u}, v = {v}"
             ),
             Self::Refused(LoftRefusal::InsideOut) => write!(
                 f,

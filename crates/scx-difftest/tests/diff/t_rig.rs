@@ -794,6 +794,15 @@ struct ResultTruth {
 /// 0.027214626 at 0.2 (the case's: 0.119385080, 0.029516173), the same to 1e-9 from 100 to 200
 /// chords a section and 20 to 80 panels a stretch. The traced net has under 0.8 mm^2, so at
 /// 1e-5 it owes at most 8e-6 mm^3, 1e-9 of the volume.
+///
+/// One wall-foot setting, stop by default (row `PF5612`, Brett D69 12-18): a window's top edge
+/// chamfered past its filled inner corners (row `PF4948`) stops on the walls across those corners
+/// carried on up, where the cases' figures cut under them, and keeps the material over each
+/// corner. On the flat wall the case's 7932.936533333 plus
+/// `2 int_2.6^2.8 (2.8 - x) 1.25 (x - 2.6) dx = 1.25 * 0.2^3 / 3` = 0.003333333. On the tube
+/// its 135405.583488400 plus
+/// `int_42.6^sqrt(1825) (rho - 42.6) 2 rho (asin(15 / rho) - acos(40 / rho)) drho` =
+/// 0.001760628 (midpoints, 2e5 steps).
 const RESULT_TRUTHS: &[ResultTruth] = &[
     ResultTruth {
         case: "fillets/11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line",
@@ -860,6 +869,18 @@ const RESULT_TRUTHS: &[ResultTruth] = &[
         volume: 7_931.918_989_859,
         rel: 1e-9,
         row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/27668-chamfer-window-past-filled-corners-2-8",
+        volume: 7_932.939_866_667,
+        rel: 1e-9,
+        row: "PF5612",
+    },
+    ResultTruth {
+        case: "fillets/27668-chamfer-tube-window-past-slivers-2-9",
+        volume: 135_405.585_249_028,
+        rel: 1e-9,
+        row: "PF5612",
     },
 ];
 

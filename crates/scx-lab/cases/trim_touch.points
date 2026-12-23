@@ -1,5 +1,5 @@
 points 1
-pin 6fc7c8262c
+pin 0711cd35e3
 
 point flat_cross
   note The round sheet 1 past the flat one: a = 3, the flat's side past it 10 (8 - 3) = 50 (exact).
@@ -238,7 +238,7 @@ point round_dip_9e6
   param nurbs off
   param op trim
   param sheet round
-  pin {"area":52.407311731848566,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
+  pin {"area":52.38359464583921,"edges":4,"faces":1,"outcome":"valid","rank":4,"vertices":4,"volume":0.0}
   expect refused refused trim_only_touches at 2 bug trim-cuts-at-a-touch
 
 point round_dip_9e6_nurbs
@@ -254,6 +254,8 @@ point round_dip_9e6_nurbs
   pin_wrong trim-cuts-at-a-touch refuse
   expect known
   scx {"area":null,"kind":"unsupported","name":"touch_depth","node":2,"outcome":"touch_depth","rank":0,"volume":null}
+  twin pin trim-cuts-at-a-touch undecided-shape right=undecided
+  equivalence required Nothing is to be cut on either: both are to refuse.
 
 point flat_dip_9e6
   note Dips 9e-6, within the coincidence (1e-5): one place with a touch, nothing passes through, so nothing is to be cut and the answer is a refusal; the pin cuts and keeps a side.

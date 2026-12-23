@@ -67,7 +67,7 @@ pub(crate) fn passed(
                 .filter_map(|axis| Some((axis, turn(s, axis, within)?)))
                 .any(|(axis, l)| laps([a, b], axis, l, within));
             if lapped {
-                let edge = faces.get(*i).and_then(|f| body.edge(f.edge))?;
+                let edge = faces.get(*i).and_then(|f| body.edge(f.sole()))?;
                 return Some((a.face, edge.start().id()));
             }
         }
@@ -89,10 +89,10 @@ pub(crate) fn uncrossed(
     v: VertexId,
     within: f64,
 ) -> Option<FaceId> {
-    let at_v = |f: &&BlendFace| body.edge(f.edge).is_some_and(|e| e.ends().contains(&v));
+    let at_v = |f: &&BlendFace| body.edge(f.sole()).is_some_and(|e| e.ends().contains(&v));
     let faces: Vec<&BlendFace> = all.iter().flatten().filter(at_v).collect();
     for (i, fa) in faces.iter().enumerate() {
-        for fb in faces.iter().skip(i + 1).filter(|f| f.edge != fa.edge) {
+        for fb in faces.iter().skip(i + 1).filter(|f| f.sole() != fa.sole()) {
             for a in &fa.rails {
                 let Some(b) = fb.rails.iter().find(|b| b.face == a.face) else {
                     continue;

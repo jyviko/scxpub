@@ -643,27 +643,40 @@ fn touch_at(loops: &[Vec<Segment>], p: Point2) -> PlanarError {
 /// less than a half turn, halved until its parts are (`profiles::halves`), each part
 /// keeping the given segment it came from.
 fn halved(l: &mut Built, r: f64) {
+    halve_turning(&mut l.segments, &mut l.from, r);
+}
+
+/// Each of `segments` that is a cubic or Bézier, not a line or arc within `r` and not proved to
+/// turn less than a half turn, halved until its parts are (`profiles::halves`), each part with
+/// the entry of `from` of the segment it is of. Whether any was.
+pub(crate) fn halve_turning<T: Copy>(
+    segments: &mut Vec<Segment>,
+    from: &mut Vec<T>,
+    r: f64,
+) -> bool {
     let turns = |s: &Segment| {
         matches!(s, Segment::Cubic { .. } | Segment::Bezier(_))
             && s.exact_form(r).is_general()
             && !crate::general::cubic_turns_less_than_half(s)
     };
-    if !l.segments.iter().any(turns) {
-        return;
+    if !segments.iter().any(turns) {
+        return false;
     }
-    let mut segments = Vec::with_capacity(l.segments.len() + 1);
-    let mut from = Vec::with_capacity(l.segments.len() + 1);
-    for (&s, &at) in l.segments.iter().zip(&l.from) {
-        let before = segments.len();
+    let mut parts = Vec::with_capacity(segments.len() + 1);
+    let mut of = Vec::with_capacity(segments.len() + 1);
+    for (&s, &at) in segments.iter().zip(from.iter()) {
+        let before = parts.len();
         if turns(&s) {
-            crate::profiles::halves(s, crate::profiles::HALVINGS, &mut segments);
+            crate::profiles::halves(s, crate::profiles::HALVINGS, &mut parts);
         } else {
-            segments.push(s);
+            parts.push(s);
         }
-        from.extend(core::iter::repeat_n(at, segments.len() - before));
+        of.extend(core::iter::repeat_n(at, parts.len() - before));
     }
-    l.segments = segments;
-    l.from = from;
+    let any = parts.len() > segments.len();
+    *segments = parts;
+    *from = of;
+    any
 }
 
 /// The loops as built, with the given segment each segment came from; holes past

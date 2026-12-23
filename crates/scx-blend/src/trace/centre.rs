@@ -197,7 +197,7 @@ pub(super) fn end_ball(
     if !(matches!(a, Some(TraceEnd::Join { .. })) && matches!(b, Some(TraceEnd::Join { .. }))) {
         return Ok(None);
     }
-    let (_, ts) = curve_of(body, run.edge())?;
+    let (_, ts) = curve_of(body, run.sole())?;
     let t = if i == 0 { ts[0] } else { ts[1] };
     let blend = run.blend();
     budget.charge(1)?;
@@ -205,7 +205,7 @@ pub(super) fn end_ball(
         .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
         .map(|s| Some((s.centre(), s.bound())))
         .map_err(|cause| TraceError::Station {
-            edge: run.edge(),
+            edge: run.lead(),
             cause,
         })
 }
@@ -251,7 +251,7 @@ pub(super) fn crossing_ball(
             .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
             .map(|st| Some((t, st.centre())))
             .map_err(|cause| TraceError::Station {
-                edge: run.edge(),
+                edge: run.lead(),
                 cause,
             });
     }
@@ -287,8 +287,8 @@ pub(super) fn crossing_ball(
     // `next`'s face across (the pin's `rolled_sides`), read before the certified crossing is
     // (its cost)
     let edge = body
-        .edge(run.edge())
-        .ok_or_else(|| TraceError::NoEdge { edge: run.edge() })?;
+        .edge(run.sole())
+        .ok_or_else(|| TraceError::NoEdge { edge: run.lead() })?;
     let vertex = if i == 0 { edge.start() } else { edge.end() };
     let seam =
         |faces: Vec<FaceId>| faces.len() == 2 && faces.contains(&off) && faces.contains(&onto);
@@ -323,7 +323,7 @@ pub(super) fn crossing_ball(
         .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
         .map(|st| Some((t, st.centre())))
         .map_err(|cause| TraceError::Station {
-            edge: run.edge(),
+            edge: run.lead(),
             cause,
         })
 }
@@ -364,7 +364,7 @@ fn rolled_exit(
         blend
             .station_from(t, blend.supports().each_ref().map(|s| s.rail().point(t)))
             .map_err(|cause| TraceError::Station {
-                edge: run.edge(),
+                edge: run.lead(),
                 cause,
             })
     };

@@ -1863,9 +1863,10 @@ impl Blend {
     /// `t`, the spine read from `side`, in `f64` with no proof: the middle of the station's
     /// series at the point where its box test holds there ([`Blend::rail_knot`]'s derivative,
     /// without the knot's contraction probe), else differences of feet solved [`SAMPLED_STEP`]
-    /// away, as [`Blend::rail_knot_sampled`] reads them (one-sided by a turning spine knot),
-    /// always for a chamfer held along its sections, whose series is not its feet's
-    /// ([`Blend::rail_knot`], row `PF6732`). What a rail's
+    /// away, as [`Blend::rail_knot_sampled`] reads them (one-sided by a turning spine knot). A
+    /// chamfer held along its faces' sections ([`Blend::held_along`]) always takes the
+    /// differences: its series leaves out how the held lengths move along `t` (row PF7437: a
+    /// slope 3e-2 off, its rail's pcurve 2.2e-3 off its edge between right feet). What a rail's
     /// pcurve laid on a net's knots reads at each (the pin's uv curves on the net's stations,
     /// row PF2940); the pcurve's gap is measured after, so nothing here is claimed.
     ///
@@ -1884,6 +1885,9 @@ impl Blend {
             Ok([p.x, p.y, q.x, q.y])
         };
         let x = near(t, seed)?;
+        // a chamfer held along its faces' sections holds each foot a length along its face, and
+        // the station's series holds that length's chord still, so its derivative is not the
+        // feet's (row PF7437)
         let series = (!self.held_along())
             .then(|| station::over_met(self, Ivl::from(t), side, x).ok())
             .flatten()

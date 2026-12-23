@@ -160,6 +160,7 @@ mod pick_at;
 mod pick_points;
 mod planes_flush;
 mod project;
+mod pull_side;
 mod range_along;
 mod rays;
 mod reach;
@@ -277,6 +278,10 @@ pub use pick_at::{Picked, pick_at};
 pub use pick_points::{PickRule, PointPicks, Tie, apart as pick_apart, pick_by_points};
 pub use planes_flush::{faces_flush_with, planes_flush};
 pub use project::{OnFace, STEPS, project_curve_onto_body};
+pub use pull_side::{
+    Catch, NormalsPast, OnPullPlane, Pull, PullFacts, TangentFace, faces_on_pull_plane,
+    normals_past, pull_side_facts,
+};
 pub use range_along::{box_along, face_range_along};
 pub use rays::RAYS;
 pub use reach::Near;
@@ -290,8 +295,8 @@ pub use reads::{
 };
 pub use recognize::{
     Bore, Equivalence, Layer, Lone, NotPrism, Options as StackOptions, Piece, PrismSection,
-    Recognition, Slot, Stack, Stacks, Why, bores, hole_stacks, prism_equivalent, prism_section,
-    prism_section_charged, stack_bores,
+    Recognition, RoundFeature, Slot, Stack, Stacks, Why, bores, hole_stacks, like_features,
+    prism_equivalent, prism_section, prism_section_charged, stack_bores,
 };
 pub use rise::{Rise, face_rise, material_reentry};
 pub use round_face::{
@@ -316,7 +321,7 @@ pub use straight::{
     FaceRun, Straight, StraightBy, StraightCandidates, edge_inward, face_run, face_straying,
     inside, straight_candidates, straight_direction,
 };
-pub use tangent::{Tangency, tangent_all_along, tangent_between};
+pub use tangent::{Image, Tangency, tangent_all_along, tangent_between};
 pub use tangent_sampled::{
     STATIONS as TANGENT_STATIONS, SampledJoin, join_sampled, proof_reads, tangent_sampled,
 };

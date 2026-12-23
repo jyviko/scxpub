@@ -36,6 +36,7 @@
 use scx_brep::op::{Cx, note_owed};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::Stop;
+use scx_num::cert::Owed;
 
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
@@ -1203,6 +1204,7 @@ fn written(
             v,
             mut made,
             across,
+            owed,
         } = free_sheet(
             rows,
             round,
@@ -1217,10 +1219,14 @@ fn written(
             zone,
             cx.stop,
         )?;
+        if let Some(owed) = owed {
+            cx.scratch.owe(owed, None);
+        }
         match how {
             Some(Condition::Leaves(leaves)) => {
                 cx.stop.check()?;
-                (made, _) = left(&wires, &v, &made, leaves, Swell::AsAsked, cx.stop)?;
+                let zone = cx.doc.resolution().zone().mm();
+                (made, _) = left(&wires, &v, &made, leaves, Swell::AsAsked, zone, cx.stop)?;
             }
             // (skinned with its ends by `free_sheet`)
             Some(Condition::Square(..) | Condition::Round) | None => {}
@@ -1589,6 +1595,8 @@ pub(super) struct FreeSheet {
     pub(super) made: Skinned<3>,
     /// Whether the last row is the first, the sheet closing across them.
     across: bool,
+    /// What the choice of `v` owes.
+    owed: Option<Owed>,
 }
 
 /// The free sheet [`loft_sheet`] through `sections` at `degree` conditions with leaves, and the
@@ -1715,7 +1723,7 @@ fn free_sheet(
         _ => [None, None],
     };
     let mut leave = |v: &[f64], ends: [bool; 2]| skin_chord_ends(&wires, v, ends, degree);
-    let (v, made) = skinned(
+    let (v, made, owed) = skinned(
         &wires,
         planes.as_deref(),
         round,
@@ -1750,6 +1758,7 @@ fn free_sheet(
         v,
         made,
         across,
+        owed,
     })
 }
 

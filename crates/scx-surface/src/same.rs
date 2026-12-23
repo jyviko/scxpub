@@ -11,7 +11,7 @@ use scx_num::math::Affine;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::{Definition, Surface};
+use crate::{Definition, Surface, revolution_twin};
 
 /// Whether `a` and `b` are the same point set within `res` wherever `over` reaches, read
 /// from their parameters:
@@ -19,7 +19,9 @@ use crate::{Definition, Surface};
 /// - cylinders: axes parallel, `a`'s origin on `b`'s axis line, equal radii;
 /// - cones: one apex, one opening direction along the axis, equal half-angles;
 /// - spheres: one centre, equal radii;
-/// - tori: axes parallel, one centre, equal major and minor radii.
+/// - tori: axes parallel, one centre, equal major and minor radii;
+/// - procedural revolutions: axes on one line and one generator, wherever about the axis each
+///   starts its turn and whichever way it runs ([`revolution_twin`]).
 ///
 /// Lengths agree within the zone. Directions and half-angles are compared at the far end of
 /// `over` (the extent the caller reads the two over: the faces' boxes): two axes through a
@@ -27,8 +29,8 @@ use crate::{Definition, Surface};
 /// `theta L` apart at a distance `L` from it, so the bound on the angle is `zone / L` with
 /// `L` the farthest of `over` from that anchor. Sense, the frames' x axes and the
 /// parameterisation are not compared: a turned or flipped frame on the same kind and sizes is
-/// the same surface. Any other pair, a NURBS or procedural record included, is the same only
-/// when the records are equal.
+/// the same surface. Any other pair, a NURBS or another procedural record included, is the same
+/// only when the records are equal.
 #[must_use]
 pub fn same_surface(a: &Surface, b: &Surface, over: &Extent3d, res: Resolution) -> bool {
     if a == b {
@@ -74,6 +76,10 @@ pub fn same_surface(a: &Surface, b: &Surface, over: &Extent3d, res: Resolution) 
                 && one(p.minor().mm(), q.minor().mm())
                 && near(f.origin(), g.origin())
                 && parallel(f.origin(), *f.z(), *g.z())
+        }
+        (Surface::Procedural(p), Surface::Procedural(q)) => {
+            matches!((p.definition(), q.definition()), (Definition::Revolution(f), Definition::Revolution(g))
+                if revolution_twin(f, g, tol).is_some())
         }
         _ => false,
     }
@@ -181,6 +187,15 @@ fn placement_gap(p: &Affine, q: &Affine, over: &Extent3d) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use scx_curve::Curve;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use crate::{Procedural, Revolution};
+
     use super::*;
     use crate::{Cone, Cylinder, Plane, Sphere, Torus};
     use scx_num::frame::{Frame, Sense};
@@ -324,5 +339,245 @@ mod tests {
             &t(frame([0.0; 3], X, Y)),
             RES
         ));
+    }
+
+    /// A spindle: the arc of radius 109/6 about a point 91/6 behind the axis through `at`
+    /// along `axis`, 10 either way, starting its turn towards `start`; backwards when `back`.
+    fn spindle(at: Point3, axis: Vec3, start: Vec3, back: bool) -> Surface {
+        let (n, e) = (
+            axis.normalized().expect("axis").as_vec(),
+            start.normalized().expect("start").as_vec(),
+        );
+        let (radius, behind): (f64, f64) = (109.0 / 6.0, 91.0 / 6.0);
+        // the arc as one rational quadratic: its ends and the tangents' meeting point
+        let (cos, h) = (behind / radius, 10.0);
+        let mid = radius / cos - behind;
+        let mut points = [at - n * h, at + e * mid, at + n * h];
+        if back {
+            points.reverse();
+        }
+        let net = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).expect("knots"),
+            points.iter().map(|p| p.to_array()).collect(),
+            Some(vec![1.0, cos, 1.0]),
+        )
+        .expect("arc");
+        let r = Revolution::new(
+            &Curve::Nurbs(Arc::new(net)),
+            Extent1d::new(0.0, 1.0).expect("range"),
+            at,
+            axis,
+        )
+        .expect("revolution");
+        Surface::Procedural(Arc::new(Procedural::new(r).expect("procedural")))
+    }
+
+    /// PF7134: a revolution is the same surface wherever its turn starts, whichever way its
+    /// axis points or its generator runs, and wherever along the axis its origin stands.
+    #[test]
+    fn a_revolution_turned_about_its_own_axis_is_the_same() {
+        let (o, z) = (Point3::new(3.0, -2.0, 7.0), Vec3::new(0.3, -0.2, 0.9));
+        let x = z.cross(Vec3::Y);
+        let y = z.normalized().expect("z").as_vec().cross(x);
+        let a = spindle(o, z, x, false);
+        for start in [x, y, -x, x + y, x * 0.3 - y] {
+            for back in [false, true] {
+                for axis in [z, -z] {
+                    let b = spindle(o, axis, start, back);
+                    assert!(same_surface(&a, &b, RES), "{start:?} {back} {axis:?}");
+                    assert!(same_surface(&b, &a, RES), "{start:?} {back} {axis:?}");
+                }
+            }
+        }
+    }
+
+    /// Two spindles 45 zones apart at their tips are two surfaces, turned or not; so are two a
+    /// zone and a half apart along the axis or across it, and one of another size.
+    #[test]
+    fn a_revolution_past_the_zone_is_another_surface() {
+        let (o, z) = (Point3::ORIGIN, Vec3::Z);
+        let a = spindle(o, z, Vec3::X, false);
+        let zone = RES.zone().mm();
+        let turned = Vec3::new(1.0, 1.0, 0.0);
+        for b in [
+            spindle(
+                o,
+                Vec3::new(4.5e-5, 0.0, 1.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                false,
+            ),
+            spindle(o + Vec3::X * (1.5 * zone), z, turned, false),
+            spindle(o + Vec3::Z * (1.5 * zone), z, turned, false),
+        ] {
+            assert!(!same_surface(&a, &b, RES));
+            assert!(!same_surface(&b, &a, RES));
+        }
+        // half a zone off is the same
+        assert!(same_surface(
+            &a,
+            &spindle(o + Vec3::X * (0.5 * zone), z, turned, false),
+            RES
+        ));
+    }
+
+    /// The revolution about the line through `at` along z of the curve through these control
+    /// points `(distance, height above at)`, starting its turn towards `start`.
+    fn turned_net(
+        at: Point3,
+        start: Vec3,
+        degree: usize,
+        knots: &[f64],
+        points: &[(f64, f64)],
+        weights: Option<&[f64]>,
+    ) -> Revolution {
+        let net = NurbsCurve::new(
+            KnotVector::new(degree, knots.to_vec()).expect("knots"),
+            points
+                .iter()
+                .map(|&(r, h)| (at + start * r + Vec3::Z * h).to_array())
+                .collect(),
+            weights.map(<[f64]>::to_vec),
+        )
+        .expect("net");
+        let range = net.domain();
+        Revolution::new(&Curve::Nurbs(Arc::new(net)), range, at, Vec3::Z).expect("revolution")
+    }
+
+    fn proc(r: &Revolution) -> Procedural {
+        Procedural::new(r.clone()).expect("procedural")
+    }
+
+    const TOL: f64 = 1e-5;
+    const CUP: [(f64, f64); 3] = [(1.0, 0.0), (2.0, 1.0), (2.0, 2.0)];
+
+    /// Review 1222yB: two walls four zones apart along an axis whose origin is so far off that
+    /// a height from it is rounded by more than that are not said to be one.
+    #[test]
+    fn far_from_the_origin_a_rounded_height_is_no_agreement() {
+        let far = Point3::new(0.0, 0.0, 1e12);
+        let wall = |up: f64| {
+            let net = NurbsCurve::new(
+                KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).expect("knots"),
+                CUP.iter().map(|&(r, h)| [r, 0.0, h + up]).collect(),
+                None,
+            )
+            .expect("net");
+            let range = net.domain();
+            Revolution::new(&Curve::Nurbs(Arc::new(net)), range, far, Vec3::Z).expect("revolution")
+        };
+        let (a, b) = (wall(0.0), wall(4e-5));
+        let mid = Point2::new(0.0, 0.5);
+        assert!((proc(&a).point(mid) - proc(&b).point(mid)).length() > 3.9 * TOL);
+        assert_eq!(revolution_twin(&a, &b, TOL), None);
+        assert_eq!(revolution_twin(&b, &a, TOL), None);
+    }
+
+    /// Review 1222yB: a knot four roundings off moves a point by its share of the span times
+    /// the spread of the weights: 0.0025 mm here at a weight of 1e12. Two bases are one only
+    /// where their knots are.
+    #[test]
+    fn knots_a_rounding_apart_are_two_bases() {
+        let e = f64::EPSILON;
+        let at = |knot: f64, w: f64| {
+            turned_net(
+                Point3::ORIGIN,
+                Vec3::X,
+                1,
+                &[0.0, 0.0, knot, 1.0, 1.0],
+                &CUP,
+                Some(&[w, 1.0, 1.0]),
+            )
+        };
+        let (a, b) = (at(0.5, 1e12), at(0.5 + 4.0 * e, 1e12));
+        let mid = Point2::new(0.0, 0.5);
+        assert!((proc(&a).point(mid) - proc(&b).point(mid)).length() > 200.0 * TOL);
+        assert_eq!(revolution_twin(&a, &b, TOL), None);
+        assert_eq!(revolution_twin(&b, &a, TOL), None);
+        // the same knots, whatever the weights: one surface
+        for w in [1.0, 1e12] {
+            let c = turned_net(
+                Point3::ORIGIN,
+                Vec3::Y,
+                1,
+                &[0.0, 0.0, 0.5, 1.0, 1.0],
+                &CUP,
+                Some(&[w, 1.0, 1.0]),
+            );
+            let t = revolution_twin(&at(0.5, w), &c, TOL).expect("one surface");
+            assert!(t.gap < 1e-12, "{}", t.gap);
+        }
+    }
+
+    /// Review 1222yB: a stretch between knots four roundings long is a stretch: two nets whose
+    /// middle legs run it in four and in two are 0.7 mm apart half way.
+    #[test]
+    fn a_stretch_of_a_few_roundings_is_a_stretch() {
+        let e = f64::EPSILON;
+        let at = |over: f64| {
+            turned_net(
+                Point3::ORIGIN,
+                Vec3::X,
+                1,
+                &[0.0, 0.0, 0.5, 0.5 + over, 1.0, 1.0],
+                &[(1.0, 0.0), (1.0, 1.0), (2.0, 2.0), (2.0, 3.0)],
+                None,
+            )
+        };
+        let (a, b) = (at(4.0 * e), at(2.0 * e));
+        let mid = Point2::new(0.0, 0.5 + 2.0 * e);
+        assert!((proc(&a).point(mid) - proc(&b).point(mid)).length() > 0.7);
+        assert_eq!(revolution_twin(&a, &b, TOL), None);
+        assert_eq!(revolution_twin(&b, &a, TOL), None);
+    }
+
+    /// The bound holds the distance measured at paired uv, over ranges mapped onto each other
+    /// and read backwards, with the knots inside carried exactly; and one knot's multiplicity
+    /// or place changed is another basis.
+    #[test]
+    fn the_bound_holds_the_distance_at_paired_places() {
+        let points = [(3.0, -2.0), (4.0, 0.0), (2.5, 1.0), (3.5, 2.0), (1.0, 4.0)];
+        let weights = [1.0, 0.5, 3.0, 2.0, 1.0];
+        let knots = [0.0, 0.0, 0.0, 0.25, 0.75, 1.0, 1.0, 1.0];
+        let at = Point3::new(40.0, -25.0, 60.0);
+        let a = turned_net(at, Vec3::X, 2, &knots, &points, Some(&weights));
+        let back = |x: &[(f64, f64)]| x.iter().rev().copied().collect::<Vec<_>>();
+        let back_w: Vec<f64> = weights.iter().rev().copied().collect();
+        let wide = knots.map(|k| 3.0 + 4.0 * k);
+        let near: Vec<_> = points.iter().map(|&(r, h)| (r + 3e-6, h)).collect();
+        for b in [
+            turned_net(at, Vec3::Y, 2, &knots, &points, Some(&weights)),
+            turned_net(at, Vec3::Y, 2, &wide, &points, Some(&weights)),
+            turned_net(at, -Vec3::X, 2, &wide, &back(&points), Some(&back_w)),
+            turned_net(at, Vec3::Y, 2, &knots, &near, Some(&weights)),
+        ] {
+            let t = revolution_twin(&a, &b, TOL).expect("one surface");
+            assert!(t.gap <= TOL);
+            let (p, q) = (proc(&a), proc(&b));
+            // both start their turn at u = 0 and turn one way: a quarter or half apart
+            let apart = t.shift / core::f64::consts::TAU;
+            for i in 0..=40 {
+                let v = f64::from(i) / 40.0;
+                let x = p.point(Point2::new(apart.rem_euclid(1.0), v));
+                let y = q.point(Point2::new(0.0, t.v_on_b(v)));
+                let d = (x - y).length();
+                assert!(d <= t.gap + 1e-12, "{v}: {d} over {}", t.gap);
+            }
+        }
+        for other in [
+            [
+                0.0,
+                0.0,
+                0.0,
+                0.25,
+                0.75 + 2.0 * f64::EPSILON,
+                1.0,
+                1.0,
+                1.0,
+            ],
+            [0.0, 0.0, 0.0, 0.25, 0.25, 1.0, 1.0, 1.0],
+        ] {
+            let b = turned_net(at, Vec3::Y, 2, &other, &points, Some(&weights));
+            assert_eq!(revolution_twin(&a, &b, TOL), None);
+        }
     }
 }

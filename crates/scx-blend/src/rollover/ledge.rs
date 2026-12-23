@@ -117,13 +117,13 @@ pub(crate) fn level(body: &Brep, plan: &Plan, cx: &Cx<'_>) -> Option<(Brep, Chan
     let asked: BTreeSet<EdgeId> = plan
         .chains()
         .iter()
-        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::edge))
+        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::sole))
         .collect();
     let mut splits = BTreeSet::new();
     for planned in plan.chains() {
         let links = planned.chain().links();
         for (a, b) in links.iter().zip(links.iter().cycle().skip(1)) {
-            let pair = [a.edge(), b.edge()];
+            let pair = [a.sole(), b.sole()];
             if pair
                 .iter()
                 .all(|&e| crate::corner::bend_of(plan, e) == Some(Bend::Concave))

@@ -330,7 +330,7 @@ pub(crate) fn solve(
             .ok_or(CornerError::Shape)?
             .as_vec();
         let f = corner::face_at(all, *x)?;
-        let (surface, edge) = (f.surface.clone(), f.edge);
+        let (surface, edge) = (f.surface.clone(), f.sole());
         for rail in &mut f.rails {
             let q = corner::trim_rail(body, &surface, rail, x.2, c, n, res, edge)?;
             if !(q.distance(u) <= reach || q.distance(p) <= reach) {
@@ -353,6 +353,7 @@ pub(crate) fn solve(
     let arc = Curve::Nurbs(Arc::new(t.arc().ok_or(CornerError::Shape)?));
     let cylinder = body.face(b.cylinder).ok_or(CornerError::Faces)?.surface();
     let contact = Contact {
+        on_face_stands: None,
         face: b.cylinder,
         on_corner: pcurve_of(&arc, &patch, over, res).map_err(CornerError::Pcurve)?,
         on_face: on_cylinder(&arc, cylinder, over, res, budget, stop)?,

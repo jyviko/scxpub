@@ -52,7 +52,7 @@ pub(crate) fn crossed(
 /// it.
 fn seam_vertex(body: &Brep, f: &BlendFace, r: &FaceRail, k: usize, reach: f64) -> Option<VertexId> {
     let end = r.end_point(k);
-    let edge = body.edge(f.edge)?;
+    let edge = body.edge(f.sole())?;
     let v = [edge.start(), edge.end()]
         .into_iter()
         .find(|v| v.point().distance(end) <= reach)?;

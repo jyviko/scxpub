@@ -27,7 +27,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
-use scx_nurbs::{Approach, Coarse, CompatibleCurves, KnotVector, NurbsError};
+use scx_nurbs::{Approach, Coarse, CompatibleCurves, KnotVector, NurbsError, less_point};
 
 use crate::{Boundary, Net, NetCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
@@ -631,6 +631,36 @@ impl NurbsSurface<3> {
             rational,
         )
         .with_periods_of(self.periods()))
+    }
+}
+
+impl NurbsSurface<3> {
+    /// The surface moved by `-c` on the same parameters, its stored numerators kept
+    /// ([`less_point`]), and how far at most a point of it lies from its exact place: a point is
+    /// a mean of the control points, so the most any of them is off. [`Self::transformed`] forms
+    /// `w P` again from the moved `P`, which far from the origin is another surface by the
+    /// rounding of the stored `w P`.
+    ///
+    /// # Errors
+    ///
+    /// The surface's own cause where a moved point is not finite.
+    pub fn less(&self, c: [f64; 3]) -> Result<(Self, f64)> {
+        let mut off = 0.0_f64;
+        let mut less = |h: [f64; 3], w: Option<f64>| {
+            let (to, by) = less_point(h, w, c);
+            off = off.max(by);
+            to
+        };
+        let knots = |axis| self.knot_vector(axis).clone();
+        let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
+        let moved = match (self.weights(), self.weighted_points()) {
+            (Some(w), Some(h)) => {
+                let weighted = h.zip_map(w, |&h, &w| less(h, Some(w)));
+                Self::from_homogeneous(u, v, weighted, w.clone())?
+            }
+            _ => Self::new(u, v, self.points().map(|&p| less(p, None)), None)?,
+        };
+        Ok((moved.with_periods_of(self.periods()), off))
     }
 }
 
@@ -1528,5 +1558,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// PF6984: weights 3 at the height `B = 2^36 + 2^-16`, where the stored `3 B` rounds up to
+    /// `3 (B + 2^-16 / 3)`. Moved by `-2^36` the surface and a curve so stored stand at
+    /// `2^-14 / 3`, as they did over it, with nothing rounded in the numerators; moved by its
+    /// points it would stand at `2^-16`. An unweighted one that does not move exactly says how
+    /// far off it is.
+    #[test]
+    fn a_move_keeps_the_stored_numerators() {
+        let far = fmath::powi(2.0, 36);
+        let up = far + fmath::powi(2.0, -16);
+        let at = |x: f64, y: f64| [x, y, up];
+        let net = Net::new(
+            2,
+            2,
+            vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)],
+        );
+        let net = net.unwrap();
+        let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let three = Net::new(2, 2, vec![3.0; 4]).unwrap();
+        let s = NurbsSurface::new(kv(), kv(), net.clone(), Some(three)).unwrap();
+        let (moved, off) = s.less([0.0, 0.0, far]).unwrap();
+        let stood = fmath::powi(2.0, -14) / 3.0;
+        assert_eq!(off, 0.0);
+        assert!(moved.points().points().iter().all(|p| p[2] == stood));
+        let line = vec![at(0.0, 0.0), at(1.0, 0.0)];
+        let c = scx_nurbs::NurbsCurve::new(kv(), line, Some(vec![3.0; 2])).unwrap();
+        let (moved, off) = c.less([0.0, 0.0, far]).unwrap();
+        assert_eq!(off, 0.0);
+        assert!(moved.points().iter().all(|p| p[2] == stood));
+
+        let plain = NurbsSurface::new(kv(), kv(), net, None).unwrap();
+        let (moved, off) = plain.less([0.0, 0.0, far]).unwrap();
+        assert_eq!(off, 0.0);
+        assert!(moved.points().points().iter().all(|p| p[2] == up - far));
+        // the x of the far side, 1, less a third: half a last place at most
+        let (_, off) = plain.less([1.0 / 3.0, 0.0, far]).unwrap();
+        assert!(off > 0.0 && off <= f64::EPSILON / 2.0, "{off}");
     }
 }

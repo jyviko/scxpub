@@ -24,9 +24,9 @@ use std::fmt::Write as _;
 use scx_lab::Point;
 use scx_lab::json::Json;
 use scx_lab::points::{
-    Agreement, Answer, Equivalence, Expect, Kernel, PointFile, Right, TWIN_SUFFIX, TestPoint,
-    Truth, TwinDiff, TwinKnown, agreement, diff_dims, diff_text, new_point, scx_run, twin_base,
-    twin_compare, twin_stands, twin_values,
+    Agreement, Answer, Equivalence, Expect, Judged, Kernel, PointFile, Right, TWIN_SUFFIX,
+    TestPoint, Truth, TwinDiff, TwinKnown, agreement, diff_dims, diff_text, new_point, scx_run,
+    set_pin, twin_base, twin_compare, twin_stands, twin_values,
 };
 use scx_lab::run::Mode;
 
@@ -46,6 +46,7 @@ pub fn answer_of_pin(p: &PinRun) -> Answer {
         volume: p.volume.as_ref().and_then(|v| v.as_ref().ok().copied()),
         area: p.area.as_ref().and_then(|a| a.as_ref().ok().copied()),
         counts: p.counts,
+        smooth: false,
     }
 }
 
@@ -98,7 +99,12 @@ pub fn refresh(
         ));
         lines.extend(truth_line(p, &answer));
         unjudged.extend(unjudged_line(p, &answer));
-        p.pin = answer.clone();
+        if set_pin(p, answer.clone()) {
+            lines.push(format!(
+                "{} the pin's body changed: it is `undecided pin` now, judge it again",
+                p.name
+            ));
+        }
         runs.insert(p.name.clone(), (answer, reach, body));
     }
     if !unjudged.is_empty() {
@@ -377,6 +383,21 @@ pub fn twin_point(base: &TestPoint, t: &TwinRun, owners: &Owners) -> Result<Test
     }
     let row = owner("expect");
     let expect = match &t.agreement {
+        // a free corner's twin is one too, or a failure with an owner: the pin's figures alone
+        // never make it a match, its tangency not held (PF7097)
+        _ if matches!(&base.expect, Expect::Free(f) if f.holds(&t.scx[1], &t.pin[1])) => {
+            base.expect.clone()
+        }
+        a if matches!(&base.expect, Expect::Free(_)) => {
+            if row.is_none() {
+                let why = match a {
+                    Agreement::Differ(w) => w.as_str(),
+                    _ => "the free corner's tangency or volume does not hold",
+                };
+                return Err(no_owner("expect", why));
+            }
+            Expect::Known(t.scx[1].clone())
+        }
         // the base's refusal is the twin's too: nothing is to be built at either
         _ if matches!(&base.expect, Expect::Refused(r) if r.holds(&t.scx[1])) => {
             base.expect.clone()
@@ -445,6 +466,11 @@ pub fn twin_point(base: &TestPoint, t: &TwinRun, owners: &Owners) -> Result<Test
         // the twin's own body is not judged by the base's entry
         pin_wrong: None,
         expect,
+        // evidence against the base's bodies is evidence to judge the twin's by
+        judged: (base.judged.keys())
+            .chain(base.pin_wrong.as_ref().map(|_| &Kernel::Pin))
+            .map(|k| (*k, Judged::Undecided))
+            .collect(),
         twin_known,
         equivalence,
     })
@@ -548,6 +574,7 @@ mod tests {
             volume: Some(volume),
             area: Some(100.0),
             counts: Some([6, 12, 8]),
+            smooth: false,
         }
     }
 
@@ -571,6 +598,7 @@ mod tests {
                 bug: "chamfer-held-at-feet-short-on-a-round".to_string(),
             }),
             pin_wrong: None,
+            judged: std::collections::BTreeMap::new(),
             twin_known: Vec::new(),
             equivalence: None,
         }
@@ -651,6 +679,49 @@ mod tests {
                     "{r:?}"
                 );
             }
+        }
+    }
+
+    /// A free corner's twin (PF7097) is free where its own tangency held, and never a match for
+    /// the pin's figures alone.
+    #[test]
+    fn a_free_corners_twin_is_free_only_with_its_tangency_held() {
+        let base = TestPoint {
+            expect: Expect::Free(scx_lab::points::Free { tol: 2.0 }),
+            pin: clean(1000.0),
+            ..truth_point()
+        };
+        let run = |smooth, volume, agreement| TwinRun {
+            scx: [
+                clean(1000.5),
+                Answer {
+                    smooth,
+                    ..clean(volume)
+                },
+            ],
+            pin: [clean(1000.0), clean(1000.0)],
+            agreement,
+            ..twin(0.0)
+        };
+        let owners = Owners::from([(
+            ("rim_nurbs".to_string(), "expect".to_string()),
+            "PF1".to_string(),
+        )]);
+        let differ = || Agreement::Differ("volume".to_string());
+        let held = twin_point(&base, &run(true, 1000.5, differ()), &Owners::new());
+        assert!(held.is_ok_and(|p| p.expect == base.expect));
+        for t in [
+            run(false, 1000.0, Agreement::Match),
+            run(false, 1000.5, differ()),
+            run(true, 1010.0, differ()),
+        ] {
+            assert!(twin_point(&base, &t, &Owners::new()).is_err(), "{t:?}");
+            let p = twin_point(&base, &t, &owners);
+            assert!(
+                p.as_ref()
+                    .is_ok_and(|p| matches!(p.expect, Expect::Known(_))),
+                "{p:?}"
+            );
         }
     }
 

@@ -10,11 +10,12 @@
 //! Boolean apart from the blend.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -24,6 +25,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
@@ -264,7 +267,7 @@ fn a_concave_blend_ending_on_a_curved_face_is_filled_up_to_it() {
     .unwrap();
     for (r, axis, kind, d) in [
         // the cylinder is tangent there to the plane square to the edge: no ledge for a fill
-        // (row PF7308); the closed forms are 35635.837287 and 35563.650722
+        // (row PF7308)
         (10.0, [20.0, 38.0], Kind::Chamfer, 3.0),
         (10.0, [20.0, 38.0], Kind::Round, 3.0),
         (10.0, [20.0, 38.0], Kind::Chamfer, 6.0),
@@ -284,6 +287,119 @@ fn a_concave_blend_ending_on_a_curved_face_is_filled_up_to_it() {
         let case = format!("cylinder {r} at {axis:?}, {kind:?} {d}");
         assert!(rel(v, truth) < 1e-9, "{case}: {v} against {truth}");
         assert!(v > mass(&part), "{case}");
+        // the part, 28 of the section and the section's width under the cylinder's height
+        // 10 - sqrt(100 - t^2), integrated apart from this kernel
+        let closed = match (r > 9.0, kind, d < 4.0) {
+            (true, Kind::Chamfer, true) => Some(35_635.837_287_024),
+            (true, Kind::Round, true) => Some(35_563.650_722_178),
+            _ => None,
+        };
+        if let Some(w) = closed {
+            assert!((v - w).abs() < 1e-6, "{case}: {v} against {w}");
+        }
+    }
+}
+
+/// How fast [`spline_topped_l`]'s top rises.
+const SAG: f64 = 0.004;
+
+/// The L with its top one C1 spline face along x: flat at z = 28 over y >= 20, rising as
+/// `28 + SAG (y - 20)^2` over y < 20.
+fn spline_topped_l() -> Brep {
+    let doc = Document::default();
+    let q = Point2::new;
+    let rise = 28.0 + SAG * 400.0;
+    // the parabola's middle control is on its tangent at (20, 28), at half the way
+    let sides = vec![
+        Segment::line(q(0.0, 0.0), q(40.0, 0.0)),
+        Segment::line(q(40.0, 0.0), q(40.0, 28.0)),
+        Segment::line(q(40.0, 28.0), q(20.0, 28.0)),
+        Segment::parabola(q(20.0, 28.0), q(10.0, 28.0), q(0.0, rise)),
+        Segment::line(q(0.0, rise), q(0.0, 0.0)),
+    ];
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let along = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let span = scx_make::Span::new(mm(0.0), mm(40.0));
+    let b = with_cx(|cx| {
+        scx_make::extrude(&region, &along.unwrap(), span, cx)
+            .unwrap()
+            .body
+    });
+    let at = Frame::new(
+        p(20.0, 20.0, -1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let notch = made::block(&at.unwrap(), [mm(21.0), mm(21.0), mm(32.0)], &doc)
+        .unwrap()
+        .body;
+    let b = boolean_of(&b, &notch, BooleanOp::Subtract);
+    // both top faces on one net: quadratic in y with a single knot at y = 20, so C1 there
+    let u = KnotVector::new(1, vec![0.0, 0.0, 40.0, 40.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 20.0, 40.0, 40.0, 40.0]).unwrap();
+    let column = |x: f64| {
+        [
+            [x, 0.0, rise],
+            [x, 10.0, 28.0],
+            [x, 30.0, 28.0],
+            [x, 40.0, 28.0],
+        ]
+    };
+    let net = Net::new(2, 4, [column(0.0), column(40.0)].concat()).unwrap();
+    let top = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()));
+    let tops: Vec<FaceId> = b
+        .faces()
+        .filter(|f| {
+            f.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .all(|u| u.edge().start().point().z > 27.0 && u.edge().end().point().z > 27.0)
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(tops.len(), 2, "{tops:?}");
+    let mut draft = b.edit();
+    for f in &tops {
+        draft.face_mut(*f).unwrap().surface = top.clone();
+    }
+    draft.merge_faces(&BTreeSet::new(), &doc).unwrap();
+    for f in b.faces() {
+        // the top face merged away is not live
+        if draft.face_mut(f.id()).is_some() {
+            draft
+                .write_pcurves_fitting(
+                    f.id(),
+                    &doc,
+                    Proofs::Prove,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+        }
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// The L's inner upright edge filled up to a spline end that is flat over the fill and bends
+/// away only on the other side of the junction (row PF7308): the end face itself is the
+/// flat end there, and the fill is 28 high.
+#[test]
+fn a_fill_ends_on_a_spline_face_that_bends_away_across_its_junction() {
+    let part = spline_topped_l();
+    let base = 40.0 * (28.0 * 20.0 + SAG * 8000.0 / 3.0) + 20.0 * 20.0 * 28.0;
+    let v = mass(&part);
+    assert!((v - base).abs() < 1e-6, "the part: {v} against {base}");
+    for (kind, d, area) in [
+        (Kind::Chamfer, 3.0, 4.5),
+        (Kind::Round, 3.0, 9.0 * (1.0 - core::f64::consts::FRAC_PI_4)),
+    ] {
+        let e = edge_near(&part, p(20.0, 20.0, 10.0));
+        let v = mass(&blended(&part, vec![e], kind, d));
+        let want = base + 28.0 * area;
+        assert!((v - want).abs() < 1e-6, "{kind:?} {d}: {v} against {want}");
     }
 }
 

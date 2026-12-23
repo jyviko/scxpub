@@ -93,7 +93,7 @@ fn march_joined(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<JoinedRun>, TraceError> {
-    let e = first.edge();
+    let e = first.sole();
     if first.closed.is_some()
         || first.closes.iter().any(Option::is_some)
         || first.blend.spine().single().is_none()

@@ -24,7 +24,8 @@
 //! a procedural face with no net within the zone is still refused). An open edge is refused
 //! ([`StitchRefusal::NotSolid`]), or unsupported when the edge stage left it undecided.
 //! A result left as sheets has each connected set of its faces turned to face one way, as
-//! the pin's stitch orients what it sews (row `PF3566`).
+//! the pin's stitch orients what it sews (row `PF3566`), and sheets that run on smoothly into
+//! each other across an edge of three or more face as the first given (row `PF7242`).
 //! Everything is deterministic: the same sheets give the same bits, and the merged points
 //! and kept curves do not depend on the sheets' order.
 
@@ -40,6 +41,7 @@ mod points;
 mod preview;
 mod rebase;
 mod report;
+mod runs_on;
 mod single;
 mod sliver;
 mod stitch;

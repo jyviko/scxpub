@@ -1,5 +1,5 @@
 points 1
-pin 6fc7c8262c
+pin 0711cd35e3
 
 point rounded
   note The block's top-left edge rounded 10, the hole through; no second blend.
@@ -13,8 +13,7 @@ point rounded
   expect match
 
 point rounded_nurbs
-  note NURBS twin of rounded: The block's top-left edge rounded 10, the hole through; no second blend. With geometry promotion disabled (PF6194) scx refuses blend_unrolled. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_crease (the face-flattening route); that route does not run on the twin now.
-  row PF6026
+  note NURBS twin of rounded: The block's top-left edge rounded 10, the hole through; no second blend. The round is as wide as the left face is tall; its band runs on past the end faces, nets here, and is cut by them (row PF6026).
   mode sample
   param R 10.0
   param d 8.0
@@ -22,10 +21,7 @@ point rounded_nurbs
   param nurbs on
   param second none
   pin {"area":6887.863879185537,"edges":18,"faces":7,"outcome":"valid","rank":4,"vertices":12,"volume":23154.281738245292}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6026 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect match
 
 point rim_chamfer_small
   note The hole's whole rim chamfered 0.5: the arcs on the top and on the round, one chain (the round's face carries the origins of the faces it joins). scx at the D59 truth 23150.293600 (PF5986); the pin 0.0296 above (docs/12 chamfer-held-at-feet-short-on-a-round).
@@ -70,6 +66,8 @@ point rim_round_small_nurbs
   param second round
   pin {"area":6877.589879699517,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23151.572285776725}
   expect match
+  twin scx PF6548 faces:10/9 right=undecided
+  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and one of them has more faces on the same patches (PF6548, cause not looked at)
 
 point rim_chamfer_1
   note Chamfer 1 of the whole rim: both build.
@@ -143,6 +141,20 @@ point rim_chamfer_nurbs
   twin pin PF6041 patches right=both
   equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
 
+point rim_chamfer_nurbs_prove
+  note rim_chamfer_nurbs under Prove (PF7437): the rail's pcurve took its slopes from a series that holds the held lengths still, up to 2.2e-3 off its edge, and the Full check left the body undecided.
+  row PF7437
+  mode prove
+  param R 10.0
+  param d 8.0
+  param hx 10.0
+  param nurbs on
+  param second chamfer
+  pin {"area":6745.689062697459,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21705.53677005725}
+  expect truth 21698.958082 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
+  twin pin PF6041 patches right=both
+  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
+
 point through_9
   note Chamfer 9, its foot through the bottom: scx builds PF5366's truth 21250.603204 mm3; the pin refuses (BlendFailed).
   row PF5366
@@ -164,9 +176,7 @@ point through_9_nurbs
   param nurbs on
   param second chamfer
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
-  twin scx PF6003 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point through_10
   note Chamfer 10: expected 20749.4388 mm3 (docs/12 truth); both refuse (scx: PF5548, the wall rail leaves the bottom circle tangentially).
@@ -236,6 +246,8 @@ point rim_round_2_nurbs
   param second round
   pin {"area":6840.734025550874,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23092.689126413297}
   expect match
+  twin scx PF6548 faces:10/9 right=undecided
+  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and one of them has more faces on the same patches (PF6548, cause not looked at)
 
 point rim_round_2_3
   note The whole rim rounded 2.3, the largest the sweep builds (the envelope folds at 2.3036, PF6117): both build the truth 23062.731629476 mm3 (a flux integral, t2 zzLJ; a rolling-ball section integral agrees to 2e-3).
@@ -258,6 +270,8 @@ point rim_round_2_3_nurbs
   param second round
   pin {"area":6831.644381919752,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":23062.731629475733}
   expect match
+  twin scx PF6548 faces:10/9 right=undecided
+  equivalence required the operation stays on the inputs' trims, so the NURBS twin is the same solid with the same faces to pick; the bodies agree patch for patch and one of them has more faces on the same patches (PF6548, cause not looked at)
 
 point rim_round_2_4
   note Round 2.4 at the defaults: two-point contact holds to 2.5, but the regular envelope folds at 2.3036 (the centre curve's curvature radius b h / a equals d) and the ball dips below the bottom past 2.3205; whether a trimmed envelope builds is open (PF6117). Both refuse: the pin TooLarge, scx trace_ball_folds.
@@ -479,6 +493,18 @@ point hx_12_chamfer_8_1_nurbs
   pin {"area":6781.267382830712,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21717.813398432634}
   expect truth 21589.527179 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
+point hx_12_chamfer_8_1_nurbs_prove
+  note hx_12_chamfer_8_1_nurbs under Prove (PF7437): the rail's pcurve took its slopes from a series that holds the held lengths still, up to 2.2e-3 off its edge, and the Full check left the body undecided.
+  row PF7437
+  mode prove
+  param R 10.0
+  param d 8.1
+  param hx 12.0
+  param nurbs on
+  param second chamfer
+  pin {"area":6781.267382830712,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21717.813398432634}
+  expect truth 21589.527179 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
+
 point hx_12_chamfer_4
   note hx 12, chamfer 4, the rim crossing the round's tangent line x = 10; the top's foot rolls on over the seam onto the round (D59). Truth: D59 sections in the rim's normal planes, two integrators (rim_tangent_chamfer.rs, tests/data/rim_chamfer), agreeing to 3e-6. The pin's setback law gives 22845.753882.
   row PF6113
@@ -495,6 +521,18 @@ point hx_12_chamfer_4_nurbs
   note NURBS twin of hx_12_chamfer_4: hx 12, chamfer 4, the rim crossing the round's tangent line x = 10; the top's foot rolls on over the seam onto the round (D59). Truth: D59 sections in the rim's normal planes, two integrators (rim_tangent_chamfer.rs, tests/data/rim_chamfer), agreeing to 3e-6. The pin's setback law gives 22845.753882.
   row PF6113
   mode sample
+  param R 10.0
+  param d 4.0
+  param hx 12.0
+  param nurbs on
+  param second chamfer
+  pin {"area":6830.286316099407,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":22845.753882095978}
+  expect truth 22827.40764 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
+
+point hx_12_chamfer_4_nurbs_prove
+  note hx_12_chamfer_4_nurbs under Prove (PF7437): the rail's pcurve took its slopes from a series that holds the held lengths still, up to 2.2e-3 off its edge, and the Full check left the body undecided.
+  row PF7437
+  mode prove
   param R 10.0
   param d 4.0
   param hx 12.0
@@ -540,8 +578,7 @@ point hx_11_chamfer_8_1
   expect truth 21619.443628 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_11_chamfer_8_1_nurbs
-  note NURBS twin of hx_11_chamfer_8_1: hx 11, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59). scx builds it at the analytic form's truth 21619.443628; the pin builds 21704.103853.
-  row PF7096
+  note NURBS twin of hx_11_chamfer_8_1: hx 11, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's chamfer foot rolls on over the seam onto the round (D59). Truth: D59 sections in the rim's normal planes, two integrators (rim_tangent_chamfer.rs, tests/data/rim_chamfer), agreeing to 3e-6. The pin's setback law gives 21704.103853.
   mode sample
   param R 10.0
   param d 8.1
@@ -549,9 +586,19 @@ point hx_11_chamfer_8_1_nurbs
   param nurbs on
   param second chamfer
   pin {"area":6764.516019797632,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062148}
-  pin_wrong chamfer-held-at-feet-short-on-a-round truth 21619.443628
-  expect known
-  scx {"area":6745.048985510619,"edges":29,"faces":11,"outcome":"warned","rank":3,"vertices":19,"volume":21619.44402084118}
+  expect truth 21619.443628 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
+
+point hx_11_chamfer_8_1_nurbs_prove
+  note hx_11_chamfer_8_1_nurbs under Prove (PF7437): the rail's pcurve took its slopes from a series that holds the held lengths still, up to 2.2e-3 off its edge, and the Full check left the body undecided.
+  row PF7437
+  mode prove
+  param R 10.0
+  param d 8.1
+  param hx 11.0
+  param nurbs on
+  param second chamfer
+  pin {"area":6764.516019797632,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":15,"volume":21704.103853062148}
+  expect truth 21619.443628 tol 0.001 bug chamfer-held-at-feet-short-on-a-round
 
 point hx_13_chamfer_8_1
   note hx 13, chamfer 8.1, the rim crossing the round's tangent line x = 10; the top's foot rolls on over the seam onto the round (D59). Truth: D59 sections in the rim's normal planes, two integrators (rim_tangent_chamfer.rs, tests/data/rim_chamfer), agreeing to 3e-6. The pin's setback law gives 21718.128506.

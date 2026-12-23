@@ -1096,7 +1096,8 @@ impl Draft {
     /// exact writer asks for a fit ([`PcurveWriteError::NeedsFit`], a traced curve on a
     /// spline face) is written by [`Draft::write_pcurves_fitting`] under [`Proofs::Prove`],
     /// taken only where every fit is proved and none raised (as
-    /// [`Draft::join_edges_at_fitting`]).
+    /// [`Draft::join_edges_at_fitting`]). The exact writer runs under the caller's `proofs`
+    /// ([`Draft::write_pcurves_under`]).
     ///
     /// # Errors
     ///
@@ -1106,6 +1107,7 @@ impl Draft {
         &mut self,
         vertex: VertexId,
         doc: &Document,
+        proofs: Proofs,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<EdgeJoin, Refusal> {
@@ -1130,7 +1132,7 @@ impl Draft {
         let faces: Vec<FaceId> = plan.faces.iter().map(|(f, _)| *f).collect();
         let join = self.apply_join(plan, &mut stars);
         for f in faces {
-            let ok = match self.write_pcurves(f, doc) {
+            let ok = match self.write_pcurves_under(f, doc, proofs) {
                 Ok(()) => true,
                 Err(PcurveWriteError::NeedsFit { .. }) => self
                     .write_pcurves_fitting(f, doc, Proofs::Prove, budget, stop)

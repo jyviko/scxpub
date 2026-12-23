@@ -372,7 +372,7 @@ fn e134s_end_cap_cuts_two_lunes_and_shares_the_second_ones_foot() {
                     }) = f.ends().get(1)
                         && cap.next().is_some()
                     {
-                        found = Some((f.edge(), *t, cap.clone()));
+                        found = Some((f.lead(), *t, cap.clone()));
                     }
                 }
             }
@@ -537,7 +537,7 @@ fn f20s_wall_link_is_traced_whole_under_prove() {
     let runs: Vec<_> = (plan.chains().iter())
         .filter_map(|c| c.trace())
         .flat_map(scx_blend::Trace::runs)
-        .filter(|r| r.edge() == e125 && r.blend().held_along())
+        .filter(|r| r.lead() == e125 && r.blend().held_along())
         .collect();
     assert!(!runs.is_empty());
     for run in runs {

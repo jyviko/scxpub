@@ -253,8 +253,8 @@ fn a_held_chamfer_whose_top_foot_leaves_its_face_mid_link_runs_onto_the_round() 
             let sp = &run.blend().supports()[j];
             sp.surface().point(sp.rail().point(tt))
         };
-        let on_line = run.edge() == line;
-        assert!(on_line || run.edge() == arc);
+        let on_line = run.lead() == line;
+        assert!(on_line || run.lead() == arc);
         assert!(!on_line || !run.faces().contains(&top), "{:?}", run.faces());
         for j in 0..2 {
             let [lo, hi] = run.rails()[j];
@@ -284,7 +284,7 @@ fn a_held_chamfer_whose_top_foot_leaves_its_face_mid_link_runs_onto_the_round() 
                         (r - C).abs().max((p.z - (H - D)).abs())
                     }
                 };
-                assert!(off <= zone, "{:?} rail {j} at {p:?}: {off}", run.edge());
+                assert!(off <= zone, "{:?} rail {j} at {p:?}: {off}", run.lead());
             }
         }
     }

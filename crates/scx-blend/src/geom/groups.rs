@@ -220,7 +220,7 @@ fn led_by_radial(
 /// Whether `run`'s spine leaves its edge's curve at either end of the edge's interval (by
 /// more than `tol`): the run is on its centre curve, not its edge.
 fn off_edge(body: &Brep, run: &Run, tol: f64) -> bool {
-    let Ok((curve, ends)) = crate::chain::curve_of(body, run.edge()) else {
+    let Ok((curve, ends)) = crate::chain::curve_of(body, run.sole()) else {
         return false;
     };
     let spine = run.blend().spine();
@@ -406,7 +406,7 @@ fn paths(body: &Brep, items: &[Item<'_>], admit: impl Fn(usize) -> bool) -> Vec<
         let (Some(ia), Some(ib)) = (items.get(a), items.get(b)) else {
             continue;
         };
-        if a == b || ia.run.edge() == ib.run.edge() {
+        if a == b || ia.run.pieces().meets(ib.run.pieces()) {
             continue;
         }
         // perf: SD310: a group across a seam's vertex is traced on as one run, which costs
@@ -754,6 +754,52 @@ fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option
     ))
 }
 
+/// Row `PF7176`: member `b` begun where member `a`, the one before it, ends at the join they
+/// share, `end` being that end of `a` on the joined spine: each was read onto the spine by its
+/// own run, so the two parameters of the one section can differ by the rounding of a moved
+/// joint's own solve, and the rails' edges would neither meet nor join there. A rail of `b`
+/// that ends elsewhere keeps its end. `false` where the two sections' centres are further
+/// apart than the resolution: the two are not cut from one surface at one section, so the
+/// group does not hold.
+/// `centre` is the joined spine's point.
+fn on_one_section(
+    centre: impl Fn(f64) -> Point3,
+    [a, b]: [&mut Ready; 2],
+    end: usize,
+    res: Resolution,
+) -> bool {
+    let (Some(&EndAt::Join(v, t)), Some(&EndAt::Join(w, u))) =
+        (a.ends.get(end), b.ends.get(1 - end))
+    else {
+        return true;
+    };
+    if v != w || t == u {
+        return true;
+    }
+    if (centre(t) - centre(u)).length() > res.zone().mm() {
+        return false;
+    }
+    let to = |x: Extent1d| -> Option<Extent1d> {
+        if end == 1 && x.min() == u {
+            x.with_min(t)
+        } else if end == 0 && x.max() == u {
+            x.with_max(t)
+        } else {
+            Some(x)
+        }
+    };
+    let [o0, o1] = b.overs;
+    let (Some(along), Some(o0), Some(o1)) = (to(b.along), to(o0), to(o1)) else {
+        return false;
+    };
+    b.along = along;
+    b.overs = [o0, o1];
+    if let Some(at) = b.ends.get_mut(1 - end) {
+        *at = EndAt::Join(w, t);
+    }
+    true
+}
+
 /// The faces of the group `path` built on one net (module docs), in path order; `None` where
 /// the group's joined spine or march does not hold, or a member does not map onto it.
 #[allow(clippy::too_many_arguments)]
@@ -785,7 +831,7 @@ fn group(
             // its supports in the first member's order
             let [a, b] = run.blend().supports();
             let turned = run.faces() != m0.run.faces();
-            Some((run.edge(), if turned { [b, a] } else { [a, b] }))
+            Some((run.sole(), if turned { [b, a] } else { [a, b] }))
         })
         .collect();
     let k = path.len() - 1;
@@ -854,6 +900,19 @@ fn group(
             return Ok(None);
         }
         members.push((it, r, flip));
+    }
+    // two members meeting at a join meet on one section, or are no pieces of one surface
+    for i in 1..members.len() {
+        if let Some([.., a, b]) = members.get_mut(..=i)
+            && !on_one_section(
+                |t| jr.run.blend().spine().point(t),
+                [&mut a.1.0, &mut b.1.0],
+                end0,
+                res,
+            )
+        {
+            return Ok(None);
+        }
     }
     let Some(wide) = members
         .iter()
@@ -946,7 +1005,7 @@ fn group(
         };
         let mut face =
             mine.on_shared(&net, wide, along, overs, (ends, caps), Some(group), budget)?;
-        face.edge = it.run.edge();
+        face.edges = it.run.pieces().clone();
         face.turned = turned;
         face.against = swapped;
         for (slots, owed) in face.ends_owed.iter_mut().zip(owed) {
@@ -960,4 +1019,92 @@ fn group(
         out.push(face);
     }
     Ok(Some(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EndAt, Ready, on_one_section};
+    use scx_brep::{EdgeShape, VertexId};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Point3;
+    use scx_testkit::bodies::made;
+
+    /// A member of a group over `[lo, hi]` of the joined spine, ending at the joins `vs`.
+    fn member([lo, hi]: [f64; 2], vs: [VertexId; 2]) -> Ready {
+        let along = Extent1d::new(lo, hi).unwrap();
+        Ready {
+            ends: [EndAt::Join(vs[0], lo), EndAt::Join(vs[1], hi)],
+            caps: [None, None],
+            crossed: [false; 2],
+            mixed: [false; 2],
+            turned: [None, None],
+            fills: false,
+            along,
+            // rail 1 ends short of both joins, at a crossing of its own
+            overs: [along, Extent1d::new(lo + 0.25, hi - 0.25).unwrap()],
+            on_plane: [None; 2],
+            exact: None,
+            ahead: [false; 2],
+            owed: [[None; 2]; 2],
+            busy: Vec::new(),
+        }
+    }
+
+    /// What of a member [`on_one_section`] may move.
+    fn stations(r: &Ready) -> ([Extent1d; 3], [Option<f64>; 2]) {
+        let at = |e: &EndAt| match e {
+            EndAt::Join(_, t) => Some(*t),
+            _ => None,
+        };
+        let [o0, o1] = r.overs;
+        let [e0, e1] = &r.ends;
+        ([r.along, o0, o1], [at(e0), at(e1)])
+    }
+
+    /// Row `PF7176`: two members whose sections at their join lie up to a zone apart, either
+    /// way, are put on the first one's, a rail that ends elsewhere keeping its end; further
+    /// apart they are no group, and each member is left as it was.
+    #[test]
+    fn members_meet_on_one_section_only_within_the_zone() {
+        let doc = scx_brep::Document::default();
+        let res = doc.resolution();
+        let zone = res.zone().mm();
+        let body = made::block(&Frame::WORLD, [1.0; 3].map(Length::from_mm), &doc)
+            .unwrap()
+            .body;
+        let edge = body
+            .edges()
+            .find(|e| matches!(e.shape(), EdgeShape::Curve { .. }))
+            .unwrap();
+        let [v, w] = edge.ends();
+        // a spine at two units of its parameter to the millimetre
+        let centre = |t: f64| Point3::new(0.5 * t, 0.0, 0.0);
+        for end in 0..2 {
+            for way in [-1.0, 1.0] {
+                for (part, holds) in [(0.99, true), (1.01, false)] {
+                    let gap = 2.0 * way * part * zone;
+                    // `a` before the join at 0 and `b` past it, or the other way round
+                    let (mut a, mut b) = if end == 1 {
+                        (member([-4.0, 0.0], [w, v]), member([gap, 4.0], [v, w]))
+                    } else {
+                        (member([0.0, 4.0], [v, w]), member([-4.0, gap], [w, v]))
+                    };
+                    let (a0, b0) = (stations(&a), stations(&b));
+                    assert_eq!(on_one_section(centre, [&mut a, &mut b], end, res), holds);
+                    assert_eq!(stations(&a), a0);
+                    if !holds {
+                        assert_eq!(stations(&b), b0);
+                        continue;
+                    }
+                    let ([along, o0, o1], at) = stations(&b);
+                    let near = |x: Extent1d| if end == 1 { x.min() } else { x.max() };
+                    assert_eq!([near(along), near(o0)], [0.0; 2]);
+                    assert_eq!(at.get(1 - end), Some(&Some(0.0)));
+                    assert_eq!(o1, b0.0[2]);
+                }
+            }
+        }
+    }
 }

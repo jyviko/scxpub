@@ -96,9 +96,11 @@ fn mesh_area(m: &Mesh) -> f64 {
 /// SolidCraft's `a_face_bounded_by_two_short_arcs_keeps_an_area_to_mesh`
 /// (`crates/kernel-solidcore/src/display_plan_tests.rs`): a lens on z = 0 between two radius
 /// 1000 circles crossing at (±10, 0), meshed at a 0.5 mm chord: each arc sags 0.05 off its
-/// chord, so a lone segment each would bound no area. The lens meshes with an area above zero
-/// and at most the lens's own (the triangles lie inside its convex boundary), every point
-/// in the lens. SolidCraft's exact rhombus area is its halving's: not restated.
+/// chord, so a lone segment each would bound no area. A square 2000 wide stands 3000 away on
+/// the same plane, so the body is far larger than the lens. SolidCraft halves each arc once and
+/// asks the area of the rhombus that gives; how often an arc is cut is each mesher's own, but a
+/// cut arc bounds no less than its middle does, so the lens's triangles cover at least the
+/// rhombus and at most the lens (they lie inside its convex boundary), every point in the lens.
 #[test]
 fn a_face_bounded_by_two_short_arcs_keeps_an_area_to_mesh() {
     let (r, half) = (1000.0f64, 10.0f64);
@@ -110,16 +112,41 @@ fn a_face_bounded_by_two_short_arcs_keeps_an_area_to_mesh() {
         ],
         vec![],
     );
-    let b = sheet(&lens);
+    let far = region(
+        (0..4)
+            .map(|k| {
+                let c = [
+                    [3000.0, 0.0],
+                    [5000.0, 0.0],
+                    [5000.0, 2000.0],
+                    [3000.0, 2000.0],
+                ];
+                let (a, b): ([f64; 2], [f64; 2]) = (c[k], c[(k + 1) % 4]);
+                Segment::line(p2(a[0], a[1]), p2(b[0], b[1]))
+            })
+            .collect(),
+        vec![],
+    );
+    let b = body(
+        with_cx(|cx| scx_make::sheet(&[lens, far], &crate::sc_b13::xy(), cx)),
+        "the lens and the square",
+    );
     let (m, _) = mesh_with(&b, &chord(0.5));
+    let of_lens = |t: &&[u32; 3]| corners(&m, t).iter().all(|q| q.x < 1000.0);
     let theta = fmath::asin(half / r);
     let exact = 2.0 * (r * r * theta - half * c);
-    let area = mesh_area(&m);
+    let rhombus = 2.0 * half * (r - c);
+    let area: f64 = m
+        .triangles
+        .iter()
+        .filter(of_lens)
+        .map(|t| tri_area(&m, t))
+        .sum();
     assert!(
-        area > 0.0 && area <= exact * (1.0 + 1e-9),
-        "{area} vs {exact}"
+        area >= rhombus * (1.0 - 1e-9) && area <= exact * (1.0 + 1e-9),
+        "{area} vs {rhombus} to {exact}"
     );
-    for q in &m.positions {
+    for q in m.positions.iter().filter(|q| q.x < 1000.0) {
         assert!(q.z.abs() < 1e-12);
         let inside = |cy: f64| fmath::hypot(q.x, q.y - cy) <= r * (1.0 + 1e-12);
         assert!(inside(-c) && inside(c), "{q:?}");

@@ -283,7 +283,7 @@ pub(crate) fn corner(
     let at = ends_at(all, v);
     let mut found: [Option<At>; 3] = [None; 3];
     for &x in &at {
-        let edge = face_at(all, x)?.edge;
+        let edge = face_at(all, x)?.sole();
         if let Some(k) = edges.iter().position(|&e| e == edge)
             && let Some(slot) = found.get_mut(k)
         {
@@ -311,7 +311,7 @@ pub(crate) fn corner(
     let bend = |e: EdgeId| {
         plan.chains()
             .iter()
-            .find(|c| c.chain().links().iter().any(|l| l.edge() == e))
+            .find(|c| c.chain().links().iter().any(|l| l.covers(e)))
             .map(crate::plan::Planned::bend)
     };
     let bends = edges.map(bend);
@@ -492,8 +492,8 @@ pub(crate) fn corner(
     // 86.7e9 instructions against 13.8e9 at cylinder 20, test profile against the pin's
     // release), mostly NURBS surface enclosures (`enclose::piece_in`, `homogeneous`) of the
     // refined fill; not yet traced to its caller
-    let pin_first = crate::overflow::leaves_past(body, plan, v)
-        || !crate::corner::equal_sizes(plan, asks, &[edge_of(a)?, edge_of(b)?]);
+    let one_size = crate::corner::equal_sizes(plan, asks, &[edge_of(a)?, edge_of(b)?]);
+    let past = crate::overflow::leaves_past(body, plan, v);
     // the corner's sides as the fill `pin` names takes them: their pcurves, their fields and
     // the side on `T`
     let lay = |all: &mut [Vec<BlendFace>], pin: bool| -> Result<Laid, CornerError> {
@@ -596,7 +596,9 @@ pub(crate) fn corner(
             .fold(0.0, f64::max)
         + fa.distance(tb).max(fb.distance(ta));
     // the one fill of the corner, named before any face is made (rows `PF2845`, `PF6158`):
-    // the pin's past the corner and for `A` and `B` of two sizes (`pin_first`); the kinked fill
+    // the pin's for `A` and `B` of two sizes; past the corner the ring torus where the sides lie
+    // on one, a rail's leave beyond the corner's face changing nothing there (row `PF7198`), else
+    // the pin's; the kinked fill
     // beside a chamfered `K`; the ring torus where the sides lie on one (row `PF2253`); the
     // exact G1 fill where the sides fit it. Its conditions are the first-order and twist equations
     // at the four corner points ([`exact_sides`]): where finite data are proved not to fit them
@@ -604,7 +606,7 @@ pub(crate) fn corner(
     // wall's corners at `K` 1.5, the drafted wall's at draft 0; the same in every mode) the corner
     // is the pin's own fill, which it builds every concave N x N corner with (`corner_blend_4` and
     // WR-547): its ribs Sampled ([`Owed::MixedCorner`])
-    let exact = if pin_first {
+    let exact = if !one_size || (past && chamfer) {
         None
     } else if chamfer {
         Some((lay(all, false)?, Filling::Kinked))
@@ -623,7 +625,11 @@ pub(crate) fn corner(
             Some((laid, Filling::Ring(t)))
         } else {
             asked.holds(false)?;
-            solvable(exact_sides(&laid, size))?.map(|q| (laid, Filling::Exact(Box::new(q))))
+            if past {
+                None
+            } else {
+                solvable(exact_sides(&laid, size))?.map(|q| (laid, Filling::Exact(Box::new(q))))
+            }
         }
     } else {
         None
@@ -716,7 +722,7 @@ pub(crate) fn corner(
     {
         let x = *xs.get(i).ok_or(CornerError::Faces)?;
         let f = face_at(all, x)?;
-        let (s, edge, net) = (f.surface.clone(), f.edge, f.exact.is_none());
+        let (s, edge, net) = (f.surface.clone(), f.sole(), f.exact.is_none());
         for r in &mut f.rails {
             let p = ends(i)
                 .into_iter()
@@ -757,6 +763,7 @@ pub(crate) fn corner(
     let curve = Curve::Nurbs(Arc::new(to_curve(&conic).map_err(CornerError::Mixed)?));
     let support = body.face(top).ok_or(CornerError::Faces)?.surface();
     let contact = Contact {
+        on_face_stands: None,
         face: top,
         on_corner: pcurve_of(&curve, &face, unit, res).map_err(CornerError::Pcurve)?,
         // on a NURBS T the side is the image of its chart curve, T's own parameters (row
@@ -3239,7 +3246,7 @@ mod tests {
             vertex: VertexId::from_raw(0),
         };
         BlendFace {
-            edge: EdgeId::from_raw(0),
+            edges: EdgeId::from_raw(0).into(),
             surface,
             exact: None,
             ball: None,

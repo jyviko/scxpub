@@ -16,7 +16,8 @@
 //!
 //! **The certificate.** Over a piece `[a, b]` of the interval the pass encloses `T`
 //! ([`Curve::enclose_jet_over`]), each use's uv ([`Curve2::enclose_over`]) and the normal
-//! over that box ([`Surface::normal_over`]), and so `S` and `C`. A pair keeps its order over
+//! over that box ([`Surface::normal_over`]; an offset's direction from its base's,
+//! [`Surface::normal_direction_over`]), and so `S` and `C`. A pair keeps its order over
 //! the piece when its angle stays out of `[-w, w]` (mod a turn), `w` the pair's spread:
 //! `C < 0` (the angle is past a quarter turn either way), or `S > m`, or `S < -m`, with
 //! `m = w |p_a| |p_b| |T|` (`sin w <= w`). A piece that does not pass is halved. With every
@@ -91,7 +92,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Surface, one_period};
+use scx_surface::{Definition, Surface, one_period};
 
 use scx_brep::radial_tie::Lens;
 use scx_num::cert::{Basis, BoundSite, Owed, Proofs};
@@ -566,7 +567,7 @@ impl<'a> Edgewise<'a> {
     ///
     /// The form adds `S(c)`, the slope and the margin, so all three must be in one scale:
     /// the slope is the chart's (`N = S_u x S_v`), and a piece or middle where either fin's
-    /// normal was read about a ball's axis ([`Normal::Ball`], about `r` where the chart's is
+    /// normal was read about a ball's axis ([`Normal::Scaled`], about `r` where the chart's is
     /// about `r^2`) is declined too (pole-defect-review-1 F1).
     // perf: four more enclosures on each piece the boxes do not show, also where the centred
     // form does not show it either; rig checks of booleans/4879 and 23062 took 32.6 s -> 40.5 s
@@ -661,7 +662,7 @@ impl<'a> Edgewise<'a> {
     /// refusal (the stretch is a finer certificate for the pieces the margin cannot reach).
     /// `|S(e)| / min |dS/ds|` divides an `S` by its slope, so both are read in the chart's
     /// scale: an end where either fin's normal was read about a ball's axis
-    /// ([`Normal::Ball`]) proves no stretch (pole-defect-review-1 F1).
+    /// ([`Normal::Scaled`]) proves no stretch (pole-defect-review-1 F1).
     fn tie_stretch(&self, k: usize, at_lo: bool, budget: &mut Budget) -> Option<f64> {
         let p = *self.pairs.get(k)?;
         let (e, side, dir) = if at_lo {
@@ -930,7 +931,7 @@ impl<'a> Edgewise<'a> {
     ///
     /// Only a normal read on the chart ([`Normal::Chart`]) is asked, against the chart's
     /// normal at the middle (`0` where the middle is not read there, as when it has none):
-    /// one scale. A ball's normal read about its axis ([`Normal::Ball`]) is never
+    /// one scale. A ball's normal read about its axis ([`Normal::Scaled`]) is never
     /// degenerate, `|sense (p - o)| = r` at every point, so it excuses nothing; its
     /// direction is decided or the piece is halved (pole-defect-review-1 F1).
     fn excused(&self, at: &Leaves, left: &[usize], floor: bool) -> bool {
@@ -1191,14 +1192,21 @@ fn leg_normal(leg: &Leg<'_>, a: f64, b: f64) -> Option<Normal> {
     if let Surface::Sphere(sphere) = leg.surface
         && !(uv.x.lo.is_finite() && uv.x.hi.is_finite())
     {
-        return ball_normal_about_axis(leg.surface, sphere, uv.y).map(Normal::Ball);
+        return ball_normal_about_axis(leg.surface, sphere, uv.y).map(Normal::Scaled);
     }
     let bx = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi)?;
     let bx = one_period(leg.surface, bx);
     if leg.stalled {
         return leg.surface.stalled_normal_over(bx).map(Normal::Chart);
     }
-    leg.surface.normal_over(bx).map(Normal::Chart)
+    // An offset's own partials are not enclosed; its base's normal, a positive multiple of its
+    // own where it does not fold, is (row PF7151: no edge between two offsets was decided).
+    match leg.surface {
+        Surface::Procedural(p) if matches!(p.definition(), Definition::Offset(_)) => {
+            leg.surface.normal_direction_over(bx).map(Normal::Scaled)
+        }
+        s => s.normal_over(bx).map(Normal::Chart),
+    }
 }
 
 /// A ball's normal over a piece of a use whose uv box has no bound on `u` ([`leg_normal`]):
@@ -1214,7 +1222,7 @@ fn leg_normal(leg: &Leg<'_>, a: f64, b: f64) -> Option<Normal> {
 /// it, the latitude's cosine not negative on the domain) and, at a pole, where `S_u x S_v`
 /// vanishes, that direction's limit. The order reads only the leavings' directions (`S`
 /// and `C` against a margin scaled by their lengths), so a positive multiple serves; its
-/// length is never compared with a chart normal's ([`Normal::Ball`]).
+/// length is never compared with a chart normal's ([`Normal::Scaled`]).
 // perf: one surface box over the use's v band, only on a piece whose u box is unbounded,
 // where no normal was read at all before.
 fn ball_normal_about_axis(
@@ -1337,16 +1345,17 @@ enum Normal {
     /// `N = S_u x S_v` over the use's uv box (a stalled side's limit along it): the
     /// surface's own normal, whose length is comparable along the edge.
     Chart(Vec3<Ivl>),
-    /// A ball's `sense (B - o)` read about its axis ([`ball_normal_about_axis`]): a
-    /// positive multiple of `N`, of another scale, and never degenerate.
-    Ball(Vec3<Ivl>),
+    /// A positive multiple of `N`, of another scale: a ball's `sense (B - o)` read about its
+    /// axis ([`ball_normal_about_axis`]), never degenerate, or an offset's read from its
+    /// base ([`Surface::normal_direction_over`]).
+    Scaled(Vec3<Ivl>),
 }
 
 impl Normal {
     /// The box, however read.
     const fn vec(self) -> Vec3<Ivl> {
         match self {
-            Self::Chart(n) | Self::Ball(n) => n,
+            Self::Chart(n) | Self::Scaled(n) => n,
         }
     }
 
@@ -1354,7 +1363,7 @@ impl Normal {
     const fn chart(self) -> Option<Vec3<Ivl>> {
         match self {
             Self::Chart(n) => Some(n),
-            Self::Ball(_) => None,
+            Self::Scaled(_) => None,
         }
     }
 }

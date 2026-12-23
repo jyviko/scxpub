@@ -59,8 +59,9 @@ pub enum Pick {
 /// The colour of the picked edge or vertex (sRGB).
 pub const PICKED: [u8; 3] = [255, 30, 30];
 
-/// The colour the hovered edge or vertex is outlined in on the view (sRGB).
-pub const HOVERED: [u8; 3] = [255, 140, 0];
+/// The colour the hovered edge or vertex is outlined in on the view (sRGB): none of the colours
+/// an edge is marked in, so hovering over one does not look like a mark ([`crate::scene::DIFFERS`]).
+pub const HOVERED: [u8; 3] = [0, 225, 230];
 
 /// What the pointer is over on a view (PF5985), with what it was found for: recomputed
 /// only when the pointer, the camera or the drawn scenes change, so a still pointer costs
@@ -178,12 +179,10 @@ pub struct App {
     pin_pick: Option<Pick>,
     /// The last geometry generation handed out (both views draw from one count).
     generations: u64,
-    /// The frame's time (egui's, seconds), when the newest request was asked, and how long
-    /// each of its stages took to reach the screen: the per-edit timing, shown under the
-    /// view and logged (the console in the browser, stderr natively).
+    /// The frame's time (egui's, seconds) and when the newest request was asked: the moments
+    /// its stages reach the screen are logged from it (the console, stderr natively).
     now: f64,
     asked: f64,
-    timings: Vec<(String, f64)>,
     /// What scx's stages took where they ran, for the newest request (the details panel).
     scx_times: crate::pin::ScxTimes,
     /// scx's side of the newest request for the comparison (lab-one-build-1): pending, its
@@ -211,6 +210,8 @@ pub struct App {
     /// The case browser (PF6131): open with its state, its cards (made on opening) and the
     /// preview pictures, kept while the program runs.
     picker: Option<crate::picker::Picker>,
+    /// What the browser lists, kept while it is closed (PF7075).
+    passes: crate::picker::Passes,
     cards: Vec<crate::picker::Card>,
     previews: crate::picker::Previews,
 }
@@ -316,7 +317,6 @@ impl App {
             scx_times: crate::pin::ScxTimes::default(),
             gate: crate::pin::PinGate::default(),
             full_queued: false,
-            timings: Vec::new(),
             camera: Camera::framing([0.0; 3], 10.0),
             fit: true,
             faces: true,
@@ -333,10 +333,14 @@ impl App {
             report_note: String::new(),
             statuses: None,
             picker: None,
+            passes: crate::picker::Passes::default(),
             cards: Vec::new(),
             previews: crate::picker::Previews::default(),
         };
         let (case, point, mode) = crate::link::read();
+        // read before the first build writes the address anew
+        let browser = crate::link::read_browser();
+        app.passes = browser.passes;
         let opens = crate::link::opens(&app.list, case.as_deref());
         app.choose(match opens {
             crate::link::Opens::Case(i) => i,
@@ -362,6 +366,10 @@ impl App {
                 app.mode = m;
             }
             app.edit(false);
+        }
+        // a shared list (PF7075) opens on the list
+        if browser.open {
+            app.open_picker();
         }
         // the default server (the lab's own, on the tailnet) is connected to at start: its
         // cases replace the built-in ones once they come; unreachable, the built-in ones stay
@@ -624,18 +632,20 @@ impl App {
     fn start_full(&mut self) {
         self.full_queued = false;
         self.asked = self.now;
-        self.timings.clear();
         self.check_failed = None;
         self.checking = Some(Scope::Full);
         let req = self.request();
         self.runner.check(req, Scope::Full);
     }
 
-    /// Notes that a stage of the newest request reached the screen now.
-    fn timed(&mut self, stage: &str) {
+    /// Logs the moment a stage of the newest request reached the screen, counted from the
+    /// request: not how long it took, so shown and reported nowhere (PF7194).
+    fn timed(&self, stage: &str) {
         let dt = self.now - self.asked;
-        log(&format!("lab-timing seq={} {stage}={dt:.3}", self.seq));
-        self.timings.push((stage.to_string(), dt));
+        log(&format!(
+            "lab-timing seq={} {stage} on screen after {dt:.3}",
+            self.seq
+        ));
     }
 
     /// The current point or mode changed: a new request, built at once (row PF5901); `held`
@@ -648,7 +658,6 @@ impl App {
         }
         self.seq += 1;
         self.asked = self.now;
-        self.timings.clear();
         self.scx_times = crate::pin::ScxTimes::default();
         self.gate.input(self.seq);
         self.full_queued = false;
@@ -666,11 +675,24 @@ impl App {
         // the old body stays until a newer one comes, without the old comparison's marks
         self.mark_scx();
         self.upload();
+        self.write_link();
+    }
+
+    /// Puts what is shown into the page's address; an address naming a case this viewer lacks
+    /// is left as it is.
+    fn write_link(&self) {
+        if self.missing.is_some() {
+            return;
+        }
         crate::link::write(
             self.list.get(self.case).map_or("", |c| &*c.0),
             &self.point,
             self.mode,
             self.view,
+            crate::link::Browser {
+                passes: self.passes,
+                open: self.picker.is_some(),
+            },
         );
     }
 
@@ -746,11 +768,11 @@ impl App {
 
     /// Marks scx's edges as the comparison shown found them (no comparison shown: no marks).
     fn mark_scx(&mut self) {
-        let (apart, unresolved) = self.side().map_or_else(Default::default, |s| {
-            (s.scx_edges.clone(), s.scx_unresolved.clone())
-        });
+        let marks = self
+            .side()
+            .map_or_else(Default::default, |s| s.scx_edges.clone());
         if let Some(Ok(scene)) = self.built.as_mut().map(|b| b.scene.as_mut()) {
-            crate::pin::mark(scene, &apart, &unresolved);
+            crate::pin::mark(scene, &marks);
         }
     }
 
@@ -875,7 +897,7 @@ impl App {
             self.report.as_ref().map(|(s, r)| (*s, &**r)),
             scx_failed,
             comparison,
-            &self.timings,
+            &self.times().took(),
         );
         self.reporting = Some((capture, String::new()));
         self.report_note.clear();
@@ -887,7 +909,8 @@ impl App {
     fn open_picker(&mut self) {
         self.cards = crate::picker::cards(&self.list, &self.test_points_text);
         let current = self.missing.is_none().then_some(self.case);
-        self.picker = Some(crate::picker::Picker::on(current));
+        self.picker = Some(crate::picker::Picker::on(current).listing(self.passes));
+        self.write_link();
     }
 
     /// The case browser, where open: a card chosen opens its case as the case list did (the
@@ -909,7 +932,7 @@ impl App {
         }
         let current = self.missing.is_none().then_some(self.case);
         let current_point = self.test_points.current(&self.point, self.mode);
-        match crate::picker::ui(
+        let outcome = crate::picker::ui(
             ctx,
             state,
             &self.cards,
@@ -918,9 +941,19 @@ impl App {
             current,
             current_point,
             &mut self.previews,
-        ) {
-            crate::picker::Outcome::Open => {}
-            crate::picker::Outcome::Closed => self.picker = None,
+        );
+        let chosen = state.passes != self.passes;
+        self.passes = state.passes;
+        match outcome {
+            crate::picker::Outcome::Open => {
+                if chosen {
+                    self.write_link();
+                }
+            }
+            crate::picker::Outcome::Closed => {
+                self.picker = None;
+                self.write_link();
+            }
             // "Open at defaults": the case, every parameter at its default (the case shown
             // too: its edits are reset, as the side panel's "defaults" does)
             crate::picker::Outcome::Chosen(i) => {
@@ -1066,7 +1099,10 @@ impl App {
                     return Vec::new();
                 };
                 let mut out = vec![format!("edge {}", e.id)];
-                let read = same(&e.id, false);
+                let mut read = same(&e.id, false);
+                // what the comparison says of it comes first, said once (the body read into scx says it too)
+                read.retain(|l| !e.why.contains(l));
+                out.extend(e.why.iter().cloned());
                 if read.is_empty() {
                     out.push("(no edge of this id on the body read into scx)".to_string());
                 } else {
@@ -1093,12 +1129,7 @@ impl App {
             return;
         }
         self.upload();
-        crate::link::write(
-            self.list.get(self.case).map_or("", |c| &*c.0),
-            &self.point,
-            self.mode,
-            self.view,
-        );
+        self.write_link();
     }
 
     /// Makes the vertex data for both views, scx's picked face or edge highlighted.
@@ -1619,6 +1650,19 @@ impl App {
                     swatches(ui, "faces by surface kind", "legend kinds", &items);
                 }
                 self.mode_legend(ui);
+                let allowed = self
+                    .side()
+                    .and_then(|s| s.reach)
+                    .map_or_else(String::new, |r| format!(" ({r:.3e} mm)"));
+                let apart = format!(
+                    "edges farther from every edge of the other kernel's body than the two \
+                     bodies' resolutions summed{allowed}, each kernel's on its own view. Hover \
+                     over or pick an edge for its distance and how far it stands off its own faces"
+                );
+                let unresolved = format!(
+                    "edges neither paired nor proved apart within the allowance{allowed}: the \
+                     comparison's work ran out first. Hover over or pick one for its nearest"
+                );
                 let edges: Vec<([u8; 3], String, &str)> = vec![
                     ([20, 20, 26], "edge".into(), "an edge of the body"),
                     (PICKED, "picked".into(), "the picked edge (or vertex)"),
@@ -1627,16 +1671,8 @@ impl App {
                         "blend's edges".into(),
                         "edges a failed blend took",
                     ),
-                    (
-                        crate::scene::DIFFERS,
-                        "no partner".into(),
-                        "edges with no partner on the other kernel's body",
-                    ),
-                    (
-                        crate::scene::UNRESOLVED,
-                        "unresolved".into(),
-                        "edges neither paired nor proved apart",
-                    ),
+                    (crate::scene::DIFFERS, "no partner".into(), &apart),
+                    (crate::scene::UNRESOLVED, "unresolved".into(), &unresolved),
                 ];
                 swatches(ui, "edges", "legend edges", &edges);
                 let mut marks: Vec<([u8; 3], String, &str)> = vec![
@@ -1742,12 +1778,16 @@ impl App {
     fn open_points(&mut self, current: Option<usize>) {
         self.cards = crate::picker::cards(&self.list, &self.test_points_text);
         let (name, source) = (self.name(), self.source());
-        self.picker = Some(crate::picker::Picker::on_points(
-            self.case,
-            &source,
-            self.test_points_text.get(&*name).map(|t| &**t),
-            current,
-        ));
+        self.picker = Some(
+            crate::picker::Picker::on_points(
+                self.case,
+                &source,
+                self.test_points_text.get(&*name).map(|t| &**t),
+                current,
+            )
+            .listing(self.passes),
+        );
+        self.write_link();
     }
 
     fn right(&mut self, ui: &mut egui::Ui) {
@@ -2042,22 +2082,41 @@ impl App {
         if let Some(g) = s.volume_gap {
             ui.label(RichText::new(format!("volume gap {g:.3e}")).small());
         }
-        if !s.scx_edges.is_empty() || !s.pin_edges.is_empty() {
+        if !s.scx_edges.apart.is_empty() || !s.pin_edges.apart.is_empty() {
+            let some = |e: &[String]| {
+                if e.is_empty() {
+                    "none".to_string()
+                } else {
+                    e.join(" ")
+                }
+            };
             ui.label(
                 RichText::new(format!(
                     "no partner: scx {} / solidcore {}",
-                    s.scx_edges.join(" "),
-                    s.pin_edges.join(" ")
+                    some(&s.scx_edges.apart),
+                    some(&s.pin_edges.apart)
                 ))
                 .color(differ),
             );
         }
-        if !s.scx_unresolved.is_empty() {
+        for (kernel, m) in [("scx", &s.scx_edges), ("solidcore", &s.pin_edges)] {
+            if !m.off.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "{kernel} {}: off its own faces by more than the body's resolution",
+                        m.off.join(" ")
+                    ))
+                    .small(),
+                )
+                .on_hover_text(m.said(&m.off));
+            }
+        }
+        if !s.scx_edges.unresolved.is_empty() {
             let [r, g, b] = crate::scene::UNRESOLVED;
             ui.label(
                 RichText::new(format!(
                     "neither paired nor proved apart: scx {}",
-                    s.scx_unresolved.join(" ")
+                    s.scx_edges.unresolved.join(" ")
                 ))
                 .color(Color32::from_rgb(r, g, b)),
             );
@@ -2079,16 +2138,20 @@ impl App {
         );
     }
 
+    /// How long each step of the request shown took, by kernel.
+    fn times(&self) -> crate::pin::TimingTable {
+        crate::pin::timing_table(&self.scx_times, self.side(), cfg!(target_arch = "wasm32"))
+    }
+
     /// Each kernel's time for the request shown, measured where the work ran (PF5889): a
     /// row per stage, a column per kernel ([`crate::pin::timing_table`]), a dash where a kernel
     /// has no time for a stage; the times of no kernel's stage below it.
     fn timing_table(&self, ui: &mut egui::Ui) {
-        let t =
-            crate::pin::timing_table(&self.scx_times, self.side(), cfg!(target_arch = "wasm32"));
+        let t = self.times();
         if t.rows.is_empty() && t.other.is_empty() {
             return;
         }
-        egui::CollapsingHeader::new(RichText::new("timings (in-process)").strong())
+        egui::CollapsingHeader::new(RichText::new("how long each step took (in-process)").strong())
             .default_open(true)
             .show(ui, |ui| {
                 if !t.rows.is_empty() {
@@ -2301,15 +2364,11 @@ impl App {
             lines.insert(0, ("scx".to_string(), Color32::from_rgb(20, 20, 26)));
         }
         overlay(ui, rect, lines);
-        if !self.timings.is_empty() {
-            let t: Vec<String> = self
-                .timings
-                .iter()
-                .map(|(k, v)| format!("{k} {v:.2} s"))
-                .collect();
+        let took = self.times().lines();
+        if !took.is_empty() {
             let painter = ui.painter().with_clip_rect(whole);
             let galley = painter.layout_no_wrap(
-                format!("edit to screen: {}", t.join(", ")),
+                took.join("\n"),
                 egui::FontId::proportional(12.0),
                 Color32::from_rgb(60, 60, 70),
             );
@@ -2544,6 +2603,12 @@ pub fn details(scene: &Scene, verts: &[crate::scene::VertexInfo], pick: Pick) ->
         },
     };
     let mut out = vec![head];
+    // what the comparison says of an edge, before what the edge is (PF7153)
+    if let Pick::Edge(i) = pick
+        && let Some(e) = scene.edges.get(i)
+    {
+        out.extend(e.why.iter().cloned());
+    }
     if about.is_empty() {
         // a scene from the pin's own mesh: only its id and kind
         if let Pick::Face(i) = pick

@@ -121,8 +121,9 @@ pub fn projected_edge(
     })
 }
 
-/// Whether edge `edge` lies in a plane parallel to `target` within the body's zone
-/// ([`scx_planar::has_parallel_projection`]).
+/// Whether edge `edge` is proved to lie in a plane parallel to `target` within the body's zone
+/// ([`scx_planar::has_parallel_projection`]). One-sided as that is: `false` says there is no
+/// proof (an edge that is not there or has no curve, too), not that the edge is out of plane.
 ///
 /// # Errors
 ///

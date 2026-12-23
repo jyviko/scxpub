@@ -662,3 +662,95 @@ pub fn plane_into_bezier(profile: &[[f64; 2]]) -> (Brep, EdgeId, FaceId) {
     let e = between(&body, plane, face)[0];
     (body, e, face)
 }
+
+/// Two flat sheets a quarter of a millimetre apart, `y = 0` and `y = -1/4`. The first lies on a net
+/// that turns back on itself past the face's end: along `u` it runs from `x = 0` to 9 on `y = 0`
+/// (the face stops at `u = 1/2`, `x = 8`), then down and back to `x = 1` on `y = -1/4`, on no
+/// face. Its long edges' pcurves run unevenly (`u = 1/8` at a 64th of the edge), so that a step of
+/// Newton's from `u = 0` toward a point of the edge lands on the far strand. The second sheet is
+/// the rectangle `x` from 1/2 to 3/2, `z` from -1/2 to 1/2.
+pub fn net_that_turns_back_beside_a_flat() -> (Brep, Brep) {
+    let ends = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = |ku: Vec<f64>, rows: Vec<[f64; 3]>| {
+        let ku = KnotVector::new(1, ku).unwrap();
+        let net = Net::new(rows.len() / 2, 2, rows).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::<3>::new(ku, ends(), net, None).unwrap(),
+        ))
+    };
+    let along = |u: &[f64], pts: Vec<[f64; 2]>| {
+        let mut knots = vec![0.0];
+        knots.extend_from_slice(u);
+        knots.push(1.0);
+        let k = KnotVector::new(1, knots).unwrap();
+        Curve2::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+    };
+    // one face, its corners and its edges' pcurves in turn
+    let sheet = |surface: Surface, corners: [[f64; 3]; 4], pcurves: [Curve2; 4]| {
+        let mut s = Sheet::new();
+        let v = corners.map(|p| s.vertex(pt(p)));
+        let edges = [0, 1, 2, 3].map(|i| s.line(v[i], v[(i + 1) % 4]));
+        let uses = edges.into_iter().zip(pcurves);
+        let uses = uses.map(|(e, c)| (e, Sense::Forward, c)).collect();
+        s.face_with(surface, uses, false);
+        s.d.finish(&doc()).unwrap().0
+    };
+    let rows = [
+        [0.0, 0.0],
+        [0.125, 0.0],
+        [8.0, 0.0],
+        [9.0, 0.0],
+        [9.0, -0.25],
+        [1.0, -0.25],
+    ];
+    let rows = rows.iter().flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]]);
+    let turned = sheet(
+        net(
+            vec![0.0, 0.0, 0.125, 0.5, 0.625, 0.75, 1.0, 1.0],
+            rows.collect(),
+        ),
+        [
+            [0.0, 0.0, 0.0],
+            [8.0, 0.0, 0.0],
+            [8.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ],
+        [
+            along(
+                &[0.0, 1.0 / 64.0, 1.0],
+                vec![[0.0, 0.0], [0.125, 0.0], [0.5, 0.0]],
+            ),
+            along(&[0.0, 1.0], vec![[0.5, 0.0], [0.5, 1.0]]),
+            along(
+                &[0.0, 63.0 / 64.0, 1.0],
+                vec![[0.5, 1.0], [0.125, 1.0], [0.0, 1.0]],
+            ),
+            along(&[0.0, 1.0], vec![[0.0, 1.0], [0.0, 0.0]]),
+        ],
+    );
+    let corner = |u: f64, v: f64| [0.5 + u, -0.25, v - 0.5];
+    let flat = sheet(
+        net(
+            vec![0.0, 0.0, 1.0, 1.0],
+            vec![
+                corner(0.0, 0.0),
+                corner(0.0, 1.0),
+                corner(1.0, 0.0),
+                corner(1.0, 1.0),
+            ],
+        ),
+        [
+            corner(0.0, 0.0),
+            corner(1.0, 0.0),
+            corner(1.0, 1.0),
+            corner(0.0, 1.0),
+        ],
+        [
+            along(&[0.0, 1.0], vec![[0.0, 0.0], [1.0, 0.0]]),
+            along(&[0.0, 1.0], vec![[1.0, 0.0], [1.0, 1.0]]),
+            along(&[0.0, 1.0], vec![[1.0, 1.0], [0.0, 1.0]]),
+            along(&[0.0, 1.0], vec![[0.0, 1.0], [0.0, 0.0]]),
+        ],
+    );
+    (turned, flat)
+}

@@ -137,7 +137,7 @@ pub use sewn::{
     FACES as SEW_FACES, MAX_CHAIN_DEGREE, MAX_CHAIN_POINTS, MAX_EDGE_USES, SewEdge, SewFace,
     SewFault, SewSurface, SewUnsupported, SewnFaces, sew, sew_touching,
 };
-pub use sheet::{SheetFaces, sheet};
+pub use sheet::{SheetFaces, sheet, sheet_joined};
 pub use sheet_blend::{
     BlendSide, Contact, EdgeBlend, Fillet, FilletCrossing, FilletSheets, Round, Seam, SeamGap,
     SectionBlendDefinition, SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, SheetSide,
@@ -152,7 +152,8 @@ pub use spline_body::{
 };
 pub use straight_runs::{StraightRuns, straight_runs};
 pub use sweep::skin::{
-    MapFault, chain_skin_runs, halves, halves_chain, mapped, run_form, section_frame, skin_runs,
+    LoopJoins, MapFault, chain_skin_runs, halves, halves_chain, mapped, run_form, section_frame,
+    skin_runs,
 };
 pub use sweep::{
     Beside, CornerFaces, HelixSpan, LawFault, MAX_HELIX_SKIN_STATIONS, MAX_SKIN_STATIONS,

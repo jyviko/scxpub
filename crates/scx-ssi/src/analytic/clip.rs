@@ -780,6 +780,18 @@ impl<'a> Clip<'a> {
         self.a.region.contains(p, self.tol) && self.b.region.contains(p, self.tol)
     }
 
+    /// The same pair with every surface of revolution whole round its axis, over the same
+    /// heights (row PF6944).
+    pub(super) fn round(&self) -> Self {
+        let round = |mut part: Part<'a>| {
+            if let Region::Revolved { u, .. } = &mut part.region {
+                *u = [0.0, TAU];
+            }
+            part
+        };
+        Self::new(round(self.a), round(self.b), self.tol)
+    }
+
     /// The sides of both extents, as linear functions `(w, c)` of the point, zero on the
     /// side (for a curve this module's shapes do not hold, as [`super::nodal`]'s).
     pub(super) fn sides(&self) -> Vec<(Vec3, f64)> {

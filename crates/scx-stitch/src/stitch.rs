@@ -362,7 +362,7 @@ fn stitched_on(
     let (mut body, changes) = if orient {
         b.solid(&edges.left, cx, budget)?
     } else {
-        b.face_one_way(*cx.doc)?;
+        b.face_one_way(*cx.doc, budget, cx.stop)?;
         std::mem::replace(&mut b.draft, Draft::new())
             .finish(cx.doc)
             .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))?

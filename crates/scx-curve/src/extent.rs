@@ -34,7 +34,7 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::curve::{Curve, Curve2};
 use crate::error::CurveError;
-use crate::property::piece_units;
+use crate::property::enclosure_units;
 
 /// The most halvings of one cell before its enclosure is taken as it is.
 const MAX_DEPTH: u32 = 60;
@@ -357,7 +357,7 @@ impl Curve {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, CurveError> {
-        let units = piece_units(self);
+        let units = enclosure_units(self);
         let (r, d) = (ends.from, ends.d);
         let di = Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z));
         let mut cells = 0u32;

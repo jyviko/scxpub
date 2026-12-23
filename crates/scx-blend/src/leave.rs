@@ -430,7 +430,7 @@ fn at_far_end(
         return Ok(None);
     };
     let zone = body.resolution().zone().mm();
-    let candidates = candidates(body, run.edge(), face)?;
+    let candidates = candidates(body, run.sole(), face)?;
     // the edge beside the rail, both ends of it, and its end the rail runs on to
     let far_end = candidates.iter().find_map(|c| {
         c.curve
@@ -478,14 +478,14 @@ fn at_far_end(
     // the rail's miss has to lie within that
     if found.contact.is_some_and(|c| !(c.hi <= zone)) {
         return Err(TraceError::Undecided {
-            edge: run.edge(),
+            edge: run.lead(),
             boundary: c.edge,
         });
     }
     let lv = Leaver {
         body,
         end_vertex: body
-            .edge(run.edge())
+            .edge(run.sole())
             .and_then(|x| [x.start().id(), x.end().id()].get(end).copied()),
         run,
         blend: run.blend(),
@@ -707,7 +707,7 @@ fn turns_in(
         .blend()
         .station_from(t, seed(run.spans(), t))
         .map_err(|cause| TraceError::Station {
-            edge: run.edge(),
+            edge: run.lead(),
             cause,
         })?;
     let (Some(&foot), Some(s)) = (
@@ -829,7 +829,7 @@ fn leave_read(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Leave, TraceError> {
-    let e = run.edge();
+    let e = run.sole();
     let face_id = run
         .faces()
         .get(j)
@@ -1263,7 +1263,7 @@ fn leave_read(
         && let Some(c) = candidates.get(k)
     {
         return Err(TraceError::Undecided {
-            edge: lv.run.edge(),
+            edge: lv.run.lead(),
             boundary: c.edge,
         });
     }
@@ -1377,7 +1377,7 @@ fn leave_read(
 /// spine point farther from the spine's at that end than the trace's bound and four of the
 /// edge's accuracies (row `PF1143`). A rail that leaves at or past its end vertex did not.
 fn mid_run(body: &Brep, run: &Run, end: usize, [a, b]: [f64; 2]) -> Result<bool, TraceError> {
-    let e = run.edge();
+    let e = run.sole();
     let (_, [t0, t1]) = curve_of(body, e)?;
     let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
     let reach = run.bound() + 4.0 * accuracy(body, edge);
@@ -2031,7 +2031,7 @@ impl<'l> Leaver<'_, 'l> {
             scx_curve::CurveError::Exhausted(x) => TraceError::Exhausted(x),
             scx_curve::CurveError::Stopped => TraceError::Stopped,
             _ => TraceError::Undecided {
-                edge: self.run.edge(),
+                edge: self.run.lead(),
                 boundary: c.edge,
             },
         }
@@ -2039,7 +2039,7 @@ impl<'l> Leaver<'_, 'l> {
 
     fn unproved(&self) -> TraceError {
         TraceError::NoCrossing {
-            edge: self.run.edge(),
+            edge: self.run.lead(),
             face: self.face,
         }
     }
@@ -2085,7 +2085,7 @@ impl<'l> Leaver<'_, 'l> {
         found: &Best,
         budget: &mut Budget,
     ) -> Result<bool, TraceError> {
-        let Ok((_, ends)) = curve_of(self.body, self.run.edge()) else {
+        let Ok((_, ends)) = curve_of(self.body, self.run.sole()) else {
             return Ok(false);
         };
         let Some(&te) = ends.get(end) else {
@@ -2110,7 +2110,7 @@ impl<'l> Leaver<'_, 'l> {
         self.blend()
             .station_from(t, seed(self.run.spans(), t))
             .map_err(|cause| TraceError::Station {
-                edge: self.run.edge(),
+                edge: self.run.lead(),
                 cause,
             })
     }
@@ -2132,7 +2132,7 @@ impl<'l> Leaver<'_, 'l> {
             blend.rail_knot(s, side)
         };
         knot.map_err(|cause| TraceError::Rail {
-            edge: self.run.edge(),
+            edge: self.run.lead(),
             cause,
         })
     }
@@ -2333,7 +2333,7 @@ impl<'l> Leaver<'_, 'l> {
         budget: &mut Budget,
     ) -> Result<Root, TraceError> {
         let grazing = TraceError::Grazing {
-            edge: self.run.edge(),
+            edge: self.run.lead(),
             boundary: c.edge,
         };
         let (mut lo, mut hi) = (a, b);
@@ -2384,7 +2384,7 @@ impl<'l> Leaver<'_, 'l> {
         budget: &mut Budget,
     ) -> Result<Root, TraceError> {
         let grazing = TraceError::Grazing {
-            edge: self.run.edge(),
+            edge: self.run.lead(),
             boundary: c.edge,
         };
         let Gauge::Graph(b) = form else {
@@ -2590,7 +2590,7 @@ impl<'l> Leaver<'_, 'l> {
 
 /// Both feet's parameters at `t` from the run's spans: the span holding `t` (or the nearest
 /// one) read there ([`seed_on`]), the seed of a station's Newton.
-fn seed(spans: &[RailSpan], t: f64) -> [Point2; 2] {
+pub(crate) fn seed(spans: &[RailSpan], t: f64) -> [Point2; 2] {
     let span = spans
         .iter()
         .find(|s| s.t()[0] <= t && t <= s.t()[1])
