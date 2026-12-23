@@ -11,11 +11,11 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, InsertError, Size, blend};
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -50,11 +50,18 @@ fn up(o: Point3) -> Frame {
 
 /// The block, with a hole of radius 5 through it at (10, 25) where asked, every face a net.
 fn nets(holed: bool) -> Brep {
+    nets_at(Vec3::ZERO, holed)
+}
+
+/// [`nets`] moved by `by`.
+fn nets_at(by: Vec3, holed: bool) -> Brep {
     let doc = Document::default();
     let size = [mm(LONG), mm(LONG), mm(HIGH)];
-    let mut body = made::block(&up(Point3::ORIGIN), size, &doc).unwrap().body;
+    let mut body = made::block(&up(Point3::ORIGIN + by), size, &doc)
+        .unwrap()
+        .body;
     if holed {
-        let at = up(Point3::new(10.0, 25.0, -1.0));
+        let at = up(Point3::new(10.0, 25.0, -1.0) + by);
         let hole = made::cylinder(&at, mm(5.0), mm(HIGH + 2.0), &doc)
             .unwrap()
             .body;
@@ -64,7 +71,11 @@ fn nets(holed: bool) -> Brep {
         .unwrap()
         .body;
     }
-    let twin = nurbs_twin(&body, &[]).unwrap().body;
+    all_nets(&body)
+}
+
+fn all_nets(body: &Brep) -> Brep {
+    let twin = nurbs_twin(body, &[]).unwrap().body;
     assert!(
         twin.faces()
             .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
@@ -74,12 +85,17 @@ fn nets(holed: bool) -> Brep {
 
 /// The top edge along `y` at `x = 0`.
 fn edge(body: &Brep) -> EdgeId {
+    edge_at(body, Vec3::ZERO)
+}
+
+/// [`edge`] on the block moved by `by`.
+fn edge_at(body: &Brep, by: Vec3) -> EdgeId {
     let found: Vec<EdgeId> = body
         .edges()
         .filter(|e| match e.shape() {
             EdgeShape::Curve { curve, interval } => {
                 [interval.min(), interval.max()].into_iter().all(|t| {
-                    let q = curve.point(t);
+                    let q = curve.point(t) - by;
                     q.x.abs() < 1e-9 && (q.z - HIGH).abs() < 1e-9
                 })
             }
@@ -114,17 +130,24 @@ fn simpson(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
 
 /// The body rounded `r`, clean under a full check, its faces counted; its volume `want`.
 fn rounds_to(body: &Brep, r: f64, faces: usize, want: f64) {
+    rounds_at(body, Vec3::ZERO, r, faces, want);
+}
+
+/// [`rounds_to`] on a body moved by `by`; each edge of the round stands off each of its faces
+/// by no more than its records say, and a rail on a sampled net says what it owes.
+fn rounds_at(body: &Brep, by: Vec3, r: f64, faces: usize, want: f64) {
     for proofs in [Proofs::Sample, Proofs::Prove] {
         let name = format!("r {r} {proofs:?}");
         let ask = BlendAsk {
-            edges: vec![edge(body)],
+            edges: vec![edge_at(body, by)],
             size: Size::Radius(mm(r)),
             section: Section::Circle,
         };
-        let got = within(proofs, |cx| blend(body, &[ask], cx))
-            .unwrap_or_else(|e| panic!("{name}: {e:?}"))
-            .done
-            .body;
+        let built = within(proofs, |cx| blend(body, &[ask], cx))
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let rounds: Vec<FaceId> = built.made.iter().map(|m| m.face).collect();
+        let got = built.done.body;
+        rails_hold(&got, &rounds, by, r, proofs, &name);
         let report = within(proofs, |cx| scx_check::check(&got, cx, Scope::Full)).unwrap();
         assert!(report.is_clean(), "{name}: {report:?}");
         assert_eq!(got.faces().count(), faces, "{name}");
@@ -139,6 +162,46 @@ fn rounds_to(body: &Brep, r: f64, faces: usize, want: f64) {
         .value;
         assert!((v - want).abs() <= 1e-4, "{name}: {v}, want {want}");
     }
+}
+
+/// The rail on the top face, `x = r`, of the body returned: read at 200 stations it stands off
+/// the top and the round by no more than the use and the edge record, and under Sample its use
+/// on the top owes a proof.
+fn rails_hold(got: &Brep, rounds: &[FaceId], by: Vec3, r: f64, proofs: Proofs, name: &str) {
+    let mut rails = 0;
+    for e in got.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let at = |k: u32| interval.min() + interval.length() * f64::from(k) / 200.0;
+        let on_rail = [0, 100, 200].into_iter().all(|k| {
+            let q = curve.point(at(k)) - by;
+            (q.x - r).abs() < 1e-4 && (q.z - HIGH).abs() < 1e-4
+        });
+        if !on_rail || !e.fins().any(|f| rounds.contains(&f.face)) {
+            continue;
+        }
+        rails += 1;
+        for u in e.uses().flatten() {
+            let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                panic!("{name}: a rail at a point");
+            };
+            let gap = (0..=200)
+                .map(|k| (u.face().surface().point(pc.point(at(k))) - curve.point(at(k))).length())
+                .fold(0.0, f64::max);
+            let says = u.bound().map_or(0.0, |b| b.acc.length().mm())
+                + e.accuracy().map_or(0.0, |b| b.acc.length().mm());
+            assert!(gap <= says + 1e-12, "{name}: {gap} off, {says} recorded");
+            if !rounds.contains(&u.face().id()) && proofs == Proofs::Sample {
+                let owes = [u.bound(), e.accuracy()]
+                    .into_iter()
+                    .flatten()
+                    .any(|b| b.basis.owes().is_some());
+                assert!(owes, "{name}: {:?}, the edge {:?}", u.bound(), e.accuracy());
+            }
+        }
+    }
+    assert!(rails > 0, "{name}: no rail");
 }
 
 /// The section's area taken at radius `r >= 10`, in closed form: the circle's part between the
@@ -171,4 +234,51 @@ fn a_round_as_wide_as_its_wall_crosses_a_net_hole() {
     let want = LONG * (LONG * HIGH - taken(10.0)) - hole;
     assert!((want - 23_154.281_738_245).abs() < 1e-6, "{want}");
     rounds_to(&nets(true), 10.0, 7, want);
+}
+
+/// Moved, the end faces' and walls' nets are continued with other roundings: each rail's record
+/// is of the net as written.
+#[test]
+fn a_round_as_wide_as_its_wall_ends_on_net_end_faces_away_from_the_origin() {
+    let by = Vec3::new(1234.567, -987.654, 321.123);
+    rounds_at(
+        &nets_at(by, false),
+        by,
+        12.0,
+        6,
+        LONG * (LONG * HIGH - taken(12.0)),
+    );
+}
+
+/// An end face bowed out over the end: a cylinder of radius 50 about the line `y = 0, z = 5`
+/// along x, 50 at its middle height and 49.75 at the edge's end. The body comes into the round's
+/// region past the end, so the refusal stands.
+#[test]
+fn a_round_as_wide_as_its_wall_is_refused_at_an_end_face_bowed_out_past_the_end() {
+    let doc = Document::default();
+    let size = [mm(LONG), mm(LONG), mm(HIGH)];
+    let block = made::block(&up(Point3::ORIGIN), size, &doc).unwrap().body;
+    let along = Frame::new(Point3::new(-1.0, 0.0, 0.5 * HIGH), Vec3::X, Vec3::Y).unwrap();
+    let bow = made::cylinder(&along, mm(LONG), mm(LONG + 2.0), &doc)
+        .unwrap()
+        .body;
+    let body = within(Proofs::Prove, |cx| {
+        boolean(&block, &bow, BooleanOp::Intersect, cx)
+    })
+    .unwrap()
+    .body;
+    let body = all_nets(&body);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let ask = BlendAsk {
+            edges: vec![edge(&body)],
+            size: Size::Radius(mm(10.0)),
+            section: Section::Circle,
+        };
+        let got = within(proofs, |cx| blend(&body, &[ask], cx));
+        assert!(
+            matches!(got, Err(InsertError::Unrolled { .. })),
+            "{proofs:?}: {:?}",
+            got.map(|b| b.done.body.faces().count())
+        );
+    }
 }
