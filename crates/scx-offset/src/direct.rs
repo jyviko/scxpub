@@ -777,7 +777,8 @@ fn rigid(m: Motion) -> Option<Affine> {
 #[path = "../tests/direct/post.rs"]
 mod post;
 
-/// One stationary tree and a moving plane. Count the three pick
+/// The faces read up to the first sphere, and nothing more where there is none. Then one
+/// stationary tree and a moving plane. Count the three pick
 /// scans, the new trim, all visited nodes and every inspected leaf
 /// entry, including boxes rejected before the surface query.
 #[cfg(test)]
@@ -785,7 +786,14 @@ mod post;
 fn window_work(before: &Brep, face: scx_brep::Face<'_>) -> u64 {
     let bx = face.bounding_box().unwrap();
     let index = before.face_tree();
-    let mut visits = 3 + face.loops().len() + face.uses().count() + index.unboxed().len();
+    let ball = before
+        .faces()
+        .position(|f| matches!(f.surface(), Surface::Sphere(_)));
+    let Some(ball) = ball else {
+        return before.faces().count() as u64;
+    };
+    let mut visits =
+        ball + 1 + 3 + face.loops().len() + face.uses().count() + index.unboxed().len();
     let mut pending: Vec<_> = index.root().into_iter().collect();
     while let Some(node) = pending.pop() {
         visits += 1;

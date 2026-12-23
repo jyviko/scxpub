@@ -271,28 +271,18 @@ pub(super) fn recess(
         return Ok(None);
     };
     if let Cut::Windows(count) = cut {
-        // Only isolated inner loops meet the cut. Keep all other faces in
-        // place. A split or a chart seam can still need a full section.
-        match super::window::local(b, &[id], request, cx, &mut budget) {
-            Ok(mut made)
-                if made
-                    .body
-                    .face(id)
-                    .is_some_and(|f| f.loops().len() == count + 1) =>
-            {
-                cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
-                made.report = Report {
-                    work: budget.used(),
-                    ..made.report
-                };
-                return Ok(Some(made));
-            }
-            Ok(_)
-            | Err(
-                OffsetError::Unsupported(_) | OffsetError::Local(scx_local::LocalError::Refused(_)),
-            ) => {}
-            Err(e) => return Err(e),
+        // Only isolated inner loops meet the cut, clear of every seam and pole. Keep all
+        // other faces in place. The route is chosen here: a refusal of it is final.
+        let mut made = super::window::local(b, &[id], request, cx, &mut budget)?;
+        if made.body.face(id).map(|f| f.loops().len()) != Some(count + 1) {
+            return Err(super::topology(&[id]));
         }
+        cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+        made.report = Report {
+            work: budget.used(),
+            ..made.report
+        };
+        return Ok(Some(made));
     }
     let translated;
     let target = if let super::Request::Supports([(_, target)]) = request {
@@ -358,6 +348,53 @@ fn edge_height(
         .map(|(_, hi)| hi)
         .or_else(|| Some(e.curve_box()?.span_along(p, n)[1]))
         .filter(|h| h.is_finite())
+}
+
+/// The greatest height of `e` over the plane through `p` with normal `n`; a collapsed edge is
+/// its pole.
+pub(super) fn edge_top(
+    e: scx_brep::Edge<'_>,
+    p: scx_num::vector3d::Point3,
+    n: scx_num::vector3d::Vec3,
+) -> Option<f64> {
+    match e.shape() {
+        scx_brep::EdgeShape::Collapsed => Some((e.start().point() - p).dot(n)),
+        scx_brep::EdgeShape::Curve { .. } => edge_height(e, p, n),
+    }
+}
+
+/// Whether `q`, a point of the sphere `s` of face `f`, lies inside the face. Its own seam and
+/// poles bound the chart, not the face: a point on them is inside when it is clear of every
+/// edge `f` shares with another face.
+pub(super) fn holds(
+    f: scx_brep::Face<'_>,
+    s: &scx_surface::Sphere,
+    q: scx_num::vector3d::Point3,
+    zone: f64,
+) -> bool {
+    match f.contains_uv(s.invert(q, None).foot().at) {
+        Some(scx_brep::UvSide::Inside) => true,
+        Some(scx_brep::UvSide::Outside) => false,
+        Some(scx_brep::UvSide::Near) | None => {
+            f.uses().all(|u| {
+                let e = u.edge();
+                if e.fins().all(|w| w.face == f.id()) {
+                    return true;
+                }
+                if let scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(c),
+                    ..
+                } = e.shape()
+                {
+                    let d = q - c.frame().origin();
+                    let z = d.dot(c.frame().z().as_vec());
+                    let across = (d - c.frame().z().as_vec() * z).length() - c.radius().mm();
+                    return scx_num::fmath::hypot(z, across) > zone;
+                }
+                e.curve_box().is_some_and(|bx| !bx.contains_point(q, zone))
+            }) && f.uses().any(|u| u.edge().fins().all(|w| w.face == f.id()))
+        }
+    }
 }
 
 enum Cut {
@@ -509,7 +546,7 @@ fn crosses(
             continue;
         }
         charge_trim(f, tick)?;
-        if f.contains_uv(s.invert(pole, None).foot().at) != Some(scx_brep::UvSide::Inside) {
+        if !holds(f, s, pole, zone) {
             continue;
         }
         charge_trim(face, tick)?;
@@ -541,15 +578,10 @@ fn crosses(
             // neighbour to check it. Bound that ridge here instead.
             for u in f.uses() {
                 tick()?;
-                // Seams and collapsed poles are internal to the spherical
-                // chart. Only a rim shared with another face can end
-                // this window on an existing boundary.
-                if isolated
-                    && u.edge()
-                        .fins()
-                        .any(|fin| fin.face != f.id() && fin.face != face.id())
-                {
-                    isolated = edge_height(u.edge(), p, n).is_some_and(|h| h < d - zone);
+                // A window stands clear of every edge but its old rim. One that takes in a
+                // seam or a pole cuts that edge, as the section does.
+                if isolated && !u.edge().fins().any(|fin| fin.face == face.id()) {
+                    isolated = edge_top(u.edge(), p, n).is_some_and(|h| h < d - zone);
                 }
                 if u.edge()
                     .fins()
@@ -582,6 +614,30 @@ fn crosses(
                 return None;
             }
         }
+    }
+    if isolated {
+        // The edit in place takes the windows off and makes them again. A recess that hangs on
+        // the rest of the body by nothing else (a buried one) would be a shell of its own in
+        // between: that is the section's work.
+        let mut left = pockets.clone();
+        let mut seen = BTreeSet::from([face.id()]);
+        let mut next = vec![face.id()];
+        while !left.is_empty()
+            && let Some(at) = next.pop()
+        {
+            for u in b.face(at)?.uses() {
+                tick()?;
+                for fin in u.edge().fins() {
+                    let window =
+                        at == face.id() && pockets.contains(&fin.face) || fin.face == face.id();
+                    if !window && seen.insert(fin.face) {
+                        left.remove(&fin.face);
+                        next.push(fin.face);
+                    }
+                }
+            }
+        }
+        isolated = left.is_empty();
     }
     Some(if isolated {
         Cut::Windows(pockets.len())

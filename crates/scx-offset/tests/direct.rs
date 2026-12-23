@@ -3599,3 +3599,77 @@ fn a_spherical_notch_becomes_a_window_then_closes_and_returns() {
         }
     }
 }
+
+/// The solid does not depend on where the ball's seam and poles lie. A side moved onto a buried
+/// ball opens the same window with the first contact on the seam, beside it, on a pole and
+/// clear of both; so does one moved in from a tangent ball that the top already cuts.
+#[test]
+fn a_window_opens_the_same_wherever_the_seam_of_its_ball_lies() {
+    let doc = Document::default();
+    for proofs in [scx_num::cert::Proofs::Prove, scx_num::cert::Proofs::Sample] {
+        let settings = scx_brep::op::Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        for (z, x) in [
+            (Vec3::Z, Vec3::X),
+            (Vec3::Z, Vec3::Y),
+            (Vec3::Z, Vec3::new(0.1, 1., 0.)),
+            (Vec3::Y, Vec3::Z),
+            (-Vec3::Y, Vec3::X),
+        ] {
+            let cut = |wall: f64, up: f64, cx: &mut Cx<'_>| {
+                let block = scx_make::block(
+                    &frame(-20., -12., -10.),
+                    [mm(40.), mm(12. + wall), mm(20.)],
+                    cx,
+                )
+                .unwrap()
+                .body;
+                let at = Frame::new(Point3::new(0., 0., up), z, x).unwrap();
+                let ball = scx_make::sphere(&at, mm(5.), cx).unwrap().body;
+                scx_boolean::boolean(&block, &ball, scx_boolean::BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body
+            };
+            let (buried, tangent, fresh) = (cut(6., 0., cx), cut(5., 8., cx), cut(4.88, 8., cx));
+            let missing = |h: f64| std::f64::consts::PI * h * h * (5. - h / 3.);
+            for depth in [1.1e-5, 1e-3, 0.12, 1.] {
+                let id = side_at(&buried, Vec3::Y);
+                let made = direct::move_faces(&buried, &[id], Motion::Offset(mm(-1. - depth)), cx)
+                    .unwrap();
+                no_tool(&made.changes);
+                assert_eq!(made.changes.faces.kept(id).len(), 1, "{z:?} {x:?} {depth}");
+                let want = 800. * (17. - depth) - missing(10.) + missing(depth);
+                assert!(
+                    (valid(&made.body, cx) - want).abs() < 1e-6,
+                    "{z:?} {x:?} {depth}"
+                );
+                assert_eq!(made.body.faces().count(), 7);
+            }
+            // A buried ball already open at a touch hangs on the block by that window alone.
+            let open = cut(5., 0., cx);
+            let id = side_at(&open, Vec3::Y);
+            let made = direct::move_faces(&open, &[id], Motion::Offset(mm(-0.12)), cx).unwrap();
+            let want = 800. * 16.88 - missing(10.) + missing(0.12);
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{z:?} {x:?}");
+            // Stopped within the resolution of contact, before it or past it, the side still
+            // moves, whether the opening is made or the wall stays.
+            let away = cut(6., 8., cx);
+            let id = side_at(&away, Vec3::Y);
+            for stop in [1.1e-5, 5e-6, 0., -5e-6] {
+                let made =
+                    direct::move_faces(&away, &[id], Motion::Offset(mm(stop - 1.)), cx).unwrap();
+                let want = valid(&away, cx) - 800. * (1. - stop);
+                assert!(
+                    (valid(&made.body, cx) - want).abs() < 1e-6,
+                    "{z:?} {x:?} {stop}"
+                );
+            }
+            let id = side_at(&tangent, Vec3::Y);
+            let made = direct::move_faces(&tangent, &[id], Motion::Offset(mm(-0.12)), cx).unwrap();
+            let want = valid(&fresh, cx);
+            assert!((valid(&made.body, cx) - want).abs() < 1e-6, "{z:?} {x:?}");
+            assert_eq!(made.body.faces().count(), fresh.faces().count());
+        }
+    }
+}

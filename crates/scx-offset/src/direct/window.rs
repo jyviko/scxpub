@@ -280,6 +280,7 @@ fn ring(
     draft: &mut scx_brep::Draft,
     by_face: &mut BTreeMap<FaceId, Vec<scx_brep::LoopRecord>>,
     (flat, round): Pair,
+    taken: bool,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Rim>, OffsetError> {
@@ -302,9 +303,24 @@ fn ring(
     }
     let pole = s.frame().origin() + n * r;
     if a.contains_uv(p.invert(pole, None).foot().at) != Some(scx_brep::UvSide::Inside)
-        || b.contains_uv(s.invert(pole, None).foot().at) != Some(scx_brep::UvSide::Inside)
+        || !super::end::holds(b, s, pole, zone)
     {
         return Ok(None);
+    }
+    // The new loop is a hole clear of every other edge of the sphere's face. An edge past the
+    // plane (a seam, a pole, another opening) would be crossed by it.
+    for u in b.uses() {
+        tick(cx, budget)?;
+        if super::end::edge_top(u.edge(), q, n).is_none_or(|top| top > -zone) {
+            // A new opening there is not isolated: the caller's reading of what the edit runs
+            // through decides it. One taken off for the edit must come back, except where the
+            // wall is within the resolution of contact and may stay as it is.
+            return if !taken || h >= r - zone {
+                Ok(None)
+            } else {
+                Err(invalid())
+            };
+        }
     }
     tick(cx, budget)?;
     let u = a.uv_extent().ok_or_else(invalid)?;
@@ -517,6 +533,28 @@ fn opened(
     Ok(())
 }
 
+/// The local edit of the supports alone.
+fn supports(
+    body: &Brep,
+    ids: &[FaceId],
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Done<Moved>, OffsetError> {
+    super::stage(
+        cx,
+        budget,
+        |cx| {
+            match request {
+                Request::Motion(by) => scx_local::move_faces(body, ids, by, cx),
+                Request::Supports(with) => scx_local::replace_faces(body, with, cx).map(Done::kind),
+            }
+            .map_err(OffsetError::Local)
+        },
+        |out| Some(&out.report),
+    )
+}
+
 pub(super) fn local(
     body: &Brep,
     ids: &[FaceId],
@@ -524,6 +562,19 @@ pub(super) fn local(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Done<Moved>, OffsetError> {
+    // perf: a body with no sphere has no window. Most have none, and the search for one
+    // builds a face tree the local edit does not need.
+    let mut ball = false;
+    for f in body.faces() {
+        tick(cx, budget)?;
+        if matches!(f.surface(), Surface::Sphere(_)) {
+            ball = true;
+            break;
+        }
+    }
+    if !ball {
+        return supports(body, ids, request, cx, budget);
+    }
     let invalid = || super::topology(ids);
     let mut old = BTreeMap::new();
     // A draft without the circles is only an intermediate carrier.
@@ -603,18 +654,7 @@ pub(super) fn local(
         None
     };
     let base = pre.as_ref().map_or(body, |a| &a.body);
-    let moved = super::stage(
-        cx,
-        budget,
-        |cx| {
-            match request {
-                Request::Motion(by) => scx_local::move_faces(base, ids, by, cx),
-                Request::Supports(with) => scx_local::replace_faces(base, with, cx).map(Done::kind),
-            }
-            .map_err(OffsetError::Local)
-        },
-        |out| Some(&out.report),
-    )?;
+    let moved = supports(base, ids, request, cx, budget)?;
     let mut made = if let Some(pre) = pre {
         pre.then(moved)
     } else {
@@ -629,7 +669,15 @@ pub(super) fn local(
     let mut added = BTreeMap::new();
     let mut by_face = BTreeMap::new();
     for pair in check {
-        if let Some(r) = ring(&made.body, &mut draft, &mut by_face, pair, cx, budget)? {
+        if let Some(r) = ring(
+            &made.body,
+            &mut draft,
+            &mut by_face,
+            pair,
+            old.contains_key(&pair),
+            cx,
+            budget,
+        )? {
             added.insert(pair, r);
         } else if matches!(old.get(&pair), Some((_, true))) {
             // Losing a still-open loop would silently fill the recess.
