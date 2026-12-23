@@ -765,7 +765,8 @@ fn the_faces_beside_a_corner_end_in_a_crease() {
     let b = body();
     for (r, count) in [(2.0, 8), (3.0, 0)] {
         let got = round(&b, upper(&b, true), r, Proofs::Sample).unwrap();
-        let on_corner = |p: Point3| (p.x.hypot(p.y) - 11.0).abs() < 1e-6 && p.z > 0.0;
+        let on_corner =
+            |p: Point3| (scx_num::fmath::hypot(p.x, p.y) - 11.0).abs() < 1e-6 && p.z > 0.0;
         let creases = got
             .edges()
             .filter(|e| {

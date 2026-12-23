@@ -483,7 +483,7 @@ impl Work<'_, '_, '_> {
             }
             let own: Vec<EdgeId> = {
                 let v = self.draft.vertex(v).ok_or_else(bad)?;
-                v.edges().map(|e| e.id()).collect()
+                v.edges().map(scx_brep::Edge::id).collect()
             };
             let mut own = own.into_iter().filter(|e| !walls.contains(e));
             let (Some(e), None) = (own.next(), own.next()) else {

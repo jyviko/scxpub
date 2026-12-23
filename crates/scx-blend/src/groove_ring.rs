@@ -597,31 +597,30 @@ fn write_chains(
         }
         // a round off the wall where its chain starts has no trace: its ball between the wall
         // continued and the sphere, in closed form
-        let blend = match c.trace().and_then(|t| t.runs().first()) {
-            Some(run) => run.blend().clone(),
-            None => {
-                let from = middle(body, first).ok_or_else(|| bad.clone())?;
-                // kept on a rim past which no ball touches the wall, the ball at a corner's own
-                let own = match (Meridian::of(&groove, r, from), &used_up) {
-                    (Some(m), _) => Some(m),
-                    (None, Some(rim)) => rim.first().and_then(|s| {
-                        let v = body.vertex(s.start())?.point();
-                        used_up::corner_meridian(&groove, v, r, from)
-                    }),
-                    (None, None) => None,
-                };
-                let own = own.ok_or_else(|| bad.clone())?;
-                rolled(
-                    body,
-                    plan,
-                    (&groove, &own),
-                    first,
-                    (r, ask.section),
-                    budget,
-                    (cx.doc.resolution(), cx.stop),
-                )?
-                .ok_or_else(|| bad.clone())?
-            }
+        let blend = if let Some(run) = c.trace().and_then(|t| t.runs().first()) {
+            run.blend().clone()
+        } else {
+            let from = middle(body, first).ok_or_else(|| bad.clone())?;
+            // kept on a rim past which no ball touches the wall, the ball at a corner's own
+            let own = match (Meridian::of(&groove, r, from), &used_up) {
+                (Some(m), _) => Some(m),
+                (None, Some(rim)) => rim.first().and_then(|s| {
+                    let v = body.vertex(s.start())?.point();
+                    used_up::corner_meridian(&groove, v, r, from)
+                }),
+                (None, None) => None,
+            };
+            let own = own.ok_or_else(|| bad.clone())?;
+            rolled(
+                body,
+                plan,
+                (&groove, &own),
+                first,
+                (r, ask.section),
+                budget,
+                (cx.doc.resolution(), cx.stop),
+            )?
+            .ok_or_else(|| bad.clone())?
         };
         let mut w = Work {
             draft: &mut draft,
