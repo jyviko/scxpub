@@ -1441,3 +1441,37 @@ fn an_unproved_node_edge_is_read_only_within_the_tolerance() {
         assert_eq!(read(&nodes, true), Some(by_the_sides), "{name}");
     }
 }
+
+/// What proves that an edge with both its end roots dropped hides no curve (row PF7363). A
+/// field monotone along the edge is zero on it once at most, whatever its rate off the edge.
+/// One that dips between its ends is not, and holds a curve as far off the edge as its error
+/// over its rate off it: proved where that is within the coincidence, and not where it is past.
+#[test]
+fn an_edge_hides_no_curve_where_monotone_or_within_the_coincidence() {
+    let err = 1e-12;
+    let read = |along: [f64; 3], off: f64| {
+        let rows = along.map(|x| [x, x + off]);
+        let g = Bounded {
+            f: Bernstein2::new(2, 1, rows.concat()).unwrap(),
+            err,
+        };
+        let edge = EdgeLine {
+            g: &g,
+            horizontal: true,
+            at: 0.0,
+            along: [0.0, 1.0],
+            e: &along,
+            reach: 1e-5,
+            w: 0.125,
+        };
+        (edge.crossed_once(), edge.keeps_sign(true, [0.125, 0.875]))
+    };
+    // Rising along the edge by twenty errors, and level across it.
+    assert!(read([0.0, 10.0 * err, 20.0 * err], 0.0).0);
+    // Rising by less than its rate's error.
+    assert_eq!(read([0.0, err, 2.0 * err], 0.0), (false, false));
+    // Dipping by half an error: back at zero within 1.25e-6 of the edge, or 1.25e-4.
+    let dip = [0.0, -0.5 * err, 0.0];
+    assert_eq!(read(dip, 1e-6), (false, true));
+    assert_eq!(read(dip, 1e-8), (false, false));
+}
