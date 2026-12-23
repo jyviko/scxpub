@@ -190,6 +190,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`grid-thinned-chord-not-held`](#grid-thinned-chord-not-held): a face whose lattice passes 150 000 points is thinned to that and meshed, with the chord no longer held.
 - [`loft-display-mesh-misses-chord-and-angle`](#loft-display-mesh-misses-chord-and-angle): a fuselage loft meshed at chord 0.1 has triangles up to 0.109 off the face, and the display angle of 20 deg is missed by a triangle whose corner normals turn 84 deg.
 - [`ball-strip-meshed-onto-box-corner`](#ball-strip-meshed-onto-box-corner): a ball nicked by a box's corner edge meshes the ball's thin strip over the edge as the edge itself, so one segment is a side of four triangles.
+- [`mitred-pipe-thin-face-mesh-crosses-itself`](#mitred-pipe-thin-face-mesh-crosses-itself): a round pipe with a sharp corner after a bend exports no mesh at chords 0.2 to 0.01, and its display has holes at the corner.
 - [`flat-fill-hidden-centre-near-duplicate`](#flat-fill-hidden-centre-near-duplicate): the flat fill of a planar face adds a skinny triangle's circumcentre across a segment from the triangle, and two such triangles on one circle each add it, two points 3e-13 apart.
 
 **Curves and surfaces**
@@ -2074,6 +2075,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: the ball's face splits that chord at its middle on the ball, so the segment is on the two walls' triangles alone (row PF3640, `scx-boolean sphere_box_meshes`). Before, scx refused the display plan, `Crack` on the edge.
 - Evidence: a pin probe counting each side's triangles in the evaluated mesh; scx-tess `cracks`' census of the same mesh; research 88, "PF3640 (crack-tess-1) as built".
 - Seen: pin `ba1011fe0d`.
+
+### `mitred-pipe-thin-face-mesh-crosses-itself`
+
+**A round pipe with a sharp corner after a bend exports no mesh at chords 0.2 to 0.01, and its display has holes at the corner.**
+
+- Input: a disc of diameter 40 swept along a line, a bend of radius 50 through points rounded to 1e-3, a line, a sharp corner and a last arc of radius 1046. The corner's plane leaves a thin flat face between an ellipse and the next pipe's curve, which meet at both ends along one tangent.
+- Truth: the body is closed and the two curves are apart between their ends, so a closed mesh exists at every chord. Its volume is 413698.5627.
+- solidcore (`6fc7c8262c`): the export (`export_mesh_with`, flat faces compact, curved faces to the chord) refuses the flat face, "triangulation does not follow the boundary", at chords 0.2, 0.1, 0.05, 0.02 and 0.01; it builds at 0.5 and 0.005. The display leaves the face out at 0.2 and 0.1 (220 and 390 open sides) and fills it leniently at 0.05, 0.02 and 0.01 (6, 3 and 3 open sides). At diameter 62 the export refuses from 0.5 to 0.01, and at 0.005 both meshes have 20 open sides with no error. `untangle` cuts crossing chords at the crossing only: beside an end that leaves nearly the whole chord, which crosses again, for all 16 rounds.
+- scx: a chord that crosses again is halved; the mesh is closed at every chord from 0.5 to 0.005 at diameter 40. Before, scx refused chords 0.1 and 0.05, `Defect(Crossing)`.
+- Evidence: a pin probe counting open sides by exact position; scx-make tests/tight_pipe_mesh.rs; research 88, "PF7177, PF7259 as built". Row PF7177.
+- Seen: pin `6fc7c8262c`.
 
 ### `flat-fill-hidden-centre-near-duplicate`
 

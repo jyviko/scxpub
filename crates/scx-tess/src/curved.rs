@@ -1506,9 +1506,10 @@ const SQUEEZED: f64 = 2.0;
 const TUBE_LINES: u32 = 32;
 
 /// The chart a face is triangulated in: its `uv` by the one `scale`, or, on a torus much wider
-/// at its outside than at its box's centre ([`SQUEEZED`]), its `v` mapped so the chart is about
-/// isometric everywhere: `v`'s length over the circumference there (a torus's own conformal
-/// chart). `u` keeps its scale.
+/// at its outside than at its box's centre ([`SQUEEZED`]), its `v` mapped so that everywhere
+/// along the tube a step of the lattice across is as long there as a step along
+/// ([`round_row_step`]): about isometric in space, or, under a turning bound, in the turn of
+/// the normal. `u` keeps its scale.
 ///
 /// One scale shows points along the outside of a tight elbow several times nearer each other
 /// than they stand in space, against their distance across. A point put into a triangle there
@@ -1522,20 +1523,24 @@ const TUBE_LINES: u32 = 32;
 fn chart_of(rules: &Rules, lo: Point2, hi: Point2, (su, sv): (f64, f64), sampled: bool) -> Chart {
     let scaled = Chart::Scaled(su, sv);
     let Kind::Round {
+        rho,
         centre,
         tube,
         v,
         pinch: false,
-        ..
     } = rules.kind
     else {
         return scaled;
     };
-    let round = |y: f64| centre + tube * cos(v.angle(y));
-    let middle = round(0.5 * (lo.y + hi.y));
+    let middle = centre + tube * cos(v.angle(0.5 * (lo.y + hi.y)));
     if sampled || centre <= 0.0 || widest(rules, (lo.y, hi.y)) <= SQUEEZED * middle {
         return scaled;
     }
+    // The lattice's steps, as [`lattice`] lays them: across the tube one angle everywhere.
+    let torus = rules.torus_side();
+    let side = rules.round_spatial(rho);
+    let across = torus.map_or(side / tube, |g| g.min(side / tube));
+    let per_u = su * (hi.x - lo.x) / (rules.u.angle(hi.x) - rules.u.angle(lo.x));
     let step = (hi.y - lo.y) / f64::from(TUBE_LINES);
     let mut at: Vec<f64> = (0..TUBE_LINES)
         .map(|i| lo.y + step * f64::from(i))
@@ -1544,7 +1549,11 @@ fn chart_of(rules: &Rules, lo: Point2, hi: Point2, (su, sv): (f64, f64), sampled
     let lengths: Vec<f64> = at
         .windows(2)
         .filter_map(|w| match *w {
-            [a, b] => Some((b - a) * sv * middle / round(0.5 * (a + b))),
+            [a, b] => {
+                let psi = v.angle(0.5 * (a + b));
+                let along = round_row_step(side, torus, centre, tube, psi);
+                Some(per_u * along * (v.angle(b) - v.angle(a)) / across)
+            }
             _ => None,
         })
         .collect();
