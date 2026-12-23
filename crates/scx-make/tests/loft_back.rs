@@ -25,6 +25,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_planar::Segment;
+use scx_surface::Surface;
 
 fn made(sections: &[Section], how: &Loft) -> Brep {
     let (mut plain, doc) = (PlainCx::new(), Document::default());
@@ -615,11 +616,21 @@ fn a_loft_that_goes_back_inside_itself_is_sound() {
 fn a_loft_whose_wall_is_drawn_to_a_point_twice_is_not_called_clean() {
     let b = HOLLOW_B.body();
     near(vol(&b), 174.43143140125875);
+    let mut walls = b
+        .faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_)));
+    let wall = walls.next().unwrap().id();
+    assert!(walls.next().is_none());
     let (mut plain, doc) = (PlainCx::new(), Document::default());
     let f = check(&b, &mut plain.cx(&doc), Scope::Full).unwrap();
+    // of the wall itself: another defect would say nothing of it
+    let folds = |f: &Finding| matches!(f, Finding::FaceFolds { face, .. } if *face == wall);
+    let open = |u: &Undecided| matches!(u, Undecided::FaceFolds { face } if *face == wall);
     assert!(
-        !(f.list.is_empty() && f.undecided.is_empty()),
-        "clean, though its wall crosses itself at v = 0.6274 and v = 0.9197"
+        f.list.iter().any(folds) || f.undecided.iter().any(open),
+        "the wall's fold is not named: {:?} {:?}",
+        f.list,
+        f.undecided
     );
 }
 

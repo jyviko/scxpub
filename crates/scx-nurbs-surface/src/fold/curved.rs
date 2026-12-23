@@ -764,6 +764,23 @@ enum Room {
     Not,
 }
 
+/// What rounding takes from the least stretch of two columns no longer than one: a few units in the
+/// last place of one, each of the sums, products and roots of [`lesser`] and of the spreads.
+const LOST: f64 = 1e-12;
+
+/// The lesser singular value of two columns no longer than one, off by less than half of [`LOST`]:
+/// `[p, q, d]` the squares of their lengths and their dot product, `area` that of the parallelogram
+/// they span, which is the product of both singular values.
+///
+/// The greater one's square is `(p + q + r) / 2` with `r^2 = (p - q)^2 + (2 d)^2`: nothing cancels in
+/// it but `p - q` and `d`, whose errors stay their own size in `r`. Under the root of
+/// `(p + q)^2 - 4 area^2` they would grow to their square root: columns `(1, 0)` and `(1e-8, 1)` read
+/// 1, and their lesser value is `1 - 5e-9`.
+fn lesser([p, q, d]: [f64; 3], area: f64) -> f64 {
+    let greater = (0.5 * (p + q + hypot(p - q, 2.0 * d))).sqrt();
+    if greater > 0.0 { area / greater } else { 0.0 }
+}
+
 /// `jumps` bound how far each partial jumps across the lines between the cells.
 fn room(bends: &[Option<Bends>], jumps: [f64; 2], zone: f64) -> Room {
     let all = bends.iter().copied().reduce(|a, b| {
@@ -790,20 +807,18 @@ fn room(bends: &[Option<Bends>], jumps: [f64; 2], zone: f64) -> Room {
     let (ku, kv) = (u.most(), v.most());
     let (a, b) = (u.middle() / ku, v.middle() / kv);
     let off = hypot(u.radius() / ku, v.radius() / kv);
-    // the lesser singular value of the two columns
-    let (aa, bb, cross) = (a.length_squared(), b.length_squared(), a.cross(b).length());
-    let greater =
-        (0.5 * (aa + bb + ((aa - bb) * (aa - bb) + 4.0 * a.dot(b) * a.dot(b)).sqrt())).sqrt();
-    let middle = cross / greater;
+    let middle = lesser(
+        [a.length_squared(), b.length_squared(), a.dot(b)],
+        a.cross(b).length(),
+    );
     // and seen along the frame's last axis, from where a mean is stretched no more
     let flat = |v: Values| hypot(v.hi.x - v.lo.x, v.hi.y - v.lo.y) * 0.5;
     let ([ax, ay], [bx, by]) = ([a.x, a.y], [b.x, b.y]);
-    let sum = ax * ax + ay * ay + bx * bx + by * by;
-    let det = (ax * by - ay * bx).abs();
-    // the greater singular value of the 2 x 2, and the lesser by the product of both
-    let greater = (0.5 * (sum + (sum * sum - 4.0 * det * det).max(0.0).sqrt())).sqrt();
-    let below = if greater > 0.0 { det / greater } else { 0.0 };
-    let least = (middle - off).max(below - hypot(flat(u) / ku, flat(v) / kv)) - 1e-12;
+    let below = lesser(
+        [ax * ax + ay * ay, bx * bx + by * by, ax * bx + ay * by],
+        (ax * by - ay * bx).abs(),
+    );
+    let least = (middle - off).max(below - hypot(flat(u) / ku, flat(v) / kv)) - LOST;
     let (uu, uv, vv) = (uu / (ku * ku), uv / (ku * kv), vv / (kv * kv));
     let bent = (uu * uu + 2.0 * uv * uv + vv * vv).sqrt() * zone * (1.0 + 1e-9);
     let [ju, jv] = jumps;
@@ -1972,6 +1987,40 @@ mod tests {
             let z = if j == 1.0 || j == 2.0 { c } else { 0.0 };
             [2.0 * i / 3.0 - s * b, j + 0.5 * b, z + c / 6.0 * b]
         })
+    }
+
+    /// The columns `(1, 0)` and `(1e-8, 1)`: the singular values of `[[1, e], [0, 1]]` are
+    /// `(hypot(2, e) +- e) / 2`. Read too large by 5e-9, the lesser one made room where the second
+    /// partials leave none; the same columns turned, and turned out of the frame's plane.
+    #[test]
+    fn the_least_stretch_of_two_columns_is_not_read_too_large() {
+        for e in [0.0, 1e-12, 1e-8, 1e-6, 1e-3, 0.5] {
+            let least = 0.5 * (hypot(2.0, e) - e);
+            for turn in [0.0_f64, 0.3, 2.0] {
+                let (c, s) = (scx_num::fmath::cos(turn), scx_num::fmath::sin(turn));
+                let columns = [[1.0, 0.0], [e, 1.0]].map(|[x, y]| [c * x - s * y, s * x + c * y]);
+                let flat = columns.map(|[x, y]| Vec3::new(x, y, 0.0));
+                let stood = columns.map(|[x, y]| Vec3::new(x, 0.0, y));
+                for [a, b] in [flat, stood] {
+                    // as long as the longer column at most
+                    let k = a.length().max(b.length());
+                    let of =
+                        [a.length_squared(), b.length_squared(), a.dot(b)].map(|x| x / (k * k));
+                    let got = lesser(of, a.cross(b).length() / (k * k)) * k;
+                    assert!(
+                        (got - least).abs() < 0.5 * LOST,
+                        "{e} {turn}: {got} {least}"
+                    );
+                    // a bend of `1 - 2.5e-9` over the zone passes the square of the least stretch
+                    let bends = Bends {
+                        partials: [a, b].map(|c| Values::of(core::iter::once(c), 0.0)),
+                        second: [1.0 - 2.5e-9, 0.0, 0.0],
+                    };
+                    let there = matches!(room(&[Some(bends)], [0.0; 2], 1.0), Room::There);
+                    assert_eq!(there, e < 1e-9, "{e} {turn}");
+                }
+            }
+        }
     }
 
     fn placed(s: &NurbsSurface<3>, place: impl Fn([f64; 3]) -> [f64; 3]) -> NurbsSurface<3> {
