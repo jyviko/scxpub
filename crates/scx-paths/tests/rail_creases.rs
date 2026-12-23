@@ -201,11 +201,10 @@ fn near(got: f64, want: f64, rel: f64, what: &str) {
 /// each side of it. The section runs at 1 for 4 and then to 2.
 #[test]
 fn walls_are_cut_at_a_corner_of_one_rail_or_two_sized_or_stretched() {
-    // a stretched circle is held as two halves
-    for (region, area, curves, halves) in [(square(0.5), 1.0, 4, 4), (disc(0.5), 0.25 * PI, 1, 2)] {
-        for (fit, integral, sides) in [
-            (RailFit::Scale, 4.0 + 4.0 * 7.0 / 3.0, curves),
-            (RailFit::Stretch, 4.0 + 6.0, halves),
+    for (region, area, curves) in [(square(0.5), 1.0, 4), (disc(0.5), 0.25 * PI, 1)] {
+        for (fit, integral) in [
+            (RailFit::Scale, 4.0 + 4.0 * 7.0 / 3.0),
+            (RailFit::Stretch, 4.0 + 6.0),
         ] {
             for (two, lean) in [(false, 0.0_f64), (true, 0.0), (false, 30.0), (true, 30.0)] {
                 // a leaning circle sized by rails is an ellipse, not held as one (as before)
@@ -220,7 +219,7 @@ fn walls_are_cut_at_a_corner_of_one_rail_or_two_sized_or_stretched() {
                             .unwrap_or_else(|e| panic!("{what}: {e:?}"));
                     assert_eq!(
                         (b.faces().count(), made.untold),
-                        (2 * sides + 2, 0),
+                        (2 * curves + 2, 0),
                         "{what}"
                     );
                     full(&b, &what);
@@ -420,10 +419,10 @@ fn walls_are_cut_at_the_path_s_joint_by_two_rails_and_stretched() {
     };
     let along: f64 = spans.iter().map(length).sum();
     let want = PI * 1.54 * 1.54 * along * fmath::cos(70.0_f64.to_radians());
-    for (two, fit, sides) in [
-        (true, RailFit::Scale, 1),
-        (false, RailFit::Stretch, 2),
-        (true, RailFit::Stretch, 2),
+    for (two, fit) in [
+        (true, RailFit::Scale),
+        (false, RailFit::Stretch),
+        (true, RailFit::Stretch),
     ] {
         let what = format!("two {two}, {fit:?}");
         let rails = if two {
@@ -439,11 +438,7 @@ fn walls_are_cut_at_the_path_s_joint_by_two_rails_and_stretched() {
             Proofs::Prove,
         )
         .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        assert_eq!(
-            (b.faces().count(), made.untold),
-            (2 * sides + 2, 0),
-            "{what}"
-        );
+        assert_eq!((b.faces().count(), made.untold), (4, 0), "{what}");
         full(&b, &what);
         near(vol(&b), want, 3e-7, &what);
     }
