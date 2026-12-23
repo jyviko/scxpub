@@ -14,10 +14,16 @@
 //! `F = C_a ∪ C_b`:
 //!
 //! material goes only where neither wall's chamfered part holds it, and the two bevels trim
-//! each other on their own intersection, computed once (row `PF7095`). No mirror plane is
-//! asked: where the walls' bisector takes the host onto itself the bevels meet on it, and this
-//! is the sphere's trim; on a torus's slit turned off its symmetry they meet beside it, and a
-//! trim on the bisector would leave a step (t2 zzQK).
+//! each other on their own intersection, computed once (row `PF7095`).
+//!
+//! Where the walls' bisector takes the host onto itself ([`mirrors`]) each bevel is the other's
+//! image and they meet on it: there the same body is had by trimming each on that plane
+//! ([`Slit::halved`]). On a torus's slit turned off its symmetry they meet beside it, a trim on
+//! the plane would leave a step (t2 zzQK), and the parts are united ([`Slit::united`]). The slit's
+//! shape says which, before anything is cut; neither is tried after the other. The plane is
+//! kept where it holds because the union asks the torus against the bevel all along, which the
+//! intersector refuses on some untilted slits that the plane trims (6 of 36 measured, row
+//! `PF7435`).
 //!
 //! `H_w` is cut as a slab ([`Wall::cut`]), not whole: a half-space also cuts the torus's far
 //! side, and where both walls' do the union would not bring that back. The slab is as wide as
@@ -45,12 +51,13 @@
 //! A rim whose chamfer keeps one offset where its faces' angle changes along it is refused
 //! ([`GrooveTipError::NotHeld`]), never built short (row `PF1992`).
 //!
-//! Turned slits whose bevels run round build within 2.6e-4 of the truth, but the check leaves the
-//! torus against such a bevel undecided: the body owes the pair
-//! ([`scx_num::cert::Owed::EditPairs`], row `PF7435`).
+//! The union asks no pair of its result, and on many turned slits the full check leaves the torus
+//! against a bevel undecided, most of all where the bevels run round: a body made by it owes the
+//! pair ([`scx_num::cert::Owed::EditPairs`], row `PF7435`).
 //!
 //! Cost: a block and an extruded slab a wall, two equal chamfers of a closed rim, five
-//! Booleans, on one allowance.
+//! Booleans by the union; two blocks a wall and the bisector, two chamfers, eight Booleans on the
+//! bisector; on one allowance.
 
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, Warning, settle};
@@ -138,86 +145,28 @@ pub(super) fn option_f(
     let tip = g.tips[0];
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let mut walls = Vec::with_capacity(2);
-    for ((axis, side), (_, rim)) in [(a0, n), (a1, -n)].into_iter().zip(&g.walls) {
-        let Some(&first) = rim.first() else {
-            return Ok(None);
-        };
-        let (Some(at), Some(rim_edge)) = (middle(body, first), body.edge(first)) else {
-            return Ok(None);
-        };
-        let found = Wall::read(
-            body,
-            &host,
-            (t0, axis),
-            (t1 - t0, if side == n { a1 } else { a0 }),
-            (at, accuracy(body, rim_edge)),
-            reach,
-            &mut budget,
-            cx,
-        );
-        walls.push((found.map_err(|e| refused(e, tip, cx))?, side, rim));
-    }
-    let [(w0, ..), (w1, ..)] = walls.as_slice() else {
+    let slit = Slit {
+        body,
+        host: &host,
+        tips: [t0, t1],
+        axes: [a0, a1],
+        n,
+        reach,
+        zone,
+        walls: &g.walls,
+    };
+    // two trims of one law, chosen by the slit's shape: on the bisector where it mirrors the
+    // host, by the union where it does not
+    let mirrored = mirrors(&host, n, t0, reach, zone);
+    let trim = if mirrored { Slit::halved } else { Slit::united };
+    let Some(Trimmed {
+        done,
+        said,
+        made_by,
+    }) = trim(&slit, asks, opts, tip, &mut budget, cx)?
+    else {
         return Ok(None);
     };
-    let Some(ask) = asks.first() else {
-        return Ok(None);
-    };
-    let Some(s) = crate::rim_cone::one_distance(asks, opts) else {
-        return Ok(None);
-    };
-    let [Some(d0), Some(d1)] = [w0.slab(w1, s), w1.slab(w0, s)] else {
-        return Err(refused(GrooveTipError::SlabSide, tip, cx));
-    };
-    let mut cuts = Vec::with_capacity(2);
-    let mut made_by = Vec::with_capacity(2);
-    for ((wall, side, rim), slab) in walls.iter().zip([d0, d1]) {
-        let cut = wall
-            .cut(body, &host, &slab, &mut budget, cx)
-            .map_err(|e| refused(e, tip, cx))?;
-        let whole = BlendAsk {
-            edges: cut.rim,
-            size: ask.size.clone(),
-            section: ask.section,
-        };
-        // the blend's own chamfer of the wall's whole rim
-        let chamfered = cx.metered(&mut budget, |cx| {
-            crate::insert::blend_step(&cut.done.body, &[whole], opts, cx)
-        })?;
-        if !wall.holds(&host, &chamfered.made, s, zone) {
-            return Err(refused(GrooveTipError::NotHeld, tip, cx));
-        }
-        let surfaces: Vec<(Surface, crate::MadeBlend)> = chamfered
-            .made
-            .iter()
-            .filter_map(|m| {
-                let f = chamfered.done.body.face(m.face)?;
-                Some((f.surface().clone(), m.blend.clone()))
-            })
-            .collect();
-        made_by.push((*side, *rim, surfaces));
-        let mut chamfered = chamfered.done;
-        from_rims(&cut.done.changes, &mut chamfered.changes);
-        cuts.push(cut.done.kind().then(chamfered));
-    }
-    let [one, other]: [Done<_>; 2] = match cuts.try_into() {
-        Ok(two) => two,
-        Err(_) => return Ok(None),
-    };
-    let united = booled(&one.body, &other.body, BooleanOp::Union, &mut budget, cx)
-        .map_err(|e| refused(e, tip, cx))?;
-    // what each wall's chamfer said besides, on what its entities became
-    let mut said = carried(&one.report.warnings, None, &united.changes);
-    said.extend(carried(
-        &other.report.warnings,
-        Some(Operand::from_raw(1)),
-        &united.changes,
-    ));
-    let changes = one
-        .changes
-        .reunite(&other.changes, united.changes, &united.body);
-    let done = Done::new(united.body, changes, united.report);
     if done.body.faces().len() == 0 {
         return Err(refused(GrooveTipError::LeavesNone, tip, cx));
     }
@@ -236,7 +185,7 @@ pub(super) fn option_f(
     let mut made = Vec::new();
     let mut closures = Vec::new();
     for (side, rim, surfaces) in &made_by {
-        let Some(&edge) = rim.first() else {
+        let Some(edge) = *rim else {
             continue;
         };
         let ask = asks
@@ -261,9 +210,10 @@ pub(super) fn option_f(
         let bevel: Vec<FaceId> = made.iter().skip(before).map(|m| m.face).collect();
         closures.extend(closure(&done.body, &bevel, &host, *side, t0));
     }
-    // a bevel that runs round a host the bisector does not mirror: the full check leaves the host
-    // against it undecided (row PF7435), so the body says that nothing has ruled a crossing out
-    if !closures.is_empty() && !mirrors(&host, planes) {
+    // the union asks no pair of its result, and the full check leaves the host against a bevel
+    // undecided on many turned slits (row PF7435): the body says that nothing has ruled a
+    // crossing out
+    if !mirrored {
         for m in &made {
             cx.scratch.owe(Owed::EditPairs, Some(Entity::Face(m.face)));
         }
@@ -279,6 +229,244 @@ pub(super) fn option_f(
         made,
         Vec::new(),
     )))
+}
+
+/// The slit option F is cut on.
+struct Slit<'a> {
+    body: &'a Brep,
+    host: &'a Surface,
+    /// The root's two ends.
+    tips: [Point3; 2],
+    /// Each wall's normal into its material.
+    axes: [Vec3; 2],
+    /// The walls' bisector's normal, towards wall 0's side.
+    n: Vec3,
+    /// How far the part runs from the root's first end.
+    reach: f64,
+    zone: f64,
+    walls: &'a [(FaceId, Vec<EdgeId>); 2],
+}
+
+/// The part with both rims chamfered, before what was made is named.
+struct Trimmed {
+    done: Done<scx_boolean::NoItems>,
+    /// What the walls' chamfers said, on what its entities became.
+    said: Vec<Warning>,
+    /// A wall's side of the bisector, its first asked rim edge, and the surfaces its whole-rim
+    /// chamfer made.
+    made_by: Vec<(Vec3, Option<EdgeId>, Vec<(Surface, crate::MadeBlend)>)>,
+}
+
+impl Slit<'_> {
+    /// The two bevels trimmed on the bisector, which mirrors the host: each is the other's image,
+    /// so they meet on it. With `K_w` wall `w`'s side of it,
+    ///
+    /// `F = P \ ((T_a \ C_a) ∩ K_a) \ ((T_b \ C_b) ∩ K_b)`.
+    ///
+    /// # Errors
+    ///
+    /// [`option_f`]'s.
+    fn halved(
+        &self,
+        asks: &[BlendAsk],
+        opts: &BlendOptions,
+        tip: VertexId,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Trimmed>, InsertError> {
+        let &Self {
+            body,
+            host,
+            tips: [t0, _],
+            axes: [a0, a1],
+            n,
+            reach,
+            zone,
+            walls: _,
+        } = self;
+        let Some(s) = crate::rim_cone::one_distance(asks, opts) else {
+            return Ok(None);
+        };
+        let mut removals = Vec::with_capacity(2);
+        let mut made_by = Vec::with_capacity(2);
+        for ((axis, side), (_, rim)) in [(a0, n), (a1, -n)].into_iter().zip(self.walls) {
+            let Some(&first) = rim.first() else {
+                return Ok(None);
+            };
+            let (Some(at), Some(rim_edge)) = (middle(body, first), body.edge(first)) else {
+                return Ok(None);
+            };
+            let within = accuracy(body, rim_edge);
+            let away = half_space(t0, -axis, reach, budget, cx).map_err(|e| refused(e, tip, cx))?;
+            let alone = booled(body, &away, BooleanOp::Subtract, budget, cx)
+                .map_err(|e| refused(e, tip, cx))?
+                .body;
+            let loops = wall_loops(&alone, t0, axis, zone);
+            let found = rim_loop(&alone, &loops, host, (at, within), budget, cx.stop);
+            let loop_edges = found.map_err(|e| refused(e, tip, cx))?;
+            let Some(ask) = asks.first() else {
+                return Ok(None);
+            };
+            let whole = BlendAsk {
+                edges: loop_edges,
+                size: ask.size.clone(),
+                section: ask.section,
+            };
+            // the blend's own chamfer of the wall's whole rim (row PF6269 holds its setbacks)
+            let chamfered = cx.metered(budget, |cx| {
+                crate::insert::blend_step(&alone, &[whole], opts, cx)
+            })?;
+            if !holds(host, (t0, axis), &chamfered.made, s, zone) {
+                return Err(refused(GrooveTipError::NotHeld, tip, cx));
+            }
+            let ring = booled(
+                &alone,
+                &chamfered.done.body,
+                BooleanOp::Subtract,
+                budget,
+                cx,
+            )
+            .map_err(|e| refused(e, tip, cx))?
+            .body;
+            let keep = half_space(t0, side, reach, budget, cx).map_err(|e| refused(e, tip, cx))?;
+            let kept = booled(&ring, &keep, BooleanOp::Intersect, budget, cx)
+                .map_err(|e| refused(e, tip, cx))?
+                .body;
+            removals.push(kept);
+            let surfaces: Vec<(Surface, crate::MadeBlend)> = chamfered
+                .made
+                .iter()
+                .filter_map(|m| {
+                    let f = chamfered.done.body.face(m.face)?;
+                    Some((f.surface().clone(), m.blend.clone()))
+                })
+                .collect();
+            made_by.push((side, rim.first().copied(), surfaces));
+        }
+        let [r0, r1] = removals.as_slice() else {
+            return Ok(None);
+        };
+        let first =
+            booled(body, r0, BooleanOp::Subtract, budget, cx).map_err(|e| refused(e, tip, cx))?;
+        let second = booled(&first.body, r1, BooleanOp::Subtract, budget, cx)
+            .map_err(|e| refused(e, tip, cx))?;
+        let done = first.then(second);
+        Ok(Some(Trimmed {
+            done,
+            said: Vec::new(),
+            made_by,
+        }))
+    }
+
+    /// The two bevels trimmed on each other by the union of the walls' chamfered parts.
+    ///
+    /// # Errors
+    ///
+    /// [`option_f`]'s.
+    fn united(
+        &self,
+        asks: &[BlendAsk],
+        opts: &BlendOptions,
+        tip: VertexId,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Trimmed>, InsertError> {
+        let &Self {
+            body,
+            host,
+            tips: [t0, t1],
+            axes: [a0, a1],
+            n,
+            reach,
+            zone,
+            walls: _,
+        } = self;
+        let mut walls = Vec::with_capacity(2);
+        for ((axis, side), (_, rim)) in [(a0, n), (a1, -n)].into_iter().zip(self.walls) {
+            let Some(&first) = rim.first() else {
+                return Ok(None);
+            };
+            let (Some(at), Some(rim_edge)) = (middle(body, first), body.edge(first)) else {
+                return Ok(None);
+            };
+            let found = Wall::read(
+                body,
+                host,
+                (t0, axis),
+                (t1 - t0, if side == n { a1 } else { a0 }),
+                (at, accuracy(body, rim_edge)),
+                reach,
+                budget,
+                cx,
+            );
+            walls.push((found.map_err(|e| refused(e, tip, cx))?, side, rim));
+        }
+        let [(w0, ..), (w1, ..)] = walls.as_slice() else {
+            return Ok(None);
+        };
+        let Some(ask) = asks.first() else {
+            return Ok(None);
+        };
+        let Some(s) = crate::rim_cone::one_distance(asks, opts) else {
+            return Ok(None);
+        };
+        let [Some(d0), Some(d1)] = [w0.slab(w1, s), w1.slab(w0, s)] else {
+            return Err(refused(GrooveTipError::SlabSide, tip, cx));
+        };
+        let mut cuts = Vec::with_capacity(2);
+        let mut made_by = Vec::with_capacity(2);
+        for ((wall, side, rim), slab) in walls.iter().zip([d0, d1]) {
+            let cut = wall
+                .cut(body, host, &slab, budget, cx)
+                .map_err(|e| refused(e, tip, cx))?;
+            let whole = BlendAsk {
+                edges: cut.rim,
+                size: ask.size.clone(),
+                section: ask.section,
+            };
+            // the blend's own chamfer of the wall's whole rim
+            let chamfered = cx.metered(budget, |cx| {
+                crate::insert::blend_step(&cut.done.body, &[whole], opts, cx)
+            })?;
+            if !holds(host, wall.plane(), &chamfered.made, s, zone) {
+                return Err(refused(GrooveTipError::NotHeld, tip, cx));
+            }
+            let surfaces: Vec<(Surface, crate::MadeBlend)> = chamfered
+                .made
+                .iter()
+                .filter_map(|m| {
+                    let f = chamfered.done.body.face(m.face)?;
+                    Some((f.surface().clone(), m.blend.clone()))
+                })
+                .collect();
+            made_by.push((*side, rim.first().copied(), surfaces));
+            let mut chamfered = chamfered.done;
+            from_rims(&cut.done.changes, &mut chamfered.changes);
+            cuts.push(cut.done.kind().then(chamfered));
+        }
+        let [one, other]: [Done<_>; 2] = match cuts.try_into() {
+            Ok(two) => two,
+            Err(_) => return Ok(None),
+        };
+        let united = booled(&one.body, &other.body, BooleanOp::Union, budget, cx)
+            .map_err(|e| refused(e, tip, cx))?;
+        // what each wall's chamfer said besides, on what its entities became
+        let mut said = carried(&one.report.warnings, None, &united.changes);
+        said.extend(carried(
+            &other.report.warnings,
+            Some(Operand::from_raw(1)),
+            &united.changes,
+        ));
+        let changes = one
+            .changes
+            .reunite(&other.changes, united.changes, &united.body);
+        let done = Done::new(united.body, changes, united.report);
+        Ok(Some(Trimmed {
+            done,
+            said,
+            made_by,
+        }))
+    }
 }
 
 /// One wall of the groove: its plane, and its whole rim on the host cut by it alone.
@@ -331,6 +519,11 @@ struct Cut {
 const PIECES: u32 = 64;
 
 impl Wall {
+    /// The plane: a point of it and its normal.
+    fn plane(&self) -> (Point3, Vec3) {
+        (self.frame.origin(), Vec3::from(self.frame.z()))
+    }
+
     /// The wall through `at` with its normal `axis` into its material, the root along `root` and
     /// the other wall's material on the side of `other`; its whole rim read on `body` cut by the
     /// wall's half-space alone.
@@ -531,73 +724,80 @@ impl Wall {
         done.changes = own(done.changes, &[]);
         Ok(Cut { done, rim })
     }
-
-    /// Whether `made`, the chamfer `s` of this wall's whole rim on `host`, holds its distance all
-    /// along: at every station by itself, or by one offset where the rim's section changes so
-    /// little ([`Wall::drift`]) that the distance that offset gives keeps to half the `zone` (the
-    /// most the blend lets the offsets of a chain's links differ for one to serve them all,
-    /// [`crate::wedge::unfold`]).
-    fn holds(&self, host: &Surface, made: &[MadeFace], s: f64, zone: f64) -> bool {
-        // written so that a drift that is not finite does not hold
-        made.iter().all(held) || self.drift(host, s).is_some_and(|d| d <= 0.5 * zone)
-    }
-
-    /// How far the distance `s` drifts along the whole rim on a torus `host` where one offset is
-    /// kept: nothing for a wall square to the ring's axis, whose rim is a parallel, and more the
-    /// more it leans. `None` for another host, or a torus that meets itself.
-    ///
-    /// The wall's normal is `a A + h`, `A` the ring's axis and `h` square to it, and the wall `d`
-    /// from the ring's centre. At the tube's angle `v` the torus's normal is `cos v` outwards and
-    /// `sin v` along `A`; for a point on the wall `a r sin v` is `d` less `h` by the point's place
-    /// from the axis, at most `|h| (R + r)`. So the cosine `q` between the two normals is within
-    /// `|h| (R + r) / r + |h|` of `d / r`. One offset sets back by `sqrt((1 - q) / (1 + q))` of
-    /// itself (its inverse for the other side, the same ratio), which gives the first term. The
-    /// second is the host's bend in the section: `1 / r` across a parallel, and where the rim runs
-    /// off the parallel by an angle whose sine is at most `|h| / sqrt(1 - q^2)`, off that by its
-    /// square times what the torus's two bends differ by.
-    ///
-    /// A wall that holds the axis has one wedge all along too, square, but the host bends one way
-    /// across its rim on the ring's outside and the other way inside, so one offset holds no
-    /// distance there: such a rim is asked for its stations like any other.
-    fn drift(&self, host: &Surface, s: f64) -> Option<f64> {
-        let Surface::Torus(t) = host else {
-            return None;
-        };
-        let (major, minor) = (t.major().mm(), t.minor().mm());
-        if minor >= major {
-            return None;
-        }
-        let (n, axis) = (Vec3::from(self.frame.z()), Vec3::from(t.frame().z()));
-        let h = n.cross(axis).length();
-        let d = (self.frame.origin() - t.frame().origin()).dot(n) / minor;
-        let off = h * (major + minor) / minor + h;
-        let (lo, hi) = ((d - off).max(-1.0), (d + off).min(1.0));
-        let offset = |q: f64| ((1.0 + q) / (1.0 - q)).sqrt();
-        let square = 1.0 - lo.abs().max(hi.abs()).powi(2);
-        let bend = h * h / square * (1.0 / minor + 1.0 / (major - minor));
-        Some(s * (offset(hi) / offset(lo) - 1.0) + s * s * bend)
-    }
 }
 
-/// Whether the bisector of the two `walls`, each a point of its plane and its normal, takes the
-/// torus `host` onto itself: it holds the ring's centre, and its normal is along the axis or
-/// square to it.
+/// Whether `made`, the chamfer `s` of the whole rim of the wall through `at` with normal `n` on
+/// `host`, holds its distance all
+/// along: at every station by itself, or by one offset where the rim's section changes so
+/// little ([`drift`]) that the distance that offset gives keeps to half the `zone` (the
+/// most the blend lets the offsets of a chain's links differ for one to serve them all,
+/// [`crate::wedge::unfold`]).
+fn holds(host: &Surface, wall: (Point3, Vec3), made: &[MadeFace], s: f64, zone: f64) -> bool {
+    // written so that a drift that is not finite does not hold
+    made.iter().all(held) || drift(host, wall, s).is_some_and(|d| d <= 0.5 * zone)
+}
+
+/// How far the distance `s` drifts along the whole rim on a torus `host` where one offset is
+/// kept: nothing for a wall square to the ring's axis, whose rim is a parallel, and more the
+/// more it leans. `None` for another host, or a torus that meets itself.
 ///
-/// Read on the planes as they are stored and to rounding alone, no zone and no angle allowed: a
-/// slit beside the mirror by less than the zone is one that nothing here shows decided.
-fn mirrors(host: &Surface, [(o0, a0), (o1, a1)]: [(Point3, Vec3); 2]) -> bool {
-    // room for the rounding of a few products and sums of the terms they are a share of
-    const ROUNDING: f64 = 32.0 * f64::EPSILON;
+/// The wall's normal is `a A + h`, `A` the ring's axis and `h` square to it, and the wall `d`
+/// from the ring's centre. At the tube's angle `v` the torus's normal is `cos v` outwards and
+/// `sin v` along `A`; for a point on the wall `a r sin v` is `d` less `h` by the point's place
+/// from the axis, at most `|h| (R + r)`. So the cosine `q` between the two normals is within
+/// `|h| (R + r) / r + |h|` of `d / r`. One offset sets back by `sqrt((1 - q) / (1 + q))` of
+/// itself (its inverse for the other side, the same ratio), which gives the first term. The
+/// second is the host's bend in the section: `1 / r` across a parallel, and where the rim runs
+/// off the parallel by an angle whose sine is at most `|h| / sqrt(1 - q^2)`, off that by its
+/// square times what the torus's two bends differ by.
+///
+/// A wall that holds the axis has one wedge all along too, square, but the host bends one way
+/// across its rim on the ring's outside and the other way inside, so one offset holds no
+/// distance there: such a rim is asked for its stations like any other.
+fn drift(host: &Surface, (at, n): (Point3, Vec3), s: f64) -> Option<f64> {
     let Surface::Torus(t) = host else {
-        return false;
+        return None;
     };
-    let (centre, axis) = (t.frame().origin(), Vec3::from(t.frame().z()));
-    let n = a0 - a1;
-    // the bisector is where both walls are as far: `(p - o0) . a0 = (p - o1) . a1`
-    let off = (centre - o0).dot(a0) - (centre - o1).dot(a1);
-    let terms = [centre, o0, o1].map(|p| (p - Point3::ORIGIN).length());
-    off.abs() <= ROUNDING * terms.iter().sum::<f64>()
-        && (n.cross(axis).length() <= ROUNDING || n.dot(axis).abs() <= ROUNDING)
+    let (major, minor) = (t.major().mm(), t.minor().mm());
+    if minor >= major {
+        return None;
+    }
+    let axis = Vec3::from(t.frame().z());
+    let h = n.cross(axis).length();
+    let d = (at - t.frame().origin()).dot(n) / minor;
+    let off = h * (major + minor) / minor + h;
+    let (lo, hi) = ((d - off).max(-1.0), (d + off).min(1.0));
+    let offset = |q: f64| ((1.0 + q) / (1.0 - q)).sqrt();
+    let square = 1.0 - lo.abs().max(hi.abs()).powi(2);
+    let bend = h * h / square * (1.0 / minor + 1.0 / (major - minor));
+    Some(s * (offset(hi) / offset(lo) - 1.0) + s * s * bend)
+}
+
+/// Whether the plane through `at` square to `n` takes `host` onto itself to within `zone`, over
+/// a torus's whole surface or the part of a cylinder within `reach` of `at`.
+///
+/// The image has its centre `o` moved by `2 |(o - at) . n|`, and its axis `z` turned to
+/// `z - 2 (z . n) n`: from `z` by a chord of `2 |z . n|`, from `-z` (the same axis) by
+/// `2 |z x n|`. The turn that takes the one axis to the other moves a point `l` from the centre
+/// by at most the chord times `l`, and the surface has no other freedom, so the sum is how far
+/// any point of the image can stand from the host. A cylinder's centre is any point of its
+/// axis: the foot of `at` is taken.
+fn mirrors(host: &Surface, n: Vec3, at: Point3, reach: f64, zone: f64) -> bool {
+    let (centre, z, far) = match host {
+        Surface::Cylinder(c) => {
+            let (o, z) = (c.frame().origin(), Vec3::from(c.frame().z()));
+            let foot = o + z * (at - o).dot(z);
+            (foot, z, reach + (foot - at).length())
+        }
+        Surface::Torus(t) => (
+            t.frame().origin(),
+            Vec3::from(t.frame().z()),
+            t.major().mm() + t.minor().mm(),
+        ),
+        _ => return false,
+    };
+    let turn = z.dot(n).abs().min(z.cross(n).length());
+    2.0 * ((centre - at).dot(n).abs() + turn * far) <= zone
 }
 
 /// The direction square to the torus or cylinder `host` at its point nearest `p`; `None` for
@@ -816,6 +1016,9 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
 
+    use scx_num::frame::Sense;
+    use scx_surface::{Cylinder, Torus};
+
     use super::*;
 
     /// The torus's lower half: its flat face is a ring whose two loops, the circles of radius
@@ -1015,14 +1218,9 @@ mod tests {
         let one = chamfer(&flat, rim);
         assert!(!one.is_empty() && !one.iter().any(held), "{one:?}");
         let square = wall(&ring, Point3::ORIGIN, -Vec3::Z, Vec3::Y, outer);
-        assert!(square.holds(&host, &one, s, zone));
-        assert!(square.drift(&host, s).unwrap() < 1e-12);
+        assert!(holds(&host, square.plane(), &one, s, zone));
+        assert!(drift(&host, square.plane(), s).unwrap() < 1e-12);
 
-        let turned = |at: Point3, n: Vec3| Wall {
-            frame: Frame::new(at, n, Vec3::Y).unwrap(),
-            pieces: Vec::new(),
-            on_rim: (at, 0.0),
-        };
         for (what, at, n, holds) in [
             (
                 "leaning 1e-9",
@@ -1050,12 +1248,12 @@ mod tests {
                 false,
             ),
         ] {
-            let w = turned(at, n);
+            let n = n.normalized().unwrap().as_vec();
             assert_eq!(
-                w.holds(&host, &one, s, zone),
+                holds(&host, (at, n), &one, s, zone),
                 holds,
                 "{what}: {:?}",
-                w.drift(&host, s)
+                drift(&host, (at, n), s)
             );
         }
 
@@ -1079,7 +1277,7 @@ mod tests {
         let (cut, rim) = rim_of(&ring, &mut budget);
         let short = chamfer(&cut, rim);
         assert!(!short.is_empty() && !short.iter().any(held), "{short:?}");
-        assert!(!slit.holds(&host, &short, s, zone));
+        assert!(!holds(&host, slit.plane(), &short, s, zone));
         let air = |lean: f64, cx: &mut Cx<'_>, budget: &mut Budget| {
             let (sn, c) = scx_num::fmath::sin_cos(lean);
             let n = Vec3::new(c, 0.0, sn);
@@ -1099,46 +1297,74 @@ mod tests {
             !stations.is_empty() && stations.iter().all(held),
             "{stations:?}"
         );
-        assert!(slit.holds(&host, &stations, s, zone));
+        assert!(holds(&host, slit.plane(), &stations, s, zone));
     }
 
-    /// The pair is owed unless the walls' bisector mirrors the ring to rounding: in any frame, and
-    /// not where it stands beside the axis by less than the zone or turns by less than an angle
-    /// taken as none elsewhere.
+    /// Option F trims the two chamfers on the walls' bisector, which holds only where that
+    /// plane mirrors the host: off it the two bevels cross the plane in different curves and
+    /// the trim leaves a step. So a slit turned about z on the case lab's torus (tube 10 about z
+    /// through (0, -35, 0)) or on its rod along x is trimmed by the union, at 15 and 20 degrees as
+    /// at a hundredth; only the untilted slit is trimmed on the bisector.
     #[test]
-    fn a_bisector_beside_the_rings_mirror_is_none() {
-        let lean = 5.0_f64.to_radians();
-        let turned = Frame::new(
-            Point3::new(311.7, -42.3, 95.1),
-            Vec3::new(0.3, -0.7, 0.6),
-            Vec3::new(0.9, 0.2, 0.1),
-        )
-        .unwrap();
-        let level = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-        for f in [level, turned] {
-            let [x, y, z] = [f.x(), f.y(), f.z()].map(Vec3::from);
-            let host = with_cx(|cx| {
-                let ring = Frame::new(f.origin() - y * 35.0, z, -y).unwrap();
-                let mm = Length::from_mm;
-                scx_make::torus(&ring, mm(35.0), mm(10.0), cx).unwrap().body
-            });
-            let host = surface(&host);
-            // the slit `beside` the mirror along x, turned `by` about the ring's axis
-            let slit = |beside: f64, by: f64| {
-                let (sn, c) = scx_num::fmath::sin_cos(lean);
-                let (st, ct) = scx_num::fmath::sin_cos(by);
-                [-1.0, 1.0].map(|side| {
-                    let across = (x * ct + y * st) * (side * c);
-                    let root = f.origin() + z * 6.15 + x * beside;
-                    // a point of the wall off the root
-                    let along = (x * ct + y * st) * (side * sn) + z * c;
-                    (root + along * 7.3, across - z * sn)
-                })
-            };
-            assert!(mirrors(&host, slit(0.0, 0.0)), "{f:?}");
-            assert!(!mirrors(&host, slit(1e-9, 0.0)), "{f:?}: beside");
-            // about the tube's middle, so the bisector turns off the ring's centre too
-            assert!(!mirrors(&host, slit(0.0, 1e-10)), "{f:?}: turned");
+    fn a_tilted_slit_is_not_trimmed_on_the_bisector() {
+        let mm = Length::from_mm;
+        let ring = Frame::new(Point3::new(0.0, -35.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let rod = Frame::new(Point3::new(-40.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+        let torus = Surface::Torus(Torus::new(ring, mm(35.0), mm(10.0), Sense::Forward).unwrap());
+        let cylinder = Surface::Cylinder(Cylinder::new(rod, mm(10.0), Sense::Forward).unwrap());
+        for (tilt, mirrored) in [(0.0_f64, true), (0.01, false), (15.0, false), (20.0, false)] {
+            let (sn, c) = scx_num::fmath::sin_cos(tilt.to_radians());
+            // the bisector's normal, x turned about z; the root's tip on y turned the same
+            let (n, tip) = (Vec3::new(c, sn, 0.0), Point3::new(-6.0 * sn, 6.0 * c, 8.0));
+            for host in [&torus, &cylinder] {
+                let got = mirrors(host, n, tip, 90.0, 1e-5);
+                assert_eq!(got, mirrored, "{tilt} {host:?}");
+            }
         }
+    }
+
+    /// The bisector mirrors the host only as far as no point of its image leaves the host by
+    /// more than the zone: turned 1e-5 rad off the torus's axis or off a plane through it, or off
+    /// square to the rod or its axis, the far points leave it by tens of zones (35 sin(2e-5) =
+    /// 7e-4 on the torus's major circle), though the cosine between the two directions is 1 to
+    /// 5e-11. A plane beside the centre moves the image by twice its offset.
+    #[test]
+    fn a_bisector_turned_or_beside_the_centre_is_no_mirror() {
+        let mm = Length::from_mm;
+        let (sn, c) = scx_num::fmath::sin_cos(1e-5);
+        let at = Point3::new(3.0, -2.0, 1.0);
+        let on = |z: Vec3, x: Vec3| Frame::new(at, z, x).unwrap();
+        let torus = Torus::new(on(Vec3::Z, Vec3::X), mm(35.0), mm(10.0), Sense::Forward);
+        let rod = Cylinder::new(on(Vec3::Z, Vec3::X), mm(10.0), Sense::Forward);
+        let hosts = [
+            Surface::Torus(torus.unwrap()),
+            Surface::Cylinder(rod.unwrap()),
+        ];
+        for host in &hosts {
+            for (n, turned) in [
+                (Vec3::Z, Vec3::new(sn, 0.0, c)),
+                (Vec3::X, Vec3::new(c, 0.0, sn)),
+            ] {
+                assert!(mirrors(host, n, at, 60.0, 1e-5), "{n:?} {host:?}");
+                assert!(
+                    !mirrors(host, turned, at, 60.0, 1e-5),
+                    "{turned:?} {host:?}"
+                );
+            }
+            for (off, ok) in [(4e-6, true), (6e-6, false)] {
+                let beside = at + Vec3::X * off;
+                assert_eq!(
+                    mirrors(host, Vec3::X, beside, 60.0, 1e-5),
+                    ok,
+                    "{off} {host:?}"
+                );
+            }
+        }
+        // along the axis a rod is its own image at any offset, a torus is not
+        let along = at + Vec3::Z * 6e-6;
+        let got = hosts
+            .each_ref()
+            .map(|h| mirrors(h, Vec3::Z, along, 60.0, 1e-5));
+        assert_eq!(got, [false, true]);
     }
 }

@@ -317,19 +317,35 @@ fn a_turned_slits_bevels_trim_each_other_where_they_meet() {
     }
 }
 
-/// Row `PF7435`: while the check leaves the torus against a bevel that runs round undecided, the
-/// chamfer's own result owes the pair; a slit whose bisector mirrors the torus, where the check
-/// decides it, owes none, nor does a turned one whose bevels meet.
+/// Row `PF7435`: a turned slit's two parts are united and no pair of the result is asked, so it owes
+/// the pair, whether its bevels run round or meet: the full check leaves the torus against a bevel
+/// undecided on slits of both kinds. A slit whose bisector mirrors the torus is trimmed on that
+/// plane and owes none.
 #[test]
-fn a_turned_slits_bevel_that_runs_round_is_owed() {
+fn a_turned_slits_bevels_owe_their_pair() {
     let owed = WarningKind::Sampled {
         owed: Owed::EditPairs,
     };
-    for (tilt, s, owes) in [(15.0, 1.5, true), (0.0, 1.5, false), (15.0, 1.2, false)] {
+    for (tilt, s, owes) in [(15.0, 1.5, true), (15.0, 1.2, true), (0.0, 1.5, false)] {
         let body = grooved_turned(true, 6.15, 5.0, tilt, Proofs::Sample);
         let (_, warnings) = chamfer_under(&body, &rims(&body), s, Proofs::Sample).unwrap();
         let said = warnings.iter().any(|w| w.kind == owed);
         assert_eq!(said, owes, "tilt {tilt} s {s}: {warnings:?}");
+    }
+}
+
+/// Untilted slits that the union refused, "no closed form yet" for the torus against a bevel, and
+/// the trim on the bisector builds: the sizes about `s* = (10 + zA) tan(half)` they were found at.
+///
+/// Truth: `union_truth.py` at 400 2000, within 4e-4 of 200 1000.
+#[test]
+fn an_untilted_slit_is_trimmed_on_its_mirror() {
+    for (z_a, half, share, want) in [
+        (7.0, 10.0, 0.9999, 68_845.885_419),
+        (6.15, 5.0, 0.95, 69_025.403_294),
+    ] {
+        let s = share * (10.0 + z_a) * fmath::tan(f64::to_radians(half));
+        turned_at_union(0.0, (z_a, half), s, Proofs::Sample, want);
     }
 }
 
@@ -556,17 +572,30 @@ fn comes_from_where_it_lies(what: &str, body: &Brep, rim: &[EdgeId], u: &Brep, c
         let Origin::Edge(e) = o else {
             panic!("{what}: {x:?} is not on {o:?}: {points:?}");
         };
-        let on_bevel = bevels(e).iter().any(|&b| match x {
-            Entity::Vertex(v) => {
-                let b = u.edge(b).unwrap();
-                b.start().id() == v || b.end().id() == v
-            }
-            x => x == Entity::Edge(b),
-        });
-        assert!(
-            rim.contains(&e) && on_bevel,
-            "{what}: {x:?} is not on {o:?}: {points:?}"
-        );
+        let on_bevel = |r: EdgeId| {
+            bevels(r).iter().any(|&b| match x {
+                Entity::Vertex(v) => {
+                    let b = u.edge(b).unwrap();
+                    b.start().id() == v || b.end().id() == v
+                }
+                x => x == Entity::Edge(b),
+            })
+        };
+        // or `e` runs into the rim, and `x` carries it on across a bevel from there
+        let ends = |e: EdgeId| {
+            let e = body.edge(e).unwrap();
+            [e.start().id(), e.end().id()]
+        };
+        let into_rim = rim
+            .iter()
+            .any(|&r| ends(r).iter().any(|v| ends(e).contains(v)));
+        let across = into_rim && rim.iter().any(|&r| on_bevel(r));
+        let named = if rim.contains(&e) {
+            on_bevel(e)
+        } else {
+            across
+        };
+        assert!(named, "{what}: {x:?} is not on {o:?}: {points:?}");
     };
     for e in u.edges().map(scx_brep::Edge::id) {
         let points = on_edge(e);
