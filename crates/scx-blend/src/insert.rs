@@ -18397,6 +18397,25 @@ impl Insert<'_> {
             .any(|(end, v)| matches!(end, FaceEnd::Seam { vertex, .. } if closed || *vertex != v))
     }
 
+    /// Whether the piece past the seam `s` of `e`'s run lies in the place `e` leaves on its own
+    /// faces toward that end: the chain ends there; or (row `PF4478`) the next link's own piece
+    /// meets it there; or (row `PF1992`) the run lay on a smooth neighbour of `e`'s face and
+    /// rolls back onto that face before the join, where the next link's run goes on.
+    fn rolls_to_its_end(&self, e: EdgeId, s: &crate::plan::Seam) -> bool {
+        s.next.is_none()
+            || s.meets
+            || self.body.edge(e).is_some_and(|x| {
+                let run = corner::planned_of(self.plan, e)
+                    .and_then(crate::plan::Planned::trace)
+                    .and_then(|t| t.runs().get(s.run));
+                run.is_some_and(|r| {
+                    r.edge() == e
+                        && x.fins().any(|f| f.face == s.at.onto)
+                        && x.fins().any(|f| !r.faces().contains(&f.face))
+                })
+            })
+    }
+
     /// The seam a roll-on's piece to its run's own end `v` on `e` rolled on over (row
     /// `PF1002`, [`crate::trace::Toward::End`]). A link may roll on at both its ends (row
     /// `PF1157`), each piece over its own crossing toward its own end.
@@ -18407,8 +18426,7 @@ impl Insert<'_> {
             .seams()
             .iter()
             .find(|s| {
-                // row PF4478: or a chained roll-on's piece meeting the next link's there
-                (s.next.is_none() || s.meets)
+                self.rolls_to_its_end(e, s)
                     && s.at.vertex == v
                     && runs.get(s.run).is_some_and(|r| r.edge() == e)
             })
@@ -18445,7 +18463,7 @@ impl Insert<'_> {
         planned
             .seams()
             .iter()
-            .filter(|s| (s.next.is_none() || s.meets) && s.at.vertex == v)
+            .filter(|s| self.rolls_to_its_end(e, s) && s.at.vertex == v)
             .filter_map(|s| runs.get(s.run))
             .filter(|r| r.edge() == e)
             .all(|r| own.iter().all(|f| r.faces().contains(f)))
