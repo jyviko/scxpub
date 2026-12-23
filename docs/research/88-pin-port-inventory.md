@@ -152796,3 +152796,23 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+
+## PF7566 and PF7351 as built (12-23): unequal rounds at a corner beside flat nets
+
+- Three rounds of one convexity at a corner, two of one size, between nets built a clean solid of the wrong size: `corner::saddle` took a corner's rounds only between
+  stored planes, so on nets the odd round did not go first and the corner fell to the setback fill. Where the corner has room, a larger odd round now goes first there as
+  between planes, and the pair's ball rolls round it.
+- No net is read as a plane, with geometry promotion on or off. The corner's three edges span a plane for each wall (`saddle::beside_nets`), and `flat::held_to` bounds the
+  wall's control points from that plane by the approximation tolerance. The walls stay nets. The bound is of place, not of slope, so the room of each pair edge and a smooth
+  arc between their pieces are read off the first pass's body; a miss is `RollRefused` (`NoRoom`, `NoArc`) at the corner.
+- A net proved within the tolerance of no plane keeps the corner's own route, the setback, as a curved analytic wall does. One proved neither is refused, `ViaSetback`
+  `UnequalSizes`; so is a smaller odd round, until the tight corner is built beside nets.
+- The corner of both convexities, and the equal one at a cliff, are taken between stored planes only, as before.
+- A suitcase with room (3, 3 and 8 at a cube's corner) is such a corner, so on nets it is now the planes' body with promotion off too, where PF7379 refused it by name
+  (`line_turn_twins`, `a_suitcase_on_a_twin_is_the_planes`).
+- Kites of 45, 90 and 120 degrees and a pocket, 2, 2 and 3 or 4: the closed form within 7e-11 mm3 under Prove and 3e-6 mm3 under Sample (`unequal_nets`). A post on a slab,
+  its uprights 2 or 2.5 and its foot and top 1: within 3e-10 and 2e-6 mm3 (`pass_order`); before, 1.70 and 2.24 mm3 short.
+- Open: three sizes all different, a leaning odd edge smaller than the pair, and a corner without room keep their setback fill, on nets as on planes. Beside a side net
+  that is not flat to rounding (bowed 1e-7 mm), Sample refuses `NoArc` where Prove builds.
+- sampled: none new. retries: none. slow-downs: beside nets two passes, and one pass over each net's control points, in place of one pass and the fill. splits: the
+  smaller odd round, refused, above.

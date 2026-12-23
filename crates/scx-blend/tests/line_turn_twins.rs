@@ -325,30 +325,41 @@ fn setbacks_asked(body: &Brep) -> [(&'static str, BlendOptions); 2] {
     [("style", style), ("distance", distance)]
 }
 
-/// On planes the small ball rolls round the large round, a torus. The large round takes its
-/// strip over the whole upright, the small ones theirs over the 32 left of each edge and a
-/// quarter turn about the upright's axis, 8 away less the strip's own depth (Pappus). On the
-/// twin the same where promotion reads its planes, else refused by name: the setback fill is
+/// Two rounds of `r` = 3 and one of `R` at a cube's corner, 8 and to either side of it, and 5, under
+/// `2 r`: the small ball rolls round the large round, a torus of major radius `R - r`. On the twin
+/// the same, promotion or not: the large round goes first and the small ball rolls round it along
+/// the nets (row `PF7566`; without promotion it was refused by name before). The setback fill is
 /// another body.
+///
+/// Truth, by hand: the rounds take their sections along their runs, `(1 - pi/4) R^2` on 40 and
+/// `(1 - pi/4) r^2` on `40 - R` twice, and round the corner the small section, its centroid
+/// `r^3 (5/6 - pi/4)` in moment from the wall, turns a quarter about the large round's axis
+/// (Pappus): 567.2971221132, 695.2292530058 and 840.3295308266 for 7, 8 and 9. Slicing the
+/// corner level by level gives the same: at the height where the small round stands `d` in,
+/// the square of side `40 - d` less `(1 - pi/4) (R - d)^2`.
 #[test]
-fn a_suitcase_on_a_twin_is_the_planes_or_refused_by_name() {
-    let strip = |r: f64| (1.0 - PI / 4.0) * r * r;
-    let shared = (5.0 / 3.0 - PI / 2.0) * 27.0;
-    let turned = PI / 2.0 * (8.0 * strip(3.0) - shared / 2.0);
-    let want = 64000.0 - 40.0 * strip(8.0) - 64.0 * strip(3.0) - turned;
-    let (body, auto) = (cube(), BlendOptions::default());
+fn a_suitcase_on_a_twin_is_the_planes() {
+    let body = cube();
     let net = twin(&body);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        for on in [&body, &net] {
-            held(
-                "suitcase",
-                &suitcase(on, proofs, true, &auto).unwrap(),
-                10,
-                want,
-            );
+    let (small, large): (&[[f64; 3]], &[[f64; 3]]) = (&TOP[..2], &[[0.0, 0.0, 20.0]]);
+    let (r, side, s) = (3.0_f64, 40.0, 1.0 - PI / 4.0);
+    for big in [5.0, 7.0, 8.0, 9.0] {
+        let turned = PI / 2.0 * (big * s * r * r - (5.0 / 6.0 - PI / 4.0) * r * r * r);
+        let taken = side * s * big * big + 2.0 * (side - big) * s * r * r + turned;
+        let want = side * side * side - taken;
+        let asks = [(small, r), (large, big)];
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for (on, promote, form) in [
+                (&body, true, "planes"),
+                (&net, true, "twin, promoted"),
+                (&net, false, "twin"),
+            ] {
+                let what = format!("suitcase {big}, {form}, {proofs:?}");
+                let got = rounded(on, &asks, proofs, promote, TurnChoice::Auto)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                held(&what, &got, 10, want);
+            }
         }
-        let label = format!("nets, {proofs:?}");
-        not_filled(&label, &suitcase(&net, proofs, false, &auto));
     }
 }
 
