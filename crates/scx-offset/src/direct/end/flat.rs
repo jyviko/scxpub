@@ -466,8 +466,8 @@ fn lift(
     // What the plane asked for leaves of the partner's section of the
     // wall, enclosed: it goes only where all of that is within the
     // resolution.
-    let [left, _] = wall.height((q, m), to);
-    if !left.is_finite() {
+    let [full, _] = wall.height((q, m), to);
+    if !full.is_finite() {
         return None;
     }
     // An end that holds none of the chord can go, and leaves the other
@@ -481,13 +481,31 @@ fn lift(
     } else {
         id
     };
+    // A side flat can exclude the disk's support point. On the clipped
+    // disk the maximum is then at a chord tip. Each flat alone gives an
+    // upper bound, also when other cuts shorten its chord.
+    let mut left = full;
+    for side in b.faces() {
+        if left.hi <= 0. {
+            break;
+        }
+        tick()?;
+        let Some(side) = outward_plane(side) else {
+            continue;
+        };
+        if side.1.dot(axis).abs() <= EPS
+            && let Some(h) = wall.clipped((q, m), to, side)
+        {
+            left = Ivl::new(left.lo.min(h.lo), left.hi.min(h.hi));
+        }
+    }
     if left.hi > zone {
         return Some(Event::Lift(end));
     }
     let clear = d + left.hi + 2. * zone;
     // Silent only where the plane is known to touch the section or miss it.
     let left = (left.hi > 0.).then(|| {
-        let [area, bound] = wall.wedge(left, (q, m), to.1);
+        let [area, bound] = wall.wedge([left, full], (q, m), to.1);
         Removed {
             how: Removal::Closed,
             area,
