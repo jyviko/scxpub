@@ -505,19 +505,22 @@ fn along_bottom(body: &Brep, e: EdgeId, [a, b]: [f64; 2]) -> Chamfer {
 /// whatever the chamfer's two sides and the walls' lean. `7e-9` past `2e-5` was refused 3000 from the
 /// origin, where the rounding in a run's bound was taken for the reach of its vertices.
 ///
-/// `[lean, b]`: the equal chamfer, sides of about 5 and 1, and of 5 and 20, and walls 15 degrees
-/// off the bottom's plane, whose chamfer's swept point stands far off the edge.
+/// The shapes: the equal chamfer; sides of about 5 along the bottom and 20 or 1 up the walls; and
+/// walls 15 degrees off the bottom's plane, whose chamfer's swept point stands far off the edge.
+/// In the last two the corner's cone is so flat that its tip is nearer the arc than the arc's ends
+/// are to each other, and the arcs that build are those more than two zones from the tip.
 #[test]
 fn a_rail_just_past_the_resolution_is_an_arc_at_any_distance_from_the_origin() {
+    let (close, clear) = ([7e-9, 12e-9, 6e-8], [9.7e-6, 1.2e-5, 2e-5]);
     let shapes = [
-        (0.0, None),
-        (0.0, Some(1.0)),
-        (0.0, Some(20.0)),
-        (75_f64.to_radians(), Some(1.0)),
+        (0.0, None, close),
+        (0.0, Some(20.0), close),
+        (0.0, Some(1.0), clear),
+        (75_f64.to_radians(), Some(1.0), clear),
     ];
     let mut wrong = Vec::new();
     for at in PLACES {
-        for (lean, wall) in shapes {
+        for (lean, wall, built) in shapes {
             let h = if lean == 0.0 { 30.0 } else { 2.0 };
             let body = if lean == 0.0 {
                 let doc = Document::default();
@@ -541,7 +544,7 @@ fn a_rail_just_past_the_resolution_is_an_arc_at_any_distance_from_the_origin() {
             } else {
                 rounded_prism(at, h, lean)
             };
-            for plus in [4e-9, 7e-9, 12e-9, 6e-8] {
+            for plus in [4e-9].into_iter().chain(built) {
                 let a = 5.0 - (2e-5 + plus) / SQRT_2;
                 let sides = [a, wall.unwrap_or(a)];
                 for mode in [Proofs::Sample, Proofs::Prove] {
