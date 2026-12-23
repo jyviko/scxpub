@@ -8,16 +8,17 @@ use std::sync::Arc;
 
 use scx_brep::{
     Absent, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, Fin, Given,
-    LoopRecord, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
+    LoopRecord, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::error::{Defect, MakeError};
@@ -281,20 +282,30 @@ impl<'d> Assembly<'d> {
             .add_face(FaceRecord::new(surface, sides, records))?)
     }
 
-    /// [`Self::face_between`] with one loop, `uses`, whose use `i` runs off `surface` by at most
-    /// `bounds[i]`.
+    /// [`Self::face_between`] whose uses, loop after loop, run off `surface` by at most `bounds`,
+    /// each then widened to hold its pcurve as written ([`lift_gap`]) and never under what
+    /// [`Draft::exact_loops`] records itself.
     pub(crate) fn face_within(
         &mut self,
         surface: Surface,
-        uses: &[(EdgeId, Sense)],
-        bounds: Vec<Option<Arc<Recorded>>>,
+        loops: &[Vec<(EdgeId, Sense)>],
+        bounds: Vec<Option<Recorded>>,
         sides: [ShellId; 2],
     ) -> Result<FaceId, MakeError> {
-        let mut records = self
-            .draft
-            .exact_loops(&surface, &[uses.to_vec()], self.doc)?;
+        let defect = || MakeError::Defect(Defect::Interval);
+        let mut records = self.draft.exact_loops(&surface, loops, self.doc)?;
         for (u, bound) in records.iter_mut().flat_map(|l| &mut l.uses).zip(bounds) {
-            u.bound = bound;
+            let Some(bound) = bound else { continue };
+            let UseGeom::Pcurve { curve: pc, .. } = &u.geom else {
+                return Err(defect());
+            };
+            let (curve, along) = self.curve(u.edge).ok_or_else(defect)?;
+            let off = lift_gap(&surface, pc, curve, along)
+                .ok_or_else(defect)?
+                .max(bound.acc.length().mm());
+            if u.bound.as_ref().is_none_or(|b| b.acc.length().mm() < off) {
+                u.bound = Some(Arc::new(runs_off_by(off).ok_or_else(defect)?));
+            }
         }
         Ok(self
             .draft
@@ -414,4 +425,65 @@ impl<'d> Assembly<'d> {
 /// `[0, 1]`, a straight edge's interval.
 fn unit() -> Result<Extent1d, MakeError> {
     Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))
+}
+
+/// `off`, an upper bound, as how far an edge or its use runs off its surface; `None` for 0.
+pub(crate) fn runs_off_by(off: f64) -> Option<Recorded> {
+    let bound = Length::from_mm(off);
+    (off > 0.0).then_some(())?;
+    Some(Recorded {
+        acc: Accuracy::new(bound)?,
+        basis: Basis::Certified(Cert {
+            claim: Claim::PcurveOnSurface,
+            bound,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    })
+}
+
+/// An upper bound on how far `curve` over `along` stands off its pcurve `pc` on `surface`, point
+/// for point at one parameter, both as they are stored: a line on a plane, or along a cone's
+/// generator, where the two are affine and so farthest apart at an end; or a circle on a plane,
+/// where they part by `c + x cos t + y sin t`, no more than `|c| + |(|x|, |y|)|`. `None` for any
+/// other pair, or no finite bound.
+pub(crate) fn lift_gap(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    along: Extent1d,
+) -> Option<f64> {
+    let apart = |a: f64, b: f64| -> Option<Vec3<Ivl>> {
+        let p = pc.enclose_over(a, b);
+        let lifted = surface.box_over(Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?)?;
+        let (lo, hi) = (lifted.min(), lifted.max());
+        let lifted = Point3::new(
+            Ivl::new(lo.x, hi.x),
+            Ivl::new(lo.y, hi.y),
+            Ivl::new(lo.z, hi.z),
+        );
+        Some(lifted - curve.enclose_over(a, b))
+    };
+    let size = |d: Vec3<Ivl>| (d.x.square() + d.y.square() + d.z.square()).sqrt();
+    let gap = match (surface, curve, pc) {
+        (Surface::Plane(_), Curve::Line(_), Curve2::Line(_)) => {
+            let [a, b] = [along.min(), along.max()].map(|t| apart(t, t).map(|d| size(d).hi));
+            a?.max(b?)
+        }
+        (Surface::Cone(_), Curve::Line(_), Curve2::Line(l)) if l.direction().x == 0.0 => {
+            let [a, b] = [along.min(), along.max()].map(|t| apart(t, t).map(|d| size(d).hi));
+            a?.max(b?)
+        }
+        (Surface::Plane(_), Curve::Circle(_), Curve2::Circle(_) | Curve2::Ellipse(_)) => {
+            use core::f64::consts::{FRAC_PI_2, PI};
+            let near = |t: f64| apart(t, t.next_up());
+            let (d0, d1, d2) = (apart(0.0, 0.0)?, near(FRAC_PI_2)?, near(PI)?);
+            let half = |v: Vec3<Ivl>| v.map(|c| c * Ivl::from(0.5));
+            let (c, x) = (half(d0 + d2), half(d0 - d2));
+            let y = d1 - c;
+            (size(c) + (size(x).square() + size(y).square()).sqrt()).hi
+        }
+        _ => return None,
+    };
+    gap.is_finite().then_some(gap)
 }

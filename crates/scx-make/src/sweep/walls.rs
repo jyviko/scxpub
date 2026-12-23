@@ -117,8 +117,17 @@ use crate::revolve::Wall;
 use crate::screw::arc_nurbs;
 
 /// Merged vertices by (section, outer-loop vertex): the place and its accuracy (mm) when
-/// past the zone, and what its turning in place collapses (PF3345, [`collapsed`]).
-type Turns = BTreeMap<(usize, usize), (Point3, Option<f64>, Option<Removed>)>;
+/// past the zone or [`Moved`], what its turning in place collapses (PF3345, [`collapsed`]), and
+/// where it moved (`None` where its places are one point).
+type Turns = BTreeMap<
+    (usize, usize),
+    (
+        Point3,
+        Option<f64>,
+        Option<Removed>,
+        Option<in_place::Moved>,
+    ),
+>;
 
 /// By `(piece, outer-loop vertex)`: the arc pieces of a turning run whose place there is short
 /// of the axis by less than the zone, between two arcs, where the exact ring tori's reach over
@@ -1553,7 +1562,7 @@ impl Plan {
                 .enumerate()
                 .filter(|(_, (_, on))| **on)
             {
-                turns.insert((p, j), (place.point(s.start()), None, None));
+                turns.insert((p, j), (place.point(s.start()), None, None, None));
             }
         }
 
@@ -3243,9 +3252,13 @@ fn turns(
             // has a cap at each end, each in a plane through that axis: the vertex is the
             // foot of its places on the axis, on both caps (their rims end on it exactly)
             let about = lone.filter(|_| a == 0 && b == n);
+            // whether the vertex stays on the plane there of the leg before the run, or of the
+            // path's cap; and after it
+            let mut legs = [false; 2];
             let point = if whole {
                 at
             } else if let Some((foot, axis)) = about {
+                legs = [true; 2];
                 foot + axis * axis.dot(at - foot)
             } else {
                 let (pa, pb) = (place(a)?, place(b)?);
@@ -3264,6 +3277,11 @@ fn turns(
                 let r = (uu * vw - uv * uw) / den;
                 let (m1, m2) = (at + u * s, to + v * r);
                 let met = m1 + (m2 - m1) * 0.5;
+                // on both legs' lines, not on a cap
+                legs = [
+                    met.is_finite() && (closed || a > 0),
+                    met.is_finite() && (closed || b < n),
+                ];
                 let met = if met.is_finite() { met } else { to + w * 0.5 };
                 // A run with a cap at one end of the open path and a wall at the other
                 // (PF3340, PF3822): the cap lies in a plane through the axis, the wall's line
@@ -3288,8 +3306,10 @@ fn turns(
                         let t = wall.ex.cross(wall.ey);
                         let meet = wp + t * ((c - wp).dot(n_cap) / t.dot(n_cap));
                         if meet.is_finite() && spread_of(meet)?.passes(zone) {
+                            legs = [true; 2];
                             meet
                         } else {
+                            legs = [false; 2];
                             let f = foot + axis * axis.dot(c - foot);
                             let off_cap = ((met - c).dot(n_cap) / n_cap.length()).abs();
                             let r = f - wp;
@@ -3425,11 +3445,20 @@ fn turns(
             } else {
                 None
             };
-            // places made one lie this far from it, the resolution or not; not where they are
-            // one to rounding
-            let size = (point - Point3::ORIGIN).length() + (at - Point3::ORIGIN).length();
-            let said = acc > zone || (removed.is_some() && in_place::real(acc, size));
-            out.insert((a, j), (point, said.then_some(acc), removed));
+            // places made one lie this far from it, the resolution or not; a vertex on every
+            // axis it turns about has one place
+            let mut one = true;
+            let mut axes = Vec::with_capacity(b - a);
+            for k in a..b {
+                if let Some(&Run::Arc { foot, axis, .. }) = runs.get(k % n) {
+                    one &= in_place::on_line(place(k)?, q, foot, axis);
+                    axes.push(axis);
+                }
+            }
+            let moved = (removed.is_some() && !one)
+                .then(|| in_place::Moved::new(&axes, about.is_some(), legs));
+            let said = acc > zone || moved.is_some();
+            out.insert((a, j), (point, said.then_some(acc), removed, moved));
         }
     }
     Ok((out, snaps))
@@ -4316,7 +4345,7 @@ impl<'p, 'd> Build<'p, 'd> {
             None
         };
         let v = match turn {
-            Some((point, acc, removed)) => {
+            Some((point, acc, removed, _)) => {
                 let v = self.asm.vertex_within(point, acc)?;
                 if let Some(r) = removed {
                     self.asm.note_removed(r);
@@ -4866,21 +4895,30 @@ impl<'p, 'd> Build<'p, 'd> {
         let normal = if end { end_out } else { start_out };
         let frame =
             Frame::new(place.at, normal, place.ex).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        let plane = Plane::new(frame);
         let mut loops = Vec::with_capacity(self.plan.loops.len());
+        let mut bounds = Vec::new();
         for l in 0..self.plan.loops.len() {
             let mut uses = Vec::with_capacity(self.count(l));
+            let mut reaches = Vec::with_capacity(self.count(l));
             for i in 0..self.count(l) {
-                uses.push(self.rim(k, l, i)?);
+                let rim = self.rim(k, l, i)?;
+                uses.push(rim);
+                reaches.push(self.off_cap((k, l, i), rim.0, &plane, end)?);
             }
             if !end {
                 uses.reverse();
                 for u in &mut uses {
                     u.1 = u.1.reversed();
                 }
+                reaches.reverse();
             }
             loops.push(uses);
+            bounds.extend(reaches);
         }
-        self.asm.face(Surface::Plane(Plane::new(frame)), &loops)
+        let sides = self.asm.sides()?;
+        self.asm
+            .face_within(Surface::Plane(plane), &loops, bounds, sides)
     }
 }
 

@@ -9726,6 +9726,35 @@ fn a_side_nearly_along_a_mitred_bends_axis_turns_as_its_cone() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// Each use of a line or a circle on a plane or a cone: its face, its place in the loop, how far
+/// its edge stands off its pcurve at most over nine paired points, and what its record says.
+fn off_their_walls(b: &Brep) -> Vec<(FaceId, usize, f64, f64)> {
+    let mut out = Vec::new();
+    for f in b.faces() {
+        let s = f.surface();
+        if !matches!(s, Surface::Plane(_) | Surface::Cone(_)) {
+            continue;
+        }
+        for (k, u) in f.uses().enumerate() {
+            let (EdgeShape::Curve { curve, interval }, UseGeom::Pcurve { curve: pc, .. }) =
+                (u.edge().shape(), &u.record().geom)
+            else {
+                continue;
+            };
+            let off = (0..=8)
+                .map(|n| interval.min() + (interval.max() - interval.min()) * f64::from(n) / 8.0)
+                .map(|t| {
+                    let p = pc.point(t);
+                    (s.point(p.x, p.y) - curve.point(t)).length()
+                })
+                .fold(0.0, f64::max);
+            let bound = u.bound().map_or(0.0, |b| b.acc.length().mm());
+            out.push((f.id(), k, off, bound));
+        }
+    }
+    out
+}
+
 /// A pointed bar's sweep along `pieces`, its tip `short` short of a bend's axis at `x = radius` in
 /// the section (`toward` the side the axis is on) and turned in place: the volume `truth(area, near)`
 /// to 1e-9 and what the body says it leaves out, Full and testkit clean, no use's record above the
@@ -9775,30 +9804,22 @@ fn tip_in_place(
     let swept = truth(area, near);
     let off = (volume - swept).abs();
     let (mut most, mut said) = (0.0_f64, 0);
-    let (mut idle, mut silent) = (Vec::new(), Vec::new());
+    let mut idle = Vec::new();
+    // no more than its use says, to the rounding of points this far out
+    let size = m
+        .body
+        .vertices()
+        .map(|v| (v.point() - Point3::ORIGIN).length());
+    let rounding = 64.0 * f64::EPSILON * size.fold(1.0, f64::max);
+    let silent: Vec<_> = off_their_walls(&m.body)
+        .into_iter()
+        .filter(|&(_, _, off, bound)| off > bound + rounding)
+        .collect();
     for f in m.body.faces() {
         for (l, lp) in f.loops().enumerate() {
             for (k, u) in lp.uses().enumerate() {
                 let bound = u.bound().map_or(0.0, |b| b.acc.length().mm());
                 most = most.max(bound);
-                // on a plane: how far the edge runs off it, against what its own use says
-                if let (
-                    Surface::Plane(plane),
-                    EdgeShape::Curve {
-                        curve,
-                        interval: along,
-                    },
-                ) = (f.surface(), u.edge().shape())
-                {
-                    let n = plane.frame().z().as_vec();
-                    let off = (0..=8)
-                        .map(|k| along.min() + (along.max() - along.min()) * f64::from(k) / 8.0)
-                        .map(|t| (curve.point(t) - plane.frame().origin()).dot(n).abs())
-                        .fold(0.0, f64::max);
-                    if off > bound + 1e-10 {
-                        silent.push((f.id(), k, off, bound));
-                    }
-                }
                 if bound <= 1.1e-7 || !matches!(f.surface(), Surface::Cone(_)) {
                     continue;
                 }
@@ -9941,4 +9962,113 @@ fn a_tip_turned_in_place_records_how_far_its_edges_leave_their_walls() {
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// A pointed bar 6 mm tall, its tip `short` short of the axis `y = 0`'s bend of radius 2 and turn
+/// `theta`, swept along the bend with the legs asked for, at `y`.
+fn short_tip(short: f64, theta: f64, legs: [bool; 2], y: f64, toward: f64) -> Brep {
+    let (s, c) = fmath::sin_cos(theta);
+    let end = p3(toward * (2.0 - 2.0 * c), y, 2.0 * s);
+    let mut pieces = vec![Piece::Arc {
+        centre: p3(toward * 2.0, y, 0.0),
+        axis: unit(0.0, toward, 0.0),
+        start: p3(0.0, y, 0.0),
+        angle: theta,
+    }];
+    if legs[0] {
+        pieces.insert(0, line(p3(0.0, y, -10.0), p3(0.0, y, 0.0)));
+    }
+    if legs[1] {
+        let to = p3(end.x + toward * 10.0 * s, y, end.z + 10.0 * c);
+        pieces.push(line(end, to));
+    }
+    let points = [
+        [-4.0, -3.0],
+        [1.0, -3.0],
+        [2.0 - short, 0.0],
+        [1.0, 3.0],
+        [-4.0, 3.0],
+    ];
+    let mut seen: Vec<[f64; 2]> = points.iter().map(|p| [toward * p[0], p[1]]).collect();
+    if toward < 0.0 {
+        seen.reverse();
+    }
+    let start = plain();
+    let at = p3(0.0, y, if legs[0] { -10.0 } else { 0.0 });
+    let start = Frame::new(at, start.z().as_vec(), start.x().as_vec()).unwrap();
+    sweep(
+        &region(&[polygon(&seen)]),
+        &start,
+        &path(&pieces),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap_or_else(|e| panic!("{short:e} {theta} {legs:?} at {y}: {e:?}"))
+    .body
+}
+
+/// Row `PF7114`: the tip moves `1e-6 tan(1/2) = 5.463e-7` along its leg, square to `y`. At
+/// `y = 2^27` that is under the rounding of the coordinates taken together, and the records say it
+/// all the same: each cone's two rims there, and the vertex. The planes along the legs hold the
+/// move and say nothing.
+#[test]
+fn a_tip_turned_in_place_far_along_its_axis_records_its_move() {
+    let y = 134_217_728.0;
+    let (s, c) = fmath::sin_cos(0.5);
+    let step = 1e-6 * s / c;
+    for toward in [1.0, -1.0] {
+        let b = short_tip(1e-6, 1.0, [true; 2], y, toward);
+        let rounding = 8.0 * f64::EPSILON * y;
+        let mut rims = 0;
+        for (f, k, off, bound) in off_their_walls(&b) {
+            assert!(off <= bound + rounding, "{f:?} {k}: {off:e} of {bound:e}");
+            let cone = matches!(b.face(f).unwrap().surface(), Surface::Cone(_));
+            if cone && bound > 0.0 {
+                assert!(bound >= step, "{f:?} {k}: {bound:e} under {step:e}");
+                rims += 1;
+            }
+            assert!(cone || bound == 0.0, "{f:?} {k}: {bound:e} on a plane");
+        }
+        assert_eq!(rims, 4, "toward {toward}");
+        let said = b.vertices().filter_map(|v| v.accuracy());
+        let said: Vec<f64> = said.map(|a| a.acc.length().mm()).collect();
+        assert!(said.len() == 1 && said[0] >= step, "{said:?}");
+    }
+}
+
+/// Row `PF7114`: near a quarter turn with one leg the tip stands between the cap's plane and the
+/// leg's line, off both: the cap's edges say so, as the leg's and the cones'.
+#[test]
+fn a_tip_between_a_cap_and_a_leg_records_both() {
+    for legs in [[false, true], [true, false]] {
+        let b = short_tip(9e-6, 1.5, legs, 0.0, 1.0);
+        let mut planes = 0;
+        for (f, k, off, bound) in off_their_walls(&b) {
+            assert!(
+                off <= bound + 1e-13,
+                "{legs:?} {f:?} {k}: {off:e} of {bound:e}"
+            );
+            let plane = matches!(b.face(f).unwrap().surface(), Surface::Plane(_));
+            planes += usize::from(plane && bound > 1e-7);
+        }
+        // two edges of the cap, and two sides of the leg with two edges each or more
+        assert!(planes >= 6, "{legs:?}: {planes}");
+    }
+}
+
+/// Row `PF7114`: a tip exactly on the axis is its cones' own apex: nothing moved, nothing is
+/// recorded.
+#[test]
+fn a_tip_on_a_bends_axis_records_nothing() {
+    for (legs, toward) in [([true; 2], 1.0), ([true; 2], -1.0), ([false, true], 1.0)] {
+        let b = short_tip(0.0, 1.0, legs, 0.0, toward);
+        for f in b.faces() {
+            assert!(
+                f.uses().all(|u| u.bound().is_none()),
+                "{legs:?} {:?}",
+                f.id()
+            );
+        }
+        assert!(b.vertices().all(|v| v.accuracy().is_none()), "{legs:?}");
+    }
 }
