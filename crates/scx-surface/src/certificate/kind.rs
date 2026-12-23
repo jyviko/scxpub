@@ -743,7 +743,7 @@ mod tests {
     /// tenths here, and the floor came out 1.2 times the points' own distance.
     #[test]
     fn a_radius_whose_square_underflows_has_no_floor() {
-        let x = 0.3 * 2f64.powi(-537);
+        let x = 0.3 * scx_num::fmath::powi(2.0, -537);
         let net = [([x, 0.0, 0.0, 1.0], [0.0; 4]); 4];
         assert!(radial_floor(&net) <= 0.0);
     }
