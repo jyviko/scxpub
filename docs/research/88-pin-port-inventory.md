@@ -150742,7 +150742,8 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
   nowhere on it from there on: the cross product of the patch's partials times the side's tangent has one sign, all three enclosed over one
   rectangle of the patch's parameters that holds every piece near the part and the feet of its ends. Where the part starts is shown not to be on the far side of
   the patch: the cross product times the way to it from a place of the patch has a lower bound of nought or more, both points enclosed from their surfaces with what
-  evaluation may lack. A start a hair under is not let go: a shallow slope makes a hair up only far inside the rim, and the crossing is there (t2's control). Where the other patch bends away from the side at the rim, tangent to it there, the slope is nought on the rim
+  evaluation may lack. A start a hair under is not let go: a shallow slope makes a hair up only far inside the rim, and the crossing is there (t2's control). So walls tangent at the rim are not proved at a
+  resolution of 1e-9, where a coincidence past it the one is off the other by less than evaluation may lack; at the default 1e-5 they are. Where the other patch bends away from the side at the rim, tangent to it there, the slope is nought on the rim
   and no part a little over `Z` from it is on a strict one: such a part is shown from its nearer end alone, by a start that
   outweighs what the slope may lack over its length. A part is shown off along the way to it from the nearest place of the other patch too: past a rim
   askew, the two may be nearer than `Z` along the patch's normal and square to its rim at once. Parts neither off nor on a rim are let go only where they are at most `Z / 2` long next to a part

@@ -1554,10 +1554,15 @@ fn the_budget_and_the_stop_end_the_look_for_a_crossing() {
 /// quarter's side lies on its inside, and that is not proved although the quarter keeps to
 /// one side: what goes on from that side of it may be on the other. Nor are a quarter through
 /// the plane and one that crosses it by less than a grid shows (row PF4788).
+///
+/// The two that are proved are so at the default resolution, 1e-5. A coincidence past the rim the quarter
+/// is off the plane by the square of that over its diameter: 1e-10 there, and at 1e-9 1e-18, far under what the
+/// evaluation of a point may lack, so that which side it is on is not known. The rest are not proved at either.
 #[test]
 fn a_side_of_both_patches_is_told_from_one_that_ends_on_the_other() {
-    let one_sided =
-        |pair: &_| proved_one_sided(pair, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let one_sided_at = |pair: &_, res| {
+        proved_one_sided_at(pair, res, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
     let flat = |[from, to]: [f64; 2]| {
         let p = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
         let e = Extent2d::from_bounds(from, -1.0, to, 1.0).unwrap();
@@ -1585,26 +1590,38 @@ fn a_side_of_both_patches_is_told_from_one_that_ends_on_the_other() {
         ("ends on it", [-1.0, 1.0], 0.0, false),
         ("through", [-1.0, 1.0], 1e-3, false),
     ] {
-        assert_eq!(one_sided(&[flat(to), under(up)]), want, "{at}");
-        assert_eq!(one_sided(&[under(up), flat(to)]), want, "{at}, turned");
-        assert_eq!(
-            one_sided(&[net(flat(to)), net(under(up))]),
-            want,
-            "{at}, nets"
-        );
+        for (name, pair) in [
+            ("given", [flat(to), under(up)]),
+            ("turned", [under(up), flat(to)]),
+            ("nets", [net(flat(to)), net(under(up))]),
+        ] {
+            let coarse = Resolution::new(mm(1e-5)).unwrap();
+            assert_eq!(one_sided_at(&pair, coarse), want, "{at}, {name}");
+            assert!(want || !one_sided_at(&pair, res()), "{at}, {name}, 1e-9");
+        }
     }
-    assert!(!one_sided(&squares_crossing_on_the_middle_row()));
+    assert!(!one_sided_at(&squares_crossing_on_the_middle_row(), res()));
 }
 
 /// Whether the survey's pairs of `pair` prove that no crossing of the patches cuts either,
 /// the survey itself on a budget of its own.
 fn proved_one_sided(
+    pair: &[(Surface, Extent2d); 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    proved_one_sided_at(pair, res(), budget, stop)
+}
+
+/// [`proved_one_sided`] at the resolution given.
+fn proved_one_sided_at(
     [(a, ae), (b, be)]: &[(Surface, Extent2d); 2],
+    res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, SsiError> {
     let whole = &mut Budget::unlimited();
-    super::Survey::new(a, ae, b, be, acc(), res(), whole, &Stop::new())
+    super::Survey::new(a, ae, b, be, acc(), res, whole, &Stop::new())
         .unwrap()
         .candidates()
         .one_sided(budget, stop)
