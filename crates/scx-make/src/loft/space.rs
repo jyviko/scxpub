@@ -51,8 +51,9 @@
 //! (the pin's `interpolate_g`). Before the rounds, the seam is moved, the same way on every
 //! section, to where no rail's run between two sections crosses it (a corner of every
 //! section in the widest free stretch, else its middle), since the span bound reads a span's
-//! nodes straight across the skin's `u`. The skin is written as two walls sharing their seams;
-//! with [`SpaceEnds::Capped`], plane caps on the first and last sections' planes close it.
+//! nodes straight across the skin's `u`; a rail that stands on it crosses it nowhere. The skin
+//! is written as one wall from each of the sections' corners to the next, two where they have
+//! none, sharing their seams; with [`SpaceEnds::Capped`], plane caps on the first and last sections' planes close it.
 //!
 //! **Refused**, naming why: fewer than two sections or a rail count outside `1..=16`; open
 //! and closed sections mixed, or a section not finite; rails covering the whole loop of a
