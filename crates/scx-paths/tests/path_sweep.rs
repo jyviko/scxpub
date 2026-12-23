@@ -4007,10 +4007,13 @@ fn an_open_leaning_profile_s_ends_are_not_one_wall() {
     let report = scx_check::check(&made.body, &mut plain.cx(&d), scx_check::Scope::Import).unwrap();
     assert!(report.list.is_empty(), "{:?}", report.list);
     assert_eq!(made.body.faces().count(), 6);
-    // the proof is the operation's work: one unit less than it takes ends the operation
-    let mut short = Budget::new(budget.used() - 1);
-    let e = open(&hook(-10.0, -8.5), &mut short).unwrap_err();
-    assert_eq!(e.name(), "property_exhausted", "{e:?}");
+    // the proof is the operation's work, and most of it here (4067 units of 4173): half of what
+    // it takes ends in the proof, one unit less in the stations, charged after it (PF6801)
+    let all = budget.used();
+    for (limit, name) in [(all / 2, "property_exhausted"), (all - 1, "exhausted")] {
+        let e = open(&hook(-10.0, -8.5), &mut Budget::new(limit)).unwrap_err();
+        assert_eq!(e.name(), name, "{limit} of {all}: {e:?}");
+    }
 }
 
 /// A path of cubics round a 100 x 60 rectangle from the middle of its lower side, the corners
