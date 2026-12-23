@@ -1475,11 +1475,11 @@ pub fn dims_word(dims: &BTreeSet<Dim>) -> String {
 /// with the side the user would expect (`twin` lines, `equivalence`), not a verdict on
 /// either side.
 ///
-/// - **verdict**: both valid, both not made, or both made and invalid; where it differs
-///   nothing else is compared, unless both made a clean body and only the case's own
-///   expectations tell them apart (a face count): the two are then compared as below, so what
-///   else is apart is not hidden behind the count (t2 1222xO).
-/// - both valid: each body read back: a missing body is **readback**, and the patches and
+/// - **verdict**: both not made, both invalid, both sound (they pass their check) but not what
+///   the case expects, or both valid. Where one is not made or invalid nothing else is
+///   compared. Two sound bodies are compared as below whatever the case expects of them (a face
+///   count), so what else is apart is not hidden behind the count (t2 1222xO).
+/// - both sound: each body read back: a missing body is **readback**, and the patches and
 ///   shape it leaves uncompared are **undecided-patches** and **undecided-shape**; then
 ///   - **patches**: the merged topology's patch counts, read whether or not the raw face
 ///     counts differ (a face cut at a NURBS image's seam is one patch);
@@ -1501,7 +1501,8 @@ pub fn twin_compare(
     let (a, b) = (off.0, on.0);
     // a body that passed its check, whatever the case expects of it
     let sound = |x: &Answer| x.rank >= 2;
-    if a.valid() != b.valid() {
+    // not made, made and invalid, sound but not as the case expects, or valid
+    if a.rank.min(3) != b.rank.min(3) {
         diff(
             Dim::Verdict,
             format!(
@@ -1513,93 +1514,77 @@ pub fn twin_compare(
             ),
         );
     }
-    match (a.valid(), b.valid()) {
-        (false, false) if (a.rank == 0) == (b.rank == 0) => {}
-        _ if sound(a) && sound(b) => {
-            let raw = match (a.counts, b.counts) {
-                (Some([f0, ..]), Some([f1, ..])) => format!("raw faces {f0} off, {f1} on"),
-                _ => "raw faces not counted".to_string(),
-            };
-            match (off.1, on.1) {
-                (Some(x), Some(y)) => {
-                    match crate::split::compare_shape(x, y, crate::pin::Allowance::NONE) {
-                        Ok(shape) => {
-                            let [p0, p1] = [shape.layouts[0].patches, shape.layouts[1].patches];
-                            if p0 != p1 {
-                                diff(Dim::Patches, format!("{p0} off, {p1} on ({raw})"));
-                            }
-                            // counted on the bodies read back, so a count missing from an
-                            // answer is never read as agreement
-                            let faces = shape.layouts.map(|l| l.faces);
-                            if p0 == p1 && faces[0] != faces[1] {
-                                let by = shape.verdict.name();
-                                diff(
-                                    Dim::Faces(faces),
-                                    format!("{p0} and {p1} patches, their shapes {by}"),
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            diff(Dim::UndecidedPatches, format!("not read: {}", e.0));
-                        }
+    if !(sound(a) && sound(b)) {
+        return out;
+    }
+    let raw = match (a.counts, b.counts) {
+        (Some([f0, ..]), Some([f1, ..])) => format!("raw faces {f0} off, {f1} on"),
+        _ => "raw faces not counted".to_string(),
+    };
+    match (off.1, on.1) {
+        (Some(x), Some(y)) => {
+            match crate::split::compare_shape(x, y, crate::pin::Allowance::NONE) {
+                Ok(shape) => {
+                    let [p0, p1] = [shape.layouts[0].patches, shape.layouts[1].patches];
+                    if p0 != p1 {
+                        diff(Dim::Patches, format!("{p0} off, {p1} on ({raw})"));
                     }
-                }
-                (x, y) => {
-                    let lost = [(x.is_none(), "off"), (y.is_none(), "on")]
-                        .into_iter()
-                        .filter_map(|(gone, side)| gone.then_some(side))
-                        .collect::<Vec<_>>()
-                        .join(" and ");
-                    diff(Dim::Readback, format!("{lost} not read back ({raw})"));
-                    diff(Dim::UndecidedPatches, format!("no {lost} body to read"));
-                    diff(Dim::UndecidedShape, format!("no {lost} body to sample"));
-                }
-            }
-            match (a.volume, b.volume, a.area, b.area) {
-                (Some(v0), Some(v1), Some(a0), Some(a1)) => {
-                    let fitted = [off.1, on.1]
-                        .into_iter()
-                        .flatten()
-                        .flat_map(|body| body.faces().map(scx_brep::Face::rim_accuracy))
-                        .flatten()
-                        .map(|acc| acc.length().mm())
-                        .fold(0.0, f64::max);
-                    let allowed =
-                        (reach + fitted) * a0.max(a1) + VOLUME_ACCURACY * (v0.abs() + v1.abs());
-                    let gap = (v1 - v0).abs();
-                    if gap > allowed {
+                    // counted on the bodies read back, so a count missing from an answer is
+                    // never read as agreement
+                    let faces = shape.layouts.map(|l| l.faces);
+                    if p0 == p1 && faces[0] != faces[1] {
+                        let by = shape.verdict.name();
                         diff(
-                            Dim::Volume,
-                            format!(
-                                "{v0} off, {v1} on: {gap:.3e} apart, warning past {allowed:.3e}"
-                            ),
+                            Dim::Faces(faces),
+                            format!("{p0} and {p1} patches, their shapes {by}"),
                         );
                     }
                 }
-                _ => diff(
-                    Dim::UndecidedVolume,
-                    format!(
-                        "not measured (volume {}, area {})",
-                        measured(a.volume, b.volume),
-                        measured(a.area, b.area)
-                    ),
-                ),
-            }
-            if let (Some(x), Some(y)) = (off.1, on.1) {
-                out.extend(twin_shape(x, y));
+                Err(e) => {
+                    diff(Dim::UndecidedPatches, format!("not read: {}", e.0));
+                }
             }
         }
-        (false, false) => diff(
-            Dim::Verdict,
+        (x, y) => {
+            let lost = [(x.is_none(), "off"), (y.is_none(), "on")]
+                .into_iter()
+                .filter_map(|(gone, side)| gone.then_some(side))
+                .collect::<Vec<_>>()
+                .join(" and ");
+            diff(Dim::Readback, format!("{lost} not read back ({raw})"));
+            diff(Dim::UndecidedPatches, format!("no {lost} body to read"));
+            diff(Dim::UndecidedShape, format!("no {lost} body to sample"));
+        }
+    }
+    match (a.volume, b.volume, a.area, b.area) {
+        (Some(v0), Some(v1), Some(a0), Some(a1)) => {
+            let fitted = [off.1, on.1]
+                .into_iter()
+                .flatten()
+                .flat_map(|body| body.faces().map(scx_brep::Face::rim_accuracy))
+                .flatten()
+                .map(|acc| acc.length().mm())
+                .fold(0.0, f64::max);
+            let allowed = (reach + fitted) * a0.max(a1) + VOLUME_ACCURACY * (v0.abs() + v1.abs());
+            let gap = (v1 - v0).abs();
+            if gap > allowed {
+                diff(
+                    Dim::Volume,
+                    format!("{v0} off, {v1} on: {gap:.3e} apart, warning past {allowed:.3e}"),
+                );
+            }
+        }
+        _ => diff(
+            Dim::UndecidedVolume,
             format!(
-                "off {} (rank {}), on {} (rank {})",
-                describe(a),
-                a.rank,
-                describe(b),
-                b.rank
+                "not measured (volume {}, area {})",
+                measured(a.volume, b.volume),
+                measured(a.area, b.area)
             ),
         ),
-        _ => {}
+    }
+    if let (Some(x), Some(y)) = (off.1, on.1) {
+        out.extend(twin_shape(x, y));
     }
     out
 }
@@ -2600,6 +2585,51 @@ mod tests {
         // a verdict differs: built off, refused on; both refused is the same verdict
         assert_eq!(dims(&clean(1.0), &refused(3, "x")), [Dim::Verdict].into());
         assert!(dims(&refused(2, "a"), &refused(3, "b")).is_empty());
+    }
+
+    /// Review 1222xO: a face count the case does not expect says nothing of the rest. A volume
+    /// apart is reported beside it, and a body that fails its check is told from one that
+    /// passes it and only misses the count.
+    #[test]
+    fn a_count_apart_hides_no_volume_or_check_apart() {
+        use super::{Dim, Kernel, Right, TwinKnown, diff_dims, twin_compare, twin_stands};
+        let diffs = |off: &Answer, on: &Answer| twin_compare((off, None), (on, None), 1e-6);
+        let ranked = |rank, outcome: &str, volume| Answer {
+            rank,
+            outcome: outcome.to_string(),
+            ..clean(volume)
+        };
+        let lost = [Dim::Readback, Dim::UndecidedPatches, Dim::UndecidedShape];
+        let with = |more: &[Dim]| lost.iter().chain(more).copied().collect();
+        // the count alone, then the same count with another volume, one or both missing it
+        let count = ranked(2, "differs", 312.5);
+        let far = ranked(2, "differs", 313.0);
+        assert_eq!(
+            diff_dims(&diffs(&clean(312.5), &count)),
+            with(&[Dim::Verdict])
+        );
+        let both = diffs(&clean(312.5), &far);
+        assert_eq!(diff_dims(&both), with(&[Dim::Verdict, Dim::Volume]));
+        assert_eq!(diff_dims(&diffs(&count, &far)), with(&[Dim::Volume]));
+        // a line that records the count alone does not stand for the volume
+        let mut p = point(clean(312.5), Expect::Match);
+        p.twin_known = vec![TwinKnown {
+            kernel: Kernel::Scx,
+            owner: "PF7235".to_string(),
+            dims: with(&[Dim::Verdict]),
+            right: Right::Analytic,
+        }];
+        assert!(twin_stands(&p, Kernel::Scx, &diffs(&clean(312.5), &count)).is_ok());
+        assert!(twin_stands(&p, Kernel::Scx, &both).is_err_and(|w| w.contains("new: volume")),);
+        // a failed check is a verdict of its own beside a valid body and beside a missed count
+        let bad = ranked(1, "invalid", 312.5);
+        for good in [&clean(312.5), &count] {
+            for d in [diffs(good, &bad), diffs(&bad, good)] {
+                assert_eq!(diff_dims(&d), [Dim::Verdict].into());
+                assert!(d.iter().any(|x| x.what.contains("(rank 1)")), "{d:?}");
+            }
+        }
+        assert!(diffs(&bad, &bad).is_empty());
     }
 
     #[test]
