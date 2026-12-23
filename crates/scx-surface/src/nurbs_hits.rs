@@ -1468,8 +1468,8 @@ impl Stretch {
 struct Enclosed {
     /// `S - o` over the box, `o` the curve's point at the middle of its `t`.
     s: V3,
-    /// The centre of a circle, or a point of a line, less `o` (`None` for any other curve).
-    base: Option<V3>,
+    /// The curve's centre less `o`, for a circle (`None` for any other curve).
+    centre: Option<V3>,
     f: V3,
     columns: [V3; 3],
     /// `(S_u x S_v) . C'`.
@@ -1967,7 +1967,7 @@ impl<'a> Search<'a> {
         let normal = dot(nn, nn).sqrt();
         let minus = dc.map(|x| Ivl::from(0.0) - x);
         let reach = [width(u) * mag(su), width(v) * mag(sv), width(t) * mag(dc)];
-        let base = match self.c {
+        let centre = match self.c {
             Curve::Circle(k) => {
                 let c = k.frame().origin();
                 let [o0, o1, o2] = o;
@@ -1977,12 +1977,11 @@ impl<'a> Search<'a> {
                     Ivl::from(c.z) - Ivl::from(o2),
                 ])
             }
-            Curve::Line(_) => Some(self.curve(Ivl::from(t.mid()), o).0),
             _ => None,
         };
         (finite(&f) && finite(&su) && finite(&sv) && finite(&dc)).then_some(Enclosed {
             s,
-            base,
+            centre,
             f,
             columns: [su, sv, minus],
             g,
@@ -2026,7 +2025,7 @@ impl<'a> Search<'a> {
     /// every arc wider than the gap, so `F` and its mean-value form clear it only on short
     /// arcs, each box paying the feet's Krawczyk test first (row PF4299).
     fn off_circle(&self, e: &Enclosed) -> bool {
-        let (Curve::Circle(k), Some(centre)) = (self.c, e.base) else {
+        let (Curve::Circle(k), Some(centre)) = (self.c, e.centre) else {
             return false;
         };
         let f = k.frame();
@@ -2042,21 +2041,26 @@ impl<'a> Search<'a> {
         (square(off) + square(h)).lo > far * far * (1.0 + 4.0 * f64::EPSILON)
     }
 
-    /// Whether the patch over the box lies farther than `tol` from the whole of a line, whatever
-    /// the box's `t`: a point `P` is `|(P - Q) x d| / |d|` from the line through `Q` along `d`.
-    /// `F` along the axes shows a line that runs aslant past the corner of a patch no farther
+    /// Whether the patch over the box `x` is proved farther than `tol` from the curve over its
+    /// `t` by the distance across the curve: with `Q = C(tm)` and `d` the middle of `C'`, a
+    /// point `P` of the patch is `|(P - Q) x d - (t - tm) (C' x d)| / |d|` or more from `C(t)`.
+    /// `F` along the axes shows a curve that runs aslant past the corner of a patch no farther
     /// off than its largest component, and past a ball's pole the feet have no box to prove
     /// (`S_u` is 0 there): a line 1.27 tolerances from the pole was undecided (row PF2812).
-    // perf: one cross product per box of a line, for the boxes it drops.
-    fn off_line(&self, e: &Enclosed) -> bool {
-        let (Curve::Line(l), Some(on)) = (self.c, e.base) else {
-            return false;
-        };
-        let d = l.direction();
-        let d = [d.x, d.y, d.z].map(Ivl::from);
-        let off = cross(sub(e.s, on), d).map(square);
-        let [a, b, c] = off;
-        (a + b + c).lo > (self.tol_squared() * dot(d, d)).hi
+    // perf: one point of the curve and two cross products per box read by its feet.
+    fn off_tangent(&self, x: &[Ivl; 3], e: &Enclosed) -> bool {
+        let [_, _, t] = *x;
+        let tm = t.mid();
+        let (on, _) = self.curve(Ivl::from(tm), self.origin(tm));
+        let [_, _, back] = e.columns;
+        let d = back.map(|c| Ivl::from(-c.mid()));
+        let dt = t - Ivl::from(tm);
+        // the third column is `-C'`
+        let turn = cross(back, d).map(|c| c * dt);
+        let [a, b, c] = cross(sub(e.s, on), d);
+        let [p, q, r] = turn;
+        let across = square(a + p) + square(b + q) + square(c + r);
+        across.lo > (self.tol_squared() * dot(d, d)).hi
     }
 
     /// Krawczyk's test on `F` over `x`, refined to a tight box where it proves a root.
@@ -2464,7 +2468,7 @@ impl<'a> Search<'a> {
             if e.f.iter().any(|f| f.lo > self.tol || f.hi < -self.tol) {
                 continue;
             }
-            if self.off_circle(&e) || self.off_line(&e) {
+            if self.off_circle(&e) {
                 continue;
             }
             // Down to the floor the curve lies within the tolerance of the patch over the
@@ -2493,7 +2497,7 @@ impl<'a> Search<'a> {
                 }
             }
             if !crossing || at_floor {
-                if self.clear_of(job, &x, &e) || self.at_pole(job, &x) {
+                if self.clear_of(job, &x, &e) || self.off_tangent(&x, &e) || self.at_pole(job, &x) {
                     continue;
                 }
                 // The feet of `T` proved over up to three boxes, in a fixed order: the two of
@@ -2683,6 +2687,12 @@ impl<'a> Search<'a> {
             return false;
         };
         let at = at.point();
+        // The curve passes the pole itself farther than `tol`: no meeting is held there, and a
+        // smaller box is clear of it or holds one of its own (row PF2812: the largest component
+        // alone, below, took a pole 1.70 tolerances off as met).
+        if dot(at, at).lo > self.tol_squared().hi {
+            return false;
+        }
         let apart = cross(away, dc);
         let sine = dot(apart, apart).sqrt().mig();
         if sine <= 0.0 {
