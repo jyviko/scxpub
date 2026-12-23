@@ -189,7 +189,7 @@ use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
     PathFrame, Placement, Rail, RailFit, RailGuide, Rails, Refusal, Shape, Station, Stop,
     Unsupported, chain_extent_along, chain_reach, corner_turn, halves_chain, is_smooth_joint,
-    placement_at, placement_at_corner, profile_extent_along, profile_reach, sheet,
+    placement_at, placement_at_corner, profile_extent_along, profile_reach, sheet_joined,
 };
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, DecisionSite, Owed};
@@ -1206,7 +1206,7 @@ fn stitched(
         ];
         for end in ends {
             let end = end.ok_or(PathSweepCause::Station)?;
-            sheets.push(cap(region, end, cx)?);
+            sheets.push(cap(region, kept, end, cx)?);
         }
     }
     let refs: Vec<&Brep> = sheets.iter().collect();
@@ -1272,8 +1272,13 @@ fn sheets(
 }
 
 /// The planar face closing an open cornered path's end: the region carried onto its (square)
-/// section ([`Placed::local`]).
-fn cap(region: &Region, end: &Placed, cx: &mut Cx<'_>) -> Result<Brep, PathSweepCause> {
+/// section ([`Placed::local`]), a run of `kept` one edge as it is one of the wall's.
+fn cap(
+    region: &Region,
+    kept: &[Option<Vec<bool>>],
+    end: &Placed,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, PathSweepCause> {
     let (f, map) = end.local()?;
     let holes = region
         .holes()
@@ -1286,7 +1291,7 @@ fn cap(region: &Region, end: &Placed, cx: &mut Cx<'_>) -> Result<Brep, PathSweep
         cx.doc.resolution(),
     )
     .map_err(PathSweepCause::Cap)?;
-    Ok(sheet(&[placed], &f, cx)?.body)
+    Ok(sheet_joined(&[placed], &[kept.to_vec()], &f, cx)?.body)
 }
 
 /// `segments` carried by `map` (`scx_make::mapped`, the one rule the exact sweep's skin
