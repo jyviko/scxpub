@@ -4331,8 +4331,9 @@ fn a_dimple_rim_round_across_a_crease_builds_both_side_turns() {
             Err(l) => panic!("{proofs:?}: {} {}", l.category(), l.why()),
         };
         // the sphere's seam ends at a corner of the rounds' chain (row PF6154), not inside
-        // one round, which it parted before (9 faces)
-        assert_eq!(faces, 8, "{proofs:?}: faces");
+        // one round, which it parted before (9 faces); the cone's, inside one, parts none (row
+        // PF7072)
+        assert_eq!(faces, 7, "{proofs:?}: faces");
         let full = full.unwrap_or_else(|e| panic!("{proofs:?}: Full check: {e:?}"));
         assert_eq!(full, ("solid".to_owned(), 0, 0), "{proofs:?}: Full check");
         let volume = volume.unwrap();
@@ -4375,7 +4376,12 @@ fn a_dimple_rim_round_across_a_crease_builds_both_side_turns() {
                 "{proofs:?}: across"
             );
         }
-        assert!(points.len() >= 8, "{proofs:?}: the dimple's vertices");
+        // low, x and X on each side; the round over the cone's seam adds none (row PF7072)
+        assert_eq!(
+            points.len(),
+            6,
+            "{proofs:?}: the dimple's vertices {points:?}"
+        );
         for p in &points {
             assert!(
                 points.iter().any(|q| q.distance(mirror(*p)) <= near),

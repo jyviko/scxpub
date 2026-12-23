@@ -15599,8 +15599,9 @@ struct Insert<'a> {
     /// D64 for a whole lune: each valley's owner's section, by edge and station
     /// ([`valley::owners`], t2 1218zzDO), bound before any rail or rib asks for its vertices.
     valley_owners: Vec<(EdgeId, f64, Rib, Surface)>,
-    /// The plain Joins' ribs of the faces of a planar group (row `PF2540`, [`BlendFace`]'s
-    /// `plane_group`), each with its face's group: once per face that ends on it.
+    /// The plain Joins' ribs of the faces of a planar or round group (rows `PF2540`, `PF7072`,
+    /// [`BlendFace`]'s `surface_group`), each with its face's group: once per face that runs on
+    /// across it.
     planar: Vec<(EdgeId, (usize, usize))>,
     /// Each smooth End's rib split where it crosses the wall of a step face in its cap's
     /// plane (the pin's `split_smooth_end_at_step_face`, [`Insert::step_wall`]): the rib's
@@ -16212,7 +16213,7 @@ impl Insert<'_> {
                                 None => self.shared(*vertex, None, rib)?,
                             };
                             self.joined.push(id);
-                            if let Some(g) = f.plane_group {
+                            if let Some(g) = f.surface_group.get(k).copied().flatten() {
                                 self.planar.push((id, g));
                             }
                             id
@@ -25975,20 +25976,22 @@ impl Insert<'_> {
         let [rail0, rail1] = f.rails();
         let mut uses =
             Vec::with_capacity(rails[0].len() + rails[1].len() + end_rib.len() + start_rib.len());
+        // the rails are the face's own form's; a face on its group's says how far that moved
+        let moved = use_bound(Some(f.moved)).map_err(|Uncertified| InsertError::Unbounded {
+            edge: f.lead(),
+            face: rail0.face(),
+        })?;
+        let rail_use = |id: EdgeId, sense: Sense, rail: &FaceRail, over: Extent1d| {
+            let mut u = EdgeUse::new(id, sense, pc(rail.on_blend(), over));
+            u.bound.clone_from(&moved);
+            u
+        };
         for (id, _, over) in &rails[0] {
-            uses.push(EdgeUse::new(
-                *id,
-                Sense::Forward,
-                pc(rail0.on_blend(), *over),
-            ));
+            uses.push(rail_use(*id, Sense::Forward, rail0, *over));
         }
         uses.extend(end_rib);
         for (id, _, over) in rails[1].iter().rev() {
-            uses.push(EdgeUse::new(
-                *id,
-                Sense::Reversed,
-                pc(rail1.on_blend(), *over),
-            ));
+            uses.push(rail_use(*id, Sense::Reversed, rail1, *over));
         }
         let n_start = start_rib.len();
         uses.extend(start_rib);

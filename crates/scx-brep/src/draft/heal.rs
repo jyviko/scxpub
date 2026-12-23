@@ -68,7 +68,7 @@ const SAME_UV: f64 = 1e-7;
 
 /// How far the end of one edge's interval may be from the start of the next's, relative,
 /// and still run on: a few units in the last place of the parameter.
-const RUN_ON: f64 = 1e-12;
+pub(super) const RUN_ON: f64 = 1e-12;
 
 /// The most a join of two edges on one curve may move them where the caller names no gap: a
 /// joint's share ([`curve_join::JOINT`]) of the default zone. A
@@ -523,27 +523,42 @@ fn unproved(r: &Recorded) -> Recorded {
 /// the accuracy grown by it. A certificate proves nothing of a moved curve, so it goes, its
 /// bound written anew. A pair with no record takes a move that a method `certified` as its own
 /// (PF2139, PF7524); `None` where none did.
+///
+/// `off` is how far their uses say the edges stand from their faces, and the basis of one that
+/// is not certified ([`Draft::stood_off`]): a blend's rail on its group's one form stands that
+/// far from the intersection before it moves (PF7072). The record counts it, and is no
+/// certificate where it is none.
 #[allow(clippy::option_option)] // no answer, and an edge with no record
 fn moved(
     kept: Option<Arc<Recorded>>,
     by: f64,
     certified: Option<Method>,
+    (off, owed): (f64, Option<Basis>),
 ) -> Option<Option<Arc<Recorded>>> {
     if by == 0.0 {
         return Some(kept);
     }
     let Some(k) = kept else {
-        let acc = Accuracy::new(Length::from_mm(by))?;
-        let basis = Basis::Certified(Cert {
-            claim: Claim::CurveToIntersection,
-            bound: acc.length(),
-            method: certified?,
-            reads: Reads::NONE,
+        let method = certified?;
+        // rounded up
+        let sum = if off > 0.0 {
+            (by + off) * (1.0 + f64::EPSILON)
+        } else {
+            by
+        };
+        let acc = Accuracy::new(Length::from_mm(sum))?;
+        let basis = owed.unwrap_or_else(|| {
+            Basis::Certified(Cert {
+                claim: Claim::CurveToIntersection,
+                bound: acc.length(),
+                method,
+                reads: Reads::NONE,
+            })
         });
         return Some(Some(Arc::new(Recorded { acc, basis })));
     };
     // rounded up
-    let sum = (k.acc.length().mm() + by) * (1.0 + f64::EPSILON);
+    let sum = (k.acc.length().mm().max(off) + by) * (1.0 + f64::EPSILON);
     let acc = Accuracy::new(Length::from_mm(sum))?;
     let basis = match unproved(&k).basis {
         Basis::Unproven(c) => Basis::Unproven(Cert {
@@ -561,17 +576,20 @@ fn moved(
 }
 
 /// [`run_on`] for a join whose caller names no gap: the interval, and the record of the edge
-/// grown from `kept` by what the two leave between them. `None` past [`LINK`] too.
+/// grown from `kept` by what the two leave between them, their uses standing `off` their faces
+/// ([`moved`]). `None` past [`LINK`] too.
 #[allow(clippy::type_complexity)]
 fn link(
     curve: &Curve,
     i0: Extent1d,
     i1: Extent1d,
     kept: Option<Arc<Recorded>>,
+    off: impl FnOnce() -> (f64, Option<Basis>),
 ) -> Option<(Extent1d, Option<Arc<Recorded>>)> {
     let interval = run_on(curve, i0, i1)?;
     let by = curve_join::run_on_gap(curve, i0, i1);
-    let record = moved(kept, by, Some(Method::Interval)).filter(|_| by <= LINK)?;
+    let off = if by > 0.0 { off() } else { (0.0, None) };
+    let record = moved(kept, by, Some(Method::Interval), off).filter(|_| by <= LINK)?;
     Some((interval, record))
 }
 
@@ -1712,7 +1730,10 @@ impl Draft {
             return Err(Skip::Left(Why::Fins));
         }
         let kept = larger(g_first.accuracy.as_ref(), g_second.accuracy.as_ref());
-        let (interval, accuracy) = link(c0, *i0, *i1, kept).ok_or(Skip::Left(Why::Interval))?;
+        let (interval, accuracy) = link(c0, *i0, *i1, kept, || {
+            self.stood_off([first, second], &faces)
+        })
+        .ok_or(Skip::Left(Why::Interval))?;
         Ok(Link {
             first,
             second,
@@ -1794,6 +1815,7 @@ impl Draft {
                 },
                 gap,
                 kept.is_some(),
+                g_first.ends[0] == g_second.ends[1],
             )
             .map_err(Skip::Left)?,
         };
@@ -1802,7 +1824,14 @@ impl Draft {
             return Err(Skip::Left(Why::Interval));
         }
         let certified = (joined.grown == joined.removed).then_some(joined.method);
-        let accuracy = moved(kept, joined.grown, certified).ok_or(Skip::Left(Why::Interval))?;
+        // an exact spline pair's knot removal is its own (PF2139)
+        let off = if joined.method == Method::Interval && joined.grown > 0.0 {
+            self.stood_off([first, second], &faces)
+        } else {
+            (0.0, None)
+        };
+        let accuracy =
+            moved(kept, joined.grown, certified, off).ok_or(Skip::Left(Why::Interval))?;
         let interval = joined.interval;
         let keep = first.min(second);
         let gone = first.max(second);
@@ -1834,6 +1863,22 @@ impl Draft {
             },
             accuracy,
             faces: planned,
+        })
+    }
+
+    /// How far the edges `a` and `b` may stand from `faces` by their uses' records: the largest
+    /// bound, and the basis of one that is not certified, if any.
+    fn stood_off(&self, [a, b]: [EdgeId; 2], faces: &[FaceId]) -> (f64, Option<Basis>) {
+        let records = faces
+            .iter()
+            .filter_map(|&f| self.t.faces.get(f))
+            .flat_map(|r| &r.loops)
+            .flat_map(|l| &l.uses)
+            .filter(|u| u.edge == a || u.edge == b)
+            .filter_map(|u| u.bound.as_ref());
+        records.fold((0.0, None), |(off, unproved), r| {
+            let own = (!matches!(r.basis, Basis::Certified(_))).then_some(r.basis);
+            (r.acc.length().mm().max(off), unproved.or(own))
         })
     }
 
@@ -1935,13 +1980,19 @@ impl Draft {
         let mut prefix: Vec<Extent1d> = vec![*first_interval];
         let mut accuracy = first_g.accuracy.clone();
         let mut end = first_g.ends[1];
+        let mut before = *chain.edges.first()?;
+        let a = t.adjacency.get(before)?;
+        let on: Vec<FaceId> = a.fins.iter().map(|f| f.face).collect();
         for &e in chain.edges.iter().skip(1) {
             let g = t.edges.get(e)?;
             let EdgeShape::Curve { interval, .. } = &g.shape else {
                 return None;
             };
             let kept = larger(accuracy.as_ref(), g.accuracy.as_ref());
-            let (run, record) = link(curve, *prefix.last()?, *interval, kept)?;
+            let (run, record) = link(curve, *prefix.last()?, *interval, kept, || {
+                self.stood_off([before, e], &on)
+            })?;
+            before = e;
             prefix.push(run);
             accuracy = record;
             end = g.ends[1];
@@ -1954,10 +2005,9 @@ impl Draft {
             .enumerate()
             .map(|(i, &e)| (e, i))
             .collect();
-        let a = t.adjacency.get(*chain.edges.first()?)?;
         let mut faces: Vec<(FaceId, Vec<LoopRecord>)> = Vec::new();
         let mut done: BTreeSet<FaceId> = BTreeSet::new();
-        for f in a.fins.iter().map(|f| f.face) {
+        for f in on {
             if !done.insert(f) {
                 continue;
             }
@@ -2350,12 +2400,14 @@ mod tests {
         };
         let over = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
         let (small, large) = (circle(100.0), circle(1e6));
-        let whole = link(&large, over(0.0, 1.0), over(1.0, 2.0), None).unwrap();
+        let none = || (0.0, None);
+        let whole = link(&large, over(0.0, 1.0), over(1.0, 2.0), None, none).unwrap();
         assert!(whole.1.is_none());
-        let (run, record) = link(&small, over(0.0, 1.0), over(1.0 + step, 2.0), None).unwrap();
+        let (run, record) =
+            link(&small, over(0.0, 1.0), over(1.0 + step, 2.0), None, none).unwrap();
         assert_eq!(run, over(0.0, 2.0));
         let acc = record.unwrap().acc.length().mm();
         assert!(acc >= 100.0 * step && acc < 101.0 * step, "{acc}");
-        assert!(link(&large, over(0.0, 1.0), over(1.0 + step, 2.0), None).is_none());
+        assert!(link(&large, over(0.0, 1.0), over(1.0 + step, 2.0), None, none).is_none());
     }
 }

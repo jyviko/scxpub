@@ -375,10 +375,16 @@ pub(crate) fn one_point_set(
 /// ([`ROUND_OFF`] of its farthest coordinate).
 pub(crate) fn round_off(a: Face<'_>, b: Face<'_>) -> Option<(Extent3d, Resolution)> {
     let over = a.bounding_box()?.union(b.bounding_box()?);
+    Some((over, rounding(&over)?))
+}
+
+/// The rounding numbers over the box `over` agree within ([`ROUND_OFF`] of its farthest
+/// coordinate).
+pub(crate) fn rounding(over: &Extent3d) -> Option<Resolution> {
     let far = over
         .max_distance_to_point(Point3::new(0.0, 0.0, 0.0))
         .max(1.0);
-    Some((over, Resolution::new(Length::from_mm(ROUND_OFF * far))?))
+    Resolution::new(Length::from_mm(ROUND_OFF * far))
 }
 
 /// Whether face `f`, on `own`, has the same side out as `to` where `to` meets it: their

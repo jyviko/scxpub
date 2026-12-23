@@ -41,7 +41,7 @@ use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 
-use super::heal::Why;
+use super::heal::{RUN_ON, Why};
 
 /// The pin's sample count for the edges' lengths (`approximate_length(.., 5, ..)`).
 const LENGTH_STEPS: u32 = 5;
@@ -74,13 +74,20 @@ pub(super) struct Joined {
 /// The curve `first` (running into the vertex) and `second` (running out of it) become,
 /// within `gap` (the larger of the edges' and the vertex's accuracies). `recorded` says
 /// whether the joined edge keeps a recorded accuracy: without one, no arc is read back.
+/// `closes` says the two edges' far ends are one vertex, so the joined edge is a ring.
 ///
 /// # Errors
 ///
 /// [`Why::Curves`] where the longer edge's kind does not take the other's curve (module
 /// docs) or the curves are not one conic; [`Why::Interval`] where the ends are further
 /// apart than `gap` or the run-on interval is not one.
-pub(super) fn join(first: Piece, second: Piece, gap: f64, recorded: bool) -> Result<Joined, Why> {
+pub(super) fn join(
+    first: Piece,
+    second: Piece,
+    gap: f64,
+    recorded: bool,
+    closes: bool,
+) -> Result<Joined, Why> {
     let into = length(first) >= length(second);
     let (keep, other) = if into {
         (first, second)
@@ -89,7 +96,9 @@ pub(super) fn join(first: Piece, second: Piece, gap: f64, recorded: bool) -> Res
     };
     match keep.curve {
         Curve::Line(l) => onto_line(l, keep.interval, other, into, gap),
-        Curve::Circle(_) | Curve::Ellipse(_) => onto_conic(keep, other, into, gap),
+        Curve::Circle(_) | Curve::Ellipse(_) => {
+            onto_conic(keep, other, into, gap, recorded, closes)
+        }
         _ => as_splines(first, second, gap, recorded),
     }
 }
@@ -240,7 +249,21 @@ fn conic(c: &Curve) -> Option<Conic> {
 
 /// The conic of `keep` run on over an arc of the same conic, `other`
 /// (`Ellipse::join_with`). `into` says `keep` runs into the vertex.
-fn onto_conic(keep: Piece, other: Piece, into: bool, gap: f64) -> Result<Joined, Why> {
+///
+/// Two exact arcs (not `recorded`) of one conic on two records, a rounding apart, join too
+/// (row `PF7072`): the whole move is bounded ([`run_gap`]), so the splice records it, as it does
+/// a joint knot's removal (PF2139) and under the same share of the gap ([`JOINT`]).
+///
+/// The run is a whole turn only where the edge `closes` on one vertex. Two far ends that
+/// nearly meet are two vertices, and the run stops at its own.
+fn onto_conic(
+    keep: Piece,
+    other: Piece,
+    into: bool,
+    gap: f64,
+    recorded: bool,
+    closes: bool,
+) -> Result<Joined, Why> {
     let (Some(k), Some(o)) = (conic(keep.curve), conic(other.curve)) else {
         return Err(Why::Curves);
     };
@@ -267,12 +290,24 @@ fn onto_conic(keep: Piece, other: Piece, into: bool, gap: f64) -> Result<Joined,
     let t = fmath::atan2(w.dot(k.y) / k.b, w.dot(k.x) / k.a);
     let turn = core::f64::consts::TAU;
     let iv = keep.interval;
+    // an edge that closes on one vertex runs one whole turn. An exact pair's bound counts what
+    // that moves; a recorded pair's run is taken for one only where the far end's angle is one
+    // to its rounding
+    let whole = |run: f64| closes && (!recorded || (run - turn).abs() <= RUN_ON * turn);
     let run = if into {
         let t = iv.max() + (t - iv.max()).rem_euclid(turn);
-        (t > iv.max() && t - iv.min() <= turn).then(|| Extent1d::new(iv.min(), t))
+        if whole(t - iv.min()) {
+            Some(Extent1d::new(iv.min(), iv.min() + turn))
+        } else {
+            (t > iv.max() && t - iv.min() <= turn).then(|| Extent1d::new(iv.min(), t))
+        }
     } else {
         let t = iv.min() - (iv.min() - t).rem_euclid(turn);
-        (t < iv.min() && iv.max() - t <= turn).then(|| Extent1d::new(t, iv.max()))
+        if whole(iv.max() - t) {
+            Some(Extent1d::new(iv.max() - turn, iv.max()))
+        } else {
+            (t < iv.min() && iv.max() - t <= turn).then(|| Extent1d::new(t, iv.max()))
+        }
     };
     let interval = run.flatten().ok_or(Why::Interval)?;
     // the kept arc stays; the other's is laid on the run-on, end to end
@@ -491,7 +526,7 @@ mod tests {
     fn bounded(first: (&Curve, Extent1d), second: (&Curve, Extent1d), least: f64, loose: f64) {
         let p = |(curve, interval)| Piece { curve, interval };
         let (first, second) = (p(first), p(second));
-        let j = join(first, second, GAP, true).unwrap();
+        let j = join(first, second, GAP, true, false).unwrap();
         let most = truth(first, second, &j);
         assert!(most >= least, "{most} moved, {least} meant");
         assert!(
@@ -563,6 +598,7 @@ mod tests {
             },
             GAP,
             false,
+            false,
         )
         .unwrap();
         // a pair with no record takes the rounding as its own
@@ -596,5 +632,217 @@ mod tests {
         let line = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 3.0, 4.0)).unwrap();
         let got = run_on_gap(&Curve::Line(line), over(0.0, 1.0), over(1.0 + step, 2.0));
         assert!(got >= 5.0 * step && got < 5.001 * step, "{got}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod arcs_on_two_records {
+    use core::f64::consts::TAU;
+
+    use scx_curve::{Circle, Curve};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::{JOINT, Piece, conic, join};
+
+    /// A circle of radius 50 about the origin, its x axis at `turn`.
+    fn rim(turn: f64) -> Curve {
+        let (s, c) = fmath::sin_cos(turn);
+        let at = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+        Curve::Circle(Circle::new(at, Length::from_mm(50.0), Sense::Forward).unwrap())
+    }
+
+    /// The farthest any point of `new` is from the nearer of the two arcs it replaces, by
+    /// 200 thousand stations, those near the arcs' ends as close as their gaps.
+    fn strays(new: Piece, old: [(f64, f64); 2]) -> f64 {
+        let r = 50.0;
+        let (a, b) = (new.interval.min(), new.interval.max());
+        let ends = old.iter().flat_map(|&(p, q)| [p, q]);
+        let near = ends.flat_map(|e| (-200..=200).map(move |k| e + 1e-9 * f64::from(k)));
+        let near = near.chain((-200..=200).map(|k| TAU + 1e-13 * f64::from(k)));
+        let all = (0..=200_000).map(|k| a + (b - a) * f64::from(k) / 200_000.0);
+        all.chain(near)
+            .filter(|t| (a..=b).contains(t))
+            .map(|t| {
+                let p = new.curve.point(t);
+                let angle = fmath::atan2(p.y, p.x).rem_euclid(TAU);
+                old.iter()
+                    .map(|&(lo, hi)| {
+                        let off = [angle - TAU, angle, angle + TAU]
+                            .iter()
+                            .map(|x| (lo - x).max(x - hi).max(0.0))
+                            .fold(f64::INFINITY, f64::min);
+                        2.0 * r * fmath::sin(off / 2.0)
+                    })
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// Two exact arcs whose ends at the vertex stand 5e-6 apart, within the gap (review
+    /// 1222xO): the bridge between them is part of the move, which is past the share of the gap
+    /// an exact pair may take, so the splice leaves it. In either order the bound never says 1e-13.
+    #[test]
+    fn a_gap_at_the_vertex_is_part_of_the_move() {
+        let (one, two) = (rim(0.0), rim(0.5));
+        for (gap, joins) in [(1e-7, false), (1e-11, true)] {
+            let first = Piece {
+                curve: &one,
+                interval: Extent1d::new(0.0, 4.0).unwrap(),
+            };
+            let second = Piece {
+                curve: &two,
+                interval: Extent1d::new(3.5 + gap, 4.5).unwrap(),
+            };
+            // the same pair with the longer arc second
+            let (long, short) = (
+                Piece {
+                    curve: &one,
+                    interval: Extent1d::new(1.0, 5.0).unwrap(),
+                },
+                Piece {
+                    curve: &two,
+                    interval: Extent1d::new(-0.5, 0.5 - gap).unwrap(),
+                },
+            );
+            let old = [
+                [(0.0, 4.0), (4.0 + gap, 5.0)],
+                [(1.0, 5.0), (0.0, 1.0 - gap)],
+            ];
+            for ((a, b), old) in [(first, second), (short, long)].into_iter().zip(old) {
+                let j = join(a, b, 1e-5, false, false).unwrap();
+                assert!((j.interval.length() - 5.0).abs() < 1e-12);
+                assert_eq!(j.grown, j.removed);
+                let off = strays(
+                    Piece {
+                        curve: &j.curve,
+                        interval: j.interval,
+                    },
+                    old,
+                );
+                // the bridge's middle is half the gap from either arc
+                assert!(
+                    j.removed >= 50.0 * gap && (j.removed <= JOINT * 1e-5) == joins,
+                    "{}",
+                    j.removed
+                );
+                assert!(off <= j.removed, "{off} past {}", j.removed);
+            }
+        }
+    }
+
+    /// Two exact arcs whose far ends stop 4e-12 of a turn short of each other (review 1222xO):
+    /// two vertices leave the gap open; one vertex closes the ring, and the closing gap is in
+    /// the move.
+    #[test]
+    fn a_ring_closes_only_on_one_vertex_and_its_closing_gap_is_part_of_the_move() {
+        let (one, two) = (rim(0.0), rim(0.5));
+        let short = 4e-12;
+        let first = Piece {
+            curve: &one,
+            interval: Extent1d::new(0.0, 4.0).unwrap(),
+        };
+        let second = Piece {
+            curve: &two,
+            interval: Extent1d::new(3.5, TAU - 0.5 - short).unwrap(),
+        };
+        let (before, long) = (
+            Piece {
+                curve: &two,
+                interval: Extent1d::new(short - 0.5, 1.5).unwrap(),
+            },
+            Piece {
+                curve: &one,
+                interval: Extent1d::new(2.0, TAU).unwrap(),
+            },
+        );
+        let old = [[(0.0, 4.0), (4.0, TAU - short)], [(2.0, TAU), (short, 2.0)]];
+        for ((a, b), old) in [(first, second), (before, long)].into_iter().zip(old) {
+            for closes in [false, true] {
+                let j = join(a, b, 1e-5, false, closes).unwrap();
+                let run = j.interval.length();
+                let want = if closes { TAU } else { TAU - short };
+                assert!((run - want).abs() < 4e-15, "{closes}: {run}");
+                assert_eq!(j.grown, j.removed);
+                let off = strays(
+                    Piece {
+                        curve: &j.curve,
+                        interval: j.interval,
+                    },
+                    old,
+                );
+                assert!(off <= j.removed, "{closes}: {off} past {}", j.removed);
+                let gap = 50.0 * short;
+                assert_eq!(j.removed >= 0.99 * gap, closes, "{}", j.removed);
+                assert!(j.removed < 1e-8);
+            }
+        }
+        // a closing gap past the share a certified move may take says so, and the splice leaves it
+        let wide = Piece {
+            curve: &two,
+            interval: Extent1d::new(3.5, TAU - 0.5 - 1e-7).unwrap(),
+        };
+        assert!(join(first, wide, 1e-5, false, true).unwrap().removed > JOINT * 1e-5);
+        assert!(join(first, wide, 1e-5, false, false).is_ok());
+    }
+
+    /// Arcs that run opposite ways, or whose lengths are a turn apart, are not the one run.
+    #[test]
+    fn a_turn_too_many_or_the_other_way_round_is_in_the_bound() {
+        let gap = |a, over, b, was| {
+            super::run_gap(&conic(a).unwrap(), over, &conic(b).unwrap(), was, true).0
+        };
+        let (a, b) = (rim(0.0), rim(0.5));
+        let iv = |lo, hi| Extent1d::new(lo, hi).unwrap();
+        assert!(gap(&a, iv(4.0, 5.0), &b, iv(3.5, 4.5)) < 2e-12);
+        assert!(gap(&a, iv(4.0, 5.0), &b, iv(3.5 + TAU, 4.5 + TAU)) < 2e-12);
+        assert!(gap(&a, iv(4.0, 5.0), &b, iv(3.5, 4.5 + TAU)) > 300.0);
+        let radius = Length::from_mm(50.0);
+        let back = Curve::Circle(Circle::new(Frame::WORLD, radius, Sense::Reversed).unwrap());
+        assert!(gap(&a, iv(4.0, 5.0), &back, iv(-5.0, -4.0)) > 10.0);
+    }
+
+    /// The rim of a disc parted at 0 and at `at` degrees, the short arc read from another
+    /// frame of the circle (as a Boolean's arc is): the last join closes the ring, one whole
+    /// turn whatever side of it the far end's angle rounds to (row `PF7072`: refused at some
+    /// angles and not at others).
+    #[test]
+    fn two_arcs_of_one_circle_close_its_ring_at_every_angle() {
+        let circle = |turn: f64| {
+            let (s, c) = fmath::sin_cos(turn);
+            let x = Vec3::new(c, s, 0.0);
+            let at = Frame::new(Point3::new(0.0, 0.0, 20.0), Vec3::Z, x).unwrap();
+            Curve::Circle(Circle::new(at, Length::from_mm(50.0), Sense::Forward).unwrap())
+        };
+        for k in 1..720 {
+            let at = TAU * f64::from(k) / 720.0;
+            let turn = (0.37 * f64::from(k)) % TAU;
+            let (long, short) = (circle(0.0), circle(turn));
+            let arc = |curve, a, b| Piece {
+                curve,
+                interval: Extent1d::new(a, b).unwrap(),
+            };
+            let first = arc(&long, 0.0, at);
+            let second = arc(&short, at - turn, TAU - turn);
+            for (a, b) in [(first, second), (second, first)] {
+                for recorded in [true, false] {
+                    let j =
+                        join(a, b, 1e-5, recorded, true).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+                    let run = j.interval.length();
+                    assert!((run - TAU).abs() <= 8.0 * f64::EPSILON * TAU, "{k}: {run}");
+                    assert!(j.grown < 1e-11, "{k}: {}", j.grown);
+                    // two far ends that are not one vertex make no ring: the run stops at its own
+                    if let Ok(open) = join(a, b, 1e-5, recorded, false) {
+                        assert!(open.interval.length() <= TAU, "{k}");
+                    }
+                    // an exact pair's move is certified whole, so the splice can record it
+                    assert!(recorded || j.grown == j.removed, "{k}: {}", j.grown);
+                }
+            }
+        }
     }
 }

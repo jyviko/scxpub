@@ -1191,8 +1191,9 @@ fn faces_built(
 
 /// Row `PF2357` (the lens, `split_back`): the chord of the rim's top that lies wholly in the
 /// chamfer's band, cutting a lens off the top, is taken out for the blend and nothing of it
-/// is put back: the unsplit volume, the top one face. The rim keeps its two vertices, so the
-/// chamfer is three faces (cut there and at the side's seam): six faces, as the pin's.
+/// is put back: the unsplit volume, the top one face. The rim keeps its two vertices, but
+/// the chamfer is one face past them and past the side's seam (row `PF7072`): four faces, for the
+/// pin's six.
 #[test]
 fn a_chord_in_the_chamfer_band_is_not_put_back() {
     let (faces, got) = faces_built(
@@ -1209,11 +1210,12 @@ fn a_chord_in_the_chamfer_band_is_not_put_back() {
         (volume - want).abs() <= 1e-9 * want,
         "{volume}, want {want}"
     );
-    assert_eq!(faces, [2, 6], "planes, faces");
+    assert_eq!(faces, [2, 4], "planes, faces");
 }
 
 /// Row `PF2357`: a chord across the top, past the chamfer's band, is taken out for the blend
-/// and its stretch outside the band put back: the top in two faces.
+/// and its stretch outside the band put back: the top in two faces, the chamfer in one (row
+/// `PF7072`).
 #[test]
 fn a_chord_across_the_top_is_put_back_outside_the_chamfer_band() {
     let (faces, got) = faces_built(
@@ -1230,7 +1232,7 @@ fn a_chord_across_the_top_is_put_back_outside_the_chamfer_band() {
         (volume - want).abs() <= 1e-9 * want,
         "{volume}, want {want}"
     );
-    assert_eq!(faces, [3, 7], "planes, faces");
+    assert_eq!(faces, [3, 5], "planes, faces");
 }
 
 /// `box_slant_g2`: the slanted split is taken out for the G2 round and put back

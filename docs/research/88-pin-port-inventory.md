@@ -150259,6 +150259,8 @@ for 7783.013723) and passed the Full check. An L-shaped boss alone did too: 1.53
   post 2/1/1 0.670 / 52.2, 0.110 / 0.122, pin 163. So the two passes cost less. Slower, where main's body was wrong: the L boss at 1
   0.455 / 0.671 to 0.938 / 77.6, pin 2.56; the post beside a notch 0.324 / 0.503 to 0.646 / 52.0, pin 0.547. Prove's part is not profiled.
 
+## PF7072 as built (2026-12-22, rim-split-1 and -2): a rim round over the wall's seam is one face
+
 ## PF7429 as built (2026-12-23): a STEP conic's trims are wound in one step
 
 - A `TRIMMED_CURVE` of a circle or an ellipse whose second parameter lies behind the first (in the sense's way) runs on past it by whole
@@ -150985,3 +150987,71 @@ A closed surface is a face between two void regions: nothing inside is solid. Th
   was refused; on nets, one recognition of the faces beside parallel picks that share a face.
 - Not taken: chamfers with the flat's end edge asked (the pin builds them, setting back from the uncut corner; PF4028's reading sets back from the
   flat's own edges), and only the cut's own end edge asked beside its uprights.
+- Case (case lab `disc_rim_overflow`, report cd9616e5): a disc of radius 50 and thickness 20, bitten by a cylinder of radius 10 about its rim point
+  at -30 degrees, the top rim rounded 12. The round came out as two torus faces, parted by an edge left of the bite: 6 faces, 12 edges,
+  8 vertices. The pin refuses it (TooLarge).
+- Why two faces: the wall's seam ends on the filled disc's rim, so the rim is two edges, and each edge gave its own torus. The two majors were
+  38 and 37.99999999999999, two records of one surface, which no merge takes as one. The count so changed with the angle and the size.
+- `geom/groups.rs` `rounds`: neighbouring closed-form links on the same two faces, one point set to the records' rounding, are built on the
+  first one's surface (when they count as one: next section), and insert joins them across the ribs between them (`BlendFace::surface_group`, once `plane_group`, now a key per end).
+  A closed ring of them keeps one seam, not one for each seam of its two faces. No seam is turned.
+- Why an edge too many was left (10 or 11 edges for 9): the fill's rim arc is on its own record of the circle. `Draft::join_curves_at` left two
+  exact arcs whose records differ by a rounding, as an exact edge has nowhere to record the move. A certified bound on the whole move
+  (`curve_join::run_gap`, next section) is now its record, as a joint knot's removal is (PF2139) and under the same share of the gap. The last join of a
+  ring was also refused where the far end's angle rounded past one whole turn (about 1 angle in 20).
+- Result: 5 faces, 9 edges, 6 vertices at every angle and size tried but 180 degrees (PF7104), at x 2000, under Prove, and for the
+  chamfer of 12; volumes within 1e-9 of the quadrature. A chamfer of 12 with the wall's seam inside the bite (PF7106) builds at the one
+  position tried. Still refused: 180 degrees, two bites (PF7105), the NURBS twins (PF7107).
+- Two seams apart on one rim (a post under a ball cap turned 1.5 rad): the round is one face, where scx and the pin had two.
+  `removal_reach` and `sc_b22_delete` say so; the split ring's removal keeps its cover by a round cut in two.
+- The same join takes a ring round a ball's cap whose circle the ball's seam crosses (row PF7158, report 3a967623, `box_sphere_cap` at
+  R 10.5): 13 faces and 21 edges for 14 and 23, rounded or chamfered, the volume unchanged. The NURBS twins keep two faces there (PF7235).
+- Tests: `rim_across_seam.rs`, `ring_over_ball_seam.rs`, `curve_join::tests::two_arcs_of_one_circle_close_its_ring_at_every_angle`, the
+  points and counts of the lab cases `disc_rim_overflow` and `box_sphere_cap`. A wall split in two by `split_faces` leaves one band too; at
+  round 12 its top rail is a whole ring, with the one vertex where the band's seam ends.
+- Counts lowered in tests that recorded a round cut at a seam: `split_invariance`, `rim_onto_spline_round`, `toilet_rim_chamfer`,
+  `curved_rim`, `sc::b5::rounds`, `insert::seam_stays`, `draft_rounded_rim` (scx-offset), `t_mirrored_ring`, `t_fillets` and its
+  `deviation` (scx-difftest). Their volume checks are as they were.
+- Cost, the lab case run whole with its own checks, Sample, release, one core, G instructions, main then this: round 12 at -30 degrees
+  3.13, 1.83; at 30 degrees 1.88, 1.88; chamfer 12 at -30 17.82, 14.72; round 5 at -30 60.72, 60.65; the refusal at 180 0.37, 0.37. Prove
+  was not measured.
+- sampled: none new. retries: none. splits: none. forgone: an exact line pair on two records is still left where its join moves it.
+
+## PF7072, the two permissions bounded (2026-12-23, rim-split-3; review 1222xO)
+
+- **The joined arc's record** (`curve_join.rs` `run_gap`). It was the gap to the other whole circle, so the space between two ends at the vertex, or between
+  a ring's far ends, was in no record. It is now a bound on the two arcs run together from start to end: what parts the two circles at
+  one angle, plus the radius times the largest angle between matched points, which is at an end. Both end gaps, a run too long or
+  short, a turn too many and the opposite way round are in it. It is charged whole to a thousandth of the gap. Past that the pair is left.
+- A run is a whole turn only where the edge's two far ends are one vertex. An arc whose use records how far it stands from its face adds that
+  to the edge's record (`Draft::stood_off`), and a use that is not certified makes the edge's record not certified.
+- **When two links are on one form** (`groups.rs` `form_gap`, `one_form`). All that parts the two forms over both links' bands is added up: centres, axes over
+  the band's reach, sizes, the stored axes' own skew. It must be within the rounding, a thousandth of the resolution's zone and the
+  fit tolerance. Before, each part was tested alone against a rounding that grows with the distance from the origin, so tori two zones apart
+  were one at z 2^31.
+- A link built on the first one's form keeps its own rails. How far the form moved is recorded on the rails' uses (`BlendFace::moved`). Links not
+  shown to be one are left on their own forms.
+- **Lab twins** (`points.rs` `twin_compare`). Two bodies that pass their check are compared in faces, volume and shape even where a count the case
+  expects tells them apart, and a body that fails its check is told from one that only misses the case's count. Two rows can each own some
+  of one kernel's dimensions. So PF6008's chamfers show beside PF7235's faces.
+- The four NURBS rounds of `box_sphere_cap` that keep two faces (PF7235) are listed as points only the pin passes at, which is no win for the pin: scx misses the count the case
+  expects, and the pin passes its own check with 16 faces, held to no such count.
+- Tests: `curve_join::tests` (the review's two cases in both orders), `heal.rs` (real joins: the edge's and use's records), `groups::tests`,
+  `rim_across_seam.rs` `links_whose_forms_are_not_shown_one_keep_their_own_bands`, `points::tests::a_count_apart_hides_no_volume_or_check_apart`.
+- sampled: none. retries: none. splits: none.
+
+## PF7072, the records far from the origin (2026-12-23, rim-split-4; review 1227G)
+
+- **A joined edge's move is PF7524's** (`curve_join.rs` `run_gap`, `run_on_gap`, the line's exact ends; `heal.rs` `moved`, `link`), which took this row's
+  bound on two arcs run together and one limit for every pair with no record, a thousandth of the gap, asked of the bound and never of evaluated points: an arc run
+  over a 5e-9 gap at (2^31, 2^31, 0) says so. This row adds the ring that closes on one vertex (`closes`), and what the uses say the edges stand off their faces
+  (`Draft::stood_off`) in the record, by a single join, a chain or a splice.
+- **Forms are compared from their own origins** (`groups.rs` `form_gap`). A cone's apex, and the foot of the band's middle on a plane or an axis, were
+  placed in the world before they were subtracted. The origins are now subtracted first, and the apices and feet are offsets.
+- Not changed: `scx_surface::same_surface` compares two cones by apices placed in the world.
+- Tests: `heal.rs` `a_gap_two_equal_far_points_hide_is_in_the_joined_edges_record`, `a_run_on_over_one_circle_records_the_gap_its_parameter_slack_takes_in`;
+  `groups::tests` `cones_apart_are_two_though_their_apices_round_to_one_point`, `a_foot_far_from_the_origin_loses_no_offset`.
+- sampled: none. retries: none. splits: none.
+- Six NURBS twins recorded under PF6548 with one face fewer than the analytic body (`hole_rim_over_round` `rim_round_small`, `rim_round_2`, `rim_round_2_3`;
+  `sphere_box` `edges_both`, `edges_all`, `edges_both_small`) agree now: the analytic body's extra face was the round parted at a support's seam. Their lines are gone.
+  The two unblended twins of `cone_flat_rim` (PF7110) show their fifth face beside the verdict, since two sound bodies are compared whatever count the case asks.
