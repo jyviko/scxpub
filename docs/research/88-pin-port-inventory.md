@@ -152127,11 +152127,19 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
 - **The gate against runs** (main, unions and differences, both modes, leans 5e-6 to 0.1): at exactly 1e-5 apart main refuses; from 1.01e-5 up it
   gives the true volume, but at a lean of 1e-5 with radii 1.95e-5 to 2.7e-5 apart, refused by the pcurve writer (`pcurve_loop_winds`). That band
   crosses the gate and is refused on both sides of it, at 1.99e-5 by the closed form too: the trace is not its cause. Not found.
+  The band, leans 7e-6 to 1.4e-5, both modes, x 0 and 2000: it moves with the lean (1e-5: 1.95e-5 to 2.8e-5; 1.1e-5: 2.4e-5 to 3e-5;
+  1.4e-5: from 3.3e-5; 9e-6: up to 2.4e-5; 7e-6: up to 2.05e-5) and is the same before and after this row. solidcore refuses all of it.
 - **One rod in the other, touching at one side** (`d = r_b - r_a`): left with the equal pair's answer. The section's proof has no rate at a node.
   Refused on nearly one axis, as before (1e-7 apart at a lean of 1e-3).
 - **Nets** read as cylinders take a curve that states its distance (`Found::read`).
 - **Expectation changed:** equal cylinders with a radius or an axis 0.4 of the tolerance apart, axes 1.1 rad apart, had two nodes and have none:
   their branches pass 6e-3 mm apart. 2 tolerances apart they were `General` and are solved.
+- **A tilted bore now builds** (`tilted_bore.rs`, leaning 3e-5, 7.5e-6 wider): it was refused as thinner than the resolution (PF2740), because the
+  walls were read as crossing in nodes and the floor's rim ran along the hole's wall about one. The branches pass 1.7 apart, and the
+  crescent is 3e-5 thick at the floor. Held to the closed form's volume, with 1.05e-5 built and 9.5e-6 refused beside it.
+- **Left undecided by the Full check under Prove:** `FacesCross` twice on the unions at leans 4.5e-3 and 4.5e-4 with radii 1e-3 apart, traced
+  pairs, as before this row; `near_axes.rs` names them.
+- **Cost:** booleans/1649 0.024 G (Sample), 0.023 G (Prove), as before; the pin 0.188 G.
 - **Pin:** no function ported; it refuses more of these (docs/12 `rods-on-nearly-one-axis-refused`).
 - A wider form, for any two crossing cylinders, is on branch `area-near-axis-1`: it changed curves in ordinary parts and was not finished.
 - sampled: none. retries: none.

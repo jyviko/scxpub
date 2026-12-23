@@ -115,15 +115,26 @@ fn pinch(body: &Brep, f: &Finding, [lean, dr]: [f64; 2], x: f64) -> bool {
         })
 }
 
+/// The pairs, lean and `dr`, whose union the full check leaves undecided while proving: whether
+/// the wall of one rod and an end of the other cross (its search runs out), twice each. Both are past two
+/// tolerances, so traced, and were open before the closed form too.
+const CROSS_OPEN: [[f64; 2]; 2] = [[0.0045, 1e-3], [4.5e-4, 1e-3]];
+
+/// How many undecided `FacesCross` the body of `op` on the pair may have.
+fn crosses_open(pair: [f64; 2], op: BooleanOp, proofs: Proofs) -> usize {
+    let listed = CROSS_OPEN.contains(&pair) && op == BooleanOp::Union && proofs == Proofs::Prove;
+    if listed { 2 } else { 0 }
+}
+
 /// What the check leaves open on these bodies, none of it a fault found: a rim within exactly
 /// the resolution of the other wall where `dr` is the resolution; the order round an edge of two
-/// walls under 1e-4 rad apart; and, proving, its own search of the walls a hair apart, and whether
-/// they cross (what it says of the traced bodies past two tolerances too).
+/// walls under 1e-4 rad apart; and, proving, its own search of the walls a hair apart.
+/// `FacesCross` is counted by [`crosses_open`].
 fn open(undecided: &str, dr: f64, proofs: Proofs) -> bool {
     let is = |kind: &str| undecided.starts_with(&format!("undecided {kind} "));
     (is("EdgeOffFace") && dr == 1e-5 && undecided.contains("AtAllowance"))
         || is("RadialOrder")
-        || ((is("SsiRefused") || is("FacesCross")) && proofs == Proofs::Prove)
+        || (is("SsiRefused") && proofs == Proofs::Prove)
 }
 
 /// `op` on the rods of `truth`: a line for each way it is not the integral's solid.
@@ -154,7 +165,7 @@ fn wrong(
         Ok(f) => f,
         Err(e) => return Some(format!("{tag}: check {}", short(format!("{e:?}")))),
     };
-    let full: Vec<String> = found
+    let mut full: Vec<String> = found
         .list
         .iter()
         .filter(|f| !(op == BooleanOp::Subtract && pinch(&body, f, [lean, dr], x)))
@@ -168,6 +179,11 @@ fn wrong(
         )
         .map(|f| f.chars().take(200).collect())
         .collect();
+    let crossing = |f: &String| f.starts_with("undecided FacesCross ");
+    let allowed = crosses_open([lean, dr], op, proofs);
+    if full.iter().filter(|f| crossing(f)).count() <= allowed {
+        full.retain(|f| !crossing(f));
+    }
     let v = scx_mass::volume(
         &body,
         scx_mass::RelAccuracy::new(1e-10).unwrap(),
