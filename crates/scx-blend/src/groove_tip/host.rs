@@ -9,14 +9,24 @@
 //! groove's air and the other wall's side), `T_w = P \ H_w` is the host cut by wall `w` alone,
 //! whose rim on the wall is one closed loop, and `C_w` the equal chamfer of that loop (held at
 //! every station, row `PF6269`). The groove is `H_a ∩ H_b`, so the part is `T_a ∪ T_b`, and
-//! chamfered it is `C_a ∪ C_b`: material goes only where neither wall's chamfered part holds
-//! it. So the part loses what each wall's chamfer takes off outside the other's part:
+//! chamfered it is
 //!
-//! `F = P \ ((T_a \ C_a) \ C_b) \ ((T_b \ C_b) \ C_a)`.
+//! `F = C_a ∪ C_b`:
 //!
-//! No mirror plane is asked (row `PF7095`): where the walls' bisector takes the host onto
-//! itself the bevels meet on it, and this is the sphere's trim; on a torus's slit turned off
-//! its symmetry they meet beside it, and a trim on the bisector would leave a step (t2 zzQK).
+//! material goes only where neither wall's chamfered part holds it, and the two bevels trim
+//! each other on their own intersection, computed once (row `PF7095`). No mirror plane is
+//! asked: where the walls' bisector takes the host onto itself the bevels meet on it, and this
+//! is the sphere's trim; on a torus's slit turned off its symmetry they meet beside it, and a
+//! trim on the bisector would leave a step (t2 zzQK).
+//!
+//! `H_w` is cut as a slab ([`Wall::cut`]), not whole: a half-space also cuts the torus's far
+//! side, and where both walls' do the union would not bring that back. The slab is as wide as
+//! the wall's whole rim ([`Wall::read`]) and deep enough to hold all the other wall's chamfer
+//! takes off, so that what one part gives back is never what the other took. It leaves the
+//! part only through the wall and its back, never its sides, which is asked of the cut.
+//!
+//! What changed is one edit of the part: each wall's cut and chamfer in turn, the two joined
+//! through the union ([`scx_brep::Changes::reunite`]).
 //!
 //! Only the loop through the groove's rim is chamfered, so where a wall's plane also cuts the
 //! host elsewhere (a torus's far side) that cut is no part of the removal. Past `s*` each
@@ -31,12 +41,18 @@
 //! planes meeting in a concave root. Every other face of the part is the blend's business
 //! inside `C_w` (a rod's end discs).
 //!
-//! Cost: a block a wall, two equal chamfers of a closed rim, eight Booleans, on one
+//! A rim whose chamfer keeps one offset where its faces' angle changes along it is refused
+//! ([`GrooveTipError::NotHeld`]), never built short (row `PF1992`).
+//!
+//! Cost: two blocks a wall, two equal chamfers of a closed rim, five Booleans, on one
 //! allowance.
 
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, Warning, settle};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, Operand, Origin, Tracked,
+    VertexId,
+};
 use scx_make::{MakeError, block};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -114,8 +130,7 @@ pub(super) fn option_f(
     let tip = g.tips[0];
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let mut rings = Vec::with_capacity(2);
-    let mut made_by = Vec::with_capacity(2);
+    let mut walls = Vec::with_capacity(2);
     for ((axis, side), (_, rim)) in [(a0, n), (a1, -n)].into_iter().zip(&g.walls) {
         let Some(&first) = rim.first() else {
             return Ok(None);
@@ -123,36 +138,47 @@ pub(super) fn option_f(
         let (Some(at), Some(rim_edge)) = (middle(body, first), body.edge(first)) else {
             return Ok(None);
         };
-        let within = accuracy(body, rim_edge);
-        let away =
-            half_space(t0, -axis, reach, &mut budget, cx).map_err(|e| refused(e, tip, cx))?;
-        let alone = booled(body, &away, BooleanOp::Subtract, &mut budget, cx)
-            .map_err(|e| refused(e, tip, cx))?
-            .body;
-        let loops = wall_loops(&alone, t0, axis, zone);
-        let found = rim_loop(&alone, &loops, &host, (at, within), &mut budget, cx.stop);
-        let loop_edges = found.map_err(|e| refused(e, tip, cx))?;
-        let Some(ask) = asks.first() else {
-            return Ok(None);
-        };
+        let found = Wall::read(
+            body,
+            &host,
+            (t0, axis),
+            (at, accuracy(body, rim_edge)),
+            reach,
+            &mut budget,
+            cx,
+        );
+        walls.push((found.map_err(|e| refused(e, tip, cx))?, side, rim));
+    }
+    let [(w0, ..), (w1, ..)] = walls.as_slice() else {
+        return Ok(None);
+    };
+    let Some(ask) = asks.first() else {
+        return Ok(None);
+    };
+    let Some(s) = crate::rim_cone::one_distance(asks, opts) else {
+        return Ok(None);
+    };
+    let [Some(d0), Some(d1)] = [w0.depth_to(w1, s), w1.depth_to(w0, s)] else {
+        return Err(refused(GrooveTipError::RimLoop(None), tip, cx));
+    };
+    let mut cuts = Vec::with_capacity(2);
+    let mut made_by = Vec::with_capacity(2);
+    for ((wall, side, rim), deep) in walls.iter().zip([d0, d1]) {
+        let cut = wall
+            .cut(body, &host, deep, &mut budget, cx)
+            .map_err(|e| refused(e, tip, cx))?;
         let whole = BlendAsk {
-            edges: loop_edges,
+            edges: cut.rim,
             size: ask.size.clone(),
             section: ask.section,
         };
-        // the blend's own chamfer of the wall's whole rim (row PF6269 holds its setbacks)
+        // the blend's own chamfer of the wall's whole rim
         let chamfered = cx.metered(&mut budget, |cx| {
-            crate::insert::blend_step(&alone, &[whole], opts, cx)
+            crate::insert::blend_step(&cut.done.body, &[whole], opts, cx)
         })?;
-        let ring = booled(
-            &alone,
-            &chamfered.done.body,
-            BooleanOp::Subtract,
-            &mut budget,
-            cx,
-        )
-        .map_err(|e| refused(e, tip, cx))?
-        .body;
+        if !wall.constant_wedge(&host, zone) && !chamfered.made.iter().all(held) {
+            return Err(refused(GrooveTipError::NotHeld, tip, cx));
+        }
         let surfaces: Vec<(Surface, crate::MadeBlend)> = chamfered
             .made
             .iter()
@@ -161,26 +187,26 @@ pub(super) fn option_f(
                 Some((f.surface().clone(), m.blend.clone()))
             })
             .collect();
-        made_by.push((side, rim, surfaces));
-        rings.push((ring, chamfered.done.body));
+        made_by.push((*side, *rim, surfaces));
+        cuts.push(cut.done.then(chamfered.done));
     }
-    let [(ring0, whole0), (ring1, whole1)] = rings.as_slice() else {
-        return Ok(None);
+    let [one, other]: [Done<_>; 2] = match cuts.try_into() {
+        Ok(two) => two,
+        Err(_) => return Ok(None),
     };
-    // each wall's ring where the other wall's chamfered part does not hold it: the two bevels
-    // trim each other on their own intersection
-    let mut exposed = |ring: &Brep, other: &Brep| {
-        booled(ring, other, BooleanOp::Subtract, &mut budget, cx).map(|d| d.body)
-    };
-    let r0 = exposed(ring0, whole1);
-    let r1 = exposed(ring1, whole0);
-    let r0 = &r0.map_err(|e| refused(e, tip, cx))?;
-    let r1 = &r1.map_err(|e| refused(e, tip, cx))?;
-    let first =
-        booled(body, r0, BooleanOp::Subtract, &mut budget, cx).map_err(|e| refused(e, tip, cx))?;
-    let second = booled(&first.body, r1, BooleanOp::Subtract, &mut budget, cx)
+    let united = booled(&one.body, &other.body, BooleanOp::Union, &mut budget, cx)
         .map_err(|e| refused(e, tip, cx))?;
-    let done = first.then(second);
+    // what each wall's chamfer said besides, on what its entities became
+    let mut said = carried(&one.report.warnings, None, &united.changes);
+    said.extend(carried(
+        &other.report.warnings,
+        Some(Operand::from_raw(1)),
+        &united.changes,
+    ));
+    let changes = one
+        .changes
+        .reunite(&other.changes, united.changes, &united.body);
+    let done = Done::new(united.body, changes, united.report);
     if done.body.faces().len() == 0 {
         return Err(refused(GrooveTipError::LeavesNone, tip, cx));
     }
@@ -227,6 +253,7 @@ pub(super) fn option_f(
     let changes = own(done.changes, &made);
     let mut out = done.body;
     let mut warnings = settle(&mut out, cx.scratch, mark);
+    warnings.extend(said);
     warnings.extend(closures);
     let report = Report::new(warnings, Vec::new(), Vec::new(), budget.used());
     Ok(Some(Blended::new(
@@ -234,6 +261,226 @@ pub(super) fn option_f(
         made,
         Vec::new(),
     )))
+}
+
+/// One wall of the groove: its plane, and the box in it of its whole rim on the host.
+struct Wall {
+    /// The plane's frame: its origin at the groove's tip, z into the groove's air.
+    frame: Frame,
+    /// The whole rim's box in the frame's x and y.
+    across: [[f64; 2]; 2],
+    /// The whole rim's edges' curves, each in pieces' boxes: centres and half sizes.
+    pieces: Vec<(Point3, Vec3)>,
+    /// A point of the groove's rim and how near it is good to.
+    on_rim: (Point3, f64),
+}
+
+/// The part cut by one wall's slab, and the wall's whole rim on it.
+struct Cut {
+    done: Done<scx_boolean::NoItems>,
+    rim: Vec<EdgeId>,
+}
+
+/// The pieces each rim edge is enclosed in: enough that a box is a small share of the rim
+/// (the slab is sized by them, and its sides are asked clear of the part whatever they are).
+const PIECES: u32 = 64;
+
+impl Wall {
+    /// The wall through `at` with its normal `axis` into its material, its whole rim read on
+    /// `body` cut by the wall's half-space alone.
+    ///
+    /// # Errors
+    ///
+    /// The block's, the Boolean's, and [`rim_loop`]'s.
+    fn read(
+        body: &Brep,
+        host: &Surface,
+        (at, axis): (Point3, Vec3),
+        on_rim: (Point3, f64),
+        reach: f64,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Self, GrooveTipError> {
+        let away = half_space(at, -axis, reach, budget, cx)?;
+        let alone = booled(body, &away, BooleanOp::Subtract, budget, cx)?.body;
+        let zone = body.resolution().zone().mm();
+        let loops = wall_loops(&alone, at, axis, zone);
+        let rim = rim_loop(&alone, &loops, host, on_rim, budget, cx.stop)?;
+        let hint = if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+        let frame = Frame::new(at, -axis, hint).ok_or(GrooveTipError::RimLoop(None))?;
+        let mut pieces = Vec::new();
+        for e in rim {
+            let edge = alone.edge(e).ok_or(GrooveTipError::RimLoop(None))?;
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            let within = accuracy(&alone, edge);
+            let step = interval.length() / f64::from(PIECES);
+            for i in 0..PIECES {
+                let lo = interval.min() + step * f64::from(i);
+                let hi = if i + 1 == PIECES {
+                    interval.max()
+                } else {
+                    interval.min() + step * f64::from(i + 1)
+                };
+                let b = curve.enclose_over(lo, hi);
+                let mid = |v: scx_num::interval::Ivl| 0.5 * (v.lo + v.hi);
+                let half = |v: scx_num::interval::Ivl| 0.5 * (v.hi - v.lo) + within;
+                pieces.push((
+                    Point3::new(mid(b.x), mid(b.y), mid(b.z)),
+                    Vec3::new(half(b.x), half(b.y), half(b.z)),
+                ));
+            }
+        }
+        let mut wall = Self {
+            frame,
+            across: [[0.0; 2]; 2],
+            pieces,
+            on_rim,
+        };
+        let range = |d: Vec3| wall.extent(at, d).ok_or(GrooveTipError::RimLoop(None));
+        wall.across = [range(frame.x().into())?, range(frame.y().into())?];
+        Ok(wall)
+    }
+
+    /// The range of the whole rim along `dir` from `from`; `None` where it is not finite.
+    fn extent(&self, from: Point3, dir: Vec3) -> Option<[f64; 2]> {
+        let mut out = [f64::INFINITY, f64::NEG_INFINITY];
+        for (c, h) in &self.pieces {
+            let at = (*c - from).dot(dir);
+            let r = h.x * dir.x.abs() + h.y * dir.y.abs() + h.z * dir.z.abs();
+            out = [out[0].min(at - r), out[1].max(at + r)];
+        }
+        (out[0].is_finite() && out[1].is_finite()).then_some(out)
+    }
+
+    /// How deep this wall's slab goes to hold all that the chamfer `s` of `other`'s whole rim
+    /// takes off on this wall's air side: nothing of it lies further than `s` from that rim.
+    fn depth_to(&self, other: &Self, s: f64) -> Option<f64> {
+        let z = Vec3::from(self.frame.z());
+        let [_, far] = other.extent(self.frame.origin(), z)?;
+        Some((far.max(0.0) + s) + super::MARGIN * s)
+    }
+
+    /// `body` less this wall's slab, `deep` into the groove's air, and the wall's whole rim on
+    /// it. The slab runs past the rim's box by [`super::MARGIN`] of its size.
+    ///
+    /// # Errors
+    ///
+    /// The block's, the Boolean's, [`rim_loop`]'s, and [`GrooveTipError::SlabSide`] where the
+    /// part runs out through the slab's sides.
+    fn cut(
+        &self,
+        body: &Brep,
+        host: &Surface,
+        deep: f64,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Cut, GrooveTipError> {
+        let defect = || GrooveTipError::Tool(MakeError::Defect(scx_make::Defect::PlaneFrame));
+        let f = &self.frame;
+        let (x, y, z) = (Vec3::from(f.x()), Vec3::from(f.y()), Vec3::from(f.z()));
+        let [[x0, x1], [y0, y1]] = self.across;
+        let (mx, my) = (super::MARGIN * (x1 - x0), super::MARGIN * (y1 - y0));
+        let corner = f.origin() + x * (x0 - mx) + y * (y0 - my);
+        let frame = Frame::new(corner, z, x).ok_or_else(defect)?;
+        let size = [(x1 - x0) + 2.0 * mx, (y1 - y0) + 2.0 * my, deep].map(Length::from_mm);
+        let slab = cx
+            .metered(budget, |cx| block(&frame, size, cx))
+            .map_err(GrooveTipError::Tool)?
+            .body;
+        let mut done = booled(body, &slab, BooleanOp::Subtract, budget, cx)?;
+        let sides: Vec<Origin> = slab
+            .faces()
+            .filter(|f| match f.surface() {
+                Surface::Plane(p) => Vec3::from(p.frame().z()).dot(z).abs() < 0.5,
+                _ => true,
+            })
+            .map(|f| Origin::Operand(Operand::from_raw(1), Entity::Face(f.id())))
+            .collect();
+        let ran_out = |o: &scx_brep::Origins| sides.iter().any(|&s| o.contains(s));
+        if done.changes.faces.created.iter().any(|(_, o)| ran_out(o)) {
+            return Err(GrooveTipError::SlabSide);
+        }
+        let zone = body.resolution().zone().mm();
+        let loops = wall_loops(&done.body, f.origin(), z, zone);
+        let rim = rim_loop(&done.body, &loops, host, self.on_rim, budget, cx.stop)?;
+        // the slab is no operand of the blend's: what came of it is new
+        done.changes = own(done.changes, &[]);
+        Ok(Cut { done, rim })
+    }
+
+    /// Whether the angle between the wall and an analytic torus `host` is the same all along
+    /// their curve: the wall square to the ring's axis, or holding it. One offset is then the
+    /// distance held.
+    fn constant_wedge(&self, host: &Surface, zone: f64) -> bool {
+        let Surface::Torus(t) = host else {
+            return false;
+        };
+        let (n, axis) = (Vec3::from(self.frame.z()), Vec3::from(t.frame().z()));
+        n.cross(axis).length() <= SAME_AXIS
+            || (n.dot(axis).abs() <= SAME_AXIS
+                && (t.frame().origin() - self.frame.origin()).dot(n).abs() <= zone)
+    }
+}
+
+/// Whether `made`'s distances are held at every station along its edge.
+fn held(made: &MadeFace) -> bool {
+    use scx_surface::blend::Size;
+    made.blend
+        .rolled()
+        .is_some_and(|b| matches!(b.size(), Size::Setbacks(_) | Size::Chords(_)))
+}
+
+/// `warnings` of one part, on what each one's entity became in the union with `changes`: the
+/// union's operand 0 (`None`), or the operand given. One whose entity did not reach the result
+/// is dropped with it.
+fn carried(warnings: &[Warning], from: Option<Operand>, changes: &Changes) -> Vec<Warning> {
+    fn became<I: Tracked>(k: &EntityChanges<I>, id: I, from: Option<Operand>) -> Vec<Entity> {
+        let Some(from) = from else {
+            return k.kept(id).into_iter().map(Into::into).collect();
+        };
+        let origin = Origin::Operand(from, id.into());
+        let made = k.created.iter().filter(|(_, o)| o.contains(origin));
+        let took = k.merged.iter().filter(|m| m.taken.contains(&origin));
+        let on = |c: &&scx_brep::Coincidence<I>| c.operand == from && c.entity == id;
+        let mut out: Vec<Entity> = made
+            .map(|(y, _)| (*y).into())
+            .chain(took.map(|m| m.survivor.into()))
+            .chain(k.coincident.iter().filter(on).map(|c| c.onto.into()))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+    warnings
+        .iter()
+        .flat_map(|w| {
+            let to = match w.entity {
+                Entity::Face(f) => became(&changes.faces, f, from),
+                Entity::Edge(e) => became(&changes.edges, e, from),
+                Entity::Vertex(v) => became(&changes.vertices, v, from),
+                Entity::Region(_) | Entity::Shell(_) => Vec::new(),
+            };
+            to.into_iter().map(|entity| Warning {
+                entity,
+                kind: w.kind.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The faces of `body` on the plane through `at` square to `n`.
+fn on_plane(body: &Brep, at: Point3, n: Vec3, zone: f64) -> impl Iterator<Item = FaceId> + '_ {
+    body.faces()
+        .filter(move |f| match f.surface() {
+            Surface::Plane(p) => {
+                Vec3::from(p.frame().z()).cross(n).length() <= SAME_AXIS
+                    && (p.frame().origin() - at).dot(n).abs() <= zone
+            }
+            _ => false,
+        })
+        .map(|f| f.id())
 }
 
 /// The half-space on the `n` side of the plane through `at` square to `n`, as a block
@@ -266,15 +513,8 @@ fn half_space(
 
 /// The loops of `body`'s faces on the plane through `at` square to `axis`, each its edges.
 fn wall_loops(body: &Brep, at: Point3, axis: Vec3, zone: f64) -> Vec<Vec<EdgeId>> {
-    let on_wall = |f: &scx_brep::Face<'_>| match f.surface() {
-        Surface::Plane(p) => {
-            Vec3::from(p.frame().z()).cross(axis).length() <= SAME_AXIS
-                && (p.frame().origin() - at).dot(axis).abs() <= zone
-        }
-        _ => false,
-    };
-    body.faces()
-        .filter(on_wall)
+    on_plane(body, at, axis, zone)
+        .filter_map(|f| body.face(f))
         .flat_map(|f| {
             f.loops()
                 .map(|lp| lp.uses().map(|u| u.edge().id()).collect())

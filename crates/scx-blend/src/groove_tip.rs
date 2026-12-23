@@ -119,6 +119,12 @@ pub enum GrooveTipError {
     /// On the host cut by one wall alone, not exactly one loop of the wall runs through the
     /// groove's rim, or (with its cause) whether one does was not decided.
     RimLoop(Option<CurveError>),
+    /// The part runs out through the sides of the slab one wall is cut by: the host comes back
+    /// beside the wall's whole rim (row `PF7095`).
+    SlabSide,
+    /// A wall's whole-rim chamfer keeps one offset where its faces' angle changes along the
+    /// rim, so its distance is not held (row `PF1992`).
+    NotHeld,
     /// The cut's result is not sound at `at`: a vertex whose faces fall in more than one
     /// piece, or two of the strip's faces that cross (row `PF6219`, the Boolean on the thin
     /// strip past `s*`).
@@ -145,9 +151,11 @@ impl GrooveTipError {
             Self::Check(e) => e.kind(),
             Self::RimLoop(Some(e)) => e.kind(),
             Self::LeavesNone | Self::NoConeFace | Self::Definition => ErrorKind::Defect,
-            Self::RimLoop(None) | Self::Broken { .. } | Self::Unresolved { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::RimLoop(None)
+            | Self::SlabSide
+            | Self::NotHeld
+            | Self::Broken { .. }
+            | Self::Unresolved { .. } => ErrorKind::Unsupported,
         }
     }
 }
@@ -167,6 +175,8 @@ impl core::fmt::Display for GrooveTipError {
                 )
             }
             Self::RimLoop(Some(e)) => write!(f, "the rim's loop is not found: {e}"),
+            Self::SlabSide => write!(f, "the part runs out beside one wall's whole rim"),
+            Self::NotHeld => write!(f, "a wall's whole rim is not chamfered at one distance"),
             Self::Broken { .. } => write!(f, "the cut is not sound where its strip is thin"),
             Self::Unresolved { .. } => {
                 write!(f, "whether the cut's strip faces cross is not decided")
@@ -185,6 +195,8 @@ impl Located for GrooveTipError {
             Self::Unresolved { at } => at.map_or_else(Vec::new, |p| p.loci()),
             Self::Check(_)
             | Self::RimLoop(_)
+            | Self::SlabSide
+            | Self::NotHeld
             | Self::LeavesNone
             | Self::NoConeFace
             | Self::Definition => Vec::new(),
@@ -506,7 +518,7 @@ pub(crate) fn chamfer_closing_groove(
     // ([`host`], rows PF6268, PF6270). A rod's waits for its whole rim's chamfer to hold its
     // setbacks (row PF1992: one offset there leaves option F 0.449 short at s 0.3, Prove and
     // Sample apart) and stays the blend's.
-    // perf: PF6268, where it applies: four blocks, two whole-rim chamfers and eight Booleans;
+    // perf: PF6268, where it applies: four blocks, two whole-rim chamfers and five Booleans;
     // measured (release, Sample, build wall s): the s 0.3 torus 4.75 against the pin's 0.20;
     // at s 1.2 1.28 against the pin's 1.25
     if body
