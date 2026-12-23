@@ -81,6 +81,19 @@
 //! two as the round grows; its own source calls the first a stand-in. A concave round and a
 //! blend cut under the walls keep the footprint's column.
 //!
+//! **Curved sides** (row `PF7036`). The same holds for a ball's, a ring torus's and a net's side.
+//! A net goes on over its own domain first; past the domain's end it goes on along the rows' end
+//! tangents, and there *the tangents define the shape*: the drawing says nothing below a net's
+//! end. A net that is proved to be a cylinder or the like goes on as that surface, unless
+//! promotion is off. What was added is merged with the side it continues
+//! ([`crate::made_merge::carried_sides`]). Each side is proved clear of itself
+//! ([`crate::side_strip`]) and of every other. A side with no such continuation (one that ends
+//! above the blend, a procedural one, tangents that meet above it) is refused by name, never cut
+//! under. The boss is carried `9/8` of the way the blend needs, so sides that meet between the two
+//! are refused though they close below the blend, except where the depth they meet at is read in
+//! closed form ([`sides_meet`]). The footprint is read by its own arcs, not by the curves they
+//! are cut from, and walls that are upright each but cross along a leaning line count as leaning.
+//!
 //! Anything else (a boss on a curved support, or one
 //! reaching below its support's plane) takes the blend as it is, which refuses a footprint in
 //! the band as [`InsertError::Consumed`]; the pin refuses a boss on a curved support too
@@ -2116,8 +2129,9 @@ fn edges_hold_above(
 }
 
 /// The lowest point along `up` of a sphere or a ring torus: every other point where such a surface
-/// is level is its highest or a saddle, or one of a level circle of them (a torus about `up`), of
-/// which any one stands for all, as a face that holds some and not others has an edge as low.
+/// is level is its highest or a saddle, or one of a level circle of them (a torus about `up`). Of
+/// that circle any one point stands for all: along the circle from it, not in a face, to a point
+/// that is, the face's boundary is crossed at that height, and its edges are read as well.
 /// `None` for a torus whose tube reaches its axis, and any other surface.
 fn lowest_point(s: &Surface, up: Vec3) -> Option<Point3> {
     match s {

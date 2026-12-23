@@ -40,10 +40,15 @@ fn above(tool: &Brep, x: f64, h: f64) -> Brep {
 }
 
 /// The front top edge of `b` blended by `d`, stopped on the walls.
-fn stopped(
+fn stopped(b: &Brep, x: f64, size: (f64, bool), settings: Settings) -> Result<Brep, InsertError> {
+    blended(b, [x + 2.0, 0.0, 14.0], size, WallFoot::Stop, settings)
+}
+
+fn blended(
     b: &Brep,
-    x: f64,
+    edge: [f64; 3],
     (d, rolled): (f64, bool),
+    wall_foot: WallFoot,
     settings: Settings,
 ) -> Result<Brep, InsertError> {
     let (size, section) = if rolled {
@@ -52,12 +57,12 @@ fn stopped(
         (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord)
     };
     let ask = BlendAsk {
-        edges: vec![edge_at(b, [x + 2.0, 0.0, 14.0])],
+        edges: vec![edge_at(b, edge)],
         size,
         section,
     };
     let opts = BlendOptions {
-        wall_foot: WallFoot::Stop,
+        wall_foot,
         ..BlendOptions::default()
     };
     let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
@@ -491,6 +496,35 @@ fn a_thin_tip_between_two_nearly_upright_walls_is_not_cut_off() {
             // the chamfer's plane is 3 below the top where the walls' middle is
             let low = tip(&got, 11.0).expect("a tip on the chamfer");
             assert!((low - 6e-5).abs() < 2e-6, "{low}");
+        }
+    }
+}
+
+/// A boss 100 tall whose lean is under the resolution over its foot and over it at its top stands as
+/// the upright one does where the blend cuts under it, and in a concave round's fill.
+#[test]
+fn a_tall_boss_that_leans_by_a_hair_stands_as_the_upright_one() {
+    let hair = Document::default().resolution().zone().mm() / 20.0;
+    let lug = |y: f64, lean: f64| {
+        let l = (1.0 + lean * lean).sqrt();
+        let f = frame([20.0, y, 14.0], [0.0, lean / l, 1.0 / l], [1.0, 0.0, 0.0]);
+        let square = polygon(&[[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]]);
+        above(&extrude_in(&f, square, vec![], -1.0, 101.0), 0.0, 100.0)
+    };
+    let step = union(&base(0.0), &block([0.0, 20.0, 14.0], [40.0, 10.0, 16.0]));
+    for (on, y, edge, size) in [
+        (base(0.0), 3.0, [2.0, 0.0, 14.0], (6.0, false)),
+        (base(0.0), 3.0, [2.0, 0.0, 14.0], (6.0, true)),
+        (step, 16.0, [2.0, 20.0, 14.0], (8.0, true)),
+    ] {
+        for settings in modes() {
+            let [upright, leaning] = [0.0, hair].map(|lean| {
+                let b = union(&on, &lug(y, lean));
+                let got = blended(&b, edge, size, WallFoot::CutUnder, settings).unwrap();
+                sound("tall", &got);
+                vol(&got)
+            });
+            assert!((upright - leaning).abs() < 1e-4, "{upright} {leaning}");
         }
     }
 }
