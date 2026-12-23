@@ -1048,7 +1048,7 @@ fn keeps_distances(p: &Pieces<'_>, on_nets: &OnNets, offsets: BlendSize, d: f64)
 
 /// The tangent of the largest angle between the unit vector `n` and a direction in the box
 /// `held`; `None` where one may stand a quarter turn off it.
-fn turn_from(held: scx_num::vector3d::Vec3<Ivl>, n: Vec3) -> Option<f64> {
+fn turn_from(held: Vec3<Ivl>, n: Vec3) -> Option<f64> {
     let [nx, ny, nz] = [n.x, n.y, n.z].map(Ivl::from);
     let along = held.x * nx + held.y * ny + held.z * nz;
     let off = [
