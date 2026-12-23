@@ -2206,8 +2206,14 @@ impl Work<'_, '_, '_> {
                     if let Some((ends, [start, end])) = run.take() {
                         self.sharp_at(g, &surface, start, true)?;
                         self.sharp_at(g, &surface, end, false)?;
-                        let (arc, on_round, on_face) =
-                            self.crease(body, [torus, &surface], [band, fbox], f, ends, first)?;
+                        let (arc, on_round, on_face) = self.crease(
+                            body,
+                            [torus, &surface],
+                            [band, fbox],
+                            f,
+                            (ends, false),
+                            first,
+                        )?;
                         out.push((arc, on_round));
                         put.push(on_face);
                     }
@@ -2245,14 +2251,15 @@ impl Work<'_, '_, '_> {
     }
 
     /// The round's section with the outer face `f` between `ends` (in its loop's sense): the
-    /// edge, its use on the round and its use on the face.
+    /// edge, its use on the round and its use on the face. `partly` where the two run on past
+    /// `ends` and the part between is taken; else a section that runs on is refused.
     fn crease(
         &mut self,
         body: &Brep,
         [torus, surface]: [&Surface; 2],
         [band, fbox]: [Extent2d; 2],
         f: FaceId,
-        ends: [VertexId; 2],
+        (ends, partly): ([VertexId; 2], bool),
         first: EdgeId,
     ) -> Result<(Arc1, EdgeUse, EdgeUse), InsertError> {
         let refused = self.bad;
@@ -2299,7 +2306,7 @@ impl Work<'_, '_, '_> {
                 (over, true)
             } else if fits(q, p) {
                 (over, false)
-            } else if let Some(part) = self.part(&curve, over, [p, q], reach)? {
+            } else if partly && let Some(part) = self.part(&curve, over, [p, q], reach)? {
                 part
             } else {
                 continue;

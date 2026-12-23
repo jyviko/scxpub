@@ -475,7 +475,7 @@ point junction_round_1_5_roll_past_nurbs
   equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point junction_round_1_8_keep_edges
-  note The junction round 1.8 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6579.194083 (quadrature of the exact region, PF7062). The pin refuses.
+  note The junction round 1.8 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6579.194102 (quadrature of the exact region, PF7062). The pin refuses.
   row PF7062
   mode sample
   param blend none
@@ -495,7 +495,7 @@ point junction_round_1_8_keep_edges
   expect ahead
 
 point junction_round_1_8_keep_edges_nurbs
-  note NURBS twin of junction_round_1_8_keep_edges: The junction round 1.8 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6579.194083 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  note NURBS twin of junction_round_1_8_keep_edges: The junction round 1.8 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6579.194102 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
   row PF7062
   mode sample
   param blend none
@@ -517,7 +517,7 @@ point junction_round_1_8_keep_edges_nurbs
   equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point junction_round_1_85_keep_edges
-  note The junction round 1.85 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6581.027460 (quadrature of the exact region, PF7062). The pin refuses.
+  note The junction round 1.85 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6581.027501 (quadrature of the exact region, PF7062). The pin refuses.
   row PF7062
   mode sample
   param blend none
@@ -537,7 +537,7 @@ point junction_round_1_85_keep_edges
   expect ahead
 
 point junction_round_1_85_keep_edges_nurbs
-  note NURBS twin of junction_round_1_85_keep_edges: The junction round 1.85 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6581.027460 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  note NURBS twin of junction_round_1_85_keep_edges: The junction round 1.85 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6581.027501 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
   row PF7062
   mode sample
   param blend none
@@ -559,7 +559,7 @@ point junction_round_1_85_keep_edges_nurbs
   equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point junction_round_2_keep_edges
-  note The junction round 2 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6586.099451 (quadrature of the exact region, PF7062). The pin refuses.
+  note The junction round 2 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6586.099467 (quadrature of the exact region, PF7062). The pin refuses.
   row PF7062
   mode sample
   param blend none
@@ -579,7 +579,7 @@ point junction_round_2_keep_edges
   expect ahead
 
 point junction_round_2_keep_edges_nurbs
-  note NURBS twin of junction_round_2_keep_edges: The junction round 2 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6586.099451 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  note NURBS twin of junction_round_2_keep_edges: The junction round 2 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6586.099467 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
   row PF7062
   mode sample
   param blend none
@@ -727,7 +727,7 @@ point junction_round_2_roll_past_nurbs
   equivalence required the NURBS twin is the same solid as the analytic input, so the same round must give the same body on both
 
 point junction_round_1_85_seam_80
-  note Brett's report 6bc3fbfd: The junction round 1.85 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6581.027460 (quadrature of the exact region, PF7062). The pin refuses.
+  note Brett's report 6bc3fbfd: The junction round 1.85 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6581.027501 (quadrature of the exact region, PF7062). The pin refuses.
   row PF7062
   mode sample
   param blend none
@@ -747,7 +747,7 @@ point junction_round_1_85_seam_80
   expect ahead
 
 point junction_round_1_85_seam_80_nurbs
-  note NURBS twin of junction_round_1_85_seam_80: Brett's report 6bc3fbfd: The junction round 1.85 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6581.027460 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
+  note NURBS twin of junction_round_1_85_seam_80: Brett's report 6bc3fbfd: The junction round 1.85 past the rim's corners, the rim kept: the ball rolls on the whole rim and turns about its corners. Truth 6581.027501 (quadrature of the exact region, PF7062). A twin runs with geometry promotion disabled: its flat sides are not read as planes, so scx refuses as the pin does.
   row PF7062
   mode sample
   param blend none

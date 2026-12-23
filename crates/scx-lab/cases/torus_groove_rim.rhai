@@ -28,7 +28,7 @@
 //     them scx keeps the rim by default, the ball rolling on it where the wall has run out (+11.730145
 //     at 1.1, +22.969413 at 1.5), or rolls past it, the cube cutting the torus (+11.742318, +24.179879);
 //     past 25/14 no wall is left (PF7062): kept, the ball rolls on the whole rim and turns about its
-//     corners (+35.349636 at 1.85, +40.421627 at 2), to 25/2, where it reaches the wall across the
+//     corners (+35.349677 at 1.85, +40.421643 at 2), to 25/2, where it reaches the wall across the
 //     groove; rolled past, the cube and the cylinder cut the torus (+40.039123, +48.412129), to 7/2,
 //     the widest ball between sphere and tube. The pin refuses past 35/34 (PF6362, D98);
 //   after the upper rim's round 1, whose torus contact at the face middle is at tube angle 120 deg:

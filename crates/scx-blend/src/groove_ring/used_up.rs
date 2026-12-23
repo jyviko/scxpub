@@ -532,8 +532,14 @@ impl Work<'_, '_, '_> {
             };
             let (arc, on_round, on_face) = match s.on {
                 Outer::Flat(_) => {
-                    let (arc, on_round, on_face) =
-                        self.crease(body, [&torus, &surface], [band, fbox], f, s.ends, first)?;
+                    let (arc, on_round, on_face) = self.crease(
+                        body,
+                        [&torus, &surface],
+                        [band, fbox],
+                        f,
+                        (s.ends, true),
+                        first,
+                    )?;
                     (arc, on_round, on_face)
                 }
                 Outer::Turned(_, radius) => {
@@ -769,13 +775,15 @@ impl Work<'_, '_, '_> {
                     let along = crate::crease::unit(corner - g.ball.0).ok_or_else(bad)?;
                     let end = VertexRecord::new(corner - along * length);
                     let end = self.draft.add_vertex(end)?;
+                    let ball = g.ball.0 + (leave.0[0] - g.ball.0) * ((g.ball.1 + r) / g.ball.1);
                     let beside = [before.0.beside(true), after.0.beside(false)];
                     let [Some(a), Some(b)] = &beside else {
                         return Err(bad());
                     };
-                    let curve = Crossing::new([(&a.0, a.1), (&b.0, b.1)], corner, along, length)
-                        .and_then(|mut c| c.curve(within))
-                        .ok_or_else(bad)?;
+                    let curve =
+                        Crossing::new([(&a.0, a.1), (&b.0, b.1)], corner, along, length, (ball, r))
+                            .and_then(|mut c| c.curve(within))
+                            .ok_or_else(bad)?;
                     let over = Extent1d::new(0.0, 1.0).ok_or_else(bad)?;
                     let crease = self.edge(&curve, over, [v, end], Origin::Edge(first))?;
                     ((end, share), Some(crease))

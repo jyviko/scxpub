@@ -30,8 +30,8 @@ enum Foot<'a> {
 }
 
 impl Foot<'_> {
-    /// A point of the surface by `x` and the unit normal there.
-    fn of(&mut self, x: Point3) -> Option<(Point3, Vec3)> {
+    /// The point of the surface nearest `x`, along it to `off`, and the unit normal there.
+    fn of(&mut self, x: Point3, off: f64) -> Option<(Point3, Vec3)> {
         match self {
             Self::Torus(t) => {
                 let (o, z) = (t.frame().origin(), Vec3::from(t.frame().z()));
@@ -51,19 +51,26 @@ impl Foot<'_> {
                         Approach::Below
                     }
                 };
-                let sides = |at: Point2| [side(at.x, us), side(at.y, vs)];
-                let j = s.jet::<1>(*at, sides(*at));
-                let (du, dv, d) = (j.get(1, 0)?, j.get(0, 1)?, x - Point3::ORIGIN - j.point());
-                let (a, b, c) = (du.dot(du), du.dot(dv), dv.dot(dv));
-                let (p, q, det) = (d.dot(du), d.dot(dv), a * c - b * b);
-                let to = Point2::new(
-                    (at.x + (p * c - q * b) / det).clamp(us.min(), us.max()),
-                    (at.y + (q * a - p * b) / det).clamp(vs.min(), vs.max()),
-                );
-                *at = Some(to).filter(|p| p.x.is_finite() && p.y.is_finite())?;
-                let j = s.jet::<1>(to, sides(to));
-                let n = crate::crease::unit(j.get(1, 0)?.cross(j.get(0, 1)?))?;
-                Some((Point3::ORIGIN + j.point(), n))
+                for _ in 0..STEPS {
+                    let j = s.jet::<1>(*at, [side(at.x, us), side(at.y, vs)]);
+                    let (du, dv) = (j.get(1, 0)?, j.get(0, 1)?);
+                    let p = Point3::ORIGIN + j.point();
+                    let d = x - p;
+                    let (a, b, c) = (du.dot(du), du.dot(dv), dv.dot(dv));
+                    let (e, f, det) = (d.dot(du), d.dot(dv), a * c - b * b);
+                    let to = Point2::new(
+                        (at.x + (e * c - f * b) / det).clamp(us.min(), us.max()),
+                        (at.y + (f * a - e * b) / det).clamp(vs.min(), vs.max()),
+                    );
+                    if !(to.x.is_finite() && to.y.is_finite()) {
+                        return None;
+                    }
+                    if (du * (to.x - at.x) + dv * (to.y - at.y)).length() <= off {
+                        return Some((p, crate::crease::unit(du.cross(dv))?));
+                    }
+                    *at = to;
+                }
+                None
             }
         }
     }
@@ -76,6 +83,8 @@ pub(super) struct Crossing<'a> {
     corner: Point3,
     along: Vec3,
     length: f64,
+    /// The centre and radius of the ball on one of the corner's sections.
+    ball: (Point3, f64),
 }
 
 /// The most steps to a point: they converge at the rate of Newton's.
@@ -91,6 +100,7 @@ impl<'a> Crossing<'a> {
         corner: Point3,
         along: Vec3,
         length: f64,
+        ball: (Point3, f64),
     ) -> Option<Self> {
         let foot = |(s, at): (&'a Surface, Point2)| match s {
             Surface::Torus(t) => Some(Foot::Torus(t)),
@@ -103,7 +113,21 @@ impl<'a> Crossing<'a> {
             corner,
             along,
             length,
+            ball,
         })
+    }
+
+    /// The section's point at the share `t` of the way from the corner. The curve is beside it by
+    /// a small share of the bulge: from the line itself, off both faces by the bulge, faces
+    /// nearly along each other would send the first step far off.
+    fn section(&self, t: f64) -> Option<Point3> {
+        let (c, r) = self.ball;
+        let on = self.corner - self.along * (t * self.length);
+        let w = c - on;
+        let h = w.dot(self.along);
+        let w = w - self.along * h;
+        let bulge = ((r - h) * (r + h)).max(0.0).sqrt() - w.length();
+        Some(on - crate::crease::unit(w)? * bulge)
     }
 
     /// The curve's point at the share `t` of the way from the corner, found from `x`, and its
@@ -114,7 +138,7 @@ impl<'a> Crossing<'a> {
         let mut x = x - k * (x - on).dot(k);
         for _ in 0..STEPS {
             let [a, b] = &mut self.feet;
-            let ((p, m), (q, n)) = (a.of(x)?, b.of(x)?);
+            let ((p, m), (q, n)) = (a.of(x, off)?, b.of(x, off)?);
             let line = m.cross(n);
             let det = line.dot(k);
             let (dp, dq) = ((p - x).dot(m), (q - x).dot(n));
@@ -135,12 +159,11 @@ impl<'a> Crossing<'a> {
     /// The curve over `[0, 1]` from the corner, within `within` of the points read on it.
     pub(super) fn curve(&mut self, within: f64) -> Option<Curve> {
         let off = 1e-3 * within;
-        let line = |s: &Self, t: f64| s.corner - s.along * (t * s.length);
         let mut spans = 2;
         let mut points = Vec::new();
         for i in 0..=spans {
             let t = f64::from(i) / f64::from(spans);
-            points.push(self.at(t, line(self, t), off)?);
+            points.push(self.at(t, self.section(t)?, off)?);
         }
         loop {
             let n = u32::try_from(points.len()).ok()? - 1;

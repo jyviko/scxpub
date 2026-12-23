@@ -712,12 +712,13 @@ fn a_remote_pick_keeps_the_rims_policy() {
 
 /// What the round past the rim's corners adds, `(r, kept, rolled past)`: quadrature of the exact
 /// region (the kept one by the flux through its faces, the other over the radius and the turn),
-/// both methods giving the values of the tests above at 1.1 and 1.5.
+/// both methods giving the values of the tests above at 1.1 and 1.5. Where the turn runs
+/// backwards past the line it turns about its flux counts against the rest.
 const PAST_CORNERS: [(f64, f64, f64); 5] = [
     (25.0 / 14.0, 32.977_429, 36.739_233),
-    (1.8, 33.516_259, 37.457_053),
-    (1.85, 35.349_636, 40.039_123),
-    (2.0, 40.421_627, 48.412_129),
+    (1.8, 33.516_278, 37.457_053),
+    (1.85, 35.349_677, 40.039_123),
+    (2.0, 40.421_643, 48.412_129),
     (3.0, 64.677_472, 127.366_860),
 ];
 
@@ -795,7 +796,7 @@ fn past_the_rims_corners_below_and_on_both_sides() {
             .collect()
     };
     for (how, added) in [
-        (EdgeOverflow::KeepEdges, 35.349_636),
+        (EdgeOverflow::KeepEdges, 35.349_677),
         (EdgeOverflow::RollPast, 40.039_123),
     ] {
         for (edges, times) in [(turned(true), 1.0), (turned(false), 2.0)] {
@@ -826,7 +827,7 @@ fn past_the_rims_corners_with_the_seam_turned_and_moved() {
         body_at(Point3::new(2000.0, 0.0, 0.0), 0.0),
     ] {
         for (how, added) in [
-            (EdgeOverflow::KeepEdges, 35.349_636),
+            (EdgeOverflow::KeepEdges, 35.349_677),
             (EdgeOverflow::RollPast, 40.039_123),
         ] {
             let got = round_with(&b, upper(&b, true), 1.85, how, Proofs::Sample)
