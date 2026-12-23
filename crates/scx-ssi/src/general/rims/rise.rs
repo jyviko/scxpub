@@ -81,10 +81,10 @@ pub(in crate::general) fn in_contact(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Cut> {
-    let rounding = gamma(64) * p.point.to_vec().length();
     let [Surface::Nurbs(a), Surface::Nurbs(b)] = s else {
         return Ok(false);
     };
+    let rounding = gamma(64) * p.point.to_vec().length();
     if p.gap.mm() <= rounding {
         return Ok(false);
     }
@@ -150,15 +150,7 @@ impl Work<'_> {
         let Some(over) = Extent1d::spanning(from.t, to).filter(|o| o.length() > 0.0) else {
             return Ok(false);
         };
-        let ends = [over.min(), over.mid(), over.max()].map(|t| rim.curve.point(t));
-        let [p0, pm, p1] = ends;
-        let feet = [
-            self.foot(rim.other, p0)?.0,
-            self.foot(rim.other, pm)?.0,
-            self.foot(rim.other, p1)?.0,
-        ];
-        let feet = self.unseam(rim, ends, feet);
-        if self.other_pcurve(rim, over, feet, self.approx)?.is_none() {
+        if self.runs_along(rim, over)?.is_none() {
             return Ok(false);
         }
         // Past the point, as far again each time, until the side is proved off the patch or
@@ -431,9 +423,52 @@ fn strays(rim: &Rim, t: f64, p: Point3) -> Option<f64> {
     off.is_finite().then_some(off.hi)
 }
 
+/// Whether `rim`'s point at `t` is on the other patch at `uv`, its foot there, to rounding: no
+/// distance between the two nets is shown once each parameter is given its own rounding. That is one
+/// number either way for the side's, and for the foot's what it lacks to be square under the point
+/// as well, which is how far the search for the foot stopped short. The patch ends at its extent, so
+/// a foot on its side with the point past it stands apart.
+///
+/// The bound is computed for the point, from the enclosures of the two nets ([`less_over`]).
+pub(super) fn meets(rim: &Rim, t: f64, uv: Point2) -> bool {
+    let (s, e) = (rim.other.s, &rim.other.e);
+    let p = rim.curve.point(t);
+    let Some((su, sv, _)) = partials(s, uv) else {
+        return false;
+    };
+    let off = p - s.point(uv);
+    let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
+    let (x, y, det) = (off.dot(su), off.dot(sv), a * c - b * b);
+    let round = |at: f64, by: f64, ivl: Extent1d| {
+        let to = |x: f64| ivl.clamp_value(x);
+        Ivl::new(to((at - by).next_down()), to((at + by).next_up()))
+    };
+    let foot = [
+        round(uv.x, ((c * x - b * y) / det).abs(), e.x_interval()),
+        round(uv.y, ((a * y - b * x) / det).abs(), e.y_interval()),
+    ];
+    let along = round(t, 0.0, rim.ivl);
+    let side = match rim.axis {
+        ParamAxis::U => [Ivl::from(rim.at), along],
+        ParamAxis::V => [along, Ivl::from(rim.at)],
+    };
+    less_over(rim.this.n, side, p)
+        .zip(less_over(rim.other.n, foot, p))
+        .is_some_and(|(c, s)| {
+            (c - s)
+                .to_array()
+                .iter()
+                .all(|d| d.lo <= 0.0 && d.hi >= 0.0)
+        })
+}
+
 /// `n`'s point at `uv` less `p`, enclosed from the net.
 fn less(n: &NurbsSurface<3>, uv: Point2, p: Point3) -> Option<Vec3<Ivl>> {
-    let at = [Ivl::from(uv.x), Ivl::from(uv.y)];
+    less_over(n, [Ivl::from(uv.x), Ivl::from(uv.y)], p)
+}
+
+/// [`less`] over a box of the parameters.
+fn less_over(n: &NurbsSurface<3>, at: [Ivl; 2], p: Point3) -> Option<Vec3<Ivl>> {
     let j = n
         .partials_over::<0>(at, 0, About::Point(p.to_array()))
         .ok()?;
@@ -455,7 +490,7 @@ fn met(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
 
 #[cfg(test)]
 mod reach_tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
     use std::sync::Arc;
 
     use scx_nurbs::KnotVector;
@@ -552,5 +587,169 @@ mod reach_tests {
         };
         assert_eq!(on(h + TOL + 5e-14), (true, false));
         assert_eq!(on(h + TOL - 1e-10), (true, true));
+    }
+
+    /// What `ask` answers of the side `(x, 0, z(x))` of a net, `z` the spline of `degree` on
+    /// `knots` with the coefficients `z`, against the plane `z = 0` over `-1 <= x <= end`.
+    fn of_graph<T>(
+        degree: usize,
+        knots: &[f64],
+        z: &[f64],
+        end: f64,
+        ask: impl Fn(&mut Work, &Rim) -> T,
+    ) -> T {
+        let pts = z
+            .iter()
+            .zip(knots[1..].windows(degree))
+            .flat_map(|(&z, k)| {
+                let x = k.iter().sum::<f64>() / degree as f64;
+                [[x, 0.0, z], [x, 1.0, z]]
+            })
+            .collect();
+        let graph = NurbsSurface::new(
+            KnotVector::new(degree, knots.to_vec()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(z.len(), 2, pts).unwrap(),
+            None,
+        )
+        .unwrap();
+        let graph = (
+            Surface::Nurbs(Arc::new(graph)),
+            Extent2d::from_bounds(-1.0, 0.0, 1.0, 1.0).unwrap(),
+        );
+        let flat = [[-1.0, -1.0], [-1.0, 1.0], [end, -1.0], [end, 1.0]];
+        let flat = net(flat.map(|[x, y]| [x, y, 0.0]).to_vec(), 1.0);
+        let [this, other] = [&graph, &flat].map(|(s, e)| {
+            let Surface::Nurbs(n) = s else { unreachable!() };
+            Patch { s, n, e: *e }
+        });
+        let mut w = Work {
+            tol: TOL,
+            approx: 0.5 * TOL,
+            res: Resolution::new(Length::from_mm(TOL)).unwrap(),
+            proofs: Proofs::Prove,
+            budget: &mut Budget::unlimited(),
+            stop: &Stop::new(),
+            out: Rims::default(),
+            beside: Vec::new(),
+            met: Vec::new(),
+        };
+        let rim = w.rim(0, Side::VLow, &this, &other).ok().flatten().unwrap();
+        ask(&mut w, &rim)
+    }
+
+    /// Where the point at `x = 0` of [`of_graph`]'s side goes, and its distance from the plane as
+    /// trimmed there.
+    fn goes(degree: usize, knots: &[f64], z: &[f64], end: f64) -> (f64, f64) {
+        of_graph(degree, knots, z, end, |w, rim| {
+            let (uv, _) = w.foot(rim.other, rim.curve.point(0.0)).ok().unwrap();
+            let (t, uv) = w.passed(rim, (0.0, uv)).ok().unwrap();
+            (t, (rim.curve.point(t) - rim.other.s.point(uv)).length())
+        })
+    }
+
+    /// `z = h + x^2 / 1000 - x^3` on -1..1, `h` half the tolerance: level at `x = 0`, within the
+    /// tolerance from there on until it has gone through `z = 0` past `x = 0.008`.
+    fn cubic() -> ([f64; 8], [f64; 4], f64) {
+        let h = 0.5 * TOL;
+        // The blossom of the cubic at the ends' mixes.
+        let z = [
+            (-1.0, 3.0, -1.0),
+            (-1.0, -1.0, 1.0),
+            (1.0, -1.0, -1.0),
+            (1.0, 3.0, 1.0),
+        ]
+        .map(|(_, pairs, cube)| h + 1e-3 * pairs / 3.0 - cube);
+        let k = [-1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0, 1.0];
+        let (mut lo, mut hi) = (0.005, 0.02);
+        for _ in 0..60 {
+            let x: f64 = 0.5 * (lo + hi);
+            if h + 1e-3 * x * x - x * x * x > 0.0 {
+                lo = x;
+            } else {
+                hi = x;
+            }
+        }
+        (k, z, lo)
+    }
+
+    /// The side comes down to the plane's own height only past the plane's end, 7 thousand times the
+    /// tolerance from it: the point stays where the two are near (row PF7324).
+    #[test]
+    fn a_point_is_not_moved_to_a_height_off_the_patch_s_end() {
+        let (k, z, root) = cubic();
+        assert!(root > 0.008 && root < 0.009, "{root}");
+        let (t, gap) = goes(3, &k, &z, 0.001);
+        assert!(t == 0.0 && gap < TOL, "{t} {gap:e}");
+    }
+
+    /// The same side over a plane that reaches past the root meets it there, in one contact.
+    #[test]
+    fn a_point_is_moved_to_where_the_side_goes_through_the_patch() {
+        let (k, z, root) = cubic();
+        let (t, gap) = goes(3, &k, &z, 0.02);
+        assert!((t - root).abs() < 1e-9 && gap < 1e-15, "{t} {gap:e}");
+    }
+
+    /// A plane that ends at `x = 0`, where the side `z = h - x^2 / 1000` stands half the tolerance
+    /// over it. The side goes down through the plane at `x = -sqrt(1000 h)`, but the other way it
+    /// leaves past the plane's end, on no side of it: the point stays.
+    #[test]
+    fn a_point_at_the_patch_s_end_stays() {
+        let h = 0.5 * TOL;
+        let k = [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+        let (t, gap) = goes(2, &k, &[h - 1e-3, h + 1e-3, h - 1e-3], 0.0);
+        assert!(t == 0.0 && gap < TOL, "{t} {gap:e}");
+    }
+
+    /// A side that rises to ten times the tolerance at `x = 0.1` and goes through the plane past
+    /// `x = 0.2`: the steps, at 0.066 and 0.131, pass over the rise, and the meeting past it is no
+    /// part of the contact at `x = 0`. The point stays.
+    #[test]
+    fn a_point_is_not_moved_to_a_separate_meeting() {
+        let k = [
+            -1.0, -1.0, -1.0, -0.3, 0.07, 0.08, 0.1, 0.12, 0.13, 0.2, 1.0, 1.0, 1.0,
+        ];
+        let h = 0.5 * TOL;
+        let z = [0.1, h, h, h, 10.0 * TOL, h, h, h, -0.1, -0.2];
+        let (t, gap) = goes(2, &k, &z, 1.0);
+        assert!(t == 0.0 && gap < TOL, "{t} {gap:e}");
+    }
+
+    /// Both of a side's meetings with the plane are found, the near one level at `x = 0` and the
+    /// one past the rise where the side goes through.
+    #[test]
+    fn separate_meetings_stay_separate() {
+        let k = [
+            -1.0, -1.0, -1.0, -0.05, 0.05, 0.08, 0.1, 0.12, 0.2, 0.4, 1.0, 1.0, 1.0,
+        ];
+        // Level at `x = 0`, half the tolerance up: twice `d` is the rise at the span's ends.
+        let d = 1e-4;
+        let c = 0.5 * TOL - 0.5 * d;
+        let z = [
+            0.1,
+            c + d * 1.05 / 0.1,
+            c,
+            c + d * 0.13 / 0.1,
+            1e-3,
+            1e-3,
+            1e-3,
+            -1e-2,
+            -0.1,
+            -0.2,
+        ];
+        let at = of_graph(2, &k, &z, 1.0, |w, rim| {
+            assert!(w.search(rim, rim.ivl, true).ok().unwrap());
+            w.out
+                .points
+                .iter()
+                .map(|p| (p.t, p.gap.mm()))
+                .collect::<Vec<_>>()
+        });
+        let [near, far] = at[..] else {
+            panic!("{at:?}")
+        };
+        assert!(near.0.abs() < 6e-3 && near.1 <= TOL, "{at:?}");
+        assert!(far.0 > 0.12 && far.1 < 1e-15, "{at:?}");
     }
 }

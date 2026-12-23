@@ -144,6 +144,9 @@ pub(super) struct RimPoint {
     pub(super) uv: [Point2; 2],
     /// The distance from `point` to the other surface.
     pub(super) gap: Length,
+    /// Whether the two meet at the point to rounding ([`rise::meets`]). Otherwise the search only
+    /// came within the tolerance.
+    pub(super) meets: bool,
     /// Whether the side crosses the other patch or touches it.
     pub(super) contact: Contact,
     /// Whether the point is on a side of the other patch too.
@@ -840,6 +843,27 @@ struct MetKey {
     range: [u64; 2],
 }
 
+/// How a side's point stands to the other patch ([`Work::height`]).
+#[derive(Clone, Copy)]
+struct Height {
+    /// The nearest point of the patch, as trimmed.
+    foot: Point2,
+    /// The distance to it.
+    gap: f64,
+    /// The part of that along the patch's normal there, signed. At a foot on the patch's side the
+    /// distance may be all across it, and this nought.
+    over: f64,
+}
+
+impl Height {
+    /// How far the point stands past the patch's end: the part of the distance along the patch.
+    fn beside(self) -> f64 {
+        (self.gap * self.gap - self.over * self.over)
+            .max(0.0)
+            .sqrt()
+    }
+}
+
 /// One side of a patch, as a curve.
 struct Rim<'r> {
     /// Which surface's, and which side.
@@ -955,6 +979,7 @@ impl Work<'_> {
                     } else {
                         self.foot(other, rim.curve.point(t))?.0
                     };
+                    let (t, uv) = self.passed(rim, (t, uv))?;
                     self.point(rim, t, uv, contact);
                     Ok(())
                 }),
@@ -1016,6 +1041,7 @@ impl Work<'_> {
             point,
             uv: ordered(rim.on.0, [here, uv]),
             gap: Length::from_mm((point - rim.other.s.point(uv)).length()),
+            meets: rise::meets(rim, t, uv),
             contact,
             on_both: rim.other.e.is_point_on_boundary(uv, 100.0 * EFF_ZERO).0,
         };
@@ -1065,6 +1091,132 @@ impl Work<'_> {
         Ok((t, uv))
     }
 
+    /// The place the side goes through the other patch, for a point `(t, uv)` found within the
+    /// tolerance that stands off the patch while the side passes it there (row PF7324): a search
+    /// stops where the side runs along the patch, and [`Work::settled`] moves a touch there. The
+    /// point is kept unless there is a place where
+    ///
+    /// - the side meets the patch, as trimmed, to rounding ([`rise::meets`]), and
+    /// - the side stays within the tolerance of the patch all the way from the point to it
+    ///   ([`Work::stays_within`]), so the two are in one contact. A meeting beyond that is another
+    ///   one, which the search finds as its own.
+    ///
+    /// Where to look is read from signs: going each way, at doubling steps, the side leaves the
+    /// tolerance on opposite sides of the patch. That is sampled and only suggests the place. A way
+    /// that leaves it past the patch's end is on no side of the patch, whatever its height there, and
+    /// the point stays: a net's fitting error there reads as a height that a side only touching the
+    /// patch comes down through (`capped_foot_twin` in scx-blend: 1.4e-7 up at the end, through it
+    /// 5e-4 along).
+    // perf: up to about 40 feet for a point that stands off the patch (one for any other), and about
+    // 50 more (a bisection) and a pcurve where the side passes it.
+    fn passed(&mut self, rim: &Rim, (t, uv): (f64, Point2)) -> Result<(f64, Point2), Cut> {
+        let kept = Ok((t, uv));
+        let Some(here) = self.height(rim, t)? else {
+            return kept;
+        };
+        if rise::meets(rim, t, here.foot) {
+            return kept;
+        }
+        let mut ends = [(t, 0.0); 2];
+        for (end, way) in ends.iter_mut().zip([-1.0, 1.0]) {
+            let mut step = EFF_ZERO_SQRT * rim.ivl.length();
+            loop {
+                let at = rim.ivl.clamp_value(t + way * step);
+                let Some(h) = self.height(rim, at)? else {
+                    return kept;
+                };
+                if h.gap > self.tol {
+                    if h.beside() > self.tol {
+                        return kept;
+                    }
+                    *end = (at, h.over);
+                    break;
+                }
+                if at == rim.ivl.min() || at == rim.ivl.max() {
+                    return kept;
+                }
+                step *= 2.0;
+            }
+        }
+        let [(mut lo, below), (mut hi, above)] = ends;
+        if (below < 0.0) == (above < 0.0) {
+            return kept;
+        }
+        let mut best = (t, here);
+        loop {
+            let mid = lo.midpoint(hi);
+            if mid <= lo || mid >= hi {
+                break;
+            }
+            let Some(h) = self.height(rim, mid)? else {
+                return kept;
+            };
+            if h.gap < best.1.gap {
+                best = (mid, h);
+            }
+            if h.over == 0.0 {
+                break;
+            }
+            if (h.over < 0.0) == (below < 0.0) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let (to, at) = best;
+        if rise::meets(rim, to, at.foot) && self.stays_within(rim, t, to)? {
+            Ok((to, at.foot))
+        } else {
+            kept
+        }
+    }
+
+    /// Whether the side is shown to stay within the tolerance of the other patch from `a` to `b`:
+    /// a pcurve that lies in the patch's extent is within it at every parameter.
+    fn stays_within(&mut self, rim: &Rim, a: f64, b: f64) -> Result<bool, Cut> {
+        let Some(over) = Extent1d::spanning(a, b).filter(|o| o.length() > 0.0) else {
+            return Ok(false);
+        };
+        // The pcurve is no curve of an answer, which is held to half the tolerance.
+        let approx = core::mem::replace(&mut self.approx, self.tol);
+        let along = self.runs_along(rim, over);
+        self.approx = approx;
+        let slack = EFF_ZERO_SQRT * rim.other.e.max_dimension();
+        Ok(along?.is_some_and(|pc| {
+            pc.extent_over(over.min(), over.max(), slack)
+                .is_some_and(|x| {
+                    [x.min(), x.max()]
+                        .iter()
+                        .all(|&q| rim.other.e.contains_point(q, slack))
+                })
+        }))
+    }
+
+    /// A pcurve of the side over `over` on the other patch, within the tolerance of the side at
+    /// every parameter.
+    fn runs_along(&mut self, rim: &Rim, over: Extent1d) -> Result<Option<Curve2>, Cut> {
+        let ends = [over.min(), over.mid(), over.max()].map(|t| rim.curve.point(t));
+        let [p0, pm, p1] = ends;
+        let feet = [
+            self.foot(rim.other, p0)?.0,
+            self.foot(rim.other, pm)?.0,
+            self.foot(rim.other, p1)?.0,
+        ];
+        let feet = self.unseam(rim, ends, feet);
+        Ok(self.other_pcurve(rim, over, feet)?.map(|(pc, _, _)| pc))
+    }
+
+    /// How the side stands to the other patch at `t`; `None` where the patch has no normal.
+    fn height(&mut self, rim: &Rim, t: f64) -> Result<Option<Height>, Cut> {
+        let p = rim.curve.point(t);
+        let (foot, gap) = self.foot(rim.other, p)?;
+        Ok(normal(rim.other.s, foot).map(|n| Height {
+            foot,
+            gap,
+            over: (p - rim.other.s.point(foot)).dot(n),
+        }))
+    }
+
     /// A range too short for a stretch, as the point of it nearest the other patch: from the
     /// better end (the start where that is on the other patch's side), moved by nearest
     /// points while that brings it nearer.
@@ -1091,6 +1243,7 @@ impl Work<'_> {
             }
             (t, uv, gap) = (next, uv1, gap1);
         }
+        let (t, uv) = self.passed(rim, (t, uv))?;
         self.point(rim, t, uv, Contact::Tangent);
         Ok(())
     }
