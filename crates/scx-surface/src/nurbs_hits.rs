@@ -4035,6 +4035,41 @@ impl<'a> Search<'a> {
                 least = least.max(across(sv, fu, gv, step));
             }
         }
+        // Past a corner whose sides lean, the nearest point is the corner though the feet lie
+        // past one side alone. The steps to it from the feet, for each corner of a side past
+        // which they all lie that is in the box: along `e`, the middle of such a step, the points
+        // of the extent rise to the corner, so none is nearer than the corner is along `e` (row
+        // PF7063: lines 1.27 tolerances past an acute corner, read past one side, were
+        // undecided).
+        // A seam side has none: the surface goes on across it.
+        // perf: up to three steps per box past a side with a corner within the reach.
+        let mut corners: Vec<[Ivl; 2]> = Vec::new();
+        if let Some([mu, mv]) = most {
+            let sides = |x: Ivl, c: Ivl, e: Extent1d, seam: Option<f64>| {
+                let shut = |at_end: bool| !(seam.is_some() && at_end);
+                [
+                    shut(c.hi >= e.max()).then(|| (1.0, x - Ivl::from(c.hi))),
+                    shut(c.lo <= e.min()).then(|| (-1.0, x - Ivl::from(c.lo))),
+                ]
+            };
+            let [seam_u, seam_v] = self.seams;
+            for (pu, a) in sides(ku, cu, eu, seam_u).into_iter().flatten() {
+                for (pv, b) in sides(kv, cv, ev, seam_v).into_iter().flatten() {
+                    let past = (gu == pu && du.lo > 0.0) || (gv == pv && dv.lo > 0.0);
+                    if !past || a.mag() > mu || b.mag() > mv {
+                        continue;
+                    }
+                    let step = from_foot(a, b);
+                    let e = step.map(|c| Ivl::from(c.mid()));
+                    let rises = |s: V3, sign: f64| (dot(e, s) * Ivl::from(sign)).lo > 0.0;
+                    let by = (dot(e, step) / dot(e, e).sqrt()).lo;
+                    if by > 0.0 && rises(su, pu) && rises(sv, pv) {
+                        least = least.max(square(Ivl::from(by)).lo);
+                    }
+                    corners.push([a, b]);
+                }
+            }
+        }
         // The step from a foot to the `P` measured: along the side to its nearest point, where
         // that lies on the side and in the box.
         let slide = |by: Ivl, x: Ivl, c: Ivl, g: Ivl, room: f64| {
@@ -4051,19 +4086,25 @@ impl<'a> Search<'a> {
             (true, false) => (dv * Ivl::from(slide(dv, ku, cu, g11, pad[0])), dv),
             _ => (du * Ivl::from(gu), dv * Ivl::from(gv)),
         };
-        let back = sv.map(|c| Ivl::from(0.0) - c * b);
-        let step = sub(su.map(|c| c * a), back);
-        let tight = from_foot(a, b);
-        let out = dot(step, step).sqrt().hi.min(dot(tight, tight).sqrt().hi);
+        // the length of a step to a point of the extent, at most
+        let long = |a: Ivl, b: Ivl| {
+            let back = sv.map(|c| Ivl::from(0.0) - c * b);
+            let step = sub(su.map(|c| c * a), back);
+            let tight = from_foot(a, b);
+            dot(step, step).sqrt().hi.min(dot(tight, tight).sqrt().hi)
+        };
         let tol2 = self.tol_squared();
         // `x` with `x^2 + 2 x b = tol^2 - at^2`: from below with `b`, from above with `-b`
         let up_to = |at: Ivl, b: f64| (tol2 - at + square(Ivl::from(b))).sqrt();
-        let near = if out <= self.tol {
-            let b = bend(a.mag(), b.mag());
-            (up_to(square(Ivl::from(out)), b) - Ivl::from(b)).lo
-        } else {
-            -1.0
-        };
+        let (mut out, mut near) = (f64::INFINITY, -1.0_f64);
+        for [a, b] in corners.into_iter().chain([[a, b]]) {
+            let by = long(a, b);
+            out = out.min(by);
+            if by <= self.tol {
+                let b = bend(a.mag(), b.mag());
+                near = near.max((up_to(square(Ivl::from(by)), b) - Ivl::from(b)).lo);
+            }
+        }
         let far = most.map_or(self.tol, |[a, b]| {
             let b = bend(a, b);
             if (Ivl::from(least) - square(Ivl::from(b))).lo > tol2.hi {
