@@ -479,6 +479,7 @@ mod tangent_seam_line;
 mod tangent_walls;
 mod tangent_walls_mesh;
 mod tangent_walls_twin;
+mod tapered_join;
 mod tess_corner_patches;
 mod thread_end;
 mod threaded_rim;

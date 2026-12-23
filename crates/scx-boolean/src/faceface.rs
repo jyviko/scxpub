@@ -4421,6 +4421,8 @@ impl Found {
         let mut arcs: Vec<Arc3> = Vec::with_capacity(t.branches.len());
         for mut b in t.branches {
             let contact = b.contact();
+            // The ends at a node on a side both surfaces share: a re-trace keeps them (PF7191).
+            let shared = general::shared_side_ends(&b.ends, &t.nodes, surfaces);
             let c = &b.certificate;
             // judged by what the pin's span test read where the sampled arm took the spans,
             // unless the recorded bounds pass the zone (ruling 12-13 (A), row PF3824)
@@ -4458,6 +4460,7 @@ impl Found {
                     // Under the march's sampled arm (`decided`) the pcurves are held to the
                     // surfaces' bounded domains, as the pin holds each point (row PF3594).
                     decided.is_some(),
+                    shared,
                     budget,
                     stop,
                 )? {
@@ -4530,6 +4533,7 @@ impl Found {
                     tol.mm(),
                     None,
                     true,
+                    shared,
                     budget,
                     stop,
                 )? {
