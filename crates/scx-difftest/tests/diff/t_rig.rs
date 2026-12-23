@@ -2111,9 +2111,14 @@ fn the_spline_flares_cut_their_plate_as_nets_too() {
                         continue;
                     }
                 };
-                let v = checked(&body, &doc);
-                if !matches!(v, Verdict::Clean) {
-                    failed.push(format!("{what}: {v:?}"));
+                // the harness's own mode is Prove by default: a Sample build's marks are no
+                // failure of its body
+                match checked(&body, &doc) {
+                    Verdict::Clean => {}
+                    Verdict::Fails(kinds)
+                        if proofs == Proofs::Sample
+                            && kinds.iter().all(|k| k.starts_with("prove_made_")) => {}
+                    v => failed.push(format!("{what}: {v:?}")),
                 }
                 match scx_volume(&body) {
                     Ok(v) if rel(v, t.volume) <= t.rel => {}
