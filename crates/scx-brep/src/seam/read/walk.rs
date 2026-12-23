@@ -992,9 +992,10 @@ impl Walk<'_> {
         let (a, b) = (end.min(to), end.max(to));
         arcs.iter()
             .filter(|x| x.a < b && a < x.b)
-            .map(|x| match x.kind {
-                Kind::Off(_, least) => least,
-                _ => {
+            .map(|x| {
+                if let Kind::Off(_, least) = x.kind {
+                    least
+                } else {
                     let at = |t: f64| self.d(t.clamp(a, b)).abs();
                     at(x.a).max(at(x.b))
                 }
