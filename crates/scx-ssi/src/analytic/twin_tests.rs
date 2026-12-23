@@ -544,6 +544,56 @@ fn a_revolution_turned_about_its_axis_covers_itself() {
     }
 }
 
+/// PF6060: the NURBS images of the same revolutions, a net against a net and a net against a
+/// record, closed across their ends or not and turning along `v`, cover each other as the records
+/// do; the two are one surface 45 zones apart no more than the records are.
+#[test]
+fn the_nets_of_a_revolution_and_its_turned_copy_cover_each_other() {
+    use scx_nurbs_surface::ParamAxis;
+    let (o, z) = (Point3::new(5.0, 1.0, -2.0), Vec3::Z);
+    let e = ext(1.0, 0.0, 1.0);
+    let angle = 45f64.to_radians();
+    let start = Vec3::new(fmath::cos(angle), fmath::sin(angle), 0.0);
+    let back: Vec<(f64, f64)> = VASE.iter().rev().copied().collect();
+    let down = VASE.map(|(r, h)| (r, -h));
+    let net = |s: &Surface| s.to_nurbs(&e).unwrap();
+    let nurbs = |n| Surface::Nurbs(Arc::new(n));
+    let a = vase(o, z, Vec3::X, &VASE);
+    let na = nurbs(net(&a));
+    for b in [
+        vase(o, z, start, &VASE),
+        vase(o, z, start, &back),
+        vase(o, -z, start, &down),
+    ] {
+        let nb = nurbs(net(&b));
+        let closed = nurbs(net(&b).with_period(ParamAxis::U).unwrap());
+        let across = nurbs(net(&b).swapped());
+        for (x, y) in [
+            (&na, &nb),
+            (&nb, &na),
+            (&na, &closed),
+            (&na, &across),
+            (&across, &na),
+            (&a, &nb),
+            (&nb, &a),
+        ] {
+            let ps = pieces(ask(x, &e, y, &e));
+            assert_eq!(ps.len(), 2, "{ps:?}");
+            one_place(x, y, &ps);
+            let area: f64 = ps
+                .iter()
+                .map(|p| {
+                    let [q0, q1, q2] = [p.on_a[0], p.on_a[1], p.on_a[2]];
+                    (q1 - q0).cross(q2 - q1).abs()
+                })
+                .sum();
+            assert!((area - 1.0).abs() < 1e-12, "{area}");
+        }
+    }
+    let off = vase(o + Vec3::X * 4.5e-4, z, start, &VASE);
+    assert!(!one_surface(&ask(&na, &e, &nurbs(net(&off)), &e)));
+}
+
 /// Parts of one revolution, one turned: the stretch of angle and height they share, a side
 /// where they meet end to end, and no coincidence where they stand apart or are two surfaces.
 #[test]

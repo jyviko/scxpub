@@ -151505,3 +151505,20 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
   12-10 that stood until splits were built (PF3319). It is `..._parts_it_and_names_the_wall` now: two posts, clean, named, at the exact cut's volume.
 - Tests: scx-boolean `tilted_tangent_wall`. sampled: none added. retries: none. slow-downs: a corner read for a dropped flat piece beside a cylinder
   (`// perf:` in `build.rs`).
+
+## PF6060 as built, part 1 (2026-12-23): two nets of one revolution are one surface
+
+PF7134 took a revolution and its copy turned about its own axis for one surface from their records. Their NURBS nets, which the pin joins as
+well, were still refused as a thin wall.
+
+- **The reading**: `scx_surface::turning` (`procedural/revolved/turning.rs`) reads a surface as a revolution with the angle its turning
+  parameter stands at: a procedural record as it is, or a net that `net_revolution`'s reading takes (its gap stated, nothing sampled). A net's
+  angle is its own row's, arc by arc, in closed form both ways, over a whole turn or a part of one, along `u` or `v`; a period is a whole turn.
+- **The decision** is PF7134's: `revolution_twin` on the two readings, both gaps off the tolerance first. `twin::one_turned` now takes
+  surfaces, so a net meets a net or a record. Every vertex of an answer is held to the tolerance on the two surfaces themselves.
+- **Route**: for two nets, after the exact coincidence certificate (`certify`) and before the general intersector.
+- **Not read**: `same_surface` still tells two nets apart unless they are equal; nets whose generators have different knots.
+- Tests: scx-surface `a_turn_s_angle_is_its_point_s`, scx-ssi `the_nets_of_a_revolution_and_its_turned_copy_cover_each_other`, scx-make
+  `a_spindles_net_turned_about_its_own_axis_is_one_body`.
+- Cost: one pass over each net of a pair of nets the certificate left; not measured.
+- sampled: none. retries: none. No pin function was ported.

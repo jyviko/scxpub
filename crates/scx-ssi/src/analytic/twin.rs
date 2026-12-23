@@ -27,7 +27,8 @@
 //!   bound): a body joined with itself turned. The second's angle is the first's up to a turn
 //!   and a sign, `v` the same or reversed, so the overlap is a rectangle in both `uv`; a
 //!   turn's `u` is a rational parameter of its angle, so the two `u` agree at the rectangle's
-//!   sides and part by a few degrees between.
+//!   sides and part by a few degrees between. A NURBS net proved a revolution is read as one,
+//!   its own row giving the angle (row PF6060): the net of a turned body and its copy.
 //!
 //! - **screws of one line** ([`one_screwed_line`], PF1577): two sweeps by one screw (the
 //!   motions' records equal) whose generators are lines on one carrier, as the walls two
@@ -68,8 +69,10 @@ use std::sync::Arc;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{
-    Definition, Generator, Motion, Procedural, Revolution, Surface, revolution_twin,
+    Definition, Generator, Motion, Procedural, Revolution, Surface, Turning, revolution_twin,
+    turning,
 };
 
 use super::overlap::{Map1, Span1, one_net, spans};
@@ -228,51 +231,64 @@ pub(super) fn one_line(
 
 /// Two revolutions that are one surface wherever each starts its turn, over `ae` and `be`,
 /// within `tol` of each other (PF7134, module docs): a rectangle for each stretch of angle and
-/// of generator both patches reach, a side of no width where one direction only touches.
+/// of generator both patches reach, a side of no width where one direction only touches. Each is
+/// a record or a NURBS net proved one ([`scx_surface::turning`], row PF6060), whose distance from
+/// it comes off the tolerance.
 /// `None` where they are not that pair, or the patches neither overlap nor touch along a side
 /// (the general method answers those).
 // perf: a definition match per procedural pair; two dot products more for two revolutions, and
-// their control nets read once where their axes are one.
+// their control nets read once where their axes are one. One pass over each net of a pair of
+// surfaces that are records or nets of degree 2 one way.
 pub(super) fn one_turned(
-    x: &Procedural,
+    x: &Surface,
     ae: &Extent2d,
-    y: &Procedural,
+    y: &Surface,
     be: &Extent2d,
     tol: f64,
 ) -> Option<Intersection> {
-    let (Definition::Revolution(ra), Definition::Revolution(rb)) = (x.definition(), y.definition())
-    else {
+    let (ra, rb) = (turning(x)?, turning(y)?);
+    // what the two readings leave of the tolerance
+    let tol = tol - ra.gap - rb.gap;
+    if tol.is_nan() || tol <= 0.0 {
         return None;
-    };
-    let t = revolution_twin(ra, rb, tol)?;
+    }
+    let t = revolution_twin(&ra.revolution, &rb.revolution, tol)?;
     let left = tol - t.gap;
+    // each patch's window: the turning parameter's, the generator's
+    let window = |r: &Turning<'_>, e: &Extent2d| {
+        let (u, v) = ([e.min().x, e.max().x], [e.min().y, e.max().y]);
+        match r.axis {
+            ParamAxis::U => (u, v),
+            ParamAxis::V => (v, u),
+        }
+    };
+    let ((ua, va), (ub, vb)) = (window(&ra, ae), window(&rb, be));
     // the generator's stretch both patches hold, or the row where their ends meet
-    let ends = [be.min().y, be.max().y].map(|v| t.v_on_a(v));
+    let ends = vb.map(|v| t.v_on_a(v));
     let (w0, w1) = (
-        ae.min().y.max(ends[0].min(ends[1])),
-        ae.max().y.min(ends[0].max(ends[1])),
+        va[0].max(ends[0].min(ends[1])),
+        va[1].min(ends[0].max(ends[1])),
     );
     let rows = if w0 < w1 {
         [w0, w1]
     } else {
-        let at = |v: f64| x.point(Point2::new(ae.min().x, v));
+        let at = |v: f64| x.point(ra.uv(ua[0], v));
         let near = (at(w0) - at(w1)).length();
         if near.is_nan() || near > left {
             return None;
         }
-        let w = (0.5 * (w0 + w1)).clamp(ae.min().y, ae.max().y);
+        let w = (0.5 * (w0 + w1)).clamp(va[0], va[1]);
         [w, w]
     };
     // the angles both hold
-    let turn = scx_curve::arcs::Arcs::turn(CONIC_TURN);
-    let angles = |e: &Extent2d| [turn.angle(e.min().x), turn.angle(e.max().x)];
+    let angles = |r: &Turning<'_>, u: [f64; 2]| u.map(|u| r.angle(u));
     let map = Map1 {
         s: t.turn,
         shift: t.shift,
         turns: true,
     };
     let touch = left / t.reach;
-    let mut around = spans(angles(ae), angles(be), map, touch, f64::INFINITY)?;
+    let mut around = spans(angles(&ra, ua), angles(&rb, ub), map, touch, f64::INFINITY)?;
     // Copies an exact part of a turn apart overlap by a rounding beside their true pieces: a
     // piece no wider than the tolerance goes where a wide one covers all of it on both.
     let wide = |s: &Span1| s.width() > touch;
@@ -286,27 +302,27 @@ pub(super) fn one_turned(
         return None;
     }
     // (a patch's own side to the bit)
-    let u = |e: &Extent2d, angle: f64| {
-        let [lo, hi] = angles(e);
+    let on = |r: &Turning<'_>, u: [f64; 2], angle: f64| {
+        let [lo, hi] = angles(r, u);
         if angle <= lo {
-            e.min().x
+            u[0]
         } else if angle >= hi {
-            e.max().x
+            u[1]
         } else {
-            turn.parameter(angle).clamp(e.min().x, e.max().x)
+            r.parameter(angle).clamp(u[0], u[1])
         }
     };
-    let v_b = rows.map(|v| t.v_on_b(v).clamp(be.min().y, be.max().y));
-    let corners = |[u0, u1]: [f64; 2], [v0, v1]: [f64; 2]| {
+    let v_b = rows.map(|v| t.v_on_b(v).clamp(vb[0], vb[1]));
+    let corners = |r: &Turning<'_>, [u0, u1]: [f64; 2], [v0, v1]: [f64; 2]| {
         [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
-            .map(|(u, v)| Point2::new(u, v))
+            .map(|(u, v)| r.uv(u, v))
             .to_vec()
     };
     let pieces: Vec<Overlap> = around
         .iter()
         .map(|s| Overlap {
-            on_a: corners(s.a.map(|t| u(ae, t)), rows),
-            on_b: corners(s.b.map(|t| u(be, t)), v_b),
+            on_a: corners(&ra, s.a.map(|t| on(&ra, ua, t)), rows),
+            on_b: corners(&rb, s.b.map(|t| on(&rb, ub, t)), v_b),
         })
         .collect();
     // The twin's bound is on uv paired exactly; these are rounded, and a net may run far
