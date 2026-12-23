@@ -153389,3 +153389,31 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
 
   solidcore's blend alone on the same nets (instructions:u, release, one core, up to its first volume read, less the same run without the
   blend): 8.50G for 5.5 rounded 1 and 8.64G for 5.9 rounded 0.5. So Sample costs 1.2 and 1.4 times solidcore's.
+
+## PF7642 as built (12-23): a piece within the coincidence is coincident only where it is not proved to lean
+
+**Cause.** The field path took a whole piece within the coincidence (half the resolution, 5e-6 mm at 1e-5) of the other
+sheet as coincident on distance alone (`FieldRules::screen`). A piece smaller than the resolution is that near at any angle:
+two strips of a pleated loft at 88.6 degrees (booleans `ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6`,
+four asks) were one coincident region. `coincide::lies_on` had the same test: a strip whose sides stand between half the
+coincidence and the whole of it off the other sheet is not affine to it, went there, and came back as a region in both faces.
+
+**Rule.** `field::leans`, asked in both places after the distance: the piece's normals lie in a proved cone, and every
+gradient of the form over the piece's box is proved farther from that cone, and from its reverse, than `PARALLEL_ANGLE_RAD`
+(0.5 degrees, the constant two directions are read as parallel within). Such a piece is not coincident and is traced as any
+other. Not proved to lean: coincident, as before.
+
+**Just under the angle.** A piece at 0.49 degrees in a window within the coincidence stays coincident; at 0.51 it is the
+crossing it holds. Under the angle that is right to the resolution: the sheets are nowhere more than the coincidence
+apart over the piece. A flat piece past the angle and wider across the lean than 230 coincidences (1.1e-3 mm) leaves the coincidence and
+never reached the test, so no larger piece changes its answer.
+
+**Pin** (bce254529d, all fixes on). Bilinear squares at 1 to 90 degrees in windows 2e-6 wide: coincident in neither of its two
+intersectors. At 0.1 degrees the older one says coincident, solidcore-ssi a crossing. The loft's asks: `bug:tiny-crossing-of-two-strips-lost`.
+
+**Not told here.** Main answers one coincident region of a tiny window in up to nine pieces; that is as it was.
+
+**Tests** (`general/tests/tiny_windows.rs`, all six red on main): `sheets_that_cross_at_an_angle_in_a_small_window_are_no_coincident_piece`,
+`a_strip_that_reaches_the_coincidence_at_an_angle_is_a_crossing`, `half_a_degree_tells_a_piece_from_a_crossing`,
+`sheets_that_pass_at_an_angle_in_a_small_window_are_no_coincident_piece`, `sheets_that_lie_together_in_a_small_window_are_coincident`,
+`a_loft_s_strips_beside_a_pleat_are_no_coincident_piece`.
