@@ -734,7 +734,7 @@ impl Insert<'_> {
                     },
                     ends,
                 ))?;
-                self.draft.derive(id, Origin::Edge(f.sole()))?;
+                self.derive_from_edges(id, f)?;
                 // the owner's rib's ends at `w` (the lune's apex) and at its own foot, covered
                 // there once the edges are in ([`Insert::cover_ends`])
                 for v in [w, foot] {
@@ -772,7 +772,7 @@ impl Insert<'_> {
                 },
                 [va, vb],
             ))?;
-            self.draft.derive(id, Origin::Edge(f.sole()))?;
+            self.derive_from_edges(id, f)?;
             self.sampled(id, rib);
             (id, rib.clone())
         };

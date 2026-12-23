@@ -16459,13 +16459,14 @@ impl Insert<'_> {
                     let at = end_sections.iter().find(|s| s.0 == (chain, run, k));
                     at.map(|s| s.1)
                 });
-                made.push(MadeFace {
+                // one record per edge the face is over: a pick of any of them finds it
+                made.extend(f.edges().iter().map(|edge| MadeFace {
                     face,
-                    edge: f.sole(),
+                    edge,
                     chain,
                     ask: planned.ask(),
                     blend: MadeBlend::Rolled(blend.clone()),
-                });
+                }));
                 touched.extend(f.rails().iter().map(FaceRail::face));
                 for end in f.ends() {
                     match end {
@@ -16832,7 +16833,9 @@ impl Insert<'_> {
         }
         self.owe_between(&new_edges)?;
         for f in all.iter().flatten() {
-            self.draft.remove_edge(f.sole());
+            for e in f.edges().iter() {
+                self.draft.remove_edge(e);
+            }
         }
         for l in &lenses {
             self.draft.remove_edge(l.lens.edge);
@@ -16974,8 +16977,10 @@ impl Insert<'_> {
                 },
                 [start, end],
             ))?;
-            let origin = vertex.map_or(Origin::Edge(f.sole()), Origin::Vertex);
-            self.draft.derive(id, origin)?;
+            match vertex {
+                Some(v) => self.draft.derive(id, Origin::Vertex(*v))?,
+                None => self.derive_from_edges(id, f)?,
+            }
             self.sampled(id, rib);
             new_edges.push(id);
             let image = UseGeom::Pcurve {
@@ -25034,6 +25039,18 @@ impl Insert<'_> {
         self.plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::End(EndKind::Vanishes))
     }
 
+    /// Records that the new entity `id` came from the edges `f`'s blend runs over, each of them.
+    fn derive_from_edges<I: scx_brep::Tracked + Copy>(
+        &mut self,
+        id: I,
+        f: &BlendFace,
+    ) -> Result<(), InsertError> {
+        for e in f.edges().iter() {
+            self.draft.derive(id, Origin::Edge(e))?;
+        }
+        Ok(())
+    }
+
     /// Adds `f`'s face on its rails and ribs: rail 0, the end rib, rail 1 back, the start
     /// rib back, counter-clockwise in its uv, on support 0's sides. A mitred end (row `BL22`)
     /// takes its chain of ribs, `chains` at that end, in place of the one rib; a vanishing
@@ -25048,13 +25065,12 @@ impl Insert<'_> {
         tol: f64,
         budget: &mut Budget,
     ) -> Result<FaceId, InsertError> {
-        let e = f.sole();
         let ends = |pieces: &[Piece]| match (pieces.first(), pieces.last()) {
             (Some(a), Some(b)) => Some([a.1[0], b.1[1]]),
             _ => None,
         };
         let (Some([s0, e0]), Some([s1, e1])) = (ends(&rails[0]), ends(&rails[1])) else {
-            return Err(InsertError::Side { edge: e });
+            return Err(InsertError::Side { edge: f.lead() });
         };
         let pc = |curve: &Curve2, interval: Extent1d| UseGeom::Pcurve {
             curve: curve.clone(),
@@ -25352,12 +25368,12 @@ impl Insert<'_> {
             let support = self
                 .draft
                 .face(rail.face())
-                .ok_or(InsertError::Side { edge: e })?
+                .ok_or_else(|| InsertError::Side { edge: f.lead() })?
                 .record();
             let here = surface.normal(rail.on_blend().point(t), ABOVE);
             let there = support.surface.normal(rail.on_support().point(t), ABOVE);
             let (Some(here), Some(there)) = (here, there) else {
-                return Err(InsertError::Side { edge: e });
+                return Err(InsertError::Side { edge: f.lead() });
             };
             let dot = Vec3::from(here).dot(Vec3::from(there));
             let [front, back] = support.sides;
@@ -25371,14 +25387,14 @@ impl Insert<'_> {
             }
         }
         let Some((sides, _)) = told else {
-            return Err(InsertError::Side { edge: e });
+            return Err(InsertError::Side { edge: f.lead() });
         };
         let id = self.draft.add_face(FaceRecord::new(
             surface.clone(),
             sides,
             vec![LoopRecord::new(uses)],
         ))?;
-        self.draft.derive(id, Origin::Edge(e))?;
+        self.derive_from_edges(id, f)?;
         Ok(id)
     }
 

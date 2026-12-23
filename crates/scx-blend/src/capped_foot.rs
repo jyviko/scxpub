@@ -1251,7 +1251,7 @@ fn write(
         {
             let (v, ..) = some(ribs(end))?;
             if foot.uprights.contains_key(&v)
-                && (first.pieces().same(f.edges()) || last.pieces().same(f.edges()))
+                && (first.edges().same(f.edges()) || last.edges().same(f.edges()))
             {
                 sides.push(fitted(d, *some(lower.get(&v))?, &surface)?);
                 // the longer round's wall runs on up to its own rail
