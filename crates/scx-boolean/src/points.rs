@@ -1133,7 +1133,7 @@ fn parting_from_the_corner(
         from = from.max(grows(dg.dot(gap), gg));
     }
     // a NaN fails both
-    from < (tg - tv).abs() && (Ivl::from(from) * Ivl::from(size(dg))).hi <= reach
+    from < (tg - tv).abs() && (Ivl::from(from) * gg.sqrt()).hi <= reach
 }
 
 /// Most doublings of the step [`parts_past`] takes along an edge: from the hit's distance to
