@@ -144637,8 +144637,15 @@ A spline wall read twice (a sheet folded, a notch fitted to it) is two nets a fi
   net going from 0.75 of the resolution over a plane to as much under it across 160 resolutions passes the width and crosses at 0.0176 rad,
   over the limit of 0.0141). Past the strip the walk and the reading of flat pieces are sampled, as before. The middle that stands for the
   region is held to the same map.
-- **A touch on a film** is the film's only where its own pair of parameters is proved on the film's sheet, whether the sides or the search
-  gave it (`Region::is_on_film`). One of another sheet that comes back to the same place stays, and so does one not proved.
+- **No crossing under a seed or a start either.** The proof beside an ordinary stretch and `Region::reaches` ask for the same angle. Where a
+  piece beside a side is one place and its normals are not proved parallel, a crossing may lie in it (`region::Open`). That stays owed even
+  when other sides seed a region: `is_shared` leaves no pair on the piece out of the search, and an answer with no curve through the piece is
+  refused at the side's middle (`Region::unmet`). A stretch with such a piece and no region known is refused there too, not answered as a
+  curve alone. A crossing outside the pieces beside the sides' middles is the walk's (row PF7184).
+- **A touch on a film** is the film's only where it is proved within the resolution of it (`rims::is_within`, the bracket's upper end) and
+  its own pair of parameters is proved on the film's sheet, whether the sides or the search gave it (`Region::is_on_film`). One of another
+  sheet that comes back to the same place stays, and so does one not proved. `on_stretch`, which takes a straddling bracket too, only
+  refuses a branch or drops a side's point that a longer stretch covers.
 - sampled: nothing new. `Region`'s walk over the lattice and `is_shared` stay sampled in every mode, owing `CoincidentPatches` (row PF7184).
 - docs/12: `spline-skin-past-the-resolution-taken`.
 
