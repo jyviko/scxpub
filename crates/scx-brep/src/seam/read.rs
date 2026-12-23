@@ -118,7 +118,12 @@ impl Bound {
             let gap = b.acc.length().mm();
             match b.basis {
                 Basis::Certified(_) => Self::Proved(gap),
-                _ => Self::Sampled(gap),
+                Basis::Measured
+                | Basis::Unproven(_)
+                | Basis::Stated
+                | Basis::Sampled { .. }
+                | Basis::Deferred { .. }
+                | Basis::Decided { .. } => Self::Sampled(gap),
             }
         })
     }
