@@ -31,7 +31,9 @@ pub(crate) fn lies_flat(ha: f64, hb: f64, zone: f64) -> bool {
 /// `h |t - 1/2|` off the plane at the fraction `t` along it. What lies between them holds at most
 /// `theta R l h` times the integral of `|t - 1/2|`, a quarter. That is of what lies above the plane
 /// and below it added, not one less the other, so it still bounds the change to a body that later
-/// loses a part of the wall. The body's own change is the difference, `theta h l^2 / 12`.
+/// loses a part of the wall. The body's own change is the difference, `theta h l^2 / 12`. Every
+/// length is taken wider by the rounding of the places it is read from, and the plane's own height
+/// is rounded too, which moves it by that much over the whole area.
 pub(crate) fn flattened(
     [a, b]: [Point3; 2],
     (foot, axis): (Point3, Vec3),
@@ -51,7 +53,7 @@ pub(crate) fn flattened(
     Some(Removed {
         how: Removal::Collapsed,
         area,
-        bound: 0.25 * area * (rise + rounding),
+        bound: area * (0.25 * (rise + rounding) + rounding),
     })
 }
 

@@ -10131,8 +10131,9 @@ fn a_tip_on_a_bends_axis_records_nothing() {
 /// `moved` off, and the record holds that and is no more than 4 times it; at rise 0, and past the
 /// resolution, it is exact and records nothing.
 fn nearly_square_fault(body: &Brep, truth: f64, rise: f64, moved: f64) -> Option<String> {
-    let off = measure_to(body, 1e-13).unwrap().volume - truth;
-    let bound: f64 = body.removed().iter().map(|r| r.bound).sum();
+    // what the volume says of itself: within `error.volume + removed` of the exact one
+    let mass = measure_to(body, 1e-13).unwrap();
+    let (off, bound) = (mass.volume - truth, mass.removed);
     let rounding = 1e-9 + 1e-11 * truth;
     let full =
         scx_check::check(body, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
@@ -10256,8 +10257,8 @@ fn a_nearly_square_side_of_a_leaning_section_records_the_volume_it_moves() {
             let truth = TAU * (radius * cos * width * (3.0 + 0.5 * rise) - moment);
             // the rise's own first moment about the middle, over the width
             let moved = TAU * rise * width * width / 12.0;
-            let off = measure_to(&made.body, 1e-13).unwrap().volume - truth;
-            let bound: f64 = made.body.removed().iter().map(|r| r.bound).sum();
+            let mass = measure_to(&made.body, 1e-13).unwrap();
+            let (off, bound) = (mass.volume - truth, mass.removed);
             let flat = rise > 0.0 && rise <= 1e-5;
             let held = if flat {
                 off.abs() <= bound + 1e-11 * truth && off.abs() <= 1.01 * moved + 1e-11 * truth
@@ -10288,8 +10289,8 @@ fn a_revolved_tip_put_on_the_axis_records_the_volume_it_gains() {
             &mut PlainCx::new().cx(&doc()),
         )
         .unwrap();
-        let off = measure_to(&made.body, 1e-13).unwrap().volume - moment;
-        let bound: f64 = made.body.removed().iter().map(|r| r.bound).sum();
+        let mass = measure_to(&made.body, 1e-13).unwrap();
+        let (off, bound) = (mass.volume - moment, mass.removed);
         assert!(off.abs() <= bound + 1e-10, "{tip:e}: {off:e} of {bound:e}");
         assert_eq!(tip > 0.0, bound > 0.0);
         assert!(tip == 0.0 || off.abs() > 1e-6, "{off:e}");
