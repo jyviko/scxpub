@@ -149210,3 +149210,32 @@ sampled: no new site (`MarchCert`'s arm). retries: none new. pin-shape: none.
 - sampled: none. retries: none. slow-downs: a strip of the zone itself on NURBS faces, 4% over main under Sample (1.22 times
   the pin) and 2% under Prove (0.29 of the pin's). Elsewhere: 2.6% on the fixed case, 13% on planes at r 30 (2.4 times under the pin),
   2.0% on the plate's NURBS twin under Prove, up to 0.8% on rounds it does not change.
+
+## PF6873 as built (2026-12-23): two curved faces proved clear beside their shared edges
+
+- Fault: two curved faces that meet along an edge were banded in many pieces and the rest searched whole. On an offset layer's walls that was
+  nearly all of a thicken: 40.9 G instructions for 15513's bent seam where the pin takes 6.7 G, 134 to 136 G for its three-span lofts
+  against 5.1 to 5.4 G.
+- `scx-check` `cross::band::both`: before the bands, the whole product of the two uv boxes is halved into pairs of cells, each settled where the
+  images are apart (their boxes, or their ranges along either normal or square to both), at an end of a shared edge, outside a trim, or beside one
+  shared edge by the Cramer bound over both faces' partials and the edge's own curve. The module doc has the proof. A pair not settled is searched
+  as before.
+- Work: one unit a pair of cells, one for each further edge asked of it and one a reading, from the crease proofs' share of the grant
+  (PF6926's `CREASE_SHARE`); at most 4,096 pairs of cells; the stop is polled at each. Readings at 15 points an edge spare pairs whose
+  bound cannot come under the allowance or whose faces turn too much for their angle; they settle nothing.
+- Which pairs: at least one net, neither face flat (PF6926's), blends on their exact nets. Not read: fitted procedural faces, an edge used
+  twice by a face, pairs that share only a vertex.
+- Each face's distance from the edge is a certified bound (`gaps::trim_bound_charged`, PF7318), searched to a sixteenth of the resolution and
+  charged. At a quarter one pair of the bent seam was lost under Prove, 30.9 G for 7.0; under Sample the sixteenth costs up to 0.2 G more.
+- Cost, whole thicken, G instructions, release, one core, main / now / pin 6fc7c8262c. Sample: bent seam 40.9 / 4.4 / 6.7, loft in 135.9 / 7.9 /
+  5.1, loft out 134.2 / 7.9 / 5.4, sphere patch 7.3 / 2.6 / 2.7. Prove: 93.3 / 7.0 / 23.9, 136.0 / 9.4 / 24.2, 134.0 / 8.9 / 24.5, 7.4 / 2.7 / 4.1.
+- Slower: a shallow joint whose bands were cheap. One curved wall on one curved sheet, the check alone, by its slope at the edge, main / now: 1:
+  0.046 / 0.011; 0.2: 0.076 / 0.097; 0.1: 0.072 / 0.242; 0.07: 0.079 / 0.344; 0.05: 0.067 / 0.580. Not proved: 0.03: 325.7 / 326.9; 0.01: 585.2 /
+  585.2; 0.003: 0.79 / 1.05; 1e-4 and under: the same, not tried. A proved shallow pair costs up to 0.51 more, a failed
+  try up to about 1.3. With no record on the edge the costs are the same. With one of 1e-6 the joints at 0.2 to 0.05 are not tried, and the search
+  answers as before. Bodies of 24 joints, both modes: +50% (17.8 to 26.7) where half are proved at slopes 0.05 to 0.1, +11% (32.4 to 36.2) where
+  none is proved.
+- Tried and dropped: halving by the direction the images are nearest to parting in, or by the normals' turn. It took more pairs of cells on nearly
+  every joint tried, and 25 G on the sphere patch.
+- Tests: `faces_cross_curved_joint.rs` (clear, crossing, a hair off, hooks, trims, budgets, a wall under its edge whatever its records say),
+  `both.rs` (units, limits, shallow joints, a fold, a ring, cells past the edge's ends). Sampled: none. Retries: none.

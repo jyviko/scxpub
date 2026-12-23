@@ -478,7 +478,8 @@
 //! else at the first ask they leave. Where every cell is decided the pair holds no crossing
 //! and nothing is asked; otherwise it is asked as before, with what the proof left of its grant
 //! (at least half: `cross`, `CREASE_SHARE`).
-//! A flat net, a plane's NURBS twin, is read as the plane is (row `PF6926`).
+//! A flat net, a plane's NURBS twin, is read as the plane is (row `PF6926`). Two curved faces are
+//! proved so from pairs of their cells ([`both`], row `PF6873`).
 //!
 //! **Linked where nothing else proves** (rows `PF3808`, `PF3809`). A smooth joint's tubes are
 //! not linked through the images where the edge's own proof can serve ("Images measured against
@@ -517,6 +518,7 @@ use scx_surface::Surface;
 use super::Bound;
 use crate::gaps::{Lifts, trim_bound_by};
 
+pub(super) mod both;
 pub(super) mod crease;
 mod tube;
 pub(super) use tube::KeptBoxes;
