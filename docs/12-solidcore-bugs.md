@@ -3794,6 +3794,15 @@ Evidence: scx-blend tests/edge_contact.rs `a_round_past_a_shallow_boss_rolls_on_
 
 Evidence: scx-make `round::a_horn_torus_passes_the_check_with_its_pole_on_the_seam`; research 88 "misc port slice 1 as built".
 
+### `horn-torus-net-not-recognised`
+
+**The pin does not recognise a net of a torus of equal radii.**
+- Input: a rational biquadratic net of a quarter turn of a quarter of the tube, both radii 1.
+- Truth: every point of it is on the horn torus of radius 1.
+- solidcore (bce254529d, `surface::face_surface::analytic_from_meridian`, read, not run): a torus is proposed only where the major radius is above the minor by a billionth of it, so the net keeps its form.
+- scx (PF7585): the horn torus, its deviation proved. Radii equal within half the asked accuracy give the horn torus of their mean, proved within the accuracy.
+- Evidence: scx-surface `recognize::a_torus_of_equal_radii_is_its_horn_torus`, `recognize::a_horn_torus_is_recognised_through_its_pole`.
+
 ### `draft-boss-over-side-unmerged`
 
 **The pin's draft with a boss over the drafted side returns the body and the boss as two unmerged shells sharing a face.** The cylinder r 20 x 60, its top rim rounded 2, a boss r 2.4 x 4.8 standing on the top's plane at rho 21 (or 22.3), overhanging the side; the side drafted out 3 degrees about the floor. The pin takes the boss off (#25310), drafts, remakes the round and puts the boss back, and returns the two pieces touching over the band of the top they share (87822.857883312 at rho 21), which is no solid.
