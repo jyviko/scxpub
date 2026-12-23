@@ -76,7 +76,8 @@
 //! or an arm of the part itself that reaches into it) crosses that wall and not the round. So
 //! the faces across a round's edges are asked too, against the faces in the round's own box
 //! that share no vertex with them ([`grown_pairs`]): what a round grows a face over lies
-//! between its rails and its edge, within that box. A crossing is the round's.
+//! between its rails and its edge, within that box. A crossing is the round's, named
+//! only where no new face crosses anything itself.
 //!
 //! **Pairs across a partner round** (row `NP1`): a new face and a face it shares no vertex
 //! with, where a face of the same pass shares an edge with each (a turn's round, the other
@@ -784,12 +785,19 @@ pub(crate) fn breaks(
         })
         .collect();
     let breaker = |id: FaceId| new.iter().find(|(f, _)| *f == id).map(|&(_, b)| b);
-    let Some((face, by, at, depth)) = crossed.iter().find_map(|&(a, b, at, depth)| {
+    // a new face's own crossing is named first: it says the size it opens at, a grown wall's
+    // does not
+    let own = crossed.iter().find_map(|&(a, b, at, depth)| {
         breaker(a)
             .map(|by| (a, by, at, depth))
             .or_else(|| breaker(b).map(|by| (b, by, at, depth)))
-            .or_else(|| grown.get(&(a, b)).map(|&by| (a, by, at, depth)))
-    }) else {
+    });
+    let walls = || {
+        crossed
+            .iter()
+            .find_map(|&(a, b, at, depth)| grown.get(&(a, b)).map(|&by| (a, by, at, depth)))
+    };
+    let Some((face, by, at, depth)) = own.or_else(walls) else {
         return Ok(());
     };
     let across: Vec<FaceId> = crossed
