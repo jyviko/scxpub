@@ -151403,3 +151403,24 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   By the numbers alone: `a_rise_under_the_places_rounding_is_recorded_by_a_revolve` and `_by_a_sweep`,
   `a_tip_under_the_places_rounding_is_recorded_by_a_revolve`, `a_side_drawn_square_to_a_bends_axis_records_nothing_in_any_frame`.
 - sampled: none. retries: none. splits: none added. solidcore bugs: the one above.
+
+
+## PF3349 and PF7323 as built (12-23): `blend_between` breaks at the chains' corners, and starts where it is picked
+
+- `scx_make::ChainLine` (sheet_blend/chain.rs) reads an edge chain by arc length: its corners, a point's place on it, the pieces of its edges between two
+  points, and the frames of a run. A joint is a corner by the sweeps' own rule (`is_smooth_joint`, over the chain's length).
+- `bridge::blend_between` cuts both chains at every corner of either and builds one open blend a run. Corners pair in order at the least summed distance. One with
+  no partner stands against the same share of the way between its paired neighbours, where the faces meet smoothly on that side (`BetweenFace::ends`).
+- Two neighbours share the frame at a corner, so the edge between them is one curve. It leaves in both edges' support planes: their crossing, or the mitre where
+  they are one. Its bend and change of bend are those of the two support faces' crossing. Between corners the direction and the free part of the bend run evenly
+  in arc length to the edge's own; every direction in the tangent plane repeats the support face to the order held.
+- A corner with no such direction, or with tangent faces of different curvature at G2 and G3, is `BridgeError::ChainCorner`, which names its edges.
+- With no corner the blend is one face, as before. A picked ring starts at the picked point's foot (PF7323), or at a vertex within the zone of it. The second
+  ring's unpicked start is moved between its stations to the least summed distance, as the pin's `pair_with` does. The pairing is decided once, not at every
+  refinement.
+- The support is one face for the whole chain where it holds enough of the direction, else a face an edge (the pin's `support_faces`): a solid box's rim now
+  blends upwards from its walls, where it was refused.
+- `boundary_gap` also cuts a row's spans beside its chain's vertices: a chain of several edges could not be decided unless a station stood at each vertex.
+- Differs from the pin on purpose: `bug:blend-between-cuts-corners`.
+- Not done: a corner inside one edge's curve is not read; a ring of lines and arcs stays one cubic, whose gap at the jumps of curvature falls only as the square
+  of the stations' spacing.
