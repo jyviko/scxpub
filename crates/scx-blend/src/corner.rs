@@ -6786,14 +6786,6 @@ pub enum CornerError {
         /// The closed face.
         face: FaceId,
     },
-    /// A rail that runs along its closed face's own seam from a vanishing end swings past the
-    /// seam where it leaves it, by more than the two edges are read to (row `PF7394`,
-    /// `seam_left`): the seam's piece is not ended there, and the face's boundary would cross
-    /// itself.
-    LeavesSeam {
-        /// The closed face.
-        face: FaceId,
-    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The stop was set.
@@ -6877,9 +6869,6 @@ impl fmt::Display for CornerError {
             Self::TurnsPassed { .. } => f.write_str(
                 "the turns at the two ends of the chamfers pass each other round their closed \
                  face (row PF1992)",
-            ),
-            Self::LeavesSeam { .. } => f.write_str(
-                "a rail crosses its closed face's own seam where it leaves it (row PF7394)",
             ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
@@ -9432,8 +9421,7 @@ impl scx_brep::Located for CornerError {
             Self::SplitEndOffSupport { face }
             | Self::SideCutOffFace { face }
             | Self::TurnsPassed { face }
-            | Self::ArcOffFloor { face }
-            | Self::LeavesSeam { face } => face.loci(),
+            | Self::ArcOffFloor { face } => face.loci(),
             Self::Faces
             | Self::NoBall
             | Self::AxesApart { .. }

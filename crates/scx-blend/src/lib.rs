@@ -172,7 +172,6 @@ mod round_into_wall;
 mod run_on;
 mod runout;
 mod saddle_mitre;
-mod seam_left;
 mod seam_pieces;
 mod setback;
 mod short_box;
