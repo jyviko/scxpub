@@ -4328,7 +4328,12 @@ fn a_dimple_rim_round_across_a_crease_builds_both_side_turns() {
                 "{proofs:?}: across"
             );
         }
-        assert!(points.len() >= 8, "{proofs:?}: the dimple's vertices");
+        // low, x and X on each side; the round over the cone's seam adds none (row PF7072)
+        assert_eq!(
+            points.len(),
+            6,
+            "{proofs:?}: the dimple's vertices {points:?}"
+        );
         for p in &points {
             assert!(
                 points.iter().any(|q| q.distance(mirror(*p)) <= near),
