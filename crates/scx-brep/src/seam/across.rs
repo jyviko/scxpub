@@ -1610,7 +1610,14 @@ mod tests {
             assert_eq!(known, Ok((Some(2), vec![])), "{back}");
             let owing = window(&corners, &with(sampled(2e-6)), None, back);
             assert_eq!(owing, Ok((Some(2), vec![DEBT])), "{back}");
-            let loose = window(&corners, &with(sampled(0.3)), None, back);
+            let [_, right, up, over, down] = with(sampled(2e-6));
+            // The curve crosses and comes back before the corner, and its pcurve does not.
+            let left = Side {
+                by: vec![[-0.02, 1.0]],
+                sampled: Some(0.1),
+                curve: Some(vec![[0.05, 1.0]]),
+            };
+            let loose = window(&corners, &[left, right, up, over, down], None, back);
             assert!(
                 matches!(loose, Err(SeamError::Undecided { .. })),
                 "{back}: {loose:?}"
