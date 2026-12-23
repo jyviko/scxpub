@@ -588,8 +588,9 @@ fn three_circles_a_little_apart_report_their_widest_gap_and_what_it_owes() {
 // them does, with all that hangs on them; every other sheet keeps the way it was given. Each
 // expected side below is that sentence read off the order and the sides given.
 
-/// The unit normal of the flat face of `b` whose corners' mean is `at`: its corners' turn, as
-/// its uses run (the outer loop is counter-clockwise about the front).
+/// The unit normal of the flat face of `b` whose outline's middle is `at` (a parallelogram's
+/// corners' mean, wherever its sides are cut): its corners' turn, as its uses run (the outer
+/// loop is counter-clockwise about the front).
 fn normal_at(b: &Brep, at: Point3) -> Vec3 {
     let mut found = Vec::new();
     for f in b.faces() {
@@ -598,8 +599,9 @@ fn normal_at(b: &Brep, at: Point3) -> Vec3 {
         for u in &f.record().loops[0].uses {
             let ends = b.edge(u.edge).unwrap().ends();
             let [a, z] = ends.map(|v| b.vertex(v).unwrap().point() - at);
-            sum = sum + a + z;
-            n += 2.0;
+            let long = (z - a).length();
+            sum = sum + (a + z) * (0.5 * long);
+            n += long;
             turn = if u.sense == Sense::Forward {
                 turn + a.cross(z)
             } else {
