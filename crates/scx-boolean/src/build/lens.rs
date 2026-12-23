@@ -519,7 +519,8 @@ fn unseam(
     // join writes both faces' again: about 100M of the seated union's 987M with its seam
     // turned up the crevice, which costs +32% over the same body on its made seam (750M);
     // main left that lens and crevice open (505M). SD321.
-    let Ok(turned) = turn_seam_through_fitting(&mut m.draft, g, to, false, &doc, budget, stop)
+    let Ok(turned) =
+        turn_seam_through_fitting(&mut m.draft, g, to, false, &doc, m.proofs, budget, stop)
     else {
         return Err(refused(m, f, g));
     };

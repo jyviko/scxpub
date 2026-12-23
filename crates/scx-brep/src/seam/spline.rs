@@ -108,7 +108,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Recorded;
+use scx_num::cert::{Proofs, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
@@ -1356,7 +1356,7 @@ fn joined_at(draft: &mut Draft, left: VertexId, doc: Document) -> Vec<EdgeJoin> 
     }
     let (mut budget, stop) = (Budget::new(JOIN_FIT_WORK), Stop::new());
     if super::chain::runs_on_smoothly(draft, left, doc)
-        && let Ok(j) = draft.join_curves_at_fitting(left, &doc, &mut budget, &stop)
+        && let Ok(j) = draft.join_curves_at_fitting(left, &doc, Proofs::Prove, &mut budget, &stop)
     {
         return vec![j];
     }

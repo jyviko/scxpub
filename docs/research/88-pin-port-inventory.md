@@ -144448,6 +144448,10 @@ it and from R 14.1422 up round 1 builds. In between some sizes are refused (`ble
   Boolean leaves sizes unsettled that it builds otherwise (R 14.2 round 4.3, R 13.4 round 1.8).
 - `scx-brep` `turn_seam_through` takes a cone's ruling and a torus's tube circle too, by the proofs it had for a cylinder's.
 - sampled: none new. retries: none. slow-downs: a turn and a join a round on this route.
+- PF7454 (12-23, area-seam-write-proofs-1): `turn_seam_through_fitting` and `join_curves_at_fitting` take the caller's proofs, and
+  their exact writer runs under them (`Draft::write_pcurves_under`): under Sample a use that stands off its edge is measured as the
+  pin measures a trim (site `PcurveEdgeGap`, PF3758). They always proved it, 88% of a crossing chamfer's cost (R 14 chamfer 1).
+  A face that needs a fit is still written by proved fits only. The Boolean's turn at a crevice (SD321) passes its proofs too.
 
 ## PF6523 as built (12-22): a rail run on to a sharp edge near its arc's tangent, between two rounds
 

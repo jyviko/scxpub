@@ -2217,7 +2217,16 @@ fn write_all(
     edges: &[(EdgeId, EdgeShape)],
     vertices: &[(VertexId, Point3)],
 ) -> Result<(), SeamError> {
-    write_all_fitting(draft, doc, surface, neighbours, edges, vertices, None)
+    write_all_fitting(
+        draft,
+        doc,
+        surface,
+        neighbours,
+        edges,
+        vertices,
+        Proofs::Prove,
+        None,
+    )
 }
 
 /// [`write_all`], a face whose exact writer asks for a fit ([`PcurveWriteError::NeedsFit`])
@@ -2226,7 +2235,8 @@ fn write_all(
 /// its edge's reach, the zone and its certified off-surface gap), else the
 /// exact writer's refusal stands. A face carrying a fitted pcurve (an intersection curve
 /// the Boolean fitted) turns so; its fitted uses are the same curves on the same surface,
-/// turned.
+/// turned. The exact writer runs under the caller's `proofs` ([`Draft::write_pcurves_under`]).
+#[allow(clippy::too_many_arguments)]
 fn write_all_fitting(
     draft: &mut Draft,
     doc: Document,
@@ -2234,6 +2244,7 @@ fn write_all_fitting(
     neighbours: &[FaceId],
     edges: &[(EdgeId, EdgeShape)],
     vertices: &[(VertexId, Point3)],
+    proofs: Proofs,
     mut fit: Option<(&mut Budget, &Stop)>,
 ) -> Result<(), SeamError> {
     let mut saved = Saved {
@@ -2263,7 +2274,7 @@ fn write_all_fitting(
     let (face, s) = surface;
     draft.edit_face(face, |r| r.surface = s);
     for &f in core::iter::once(&face).chain(neighbours) {
-        let cause = match (draft.write_pcurves(f, &doc), fit.as_mut()) {
+        let cause = match (draft.write_pcurves_under(f, &doc, proofs), fit.as_mut()) {
             (Ok(()), _) => continue,
             (Err(cause @ PcurveWriteError::NeedsFit { .. }), Some((budget, stop))) => {
                 match draft.write_pcurves_fitting(f, &doc, Proofs::Prove, budget, stop) {
@@ -2412,6 +2423,7 @@ fn turn_seam_with(
             .iter()
             .map(|&(id, _, after)| (id, after))
             .collect::<Vec<_>>(),
+        Proofs::Prove,
         fit,
     )?;
     Ok(Turned {
@@ -2620,6 +2632,7 @@ fn turn_lifted(
             &neighbours,
             &shapes,
             &points,
+            Proofs::Prove,
             fit,
         )
         .map(|()| lifted)

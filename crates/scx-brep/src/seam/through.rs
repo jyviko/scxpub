@@ -35,6 +35,7 @@ use core::f64::consts::TAU;
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -83,28 +84,31 @@ pub fn turn_seam_through(
     join: bool,
     doc: &Document,
 ) -> Result<Turned, SeamError> {
-    through(draft, face, to, join, *doc, None)
+    through(draft, face, to, join, *doc, Proofs::Prove, None)
 }
 
 /// [`turn_seam_through`], a face whose pcurves the exact writer cannot write (a fitted
 /// intersection curve of a Boolean's draft) written by the fitting writer on `budget`
 /// instead, each fitted use proved with no raise: its gap certified within D10's sum, its
-/// edge's reach, the zone and its certified off-surface gap.
+/// edge's reach, the zone and its certified off-surface gap. The exact writer runs under the
+/// caller's `proofs` ([`Draft::write_pcurves_under`]).
 ///
 /// # Errors
 ///
 /// As [`turn_seam_through`]; [`SeamError::Pcurves`] also where a fit is not proved or is
 /// raised (past D10's sum).
+#[allow(clippy::too_many_arguments)]
 pub fn turn_seam_through_fitting(
     draft: &mut Draft,
     face: FaceId,
     to: VertexId,
     join: bool,
     doc: &Document,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Turned, SeamError> {
-    through(draft, face, to, join, *doc, Some((budget, stop)))
+    through(draft, face, to, join, *doc, proofs, Some((budget, stop)))
 }
 
 /// [`turn_seam_through`], fitting where `fit` gives a budget.
@@ -114,6 +118,7 @@ fn through(
     to: VertexId,
     join: bool,
     doc: Document,
+    proofs: Proofs,
     fit: Option<(&mut Budget, &Stop)>,
 ) -> Result<Turned, SeamError> {
     let zone = doc.resolution().zone().mm();
@@ -308,6 +313,7 @@ fn through(
         &neighbours,
         &shapes,
         &points,
+        proofs,
         fit,
     ) {
         *draft = backup;
