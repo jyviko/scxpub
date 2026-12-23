@@ -152141,6 +152141,8 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   bounded by nothing and saying nothing. The section's proof has no rate at a node.
   Refused on nearly one axis, as before (1e-7 apart at a lean of 1e-3).
 - **Nets** read as cylinders take a curve that states its distance (`Found::read`).
+  So does a torus net cut by a plane off its inner equator by a rounding: 1000 mm out the Full check left two `FacesCross` undecided under Prove (PF7509);
+  now none out to 16384 mm (`figure_eight_far.rs`; with the old rule back, the two return).
 - **Expectation changed:** equal cylinders with a radius or an axis 0.4 of the tolerance apart, axes 1.1 rad apart, had two nodes and have none:
   their branches pass 6e-3 mm apart. 2 tolerances apart they were `General` and are solved.
 - **A tilted bore now builds** (`tilted_bore.rs`, leaning 3e-5, 7.5e-6 wider): it was refused as thinner than the resolution (PF2740), because the
