@@ -174,6 +174,11 @@ pub struct EndOn {
 }
 
 /// Every place a curve meets a [`SeamPiece`]. At least one of the three holds something.
+///
+/// Each is one place as near as the curve is known: a touch is where the pcurve comes to the line,
+/// or both come within one reach of a point there, and the curve may miss the seam by the
+/// [`OnWall::gap`]. What the curve could do elsewhere on the piece within its gap is never left out:
+/// that is [`Met::Undecided`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Contacts {
     /// The places between its ends, in order along the curve.
@@ -1261,9 +1266,12 @@ mod tests {
                 .into();
             for (a, b, n) in [(-1.0, 1.0, 1), (2.0, 4.0, 0)] {
                 let pc = scx_surface::pcurve_of(&c, &ball, over(a, b), res).unwrap();
-                let met = proved(read(&piece, &(c.clone(), pc), (a, b), 0.0, [None; 2]));
-                assert_eq!(met.events.len(), n, "{r} {a}: {met:?}");
-                assert_eq!(met.ends, [None; 2], "{r} {a}");
+                let on = (c.clone(), pc);
+                for gap in [0.0, 1e-6] {
+                    let met = proved(read(&piece, &on, (a, b), gap, [None; 2]));
+                    assert_eq!(met.events.len(), n, "{r} {a}: {met:?}");
+                    assert_eq!(met.ends, [None; 2], "{r} {a}");
+                }
             }
         }
     }
@@ -1644,5 +1652,77 @@ mod tests {
         assert_eq!(met.along.len(), 1, "{met:?}");
         let got = read(&seam(0.5, 2.0), &r, (-1.0, 1.0), 0.0, [None; 2]);
         assert_eq!(got, Ok(Met::Miss));
+    }
+
+    /// A crossing so shallow that its gap takes it past the joint of two pieces is either's; one
+    /// beside one piece's inside is that piece's, and the other is missed.
+    #[test]
+    fn a_shallow_crossing_beside_a_joint_is_not_given_to_one_piece() {
+        let pieces = [seam(-9.0, 0.5), seam(0.5, 3.0)];
+        let at = |at: f64, gap: f64| {
+            let r = rail(-2.0, 5.0, bernstein(|t| 0.01 * (t - at), -2.0, 5.0), 0.0);
+            pieces
+                .each_ref()
+                .map(|p| read(p, &r, (-2.0, 5.0), gap, [None; 2]))
+        };
+        for off in [0.0, 5e-5, -5e-5] {
+            for got in at(0.5 + off, 1e-6) {
+                assert!(is_undecided(&got), "{off}: {got:?}");
+            }
+        }
+        for got in at(0.5, 1e-8) {
+            assert!(matches!(proved(got).events[0].stand, Stand::End(_)));
+        }
+        let [below, above] = at(1.0, 1e-6);
+        assert_eq!(below, Ok(Met::Miss));
+        assert!(matches!(proved(above).events[0].stand, Stand::Inside(_)));
+    }
+
+    /// On a chart whose lines cross at 45 degrees a curve 1.2 gaps off the seam in `c` is 0.85 off it
+    /// in space: it may cross.
+    #[test]
+    fn a_skew_chart_s_gap_reaches_farther_in_c() {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let knots = || KnotVector::new(1, vec![-3.0, -3.0, 3.0, 3.0]).unwrap();
+        let ends = [-3.0, 3.0];
+        let net = ends
+            .iter()
+            .flat_map(|&u| ends.map(|v| [u + v, v, 0.0]))
+            .collect();
+        let net = Net::new(2, 2, net).unwrap();
+        let wall = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(), knots(), net, None).unwrap(),
+        ));
+        let flat = |u: f64| {
+            let k = || KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+            let three = [-1.0, 1.0].map(|t: f64| [u + t, t, 0.0]).to_vec();
+            let two = [-1.0, 1.0].map(|t: f64| [u, t]).to_vec();
+            (
+                Curve::Nurbs(Arc::new(NurbsCurve::new(k(), three, None).unwrap())),
+                Curve2::Nurbs(Arc::new(NurbsCurve::new(k(), two, None).unwrap())),
+            )
+        };
+        let (c, pc) = flat(0.0);
+        let piece = SeamPiece::new(&wall, &c, &pc, over(-1.0, 1.0), REACH);
+        let got = read(&piece, &flat(1.2e-6), (-0.5, 0.5), 1e-6, [None; 2]);
+        assert!(is_undecided(&got), "{got:?}");
+        let met = proved(read(&piece, &flat(1.6e-6), (-0.5, 0.5), 1e-6, [None; 2]));
+        assert!(met.events.is_empty() && met.along.is_empty(), "{met:?}");
+    }
+
+    /// A seam whose own pcurve leaves its line by half the reach: a curve between the two may cross
+    /// it, one across both does, and one past both does not.
+    #[test]
+    fn a_seam_off_its_line_is_read_as_wide_as_it_is() {
+        let (c, pc) = rail(-2.0, 2.0, bernstein(|t| 2.5e-6 * t, -2.0, 2.0), 0.0);
+        let piece = SeamPiece::new(&wall(), &c, &pc, over(-2.0, 2.0), REACH);
+        let at = |f: fn(f64) -> f64| {
+            let r = rail(-1.0, 1.0, bernstein(f, -1.0, 1.0), 0.0);
+            read(&piece, &r, (-1.0, 1.0), 0.0, [None; 2])
+        };
+        let got = at(|_| 1e-6);
+        assert!(is_undecided(&got), "{got:?}");
+        assert_eq!(proved(at(|t| 0.1 * t)).events.len(), 1);
+        assert_eq!(at(|_| 2e-5), Ok(Met::Miss));
     }
 }
