@@ -2204,7 +2204,7 @@ impl<'a> Search<'a> {
     /// What the feet of `ts` in `y` (a box holding the search box's `U x V`, `uv`) are:
     /// proved in a box ([`Self::foot_tight`]), or none in `uv` with its surroundings past the
     /// extent's sides ([`Self::near_clip`]). Those are read in parts: `uv` with the coincidence
-    /// past its sides ([`Self::on_clip`]), and the strips from there out
+    /// past its sides ([`Self::on_clip`]), and the strips past them
     /// ([`Self::strips_empty`]). `y` is hulled with the first, and Krawczyk's image of it holds
     /// every foot in it: where the image misses that part no foot of `ts` lies there. A foot
     /// the image shows elsewhere in `y` is another box's (row PF2812: a line leaving a ridge
@@ -2224,9 +2224,11 @@ impl<'a> Search<'a> {
         (finite(&k) && !meets(&k, &on) && self.strips_empty(job, uv, ts)).then_some(Found::Empty)
     }
 
-    /// Whether the strips past the extent's sides between `c`'s coincidence
-    /// ([`Self::on_clip`]) and its surroundings ([`Self::near_clip`]) hold no foot of `ts`
-    /// within `tol`.
+    /// Whether the strips past the extent's sides that `c` reaches, out to where
+    /// ([`Self::near_clip`]) a point of `c` within `tol` may have its foot, hold no foot of `ts`
+    /// within `tol`. They run as far along the side as across it: a foot past the side beside
+    /// the next box is no point of the extent, and that box may be dropped as farther than
+    /// `tol` from the curve though `c` is not.
     // perf: per box at a side of the extent whose image misses it, up to `STRIP_HALVINGS`
     // halvings a side, each part one enclosure and at most one image.
     fn strips_empty(&self, job: &Job, c: [Ivl; 2], ts: Ivl) -> bool {
@@ -2234,14 +2236,16 @@ impl<'a> Search<'a> {
         if near == c {
             return true;
         }
-        let on = self.on_clip(job, c);
-        let ([nu, nv], [ou, ov]) = (near, on);
-        // past a `u` side over all of `v`'s surroundings, past a `v` side over the rest
+        let ([nu, nv], [cu, cv]) = (near, c);
+        // along the side as far as a foot may lie from `c`
+        let [ru, rv] = self.reach_beside(job, c);
+        let along = |c: Ivl, r: f64| Ivl::new(c.lo - r, c.hi + r);
+        let (lu, lv) = (along(cu, ru), along(cv, rv));
         [
-            (ParamAxis::U, [Ivl::new(nu.lo, ou.lo), nv], true),
-            (ParamAxis::U, [Ivl::new(ou.hi, nu.hi), nv], false),
-            (ParamAxis::V, [ou, Ivl::new(nv.lo, ov.lo)], true),
-            (ParamAxis::V, [ou, Ivl::new(ov.hi, nv.hi)], false),
+            (ParamAxis::U, [Ivl::new(nu.lo, cu.lo), lv], true),
+            (ParamAxis::U, [Ivl::new(cu.hi, nu.hi), lv], false),
+            (ParamAxis::V, [lu, Ivl::new(nv.lo, cv.lo)], true),
+            (ParamAxis::V, [lu, Ivl::new(cv.hi, nv.hi)], false),
         ]
         .into_iter()
         .all(|(axis, strip, below)| {
@@ -2288,7 +2292,7 @@ impl<'a> Search<'a> {
     }
 
     /// Whether the patch over `strip` is proved farther than `tol` from the curve over `ts`,
-    /// read along `m`, its partial across the side: `F . m` by its mean-value form from the
+    /// read along `m`, its partial across the side less that one's part along it: `F . m` by its mean-value form from the
     /// strip's edge at the side, as [`Self::clear_of`] reads it along the normal. The patch
     /// leaves that edge along `m`, so a strip wider than it is far off is clear at once.
     fn strip_far(
@@ -2310,11 +2314,17 @@ impl<'a> Search<'a> {
             return false;
         };
         let [su, sv, _] = from.columns;
-        let m = match axis {
-            ParamAxis::U => su,
-            ParamAxis::V => sv,
+        let (across, other) = match axis {
+            ParamAxis::U => (su, sv),
+            ParamAxis::V => (sv, su),
+        };
+        let middle = |s: V3| s.map(|c| Ivl::from(c.mid()));
+        let (across, other) = (middle(across), middle(other));
+        let share = Ivl::from((dot(across, other) / dot(other, other)).mid());
+        if !share.is_finite() {
+            return false;
         }
-        .map(|c| Ivl::from(c.mid()));
+        let m = middle(sub(across, other.map(|c| c * share)));
         let moves = over
             .columns
             .iter()
@@ -2713,21 +2723,35 @@ impl<'a> Search<'a> {
     /// bound on the second partials, taken once a range (`bend`; none, and the cut is by
     /// image). This is the cause the width-weighted cut met by chance: it weighs `v`'s
     /// parameter width, wide where `S_v` is short.
+    ///
+    /// The feet move along `S_v` with the curve, so the part of `t`'s image along it is weighed
+    /// alike (row PF2812): a line up the ridge, a floor long, spread its feet over 3.3e-4 of `v`,
+    /// two thirds of the box they are proved in.
     fn split_reach(&self, e: &Enclosed, bend: Option<[f64; 2]>) -> [f64; 3] {
         let Some([ku, kv]) = bend else {
             return e.reach;
         };
-        let [su, sv, _] = e.columns;
-        let mut reach = e.reach;
-        for (r, g) in reach
-            .iter_mut()
-            .zip([feet_target(least_sq(su), ku), feet_target(least_sq(sv), kv)])
-        {
+        let [su, sv, back] = e.columns;
+        let [ru, rv, rt] = e.reach;
+        let weight = |s: V3, k: f64| {
+            let g = feet_target(least_sq(s), k);
             if g > 0.0 && g < self.floor {
-                *r *= self.floor / g;
+                self.floor / g
+            } else {
+                1.0
             }
-        }
-        reach
+        };
+        let (gu, gv) = (weight(su, ku), weight(sv, kv));
+        // the part of the curve's image along a partial, which its feet move by
+        let along = |s: V3, by: f64| {
+            let part = rt * dot(back, s).mag() / (least_sq(s).sqrt() * mag(back));
+            if by > 1.0 && part.is_finite() {
+                part.min(rt) * by
+            } else {
+                0.0
+            }
+        };
+        [ru * gu, rv * gv, rt.max(along(su, gu)).max(along(sv, gv))]
     }
 
     /// Whether the curve meets the patch over `x` at a pole of the surface and nowhere else
@@ -3072,7 +3096,7 @@ impl<'a> Search<'a> {
         }
         let o = [pole.x, pole.y, pole.z];
         let (from, _) = self.curve(Ivl::from(r), o);
-        let gap = mag(from);
+        let gap = dot(from, from).sqrt().hi;
         let speed = dot(dc, dc).sqrt().mig();
         if !(gap <= self.tol && speed > 0.0) {
             return false;
@@ -3533,15 +3557,20 @@ impl<'a> Search<'a> {
         if self.past_clip(c, [1.0; 2]) == c {
             return c;
         }
+        self.past_clip(c, self.reach_beside(job, c))
+    }
+
+    /// How far from `c`, a part of the clip, a foot of a point within `tol` of it may lie, per
+    /// direction ([`Self::near_clip`]).
+    // perf: up to `COVERS` enclosures of the first partials per box at a side of a patch with no
+    // height over its whole clip.
+    fn reach_beside(&self, job: &Job, c: [Ivl; 2]) -> [f64; 2] {
         let Band { on, near } = self.bands(job);
-        // perf: up to `COVERS` enclosures of the first partials per box at a side of a patch
-        // with no height over its whole clip.
-        let r = if near[0].is_finite() {
+        if near[0].is_finite() {
             near
         } else {
             self.covered(job, c, on).unwrap_or(near)
-        };
-        self.past_clip(c, r)
+        }
     }
 
     /// Whether no point of `c`, a part of the clip, is within `tol` of a piece of the curve
