@@ -152177,7 +152177,7 @@ plane runs along the line, `50 / sqrt 2` from it, so it reaches the line's pipe 
   thousandth of the zone was let go, though its total passed the zone). Only the part of the plane's normal square to the bend's axis
   counts in that bound, so a plane square to the axis is told from one height. A height not told from a touch, by a stretch with no midpoint or after 65,536
   readings, is taken to reach: the swept points are kept and the corner named. It stops when the caller does.
-- **The threshold** is the touch: a sweep crosses the plane where a height is over it by more than the rounding of its sums (some 1e-11 mm). On this path
+- **The threshold** is the touch: a sweep crosses the plane where a height is over it by more than its rounding: 32 units of the lengths it is summed from (some 2e-12 mm), and 4 units of each place's coordinates along the direction measured, so a part moved along the plane is decided as in place and one 65,536 mm off it to about 3e-10. On this path
   that is `d` = `50 sqrt 2` = 70.710678: mitred there (1,321,977.315), every swept point from 1e-6 past it (1,323,433.5). With the rounded first bend the
   plane leans by 2.3e-5 rad and the threshold is 70.712315; the slow test asks 70.7 and 70.73. It was the zone at first (`50 sqrt 2` + 2e-5): with exact arcs the
   mitre was then refused from about 1e-5 to 1.9e-5 past the touch, `SsiPair` `Unresolved` between the bend's torus and the mitre plane 5e-6 to 1e-5 into it, sizes main
