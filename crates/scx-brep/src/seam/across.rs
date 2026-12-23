@@ -378,7 +378,7 @@ pub(super) fn plan(
         skip,
         zone: res.zone().mm(),
         owed: Vec::new(),
-        debts: Vec::new(),
+        unproved: Vec::new(),
     };
     let mut meets: Vec<Meet> = Vec::new();
     for (i, s) in seams.iter().enumerate() {
@@ -459,19 +459,33 @@ pub(super) fn plan(
         gone,
         left: Vec::new(),
     };
-    // Only the edges cut, and those that meet at a vertex cut, placed the cuts.
-    for (e, d) in core::mem::take(&mut reading.debts) {
-        let ends = draft.edge(e).map(crate::view::Edge::ends);
-        let placed = across
-            .pieces
-            .iter()
-            .flat_map(|p| &p.cuts)
-            .any(|c| match c.by {
-                By::Edge(f, _) => e == f,
-                By::Vertex(v) => ends.is_some_and(|x| x.contains(&v)),
+    // Only the edges cut, and those that meet at a vertex cut, placed the cuts. At a vertex between two
+    // pieces both were read for it.
+    for x in core::mem::take(&mut reading.unproved) {
+        let ends = draft.edge(x.edge).map(crate::view::Edge::ends);
+        let at_vertex =
+            |c: &Cut| matches!(c.by, By::Vertex(v) if ends.is_some_and(|e| e.contains(&v)));
+        let mut cuts = across.pieces.iter().flat_map(|p| {
+            let cuts = p
+                .cuts
+                .iter()
+                .map(move |c| (p.seam == x.seam || c.end.is_some(), c));
+            cuts.filter(|(read, _)| *read).map(|(_, c)| c)
+        });
+        let by_edge = |c: &Cut| matches!(c.by, By::Edge(e, _) if e == x.edge);
+        let Some(cut) = cuts.find(|c| by_edge(c) || at_vertex(c)) else {
+            continue;
+        };
+        // The side the edge comes to a vertex on is no better known than its reading.
+        if at_vertex(cut) && (x.as_pcurve || x.owes.is_empty()) {
+            return Err(SeamError::Undecided {
+                face,
+                seam: x.seam,
+                edge: x.edge,
             });
-        if placed {
-            reading.owe(Some(d));
+        }
+        for o in x.owes {
+            reading.owe(Some(o));
         }
     }
     Ok((Some(across), reading.owed))
@@ -489,6 +503,18 @@ struct Meet {
     turn: Turn,
     /// The loop's edge.
     edge: EdgeId,
+}
+
+/// A reading of an edge against a piece that is not proved.
+#[derive(Debug, Clone)]
+struct Evidence {
+    edge: EdgeId,
+    /// The piece.
+    seam: EdgeId,
+    /// What it rests on: the edge's bound's debt, the wall's speed.
+    owes: Vec<Owed>,
+    /// Whether it holds for the pcurve only, not for every curve within its bound.
+    as_pcurve: bool,
 }
 
 /// A use's two ends in its own sense: on the piece where it reaches it, and in the chart.
@@ -509,9 +535,8 @@ struct Reading<'a> {
     zone: f64,
     /// What the readings so far owe, each once.
     owed: Vec<Owed>,
-    /// The edges whose meetings with the seam are not proved, and what each owes: its bound's debt, or
-    /// the wall's speed. Only a cut placed by one owes it.
-    debts: Vec<(EdgeId, Owed)>,
+    /// The readings that are not proved. Only a cut placed by one owes for it.
+    unproved: Vec<Evidence>,
 }
 
 impl Reading<'_> {
@@ -663,10 +688,13 @@ impl Reading<'_> {
                     let given = rail.gap;
                     rail.gap = Bound::Proved(proved.upper());
                     let read = self.read(seam, &rail, budget, stop)?;
-                    if matches!(read, Met::Undecided(_)) {
-                        rail.gap = given;
-                    } else {
+                    if !matches!(read, Met::Undecided(_)) {
                         met = read;
+                    } else if proved.lower() > given.value() {
+                        // The bound the first reading rests on is false.
+                        return Err(self.undecided(seam, edge));
+                    } else {
+                        rail.gap = given;
                     }
                 }
                 Err(GapError::Undecided {
@@ -687,20 +715,31 @@ impl Reading<'_> {
                     Found::Miss => Contacts::NONE,
                     Found::Contacts(c) => c,
                 };
-                // Within its gap the edge could still cross. The face's loops are written by their
-                // pcurves: where those cross nowhere the seam stays whole, and nothing is placed by the
-                // reading, so it owes nothing: the edge's own bound stands in the body as it was.
+                let bound = debt.filter(|_| matches!(rail.gap, Bound::Sampled(_)));
+                let owes: Vec<Owed> = [bound, p.owed].into_iter().flatten().collect();
                 if !(found.events.is_empty() && found.along.is_empty()) {
                     // Where the pcurve crosses but the curve may not, the place is not known well enough
                     // to cut, nor where what the answer rests on has no name.
-                    let bound = debt.filter(|_| matches!(rail.gap, Bound::Sampled(_)));
-                    let owes = [bound, p.owed];
-                    if p.as_pcurve || owes.iter().all(Option::is_none) {
+                    if p.as_pcurve || owes.is_empty() {
                         return Err(self.undecided(seam, edge));
                     }
-                    let owes = owes.into_iter().flatten().map(|o| (edge, o));
-                    self.debts.extend(owes);
+                } else if let Some(o) = p.owed
+                    && !seam
+                        .piece
+                        .misses_in_chart(&rail, budget, stop)
+                        .map_err(|e| self.unread(matches!(e, Unread::Stopped)))?
+                {
+                    // Within its gap the edge could still cross. The face's loops are written by their
+                    // pcurves: where those cross nowhere, proved in the chart, the seam stays whole and
+                    // the edge's own bound stands in the body as it was. Else the miss owes what it rests on.
+                    self.owe(Some(o));
                 }
+                self.unproved.push(Evidence {
+                    edge,
+                    seam: seam.edge,
+                    owes,
+                    as_pcurve: p.as_pcurve,
+                });
                 found
             }
             Met::Undecided(_) => return Err(self.undecided(seam, edge)),
@@ -1302,10 +1341,21 @@ fn joined(
 
 #[cfg(test)]
 mod tests {
+    use super::super::read::seam_edges;
     use super::*;
-    use scx_curve::Circle;
+    use crate::Document;
+    use crate::id::ShellId;
+    use crate::record::{EdgeGeom, FaceRecord, VertexRecord};
+    use scx_curve::{Circle, Curve2, Line, Line2};
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::fmath;
+    use scx_num::units::Accuracy;
     use scx_num::units::Length;
+    use scx_num::vector2d::Vec2;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::Cylinder;
+    use std::sync::Arc;
 
     /// A circle of radius `r` about `centre` in the plane square to `z`, starting toward
     /// `x`, over its whole period.
@@ -1363,5 +1413,269 @@ mod tests {
         // Starting on the plane.
         let (c, over) = circle(Point3::new(10.0, 0.0, 0.0), Vec3::X, 1.0);
         assert_eq!(found(&c, over), None);
+    }
+
+    /// The debt the tests' sampled bounds owe.
+    const DEBT: Owed = Owed::SampledTrace;
+
+    /// An edge of a window: from its corner to the next, straight in the chart, or by these poles
+    /// between; and the sampled gap recorded, `None` for one known to the zone.
+    #[derive(Clone, Default)]
+    struct Side {
+        by: Vec<[f64; 2]>,
+        sampled: Option<f64>,
+        /// The curve goes by these instead of by the pcurve's poles.
+        curve: Option<Vec<[f64; 2]>>,
+    }
+
+    fn sampled(gap: f64) -> Side {
+        Side {
+            sampled: Some(gap),
+            ..Side::default()
+        }
+    }
+
+    fn on(p: [f64; 2]) -> Point3 {
+        let (s, c) = fmath::sin_cos(p[0]);
+        Point3::new(c, s, p[1])
+    }
+
+    /// The polyline through `p`, a corner at each whole number.
+    fn knots(n: usize) -> KnotVector {
+        let mut k = vec![0.0];
+        k.extend((0..n).map(|i| i as f64));
+        k.push((n - 1) as f64);
+        KnotVector::new(1, k).unwrap()
+    }
+
+    /// What [`plan`] says of a unit cylinder's wall from 0 to 9, its seam at the angle 0, with a window
+    /// of these corners `(angle, height)` and sides. The corner `shared` is the seam's lower vertex.
+    /// The loop runs the other way round where `back`.
+    fn window(
+        corners: &[[f64; 2]],
+        sides: &[Side],
+        shared: Option<usize>,
+        back: bool,
+    ) -> Result<(Option<usize>, Vec<Owed>), SeamError> {
+        let mut d = Draft::new();
+        let turn = core::f64::consts::TAU;
+        let ends = [0.0, 9.0].map(|z| d.add_vertex(VertexRecord::new(on([0.0, z]))).unwrap());
+        let mut edge = |d: &mut Draft, curve: Curve, over: [f64; 2], ends: [VertexId; 2]| {
+            let interval = Extent1d::new(over[0], over[1]).unwrap();
+            let shape = EdgeShape::Curve { curve, interval };
+            d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
+        };
+        let pcurve = |p: [f64; 2], v: [f64; 2], over: [f64; 2]| UseGeom::Pcurve {
+            curve: Line2::new(Point2::new(p[0], p[1]), Vec2::new(v[0], v[1]))
+                .unwrap()
+                .into(),
+            interval: Extent1d::new(over[0], over[1]).unwrap(),
+        };
+        let line = Line::new(on([0.0, 0.0]), Vec3::Z).unwrap();
+        let seam = edge(&mut d, line.into(), [0.0, 9.0], ends);
+        let rims = [0.0, 9.0].map(|z| circle(Point3::new(0.0, 0.0, z), Vec3::X, 1.0));
+        let [low, high] = [0, 1].map(|k: usize| {
+            let (c, over) = rims[k].clone();
+            edge(&mut d, c, [over.min(), over.max()], [ends[k]; 2])
+        });
+        let period = rims[0].1.max();
+        let outer = LoopRecord::new(vec![
+            EdgeUse::new(
+                low,
+                Sense::Forward,
+                pcurve([0.0, 0.0], [turn / period, 0.0], [0.0, period]),
+            ),
+            EdgeUse::new(
+                seam,
+                Sense::Forward,
+                pcurve([turn, 0.0], [0.0, 1.0], [0.0, 9.0]),
+            ),
+            EdgeUse::new(
+                high,
+                Sense::Reversed,
+                pcurve([0.0, 9.0], [turn / period, 0.0], [0.0, period]),
+            ),
+            EdgeUse::new(
+                seam,
+                Sense::Reversed,
+                pcurve([0.0, 0.0], [0.0, 1.0], [0.0, 9.0]),
+            ),
+        ]);
+        let ids: Vec<VertexId> = (corners.iter().enumerate())
+            .map(|(i, &p)| {
+                if shared == Some(i) {
+                    ends[0]
+                } else {
+                    d.add_vertex(VertexRecord::new(on(p))).unwrap()
+                }
+            })
+            .collect();
+        let n = corners.len();
+        let mut uses = Vec::new();
+        for (i, side) in sides.iter().enumerate() {
+            let j = (i + 1) % n;
+            let through = |by: &[[f64; 2]]| {
+                let mut p = vec![corners[i]];
+                p.extend(by);
+                p.push(corners[j]);
+                p
+            };
+            // Arcs between points on the wall 1e-3 apart in angle: 1.3e-7 off it.
+            let fine = |p: &[[f64; 2]]| -> (Vec<[f64; 3]>, Vec<[f64; 2]>) {
+                let mut uv = vec![p[0]];
+                for w in p.windows(2) {
+                    for k in 1..=512 {
+                        let s = f64::from(k) / 512.0;
+                        uv.push([0, 1].map(|x| w[0][x] + s * (w[1][x] - w[0][x])));
+                    }
+                }
+                (
+                    uv.iter().map(|&q| on(q)).map(|p| [p.x, p.y, p.z]).collect(),
+                    uv,
+                )
+            };
+            let given = through(&side.by);
+            let shown = side
+                .curve
+                .as_ref()
+                .map_or_else(|| given.clone(), |c| through(c));
+            let ((points, _), (_, uv)) = (fine(&shown), fine(&given));
+            let m = points.len();
+            assert_eq!(m, uv.len(), "a corner of the curve for each of the pcurve");
+            let over = [0.0, (m - 1) as f64];
+            let curve = Curve::from(NurbsCurve::new(knots(m), points, None).unwrap());
+            let e = edge(&mut d, curve, over, [ids[i], ids[j]]);
+            let mut u = EdgeUse::new(
+                e,
+                Sense::Forward,
+                UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(Arc::new(NurbsCurve::new(knots(m), uv, None).unwrap())),
+                    interval: Extent1d::new(over[0], over[1]).unwrap(),
+                },
+            );
+            u.bound = side.sampled.map(|g| {
+                Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(g)).unwrap(),
+                    basis: Basis::Decided { owed: DEBT },
+                })
+            });
+            uses.push(u);
+        }
+        if back {
+            uses.reverse();
+            for u in &mut uses {
+                u.sense = Sense::Reversed;
+            }
+        }
+        let wall = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let loops = vec![outer, LoopRecord::new(uses)];
+        let face = d
+            .add_face(FaceRecord::new(
+                wall.into(),
+                [ShellId::from_raw(0); 2],
+                loops,
+            ))
+            .unwrap();
+        let res = Document::default().resolution();
+        let seams = seam_edges(&d, face, res.zone().mm()).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (a, owed) = plan(&d, (face, None), &seams, &[], res, &mut budget, &stop)?;
+        Ok((a.map(|a| a.pieces.iter().map(|p| p.cuts.len()).sum()), owed))
+    }
+
+    /// A window whose lower edge is two edges that meet on the seam, one from either side: neither
+    /// crosses it between its ends, and their ends place the cut. It owes for both, either way round;
+    /// where only the pcurves say on which side they come, it is not decided.
+    #[test]
+    fn a_cut_at_a_vertex_owes_for_the_ends_that_place_it() {
+        let corners = [[-0.2, 1.0], [0.0, 1.0], [0.2, 1.0], [0.2, 2.0], [-0.2, 2.0]];
+        let with = |g: Side| {
+            let none = Side::default();
+            [g.clone(), g, none.clone(), none.clone(), none]
+        };
+        for back in [false, true] {
+            let known = window(&corners, &with(Side::default()), None, back);
+            assert_eq!(known, Ok((Some(2), vec![])), "{back}");
+            let owing = window(&corners, &with(sampled(2e-6)), None, back);
+            assert_eq!(owing, Ok((Some(2), vec![DEBT])), "{back}");
+            let loose = window(&corners, &with(sampled(0.05)), None, back);
+            assert!(
+                matches!(loose, Err(SeamError::Undecided { .. })),
+                "{back}: {loose:?}"
+            );
+        }
+    }
+
+    /// A window with one corner at the seam, on one side of it. On the seam it is cut there and owes for
+    /// the two edges; farther off than the reach it passes by, and owes nothing.
+    #[test]
+    fn a_corner_that_touches_the_seam_owes_and_one_that_passes_does_not() {
+        for back in [false, true] {
+            let at = |c: f64| {
+                let corners = [[c, 1.0], [0.2, 0.8], [0.2, 1.2]];
+                let sides = [sampled(2e-6), Side::default(), sampled(2e-6)];
+                window(&corners, &sides, None, back)
+            };
+            assert_eq!(at(0.0), Ok((Some(1), vec![DEBT])), "{back}");
+            assert_eq!(at(1.5e-5), Ok((None, vec![])), "{back}");
+        }
+    }
+
+    /// An edge from the seam's own vertex that lies along the seam for 1, then leaves it, is not taken
+    /// for one that starts there; nor one that leaves and comes back across it half way up.
+    #[test]
+    fn an_edge_along_the_seam_from_its_vertex_is_not_at_the_vertex() {
+        let corners = [[0.0, 0.0], [0.1, 2.0], [0.2, 0.5]];
+        let first = |by: Vec<[f64; 2]>| {
+            let side = Side {
+                by,
+                ..Side::default()
+            };
+            window(
+                &corners,
+                &[side, Side::default(), Side::default()],
+                Some(0),
+                false,
+            )
+        };
+        let along = first(vec![[0.0, 1.0]]);
+        assert!(
+            matches!(along, Err(SeamError::Undecided { .. })),
+            "{along:?}"
+        );
+        let returns = first(vec![[4e-6, 0.4], [-4e-6, 0.8]]);
+        assert!(
+            matches!(returns, Err(SeamError::Undecided { .. })),
+            "{returns:?}"
+        );
+        // Straight off the seam it starts there, and crosses nowhere.
+        assert_eq!(first(vec![]), Ok((None, vec![])));
+    }
+
+    /// A window's upper edge recorded 2e-6 off its pcurve, and 0.03 off it half way to each corner: the
+    /// proof finds the record false, and the reading within it does not stand.
+    #[test]
+    fn a_sampled_gap_proved_too_small_places_no_cut() {
+        let corners = [[-0.02, 1.0], [0.02, 1.0], [0.02, 2.0], [-0.02, 2.0]];
+        let none = Side::default();
+        let upper = |bump: f64| Side {
+            by: vec![[0.01, 2.0 + bump], [0.0, 2.0], [-0.01, 2.0 - bump]],
+            sampled: Some(2e-6),
+            curve: Some(vec![[0.01, 2.0], [0.0, 2.0], [-0.01, 2.0]]),
+        };
+        let with = |u: Side| {
+            window(
+                &corners,
+                &[none.clone(), none.clone(), u, none.clone()],
+                None,
+                false,
+            )
+        };
+        assert_eq!(with(upper(0.0)), Ok((Some(2), vec![])));
+        let false_record = with(upper(0.03));
+        assert!(
+            matches!(false_record, Err(SeamError::Undecided { .. })),
+            "{false_record:?}"
+        );
     }
 }
