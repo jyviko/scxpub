@@ -21,9 +21,10 @@ use scx_brep::{Brep, FaceId};
 use scx_make::Span;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier::bezier_spans;
-use scx_planar::{Region, Seg2, SketchImage};
+use scx_planar::{Region, Seg2, Segment, SketchImage};
 use scx_surface::Surface;
 
 use crate::case::Place;
@@ -57,13 +58,48 @@ pub struct Raised {
     pub height: f64,
 }
 
+/// One piece of an outline's curve.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stretch {
+    /// A profile's piece.
+    Piece(Piece),
+    /// A polynomial Bezier of a degree past 3, by its control points: a span of the pin's contact
+    /// lines, which are of degree 5.
+    Bezier(Vec<[f64; 2]>),
+}
+
+impl Stretch {
+    /// The stretch run the other way.
+    #[must_use]
+    fn reversed(self) -> Self {
+        match self {
+            Self::Piece(p) => Self::Piece(p.reversed()),
+            Self::Bezier(mut c) => {
+                c.reverse();
+                Self::Bezier(c)
+            }
+        }
+    }
+
+    /// The stretch as an scx segment; `None` for a degree scx has none for.
+    fn segment(&self) -> Option<Segment> {
+        match self {
+            Self::Piece(p) => Some(segment(*p)),
+            Self::Bezier(c) => {
+                let c: Vec<Point2> = c.iter().map(|q| Point2::new(q[0], q[1])).collect();
+                Segment::bezier(&c)
+            }
+        }
+    }
+}
+
 /// An outline to pull: the frame it lies in and its curves in order, each its pieces end to end.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outline {
     /// The frame.
     pub frame: Frame,
     /// The curves, each the pieces of one spline or one line or arc.
-    pub curves: Vec<Vec<Piece>>,
+    pub curves: Vec<Vec<Stretch>>,
 }
 
 impl Extruded {
@@ -71,9 +107,10 @@ impl Extruded {
     /// or a profile that makes no region.
     #[must_use]
     pub fn outline(&self) -> Option<Outline> {
-        let mut curves: Vec<Vec<Piece>> = Vec::new();
+        let mut curves: Vec<Vec<Stretch>> = Vec::new();
         for piece in self.profile.pieces()? {
-            let cubic = |p: &Piece| matches!(p, Piece::Cubic { .. });
+            let cubic = |p: &Stretch| matches!(p, Stretch::Piece(Piece::Cubic { .. }));
+            let piece = Stretch::Piece(piece);
             match curves.last_mut() {
                 Some(c) if cubic(&piece) && c.last().is_some_and(cubic) => c.push(piece),
                 _ => curves.push(vec![piece]),
@@ -91,7 +128,7 @@ impl Extruded {
 /// # Errors
 ///
 /// `lab_no_flat_face` for none or several, or one with holes; `lab_outline_unread` for an edge that is
-/// no line and no plain cubic spline in the plane, or a degenerate plane.
+/// no line and no plain spline of degree 3 or more in the plane, or a degenerate plane.
 pub fn outline(body: &Brep, r: &Raised, cx: &mut Cx<'_>) -> Result<Outline, &'static str> {
     const UNREAD: &str = "lab_outline_unread";
     let face = flat_face(body, r).ok_or("lab_no_flat_face")?;
@@ -120,10 +157,7 @@ pub fn outline(body: &Brep, r: &Raised, cx: &mut Cx<'_>) -> Result<Outline, &'st
             pieces.extend(pieces_of(image).ok_or(UNREAD)?);
         }
         if u.sense() == Sense::Reversed {
-            pieces.reverse();
-            for p in &mut pieces {
-                *p = p.reversed();
-            }
+            pieces = pieces.into_iter().rev().map(Stretch::reversed).collect();
         }
         curves.push(pieces);
     }
@@ -146,31 +180,32 @@ fn flat_face(body: &Brep, r: &Raised) -> Option<FaceId> {
     on.next().is_none().then_some(one)
 }
 
-/// An edge's image as pieces: a line, or a plain cubic spline's Bezier spans.
-fn pieces_of(image: &SketchImage) -> Option<Vec<Piece>> {
-    let line = |a: scx_num::vector2d::Point2, b: scx_num::vector2d::Point2| Piece::Line {
-        start: [a.x, a.y],
-        end: [b.x, b.y],
-    };
+/// An edge's image as stretches: a line, or a plain spline's Bezier spans.
+fn pieces_of(image: &SketchImage) -> Option<Vec<Stretch>> {
+    let xy = |q: &Point2| [q.x, q.y];
     match image {
         SketchImage::Line(a, b) | SketchImage::Segment(Seg2::Line { a, b }) => {
-            Some(vec![line(*a, *b)])
+            Some(vec![Stretch::Piece(Piece::Line {
+                start: xy(a),
+                end: xy(b),
+            })])
         }
-        SketchImage::Segment(Seg2::Cubic { p0, p1, p2, p3 }) => Some(vec![Piece::Cubic {
-            start: [p0.x, p0.y],
-            c1: [p1.x, p1.y],
-            c2: [p2.x, p2.y],
-            end: [p3.x, p3.y],
-        }]),
+        SketchImage::Segment(Seg2::Cubic { p0, p1, p2, p3 }) => {
+            Some(vec![span_of([p0, p1, p2, p3].map(xy).as_slice())?])
+        }
         SketchImage::Spline { curve, .. } if curve.weights().is_none() => bezier_spans(curve)?
             .iter()
-            .map(|span| match span.as_slice() {
-                &[(start, _), (c1, _), (c2, _), (end, _)] => {
-                    Some(Piece::Cubic { start, c1, c2, end })
-                }
-                _ => None,
-            })
+            .map(|span| span_of(&span.iter().map(|&(q, _)| q).collect::<Vec<_>>()))
             .collect(),
+        _ => None,
+    }
+}
+
+/// The Bezier of `controls`, `None` below degree 3.
+fn span_of(controls: &[[f64; 2]]) -> Option<Stretch> {
+    match *controls {
+        [start, c1, c2, end] => Some(Stretch::Piece(Piece::Cubic { start, c1, c2, end })),
+        [_, _, _, _, _, ..] => Some(Stretch::Bezier(controls.to_vec())),
         _ => None,
     }
 }
@@ -187,7 +222,13 @@ pub fn build(o: &Outline, height: f64, node: usize, cx: &mut Cx<'_>) -> Result<B
         name: name.to_string(),
         entities: Vec::new(),
     };
-    let segments = o.curves.iter().flatten().map(|&p| segment(p)).collect();
+    let segments = o
+        .curves
+        .iter()
+        .flatten()
+        .map(Stretch::segment)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| named("unsupported", "lab_outline_degree"))?;
     let drawn = Region::drawn(segments, Vec::new(), cx.doc.resolution())
         .map_err(|e| named(e.kind().name(), e.name()))?;
     if !drawn.lobes().is_empty() || drawn.region().outer().sources().given_len() != count(o) {
