@@ -99,7 +99,8 @@
 //!
 //! - [`Finding::FaceFolds`]: a face covers one disc wider than the zone
 //!   twice, by two sheets turned opposite ways, inside its trims. Proved;
-//!   [`Undecided::FaceFolds`] where the search settles neither that nor its absence.
+//!   [`Undecided::FaceFolds`] where the search settles neither that nor its absence. A curved face
+//!   with neither is one whose search ended with none found, no proof that it does not fold.
 //!
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the edges a face uses twice
 //! ([`crate::slits`], `PF3668`, not in the pin):
@@ -463,6 +464,7 @@ pub enum Finding {
     /// (`PF3003`, `PF6936`, [`crate::fold`]): one disc wider than the zone is covered by two
     /// sheets turned opposite ways, inside the trims. Proved, rounding counted; `at` is not
     /// part of the proof.
+    /// That a curved face is not listed proves nothing: its search ended and found none.
     FaceFolds {
         /// The face.
         face: FaceId,
