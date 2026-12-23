@@ -172,6 +172,7 @@ mod seam_pieces;
 mod setback;
 mod short_box;
 mod short_seam;
+mod side_strip;
 mod size;
 mod split_back;
 mod split_support;

@@ -585,9 +585,11 @@ pub struct BlendOptions {
 pub enum WallFoot {
     /// The blend stops on the wall carried on down through the face: the material under the
     /// wall's foot stays (a wall that leans goes on along its own surface, row `PF6778`, Brett
-    /// D113; the pin's rounds; new designs, and saved designs reopened). Not yet for every
-    /// boss: one whose foot is two crossing leaning cylinders is still cut under, and one with
-    /// a leaning net side keeps the whole strip under its width (row `PF7036`).
+    /// D113; the pin's rounds; new designs, and saved designs reopened). For a boss inside the
+    /// band that is planes, cylinders, cones, balls, ring tori and nets, a net past its end along
+    /// its end tangents (row `PF7036`); a wall with no such continuation down to the blend is
+    /// refused, [`crate::KeepError::SidesDoNotClose`] or [`crate::KeepError::SidesNotTold`], never
+    /// cut under.
     #[default]
     Stop,
     /// The blend's exact section is cut under the wall's foot too, the wall standing whole

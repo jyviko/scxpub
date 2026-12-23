@@ -81,6 +81,19 @@
 //! two as the round grows; its own source calls the first a stand-in. A concave round and a
 //! blend cut under the walls keep the footprint's column.
 //!
+//! **Curved sides** (row `PF7036`). The same holds for a ball's, a ring torus's and a net's side.
+//! A net goes on over its own domain first; past the domain's end it goes on along the rows' end
+//! tangents, and there *the tangents define the shape*: the drawing says nothing below a net's
+//! end. A net that is proved to be a cylinder or the like goes on as that surface, unless
+//! promotion is off. What was added is merged with the side it continues
+//! ([`crate::made_merge::carried_sides`]). Each side is proved clear of itself
+//! ([`crate::side_strip`]) and of every other. A side with no such continuation (one that ends
+//! above the blend, a procedural one, tangents that meet above it) is refused by name, never cut
+//! under. The boss is carried `9/8` of the way the blend needs, so sides that meet between the two
+//! are refused though they close below the blend, except where the depth they meet at is read in
+//! closed form ([`sides_meet`]). The footprint is read by its own arcs, not by the curves they
+//! are cut from, and walls that are upright each but cross along a leaning line count as leaning.
+//!
 //! Anything else (a boss on a curved support, or one
 //! reaching below its support's plane) takes the blend as it is, which refuses a footprint in
 //! the band as [`InsertError::Consumed`]; the pin refuses a boss on a curved support too
@@ -123,7 +136,9 @@ use scx_curve::Curve;
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, extrude};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -132,6 +147,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
 use crate::corner::BlendOptions;
+use crate::edge_reach::{Found, Framed, Piece};
 use crate::flat::line_of;
 use crate::insert::{blend_with, reported};
 use crate::plan::{Bend, Character};
@@ -185,7 +201,8 @@ pub enum KeepError {
         /// The step that failed, where one did.
         why: Option<Box<LocalError>>,
     },
-    /// Carried on below its foot, a boss's sloping sides are not proved to keep clear of each
+    /// A boss's sides are not proved to keep above the face it stands on, or, carried on below its foot,
+    /// to keep clear of each
     /// other, or the piece of the part the boss stands on is not told from the others.
     SidesNotTold {
         /// The face the boss stands on.
@@ -245,8 +262,8 @@ impl core::fmt::Display for KeepError {
             }
             Self::SidesNotTold { .. } => write!(
                 f,
-                "a boss's sloping sides, carried on below its foot, are not proved to stay clear of \
-                 each other, or to hold one piece of the part"
+                "a boss's sides are not proved to keep above the \
+                 face it stands on, to stay clear of each other, or to hold one piece of the part"
             ),
             Self::SidesDoNotClose { why: None, .. } => write!(
                 f,
@@ -554,20 +571,26 @@ pub(crate) fn ahead(
                         }
                         _ => None,
                     };
-                    let mut astride = false;
-                    let foot = match normal {
-                        Some(normal) => footprint(l, band, normal, zone)
-                            .or_else(|| {
-                                let wide = astride_band.as_ref()?;
-                                astride = true;
-                                footprint(l, wide, normal, zone)
-                            })
-                            .map(|(frame, segs, footbox)| (Some((normal, frame, segs)), footbox)),
-                        None => curved_footprint(l, band, zone).map(|footbox| (None, footbox)),
-                    };
-                    let Some(foot) = foot else {
+                    let whole = in_band(l, band, zone, &mut budget, cx)?;
+                    let astride = !whole
+                        && match &astride_band {
+                            Some(wide) => in_band(l, wide, zone, &mut budget, cx)?,
+                            None => false,
+                        };
+                    let Some(footbox) = loop_box(l).filter(|_| whole || astride) else {
                         continue;
                     };
+                    let planar = match normal {
+                        Some(normal) => {
+                            let (at, x_dir) = band.frame_at();
+                            let Some(frame) = Frame::new(at, normal, x_dir) else {
+                                continue;
+                            };
+                            Some((normal, frame, footprint(l, &frame, normal, zone)))
+                        }
+                        None => None,
+                    };
+                    let foot = (planar, footbox);
                     let Some(feature) = feature(
                         body,
                         support,
@@ -640,7 +663,7 @@ impl Along {
         body: &Brep,
         ends: [scx_brep::VertexId; 2],
         curve: &Curve,
-        interval: scx_num::extent1d::Extent1d,
+        interval: Extent1d,
         faces: [FaceId; 2],
     ) -> Option<Self> {
         let zone = body.resolution().zone().mm();
@@ -736,7 +759,7 @@ fn widest(
     edge: scx_brep::EdgeId,
     ends: [scx_brep::VertexId; 2],
     curve: &Curve,
-    interval: scx_num::extent1d::Extent1d,
+    interval: Extent1d,
     a: Point3,
     footbox: Extent3d,
 ) -> Option<Size> {
@@ -766,11 +789,11 @@ fn widest(
             for p in corners(footbox) {
                 let w = p - o;
                 let (u, v) = (w.dot(x), sign * w.dot(y));
-                if scx_num::fmath::hypot(u, v) <= 0.0 {
+                if fmath::hypot(u, v) <= 0.0 {
                     angles.clear();
                     break;
                 }
-                angles.push(scx_num::fmath::atan2(v, u));
+                angles.push(fmath::atan2(v, u));
             }
             angles.sort_by(f64::total_cmp);
             // the least arc holding every angle: the circle less its widest gap
@@ -892,7 +915,7 @@ impl LawWidth {
         edge: scx_brep::EdgeId,
         ends: [scx_brep::VertexId; 2],
         curve: &Curve,
-        interval: scx_num::extent1d::Extent1d,
+        interval: Extent1d,
         dir: Vec3,
         contact: &crate::trace::Contact,
         a: Point3,
@@ -905,7 +928,7 @@ impl LawWidth {
         };
         let feet = contact.station.feet();
         let (b0, b1) = (into(*feet.first()?)?, into(*feet.get(1)?)?);
-        let wedge = scx_num::fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
+        let wedge = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
         // the band runs from `a` along `dir`
         let length = (curve.point(interval.max()) - a).dot(dir);
         if length.is_nan() || length <= 0.0 {
@@ -921,7 +944,7 @@ impl LawWidth {
         edge: scx_brep::EdgeId,
         ends: [scx_brep::VertexId; 2],
         curve: &Curve,
-        interval: scx_num::extent1d::Extent1d,
+        interval: Extent1d,
         a: Point3,
         wedge: f64,
     ) -> Option<Self> {
@@ -1136,7 +1159,7 @@ impl Band {
     /// axes). Along a unit direction `u` the ellipse spans `c·u ± sqrt((a x·u)² + (b y·u)²)`
     /// exactly; about a rim's axis it lies within its longer semi-axis of its centre.
     fn ellipse(&self, c: Point3, (x, a): (Vec3, f64), (y, b): (Vec3, f64), reach: &mut Reach) {
-        let half = |u: Vec3| scx_num::fmath::hypot(a * x.dot(u), b * y.dot(u));
+        let half = |u: Vec3| fmath::hypot(a * x.dot(u), b * y.dot(u));
         match self {
             Self::Slabs { at, slabs, .. } => {
                 for ((u, _), span) in slabs.iter().zip(reach.0.iter_mut()) {
@@ -1189,20 +1212,45 @@ impl Band {
     }
 }
 
+/// The range of a value over a piece of a curve.
+type ValueOver<'a> = dyn Fn(&Framed, [f64; 2], &Piece) -> [f64; 2] + 'a;
+
 /// `reach` grown by the edge `curve` over `interval`, used from `p` to `q`, in `band`'s
-/// measures: exact for a line, a whole circle or ellipse (an arc by its whole curve's), a
-/// NURBS of positive weights by its control polygon (which holds it); `None` for another
-/// curve.
-fn reaches(band: &Band, curve: &Curve, (p, q): (Point3, Point3), reach: &mut Reach) -> Option<()> {
+/// measures: exact for a line, a whole circle or ellipse, and across a strip for an arc of one;
+/// otherwise found by enclosures of the curve's pieces ([`crate::edge_reach`]), never too small
+/// and too large by no more than a sixteenth of `zone` where that search is not cut short. An arc
+/// is never read as its whole curve, which may run past the band where the arc does not (a boss
+/// of two crossing cylinders, row `PF7036`). `None` for another curve and a NURBS whose weights
+/// are not all positive.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn reaches(
+    band: &Band,
+    (curve, interval): (&Curve, Extent1d),
+    (p, q): (Point3, Point3),
+    zone: f64,
+    reach: &mut Reach,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<()>, InsertError> {
+    let closed = (p - q).length() <= zone;
     match curve {
-        Curve::Line(_) => band.line(p, q, reach),
-        Curve::Circle(c) => band.disc(
-            c.frame().origin(),
-            c.frame().z().into(),
-            c.radius().mm(),
-            reach,
-        ),
-        Curve::Ellipse(el) => {
+        Curve::Line(_) => {
+            band.line(p, q, reach);
+            return Ok(Some(()));
+        }
+        Curve::Circle(c) if closed => {
+            band.disc(
+                c.frame().origin(),
+                c.frame().z().into(),
+                c.radius().mm(),
+                reach,
+            );
+            return Ok(Some(()));
+        }
+        Curve::Ellipse(el) if closed => {
             let f = el.frame();
             band.ellipse(
                 f.origin(),
@@ -1210,80 +1258,124 @@ fn reaches(band: &Band, curve: &Curve, (p, q): (Point3, Point3), reach: &mut Rea
                 (f.y().into(), el.semi_y().mm()),
                 reach,
             );
+            return Ok(Some(()));
         }
-        Curve::Nurbs(n) => {
-            if n.weights()
-                .is_some_and(|w| w.iter().any(|x| x.is_nan() || *x <= 0.0))
-            {
-                return None;
-            }
-            let pts: Vec<Point3> = n
-                .points()
-                .iter()
-                .map(|c| Point3::new(c[0], c[1], c[2]))
-                .collect();
-            for (&c0, &c1) in pts.iter().zip(pts.iter().skip(1)) {
-                band.line(c0, c1, reach);
-            }
-        }
-        _ => return None,
+        Curve::Circle(_) | Curve::Ellipse(_) => {}
+        Curve::Nurbs(n)
+            if !n
+                .weights()
+                .is_some_and(|w| w.iter().any(|x| x.is_nan() || *x <= 0.0)) => {}
+        _ => return Ok(None),
     }
-    Some(())
+    let (at, x_dir) = band.frame_at();
+    let axis = match band {
+        Band::Slabs { .. } => match x_dir.normalized() {
+            Some(x) => x.any_perp().into(),
+            None => return Ok(None),
+        },
+        Band::Ring { axis, .. } => *axis,
+    };
+    let Some(frame) = Frame::new(at, axis, x_dir) else {
+        return Ok(None);
+    };
+    let Some(seen) = Framed::of(curve, interval, &frame) else {
+        return Ok(None);
+    };
+    let tol = zone / 16.0;
+    // the least of a value over the curve, by its range over a piece
+    let mut least = |of: &ValueOver<'_>| {
+        seen.least(tol, budget, cx.stop, |c, over, piece| {
+            let [lo, hi] = of(c, over, piece);
+            if hi - lo <= tol {
+                Found::At(lo)
+            } else {
+                Found::Above(lo)
+            }
+        })
+        .map(|v| v.unwrap_or(f64::NEG_INFINITY))
+    };
+    match band {
+        Band::Slabs { slabs, .. } => {
+            for ((n, _), span) in slabs.iter().zip(reach.0.iter_mut()) {
+                let n = Vec3::new(
+                    n.dot(frame.x().into()),
+                    n.dot(frame.y().into()),
+                    n.dot(frame.z().into()),
+                );
+                let lo = least(&|c, over, _| c.along(over, n))?;
+                let hi = -least(&|c, over, _| c.along(over, -n))?;
+                grow(span, lo, hi);
+            }
+        }
+        Band::Ring { .. } => {
+            let off = |piece: &Piece| {
+                let [x, y, _] = piece.spans;
+                let [nx, ny] = [x, y].map(|s| s[0].max(-s[1]).max(0.0));
+                let [fx, fy] = [x, y].map(|s| s[1].max(-s[0]));
+                [fmath::hypot(nx, ny), fmath::hypot(fx, fy)]
+            };
+            let lo = least(&|_, _, piece| off(piece))?;
+            let hi = -least(&|_, _, piece| {
+                let [a, b] = off(piece);
+                [-b, -a]
+            })?;
+            if let Some(span) = reach.0.first_mut() {
+                grow(span, lo, hi);
+            }
+        }
+    }
+    Ok(Some(()))
 }
 
-/// Whether the footprint loop `l` on a curved support lies whole in `band`, by [`reaches`]
-/// (a cut's: no segments are read, a cut is kept by the Boolean alone), and its box.
-fn curved_footprint(l: scx_brep::Loop<'_>, band: &Band, zone: f64) -> Option<Extent3d> {
-    let mut reach = Reach::of(band);
-    let mut boxed = scx_num::extent3d::Hull3d::EMPTY;
-    for u in l.uses() {
-        let edge = u.edge();
-        let EdgeShape::Curve { curve, .. } = edge.shape() else {
-            return None;
-        };
-        boxed.add_extent(edge.bounding_box()?);
-        reaches(
-            band,
-            curve,
-            (u.start().point(), u.end().point()),
-            &mut reach,
-        )?;
-    }
-    band.holds(&reach, zone).then(|| boxed.finish()).flatten()
-}
-
-/// The footprint loop `l` of a support of normal `normal`, where it lies in the support's
-/// plane and whole in `band` (`None` otherwise), with its segments in a frame on the support
-/// (x along the band's edge, z along `normal`) where every use is a line, a circle, an
-/// ellipse (exact, or a Boolean's rational quadratic NURBS, [`elliptic_spans`]) or a
-/// polynomial NURBS of degree 3 or less (its Bezier spans, [`scx_local::nurbs_spans`]); the
-/// segments are `None` for a footprint with another NURBS (a cut needs none). A whole ellipse
-/// is two arcs (a [`Segment::Ellipse`] stands for an arc), split at its parameter's middle. A
-/// NURBS's reach is its control polygon's (which holds it): a footprint near the band's side
-/// may be read as past it, and then takes the blend as it is.
-fn footprint(
+/// Whether the loop `l` lies whole in `band`, by [`reaches`].
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn in_band(
     l: scx_brep::Loop<'_>,
     band: &Band,
+    zone: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let mut reach = Reach::of(band);
+    for u in l.uses() {
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(false);
+        };
+        let ends = (u.start().point(), u.end().point());
+        if reaches(band, (curve, *interval), ends, zone, &mut reach, budget, cx)?.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(band.holds(&reach, zone))
+}
+
+/// The footprint loop `l`, of a support of normal `normal`, as segments in `frame` (on the
+/// support, x along the band's edge, z along `normal`), where it lies in the support's plane and
+/// every use is a line, a circle, an ellipse (exact, or a Boolean's rational quadratic NURBS,
+/// [`elliptic_spans`]) or a polynomial NURBS of degree 3 or less (its Bezier spans,
+/// [`scx_local::nurbs_spans`]); `None` for any other (a cut, and a boss carried on along its own
+/// sides, need none). A whole ellipse is two arcs (a [`Segment::Ellipse`] stands for an arc),
+/// split at its parameter's middle.
+fn footprint(
+    l: scx_brep::Loop<'_>,
+    frame: &Frame,
     normal: Vec3,
     zone: f64,
-) -> Option<(Frame, Option<Vec<Segment>>, Extent3d)> {
-    let (at, x_dir) = band.frame_at();
-    let frame = Frame::new(at, normal, x_dir)?;
+) -> Option<Vec<Segment>> {
+    let at = frame.origin();
     let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
     let local = |p: Point3| Point2::new((p - at).dot(x), (p - at).dot(y));
-    let mut reach = Reach::of(band);
     let mut segs = Vec::new();
-    // every use read as segments (a boss's column needs them; a cut does not)
-    let mut whole = true;
-    let mut boxed = scx_num::extent3d::Hull3d::EMPTY;
     for u in l.uses() {
         let edge = u.edge();
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return None;
         };
         let (p, q) = (u.start().point(), u.end().point());
-        boxed.add_extent(edge.bounding_box()?);
-        reaches(band, curve, (p, q), &mut reach)?;
         match curve {
             Curve::Line(_) => {
                 segs.push(Segment::line(local(p), local(q)));
@@ -1379,19 +1471,14 @@ fn footprint(
                     })
                 } else {
                     // a polynomial NURBS: its Bezier spans, in the use's sense
-                    scx_local::nurbs_spans(n, *interval, u.sense(), &frame)
+                    scx_local::nurbs_spans(n, *interval, u.sense(), frame)
                 };
-                match spans {
-                    Some(spans) => segs.extend(spans),
-                    None => whole = false,
-                }
+                segs.extend(spans?);
             }
             _ => return None,
         }
     }
-    band.holds(&reach, zone)
-        .then(|| boxed.finish().map(|b| (frame, whole.then_some(segs), b)))
-        .flatten()
+    Some(segs)
 }
 
 /// The rational quadratic NURBS `n` (a Boolean's ellipse) over its whole domain `interval`, in
@@ -1406,7 +1493,7 @@ fn footprint(
 /// `u uᵀ + v vᵀ`, the semi-axes the roots of its eigenvalues.
 fn elliptic_spans(
     n: &scx_nurbs::NurbsCurve<3>,
-    interval: &scx_num::extent1d::Extent1d,
+    interval: &Extent1d,
     local: &impl Fn(Point3) -> Point2,
 ) -> Option<Vec<Segment>> {
     let (dom, w) = (n.domain(), n.weights()?);
@@ -1644,9 +1731,13 @@ fn feature(
         }));
     }
     // a boss: only on a plane, its walls continued along the plane's normal (module docs)
-    let Some((normal, frame, Some(segs))) = planar else {
+    let Some((normal, frame, segs)) = planar else {
         return Ok(None);
     };
+    // its column is made of segments; sides carried on are not
+    if segs.is_none() && !own {
+        return Ok(None);
+    }
     // towards it from the support
     let o = frame.origin();
     let side = faces
@@ -1671,18 +1762,36 @@ fn feature(
         .into_iter()
         .map(|c| (c - o).dot(up).abs())
         .fold(footbox.max_length(), f64::max);
-    let over = if faces
+    let tilt = zone / reach.max(zone);
+    let leaning = own
+        && (segs.is_none()
+            || !walls.iter().all(|&w| upright(body, w, up, tilt))
+            || corners_lean(body, &rims, up, tilt));
+    let within = faces
         .iter()
-        .all(|&f| inside_column(body, f, &walls, up, &frame, reach, zone))
-    {
-        None
-    } else {
+        .all(|&f| inside_column(body, f, &walls, up, &frame, reach, zone));
+    if !within {
         // a boss leaving its column is kept whole where its faces lie on its side of the
         // support's plane (the prism over the support then holds it, and nothing of the body
         // below the plane is read from it)
-        if !stands_above(body, &faces, &rims, &frame, budget, cx)? {
-            return Ok(None);
+        match stands_above(body, &faces, &rims, &frame, budget, cx)? {
+            Above::Yes => {}
+            // asked to stop on it, a blend must not cut under a boss that is merely not read
+            Above::Untold if own => {
+                return Err(InsertError::Kept {
+                    face: support,
+                    cause: KeepError::SidesNotTold {
+                        support,
+                        sides: walls.into_iter().collect(),
+                    },
+                });
+            }
+            Above::Untold | Above::No => return Ok(None),
         }
+    }
+    let over = if within || leaning {
+        None
+    } else {
         let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
         let mut rect = [
             f64::INFINITY,
@@ -1717,16 +1826,13 @@ fn feature(
         ])
     };
     // the footprint seen from the boss side: x kept, y turned with z
+    let segs = segs.unwrap_or_default();
     let segs = if side > 0.0 {
         segs
     } else {
         segs.into_iter().map(mirror_y).collect()
     };
-    let slopes = (own
-        && !walls
-            .iter()
-            .all(|&w| upright(body, w, up, zone / reach.max(zone))))
-    .then(|| Slopes {
+    let slopes = leaning.then(|| Slopes {
         meet: sides_meet(body, &walls, &rims, &frame),
         walls: walls.iter().copied().collect(),
         rim: rim.to_vec(),
@@ -1757,10 +1863,49 @@ fn upright(body: &Brep, w: FaceId, up: Vec3, tilt: f64) -> bool {
     })
 }
 
+/// Whether a straight side edge at a corner of a boss's foot `rims` leans from `up` by more than
+/// `tilt`: two walls that meet at a small angle, each upright to it, cross along a line that may
+/// lean many times as far, and the boss's tip with it.
+fn corners_lean(body: &Brep, rims: &BTreeSet<scx_brep::EdgeId>, up: Vec3, tilt: f64) -> bool {
+    side_edges(body, rims)
+        .filter_map(|e| body.edge(e))
+        .any(|e| {
+            let straight = matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            );
+            let d = e.end().point() - e.start().point();
+            straight && d.cross(up).length() > tilt * d.length()
+        })
+}
+
+/// The edges that leave the corners of a boss's foot `rims`.
+fn side_edges(
+    body: &Brep,
+    rims: &BTreeSet<scx_brep::EdgeId>,
+) -> impl Iterator<Item = scx_brep::EdgeId> {
+    let corners: BTreeSet<_> = rims
+        .iter()
+        .filter_map(|&e| body.edge(e))
+        .flat_map(|e| [e.start().id(), e.end().id()])
+        .collect();
+    let leaving: BTreeSet<_> = corners
+        .into_iter()
+        .filter_map(|v| body.vertex(v))
+        .flat_map(|v| v.edges().map(scx_brep::Edge::id).collect::<Vec<_>>())
+        .filter(|e| !rims.contains(e))
+        .collect();
+    leaving.into_iter()
+}
+
 /// The least depth below `frame`'s plane at which a boss's sides `walls`, carried on below its
 /// foot `rims`, come together, of those read in closed form: a cone's apex, a sphere's lowest
-/// point, and a straight foot edge whose two corners, each running on along the straight side
-/// edge that leaves it, meet.
+/// point, a ring torus's turn, a straight foot edge whose two corners, each running on along the
+/// straight side edge that leaves it, meet, and the lowest point of a circle or an ellipse that
+/// two sides cross along.
 fn sides_meet(
     body: &Brep,
     walls: &BTreeSet<FaceId>,
@@ -1772,6 +1917,12 @@ fn sides_meet(
     let ends = walls.iter().filter_map(|&w| match body.face(w)?.surface() {
         Surface::Cone(c) => Some(depth(c.pole().point)),
         Surface::Sphere(s) => Some(depth(s.frame().origin()) + s.radius().mm()),
+        // where the tube turns up again, at its nearer side
+        Surface::Torus(t) => {
+            let axis: Vec3 = t.frame().z().into();
+            let tilt = (up - axis * axis.dot(up)).length();
+            Some(depth(t.frame().origin()) + t.minor().mm() - t.major().mm() * tilt)
+        }
         _ => None,
     });
     // how a foot corner moves along the plane for each unit down
@@ -1805,7 +1956,35 @@ fn sides_meet(
         let closing = (run(a.id())? - run(b.id())?).dot(span);
         (closing > 0.0).then(|| span.dot(span) / closing)
     });
-    ends.chain(edges).filter(|h| *h > 0.0).reduce(f64::min)
+    // two sides that cross along a conic part company at its lowest point: their corner goes no
+    // further down (a lens of two crossing cylinders shrinks to nothing there)
+    let turns = side_edges(body, rims).filter_map(|e| {
+        let EdgeShape::Curve { curve, .. } = body.edge(e)?.shape() else {
+            return None;
+        };
+        let (f, a, b) = match curve {
+            Curve::Ellipse(c) => (c.frame(), c.semi_x().mm(), c.semi_y().mm()),
+            Curve::Circle(c) => (c.frame(), c.radius().mm(), c.radius().mm()),
+            _ => return None,
+        };
+        let (x, y): (Vec3, Vec3) = (f.x().into(), f.y().into());
+        Some(depth(f.origin()) + fmath::hypot(a * x.dot(up), b * y.dot(up)))
+    });
+    ends.chain(edges)
+        .chain(turns)
+        .filter(|h| *h > 0.0)
+        .reduce(f64::min)
+}
+
+/// Where a boss's faces lie to the plane it stands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Above {
+    /// Proved on its side of it.
+    Yes,
+    /// Some of them reaches past it.
+    No,
+    /// Not read.
+    Untold,
 }
 
 /// Whether every one of a boss's `faces` is proved to stand on the z side of `frame`'s plane, its
@@ -1813,7 +1992,7 @@ fn sides_meet(
 /// resolution and the records of the edges `rims` of the footprint. A face is read by its range
 /// along z, never by its box, which in a turned part reaches below the plane by as much as it is
 /// wide; where the range dips under a face that does not (a cylinder leaning over the support, row
-/// `PF7002`), by its edges. `false` too where a face has no finite range.
+/// `PF7002`), by its edges. [`Above::Untold`] too where a face has no finite range.
 ///
 /// # Errors
 ///
@@ -1825,7 +2004,7 @@ fn stands_above(
     frame: &Frame,
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
+) -> Result<Above, InsertError> {
     let up: Vec3 = frame.z().into();
     let foot = frame.origin().to_vec().dot(up);
     let off = rims
@@ -1834,15 +2013,16 @@ fn stands_above(
         .map(|a| a.acc.length().mm())
         .fold(0.0, f64::max)
         + body.resolution().zone().mm();
+    let mut told = Above::Yes;
     for &f in faces {
         cx.stop.check().map_err(|_| InsertError::Stopped)?;
         budget.charge(1)?;
         let Some(face) = body.face(f) else {
-            return Ok(false);
+            return Ok(Above::Untold);
         };
         let (Ok(range), Some(b)) = (scx_bodyq::face_range_along(face, up), face.bounding_box())
         else {
-            return Ok(false);
+            return Ok(Above::Untold);
         };
         // what the sums lose to rounding at these coordinates
         let far = [b.min(), b.max(), frame.origin()]
@@ -1851,19 +2031,25 @@ fn stands_above(
             .fold(1.0, f64::max);
         let floor = -off - 64.0 * f64::EPSILON * far;
         if !(range.lo.is_finite() && range.hi.is_finite() && floor.is_finite()) {
-            return Ok(false);
+            return Ok(Above::Untold);
         }
-        if range.lo - foot < floor && !edges_hold_above(body, f, rims, frame, floor, budget, cx)? {
-            return Ok(false);
+        if range.lo - foot < floor {
+            match edges_hold_above(body, f, rims, frame, floor, budget, cx)? {
+                Above::Yes => {}
+                Above::Untold => told = Above::Untold,
+                Above::No => return Ok(Above::No),
+            }
         }
     }
-    Ok(true)
+    Ok(told)
 }
 
 /// Whether face `f` of a boss is proved to keep above `floor` along `frame`'s z by its edges: those
-/// of `rims`, its footprint's, lie on the frame's plane. The height is linear along each line of a
-/// plane, a cylinder or a cone, so the face's least is at an edge, or at the apex of a cone where
-/// the face holds that. `false` for any other surface and where an edge or the apex is not read.
+/// of `rims`, its footprint's, lie on the frame's plane. The face's least height is at an edge, or
+/// at a point of it where its surface is level: none on a plane or a cylinder, where the height is
+/// linear along each line, a cone's apex, a ball's or a ring torus's lowest point
+/// ([`lowest_point`]); on any other surface no such point is proved to lie below `floor`
+/// ([`level_below`]). [`Above::Untold`] where an edge or such a point is not read.
 ///
 /// # Errors
 ///
@@ -1873,30 +2059,52 @@ fn edges_hold_above(
     f: FaceId,
     rims: &BTreeSet<scx_brep::EdgeId>,
     frame: &Frame,
-    floor: f64,
+    mut floor: f64,
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
-) -> Result<bool, InsertError> {
+) -> Result<Above, InsertError> {
     let Some(face) = body.face(f) else {
-        return Ok(false);
+        return Ok(Above::Untold);
     };
-    match face.surface() {
-        Surface::Plane(_) | Surface::Cylinder(_) => {}
-        Surface::Cone(c) => {
-            let apex = c.pole().point;
-            let height = (apex - frame.origin()).dot(frame.z().into());
-            if !(height.is_finite() && height >= floor) {
-                match scx_bodyq::face_contains(body, f, apex, budget, cx.stop) {
-                    Ok(false) => {}
-                    Err(BodyqError::Cancelled) => return Err(InsertError::Stopped),
-                    Err(BodyqError::Exhausted { limit }) => {
-                        return Err(InsertError::Exhausted(scx_num::budget::Exhausted { limit }));
-                    }
-                    Ok(true) | Err(_) => return Ok(false),
-                }
+    let up: Vec3 = frame.z().into();
+    let mut rise = 0.0;
+    let lowest = match face.surface() {
+        Surface::Plane(_) | Surface::Cylinder(_) => None,
+        Surface::Cone(c) => Some(c.pole().point),
+        s @ (Surface::Sphere(_) | Surface::Torus(_)) => match lowest_point(s, up) {
+            Some((p, more)) => {
+                rise = more;
+                Some(p)
             }
+            None => return Ok(Above::Untold),
+        },
+        s => {
+            let Some(uv) = face.uv_box() else {
+                return Ok(Above::Untold);
+            };
+            if level_below(s, uv, frame, floor, budget, cx)? {
+                return Ok(Above::Untold);
+            }
+            None
         }
-        _ => return Ok(false),
+    };
+    if let Some(p) = lowest {
+        let height = (p - frame.origin()).dot(up);
+        // clear only where the least there is stands at or above the floor
+        if !(height.is_finite() && height - rise >= floor) {
+            match scx_bodyq::face_contains(body, f, p, budget, cx.stop) {
+                Ok(false) => {}
+                Err(BodyqError::Cancelled) => return Err(InsertError::Stopped),
+                Err(BodyqError::Exhausted { limit }) => {
+                    return Err(InsertError::Exhausted(scx_num::budget::Exhausted { limit }));
+                }
+                Ok(true) if height + rise < floor => return Ok(Above::No),
+                Ok(true) | Err(_) => return Ok(Above::Untold),
+            }
+            // a lowest point in the face but a hair from the one read has an edge between them, no
+            // more than `rise` above it
+            floor += rise;
+        }
     }
     for u in face.uses() {
         let e = u.edge().id();
@@ -1905,15 +2113,134 @@ fn edges_hold_above(
         }
         cx.stop.check().map_err(|_| InsertError::Stopped)?;
         budget.charge(1)?;
-        let Some(seen) = crate::edge_reach::Framed::new(body, e, frame) else {
-            return Ok(false);
+        let Some(seen) = Framed::new(body, e, frame) else {
+            return Ok(Above::Untold);
         };
-        let [least, most] = seen.whole_along(Vec3::new(0.0, 0.0, 1.0));
-        if !(least.is_finite() && most.is_finite() && least >= floor) {
-            return Ok(false);
+        // a point of it below the floor (told as the lowest value there is), or a stretch not
+        // told from one
+        let tol = body.resolution().zone().mm() / 16.0;
+        let low = seen.least(tol, budget, cx.stop, |_, _, piece| {
+            let [_, _, [least, most]] = piece.spans;
+            if least.is_finite() && most.is_finite() && least >= floor {
+                Found::Clear
+            } else if piece.mid.z < floor {
+                Found::At(f64::NEG_INFINITY)
+            } else {
+                Found::Above(least.max(f64::MIN))
+            }
+        })?;
+        match low {
+            None => {}
+            Some(f64::NEG_INFINITY) => return Ok(Above::No),
+            Some(_) => return Ok(Above::Untold),
         }
     }
-    Ok(true)
+    Ok(Above::Yes)
+}
+
+/// The lowest point along `up` of a sphere or a ring torus, and how far its height may lie from the
+/// least there is, and the surface's between the two: every other point where such a surface is level is its
+/// highest or a saddle, or one of a level circle of them (a torus about `up`).
+///
+/// **A torus.** With `up = (x, y, z)` in the torus's frame and `p` the length of `(x, y)`, the
+/// height at the angle `a` round the axis from the lowest side and `b` round the tube is
+/// `-(R + r cos b) p cos a + r z sin b`, least where `a = 0`, `cos b = p`, `sin b = -z`. The point
+/// is built from those, so it is on the tube however small `p` is.
+///
+/// Round the axis the height is a linear function of the unit vector `(cos a, sin a)`, least where that
+/// is `-(x, y) / p`. With `(x, y)` read `e` off as a vector, each unit vector's height is read within
+/// `e` for each 1 from the axis; the one least by the reading is then at most `2 e` above the least,
+/// whatever `p` is. The same holds round the tube with `(p, z)`. So the point read is at most
+/// `2 e (R + 2 r)` above the lowest one, and its own coordinates, from the torus's origin, are rounded
+/// besides. A true lowest point in the face with the point read outside it has the face's boundary
+/// between the two within that rise, and the edges are read as well.
+///
+/// `None` for a torus whose tube reaches its axis, and any other surface.
+fn lowest_point(s: &Surface, up: Vec3) -> Option<(Point3, f64)> {
+    // what a unit vector's components, read in a frame, are off by
+    let e = 16.0 * f64::EPSILON;
+    let off = |o: Point3, reach: f64| e * (o.to_vec().length() + reach);
+    match s {
+        Surface::Sphere(s) => {
+            let (o, r) = (s.frame().origin(), s.radius().mm());
+            Some((o - up * r, off(o, r)))
+        }
+        Surface::Torus(t) => {
+            let (big, small) = (t.major().mm(), t.minor().mm());
+            if big <= small {
+                return None;
+            }
+            let f = t.frame();
+            let axes: [Vec3; 3] = [f.x().into(), f.y().into(), f.z().into()];
+            let [x, y, z] = axes.map(|a| up.dot(a));
+            let level = fmath::hypot(x, y);
+            let (cos, sin) = if level > 0.0 {
+                (x / level, y / level)
+            } else {
+                (1.0, 0.0)
+            };
+            let all = fmath::hypot(level, z);
+            let low = f.origin()
+                - (axes[0] * cos + axes[1] * sin) * (big + small * level / all)
+                - axes[2] * (small * z / all);
+            let rise = 2.0 * e * (big + 2.0 * small) + off(f.origin(), big + small);
+            Some((low, rise))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `s` over `uv` may be level (its normal along `frame`'s z) at a height below `floor`: not
+/// where each piece of the box that may dip so low has its normals in a cone clear of that
+/// direction, pieces being halved up to [`crate::edge_reach::PIECES`] of them.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn level_below(
+    s: &Surface,
+    uv: scx_num::extent2d::Extent2d,
+    frame: &Frame,
+    floor: f64,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let up: Vec3 = frame.z().into();
+    let foot = frame.origin().to_vec().dot(up);
+    let mut left = vec![(uv, false)];
+    let mut read = 0;
+    while let Some((r, across)) = left.pop() {
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1)?;
+        read += 1;
+        if s.range_along(up, r).is_some_and(|h| h.lo - foot >= floor) {
+            continue;
+        }
+        let clear = s.normal_cone_over(r).is_some_and(|(n, half)| {
+            // the angle from the cone's axis to the line along `up`
+            let away = fmath::atan2(n.cross(up).length(), n.dot(up).abs());
+            away > half
+        });
+        if clear {
+            continue;
+        }
+        if read >= crate::edge_reach::PIECES {
+            return Ok(true);
+        }
+        let (lo, hi, mid) = (r.min(), r.max(), r.mid());
+        let halves = if across {
+            [[lo.x, lo.y, hi.x, mid.y], [lo.x, mid.y, hi.x, hi.y]]
+        } else {
+            [[lo.x, lo.y, mid.x, hi.y], [mid.x, lo.y, hi.x, hi.y]]
+        };
+        for [x0, y0, x1, y1] in halves {
+            match scx_num::extent2d::Extent2d::from_bounds(x0, y0, x1, y1) {
+                Some(half) => left.push((half, !across)),
+                None => return Ok(true),
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// A segment with its y coordinates negated (the frame turned half about its x axis).
@@ -2175,7 +2502,7 @@ pub(crate) fn blend_kept(
             [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[a, b]| o + x * a + y * b + up * h)
         };
         let column_box = match over {
-            _ if sloped.is_some() => sloped.as_ref().and_then(|(b, _)| b.bounding_box()),
+            _ if sloped.is_some() => sloped.as_ref().and_then(|c| c.body.bounding_box()),
             None => Extent3d::hull(
                 corners(*footbox)
                     .into_iter()
@@ -2200,8 +2527,10 @@ pub(crate) fn blend_kept(
                 face: other.face,
             }));
         }
-        let (mut column, cap) = if let Some((boss, cap)) = sloped {
-            (boss, Some(cap))
+        let mut carried: Vec<(FaceId, Vec<FaceId>)> = Vec::new();
+        let (mut column, cap) = if let Some(c) = sloped {
+            carried = c.sides;
+            (c.body, Some(c.cap))
         } else {
             let region = Region::new(segs.clone(), Vec::new(), cx.doc.resolution())
                 .map_err(|e| refuse(f.support)(KeepError::Make(e.into())))?;
@@ -2257,6 +2586,13 @@ pub(crate) fn blend_kept(
             }
         }
         work += tool.report.work + step.report.work;
+        let sides: Vec<[Vec<FaceId>; 2]> = carried
+            .iter()
+            .map(|(w, added)| {
+                [tool.changes.faces.kept(*w), from_tool(&tool.changes, added)]
+                    .map(|fs| from_tool(&step.changes, &fs))
+            })
+            .collect();
         // the tool's entities stand for the body's they came from, where the round left them
         let of_tool = |e: Entity| -> Vec<Origin> {
             let created = match e {
@@ -2281,7 +2617,9 @@ pub(crate) fn blend_kept(
         let mapped = operand_origins(step.changes, of_tool);
         carry_made(&mut made, &mut fills, &mapped, &step.body);
         changes = changes.then(mapped, &step.body, |o| o);
-        at = step.body;
+        let mut budget = cx.budget();
+        (at, changes) =
+            crate::made_merge::carried_sides(step.body, changes, &sides, &mut budget, cx)?;
     }
     // the through cuts: the round less its fill in each cut's prism, `R0 \ (C \ B)`
     for f in &kept.features {
@@ -2502,10 +2840,18 @@ fn foot_filled(
     }
 }
 
+/// A boss with its foot moved down ([`carried_boss`]).
+struct Carried {
+    body: Brep,
+    /// The face it was cut off by.
+    cap: FaceId,
+    /// Each side by the input's id, with its faces here.
+    sides: Vec<(FaceId, Vec<FaceId>)>,
+}
+
 /// The boss with the sides `s` out of `alone` (the body's bosses, by the body's own ids), the
 /// face it was cut off by moved down so far that its sides, each on its own surface, run past
-/// `reach` below the foot, or to just short of where they come together: that body and the moved
-/// face.
+/// `reach` below the foot, or to just short of where they come together.
 fn carried_boss(
     alone: &Brep,
     s: &Slopes,
@@ -2513,7 +2859,7 @@ fn carried_boss(
     reach: f64,
     support: FaceId,
     cx: &mut Cx<'_>,
-) -> Result<(Brep, FaceId), InsertError> {
+) -> Result<Carried, InsertError> {
     let refuse = |why| InsertError::Kept {
         face: support,
         cause: s.open(support, why),
@@ -2545,13 +2891,27 @@ fn carried_boss(
         .first()
         .copied()
         .ok_or_else(|| refuse(None))?;
-    let walls: Vec<FaceId> = s
+    let sides: Vec<(FaceId, Vec<FaceId>)> = s
         .walls
         .iter()
-        .flat_map(|&w| moved.changes.faces.kept(w))
+        .map(|&w| (w, moved.changes.faces.kept(w)))
         .collect();
+    let walls: Vec<FaceId> = sides.iter().flat_map(|(_, fs)| fs.clone()).collect();
+    let zone = moved.body.resolution().zone().mm();
+    let mut budget = cx.budget();
+    // what the blend leaves of the sides ends within `reach`, short of the face moved down
+    let used = depth.min(reach);
+    for face in walls.iter().filter_map(|&w| moved.body.face(w)) {
+        if !crate::side_strip::clear_of_itself(&face, frame, used, zone, &mut budget, cx)? {
+            return Err(unsure());
+        }
+    }
     match sides_clear(&moved.body, &walls, cx)? {
-        Clear::Yes => Ok((moved.body, cap)),
+        Clear::Yes => Ok(Carried {
+            body: moved.body,
+            cap,
+            sides,
+        }),
         Clear::Meet => Err(refuse(None)),
         Clear::Unsure => Err(unsure()),
     }
@@ -2884,7 +3244,11 @@ mod tests {
             let leaning = scx_make::cylinder(&axis, mm(2.4), mm(11.0), &mut cx)
                 .unwrap()
                 .body;
-            for (boss, stands) in [(below, false), (above, true), (leaning, true)] {
+            for (boss, stands) in [
+                (below, Above::No),
+                (above, Above::Yes),
+                (leaning, Above::Yes),
+            ] {
                 let body = boolean(&block, &boss, BooleanOp::Union, &mut cx)
                     .unwrap()
                     .body;
@@ -2915,5 +3279,143 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A ring torus of radii 10000 and 2.5 about `(1, 1, 1)`, `up` its axis or 1e-7 off it: the
+    /// lowest point is on the tube at the height `-R p - r`, the frame turned any way about the axis.
+    #[test]
+    fn a_torus_s_lowest_point_is_on_it_however_little_it_tilts() {
+        let (big, small) = (10_000.0, 2.5);
+        let axis = Vec3::new(1.0, 1.0, 1.0) * (1.0 / 3.0_f64.sqrt());
+        let tilted = Vec3::new(
+            0.577_350_339_900_301,
+            0.577_350_198_478_944_9,
+            0.577_350_269_189_623,
+        );
+        for x in [
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::new(0.3, 0.5, -0.8),
+            Vec3::new(-2.0, 1.0, 1.0),
+        ] {
+            let f = Frame::new(Point3::new(0.0, 0.0, 0.0), axis, x).unwrap();
+            let mm = Length::from_mm;
+            let t = Surface::Torus(
+                scx_surface::Torus::new(f, mm(big), mm(small), Sense::Forward).unwrap(),
+            );
+            for up in [axis, Vec3::from(f.z()), tilted, Vec3::new(0.0, 0.6, 0.8)] {
+                let (p, rise) = lowest_point(&t, up).unwrap();
+                let w = p.to_vec();
+                let along = w.dot(axis);
+                let off = fmath::hypot((w - axis * along).length() - big, along) - small;
+                assert!(off.abs() < 1e-10, "{up:?}: {off} off the tube");
+                let want = -big * up.cross(axis).length() - small;
+                assert!((w.dot(up) - want).abs() < 1e-10, "{up:?}");
+                assert!(rise < 1e-9);
+            }
+        }
+    }
+
+    /// Part of the tube's underside, 60 degrees each way from the lowest side and 0.1 round the
+    /// tube: with the axis 1e-7 off the normal and the centre 2.50075 up, its middle dips 0.00025
+    /// below the plane and all its edges stay above. With the axis along the normal the whole
+    /// arc is level: under the plane whichever way the frame it was drawn in points.
+    #[test]
+    fn part_of_a_torus_s_lowest_circle_is_read_where_its_edges_are_not_below() {
+        let axis = Vec3::new(1.0, 1.0, 1.0) * (1.0 / 3.0_f64.sqrt());
+        let tilted = Vec3::new(
+            0.577_350_339_900_301,
+            0.577_350_198_478_944_9,
+            0.577_350_269_189_623,
+        );
+        let low = {
+            let across = Vec3::new(1.0, -1.0, 0.0);
+            across * -(1.0 / across.length())
+        };
+        let side = axis.cross(low);
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let (big, small) = (10_000.0, 2.5);
+        for (up, turn, high, stands) in [
+            (tilted, 0.0, 2.500_75, Above::No),
+            (tilted, 0.0, 2.501_35, Above::Yes),
+            // the arc's middle half a turn, and a quarter, from the frame's own x
+            (axis, core::f64::consts::PI, 2.499_9, Above::No),
+            (axis, 0.5 * core::f64::consts::PI, 2.499_9, Above::No),
+            (axis, 0.5 * core::f64::consts::PI, 2.500_1, Above::Yes),
+        ] {
+            let mid = low * fmath::cos(turn) + side * fmath::sin(turn);
+            let part = underside(axis, mid, (big, small), &mut cx);
+            let foot = Frame::new(Point3::new(0.0, 0.0, 0.0) - up * high, up, side).unwrap();
+            let tube: Vec<FaceId> = part
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Torus(_)))
+                .map(scx_brep::Face::id)
+                .collect();
+            assert_eq!(tube.len(), 1);
+            let mut budget = cx.budget();
+            let read = stands_above(&part, &tube, &BTreeSet::new(), &foot, &mut budget, &cx);
+            assert_eq!(read, Ok(stands), "{up:?} {turn} {high}");
+        }
+    }
+
+    /// The lowest point in the face, at the floor to rounding, is not told from one below it: the
+    /// floor a hair under its height is clear, one a hair over is not, and between them neither is said.
+    #[test]
+    fn a_lowest_point_at_the_floor_to_rounding_is_not_told() {
+        let axis = Vec3::new(1.0, 1.0, 1.0) * (1.0 / 3.0_f64.sqrt());
+        let across = Vec3::new(1.0, -1.0, 0.0);
+        let low = across * -(1.0 / across.length());
+        let up = {
+            // 1e-6 off the axis, so the least point is the arc's middle and well under its ends
+            let leant = axis - low * 1e-6;
+            leant * (1.0 / leant.length())
+        };
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let part = underside(axis, low, (10_000.0, 2.5), &mut cx);
+        let f = part
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Torus(_)))
+            .unwrap();
+        let foot = Frame::new(Point3::new(0.0, 0.0, 0.0), up, axis.cross(low)).unwrap();
+        let up: Vec3 = foot.z().into();
+        let (p, rise) = lowest_point(f.surface(), up).unwrap();
+        let height = p.to_vec().dot(up);
+        assert!(rise > 0.0 && rise < 1e-9, "{rise}");
+        for (by, want) in [
+            (-2.0, Above::Yes),
+            (-0.5, Above::Untold),
+            (0.0, Above::Untold),
+            (0.5, Above::Untold),
+            (2.0, Above::No),
+        ] {
+            let mut budget = cx.budget();
+            let floor = height + by * rise;
+            let rims = BTreeSet::new();
+            let read = edges_hold_above(&part, f.id(), &rims, &foot, floor, &mut budget, &cx);
+            assert_eq!(read, Ok(want), "{by}");
+        }
+    }
+
+    /// The piece of a ring torus's inside within 0.1 round the tube of its lowest circle, closed by a
+    /// flat face above, 60 degrees each way from `mid` about `axis` through the origin.
+    fn underside(axis: Vec3, mid: Vec3, (big, small): (f64, f64), cx: &mut Cx<'_>) -> Brep {
+        let third = core::f64::consts::PI / 3.0;
+        // the section's plane: x out from the axis, y along it
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), mid.cross(axis), mid).unwrap();
+        let (s, c) = (small * fmath::sin(0.1), small * fmath::cos(0.1));
+        let (a, b) = (Point2::new(big - s, -c), Point2::new(big + s, -c));
+        let segs = vec![
+            Segment::arc(Point2::new(big, 0.0), a, b, Sense::Forward),
+            Segment::line(b, a),
+        ];
+        let region = Region::new(segs, Vec::new(), cx.doc.resolution()).unwrap();
+        let turn = scx_make::Turn::Partial {
+            from: -third,
+            to: third,
+        };
+        scx_make::revolve(&region, &f, turn, cx).unwrap().body
     }
 }

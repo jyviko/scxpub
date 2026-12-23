@@ -92,6 +92,11 @@ impl Framed {
         let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
             return None;
         };
+        Self::of(curve, *interval, frame)
+    }
+
+    /// `curve` over `interval` seen in `frame`; `None` where it is not finite there.
+    pub(crate) fn of(curve: &Curve, interval: Extent1d, frame: &Frame) -> Option<Self> {
         // a rigid map: every kind keeps its parameter
         let (curve, _) = curve.transformed(&frame.to_affine().inverse()?).ok()?;
         Some(Self {
@@ -115,11 +120,6 @@ impl Framed {
                 let (s, t) = (i.lo * c, i.hi * c);
                 [lo + s.min(t), hi + s.max(t)]
             })
-    }
-
-    /// The span of the whole edge along the unit `n`, as [`Framed::along`].
-    pub(crate) fn whole_along(&self, n: Vec3) -> [f64; 2] {
-        self.along(self.over, n)
     }
 
     /// The least value of the points of the edge that `read` counts, within `tol`; `None` where

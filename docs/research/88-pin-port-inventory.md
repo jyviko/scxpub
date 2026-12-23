@@ -149747,3 +149747,38 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
 - Tests: scx-blend `a_bulge_that_peaks_off_its_spans_middle_is_read_at_its_peak`,
   `a_use_past_its_recorded_bound_is_refused_as_it_is_and_names_no_size`; the lab point, now held to the truth.
 - sampled: no new site; `sampled_gap` reads more. retries: none.
+
+## PF7036 as built (12-23): a boss's curved sides go on below its foot too
+- Rule (Brett, D113, as PF6778): with `WallFoot::Stop`, what a convex round or chamfer leaves under a free boss is the part inside the boss's own sides carried on. Now for balls, ring tori and nets as well. A side with no such
+  continuation down to the blend is refused by name (`SidesDoNotClose`, `SidesNotTold`), never cut under. `CutUnder` and concave rounds are unchanged.
+- **Past a net's end its end tangents define the shape.** The drawing says nothing below a net's end. A net goes on over its own domain first, then along the rows' end tangents (`move_faces`, the pin's Ruled growth). A net proved to be a
+  cylinder or the like goes on as that surface; with promotion off it goes along the tangents, and the results here are the same.
+- Two bodies were wrong in silence, on main and with PF6778 alike. Volume left under the boss:
+
+  | block 40 x 30 x 14, edge y 0 | before | after | integral |
+  |---|---:|---:|---:|
+  | lens of two cylinders r 5 leaning apart 1 in 2, chamfer 5 / 6 | 0 / 0 | 16.232112 / 28.314424 | 16.232110 / 28.314424 |
+  | the same, round 5 / 6 | 0 / 0 | 3.868465 / 8.081605 | 3.868462 / 8.081605 |
+  | lug 8 wide, spline front, leaning back 0.3, chamfer 5 / round 5 | 100 / 42.920 | 21.553910 / 2.549899 | 21.553932 / 2.549902 |
+  | the same leaning out 0.3, chamfer 5 / round 5 | 100 / 42.920 | 11.605951 / 2.032133 | 11.605963 / 2.032135 |
+- The lens: each foot edge is an arc of an ellipse, and the footprint was read by the whole ellipse, which runs past the edge. It is read by the arc now (`reaches`, `edge_reach::Framed::of`). The lug: a net's box dips below the face it
+  stands on; whether the face does is read by its edges and by where it can be level (`edges_hold_above`, `level_below`).
+- **Why the Full check was undecided on the leaning lugs:** the carried side is a longer record of the same net, and the Boolean merges faces on equal records only, so the wall was left as two faces with an edge at the foot, and the check
+  could not tell where one net meets itself. They are merged now (`made_merge::carried_sides`): the two nets are compared by their control points on the shorter one's domain (`run_on`, 2.6e-13 mm apart here). One face fewer, all clean.
+- `side_strip`: one side against itself, where neighbouring end tangents run together. Height strictly monotone down the side and every normal within a right angle of one level direction, so each section is a graph; else pieces apart along an
+  axis. Certified enclosures, halved up to a cap; what is left is refused. Every column is proved to run from the foot to the blend's own depth, nothing let off at either end; the sides are carried 1/8 past it, so what the proof does not
+  read is cut away. A side runs on over its seam only where its net's two end rows are the same points and weights exactly and the side takes the net's whole length, no less and no more (`joined`); end rows that agree to a tolerance may cross on the way down; a side cropped short of
+  that is read pair by pair.
+- `sides_meet` also reads the lowest point of a circle or ellipse two sides cross along, and a ring torus's turn, so a lens is carried to just short of where it closes.
+- Two walls each upright within the tilt may cross along a line that leans many times as far; the foot's corners are read too (`corners_lean`). Walls y = +-(0.01 x + 2e-7 z): the tip stays where it was, 40 up.
+- A torus about the support's normal, or nearly, is lowest along a whole circle or nearly. The lowest point is built from the normal's components in the torus's frame, so it is on the tube at any tilt; a height
+  is linear in the angle's unit vector, so with components read `e` off the point is at most `2 e (R + 2 r)` above the least there is, and a floor nearer to its height than that is not told. A lowest point in the face with the read one outside it has the face's boundary between them within that rise, and the edges are
+  read as well (`lowest_point`). R 10000, r 2.5, 1e-7 off the normal, 60 degrees each way: the middle dips 0.00025 under the plane with every edge above it, and is found.
+- Limits, refused by name: sides are carried 9/8 of the depth, so sides that meet between the blend and that depth are refused unless the meeting is read in closed form; a turned spline side (a procedural surface) has no continuation.
+- Limits of the Boolean, refused by name (`KeepError::Boolean`), found on a boss with a closed spline outline whose sides narrow to its foot: the outline cut inside one smooth curve (the body and the carried boss share
+  that wall, `EdgeSurface`), and a chamfer whose own line runs through the outline's joints (`AfterFoot(Build)`), the last with upright sides too (only `KeepError::Boolean` is held there). Meeting the carried boss with the body less its boss, grown by a slab above the support, would leave no wall shared by both.
+- Neither limit takes a right body away. On 48 calls (that boss, lean -0.05 to 0.15, drawn or cut, chamfer 4 and 5, round 5 and 9, three modes each) main leaves nothing under the boss at 4 and 5, in silence and Full clean, where 0.76 to 8.17
+  belongs, and refuses round 9 (`Consumed`). The pin (0711cd35e3) refuses 4 and 5 where the sides lean and goes straight down at 9. With the sides upright main leaves nothing either;
+  here chamfer 4 and rounds 5 and 9 keep the column's 1.198789, 0.827642 and 18.676427, and the pin builds those and the chamfer of 5.
+- Not covered: a cut through the part under a concave round reads its walls upright over the foot's width.
+- sampled: none added. retries: none.
