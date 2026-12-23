@@ -102,12 +102,19 @@ fn common(ball: bool, r: f64, [yc, zc]: [f64; 2], tip: f64, rise: f64) -> f64 {
         };
         if hi > lo { area(hi) - area(lo) } else { 0.0 }
     };
-    // Where a bound of the slice changes: the slab's bends, the tool's edge on the top, and where that
-    // edge meets the slab's sides, x = +-2.
+    // Where a bound of the slice changes: the slab's bends, the ball's rim on the top, and where that
+    // rim meets the slab's sides, x = +-2, and its sloping edges.
     let reach = |x: f64| r * r - deep * deep - x * x;
     let mut cuts = vec![0.0, tip - 0.1 * HALF, DOWN];
     if ball && reach(HALF) > 0.0 {
         cuts.extend([yc - reach(HALF).sqrt(), yc + reach(HALF).sqrt()]);
+    }
+    if ball {
+        // The rim `x^2 + (y - yc)^2 = reach(0)` with an edge falling from the corner, `x = 10 (tip - y)`:
+        // both do on the left, and on the right where that edge falls.
+        let (half, last) = (100.0 * tip + yc, 100.0 * tip * tip + yc * yc - reach(0.0));
+        let root = (half * half - 101.0 * last).sqrt();
+        cuts.extend([(half - root) / 101.0, (half + root) / 101.0]);
     }
     let low = DOWN.max(yc - reach(0.0).sqrt());
     cuts.push(low);
@@ -191,7 +198,7 @@ fn a_corner_just_past_a_curved_face_is_cut_where_its_edges_cross_the_face() {
                             scx_mass::volume(&body, accuracy, &mut scratch, &mut budget, &stop)
                                 .unwrap()
                                 .value;
-                        if (got - want).abs() > 1e-10 + 1e-12 * want {
+                        if (got - want).abs() > 1e-12 + 1e-12 * want {
                             wrong.push(format!("{at}: volume {got}, not {want}"));
                         }
                         // A vertex at each crossing of the line by the slab's edges, 10 tips from
