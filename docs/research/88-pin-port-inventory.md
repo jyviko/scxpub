@@ -149702,3 +149702,26 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
 - Before, at those turns: the cone less the rod was refused `ThinnerThanResolution` at each; the union, the common part and the rod less the cone built, the crescent
   kept. They leave it out now, as at smaller turns: the common part goes from 0.590236714341 to 0.590236752394 at 1.2e-3 (3.8e-8).
 - sampled: none. retries: none. slow-downs: a few dozen operations a piece, at most 64 pieces a span past the slack; not measured. pin-shape: none, an own bound.
+## PF6275 as built, second slice (12-23): a run at a smooth joint is cut to the first adequately sized ball
+
+- **What stood open.** Under Prove, with promotion off, the check left up to nine pairs undecided on a rounded box's twin, each a junction round
+  against the floor's net or an upright's round. The rails' bands were proved. At a vertex the band's tube dropped an end run, no corner ball
+  was proved to hold it, and the pair was asked along the tangent rail there, which the intersector refuses.
+- **Why no ball.** A run was cut finer by its length against the widest ball. The ball is sized to the certified image of the hull of the foot
+  and the run, the kept tube's first box with it (`corner::reach_toward`), up to four times the run where the rail crosses the chart askew.
+  At 45 degrees a run of 0.457 was cut one level finer, dropped 0.457 again, asked a ball of 1.385 and had none.
+- **The rule** (`scx-check` `cross/band.rs`, `band_of`). The cut by length comes first, as before. The ball each run it leaves asks for is then
+  sized; where that passes the widest and no ball reaching past the run is proved, that end is cut a level finer. The first adequately sized cut the
+  search finds is taken; on failure, or where the edge's share of the budget runs out (told as short), the band by length stands. No threshold.
+  An end whose ball cannot be sized is not cut on. The sizing certifies nothing: the corner proves its own ball afterwards, and a run may be
+  left without one. The run is read off each cut, not foreseen, because the kept tube's first box does not shrink with the pieces.
+- **Why the first.** At PF5402's nut (r 0.5, sampled) two rounds touch the torus at one node. The cut by length leaves a ball of 0.152, proved, and the
+  pairs are decided; one level finer asks 0.076, and two pairs were undecided on the near-tangent ground left. The rule stops at the first.
+- **Against the run, not against the ball asked for.** A ball cut short at a near edge may be smaller than asked and still reach past the run. At `PF2563`'s
+  round foot the run is 0.104, the ball asked 1.847, the one proved 1.668. Held to 1.847 the search went a level finer and the difftest
+  `a_round_foot_beside_a_shallow_edge_checks_clean_on_narrow_tubes` had one pair undecided.
+- **Test.** `the_twins_with_promotion_disabled_round_to_the_truth`: the counted undecided pairs are none, for all four bodies under both proofs.
+- Tests of the search (`first_held`): it stops at the first held cut, and a low share keeps the band it began from and leaves the pair the rest. An
+  end asked no level finer keeps the even cut's points (`an_end_at_level_zero_keeps_the_even_points`).
+- A search over a stated sizing before anything is asked. The sizing and the cuts are both charged to the edge's share (`// perf:` at the site).
+- sampled: none. retries: none after a refusal. pin-shape: none. splits: none. solidcore bugs: none.
