@@ -17,6 +17,7 @@ use scx_num::{
 use scx_offset::direct;
 use scx_surface::{Surface, blend::Section};
 
+mod meet;
 mod mixed;
 mod post;
 mod stops;
