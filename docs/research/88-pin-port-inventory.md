@@ -151227,8 +151227,7 @@ bound then took the gap (`written_end_excess`), so nothing refused it.
   the conic centre spine, on the marched centre spine, and at the link's own setbacks. The
   seam and the net's points are not moved, and a rail still crosses the seam.
 
-Not built here: a rail that leaves the copies for any other reason is not told. Its gap still
-goes into the use's bound; the guard is a slice of its own.
+A rail that leaves the copies for any other reason is the next section's.
 
 **Measured.** The case: 3.9e-6 mm at worst over the whole body, in both modes, read on an
 earlier form of this change (the same seeding) on `PF6613`'s branch. No body on main was found with
@@ -152155,3 +152154,65 @@ sampled: none. retries: none.
   503 M (1.9x), before the lean's bound and the rebase; main refused it after 95 M and 126 M. On `cone_wall.rs`'s wedge at 0.4, chamfer 1.5 and round 1.5 cost main's to 1 M.
 - sampled: none new. retries: none. Not built, still refused on nets: `hole_tangent_wall` `three_walls_gaps_round_nurbs` and
   `slit_in_block` `blind_knife_edge_nurbs`. The `wedge_dimple_notch` nets are row `PF7438`.
+
+## PF7289 as built, slice 2 (2026-12-23): a rail off its net's copies is charged for it, or refused
+
+**What was open.** A closed net is unrolled into copies (`crate::unroll`). Past the last one
+the unrolled net is its end span's polynomial, no part of the face. A rail out there was named
+on the face a length back, and the gap went into its use's bound, whatever it was. A first
+guard read the rail at its span knots and run ends; a cubic can leave between them and come
+back (t2 1229R: controls `U + a [-1, 5/3, 5/3, -1]` along the closed axis are inside by `a` at
+both ends and outside by `a` half way), and past the end the speed there is no bound on the
+distance gone.
+
+**Built.** `unroll::past_copies` bounds what a rail and the face stand apart by over the rail's
+run where it is off the copies.
+- The curve is enclosed in outward intervals and halved, widest piece first, where it is not
+  proved inside: until the enclosure is past the end by at most twice what the rail was read past
+  it, or by a rounding. At most 4096 cuts; a piece not proved inside is charged by its enclosure.
+- At `by` past the end, the net continued and the face a length back have both moved from one
+  common point, so they are apart by at most the two moves over `by`, each bounded by
+  `NurbsSurface::strip_shift_bound` over the other parameter's reach there.
+- `Ctx::on_copies` (geom.rs) asks it of every pcurve a round's or net's rail is stored as, over
+  the run it is stored with, closing pieces included: that curve, not the march's, is what the
+  use has (`NetFeet::rail` draws it again on the net's knots). The bound found is added to the
+  use's. Over the tolerance, or with none found, the rail is refused, `GeomError::AtSeam`.
+- A closed form's bound of `0` is no measure: its gap is left for the insert, which reads only
+  uses with no record. So `geom::charged` encloses that gap before it adds anything to it (t2
+  1235M: a net's row 1e-6 off its support would have been recorded within the overrun alone).
+  The insert adds a copy's gap (`home_gap`) by the same function, where the same held.
+- At the insert a sampled rail's piece named a length back owes the copy's gap and its own
+  overrun (`off_domain`, `written_end_excess`) together; the second had replaced the first.
+- `joined_run` and `past_end` ask it of the rails they march: on doubt the group's links are
+  built apart, and the run is not run on.
+
+**Not covered.** A piece on the face's own copy that ends on the seam to a rounding is charged
+its overrun at its two ends as before (`off_domain`). No cap on a use's bound in general.
+
+**Tests.** `unroll::tests::a_rail_that_leaves_the_copies_between_its_knots_is_charged_what_it_leaves_by`:
+t2's control at three sizes, both axes, both ends, with weights and without, as the rail's first
+piece and its second; the run cut short of the excursion; controls outside with the curve
+inside; more than a length out. The first section's march test asks it too: nothing where the
+start is on its own turn, a refusal where it is left a copy out.
+`unroll::tests::a_closed_form_past_the_copies_is_charged_its_own_gap_too`: a net's row 1e-6 off
+its support and 1e-12 past the last copy, with weights and without; the record holds both.
+`insert::tests::a_piece_owes_its_copy_s_gap_and_its_overrun_together`: the sum alone.
+
+perf: one enclosure per rail on an unrolled support, halved only across an end of the copies; one
+certified gap search for a closed form with an overrun or a copy's gap to add, in every mode.
+sampled: none new. retries: none. splits: none.
+
+## PF6613 as built (12-23, with PF6838): a net round's end across its end face's seam
+
+- Fault: a box on a ball, every edge rounded, the ball's own seam meeting the box's foot beside a corner, inside the setback of the upright edge's
+  round. The upright's end on the ball is cut by that seam. On the exact ball the cut was two cuts with the seam between them (`across_end_seams`,
+  PF2610). `on_shared`, the way of a round that is a net, did not ask, and the end was refused: `RibNeedsGeneral` at the upright on the ball's face.
+- Fix: `on_shared` asks `across_end_seams` before it looks for a rail cut short, as `on_round` does. No seam is moved, and one rule serves both kinds of round.
+- It needs PF7289. Without it the junction rail past the seam had a pcurve 0.0155 mm off on the 13 by 10 box.
+- Truths are the analytic bodies'. Six turns of the 6 mm box (45 degrees and -1e-3, 1e-6, 1e-4, 1e-3 and 1e-2 rad off it) and the 13 by 10 box, both modes, promotion on
+  and off: all build with no findings. The nets are within 2.4e-6 mm3 of the truth under Prove and 1.7e-5 under Sample, every pcurve within 3.9e-6 mm of its edge.
+- Faces: the analytic body has 27. Under Sample the nets have 27, and 28 past 45 degrees from 1e-4 on and on the 13 by 10 box: a strip of the junction round beside the
+  seam's corner is not joined to it (PF7118). Under Prove a like strip stands at each of the four corners, three of them away from the seam (31 faces, 29 on the 13 by 10 box, 26 at 1e-6).
+- Nothing is undecided, but one pair under Prove at 1e-6: the upright's round against the junction's round at the seam's corner (`Unresolved`).
+- Test: `a_net_s_seam_beside_a_box_corner_inside_the_setback_is_crossed_by_the_round`. Lab: `edges_all_seam_short_link_nurbs` and
+  `edges_all_seam_in_setback_wd_nurbs`, refused before, are held to the truth.

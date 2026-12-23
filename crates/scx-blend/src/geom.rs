@@ -1396,7 +1396,9 @@ pub enum GeomError {
     /// A closed edge's rail on `face` stops where its foot reaches the face's boundary with
     /// no edge across it to leave onto (the face's own seam): a rail that runs on across a
     /// seam of a NURBS support (its `uv` shifted by the closed direction's span) is not
-    /// built (research 80, `BL45c`).
+    /// built (research 80, `BL45c`). Any edge's rail whose pcurve leaves the copies its
+    /// support is unrolled into, by more than the tolerance or by a distance not bounded, is
+    /// refused so too (row `PF7289`).
     AtSeam {
         /// The traced edge.
         edge: EdgeId,
@@ -1788,8 +1790,7 @@ impl fmt::Display for GeomError {
             ),
             Self::AtSeam { .. } => write!(
                 f,
-                "the rail along the closed edge stops at the face's seam instead of \
-                 running on across it"
+                "the rail along the edge does not run on across the face's seam"
             ),
             Self::PastEnd { .. } => write!(
                 f,
@@ -6383,6 +6384,45 @@ impl Ctx<'_> {
         self.placed(face, reach, got)
     }
 
+    /// A rail's pcurve on `s`, closed-form mark and bound as `placed`, the bound with what the
+    /// pcurve leaves the copies `s` is unrolled into by ([`crate::unroll::past_copies`], row
+    /// `PF7289`): the pcurve is on `s`, whose polynomial past its last copy is no part of `face`.
+    ///
+    /// # Errors
+    ///
+    /// [`GeomError::AtSeam`] where that is not proved within the tolerance;
+    /// [`GeomError::RailOff`] where a closed form's own gap has no bound to add it to
+    /// ([`charged`]).
+    fn on_copies(
+        &self,
+        s: &Support,
+        face: FaceId,
+        (pc, closed_form, bound): (Curve2, bool, Option<f64>),
+        (curve, over): (&Curve, Extent1d),
+        budget: &mut Budget,
+    ) -> Result<(Curve2, bool, Option<f64>), GeomError> {
+        let at_seam = GeomError::AtSeam {
+            edge: self.lead(),
+            face,
+        };
+        let own = self.body.face(face).ok_or(at_seam)?.surface();
+        let past = crate::unroll::past_copies(own, s.surface(), &pc, over, budget)?
+            .filter(|&past| past <= self.tol)
+            .ok_or(at_seam)?;
+        let reach = self.run.bound() + self.tol;
+        let bound = charged(
+            s.surface(),
+            (&pc, closed_form, bound),
+            (curve, over),
+            past,
+            reach,
+            budget,
+            self.stop,
+        )
+        .map_err(|e| self.off(face, reach, e))?;
+        Ok((pc, closed_form, bound))
+    }
+
     /// The exact round's two rails over `overs`, on one turn of its `surface`.
     fn round_rails(
         &self,
@@ -6401,8 +6441,9 @@ impl Ctx<'_> {
         for (curve, ((s, face), over)) in curves.iter().zip(sides) {
             budget.charge(1)?;
             let on_blend = self.pcurve(curve, surface, over)?;
+            let placed = self.on_support_exact(s, face, curve, over, budget)?;
             let (on_support, closed_form, bound) =
-                self.on_support_exact(s, face, curve, over, budget)?;
+                self.on_copies(s, face, placed, (curve, over), budget)?;
             rails.push(FaceRail {
                 face,
                 curve: curve.clone(),
@@ -7047,8 +7088,9 @@ impl Ctx<'_> {
             }
             let curve = analytic_rail(self.run, s, over, self.tol).ok_or(orient)?;
             let on_blend = self.pcurve(&curve, &surface, over)?;
+            let placed = self.on_support_exact(s, face, &curve, over, budget)?;
             let (on_support, closed_form, bound) =
-                self.on_support_exact(s, face, &curve, over, budget)?;
+                self.on_copies(s, face, placed, (&curve, over), budget)?;
             rails.push(FaceRail {
                 face,
                 curve,
@@ -10855,7 +10897,7 @@ impl Ctx<'_> {
         let traced = net_bound.map(|b| b + self.run.bound());
         let mut rails = Vec::with_capacity(2);
         for (s, face, over, curve, copied, on_blend) in read {
-            let (on_support, closed_form, bound) = self.on_support(
+            let placed = self.on_support(
                 s,
                 face,
                 &curve,
@@ -10865,6 +10907,8 @@ impl Ctx<'_> {
                 &mut feet,
                 budget,
             )?;
+            let (on_support, closed_form, bound) =
+                self.on_copies(s, face, placed, (&curve, over), budget)?;
             rails.push(FaceRail {
                 face,
                 curve,
@@ -10911,6 +10955,10 @@ impl Ctx<'_> {
             rail_vs,
             sampled,
         } = self.net_rails(n, overs, budget)?;
+        // a cut across a seam of its end face is two cuts, as on an exact round (`on_round`)
+        // perf: a walk of the edges at each cut end, and a foot search there only where the
+        // walk meets a seam of the end face; not measured (row PF6613)
+        let ends = self.across_end_seams(ends, &rails, budget)?;
         // an end whose one face's surface cuts a rail before the other face is reached, as on
         // a round (row PF823, PF820's on a net): judged on the net's exact form, that rail
         // then ends there
@@ -11502,6 +11550,41 @@ fn enclosed(
         }) => Err(Off::Stopped),
         Err(_) => Err(Off::Gap(None)),
     }
+}
+
+/// The bound of a rail's use with `more` added, rounded up; as it was, bit for bit, where there
+/// is no `more`. `pc` and `curve` over `over` are the rail on `surface` and in space.
+///
+/// A closed form's bound of `0` is no measure: its gap is left to be read where the use is
+/// inserted, and only while the use has no record (`Insert::owe_between`). A use with `more` on
+/// it has one, so the form's own gap is enclosed here first ([`enclosed`], to
+/// [`scx_surface::NEAR`] of `reach`), and `more` goes on top (row `PF7289`, t2 1235M: a net's
+/// row 1e-6 off its support was recorded within the `more` alone).
+///
+/// # Errors
+///
+/// [`Off::Gap`] where that gap is not enclosed; a spent budget or a stop.
+// perf: one certified gap search, in every mode, only for a closed form with more to add
+pub(crate) fn charged(
+    surface: &Surface,
+    (pc, closed_form, bound): (&Curve2, bool, Option<f64>),
+    (curve, over): (&Curve, Extent1d),
+    more: f64,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Off> {
+    if more <= 0.0 {
+        return Ok(bound);
+    }
+    let own = match bound {
+        None => return Ok(None),
+        Some(b) if closed_form && b == 0.0 => {
+            enclosed(surface, pc, curve, over, reach, budget, stop)?
+        }
+        Some(b) => b,
+    };
+    Ok(Some(round_up(own + more)))
 }
 
 /// How far rail `r` stands off `surface`, its support as another writes it (continued to hold

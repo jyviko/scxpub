@@ -15078,7 +15078,8 @@ mod tests {
     /// turns into the face's own domain ([`unroll::home`]), on the face's own net.
     /// A foot found on any copy of the unrolled wall is taken to the seed's turn. Started a copy
     /// out, as the feet were left before, the same run leaves the copies and its pcurve is off
-    /// the circle by far more than the tolerance (the control: nothing tells it). On the exact
+    /// the circle by far more than the tolerance (the control), as [`unroll::past_copies`]
+    /// tells and the start on its own copy is proved not to. On the exact
     /// cylinder nothing is unrolled and the rails are the same.
     #[test]
     fn a_rail_across_a_closed_net_s_seam_is_the_exact_wall_s_from_either_side_and_way() {
@@ -15185,7 +15186,8 @@ mod tests {
                 uv
             };
             // the run from angle `a`, `by` on: how far the wall's rail lifted home is from its
-            // circle at most, and how many copies it was read on
+            // circle at most, how many copies it was read on, and
+            // what it is charged for leaving them
             let mut run = |a: f64, by: f64, copies: f64| {
                 let (t0, t1) = (at(a), at(a + by));
                 let first = t.blend.station_from(t0, seeds(a, copies)).unwrap();
@@ -15216,7 +15218,16 @@ mod tests {
                         off = off.max((own.point(home) - want).length());
                     }
                 }
-                (off, homes.len())
+                let own_run = Extent1d::new(t0.min(t1), t0.max(t1)).unwrap();
+                let past = unroll::past_copies(
+                    &own,
+                    t.blend.supports()[wall].surface(),
+                    &rails[wall],
+                    own_run,
+                    &mut Budget::unlimited(),
+                )
+                .unwrap();
+                (off, homes.len(), past)
             };
             for a in [-0.3, 0.0, 0.3] {
                 // to the seam and no further, half a turn, and past a full one
@@ -15235,7 +15246,8 @@ mod tests {
                     if net && !(-1.0..=2.0).contains(&end) {
                         continue;
                     }
-                    let (off, homes) = run(a, by, 0.0);
+                    let (off, homes, past) = run(a, by, 0.0);
+                    assert_eq!(past, Some(0.0), "net {net} from {a} by {by}");
                     assert!(off <= 1e-6, "net {net} from {a} by {by}: off {off}");
                     crossed[usize::from(net)] += usize::from(homes > 1);
                 }
@@ -15250,7 +15262,11 @@ mod tests {
                         if room > 0.5 {
                             continue;
                         }
-                        let (off, _) = run(a, way * (room + 0.5), out);
+                        let (off, _, past) = run(a, way * (room + 0.5), out);
+                        assert!(
+                            past.is_none_or(|by| by > 1e-3),
+                            "from {a} way {way}: {past:?}"
+                        );
                         assert!(off > 1e-3, "from {a} way {way}: off {off}");
                         controls += 1;
                     }
