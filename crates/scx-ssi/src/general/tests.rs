@@ -1875,6 +1875,32 @@ fn a_side_leaves_the_other_patch_from_a_rim_of_both_alone() {
     }
 }
 
+/// A wall whose foot leaves a square's rim at a corner by one in 500, outward and up at once, is off it where
+/// the two are a coincidence apart. There the foot is nearer than that along the square's normal and
+/// square to its rim, so the way between the two is what tells (row PF4788, a sweep's stretch against
+/// its bend: `sweep_joined`).
+#[test]
+fn a_side_that_leaves_a_rim_askew_is_off_by_its_distance() {
+    let square = || ruled(&[[0.0, 0.0], [1.0, 0.0]]);
+    for (out, up) in [(0.94, 0.35), (0.35, 0.94), (0.7, 0.7)] {
+        let (x, z) = (-2e-3 * out, 2e-3 * up);
+        let wall = || {
+            sheet(
+                [
+                    &[[0.0, 0.0, 0.0], [x, 1.0, z]],
+                    &[[0.0, 0.0, 1.0], [x, 1.0, 1.0]],
+                ],
+                1,
+                vec![0.0, 0.0, 1.0, 1.0],
+            )
+        };
+        for pair in [[square(), wall()], [wall(), square()]] {
+            let proved = proved_one_sided(&pair, &mut Budget::unlimited(), &Stop::new());
+            assert!(proved.unwrap(), "{out} {up}");
+        }
+    }
+}
+
 /// The look at how patches meet is metered and polled at every pair, those proved as they stand
 /// too: two squares side by side need no halving, and the bend some.
 #[test]

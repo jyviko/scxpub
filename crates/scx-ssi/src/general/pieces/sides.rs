@@ -309,7 +309,7 @@ impl Candidates<'_> {
             };
             let long = line.bbox.max_length();
             let small = long <= PART * self.tol;
-            let part = if near.is_empty() {
+            let part = if near.is_empty() || self.off_from_foot(side.of, &line, &near) {
                 Part::Off
             } else if self.on_rim(side, &line, rims, budget, stop)? {
                 Part::Rim
@@ -372,6 +372,29 @@ impl Candidates<'_> {
             overs.extend(halves);
         }
         Ok(Some(near))
+    }
+
+    /// Whether the part `line` of a side of patch `k` is proved more than the coincidence off every piece of `near` along
+    /// the way to its middle from the place of the other patch nearest that. Past a rim that way is neither
+    /// along the patch's normal nor square to its side, and along each of those the two may be nearer than
+    /// the coincidence, however small the pieces are.
+    fn off_from_foot(&self, k: usize, line: &Piece, near: &[Piece]) -> bool {
+        let (Some(s), Some(o)) = (self.surfaces.get(k), self.surfaces.get(1 - k)) else {
+            return false;
+        };
+        let mid = s.point(line.uv.mid());
+        let Some(way) = self.foot(1 - k, mid, near).map(|f| mid - o.point(f.at)) else {
+            return false;
+        };
+        way.length() > self.tol
+            && near.iter().all(|over| {
+                let (a, b) = if k == 0 {
+                    (*line, *over)
+                } else {
+                    (*over, *line)
+                };
+                self.apart_by(&PiecePair::new(a, b), &[Some(way)])
+            })
     }
 
     /// Whether the part `line` of a side of patch `k` and the piece `over` of the other patch are

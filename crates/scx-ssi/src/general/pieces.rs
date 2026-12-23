@@ -962,20 +962,25 @@ impl<'s> Candidates<'s> {
     /// proved". A net's piece is read by its own control points where they can be cut
     /// ([`Self::cut`], as [`Self::apart_square`] does): a straight side is one point then.
     fn apart_sideways(&self, pair: &PiecePair) -> bool {
+        let [a, b] = self.surfaces;
+        let ways = [square_to_sides(a, &pair.a), square_to_sides(b, &pair.b)];
+        self.apart_by(pair, ways.as_flattened())
+    }
+
+    /// Whether the two pieces of `pair` are proved apart by more than the coincidence along one of `ways`, any
+    /// directions: these need no certificate. `false` is "not proved".
+    fn apart_by(&self, pair: &PiecePair, ways: &[Option<Vec3>]) -> bool {
         let cut = [self.cut(0, &pair.a), self.cut(1, &pair.b)];
         let range = |side: usize, p: &Piece, m: Vec3| match cut.get(side) {
             Some(Some(hull)) => Some(hull.range_along(m)),
             _ => self.range(side, p, m),
         };
-        self.surfaces.iter().zip([&pair.a, &pair.b]).any(|(s, p)| {
-            // Any direction proves: these need no certificate.
-            square_to_sides(s, p).into_iter().flatten().any(|m| {
-                match (range(0, &pair.a, m), range(1, &pair.b, m)) {
-                    (Some(ra), Some(rb)) => self.ranges_apart(ra, rb, m),
-                    _ => false,
-                }
+        ways.iter()
+            .flatten()
+            .any(|&m| match (range(0, &pair.a, m), range(1, &pair.b, m)) {
+                (Some(ra), Some(rb)) => self.ranges_apart(ra, rb, m),
+                _ => false,
             })
-        })
     }
 
     /// The surviving pairs cut until both pieces are flat ([`Self::is_flat`]), those proved apart
