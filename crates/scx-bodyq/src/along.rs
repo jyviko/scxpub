@@ -31,12 +31,11 @@
 use core::ops::{Add, Mul, Sub};
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, UseGeom};
-use scx_curve::{Curve, Curve2};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
-use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::taylor_model::TmN;
 use scx_num::trig::Trig;
