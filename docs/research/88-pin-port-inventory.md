@@ -152809,7 +152809,12 @@ only the closed form builds it (`closed::dome`, a sphere about the corner).
   that stands still was refused.
 - **Fix.** A run keeps a bound up to the thousandth, or up to three times the rounding term where that is more, past about 1.7e3 mm, and never past the tolerance
   (`closed::most_bound`): from about 1.7e6 mm out the room left for the residuals shrinks, and from 5e6 mm no closed form is kept, as before.
-  Nearer nothing changes. The bound a run records is unchanged. `meridian::rail_below_resolution` reads its vertex reach at the same largest bound.
+  Nearer nothing changes. The bound a run records is unchanged.
+- **The reach of its vertices is not (review 1236I).** Two new vertices are one within four of the tolerance and their runs' bounds. With the rounding term in it, a chamfer whose
+  corner arcs' ends are 2e-5 + 7e-9 apart was refused 3000 mm out, and 1e5 out every one up to 2e-5 + 1e-7; main builds both (by the march at 1e5). `Run::reaching`: a closed-form run adds
+  at most half of the thousandth. No run is off by more than one tolerance, so one point read from two runs is still found within the four. `rail_below_resolution` keeps
+  main's limit, 2e-5 + 5e-9, everywhere: it is over that reach by 2.5e-9 whatever the sides, the angle and the distance, so no size of a run not yet made is estimated, and the size
+  it names is that limit's.
 - **One rule for a point (review 1230Y).** `meridian::point_zero`: a rail is a point within the rounding its round's class is decided to (`Blend::rounding`, 1e-12 of the
   supports' size), never past the tolerance. `rail_below_resolution`, `closed::dome`, `closed::apex` and `closed::chord` all read it, on the meridian
   section's distance where there is one. How far the point is from the rail and from the round's own pole is in the run's bound. Before, `dome` and `apex` took a
