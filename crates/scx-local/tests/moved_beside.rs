@@ -87,7 +87,7 @@ fn flat(b: &Brep, n: V, at: f64, near: V) -> FaceId {
                 let c = f.bounding_box().unwrap();
                 let (mut s, mut k) = (Vec3::ZERO, 0.0);
                 for p in c.corners() {
-                    s = s + v3([p.x, p.y, p.z]);
+                    s += v3([p.x, p.y, p.z]);
                     k += 1.0;
                 }
                 (s * (1.0 / k) - v3(near)).length()
@@ -108,7 +108,7 @@ fn round(b: &Brep, r: f64, near: V) -> FaceId {
             }
             _ => false,
         })
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     assert_eq!(hit.len(), 1);
     hit[0]
@@ -259,4 +259,266 @@ fn a_round_wall_moved_past_a_bore_is_refused_by_name() {
     );
     let (v, w) = (vol(&grown(5.0).unwrap().body), vol(&want));
     assert!((v - w).abs() < 1e-7 * w, "{v} against {w}");
+}
+
+/// One move and the body it means.
+struct Asked {
+    name: &'static str,
+    body: Brep,
+    faces: Vec<FaceId>,
+    by: Motion,
+    want: Brep,
+}
+
+/// The faces of `b` that lie in the closed box from `lo` to `hi`.
+fn within(b: &Brep, lo: V, hi: V) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| {
+            f.bounding_box().unwrap().corners().iter().all(|p| {
+                [p.x, p.y, p.z]
+                    .iter()
+                    .zip(lo.iter().zip(&hi))
+                    .all(|(c, (l, h))| *c > l - 1e-3 && *c < h + 1e-3)
+            })
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// Moves of several faces whose swept spaces overlap, none of which crosses another face.
+fn overlapping() -> Vec<Asked> {
+    let mut all = Vec::new();
+    let mut ask = |name, body: &Brep, faces: Vec<FaceId>, by: Motion, want: Brep| {
+        all.push(Asked {
+            name,
+            body: body.clone(),
+            faces,
+            by,
+            want,
+        });
+    };
+    let air =
+        |x: [f64; 2], y: [f64; 2], z: f64| cut(&plate(), &pocket([x[0], y[0], z], [x[1], y[1]]));
+    let b = pocketed();
+    let whole = within(&b, [17.0, 20.0, 5.0], [31.0, 30.0, 20.0]);
+    ask(
+        "pocket aside",
+        &b,
+        whole.clone(),
+        by([3.0, 2.0, -2.0]),
+        air([20.0, 34.0], [22.0, 32.0], 3.0),
+    );
+    ask(
+        "pocket past itself",
+        &b,
+        whole.clone(),
+        by([20.0, 0.0, 0.0]),
+        air([37.0, 51.0], [20.0, 30.0], 5.0),
+    );
+    ask(
+        "pocket past itself and deeper",
+        &b,
+        whole.clone(),
+        by([20.0, 12.0, -2.0]),
+        air([37.0, 51.0], [32.0, 42.0], 3.0),
+    );
+    ask(
+        "pocket grown",
+        &b,
+        whole.clone(),
+        Motion::Offset(mm(-2.0)),
+        air([15.0, 33.0], [18.0, 32.0], 3.0),
+    );
+    ask(
+        "pocket shrunk",
+        &b,
+        whole,
+        Motion::Offset(mm(2.0)),
+        air([19.0, 29.0], [22.0, 28.0], 7.0),
+    );
+    let corner = floor_and_wall(&b).to_vec();
+    ask(
+        "floor and wall out",
+        &b,
+        corner.clone(),
+        by([4.0, 0.0, -2.0]),
+        air([17.0, 35.0], [20.0, 30.0], 3.0),
+    );
+    ask(
+        "floor up, wall out",
+        &b,
+        corner,
+        by([4.0, 0.0, 2.0]),
+        air([17.0, 35.0], [20.0, 30.0], 7.0),
+    );
+
+    let boss = |lo: V, hi: V| add(&plate(), &block([lo[0], lo[1], 10.0], hi));
+    let b = boss([10.0, 20.0, 20.0], [20.0, 30.0, 30.0]);
+    let whole = within(&b, [10.0, 20.0, 20.0], [20.0, 30.0, 30.0]);
+    ask(
+        "boss aside",
+        &b,
+        whole.clone(),
+        by([3.0, 2.0, 1.0]),
+        boss([13.0, 22.0, 20.0], [23.0, 32.0, 31.0]),
+    );
+    ask(
+        "boss past itself",
+        &b,
+        whole.clone(),
+        by([20.0, 5.0, 0.0]),
+        boss([30.0, 25.0, 20.0], [40.0, 35.0, 30.0]),
+    );
+    ask(
+        "boss grown",
+        &b,
+        whole.clone(),
+        Motion::Offset(mm(2.0)),
+        boss([8.0, 18.0, 20.0], [22.0, 32.0, 32.0]),
+    );
+    ask(
+        "boss shrunk",
+        &b,
+        whole,
+        Motion::Offset(mm(-2.0)),
+        boss([12.0, 22.0, 20.0], [18.0, 28.0, 28.0]),
+    );
+
+    let b = plate();
+    let every: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    ask(
+        "block away",
+        &b,
+        every,
+        by([100.0, 0.0, 7.0]),
+        block([100.0, 0.0, 7.0], [160.0, 50.0, 27.0]),
+    );
+    let ends = vec![
+        flat(&b, Z, 20.0, [30.0, 25.0, 20.0]),
+        flat(&b, Z, 0.0, [30.0, 25.0, 0.0]),
+    ];
+    ask(
+        "top and bottom past each other",
+        &b,
+        ends,
+        by([0.0, 0.0, 30.0]),
+        block([0.0, 0.0, 30.0], [60.0, 50.0, 50.0]),
+    );
+
+    let slot = |x: f64| cut(&plate(), &block([x, -1.0, 5.0], [x + 6.0, 51.0, 30.0]));
+    let b = slot(20.0);
+    let sides = vec![
+        flat(&b, X, 20.0, [20.0, 25.0, 12.0]),
+        flat(&b, X, 26.0, [26.0, 25.0, 12.0]),
+    ];
+    ask(
+        "slot past itself",
+        &b,
+        sides,
+        by([15.0, 0.0, 0.0]),
+        slot(35.0),
+    );
+
+    let rib = |x: f64| add(&plate(), &block([x, 0.0, 10.0], [x + 6.0, 50.0, 30.0]));
+    let b = rib(20.0);
+    let sides = vec![
+        flat(&b, X, 20.0, [20.0, 25.0, 25.0]),
+        flat(&b, X, 26.0, [26.0, 25.0, 25.0]),
+    ];
+    ask(
+        "rib past itself",
+        &b,
+        sides,
+        by([15.0, 0.0, 0.0]),
+        rib(35.0),
+    );
+
+    let hollow = |x: f64, z: f64| cut(&plate(), &block([x, 20.0, z], [x + 8.0, 30.0, z + 8.0]));
+    let b = hollow(10.0, 5.0);
+    let inner = within(&b, [10.0, 20.0, 5.0], [18.0, 30.0, 13.0]);
+    ask(
+        "cavity past itself",
+        &b,
+        inner,
+        by([20.0, 0.0, 2.0]),
+        hollow(30.0, 7.0),
+    );
+
+    let step = |x: f64, z: f64| cut(&plate(), &block([x, -1.0, z], [70.0, 51.0, 30.0]));
+    let b = step(30.0, 10.0);
+    let two = vec![
+        flat(&b, X, 30.0, [30.0, 25.0, 15.0]),
+        flat(&b, Z, 10.0, [45.0, 25.0, 10.0]),
+    ];
+    for (name, d) in [
+        ("step in", [-5.0, 0.0, -3.0]),
+        ("step out", [5.0, 0.0, 3.0]),
+        ("step across", [5.0, 0.0, -3.0]),
+    ] {
+        ask(name, &b, two.clone(), by(d), step(30.0 + d[0], 10.0 + d[2]));
+    }
+
+    let blind = |x: f64, z: f64| cut(&plate(), &cyl([x, 25.0, z], Z, 5.0, 40.0));
+    let b = blind(15.0, 5.0);
+    let bore = within(&b, [10.0, 20.0, 5.0], [20.0, 30.0, 20.0]);
+    ask(
+        "blind hole aside",
+        &b,
+        bore.clone(),
+        by([3.0, 0.0, -2.0]),
+        blind(18.0, 3.0),
+    );
+    ask(
+        "blind hole past itself",
+        &b,
+        bore,
+        by([25.0, 0.0, 0.0]),
+        blind(40.0, 5.0),
+    );
+    let stud = |x: f64, z: f64| add(&plate(), &cyl([x, 25.0, 10.0], Z, 5.0, z - 10.0));
+    let b = stud(15.0, 30.0);
+    let round = within(&b, [10.0, 20.0, 20.0], [20.0, 30.0, 30.0]);
+    ask(
+        "stud aside",
+        &b,
+        round.clone(),
+        by([3.0, 0.0, 2.0]),
+        stud(18.0, 32.0),
+    );
+    ask(
+        "stud past itself",
+        &b,
+        round,
+        by([25.0, 0.0, 0.0]),
+        stud(40.0, 30.0),
+    );
+    all
+}
+
+/// The coordinator's condition on this row: a move whose faces' spaces overlap and that was built
+/// right before is still built right. Every kind of it at once, so that a loss names them all.
+#[test]
+fn moves_whose_spaces_overlap_are_still_built() {
+    let mut lost = Vec::new();
+    for a in overlapping() {
+        let back: Vec<FaceId> = a.faces.iter().rev().copied().collect();
+        for picks in [&a.faces, &back] {
+            let got = match with_cx(|cx| move_faces(&a.body, picks, a.by, cx)) {
+                Ok(d) => {
+                    let (v, w) = (vol(&d.body), vol(&a.want));
+                    let clean = with_cx(|cx| scx_check::check(&d.body, cx, Scope::Full).unwrap());
+                    let right = (v - w).abs() < 1e-7 * w
+                        && d.body.faces().len() == a.want.faces().len()
+                        && clean.is_clean();
+                    if right {
+                        continue;
+                    }
+                    format!("{v} for {w}, {} faces, {clean:?}", d.body.faces().len())
+                }
+                Err(e) => format!("{e:?}"),
+            };
+            lost.push(format!("{} ({}): {got}", a.name, a.faces.len()));
+        }
+    }
+    assert!(lost.is_empty(), "{}", lost.join("\n"));
 }
