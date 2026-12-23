@@ -149782,3 +149782,37 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
   here chamfer 4 and rounds 5 and 9 keep the column's 1.198789, 0.827642 and 18.676427, and the pin builds those and the chamfer of 5.
 - Not covered: a cut through the part under a concave round reads its walls upright over the foot's width.
 - sampled: none added. retries: none.
+
+
+## PF7151, first part, as built (12-23, area-blend-offset-2): the order at an offset face's own seam
+
+The offset of a blend round two closed rims was built with the right area, and the full check left
+the order at its seam undecided (`RadialOrder`, `Enclosure`): an offset's own partials have no
+enclosure, so `Surface::normal_over` gave none. `scx-check` `radial.rs` now reads an offset's normal
+from its base (`Surface::normal_direction_over`: a positive multiple where the offset is proved free
+of folds, else none). As a ball's normal read about its axis, it is of another scale than a chart's,
+so the centred form, the tie's stretch and the degenerate excuse do not use it (`Normal::Scaled`).
+
+Tests: `scx-surfacing/tests/blend_seam_offset.rs`, the closed cubic through 41 stations round two rims
+of radius 8, offset by 0.02 and 0.5 both ways: areas `A + 2 pi d 10` within 5e-6, Full clean; and
+the seam's order decided by itself. Open: the offset's time (6.4 s at 0.02 and 14.8 s at 0.5 at the
+origin, release; past 400 s at x = 2000; the pin 1.1, 1.0 and 1.4 s).
+
+### PF7328: the direction where the fold check did not look
+
+`Offset::normal_direction_over` gave the base's normal wherever the fold check had said `Clear` and the
+box lay on the net. The check runs over the face's box (`Offset::regular`), or over the face's part of it
+alone (`Offset::on_region`); past that the offset may fold, and its normal then runs against the base's.
+On `(x, v, x^2)` moved by 1 and cleared for `u` in [3/4, 1], the normal at `u = 1/4` is `-2 Z` and the base's
+gave `+2 Z`. Now the check's answer is used inside its box, where it covered the whole of it, and any other
+box is asked the check's own test of a piece (`Phi` and `Psi` above zero over it): no direction without it.
+An offset of an offset asks each in turn.
+
+- Tests, red on the old helper: `no_direction_is_given_where_an_offset_folds_past_its_face` (reversed, mirrored
+  and nested too) and `no_direction_is_given_where_an_offset_folds_off_its_region`.
+- The other callers, by reading: `scx-blend` `wedge.rs` reads the normals over the boxes of an edge's pcurves,
+  whose points are on the face, where the check holds; only the box round them can pass it. It also reads one
+  over the foot of a followed point, which can leave the face: there the old answer could be backwards.
+  `recognize/agree.rs` reads the pieces of the asked box. No wrong body was found through any of them.
+- sampled: none. retries: none. slow-downs: one shape enclosure for each piece of the base in a box past the
+  proved one, where there was none; not measured.
