@@ -152796,3 +152796,77 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+
+## PF7319 as built (12-23): the plan's reads at a chain's end are proofs in Prove
+
+The plan reads where a rail crosses a smooth seam near its chain's end, and decides whether the cap cuts the rail, the ball rolls on, or
+the end faces cut the round. These reads were `f64` comparisons in every mode, with no tag. They are now the decision site
+`Owed::EndReads` (91), chosen at one fork (`plan::ends_read`): Sample reads as the pin does and marks the body, Prove encloses.
+
+| read | what it permits | Prove |
+|---|---|---|
+| `before_cap`, `mid_link`, `inside_end_faces`, `section_clear` | a roll-on to the End | shown wherever the crossing may be |
+| `holds_ball` | the same | `end_tight::holds_ball`: no direction curves tighter than the ball, over a cover of the crossing's places |
+| `at_cap`, `cap_cuts` | the cap cuts the rail | the crossing's whole range is on the plane or past it |
+| `capped_at_end` | the same | also that each edge there turns away, or keeps the round run on in the part (`run_on_shown`, no) |
+| `past_the_cap` | a crossing is dropped | the whole range is past the square plane and past the held one; that an End is there is read as the corner reads it |
+| `stall_capped` | a stall is passed over | the range is on the square plane or past it, and not before the held cap's: that plane is the one the cap is built on, its normal's length enclosed |
+| `cut_by_end_faces` | the end faces cut the rail | the whole range is past the plane |
+| `ends_past_bend` | the same | the round run on leaves the part (`run_on_shown`, yes); that the edge continues the round's, in its bend, is read |
+| `ends_on_end_faces` | the end faces cut the rail | also that no edge there runs on under a cap (`none_caps`) |
+
+- `none_caps`: an edge that shares no face with the round's, is closed, or is an earlier pass's is none by topology. Any other is shown
+  to turn away, or to take the round run on out of the part, by the run-on's rule (`leaves_shown`). Asking only
+  that every edge turn away lost four bodies of `law_on_round` in Prove (a third law round at a cube's corner and in an inside corner,
+  a pocket's fourth edge twice): there an earlier round's end arc does run on from the edge, and leaves the part.
+- `section_clear` bounds the section the net is made of, of any kind, by its own homogeneous control points over the crossing's stretch
+  (`Blend::section_behind_over`): their height over the end plane is below zero and their weight above, after up to ten halvings. The
+  section lies in the plane of its two radii. The first form turned the arc in the spine's normal plane, as main does: the station's
+  centre is in that plane, the feet need not be. A unit ball at the origin on feet `(a, 0, a)` and `(0, a, a)`, `a = sqrt(1/2)`, spine
+  along `z`, has its arc's middle at `(1, 1, 2) / sqrt(6)`; against the end plane `0.2 x + 0.2 y + z = 0.94` both feet stand at 0.8485
+  and the middle at 0.9798, and it read as clear. A Gⁿ section on a NURBS support has no enclosure, so Prove rolls nothing on there.
+- `leaves_shown` settles a local rule, the pin's: the terms of the two edges' series at the vertex, to the sixth order, compared over the
+  shorter chord in the one frame read there (the direction along `e` and the one into the face, as they are). It encloses the terms, and
+  takes both tolerances where the slope's test may go either way and both branches where which order decides is not certain. It does not
+  bound the series' remainders, so it is no proof of where the edge lies along the span: over a straight edge, `0.01 x^2 - 0.02 x^4`
+  has the terms of an edge that leaves, and is back under it from 0.707. Neither answer is given where the values disagree, and neither
+  the cap (`capped_at_end`) nor the end (`ends_past_bend`) is taken then.
+- Where a range straddles the tolerance nothing is shown, and the rail is neither capped nor rolled on by it.
+- `holds_ball` keeps the `f64` read first in both modes: a face it finds too tight is not held, which permits nothing. The proof is asked
+  only where the read says it holds. A stop or a spent budget in finding the foot is passed on, not taken for a miss.
+- `curvature_toward` reads in a frame square on the surface (`end_tight::square_frame`) in all modes. The pin's form divides by
+  `E G - F^2`, which a long shear of the parameters rounds away: 0.8 read as 1.167 at a shear of 65536.
+- A second order of zero is not told from its rounding, and in the rule one that is not zero decides: so where only an order above the third
+  makes the edge leave (a G2 round's end profile), `leaves_shown` answers neither.
+- Not every read is a proof. Still `f64` in every mode: `at_smooth_end` where the plan settles the ends before the trace (`Rims`, row
+  PF7593), which says toward which ends a march may stall, and the plan's other readings of a corner (`at_smooth`, `bend_runs_on`,
+  `continues_at`), which the corner itself makes too.
+- No wrong body was found on main from any of these reads (36 rounds on a block whose side's parameters lean by up to 3e8; those from
+  3e7 on did not finish).
+- Nor from the section in the spine's plane. The feet above as a real corner (two walls `x, y = a (1.5 - s^3 + s^4 / 2)`, `s = z / a`, cut
+  by `0.2 x + 0.2 y + z` at 0.94 and at 1) are refused at 0.3, 0.6, 0.9 and 1, on main and here alike. The unit ball cannot roll there:
+  feet as low as those need a wall that curves tighter than the ball between the edge and the foot. Of 400 rounds of 0.05 to 0.45 on
+  gentler such corners under slanted ends, 132 build and are clean and 268 are refused, line for line as on main. It is not shown that
+  any of them reaches the section's test.
+
+Tests: scx-blend `plan_reads` (a block rounded onto a side of radius 2 whose parameters lean: 1.9 builds at 571.505457302, the pin's
+volume at the same input, and is marked only in Sample; 2.02 and 2.2 are too large); `end_tight::tests` for the held form, the sheared
+reading and a knot line. `scx-surface` `blend::net::clear` (the arc above, both orders of the feet, a plane that cuts it
+and one that clears it; opposite radii); `plan::tests::a_run_on_is_shown_only_where_every_value_agrees`. docs/12 `sheared-patch-curvature-misread`.
+
+One outcome moved in the whole run: `every-fillet-after-fillet-curvature-front-then-side-r3#3` is refused as before, and the radius its
+message names moves in the last digit (1.8108650312362589 to 1.810865031236259), the curvature being read by the new formula.
+
+| the op alone, 1e6 instructions, release | main, Sample | now | main, Prove | now | pin |
+|---|---:|---:|---:|---:|---:|
+| the block, r 1.9 (built) | 173.9 | 173.9 | 422.0 | 422.2 | 3025 |
+| the block, r 2.02 (refused) | 56.7 | 56.7 | 96.5 | 96.5 | 211 |
+| the third law round at a cube's corner (built) | 102.8 | 102.8 | 1415.3 | 1415.3 | not measured |
+
+The pin's figures are its fillet call at 6fc7c8262c on the block read from STEP, less a run that only reads it.
+
+The table was taken before the section's bound and the run-on's rule took their last form. Those, on whole tests that reach the section
+(`strip_step`, bodies, rounds and checks together; instructions, main / now): one strip and a far round 46873.9e6 / 46878.7e6, the one
+strip 154820e6 / 154844e6 (0.01 and 0.02 %). Neither has the op alone.
+
+sampled: `EndReads`, prove and sample. retries: none. slow-downs: the two above; a refused roll-on in Prove also bounds its section.

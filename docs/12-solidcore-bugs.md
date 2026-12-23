@@ -399,6 +399,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`breakout-round-on-nurbs-faces-refused`](#breakout-round-on-nurbs-faces-refused): the edges where a hole breaks out through a rounded corner, rounded, are refused when the faces are exact NURBS.
 - [`chamfers-meeting-past-a-short-side-leave-a-stub`](#chamfers-meeting-past-a-short-side-leave-a-stub): two top chamfers of a prism that meet past a short side between them leave a stub, or are refused for room.
 - [`tread-raised-past-the-upper-top-refused`](#tread-raised-past-the-upper-top-refused): a step's tread raised past the top beside it is refused, though the body is a plain step the other way up.
+- [`sheared-patch-curvature-misread`](#sheared-patch-curvature-misread): on a face whose parameters lean far along it, the round's test of the face's curvature reads a wrong curvature, the block's volume is read wrong, and a round that fits is refused.
 
 ## Wrong solids
 
@@ -7104,3 +7105,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF6806): every swept point, the corner named (`CornerNotMitred`). Below `d` = 70.71, where the plane misses the line, both mitre and agree.
 - Evidence: scx-make `tests/mitre_reach.rs`, `tests/sc_b16_loft.rs`.
 - Row: PF6806 (scx's own ledge, fixed). Seen: pin 54472e42f5.
+
+### `sheared-patch-curvature-misread`
+
+**On a face whose parameters lean far along it, solidcore reads a wrong curvature and a wrong volume, and refuses a round that fits.**
+- Input (scx-blend `tests/plan_reads.rs`, `leaning`): a leaning block 10 x 10, its bottom running on smoothly into a parabolic side of radius 2; that side as an exact 3 x 2 net whose parameters lean by L of its own units over its width of 2. The points of the face are the same at every L. The left bottom edge rounded.
+- Truth: the points are the same, so nothing depends on L. Volume `579.252873563`. The side's curvature at the seam is `0.5`, so a round of 1.9 rolls on over it.
+- solidcore (pin 6fc7c8262c, all fixes on, the block read from STEP): r 1.9 builds at L 0 and 1e4, volume 571.505457302 and ...303; refused with status 1001 at 3e6 and 3e7, and as too large at 1e8 and 3e8. The block itself measures 579.252934604 at 3e6, 579.260686117 at 3e7, and nothing at 1e8.
+- By reading the source: `largest_curvature_toward_ball` (`session/ball_regular.rs`) divides by `E G - F^2`, which loses every digit once L is about 1e8. The same formula in `f64` reads the true 0.5 as 0.476 to 0.556 at 3e7 and as 0.555 and 0.909 at 1e8. That this reading causes any of the refusals above was not traced.
+- scx: the same formula until row PF7319; now read in a frame square on the surface, 0.8 as 0.8 to 1e-9 at a shear of 65536 (it read 1.167). It also refuses r 1.9 at 3e6 (too large in Sample, stalled in Prove), and does not finish from 3e7.
+- Evidence: `end_tight::tests::a_shear_of_the_parameters_changes_nothing`. Seen: pin 6fc7c8262c.
