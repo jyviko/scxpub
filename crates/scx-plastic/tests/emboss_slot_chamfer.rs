@@ -30,7 +30,7 @@
     clippy::panic
 )]
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, SQRT_2};
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -171,9 +171,13 @@ fn a_chamfer_as_deep_as_the_wrapped_slot_is_refused_where_it_reaches_the_rim() {
 fn a_shallower_chamfer_of_the_wrapped_slot_has_its_true_volume() {
     let body = chamfered(0.15).expect("0.15 leaves a strip of every wall");
     let removed = PI * R * R * 20.0 - volume(&body);
+    // the round ends' chamfers are traced to the model's fitting accuracy: over the chamfer's
+    // width and the slot's outline that is the most the volume may be off by
+    let area = 0.15 * SQRT_2 * (4.0 + PI);
+    let traced = Document::default().resolution().approx().mm() * area;
     assert!(
-        (removed - POCKET_015).abs() <= 1e-7,
-        "pocket {removed}, want {POCKET_015}"
+        (removed - POCKET_015).abs() <= traced,
+        "pocket {removed}, want {POCKET_015} to {traced:.1e}"
     );
     let found = with_cx(|cx| check(&body, cx, Scope::Full)).unwrap();
     assert!(found.list.is_empty(), "{:?}", found.list);
