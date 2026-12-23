@@ -66,6 +66,7 @@ use crate::arc_runs;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{Arcs as ArcRuns, general_reach};
+use crate::flat_side::{flattened, lies_flat, onto_axis};
 
 /// How far a revolve turns about its axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -502,7 +503,7 @@ impl Plan {
                 take(q.r, q.h, q.h);
             }
             match p.shape {
-                Shape::Line => {}
+                Shape::Line { .. } => {}
                 Shape::Arc { c, radius, .. } => take(c.r + radius, c.h - radius, c.h + radius),
                 Shape::Ellipse { c, a, b, .. } => {
                     let (er, eh) = (fmath::hypot(a.0, b.0), fmath::hypot(a.1, b.1));
@@ -546,7 +547,9 @@ impl Rh {
 /// A piece's path from its start to its end.
 #[derive(Debug, Clone, Copy)]
 enum Shape {
-    Line,
+    /// `given` is how far the ends stood from the axis in the profile, before one within the
+    /// resolution of it was put on it.
+    Line { given: [f64; 2] },
     /// Round the circle about `c` of `radius`, counter-clockwise in `(rho, h)` when `ccw`,
     /// over `sweep` (a whole turn for a whole circle, whose ends are one point).
     Arc {
@@ -576,10 +579,7 @@ enum Shape {
     /// A run of segments of one curve as the one B-spline they are
     /// ([`Plan::splines`]`[id]`, in `(rho, h, 0)`), from the run's start to its end over
     /// `[0, len]`: a generator, none of its inner control points on the axis.
-    Spline {
-        id: usize,
-        len: f64,
-    },
+    Spline { id: usize, len: f64 },
 }
 
 impl Shape {
@@ -1198,7 +1198,7 @@ fn pieces_of(
             let (a, b) = (rh(start), rh(end));
             let kind = if a.r == 0.0 && b.r == 0.0 {
                 Kind::OnAxis
-            } else if (a.h - b.h).abs() <= zone {
+            } else if lies_flat(a.h, b.h, zone) {
                 Kind::Plane {
                     h: 0.5 * (a.h + b.h),
                 }
@@ -1214,7 +1214,9 @@ fn pieces_of(
                 part: Part::Whole,
                 a,
                 b,
-                shape: Shape::Line,
+                shape: Shape::Line {
+                    given: [start.x.abs(), end.x.abs()],
+                },
                 kind,
             });
         }
@@ -1765,7 +1767,7 @@ impl<'p, 'd> Build<'p, 'd> {
         let next = self.next(l, j);
         let (va, vb) = (self.vertex(l, j, k)?, self.vertex(l, next, k)?);
         let m = match p.shape {
-            Shape::Line => self.asm.line(va, vb)?,
+            Shape::Line { .. } => self.asm.line(va, vb)?,
             Shape::Arc {
                 c,
                 radius,
@@ -1849,6 +1851,7 @@ impl<'p, 'd> Build<'p, 'd> {
             let mut split: Option<FaceId> = None;
             for j in 0..self.count(l) {
                 let p = self.piece(l, j)?;
+                self.note_left_out(&p);
                 if p.kind == Kind::OnAxis {
                     continue;
                 }
@@ -1880,6 +1883,27 @@ impl<'p, 'd> Build<'p, 'd> {
             }
         }
         Ok(walls)
+    }
+
+    /// Records what a straight piece's wall leaves out or fills (PF7446): laid on the plane at its
+    /// middle height ([`flattened`]), or with an end within the resolution of the axis put on it
+    /// ([`onto_axis`]).
+    fn note_left_out(&mut self, p: &Piece) {
+        let Shape::Line { given } = p.shape else {
+            return;
+        };
+        let turn = self.plan.sweep;
+        let flat = matches!(p.kind, Kind::Plane { .. })
+            .then(|| {
+                let at = |e: Rh| Point3::new(e.r, 0.0, e.h);
+                let axis = (Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+                flattened([at(p.a), at(p.b)], axis, turn)
+            })
+            .flatten();
+        let tip = onto_axis(given, [p.a.r, p.b.r], p.a.h - p.b.h, turn);
+        for r in flat.into_iter().chain(tip) {
+            self.asm.note_removed(r);
+        }
     }
 
     /// The wall of piece `j` of loop `l`.
