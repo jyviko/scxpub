@@ -603,8 +603,8 @@ impl Spine {
     ///
     /// Speeds, scale and tangents are read again at the new place, each curve from its own side.
     /// The joint stays where a speed there is zero or not finite, the curves stand further apart
-    /// than its gap or turn by `most` or more, a joint is there already, or either curve would be
-    /// cut back or run on by more than the zone, a bound of its length.
+    /// than its gap or turn by `most` or more, the place is a joint already (on either side), or
+    /// either curve would be cut back or run on by more than the zone, a bound of its length.
     #[must_use]
     pub fn last_joint_on_break(mut self, after: bool, most: f64) -> Self {
         let pieces = if after {
@@ -653,7 +653,7 @@ impl Spine {
         let wn = w * p.scale.abs();
         let joint = near(self.breaks(p.joint - w, p.joint + w), p.joint);
         let at = near(next.breaks(p.at - wn, p.at + wn), p.at);
-        if joint == p.joint && at == p.at {
+        if (joint == p.joint && at == p.at) || self.joints().contains(&joint) {
             return None;
         }
         let past = if after {
@@ -665,7 +665,8 @@ impl Spine {
             let d = spine
                 .enclose_derivs_over::<1>(Ivl::new(a.min(b), a.max(b)))
                 .d[0];
-            Vec3::new(d.x.mag(), d.y.mag(), d.z.mag()).length() * (b - a).abs() <= INNER_POLE_ZONE
+            let width = Ivl::new(b, b) - Ivl::new(a, a);
+            (d.norm() * width).mag() <= INNER_POLE_ZONE
         };
         if !past
             || (joint != p.joint && !short(self, p.joint, joint))
@@ -1343,6 +1344,23 @@ mod tests {
             assert_eq!(joined(2e-7, 0.0, 1e-3, 2e-3).joints(), [knot(2e-7)]);
             // a knot within the zone by the end's speed, 1.35e-6 along the curve: it stays
             assert_eq!(joined(9e-7, 1.0, 0.0, 2e-5).joints(), [0.0]);
+        }
+    }
+
+    // Three lines end to end along x, the middle one `5e-7` long: neither has a knot, and the only
+    // break near the last joint is the joint at the other end, which is not a place for it.
+    #[test]
+    fn a_joint_is_not_put_on_the_joint_at_the_other_end() {
+        let line = || Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap());
+        for after in [true, false] {
+            let t = if after { 5e-7 } else { -5e-7 };
+            let s = Spine::from(line())
+                .joined(!after, 0.0, line(), 0.0, !after, 1e-6)
+                .unwrap()
+                .joined(after, t, line(), t, after, 1e-6)
+                .unwrap();
+            assert_eq!(s.joints().len(), 2, "{after}");
+            assert_eq!(s.clone().last_joint_on_break(after, 1e-5), s, "{after}");
         }
     }
 

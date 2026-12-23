@@ -151432,7 +151432,7 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   the spine, so the net had a span that long: an inner pole (and at uprights 1 a crease) on the rounds beside an arc wall. `join_link` now
   puts the joint on a knot of either curve that stands within the curve check's inner pole zone (`Spine::last_joint_on_break`). Speeds,
   scale and tangents are read again there, each curve from its own side; the joint stays where the two no longer meet within the edges'
-  accuracy or the blend's angle there, or where either curve would be cut or run on by more than the zone. The disc cut off at 2.6 of 3, analytic, is clean in both modes and at the ball's volume (9601.831492 at uprights 0.5,
+  accuracy or the blend's angle there, where the place is a joint already, on either side of the spine, or where either curve would be cut or run on by more than the zone. The disc cut off at 2.6 of 3, analytic, is clean in both modes and at the ball's volume (9601.831492 at uprights 0.5,
   9601.969088 at 1; main clean and 0.0023 and 0.0045 off), and the quarter disc at uprights 1 builds under Sample (9812.236741061 against
   9812.236741429; main clean at 9811.692948, the pin 9811.936454).
 - Left refused by name, with main's body wrong: the quarter disc under Prove (a rail step not enclosed, `Rail`), and at uprights from 1.2 up to
