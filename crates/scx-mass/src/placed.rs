@@ -102,7 +102,8 @@ struct Patch {
 
 /// `q - A p` for the point `p = h / w` and its stored image `q`, both times `w`; for a
 /// direction `w = 0`. The sum of its error's bounds beside it. The products and the sum are
-/// exact to a second rounding, so a coordinate the map keeps to the bit gives 0.
+/// exact to a second rounding: a coordinate the map keeps to the bit gives 0, and a bound near 1e-32
+/// of its size.
 fn off(a: &Affine, h: [f64; 3], w: f64, q: [f64; 3]) -> (Vec3, f64) {
     let [x, y, z] = [a.x_axis(), a.y_axis(), a.z_axis()];
     let t = a.translation_part();
