@@ -150393,12 +150393,6 @@ sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured
   short, asked at the dispatch); four lab points under Prove, held to the truth.
 - sampled: no new site; a slope, whose rail's gap is measured after it (certified under Prove). retries: none.
 
-## PF5712 and PF7213 as built (12-23, area-pull-side-1): a face's facts against a pull
-
-## PF5712 and PF7213 as built (12-23, area-pull-side-1 to -3): a face's facts against a pull
-
-## PF5712 and PF7213 as built (12-23, area-pull-side-1 to -4): a face's facts against a pull
-
 ## PF5712 and PF7213 as built (12-23, area-pull-side-1 to -5): a face's facts against a pull
 
 Port of the pin's `query/pull_side.rs` and, for #36095, of `NetNormals::past`. The kernel gives

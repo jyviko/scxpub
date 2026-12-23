@@ -112,7 +112,8 @@ pub enum Catch {
     /// A cylinder across the pull with the material inside it, whose face runs through the
     /// ruling that faces straight back at the plane.
     FacesBack {
-        /// A point of that ruling on the face.
+        /// A point of the face within the body's coincidence of that ruling; at an end of the
+        /// face it can lie off the ruling itself.
         at: Point3,
     },
     /// An overhang neither found nor ruled out.
