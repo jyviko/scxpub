@@ -1247,6 +1247,43 @@ mod tests {
         }
     }
 
+    /// The section of a ball of radius 10 on its net past the net's pole, from a point `back` short of
+    /// it to one a tenth of a radian on, `beside` it by that angle: its arc is 1 long, however far the
+    /// parameters jump on the way. Read along the parameters alone it came out as another length, or
+    /// none.
+    #[test]
+    fn a_section_past_a_pole_has_its_own_length() {
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let ball = crate::Sphere::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap();
+        let ball = Surface::Sphere(ball);
+        let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let net = Surface::Nurbs(Arc::new(ball.to_nurbs(&over).unwrap()));
+        let free = &mut Budget::unlimited();
+        let stop = Stop::new();
+        for back in [0.005, 0.017_453_3, 0.05, 0.09] {
+            for beside in [0.0, 1e-9, 1e-6, 1e-4, 1e-3, 3e-3, 0.01, 0.03] {
+                let (sin, cos) = (fmath::sin(beside), fmath::cos(beside));
+                // the great circle through the pole's direction leant by `beside` about y
+                let up = Vec3::new(sin, 0.0, cos);
+                let on = |a: f64| up * (10.0 * fmath::cos(a)) + Vec3::Y * (10.0 * fmath::sin(a));
+                let (c, foot) = (on(-back), on(0.1 - back));
+                let d = Vec3::new(cos, 0.0, -sin);
+                let at = net.invert(Point3::ORIGIN + foot, None, None, free, &stop);
+                let got = super::super::section_arc(&net, c, d, c, at.unwrap().foot().at);
+                let off = got.map(|l| l - 1.0);
+                assert!(
+                    off.is_some_and(|x| x.abs() < 1e-9),
+                    "{back} {beside}: {off:?}"
+                );
+            }
+        }
+    }
+
     /// A stop set, or a budget spent, while the seam's point is inverted on the sheet rolled off
     /// comes out as itself, never as a section with no answer.
     #[test]

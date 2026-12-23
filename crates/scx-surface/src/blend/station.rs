@@ -8,6 +8,7 @@ use scx_algo::krawczyk::{
     Invert, KRAWCZYK_STEPS, Settle, contraction, krawczyk_region, krawczyk_region_refined, newton,
     newton_in_systems, newton_until, plus_c_times, scaled_contraction, start_minus_y,
 };
+use scx_num::budget::{Budget, Stop};
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::CurveJet;
 use scx_num::ring::Ring;
@@ -326,9 +327,18 @@ pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2)
     len.is_finite().then_some(len)
 }
 
+/// How far, in millimetres, a node of [`walk_section`] may stand from its two planes: Newton's own
+/// ending is far under it, and a start in another part of the net does not come near it.
+const WALKED: f64 = 1e-9;
+
+/// The units the inversion of one node's point may charge ([`walk_section`]): a fixed allowance, as
+/// the walk has no budget of its caller's.
+const REREAD: u64 = 1 << 20;
+
 /// The section [`section_arc`] measures, read at each of `nodes` in turn, the first nearest the
 /// foot: `see` takes its point `P(tau)` and `dP/dtau`. The parameters of the last node's point;
-/// `None` as [`section_arc`].
+/// `None` as [`section_arc`], and where a node's point is not found: Newton along the parameters
+/// first, then from the point a step in space comes to.
 fn walk_section(
     s: &Surface,
     (c, d): (Vec3, Vec3),
@@ -357,16 +367,11 @@ fn walk_section(
             sv,
         ))
     };
-    let mut x = uv;
-    let mut tau = 1.0;
-    for node in nodes {
-        // predictor along the section's tangent, then Newton onto the node's point
-        let (_, inv, ..) = at(x, tau)?;
-        let step = (node - tau) * ee;
-        x = Point2::new(x.x + inv[1] * step, x.y + inv[3] * step);
-        tau = node;
+    // Newton from `x` onto the node's point, and the system there; `None` where it does not
+    // settle
+    let settled = |mut x: Point2, node: f64| {
         for _ in 0..8 {
-            let (g, inv, ..) = at(x, tau)?;
+            let (g, inv, ..) = at(x, node)?;
             let du = inv[0] * g[0] + inv[1] * g[1];
             let dv = inv[2] * g[0] + inv[3] * g[1];
             x = Point2::new(x.x - du, x.y - dv);
@@ -374,10 +379,33 @@ fn walk_section(
                 break;
             }
         }
-        let (_, inv, p, su, sv) = at(x, tau)?;
-        see(p, su * (inv[1] * ee) + sv * (inv[3] * ee));
+        let (g, inv, p, su, sv) = at(x, node)?;
+        let off = (g[0].abs() / d.length()).max(g[1].abs() / ee.sqrt());
+        let along = su * (inv[1] * ee) + sv * (inv[3] * ee);
+        (off <= WALKED + 64.0 * f64::EPSILON * p.length()).then_some((x, inv, p, along))
+    };
+    let (_, inv, p, su, sv) = at(uv, 1.0)?;
+    let mut now = (uv, inv, p, su * (inv[1] * ee) + sv * (inv[3] * ee));
+    let mut tau = 1.0;
+    for node in nodes {
+        // predictor along the section's tangent, then Newton onto the node's point
+        let (x, inv, p, along) = now;
+        let step = node - tau;
+        let next = Point2::new(x.x + inv[1] * step * ee, x.y + inv[3] * step * ee);
+        // where the section passes beside a pole of a net, the parameters of the two nodes on
+        // either side are far apart: the step taken in space is read on the surface instead
+        now = match settled(next, node) {
+            Some(found) => found,
+            None => {
+                let near = Point3::ORIGIN + p + along * step;
+                let read = s.invert(near, None, None, &mut Budget::new(REREAD), &Stop::new());
+                settled(read.ok()?.foot().at, node)?
+            }
+        };
+        tau = node;
+        see(now.2, now.3);
     }
-    Some(x)
+    Some(now.0)
 }
 
 /// `size` read at the feet `uv` at spine parameter `t` (row `PF5145`, Brett's ruling D59): a
