@@ -280,7 +280,9 @@ impl Dice {
 }
 
 /// Forty edits of the openings of `base`: one moved, resized, filled in or opened again, or
-/// the last edit undone, each meshed at one of two display settings through one cache.
+/// the last edit undone, each meshed through one cache at one of two display settings or at a
+/// chord up to a tenth off the first, as a view zoomed a little asks: there a history made at
+/// one chord is read at another.
 fn walk(base: &Base, chords: [f64; 2], seed: u64) {
     let mut dice = Dice(seed);
     let home = base.holes(3);
@@ -311,10 +313,14 @@ fn walk(base: &Base, chords: [f64; 2], seed: u64) {
         before = last;
         let holes: Vec<Rect> = now.iter().copied().flatten().collect();
         let body = base.sheet(&holes);
-        let s = &specs[dice.next(2)];
+        let s = match dice.next(4) {
+            0 => specs[0].clone(),
+            1 => specs[1].clone(),
+            _ => spec(chords[0] * (1.0 + 0.1 * dice.part())),
+        };
         agree(
             &body,
-            s,
+            &s,
             &mut cache,
             &mut sum,
             &format!("step {step}, edit {edit}"),
