@@ -268,7 +268,7 @@ pub(super) fn recess(
         }
         _ => return Ok(None),
     };
-    if !d.is_finite() || d.abs() <= b.resolution().zone().mm() {
+    if !d.is_finite() || d == 0. {
         return Ok(None);
     }
     // Both the clearance test and the section must use the same
@@ -303,6 +303,13 @@ pub(super) fn recess(
     let event = scan(cx, &mut budget, |tick| {
         flat::event(b, id, (p, n), to, d, tick)
     })?;
+    // Even a sub-zone final stroke can reach the last support.
+    // Only a proved disappearance can bypass the small-move guard.
+    if d.abs() <= b.resolution().zone().mm()
+        && !(d > 0. && matches!(event, Some(flat::Event::Gone(_))))
+    {
+        return Ok(None);
+    }
     if event.is_none() {
         if d > 0. {
             let result = cx.metered(&mut budget, |cx| {
