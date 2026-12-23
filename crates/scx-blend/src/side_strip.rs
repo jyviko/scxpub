@@ -387,7 +387,6 @@ mod tests {
         let mut low = round(1.0);
         for (i, p) in low.iter_mut().enumerate() {
             match i {
-                0 | 12 => {}
                 1 | 2 => p[0] -= 4.0,
                 10 | 11 => p[0] += 4.0,
                 _ => {}
