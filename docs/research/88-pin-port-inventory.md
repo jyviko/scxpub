@@ -150613,3 +150613,15 @@ under Prove and on the NURBS twin) and cut 10 at 1.5 (`trace_station`). Tried an
 both of its edge's own faces further along, started again there. It built cut 15 up to 1.5, and broke four `notch` tests and
 one of `chain_beside_a_window`: there the neighbour's start is the right one, and a rail started on the edge's own faces
 leaves over an edge the run-out does not take (`Unrolled`).
+
+## PF7456 as built (12-23): PT67f's restart names every group at once
+
+`off_section` gave the first wrap whose seam leaves its section plane, and `mixed_passes` called itself on the whole body with that
+one group filled. Two such groups apart cost three starts, each kept on the stack of the last.
+
+- Now a pass names every such group before the blend starts again, and the starts run in one loop (`mixed_passes` over `ordered_passes`)
+  on one budget. A start after the second comes only for a pass the last one did not reach; each fills a group more, so they end.
+- A half pipe sunk in a slab is such a group. Work units, Prove / Sample: one pipe 1790 / 1818, two pipes apart 3492 / 3548, so two starts; before, 5700 under Sample.
+- Tests: `two_half_pipes_start_again_once_beside_a_post`: the debt, twice one pipe's volume, the work, and a post's closed form beside
+  them in both ask orders.
+- sampled: none new. retries: the same one, `ScxRetry`, now at `mixed_passes`; at most one start for each group, as before.
