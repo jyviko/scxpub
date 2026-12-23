@@ -90,8 +90,8 @@ impl Turns {
         if !matches!(target.shape, Shape::Cone { .. } | Shape::Torus { .. }) {
             return None;
         }
-        let ([ax, ay, az], _) = target.axes.along(*k.frame().x());
-        let ([bx, by, bz], _) = target.axes.along(*k.frame().y());
+        let ([ax, ay, az], ea) = target.axes.along(*k.frame().x());
+        let ([bx, by, bz], eb) = target.axes.along(*k.frame().y());
         let sign = k.sense().sign();
         let m = fmath::hypot(x, y);
         // Where the circle stands out from its centre along `d`.
@@ -142,8 +142,18 @@ impl Turns {
         let level = fmath::hypot(nx, ny);
         let (ux, uy) = (-ny / level, nx / level);
         let s = m.copysign(x * ux + y * uy);
-        // What the circle's plane leans, and the roundings of each direction.
-        let lean = (nz.abs() + TILT) * radius;
+        // What the circle's plane leans, and the roundings of each direction: none where the
+        // circle's own two are the surface's, to the bit, and the plane is the axis's exactly.
+        let exact = |v: [f64; 3], e: [f64; 3]| {
+            e == [0.0; 3]
+                && v.iter().filter(|x| **x == 0.0).count() == 2
+                && v.iter().any(|x| x.abs() == 1.0)
+        };
+        let lean = if nz == 0.0 && exact([ax, ay, az], ea) && exact([bx, by, bz], eb) {
+            0.0
+        } else {
+            (nz.abs() + TILT) * radius
+        };
         let off = [pad(cx + cy + skew + lean), pad(cz + lean)];
         let depart = pad(off[0] + off[1]);
         let mut about = None;
@@ -321,7 +331,8 @@ impl Turns {
                 // Twice from the one circle to the other and back, and once for a turn placed a
                 // rounding beside: `off / g` round where the tube's middle is `g` from the centre,
                 // which moves the distance by less than `off`.
-                if pad(far + 3.0 * off + rounding) > tol {
+                // Where it is that circle, its ends' own reading.
+                if off > 0.0 && pad(far + 3.0 * off + rounding) > tol {
                     return false;
                 }
                 let Shape::Cone { r: r0, k, .. } = target.shape else {
