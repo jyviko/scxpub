@@ -89,6 +89,9 @@ pub enum GeomCause {
     Surface(SurfaceError),
     /// An `OFFSET_SURFACE`'s offset of its basis is refused (a collapse, a spindle torus).
     Offset(OffsetError),
+    /// A `TRIMMED_CURVE` trims a circle or an ellipse at an angle too far from zero to say where
+    /// on it that is.
+    Trim,
 }
 
 /// Why a body is not built. Nothing of it is kept.
@@ -236,7 +239,7 @@ impl BuildError {
                 GeomCause::Surface(e) => e.kind(),
                 GeomCause::Offset(e) => e.kind(),
                 GeomCause::Curve(e) => e.kind(),
-                GeomCause::Placement => ErrorKind::Refused,
+                GeomCause::Placement | GeomCause::Trim => ErrorKind::Refused,
             },
             Self::Degenerate { .. }
             | Self::NotOrientable { .. }
@@ -299,6 +302,7 @@ impl fmt::Display for BuildError {
             Self::Malformed(e) => write!(f, "{e}"),
             Self::Geometry { entity, cause } => match cause {
                 GeomCause::Placement => write!(f, "#{entity} has an unusable placement"),
+                GeomCause::Trim => write!(f, "#{entity} is trimmed at an angle too far from zero"),
                 GeomCause::Curve(e) => write!(f, "curve #{entity}: {e}"),
                 GeomCause::Surface(e) => write!(f, "surface #{entity}: {e}"),
                 GeomCause::Offset(e) => write!(f, "offset surface #{entity}: {e}"),

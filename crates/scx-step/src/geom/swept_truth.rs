@@ -17,7 +17,7 @@
     clippy::too_many_lines
 )]
 
-use core::f64::consts::{FRAC_PI_2, PI};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt::Write as _;
 
 use scx_num::budget::{Budget, Stop};
@@ -410,6 +410,47 @@ fn a_circle_about_a_point_of_the_axis_revolves_to_its_sphere() {
             revolution_on(&s, &a, g, &ts, off * (1.0 + 1e-9) + 1e-12);
         } else {
             revolution_on(&s, &a, back(g), &ts, off * (1.0 + 1e-9) + 1e-12);
+        }
+    }
+}
+
+/// The half written whole turns off is the same half. The reader takes no number of 1e9 or more,
+/// but the file's own angle unit multiplies it after that: in a unit of 1e9 rad a trim of 1e8 is
+/// 1e17 rad, where an angle's own rounding is more than a turn, and the surface is refused by
+/// name.
+#[test]
+fn a_circles_trims_are_read_turns_off_and_refused_past_telling() {
+    let a = ax();
+    let read_in = |t: [f64; 2], sense: bool, ang: f64| {
+        let mut w = W::default();
+        let k = w.circle(a.at(0.0, 0.0, 1.0), a.y, a.v, 3.0);
+        let t = w.trimmed(k, t, sense);
+        let id = w.revolved(t, &a);
+        made(&w.read(id, Units { len: 1.0, ang }), None)
+    };
+    let read = |t, sense| read_in(t, sense, 1.0);
+    for sense in [true, false] {
+        let near = if sense { [0.0, PI] } else { [PI, 0.0] };
+        let (s, _) = read(near, sense).unwrap();
+        assert_eq!(kind(&s), "sphere");
+        for off in [[1000.0, 0.0], [0.0, 1000.0], [-1000.0, 1000.0]] {
+            let far = [near[0] + off[0] * TAU, near[1] + off[1] * TAU];
+            let first_on = if sense {
+                far[1] <= far[0]
+            } else {
+                far[1] >= far[0]
+            };
+            if first_on {
+                let (t, _) = read(far, sense).unwrap();
+                assert_eq!(t, s, "{far:?}");
+            }
+        }
+        for far in [[1e8, 0.0], [0.0, 1e8], [-1e8, 0.0], [1e8, 1e8]] {
+            assert_eq!(
+                read_in(far, sense, 1e9),
+                Err(NotMade::Bad(GeomCause::Trim)),
+                "{far:?}"
+            );
         }
     }
 }

@@ -149812,3 +149812,15 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
   here chamfer 4 and rounds 5 and 9 keep the column's 1.198789, 0.827642 and 18.676427, and the pin builds those and the chamfer of 5.
 - Not covered: a cut through the part under a concave round reads its walls upright over the foot's width.
 - sampled: none added. retries: none.
+
+## PF7429 as built (2026-12-23): a STEP conic's trims are wound in one step
+
+- A `TRIMMED_CURVE` of a circle or an ellipse whose second parameter lies behind the first (in the sense's way) runs on past it by whole
+  turns. The reader of swept surfaces added a turn at a time. The file's numbers are held under 1e9, so with an ordinary angle unit that
+  was 3e8 steps at most; but the file's own unit multiplies them after that, and past about 1e17 rad a turn is lost in the rounding and
+  the loop never ended. `scx_step::geom::swept::wound` takes the number of turns from one quotient, and of that count, one less and one
+  more the first whose computed end lies strictly past the start (review 1227W: 11 turns on from 0 landed on a start written as 11 turns).
+- A trim further than 2^40 radians from zero, where the next `f64` is 2^-12 on, is refused by name (`GeomCause::Trim`), either way round.
+  That range is a choice; two trims already in order are refused past it too, which were read before.
+- The other readers were read for the same loop: IGES steps a turn on from angles of `atan2`, twice at most; DXF reduces modulo 360.
+- sampled: none. retries: none. slow-downs: none.
