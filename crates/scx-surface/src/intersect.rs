@@ -40,11 +40,10 @@
 //! cylinder and sphere `g` is a function of the distance, so the curve moves steadily toward
 //! or away from the surface there. On the others it is the distance times a factor that
 //! changes with the place (the cone's `(rho - R)(rho + R)`), so its turns are not the
-//! distance's: between two near events the curve may leave `tol` and come back. Each such
-//! stretch is bounded, and one that leaves is parted by a far event where it does (module
-//! `strays`). (From a near event to a far one, or between two far ones, no bound is taken: a
-//! second approach to within `tol` that does not reach the surface, beside events that are
-//! nearly as near, may go unreported.) An event is near when the curve is within `tol` of the
+//! distance's: between two events the curve may leave `tol` and come back, or come within it
+//! and leave. Each stretch is bounded: where it leaves between near events it is parted by a far
+//! one, and where it comes near beside a far one and goes again that approach is an event, a turn
+//! at its nearest place (module `strays`). An event is near when the curve is within `tol` of the
 //! surface there (a root always is, but the cone's far nappe). A run of near events is one
 //! stretch within `tol` of the surface:
 //!
@@ -182,7 +181,8 @@ impl CurveSurfaceHit {
 ///   Bézier piece by piece against them (research 80 `BO23g`).
 /// - [`SurfaceError::Undecided`] (Unsupported) where a stretch of the curve between two places
 ///   near a cone, torus, skew revolved line or oblique cylinder is neither proved within the
-///   tolerance nor found to leave it (module `strays`), where a NURBS curve's root near `t` cannot be
+///   tolerance nor found to leave it, or beside a far one comes to it and is not told to pass it
+///   (module `strays`), where a NURBS curve's root near `t` cannot be
 ///   certified at the resolution, or the patch search cannot decide a box down to it (a ray
 ///   through a pole, a NURBS curve flatter against the patch than the resolution resolves):
 ///   never a lost hit or an empty answer.
@@ -1066,25 +1066,29 @@ fn isolate(
         }
     }
     in_order(&mut events);
-    let period = path.closed.then_some(TAU);
-    let strips = || strays::Strip::all(path, target);
-    let pace = || {
-        Some(strays::Pace {
-            speed: path.speed(),
-            rounding: path.rounding(target),
-        })
-    };
-    strays::part_strays(
-        c,
-        target,
-        &mut events,
-        period,
-        pace,
-        strips,
-        tol,
-        budget,
-        stop,
-    )?;
+    if !target.by_distance() {
+        let pace = || {
+            Some(strays::Pace {
+                speed: path.speed(),
+                rounding: path.rounding(target),
+            })
+        };
+        let motion = strays::Motion {
+            pace: &pace,
+            bends: &|_| Some(path.bends(target)),
+        };
+        strays::part_strays(
+            c,
+            target,
+            &mut events,
+            path.closed.then_some(TAU),
+            &motion,
+            || strays::Strip::all(path, target),
+            tol,
+            budget,
+            stop,
+        )?;
+    }
     // With an end dropped as apart the curve is not on the surface there, so the events
     // left being all near (or none at all) is no overlap: the runs' roots and turns are
     // the hits, and with no event there is none (PF2882 review).
@@ -1594,6 +1598,39 @@ impl Path {
             PathKind::Hyperbola { a, b, .. } => (a.length() + b.length()) * fmath::cosh(s),
         };
         most * (1.0 + 16.0 * f64::EPSILON)
+    }
+
+    /// How the curve moves over the whole extent.
+    fn bends(&self, target: &Target) -> strays::Bends {
+        let s = self.extent.min().abs().max(self.extent.max().abs());
+        let off = |p: Point3| {
+            let (x, y, z) = target.axes.local(p);
+            fmath::hypot(fmath::hypot(x, y), z)
+        };
+        let (place, turn) = match self.kind {
+            PathKind::Line { origin, direction } => {
+                let end = |t: f64| off(origin + direction * t);
+                (end(self.extent.min()).max(end(self.extent.max())), 0.0)
+            }
+            PathKind::Conic { centre, a, b } => {
+                let r = a.length() + b.length();
+                (off(centre) + r, r)
+            }
+            PathKind::Parabola { vertex, a, b } => {
+                let (a, b) = (a.length(), b.length());
+                (off(vertex) + a * s * s + b * s, 2.0 * a)
+            }
+            PathKind::Hyperbola { centre, a, b } => {
+                let r = (a.length() + b.length()) * fmath::cosh(s);
+                (off(centre) + r, r)
+            }
+        };
+        strays::Bends {
+            place,
+            speed: self.speed(),
+            turn,
+            rounding: self.rounding(target),
+        }
     }
 
     /// The point and velocity at `t` in the target's axes.
@@ -2153,6 +2190,14 @@ impl Target {
                 sx * sx + sy * sy + r * r
             }
         }
+    }
+
+    /// Whether the equation is a function of the distance alone, so that both turn together.
+    fn by_distance(&self) -> bool {
+        matches!(
+            self.shape,
+            Shape::Plane | Shape::Cylinder { .. } | Shape::Sphere { .. }
+        )
     }
 
     /// The distance from the surface of the point at `l` in the axes.

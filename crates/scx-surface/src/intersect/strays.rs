@@ -1,32 +1,42 @@
 // Written for solidcorex. Apache-2.0.
-//! Where a curve leaves the tolerance between two places it is near a cone or a torus (PF7175).
+//! Where a curve leaves the tolerance of a cone or a torus, or comes within it, between two events
+//! (PF7175, PF7294).
 //!
 //! The roots and turns of the equation `F` ([`Target::equation`]) part the curve into stretches
 //! where `F` is monotone. On a plane, cylinder or sphere `F` depends on the distance alone, so
 //! the distance is monotone there too. On the others it is the distance times a factor that
-//! changes with the place (on a cone twice the radius, near enough), so a curve that runs
-//! towards the apex can go more than `tol` out between two events that are both within it: a
+//! changes with the place (on a cone twice the radius, near enough), so the distance has turns
+//! of its own. A curve can go more than `tol` out between two events that are both within it (a
 //! parabola that touches a cone, rises `1.05 tol` off it and crosses it again has a root, a turn
-//! at `0.94 tol` and a root (t2 1222sF).
+//! at `0.94 tol` and a root, t2 1222sF), and can come within `tol` between two that are not (a
+//! curve at `1.05 tol` at its ends and `0.95 tol` in the middle, moving away from the axis
+//! all the while, has neither root nor turn, t2 1222xE).
 //!
-//! [`part_strays`] reads each stretch between two near events. The places within `tol` of the
-//! surface are those between its two parallels `tol` to either side, which are cones and tori
-//! again: signs of polynomials in the curve's own coordinates ([`Strip::clear`]). A cell's
-//! coordinates are taken to Bernstein form over the cell, each with a bound of its error, so
-//! coefficients of one sign prove the whole cell; and as the curve and the parallel are taken
-//! together, not each by its box, a cell is settled as soon as it is short against what is left
-//! of `tol`. Cells are halved until each is proved near or a middle is farther. A place found
-//! farther is a far event, and parts the run there.
+//! How a stretch is read is chosen by the pair, before any of it is:
 //!
-//! *Near* is always proved, *far* always found. A stretch that is neither within the cells
+//! - a line against a cone, whose distance has one turn, by that place ([`line`]);
+//! - a circle square to the axis or in a plane through it, by the places where its distance
+//!   turns ([`circle`]). These run at `tol` by construction, where no bound can tell a tie;
+//! - any other by cells.
+//!
+//! **Cells.** The places within `tol` of the surface are those between its two parallels `tol` to
+//! either side, which are cones and tori again: signs of polynomials in the curve's own
+//! coordinates ([`Strip::side`]). A cell's coordinates are taken to Bernstein form over the cell,
+//! each with a bound of its error, so coefficients of one sign prove the whole cell; and as the
+//! curve and the parallel are taken together, not each by its box, a cell is settled as soon as it
+//! is short against what is left of `tol`. Between two near events cells are halved until each is
+//! proved near or a middle is farther: a far event, which parts the run there. Beside a far one they
+//! are halved until each is proved near, proved far, or proved to pass from one to the other at most
+//! once: a near stretch that holds no event is a turn, at its nearest place. A stretch with a far
+//! end is read only where the curve may turn back towards the surface: a crossing at any but a
+//! grazing angle is told by its slope ([`Bends::moves_off`]).
+//!
+//! *Near* is always proved, *far* found or proved. A stretch that is not settled within the cells
 //! allowed, or whose cell has no middle, is [`SurfaceError::Undecided`] at that cell: never taken
-//! as near.
+//! as near, nor as having no approach.
 //!
-//! What is proved is a distance of no more than `tol` itself: every error is in the polynomials'
-//! own bounds, each a rounding of a coordinate in the surface's axes, and none is added to `tol`.
-//! Circles square to the axis of a cone or torus, or in a plane through it, run at `tol` by
-//! construction, and no such bound can tell a tie: they are read by where their distance turns
-//! ([`circle`]).
+//! What is proved is a distance against `tol` itself: every error is in the polynomials' own
+//! bounds, each a rounding of a coordinate in the surface's axes, and none is added to `tol`.
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
@@ -36,8 +46,10 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_nurbs::Approach;
 
 mod circle;
+mod line;
 
 use self::circle::Turns;
 use super::{Event, Kind, Map, Path, Shape, Target};
@@ -80,23 +92,99 @@ impl Pace {
     }
 }
 
-/// Adds a far event wherever `c` leaves `tol` between two neighbouring near events (`events`
+/// How a curve moves over a part of it: no less than its places' distance from the origin of the
+/// surface's axes, its speed, its acceleration, and the rounding of a place's distance.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Bends {
+    pub(super) place: f64,
+    pub(super) speed: f64,
+    pub(super) turn: f64,
+    pub(super) rounding: f64,
+}
+
+impl Bends {
+    /// Whether the curve, leaving `from` in the direction `|F|` grows (`up` in `t`), is shown not
+    /// to turn back towards the surface within `d` of it: no approach begins past `from`, and a
+    /// curve within `d` there leaves it once.
+    ///
+    /// `|F|` is the distance `D` times a factor `N`. Within `d` of the surface `|F| <= d l`, `l`
+    /// no less than `|grad F|` there; and where `D` is `d` and falls, `|F|' <= d v`, `v` no less
+    /// than `|N'|`. With `b` no less than `|F''|`, `|F|'` stays above `d v` until `|F|` has grown
+    /// by `(|F|'^2 - (d v)^2) / 2 b`; if that takes it past `d l` it is past for good, as `|F|` is
+    /// monotone between events. Asked with twice `d l`, for the rounding.
+    fn moves_off(&self, c: &Curve, target: &Target, from: f64, up: bool, d: f64) -> bool {
+        let (p, s) = (self.place + d, self.speed);
+        // `|F| <= d l`, `|F''| <= h s^2 + l a`, `|N'| <= v`.
+        let (l, h, v) = match target.shape {
+            Shape::Plane | Shape::Cylinder { .. } | Shape::Sphere { .. } => return true,
+            // `N = (rho + W) sqrt(1 + k^2)`. By the apex, off its nappe, `|F|' <= h d s`.
+            Shape::Cone { r, k, .. } => {
+                let h = 2.0 * (1.0 + k * k);
+                (h * p + 2.0 * (k * r).abs(), h, h * s)
+            }
+            // `N = (T + small) (T'^2 - small^2)`, `T` and `T'` the distances from the tube's
+            // near and far centres.
+            Shape::Torus { big, small } => {
+                let sum = p * p + big * big + small * small;
+                let l = (4.0 * sum + 8.0 * big * big) * p;
+                let h = 4.0 * sum + 8.0 * (p * p + big * big);
+                let q = p + big + small;
+                (l, h, 3.0 * q * q * s)
+            }
+            // The distance to first order: `N` is `|grad F|` or `2 r`.
+            Shape::Hyperboloid { r, c, .. } => {
+                let h = 2.0 * (1.0 + c * c);
+                (h * p + 2.0 * r, h, h * s)
+            }
+            Shape::Oblique { r, a, b, .. } => {
+                let h = 2.0 * (1.0 + a * a + b * b);
+                (h * p + 2.0 * r, h, h * s)
+            }
+        };
+        let side = if up { Approach::Above } else { Approach::Below };
+        let j = c.jet::<1>(from, side);
+        let ax = &target.axes;
+        let (f, g) = target.implicit(super::tuple(ax.local(j.point)));
+        let along = j.d.first().copied().unwrap_or_default();
+        let slope = g[0] * along.dot(ax.x) + g[1] * along.dot(ax.y) + g[2] * along.dot(ax.z);
+        let least = d * v;
+        // Whichever way `F` goes from `from`, `|F|` grows.
+        let grown = if slope.abs() > least {
+            (slope.abs() - least) * (slope.abs() + least) / (2.0 * (h * s * s + l * self.turn))
+        } else {
+            0.0
+        };
+        f.abs() + grown > 2.0 * d * l
+    }
+}
+
+/// What [`part_strays`] needs of the curve beside its pieces, each asked only where a stretch does.
+pub(super) struct Motion<'a> {
+    /// `None` where the curve's speed is not known.
+    pub(super) pace: &'a dyn Fn() -> Option<Pace>,
+    /// Over a part of the curve that holds the stretch from this parameter to the next event.
+    pub(super) bends: &'a dyn Fn(f64) -> Option<Bends>,
+}
+
+/// Adds a far event wherever `c` leaves `tol` between two neighbouring near events, and a turn at
+/// the nearest place wherever it comes within `tol` beside a far one and goes again (`events`
 /// are in order; `period` is a closed curve's, whose last and first are neighbours too). A turn
 /// beside it at which `|F|` is largest, not least, no longer stands for a touch: the curve
 /// comes back from the far place past it.
 ///
 /// `strips` gives the curve's pieces in order, asked once and only where a stretch needs them;
-/// `pace` gives `None` where the curve's speed is not known, and is asked only on the others.
+/// `motion` is its own.
 ///
-/// perf: nothing on a plane, cylinder or sphere. A stretch too short to leave `tol` at `pace`
-/// (an end beside its root) is read from its ends alone, which proves the same.
-/// A line that lies on a cone pays for its proof, 3.2 times the call (5.8 k to 18.7 k
-/// instructions); a line that crosses, up to a sixth more (4.2 k to 4.8 k); a circle square to the
-/// axis, 4 to 19 % more; a ball's seam on a cone, 14 % (194 k to 221 k).
+/// Not to be asked on a plane, cylinder or sphere, where `F` tells the distance.
+///
+/// perf: a line against a cone is told by one place ([`line`]), and reads no cell. A stretch too
+/// short to leave `tol` at its pace (an end beside its root), or that leaves the surface at more
+/// than a grazing angle, is read from its ends alone, which proves the same.
 ///
 /// # Errors
 ///
-/// [`SurfaceError::Undecided`] where a stretch is neither proved near nor found to leave;
+/// [`SurfaceError::Undecided`] where a stretch is neither proved near nor found to leave, or where
+/// it comes to `tol` and is not told to pass it;
 /// [`SurfaceError::Stopped`] and [`SurfaceError::Exhausted`].
 #[expect(clippy::too_many_arguments, reason = "the caller's arguments, taken")]
 pub(super) fn part_strays(
@@ -104,19 +192,16 @@ pub(super) fn part_strays(
     target: &Target,
     events: &mut Vec<Event>,
     period: Option<f64>,
-    pace: impl FnOnce() -> Option<Pace>,
+    motion: &Motion<'_>,
     strips: impl FnOnce() -> Result<Vec<Strip>, SurfaceError>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), SurfaceError> {
-    if matches!(
-        target.shape,
-        Shape::Plane | Shape::Cylinder { .. } | Shape::Sphere { .. }
-    ) {
-        return Ok(());
+    if let Some(lowest) = line::lowest(c, target, tol) {
+        return lowest.map_or(Ok(()), |x| x.place(c, target, events, tol));
     }
-    let pace = pace();
+    let pace = (motion.pace)();
     let rounding = pace.map_or(f64::INFINITY, |p| p.rounding);
     let turns = Turns::of(c, target, tol);
     if let Some(turns) = &turns {
@@ -131,7 +216,7 @@ pub(super) fn part_strays(
         turns.place(c, target, events, period, tol)?;
     }
     let n = events.len();
-    let mut far = Vec::new();
+    let mut found = Vec::new();
     let mut passed = Vec::new();
     let mut ask = Some(strips);
     let mut strips = Vec::new();
@@ -146,9 +231,30 @@ pub(super) fn part_strays(
             (true, Some(p)) => b.t + p,
             (true, None) => continue,
         };
-        // (Beside a far end nothing is read, so an approach within `tol` that has no event of its
-        // own is not reported: PF7294, open.)
-        if !(a.near && b.near && a.t < to) {
+        if a.t >= to {
+            continue;
+        }
+        let home = |t: f64| match (period, events.first()) {
+            (Some(p), Some(first)) if t >= first.t + p => t - p,
+            _ => t,
+        };
+        if !(a.near && b.near) {
+            if turns
+                .as_ref()
+                .is_some_and(|q| q.steady(c, target, [a.t, to]))
+            {
+                // (To the roundings by which the circle is off the one its turns are told for.)
+                continue;
+            }
+            if leaves(c, target, [&a, &b], motion, tol) {
+                continue;
+            }
+            if let Some(ask) = ask.take() {
+                strips = ask()?;
+            }
+            for t in approaches(c, target, &strips, [&a, &b], to, tol, budget, stop)? {
+                found.push(approach(c, target, t, home(t), tol));
+            }
             continue;
         }
         if turns
@@ -185,13 +291,19 @@ pub(super) fn part_strays(
                 passed.push(k);
             }
         }
-        let t = match (period, events.first()) {
-            (Some(p), Some(first)) if t >= first.t + p => t - p,
-            _ => t,
+        let far = Event {
+            near: false,
+            ..Event::new(c, target, t, Kind::Probe, tol)
         };
-        far.push(Event::new(c, target, t, Kind::Probe, tol));
+        // It may come back, and go, on either side of the far place.
+        for (from, last, to) in [(&a, &far, t), (&far, &b, to)] {
+            for t in approaches(c, target, &strips, [from, last], to, tol, budget, stop)? {
+                found.push(approach(c, target, t, home(t), tol));
+            }
+        }
+        found.push(Event { t: home(t), ..far });
     }
-    if far.is_empty() {
+    if found.is_empty() {
         return Ok(());
     }
     for k in passed {
@@ -199,9 +311,62 @@ pub(super) fn part_strays(
             e.kind = Kind::Probe;
         }
     }
-    events.extend(far);
+    events.extend(found);
     events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
     Ok(())
+}
+
+/// Whether `c` between two events, one far at least, is shown by its slope at the one nearer the
+/// surface to come no nearer than there, or to leave `tol` for good ([`Bends::moves_off`]).
+fn leaves(c: &Curve, target: &Target, [a, b]: [&Event; 2], motion: &Motion<'_>, tol: f64) -> bool {
+    let Some(bends) = (motion.bends)(a.t) else {
+        return false;
+    };
+    let up = target.size_at(c, a.t) <= target.size_at(c, b.t);
+    let from = if up { a.t } else { b.t };
+    bends.moves_off(c, target, from, up, tol + bends.rounding)
+}
+
+/// A touch at `t`, near by its cell's proof, as an event at `home`.
+fn approach(c: &Curve, target: &Target, t: f64, home: f64, tol: f64) -> Event {
+    Event {
+        t: home,
+        near: true,
+        ..Event::new(c, target, t, Kind::Turn, tol)
+    }
+}
+
+/// The nearest place of each near run of `c` between `a` and `b` at `to`, one of them far, that holds
+/// neither.
+///
+/// # Errors
+///
+/// As [`part_strays`].
+#[expect(clippy::too_many_arguments, reason = "the caller's arguments, taken")]
+fn approaches(
+    c: &Curve,
+    target: &Target,
+    strips: &[Strip],
+    ends: [&Event; 2],
+    to: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, SurfaceError> {
+    let runs = sides(target, strips, ends, to, tol, budget, stop)?;
+    let last = runs.len().saturating_sub(1);
+    let mut out = Vec::new();
+    for (at, run) in runs.iter().enumerate() {
+        // One that holds a near end is that event's run.
+        if !run.near || (at == 0 && ends[0].near) || (at == last && ends[1].near) {
+            continue;
+        }
+        let lo = at.checked_sub(1).and_then(|k| runs.get(k));
+        let lo = lo.map_or(run.over[0], |far| far.over[1]);
+        let hi = runs.get(at + 1).map_or(run.over[1], |far| far.over[0]);
+        out.push(nearest(c, target, [lo, hi], run.over[0]));
+    }
+    Ok(out)
 }
 
 /// A place between `ends`, two near events with none between, where `c` is farther than `tol`
@@ -241,7 +406,7 @@ fn stray(
             }
             stop.check().map_err(|_| SurfaceError::Stopped)?;
             budget.charge(units).map_err(SurfaceError::Exhausted)?;
-            if strip.clear(target, [a, b], tol)? {
+            if strip.side(target, [a, b], tol)? == Side::Near {
                 continue;
             }
             let inside = a < m && m < b && ends[0] < t && t < ends[1];
@@ -256,6 +421,146 @@ fn stray(
         }
     }
     Ok(None)
+}
+
+/// A part of a stretch whose places are all near, or all far: from the first to the last place
+/// known to be so.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Run {
+    near: bool,
+    over: [f64; 2],
+}
+
+/// Runs as they are read, in order.
+#[derive(Default)]
+struct Runs {
+    all: Vec<Run>,
+    /// A place since the last run that is near or far, not told which, the curve going steadily
+    /// from the one side of it to the other.
+    untold: Option<f64>,
+}
+
+impl Runs {
+    /// The next part. A place not told before it is where the curve passes from near to far or
+    /// back; where it does not pass, the curve only comes to `tol` there, and whether past it is
+    /// not known.
+    fn add(&mut self, near: bool, over: [f64; 2]) -> Result<(), SurfaceError> {
+        let untold = self.untold.take();
+        match (self.all.last_mut(), untold) {
+            (Some(last), Some(t)) if last.near == near => {
+                return Err(SurfaceError::Undecided { t });
+            }
+            (None, Some(t)) => return Err(SurfaceError::Undecided { t }),
+            (Some(last), None) if last.near == near => last.over[1] = over[1],
+            _ => self.all.push(Run { near, over }),
+        }
+        Ok(())
+    }
+}
+
+/// The runs of `c` between `a` and `b` at `to`, two events with none between, in order, near and far by
+/// turns: each cell is proved near, far, or to pass from one to the other at most once.
+///
+/// # Errors
+///
+/// As [`part_strays`].
+fn sides(
+    target: &Target,
+    strips: &[Strip],
+    [a, b]: [&Event; 2],
+    to: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Run>, SurfaceError> {
+    let ends = [a.t, to];
+    let mut runs = Runs::default();
+    // An event speaks for its own place, and for no other.
+    let event = |t: f64| {
+        if t == ends[0] {
+            Some(a.near)
+        } else {
+            (t == ends[1]).then_some(b.near)
+        }
+    };
+    let mut read = 0u32;
+    let Some(parts) = cover(strips, ends) else {
+        return Err(SurfaceError::Undecided {
+            t: 0.5 * (ends[0] + ends[1]),
+        });
+    };
+    for (strip, turns, over) in parts {
+        let map = strip.map;
+        let place = |u: f64| (turns + map.t(u)).clamp(ends[0], ends[1]);
+        if strip.near {
+            runs.add(true, over.map(place))?;
+            continue;
+        }
+        let units = strip.units();
+        let mut cells = vec![over];
+        while let Some([a, b]) = cells.pop() {
+            let m = 0.5 * (a + b);
+            read += 1;
+            if read > MAX_CELLS {
+                return Err(SurfaceError::Undecided { t: place(m) });
+            }
+            stop.check().map_err(|_| SurfaceError::Stopped)?;
+            budget.charge(units).map_err(SurfaceError::Exhausted)?;
+            let [from, to] = [place(a), place(b)];
+            match strip.side(target, [a, b], tol)? {
+                Side::Near => runs.add(true, [from, to])?,
+                Side::Far => runs.add(false, [from, to])?,
+                Side::Once(told) => {
+                    for (t, told) in [from, to].into_iter().zip(told) {
+                        match told.or_else(|| event(t)) {
+                            Some(near) => runs.add(near, [t, t])?,
+                            None => runs.untold = Some(t),
+                        }
+                    }
+                }
+                Side::Unclear => {
+                    if !(a < m && m < b) {
+                        return Err(SurfaceError::Undecided { t: place(m) });
+                    }
+                    cells.push([m, b]);
+                    cells.push([a, m]);
+                }
+            }
+        }
+    }
+    match runs.untold {
+        Some(t) => Err(SurfaceError::Undecided { t }),
+        None => Ok(runs.all),
+    }
+}
+
+/// The place of least distance between `lo` and `hi`, about a near one `at`: by golden section,
+/// to the rounding of the distance (which is flat there).
+fn nearest(c: &Curve, target: &Target, [mut lo, mut hi]: [f64; 2], at: f64) -> f64 {
+    const GOLD: f64 = 0.618_033_988_749_894_9;
+    let far = |t: f64| target.distance(target.axes.local(c.point(t)));
+    let mut best = (far(at), at);
+    let (mut p, mut q) = (hi - GOLD * (hi - lo), lo + GOLD * (hi - lo));
+    let (mut fp, mut fq) = (far(p), far(q));
+    // Each step keeps `GOLD` of the bracket: 60 take it to `3e-13` of its length.
+    for _ in 0..60 {
+        if fp < best.0 {
+            best = (fp, p);
+        }
+        if fq < best.0 {
+            best = (fq, q);
+        }
+        if fp <= fq {
+            (hi, q, fq) = (q, p, fp);
+            p = hi - GOLD * (hi - lo);
+            fp = far(p);
+        } else {
+            (lo, p, fp) = (p, q, fq);
+            q = lo + GOLD * (hi - lo);
+            fq = far(q);
+        }
+    }
+    best.1
 }
 
 /// The parts of `strips` (in order along the curve) that cover `[a, b]`, in order: each with what to add to its `t` (whole
@@ -334,6 +639,19 @@ fn times(f: &Bounded, x: Ivl) -> Bounded {
 
 fn square(f: &Bounded) -> Result<Bounded, SurfaceError> {
     defect(f.mul(f))
+}
+
+/// Where a cell stands against the tolerance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    /// Every place within it.
+    Near,
+    /// Every place beyond it.
+    Far,
+    /// It passes from one to the other once, or not at all: whether each end is near, where told.
+    Once([Option<bool>; 2]),
+    /// None of these is proved.
+    Unclear,
 }
 
 /// A strip over one cell.
@@ -424,21 +742,20 @@ impl Strip {
         }))
     }
 
-    /// Whether every place of the strip over `[a, b]` is proved within `tol` of the surface;
-    /// `false` proves nothing.
-    fn clear(&self, target: &Target, ab: [f64; 2], tol: f64) -> Result<bool, SurfaceError> {
+    /// Where the strip over `[a, b]` is proved to stand against `tol`, from the surface.
+    fn side(&self, target: &Target, ab: [f64; 2], tol: f64) -> Result<Side, SurfaceError> {
         let Some(cell) = self.over(ab, tol)? else {
-            return Ok(false);
+            return Ok(Side::Unclear);
         };
         match target.shape {
-            Shape::Plane | Shape::Cylinder { .. } | Shape::Sphere { .. } => Ok(false),
-            Shape::Cone { r, k, .. } => cell.near_cone(r, k),
-            Shape::Torus { big, small } => cell.near_torus(big, small),
+            Shape::Plane | Shape::Cylinder { .. } | Shape::Sphere { .. } => Ok(Side::Unclear),
+            Shape::Cone { r, k, .. } => cell.by_cone(r, k),
+            Shape::Torus { big, small } => cell.by_torus(big, small),
             Shape::Hyperboloid { r, c, .. } => {
                 let c2 = Ivl::from(c).square();
                 let f = defect(cell.rad2.sub(&times(&square(&cell.z)?, c2)))?;
                 let f = defect(f.sub(&times(&square(&cell.h)?, Ivl::from(r).square())))?;
-                cell.near_by_gradient(&f, [&cell.x, &cell.y, &times(&cell.z, c2)], r)
+                cell.by_gradient(&f, [&cell.x, &cell.y, &times(&cell.z, c2)], r)
             }
             Shape::Oblique { r, a, b, .. } => {
                 let sx = defect(cell.x.add_scaled(&cell.z, -a))?;
@@ -446,7 +763,7 @@ impl Strip {
                 let f = defect(square(&sx)?.add(&square(&sy)?))?;
                 let f = defect(f.sub(&times(&square(&cell.h)?, Ivl::from(r).square())))?;
                 let along = defect(sx.scale(a).add_scaled(&sy, b))?;
-                cell.near_by_gradient(&f, [&sx, &sy, &along], r)
+                cell.by_gradient(&f, [&sx, &sy, &along], r)
             }
         }
     }
@@ -454,106 +771,270 @@ impl Strip {
 
 /// Whether `f` is zero or more over its cell: every coefficient beyond its error.
 fn holds(f: &Bounded) -> bool {
-    f.err.is_finite() && f.f.min_coefficient() >= f.err
+    sign(f) == Some(true)
+}
+
+/// The sign `f` keeps over its cell: `true` zero or more ([`holds`]), `false` proved less than
+/// zero.
+fn sign(f: &Bounded) -> Option<bool> {
+    known(f.f.min_coefficient(), f.f.max_coefficient(), f.err)
+}
+
+/// [`sign`] at the cell's two ends: a form's first and last coefficients are its values there.
+fn at_ends(f: &Bounded) -> [Option<bool>; 2] {
+    let c = f.f.coefficients();
+    [c.first(), c.last()].map(|x| x.and_then(|&x| known(x, x, f.err)))
+}
+
+fn known(least: f64, most: f64, err: f64) -> Option<bool> {
+    if !err.is_finite() {
+        None
+    } else if least >= err {
+        Some(true)
+    } else if most < -err {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The side of a cell whose near places are those where each of `rooms` is zero or more.
+fn settle(rooms: &[&Bounded]) -> Side {
+    let mut open = None;
+    for room in rooms {
+        match sign(room) {
+            Some(true) => {}
+            Some(false) => return Side::Far,
+            None if open.is_none() => open = Some(room),
+            None => return Side::Unclear,
+        }
+    }
+    let Some(room) = open else {
+        return Side::Near;
+    };
+    match sign(&room.deriv_u()) {
+        Some(_) => Side::once(at_ends(room)),
+        None => Side::Unclear,
+    }
+}
+
+impl Side {
+    /// A cell that passes `tol` once at the most, its ends near or far as far as they are told:
+    /// one with neither told says nothing.
+    fn once(ends: [Option<bool>; 2]) -> Self {
+        match ends {
+            [None, None] => Self::Unclear,
+            _ => Self::Once(ends),
+        }
+    }
 }
 
 impl Cell {
-    /// Within `d` of the cone `rho = W`, `W = r + k z`. Where the foot is on the nappe
+    /// Against `d` of the cone `rho = W`, `W = r + k z`. Where the foot is on the nappe
     /// (`W + k^2 rho >= 0`) the distance is `|rho - W|` by the cosine, so with `e = d / cos`
-    /// it is `W - e <= rho <= W + e`; past the apex it is the distance from the apex. Each is a
+    /// near is `W - e <= rho <= W + e`; past the apex it is the distance from the apex. Each is a
     /// sign of a polynomial of `rho^2` and `W`, and one case must hold over the whole cell.
-    fn near_cone(&self, r: f64, k: f64) -> Result<bool, SurfaceError> {
+    /// (No nearer than the cone's whole line in its plane: `rho > W + e` is far in either.)
+    fn by_cone(&self, r: f64, k: f64) -> Result<Side, SurfaceError> {
         let one = Ivl::from;
         let wall = defect(self.h.scale(r).add_scaled(&self.z, k))?;
         let lean = (one(1.0) + one(k).square()).sqrt();
         let e = times(&self.h, one(self.tol) * lean);
         let outer = defect(wall.add(&e))?;
         let wall2 = square(&wall)?;
-        let below = |outer: &Bounded| {
-            let room = defect(square(outer)?.sub(&self.rad2))?;
-            Ok::<_, SurfaceError>(holds(&room))
-        };
-        if holds(&outer) && below(&outer)? {
-            // `rho <= W + e` from here. A ruling that ends at the apex has `W = 0` there, to its
-            // rounding, so `W` may be `-s` too: a foot off the nappe has `rho <= s / k^2`, and is
-            // `s / |k|` or less along the axis from the apex, so within `d` of it for this `s`.
-            let s = (one(self.tol) * one(k).square() / lean).lo.max(0.0);
-            let from_apex = holds(&defect(wall.add(&times(&self.h, one(s))))?);
-            if from_apex {
-                // perf: `rho^2 >= W^2 - W e / 2 - e^2 / 2`, which gives `rho >= W - e` for
-                // every `W >= 0` (past `W = e` the right side is `(W - e)^2` or more), so a
-                // curve on the cone runs up to the apex in a few cells, not down to `tol` by halves.
-                let slack = defect(outer.mul(&e))?.scale(0.5);
-                let floor = defect(self.rad2.sub(&wall2))?;
-                if holds(&defect(floor.add(&slack))?) {
-                    return Ok(true);
+        let k4 = one(k).square().square();
+        let within = defect(square(&outer)?.sub(&self.rad2))?;
+        let below = sign(&within);
+        if below == Some(false) {
+            // `rho > |W + e|`: so too where `W + e` changes sign, by the apex.
+            return Ok(Side::Far);
+        }
+        match sign(&outer) {
+            Some(false) => return Ok(Side::Far),
+            Some(true) => {
+                // A ruling that ends at the apex has `W = 0` there, to its rounding, so `W` may be
+                // `-s` too: with `rho <= W + e` a foot off the nappe has `rho <= s / k^2`, and is
+                // `s / |k|` or less along the axis from the apex, so within `d` of it for this `s`.
+                let s = (one(self.tol) * one(k).square() / lean).lo.max(0.0);
+                let from_apex = holds(&defect(wall.add(&times(&self.h, one(s))))?);
+                if below == Some(true) && from_apex {
+                    // perf: `rho^2 >= W^2 - W e / 2 - e^2 / 2`, which gives `rho >= W - e` for
+                    // every `W >= 0` (past `W = e` the right side is `(W - e)^2` or more), so a
+                    // curve on the cone runs up to the apex in a few cells, not down to `tol` by
+                    // halves.
+                    let half = defect(outer.mul(&e))?.scale(0.5);
+                    let floor = defect(self.rad2.sub(&wall2))?;
+                    if holds(&defect(floor.add(&half))?) {
+                        return Ok(Side::Near);
+                    }
                 }
-                let inner = square(&defect(wall.sub(&e))?)?;
-                if holds(&defect(self.rad2.sub(&inner))?) {
-                    return Ok(true);
-                }
-            }
-            if holds(&defect(e.sub(&wall))?) {
-                // `W <= e`: nothing is nearer the axis than allowed.
-                let k4 = one(k).square().square();
                 if from_apex || holds(&defect(times(&self.rad2, k4).sub(&wall2))?) {
-                    return Ok(true);
+                    let inner = defect(wall.sub(&e))?;
+                    if holds(&inner.scale(-1.0)) {
+                        // `W <= e`: nothing is nearer the axis than allowed.
+                        return Ok(settle(&[&within]));
+                    }
+                    let out = defect(self.rad2.sub(&square(&inner)?))?;
+                    let read = if holds(&inner) || holds(&out) {
+                        settle(&[&within, &out])
+                    } else {
+                        Side::Unclear
+                    };
+                    if read != Side::Unclear {
+                        return Ok(read);
+                    }
+                    if below == Some(true) && from_apex && self.steep(&wall)? {
+                        // `rho - W` runs one way, so it passes `-e` once.
+                        let (over, off) = (at_ends(&inner), at_ends(&out));
+                        let told = |over: Option<bool>, off: Option<bool>| match over {
+                            Some(true) => off,
+                            Some(false) => Some(true),
+                            None => None,
+                        };
+                        return Ok(Side::once([told(over[0], off[0]), told(over[1], off[1])]));
+                    }
                 }
             }
+            None => {}
         }
         if k == 0.0 {
-            return Ok(false);
+            return Ok(Side::Unclear);
         }
         // By the apex, a point of the cone.
         let up = defect(self.z.add(&times(&self.h, one(r) / one(k))))?;
         let ball = square(&times(&self.h, one(self.tol)))?;
         let ball = defect(defect(ball.sub(&self.rad2))?.sub(&square(&up)?))?;
-        Ok(holds(&ball))
+        if holds(&ball) {
+            return Ok(Side::Near);
+        }
+        if !holds(&wall.scale(-1.0)) {
+            return Ok(Side::Unclear);
+        }
+        if holds(&defect(wall2.sub(&times(&self.rad2, k4)))?) {
+            return Ok(settle(&[&ball]));
+        }
+        // Past the apex and out along both, `rho` and `-W` growing, the curve goes away from the
+        // wall's line and from the apex alike, wherever the foot is: a ruling run on past the
+        // apex, whose foot stays at the apex, is off the nappe by nothing. So too the other way.
+        let slope = |f: &Bounded, times: f64| {
+            let fall = defect(f.mul(&self.h.deriv_u()))?;
+            defect(defect(f.deriv_u().mul(&self.h))?.add_scaled(&fall, -times))
+        };
+        let (out, along) = (slope(&self.rad2, 2.0)?, slope(&wall, 1.0)?);
+        let away = holds(&out) && holds(&along.scale(-1.0));
+        let back = holds(&out.scale(-1.0)) && holds(&along);
+        if !(away || back) {
+            return Ok(Side::Unclear);
+        }
+        // An end is near by the apex; far from the wall's line, it is far.
+        let ([n0, n1], [i0, i1], [o0, o1]) = (at_ends(&ball), at_ends(&within), at_ends(&outer));
+        let told = |near: Option<bool>, inside: Option<bool>, outer: Option<bool>| match near {
+            Some(true) => Some(true),
+            _ if inside == Some(false) || outer == Some(false) => Some(false),
+            _ => None,
+        };
+        Ok(Side::once([told(n0, i0, o0), told(n1, i1, o1)]))
     }
 
-    /// Within `d` of the torus: between the tori of tube `s = small +- d`. With
+    /// Whether the wall `W` changes faster than the distance from the axis can, one way over the
+    /// whole cell: a curve along the axis, or near enough. There `rho^2 - (W - e)^2` touches zero
+    /// and has no sign, but `rho - W` has one slope.
+    fn steep(&self, wall: &Bounded) -> Result<bool, SurfaceError> {
+        let dh = self.h.deriv_u();
+        // Each over `H^2`.
+        let slope = |f: &Bounded| {
+            let fall = defect(f.mul(&dh))?;
+            defect(defect(f.deriv_u().mul(&self.h))?.add_scaled(&fall, -1.0))
+        };
+        let along = slope(wall)?;
+        if sign(&along).is_none() {
+            return Ok(false);
+        }
+        let out = defect(square(&slope(&self.x)?)?.add(&square(&slope(&self.y)?)?))?;
+        Ok(sign(&defect(out.sub(&square(&along)?))?) == Some(false))
+    }
+
+    /// Against `d` of the torus: between the tori of tube `s = small +- d`. With
     /// `S = rho^2 + z^2 + big^2 - s^2`, a place's distance from the tube's circle is at most
     /// `s` where `S <= 2 big rho`, at least `s` where `S >= 2 big rho`.
-    fn near_torus(&self, big: f64, small: f64) -> Result<bool, SurfaceError> {
+    ///
+    /// The squares of the two differ by `A^2 + 4 big^2 (z^2 - s^2)`, `A = S - 2 big^2`, exactly.
+    /// By that no term is larger than `(big s)^2` near the tube, where `S^2` is `4 big^4`: at
+    /// `big = 1e6`, `small = 0.01` its rounding is `1e9`, and a tolerance of `1e-5` is `1e6`.
+    fn by_torus(&self, big: f64, small: f64) -> Result<Side, SurfaceError> {
         let one = Ivl::from;
         let h2 = square(&self.h)?;
-        let far2 = defect(self.rad2.add(&square(&self.z)?))?;
-        let across = times(&defect(h2.mul(&self.rad2))?, one(4.0) * one(big).square());
-        let s_of = |s: Ivl| {
-            let q = (one(big) - s) * (one(big) + s);
-            defect(far2.add(&times(&h2, q)))
+        let z2 = square(&self.z)?;
+        let far2 = defect(self.rad2.add(&z2))?;
+        let big2 = one(big).square();
+        // `S` and `S^2 - (2 big rho)^2`.
+        let past = |s: Ivl| {
+            let s2 = s.square();
+            let a = defect(far2.sub(&times(&h2, big2 + s2)))?;
+            let level = defect(z2.sub(&times(&h2, s2)))?;
+            let gap = times(&defect(level.mul(&h2))?, one(4.0) * big2);
+            let gap = defect(square(&a)?.add(&gap))?;
+            Ok::<_, SurfaceError>((defect(a.add(&times(&h2, one(2.0) * big2)))?, gap))
         };
-        let outer = s_of(one(small) + one(self.tol))?;
-        let within = defect(across.sub(&square(&outer)?))?;
-        if !holds(&within) && !holds(&outer.scale(-1.0)) {
-            return Ok(false);
+        let (sum, over) = past(one(small) + one(self.tol))?;
+        let within = over.scale(-1.0);
+        // Nearer the tube's circle than `s` where `S` is less than nothing.
+        let outer = !holds(&within) && !holds(&sum.scale(-1.0));
+        if outer {
+            if !holds(&sum) {
+                return Ok(Side::Unclear);
+            }
+            if sign(&within) == Some(false) {
+                return Ok(Side::Far);
+            }
         }
         let inner = one(small) - one(self.tol);
         if inner.hi <= 0.0 {
-            return Ok(true);
+            return Ok(if outer {
+                settle(&[&within])
+            } else {
+                Side::Near
+            });
         }
-        let inner = s_of(inner)?;
-        Ok(holds(&inner) && holds(&defect(square(&inner)?.sub(&across))?))
+        let (sum, out) = past(inner)?;
+        if sign(&sum) == Some(false) || sign(&out) == Some(false) {
+            return Ok(Side::Far);
+        }
+        if !holds(&sum) {
+            return Ok(Side::Unclear);
+        }
+        Ok(if outer {
+            settle(&[&within, &out])
+        } else {
+            settle(&[&out])
+        })
     }
 
-    /// Within `d` as [`Target::distance`] reads these two surfaces: `|F|` over the gradient's
+    /// Against `d` as [`Target::distance`] reads these two surfaces: `|F|` over the gradient's
     /// size or `2 r`, the larger. `half` is half the gradient.
-    fn near_by_gradient(
-        &self,
-        f: &Bounded,
-        half: [&Bounded; 3],
-        r: f64,
-    ) -> Result<bool, SurfaceError> {
+    fn by_gradient(&self, f: &Bounded, half: [&Bounded; 3], r: f64) -> Result<Side, SurfaceError> {
         let one = Ivl::from;
         let [gx, gy, gz] = half;
         let g2 = defect(defect(square(gx)?.add(&square(gy)?))?.add(&square(gz)?))?;
         let h2 = square(&self.h)?;
         let room = times(&defect(g2.mul(&h2))?, one(4.0) * one(self.tol).square());
-        if holds(&defect(room.sub(&square(f)?))?) {
-            return Ok(true);
+        let steep = defect(room.sub(&square(f)?))?;
+        if holds(&steep) {
+            return Ok(Side::Near);
         }
         let room = times(&h2, one(2.0) * one(r) * one(self.tol));
-        Ok(holds(&defect(room.sub(f))?) && holds(&defect(room.add(f))?))
+        let flat = [defect(room.sub(f))?, defect(room.add(f))?];
+        if flat.iter().all(holds) {
+            return Ok(Side::Near);
+        }
+        Ok(match sign(&defect(g2.sub(&times(&h2, one(r).square())))?) {
+            Some(true) => settle(&[&steep]),
+            Some(false) => settle(&[&flat[0], &flat[1]]),
+            None if sign(&steep) == Some(false) && flat.iter().any(|f| sign(f) == Some(false)) => {
+                Side::Far
+            }
+            None => Side::Unclear,
+        })
     }
 }
 

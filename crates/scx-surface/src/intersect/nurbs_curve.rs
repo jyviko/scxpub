@@ -48,11 +48,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 
-use super::strays::{Strip, part_strays};
+use super::strays::{Bends, Motion, Strip, part_strays};
 use super::{
     Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, Shape, SidePlane, Target, classify,
     in_order,
@@ -84,6 +85,48 @@ impl Span {
             0.0 => self.lo,
             1.0 => self.hi,
             _ => (1.0 - u) * self.lo + u * self.hi,
+        }
+    }
+
+    /// How the curve moves over the span: a point `X / H` lies in its Bezier points' hull, and
+    /// its derivatives are bounded by those of `X` and `H`, whose Bezier points are differences.
+    /// Infinite where a weight is not positive.
+    fn bends(&self, target: &Target) -> Bends {
+        #[expect(clippy::cast_precision_loss, reason = "a degree")]
+        let n = self.net.len().saturating_sub(1) as f64;
+        let long = self.hi - self.lo;
+        let norm = |v: [f64; 4]| fmath::hypot(fmath::hypot(v[0], v[1]), v[2]);
+        let less = |[a, b, c, d]: [f64; 4], [p, q, r, s]: [f64; 4]| [p - a, q - b, r - c, s - d];
+        let (mut least, mut place) = (f64::INFINITY, 0.0_f64);
+        for (p, e) in &self.net {
+            least = least.min(p[3] - e[3]);
+            place = place.max(norm(*p) / (p[3] - e[3]));
+        }
+        if least.is_nan() || least <= 0.0 {
+            place = f64::INFINITY;
+        }
+        let steps = self.net.windows(2).filter_map(|w| match w {
+            [a, b] => Some(less(a.0, b.0)),
+            _ => None,
+        });
+        let turns = self.net.windows(3).filter_map(|w| match w {
+            [a, b, c] => Some(less(less(a.0, b.0), less(b.0, c.0))),
+            _ => None,
+        });
+        // The largest of `X`'s and of `H`'s, by `m` for each unit of `t`.
+        let largest = |each: &mut dyn Iterator<Item = [f64; 4]>, m: f64| {
+            each.fold([0.0_f64; 2], |[x, h], d| {
+                [x.max(m * norm(d)), h.max(m * d[3].abs())]
+            })
+        };
+        let [x1, h1] = largest(&mut { steps }, n / long);
+        let [x2, h2] = largest(&mut { turns }, n * (n - 1.0) / (long * long));
+        let speed = (x1 + place * h1) / least;
+        Bends {
+            place,
+            speed,
+            turn: (x2 + 2.0 * speed * h1 + place * h2) / least,
+            rounding: rounding_of(target, place),
         }
     }
 }
@@ -244,17 +287,32 @@ pub(super) fn read(
         }
         sharp.iter().zip(&flat).map(strip).collect()
     };
-    part_strays(
-        c,
-        target,
-        &mut events,
-        None,
-        || None,
-        strips,
-        tol,
-        budget,
-        stop,
-    )?;
+    if !target.by_distance() {
+        // The interior knots are events (all but those between two spans far off a plane):
+        // no stretch runs over one.
+        let bends = |t: f64| {
+            let span = spans.partition_point(|span| span.hi <= t);
+            spans
+                .get(span)
+                .or_else(|| spans.last())
+                .map(|span| span.bends(target))
+        };
+        let motion = Motion {
+            pace: &|| None,
+            bends: &bends,
+        };
+        part_strays(
+            c,
+            target,
+            &mut events,
+            None,
+            &motion,
+            strips,
+            tol,
+            budget,
+            stop,
+        )?;
+    }
     let flats: Vec<(f64, f64)> = spans
         .iter()
         .zip(&flat)

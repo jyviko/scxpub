@@ -7,7 +7,7 @@ use super::super::{
     Contact, CurveSurfaceHit, Event, Kind, Map, OnSurface, Path, Shape, Target, curve_on_surface,
     intersect_curve,
 };
-use super::{Pace, Strip};
+use super::{Pace, Side, Strip};
 use crate::common::Axes;
 use crate::error::SurfaceError;
 use crate::{Cone, Extrusion, Procedural, Surface, Torus};
@@ -55,6 +55,12 @@ fn as_nurbs(c: &Curve, lo: f64, hi: f64) -> Curve {
     Curve::Nurbs(std::sync::Arc::new(
         NurbsCurve::new(knots, points, None).unwrap(),
     ))
+}
+
+/// The torus about z of radii 30 and 10.
+fn ring_torus() -> Surface {
+    let (big, small) = (Length::from_mm(30.0), Length::from_mm(10.0));
+    Surface::Torus(Torus::new(Frame::WORLD, big, small, Sense::Forward).unwrap())
 }
 
 fn whole() -> Extent2d {
@@ -270,6 +276,310 @@ fn a_rise_late_in_a_stretch_barely_within_the_tolerance_is_found() {
     }
 }
 
+/// t2's curve beside the world cone `R = 1 + z` (1222xE), a quadratic whose `x` is
+/// `1 + t + sqrt(2) q (low + 4 (high - low) (t - 1/2)^2)`: `high q` off the cone at both ends and
+/// `low q` in the middle, moving away from the axis all the while.
+fn dip(q: f64, high: f64, low: f64, flip: bool) -> Curve {
+    // The middle control value of a quadratic from `high` through `low` to `high`.
+    let b = [high, 2.0 * low - high, high];
+    let mut points: Vec<[f64; 3]> = [0.0, 0.5, 1.0]
+        .into_iter()
+        .zip(b)
+        .map(|(z, b)| [1.0 + z + SQRT_2 * q * b, 0.0, z])
+        .collect();
+    if flip {
+        points.reverse();
+    }
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    Curve::Nurbs(std::sync::Arc::new(
+        NurbsCurve::new(knots, points, None).unwrap(),
+    ))
+}
+
+/// A curve that comes within the tolerance of a cone and leaves again, its distance from the
+/// axis growing all the while, touches the cone once, at its nearest place; one that only
+/// comes to `1.0001` of the tolerance does not. From near ends that rise past it between, it is
+/// parted there. As a parabola too, beside [`cone`], each way out.
+#[test]
+fn an_approach_between_two_far_places_is_a_touch() {
+    let q = 1e-5;
+    let r = Length::from_mm(1.0);
+    let world = Surface::Cone(Cone::new(Frame::WORLD, r, FRAC_PI_4, Sense::Forward).unwrap());
+    let touches = |c: &Curve, lo: f64, hi: f64, s: &Surface, tol: f64| {
+        let res = Resolution::new(Length::from_mm(tol)).unwrap();
+        let over = Extent1d::new(lo, hi).unwrap();
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let on = curve_on_surface(c, &over, s, &whole(), res, budget, stop).unwrap();
+        assert!(matches!(on, OnSurface::Leaves(_)), "{on:?}");
+        intersect_curve(c, &over, s, &whole(), res, budget, stop)
+            .unwrap()
+            .iter()
+            .map(|h| match h {
+                CurveSurfaceHit::Point { t, contact, .. } => (*t, *contact),
+                CurveSurfaceHit::Overlap { .. } => panic!("{h:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    for flip in [false, true] {
+        for (high, low, found) in [
+            (1.05, 0.95, true),
+            (1.0001, 0.9999, true),
+            (3.0, 0.2, true),
+            (1.05, 1.0001, false),
+        ] {
+            let c = dip(q, high, low, flip);
+            let off = |t: f64| {
+                let p = c.point(t);
+                (p.x - 1.0 - p.z) / (SQRT_2 * q)
+            };
+            for (t, want) in [(0.0, high), (0.5, low), (1.0, high)] {
+                assert!((off(t) - want).abs() < 1e-9, "{t}: {}", off(t));
+            }
+            let hits = touches(&c, 0.0, 1.0, &world, q);
+            if found {
+                let [(t, Contact::Tangent)] = hits.as_slice() else {
+                    panic!("{high} {low}: {hits:?}");
+                };
+                // Where it dips deep the cone's equation turns too, by the nearest place.
+                assert!((t - 0.5).abs() < 1e-2, "{t}");
+                assert!(off(*t) < low * 1.01, "{t}: {}", off(*t));
+            } else {
+                assert!(hits.is_empty(), "{high} {low}: {hits:?}");
+            }
+        }
+        // Near at both ends and `1.05 q` between: a hit at each.
+        let hits = touches(&dip(q, 0.95, 1.05, flip), 0.0, 1.0, &world, q);
+        assert_eq!(hits.len(), 2, "{hits:?}");
+    }
+    // `side rise (1 - s^2)` off the wall, from `s = 1/2` to `1.4`: far at both ends for a
+    // tolerance of half the rise, and through the wall once.
+    for side in [1.0, -1.0] {
+        let (c, a) = grazing(ZONE, side);
+        let ways = touches(&c, 0.5 * a, 1.4 * a, &cone(), 0.5 * ZONE);
+        assert_eq!(ways.len(), 1, "{ways:?}");
+        assert_eq!(ways.first().map(|w| w.1), Some(Contact::Crossing));
+    }
+}
+
+/// A crossing at any but a grazing angle is told by its slope, and no cell is read; a touch is
+/// not.
+#[test]
+fn a_crossing_is_told_by_its_slope() {
+    let whole = Extent1d::new(-4.0, 4.0).unwrap();
+    for (s, at) in [
+        (cone(), Point3::new(5.01, 0.0, 5.0)),
+        (ring_torus(), Point3::new(40.0, 0.0, 0.0)),
+    ] {
+        let target = Target::of(&s).unwrap();
+        for (along, told) in [
+            (Vec3::new(1.0, 0.2, 0.1), true),
+            (Vec3::new(1.0, 0.0, 0.999), matches!(s, Surface::Torus(_))),
+            (Vec3::new(0.0, 1.0, 0.0), false),
+        ] {
+            let line = Curve::Line(Line::new(at, along).unwrap());
+            let path = Path::of(&line, &whole).unwrap();
+            let bends = path.bends(&target);
+            for up in [false, true] {
+                assert_eq!(
+                    bends.moves_off(&line, &target, 0.0, up, ZONE),
+                    told,
+                    "{along:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A straight curve as a cubic with its middle points where a line's are.
+fn straight(from: Point3, to: Point3) -> Curve {
+    let points = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]
+        .map(|t| from + (to - from) * t)
+        .map(|p| [p.x, p.y, p.z])
+        .to_vec();
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    Curve::Nurbs(std::sync::Arc::new(
+        NurbsCurve::new(knots, points, None).unwrap(),
+    ))
+}
+
+/// A line beside or through a cone has its signed distance least at one place, where it is
+/// looked for; and none where it runs no steeper from the axis than the wall.
+#[test]
+fn a_line_is_farthest_into_a_cone_at_one_place() {
+    let (mut some, mut none, mut apex) = (0, 0, 0);
+    for i in 0..400 {
+        let x = f64::from(i);
+        let k = 2.5 * fmath::sin(0.37 * x);
+        let shape = Shape::Cone { r: 0.8, k, dz: 1.0 };
+        let axes = Axes::new(&Frame::WORLD, Sense::Forward);
+        let target = Target { axes, shape };
+        let at = Point3::new(
+            2.0 * fmath::sin(1.7 * x),
+            2.0 * fmath::cos(2.3 * x),
+            3.0 * fmath::sin(0.9 * x),
+        );
+        let along = Vec3::new(
+            fmath::cos(3.1 * x),
+            fmath::sin(1.3 * x),
+            1.5 * fmath::cos(0.7 * x),
+        );
+        let c = Curve::Line(Line::new(at, along).unwrap());
+        let signed = |t: f64| {
+            let (x, y, z) = target.axes.local(c.point(t));
+            let d = target.distance((x, y, z));
+            if fmath::hypot(x, y) < 0.8 + k * z {
+                -d
+            } else {
+                d
+            }
+        };
+        // Within a tolerance of its own distance there and not of less.
+        let found = |tol: f64| super::line::lowest(&c, &target, tol).unwrap();
+        let ts = (0..=8000).map(|j| f64::from(j) * 0.01 - 40.0);
+        let (best, at) = ts
+            .map(|t| (signed(t), t))
+            .fold((f64::INFINITY, 0.0), |a, b| if b.0 < a.0 { b } else { a });
+        let Some(low) = found(1.0) else {
+            assert!(at.abs() > 39.9, "{i}: {best} at {at}");
+            none += 1;
+            continue;
+        };
+        if low.t.abs() < 39.0 {
+            assert!(signed(low.t) <= best + 1e-12, "{i}: {} at {at}", low.t);
+            assert!(
+                best - signed(low.t) < 1e-3 && (low.t - at).abs() < 1.0,
+                "{i}"
+            );
+            let d = signed(low.t).abs();
+            assert_eq!(
+                found(d * (1.0 + 1e-9) + 1e-12).unwrap().near,
+                Some(true),
+                "{i}"
+            );
+            if d > 1e-3 {
+                assert_eq!(found(d * (1.0 - 1e-9)).unwrap().near, Some(false), "{i}");
+            }
+            some += 1;
+            let (_, _, z) = target.axes.local(c.point(low.t));
+            apex += i32::from(0.8 + k * z < 0.0);
+        }
+    }
+    assert!(some > 100 && none > 50 && apex > 5, "{some} {none} {apex}");
+}
+
+/// Lines along a cone's axis, and one a rounding off it, pass the tolerance once by the apex: no
+/// place there shows a sign of the squared equation, and they meet the cone at its apex alone.
+/// As a line and as a cubic, both ways.
+#[test]
+fn a_line_along_the_axis_meets_a_cone_at_its_apex() {
+    let q = 1e-5;
+    let res = Resolution::new(Length::from_mm(q)).unwrap();
+    let r = Length::from_mm(5.0);
+    let cone = Surface::Cone(Cone::new(Frame::WORLD, r, FRAC_PI_4, Sense::Forward).unwrap());
+    for off in [0.0, 4e-16] {
+        for (from, to) in [(-5.0, 0.0), (0.0, -5.0), (-9.0, 3.0), (3.0, -9.0)] {
+            let [a, b] = [from, to].map(|z| Point3::new(off, 0.0, z));
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            for c in [Curve::Line(Line::new(a, b - a).unwrap()), straight(a, b)] {
+                let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                let hits = intersect_curve(&c, &over, &cone, &whole_up(), res, budget, stop);
+                let hits = hits.unwrap_or_else(|e| panic!("{off} {from} {to} {c:?}: {e:?}"));
+                let [CurveSurfaceHit::Point { point, .. }] = hits.as_slice() else {
+                    panic!("{off} {from} {to}: {hits:?}");
+                };
+                assert!((point.z + 5.0).abs() < 1.5 * q, "{point:?}");
+            }
+        }
+    }
+}
+
+/// Every height of a cone's nappe above its apex at z = -5.
+fn whole_up() -> Extent2d {
+    Extent2d::from_intervals(
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Extent1d::new(-5.0, 100.0).unwrap(),
+    )
+}
+
+/// A line that passes a cone's wall, or its apex, with both ends far: a touch at its nearest place
+/// up to the tolerance, nothing past it.
+#[test]
+fn a_line_that_passes_a_cone_within_the_tolerance_touches_it() {
+    let q = 1e-5;
+    let res = Resolution::new(Length::from_mm(q)).unwrap();
+    let r = Length::from_mm(5.0);
+    let cone = Surface::Cone(Cone::new(Frame::WORLD, r, FRAC_PI_4, Sense::Forward).unwrap());
+    for (off, touches) in [(0.3, true), (0.999, true), (1.001, false), (3.0, false)] {
+        // Beside the wall at z = 0, level; and across the axis below the apex, leaning.
+        let beside = (
+            Point3::new(5.0 + SQRT_2 * off * q, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        let below = (
+            Point3::new(0.0, 0.0, -5.0) + Vec3::new(-0.6, 0.0, -0.8) * (off * q),
+            Vec3::new(0.8, 0.0, -0.6),
+        );
+        for (at, along) in [beside, below] {
+            let (from, to) = (at - along * 0.7, at + along);
+            let over = Extent1d::new(-0.7, 1.0).unwrap();
+            let c = Curve::Line(Line::new(at, along).unwrap());
+            assert!((c.point(1.0) - to).length() < 1e-12 && (from - to).length() > 1.0);
+            let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+            let hits = intersect_curve(&c, &over, &cone, &whole_up(), res, budget, stop).unwrap();
+            if touches {
+                let [CurveSurfaceHit::Point { t, contact, .. }] = hits.as_slice() else {
+                    panic!("{off} {along:?}: {hits:?}");
+                };
+                assert_eq!(*contact, Contact::Tangent, "{off} {along:?}");
+                assert!(t.abs() < 1e-9, "{off} {along:?}: {t}");
+            } else {
+                assert!(hits.is_empty(), "{off} {along:?}: {hits:?}");
+            }
+        }
+    }
+}
+
+/// Lines past the rim of a thin torus of a large radius: the tolerance is told there, where the
+/// square of the radius' square rounds by a thousand times as much.
+#[test]
+fn a_line_past_a_large_thin_torus_is_decided() {
+    let mm = Length::from_mm;
+    let q = 1e-5;
+    let res = Resolution::new(mm(q)).unwrap();
+    let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let all = Extent2d::from_intervals(of(0.0, 1.0), of(0.0, 1.0));
+    for big in [1e3, 1e6] {
+        let torus = Torus::new(Frame::WORLD, mm(big), mm(0.01), Sense::Forward).unwrap();
+        let torus = Surface::Torus(torus);
+        for along in [
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.6, 0.8),
+            Vec3::new(0.0, 0.8, -0.6),
+        ] {
+            for (off, hit) in [
+                (-0.01, vec![Contact::Crossing; 2]),
+                (0.0, vec![Contact::Tangent]),
+                (0.9 * q, vec![Contact::Tangent]),
+                (1.1 * q, vec![]),
+            ] {
+                let at = Point3::new(big + 0.01 + off, 0.0, 0.0);
+                let line = Curve::Line(Line::new(at, along).unwrap());
+                let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                let read = intersect_curve(&line, &of(-0.5, 0.7), &torus, &all, res, budget, stop);
+                let read = read.unwrap_or_else(|e| panic!("{big} {along:?} {off}: {e:?}"));
+                let kinds: Vec<Contact> = read
+                    .iter()
+                    .map(|h| match h {
+                        CurveSurfaceHit::Point { contact, .. } => *contact,
+                        CurveSurfaceHit::Overlap { .. } => panic!("{h:?}"),
+                    })
+                    .collect();
+                assert_eq!(kinds, hit, "{big} {along:?} {off}");
+            }
+        }
+    }
+}
+
 /// Curves on a cone, a torus and beside them at the tolerance itself are read without trouble,
 /// up to and through the apex, in few cells: a ruling to the apex, one through it onto the far
 /// nappe's side, a rim, and a rim a thousandth inside the tolerance.
@@ -297,15 +607,7 @@ fn curves_on_the_surface_and_at_the_tolerance_are_settled_in_few_cells() {
         .unwrap();
         Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
     };
-    let torus = Surface::Torus(
-        Torus::new(
-            Frame::WORLD,
-            Length::from_mm(30.0),
-            Length::from_mm(10.0),
-            Sense::Forward,
-        )
-        .unwrap(),
-    );
+    let torus = ring_torus();
     for off in [0.0, 0.5 * ZONE, -0.5 * ZONE, 0.999 * ZONE, -0.999 * ZONE] {
         let rim = ring(50.01 + off * SQRT_2, 50.0);
         assert_eq!(near(&rim, [0.3, 0.3 + TAU], &cone, 32), Ok(None), "{off}");
@@ -924,10 +1226,23 @@ fn what_is_proved_near_is_near_on_every_shape() {
                     super::cover(&strips, [a, a + w])
                         .unwrap()
                         .iter()
-                        .all(|(s, _, ab)| s.clear(&target, *ab, tol).unwrap())
+                        .all(|(s, _, ab)| s.side(&target, *ab, tol).unwrap() == Side::Near)
                 };
                 for part in [0.3, 0.9, 0.999] {
                     assert!(!clear(far * part - 1e-12), "{shape:?} {part} {far}");
+                }
+                // And what is proved far is farther than its nearest.
+                let near = (0..=16)
+                    .map(|k| a + w * f64::from(k) / 16.0)
+                    .map(|t| target.distance(target.axes.local(c.point(t))))
+                    .fold(f64::INFINITY, f64::min);
+                for part in [1.001, 1.1, 3.0] {
+                    let tol = near * part + 1e-12;
+                    let beyond = super::cover(&strips, [a, a + w])
+                        .unwrap()
+                        .iter()
+                        .all(|(s, _, ab)| s.side(&target, *ab, tol).unwrap() == Side::Far);
+                    assert!(!beyond, "{shape:?} {part} {near}");
                 }
                 proved += i32::from(clear(1.5 * far + 1e-9));
                 short += i32::from(parts == 4096);

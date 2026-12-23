@@ -269,32 +269,20 @@ impl Turns {
         Ok(())
     }
 
-    /// Whether the circle is no farther from the surface between `ends`, two neighbouring events
-    /// after [`Turns::place`], than at the farther of the two; or is within `tol` all round.
+    /// Whether the distance runs one way over `[a, b]`, between two neighbouring events after
+    /// [`Turns::place`], so that no place is farther than the farther end or nearer than the nearer.
     ///
     /// Square to the axis: `rho` is monotone between its turns, and at one height the distance
-    /// falls to the surface and rises from it as `rho` grows, but inside a torus's tube, where it
-    /// is largest over the middle. In a plane through the axis: on one side of it, and with its
+    /// falls to the surface and rises from it as `rho` grows, but over the middle of a torus's
+    /// tube, where it turns. In a plane through the axis: on one side of it, and with its
     /// feet on a cone's nappe, the distance from the wall's line, or from the tube's middle, of
     /// the circle in that plane is monotone between its turns. The circle asked stands within
-    /// `off` of that one, and so does its distance: at each end, and between them.
-    /// (`rounding`: no less than that of an event's distance.)
-    pub(super) fn falls(
-        &self,
-        c: &Curve,
-        target: &Target,
-        [a, b]: [&Event; 2],
-        to: f64,
-        tol: f64,
-        rounding: f64,
-    ) -> bool {
+    /// `off` of that one, and so does its distance.
+    pub(super) fn steady(&self, c: &Curve, target: &Target, [a, b]: [f64; 2]) -> bool {
         let r = self.radius;
-        let far = a.distance.max(b.distance);
-        let (a, b) = (a.t, to);
         match self.how {
-            How::About => true,
-            How::Band(near) => near,
-            How::Square { depth } => {
+            How::About | How::Band(_) => true,
+            How::Square { .. } => {
                 let Shape::Torus { big, .. } = target.shape else {
                     return true;
                 };
@@ -304,35 +292,17 @@ impl Turns {
                 };
                 let (pa, pb) = (past(a), past(b));
                 let slack = 32.0 * f64::EPSILON * (big + r);
-                depth <= tol || (pa > slack && pb > slack) || (pa < -slack && pb < -slack)
+                (pa > slack && pb > slack) || (pa < -slack && pb < -slack)
             }
             How::Meridian {
-                s,
-                z,
-                x,
-                y,
-                off,
-                about,
+                s, z, x, y, off, ..
             } => {
-                let [xs, xz] = x;
-                let [ys, yz] = y;
-                let way = (s + r * (xs * fmath::cos(a) + ys * fmath::sin(a))).signum();
+                let ([xs, xz], [ys, yz]) = (x, y);
+                let way = self.way(a);
                 let size = s.abs() + z.abs() + r;
                 let out = least(way * s, [way * r * xs, way * r * ys], [a, b]);
                 let slack = off + 32.0 * f64::EPSILON * size;
                 if out.is_nan() || out <= slack {
-                    return false;
-                }
-                if let Some((side, most)) = about
-                    && side == way
-                {
-                    return most <= tol;
-                }
-                // Twice from the one circle to the other and back, and once for a turn placed a
-                // rounding beside: `off / g` round where the tube's middle is `g` from the centre,
-                // which moves the distance by less than `off`.
-                // Where it is that circle, its ends' own reading.
-                if off > 0.0 && pad(far + 3.0 * off + rounding) > tol {
                     return false;
                 }
                 let Shape::Cone { r: r0, k, .. } = target.shape else {
@@ -346,6 +316,49 @@ impl Turns {
                     [a, b],
                 );
                 wall > slack * (1.0 + k * k) + 32.0 * f64::EPSILON * r0.abs()
+            }
+        }
+    }
+
+    /// The side of the axis a circle in a plane through it is on at `t`.
+    fn way(&self, t: f64) -> f64 {
+        match self.how {
+            How::Meridian { s, x, y, .. } => {
+                (s + self.radius * (x[0] * fmath::cos(t) + y[0] * fmath::sin(t))).signum()
+            }
+            _ => 1.0,
+        }
+    }
+
+    /// Whether all of the circle from the near event `a` to the near one `b`, its neighbour after
+    /// [`Turns::place`], at `to`, is within `tol` of the surface: where it is [`steady`](Self::steady) by its ends,
+    /// with what it may be off the circle read. (`rounding`: no less than that of an event's
+    /// distance.)
+    pub(super) fn falls(
+        &self,
+        c: &Curve,
+        target: &Target,
+        [a, b]: [&Event; 2],
+        to: f64,
+        tol: f64,
+        rounding: f64,
+    ) -> bool {
+        match self.how {
+            How::About => true,
+            How::Band(near) => near,
+            // (The distance is largest over the tube's middle.)
+            How::Square { depth } => depth <= tol || self.steady(c, target, [a.t, to]),
+            How::Meridian { off, about, .. } => {
+                let most = match about {
+                    Some((side, most)) if side == self.way(a.t) => most,
+                    // Twice from the one circle to the other and back, and once for a turn placed a
+                    // rounding beside: `off / g` round where the tube's middle is `g` from the
+                    // centre, which moves the distance by less than `off`.
+                    // (Where it is that circle, its ends' own reading.)
+                    _ if off == 0.0 => tol,
+                    _ => pad(a.distance.max(b.distance) + 3.0 * off + rounding),
+                };
+                most <= tol && self.steady(c, target, [a.t, to])
             }
         }
     }
@@ -377,7 +390,7 @@ fn pad(x: f64) -> f64 {
 }
 
 /// `x` give or take `err`.
-fn around(x: f64, err: f64) -> Ivl {
+pub(super) fn around(x: f64, err: f64) -> Ivl {
     if err == 0.0 {
         Ivl::from(x)
     } else {
@@ -385,12 +398,12 @@ fn around(x: f64, err: f64) -> Ivl {
     }
 }
 
-fn size(x: Ivl) -> Ivl {
+pub(super) fn size(x: Ivl) -> Ivl {
     Ivl::new(x.mig(), x.mag())
 }
 
 /// Whether `d <= by`; `None` where the two are not told apart.
-fn within(d: Ivl, by: Ivl) -> Option<bool> {
+pub(super) fn within(d: Ivl, by: Ivl) -> Option<bool> {
     if d.hi <= by.lo {
         Some(true)
     } else if d.lo > by.hi {
@@ -401,12 +414,12 @@ fn within(d: Ivl, by: Ivl) -> Option<bool> {
 }
 
 /// A circle square to the axis, its centre `m` from it and `z` up, give or take `off` and `high`.
-struct Square {
-    m: f64,
-    off: f64,
-    z: f64,
-    high: f64,
-    radius: f64,
+pub(super) struct Square {
+    pub(super) m: f64,
+    pub(super) off: f64,
+    pub(super) z: f64,
+    pub(super) high: f64,
+    pub(super) radius: f64,
 }
 
 impl Square {
@@ -421,7 +434,7 @@ impl Square {
     /// rim of 1.8 + 0.6, stands 1.2e-16 past). Anywhere else the two are enclosed, and what
     /// is not told apart is left so.
     #[expect(clippy::option_option, reason = "no such place, or not told")]
-    fn near(&self, out: bool, target: &Target, tol: f64) -> Option<Option<bool>> {
+    pub(super) fn near(&self, out: bool, target: &Target, tol: f64) -> Option<Option<bool>> {
         let stored = self.off == 0.0 && self.high == 0.0;
         match target.shape {
             Shape::Cone { r, k, .. } => {
