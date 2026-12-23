@@ -6461,6 +6461,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: (c) at the truth to 1e-6, 74 faces. (a) and (b) at the wanted bodies, 20 faces, the rounds meeting in 12 sharp lines (`crates/scx-blend/tests/arcs_used_up.rs` `small_rounds_at_the_touch_meet_in_a_sharp_line`, `rounds_at_the_touch_meet_in_a_sharp_line`); (a) under Sample only, Prove not crossing the two tori (row PF6453).
 - Row: PF6453 for (a) under Prove; none for the rest, scx right. Seen: pin 784a872481.
 
+- scx: (c) at the truth to 1e-6, 74 faces. (a) and (b) at the wanted bodies, 20 faces, the rounds meeting in 12 sharp lines (`crates/scx-blend/tests/arcs_used_up.rs` `small_rounds_at_the_touch_meet_in_a_sharp_line`, `rounds_at_the_touch_meet_in_a_sharp_line`); both in both modes (row PF6453).
+- Row: none, scx right. Seen: pin 784a872481.
+
 ### `pin-round-area-high-on-box-sphere-cap`
 
 **solidcore's area of the case lab's box_sphere_cap at its default (the 24 corner arcs rounded 1) is 3.5e-4 mm2 high, about 3e6 times its asked relative accuracy of 1e-10, while its volume and its planes' areas are right.**
@@ -7109,7 +7112,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: the cube of half side 10 and the ball of radius R about its centre in common, 24 arcs picked, the cube's edges not. The edges are used up from round `(R^2 - 200) / (2 (R - 10))` and chamfer `sqrt(R^2 - 100) - 10`: 0.195238 and 0.081667 at R 14.2, 1.138889 and 0.5 at R 14.5, 2.5 and 1.180340 at R 15.
 - Truth (each circle's edge rounded alone, the results in common; one integral by symmetry, Gauss's rule): R 14.2 round 1.5 is 7720.732413355, chamfer 1.5 is 7512.910551862, R 14.5 round 1.5 is 7799.117301621, R 15 chamfer 2 is 7652.154258649.
 - solidcore (pin 784a872481): `ContinuesInto` at R 14.2 (round 0.2 to 2, chamfer 0.1 to 1.5), `BlendFailed` at R 14.5 (round 1.15 up, chamfer 0.6 up) and R 15 chamfer 2. At the size that leaves a point of each edge (R 15 round 2.5) it builds. The body less the six circles' turned sections, by its Booleans: 7720.732413355 at R 14.2 round 1.5.
-- scx (PF6404): builds the round from 1 and the chamfer from 0.1 at R 14.2, and the R 14.5 and R 15 sizes; it still refuses R 14.2 round 0.2 to 0.75, but for 0.3 under Sample (PF6453). Row: PF6404 (scx's own refusal, fixed). Evidence: crates/scx-blend/tests/arcs_used_up.rs.
+- scx (PF6404, PF6453): builds the round from 0.2 and the chamfer from 0.1 at R 14.2, and the R 14.5 and R 15 sizes. Row: PF6404 (scx's own refusal, fixed). Evidence: crates/scx-blend/tests/arcs_used_up.rs.
 - Seen: pin 784a872481.
 ### `pin-ball-rim-circles-blend-stops-where-they-cross`
 
@@ -7117,7 +7120,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input: the cube of half side 10 and the ball of radius R, below `10 sqrt 2`, about its centre in common: six whole circles, all picked. The blends cross from chamfer `R (45 deg - acos(10 / R))` and round `(10 - R / sqrt 2) / (1 - 1 / sqrt 2)`: 0.764343 and 1.791674 at R 13.4, 0.142867 and 0.343146 at R 14.
 - Truth (the solid is star shaped about the ball's centre: a third of the cube of its reach over the directions, one integral by symmetry, Gauss's rule): R 13.4 chamfer 1 is 7289.082299209, round 2 is 7378.600553305, R 14 chamfer 1 is 7559.811157221.
 - solidcore: refuses all 41 sizes past the crossing tried (R 10.5 to 14.1, sizes 0.25 to 2.5), chamfers `NoRoom` or `BlendFailed`, rounds `TooLarge`. It builds every size before it, the rounds at the truth, the chamfers short by their feet's chord. Rounds 1.7925, 1.795 and 1.8 at R 13.4: `NoRoom` (pin bce254529d).
-- scx: builds the chamfers, cut where they meet (PF7129). Of the rounds it builds R 14 round 1 to 2.5 and, under Sample, R 13.4 round 2 and 2.5; under Prove it refuses those two (PF6453). Rounds that only just cross, their lens no deeper than 2e-5 (R 13.4, 1.7917 to 1.8012), it refuses by name (PF7547), and from there up to a lens about 2e-3 to 5e-3 deep it mostly refuses their crossing (PF6453). Row: PF7129 (scx's own refusal). Evidence: crates/scx-blend/tests/arcs_used_up.rs, case lab points `caps_cross_*`.
+- scx: builds the chamfers, cut where they meet (PF7129). Of the rounds it builds R 14 at 1 to 2.5 and R 13.4 at 1.805 and up (PF6453). Rounds that only just cross, their lens no deeper than 2e-5 (R 13.4, 1.7917 to 1.8012), it refuses by name (PF7547). Row: PF7129 (scx's own refusal). Evidence: crates/scx-blend/tests/arcs_used_up.rs, case lab points `caps_cross_*`.
 - Seen: pin 6fc7c8262c.
 ### `chamfer-offset-grazing-ball-recess-refused`
 
@@ -7878,3 +7881,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin c72e97cac7, the application's fixes on, run): refused, no delete grows it. With the rim through the pole, or 1e-3 degrees off it, it builds 5575.2798.
 - scx (PF7951): the ball at every one of these, Prove and Sample, Full clean.
 - Evidence: crates/scx-local/tests/delete_across_seam.rs `a_ball_s_flat_through_its_pole_deleted_gives_the_ball`. Row: none (scx right). Seen: pin c72e97cac7.
+### `ring-tori-beside-their-node-only-points`
+
+**solidcore's surface march answers only curves of no length where two equal ring tori cross in a curve 0.55 to 0.57 long, at some windows beside their crossing node.**
+- Input (row PF6453): two ring tori of tube 0.35 and centre radius `m = sqrt(13.65^2 - 9.65^2)` (the rounds of 0.35 a ball of radius 14 leaves on two faces of the cube of half side 10), about z at height 9.65 and about y at height 9.65. Each runs from the tube angle `atan2(9.65, m) + g / 0.35` to 90 degrees, for `g` = -3.1e-6, 3.1e-6, 4e-5, 8.7e-5 and 2e-4. Tolerance 1e-5.
+- Truth: the curve lies in the plane y = z of the tori's mirror symmetry, one arc between the two windows' corners, 0.571 long at `g` = -3.1e-6 and 0.551 at 2e-4.
+- solidcore (pin 4ea5c83307, fixes on, `Engine::Port`): four curves of length 0 at -3.1e-6 and two at each of the others, and no error. At `g` = 0 it answers the whole arc (0.571092). Its other engine (`Engine::Ssi`) answers it at all six. Its Booleans still build the cube at that size at the exact volume, 7672.90367.
+- scx (main 90597165b5): one curve at -3.1e-6 and 0 in both modes and at 3.1e-6 under Sample; under Prove it refuses 3.1e-6 (`Unresolved`). The other three windows were not asked with both tori cut there.
+- Row: none (the pin's answer only). Seen: pin 4ea5c83307.

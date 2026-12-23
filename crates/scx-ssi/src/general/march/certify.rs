@@ -79,6 +79,19 @@ pub(super) fn firsts(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Vec3<Ivl>; 2]
     Some([part(&j, 1, 0)?, part(&j, 0, 1)?])
 }
 
+/// The first and second partials of `n` over the box `uv` ([`jets`]), as
+/// `[u, v, uu, uv, vv]`: `None` where its first partials jump in it.
+pub(super) fn seconds(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Vec3<Ivl>; 5]> {
+    let j = jets::<2>(n, uv, 1)?;
+    Some([
+        part(&j, 1, 0)?,
+        part(&j, 0, 1)?,
+        part(&j, 2, 0)?,
+        part(&j, 1, 1)?,
+        part(&j, 0, 2)?,
+    ])
+}
+
 /// One surface's first partials over a span's box and over that box widened about its
 /// middle, the Krawczyk test's two enclosures on that surface (research 73 §31).
 /// Where the box lies inside one piece, the piece's expansion at the box's middle serves

@@ -367,6 +367,7 @@ mod ring_and_boss_foot;
 mod ring_end;
 mod ring_join_seam;
 mod ring_over_ball_seam;
+mod ring_regions;
 mod roll_end_off_face;
 mod roll_on;
 mod roll_over_certified;
