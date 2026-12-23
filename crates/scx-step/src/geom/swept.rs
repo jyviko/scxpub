@@ -80,6 +80,34 @@ fn trim_at(basis: &geom::Curve, g: &Curve, trims: &[Trim], pref: TrimPreference)
     }
 }
 
+/// The furthest from zero a trim of a circle or an ellipse is read, in radians. The range is a
+/// choice, far past any real angle and short of where a turn is lost in the rounding (the next
+/// `f64` is 2^-12 on). It holds for every pair of trims, also for one already in order.
+const FURTHEST_ANGLE: f64 = (1_u64 << 40) as f64;
+
+/// Where a piece of a circle or an ellipse from `t1` ends that is written to end at `t2`: `t2`
+/// itself where it lies on from `t1` the way the piece runs (up with `sense`, else down), or
+/// the fewest turns on from it that it first does, as computed: strictly past `t1`. `None` where
+/// either is past [`FURTHEST_ANGLE`] or not finite.
+fn wound(t1: f64, t2: f64, sense: bool) -> Option<f64> {
+    if !(t1.abs() <= FURTHEST_ANGLE && t2.abs() <= FURTHEST_ANGLE) {
+        return None;
+    }
+    let way = if sense { 1.0 } else { -1.0 };
+    let (from, to) = (way * t1, way * t2);
+    if to > from {
+        return Some(t2);
+    }
+    let turns = ((from - to) / TAU).floor() + 1.0;
+    // The quotient may round up to a whole number, and the product down onto the start: the
+    // count is then one less or one more.
+    [turns - 1.0, turns, turns + 1.0]
+        .into_iter()
+        .map(|n| to + n * TAU)
+        .find(|&end| end > from)
+        .map(|end| way * end)
+}
+
 /// The swept curve: a `SURFACE_CURVE` is its 3-D curve, and a `TRIMMED_CURVE` its basis, run
 /// backwards where `sense_agreement` is false (the standard's parametrisation of the trimmed
 /// curve, which sets the surface's normal), with the middle of its trimmed piece.
@@ -101,22 +129,16 @@ fn generator(c: &geom::Curve) -> Result<SweptCurve, NotMade> {
                 trim_2,
                 *preference,
             ));
-            let piece = ends.map(|(t1, mut t2)| {
-                if matches!(g, Curve::Circle(_) | Curve::Ellipse(_)) {
-                    // The trimmed piece runs from `t1` to `t2` forwards when it agrees with
-                    // the basis, backwards when not, a whole turn at most.
-                    if *sense {
-                        while t2 <= t1 {
-                            t2 += TAU;
-                        }
-                    } else {
-                        while t2 >= t1 {
-                            t2 -= TAU;
-                        }
-                    }
+            let ends = match ends {
+                // The trimmed piece runs from `t1` to `t2` forwards when it agrees with the
+                // basis, backwards when not.
+                Some((t1, t2)) if matches!(g, Curve::Circle(_) | Curve::Ellipse(_)) => {
+                    let t2 = wound(t1, t2, *sense).ok_or(NotMade::Bad(GeomCause::Trim))?;
+                    Some((t1, t2))
                 }
-                (t1.min(t2), t1.max(t2))
-            });
+                other => other,
+            };
+            let piece = ends.map(|(t1, t2)| (t1.min(t2), t1.max(t2)));
             let mid = piece.map(|(lo, hi)| 0.5 * (lo + hi));
             let ends = piece.filter(|(lo, hi)| lo < hi);
             if *sense {
@@ -237,4 +259,70 @@ pub(crate) fn extrusion(
     };
     let acc = rec.accuracy.length();
     extruded(&g, a, acc, reach, rec.budget, rec.stop).map_err(|e| made(&e, Waits::Extrusion))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FURTHEST_ANGLE, TAU, wound};
+
+    /// The end is the first whole number of turns from the written one that lies on from the
+    /// start: as written where it does already, a turn on from the start itself.
+    #[test]
+    fn a_trim_is_wound_on_past_its_start() {
+        for (t1, t2, want) in [
+            (0.0, 1.0, 1.0),
+            (0.0, 9.0, 9.0),
+            (1.0, 1.0, 1.0 + TAU),
+            (3.0, 1.0, 1.0 + TAU),
+            (100.0, 1.0, 1.0 + 16.0 * TAU),
+        ] {
+            assert_eq!(wound(t1, t2, true), Some(want));
+            assert_eq!(wound(-t1, -t2, false), Some(-want));
+        }
+    }
+
+    /// t2's case (1227W): 11 turns over a turn divide to just under 11, and 11 turns on from 0 is
+    /// the start itself. The end is the first one past the start, found here turn by turn.
+    #[test]
+    fn a_trim_whole_turns_behind_ends_strictly_past_its_start() {
+        for n in 1..=200 {
+            let whole = f64::from(n) * TAU;
+            for t1 in [whole.next_down(), whole, whole.next_up()] {
+                for t2 in [0.0, 0.5, -0.5] {
+                    let want = (0..=n + 2)
+                        .map(|k| t2 + f64::from(k) * TAU)
+                        .find(|&end| end > t1)
+                        .unwrap();
+                    assert_eq!(wound(t1, t2, true), Some(want), "{n} turns, {t1} {t2}");
+                    assert_eq!(wound(-t1, -t2, false), Some(-want), "{n} turns, {t1} {t2}");
+                }
+            }
+        }
+        assert_eq!(wound(11.0 * TAU, 0.0, true), Some(12.0 * TAU));
+    }
+
+    /// However far apart the two are written, in one step: a trim of 1e15 took 1e14 steps of a
+    /// turn, and one of 1e17, where a turn is lost in the rounding, never came past its start.
+    #[test]
+    fn a_far_trim_is_wound_in_one_step_or_refused() {
+        for t1 in [1e6, 1e9, 1e12, FURTHEST_ANGLE] {
+            let end = wound(t1, 0.5, true).unwrap();
+            assert!(t1 < end && end <= t1 + TAU + 1e-3, "{t1}: {end}");
+            assert_eq!(wound(-t1, -0.5, false), Some(-end));
+        }
+        for t in [
+            FURTHEST_ANGLE.next_up(),
+            1e15,
+            1e17,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            for sense in [true, false] {
+                for (t1, t2) in [(t, 0.0), (0.0, t), (-t, 0.0), (0.0, -t), (t, t)] {
+                    assert_eq!(wound(t1, t2, sense), None, "{t1} {t2}");
+                }
+            }
+        }
+    }
 }

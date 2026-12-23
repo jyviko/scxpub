@@ -150238,3 +150238,15 @@ for 7783.013723) and passed the Full check. An L-shaped boss alone did too: 1.53
   `instructions:u`, the blend alone, Sample / Prove, main then here, then the pin: L boss 2/1/1 66.1 / 66.6 G, 0.167 / 0.184, pin 241; lone
   post 2/1/1 0.670 / 52.2, 0.110 / 0.122, pin 163. So the two passes cost less. Slower, where main's body was wrong: the L boss at 1
   0.455 / 0.671 to 0.938 / 77.6, pin 2.56; the post beside a notch 0.324 / 0.503 to 0.646 / 52.0, pin 0.547. Prove's part is not profiled.
+
+## PF7429 as built (2026-12-23): a STEP conic's trims are wound in one step
+
+- A `TRIMMED_CURVE` of a circle or an ellipse whose second parameter lies behind the first (in the sense's way) runs on past it by whole
+  turns. The reader of swept surfaces added a turn at a time. The file's numbers are held under 1e9, so with an ordinary angle unit that
+  was 3e8 steps at most; but the file's own unit multiplies them after that, and past about 1e17 rad a turn is lost in the rounding and
+  the loop never ended. `scx_step::geom::swept::wound` takes the number of turns from one quotient, and of that count, one less and one
+  more the first whose computed end lies strictly past the start (review 1227W: 11 turns on from 0 landed on a start written as 11 turns).
+- A trim further than 2^40 radians from zero, where the next `f64` is 2^-12 on, is refused by name (`GeomCause::Trim`), either way round.
+  That range is a choice; two trims already in order are refused past it too, which were read before.
+- The other readers were read for the same loop: IGES steps a turn on from angles of `atan2`, twice at most; DXF reduces modulo 360.
+- sampled: none. retries: none. slow-downs: none.
