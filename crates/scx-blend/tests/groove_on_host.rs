@@ -402,7 +402,7 @@ fn a_slits_chamfer_accounts_for_every_face_and_edge_once() {
             let mut there: Vec<_> = u
                 .faces()
                 .filter(|g| g.surface() == f.surface())
-                .map(|g| g.id())
+                .map(scx_brep::Face::id)
                 .collect();
             there.sort_unstable();
             assert!(!there.is_empty(), "{what}: {:?}", f.id());
@@ -411,13 +411,13 @@ fn a_slits_chamfer_accounts_for_every_face_and_edge_once() {
         let old = |g: &scx_brep::Face<'_>| body.faces().any(|f| f.surface() == g.surface());
         let mut walls = Vec::new();
         for g in u.faces().filter(|g| !old(g)) {
-            let made: Vec<_> = out.made.iter().filter(|m| m.face == g.id()).collect();
+            let made: Vec<_> = out.made.iter().filter(|m| m.face() == g.id()).collect();
             let [m] = made.as_slice() else {
                 panic!("{what}: {:?} made {} times", g.id(), made.len());
             };
-            assert!(rim.contains(&m.edge), "{what}");
+            assert!(rim.contains(&m.edge()), "{what}");
             let from = c.faces.origins(g.id()).expect("a new face");
-            assert_eq!(from.as_slice(), [Origin::Edge(m.edge)], "{what}");
+            assert_eq!(from.as_slice(), [Origin::Edge(m.edge())], "{what}");
             // it lies along the wall its edge is a rim of
             let wall = |b: &Brep, e: EdgeId| {
                 b.edge(e)
@@ -426,7 +426,7 @@ fn a_slits_chamfer_accounts_for_every_face_and_edge_once() {
                     .map(|x| b.face(x.face).unwrap().surface().clone())
                     .find(|x| matches!(x, Surface::Plane(_)))
             };
-            let its = wall(&body, m.edge).unwrap();
+            let its = wall(&body, m.edge()).unwrap();
             let edges: Vec<EdgeId> = g.uses().map(|x| x.edge().id()).collect();
             assert!(
                 edges.iter().any(|&e| wall(u, e) == Some(its.clone())),
@@ -436,21 +436,21 @@ fn a_slits_chamfer_accounts_for_every_face_and_edge_once() {
         }
         assert!(walls.iter().any(|w| *w != walls[0]), "{what}: both walls");
         let once = |live: bool, gone: usize, made: bool| usize::from(live) + gone == 1 && !made;
-        for e in body.edges().map(|e| e.id()) {
+        for e in body.edges().map(scx_brep::Edge::id) {
             let k = &c.edges;
             let gone = k.removed.iter().filter(|&&r| r == e).count()
                 + k.merged.iter().filter(|m| m.absorbed.contains(&e)).count();
             let made = k.origins(e).is_some();
             assert!(once(u.edge(e).is_some(), gone, made), "{what}: {e:?}");
         }
-        for v in body.vertices().map(|v| v.id()) {
+        for v in body.vertices().map(scx_brep::Vertex::id) {
             let k = &c.vertices;
             let gone = k.removed.iter().filter(|&&r| r == v).count()
                 + k.merged.iter().filter(|m| m.absorbed.contains(&v)).count();
             let made = k.origins(v).is_some();
             assert!(once(u.vertex(v).is_some(), gone, made), "{what}: {v:?}");
         }
-        for e in u.edges().map(|e| e.id()) {
+        for e in u.edges().map(scx_brep::Edge::id) {
             let new = c.edges.origins(e).is_some();
             assert_eq!(new, body.edge(e).is_none(), "{what}: {e:?}");
         }

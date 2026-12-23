@@ -392,18 +392,18 @@ fn two_cuts_of_one_body_united_are_one_edit_of_it() {
             assert_eq!(u.lumps().count(), lumps, "{what}");
             let c = a.changes.reunite(&b.changes, union.changes, u);
             let (f, g): (Vec<_>, Vec<_>) = (
-                bar.faces().map(|x| x.id()).collect(),
-                u.faces().map(|x| x.id()).collect(),
+                bar.faces().map(scx_brep::Face::id).collect(),
+                u.faces().map(scx_brep::Face::id).collect(),
             );
             maps_by_place(&c.faces, (&bar, &f), (u, &g));
             let (f, g): (Vec<_>, Vec<_>) = (
-                bar.edges().map(|x| x.id()).collect(),
-                u.edges().map(|x| x.id()).collect(),
+                bar.edges().map(scx_brep::Edge::id).collect(),
+                u.edges().map(scx_brep::Edge::id).collect(),
             );
             maps_by_place(&c.edges, (&bar, &f), (u, &g));
             let (f, g): (Vec<_>, Vec<_>) = (
-                bar.vertices().map(|x| x.id()).collect(),
-                u.vertices().map(|x| x.id()).collect(),
+                bar.vertices().map(scx_brep::Vertex::id).collect(),
+                u.vertices().map(scx_brep::Vertex::id).collect(),
             );
             maps_by_place(&c.vertices, (&bar, &f), (u, &g));
         }

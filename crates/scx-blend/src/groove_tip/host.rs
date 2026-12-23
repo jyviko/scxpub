@@ -188,7 +188,7 @@ pub(super) fn option_f(
             })
             .collect();
         made_by.push((*side, *rim, surfaces));
-        cuts.push(cut.done.then(chamfered.done));
+        cuts.push(cut.done.kind().then(chamfered.done));
     }
     let [one, other]: [Done<_>; 2] = match cuts.try_into() {
         Ok(two) => two,
@@ -464,7 +464,7 @@ fn carried(warnings: &[Warning], from: Option<Operand>, changes: &Changes) -> Ve
             };
             to.into_iter().map(|entity| Warning {
                 entity,
-                kind: w.kind.clone(),
+                kind: w.kind,
             })
         })
         .collect()
@@ -480,7 +480,7 @@ fn on_plane(body: &Brep, at: Point3, n: Vec3, zone: f64) -> impl Iterator<Item =
             }
             _ => false,
         })
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
 }
 
 /// The half-space on the `n` side of the plane through `at` square to `n`, as a block
