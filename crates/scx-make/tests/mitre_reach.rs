@@ -604,3 +604,135 @@ fn a_corner_is_not_mitred_through_the_rim_a_later_run_ends_on() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// A run that goes on through the closing corner of a closed path sweeps its first line with the
+/// section as the way round has turned it (the review's 1234V): a bar of 90 by 2, a line and the
+/// bend and corner above, and home by lines, a quarter turn on the first line. Drawn there the bar
+/// stands along the mitre plane `y + z = 50` and reaches 1 of the 35.36 to it; swept there it
+/// stands square to it and reaches 45. The corner keeps every swept point, whichever of the
+/// path's pieces it is started at.
+#[test]
+fn a_corner_is_not_mitred_through_a_run_that_comes_home_turned() {
+    let mut wrong = Vec::new();
+    let whole = bar_round(0).map_or(0.0, |b| b.0);
+    // by the piece started at, that corner's number, and whether the run past the corner starts
+    // on the first one's section too: started between the two cut corners it starts a way round on
+    let starts = [
+        (0, true),
+        (0, true),
+        (4, true),
+        (3, false),
+        (2, false),
+        (2, true),
+        (1, true),
+    ];
+    for (s, (corner, same)) in starts.into_iter().enumerate() {
+        let got = bar_round(s);
+        let right = matches!(&got, Ok((volume, unmitred, holds, check))
+            if *unmitred == [corner] && *holds && check == "Solid []"
+                && (!same || (volume - whole).abs() < 1e-9 * whole));
+        if !right {
+            wrong.push(format!("{s}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The bar's sweep started at piece `s`: its volume, the corners not mitred, whether it holds a
+/// point of the first line past the mitre plane, and what the check finds.
+fn bar_round(s: usize) -> Result<(f64, Vec<usize>, bool, String), String> {
+    let doc = Document::default();
+    let res = doc.resolution();
+    let mut pieces = pieces(Bend::Exact, false);
+    pieces.truncate(2);
+    let far = p3(150.0, 300.0, -200.0);
+    pieces.extend([
+        line(p3(150.0, 0.0, 50.0), p3(150.0, 300.0, 50.0)),
+        line(p3(150.0, 300.0, 50.0), far),
+        Piece::Arc {
+            centre: p3(150.0, 150.0, -200.0),
+            axis: UnitVec3::Z,
+            start: far,
+            angle: FRAC_PI_2,
+        },
+        line(p3(0.0, 150.0, -200.0), p3(0.0, 0.0, -200.0)),
+        line(p3(0.0, 0.0, -200.0), Point3::ORIGIN),
+    ]);
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let sides = vec![
+        Segment::line(p(-45.0, -1.0), p(45.0, -1.0)),
+        Segment::line(p(45.0, -1.0), p(45.0, 1.0)),
+        Segment::line(p(45.0, 1.0), p(-45.0, 1.0)),
+        Segment::line(p(-45.0, 1.0), p(-45.0, -1.0)),
+    ];
+    let bar = Region::new(sides, vec![], res).unwrap();
+    // the plane at piece `s` of the one sweep: past the bend the path's frames carry it from the
+    // first line, where it is drawn a quarter turn behind what comes home, or already swept so
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let long = if s < 5 { -half } else { half };
+    let whole = Path::new(&pieces, res).unwrap();
+    let from = whole.joints().nth(s).unwrap().1;
+    let st = scx_make::frames(&whole, &[scx_make::Stop::At(from)])
+        .unwrap()
+        .remove(0);
+    let along = st.turn.apply(Vec3::new(0.0, half, long));
+    let plane = Frame::new(st.at, *st.tangent, along).unwrap();
+    pieces.rotate_left(s);
+    let path = Path::new(&pieces, res).unwrap();
+    let made = run(|cx| sweep(&bar, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx))
+        .map_err(|e| format!("{e:?}"))?;
+    let b = &made.body;
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let volume = mass(b, &spec, &mut scratch, &mut Budget::unlimited(), &stop)
+        .unwrap()
+        .volume;
+    let r = run(|cx| scx_check::check(b, cx, Scope::Import)).unwrap();
+    let wrong = format!("{:?} {:?}", r.class, r.list);
+    Ok((
+        volume,
+        named(&made.faces.warnings),
+        inside(b, p3(90.0, 29.0, 29.0)),
+        wrong,
+    ))
+}
+
+/// The profile's plane may stand off the path within the zone, and its run is swept where it
+/// stands: the disc 1e-6 short of the touch, moved 5e-6 toward the mitre plane, is past it, and
+/// moved as far the other way it is not.
+#[test]
+fn a_mitre_is_asked_of_a_profile_off_its_path() {
+    let mut wrong = Vec::new();
+    for (off, unmitred) in [(5e-6, &[0][..]), (-5e-6, &[][..])] {
+        let doc = Document::default();
+        let path = Path::new(&pieces(Bend::Exact, false), doc.resolution()).unwrap();
+        let at = p3(0.0, off / SQRT_2, off / SQRT_2);
+        let plane = Frame::new(at, Vec3::X, Vec3::Y).unwrap();
+        let radius = 25.0 * SQRT_2 - 1e-6;
+        let disc = Region::new(
+            vec![Segment::circle(
+                Point2::new(0.0, 0.0),
+                radius,
+                Sense::Forward,
+            )],
+            vec![],
+            doc.resolution(),
+        )
+        .unwrap();
+        let got = run(|cx| sweep(&disc, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx))
+            .map(|m| named(&m.faces.warnings));
+        if !matches!(&got, Ok(v) if v == unmitred) {
+            wrong.push(format!("{off}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The corners `warnings` say are not mitred.
+fn named(warnings: &[scx_brep::op::Warning]) -> Vec<usize> {
+    let corner = |w: &scx_brep::op::Warning| match w.kind {
+        WarningKind::CornerNotMitred { corner } => Some(corner),
+        _ => None,
+    };
+    warnings.iter().filter_map(corner).collect()
+}

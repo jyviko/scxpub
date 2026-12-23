@@ -155,7 +155,7 @@ use super::walls::{self, CornerFaces, Profile, SweepFaces, reach, renamed};
 use crate::Made;
 use crate::block::block;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
-use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Station, Stop, frames};
+use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Station, Stop, corner_turn, frames};
 use crate::revolve::Wall;
 use crate::sheet::sheet;
 
@@ -1865,6 +1865,32 @@ fn clear_of(a: &Hull, b: Hull, lean: f64) -> bool {
     prisms_apart(a.clone(), b, 64.0 * f64::EPSILON * far + lean)
 }
 
+/// What the frames of closed `path` turn by the way round, back at the start of its first piece:
+/// its pieces and corners, the closing joint read by the path's own rule as [`Path::alike`]
+/// reads it in a run that goes on through it.
+///
+/// # Errors
+///
+/// A [`Defect`] for a path whose stations do not place; [`Refusal::Path`] for one that doubles
+/// back where it closes, as the walls refuse it.
+fn turn_round(path: &Path) -> Result<Rotation, MakeError> {
+    let end = frames(path, &[Stop::At(1.0)]).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
+    let end = end.first().ok_or(MakeError::Defect(Defect::Interval))?;
+    let (first, _, _) = path
+        .joints()
+        .next()
+        .ok_or(MakeError::Defect(Defect::Interval))?;
+    let start = first
+        .tangents()
+        .ok_or(MakeError::Defect(Defect::Interval))?
+        .0;
+    if (start.as_vec() - end.tangent.as_vec()).length() <= path.smooth() {
+        return Ok(end.turn);
+    }
+    let (_, turn, _) = corner_turn(end.tangent, start, end.at, 0)?;
+    Ok(turn.after(&end.turn))
+}
+
 /// One run: its given pieces in order, the corner it leaves and the one it arrives at.
 struct Run {
     pieces: Vec<usize>,
@@ -2610,32 +2636,28 @@ fn swept(
         } => Some((centre, axis, angle)),
         Piece::Line { .. } | Piece::Helix { .. } => None,
     };
-    // a given piece's sweep (piece `i`, placed at its station) held in convex prisms, as
+    // a given piece's sweep, the section `sec` at its start, held in convex prisms, as
     // [`prisms_apart`] takes them: a line's band across `u`, an arc's annulus sectors
-    let sweep_hulls =
-        |i: usize, piece: &Piece, u: Vec3, through: bool| -> Result<Vec<Hull>, MakeError> {
-            let st = stations.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
-            let sec = section((st.at, st.turn.apply(x), st.turn.apply(y)));
-            Ok(match *piece {
-                Piece::Line { from, to } => sec.band(from, to, u).into_iter().collect(),
-                Piece::Arc {
-                    centre,
-                    axis,
-                    start,
-                    angle,
-                } => sec.arc_hulls(centre, axis, start, angle, through),
-                Piece::Helix { .. } => Vec::new(),
-            })
-        };
+    let sweep_hulls = |sec: &Section<'_>, piece: &Piece, u: Vec3, through: bool| -> Vec<Hull> {
+        match *piece {
+            Piece::Line { from, to } => sec.band(from, to, u).into_iter().collect(),
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } => sec.arc_hulls(centre, axis, start, angle, through),
+            Piece::Helix { .. } => Vec::new(),
+        }
+    };
     let round = path.is_closed(res);
     let before = |i: usize| i.checked_sub(1).or_else(|| round.then(|| n - 1));
     let after = |i: usize| (i + 1 < n).then_some(i + 1).or_else(|| round.then_some(0));
-    let route_asked = Route {
-        pieces: path.joints().map(|(p, _, c)| (*p, c.is_some())).collect(),
-        closed: round,
-        outer,
-        plane: (plane.origin(), x, y),
-    };
+    let route_asked = Route::of(path, round, outer, (plane.origin(), x, y));
+    // what a run on through the close of a closed path turns by the way round, back at the
+    // start: such a run sweeps each piece past the close with the section turned so before the
+    // piece's own station turns it
+    let way_round = if round { Some(turn_round(path)?) } else { None };
     // each run's route (its leads and given pieces), frame, whether it sweeps by sides, and its
     // cutters, for every run before any is swept: a run refused for its cutters
     // ([`bent::tight`]) costs no sweep
@@ -2777,12 +2799,21 @@ fn swept(
                             }
                             _ => axis,
                         };
-                        let hulls = sweep_hulls(i, q, across, by_sides)?;
                         // a hull that may be into the cutter at all is not ruled out: the
-                        // section says whether it only touches
+                        // section says whether it only touches. The runs are not settled yet,
+                        // so each way the piece may be swept is held: as the profile's plane is
+                        // carried to it, and round the close of a closed path; the plane itself
+                        // may stand `offset` off the path
                         let st = stations.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
-                        let lean = section((st.at, st.turn.apply(x), st.turn.apply(y))).lean(q);
-                        Ok(hulls.into_iter().any(|h| !clear_of(&cut, h, lean)) && crosses(i))
+                        let near = |(x, y): (Vec3, Vec3)| {
+                            let sec = section((st.at, st.turn.apply(x), st.turn.apply(y)));
+                            let off = sec.lean(q) + offset;
+                            sweep_hulls(&sec, q, across, by_sides)
+                                .into_iter()
+                                .any(|h| !clear_of(&cut, h, off))
+                        };
+                        let turned = way_round.map(|w| (w.apply(x), w.apply(y)));
+                        Ok((near((x, y)) || turned.is_some_and(near)) && crosses(i))
                     };
                     // the piece the run's own piece meets at its other end, in this run or past
                     // the cut corner there (PF6806: a kink of 2.3e-5 rad where a line meets a
@@ -3000,7 +3031,7 @@ fn swept(
                     let hulls = if by_sides && matches!(piece, Piece::Arc { .. }) {
                         Vec::new()
                     } else {
-                        sweep_hulls(i, piece, c.frame.z().as_vec(), false)?
+                        sweep_hulls(&sec, piece, c.frame.z().as_vec(), false)
                     };
                     let meets = |cut: &(Vec<Point3>, Vec<Vec3>)| {
                         hulls

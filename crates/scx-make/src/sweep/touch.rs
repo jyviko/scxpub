@@ -30,7 +30,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 
 use super::walls::{arc2, farthest, reach, within};
-use crate::frames::Piece;
+use crate::frames::{G1_TANGENTS, Path, Piece};
 
 /// The least cosine a direction is divided by.
 const LEAST: f64 = 1e-6;
@@ -488,16 +488,51 @@ impl Swept {
     }
 }
 
-/// A path as its corners are asked: its pieces, each with whether it starts at a corner, whether
-/// it closes on itself, and the profile's outer loop with its plane's origin and axes.
+/// A path as its corners are asked: its pieces, each with whether it starts at a corner (the
+/// first with whether a closed path turns one as it closes), whether the path closes on itself
+/// and may be cut where it does, and the profile's outer loop with its plane's origin and axes.
 pub(super) struct Route<'a> {
-    pub(super) pieces: Vec<(Piece, bool)>,
-    pub(super) closed: bool,
-    pub(super) outer: &'a [Segment],
-    pub(super) plane: (Point3, Vec3, Vec3),
+    pieces: Vec<(Piece, bool)>,
+    closed: bool,
+    cut_at_close: bool,
+    outer: &'a [Segment],
+    plane: (Point3, Vec3, Vec3),
 }
 
-impl Route<'_> {
+impl<'a> Route<'a> {
+    /// `path`, `closed` or not, swept by the profile of outer loop `outer` in `plane`.
+    ///
+    /// [`Path::joints`] tells no corner before the first piece. A run on through the close is
+    /// swept along its pieces end to end ([`Path::alike`]), so the closing joint is a corner
+    /// there by the path's own rule, and it is a cut one, where a run starts square to the
+    /// path, by the frames' (`super::cornered`'s `cuts`): a path read smooth for how far its
+    /// profile reaches ([`Path::reaching`]) may be cut there and turn nothing.
+    pub(super) fn of(
+        path: &Path,
+        closed: bool,
+        outer: &'a [Segment],
+        plane: (Point3, Vec3, Vec3),
+    ) -> Self {
+        let mut pieces: Vec<(Piece, bool)> =
+            path.joints().map(|(p, _, c)| (*p, c.is_some())).collect();
+        let kink = || {
+            let (first, last) = (pieces.first()?.0.tangents()?, pieces.last()?.0.tangents()?);
+            Some((last.1.as_vec() - first.0.as_vec()).length())
+        };
+        // a piece without tangents is told of nothing ([`Route::reaches`])
+        let kink = if closed { kink().unwrap_or(0.0) } else { 0.0 };
+        if let Some(first) = pieces.first_mut() {
+            first.1 = kink > path.smooth();
+        }
+        Self {
+            pieces,
+            closed,
+            cut_at_close: kink > G1_TANGENTS,
+            outer,
+            plane,
+        }
+    }
+
     fn piece(&self, i: usize) -> Option<&Piece> {
         self.pieces.get(i).map(|p| &p.0)
     }
@@ -546,12 +581,14 @@ impl Route<'_> {
     /// its first tangent, its lean gone, and a run no corner is cut before, or a chain set
     /// tilted, keeps the drawn one. Which corners are cut is settled only after this is asked
     /// (the runs may be planned again), so each corner the piece's run may start at counts, and
-    /// the drawn section with them. Before an open path's first corner it is the drawn one alone.
+    /// the drawn section with them, a closed path's close with the other corners. Before an open
+    /// path's first corner it is the drawn one alone.
     fn sections(&self, i: usize) -> Option<Vec<Axes>> {
         let n = self.pieces.len();
         let mut out = vec![self.drawn(i)?];
         for (j, (p, corner)) in self.pieces.iter().enumerate() {
-            if !*corner || (j > i && !self.closed) {
+            let cut = if j == 0 { self.cut_at_close } else { *corner };
+            if !cut || (j > i && !self.closed) {
                 continue;
             }
             let framed = self.drawn(j)?.squared(&tangents(p)?[0])?;
@@ -990,16 +1027,8 @@ mod tests {
             for (end, reaches) in [(-23.000_000_08, true), (-22.999_999_8, false)] {
                 let pieces = round_to(end);
                 let outer = disc(20.0);
-                let route = Route {
-                    pieces: pieces
-                        .iter()
-                        .enumerate()
-                        .map(|(i, p)| (*p, i == 1))
-                        .collect(),
-                    closed: false,
-                    outer: &outer,
-                    plane: (start_of(&pieces[0]), Vec3::new(cos, sin, 0.0), -Vec3::Z),
-                };
+                let plane = (start_of(&pieces[0]), Vec3::new(cos, sin, 0.0), -Vec3::Z);
+                let route = Route::of(&path(&pieces), false, &outer, plane);
                 assert_eq!(route.reaches(4, 1, false), reaches, "{lean} {end}");
                 // the first run keeps its lean alone, the last has both
                 assert_eq!(route.sections(0).unwrap().len(), 1);
@@ -1041,10 +1070,137 @@ mod tests {
         ]
     }
 
+    fn path(pieces: &[Piece]) -> Path {
+        Path::new(pieces, scx_brep::Document::default().resolution()).unwrap()
+    }
+
+    /// A rectangle of half sizes 14 and 1 along its plane's axes.
+    fn bar() -> [Segment; 4] {
+        let at = [(-14.0, -1.0), (14.0, -1.0), (14.0, 1.0), (-14.0, 1.0)];
+        core::array::from_fn(|i| {
+            let p = |(x, y)| Point2::new(x, y);
+            Segment::line(p(at[i]), p(at[(i + 1) % 4]))
+        })
+    }
+
+    /// The review's 1234V: out along x, a step up y, a quarter bend about -y into z, and home by
+    /// lines. The way round turns the section by a quarter of a turn about x, y to z.
+    fn home_by_lines() -> [Piece; 7] {
+        let at = Point3::new;
+        let line = |from, to| Piece::Line { from, to };
+        let (o, a, b) = (Point3::ORIGIN, at(100.0, 0.0, 0.0), at(100.0, 16.0, 0.0));
+        let (c, d) = (at(70.0, 16.0, 30.0), at(0.0, 16.0, 30.0));
+        let (e, f) = (at(0.0, -100.0, 30.0), at(0.0, -100.0, 0.0));
+        [
+            line(o, a),
+            line(a, b),
+            Piece::Arc {
+                centre: at(70.0, 16.0, 0.0),
+                axis: -UnitVec3::Y,
+                start: b,
+                angle: FRAC_PI_2,
+            },
+            line(c, d),
+            line(d, e),
+            line(e, f),
+            line(f, o),
+        ]
+    }
+
+    /// A run that goes on through the close of a closed path turns there as at any corner. Drawn
+    /// at the origin the bar reaches `sqrt 2` along `y + z`, and at most `15 / sqrt 2` turned any
+    /// way but its own: the run past the corner before the bend comes home over the closing corner
+    /// with it at `14 sqrt 2`, past that corner's mitre plane `y + z = 16`. It is the same sweep
+    /// whichever piece the path is started at.
+    #[test]
+    fn a_run_through_the_close_turns_there() {
+        let pieces = home_by_lines();
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let outer = bar();
+        // on the first line where the run past the bend's corner has not come round yet, and a way
+        // round before: a path started past the bend sweeps that run from the plane it starts on
+        let drawn = |x, y| Route::of(&path(&pieces), true, &outer, (Point3::ORIGIN, x, y));
+        let now = drawn(Vec3::new(0.0, half, -half), Vec3::new(0.0, half, half));
+        let before = drawn(Vec3::new(0.0, -half, -half), Vec3::new(0.0, half, -half));
+        let up = unit(0.0, half, half);
+        let along = |a: &Axes| a.reach(&outer, &up).unwrap().get() * 2.0_f64.sqrt();
+        assert!((along(&now.drawn(0).unwrap()) - 2.0_f64.sqrt()).abs() < 1e-13);
+        let mut wrong = Vec::new();
+        for s in 0..7 {
+            let there = if s < 3 { &now } else { &before }.drawn(s).unwrap();
+            let vec = |v: &V| Vec3::new(v.0[0].get(), v.0[1].get(), v.0[2].get());
+            let mut turned = pieces;
+            turned.rotate_left(s);
+            let plane = (start_of(&turned[0]), vec(&there.x), vec(&there.y));
+            let route = Route::of(&path(&turned), true, &outer, plane);
+            let (first, bend) = ((7 - s) % 7, (9 - s) % 7);
+            let most = route
+                .sections(first)
+                .unwrap()
+                .iter()
+                .map(along)
+                .fold(0.0, f64::max);
+            if (most - 14.0 * 2.0_f64.sqrt()).abs() > 1e-12 || !route.reaches(first, bend, true) {
+                wrong.push((s, most));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// Where a closed path's closing corner may be cut a run starts at it, framed square to the
+    /// path like any other: the section leaning 8e-9 at the start of a bend is asked squared
+    /// there too, on that bend and carried past it. By the frames' rule for a cut, and by the
+    /// path's own for a turn: a kink of 1e-7 in a path read smooth to 1e-6 is cut and turns
+    /// nothing.
+    #[test]
+    fn a_run_from_the_close_is_framed_square_there() {
+        let at = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let line = |from, to| Piece::Line { from, to };
+        // a half turn from the origin, up to (0, 100), and home, square to it or 1e-7 off it
+        let round = |back: f64| {
+            [
+                Piece::Arc {
+                    centre: at(0.0, 50.0),
+                    axis: UnitVec3::Z,
+                    start: Point3::ORIGIN,
+                    angle: core::f64::consts::PI,
+                },
+                line(at(0.0, 100.0), at(-100.0, 100.0)),
+                line(at(-100.0, 100.0), at(-100.0, back)),
+                line(at(-100.0, back), Point3::ORIGIN),
+            ]
+        };
+        let (sin, cos) = fmath::sin_cos(8e-9);
+        let plane = (Point3::ORIGIN, Vec3::new(sin, cos, 0.0), Vec3::Z);
+        let outer = disc(5.0);
+        let res = scx_brep::Document::default().resolution();
+        // the closing joint: a corner, one the path reads smooth, none
+        for (back, turns, cut) in [
+            (-50.0, true, true),
+            (1e-5, false, true),
+            (0.0, false, false),
+        ] {
+            let path = Path::with_smooth(&round(back), res, 1e-6).unwrap();
+            let route = Route::of(&path, true, &outer, plane);
+            assert_eq!(route.pieces[0].1, turns, "{back}");
+            for i in 0..2 {
+                let tangent = &tangents(&route.pieces[i].0).unwrap()[0];
+                let lean = |a: &Axes| a.x.dot(tangent).get().abs();
+                let sections = route.sections(i).unwrap();
+                // the drawn one, the close's where it is cut, and the two corners' after
+                assert_eq!(sections.len(), 3 + usize::from(cut), "{back} {i}");
+                assert!((lean(&sections[0]) - 8e-9).abs() < 1e-15, "{back} {i}");
+                if cut {
+                    assert!(lean(&sections[1]) < 1e-15, "{back} {i}");
+                }
+            }
+        }
+    }
+
     /// The section carried round a path is the one the sweep's own frames place there.
     #[test]
     fn the_section_is_carried_as_the_path_s_frames_carry_it() {
-        use crate::frames::{Path, Stop, frames};
+        use crate::frames::{Stop, frames};
         let start = Point3::new(100.0, 0.0, 0.0);
         let pieces = [
             Piece::Line {
@@ -1066,15 +1222,9 @@ mod tests {
                 to: Point3::new(100.0, 90.0, 0.0),
             },
         ];
-        let doc = scx_brep::Document::default();
-        let path = Path::new(&pieces, doc.resolution()).unwrap();
+        let path = path(&pieces);
         let outer = disc(5.0);
-        let route = Route {
-            pieces: path.joints().map(|(p, _, c)| (*p, c.is_some())).collect(),
-            closed: false,
-            outer: &outer,
-            plane: (Point3::ORIGIN, Vec3::Y, Vec3::Z),
-        };
+        let route = Route::of(&path, false, &outer, (Point3::ORIGIN, Vec3::Y, Vec3::Z));
         for (i, (_, f, _)) in path.joints().enumerate() {
             let st = frames(&path, &[Stop::At(f)]).unwrap()[0];
             let got = route.drawn(i).unwrap();
