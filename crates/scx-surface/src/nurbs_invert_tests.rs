@@ -613,3 +613,86 @@ fn a_surface_is_told_farther_than_a_distance_at_less_than_its_foots_cost() {
     assert!(10 * told >= 9 * far, "{told} of {far}");
     assert!(2 * dear[0] < dear[1], "{dear:?}");
 }
+
+/// A foot [`proved_foot`] gives is the search's, from any start, on every kind of net; and it
+/// gives one for most points beside the last. The search is asked only where there is one to
+/// judge, and to a hundredth of the points' height over the surface: a foot on another
+/// sheet of the surface is off by more.
+#[test]
+fn a_foot_proved_alone_is_the_searched_one() {
+    let stop = Stop::new();
+    let mut rng = Rng::new(0x7135);
+    let (mut near, mut asked) = (0, 0);
+    for n in randoms(0x7135) {
+        let (lo, hi) = (n.domain().min(), n.domain().max());
+        for _ in 0..4 {
+            let budget = &mut Budget::unlimited();
+            let mut at = || {
+                Point2::new(
+                    lo.x + (hi.x - lo.x) * rng.next_f64(),
+                    lo.y + (hi.y - lo.y) * rng.next_f64(),
+                )
+            };
+            let (uv, far) = (at(), at());
+            let on = n.point(uv.to_array(), ABOVE).unwrap();
+            let p = Point3::from(on) + Vec3::splat(1e-7 * rng.next_signed_unit());
+            let close = Point2::new(
+                (uv.x + 1e-3 * (hi.x - lo.x)).min(hi.x),
+                (uv.y - 1e-3 * (hi.y - lo.y)).max(lo.y),
+            );
+            asked += 1;
+            let found = [close, far].map(|from| proved_foot(&n, p, from, budget, &stop).unwrap());
+            near += usize::from(found[0].is_some());
+            if found == [None; 2] {
+                continue;
+            }
+            let (inv, gap) = invert_gapped(&n, p, None, None, 1e-9, budget, &stop).unwrap();
+            let (d, size) = (inv.foot().distance, 1.0 + p.to_vec().length());
+            for got in found.into_iter().flatten() {
+                let q = Point3::from(n.point(got.to_array(), ABOVE).unwrap());
+                let off = (q - p).length();
+                assert!(off <= d + gap + 1e-14 * size, "{off} for {d}");
+            }
+        }
+    }
+    assert!(4 * near > asked, "{near} of {asked}");
+}
+
+/// `(u, v / 2^50, (u - 1/2)^2)` over `[0, 1] x [0, long]`, `2^50` or 1 long in `v`.
+fn long_trough(long: f64) -> NurbsSurface<3> {
+    let around = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let across = KnotVector::new(1, vec![0.0, 0.0, long, long]).unwrap();
+    let points = [[0.0, 0.25], [0.5, -0.25], [1.0, 0.25]]
+        .iter()
+        .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    NurbsSurface::new(around, across, Net::new(3, 2, points).unwrap(), None).unwrap()
+}
+
+/// Newton that stops short of the foot is no proof of it: a long `v` hid the step still to go
+/// in `u`, and the foot came 4.96e-4 off a point ON the surface, its normal turned by 9.7e-4.
+#[test]
+fn a_foot_newton_stopped_short_of_is_not_proved() {
+    let stop = Stop::new();
+    let p = Point3::new(9.0 / 16.0, 0.5, 1.0 / 256.0);
+    for long in [1.0, 1_125_899_906_842_624.0] {
+        let n = long_trough(long);
+        let budget = &mut Budget::unlimited();
+        let truth = Point2::new(9.0 / 16.0, 0.5 * long);
+        let whole = invert(&n, p, None, None, budget, &stop).unwrap().foot().at;
+        assert!((whole.x - truth.x).abs() < 1e-9, "{long}: {whole:?}");
+        for from in [0.5, 9.0 / 16.0] {
+            let from = Point2::new(from, 0.5 * long);
+            let got = proved_foot(&n, p, from, budget, &stop).unwrap();
+            // Short of the foot beside a long `v` there is no answer, and the search is asked.
+            assert!(got.is_some() || (long > 1.0 && from != truth), "{long}");
+            if let Some(at) = got {
+                assert!((at.x - truth.x).abs() < 1e-9, "{long}: {at:?}");
+            }
+        }
+        // the check itself, whatever Newton does: its first step alone, and the foot
+        let short = Point2::new(0.5 + 8.0 / 127.0, 0.5 * long);
+        assert!(!sole_foot(&n, p, short, budget, &stop).unwrap(), "{long}");
+        assert!(sole_foot(&n, p, truth, budget, &stop).unwrap(), "{long}");
+    }
+}
