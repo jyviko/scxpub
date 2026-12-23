@@ -870,9 +870,16 @@ fn build(
             if let Some(law) = law {
                 // SolidCraft's variable fillet on the pin (PF6354): one edge from its end
                 // nearest the start, or one law along a tangent chain from its end nearest it.
-                // The pin has no call for one law round sharp corners (`along`) or a law on
-                // each of several edges (`each`): its chain call is asked, and answers for
-                // itself.
+                // The pin has no call for one law round sharp corners (`along`): its chain call
+                // is asked, and answers for itself. Nor for a law on each of several edges
+                // (`each`): its chain call would run one law on through them, another round, so
+                // it is not asked.
+                if law.each && edges.len() > 1 {
+                    return Err(NotMade {
+                        kind: "unsupported".to_string(),
+                        ..lab_refusal(i, "lab_law_on_each_edge")
+                    });
+                }
                 let s = law.spline();
                 match edges.as_slice() {
                     [e] => ops::fillet_variable_ordered(

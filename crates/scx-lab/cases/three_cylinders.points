@@ -32,7 +32,7 @@ point one_linear_02_01_nurbs
   scx {"area":null,"kind":"refused","name":"trace_blend","node":5,"outcome":"trace_blend","rank":0,"volume":null}
 
 point all_linear_2_1
-  note All 24 edges rounded by a radius running from 2 at each pole to 1 at each corner. scx refuses it as folded balls; solidcore can't build it.
+  note All 24 edges rounded by a radius running from 2 at each pole to 1 at each corner. scx refuses it as folded balls; solidcore has no call for a law on each of several edges.
   row PF7169
   mode sample
   param R 5.0
@@ -42,12 +42,12 @@ point all_linear_2_1
   param r_corner 1.0
   param r_pole 2.0
   param x 0.0
-  pin {"area":null,"kind":"pin","name":"Unsupported","node":5,"outcome":"Unsupported","rank":0,"volume":null}
+  pin {"area":null,"kind":"unsupported","name":"lab_law_on_each_edge","node":5,"outcome":"lab_law_on_each_edge","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"refused","name":"trace_blend","node":5,"outcome":"trace_blend","rank":0,"volume":null}
 
 point all_linear_2_1_nurbs
-  note NURBS twin of all_linear_2_1: All 24 edges rounded by a radius running from 2 at each pole to 1 at each corner. scx refuses it as folded balls; solidcore can't build it.
+  note NURBS twin of all_linear_2_1: All 24 edges rounded by a radius running from 2 at each pole to 1 at each corner. scx refuses it as folded balls; solidcore has no call for a law on each of several edges.
   row PF7169
   mode sample
   param R 5.0
@@ -57,12 +57,12 @@ point all_linear_2_1_nurbs
   param r_corner 1.0
   param r_pole 2.0
   param x 0.0
-  pin {"area":null,"kind":"pin","name":"Unsupported","node":5,"outcome":"Unsupported","rank":0,"volume":null}
+  pin {"area":null,"kind":"unsupported","name":"lab_law_on_each_edge","node":5,"outcome":"lab_law_on_each_edge","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"refused","name":"trace_blend","node":5,"outcome":"trace_blend","rank":0,"volume":null}
 
 point all_linear_1_2
-  note All 24 edges rounded by a radius running from 1 at each pole to 2 at each corner. scx refuses it as folded balls; solidcore can't build it.
+  note All 24 edges rounded by a radius running from 1 at each pole to 2 at each corner. scx refuses it as folded balls; solidcore has no call for a law on each of several edges.
   row PF7169
   mode sample
   param R 5.0
@@ -72,12 +72,12 @@ point all_linear_1_2
   param r_corner 2.0
   param r_pole 1.0
   param x 0.0
-  pin {"area":null,"kind":"pin","name":"Unsupported","node":5,"outcome":"Unsupported","rank":0,"volume":null}
+  pin {"area":null,"kind":"unsupported","name":"lab_law_on_each_edge","node":5,"outcome":"lab_law_on_each_edge","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"refused","name":"trace_blend","node":5,"outcome":"trace_blend","rank":0,"volume":null}
 
 point all_linear_1_2_nurbs
-  note NURBS twin of all_linear_1_2: All 24 edges rounded by a radius running from 1 at each pole to 2 at each corner. scx refuses it as folded balls; solidcore can't build it.
+  note NURBS twin of all_linear_1_2: All 24 edges rounded by a radius running from 1 at each pole to 2 at each corner. scx refuses it as folded balls; solidcore has no call for a law on each of several edges.
   row PF7169
   mode sample
   param R 5.0
@@ -87,7 +87,7 @@ point all_linear_1_2_nurbs
   param r_corner 2.0
   param r_pole 1.0
   param x 0.0
-  pin {"area":null,"kind":"pin","name":"Unsupported","node":5,"outcome":"Unsupported","rank":0,"volume":null}
+  pin {"area":null,"kind":"unsupported","name":"lab_law_on_each_edge","node":5,"outcome":"lab_law_on_each_edge","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"refused","name":"trace_blend","node":5,"outcome":"trace_blend","rank":0,"volume":null}
 
