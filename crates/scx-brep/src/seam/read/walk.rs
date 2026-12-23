@@ -624,9 +624,14 @@ impl Walk<'_> {
                     continue;
                 }
                 Halt::charge(budget, stop)?;
-                let own = self.measured(a, b);
+                // A little past both ends, where the curve is out of the band as it was: what is
+                // left beside the stretch does not start on that band's edge.
+                let more = 0.0625 * (b - a);
+                let over = self.rail.over;
+                let wide = [(a - more).max(over.min()), (b + more).min(over.max())];
+                let own = self.measured(wide[0], wide[1]);
                 if own < 0.5 * gap {
-                    self.tight.push(([a, b], own));
+                    self.tight.push((wide, own));
                 }
             }
             if self.tight.len() == before {
