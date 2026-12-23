@@ -149451,3 +149451,29 @@ Tests and evidence only; no kernel code.
 - Two links, runs or blend faces are the same when their whole ordered span is, up to reversal (`same`), and exclude each other when any edge is common (`meets`). A blend face's history names every edge it is over. Each link still holds one edge, so no result changes.
 - Before a link may hold several edges: the readers that take a direction or an end from one edge (`wedge::measured`, `plan::beyond_the_end`, `insert::is_piece`, `after_chained`), closed runs' starting edge, and `sole()` in release builds.
 - sampled: none. retries: none.
+
+## PF7036 as built (12-23): a boss's curved sides go on below its foot too
+- Rule (Brett, D113, as PF6778): with `WallFoot::Stop`, what a convex round or chamfer leaves under a free boss is the part inside the boss's own sides carried on. Now for balls, ring tori and nets as well. A side with no such
+  continuation down to the blend is refused by name (`SidesDoNotClose`, `SidesNotTold`), never cut under. `CutUnder` and concave rounds are unchanged.
+- **Past a net's end its end tangents define the shape.** The drawing says nothing below a net's end. A net goes on over its own domain first, then along the rows' end tangents (`move_faces`, the pin's Ruled growth). A net proved to be a
+  cylinder or the like goes on as that surface; with promotion off it goes along the tangents, and the results here are the same.
+- Two bodies were wrong in silence, on main and with PF6778 alike. Volume left under the boss:
+
+  | block 40 x 30 x 14, edge y 0 | before | after | integral |
+  |---|---:|---:|---:|
+  | lens of two cylinders r 5 leaning apart 1 in 2, chamfer 5 / 6 | 0 / 0 | 16.232112 / 28.314424 | 16.232110 / 28.314424 |
+  | the same, round 5 / 6 | 0 / 0 | 3.868465 / 8.081605 | 3.868462 / 8.081605 |
+  | lug 8 wide, spline front, leaning back 0.3, chamfer 5 / round 5 | 100 / 42.920 | 21.553910 / 2.549899 | 21.553932 / 2.549902 |
+  | the same leaning out 0.3, chamfer 5 / round 5 | 100 / 42.920 | 11.605951 / 2.032133 | 11.605963 / 2.032135 |
+- The lens: each foot edge is an arc of an ellipse, and the footprint was read by the whole ellipse, which runs past the edge. It is read by the arc now (`reaches`, `edge_reach::Framed::of`). The lug: a net's box dips below the face it
+  stands on; whether the face does is read by its edges and by where it can be level (`edges_hold_above`, `level_below`).
+- **Why the Full check was undecided on the leaning lugs:** the carried side is a longer record of the same net, and the Boolean merges faces on equal records only, so the wall was left as two faces with an edge at the foot, and the check
+  could not tell where one net meets itself. They are merged now (`made_merge::carried_sides`): the two nets are compared by their control points on the shorter one's domain (`run_on`, 2.6e-13 mm apart here). One face fewer, all clean.
+- `side_strip`: one side against itself, where neighbouring end tangents run together. Height strictly monotone down the side and every normal within a right angle of one level direction, so each section is a graph; else pieces apart along an
+  axis. Certified enclosures, halved up to a cap; what is left is refused.
+- `sides_meet` also reads the lowest point of a circle or ellipse two sides cross along, and a ring torus's turn, so a lens is carried to just short of where it closes.
+- Two walls each upright within the tilt may cross along a line that leans many times as far; the foot's corners are read too (`corners_lean`). Walls y = +-(0.01 x + 2e-7 z): the tip stays where it was, 40 up.
+- A torus about the support's normal is lowest along a whole circle. One point of it is asked: from it along the circle to any point in the face, the face's boundary is crossed at that height, and the edges are read as well.
+- Limits, refused by name: sides are carried 9/8 of the depth, so sides that meet between the blend and that depth are refused unless the meeting is read in closed form; a turned spline side (a procedural surface) has no continuation.
+- Not covered: a cut through the part under a concave round reads its walls upright over the foot's width.
+- sampled: none added. retries: none.
