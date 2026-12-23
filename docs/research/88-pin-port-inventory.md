@@ -152195,10 +152195,12 @@ plane runs along the line, `50 / sqrt 2` from it, so it reaches the line's pipe 
   `mitre-box-gouges-the-line-before-the-bend`).
 - Tests: `scx-make` `mitre_reach.rs` (60 to 70 mitred, `50 sqrt 2`, 71 and 80 unmitred with the corner's number and two points of the
   sweep, reversed, the line in two), `sc_b16_loft.rs` `a_pipe_round_a_square_corner_between_arcs_...` against the integrals at every size.
-- sampled: none. retries: none. slow-downs: the section's test runs only where the box reaches a piece.
-- **Cost**, one sweep, G instructions on one core, main 772d6177dd / with PF7004, PF5102 and this / solidcore (pin 6fc7c8262c). SolidCraft's path: `d` 40
-  10.94 / 10.96 / 12.98; 62 refused after 18.03 / 11.47 / 13.89; 80 refused after 31.02 / 14.70 / 13.56. Exact arcs: 62 6.46 (not mitred) /
-  2.26 (mitred) / 6.30; 80 7.91 / 7.95 / 5.79. solidcore's two bodies at 80 are the gouged ones.
+- sampled: none. retries: none. slow-downs: with exact arcs, sizes that are mitred now and were not on main take up to 18 % more (66, 69, 70; 62 and 68 a third). The section's test itself runs only where the box reaches a piece.
+- **Cost**, one sweep, G instructions on one core, main with PF7004 / with PF5102 and this / solidcore (pin 6fc7c8262c, whole process; `-` not run).
+  SolidCraft's path: `d` 40 10.97 / 10.99 / 12.98; 62 refused after 18.09 / 11.51 / 13.89; 80 refused after 31.07 / 14.70 / 13.56. Exact arcs: 62 6.46 (not
+  mitred) / 2.28 (mitred) / 6.30; 70 7.08 (not mitred) / 8.22 (mitred) / -; 80 7.91 / 7.94 / 5.79. solidcore's two bodies at 80 are the gouged ones. The mitred
+  sizes swing with `d` (66 7.96, 68 2.41, 69 8.15, where main, not mitred, takes 6.8 to 7.0): at 70 the time is in interval arithmetic, `general::tube`'s
+  `jet_beside` with it. Which pair and why some sizes only is not looked into.
 - **Not from this, seen on the way**: `scx_tess::tessellate` refuses some of these bodies at some chords. SolidCraft's path at 40, 56, 62, 70 and 80, a plane
   face at the mitre or at the corner's end, `Defect(Crossing)` at one to three of seven chords from 0.5 to 0.005; at 40 main's body is refused at chord 0.05 alike.
   Exact arcs at 80, the last bend's torus, `Defect(Refinement)` at 0.02 and finer (not run on main).
