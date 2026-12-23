@@ -15427,6 +15427,7 @@ fn once_routed(
         asked_runs: Vec::new(),
         stripped: Vec::new(),
         joined: Vec::new(),
+        met_at: Vec::new(),
         joined_ends: Vec::new(),
         valleys: Vec::new(),
         valley_owners: Vec::new(),
@@ -16547,6 +16548,9 @@ struct Insert<'a> {
     /// own rib's iso, which the pin's Join holds within the intersection tolerance of the
     /// one section both share (row `PF115`, [`Insert::owe_between`]).
     joined: Vec<EdgeId>,
+    /// The sections two crest ends share where they meet, each with the distance their own
+    /// sections may stand apart ([`Insert::owe_between`]).
+    met_at: Vec<(EdgeId, Length)>,
     /// The rail ends moved onto another link's Join section (row PF4403,
     /// [`Insert::joined_foot`]): each such vertex covers its edges' ends once they are in.
     joined_ends: Vec<VertexId>,
@@ -17467,6 +17471,7 @@ impl Insert<'_> {
                                         if (near(a, own[0]) && near(b, own[1]))
                                             || (near(a, own[1]) && near(b, own[0])) =>
                                     {
+                                        self.met_at.push((sec, Length::from_mm(tol)));
                                         sec
                                     }
                                     _ => return Err(InsertError::Rib { vertex: *vertex }),
@@ -23593,6 +23598,10 @@ impl Insert<'_> {
     /// put the two balls' wall feet apart by the radius times the kink. A line or conic
     /// section is searched so too where its use on the second face shows a gap
     /// ([`stands_apart`]): unrecorded, its gap leaked the volume (row `PF2725`, fourth review).
+    /// Two crest ends that meet share the first one's section the same way, as far apart as the
+    /// corner tolerance they were joined within (row `PF7422`: two rounds either side of a bore,
+    /// 5.3e-8 apart). Only their ends were held to it, so one proved farther apart between them
+    /// is no refusal: its use records that distance.
     fn owe_between(&mut self, new: &[EdgeId]) -> Result<(), InsertError> {
         let zone = self.res.zone();
         let mut owed = Vec::new();
@@ -23611,7 +23620,8 @@ impl Insert<'_> {
             // piece's use its own rib's iso, searched over the sections' width and the
             // tolerance (t2 1218zzDO)
             let shared = self.shared_section(edge, self.tol);
-            let joined = self.joined.contains(&edge) || shared.is_some();
+            let met = self.met_at.iter().find(|(e, _)| *e == edge).map(|m| m.1);
+            let joined = self.joined.contains(&edge) || shared.is_some() || met.is_some();
             if e.accuracy().is_some() || !(spline || joined) {
                 continue;
             }
@@ -23646,7 +23656,7 @@ impl Insert<'_> {
                 }
                 let reach = match shared {
                     Some(aim) => Length::from_mm(aim),
-                    None if joined => self.res.xsect(),
+                    None if joined => self.res.xsect().max(met.unwrap_or_default()),
                     None => zone,
                 };
                 // a Join's line or conic section, the first face's: on that face it is its
@@ -23681,9 +23691,28 @@ impl Insert<'_> {
                             }
                         }
                         Between::NotHere => {}
-                        Between::Off(_) => {
+                        Between::Off(gap) => {
                             let face = face.id();
-                            return Err(InsertError::Unbounded { edge, face });
+                            // two met crest ends' sections are joined by their ends, however
+                            // far apart they run between: the use says how far. The search
+                            // ended once past the reach, its upper end anywhere, so it is
+                            // asked again for twice what it proved
+                            let far = met.and_then(|_| {
+                                let aim = Length::from_mm(2.0 * gap.lower());
+                                let search = if spline {
+                                    between_samples
+                                } else {
+                                    between_sections
+                                };
+                                match search(surface, pc, curve, *interval, zone, aim) {
+                                    Between::Within(g) | Between::Exact(g) => Some(g.mm()),
+                                    _ => Some(gap.upper()).filter(|g| g.is_finite()),
+                                }
+                            });
+                            let Some(far) = far else {
+                                return Err(InsertError::Unbounded { edge, face });
+                            };
+                            stands.push((face, edge, far));
                         }
                         // recorded to the reach the search ran to (row PF2878: a Join's
                         // section, searched to the intersection tolerance, was recorded to the
