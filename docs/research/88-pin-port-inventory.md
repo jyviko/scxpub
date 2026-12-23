@@ -151225,3 +151225,10 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
 - Tests: `line_turn_twins` (closed forms and kernel-free integrals, both modes, promotion on and off), with a turn in unlike angles, whose
   side rails leave apart; lab points `loop_in_whole_constant`, `loop_out_whole_constant` and their twins. The pin was not asked for the suitcase's twin.
 - sampled: none. retries: none. splits: none. slow-downs: a corner of unlike radii reads its edges' and faces' kinds once more, not measured.
+
+## PF5077 after review (12-23, area-joint-point-10): a plate's edge distance is public
+
+- `Plate::edge_distance` is public: `hole_fits` allows `HOLE_SLACK`, for a search of centres; a caller that holds the finished
+  plate to a strict clearance reads the distance itself. The computation is as before.
+- Test: `hole_centres_keep_their_distance` (a centre 5e-10 past the clearance fits, and its distance is below it).
+- sampled: none. retries: none. slow-downs: none.
