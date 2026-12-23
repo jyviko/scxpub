@@ -205,7 +205,7 @@ pub(super) fn on_neighbour(
     stop: &Stop,
 ) -> Result<Option<Run>, TraceError> {
     let body = tracer.body;
-    let size = start.held.unwrap_or(start.size);
+    let size = start.held.clone().unwrap_or_else(|| start.size.clone());
     let (Some(&face), Some(&other)) = (tracer.faces.get(k), tracer.faces.get(1 - k)) else {
         return Ok(None);
     };
@@ -280,7 +280,12 @@ pub(super) fn on_neighbour(
             }
             _ => pair,
         };
-        let Ok(blend) = Blend::new(pair, tracer.blend.spine().clone(), size, start.section) else {
+        let Ok(blend) = Blend::new(
+            pair,
+            tracer.blend.spine().clone(),
+            size.clone(),
+            start.section,
+        ) else {
             continue;
         };
         let blend = blend.narrowing_as(&tracer.blend);
@@ -348,7 +353,7 @@ pub(super) fn on_neighbour(
                     seeds,
                     [start.lims, [start.reach, start.along], start.caps],
                     (start.joins, [false; 2]),
-                    size,
+                    size.clone(),
                     start.section,
                     budget,
                     stop,

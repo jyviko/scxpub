@@ -10732,7 +10732,8 @@ impl Ctx<'_> {
     /// sections ([`Blend::held_along`], rows `PF5145`, `PF5550`, ruling D59: each foot stands its
     /// distance along its face's section, a length read by quadrature with no enclosure;
     /// [`Owed::ChamferAlong`], which its rails owe too, row `PF6732`; turned about the spine's
-    /// axis, [`held_revolution`], [`Owed::HeldRevolutionFit`]). Each is read from the run and
+    /// axis, [`held_revolution`], [`Owed::HeldRevolutionFit`]), or a law read along its edge's
+    /// arc length by the sampled map (row PF5833, [`Owed::LawArcLength`]). Each is read from the run and
     /// its supports, before any net is built.
     fn sampled_net(&self) -> Option<Owed> {
         // each kind spelled out, so the sampled ledger finds its site
@@ -10750,6 +10751,7 @@ impl Ctx<'_> {
             Some(Owed::TraceAlongKnot) => Some(Owed::TraceAlongKnot),
             Some(Owed::ChamferAlong) => Some(Owed::ChamferAlong),
             Some(_) => Some(Owed::TraceAtSeam),
+            None if self.blend.law_along() => Some(Owed::LawArcLength),
             None => self.vanishes_on_a_net().then_some(Owed::VanishingNet),
         }
     }

@@ -48,6 +48,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
 - [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead (scx carries it, row `PF3040`).
 - [`chamfer-across-g1-seam-creased`](#chamfer-across-g1-seam-creased): an equal chamfer round a hole rim that crosses G1 seams of its wall where the curvature jumps is built as pieces that crease, though the rim is smooth.
+- [`chain-radius-law-moves-with-parametrisation`](#chain-radius-law-moves-with-parametrisation): one changing radius along a chain of edges puts its breaks where the curves are parametrised, not where the length puts them (differs on purpose)
 - [`chamfer-section-chord-setback`](#chamfer-section-chord-setback): an equal chamfer between faces whose sections are circles stands its feet the straight distance from the edge, not the distance along each face (differs on purpose, ruling D59).
 - [`chamfer-held-at-feet-short-on-a-round`](#chamfer-held-at-feet-short-on-a-round): an equal chamfer on a closed rim that crosses onto a round is built much smaller than asked on the round.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
@@ -544,10 +545,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - Input: a cylinder of radius 5 and height 10 under a half ball, the dome split into a band and a cap at z = 12. It is shelled 1 inward and opened at both dome faces.
 - Truth: 124π (the solid's 250π + 250π/3, less its cavity). It is also the answer when the dome is one face.
-- solidcore: 106π, about 15% too little. Its own test `a_capsule_whose_open_dome_is_two_faces_still_shells_with_its_rim_bridged` asserts this number. #25032 fixed only the one-face dome.
+- solidcore: 106π, about 15% too little (its own test then, `a_capsule_whose_open_dome_is_two_faces_still_shells_with_its_rim_bridged`, asserted this number). #25032 fixed only the one-face dome.
 - scx: 124π for one face, for two, and for a dome split down to its base or through its top.
 - Evidence: `crates/scx-offset/tests/shell_open_smooth.rs`, `a_dome_in_two_faces_opens_as_one_does` and `a_dome_split_down_to_its_base_opens_as_one_does`; research 74 §90.
-- Seen: current pin.
+- Seen: pin 6fc7c8262c and earlier. Fixed in the pin at #34154 (pin 0711cd35e3): split pieces of one open dome are joined for the shell, 124π for every split it tests (`a_capsule_open_at_a_split_dome_keeps_the_dome_up_to_the_inner_wall`).
 
 ### `chord-round-low-volume`
 
@@ -6462,7 +6463,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth, untwisted: the part of the +x tip past the axis sweeps out on the axis's far side, clear of the rest, so V = A rp th + 2 th M, M = the integral over 9 <= x <= 10 of (x - 9) 2 (sqrt(26^2 - x^2) - 24) = 0.134855013 (Simpson, 20000 steps): 1706.044561852 + 0.423659517 = 1706.468221369. Twisted: the tips turn into the axis at both ends and the swept walls cross; no single sweep of the walls is a solid.
 - solidcore (pin 784a872481, `solidcore_ops::sweep::controlled::sweep_controlled`): 1706.044561519 untwisted and 1706.044561711 twisted, both 18 faces and valid.
 - scx: 1706.468221371 untwisted, Full clean, 22 faces; refuses the twisted one (`tight_arc`).
-- Rounds on it carry the same error (PF7090). r 0.2 on the 16 edges along the path (`edges=along`): each round runs on a circle about the axis, so V = th times the integral of |x - 9| over the section with a plain fillet in each corner = 1704.040125770. solidcore 1703.740805, valid; scx 1704.040106, no findings (sampled steps owed). The tips alone: 1703.404347894, solidcore 1703.105027, scx 1703.404344. The 8 roots alone: 1706.756274629, solidcore 1706.332615. The 4 hole corners alone: 1706.815945984, solidcore 1706.392286.
+- Rounds on it carry the same error (PF7090). r 0.2 on the 16 edges along the path (`edges=along`): each round runs on a circle about the axis, so V = th times the integral of |x - 9| over the section with a plain fillet in each corner = 1704.040125770. solidcore 1703.740805, valid; scx 1704.040106, no findings (sampled steps owed). The tips alone: 1703.404347894, solidcore 1703.105027, scx 1703.404344. The roots alone: 1706.756274629, solidcore 1706.332615, scx 1706.756254. The hole corners alone: 1706.815945984, solidcore 1706.392286, scx 1706.815951. The same with the walls as NURBS surfaces, both kernels (PF7160).
 - Row: none (scx right). Evidence: crates/scx-lab `tests/swept.rs` `a_section_past_the_arcs_axis_is_the_swept_set_or_refused`, `rounds_along_an_arc_are_tori_about_its_axis`; the lab points `arc9_untwisted`, `arc9_along`, `arc9_tips`, `arc9_roots`, `arc9_holes` and their NURBS twins, where solidcore builds the same volumes, and `arc9_hole_vertex` with its twin (1706.045357, the same untwisted body with one end corner rounded; no truth derived for the corner).
 - Seen: pin 784a872481, 6fc7c8262c.
 
@@ -6785,7 +6786,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   scx-lab `cases/spindles.points` hold the raw faces, 2, 8, 16 and 32 for both forms, and do not show the difference.
 - Row: PF7134. Seen: pin 6fc7c8262c, 0711cd35e3.
 
-
 ### `pushed-control-point-refused-before-it-folds`
 
 **solidcore refuses a flat top whose inner control point is moved in its own plane from the point where the control net leaves the face, though the surface does not fold until later.**
@@ -6872,3 +6872,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 6fc7c8262c): `query/same_surface.rs` `same_meridian_control_net` bounds what the knots do by `degree * gap * span`, here 6e-12, so one surface at 1e-5. Read in the source, not run.
 - scx (row PF7361): carried the rule until then; the bound now holds the gap against the least stretch and the weights' spread, and what it does not prove goes to the certified comparison of the two curves.
 - Row: none. Evidence: crates/scx-surface/tests/same_revolution.rs `knots_a_little_apart_in_a_short_stretch_are_two_surfaces`.
+
+
+### `chain-radius-law-moves-with-parametrisation`
+
+**One changing radius along a chain of edges puts its breaks where the edges' curves are parametrised, not where the length puts them (differs on purpose).**
+- Input: a line 4 long running on into a quarter of the ellipse of semi-axes 8 and 5, both edges in one variable round, its law with a smooth break at 0.7.
+- Truth (what is asked: the radius runs evenly along the length): the break lies 0.7 of the chain's whole length along.
+- solidcore (6fc7c8262c, `FilletLaw::chain_of_radii`, read, not run): an edge's share is its parameter interval stretched so the speeds agree at the joints. The break falls at 0.530 of the ellipse's length for the rational curve an extrude makes, and would fall at 0.547 for the same ellipse by its angle; the radius also changes at another rate per millimetre on each side of the joint.
+- scx (PF5833): an edge's share is its length over the chain's. Chains of lines and arcs alone are the same in both.
+- Evidence: `crates/scx-blend/tests/law_arc_length.rs` `a_law_along_a_chain_runs_evenly_along_its_whole_length` (one parabola held two ways).
+- Row: PF5833 (scx differs on purpose). Seen: pin 6fc7c8262c.

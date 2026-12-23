@@ -541,7 +541,7 @@ impl Rolling<'_> {
             // (also where the run kept constant offsets between straight sections, which end
             // at the seam: [`super::neighbour::Start::held`])
             let size = self.run.held_at().map_or_else(
-                || self.blend.size(),
+                || self.blend.size().clone(),
                 |h| DefSize::Chords(h.distances.map(Length::from_mm)),
             );
             let moved = if matches!(size, DefSize::Chords(_)) {
@@ -559,7 +559,8 @@ impl Rolling<'_> {
             let held = kept.with_rail(placeholder(pick(seeds, !first))?);
             let pair = if first { [moved, held] } else { [held, moved] };
             let own = &self.blend;
-            let Ok(blend) = Blend::new(pair, own.spine().clone(), size, own.section()) else {
+            let Ok(blend) = Blend::new(pair, own.spine().clone(), size.clone(), own.section())
+            else {
                 continue;
             };
             let blend = blend.narrowing_as(own);

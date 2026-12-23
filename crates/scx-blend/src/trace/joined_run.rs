@@ -218,9 +218,14 @@ fn march_joined(
         let leads = led_along(own.leads(), &later, end == 1);
         *s = s.clone().led_only_by(leads);
     }
-    let blend = Blend::new(supports, spine, first.blend.size(), first.blend.section())
-        .map_err(|cause| TraceError::Blend { cause })?
-        .narrowing_as(&first.blend);
+    let blend = Blend::new(
+        supports,
+        spine,
+        first.blend.size().clone(),
+        first.blend.section(),
+    )
+    .map_err(|cause| TraceError::Blend { cause })?
+    .narrowing_as(&first.blend);
     // a support unrolled across its seam is no longer the face's surface ruled past its domain
     let mut ruled = first.ruled;
     let mut continued = first.continued;
@@ -312,7 +317,7 @@ fn march_joined(
     let blend = Blend::new(
         [s0.with_rail(r0), s1.with_rail(r1)],
         tracer.blend.spine().clone(),
-        tracer.blend.size(),
+        tracer.blend.size().clone(),
         tracer.blend.section(),
     )
     .map_err(|cause| TraceError::Blend { cause })?

@@ -6587,12 +6587,12 @@ fn rails_of(
     };
     let edge = body.edge(e).ok_or(SetbackError::NotLine { edge: e })?;
     let ends = edge.ends();
-    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Err(SetbackError::NotLine { edge: e });
     };
     let [ta, tb] = [interval.min(), interval.max()];
     // the piece of the law on this edge, over its parameter
-    let law = law.on(e, [ta, tb], ends).map_err(size)?;
+    let law = law.on(e, curve, [ta, tb], ends).map_err(size)?;
     // a polynomial in Bernstein form is linear where its values step evenly
     let vals = law.values();
     let (Some(&first), Some(&last)) = (vals.first(), vals.last()) else {

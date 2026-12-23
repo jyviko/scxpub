@@ -91,6 +91,8 @@ pub(crate) fn cut(
         changes,
         asks: out,
         back,
+        mapped: false,
+        not_mapped: Vec::new(),
     }))
 }
 

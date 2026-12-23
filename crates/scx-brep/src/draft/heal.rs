@@ -46,6 +46,7 @@ use std::sync::Arc;
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
+use scx_num::consts::ZONE_DEFAULT;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
@@ -68,6 +69,11 @@ const SAME_UV: f64 = 1e-7;
 /// How far the end of one edge's interval may be from the start of the next's, relative,
 /// and still run on: a few units in the last place of the parameter.
 const RUN_ON: f64 = 1e-12;
+
+/// The most a join of two edges on one curve may move them where the caller names no gap: a
+/// joint's share ([`curve_join::JOINT`]) of the default zone. A
+/// parameter's few units in the last place are more than this only at a radius or length past 1e3.
+const LINK: f64 = curve_join::JOINT * ZONE_DEFAULT;
 
 /// A face merge that was made.
 #[derive(Debug, Clone, PartialEq)]
@@ -511,6 +517,62 @@ fn unproved(r: &Recorded) -> Recorded {
         | Basis::Decided { .. }) => other,
     };
     Recorded { acc: r.acc, basis }
+}
+
+/// The record of an edge the join of two moved by up to `by`, `kept` being the larger of theirs:
+/// the accuracy grown by it. A certificate proves nothing of a moved curve, so it goes, its
+/// bound written anew. A pair with no record takes a move that a method `certified` as its own
+/// (PF2139, PF7524); `None` where none did.
+#[allow(clippy::option_option)] // no answer, and an edge with no record
+fn moved(
+    kept: Option<Arc<Recorded>>,
+    by: f64,
+    certified: Option<Method>,
+) -> Option<Option<Arc<Recorded>>> {
+    if by == 0.0 {
+        return Some(kept);
+    }
+    let Some(k) = kept else {
+        let acc = Accuracy::new(Length::from_mm(by))?;
+        let basis = Basis::Certified(Cert {
+            claim: Claim::CurveToIntersection,
+            bound: acc.length(),
+            method: certified?,
+            reads: Reads::NONE,
+        });
+        return Some(Some(Arc::new(Recorded { acc, basis })));
+    };
+    // rounded up
+    let sum = (k.acc.length().mm() + by) * (1.0 + f64::EPSILON);
+    let acc = Accuracy::new(Length::from_mm(sum))?;
+    let basis = match unproved(&k).basis {
+        Basis::Unproven(c) => Basis::Unproven(Cert {
+            bound: acc.length(),
+            ..c
+        }),
+        other @ (Basis::Certified(_)
+        | Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }) => other,
+    };
+    Some(Some(Arc::new(Recorded { acc, basis })))
+}
+
+/// [`run_on`] for a join whose caller names no gap: the interval, and the record of the edge
+/// grown from `kept` by what the two leave between them. `None` past [`LINK`] too.
+#[allow(clippy::type_complexity)]
+fn link(
+    curve: &Curve,
+    i0: Extent1d,
+    i1: Extent1d,
+    kept: Option<Arc<Recorded>>,
+) -> Option<(Extent1d, Option<Arc<Recorded>>)> {
+    let interval = run_on(curve, i0, i1)?;
+    let by = curve_join::run_on_gap(curve, i0, i1);
+    let record = moved(kept, by, Some(Method::Interval)).filter(|_| by <= LINK)?;
+    Some((interval, record))
 }
 
 impl Draft {
@@ -1013,9 +1075,10 @@ impl Draft {
     /// [`Refusal`]: `vertex` not live or not between two such edges,
     /// [`Why::Fins`] for edges bound by different faces, [`Why::Curves`] where the longer
     /// edge's line or conic does not take the other's curve, [`Why::Interval`] where the curves
-    /// do not join within the tolerance (or ends of edges with no recorded accuracy do not
-    /// meet bit for bit), and [`Why::Uses`] where a face's loops do not pass the vertex from
-    /// one edge to the other or a face has no exact pcurves. The draft is unchanged.
+    /// do not join within the tolerance (or, for edges with no recorded accuracy, the
+    /// certified move is past the thousandth of it a joint may take), and [`Why::Uses`]
+    /// where a face's loops do not pass the vertex from one edge to the other or a face has
+    /// no exact pcurves. The draft is unchanged.
     pub fn join_curves_at(
         &mut self,
         vertex: VertexId,
@@ -1648,14 +1711,15 @@ impl Draft {
         if !same_fins {
             return Err(Skip::Left(Why::Fins));
         }
-        let interval = run_on(c0, *i0, *i1).ok_or(Skip::Left(Why::Interval))?;
+        let kept = larger(g_first.accuracy.as_ref(), g_second.accuracy.as_ref());
+        let (interval, accuracy) = link(c0, *i0, *i1, kept).ok_or(Skip::Left(Why::Interval))?;
         Ok(Link {
             first,
             second,
             curve: c0,
             interval,
             ends: [g_first.ends[0], g_second.ends[1]],
-            accuracy: larger(g_first.accuracy.as_ref(), g_second.accuracy.as_ref()),
+            accuracy,
             faces,
         })
     }
@@ -1706,12 +1770,19 @@ impl Draft {
             .then(|| run_on(whole0, *i0, *i1))
             .flatten()
         {
-            Some(interval) => curve_join::Joined {
-                curve: whole0.clone(),
-                interval,
-                grown: 0.0,
-                removed: 0.0,
-            },
+            Some(interval) => {
+                let moved = curve_join::run_on_gap(whole0, *i0, *i1);
+                if moved > gap || moved.is_nan() {
+                    return Err(Skip::Left(Why::Interval));
+                }
+                curve_join::Joined {
+                    curve: whole0.clone(),
+                    interval,
+                    grown: moved,
+                    removed: moved,
+                    method: Method::Interval,
+                }
+            }
             None => curve_join::join(
                 curve_join::Piece {
                     curve: whole0,
@@ -1726,33 +1797,12 @@ impl Draft {
             )
             .map_err(Skip::Left)?,
         };
-        let accuracy = if joined.grown == 0.0 {
-            kept
-        } else if kept.is_none() && joined.grown == joined.removed {
-            // an exact pair whose joint knot came out moving the curve by a certified bound
-            // and nothing else: that bound is the joined edge's record (PF2139)
-            let acc =
-                Accuracy::new(Length::from_mm(joined.removed)).ok_or(Skip::Left(Why::Interval))?;
-            Some(Arc::new(Recorded {
-                acc,
-                basis: Basis::Certified(Cert {
-                    claim: Claim::CurveToIntersection,
-                    bound: acc.length(),
-                    method: Method::Bernstein,
-                    reads: Reads::NONE,
-                }),
-            }))
-        } else {
-            let Some(k) = kept else {
-                return Err(Skip::Left(Why::Interval));
-            };
-            let acc = Accuracy::new(k.acc.length() + Length::from_mm(joined.grown))
-                .ok_or(Skip::Left(Why::Interval))?;
-            Some(Arc::new(Recorded {
-                acc,
-                basis: k.basis,
-            }))
-        };
+        // an exact pair may be moved by a certified joint's share of the gap, no more
+        if kept.is_none() && joined.grown > curve_join::JOINT * gap {
+            return Err(Skip::Left(Why::Interval));
+        }
+        let certified = (joined.grown == joined.removed).then_some(joined.method);
+        let accuracy = moved(kept, joined.grown, certified).ok_or(Skip::Left(Why::Interval))?;
         let interval = joined.interval;
         let keep = first.min(second);
         let gone = first.max(second);
@@ -1890,8 +1940,10 @@ impl Draft {
             let EdgeShape::Curve { interval, .. } = &g.shape else {
                 return None;
             };
-            prefix.push(run_on(curve, *prefix.last()?, *interval)?);
-            accuracy = larger(accuracy.as_ref(), g.accuracy.as_ref());
+            let kept = larger(accuracy.as_ref(), g.accuracy.as_ref());
+            let (run, record) = link(curve, *prefix.last()?, *interval, kept)?;
+            prefix.push(run);
+            accuracy = record;
             end = g.ends[1];
         }
         let interval = *prefix.last()?;
@@ -2253,7 +2305,11 @@ mod tests {
     use scx_num::extent1d::Extent1d;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::run_on;
+    use scx_curve::Circle;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+
+    use super::{link, run_on};
 
     /// Two pieces of one spline whose joint is stored one rounding apart, the second ending at
     /// the spline's last knot (a rail along a line and an arc, row `PF6656`): the joined
@@ -2281,5 +2337,25 @@ mod tests {
                 [from, to].map(f64::to_bits)
             );
         }
+    }
+
+    /// Two arcs on one circle of radius 100, then of 1e6, 2^-41 of an angle short of meeting: the
+    /// joined edge of an exact pair records the arc between them; at 1e6 that is 4.5e-7 mm, past
+    /// what a join without a gap may take. Where they meet it stays exact.
+    #[test]
+    fn an_edge_joined_with_no_gap_named_records_what_it_covers() {
+        let step = 2048.0 * f64::EPSILON;
+        let circle = |r: f64| {
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap())
+        };
+        let over = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let (small, large) = (circle(100.0), circle(1e6));
+        let whole = link(&large, over(0.0, 1.0), over(1.0, 2.0), None).unwrap();
+        assert!(whole.1.is_none());
+        let (run, record) = link(&small, over(0.0, 1.0), over(1.0 + step, 2.0), None).unwrap();
+        assert_eq!(run, over(0.0, 2.0));
+        let acc = record.unwrap().acc.length().mm();
+        assert!(acc >= 100.0 * step && acc < 101.0 * step, "{acc}");
+        assert!(link(&large, over(0.0, 1.0), over(1.0 + step, 2.0), None).is_none());
     }
 }

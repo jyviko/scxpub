@@ -44,9 +44,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
-    Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, Measure, NetError, NetFit,
-    NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, SeamVertex, Section, Side, Size,
-    SmoothOrder, SpanClaim, Spine, Support, Undecided,
+    ArcLengthMap, Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, Measure,
+    NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, SeamVertex, Section,
+    Side, Size, SmoothOrder, SpanClaim, Spine, Support, Undecided,
 };
 use scx_surface::{BlendSurface, Procedural, ProceduralError, StandIn, Surface, SurfaceError};
 
@@ -67,7 +67,7 @@ tags! {
         FrontLed = 2, "front_led";
         /// [`SideTag::FrontLed`] on the back.
         BackLed = 3, "back_led";
-        /// Format versions 24 to 27: a list of every face rolled off, with no side of its seam
+        /// Format versions 24 to 28: a list of every face rolled off, with no side of its seam
         /// ([`RolledOff::fin`], row `PF5695`): read from the blend ([`sided`]).
         FrontLeads = 4, "front_leads";
         /// [`SideTag::FrontLeads`] on the back.
@@ -77,18 +77,18 @@ tags! {
         FrontStanding = 6, "front_standing";
         /// [`SideTag::FrontStanding`] on the back.
         BackStanding = 7, "back_standing";
-        /// Format versions 25 to 27: [`SideTag::FrontLeads`] on a support standing for an
+        /// Format versions 25 to 28: [`SideTag::FrontLeads`] on a support standing for an
         /// analytic surface, which follows the rail, before the list (row `PF6347`).
         FrontLeadsStanding = 8, "front_leads_standing";
         /// [`SideTag::FrontLeadsStanding`] on the back.
         BackLeadsStanding = 9, "back_leads_standing";
-        /// Since format version 28: a list of the faces rolled off, at least one, in the
+        /// Since format version 29: a list of the faces rolled off, at least one, in the
         /// order [`Support::led_by`] added them (row `PF6336`), each with the leads it was
         /// itself rolled off after ([`put_chain`], row `PF1992`).
         FrontLeadsSided = 10, "front_leads_sided";
         /// [`SideTag::FrontLeadsSided`] on the back.
         BackLeadsSided = 11, "back_leads_sided";
-        /// Since format version 28: [`SideTag::FrontLeadsSided`] on a support standing for an
+        /// Since format version 29: [`SideTag::FrontLeadsSided`] on a support standing for an
         /// analytic surface, which follows the rail, before the list (rows `PF6347`, `PF1992`).
         FrontLeadsSidedStanding = 12, "front_leads_sided_standing";
         /// [`SideTag::FrontLeadsSidedStanding`] on the back.
@@ -111,10 +111,15 @@ tags! {
         /// [`Size::Chords`] since format version 21, its supports' leads recorded.
         /// Of a link its faces turn tangent at no end of.
         Chords = 7, "chords_led";
-        /// Since format version 28: [`Size::Chords`] of a link whose faces turn tangent at an
+        /// Since format version 29: [`Size::Chords`] of a link whose faces turn tangent at an
         /// end, which it narrows to: after its distances which ends ([`EndsTag`], row
         /// `PF5703`).
         ChordsNarrowing = 8, "chords_narrowing";
+        /// A cross-section [`Size::Law`] read along its edge's arc length (format version
+        /// 28, row PF5833): [`SizeTag::Law`]'s fields, then the map's table.
+        LawAlong = 9, "law_along";
+        /// A rolling-ball [`Size::Law`] read along its edge's arc length (format version 28).
+        BallLawAlong = 10, "ball_law_along";
     }
 }
 
@@ -174,7 +179,7 @@ fn no_record<S: Sink>(w: &S, record: &'static str) -> WriteError {
 /// seam has no record refuses with [`WriteCause::NoRecord`], so a cache replays the operation
 /// rather than store a support without it (row `PF5550`). Format versions 21 to 23 wrote one lead
 /// with no count ([`SideTag::FrontLed`], [`SideTag::BackLed`]), read by [`take_one_lead`], and
-/// versions 24 to 27 a list ([`SideTag::FrontLeads`], [`SideTag::BackLeads`] and, since 25, their
+/// versions 24 to 28 a list ([`SideTag::FrontLeads`], [`SideTag::BackLeads`] and, since 25, their
 /// standing tags), none with the side of the seam a lead's face lies on: [`take_support`] says so
 /// and [`sided`] reads it from the blend; a support read alone with such a lead is refused
 /// ([`ReadCause::UnsidedLead`]). An empty list is no writer's spelling and is refused
@@ -224,7 +229,7 @@ impl Record for Support {
 }
 
 /// A [`Support`], and where its leads are spelled with no side of their seams
-/// ([`RolledOff::fin`]; format versions 21 to 27), the place of the tag that says so: each then
+/// ([`RolledOff::fin`]; format versions 21 to 28), the place of the tag that says so: each then
 /// stands with a side not read from the record, which [`sided`] gives it.
 fn take_support<R: Source>(r: &mut R) -> Result<(Support, Option<usize>), ReadError> {
     let surface = Surface::take(r)?;
@@ -409,8 +414,8 @@ fn stood(blend: &Blend, range: Option<Extent1d>, at: usize) -> Result<(), ReadEr
 
 /// A support's face rolled off ([`RolledOff`], row `PF5145`): its surface, the seam's curve,
 /// the seam's parameter interval, the side of the seam the face lies on ([`RolledOff::fin`],
-/// a sense, row `PF5695`, format version 28), the seed's `uv`, then the stretch of the spine
-/// it is rolled off on ([`RolledOff::on`], format version 28): whether it has a lower bound
+/// a sense, row `PF5695`, format version 29), the seed's `uv`, then the stretch of the spine
+/// it is rolled off on ([`RolledOff::on`], format version 29): whether it has a lower bound
 /// and, if so, the bound, then the same for the upper.
 fn put_lead<S: Sink>(w: &mut S, lead: &RolledOff) -> Result<(), WriteError> {
     lead.surface.put(w)?;
@@ -500,7 +505,7 @@ fn take_chain<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
     inner.ok_or_else(|| ReadError::new(at, ReadCause::Truncated))
 }
 
-/// A face rolled off as format versions 21 to 27 wrote it: as [`put_lead`] with no side of the
+/// A face rolled off as format versions 21 to 28 wrote it: as [`put_lead`] with no side of the
 /// seam, then the seed, then whether it is rolled off past a joint only and, if so, the joint's
 /// spine parameter and whether past means after it. The side it stands with here is not the
 /// record's ([`sided`] sets it).
@@ -573,7 +578,7 @@ fn take_lead<R: Source>(r: &mut R) -> Result<RolledOff, ReadError> {
 /// there is one, [`Blend::narrows`]; for a
 /// [`Size::Law`] its measure, origin, scale and values).
 fn put_size<S: Sink>(w: &mut S, blend: &Blend) -> Result<(), WriteError> {
-    match blend.size() {
+    match *blend.size() {
         Size::Constant(l) => {
             w.tag(SizeTag::Constant);
             w.f64(l.mm())
@@ -607,10 +612,12 @@ fn put_size<S: Sink>(w: &mut S, blend: &Blend) -> Result<(), WriteError> {
             }
             Ok(())
         }
-        Size::Law(law) => {
-            w.tag(match law.round() {
-                LawRound::CrossSection => SizeTag::Law,
-                LawRound::RollingBall => SizeTag::BallLaw,
+        Size::Law(ref law) => {
+            w.tag(match (law.round(), law.arc_length().is_some()) {
+                (LawRound::CrossSection, false) => SizeTag::Law,
+                (LawRound::RollingBall, false) => SizeTag::BallLaw,
+                (LawRound::CrossSection, true) => SizeTag::LawAlong,
+                (LawRound::RollingBall, true) => SizeTag::BallLawAlong,
             });
             w.tag(match law.measure() {
                 Measure::Radius => MeasureTag::Radius,
@@ -622,7 +629,10 @@ fn put_size<S: Sink>(w: &mut S, blend: &Blend) -> Result<(), WriteError> {
             for v in law.values() {
                 w.f64(*v)?;
             }
-            Ok(())
+            match law.arc_length() {
+                Some(map) => put_map(w, map),
+                None => Ok(()),
+            }
         }
         #[allow(unreachable_patterns)]
         _ => Err(no_record(w, "blend_size")),
@@ -663,8 +673,52 @@ fn take_size<R: Source>(r: &mut R) -> Result<(Size, [bool; 2]), ReadError> {
         SizeTag::UnledChords => return Err(ReadError::new(at, ReadCause::UnledChords)),
         SizeTag::Law => Size::Law(take_law(r, LawRound::CrossSection)?),
         SizeTag::BallLaw => Size::Law(take_law(r, LawRound::RollingBall)?),
+        SizeTag::LawAlong => {
+            let law = take_law(r, LawRound::CrossSection)?;
+            Size::Law(law.along(Arc::new(take_map(r)?)))
+        }
+        SizeTag::BallLawAlong => {
+            let law = take_law(r, LawRound::RollingBall)?;
+            Size::Law(law.along(Arc::new(take_map(r)?)))
+        }
     };
     Ok((size, narrows))
+}
+
+/// A law's arc-length map (row PF5833): its interval, `s0` and scale, and its table, a
+/// count then six values a node (`t`, `s`, `s'` and `s''` from below and from above). The
+/// table is written whole, so a body read back reads its law exactly as it was built.
+fn put_map<S: Sink>(w: &mut S, map: &ArcLengthMap) -> Result<(), WriteError> {
+    let [t0, t1] = map.interval();
+    let [s0, scale] = map.normal();
+    for v in [t0, t1, s0, scale] {
+        w.f64(v)?;
+    }
+    w.count(map.table().count())?;
+    for row in map.table() {
+        for v in row {
+            w.f64(v)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`put_map`]'s map read back through [`ArcLengthMap::from_table`].
+fn take_map<R: Source>(r: &mut R) -> Result<ArcLengthMap, ReadError> {
+    let at = r.at();
+    let (t0, t1) = (r.f64()?, r.f64()?);
+    let (s0, scale) = (r.f64()?, r.f64()?);
+    let n = r.count()?;
+    let mut rows = Vec::new();
+    for _ in 0..n {
+        let mut row = [0.0; 6];
+        for slot in &mut row {
+            *slot = r.f64()?;
+        }
+        rows.push(row);
+    }
+    ArcLengthMap::from_table([t0, t1], &rows, [s0, scale])
+        .map_err(|e| ReadError::new(at, ReadCause::LawMap(e)))
 }
 
 /// A law's measure, origin, scale and values, read back through [`Law::new`] for `round`
@@ -837,7 +891,7 @@ fn respined(blend: Blend, pieces: Option<Pieces>, at: usize) -> Result<Blend, Re
     Blend::new(
         blend.supports().clone(),
         spine,
-        blend.size(),
+        blend.size().clone(),
         blend.section(),
     )
     .map(|b| b.narrowing_to(blend.narrows()))

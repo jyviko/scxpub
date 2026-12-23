@@ -124,7 +124,11 @@ use crate::tag::{SlotKind, Tag};
 ///   kind (a piece of a line, tag 0, the only one) and its figures (the piece's two ends), and the
 ///   edges along it. The fourth version whose body layout differs: an earlier body has no list and
 ///   reads with none (its features name no contact, and are kept as they are).
-/// - 28: records more of each lead, behind the side tags 10 and 11 (`front_leads_sided`,
+/// - 28: adds the blend size tags 9 and 10, `law_along` and `ball_law_along` (row PF5833: a
+///   varying law read along its edge's arc length, `Law::arc_length`), the law's fields then
+///   its map's interval, normalisation and table. Earlier versions wrote none (no law had a
+///   map), so their layout is the same. Size tag 8 is row PF1992's.
+/// - 29: records more of each lead, behind the side tags 10 and 11 (`front_leads_sided`,
 ///   `back_leads_sided`) and, on a support standing for a surface, 12 and 13
 ///   (`front_leads_sided_standing`, `back_leads_sided_standing`), whose list holds a chain per lead: its length, then each lead of it
 ///   outermost first (row PF1992: `RolledOff::before`, a roll-on piece that rolls on again).
@@ -133,14 +137,14 @@ use crate::tag::{SlotKind, Tag};
 ///   vertex a station passes through (row PF5629: `RolledOff::vertex`) and, if so, the
 ///   station's spine parameter and whether the vertex is the seam span's end. The stretch of
 ///   the spine a lead holds on is a bound below and one above, each there or not (row PF1992:
-///   `RolledOff::on`); versions 24 to 27 wrote one bound and which side of it. Versions
-///   21 to 27 wrote no side: they defined it as away from the spine's point, so it is read from
+///   `RolledOff::on`); versions 24 to 28 wrote one bound and which side of it. Versions
+///   21 to 28 wrote no side: they defined it as away from the spine's point, so it is read from
 ///   the blend (`Blend::with_lead_sides`), and only a support read with no spine is refused
 ///   (`ReadCause::UnsidedLead`). A
 ///   chamfer held from the edge on a link whose faces turn tangent at an end has the size tag 8,
 ///   `chords_narrowing`, its two distances followed by which ends those are (row PF5703:
 ///   `Blend::narrows`); no earlier version's chamfer narrowed, so its tag 7 names none.
-pub const FORMAT_VERSION: u16 = 28;
+pub const FORMAT_VERSION: u16 = 29;
 
 /// Who wrote a record, where the caller knows it. A record names its format version, not the
 /// code that wrote it, and under format version 23 the two decide different things: a support

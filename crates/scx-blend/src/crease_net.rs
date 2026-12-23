@@ -65,7 +65,9 @@ pub(crate) fn law_rail(
     over: Extent1d,
 ) -> Option<Curve> {
     let r0 = law.at(0.0);
-    if r0.partial_cmp(&0.0) != Some(Ordering::Greater) {
+    // the blossom below is of a law affine in the spine's parameter: a law read along a
+    // curve's arc length (row PF5833) is none (a straight edge takes no map)
+    if r0.partial_cmp(&0.0) != Some(Ordering::Greater) || law.arc_length().is_some() {
         return None;
     }
     let (a, b) = (over.min(), over.max());

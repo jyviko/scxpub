@@ -115,14 +115,14 @@ pub(super) enum Held {
 
 /// `size` at `t`: a law evaluated in `t`'s ring (a point, an interval of spine parameters,
 /// or a series over one), every other size lifted.
-pub(super) fn size_at<T: Ring>(size: Size, t: T) -> SizeAt<T> {
-    match size {
+pub(super) fn size_at<T: Ranged>(size: &Size, t: T) -> SizeAt<T> {
+    match *size {
         Size::Constant(l) => SizeAt::Radii(T::lift(l.mm()), T::lift(l.mm())),
         Size::ChordWidth(w) => SizeAt::Width(T::lift(w.mm())),
         Size::Offsets([l1, l2]) => SizeAt::Radii(T::lift(l1.mm()), T::lift(l2.mm())),
         Size::Setbacks([d1, d2]) => SizeAt::Setbacks(T::lift(d1.mm()), T::lift(d2.mm())),
         Size::Chords([d1, d2]) => SizeAt::Chords(T::lift(d1.mm()), T::lift(d2.mm())),
-        Size::Law(law) => {
+        Size::Law(ref law) => {
             let v = law.at(t);
             match law.measure() {
                 Measure::Radius => SizeAt::Radii(v, v),

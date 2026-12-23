@@ -605,7 +605,7 @@ enum KeptLeave {
 fn march_piece(
     body: &Brep,
     run: &Run,
-    size: Size,
+    size: &Size,
     at: Crossing,
     swap: usize,
     side: Side,
@@ -621,9 +621,9 @@ fn march_piece(
     // offsets, the same chamfer there; on the bending face it rolls onto those offsets are
     // another one (on the groove block's round 0.154 off the asked feet at the round's far
     // seam, and 0.030 on the wall)
-    let size = run.held_at().map_or(size, |h| {
-        Size::Chords(h.distances.map(scx_num::units::Length::from_mm))
-    });
+    let held =
+        (run.held_at()).map(|h| Size::Chords(h.distances.map(scx_num::units::Length::from_mm)));
+    let size = held.as_ref().unwrap_or(size);
     let kept_may_leave = leave != KeptLeave::Stays;
     let e = run.sole();
     let keep = 1 - swap;
@@ -988,7 +988,7 @@ fn march_piece(
         },
         _ => pair,
     };
-    let blend = Blend::new(pair, spine, size, own.section())
+    let blend = Blend::new(pair, spine, size.clone(), own.section())
         .map_err(|cause| TraceError::Blend { cause })?
         .narrowing_as(own);
     let tracer = Tracer {
@@ -1218,7 +1218,7 @@ fn march_piece(
     let blend = Blend::new(
         [p0.with_rail(c0), p1.with_rail(c1)],
         tracer.blend.spine().clone(),
-        size,
+        size.clone(),
         own.section(),
     )
     .map_err(|cause| TraceError::Blend { cause })?

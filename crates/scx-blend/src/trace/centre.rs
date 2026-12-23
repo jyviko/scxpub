@@ -58,7 +58,7 @@ pub(super) fn may_hold(body: &Brep, e: EdgeId) -> bool {
 pub(super) fn conic(
     edge: &Curve,
     supports: &[Support; 2],
-    size: Size,
+    size: &Size,
     offsets: [f64; 2],
 ) -> Option<Curve> {
     let (Curve::Ellipse(edge), Size::Constant(_) | Size::Offsets(_)) = (edge, size) else {
@@ -118,7 +118,7 @@ pub(super) fn conic(
 pub(super) fn mitre(
     edge: &Curve,
     supports: &[Support; 2],
-    size: Size,
+    size: &Size,
     offsets: [f64; 2],
     tol: f64,
 ) -> Option<Curve> {

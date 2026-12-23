@@ -340,7 +340,7 @@ struct Round {
 /// on a line that meets the edge where the law is zero, the cone's apex, so every section
 /// square to the edge is the start's scaled about that point: by `1 + grow x` at `x` along
 /// the edge.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Taper {
     /// A linear law's: its exact cone.
     Cone {
@@ -380,7 +380,7 @@ impl Taper {
     /// round between planes, [`section`]) does not: its every section is the start's, as a
     /// circular round's is, so its ends are cut as that round's are (row PF5189).
     fn varies(&self) -> bool {
-        match *self {
+        match self {
             Self::Cone { .. } => true,
             Self::Net { law, .. } => law.varies(),
         }
@@ -389,7 +389,7 @@ impl Taper {
     /// The most the section is scaled over the edge: a bound for a net's (its largest
     /// Bernstein value bounds the law).
     fn most(&self) -> f64 {
-        match *self {
+        match self {
             Self::Cone { grow, len, .. } => (1.0 + grow * len).max(1.0),
             Self::Net { law, r0, .. } => (law.largest() / r0).max(1.0),
         }
@@ -404,7 +404,7 @@ impl Round {
 
     /// How much larger than at the start the section is at `x` along the edge.
     fn scale(&self, x: f64) -> f64 {
-        match self.taper {
+        match &self.taper {
             None => 1.0,
             Some(Taper::Cone { grow, .. }) => 1.0 + grow * x,
             Some(Taper::Net { law, r0, .. }) => law.at(x) / r0,
@@ -421,9 +421,9 @@ impl Round {
             .get(k)
             .copied()
             .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
-        let grow = match self.taper {
-            Some(Taper::Cone { grow, .. }) => grow,
-            Some(t @ Taper::Net { len, .. }) if len > 0.0 => (self.scale(t.len()) - 1.0) / len,
+        let grow = match &self.taper {
+            Some(Taper::Cone { grow, .. }) => *grow,
+            Some(t @ Taper::Net { len, .. }) if *len > 0.0 => (self.scale(t.len()) - 1.0) / len,
             None | Some(Taper::Net { .. }) => 0.0,
         };
         (self.start + foot, self.dir + foot * grow)
@@ -477,7 +477,7 @@ fn at_end(r: &Round, v: VertexId) -> (Vec3, [Vec3; 2], Option<(Vec3, f64)>) {
         let (d, x) = if r.ends[0] == v {
             (r.dir, 0.0)
         } else {
-            (-r.dir, r.taper.map_or(0.0, |t| t.len()))
+            (-r.dir, r.taper.as_ref().map_or(0.0, Taper::len))
         };
         let k = r.scale(x);
         return (
@@ -1049,7 +1049,7 @@ fn end_section(
     let ends = Ends {
         t,
         interval: *interval,
-        law: law.as_ref(),
+        law,
     };
     let slack = section_slack(curve, ends, tol, [s0, s1], p, d, n, rails)?;
     let shares = ![s0, s1]
@@ -2144,7 +2144,10 @@ fn cut_rounds(
     // another's, mitred, or added
     // (a net of one size is added as a circular round's region is, row PF5189)
     if rounds.iter().any(|r| r.taper.is_some()) && rounds.len() > 1
-        || fill && rounds.iter().any(|r| r.taper.is_some_and(|t| t.varies()))
+        || fill
+            && rounds
+                .iter()
+                .any(|r| r.taper.as_ref().is_some_and(Taper::varies))
     {
         return Err(refuse(RollWhy::Section));
     }
@@ -3776,9 +3779,11 @@ fn section(
             let ends = [e.start().id(), e.end().id()];
             let span = interval.max() - interval.min();
             let on_spine = l
-                .on(edge, [interval.min(), interval.max()], ends)
+                .on(edge, curve, [interval.min(), interval.max()], ends)
                 .ok()
-                .filter(|_| len > 0.0)
+                // (a law read along a curve's arc length, row PF5833, is no law of the
+                // straight spine's length below: its edge is no line)
+                .filter(|x| len > 0.0 && x.arc_length().is_none())
                 .and_then(|x| {
                     let k = span / len;
                     Law::new(
@@ -3848,7 +3853,7 @@ fn section(
             }
         }
     } else {
-        let at = match law {
+        let at = match &law {
             Some(x) => law_at_wedge(x, edge, 0.0, wedge),
             None => size.at_wedge(edge, reading.faces, wedge, ask.section),
         };
@@ -3858,7 +3863,7 @@ fn section(
         // a chamfer beside a wall that bends in the section is measured on its curve (row
         // PF2094, [`crate::chamfer_section`]), as the trace measures it; sizes with no chamfer
         // there are refused as the trace refuses them
-        match (law, walls.iter().any(Option::is_some)) {
+        match (&law, walls.iter().any(Option::is_some)) {
             (None, true) => {
                 match crate::chamfer_section::measured(
                     body,
@@ -3899,7 +3904,7 @@ fn section(
         }
     };
     // the section's growth per unit length: the law's value at the edge's end over its start's
-    let grow = match law {
+    let grow = match &law {
         Some(x) => {
             let (r0, r1) = (x.at(0.0), x.at(len));
             if !(r0 > 0.0 && r1 > 0.0) {
@@ -4016,7 +4021,7 @@ fn section(
             .map_err(|cause| InsertError::Plan(PlanError::trace(ask_index, cause)))?;
         let rails: Vec<Option<(Curve, Option<Extent1d>)>> = feet
             .iter()
-            .map(|foot| match law {
+            .map(|foot| match &law {
                 // the rail is the foot's scaled copy, a line through the cone's apex
                 Some(x) if linear(x.values()) => Line::new(start + *foot, dir + *foot * grow)
                     .ok()
@@ -4024,7 +4029,7 @@ fn section(
                 // or a curved law's, the polynomial `start + dir x + foot law(x) / law(0)`
                 Some(x) => {
                     let over = Extent1d::new(-reach, len + reach);
-                    over.and_then(|o| crate::crease_net::law_rail(start, dir, *foot, &x, o))
+                    over.and_then(|o| crate::crease_net::law_rail(start, dir, *foot, x, o))
                         .map(|c| (c, over))
                 }
                 None => rail(curve, *interval, start, dir, *foot, reach, turned),
@@ -4083,7 +4088,7 @@ fn section(
             return Ok(Err(RollWhy::Section));
         }
     }
-    let taper = match (law, &blend) {
+    let taper = match (&law, &blend) {
         // a curvature section of constant size: the net, every section square to the edge
         // the start's; the law only carries that size
         // perf: SD135: a curvature r4 under a lip builds at 30.7G per op against the pin's 1.75G
@@ -4109,7 +4114,7 @@ fn section(
             Some(ExactRound::Cone(cone)) => Some(Taper::Cone { grow, len, cone }),
             // a curved law (no cone): the certified net, where no ball folds over the edge
             None => {
-                let (Some(x), Some(run)) = (law, Extent1d::new(0.0, len)) else {
+                let (Some(x), Some(run)) = (&law, Extent1d::new(0.0, len)) else {
                     return Ok(Err(RollWhy::NotExact));
                 };
                 let folds = b
@@ -4122,7 +4127,7 @@ fn section(
                     return Ok(Err(RollWhy::Section));
                 }
                 Some(Taper::Net {
-                    law: x,
+                    law: x.clone(),
                     r0: x.at(0.0),
                     len,
                     square: !rolling,
@@ -4930,7 +4935,7 @@ fn end_cut(
                 .chains()
                 .get(r.chain)
                 .is_some_and(|c| c.bend() == Bend::Concave);
-            let one_size = concave && !r.taper.is_some_and(|t| t.varies());
+            let one_size = concave && !r.taper.as_ref().is_some_and(Taper::varies);
             if law && (into || (p.is_none() && !one_size)) {
                 return Err(RollWhy::Section);
             }
@@ -5259,7 +5264,7 @@ fn end_wall(
 /// The direction along the straight round `r`'s edge from its end `v` and its section's hull
 /// there ([`end_wall`]); `None` for a turned round or a law's that varies.
 fn end_hull(r: &Round, v: VertexId) -> Option<(Vec3, [Vec3; 4])> {
-    if r.turned.is_some() || r.taper.is_some_and(|t| t.varies()) {
+    if r.turned.is_some() || r.taper.as_ref().is_some_and(Taper::varies) {
         return None;
     }
     let (d, [fa, fb], _) = at_end(r, v);
@@ -5524,7 +5529,7 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
         return Err(cap);
     };
     // a law's section at its larger end
-    let most = r.taper.map_or(1.0, |t| t.most());
+    let most = r.taper.as_ref().map_or(1.0, Taper::most);
     let size = most * r.feet[0].length().max(r.feet[1].length());
     let reach = (at - b.mid()).length() + (b.max() - b.min()).length() + 2.0 * size + 1.0;
     // a net's law is a polynomial read past the edge's end only as far as the region must
@@ -6648,7 +6653,7 @@ fn openings(body: &Brep, plan: &Plan, r: &Round) -> Vec<FaceId> {
 /// The radius of `r` where it is a circle of constant size on its two planes along a line
 /// (no law, no wall, not turned): the round [`crate::room::opened`] reads in closed form.
 fn constant_circle(r: &Round) -> Option<f64> {
-    match (r.circle, r.taper, r.walls, r.turned) {
+    match (r.circle, &r.taper, r.walls, r.turned) {
         (Some((_, radius)), None, [None, None], None) => Some(radius),
         _ => None,
     }
@@ -7786,9 +7791,10 @@ fn region(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Check<(Brep, FaceId)>, CreaseError> {
-    match r.taper {
-        Some(Taper::Cone { grow, cone, .. }) => return cone_region(r, grow, &cone, cuts, cx),
+    match &r.taper {
+        Some(Taper::Cone { grow, cone, .. }) => return cone_region(r, *grow, cone, cuts, cx),
         Some(Taper::Net { law, square, .. }) => {
+            let square = *square;
             // the region is cut by each end's plane, square to the edge or not (row PF1437)
             let Some(blend) = &r.blend else {
                 return Ok(Err(RollWhy::NotExact));
@@ -7798,7 +7804,7 @@ fn region(
                     start: r.start,
                     dir: r.dir,
                     feet: r.feet,
-                    law,
+                    law: law.clone(),
                     square,
                     blend,
                 },
@@ -9466,12 +9472,12 @@ fn behind_walls(
 /// Whether `s` is `r`'s round: its cylinder, or its chord's plane.
 fn on_round(r: &Round, s: &Surface, tol: f64) -> bool {
     let [fa, fb] = r.feet;
-    if let Some(t) = r.taper {
+    if let Some(t) = &r.taper {
         // a law's cone: the same apex, axis and opening (a net's region names its round)
         let (Surface::Cone(k), Taper::Cone { cone, .. }) = (s, t) else {
             return false;
         };
-        return match (apex_axis(k), apex_axis(&cone)) {
+        return match (apex_axis(k), apex_axis(cone)) {
             (Some((a, w, m)), Some((b, v, n))) => {
                 (a - b).length() <= tol
                     && w.cross(v).length() <= 1e-9

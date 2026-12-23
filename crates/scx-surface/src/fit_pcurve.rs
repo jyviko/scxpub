@@ -746,6 +746,10 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
         self.source.eval(t)
     }
 
+    fn joined(&self, a: f64, b: f64) -> scx_nurbs::fit::Joined {
+        self.source.joined(a, b)
+    }
+
     fn keeps_to(&self) -> [Option<Extent1d>; 2] {
         self.source.keeps_to()
     }
