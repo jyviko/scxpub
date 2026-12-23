@@ -3767,17 +3767,19 @@ fn ready(
             continue;
         };
         let tb = crate::turned_back::turned_back(body, run, v, f, c.others(), tol);
-        // a convex round whose end face runs on smoothly past W into the face beyond does
+        // a convex blend whose end face runs on smoothly past W into the face beyond does
         // not turn back: its rail ends on that face's edge, the plan's leave, and the cut
-        // crosses both faces (row PF1863, the pin's #23834)
+        // crosses both faces (row PF1863, the pin's #23834), a round's and a chamfer's alike
+        // (row PF7133)
         // perf: the cut across the face beyond is enclosed and trimmed as a chain end
         // (`EndAt::Cuts`): #23834's rib top round at r 2.5 costs 787.1M instructions against
         // the plane end's 67.9M (11.6x) and the pin's 197.7M (4.0x), #3462 at r 1 61.7M
         // against 47.5M (1.30x); the plane end built a wrong volume (PF1863, SD159)
+        // perf: a chamfer as wide as the side running down costs 37.1M against 30.6M for the plane
+        // end's wrong body (1.2x), under Prove 56.5M against 27.4M (2.1x) (PF7133)
         if let Some(t) = &tb {
-            let convex_round = crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex)
-                && blend.section() != Section::Chord;
-            let runs_on = crate::turned_back::end_face_runs_on(body, t, convex_round, budget, stop)
+            let convex = crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex);
+            let runs_on = crate::turned_back::end_face_runs_on(body, t, convex, budget, stop)
                 .map_err(|x| match x {
                     crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
                     _ => GeomError::Stopped,
