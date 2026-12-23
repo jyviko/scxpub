@@ -150928,7 +150928,6 @@ both modes. The peg: 9048.358953 at 9 and 8961.165304 at 10; scx is within 5e-6,
   them invalid; the twins at 1.3 and below, built before this row, have the same two. The analytic bodies have none.
 - sampled: no new tag. retries: none new; RD50 stays. pin-shape: the 16 cuts.
 - perf: up to 14 stations are solved before a swap or a `trace_station` refusal, and the middle twice for a swap.
-COSTLINE
 - Tests: the case lab's `the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges` and ten points; `rails_cross`
   `the_peg_s_front_edge_and_concave_arc_rounded_together_as_high_as_the_bar_roll_over`; `trace` `a_link_is_tried_on_its_own_faces_from_its_middle_outward`; `corner`
   `a_crossing_lies_on_the_plane_to_rounding`.

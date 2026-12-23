@@ -411,7 +411,7 @@ fn the_peg_s_front_edge_and_concave_arc_rounded_together_as_high_as_the_bar_roll
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let found = scx_check::check(&made, &mut cx, scx_check::Scope::Full).unwrap();
+        let found = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
         assert!(found.is_clean(), "r{r}: {found:?}");
         assert_eq!(made.faces().len(), 10, "r{r}");
     }
