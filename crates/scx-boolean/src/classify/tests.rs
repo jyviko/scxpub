@@ -369,6 +369,42 @@ fn a_nets_strip_between_its_crossings_is_as_far_from_the_plane_as_it_dips() {
     }
 }
 
+/// A disc that folds over within the reach of a plane is not read as the plane's strip: over the
+/// square `|u|, |v| <= 1`, `S = (u - 0.6 F, v, 1e-7 F)` with `F = (1 - u)^2 (1 + u)^4 (1 - v^2)` is
+/// bounded by the plane's square, once round, and under 2e-7 high, but at its middle its projection
+/// runs backwards (`1 - 0.6 * 2 = -0.2`), as nowhere on its boundary (t2's control, PF6749). The same
+/// disc folded less, `0.2 F`, faces one way all over and is read.
+#[test]
+fn a_disc_folded_over_within_the_reach_is_no_strip() {
+    let plane = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap());
+    let ends = |n: usize| [vec![0.0; n + 1], vec![1.0; n + 1]].concat();
+    for flip in [1.0, -1.0] {
+        for (fold, want) in [(0.6, None), (0.2, Some(flip > 0.0))] {
+            let mut points = Vec::new();
+            for i in 0..=6_u32 {
+                for j in 0..=2_u32 {
+                    // F's only control height, of degree 6 by 2: 64 / 15 * 2
+                    let f = if (i, j) == (4, 1) { 128.0 / 15.0 } else { 0.0 };
+                    let (u, v) = (f64::from(i) / 3.0 - 1.0, f64::from(j) - 1.0);
+                    points.push([u - fold * f, flip * v, 1e-7 * f]);
+                }
+            }
+            let net = scx_nurbs_surface::NurbsSurface::new(
+                scx_nurbs::KnotVector::new(6, ends(6)).unwrap(),
+                scx_nurbs::KnotVector::new(2, ends(2)).unwrap(),
+                scx_nurbs_surface::Net::new(7, 3, points).unwrap(),
+                None,
+            )
+            .unwrap();
+            let s = Surface::Nurbs(std::sync::Arc::new(net));
+            let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            assert!(plane_far(&s, uv, &Surface::Plane(plane)).unwrap() < 1e-5);
+            let got = net_gap(&s, uv, &plane, 1e-5);
+            assert_eq!(got.map(|(_, with)| with), want, "{fold} {flip}: {got:?}");
+        }
+    }
+}
+
 /// A cone's piece against a plane it crosses: the bound holds over a fine sampling of the
 /// piece and stays within the sampling's step (3e-4 in angle, missing the crest by at most
 /// `R (1.5e-4)^2 / 2`) of it.

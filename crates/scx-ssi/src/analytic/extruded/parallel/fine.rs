@@ -5,7 +5,8 @@
 //! A height read in doubles is known to the rounding of the coordinates it is the difference of: a
 //! wall 10 from the origin that dips 1e-20 past a plane, or one that touches it, is at the plane to
 //! rounding for some 1e-8 along itself, longer than a tolerance may be. The coordinates are exact
-//! numbers all the same, and so is the curve they give. Here the differences are taken exactly and
+//! numbers all the same, and so is the curve they give: a rational one's are the numerators it is
+//! evaluated from, `w P` rounded, and the weights. Here the differences are taken exactly and
 //! the curve's algorithm (de Boor's, as a blossom) runs on pairs of doubles with a bound on what
 //! is lost, so the dip is proved and the touch is known to some 1e-16 along the wall.
 
@@ -99,6 +100,45 @@ impl Ball {
     }
 }
 
+/// The numerators the curve `c` is evaluated from at its control point `i` ([`NurbsCurve::point`]:
+/// a rational curve's stored `w P`, not its control point times the weight again), and the weight.
+/// `None` for a weight that is not positive.
+fn stored(c: &NurbsCurve<3>, i: usize) -> Option<([f64; 3], f64)> {
+    let (Some(ws), Some(hs)) = (c.weights(), c.weighted_points()) else {
+        return Some((*c.points().get(i)?, 1.0));
+    };
+    let (h, w) = (*hs.get(i)?, *ws.get(i)?);
+    (w > 0.0 && w.is_finite()).then_some((h, w))
+}
+
+/// The weight times the height over the plane through `o` with normal `n` of control point `i`.
+fn weighed(c: &NurbsCurve<3>, i: usize, o: Point3, n: Vec3) -> Option<[Ball; 2]> {
+    let (h, w) = stored(c, i)?;
+    let part = |h: f64, o: f64, n: f64| {
+        let off = if w == 1.0 {
+            Ball::between(h, o)
+        } else {
+            Ball::of(h).add(Ball::of(w).mul(Ball::of(o)).neg())
+        };
+        off.mul(Ball::of(n))
+    };
+    let height = part(h[0], o.x, n.x)
+        .add(part(h[1], o.y, n.y))
+        .add(part(h[2], o.z, n.z));
+    Some([height, Ball::of(w)])
+}
+
+/// The height of `c`'s control point `i` over the plane through `o` with normal `n`, enclosed.
+pub(super) fn height(c: &NurbsCurve<3>, i: usize, o: Point3, n: Vec3) -> Option<Ivl> {
+    let [h, w] = weighed(c, i, o, n)?;
+    Some(h.enclosed() / w.enclosed())
+}
+
+/// Whether `c` is evaluated from the same numbers at its control points `i` and `j`.
+pub(super) fn one_point(c: &NurbsCurve<3>, i: usize, j: usize) -> bool {
+    stored(c, i).is_some_and(|p| stored(c, j) == Some(p))
+}
+
 /// The generator's heights over a plane as a rational curve: at each control point its weight times
 /// its height, and the weight.
 pub(super) struct Fine<'a> {
@@ -111,21 +151,9 @@ impl<'a> Fine<'a> {
     /// The heights of `c` over the plane through `o` with normal `n` (as it is, near a unit). `None`
     /// for a weight that is not positive.
     pub(super) fn new(c: &'a NurbsCurve<3>, o: Point3, n: Vec3) -> Option<Self> {
-        let mut points = Vec::with_capacity(c.points().len());
-        for (i, q) in c.points().iter().enumerate() {
-            let w = match c.weights() {
-                Some(w) => *w.get(i)?,
-                None => 1.0,
-            };
-            if !(w > 0.0 && w.is_finite()) {
-                return None;
-            }
-            let part = |q: f64, o: f64, n: f64| Ball::between(q, o).mul(Ball::of(n));
-            let height = part(q[0], o.x, n.x)
-                .add(part(q[1], o.y, n.y))
-                .add(part(q[2], o.z, n.z));
-            points.push([height.mul(Ball::of(w)), Ball::of(w)]);
-        }
+        let points = (0..c.points().len())
+            .map(|i| weighed(c, i, o, n))
+            .collect::<Option<_>>()?;
         Some(Self {
             knots: c.knots(),
             degree: c.degree(),
@@ -242,6 +270,30 @@ mod tests {
         assert!(h.hi < 0.0 && h.lo <= -0.25 * d * d, "{h:?}");
         assert!(fine.over([d, d]).unwrap().mag() <= 1e-28);
         assert!(fine.over([0.0, 0.0]).unwrap().mag() <= 1e-280);
+    }
+
+    /// A rational curve is read from the numerators it is evaluated from, not from its control points
+    /// times its weights: with every weight 3 the heights of `[a, b, a]` over 1 at the middle are
+    /// `(a + b) / 2 - 1 = 5.55e-17`, those of the stored `3 a` and `3 b`, rounded, `-1.85e-17` (t2's
+    /// control, PF6749).
+    #[test]
+    fn a_rational_curve_is_read_from_its_stored_numerators() {
+        let (a, b) = (1.672_000_000_000_000_2, 0.327_999_999_999_999_96);
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[0.0, a, 0.0], [1.0, b, 0.0], [2.0, a, 0.0]];
+        let o = Point3::new(0.0, 1.0, 0.0);
+        for (weights, want) in [
+            (Some(vec![3.0; 3]), -1.850_371_707_708_594e-17),
+            (None, 5.551_115_123_125_783e-17),
+        ] {
+            let c = NurbsCurve::new(knots.clone(), points.clone(), weights).unwrap();
+            let fine = Fine::new(&c, o, Vec3::Y).unwrap();
+            let h = fine.over([0.5, 0.5]).unwrap();
+            assert!(
+                h.lo <= h.hi && (h.mid() - want).abs() <= 1e-30 && h.hi - h.lo <= 1e-28,
+                "{want}: {h:?}"
+            );
+        }
     }
 
     /// A quarter circle's rational quadratic with a knot put in it, in the spans on both sides: the

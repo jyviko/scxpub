@@ -51,7 +51,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Curve, Line, Property, Zero};
+use scx_curve::{Curve, Line, Property, PropertyError, Zero};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -60,7 +60,8 @@ use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Plane;
 
 use super::super::section::Order;
@@ -177,18 +178,24 @@ pub(super) fn parallel(
         tol,
         room,
         drift: w + sweep.off,
+        loose: loose(sweep.generator),
+        lean: lean(sweep, n),
         fine: None,
     };
-    let told = at
-        .told((roots, touches), slopes, &ranges, |e| {
-            at.turns(e, normal, &mut budget)
-        })
-        .filter(|sols| sols.iter().all(|m| at.claims(m)));
+    let told = at.told((roots, touches), slopes, &ranges, |e| {
+        at.turns(e, normal, &mut budget)
+    });
+    let told = told.and_then(|sols| match sols.iter().find(|m| !at.claims(m)) {
+        None => Ok(sols),
+        Some(m) if m.open => Err(Left::Sign),
+        Some(_) => Err(Left::Unread),
+    });
     let mut sols = match told {
-        Some(sols) => sols,
-        // The heights' rounding hides what no one ruling stands for: they are read more closely.
-        None if ranges.is_empty() => at.closer(range, normal)?,
-        None => return None,
+        Ok(sols) => sols,
+        // The heights' rounding hides what no one ruling stands for: they are read more closely, on
+        // what is left of the same budget.
+        Err(Left::Sign) if ranges.is_empty() => at.closer(range, normal, &mut budget).ok()?,
+        Err(_) => return None,
     };
     sols.sort_by(|x, y| x.t.total_cmp(&y.t));
     let uv = |q: Point3| at.uv(q);
@@ -236,7 +243,7 @@ pub(super) fn parallel(
     let mut points = Vec::new();
     let ends = leaving.into_iter().map(|(t, side)| (Met::at(t), side));
     let met = sols.into_iter().map(|m| (m, Approach::Above));
-    for (Met { t, reach }, side) in met.chain(ends) {
+    for (Met { t, reach, .. }, side) in met.chain(ends) {
         let jet = curve.jet::<1>(t, side);
         let (q, d1) = (jet.point, jet.d[0]);
         let Some([va, vb]) = clip_line(uv(q), ev, [v0, v1], pe, tol) else {
@@ -363,6 +370,8 @@ pub(super) fn may_meet(
         tol,
         room: tol,
         drift: sweep.off,
+        loose: loose(sweep.generator),
+        lean: lean(sweep, *f.z()),
         fine: None,
     };
     zeros
@@ -379,13 +388,30 @@ pub(super) fn may_meet(
 struct Met {
     t: f64,
     reach: f64,
+    /// Whether `reach` is for a height whose side of the plane is not told.
+    open: bool,
 }
 
 impl Met {
     /// At `t`, to its float.
     const fn at(t: f64) -> Self {
-        Self { t, reach: 0.0 }
+        Self {
+            t,
+            reach: 0.0,
+            open: false,
+        }
     }
+}
+
+/// Why the heights give no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    /// A height's side of the plane, or which of two is the less, is not told from their enclosures,
+    /// and no one ruling is proved to stand for what may be there: closer heights may tell.
+    Sign,
+    /// The search spent its budget or refused, or no ruling stands for a stretch whose heights are
+    /// told: no closer height changes that.
+    Unread,
 }
 
 /// A crossing found, and the stretch of the generator holding every other the plane may have
@@ -452,6 +478,10 @@ struct Heights<'a> {
     room: f64,
     /// The most a ruling drifts from the generator's height, and the surface from the sweep.
     drift: f64,
+    /// How far the generator evaluated may be from the one its control points give ([`loose`]).
+    loose: f64,
+    /// How far along the normal the net's other rows may be from the generator moved ([`lean`]).
+    lean: f64,
     /// The heights to twice the precision, where they are read so.
     fine: Option<Fine<'a>>,
 }
@@ -469,25 +499,32 @@ impl Heights<'_> {
     }
 
     /// The places where the height may turn over `e` ([`Self::places`]).
-    fn turns(&self, e: Extent1d, normal: UnitVec3, budget: &mut Budget) -> Option<Vec<Place>> {
+    fn turns(
+        &self,
+        e: Extent1d,
+        normal: UnitVec3,
+        budget: &mut Budget,
+    ) -> Result<Vec<Place>, Left> {
         let across = Property::Across(normal);
         let zeros = self
             .curve
             .property_zeros(e, across, EFF_ZERO, budget, &Stop::new());
-        zeros.ok().map(|z| self.places(&z, e))
+        zeros
+            .map(|z| self.places(&z, e))
+            .map_err(|_: PropertyError| Left::Unread)
     }
 
     /// The lines at the zeros the search answered: its crossings `roots`, its `touches`, and the
-    /// stretches `slopes` near the plane or through it with no whole span in it. `None` where the
-    /// heights' rounding leaves open what none of them is proved to stand for.
+    /// stretches `slopes` near the plane or through it with no whole span in it. [`Left::Sign`] where
+    /// the heights' rounding leaves open what none of them is proved to stand for.
     fn told(
         &self,
         (mut roots, mut touches): (Vec<Found>, Vec<Met>),
         slopes: Vec<Extent1d>,
         ranges: &[[f64; 2]],
-        mut turns: impl FnMut(Extent1d) -> Option<Vec<Place>>,
-    ) -> Option<Vec<Met>> {
-        let mut places = |a: f64, b: f64| turns(Extent1d::new(a, b)?);
+        mut turns: impl FnMut(Extent1d) -> Result<Vec<Place>, Left>,
+    ) -> Result<Vec<Met>, Left> {
+        let mut places = |a: f64, b: f64| turns(Extent1d::new(a, b).ok_or(Left::Unread)?);
         // The generator crosses the plane inside a stretch flat as it is there: the directrix is
         // at the crossing, where the edges of either face meet the other, not at the extreme
         // height beside it (PF5027: a spline wall leaving the plane's side at a tangent, the plane
@@ -510,7 +547,9 @@ impl Heights<'_> {
             let ends = [turns.first(), turns.last()];
             let inner = [turns.get(1), turns.iter().nth_back(1)];
             for (k, (end, beside)) in ends.into_iter().zip(inner).enumerate() {
-                let (end, beside) = (end?, beside?);
+                let (Some(end), Some(beside)) = (end, beside) else {
+                    return Err(Left::Unread);
+                };
                 if end.above(beside) {
                     continue;
                 }
@@ -530,7 +569,7 @@ impl Heights<'_> {
                 }
                 // Neither a flank nor a touch of its own is proved: the general method's.
                 if !self.falls(&way) {
-                    return None;
+                    return Err(Left::Sign);
                 }
             }
         }
@@ -540,31 +579,34 @@ impl Heights<'_> {
             .chain(ranges.iter().flatten().copied())
             .collect();
         let sols = self.each_crossing(roots, &breaks, &mut places)?;
-        Some(self.merged(sols, touches))
+        Ok(self.merged(sols, touches))
     }
 
     /// Every line where the generator meets the plane over its range `e` or comes nearest it within
     /// the tolerance, from its heights read to twice the precision ([`Fine`]): between two turns
     /// next to each other there is one crossing or none, whatever the search made of it. A dip
     /// proved past the plane is its two crossings, one that is not is a contact known to some 1e-12
-    /// of its span. `None` where that leaves more open than one ruling stands for still.
+    /// of its span. An error where that leaves more open than one ruling stands for still.
     ///
-    /// Asked only where the heights in doubles leave it open ([`Self::told`]): a touch they do not
-    /// tell from a dip of a few roundings is one contact where one ruling stands for either.
-    fn closer(&self, e: Extent1d, normal: UnitVec3) -> Option<Vec<Met>> {
+    /// Asked only where the heights in doubles do not tell a side ([`Left::Sign`]): a touch they do
+    /// not tell from a dip of a few roundings is one contact where one ruling stands for either.
+    /// `budget` is the one the whole answer is given.
+    fn closer(&self, e: Extent1d, normal: UnitVec3, budget: &mut Budget) -> Result<Vec<Met>, Left> {
         let f = self.plane.frame();
-        let fine = Fine::new(self.sweep.generator, f.origin(), *f.z())?;
+        let fine = Fine::new(self.sweep.generator, f.origin(), *f.z()).ok_or(Left::Unread)?;
         let at = Self {
             fine: Some(fine),
             ..*self
         };
-        let turns = at.turns(e, normal, &mut Budget::new(PIECE_BUDGET))?;
+        let turns = at.turns(e, normal, budget)?;
         let (crossings, mut contacts) = at.met(&turns)?;
         for (end, beside) in [
             (turns.first(), turns.get(1)),
             (turns.last(), turns.iter().nth_back(1)),
         ] {
-            let (end, beside) = (end?, beside?);
+            let (Some(end), Some(beside)) = (end, beside) else {
+                return Err(Left::Unread);
+            };
             if end.side().is_some() && !end.above(beside) && at.near(end) {
                 contacts.push(at.contact(end, end.at)?);
             }
@@ -572,13 +614,14 @@ impl Heights<'_> {
         let sols = crossings
             .into_iter()
             .map(|Found { t, over }| {
-                Some(Met {
+                Ok(Met {
                     t,
-                    reach: at.stands(t, over)?,
+                    reach: at.stands(t, over).ok_or(Left::Sign)?,
+                    open: over != [t, t],
                 })
             })
-            .collect::<Option<Vec<_>>>()?;
-        Some(at.merged(sols, contacts))
+            .collect::<Result<Vec<_>, Left>>()?;
+        Ok(at.merged(sols, contacts))
     }
 
     /// The crossings `sols`, in order, each two next to each other that are one touch as that: the
@@ -595,7 +638,8 @@ impl Heights<'_> {
             let knot = knots.iter().copied().find(|k| x.t <= *k && *k <= y.t);
             let t = knot.unwrap_or(0.5 * (x.t + y.t));
             let reach = self.stands(t, over)? + x.reach.max(y.reach);
-            let m = Met { t, reach };
+            let open = x.open || y.open;
+            let m = Met { t, reach, open };
             self.claims(&m).then_some(m)
         };
         let mut each: Vec<Met> = Vec::with_capacity(sols.len());
@@ -614,7 +658,8 @@ impl Heights<'_> {
             && let Some(b) = self.stands(u0, [last.t, u1])
         {
             let reach = a.max(b) + first.reach.max(last.reach);
-            let m = Met { t: u0, reach };
+            let open = first.open || last.open;
+            let m = Met { t: u0, reach, open };
             if self.claims(&m) {
                 each.pop();
                 if let Some(x) = each.first_mut() {
@@ -645,7 +690,10 @@ impl Heights<'_> {
                 (self.gap(x.t) + reach <= self.tol).then_some((x, reach))
             });
             match stands {
-                Some((x, reach)) => x.reach = reach,
+                Some((x, reach)) => {
+                    x.reach = reach;
+                    x.open |= m.open;
+                }
                 None => sols.push(m),
             }
         }
@@ -655,7 +703,12 @@ impl Heights<'_> {
     /// The points over `[a, b]`, enclosed.
     fn points(&self, [a, b]: [f64; 2]) -> Point3<Ivl> {
         if a < b {
-            self.curve.enclose_over(a, b)
+            let q = self.curve.enclose_over(a, b);
+            if self.loose == 0.0 {
+                return q;
+            }
+            let wide = Ivl::new(-self.loose, self.loose);
+            Point3::new(q.x + wide, q.y + wide, q.z + wide)
         } else {
             self.curve.point_over(Ivl::from(a))
         }
@@ -665,6 +718,11 @@ impl Heights<'_> {
         let height = match &self.fine {
             Some(fine) => fine.over(at).unwrap_or(Ivl::whole()),
             None => self.along(self.points(at), *self.plane.frame().z()),
+        };
+        let height = if self.lean == 0.0 {
+            height
+        } else {
+            height + Ivl::new(-self.lean, self.lean)
         };
         Place { at, height }
     }
@@ -744,22 +802,23 @@ impl Heights<'_> {
 
     /// The control point the generator passes through at `t`: a knot as many times over as its
     /// degree, or an end so.
-    fn through(&self, t: f64) -> Option<Point3> {
+    fn through(&self, t: f64) -> Option<usize> {
         let c = self.sweep.generator;
         let (p, knots) = (c.degree(), c.knots());
         let i = knots.partition_point(|&k| k < t);
         let whole = knots.get(i..i + p)?.iter().all(|&k| k == t);
-        let q = whole.then(|| c.points().get(i.saturating_sub(1)))??;
-        Some(Point3::new(q[0], q[1], q[2]))
+        whole.then(|| i.saturating_sub(1))
     }
 
     /// Whether the generator is at the plane at `t` to the last bit: a control point it passes
-    /// through, whose height is enclosed by no more than the 1e-300 an enclosure widens zero by.
+    /// through, whose height is enclosed by no more than an enclosure widens zero by.
     fn on_plane(&self, t: f64) -> bool {
-        self.through(t).is_some_and(|q| {
-            let q = Point3::new(Ivl::from(q.x), Ivl::from(q.y), Ivl::from(q.z));
-            self.along(q, *self.plane.frame().z()).mag() <= 1e-290
-        })
+        let f = self.plane.frame();
+        self.lean == 0.0
+            && self
+                .through(t)
+                .and_then(|i| fine::height(self.sweep.generator, i, f.origin(), *f.z()))
+                .is_some_and(|h| h.mag() <= 1e-280)
     }
 
     /// Whether the generator ends where it starts, to the rounding of its ends.
@@ -797,20 +856,22 @@ impl Heights<'_> {
     /// A contact at the place `p` of the stretch `over`, all of it at the plane to rounding. Where
     /// `p` starts or ends where the generator does, or at a knot, it is flat because of that
     /// break: a rim the wall leaves to a high order, whose contact is the rim. Else `p` is about
-    /// its turn: its middle. The true contact, or two crossings, may be anywhere on `over`: `None`
+    /// its turn: its middle. The true contact, or two crossings, may be anywhere on `over`: an error
     /// where the contact's ruling does not stand for all of those.
     ///
     /// perf: a touch whose height is under its rounding for longer than the tolerance is read a
     /// second time ([`Self::closer`]): a wall of radius 50 touching a plane at its middle, 100 from
     /// the origin, is at 1e-5, and one of radius 5 at 1e-6 (row PF7048).
-    fn contact(&self, p: &Place, over: [f64; 2]) -> Option<Met> {
+    fn contact(&self, p: &Place, over: [f64; 2]) -> Result<Met, Left> {
         let knots = self.sweep.generator.knots().iter().copied();
         let mut breaks = self.sweep.u.into_iter().chain(knots);
         let t = breaks
             .find(|b| p.at.contains(b))
             .unwrap_or_else(|| p.middle());
-        let reach = self.stands(t, over)?;
-        Some(Met { t, reach })
+        let open = p.side().is_none();
+        let left = if open { Left::Sign } else { Left::Unread };
+        let reach = self.stands(t, over).ok_or(left)?;
+        Ok(Met { t, reach, open })
     }
 
     /// From a place `from` proved on a side to one at the plane to rounding, `to`, the height
@@ -864,10 +925,10 @@ impl Heights<'_> {
     /// opposite sides about them, part of that crossing; else a contact, which no crossing found
     /// stands for. The row holds more crossings than the one, or two for the contact, anywhere up
     /// to where the height is proved off the plane again: the one answered has to stand for that
-    /// whole stretch, else there is no answer (`None`). But one turn between opposite sides, at a
+    /// whole stretch, else there is no answer ([`Left::Sign`]). But one turn between opposite sides, at a
     /// point, leaves room for no more than the one. A place between two on its own side, not proved farther from the plane than
     /// either, is a contact too: the height is least about there, and within the tolerance.
-    fn met(&self, turns: &[Place]) -> Option<(Vec<Found>, Vec<Met>)> {
+    fn met(&self, turns: &[Place]) -> Result<(Vec<Found>, Vec<Met>), Left> {
         let (mut crossings, mut contacts) = (Vec::new(), Vec::new());
         let mut last: Option<(&Place, bool)> = None;
         let mut row: Vec<&Place> = Vec::new();
@@ -884,14 +945,14 @@ impl Heights<'_> {
                 p.map_or(b, |p| self.off_until(p.at[0], b)),
             ])
         };
-        let contact = |row: &[&Place], over: Option<[f64; 2]>| -> Option<Option<Met>> {
+        let contact = |row: &[&Place], over: Option<[f64; 2]>| -> Result<Option<Met>, Left> {
             let near = |p: &&&Place| p.height.mid().abs();
             let at = row.iter().min_by(|x, y| near(x).total_cmp(&near(y)));
             let (Some(p), Some(over)) = (at, over) else {
-                return Some(None);
+                return Ok(None);
             };
             if !self.short(over[0], over[1]) {
-                return None;
+                return Err(Left::Sign);
             }
             self.contact(p, over).map(Some)
         };
@@ -936,7 +997,7 @@ impl Heights<'_> {
                 contacts.push(self.contact(p, p.at)?);
             }
         }
-        Some((crossings, contacts))
+        Ok((crossings, contacts))
     }
 
     /// The root of the height between `a`, on the side `above`, and `b`, on the other, by
@@ -981,7 +1042,7 @@ impl Heights<'_> {
     /// one place with no height in it (over the `places` there) proved off the plane, is one
     /// crossing only where the generator is proved on opposite sides about it: an odd number of
     /// crossings, of which one stands for all. On one side about it, the crossings are an even
-    /// number and each is kept; where neither is proved there is no answer (`None`). The first and
+    /// number and each is kept; where neither is proved there is no answer ([`Left::Sign`]). The first and
     /// the last of a closed generator, one place through its ends, are such a row too: two ends
     /// near each other are not a seam. The one kept has to stand for the others as the extents cut
     /// them ([`Self::stands`]), else there is no answer. `breaks` are the other places where the
@@ -990,8 +1051,8 @@ impl Heights<'_> {
         &self,
         mut roots: Vec<Found>,
         breaks: &[f64],
-        mut places: impl FnMut(f64, f64) -> Option<Vec<Place>>,
-    ) -> Option<Vec<Met>> {
+        mut places: impl FnMut(f64, f64) -> Result<Vec<Place>, Left>,
+    ) -> Result<Vec<Met>, Left> {
         let whole = |x: [f64; 2], y: [f64; 2]| [x[0].min(y[0]), x[1].max(y[1])];
         roots.dedup_by(|x, last| {
             let same = x.t <= last.t;
@@ -1028,16 +1089,22 @@ impl Heights<'_> {
         let near = |t: f64| self.place([t, t]).height.mid().abs();
         let mut each: Vec<Found> = Vec::with_capacity(roots.len());
         for row in rows {
-            let (from, upto) = (row.first()?.t, row.last()?.t);
+            let (Some(from), Some(upto)) = (row.first(), row.last()) else {
+                continue;
+            };
+            let (from, upto) = (from.t, upto.t);
             // At an end of the generator there is no side before the row to tell from the other.
-            let one = row.len() == 1 || from <= u0 || upto >= u1 || below(from)? != above(upto)?;
+            let one = row.len() == 1
+                || from <= u0
+                || upto >= u1
+                || below(from).ok_or(Left::Sign)? != above(upto).ok_or(Left::Sign)?;
             if one {
-                let over = row.iter().map(|r| r.over).reduce(whole)?;
+                let over = row.iter().map(|r| r.over).reduce(whole);
                 let t = row
                     .into_iter()
                     .map(|r| r.t)
-                    .min_by(|x, y| near(*x).total_cmp(&near(*y)))?;
-                each.push(Found { t, over });
+                    .min_by(|x, y| near(*x).total_cmp(&near(*y)));
+                each.extend(t.zip(over).map(|(t, over)| Found { t, over }));
             } else {
                 each.extend(row);
             }
@@ -1054,7 +1121,8 @@ impl Heights<'_> {
             && ways
                 .iter()
                 .all(|&w| one_place(self.reach(first.t, w), self.tol))
-            && ((first.t <= u0 && last.t >= u1) || above(first.t)? != below(last.t)?)
+            && ((first.t <= u0 && last.t >= u1)
+                || above(first.t).ok_or(Left::Sign)? != below(last.t).ok_or(Left::Sign)?)
         {
             each.pop();
             // the very point the first is at, where the control points there are one
@@ -1062,22 +1130,26 @@ impl Heights<'_> {
                 && first.t <= u0
                 && self
                     .through(u0)
-                    .is_some_and(|q| self.through(u1) == Some(q));
+                    .zip(self.through(u1))
+                    .is_some_and(|(i, j)| fine::one_point(self.sweep.generator, i, j));
             let [x, y] = ways.map(|w| match w {
                 [a, b] if same && a == b => Some(0.0),
                 _ => self.stands(first.t, w),
             });
-            seam = Some(x?.max(y?));
+            seam = Some(x.zip(y).map(|(x, y)| x.max(y)).ok_or(Left::Sign)?);
         }
         let mut met = Vec::with_capacity(each.len());
         for Found { t, over } in each {
             let reach = match seam.take() {
                 Some(reach) => reach,
-                None => self.stands(t, whole(over, self.rounded(t, &stops)))?,
+                None => self
+                    .stands(t, whole(over, self.rounded(t, &stops)))
+                    .ok_or(Left::Sign)?,
             };
-            met.push(Met { t, reach });
+            let open = reach > 0.0;
+            met.push(Met { t, reach, open });
         }
-        Some(met)
+        Ok(met)
     }
 
     /// Where the crossing answered at `t` may be. At a knot or an end the search answers one that
@@ -1109,6 +1181,69 @@ impl Heights<'_> {
         let m = 0.5 * (a + b);
         self.place([m, m]).side()
     }
+}
+
+/// How far a point of the rational curve `c` as it is evaluated, its stored numerators over its
+/// weights, may be from the one its control points give: an enclosure over a range may read either.
+/// Each is the same combination of its control points, so no farther than those two are apart.
+fn loose(c: &NurbsCurve<3>) -> f64 {
+    let (Some(ws), Some(hs)) = (c.weights(), c.weighted_points()) else {
+        return 0.0;
+    };
+    let off = |((q, h), w): ((&[f64; 3], &[f64; 3]), &f64)| {
+        let each = q.iter().zip(h);
+        each.map(|(&q, &h)| (Ivl::from(h) / Ivl::from(*w) - Ivl::from(q)).mag())
+            .fold(0.0, f64::max)
+    };
+    c.points()
+        .iter()
+        .zip(hs)
+        .zip(ws)
+        .map(off)
+        .fold(0.0, f64::max)
+}
+
+/// At most how far along `n` a net's rows are from the first's moved along the sweep: their control
+/// points where the net is evaluated, the stored numerators over the weights. A side of the plane
+/// told with the heights widened by that is every ruling's, whole, but for what the sweep climbs,
+/// which the drift holds. 0 where the rows are the same along `n` to the bit, and for an extrusion.
+fn lean(sweep: &Sweep<'_>, n: Vec3) -> f64 {
+    let Some(net) = sweep.net else { return 0.0 };
+    let (rows, weights) = (
+        net.weighted_points().unwrap_or_else(|| net.points()),
+        net.weights(),
+    );
+    let (count, cols, axis) = if sweep.swapped {
+        (rows.ncols(), rows.nrows(), ParamAxis::U)
+    } else {
+        (rows.nrows(), rows.ncols(), ParamAxis::V)
+    };
+    let part = |[x, y, z]: [Ivl; 3]| x * Ivl::from(n.x) + y * Ivl::from(n.y) + z * Ivl::from(n.z);
+    let at = |i: usize, j: usize| {
+        let (r, c) = if sweep.swapped { (j, i) } else { (i, j) };
+        let w = weights.map_or(Some(1.0), |w| w.get(r, c).copied())?;
+        Some((*rows.get(r, c)?, w))
+    };
+    let e = sweep.along;
+    let climb = part([e.x, e.y, e.z].map(Ivl::from));
+    // of degree one: the rows' places are the knots between the doubled ends
+    let places = net.knots(axis);
+    let far = |i: usize, j: usize| -> Option<f64> {
+        let ((p, x), (q, y)) = (at(i, 0)?, at(i, j)?);
+        let d: [Ivl; 3] = core::array::from_fn(|k| match (p.get(k), q.get(k)) {
+            (Some(p), Some(q)) if p == q && x == y => Ivl::from(0.0),
+            (Some(&p), Some(&q)) => Ivl::from(q) / Ivl::from(y) - Ivl::from(p) / Ivl::from(x),
+            _ => Ivl::whole(),
+        });
+        let up = Ivl::from(*places.get(j + 1)?) - Ivl::from(*places.get(1)?);
+        Some((part(d) - climb * up).mag())
+    };
+    let most = (0..count)
+        .flat_map(|i| (1..cols).map(move |j| (i, j)))
+        .map(|(i, j)| far(i, j).unwrap_or(f64::INFINITY))
+        .fold(0.0, f64::max);
+    // an enclosure widens zero by some 1e-300
+    if most <= 1e-280 { 0.0 } else { most }
 }
 
 /// The runs of whole spans of `sweep`'s generator inside `[a, b]` (cut at the range's ends

@@ -2219,8 +2219,19 @@ fn from_point(l: &Line, t: f64, p: Point3) -> [Ivl; 3] {
 /// The cells a net's strip is read over at most ([`net_gap`]).
 const NET_CELLS: usize = 256;
 
+/// `(su x sv) . n` of `s` over `uv`, enclosed: of one sign where `s` faces one way along `n` there.
+fn facing_over(s: &Surface, uv: Extent2d, n: Vec3) -> Option<Ivl> {
+    let j = s.jet1_over(uv)?;
+    let minus = |a: Ivl, b: Ivl, c: Ivl, d: Ivl| a * b - c * d;
+    let x = minus(j.su.y, j.sv.z, j.su.z, j.sv.y);
+    let y = minus(j.su.z, j.sv.x, j.su.x, j.sv.z);
+    let z = minus(j.su.x, j.sv.y, j.su.y, j.sv.x);
+    Some(x * Ivl::from(n.x) + y * Ivl::from(n.y) + z * Ivl::from(n.z))
+}
+
 /// The farthest any point of the net `s` over `uv` lies from the plane `to`, and whether their
-/// normals agree at the middle; `None` where that is not proved within `reach`.
+/// normals agree; `None` where that is not proved within `reach`, or the net is not proved to face
+/// one way along the plane's normal all over `uv`.
 ///
 /// A wall that dips into a plane by less than the coincidence and leaves it again crosses it in
 /// two lines, and between them the wall's strip and the plane's are one place, as a cylinder's
@@ -2230,47 +2241,68 @@ const NET_CELLS: usize = 256;
 /// depth, over cells the depth itself but for the last cell's width.
 ///
 /// It bounds the plane's strip from the net's too. The two have the same edges, and the net's strip
-/// is read only with one loop, a disc: set straight down on the plane it covers all that its
-/// boundary goes round, the plane's strip, so over each point of that one stands a point of the
-/// net's, no farther than the bound (but for the edges' own recorded gaps).
+/// is read only with one loop, a disc. Facing one way everywhere (`su x sv` against the normal,
+/// enclosed over each cell), the net set straight down on the plane folds nowhere, and its boundary
+/// goes once round the plane's strip: it covers that strip once, a point of the net's over each
+/// point of it, no farther than the bound (but for the edges' own recorded gaps). A disc within the
+/// reach that folds over covers part of the plane three times, and the way it faces at one point says
+/// nothing of the rest (PF6749).
 // perf: one partials box a cell, for a net's piece and a plane's bounded by the same edges.
 fn net_gap(s: &Surface, uv: Extent2d, to: &Plane, reach: f64) -> Option<(f64, bool)> {
     let plane = Surface::Plane(*to);
     let normal = to.frame().z();
     let mut cells = vec![uv];
     let (mut gap, mut read) = (0.0_f64, 0);
+    let mut facing = None;
+    let along = |w: Vec3<Ivl>| {
+        w.x.times_point(normal.x) + w.y.times_point(normal.y) + w.z.times_point(normal.z)
+    };
     while let Some(cell) = cells.pop() {
         read += 1;
         if read > NET_CELLS {
             return None;
         }
-        let far = plane_far(s, cell, &plane)?;
-        if far <= reach {
-            gap = gap.max(far);
+        let (far, j) = (plane_far(s, cell, &plane)?, s.jet1_over(cell)?);
+        let faces = facing_over(s, cell, normal.as_vec())?;
+        let side = if faces.lo > 0.0 {
+            Some(true)
+        } else if faces.hi < 0.0 {
+            Some(false)
+        } else {
+            None
+        };
+        if far <= reach && side.is_some() {
+            if facing.is_some_and(|f| Some(f) != side) {
+                return None;
+            }
+            (gap, facing) = (gap.max(far), side);
             continue;
         }
-        let (mid, j) = (cell.mid(), s.jet1_over(cell)?);
-        let rise = |w: Vec3<Ivl>, long: f64| {
-            let d =
-                w.x.times_point(normal.x) + w.y.times_point(normal.y) + w.z.times_point(normal.z);
-            d.mag() * long
+        let (mid, [lo, hi]) = (cell.mid(), [cell.min(), cell.max()]);
+        let across_u = [
+            Extent2d::from_bounds(lo.x, lo.y, mid.x, hi.y)?,
+            Extent2d::from_bounds(mid.x, lo.y, hi.x, hi.y)?,
+        ];
+        let across_v = [
+            Extent2d::from_bounds(lo.x, lo.y, hi.x, mid.y)?,
+            Extent2d::from_bounds(lo.x, mid.y, hi.x, hi.y)?,
+        ];
+        // Past the reach, across the way the height changes more; within it the way it faces is not
+        // told, and the halves that tell it more closely.
+        let open = |halves: &[Extent2d; 2]| {
+            halves.iter().try_fold(0.0, |sum, &c| {
+                let faces = facing_over(s, c, normal.as_vec())?;
+                Some(sum + (faces.hi - faces.lo))
+            })
         };
-        let [lo, hi] = [cell.min(), cell.max()];
-        let (first, second) = if rise(j.su, cell.x_length()) >= rise(j.sv, cell.y_length()) {
-            (
-                Extent2d::from_bounds(lo.x, lo.y, mid.x, hi.y)?,
-                Extent2d::from_bounds(mid.x, lo.y, hi.x, hi.y)?,
-            )
+        let by_u = if far <= reach {
+            open(&across_u)? <= open(&across_v)?
         } else {
-            (
-                Extent2d::from_bounds(lo.x, lo.y, hi.x, mid.y)?,
-                Extent2d::from_bounds(lo.x, mid.y, hi.x, hi.y)?,
-            )
+            along(j.su).mag() * cell.x_length() >= along(j.sv).mag() * cell.y_length()
         };
-        cells.extend([first, second]);
+        cells.extend(if by_u { across_u } else { across_v });
     }
-    let n = s.normal(uv.mid(), [Approach::Above; 2])?;
-    Some((gap, n.dot(normal.as_vec()) > 0.0))
+    Some((gap, facing?))
 }
 
 /// The farthest any point of the piece `piece` of the plane `own` lies from the plane `to`,

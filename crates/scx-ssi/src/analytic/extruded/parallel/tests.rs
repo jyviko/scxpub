@@ -19,6 +19,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Closed, Extrusion, Plane, Procedural, Surface};
 
+use super::super::super::section::Order;
 use super::super::super::{Contact, Intersection, IntersectionCurve, Overlap, intersect};
 
 const TOL: f64 = 1e-9;
@@ -1100,6 +1101,7 @@ fn two_crossings_are_one_through_a_seam_only_where_they_are_within_the_tolerance
         v_at: 0.0,
         swapped: false,
         off: 0.0,
+        net: None,
     };
     let at = super::Heights {
         sweep: &sweep,
@@ -1109,12 +1111,14 @@ fn two_crossings_are_one_through_a_seam_only_where_they_are_within_the_tolerance
         tol: TOL,
         room: TOL,
         drift: 0.0,
+        loose: 0.0,
+        lean: 0.0,
         fine: None,
     };
     for (part, n) in [(0.4, 2), (0.6, 3), (0.8, 3)] {
         let roots = [part * TOL, 2.5, 5.0 - part * TOL].map(super::Found::at);
         let each = at
-            .each_crossing(roots.to_vec(), &[], |_, _| Some(Vec::new()))
+            .each_crossing(roots.to_vec(), &[], |_, _| Ok(Vec::new()))
             .unwrap();
         assert_eq!(each.len(), n, "{part}: {each:?}");
         if n == 2 {
@@ -1307,6 +1311,130 @@ fn a_touch_keeps_its_line_at_the_entry_point() {
     }
 }
 
+/// A wall whose stored numerators, `3 P` rounded, take it 1.85e-17 past the plane its control points
+/// stay 5.55e-17 off (t2's control, PF6749): at 1e-9 it is its two crossings, 5.25e-9 of `x` to each
+/// side of the middle, never one contact between them. Where only the net's first row goes past, its
+/// other stored a float higher, no one ruling is all of the wall's: [`super::super::ruled`] leaves it
+/// open.
+#[test]
+fn a_wall_is_read_from_the_numerators_it_is_evaluated_from() {
+    let (a, b) = (1.672_000_000_000_000_2, 0.327_999_999_999_999_96);
+    let ends_only = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let p = plane(Point3::new(0.0, 1.0, 0.0), Vec3::Y, Vec3::Z);
+    let (se, pe) = (rect(0.0, 0.0, 1.0, 1.0), rect(-5.0, -5.0, 5.0, 5.0));
+    for even in [true, false] {
+        let row = |b: f64, z: f64| [[0.0, 3.0 * a, z], [3.0, b, z], [6.0, 3.0 * a, z]];
+        let past = 3.0 * b;
+        let rows = [
+            row(past, 0.0),
+            row(if even { past } else { past.next_up() }, 3.0),
+        ];
+        let points = (0..3).flat_map(|i| rows.map(|r| r[i])).collect();
+        let net = scx_nurbs_surface::NurbsSurface::from_homogeneous(
+            ends_only.clone(),
+            up.clone(),
+            scx_nurbs_surface::Net::new(3, 2, points).unwrap(),
+            scx_nurbs_surface::Net::new(3, 2, vec![3.0; 6]).unwrap(),
+        )
+        .unwrap();
+        if !even {
+            let Surface::Plane(plane) = &p else {
+                panic!("a plane")
+            };
+            for order in [Order::PlaneSecond, Order::PlaneFirst] {
+                let got = super::super::ruled(&net, &se, plane, &pe, TOL, order);
+                assert!(got.is_none(), "{got:?}");
+            }
+            continue;
+        }
+        let s = Surface::Nurbs(Arc::new(net));
+        for (x, xe, y, ye) in [(&s, &se, &p, &pe), (&p, &pe, &s, &se)] {
+            let within = Length::from_mm(TOL);
+            let mut budget = Budget::new(1 << 40);
+            let got = crate::intersect(
+                x,
+                xe,
+                y,
+                ye,
+                acc(),
+                res(),
+                within,
+                &mut budget,
+                &Stop::new(),
+            );
+            let lines = match &got {
+                Ok(crate::Answer::Closed(Intersection::Pieces { curves, .. })) => {
+                    let mut xs: Vec<f64> = curves.iter().map(|c| ends(c)[0].x).collect();
+                    xs.sort_by(f64::total_cmp);
+                    xs
+                }
+                other => panic!("{even}: {other:?}"),
+            };
+            let [x, y] = lines[..] else {
+                panic!("{even}: {got:?}")
+            };
+            for off in [1.0 - x, y - 1.0] {
+                assert!((off - 5.25e-9).abs() <= 2e-11, "{even}: {lines:?}");
+            }
+        }
+    }
+}
+
+/// Only heights that do not tell a side are read more closely: a search that spent its budget is
+/// left as it is, in doubles and to twice the precision, and both spend one account.
+#[test]
+fn a_spent_search_is_not_asked_again() {
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = vec![[-1.0, 11.0, 0.0], [0.0, 9.0, 0.0], [1.0, 11.0, 0.0]];
+    let c = NurbsCurve::new(knots, points, None).unwrap();
+    let curve = Curve::Nurbs(Arc::new(c.clone()));
+    let plane = Plane::new(Frame::new(Point3::new(0.0, 10.0, 0.0), Vec3::Y, Vec3::X).unwrap());
+    let pe = rect(-5.0, -5.0, 5.0, 5.0);
+    let sweep = super::Sweep {
+        generator: &c,
+        along: Vec3::Z,
+        u: [0.0, 1.0],
+        v: [0.0, 1.0],
+        v_at: 0.0,
+        swapped: false,
+        off: 0.0,
+        net: None,
+    };
+    let at = super::Heights {
+        sweep: &sweep,
+        curve: &curve,
+        plane: &plane,
+        pe: &pe,
+        tol: TOL,
+        room: TOL,
+        drift: 0.0,
+        loose: 0.0,
+        lean: 0.0,
+        fine: None,
+    };
+    let (over, normal) = (
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Vec3::Y.normalized().unwrap(),
+    );
+    let mut spent = Budget::new(0);
+    assert_eq!(
+        at.turns(over, normal, &mut spent).err(),
+        Some(super::Left::Unread)
+    );
+    assert_eq!(
+        at.closer(over, normal, &mut spent).err(),
+        Some(super::Left::Unread)
+    );
+    let mut budget = Budget::new(super::PIECE_BUDGET);
+    let turns = at.turns(over, normal, &mut budget).unwrap();
+    let used = budget.used();
+    // the touch at 10 from the origin is under a double's rounding for longer than 1e-9
+    assert_eq!(at.met(&turns).err(), Some(super::Left::Sign));
+    assert_eq!(at.closer(over, normal, &mut budget).unwrap().len(), 1);
+    assert!(used > 0 && budget.used() > used);
+}
+
 /// A net's wall that only passes near a plane is decided at the entry point, never left unresolved:
 /// the arc of radius 2 whose lowest point is `gap` over the plane meets nothing where the gap is past
 /// the tolerance, one line at most within it, and two lines `2 sqrt(2 r d)` apart a depth `d` past it.
@@ -1464,6 +1592,7 @@ fn crossings_at_the_next_float_are_one_only_between_opposite_sides() {
             v_at: 0.0,
             swapped: false,
             off: 0.0,
+            net: None,
         };
         let at = super::Heights {
             sweep: &sweep,
@@ -1473,11 +1602,13 @@ fn crossings_at_the_next_float_are_one_only_between_opposite_sides() {
             tol: TOL,
             room: TOL,
             drift: 0.0,
+            loose: 0.0,
+            lean: 0.0,
             fine: None,
         };
         let roots = [1.0_f64, 1.0_f64.next_up()].map(super::Found::at);
         let each = at
-            .each_crossing(roots.to_vec(), &[], |_, _| Some(Vec::new()))
+            .each_crossing(roots.to_vec(), &[], |_, _| Ok(Vec::new()))
             .unwrap();
         assert_eq!(each.len(), want, "{end}: {each:?}");
     }

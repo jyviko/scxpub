@@ -276,6 +276,7 @@ pub(super) fn across(
         v_at: 0.0,
         off: 0.0,
         swapped: false,
+        net: None,
     };
     meet(&sweep, plane, pe, tol, order)
 }
@@ -351,7 +352,13 @@ fn ruled_by<T>(
             Some(w) => Some(*w.get(r, c)?),
             None => None,
         };
-        Some((*n.points().get(r, c)?, w))
+        // where the net is evaluated: its stored numerators over the weight, which its control point
+        // need not be to the last bit (PF6749)
+        let p = match (n.weighted_points(), w) {
+            (Some(net), Some(w)) => net.get(r, c)?.map(|x| x / w),
+            _ => *n.points().get(r, c)?,
+        };
+        Some((p, w))
     };
     let (first, _) = at(0, 0)?;
     let (last, _) = at(0, cols - 1)?;
@@ -395,7 +402,22 @@ fn ruled_by<T>(
     let ([l0, l1, l2], [h0, h1, h2]) = (lows, highs);
     let diam = Vec3::new(h0 - l0, h1 - l1, h2 - l2).length() + off;
     off += 2.0 * drift / (1.0 - drift) * diam;
-    let c = NurbsCurve::new(n.knot_vector(gen_axis).clone(), bottom, weights).ok()?;
+    // The first row from the same numerators, which `w P` taken again need not give.
+    let knots = n.knot_vector(gen_axis).clone();
+    let c = match (weights, n.weighted_points()) {
+        (Some(weights), Some(net)) => {
+            let row = |i: usize| {
+                if swapped {
+                    net.get(0, i)
+                } else {
+                    net.get(i, 0)
+                }
+            };
+            let row = (0..count).map(|i| row(i).copied()).collect::<Option<_>>()?;
+            NurbsCurve::from_homogeneous(knots, row, weights).ok()?
+        }
+        _ => NurbsCurve::new(knots, bottom, None).ok()?,
+    };
     let (us, vs) = ([se.min().x, se.max().x], [se.min().y, se.max().y]);
     let (u, v) = if swapped { (vs, us) } else { (us, vs) };
     let sweep = Sweep {
@@ -406,6 +428,7 @@ fn ruled_by<T>(
         v_at: lo,
         off,
         swapped,
+        net: Some(n),
     };
     f(&sweep)
 }
@@ -422,6 +445,8 @@ struct Sweep<'a> {
     v_at: f64,
     off: f64,
     swapped: bool,
+    /// The net the sweep was read from.
+    net: Option<&'a NurbsSurface<3>>,
 }
 
 /// The section of `sweep` by `plane` over `pe`: [`parallel::parallel`] where the sweep runs
