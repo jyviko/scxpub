@@ -40,7 +40,7 @@
 //!   here. Where a corner's mitre line misses the circle the section's nearest point sweeps
 //!   about an arc of more than a half turn, the section reaches that arc's axis, or a mitre
 //!   cut would reach a third piece's sweep where that piece keeps it (on its side of its own
-//!   ends' planes, by more than the zone), the mitre does not say how far it cuts. The cutter
+//!   ends' planes, by more than a touch), the mitre does not say how far it cuts. The cutter
 //!   only rules such a piece out: whether it is reached is the section's own answer against
 //!   the mitre plane ([`sweep_crosses`], PF6845: a disc on a line and a bend, mitred at the
 //!   bend's far end about an axis along the line, reaches the line from a diameter of
@@ -338,9 +338,12 @@ struct SweptPiece<'a> {
     ends: [Vec3; 2],
 }
 
-/// Whether `p`'s sweep reaches past the plane through `at` with the unit normal `n` by more than
-/// the zone (PF6845): the section itself against the plane itself, no box. A sweep that only
-/// touches the plane does not (a disc on a line along the plane at `r sqrt 2` from it).
+/// Whether `p`'s sweep reaches past the plane through `at` with the unit normal `n` (PF6845): the
+/// section itself against the plane itself, no box. A sweep that only touches the plane does not
+/// (a disc on a line along the plane, its radius from it), and a touch is a height of none to the
+/// rounding of its sums. The zone is no allowance here: a mitre plane that takes less than that
+/// off a third piece grazes its walls, a cut the walls' intersection need not resolve (a bend's
+/// tube passed by 4e-6 to 1e-5 was refused), where keeping the sweep has no such cut.
 ///
 /// Along a line each section point goes furthest at one of its two ends, where the end's plane
 /// stops it: a linear function of the point, so its greatest value is the section's reach
@@ -352,7 +355,7 @@ struct SweptPiece<'a> {
 /// to a corner's plane is taken as a line's end; what that plane takes off the arc's inner side
 /// is not taken off here, so there the answer may be `true` for a sweep just short of the plane.
 /// A helix, whose sweep no bound here holds, is taken to reach, and so is a sweep whose height
-/// is not told from the zone: the corner then keeps every swept point and is named.
+/// is not told from a touch: the corner then keeps every swept point and is named.
 ///
 /// # Errors
 ///
@@ -364,10 +367,10 @@ fn sweep_crosses(
     stop: &budget::Stop,
 ) -> Result<bool, Stopped> {
     let sec = &p.section;
-    // the zone, less the rounding of a height's sums
+    // a touch: the rounding of a height's sums
     let limit = |from: Point3, far: f64| {
         let size = |q: Point3| q.x.abs() + q.y.abs() + q.z.abs();
-        sec.zone - 64.0 * f64::EPSILON * (size(at) + size(from) + size(sec.origin) + far)
+        64.0 * f64::EPSILON * (size(at) + size(from) + size(sec.origin) + far)
     };
     // the section at `e`, going on along `d` to the plane of normal `k` through `e`: the
     // direction whose reach is the height gained
@@ -4358,38 +4361,38 @@ mod tests {
     }
 
     /// The review's 1222xL (PF6845): the greatest height lies between two heights read, each
-    /// under the zone. The disc's farthest point goes round at 100 + r, so a plane square to
+    /// under the plane. The disc's farthest point goes round at 100 + r, so a plane square to
     /// the turn's radius at `phi` is passed by `100 + r` less its distance, whatever `phi`. A
-    /// pass over the zone by a ten-thousandth of it is one, and a pass as far under it is not.
+    /// pass of a ten-thousandth of the zone is one, and a touch and a miss as small are not.
     #[test]
-    fn a_bend_over_the_zone_between_two_heights_reaches_the_plane() {
+    fn a_bend_over_the_plane_between_two_heights_reaches_it() {
         let stop = budget::Stop::new();
         for i in 1..200 {
             let phi = f64::from(i) * core::f64::consts::FRAC_PI_2 / 200.0;
             let (sin, cos) = fmath::sin_cos(phi);
             let n = Vec3::new(cos, sin, 0.0);
-            for (share, reaches) in [(1.0 + 1e-4, true), (1.0 - 1e-4, false), (0.0, false)] {
-                let at = Point3::ORIGIN + n * (120.0 - 1e-5 * share);
+            for (past, reaches) in [(1e-9, true), (0.0, false), (-1e-9, false)] {
+                let at = Point3::ORIGIN + n * (120.0 - past);
                 assert_eq!(
                     bend_reaches(20.0, at, n, &stop),
                     Ok(reaches),
-                    "{phi} {share}"
+                    "{phi} {past}"
                 );
             }
         }
     }
 
     /// The plane square to the bend's axis: one height all round, told at once however near the
-    /// zone it is.
+    /// plane it is.
     #[test]
     fn a_bend_along_the_plane_is_told_from_its_one_height() {
         let stop = budget::Stop::new();
-        for (share, reaches) in [(1.0 + 1e-6, true), (1.0 - 1e-6, false), (0.0, false)] {
-            let at = Point3::new(0.0, 0.0, 20.0 - 1e-5 * share);
+        for (past, reaches) in [(1e-10, true), (0.0, false), (-1e-10, false)] {
+            let at = Point3::new(0.0, 0.0, 20.0 - past);
             assert_eq!(
                 bend_reaches(20.0, at, Vec3::Z, &stop),
                 Ok(reaches),
-                "{share}"
+                "{past}"
             );
         }
         // and it stops when told to

@@ -342,6 +342,36 @@ fn a_mitre_reaching_the_line_before_the_bend_keeps_the_sweep() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// The mitre stops at the touch, `d = 50 sqrt 2`. Under it: mitred. Past it, by less than the
+/// resolution too: every swept point kept, 1,456 mm3 more (the mitred integral and, on the grid,
+/// what the mitre would take). A mitre let go on past the touch by up to the resolution was
+/// refused from 1e-5 to 1.9e-5 (`SsiPair`, the bend's torus and the mitre plane 5e-6 into it).
+#[test]
+fn a_mitre_stops_at_the_touch_of_the_line_before_the_bend() {
+    let mut failed = Vec::new();
+    for (past, want, corners) in [
+        (-1.8e-5, (1_321_976.644_2, 1e-8), &[][..]),
+        (1e-6, (1_323_433.5, 1e-6), &[0][..]),
+        (1.5e-5, (1_323_434.1, 1e-6), &[0][..]),
+        (2.2e-5, (1_323_434.3, 1e-6), &[0][..]),
+    ] {
+        let mut got = pipe(
+            50.0 * SQRT_2 + past,
+            &pieces(Bend::Exact, false),
+            Seam::Side,
+            Scope::Import,
+        );
+        // the witnesses are the disc of 80's
+        if let Ok(p) = &mut got
+            && !corners.is_empty()
+        {
+            p.holds = [true, true];
+        }
+        failed.extend(expect(&format!("{past} past"), got, want, corners));
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 /// The volume at `d` = 62 (mitred) and at 80 (every swept point) of a path drawn as `bend`,
 /// with its relative accuracy. The figures at 80 differ by the path: [`Bend::Drawn`]'s last arc
 /// is nearly straight, the others' a quarter turn.

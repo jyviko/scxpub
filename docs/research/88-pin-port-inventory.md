@@ -152146,7 +152146,9 @@ of its 15 diameters (56 to 64 and 80), `SsiPair` with `Unresolved`, between the 
   aside there by up to `sqrt(|g| G)` (0.6e-6 at 80). A branch went from the one to the other over its last span, 2e-6 long at 80 with
   only the first bend rounded: it came to its node 0.1 rad off its direction, at a radius the full check refuses (`CurveShape`, edge
   35 at 155.748). The vertices are the ideal curve's now, and what parts that from the section is charged to each span once
-  (`Pair::parted`). The walk leaves no short span over at a stretch's end (`closed_walk`): the last there is 8e-3 long.
+  (`Pair::parted`): `e / (H + h)` for the ideal height `H`, the section's `h` and `e = |g| G`. With the gap below zero `h` is under `H`, so that is
+  more than `e / 2H`, up to twice it (t2's 1222xL: 4.517e-8 where 4.215e-8 was charged); `2H` stands only for a gap proved not negative
+  (`height_apart`). The walk leaves no short span over at a stretch's end (`closed_walk`): the last there is 8e-3 long.
 - **Checked against the pin** (54472e42f5): it builds all fifteen sizes; scx's volumes agree with its to 5e-11 of them at every
   size but 80, which is PF6806's (below).
 - **Left.** (1) Where the nodes' reach is past that share and the two branches are still nearer than the resolution, the
@@ -152171,8 +152173,15 @@ plane runs along the line, `50 / sqrt 2` from it, so it reaches the line's pipe 
 - **PF6845.** With exact arcs scx stopped mitring between 60 and 62: `kept_to` asked whether the cutter's padded box reaches past the
   joint of line and bend. Now the box only rules a piece out; where it reaches one, `sweep_crosses` asks the section itself against
   the plane itself: along a line the section's reach at its two ends, exact; round an arc a bound of the second order in the turn,
-  halved until it decides within a thousandth of the zone. A sweep that touches the plane or passes it by no more than the zone
-  does not cross: at `50 sqrt 2` the mitre stays.
+  halved until the whole bound is under the plane or a height is over it (`turn_exceeds`; until t2's 1222xL a bound that could add a
+  thousandth of the zone was let go, though its total passed the zone). Only the part of the plane's normal square to the bend's axis
+  counts in that bound, so a plane square to the axis is told from one height. A height not told from a touch, by a stretch with no midpoint or after 65,536
+  readings, is taken to reach: the swept points are kept and the corner named. It stops when the caller does.
+- **The threshold** is the touch: a sweep crosses the plane where a height is over it by more than the rounding of its sums (some 1e-11 mm). On this path
+  that is `d` = `50 sqrt 2` = 70.710678: mitred there (1,321,977.315), every swept point from 1e-6 past it (1,323,433.5). With the rounded first bend the
+  plane leans by 2.3e-5 rad and the threshold is 70.712315; the slow test asks 70.7 and 70.73. It was the zone at first (`50 sqrt 2` + 2e-5): with exact arcs the
+  mitre was then refused from about 1e-5 to 1.9e-5 past the touch, `SsiPair` `Unresolved` between the bend's torus and the mitre plane 5e-6 to 1e-5 into it, sizes main
+  builds unmitred.
 - **PF6806.** Through points rounded to 1e-3 the line meets the bend at 2.3e-5 rad, a corner by the frames' rule (1e-8), so the bend is
   a run of its own and nobody asked about the line: at 80 the bend was cut back to a ledge of 117 mm2 where the line ends, with no
   warning (1,650,865). The run now asks the piece past the cut corner at its other end too, a split piece counted whole, where the

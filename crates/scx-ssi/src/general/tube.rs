@@ -1853,8 +1853,11 @@ mod tests {
                 assert!((off - 4.517e-8).abs() < 1e-11, "{off}");
                 assert!((e / (2.0 * ideal) - 4.215e-8).abs() < 1e-11);
             }
+            // exact where the section is under the ideal curve; over it `h >= H` is all that is
+            // used, `(1 + sqrt 2) / 2` loose at the most, at `2 s`
+            let loose = if past > 0.0 { 1.001 } else { 1.21 };
             let said = bound(at, at);
-            assert!(off <= said && said <= 1.001 * off, "{past}: {off}, {said}");
+            assert!(off <= said && said <= loose * off, "{past}: {off}, {said}");
             // short spans on either side of it, and from it out to where the gap is nothing
             for (lo, hi) in [
                 (3.0 * s, at),
@@ -1871,7 +1874,7 @@ mod tests {
                     assert!(off <= said, "{past}: {lo} to {hi} at {th}: {off}, {said}");
                 }
                 // the bound is the near end's: no looser than that
-                assert!(said <= 1.001 * truth(lo).0, "{past}: {lo} to {hi}: {said}");
+                assert!(said <= loose * truth(lo).0, "{past}: {lo} to {hi}: {said}");
             }
             // through the node and over it: the root of `e` alone
             assert!(bound(0.0, at) >= e.sqrt() * (1.0 - 1e-12));

@@ -1248,10 +1248,15 @@ const ROUNDED_CORNER: [(f64, f64); 15] = [
     (80.0, 1_654_498.0),
 ];
 
+/// Either side of where the first corner's mitre stops, by the same integrals: the rounded
+/// bend's mitre plane passes the first line's pipe from 70.71232 on. Past it, the
+/// mitred integral and, on the grid, what the mitre would take (1,460.8).
+const ROUNDED_CORNER_TURN: [(f64, f64); 2] = [(70.7, 1_290_876.426_5), (70.73, 1_293_428.6)];
+
 /// What the full check does not decide of [`rounded_corner_builds`]' bodies, by name: the
 /// tubes' faces where they meet at a tangent corner (the bend, the next line, the last arc);
 /// one face pair at 50 to 52, whose search reaches its own limit, and the loops of the last
-/// corner's plane ledge at 40, 54 and 56, whose work runs out; and,
+/// corner's plane ledge at 40, 54, 56 and 70.73, whose halvings reach their limit; and,
 /// at 80 alone, two pairs of the last corner that are not traced within the check's bar.
 fn known_undecided(body: &Brep, d: f64, u: &Undecided) -> bool {
     let tube = |f: FaceId| {
@@ -1269,8 +1274,8 @@ fn known_undecided(body: &Brep, d: f64, u: &Undecided) -> bool {
         // last bend's: its two edges end in one vertex beside each other
         Undecided::LoopsCross { face, ref why, .. } => {
             matches!(body.face(face).unwrap().surface(), Surface::Plane(_))
-                && matches!(why, Why::Exhausted)
-                && [40.0, 54.0, 56.0].contains(&d)
+                && matches!(why, Why::Ceiling)
+                && [40.0, 54.0, 56.0, 70.73].contains(&d)
         }
         Undecided::SsiRefused {
             a, b, ref cause, ..
@@ -1285,7 +1290,8 @@ fn known_undecided(body: &Brep, d: f64, u: &Undecided) -> bool {
 fn rounded_corner_builds(asked: impl Fn(f64) -> bool) {
     let plane = square_to(Point3::ORIGIN, Vec3::X);
     let mut failed = Vec::new();
-    for (d, want) in ROUNDED_CORNER.into_iter().filter(|(d, _)| asked(*d)) {
+    let sizes = ROUNDED_CORNER.into_iter().chain(ROUNDED_CORNER_TURN);
+    for (d, want) in sizes.filter(|(d, _)| asked(*d)) {
         let what = format!("d = {d}");
         let swept = swept(&disc(d * 0.5), &plane, &rounded_corner_path());
         let Some(b) = built(&what, swept, &mut failed) else {
@@ -1301,7 +1307,13 @@ fn rounded_corner_builds(asked: impl Fn(f64) -> bool) {
             failed.push(format!("{what}: undecided {:?}", r.undecided));
         }
         let v = volume(&b);
-        if (v - want).abs() > want * if d == 80.0 { 5e-6 } else { 1e-9 } {
+        // the grid's accuracy where every swept point is kept
+        let rel = match d {
+            80.0 => 5e-6,
+            70.73 => 2e-6,
+            _ => 1e-9,
+        };
+        if (v - want).abs() > want * rel {
             failed.push(format!("{what}: volume {v}, want {want}"));
         }
     }
@@ -1317,9 +1329,9 @@ fn a_pipe_round_a_corner_of_rounded_points_builds() {
     rounded_corner_builds(|d| d == 58.0);
 }
 
-/// Case 2 of SolidCraft's test at its every size.
+/// Case 2 of SolidCraft's test at its every size, and either side of where its mitre stops.
 #[test]
-#[ignore = "slow: seven to eighteen minutes, the full check of fifteen bodies"]
+#[ignore = "slow: eight to twenty minutes, the full check of seventeen bodies"]
 fn a_pipe_round_a_corner_of_rounded_points_builds_at_every_diameter() {
     rounded_corner_builds(|_| true);
 }
