@@ -1863,7 +1863,7 @@ fn a_shallow_bend_ends_the_wall_past_the_resolution() {
             } else {
                 16.0
             };
-            // a wall of two faces is moved face by face: its own bend stays in the cap or floor
+            // the cap or floor of a wall in two faces lies along the picked one's plane: the bend is within 2e-6
             near(volume(&out) - volume(&body), depth * want, 1e-5);
             assert_eq!(cut.len(), usize::from(!one && !on), "{rise} {depth}");
         }
