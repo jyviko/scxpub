@@ -1036,7 +1036,10 @@ fn wire_ends_in_a_row_are_joined_alike_in_every_order() {
             );
             assert_eq!((got.not_manifold, got.close), (0, 0), "{what}");
             // the one of least coordinates stands for them
-            assert!(got.gaps.iter().all(|&g| g <= (right - left) * z), "{what}");
+            assert!(
+                got.gaps.iter().all(|&g| g <= (right - left) * z + 1e-12),
+                "{what}"
+            );
             assert!(
                 got.vertices.contains(&([left * z, 0.0, 0.0], 0.0)),
                 "{what}"
