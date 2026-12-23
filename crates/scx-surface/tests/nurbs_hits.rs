@@ -2368,6 +2368,27 @@ fn an_arc_just_past_the_tolerance_of_a_balls_rim_is_clear_of_it() {
     }
 }
 
+/// A line in the plane `z = 1` past the pole of an octant of the unit ball (`x`, `y`, `z >= 0`),
+/// along `(1, -1, 0)` through `(-a, -a, 1)`, `a` tolerances: the octant's nearest point is its
+/// corner, the pole, `sqrt(2) a` tolerances off, so no hit for `a` past `sqrt(1/2)` (row PF2812:
+/// undecided at 0.9 and 0.95, `S_u` being 0 at the pole).
+#[test]
+fn a_line_past_the_pole_of_an_octant_is_clear_of_it() {
+    let at = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let ball: Surface = Sphere::new(at, Length::from_mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let se = Extent2d::from_bounds(0.0, 0.5, 0.25, 1.0).unwrap();
+    let s = Surface::from(ball.to_nurbs(&se).unwrap());
+    for a in [0.75, 0.9, 0.95, 2.0] {
+        let m = -a * TOL;
+        let line = Line::new(Point3::new(m, m, 1.0), Vec3::new(1.0, -1.0, 0.0)).unwrap();
+        let ce = Extent1d::new(-0.1, 0.1).unwrap();
+        let got = hits(&line.into(), &ce, &s, &se);
+        assert!(got.as_ref().is_ok_and(Vec::is_empty), "{a}: {got:?}");
+    }
+}
+
 /// The distance from `p` to the flat face `0 <= x <= xm`, `0 <= y <= ym`, `z = 0`.
 fn to_rect(p: Point3, xm: f64, ym: f64) -> f64 {
     let dx = (p.x - xm).max(-p.x).max(0.0);
