@@ -523,7 +523,7 @@ fn held(
         (false, _) => Shape::Open,
         (true, SpaceEnds::Open) => Shape::Closed(None),
         (true, SpaceEnds::Capped) => {
-            Shape::Closed(Some(caps(sections, &done.skinned.surface, &v)?))
+            Shape::Closed(Some(caps(sections, &done.skinned.surface, &done.sections)?))
         }
     };
     Ok((done, shape, guides.kept()))
