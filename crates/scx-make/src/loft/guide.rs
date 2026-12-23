@@ -36,6 +36,12 @@
 //! Full. The pin spaces its wires afresh each round by chord length, which moves with every
 //! station and leaves the skin farther off between the rails.
 //!
+//! **Beside a rail's corner.** The skin runs smooth through a wire where a rail turns a corner (a
+//! polyline's, met at a section), and bows off the rail on both sides of it by about the turn times
+//! the wires' step there. A span refined on one side of such a wire is refined on the other
+//! ([`beside_corners`]): refined where the bound fails alone, the dish's stations all came to one
+//! side of each corner, the other left at the whole tolerance.
+//!
 //! **Not local.** 75 §4.4 asked to re-skin only the spans a station changes "where the
 //! interpolation is local". A skin of degree 2 or more interpolates globally (a banded solve
 //! per control column): a station moves every span a little, and a bound proved before it
@@ -48,9 +54,10 @@ use scx_brep::op::Cx;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 use scx_nurbs_surface::skin::Skinned;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -142,6 +149,68 @@ struct Held {
     place: (usize, f64),
     v: f64,
     nodes: Vec<RailNode>,
+}
+
+/// The angle (radians) a rail's tangent turns by at a corner, at least: the pin's
+/// `EFF_ZERO_DEG`, `1e-4` degrees, as [`slab`](super::slab)'s planes.
+const CORNER: f64 = 1e-4 * core::f64::consts::PI / 180.0;
+
+/// Adds to `failing`, spans by their first wire, those across a wire a rail turns a corner at
+/// from one of them (the [module](self), "Beside a rail's corner").
+// perf: two rail points and tangents per rail and end of a failing span.
+fn beside_corners(
+    failing: &mut Vec<usize>,
+    rails: &[NurbsCurve<3>],
+    wires: &[Held],
+    tol: f64,
+) -> Result<(), LoftError> {
+    let turns = |k: usize| -> Result<bool, LoftError> {
+        for (rail, node) in rails.iter().zip(wires.get(k).iter().flat_map(|w| &w.nodes)) {
+            if corner_at(rail, node.t, tol)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let mut beside = Vec::new();
+    for &i in failing.iter() {
+        if let Some(before) = i.checked_sub(1)
+            && turns(i)?
+        {
+            beside.push(before);
+        }
+        if i + 2 < wires.len() && turns(i + 1)? {
+            beside.push(i + 1);
+        }
+    }
+    failing.extend(beside);
+    failing.sort_unstable();
+    failing.dedup();
+    Ok(())
+}
+
+/// Whether `rail` turns a corner within `tol` of its point at `t`.
+fn corner_at(rail: &NurbsCurve<3>, t: f64, tol: f64) -> Result<bool, LoftError> {
+    let (first, last) = rail.knot_vector().ends();
+    let at = Point3::from_array(rail.point(t, Approach::Above)?);
+    let full = |k: f64| rail.knot_vector().multiplicity(k) >= rail.degree();
+    let knots = rail.knots();
+    let after = knots.partition_point(|&k| k < t);
+    let before = after.checked_sub(1).and_then(|i| knots.get(i));
+    for &k in before.into_iter().chain(knots.get(after)) {
+        if !(first < k && k < last && full(k)) {
+            continue;
+        }
+        let [p, below] = rail.derivs::<2>(k, Approach::Below)?;
+        let [_, above] = rail.derivs::<2>(k, Approach::Above)?;
+        let [below, above] = [below, above].map(Vec3::from_array);
+        if Point3::from_array(p).distance(at) <= tol
+            && fmath::atan2(below.cross(above).length(), below.dot(above)) > CORNER
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// How far along the rails a wire is (the [module](self), "Where a wire is on the skin").
@@ -404,6 +473,7 @@ pub(super) fn rounds(
             .map(|s| s.wires[0])
             .collect();
         failing.dedup();
+        beside_corners(&mut failing, rails, &wires, tol)?;
         if !failing.is_empty() && wires.len() >= MAX_WIRES {
             return Err(past_cap(&spans, tol, wires.len()));
         }
