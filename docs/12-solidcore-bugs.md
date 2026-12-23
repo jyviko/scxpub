@@ -174,6 +174,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`close-plane-crossings-of-a-path-merged`](#close-plane-crossings-of-a-path-merged): a path that crosses a plane twice within the resolution, as a corner a hair past it does, is said to cross once.
 
+- [`tiny-crossing-of-two-strips-lost`](#tiny-crossing-of-two-strips-lost): two flat sheets that cross square to each other in windows smaller than the resolution are answered as sharing nothing by one of the two intersectors.
+
 **Hidden lines**
 
 - [`hidden-line-sliver-missed`](#hidden-line-sliver-missed): a short visible or hidden stretch of a curved edge is missed.
@@ -1994,6 +1996,16 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (4ea5c83307): `solidcore_ops::curve::piece_plane_crossings` gives y = 3.815e-6 alone for the rim and y = 0 alone for the path: it solves each curve by itself and drops a hit within the zone (1e-5) of any earlier one, whether or not they share an end. With d = 2^-18, the two 1.5e-5 apart, it gives both. The line from (-5e-5, -50) to (5e-5, 50) cut at y = -4, which crosses at y = 0, gives no crossing at all.
 - scx: `scx_surface::path_plane_meets` gives both, and one for the cut line: it reads the two ends of a joint as one place in the solver's own events, and compares no points. A corner just short of the plane is one touch within the zone (solidcore gives none).
 - Evidence: `crates/scx-surface/tests/path_plane.rs`. Row: PF6342.
+
+### `tiny-crossing-of-two-strips-lost`
+
+**Two flat sheets that cross in windows smaller than the resolution are answered as sharing nothing by solidcore-ssi, where the older intersector finds the place.**
+
+- Input: two strips of a pleated loft (the case `ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined`), bilinear nets at 88.6 degrees to each other, asked over windows a few 1e-6 mm wide at a resolution of 1e-5: the first two pairs of `LOFT` in scx-ssi `general/tests/tiny_windows.rs`. Also two unit squares at 45 degrees through the line y = 100.5, over windows 2e-6 mm wide about it.
+- Truth: the first two pairs cross along 1.1e-8 mm (exact arithmetic on the stored numbers), the squares along the whole window (by construction). Under the resolution that is one point.
+- solidcore (bce254529d, all fixes on): solidcore-ssi gives no curve and no point for the three. The older intersector (`surface_intersector`) gives one touch for each loft pair and a crossing for the squares, and also a touch for two loft pairs that miss each other by 7.4e-8 mm, which is within the resolution.
+- scx: one touch on both sheets (scx-ssi `general/tests/tiny_windows.rs`).
+- Row: none for solidcore's answer; scx's own, a coincident piece there, was PF7642.
 
 ## Hidden lines
 
