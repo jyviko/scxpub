@@ -78,12 +78,17 @@ use crate::record::{EdgeShape, FaceRecord};
 mod across;
 mod chain;
 mod lift;
+mod read;
 mod spline;
 mod split;
 mod through;
 
 pub use across::{crossings, crossings_off_ends, plane_crossings_at};
 pub use lift::LiftGone;
+pub use read::{
+    Bound, Contacts, EndOn, Event as SeamEvent, Found, Met, OnWall, SeamEdge, SeamPiece, Stand,
+    Turn, Undecided, Unproved, Unread, is_slit, seam_edges,
+};
 pub use split::{SeamSplit, SplitJoin, join_across_seam, seam_split};
 pub use through::{turn_seam_through, turn_seam_through_fitting};
 
@@ -240,6 +245,16 @@ pub enum SeamError {
         /// The edge.
         edge: EdgeId,
     },
+    /// Whether, or where, an edge of the face meets its seam is not decided ([`seam_edges`],
+    /// [`SeamPiece::meets`]).
+    Undecided {
+        /// The face.
+        face: FaceId,
+        /// The piece of the seam.
+        seam: EdgeId,
+        /// The edge (the piece itself where no one edge is to blame).
+        edge: EdgeId,
+    },
     /// A cylinder's seam asked through a vertex ([`turn_seam_through`]) that is not on the
     /// face's loop, lies on the axis, or that the turned ruling does not reach.
     OffRuling {
@@ -312,6 +327,7 @@ impl SeamError {
             | Self::Crossing { .. }
             | Self::SeamShape { .. }
             | Self::CutShape { .. }
+            | Self::Undecided { .. }
             | Self::Join { .. } => ErrorKind::Unsupported,
             Self::OffRuling { .. } => ErrorKind::Refused,
             Self::Surface { cause, .. } => cause.kind(),
@@ -349,6 +365,12 @@ impl fmt::Display for SeamError {
                 write!(
                     f,
                     "seam: the face is cut open along an edge that leaves the axis's half-plane"
+                )
+            }
+            Self::Undecided { .. } => {
+                write!(
+                    f,
+                    "seam: where the edge crosses the face's seam is not decided"
                 )
             }
             Self::OffRuling { .. } => {
@@ -3316,6 +3338,9 @@ impl crate::Located for SeamError {
             Self::Crossing { face, edge }
             | Self::SeamShape { face, edge }
             | Self::CutShape { face, edge } => [face.loci(), edge.loci()].concat(),
+            Self::Undecided { face, seam, edge } => {
+                [face.loci(), seam.loci(), edge.loci()].concat()
+            }
             Self::OffRuling { face, vertex } => [face.loci(), vertex.loci()].concat(),
             Self::Pcurves { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::Join { face, cause } => [face.loci(), cause.loci()].concat(),

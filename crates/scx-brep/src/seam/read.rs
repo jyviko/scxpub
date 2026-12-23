@@ -1,0 +1,1648 @@
+// Written for solidcorex. Apache-2.0.
+//! Where a curve on a closed face meets one piece of the face's seam, read in the face's own
+//! coordinates (row `PF7087`): one reading for every closed face, for the face's edges and for
+//! a blend's rail not yet written.
+//!
+//! A seam is a line of the chart: the closed coordinate `c` at one value `c0`, over a range of
+//! the other, `w` (a torus has one of each kind). The curve's pcurve runs on the curve's own
+//! parameter, so where it stands to the seam's line is one function of one variable,
+//! `d(t) = c(t) - c0 - k period`, read once for each copy `k` the curve comes to.
+//!
+//! The curve is cut until each stretch is decided from enclosures of `d` and its derivatives:
+//! `d` proved off 0, on one side; or proved to run one way, so its ends' values say whether it
+//! holds one root (where it bends one way, that is so on each side of its one turn). A root at a
+//! cut or a knot belongs to the place, not to a stretch: the signs on both its sides say what
+//! it is. Every root is kept by itself.
+//!
+//! The curve is known only as near as it and its pcurve are known to agree. That makes a band
+//! about the line, and the curve may meet the seam anywhere the pcurve is in it, and nowhere
+//! else. Each stretch in the band is read against the finite piece and the curve's ends:
+//!
+//! - all of it past the piece's ends and out of their reach: no event;
+//! - within the reach of one point: one place, a **crossing** or, both sides one, a
+//!   **touch**;
+//! - longer: one place only where the pcurve's roots there are one and the stretch is all
+//!   beside the piece's inside. No root, or two apart, or the piece's end beside it: the curve
+//!   may cross once, twice or not at all, or cross the next piece. That is
+//!   [`Met::Undecided`], never an answer;
+//! - with the curve's end in it, or in the end's reach: the **end's own**, unless it has a root
+//!   out of the end's reach. A root out of the reach of an end that is the seam's vertex, reached
+//!   without going farther off the line than that end is recorded, is undecided too;
+//! - on the line for longer than the reach: the curve runs **along** it, and what it shares with
+//!   the piece is given, every stretch, each cut at the piece's ends.
+//!
+//! So a miss, a touch and two crossings are three answers however shallow the curve, and what
+//! is not known of the curve makes no miss.
+//!
+//! An end that comes within the reach of the seam and is not its vertex is given with its
+//! side and whether it is on the seam or only near ([`EndOn::on`]). It hides no root farther
+//! along. The two edges at a vertex decide it: on opposite sides the loop crosses there; on one
+//! side it touches where an end is on the seam, and else passes by.
+//!
+//! The roots are the pcurve's, and the seam is its own pcurve's line. The curve crosses beside
+//! each, within the pcurve's gap: enough to split both edges there, no exact place in space.
+//!
+//! At a pole or an apex `c` has no value: an end there stands on the seam's end and has no side.
+
+use std::sync::OnceLock;
+
+use scx_curve::{Curve, Curve2, Meeting};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
+use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath::hypot;
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::Surface;
+
+use super::SeamError;
+use crate::draft::Draft;
+use crate::id::{EdgeId, FaceId, VertexId};
+use crate::record::{EdgeShape, LoopRecord, UseGeom};
+
+mod walk;
+
+use walk::{Walk, copies};
+
+/// Cuts of one stretch before it is given up: past them its two ends are one double.
+const CUTS: u32 = 60;
+
+/// Cuts of one stretch to have the wall's speed vary less than twofold over it.
+const ROUGH_CUTS: u32 = 8;
+/// Cuts of a piece before it is taken for no line of the chart, and to tell how near it is to one.
+const LINE_CUTS: u32 = 256;
+/// Copies of a seam's line a curve is read against, and turns of the piece a run is: more than
+/// any thread has.
+const COPIES: f64 = 4096.0;
+/// Steps to a root: past them the bracket is one double wide.
+const STEPS: u32 = 120;
+/// The share of the seam's reach within which `d` counts as 0 all along a stretch: far below
+/// any distance the kernel tells apart, and above the rounding of a pcurve.
+const FLAT: f64 = 1.0 / 1_048_576.0;
+
+/// A bound and where it comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Bound {
+    /// Proved.
+    Proved(f64),
+    /// Measured by sampling, or taken over unproved.
+    Sampled(f64),
+    /// None is known.
+    Unknown,
+}
+
+impl Bound {
+    /// The number, 0 where none is known.
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        match self {
+            Self::Proved(x) | Self::Sampled(x) => x,
+            Self::Unknown => 0.0,
+        }
+    }
+}
+
+/// A curve that lies on the seam's face, in a draft or not yet written.
+#[derive(Debug, Clone, Copy)]
+pub struct OnWall<'a> {
+    /// The curve.
+    pub curve: &'a Curve,
+    /// Its pcurve on the face, at the curve's own parameter, in any period.
+    pub pcurve: &'a Curve2,
+    /// The curve's interval.
+    pub over: Extent1d,
+    /// How far the curve stands from its pcurve's point on the face at the same parameter.
+    pub gap: Bound,
+    /// Where its start and end stand on the piece, where that is known because the vertex there
+    /// is the seam's own. `None` for any other, however near.
+    pub held: [Option<Stand>; 2],
+}
+
+/// Where a point stands on a [`SeamPiece`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stand {
+    /// Strictly inside it, at this parameter.
+    Inside(f64),
+    /// Within the reach of its start (0) or end (1).
+    End(usize),
+}
+
+/// What a curve does where it meets a [`SeamPiece`] between its own ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Turn {
+    /// It goes from one side to the other.
+    Cross {
+        /// Whether a loop that runs with the curve, the face on its left, has the face ahead
+        /// along the piece past the crossing (else behind it).
+        ahead: bool,
+    },
+    /// It comes to the seam and leaves on the side it came from.
+    Touch {
+        /// That side, as [`EndOn::side`].
+        side: f64,
+    },
+}
+
+/// One place between a curve's ends where it meets a [`SeamPiece`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Event {
+    /// The curve's parameter.
+    pub t: f64,
+    /// The stretch of the curve the place lies in, as far as the curve is known.
+    pub within: Extent1d,
+    /// Where on the piece.
+    pub stand: Stand,
+    /// What it does there.
+    pub turn: Turn,
+}
+
+/// One end of a curve that stands on a [`SeamPiece`], or within its reach.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EndOn {
+    /// Where on the piece.
+    pub stand: Stand,
+    /// The side the curve runs on beside the end: 1 for the side a loop that crosses with the
+    /// face ahead along the piece goes to, -1 for the other, 0 where it has none (it runs on
+    /// along the seam's line, the end is a pole or an apex, or the seam is no line of the chart).
+    pub side: f64,
+    /// Whether it is on the seam as far as the curve is known; else only within its reach.
+    pub on: bool,
+}
+
+/// Every place a curve meets a [`SeamPiece`]. At least one of the three holds something.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contacts {
+    /// The places between its ends, in order along the curve.
+    pub events: Vec<Event>,
+    /// Its start and end, where they stand on the piece.
+    pub ends: [Option<EndOn>; 2],
+    /// The stretches of the curve that run along the piece, in order, each cut at the piece's ends.
+    pub along: Vec<Extent1d>,
+}
+
+/// What a curve does with a [`SeamPiece`] ([`SeamPiece::meets`]). Only the first says that it
+/// misses it.
+#[derive(Debug, Clone, PartialEq)]
+#[must_use]
+pub enum Met {
+    /// Proved to meet it nowhere.
+    Miss,
+    /// It meets it at these places and no others: proved.
+    Contacts(Contacts),
+    /// Not proved either way.
+    Undecided(Undecided),
+}
+
+/// A reading that proves nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Undecided {
+    /// The point near which it is not decided.
+    pub at: Point3,
+    /// What the reading gives if what it was given or sampled unproved is believed: for a caller
+    /// that takes sampled answers, and says so. `None` where it does not decide even then.
+    pub unproved: Option<Unproved>,
+}
+
+/// A reading that rests on something not proved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unproved {
+    /// What it gives.
+    pub found: Found,
+    /// What it owes: [`Owed::SeamWallSpeed`] where the wall's speed was sampled, or what the search
+    /// for a slanted seam's meetings owes. `None` where that is only the
+    /// [`OnWall::gap`] it was given.
+    pub owed: Option<Owed>,
+}
+
+/// What an [`Unproved`] reading gives.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Found {
+    /// The curve meets the piece nowhere.
+    Miss,
+    /// It meets it at these places.
+    Contacts(Contacts),
+}
+
+/// Why a curve was not read against a [`SeamPiece`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    /// The budget ran out.
+    Exhausted,
+    /// Asked to stop.
+    Stopped,
+}
+
+/// Why a reading ended before its end.
+#[derive(Debug, Clone, Copy)]
+enum Halt {
+    /// It is not decided near this point.
+    Undecided(Point3),
+    Exhausted,
+    Stopped,
+}
+
+impl Halt {
+    /// One step of work.
+    fn charge(budget: &mut Budget, stop: &Stop) -> Result<(), Self> {
+        if stop.is_set() {
+            return Err(Self::Stopped);
+        }
+        budget.charge(1).map_err(|_| Self::Exhausted)
+    }
+}
+
+impl Contacts {
+    const NONE: Self = Self {
+        events: Vec::new(),
+        ends: [None; 2],
+        along: Vec::new(),
+    };
+
+    fn found(self) -> Found {
+        if self.events.is_empty() && self.ends == [None; 2] && self.along.is_empty() {
+            Found::Miss
+        } else {
+            Found::Contacts(self)
+        }
+    }
+}
+
+impl Found {
+    /// The answer: `proved`, or only as good as what is not, which owes `owed`.
+    fn answer(self, proved: bool, owed: Option<Owed>, at: Point3) -> Met {
+        match self {
+            Self::Miss if proved => Met::Miss,
+            Self::Contacts(c) if proved => Met::Contacts(c),
+            found => Met::Undecided(Undecided {
+                at,
+                unproved: Some(Unproved { found, owed }),
+            }),
+        }
+    }
+}
+
+/// How fast a wall runs as its closed coordinate moves.
+#[derive(Debug, Clone, Copy)]
+struct Speed {
+    /// Away from the seam's line: the partial's part square to the line. What is `c` off the
+    /// line is at least so much farther from it.
+    off: Ivl,
+    /// In all, at most: what is `c` off the line is no farther than so much from the line's
+    /// point at the same `w`.
+    whole: f64,
+}
+
+/// The line of the chart a seam's piece runs on.
+#[derive(Debug, Clone, Copy)]
+struct Line {
+    /// The coordinate that is constant along it: 0 for `u`, 1 for `v`.
+    across: usize,
+    /// Its value.
+    at: f64,
+    /// The other coordinate at the piece's start and end.
+    span: [f64; 2],
+    /// How far off `at` the piece's pcurve comes, in `c`: 0 or a rounding for a line of the
+    /// chart held exactly.
+    loose: f64,
+    /// 1 where a curve whose `c` grows crosses with the face ahead along the piece, else -1.
+    sign: f64,
+}
+
+impl Line {
+    /// The other coordinate's least and greatest on the piece.
+    const fn ends(&self) -> [f64; 2] {
+        let [a, b] = self.span;
+        if a <= b { [a, b] } else { [b, a] }
+    }
+}
+
+/// One piece of a face's seam as curves are read against it. It needs no draft, so a rail not
+/// yet written is read the same way.
+#[derive(Debug, Clone)]
+pub struct SeamPiece {
+    wall: Surface,
+    curve: Curve,
+    pcurve: Curve2,
+    interval: Extent1d,
+    reach: f64,
+    /// `None` where the piece is no line of the chart (a face cut open along a slanted edge):
+    /// only a curve clear of it, or that meets it at ends they share, is then read.
+    line: Option<Line>,
+    /// Whether the wall's speed was sampled to find `line`.
+    line_sampled: bool,
+}
+
+const fn part(p: Point2, k: usize) -> f64 {
+    if k == 0 { p.x } else { p.y }
+}
+
+const fn part_over(p: Point2<Ivl>, k: usize) -> Ivl {
+    if k == 0 { p.x } else { p.y }
+}
+
+/// The sign of `x`, 0 taken as above. No root is found by it: one at a cut is asked for by
+/// itself, with the signs beyond both its sides.
+const fn sign(x: f64) -> f64 {
+    if x < 0.0 { -1.0 } else { 1.0 }
+}
+
+/// The rounding of a pcurve's coordinate of size `x`, and of a difference of two.
+const fn rounding(x: f64) -> f64 {
+    64.0 * f64::EPSILON * (1.0 + x.abs())
+}
+
+/// The diagonal of the box `curve` keeps in over `[a, b]`.
+fn spread(curve: &Curve, a: f64, b: f64) -> f64 {
+    let held = curve.enclose_over(a, b);
+    let wide = |x: Ivl| x.hi - x.lo;
+    hypot(hypot(wide(held.x), wide(held.y)), wide(held.z))
+}
+
+impl OnWall<'_> {
+    /// The range of the pcurve's coordinate `k`: the hull over stretches short enough to have
+    /// an enclosure. `None` where a stretch has none however short, at no end a vertex holds.
+    fn range(
+        &self,
+        k: usize,
+        reach: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Ivl>, Halt> {
+        let mut out: Option<Ivl> = None;
+        let mut left = vec![(self.over.min(), self.over.max(), 0_u32)];
+        while let Some((a, b, depth)) = left.pop() {
+            Halt::charge(budget, stop)?;
+            let c = part_over(self.pcurve.enclose_over(a, b), k);
+            if c.is_finite() {
+                out = Some(out.map_or(c, |o| o.hull(c)));
+                continue;
+            }
+            if self.closes(a, b, reach) {
+                continue;
+            }
+            let m = 0.5 * (a + b);
+            if depth >= CUTS || m <= a || m >= b {
+                return Ok(None);
+            }
+            left.push((m, b, depth + 1));
+            left.push((a, m, depth + 1));
+        }
+        Ok(out)
+    }
+
+    /// Whether `[a, b]` is the end of the curve at a vertex of the seam, within `reach` of one
+    /// point: the vertex decides there, at a pole too, where the chart has no enclosure.
+    fn closes(&self, a: f64, b: f64, reach: f64) -> bool {
+        let [first, last] = self.held;
+        (a <= self.over.min() && first.is_some() || b >= self.over.max() && last.is_some())
+            && spread(self.curve, a, b) <= reach
+    }
+}
+
+impl SeamPiece {
+    /// The piece `curve` over `interval`, held within `reach`, of a face on `wall`, with one of
+    /// its two pcurves there.
+    #[must_use]
+    pub fn new(
+        wall: &Surface,
+        curve: &Curve,
+        pcurve: &Curve2,
+        interval: Extent1d,
+        reach: f64,
+    ) -> Self {
+        let mut out = Self {
+            wall: wall.clone(),
+            curve: curve.clone(),
+            pcurve: pcurve.clone(),
+            interval,
+            reach,
+            line: None,
+            line_sampled: false,
+        };
+        let sampled = OnceLock::new();
+        out.line = out.read_line(&sampled);
+        out.line_sampled = sampled.get().is_some();
+        out
+    }
+
+    /// The piece's curve.
+    #[must_use]
+    pub const fn curve(&self) -> &Curve {
+        &self.curve
+    }
+
+    /// Its interval.
+    #[must_use]
+    pub const fn interval(&self) -> Extent1d {
+        self.interval
+    }
+
+    /// How far off its edge may stand, and what stands on it may.
+    #[must_use]
+    pub const fn reach(&self) -> f64 {
+        self.reach
+    }
+
+    fn domain(&self, k: usize) -> ParamDomain {
+        let d = self.wall.domain();
+        if k == 0 { d.u } else { d.v }
+    }
+
+    /// The coordinate the piece holds within the reach of one value, running one way along the
+    /// other. An enclosure too wide to show it is cut: a stored curve's angle has none over a
+    /// box that holds the wall's axis, and none at a pole, where a stretch within the reach of
+    /// one point says nothing.
+    fn read_line(&self, sampled: &OnceLock<()>) -> Option<Line> {
+        let iv = self.interval;
+        [0, 1].into_iter().find_map(|across| {
+            let at = part(self.pcurve.point(iv.mid()), across);
+            let mut heads: Option<f64> = None;
+            let mut loose = 0.0_f64;
+            let (mut cuts, mut finer) = (0_u32, 0_u32);
+            let mut left = vec![(iv.min(), iv.max())];
+            while let Some((a, b)) = left.pop() {
+                let j = self.pcurve.enclose_jet_over(a, b);
+                let (c, w) = (part_over(j.point, across), part_over(j.point, 1 - across));
+                if c.is_finite() && w.is_finite() {
+                    let speed = self.speed(across, c, w, sampled);
+                    let off = c - Ivl::from(at);
+                    if off.mig() * speed.off.lo > self.reach {
+                        return None;
+                    }
+                    let runs = if across == 0 { j.d[0].y } else { j.d[0].x };
+                    if off.mag() * speed.whole <= self.reach && runs.mig() > 0.0 {
+                        let m = 0.5 * (a + b);
+                        if off.mag() * speed.whole > self.reach * FLAT + rounding(at) * speed.whole
+                            && finer < LINE_CUTS
+                            && a < m
+                            && m < b
+                        {
+                            finer += 1;
+                            left.push((m, b));
+                            left.push((a, m));
+                            continue;
+                        }
+                        let way = sign(runs.lo);
+                        if heads.is_some_and(|h| h != way) {
+                            return None;
+                        }
+                        heads = Some(way);
+                        loose = loose.max(off.mag());
+                        continue;
+                    }
+                }
+                // Between its ends the chart has a value everywhere on the piece.
+                let at_end = a <= iv.min() || b >= iv.max();
+                if (at_end || c.is_finite() && w.is_finite())
+                    && spread(&self.curve, a, b) <= self.reach
+                {
+                    if c.is_finite() && !at_end {
+                        loose = loose.max((c - Ivl::from(at)).mag());
+                    }
+                    continue;
+                }
+                cuts += 1;
+                if cuts > LINE_CUTS {
+                    return None;
+                }
+                let m = 0.5 * (a + b);
+                left.push((m, b));
+                left.push((a, m));
+            }
+            let up = heads?;
+            // The face's normal is along `S_u x S_v`, its left of a loop's heading `T` along
+            // `N x T`: along the piece where `T` is along `d x N`.
+            Some(Line {
+                across,
+                at,
+                span: [iv.min(), iv.max()].map(|t| part(self.pcurve.point(t), 1 - across)),
+                loose,
+                sign: if across == 0 { up } else { -up },
+            })
+        })
+    }
+
+    /// How fast the wall runs as `c` moves, where `c` and `w` are in these ranges. Read at the
+    /// box's corners and middle, and `sampled` set, where the wall has no enclosure.
+    fn speed(&self, across: usize, c: Ivl, w: Ivl, sampled: &OnceLock<()>) -> Speed {
+        let parts = |k: usize, x: Ivl| -> Vec<(f64, f64)> {
+            let d = self.domain(k);
+            d.wrapped(x.lo, x.hi).unwrap_or_else(|| {
+                // Past a bounded end the wall is read at the end.
+                let held = |x: f64| match d {
+                    ParamDomain::Bounded(e) => e.clamp_value(x),
+                    _ => x,
+                };
+                vec![(held(x.lo), held(x.hi))]
+            })
+        };
+        let of = |su: Vec3<Ivl>, sv: Vec3<Ivl>| {
+            let (c, w) = if across == 0 { (su, sv) } else { (sv, su) };
+            let size = |d: Vec3<Ivl>| (d.x.square() + d.y.square() + d.z.square()).sqrt();
+            let (n, size_w, whole) = (size(c.cross(w)), size(w), size(c));
+            let off = if size_w.lo > 0.0 {
+                let l = n / size_w;
+                Ivl::new(l.lo.max(0.0), l.hi.min(whole.hi))
+            } else {
+                Ivl::new(0.0, whole.hi)
+            };
+            Speed {
+                off,
+                whole: whole.hi,
+            }
+        };
+        let mut out: Option<Speed> = None;
+        let mut add = |l: Speed| {
+            out = Some(out.map_or(l, |o| Speed {
+                off: o.off.hull(l.off),
+                whole: o.whole.max(l.whole),
+            }));
+        };
+        for (c0, c1) in parts(across, c) {
+            for &(w0, w1) in &parts(1 - across, w) {
+                let (u, v) = if across == 0 {
+                    ((c0, c1), (w0, w1))
+                } else {
+                    ((w0, w1), (c0, c1))
+                };
+                let read = Extent2d::from_bounds(u.0, v.0, u.1, v.1).and_then(|uv| {
+                    let first = self.wall.jet1_over(uv).map(|j| of(j.su, j.sv));
+                    first.or_else(|| self.wall.swept_jet_over(uv).map(|j| of(j.su, j.sv)))
+                });
+                if let Some(l) = read.filter(|l| l.off.is_finite() && l.whole.is_finite()) {
+                    add(l);
+                    continue;
+                }
+                sampled.get_or_init(|| ());
+                for p in [
+                    Point2::new(0.5 * (u.0 + u.1), 0.5 * (v.0 + v.1)),
+                    Point2::new(u.0, v.0),
+                    Point2::new(u.1, v.0),
+                    Point2::new(u.0, v.1),
+                    Point2::new(u.1, v.1),
+                ] {
+                    let j = self.wall.jet::<1>(p, [Approach::Above; 2]);
+                    let ivl = |d: Vec3| Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z));
+                    if let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) {
+                        add(of(ivl(su), ivl(sv)));
+                    }
+                }
+            }
+        }
+        out.unwrap_or(Speed {
+            off: Ivl::new(0.0, f64::INFINITY),
+            whole: f64::INFINITY,
+        })
+    }
+
+    /// What `rail` does with the piece: whether it misses it, or every crossing and touch between
+    /// its ends, however far from them, every stretch along it, and the ends that stand on it,
+    /// with the side the curve runs on beside each. Where that is not proved it says so
+    /// ([`Met::Undecided`]), and gives what an unproved gap or wall speed leaves of it.
+    ///
+    /// # Errors
+    ///
+    /// [`Unread`] where the budget ran out, or it was asked to stop.
+    pub fn meets(
+        &self,
+        rail: &OnWall<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Met, Unread> {
+        if rail.held == [None; 2] && self.apart(rail) {
+            return Ok(Met::Miss);
+        }
+        let read = match &self.line {
+            Some(line) => self.meets_line(*line, rail, budget, stop),
+            None => self.meets_slanted(rail, budget, stop),
+        };
+        match read {
+            Ok(met) => Ok(met),
+            Err(Halt::Undecided(at)) => Ok(Met::Undecided(Undecided { at, unproved: None })),
+            Err(Halt::Exhausted) => Err(Unread::Exhausted),
+            Err(Halt::Stopped) => Err(Unread::Stopped),
+        }
+    }
+
+    /// Whether the boxes of the two curves are out of reach of each other: proved apart in
+    /// space, whatever is known of the pcurves.
+    fn apart(&self, rail: &OnWall<'_>) -> bool {
+        let of = |c: &Curve, over: Extent1d| c.enclose_over(over.min(), over.max());
+        let (p, q) = (of(rail.curve, rail.over), of(&self.curve, self.interval));
+        let far = self.reach + rail.gap.value();
+        [p.x - q.x, p.y - q.y, p.z - q.z]
+            .iter()
+            .any(|d| d.is_finite() && d.mig() > far)
+    }
+
+    fn meets_line(
+        &self,
+        line: Line,
+        rail: &OnWall<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Met, Halt> {
+        let over = rail.over;
+        let at = rail.curve.point(over.mid());
+        let undecided = Halt::Undecided(at);
+        let c = rail
+            .range(line.across, self.reach, budget, stop)?
+            .ok_or(undecided)?;
+        let sampled = OnceLock::new();
+        let period = self.domain(line.across).period();
+        // The next copy on each side too: an end may stand there by its vertex, and near a pole
+        // the gap may reach it.
+        let (first, last) = match period {
+            None => (0, 0),
+            Some(p) => {
+                copies((c.lo - line.at) / p - 0.5, (c.hi - line.at) / p + 0.5).ok_or(undecided)?
+            }
+        };
+        let mut met = Contacts::NONE;
+        for turn in first..=last {
+            Halt::charge(budget, stop)?;
+            let walk = Walk {
+                piece: self,
+                line,
+                at: line.at + turn as f64 * period.unwrap_or(0.0),
+                rail,
+                sampled: &sampled,
+            };
+            // So many turns off that the seam's line is not told from one its reach away.
+            let ivl = |x: f64| Ivl::from(x);
+            let w = part(rail.pcurve.point(over.mid()), 1 - line.across);
+            let speed = self.speed(line.across, ivl(walk.at), ivl(w), &sampled);
+            if !(rounding(walk.at) * speed.whole <= self.reach) {
+                return Err(undecided);
+            }
+            walk.read(&mut met, budget, stop)?;
+        }
+        // An end known by its vertex to stand on the piece, farther off its line than any copy
+        // read (at a pole, or recorded there loosely), has no side.
+        for (end, held) in met.ends.iter_mut().zip(rail.held) {
+            if let (None, Some(stand)) = (&end, held) {
+                *end = Some(EndOn {
+                    stand,
+                    side: 0.0,
+                    on: true,
+                });
+            }
+        }
+        met.events.sort_by(|a, b| a.t.total_cmp(&b.t));
+        met.along.sort_by(|a, b| a.min().total_cmp(&b.min()));
+        let speed = self.line_sampled || sampled.get().is_some();
+        let proved = matches!(rail.gap, Bound::Proved(_)) && !speed;
+        let owed = speed.then_some(Owed::SeamWallSpeed);
+        Ok(met.found().answer(proved, owed, at))
+    }
+
+    /// [`SeamPiece::meets`] for a piece that is no line of the chart: clear, or met only where an
+    /// end of the curve is the piece's end, one vertex ([`OnWall::held`]). A meeting is that
+    /// vertex's where it is within the reach of both ends along both curves.
+    fn meets_slanted(
+        &self,
+        rail: &OnWall<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Met, Halt> {
+        let (reach, over) = (self.reach, rail.over);
+        let mid = rail.curve.point(over.mid());
+        let found = rail
+            .curve
+            .meetings(over, &self.curve, self.interval, reach, budget, stop)
+            .map_err(|e| match e {
+                scx_curve::CurveError::Stopped => Halt::Stopped,
+                scx_curve::CurveError::Exhausted(_) => Halt::Exhausted,
+                _ => Halt::Undecided(mid),
+            })?;
+        let mut met = Contacts::NONE;
+        // The end of `iv` that all of `[a, b]` is within the reach of along `curve`.
+        let end_of = |curve: &Curve, iv: Extent1d, [a, b]: [f64; 2]| -> [bool; 2] {
+            [(iv.min(), b), (a, iv.max())].map(|(a, b)| a >= b || spread(curve, a, b) <= reach)
+        };
+        for m in &found.meets {
+            let on = match m {
+                Meeting::Point { t, .. } => t.map(|t| [t, t]),
+                Meeting::Overlap { over, .. } => over.map(|o| [o.min(), o.max()]),
+            };
+            let ours = end_of(rail.curve, over, on[0]);
+            let its = end_of(&self.curve, self.interval, on[1]);
+            let vertex = (0..2).any(|k| {
+                ours.get(k) == Some(&true)
+                    && matches!(rail.held.get(k), Some(Some(Stand::End(e)))
+                        if its.get(*e) == Some(&true))
+            });
+            if !vertex {
+                return Err(Halt::Undecided(rail.curve.point(on[0][0])));
+            }
+        }
+        for (end, held) in met.ends.iter_mut().zip(rail.held) {
+            *end = held.map(|stand| EndOn {
+                stand,
+                side: 0.0,
+                on: true,
+            });
+        }
+        let proved = found.proved && found.owed.is_none();
+        Ok(met.found().answer(proved, found.owed, mid))
+    }
+
+    /// The piece's two ends in space.
+    fn end_points(&self) -> [Point3; 2] {
+        [self.interval.min(), self.interval.max()].map(|t| self.curve.point(t))
+    }
+
+    /// The piece's end within `reach` of `p`.
+    fn near_end(&self, p: Point3, reach: f64) -> Option<usize> {
+        let off = self.end_points().map(|e| (e - p).length());
+        // The nearer, where it is within the reach of both.
+        let k = usize::from(off[1] < off[0]);
+        off.get(k).filter(|&&d| d <= reach).map(|_| k)
+    }
+
+    /// The parameter where the piece passes the coordinate `w` along it, `None` past its ends.
+    fn along(&self, line: &Line, mut w: f64) -> Option<f64> {
+        let k = 1 - line.across;
+        let [a, b] = line.span;
+        if let Some(p) = self.domain(k).period() {
+            // The copy nearest the piece's middle.
+            w -= ((w - 0.5 * (a + b)) / p).round() * p;
+        }
+        let iv = self.interval;
+        (a.min(b) < w && w < a.max(b))
+            .then(|| root(|s| part(self.pcurve.point(s), k) - w, iv.min(), iv.max()))
+    }
+}
+
+/// One edge a face uses on both its sides, as [`seam_edges`] reads it.
+#[derive(Debug, Clone)]
+pub struct SeamEdge {
+    /// The edge.
+    pub edge: EdgeId,
+    /// Its start and end vertices.
+    pub ends: [VertexId; 2],
+    /// Whether its two uses hold one line of the chart, not two a period apart: a slit in the
+    /// face and no seam. (Its uses' pcurves say so; without them it is taken for a seam.)
+    pub slit: bool,
+    /// The piece, to find crossings on ([`SeamPiece::meets`]).
+    pub piece: SeamPiece,
+}
+
+impl SeamEdge {
+    /// `edge` of `face` with its `shape` and one of its pcurves on `was`. `None` for an edge
+    /// the draft does not hold, or one collapsed to a point.
+    pub(super) fn new(
+        draft: &Draft,
+        (face, was): (FaceId, &Surface),
+        (edge, shape, pcurve): (EdgeId, &EdgeShape, &Curve2),
+        zone: f64,
+    ) -> Option<Self> {
+        let EdgeShape::Curve { curve, interval } = shape else {
+            return None;
+        };
+        let e = draft.edge(edge)?;
+        let reach = e.accuracy().map_or(zone, |a| a.acc.length().mm().max(zone));
+        let slit = is_slit(was, &draft.face(face)?.record().loops, edge);
+        Some(Self {
+            edge,
+            ends: e.ends(),
+            slit,
+            piece: SeamPiece::new(was, curve, pcurve, *interval, reach),
+        })
+    }
+}
+
+/// Whether the two uses of `edge` in a face's `loops` on `wall` hold one line of the chart, not
+/// two a period apart ([`SeamEdge::slit`]).
+#[must_use]
+pub fn is_slit(wall: &Surface, loops: &[LoopRecord], edge: EdgeId) -> bool {
+    let mids: Vec<Point2> = loops
+        .iter()
+        .flat_map(|l| &l.uses)
+        .filter(|u| u.edge == edge)
+        .filter_map(|u| match &u.geom {
+            UseGeom::Pcurve { curve, interval } => Some(curve.point(interval.mid())),
+            UseGeom::Point(_) => None,
+        })
+        .collect();
+    let domain = wall.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    match mids.as_slice() {
+        [p, q] => [p.x - q.x, p.y - q.y]
+            .iter()
+            .zip(periods)
+            .all(|(d, period)| period.is_none_or(|w| d.abs() < 0.5 * w)),
+        _ => false,
+    }
+}
+
+/// The edges `face` uses on both its sides, in the order its loops first pass them (one side
+/// of a seam split by features passes its pieces in order along it): the seam's pieces, each
+/// of a torus's two seams', and any slit ([`SeamEdge::slit`]). The one reading of a face's seam
+/// that a cut across the face's holes and a blend that ends a seam on its rail both find
+/// crossings on. Empty where the face has none.
+///
+/// # Errors
+///
+/// [`SeamError::Undecided`] for one with no pcurve to read.
+pub fn seam_edges(draft: &Draft, face: FaceId, zone: f64) -> Result<Vec<SeamEdge>, SeamError> {
+    let Some(f) = draft.face(face) else {
+        return Ok(Vec::new());
+    };
+    let used: Vec<EdgeId> = f
+        .record()
+        .loops
+        .iter()
+        .flat_map(|l| &l.uses)
+        .map(|u| u.edge)
+        .collect();
+    let mut out: Vec<SeamEdge> = Vec::new();
+    for (i, &edge) in used.iter().enumerate() {
+        if out.iter().any(|s| s.edge == edge) || !used.iter().skip(i + 1).any(|&e| e == edge) {
+            continue;
+        }
+        let Some(shape @ EdgeShape::Curve { .. }) =
+            draft.edge(edge).and_then(super::super::view::Edge::shape)
+        else {
+            continue;
+        };
+        let pcurve = f
+            .record()
+            .loops
+            .iter()
+            .flat_map(|l| &l.uses)
+            .filter(|u| u.edge == edge)
+            .find_map(|u| match &u.geom {
+                UseGeom::Pcurve { curve, .. } => Some(curve),
+                UseGeom::Point(_) => None,
+            });
+        out.push(
+            pcurve
+                .and_then(|pc| SeamEdge::new(draft, (face, f.surface()), (edge, shape, pc), zone))
+                .ok_or(SeamError::Undecided {
+                    face,
+                    seam: edge,
+                    edge,
+                })?,
+        );
+    }
+    Ok(out)
+}
+
+/// The root of `f` on `[a, b]`, its signs at the two ends opposite, by bisection to the last
+/// bit or [`STEPS`].
+pub(super) fn root(f: impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> f64 {
+    let above = f(a) >= 0.0;
+    for _ in 0..STEPS {
+        let m = 0.5 * (a + b);
+        if m <= a || m >= b {
+            break;
+        }
+        if (f(m) >= 0.0) == above {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+    0.5 * (a + b)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use std::sync::Arc;
+
+    use scx_curve::{Line, Line2};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Vec2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::{Cylinder, Sphere};
+
+    use super::*;
+
+    const REACH: f64 = 1e-5;
+
+    fn over(a: f64, b: f64) -> Extent1d {
+        Extent1d::new(a, b).unwrap()
+    }
+
+    /// The unit cylinder, `u` the arc from the seam at `(1, 0)`, `v` the height.
+    fn wall() -> Surface {
+        Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
+            .unwrap()
+            .into()
+    }
+
+    /// The seam `u = 0` from height `a` up to `b`.
+    fn seam(a: f64, b: f64) -> SeamPiece {
+        SeamPiece::new(
+            &wall(),
+            &Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::Z)
+                .unwrap()
+                .into(),
+            &Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap()),
+            over(a, b),
+            REACH,
+        )
+    }
+
+    /// The curve through heights `t` at `u` the cubic with these Bernstein values over
+    /// `[a, b]`, and its pcurve `shift` periods on. `u` small: the curve stands on the plane
+    /// `x = 1`, off the wall by `u^2 / 2`.
+    fn rail(a: f64, b: f64, u: [f64; 4], shift: f64) -> (Curve, Curve2) {
+        let knots = || KnotVector::new(3, [[a; 4], [b; 4]].concat()).unwrap();
+        let t = |i: usize| a + (b - a) * [0.0, 1.0, 2.0, 3.0][i] / 3.0;
+        let three = (0..4).map(|i| [1.0, u[i], t(i)]).collect();
+        let two = (0..4)
+            .map(|i| [u[i] + shift * std::f64::consts::TAU, t(i)])
+            .collect();
+        (
+            Curve::Nurbs(Arc::new(NurbsCurve::new(knots(), three, None).unwrap())),
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(knots(), two, None).unwrap())),
+        )
+    }
+
+    /// The Bernstein values over `[a, b]` of the cubic `f`.
+    fn bernstein(f: impl Fn(f64) -> f64, a: f64, b: f64) -> [f64; 4] {
+        let at = |x: f64| f(a + (b - a) * x);
+        let (p, q, r, s) = (at(0.0), at(1.0 / 3.0), at(2.0 / 3.0), at(1.0));
+        [
+            p,
+            (-5.0 * p + 18.0 * q - 9.0 * r + 2.0 * s) / 6.0,
+            (2.0 * p - 9.0 * q + 18.0 * r - 5.0 * s) / 6.0,
+            s,
+        ]
+    }
+
+    fn read(
+        piece: &SeamPiece,
+        (curve, pcurve): &(Curve, Curve2),
+        (a, b): (f64, f64),
+        gap: f64,
+        held: [Option<Stand>; 2],
+    ) -> Result<Met, Unread> {
+        let rail = OnWall {
+            curve,
+            pcurve,
+            over: over(a, b),
+            gap: Bound::Proved(gap),
+            held,
+        };
+        piece.meets(&rail, &mut Budget::new(100_000), &Stop::new())
+    }
+
+    /// What a proved reading found, nothing for a miss.
+    fn proved(met: Result<Met, Unread>) -> Contacts {
+        match met.unwrap() {
+            Met::Miss => Contacts::NONE,
+            Met::Contacts(c) => c,
+            Met::Undecided(u) => panic!("{u:?}"),
+        }
+    }
+
+    fn is_undecided(met: &Result<Met, Unread>) -> bool {
+        matches!(met, Ok(Met::Undecided(Undecided { unproved: None, .. })))
+    }
+
+    /// A curve with these heights and `u`s for its poles, straight between them, whose pcurve is its
+    /// `u` and height.
+    fn bent(poles: &[(f64, f64)]) -> (Curve, Curve2) {
+        let ts: Vec<f64> = poles.iter().map(|p| p.0).collect();
+        let knots = [&ts[..1], &ts, &ts[ts.len() - 1..]].concat();
+        let knots = || KnotVector::new(1, knots.clone()).unwrap();
+        let three = poles.iter().map(|&(t, u)| [1.0, u, t]).collect();
+        let two = poles.iter().map(|&(t, u)| [u, t]).collect();
+        (
+            Curve::Nurbs(Arc::new(NurbsCurve::new(knots(), three, None).unwrap())),
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(knots(), two, None).unwrap())),
+        )
+    }
+
+    /// A stored curve once round the wall has no angle over a box that holds the axis: it is
+    /// cut until it has, and crosses the seam once wherever it starts, or stands on it.
+    #[test]
+    fn a_stored_curve_round_the_axis_is_read() {
+        use std::f64::consts::TAU;
+        let radius = Length::from_mm(1.0);
+        let kind = scx_curve::ChartKind::Cylinder { radius };
+        let chart = scx_curve::Chart::new(Frame::WORLD, Sense::Forward, kind).unwrap();
+        for from in [0.0, 0.3, 2.0, 4.0] {
+            let frame = Frame::new(
+                Point3::ORIGIN,
+                Vec3::Z,
+                Vec3::new(scx_num::fmath::cos(from), scx_num::fmath::sin(from), 0.0),
+            )
+            .unwrap();
+            let c: Curve = scx_curve::Circle::new(frame, radius, Sense::Forward)
+                .unwrap()
+                .into();
+            let ends = [Point2::new(from, 0.0), Point2::new(from + TAU, 0.0)];
+            let pc = scx_curve::OnChart::new(c.clone(), chart, over(0.0, TAU), ends).unwrap();
+            let rail = (c, Curve2::OnChart(Arc::new(pc)));
+            let met = proved(read(&seam(-1.0, 1.0), &rail, (0.0, TAU), 0.0, [None; 2]));
+            assert_eq!(met.events.len(), usize::from(from > 0.0), "{from}: {met:?}");
+            assert_eq!(
+                met.ends.map(|e| e.is_some()),
+                [from == 0.0; 2],
+                "{from}: {met:?}"
+            );
+        }
+    }
+
+    /// A miss, a touch and two crossings a unit apart, all within the reach of the seam all the
+    /// way between, are told apart, wherever the curve is split, in any period.
+    #[test]
+    fn shallow_curves_are_told_apart_by_their_roots() {
+        let turns = |events: &[Event]| -> Vec<(f64, Turn)> {
+            events.iter().map(|e| (e.t, e.turn)).collect()
+        };
+        for shift in [0.0, 1.0, -3.0] {
+            for (c, roots) in [(0.25, 0), (0.0, 1), (-0.25, 2)] {
+                let f = |t: f64| REACH * (t * t + c);
+                let (a, b) = (-2.0, 1.9);
+                let r = rail(a, b, bernstein(f, a, b), shift);
+                let met = proved(read(&seam(-9.0, 9.0), &r, (a, b), 0.0, [None; 2]));
+                assert_eq!(met.events.len(), roots, "{c} {shift}: {met:?}");
+                assert_eq!((met.ends, met.along.len()), ([None; 2], 0), "{met:?}");
+                match turns(&met.events).as_slice() {
+                    [] => assert_eq!(met, Contacts::NONE),
+                    [(t, turn)] => {
+                        assert!(t.abs() < 1e-3, "{t}");
+                        // Up in `u` is ahead, up the seam.
+                        assert_eq!(*turn, Turn::Touch { side: 1.0 });
+                    }
+                    [(t, x), (s, y)] => {
+                        assert!((t + 0.5).abs() < 1e-7 && (s - 0.5).abs() < 1e-7, "{t} {s}");
+                        assert_eq!(*x, Turn::Cross { ahead: false });
+                        assert_eq!(*y, Turn::Cross { ahead: true });
+                    }
+                    more => panic!("{more:?}"),
+                }
+            }
+            // Split at 0 the two crossings are one on each half.
+            let f = |t: f64| REACH * (t * t - 0.25);
+            for (a, b, at) in [(-2.0, 0.0, -0.5), (0.0, 1.9, 0.5)] {
+                let r = rail(a, b, bernstein(f, a, b), shift);
+                let met = proved(read(&seam(-9.0, 9.0), &r, (a, b), 0.0, [None; 2]));
+                let [e] = met.events.as_slice() else {
+                    panic!("{met:?}")
+                };
+                assert!((e.t - at).abs() < 1e-7, "{e:?}");
+                assert_eq!(e.turn, Turn::Cross { ahead: at > 0.0 });
+                // The end at 0 is a quarter of the reach off, on one side from either half: the
+                // loop passes by there.
+                let end = met.ends[usize::from(at < 0.0)];
+                assert!(end.is_some_and(|e| !e.on && e.side < 0.0), "{met:?}");
+            }
+        }
+    }
+
+    /// A long curve half the reach off the seam does not run along it; one on it does, over the part
+    /// it shares with the piece only.
+    #[test]
+    fn a_curve_beside_the_seam_is_not_along_it() {
+        let r = rail(-2.0, 2.0, [0.5 * REACH; 4], 0.0);
+        let met = proved(read(&seam(-9.0, 9.0), &r, (-2.0, 2.0), 0.0, [None; 2]));
+        assert!(met.events.is_empty() && met.along.is_empty(), "{met:?}");
+        let r = rail(-2.0, 2.0, [0.0; 4], 0.0);
+        for (a, b, shared) in [
+            (-9.0, 9.0, (-2.0, 2.0)),
+            (1.0, 9.0, (1.0, 2.0)),
+            (-9.0, 1.5, (-2.0, 1.5)),
+            (0.4, 0.6, (0.4, 0.6)),
+        ] {
+            for gap in [0.0, 1e-6] {
+                let met = proved(read(&seam(a, b), &r, (-2.0, 2.0), gap, [None; 2]));
+                let [along] = met.along.as_slice() else {
+                    panic!("{a} {b}: {met:?}")
+                };
+                let off = (along.min() - shared.0)
+                    .abs()
+                    .max((along.max() - shared.1).abs());
+                assert!(off < 1e-12, "{a} {b}: {along:?}");
+                assert!(met.events.is_empty(), "{met:?}");
+            }
+        }
+        // On from the seam's end, along its line: no part shared, and no side.
+        let met = proved(read(&seam(2.0, 9.0), &r, (-2.0, 2.0), 0.0, [None; 2]));
+        assert!(met.events.is_empty() && met.along.is_empty(), "{met:?}");
+        let on = EndOn {
+            stand: Stand::End(0),
+            side: 0.0,
+            on: true,
+        };
+        assert_eq!(met.ends, [None, Some(on)]);
+    }
+
+    /// A fit that swings about the seam inside its own gap: where it crosses is not known, along
+    /// a stretch far longer than the reach. The same curve known exactly crosses three times.
+    #[test]
+    fn a_fit_that_swings_inside_its_gap_is_not_decided() {
+        let (a, b) = (-1.0, 1.0);
+        let f = |t: f64| 1e-6 * (t * t * t - 0.25 * t);
+        let r = rail(a, b, bernstein(f, a, b), 0.0);
+        let piece = seam(-9.0, 9.0);
+        let met = proved(read(&piece, &r, (a, b), 0.0, [None; 2]));
+        assert_eq!(met.events.len(), 3, "{met:?}");
+        let got = read(&piece, &r, (a, b), 1e-6, [None; 2]);
+        assert!(is_undecided(&got), "{got:?}");
+    }
+
+    /// An end known to stand on the seam takes only what it reaches without going farther off than it
+    /// is recorded; a hit past that is an event of its own.
+    #[test]
+    fn a_held_end_keeps_a_distant_crossing() {
+        let (a, b) = (0.0, 2.0);
+        let held = [Some(Stand::Inside(0.0)), None];
+        // 2e-6 off at the end, across the reach on: the end's own.
+        let f = |t: f64| 0.5 * t - 2e-6;
+        let r = rail(a, b, bernstein(f, a, b), 0.0);
+        let met = proved(read(&seam(-9.0, 9.0), &r, (a, b), 0.0, held));
+        assert!(met.events.is_empty(), "{met:?}");
+        assert!(met.ends[0].is_some_and(|e| e.side > 0.0), "{met:?}");
+        // As far off, across at 0.002, 200 reaches on: the end's record, or a crossing. An end held
+        // by nothing is off the seam, and the crossing is one.
+        let f = |t: f64| 1e-3 * t - 2e-6;
+        let r = rail(a, b, bernstein(f, a, b), 0.0);
+        let got = read(&seam(-9.0, 9.0), &r, (a, b), 0.0, held);
+        assert!(is_undecided(&got), "{got:?}");
+        let met = proved(read(&seam(-9.0, 9.0), &r, (a, b), 0.0, [None; 2]));
+        assert_eq!(met.events.len(), 1, "{met:?}");
+        assert!(
+            met.ends[0].is_some_and(|e| !e.on && e.side < 0.0),
+            "{met:?}"
+        );
+        // From the end up to 1e-3 off, and back across at 1.
+        let f = |t: f64| 4e-3 * t * (1.0 - t);
+        let r = rail(a, b, bernstein(f, a, b), 0.0);
+        let met = proved(read(&seam(-9.0, 9.0), &r, (a, b), 0.0, held));
+        assert!(met.ends[0].is_some_and(|e| e.side > 0.0), "{met:?}");
+        let [e] = met.events.as_slice() else {
+            panic!("{met:?}")
+        };
+        assert!((e.t - 1.0).abs() < 1e-9, "{e:?}");
+        assert_eq!(e.turn, Turn::Cross { ahead: false });
+    }
+
+    /// A curve across the seam cut in two there, each half's end recorded a little off it, on either
+    /// side: the halves come and go on opposite sides, and neither crosses it again.
+    #[test]
+    fn a_vertex_on_the_seam_is_crossed_whatever_its_ends_say() {
+        for (p, q) in [
+            (1e-9, 1e-9),
+            (1e-9, -1e-9),
+            (-1e-9, 1e-9),
+            (-1e-9, -1e-9),
+            (0.0, 0.0),
+        ] {
+            let sides = [(-2.0, 0.0, p), (0.0, 2.0, q)].map(|(a, b, off)| {
+                let r = rail(a, b, bernstein(|t| 0.1 * t + off, a, b), 0.0);
+                let met = proved(read(&seam(-9.0, 9.0), &r, (a, b), 0.0, [None; 2]));
+                assert!(met.events.is_empty(), "{p} {q}: {met:?}");
+                met.ends[usize::from(b == 0.0)].unwrap().side
+            });
+            assert_eq!(sides, [-1.0, 1.0], "{p} {q}");
+        }
+    }
+
+    /// Two pieces of one seam give a crossing at their joint the same turn, at the end each has
+    /// there; one elsewhere is the piece's that holds it, and past the seam's end it is none.
+    #[test]
+    fn a_crossing_at_a_joint_is_both_pieces() {
+        let below = seam(-9.0, 0.5);
+        let above = seam(0.5, 3.0);
+        for (at, stands) in [
+            (0.5, [Some(Stand::End(1)), Some(Stand::End(0))]),
+            (1.0, [None, Some(Stand::Inside(1.0))]),
+            (0.0, [Some(Stand::Inside(0.0)), None]),
+            (4.0, [None, None]),
+        ] {
+            let r = rail(-2.0, 5.0, bernstein(|t| 0.01 * (t - at), -2.0, 5.0), 0.0);
+            for (piece, stand) in [&below, &above].into_iter().zip(stands) {
+                let met = proved(read(piece, &r, (-2.0, 5.0), 0.0, [None; 2]));
+                let got = met.events.first().map(|e| e.stand);
+                match (got, stand) {
+                    (Some(Stand::Inside(x)), Some(Stand::Inside(y))) => {
+                        assert!((x - y).abs() < 1e-9, "{x} {y}");
+                    }
+                    (got, stand) => assert_eq!(got, stand, "{at}"),
+                }
+                assert!(met.events.len() <= 1, "{met:?}");
+            }
+        }
+    }
+
+    /// Near a sphere's pole every meridian is close: a circle round the pole, a few times the reach
+    /// from it, still meets the seam once, and its half on the other side of the pole not at all.
+    #[test]
+    fn a_small_circle_about_the_pole_meets_the_seam_once() {
+        let ball: Surface = Sphere::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward)
+            .unwrap()
+            .into();
+        let res = scx_num::units::Resolution::DEFAULT;
+        let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        let meridian: Curve = scx_curve::Circle::new(frame, Length::from_mm(10.0), Sense::Forward)
+            .unwrap()
+            .into();
+        let half = over(0.0, 0.5 * std::f64::consts::PI);
+        let pc = scx_surface::pcurve_of(&meridian, &ball, half, res).unwrap();
+        let piece = SeamPiece::new(&ball, &meridian, &pc, half, REACH);
+        for r in [5.0 * REACH, 0.1] {
+            let z = (100.0 - r * r).sqrt();
+            let f = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            let c: Curve = scx_curve::Circle::new(f, Length::from_mm(r), Sense::Forward)
+                .unwrap()
+                .into();
+            for (a, b, n) in [(-1.0, 1.0, 1), (2.0, 4.0, 0)] {
+                let pc = scx_surface::pcurve_of(&c, &ball, over(a, b), res).unwrap();
+                let met = proved(read(&piece, &(c.clone(), pc), (a, b), 0.0, [None; 2]));
+                assert_eq!(met.events.len(), n, "{r} {a}: {met:?}");
+                assert_eq!(met.ends, [None; 2], "{r} {a}");
+            }
+        }
+    }
+
+    /// The two seams of a torus, each closed at their one corner, against circles of the wall:
+    /// away from the corner a circle crosses the one seam it is square to, once, in any period,
+    /// and through the corner that seam at its end.
+    #[test]
+    fn a_torus_s_two_seams_are_read_one_by_one() {
+        use std::f64::consts::TAU;
+        let (big, small) = (20.0, 6.0);
+        let wall: Surface = scx_surface::Torus::new(
+            Frame::WORLD,
+            Length::from_mm(big),
+            Length::from_mm(small),
+            Sense::Forward,
+        )
+        .unwrap()
+        .into();
+        let res = scx_num::units::Resolution::DEFAULT;
+        let circle = |f: Frame, r: f64| -> Curve {
+            scx_curve::Circle::new(f, Length::from_mm(r), Sense::Forward)
+                .unwrap()
+                .into()
+        };
+        // Round the tube at the turn `a`, and round the axis at the tube's turn `a`.
+        let tube = |a: f64| {
+            let out = Vec3::X * scx_num::fmath::cos(a) + Vec3::Y * scx_num::fmath::sin(a);
+            let axis = Vec3::Y * scx_num::fmath::cos(a) - Vec3::X * scx_num::fmath::sin(a);
+            circle(
+                Frame::new(Point3::ORIGIN + out * big, -axis, out).unwrap(),
+                small,
+            )
+        };
+        let round = |a: f64| {
+            let at = Point3::new(0.0, 0.0, small * scx_num::fmath::sin(a));
+            circle(
+                Frame::new(at, Vec3::Z, Vec3::X).unwrap(),
+                big + small * scx_num::fmath::cos(a),
+            )
+        };
+        let whole = over(0.0, TAU);
+        let on = |c: Curve, o: Extent1d| {
+            let pc = scx_surface::pcurve_of(&c, &wall, o, res).unwrap();
+            (c, pc)
+        };
+        let piece = |c: Curve| {
+            let (c, pc) = on(c, whole);
+            SeamPiece::new(&wall, &c, &pc, whole, REACH)
+        };
+        let (meridian, equator) = (piece(tube(0.0)), piece(round(0.0)));
+        for (a, at_corner) in [(0.5, false), (-2.0, false), (0.0, true)] {
+            for (seam, other, rail) in [
+                (&equator, &meridian, tube(a)),
+                (&meridian, &equator, round(a)),
+            ] {
+                let r = on(rail, over(-1.0, 1.0));
+                let met = proved(read(seam, &r, (-1.0, 1.0), 0.0, [None; 2]));
+                let [e] = met.events.as_slice() else {
+                    panic!("{a}: {met:?}")
+                };
+                assert!(e.t.abs() < 1e-9, "{a}: {e:?}");
+                assert!(matches!(e.turn, Turn::Cross { .. }), "{a}: {e:?}");
+                assert_eq!(matches!(e.stand, Stand::End(_)), at_corner, "{a}: {e:?}");
+                let met = proved(read(other, &r, (-1.0, 1.0), 0.0, [None; 2]));
+                assert_eq!(met == Contacts::NONE, !at_corner, "{a}: {met:?}");
+                assert_eq!(met.along.is_empty(), !at_corner, "{a}: {met:?}");
+            }
+        }
+    }
+
+    /// An offset wall that is not exactly its net has no enclosure of its partials: the crossing is
+    /// read there as on any wall, and the reading owes the wall's speed.
+    #[test]
+    fn a_wall_with_no_enclosure_owes_its_speed() {
+        use scx_surface::{Definition, Offset, Plane, Procedural};
+        let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let net = Plane::new(at(0.5 + 0.3 * REACH))
+            .to_nurbs(&Extent2d::from_bounds(-3.0, -3.0, 3.0, 3.0).unwrap())
+            .unwrap();
+        let offset = Offset::from_net(
+            Plane::new(at(0.0)).into(),
+            Length::from_mm(0.5),
+            net,
+            0.4 * REACH,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let wall = Surface::from(Procedural::new(Definition::Offset(offset)).unwrap());
+        let line = |p: Point2, d: Vec2| -> (Curve, Curve2) {
+            (
+                Line::new(Point3::new(p.x, p.y, 0.5), Vec3::new(d.x, d.y, 0.0))
+                    .unwrap()
+                    .into(),
+                Curve2::Line(Line2::new(p, d).unwrap()),
+            )
+        };
+        let (c, pc) = line(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0));
+        let piece = SeamPiece::new(&wall, &c, &pc, over(-2.0, 2.0), REACH);
+        let r = line(Point2::new(0.0, 1.0), Vec2::new(1.0, 0.0));
+        let met = read(&piece, &r, (-1.0, 1.5), 0.0, [None; 2]).unwrap();
+        let Met::Undecided(Undecided {
+            unproved:
+                Some(Unproved {
+                    found: Found::Contacts(c),
+                    owed: Some(Owed::SeamWallSpeed),
+                }),
+            ..
+        }) = &met
+        else {
+            panic!("{met:?}")
+        };
+        let [e] = c.events.as_slice() else {
+            panic!("{met:?}")
+        };
+        assert!(matches!(e.stand, Stand::Inside(s) if (s - 1.0).abs() < 1e-9));
+    }
+
+    /// A gap that is only sampled, or not known, proves neither a crossing nor a miss: both come
+    /// marked. A curve whose box is out of reach misses whatever is known of its pcurve.
+    #[test]
+    fn a_gap_not_proved_proves_nothing() {
+        let piece = seam(-9.0, 9.0);
+        for gap in [Bound::Sampled(1e-9), Bound::Unknown] {
+            for (at, hits) in [(0.5, true), (-3.0, false)] {
+                let (curve, pcurve) =
+                    rail(-2.0, 2.0, bernstein(|t| 0.1 * (t - at), -2.0, 2.0), 0.0);
+                let on = OnWall {
+                    curve: &curve,
+                    pcurve: &pcurve,
+                    over: over(-2.0, 2.0),
+                    gap,
+                    held: [None; 2],
+                };
+                let mut budget = Budget::new(100_000);
+                let met = piece.meets(&on, &mut budget, &Stop::new()).unwrap();
+                if !hits {
+                    // From 0.1 off the seam on: apart in space, whatever the pcurve says.
+                    assert_eq!(met, Met::Miss);
+                    continue;
+                }
+                let Met::Undecided(Undecided {
+                    unproved: Some(Unproved { found, owed: None }),
+                    ..
+                }) = met
+                else {
+                    panic!("{gap:?}: {met:?}")
+                };
+                assert!(matches!(found, Found::Contacts(c) if c.events.len() == 1));
+            }
+        }
+    }
+
+    /// A face cut open along a slanted edge: a curve far from it is clear and one that goes on from
+    /// its end meets it there; one across it is not decided.
+    #[test]
+    fn a_slanted_seam_is_clear_met_at_its_end_or_not_decided() {
+        let (c, pc) = rail(-2.0, 2.0, bernstein(|t| 1e-3 * t, -2.0, 2.0), 0.0);
+        let piece = SeamPiece::new(&wall(), &c, &pc, over(-2.0, 2.0), REACH);
+        let r = rail(-2.0, 2.0, [0.02; 4], 0.0);
+        let met = proved(read(&piece, &r, (-2.0, 2.0), 0.0, [None; 2]));
+        assert_eq!(met, Contacts::NONE);
+        let r = rail(
+            2.0,
+            4.0,
+            bernstein(|t| 2e-3 + 0.1 * (t - 2.0), 2.0, 4.0),
+            0.0,
+        );
+        let got = read(&piece, &r, (2.0, 4.0), 0.0, [None; 2]);
+        assert!(is_undecided(&got), "{got:?}");
+        let got = read(&piece, &r, (2.0, 4.0), 0.0, [Some(Stand::End(0)), None]);
+        assert!(is_undecided(&got), "{got:?}");
+        let got = read(&piece, &r, (2.0, 4.0), 0.0, [None, Some(Stand::End(1))]);
+        assert!(is_undecided(&got), "{got:?}");
+        let held = [Some(Stand::End(1)), None];
+        let met = proved(read(&piece, &r, (2.0, 4.0), 0.0, held));
+        assert!(met.events.is_empty(), "{met:?}");
+        assert_eq!(
+            met.ends.map(|e| e.map(|e| e.stand)),
+            [Some(Stand::End(1)), None]
+        );
+        let r = rail(-2.0, 2.0, bernstein(|t| 0.01 * (t - 1.0), -2.0, 2.0), 0.0);
+        let got = read(&piece, &r, (-2.0, 2.0), 0.0, [None; 2]);
+        assert!(is_undecided(&got), "{got:?}");
+    }
+
+    /// t2's crossing under a loose gap: the curve crosses the seam at 0.5 and at -0.5, a quarter of
+    /// the gap off it between. The piece round 0.5 is not missed, and no touch at 0 stands for the
+    /// two; known a hundred times nearer, each is found by itself.
+    #[test]
+    fn a_loose_gap_hides_no_crossing() {
+        let (a, b) = (-2.0, 2.0);
+        let r = rail(a, b, bernstein(|t| 1e-6 * (t * t - 0.25), a, b), 0.0);
+        for (p, q) in [
+            (0.4, 0.6),
+            (-1.0, 1.0),
+            (-2.0, 2.0),
+            (-9.0, 9.0),
+            (0.5, 3.0),
+        ] {
+            let got = read(&seam(p, q), &r, (a, b), 1e-6, [None; 2]);
+            assert!(is_undecided(&got), "{p} {q}: {got:?}");
+        }
+        for (p, q, at) in [
+            (0.4, 0.6, vec![0.5]),
+            (-1.0, 1.0, vec![-0.5, 0.5]),
+            (0.6, 0.9, vec![]),
+        ] {
+            let met = proved(read(&seam(p, q), &r, (a, b), 1e-10, [None; 2]));
+            let ts: Vec<f64> = met.events.iter().map(|e| e.t).collect();
+            assert_eq!(ts.len(), at.len(), "{p} {q}: {met:?}");
+            assert!(ts.iter().zip(&at).all(|(t, x)| (t - x).abs() < 1e-9));
+            let crosses =
+                |e: &Event| matches!(e.turn, Turn::Cross { ahead } if ahead == (e.t > 0.0));
+            assert!(met.events.iter().all(crosses), "{met:?}");
+        }
+        // Past where the band goes the piece is missed, the loose gap and all.
+        let got = read(&seam(1.5, 1.9), &r, (a, b), 1e-6, [None; 2]);
+        assert_eq!(got, Ok(Met::Miss));
+    }
+
+    /// A curve that runs beside the seam within its gap for longer than the reach, or comes so
+    /// near and not to it, may cross it: no miss.
+    #[test]
+    fn a_curve_within_its_gap_of_the_seam_is_no_miss() {
+        let (a, b) = (-2.0, 2.0);
+        for f in [
+            |_: f64| 5e-7,
+            |t: f64| 1e-6 * (t * t + 0.25),
+            |t: f64| -1e-6 * (t * t + 0.25),
+        ] {
+            let r = rail(a, b, bernstein(f, a, b), 0.0);
+            let got = read(&seam(-9.0, 9.0), &r, (a, b), 1e-6, [None; 2]);
+            assert!(is_undecided(&got), "{got:?}");
+            let met = proved(read(&seam(-9.0, 9.0), &r, (a, b), 1e-8, [None; 2]));
+            assert!(met.events.is_empty() && met.along.is_empty(), "{met:?}");
+        }
+    }
+
+    /// t2's joint: straight pieces that meet at a knot on the seam. A touch from either side, one
+    /// crossing where they go on, whichever way; and a smooth curve split at its lowest place.
+    #[test]
+    fn a_knot_on_the_seam_is_one_place() {
+        for gap in [0.0, 1e-6] {
+            for (p, q) in [
+                (1.0, 1.0),
+                (-1.0, -1.0),
+                (-1.0, 1.0),
+                (1.0, -1.0),
+                (1.0, -3.0),
+            ] {
+                let r = bent(&[(-1.0, 0.001 * p), (0.0, 0.0), (1.0, 0.001 * q)]);
+                let met = proved(read(&seam(-2.0, 2.0), &r, (-1.0, 1.0), gap, [None; 2]));
+                let [e] = met.events.as_slice() else {
+                    panic!("{p} {q}: {met:?}")
+                };
+                assert!(e.t.abs() < 1e-9, "{p} {q}: {e:?}");
+                let turn = if p == q {
+                    Turn::Touch { side: p }
+                } else {
+                    Turn::Cross { ahead: q > 0.0 }
+                };
+                assert_eq!(e.turn, turn, "{p} {q}");
+                assert_eq!(met.ends, [None; 2], "{p} {q}");
+            }
+            // `s t^2` in two pieces, a knot three times over at 0.
+            for s in [1.0, -1.0] {
+                let knots = [[-1.0; 4].as_slice(), &[0.0; 3], &[1.0; 4]].concat();
+                let knots = || KnotVector::new(3, knots.clone()).unwrap();
+                let u = [1.0, 1.0 / 3.0, 0.0, 0.0, 0.0, 1.0 / 3.0, 1.0].map(|u| 0.1 * s * u);
+                let t = |i: usize| -1.0 + i as f64 / 3.0;
+                let three = (0..7).map(|i| [1.0, u[i], t(i)]).collect();
+                let two = (0..7).map(|i| [u[i], t(i)]).collect();
+                let r = (
+                    Curve::Nurbs(Arc::new(NurbsCurve::new(knots(), three, None).unwrap())),
+                    Curve2::Nurbs(Arc::new(NurbsCurve::new(knots(), two, None).unwrap())),
+                );
+                let met = proved(read(&seam(-2.0, 2.0), &r, (-1.0, 1.0), gap, [None; 2]));
+                let [e] = met.events.as_slice() else {
+                    panic!("{s}: {met:?}")
+                };
+                assert!(e.t.abs() < 1e-7, "{e:?}");
+                assert_eq!(e.turn, Turn::Touch { side: s });
+            }
+        }
+    }
+
+    /// A pcurve so many turns off that the line's copies are one double, or a rounding wider than the
+    /// reach, is not decided, and at once; one a thousand turns off is read.
+    #[test]
+    fn copies_not_told_apart_are_not_counted() {
+        for (turns, read_it) in [
+            (1000.0, true),
+            (1e9, false),
+            (9_007_199_254_740_992.0, false),
+            (-9_007_199_254_740_992.0, false),
+            (1e300, false),
+        ] {
+            let r = rail(-2.0, 2.0, bernstein(|t| 0.1 * t, -2.0, 2.0), turns);
+            let on = OnWall {
+                curve: &r.0,
+                pcurve: &r.1,
+                over: over(-2.0, 2.0),
+                gap: Bound::Proved(1e-9),
+                held: [None; 2],
+            };
+            let mut budget = Budget::new(1000);
+            let got = seam(-9.0, 9.0).meets(&on, &mut budget, &Stop::new());
+            if read_it {
+                assert_eq!(proved(got).events.len(), 1);
+            } else {
+                assert!(is_undecided(&got), "{turns}: {got:?}");
+            }
+        }
+        assert_eq!(copies(0.5, 0.7), Some((1, 0)));
+        assert_eq!(copies(-1.5, 2.0), Some((-1, 2)));
+        assert_eq!(copies(0.0, 5000.0), None);
+        assert_eq!(copies(f64::NAN, 1.0), None);
+        assert_eq!(copies(0.0, f64::INFINITY), None);
+        assert_eq!(copies(9e15, 9e15), None);
+    }
+
+    /// A curve on a torus's equator, twice round and either way, shares with a piece of it each
+    /// stretch it passes, cut at the piece's ends.
+    #[test]
+    fn a_run_along_a_closed_line_keeps_every_turn() {
+        use std::f64::consts::TAU;
+        let (big, small) = (20.0, 6.0);
+        let wall: Surface = scx_surface::Torus::new(
+            Frame::WORLD,
+            Length::from_mm(big),
+            Length::from_mm(small),
+            Sense::Forward,
+        )
+        .unwrap()
+        .into();
+        let equator: Curve =
+            scx_curve::Circle::new(Frame::WORLD, Length::from_mm(big + small), Sense::Forward)
+                .unwrap()
+                .into();
+        let line = |from: f64, way: f64| {
+            Curve2::Line(Line2::new(Point2::new(from, 0.0), Vec2::new(way, 0.0)).unwrap())
+        };
+        let piece = SeamPiece::new(&wall, &equator, &line(0.0, 1.0), over(1.0, 2.0), REACH);
+        let back: Curve = scx_curve::Circle::new(
+            Frame::new(Point3::ORIGIN, -Vec3::Z, Vec3::X).unwrap(),
+            Length::from_mm(big + small),
+            Sense::Forward,
+        )
+        .unwrap()
+        .into();
+        for (r, first) in [
+            ((equator.clone(), line(0.0, 1.0)), 1.0),
+            ((back, line(TAU, -1.0)), TAU - 2.0),
+        ] {
+            for turns in [1, 2] {
+                let end = TAU * f64::from(turns);
+                let met = proved(read(&piece, &r, (0.0, end), 0.0, [None; 2]));
+                assert_eq!(met.along.len(), turns as usize, "{met:?}");
+                for (i, along) in met.along.iter().enumerate() {
+                    let at = first + TAU * i as f64;
+                    let off = (along.min() - at).abs().max((along.max() - at - 1.0).abs());
+                    assert!(off < 1e-12, "{met:?}");
+                }
+            }
+        }
+    }
+
+    /// A curve that runs along the seam's line and leaves it exactly at the piece's end meets it in one
+    /// point whose sides are not known; along it as far as another piece's inside it is a run.
+    #[test]
+    fn a_run_to_the_piece_s_end_alone_is_not_decided() {
+        let r = bent(&[(-1.0, 0.0), (0.0, 0.0), (1.0, 0.5)]);
+        let got = read(&seam(0.0, 2.0), &r, (-1.0, 1.0), 0.0, [None; 2]);
+        assert!(is_undecided(&got), "{got:?}");
+        let met = proved(read(&seam(-0.5, 2.0), &r, (-1.0, 1.0), 0.0, [None; 2]));
+        assert_eq!(met.along.len(), 1, "{met:?}");
+        let got = read(&seam(0.5, 2.0), &r, (-1.0, 1.0), 0.0, [None; 2]);
+        assert_eq!(got, Ok(Met::Miss));
+    }
+}

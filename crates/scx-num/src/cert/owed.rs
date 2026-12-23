@@ -200,4 +200,5 @@ owed_kinds! {
     EditPairs = 77, "edit_pairs", "solidcore::topology::brep::local_operation::refuse_unsound", pending;
     LensBends = 81, "lens_bends", "none", pending;
     OffsetLength = 76, "offset_length", "none", pending;
+    SeamWallSpeed = 86, "seam_wall_speed", "none", pending;
 }
