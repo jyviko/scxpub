@@ -150091,3 +150091,20 @@ After review (t2 1225Q): the wall's axis is read where it meets the flat, wherev
 normal by more than the tolerance over the height built in keeps the corners' path; the scope is checked before a size is refused; a setback, turn or
 corner style keeps the corners' path; the joined rim records the whole move of every join, common ends included, and a piece moved further than the
 approximation tolerance stays apart; the crease's band comes from the crease in the changes, and each band names the ask its edge is in.
+
+
+
+
+### PF7366 as built (12-23): a circle a sweep turns into an ellipse keeps one closed wall
+
+**Before.** A segment holds no whole ellipse, so a section held a stretched circle as two halves, and each half made a wall: two faces where the pin has one. Reached by a rail with `RailFit::Stretch` and by a profile leaning off square under an end scale, in `scx_make::sweep`'s skin and in `scx_paths::sweep_point_path`, solid and open.
+
+**Now.** The sections are still paired by the halves, and the halves are joined into the one curve they are (`half_joins`, `scx_make::halves`, `halves_chain`): `Section::with_joins` for a solid's loft, one B-spline joined once in the profile's plane (`run_form`) for a sheet's. The first half goes on nothing, so the wall's seam stays at the circle's start. The second goes on the first only where the two run on smoothly (`one_wall_over_cut`), as a crease is an edge. `SweepFaces` names the wall `Wall::Face`, not `Wall::Split`.
+
+**Pin 6fc7c8262c:** a disc 3 faces and 3 edges, a ring 4 and 6, an open circle 1 and 3, by a Stretch rail along a line or a straight span and leaning 30 degrees under an end scale of 2. The pin skins the full arc as one curve.
+
+**Not in this slice (PF7381):** a closed smooth profile drawn in several pieces (an ellipse of four conics, a circle of two arcs) is one wall in the pin's skinned sweeps and a wall a piece here; and joins asked for with a rail, a twist or an end scale are not read.
+
+Tests: `path_sweep::a_circle_swept_into_ellipses_keeps_one_wall`; changed: `sweep_skin::a_stretching_rail_makes_a_circle_an_ellipse`, the ellipse sections of `loft_rails` (their halves are now given as joined, one wall as the pin's).
+
+sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured.

@@ -685,7 +685,8 @@ fn rails_size_the_profile_along_a_straight_path() {
 /// one and round a corner (a wall either side of the mitre), and one leaning under an end scale.
 /// The pin's skin takes the full arc as one curve. Each wall has its seam from the circle's
 /// start to its image at the end, wherever on the circle it starts, and one edge round each end.
-/// Stretched from 1 to `k` across: `pi r^2 h (1 + k) / 2`. Leaning `g`, the scale sizes the part
+/// Stretched from 1 to `k` across: `pi r^2 h (1 + k) / 2`; by a parallel rail round the corner,
+/// `pi r^2` times the path's length. Leaning `g`, the scale sizes the part
 /// square to the path alone: `pi r^2 cos g h (1 + e + e^2) / 3`.
 #[test]
 fn a_circle_swept_into_ellipses_keeps_one_wall() {
@@ -716,20 +717,16 @@ fn a_circle_swept_into_ellipses_keeps_one_wall() {
     };
     let across = out(vec![p3(2.0, 0.0, 10.0)]);
     let bent = out(vec![p3(2.0, 2.0, 10.0)]);
-    let turned = out(vec![p3(1.5, 0.0, 10.0), p3(2.0, 10.0, 10.0)]);
-    let g = 30.0_f64.to_radians();
-    let leaning = Frame::new(
-        Point3::ORIGIN,
-        p3(0.0, -g.sin(), g.cos()) - Point3::ORIGIN,
-        Vec3::X,
-    );
+    let turned = out(vec![p3(1.0, 0.0, 10.0), p3(1.0, 10.0, 10.0)]);
+    let (sin, cos) = fmath::sin_cos(30.0_f64.to_radians());
+    let leaning = Frame::new(Point3::ORIGIN, p3(0.0, -sin, cos) - Point3::ORIGIN, Vec3::X);
     let leaning = leaning.unwrap();
     let grown = PathFrame::Shaped(Shape {
         end_scale: 2.0,
         ..Shape::PLAIN
     });
     let stretched = Some(15.0 * PI);
-    let sized = Some(PI * g.cos() * 10.0 * 7.0 / 3.0);
+    let sized = Some(PI * cos * 10.0 * 7.0 / 3.0);
     let cases = [
         ("line", disc(0.0), flat, &line, &across, stretched, 1, 1),
         (
@@ -753,7 +750,16 @@ fn a_circle_swept_into_ellipses_keeps_one_wall() {
             1,
         ),
         ("bent span", disc(0.0), flat, &span(2.0), &bent, None, 1, 1),
-        ("corner", disc(0.0), flat, &corner, &turned, None, 1, 2),
+        (
+            "corner",
+            disc(0.0),
+            flat,
+            &corner,
+            &turned,
+            Some(20.0 * PI),
+            1,
+            2,
+        ),
         (
             "pipe",
             pipe.clone(),

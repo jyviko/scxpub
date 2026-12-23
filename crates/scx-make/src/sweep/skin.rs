@@ -642,7 +642,7 @@ pub fn chain_skin_runs(chain: &Polycurve, joins: &[bool]) -> Option<Vec<bool>> {
 ///
 /// [`Unsupported::Segment`] for a whole circle (a loop of its own, never a run's piece),
 /// numbered in `run`; [`MakeError::Loft`] for pieces that do not meet.
-pub fn run_form(run: &[Segment], zone: f64) -> Result<scx_nurbs::NurbsCurve<3>, MakeError> {
+pub fn run_form(run: &[Segment], zone: f64) -> Result<NurbsCurve<3>, MakeError> {
     let lift = |p: Point2| [p.x, p.y, 0.0];
     let pieces = run
         .iter()
