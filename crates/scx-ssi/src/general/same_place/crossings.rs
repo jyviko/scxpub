@@ -90,7 +90,8 @@ pub(in super::super) type Along<'c> = ([&'c Curve2; 2], Extent1d);
 /// # Errors
 ///
 /// [`Cut::End`] when `budget` runs out or `stop` is set.
-// perf: a grid of up to 16 by 16 cells, for a piece not proved parallel only.
+// perf: a grid of up to 16 by 16 cells, for a piece not proved parallel only. Each depth reads every
+// cell again, those it had cleared before too.
 #[allow(clippy::too_many_arguments)] // the pair, the piece, the limits and the curves
 pub(in super::super) fn uncovered(
     s: [&Surface; 2],

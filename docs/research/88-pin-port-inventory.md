@@ -144663,6 +144663,9 @@ A spline wall read twice (a sheet folded, a notch fitted to it) is two nets a fi
   sheet that comes back to the same place stays, and so does one not proved. `on_stretch`, which takes a straddling bracket too, only
   refuses a branch or drops a side's point that a longer stretch covers.
 - sampled: in Sample a run not told beside a side (`Region::unmet`) is left to `CoincidentPatches`; Prove refuses it. `Region`'s walk over the lattice and `is_shared` stay sampled in every mode, owing `CoincidentPatches` (row PF7184).
+- Slow: every depth of a grid reads the whole piece again. A flat strip against a ramp 160 resolutions wide spends two thirds of its
+  instructions in `uncovered`, nearly all on two grids of 16 by 16 cells of which 224 of 256 held no crossing at the depth before; a refused
+  piece 64 wide spends nearly three quarters in `paired`, on feet and compositions of grids asked again for the angle alone.
 - docs/12: `spline-skin-past-the-resolution-taken`.
 
 ## PF6628 as built (2026-12-22)
