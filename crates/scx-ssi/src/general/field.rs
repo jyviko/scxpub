@@ -5457,7 +5457,8 @@ fn standing(near: &[Near], live: &[bool]) -> Vec<Near> {
 /// The pieces read as valleys once the contacts that `live` marks are no isolated ones: for each
 /// of `pieces`, a piece's own contacts by their places, whether it is asked, and the marks of the
 /// contacts left when all asked are answered. A piece with no contact left is not asked: each it
-/// gave is an arc's end ([`off_traced_poles`]), and it holds no zero outside them.
+/// gave is an arc's end ([`off_traced_poles`]) or a rim run's ([`touch_of_run`]), and it holds
+/// no zero outside them.
 fn left_by_valleys<'r>(
     live: &[bool],
     pieces: impl Iterator<Item = &'r Range<usize>>,
@@ -5776,15 +5777,16 @@ fn close_rim_gaps(
     };
     let sides: Vec<(usize, f64, [f64; 2])> =
         spans.iter().map(|(uv, r, _)| on_side(uv, r)).collect();
-    // The arcs' ends on the rim, by the side each may lie on.
-    let ends: Vec<Point2> = chains
+    // The arcs' ends on the rim, by the side each may lie on, and whether the arc is a point.
+    let ends: Vec<(Point2, bool)> = chains
         .iter()
         .filter_map(|c| Some((c, c.ends?)))
         .flat_map(|(c, e)| {
+            let point = is_point(c);
             [(e[0], c.verts.first()), (e[1], c.verts.last())]
                 .into_iter()
                 .filter(|(o, _)| *o == Open::Rim)
-                .filter_map(|(_, v)| v.map(|v| v.0))
+                .filter_map(move |(_, v)| v.map(|v| (v.0, point)))
         })
         .collect();
     let mut added = Vec::new();
@@ -5799,14 +5801,17 @@ fn close_rim_gaps(
             });
             // Or as an arc that starts here: the run is that arc's, whatever ends further on,
             // and a span over the arc would leave it as a second curve on the run, or, where
-            // it is shorter than the resolution, as a touch in the middle of it.
+            // it is shorter than the resolution, as a touch in the middle of it. A crossing
+            // taken at this place alone goes nowhere: the run goes on past it, or not, as it
+            // does where no arc is ([`point_of_run`] takes it into the run).
             let here = side_point(edge, fixed, from);
-            if abuts || ends.iter().any(|&p| same_place(p, here)) {
+            if abuts || ends.iter().any(|&(p, point)| !point && same_place(p, here)) {
                 continue;
             }
             let next = ends
                 .iter()
-                .filter_map(|p| {
+                .filter(|(p, _)| !same_place(*p, here))
+                .filter_map(|(p, _)| {
                     let (at, x) = if edge < 2 { (p.x, p.y) } else { (p.y, p.x) };
                     (at.to_bits() == fixed.to_bits() && past(x)).then_some(x)
                 })
@@ -5977,6 +5982,13 @@ fn same_place(a: Point2, b: Point2) -> bool {
     (a.x - b.x).abs() + (a.y - b.y).abs() <= 1e-12 * (1.0 + a.x.abs() + a.y.abs())
 }
 
+/// Whether the traced chain `c` has no length: one place ([`same_place`]).
+fn is_point(c: &Chain) -> bool {
+    c.verts
+        .first()
+        .is_some_and(|p| c.verts.iter().all(|v| same_place(v.0, p.0)))
+}
+
 /// Whether the traced chain `c` has no length and lies on the rim run `run`, off its ends: a
 /// crossing of the rim taken at the corner of two squares (a rail on the other surface at a
 /// knot, row PF7189). Over a run the field leaves the rim at a signed rate, so its zeros by
@@ -5990,11 +6002,28 @@ fn point_of_run(c: &Chain, run: &Chain) -> bool {
     };
     let on = |x: f64, a: f64, b: f64| a.min(b) <= x && x <= a.max(b);
     c.ends.is_some()
-        && c.verts.iter().all(|v| same_place(v.0, p))
+        && is_point(c)
         && !same_place(p, a)
         && !same_place(p, b)
         && on(p.x, a.x, b.x)
         && on(p.y, a.y, b.y)
+}
+
+/// Whether the contact `n` is a point of the rim run `run`: its deepest point is within the
+/// tolerance of the run, which is straight in the net side's uv along one side of the rim. A
+/// contact answers its square's zeros as that one point, any loop there no deeper than the
+/// field's rounding ([`Near::wide`]); where the point is on the run, the run answers them. A
+/// second answer at one place, it had the run's end beside it refused, or stood as a touch on
+/// the curve (row PF7189: a rail over the other surface up to a knot, on it at the knot, within
+/// a span's bar of it after).
+fn touch_of_run(ns: &Surface, n: &Near, run: &Chain, tol: f64) -> bool {
+    let (Some(&(a, _)), Some(&(b, _))) = (run.verts.first(), run.verts.last()) else {
+        return false;
+    };
+    let onto = |x: f64, a: f64, b: f64| x.clamp(a.min(b), a.max(b));
+    let foot = Point2::new(onto(n.uv.x, a.x, b.x), onto(n.uv.y, a.y, b.y));
+    (a.x.to_bits() == b.x.to_bits() || a.y.to_bits() == b.y.to_bits())
+        && (ns.point(n.uv) - ns.point(foot)).length() <= tol
 }
 
 /// Joins each rim run's loose end to the traced chain whose end on the rim lies at the
@@ -7139,10 +7168,15 @@ pub(super) fn traced(
         })?;
     // The rim runs' loose ends, before any traced chain continues them (row PF2765).
     let mut run_ends: Vec<Point2> = Vec::new();
+    // The contacts that are no point of a rim run ([`touch_of_run`]).
+    let mut alone = vec![true; near.len()];
     if !spans.is_empty() {
         close_rim_gaps(ns, &form, ne, &chains, &mut spans, tol);
         let runs = rim_runs(ns, ne, &spans, tol, bar);
         run_ends = loose_ends(&runs);
+        for (k, n) in alone.iter_mut().zip(&near) {
+            *k = !runs.iter().any(|r| touch_of_run(ns, n, r, tol));
+        }
         join_rim_runs(&mut chains, runs);
     }
     // A closed loop no deeper than the coincidence is a touch (04 11-30, SS4 thin lens),
@@ -7195,7 +7229,11 @@ pub(super) fn traced(
     // A contact at a net pole a traced arc runs to is that arc's end (row PF4788).
     // Kept as marks: `touched` holds places in `near`.
     let arc_verts: Vec<&[(Point2, f64)]> = arcs.iter().map(|a| a.verts.as_slice()).collect();
-    let live = off_traced_poles(ns, &ns_box, poles, &near, &arc_verts, tol);
+    let mut live = off_traced_poles(ns, &ns_box, poles, &near, &arc_verts, tol);
+    // So is one on a rim run the run's (row PF7189).
+    for (live, alone) in live.iter_mut().zip(&alone) {
+        *live &= alone;
+    }
     let stood = standing(&near, &live);
     let found = match touches(&out, &stood, &arcs, tol, budget, stop) {
         Ok(t) => t,

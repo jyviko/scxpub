@@ -30,6 +30,7 @@ use super::super::traced::Branch;
 
 const DIP: f64 = 6e-6;
 const SLOPE: f64 = 0.3;
+const TOL: f64 = 1e-5;
 
 /// The bevel: `v` outward from radius 20 to 21, `u` once round, at height
 /// `SLOPE (r - 20) - dip`; `dip` is `most` all round, or runs through `most`, 0, `-most`, 0
@@ -329,6 +330,95 @@ fn a_rail_that_leaves_the_plane_before_it_crosses_it_leaves_two_curves() {
         assert!(t >= 0.0 && s * t * t * (0.5 - t) / SLOPE <= SPAN, "{t}");
         assert!((rows[1][0][0] - 1.5).abs() < 1e-6, "{:?}", rows[1][0]);
         assert!((rows[1][512][0] - 2.0).abs() < 1e-9, "{:?}", rows[1][512]);
+    }
+}
+
+/// `h = c0 + c1 t + c2 t^2 + c3 t^3` over one span, in Bernstein coefficients.
+fn cubic([c0, c1, c2, c3]: [f64; 4]) -> [f64; 5] {
+    [
+        c0,
+        c0 + c1 / 4.0,
+        c0 + c1 / 2.0 + c2 / 6.0,
+        c0 + 0.75 * c1 + 0.5 * c2 + 0.25 * c3,
+        c0 + c1 + c2 + c3,
+    ]
+}
+
+/// A rail along the plane, to `3e-10`, up to its knot at 1.
+const ALONG: [f64; 5] = [0.0, 3e-10, -3e-10, 3e-10, 0.0];
+
+/// The rail follows the plane to its knot, is under it by a slope of `1e-6` after it, and
+/// crosses it 0.049 further on. The arc over that stretch starts at the run's end: the curve
+/// goes on along it to the crossing, no stretch of the rail laid over the arc in its place.
+#[test]
+fn a_run_goes_on_as_the_arc_that_starts_at_its_end() {
+    let (lean, bend) = (1e-6, 2.04e-5);
+    let past = cubic([0.0, lean, -bend, 0.0]);
+    for first in [false, true] {
+        let rows = feet(&[ALONG, past], first);
+        assert_eq!(rows.len(), 1, "{first}: {rows:?}");
+        let (start, end) = (rows[0][0][0], rows[0][512][0]);
+        assert!(
+            start.abs() < 1e-9 && end >= 1.0 + lean / bend - 1e-6,
+            "{start} {end}"
+        );
+    }
+}
+
+/// The rail follows the plane to its knot, is `1e-14` under it there, up to `4e-12` over it for
+/// a thousandth after, then under it to the end. The crossing by the knot is one place, taken
+/// at the knot: a point of the one curve that runs from end to end, neither its end nor a
+/// touch on it.
+#[test]
+fn a_crossing_at_a_knot_inside_a_run_is_a_point_of_it() {
+    let (s, e) = (1.7e-5, 1e-3);
+    let mut along = ALONG;
+    along[4] = 1e-14;
+    let past = cubic([1e-14, -1.2 * s * e, s * (1.2 + e), -s]);
+    for first in [false, true] {
+        // `branches` holds that there is no touch
+        let rows = feet(&[along, past], first);
+        assert_eq!(rows.len(), 1, "{first}: {rows:?}");
+        let (start, end) = (rows[0][0], rows[0][512]);
+        assert!(
+            start[0].abs() < 1e-9 && (end[0] - 2.0).abs() < 1e-9,
+            "{start:?} {end:?}"
+        );
+        for &[x, y] in &rows[0] {
+            let t = x - 1.0;
+            let graph = (s * t * (t - e) * (1.2 - t) / SLOPE).max(0.0);
+            assert!(
+                (y - if x < 1.0 { 0.0 } else { graph }).abs() < SPAN,
+                "{x} {y} {graph}"
+            );
+        }
+    }
+}
+
+/// The rail comes down onto the plane at its knot, from over it, to second order, dips under
+/// it by a rounding's worth or some `1e-12` for `e`, and rises again: within a span's bar of
+/// the plane it is one curve from the knot on, and the contact the span before the knot sees
+/// there is that curve's end. It was refused, and one touch before the runs were.
+#[test]
+fn a_contact_at_the_end_of_a_run_is_the_runs() {
+    let s = 1.7e-5;
+    let mut before = cubic([0.0, 0.0, -1.2 * s, 0.0]);
+    before.reverse();
+    for e in [1e-5, 1e-4, 3e-4, 1e-3] {
+        let after = cubic([0.0, 1.2 * s * e, -s * (1.2 + e), s]);
+        for first in [false, true] {
+            let rows = feet(&[before, after], first);
+            assert_eq!(rows.len(), 1, "{e:e} {first}: {rows:?}");
+            let (start, end) = (rows[0][0][0], rows[0][512][0]);
+            assert!((start - 1.0).abs() < TOL && end > 1.0 + e, "{start} {end}");
+            for &[x, y] in &rows[0] {
+                let t = x - 1.0;
+                assert!(
+                    y.abs() < SPAN && 1.2 * s * t * t / SLOPE < 2.0 * SPAN,
+                    "{x} {y}"
+                );
+            }
+        }
     }
 }
 
