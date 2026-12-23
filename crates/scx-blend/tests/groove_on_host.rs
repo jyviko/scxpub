@@ -530,7 +530,7 @@ fn comes_from_where_it_lies(what: &str, body: &Brep, rim: &[EdgeId], u: &Brep, c
             let near = curve.invert_within(p, Some(interval), &mut budget, &Stop::new());
             near.unwrap().foot().distance
         }
-        _ => f64::INFINITY,
+        EdgeShape::Collapsed => f64::INFINITY,
     };
     let off = |p: Point3, o: Origin| match o {
         Origin::Face(f) => match body.face(f).unwrap().surface() {
