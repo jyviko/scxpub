@@ -150162,7 +150162,9 @@ approximation tolerance stays apart; the crease's band comes from the crease in 
   of one another).
 - The pin: `kernel-solidcore` `step_in::index` and `node` skip such a record without a word, and `products_no_root_reaches` says what was not reached; its other reader, `solidcore-record` `step/product.rs`, refuses. scx takes the first
   one's result and names the record too.
+- A relationship that a `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` names places a component, whether or not its occurrence could be read (`ProductStructure::placing`); only one said to be of something else, a part's own shape,
+  joins two representations into one shape. Otherwise an occurrence left out would turn its placement into such a link and put the orphan's solid in another product.
 - A child of an occurrence whose parent is missing counts as used: it is not made a top-level product, as in the pin.
-- Tests: scx-p21 `broken_records_are_left_out_and_say_why`; scx-step `a_definition_without_its_product_is_named_and_the_solids_are_read`, and the pin's `an_orphan_chain_is_not_called_a_cycle`,
+- Tests: scx-p21 `broken_records_are_left_out_and_say_why`; scx-step `a_placement_link_of_a_broken_usage_joins_no_shapes`, `a_definition_without_its_product_is_named_and_the_solids_are_read`, and the pin's `an_orphan_chain_is_not_called_a_cycle`,
   `a_cycle_no_top_level_product_reaches_is_said`, `a_cycle_under_a_top_level_product_is_not_called_unreachable`.
 - sampled: none. retries: none.

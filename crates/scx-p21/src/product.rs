@@ -105,6 +105,11 @@ pub struct ProductStructure {
     pub roots: Vec<usize>,
     /// Every styled item.
     pub styles: Vec<StyledItem>,
+    /// The links (indices into [`Self::links`], ascending) that place a component: those a
+    /// `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` names, but for one that says it is of something
+    /// other than an occurrence (a part's own shape). Such a link does not say its two
+    /// representations are one shape, whether or not the occurrence it is for could be read.
+    pub placing: Vec<usize>,
     /// What the file gets wrong, in the order of the records at fault: a record left out
     /// (a relationship, an occurrence, a shape or placement of one, a styled item), an item a
     /// representation lists that is not in the file, or a definition kept without its product.
@@ -996,6 +1001,8 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     let mut pds: BTreeMap<u64, u64> = BTreeMap::new();
     let mut sdrs: Vec<(u64, u64)> = Vec::new(); // (SDR, PDS)
     let mut cdsrs: Vec<(u64, u64, u64)> = Vec::new(); // (CDSR, relationship, PDS)
+    // The relationships that place a component ([`ProductStructure::placing`]).
+    let mut placing: BTreeSet<u64> = BTreeSet::new();
     let mut occurrence_ids: Vec<u64> = Vec::new();
     let mut definition_ids: Vec<u64> = Vec::new();
     let mut link_ids: Vec<(u64, [u64; 2])> = Vec::new(); // (relationship, its representations)
@@ -1030,8 +1037,13 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                 }
             }
             "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" => {
-                let of = reference(id, p, 0).and_then(|rel| Ok((id, rel, reference(id, p, 1)?)));
-                cdsrs.extend(faults.keep(id, of));
+                let rel = reference(id, p, 0);
+                let of = reference(id, p, 1);
+                if let (Ok(rel), Err(_)) = (&rel, &of) {
+                    // What it places is not said, but it is a placement.
+                    placing.insert(*rel);
+                }
+                cdsrs.extend(faults.keep(id, rel.and_then(|rel| Ok((id, rel, of?)))));
             }
             n if occurrence_kind(n).is_some() => occurrence_ids.push(id),
             _ => {}
@@ -1277,6 +1289,15 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         });
     }
     for &(id, rel, d) in &cdsrs {
+        // Kept apart from whether the occurrence was read: one left out must not turn its
+        // placement into a link that joins two products' shapes.
+        let occurs = pds
+            .get(&d)
+            .and_then(|&of| ex.get(of))
+            .is_none_or(|e| occurrence_kind(e.name()).is_some());
+        if occurs {
+            placing.insert(rel);
+        }
         let placed = || {
             let of = faults.needed(ex, &pds, d, PROPERTY)?;
             let link = faults.needed(ex, &links, rel, "a representation relationship")?;
@@ -1297,6 +1318,11 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
     // it is expanded ([`ProductStructure::instances`]), and a chain of mapped items where its
     // bodies are walked, each leaving out what it cannot reach, as the pin's walk does
     // (kernel `step_in/mod.rs`, `node` and `rep_bodies`): never the whole structure.
+    out.placing = placing
+        .iter()
+        .filter_map(|rel| links.get(rel).copied())
+        .collect();
+    out.placing.sort_unstable();
     out.roots = used
         .iter()
         .enumerate()

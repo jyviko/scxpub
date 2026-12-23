@@ -228,6 +228,7 @@ fn a_part() {
                 }],
                 curve: Vec::new(),
             }],
+            placing: Vec::new(),
             left_out: Vec::new(),
         }
     );

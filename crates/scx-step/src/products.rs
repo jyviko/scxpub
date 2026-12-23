@@ -238,14 +238,9 @@ pub(crate) fn tree(
     let mut plain: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
     // A relationship a CONTEXT_DEPENDENT_SHAPE_REPRESENTATION gives an occurrence places a
     // component; it does not say two representations are one shape, even without a
-    // transformation.
-    let placing: BTreeSet<usize> = ps
-        .occurrences
-        .iter()
-        .flat_map(|o| o.placements.iter().copied())
-        .collect();
+    // transformation, or where the occurrence itself was left out.
     for (i, link) in ps.links.iter().enumerate() {
-        if link.transformation.is_some() || placing.contains(&i) {
+        if link.transformation.is_some() || ps.placing.binary_search(&i).is_ok() {
             continue;
         }
         if link.rep_1 < plain.len() && link.rep_2 < plain.len() {
