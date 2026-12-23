@@ -262,10 +262,10 @@ pub struct BendPiece {
 /// the curve's parameter.
 ///
 /// Each cut is [`sharp_end_cut`]'s (the rest certified to pass test 14 by the check), the end
-/// read sharp only where its own radius is below the tolerance (two readings, so a curve with
-/// no such end costs that); each end piece, on its parameter, must pass every test of the
-/// check, and the rest test 14 ([`ShapeCheck`]): a choice of where to cut in floating point,
-/// every piece certified.
+/// read sharp where its own radius is below the tolerance, or [`turn_near_end_cut`]'s where the
+/// curve fails test 14 by a turn beside that end; each end piece, on its parameter, must pass
+/// every test of the check, and the rest test 14 ([`ShapeCheck`]): a choice of where to cut in
+/// floating point, every piece certified.
 ///
 /// # Errors
 ///
@@ -281,17 +281,34 @@ pub fn bend_pieces(
     let tol = radius_tol(c);
     let sharp = [(lo, Approach::Above), (hi, Approach::Below)]
         .map(|(at, side)| tol.is_finite() && radius_at(c, at, side).is_some_and(|r| r < tol));
-    if sharp == [false, false] {
+    // a turn just inside an end that is not sharp itself (row PF7001: a rib whose first
+    // stations stand off its knee by the rounding of a body at x = 2000)
+    // perf: a scan of the curve's radius, and the check only where that reads one too small
+    let mut inside = [false, false];
+    if tol.is_finite()
+        && sharp != [true, true]
+        && least_inside(c) < tol
+        && !passes_radius(c, RadiusRule::Check, res, budget, stop)?
+    {
+        for (end, (slot, at)) in inside.iter_mut().zip(sharp).enumerate() {
+            *slot = !at && past_turn(c, end, tol, false, |_| true).is_some();
+        }
+    }
+    if sharp == [false, false] && inside == [false, false] {
         return Ok(Vec::new());
     }
     // the rest, cut from each sharp end in turn, each cut read on what is left
     let mut rest = c.clone();
     let mut cuts = [None; 2];
-    for (end, &is) in sharp.iter().enumerate() {
-        if !is {
+    for (end, (at, near)) in sharp.into_iter().zip(inside).enumerate() {
+        let cut = if at {
+            sharp_end_cut(&rest, end, res, budget, stop)?
+        } else if near {
+            turn_near_end_cut(&rest, end, |_| true, res, budget, stop)?
+        } else {
             continue;
-        }
-        let Some(s) = sharp_end_cut(&rest, end, res, budget, stop)? else {
+        };
+        let Some(s) = cut else {
             return Ok(Vec::new());
         };
         let d = rest.domain();
@@ -735,6 +752,15 @@ mod tests {
             turn_near_end_cut(&c, 1, |_| true, res, &mut b, &s).unwrap(),
             None
         );
+        // the turn's piece and the rest, both passing every test (row PF7001)
+        let pieces = bend_pieces(&c, res, &mut b, &s).unwrap();
+        let [turn, rest] = pieces[..] else {
+            panic!("{pieces:?}");
+        };
+        assert_eq!((turn.over.min(), turn.over.max()), (0.0, at));
+        assert_eq!((rest.over.min(), rest.over.max()), (at, 1.0));
+        let piece = c.trimmed(turn.over).unwrap();
+        assert!(passes(&shifted_nurbs(&piece, turn.shift).unwrap()));
     }
 
     /// PF2422: the curve with a sharp end is ended short of it where the rest passes test 14

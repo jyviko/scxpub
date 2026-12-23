@@ -8198,12 +8198,18 @@ impl Ctx<'_> {
         // settle (row `PF5200`: two pieces of one wall meeting smoothly along an upright
         // through the corner, the pin's multi-neighbour end on the one surface that holds both
         // side edges, `finish_nx1_end`)
+        //
+        // The edge then ends at the rail's end, so its curve must pass there within the zone
+        // and the run's bound, what a body lets an edge miss its vertex by (row PF6164: a
+        // generator 1.26e-5 beside the end, under four zones, was ended on it, and the body's
+        // two cone faces crossed; its own crossing with the round is 9.5e-5 on, a real point)
+        let through = self.tol + self.run.bound();
         let n = along.len();
         let mut best = Vec::with_capacity(n);
         for (j, a) in along.iter().enumerate() {
             let mut on = Vec::with_capacity(2);
             for (tip, side) in q.iter().zip([j == 0, j + 1 == n]) {
-                if side && let Some(hit) = a.through(self, *tip, reach, budget)? {
+                if side && let Some(hit) = a.through(self, *tip, through, budget)? {
                     on.push(hit);
                 }
             }
@@ -8291,6 +8297,10 @@ impl Ctx<'_> {
         // an edge crosses at a rail's end: that rail's face is left whole, the next cut
         // runs from the rail's end (row `BL14j`; the pin's cap on the face that holds both);
         // a crossing at a rail's end it does not neighbour is no chain
+        // (at the rail's end as insert has two new vertices at one, [`Self::rib_reach`], wider
+        // than `through`: that asks whether the edge's curve runs to the rail's end, wherever the
+        // two cross; a crossing this near is one vertex with the rail's end, whose accuracy holds
+        // what the edge misses it by)
         let near = |p: Point3| q.map(|q| (q - p).length() <= reach);
         let last = along.len();
         for (j, a) in along.iter().enumerate() {
@@ -8987,6 +8997,8 @@ impl Ctx<'_> {
         // ends' feet before any cut, so the general intersector's trace, which cannot certify
         // a cut through a touch, is not paid first. A closed form's cut still stands first,
         // and where the march does not close on the rib the general intersector takes it
+        // So is a rib between two near-tangent ends of one cut (row PF7001): the
+        // trace between two such crossings a hair apart took 12 to 42 s and up to 4.9 GB
         let touch = past.is_none() && self.at_tangent_end(surface, re, f, p, budget)?;
         if touch {
             match self.cut_through(surface, re, f, p, end.as_ref(), false, budget) {
@@ -9390,7 +9402,8 @@ impl Ctx<'_> {
         };
         let reach = 4.0 * self.tol + self.run.bound();
         let tol = march.tol;
-        // a tangent end's rib is solved from that end outward (row `PT11d`), else marched; a
+        // a tangent end's rib is solved from that end outward (row `PT11d`), else marched, two
+        // near-tangent ends the cut is proved to join by that proof (row PF7001); a
         // run-on's cut past the material it takes off runs from the touch along the rail line
         // to where the cut leaves it, then on the cut (row PF4137, [`Touch`])
         let order = crate::rib_march::contact_order(self.run.blend());
@@ -9408,17 +9421,25 @@ impl Ctx<'_> {
                 )
             });
             match solved {
-                Err(Miss::Declined) => crate::rib_march::between(
-                    surface,
-                    fs,
-                    dom,
-                    ends,
-                    tol,
-                    reach,
-                    Some(re),
-                    budget,
-                    self.stop,
-                ),
+                // the one takes ends that are both near-tangent, which the other declines
+                Err(Miss::Declined) => {
+                    match crate::rib_march::chord_between(
+                        surface, fs, dom, ends, tol, reach, budget,
+                    ) {
+                        Err(Miss::Declined) => crate::rib_march::between(
+                            surface,
+                            fs,
+                            dom,
+                            ends,
+                            tol,
+                            reach,
+                            Some(re),
+                            budget,
+                            self.stop,
+                        ),
+                        got => got,
+                    }
+                }
                 got => got,
             }
         };
@@ -9555,7 +9576,10 @@ impl Ctx<'_> {
     /// ([`crate::rib_march::contact_order`]) takes that rib, and only at a touch: the normals
     /// within [`TOUCH`]. A near miss (a crossing at `1e-4` rad, still a tangent end to the
     /// march's thousandth of a radian) keeps the cut first: the march from it takes the
-    /// crossing's knee sharper than the curve check passes.
+    /// crossing's knee sharper than the curve check passes. Two near misses, one at each end,
+    /// that one branch of the cut is proved to join take that branch by its proof
+    /// ([`crate::rib_march::chord_between`]), so they are marched first on any blend (row
+    /// PF7001).
     fn at_tangent_end(
         &self,
         surface: &Surface,
@@ -9564,9 +9588,6 @@ impl Ctx<'_> {
         p: [Point3; 2],
         budget: &mut Budget,
     ) -> Result<bool, GeomError> {
-        if crate::rib_march::contact_order(self.run.blend()).is_none() {
-            return Ok(false);
-        }
         let Some(face) = self.body.face(f) else {
             return Ok(false);
         };
@@ -9575,6 +9596,16 @@ impl Ctx<'_> {
             return Ok(false);
         };
         let tol = self.res.approx().mm();
+        let reach = 4.0 * self.tol + self.run.bound();
+        match crate::rib_march::chord_between(surface, fs, dom, ends, tol, reach, budget) {
+            Ok(_) => return Ok(true),
+            Err(Miss::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+            Err(Miss::Stopped) => return Err(GeomError::Stopped),
+            Err(Miss::Declined) => {}
+        }
+        if crate::rib_march::contact_order(self.run.blend()).is_none() {
+            return Ok(false);
+        }
         Ok(crate::rib_march::tangent_end(surface, fs, dom, ends, tol)
             .is_some_and(|(_, sine)| sine <= TOUCH))
     }
