@@ -13,13 +13,18 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use super::{
     COPIES, CUTS, Contacts, EndOn, Event, FLAT, Halt, Line, OnWall, ROUGH_CUTS, STEPS, SeamPiece,
     Stand, Turn, part, part_over, root, rounding, sign, spread,
 };
+
+/// Parts a stretch is measured in.
+const PARTS: u32 = 16;
+/// Times the stretches in the band are measured: each more than halves the gap over one.
+const ROUNDS: u32 = 64;
 
 /// How a stretch of the curve stands to the line.
 #[derive(Debug, Clone, Copy)]
@@ -84,6 +89,8 @@ pub(super) struct Walk<'a> {
     pub rail: &'a OnWall<'a>,
     /// How far the curve may stand from its pcurve: 0 to read the pcurve as the curve.
     pub gap: f64,
+    /// Stretches with a closer bound of their own ([`Walk::measured`]).
+    pub tight: Vec<([f64; 2], f64)>,
     /// Set once the wall's speed is sampled in this reading.
     pub sampled: &'a OnceLock<()>,
 }
@@ -124,12 +131,63 @@ impl Walk<'_> {
         flat + self.rounding()
     }
 
-    /// Half the band's width in `c` where the wall's coordinates range so, and whether the wall's
+    /// How far the curve may stand from its pcurve over `[a, b]`: the least bound known.
+    fn gap_over(&self, a: f64, b: f64) -> f64 {
+        let held = |([x, y], g): &([f64; 2], f64)| (*x <= a && b <= *y).then_some(*g);
+        self.tight.iter().filter_map(held).fold(self.gap, f64::min)
+    }
+
+    /// A proved bound on how far the curve stands from its pcurve's point on the wall over
+    /// `[a, b]`, in [`PARTS`]: in each its distance at the middle, and as fast as the two
+    /// can part from there. Infinite where the wall has no enclosure.
+    fn measured(&self, a: f64, b: f64) -> f64 {
+        let step = (b - a) / f64::from(PARTS);
+        let size = |d: Vec3<Ivl>| (d.x.square() + d.y.square() + d.z.square()).sqrt().hi;
+        let mut most = 0.0_f64;
+        let mut from = a;
+        for i in 1..=PARTS {
+            let to = if i == PARTS {
+                b
+            } else {
+                a + step * f64::from(i)
+            };
+            let m = 0.5 * (from + to);
+            if m <= from || m >= to {
+                return f64::INFINITY;
+            }
+            let p = self.rail.pcurve.enclose_over(m, m.next_up());
+            let q = self.rail.curve.enclose_over(m, m.next_up());
+            let (on, along) = (
+                self.rail.pcurve.enclose_jet_over(from, to),
+                self.rail.curve.enclose_jet_over(from, to),
+            );
+            let (Some(s), Some(j)) = (self.piece.jet(p), self.piece.jet(on.point)) else {
+                return f64::INFINITY;
+            };
+            let (du, dv, dc) = (on.d[0].x, on.d[0].y, along.d[0]);
+            let part = Vec3::new(
+                j.su.x * du + j.sv.x * dv - dc.x,
+                j.su.y * du + j.sv.y * dv - dc.y,
+                j.su.z * du + j.sv.z * dv - dc.z,
+            );
+            let at = Vec3::new(s.p.x - q.x, s.p.y - q.y, s.p.z - q.z);
+            let half = (m - from).max(to - m).next_up();
+            let off = (Ivl::from(size(part)) * Ivl::from(half) + Ivl::from(size(at))).hi;
+            if !off.is_finite() {
+                return f64::INFINITY;
+            }
+            most = most.max(off);
+            from = to;
+        }
+        most
+    }
+
+    /// Half the band's width in `c` over `[a, b]`, where the wall's coordinates range so, and whether the wall's
     /// speed varies too much there for it to be a fair one: no point of the curve is farther from
     /// its pcurve's in `c` than this. The wall's speed counts square to the line only, the
     /// least there is; the room past the ratio is for its change over the gap itself.
-    fn band(&self, c: Ivl, w: Ivl) -> (f64, bool) {
-        let gap = self.gap;
+    fn band(&self, [a, b]: [f64; 2], c: Ivl, w: Ivl) -> (f64, bool) {
+        let gap = self.gap_over(a, b);
         let known = self.line.loose + self.rounding();
         if gap <= 0.0 {
             return (known, false);
@@ -155,17 +213,17 @@ impl Walk<'_> {
         let arc = |a: f64, b: f64, kind: Kind, band: f64| Arc { a, b, kind, band };
         if d.mig() > 0.0 {
             // The wall as it is beside the stretch, then as far as the band goes from it.
-            let (first, _) = self.band(c, w);
+            let (first, _) = self.band([a, b], c, w);
             if first < d.mig() {
                 let wide = Ivl::new(c.lo - 2.0 * first, c.hi + 2.0 * first);
-                let (band, _) = self.band(wide, w);
+                let (band, _) = self.band([a, b], wide, w);
                 if band <= 2.0 * first && band < d.mig() {
                     return Some((arc(a, b, Kind::Off(sign(d.lo), d.mig()), band), None));
                 }
             }
         }
         let long = spread(self.rail.curve, a, b) > self.piece.reach;
-        let (band, rough) = self.band(c.hull(Ivl::from(self.at)), w);
+        let (band, rough) = self.band([a, b], c.hull(Ivl::from(self.at)), w);
         let flat = d.mag() <= self.flat(c, w);
         if flat && (depth == 0 || long) {
             return Some((arc(a, b, Kind::Flat, band), None));
@@ -238,7 +296,17 @@ impl Walk<'_> {
     /// The curve cut into stretches, in order.
     fn arcs(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<Arc>, Halt> {
         let over = self.rail.over;
-        let mut left = vec![(over.min(), over.max(), 0_u32)];
+        let mut cuts: Vec<f64> = self.tight.iter().flat_map(|(s, _)| *s).collect();
+        cuts.retain(|t| over.min() < *t && *t < over.max());
+        cuts.push(over.min());
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
+        let mut left: Vec<(f64, f64, u32)> = Vec::new();
+        let mut to = over.max();
+        for t in cuts.into_iter().rev() {
+            left.push((t, to, 0));
+            to = t;
+        }
         let mut out: Vec<Arc> = Vec::new();
         while let Some((a, b, depth)) = left.pop() {
             Halt::charge(budget, stop)?;
@@ -539,15 +607,45 @@ impl Walk<'_> {
         a >= b || spread(self.rail.curve, a, b) <= 2.0 * self.piece.reach
     }
 
+    /// The curve's stretches, and those in the band. A bound over the whole curve can be far
+    /// looser than the curve is where it comes to the line: a long stretch in the band is
+    /// measured by itself, and read again in the band that leaves, while that closes.
+    // perf: a jet of the wall for each of 32 boxes a round, only where the curve runs in the
+    // band for longer than the reach; a round leaves less than half the gap.
+    fn closer(&mut self, budget: &mut Budget, stop: &Stop) -> Result<(Vec<Arc>, Vec<Near>), Halt> {
+        for _ in 0..ROUNDS {
+            let arcs = self.arcs(budget, stop)?;
+            let nears = self.nears(&arcs);
+            let before = self.tight.len();
+            for n in &nears {
+                let [a, b] = n.over;
+                let gap = self.gap_over(a, b);
+                if gap <= 0.0 || self.one_place(a, b) {
+                    continue;
+                }
+                Halt::charge(budget, stop)?;
+                let own = self.measured(a, b);
+                if own < 0.5 * gap {
+                    self.tight.push(([a, b], own));
+                }
+            }
+            if self.tight.len() == before {
+                return Ok((arcs, nears));
+            }
+        }
+        let arcs = self.arcs(budget, stop)?;
+        let nears = self.nears(&arcs);
+        Ok((arcs, nears))
+    }
+
     /// Reads the curve into `met`.
     pub(super) fn read(
-        &self,
+        mut self,
         met: &mut Contacts,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), Halt> {
-        let arcs = self.arcs(budget, stop)?;
-        let mut nears = self.nears(&arcs);
+        let (arcs, mut nears) = self.closer(budget, stop)?;
         let mut lined: Vec<Near> = Vec::new();
         let mut i = 0;
         while let Some(n) = nears.get(i) {
