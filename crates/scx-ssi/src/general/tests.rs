@@ -875,6 +875,7 @@ mod rim_corner;
 mod rim_curves;
 mod rim_foot;
 mod rim_graze;
+mod rim_knots;
 mod rim_leave;
 mod rim_lost;
 mod rim_point;

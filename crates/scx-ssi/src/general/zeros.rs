@@ -2495,8 +2495,55 @@ impl<R: Rules> Cell<'_, R> {
                 local.push(x);
             }
         }
+        // Roots at both ends, and as many kept as the ends' signs ask for: a root dropped at
+        // each end is a crossing lost at each where the field between has the other sign
+        // (PF7363: a rail zero at both its knots and under the other surface between them, its
+        // section inside the square from the one knot to the other, was read as crossed
+        // nowhere). Not read, so the square is split, which puts a signed grid point between.
+        let at_end = |k: usize, c: Option<&f64>| {
+            near_end.get(k) == Some(&true) || c.is_some_and(|c| c.abs() <= 4.0 * err)
+        };
+        if at_end(0, e.first())
+            && at_end(1, e.last())
+            && (turned(
+                &e,
+                ends[0],
+                0.0,
+                local.first().copied().unwrap_or(1.0),
+                w,
+                err,
+            ) || turned(
+                &e,
+                ends[1],
+                local.last().copied().unwrap_or(0.0),
+                1.0,
+                w,
+                err,
+            ))
+        {
+            return None;
+        }
         Some(local.into_iter().map(|x| lerp(fa, fb, x)).collect())
     }
+}
+
+/// Whether the polynomial `e` (Bernstein coefficients over the unit segment, each within
+/// `err`) has the sign opposite to `positive`, past its rounding, at one of its degree's equal
+/// steps strictly between `a` and `b`, a stretch longer than `w` it has no kept root in. A
+/// polynomial with neither sign past the rounding at the ends and those steps is of the
+/// rounding's size all along the stretch.
+fn turned(e: &[f64], positive: bool, a: f64, b: f64, w: f64, err: f64) -> bool {
+    let n = e.len().saturating_sub(1);
+    b - a > w
+        && (1..n).any(|k| {
+            #[allow(clippy::cast_precision_loss)]
+            let x = eval1(e, lerp(a, b, k as f64 / n as f64));
+            if positive {
+                x < -4.0 * err
+            } else {
+                x > 4.0 * err
+            }
+        })
 }
 
 // ---------------------------------------------------------------------------------------
