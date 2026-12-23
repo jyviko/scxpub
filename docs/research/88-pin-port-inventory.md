@@ -151323,7 +151323,7 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
   it is proved past. The kept side is the one the edge's own middle is proved on. A bowed end face is decided as a flat one is.
 - The graph speaks of the sheet at the vertex alone, and a face that folds may be met earlier elsewhere (review 1233S: a cubic met three times).
   So the rest of the face's own net is held off the rail up to the crossing by halving boxes of both (`end_sheet::apart`). Where that settles
-  nothing Prove refuses, and Sample takes the crossing nearest the vertex, as the pin does, owed `RailEnd`.
+  nothing the blend is refused as before, in both modes; the pin takes the crossing nearest the vertex (row PF7680).
 - The run keeps the net, the crossing and an interval of the rail that holds it (`Run::sheet_exit`), and the cut takes that crossing
   (`runout::crossing`); one found on the face's own edge is held to the same place along the rail, not to a small gap from the net. At such an end neither rail reads a plane in the net's place (`runout::continued`'s recognition).
 - All bounds are outward intervals. The stored rail is charged its run's bound and the tolerance everywhere, the edge's middle too; a sampled run's
@@ -151341,4 +151341,4 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
   turned about the ball's centre. A net needs a traced cutter for each round, joined at the corners.
 - Tests: scx-blend `dimple_notch_nurbs.rs`, `end_sheet`'s own (a bowed end, a touch, two roots, a near end, a short surface, a fold met first, a shallow rail's place, the edge's
   side); the lab's eleven twins.
-- sampled: `runout::exit_net`, `RailEnd`, Sample alone (Prove refuses); no case of ours lands on it. retries: none. splits: none.
+- sampled: none new. retries: none. splits: none.

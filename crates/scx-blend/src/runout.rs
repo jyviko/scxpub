@@ -41,7 +41,6 @@ use std::borrow::Cow;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::Proofs;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -53,7 +52,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::Support;
 use scx_surface::{Recognized, Surface, SurfaceError, recognize};
 
-use crate::end_sheet::{Exit, Sheet, SheetExit};
+use crate::end_sheet::{Sheet, SheetExit};
 use crate::retried::Retried;
 use crate::{Leave, Plan, Run, TraceEnd, TraceError};
 
@@ -403,12 +402,10 @@ pub(crate) fn crossing(
     );
     // row PF7438: a rail the plan ran out through a net is cut at the crossing the plan proved
     // to be its first, however it was found here
-    if let (Ok((t, _)), Some(exit), Some(s)) = (&value, net.exit, run.blend().supports().get(k)) {
-        if exit.is(s, *t, reach) {
-            retried = exit.owed().or(retried);
-        } else {
-            value = Err(Missed::NoCrossing);
-        }
+    if let (Ok((t, _)), Some(exit), Some(s)) = (&value, net.exit, run.blend().supports().get(k))
+        && !exit.is(s, *t, reach)
+    {
+        value = Err(Missed::NoCrossing);
     }
     Retried { value, retried }
 }
@@ -1320,10 +1317,6 @@ fn carried_on(face: scx_brep::Face<'_>) -> Option<(Surface, Extent2d)> {
 /// and no plane is read off it. `None` where the face is no NURBS face or no first crossing is
 /// proved.
 ///
-/// Where the rail crosses the net at the vertex but the rest of the face is not proved off it
-/// before that, `Proofs::Prove` gives none, and `Proofs::Sample` the crossing nearest the
-/// vertex, as the pin takes it (`rail_crossing_nearest`), owed [`scx_num::cert::Owed::RailEnd`].
-///
 /// # Errors
 ///
 /// [`Missed::Exhausted`] or [`Missed::Stopped`] where the proof runs out or is stopped.
@@ -1333,7 +1326,6 @@ pub(crate) fn exit_net(
     ([vertex, edge], tol): ([Point3; 2], f64),
     s: &Support,
     (ts, clear): ([f64; 2], f64),
-    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<SheetExit>, Missed> {
@@ -1353,17 +1345,7 @@ pub(crate) fn exit_net(
         face: own,
         foot,
     };
-    match crate::end_sheet::first_exit(s, ts, (edge, clear), &end, budget, stop)? {
-        Exit::First(exit) => Ok(Some(exit)),
-        Exit::Unsettled if proofs == Proofs::Sample => {
-            match nearest_on_surface(s, &sheet, ts, vertex, budget, stop) {
-                Ok(at) => Ok(Some(SheetExit::nearest(sheet, at))),
-                Err(m @ (Missed::Exhausted(_) | Missed::Stopped)) => Err(m),
-                Err(_) => Ok(None),
-            }
-        }
-        Exit::Unsettled | Exit::None => Ok(None),
-    }
+    crate::end_sheet::first_exit(s, ts, (edge, clear), &end, budget, stop)
 }
 
 /// The parameter in `[a, b]` where support `s`'s rail crosses the surface `fs` nearest

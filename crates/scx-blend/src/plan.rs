@@ -4020,7 +4020,6 @@ fn plan_body(
                                     l,
                                     v,
                                     tolerance.mm(),
-                                    proofs,
                                     budget,
                                     stop,
                                 )?
@@ -6409,7 +6408,6 @@ fn past_end_face(
     l: &Leave,
     v: VertexId,
     tol: f64,
-    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Option<Past>>, PlanError> {
@@ -6485,7 +6483,7 @@ fn past_end_face(
         let clear = run.bound().max(l.bound()) + tol;
         let end = ([vertex.point(), curve.point(interval.mid())], tol);
         let ts = [interval.mid(), on];
-        match crate::runout::exit_net(body, f, end, s, (ts, clear), proofs, budget, stop) {
+        match crate::runout::exit_net(body, f, end, s, (ts, clear), budget, stop) {
             Ok(Some(exit)) => {
                 return Ok(Retried::clean(Some(Past::EndFace(Some(Arc::new(exit))))));
             }

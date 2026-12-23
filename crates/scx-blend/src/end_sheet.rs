@@ -42,7 +42,7 @@
 //! own net, over its region's uv box less `Q`, is held off the rail up to the crossing, boxes of
 //! the one against boxes of the other, the larger halved where they meet ([`apart`]). The net
 //! carried on past the face is not asked: only the sheet at the vertex is continued. Where the
-//! boxes do not come apart nothing is proved ([`Exit::Unsettled`]).
+//! boxes do not come apart nothing is proved.
 //!
 //! **The place.** The crossing is stored with an interval that holds the stored rail's root: the
 //! relative height left at the parameter found, over the least rate proved on the stretch. The
@@ -59,7 +59,6 @@
 //! kind.
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -83,18 +82,6 @@ const HALVINGS: u32 = 12;
 /// The most pairs of boxes [`apart`] reads: past it the rest of the face is not settled.
 const PAIRS: u32 = 4096;
 
-/// What [`first_exit`] finds.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Exit {
-    /// The first crossing, proved.
-    First(SheetExit),
-    /// The sheet at the vertex is crossed, but the rest of the face is not proved off the rail
-    /// before that.
-    Unsettled,
-    /// No crossing of the sheet at the vertex is proved.
-    None,
-}
-
 /// Where a rail first passes through an end face's surface ([`first_exit`]): what the cut there
 /// is held to.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,22 +92,9 @@ pub(crate) struct SheetExit {
     place: [f64; 2],
     /// The crossing, in [`SheetExit::place`].
     at: f64,
-    /// What the crossing owes where it is not proved the first ([`SheetExit::nearest`]).
-    owed: Option<Owed>,
 }
 
 impl SheetExit {
-    /// The crossing nearest the vertex, at `at`, of a rail not proved to meet `sheet` there first
-    /// (the pin's choice, `rail_crossing_nearest`): under `Proofs::Sample` alone.
-    pub(crate) const fn nearest(sheet: Surface, at: f64) -> Self {
-        Self {
-            sheet,
-            place: [at, at],
-            at,
-            owed: Some(Owed::RailEnd),
-        }
-    }
-
     /// The end face's surface carried on past the face, as written.
     pub(crate) const fn sheet(&self) -> &Surface {
         &self.sheet
@@ -129,11 +103,6 @@ impl SheetExit {
     /// The rail's parameter at the crossing.
     pub(crate) const fn at(&self) -> f64 {
         self.at
-    }
-
-    /// The proof the crossing owes, if any.
-    pub(crate) const fn owed(&self) -> Option<Owed> {
-        self.owed
     }
 
     /// Whether `t`, where `s`'s rail was found to meet the end face another way (on the face's
@@ -261,7 +230,7 @@ fn length(v: &[Ivl]) -> f64 {
 
 /// An upper bound on how far apart two points of the box `p` stand.
 fn extent(p: Vec3<Ivl>) -> f64 {
-    length(&p.to_array().map(|x| x - x))
+    length(&p.to_array().map(|x| Ivl::from(x.hi) - Ivl::from(x.lo)))
 }
 
 /// Whether the boxes `p` and `q` have no point in common.
@@ -303,8 +272,7 @@ fn apart(
         let (Some(net), Some((rail, _))) = (sheet.jet1_over(e), rail_over(s, a, b)) else {
             return Ok(false);
         };
-        let rail = rail.map(|x| wider(x, clear));
-        if disjoint(net.p, rail) {
+        if disjoint(net.p, rail.map(|x| wider(x, clear))) {
             continue;
         }
         let m = 0.5 * (a + b);
@@ -495,8 +463,9 @@ pub(crate) struct Sheet<'a> {
 
 /// Where support `s`'s rail first passes through `sheet` between its parameters `inside` and
 /// `out` (module docs), the edge's middle at `edge`. The rail is known to `clear` between them.
-/// [`Exit::None`] where the rail is not proved to start on `edge`'s side of the sheet, or to end
-/// on the other, `clear` or more off it each, or its crossing is not isolated.
+/// `None` where the rail is not proved to start on `edge`'s side of the sheet, or to end
+/// on the other, `clear` or more off it each, its crossing is not
+/// isolated, or the rest of the face is not proved off the rail before it ([`apart`]).
 ///
 /// # Errors
 ///
@@ -509,9 +478,9 @@ pub(crate) fn first_exit(
     sheet: &Sheet<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Exit, Missed> {
+) -> Result<Option<SheetExit>, Missed> {
     if !(inside.is_finite() && out.is_finite() && inside != out && clear >= 0.0) {
-        return Ok(Exit::None);
+        return Ok(None);
     }
     stop.check().map_err(|_| Missed::Stopped)?;
     budget
@@ -532,18 +501,18 @@ pub(crate) fn first_exit(
     boxes.push(middle_of_edge);
     for i in 0..PIECES {
         let Some((p, _)) = rail_over(s, end(i), end(i + 1)) else {
-            return Ok(Exit::None);
+            return Ok(None);
         };
         boxes.push(p);
     }
     let Some(graph) = Graph::about(sheet.net, sheet.over, sheet.foot, &boxes, clear) else {
-        return Ok(Exit::None);
+        return Ok(None);
     };
     let kept = graph
         .height(middle_of_edge, edge, clear)
         .and_then(|(h, _)| sided(h));
     let Some(kept) = kept else {
-        return Ok(Exit::None);
+        return Ok(None);
     };
     let mut walk = Walk {
         s,
@@ -554,27 +523,26 @@ pub(crate) fn first_exit(
         stop,
     };
     let (Some(from), Some(to)) = (walk.at(inside)?, walk.at(out)?) else {
-        return Ok(Exit::None);
+        return Ok(None);
     };
     if sided(from.0) != Some(kept) || sided(to.0) != Some(!kept) {
-        return Ok(Exit::None);
+        return Ok(None);
     }
     let Some((bracket, fall)) = walk.first([inside, out])? else {
-        return Ok(Exit::None);
+        return Ok(None);
     };
     let Some((at, place)) = walk.root(bracket, fall)? else {
-        return Ok(Exit::None);
+        return Ok(None);
     };
     let last = if out > inside { place[1] } else { place[0] };
     let rest = (sheet.net, sheet.face, walk.graph.q);
     if !apart(s, [inside, last], clear, rest, walk.budget, stop)? {
-        return Ok(Exit::Unsettled);
+        return Ok(None);
     }
-    Ok(Exit::First(SheetExit {
+    Ok(Some(SheetExit {
         sheet: sheet.net.clone(),
         place,
         at,
-        owed: None,
     }))
 }
 
@@ -641,7 +609,8 @@ impl Walk<'_> {
                 // what is proved there of all of `[a, b]` holds of its start)
                 Piece::Stays => falls = None,
                 Piece::Falls { past, by } => {
-                    let (from, least) = falls.map_or((a, by), |(from, least)| (from, by.min(least)));
+                    let (from, least) =
+                        falls.map_or((a, by), |(from, least)| (from, by.min(least)));
                     if past {
                         return Ok(Some(([from, b], least)));
                     }
@@ -697,11 +666,7 @@ impl Walk<'_> {
     /// parameters in order proved to hold it: what is left of the height there, over the least
     /// rate `fall` it falls at. `None` where the rail over those reaches further than it is
     /// known.
-    fn root(
-        &mut self,
-        [from, to]: [f64; 2],
-        fall: f64,
-    ) -> Result<Option<(f64, [f64; 2])>, Missed> {
+    fn root(&mut self, [from, to]: [f64; 2], fall: f64) -> Result<Option<(f64, [f64; 2])>, Missed> {
         let [mut a, mut b] = [from, to];
         let at = loop {
             let m = 0.5 * (a + b);
@@ -777,7 +742,7 @@ mod tests {
     use scx_surface::blend::{Side, Support};
     use scx_surface::{Plane, Surface};
 
-    use super::{Exit, Sheet, SheetExit, first_exit};
+    use super::{Sheet, SheetExit, first_exit};
 
     /// Where everything is moved by `by`.
     fn moved(p: Point3, by: Vec3) -> Point3 {
@@ -823,7 +788,7 @@ mod tests {
         ts: [f64; 2],
         (edge, clear): (Point3, f64),
         (sheet, over, foot): (&Surface, [f64; 2], f64),
-    ) -> Exit {
+    ) -> Option<SheetExit> {
         let over = Extent2d::from_bounds(over[0], -5.0, over[1], 5.0).unwrap();
         first_exit(
             s,
@@ -852,10 +817,7 @@ mod tests {
         clear: f64,
         sheet: (&Surface, [f64; 2], f64),
     ) -> Option<SheetExit> {
-        match found(s, ts, (at(s, ts[0]), clear), sheet) {
-            Exit::First(e) => Some(e),
-            Exit::Unsettled | Exit::None => None,
-        }
+        found(s, ts, (at(s, ts[0]), clear), sheet)
     }
 
     /// Where the straight rail from `a` to `b` is proved to pass first through the bowed end
@@ -946,7 +908,10 @@ mod tests {
             let first = to([0.0, 1.0], 1e-6).unwrap();
             assert!((first.at() - 0.252).abs() < 1e-9, "{first:?}");
             let [a, b] = first.place;
-            assert!(a <= first.at() && first.at() <= b && b - a < 1e-6, "{first:?}");
+            assert!(
+                a <= first.at() && first.at() <= b && b - a < 1e-6,
+                "{first:?}"
+            );
             assert!(first.is(&s, 0.252, 1e-6));
             assert!(!first.is(&s, 0.274, 1e-6) && !first.is(&s, 0.75, 1e-6));
             let back = to([1.0, 0.0], 1e-6).unwrap();
@@ -988,7 +953,7 @@ mod tests {
     /// Row `PF7438` (review 1233S): the end `(u (u - 1) (u - 2) / 2, v, u^2)` folds over its
     /// vertex at `u = 0`, and the rail `(0, 0, 5 - 6 t)` meets it at `u` 2, 1 and 0 (t 1/6, 2/3,
     /// 5/6). The sheet at the vertex holds the last alone, and the rest of the face is met
-    /// before it: not settled. The same end cut off at `u = 0.5` is met there only, and that is
+    /// before it: nothing is proved. The same end cut off at `u = 0.5` is met there only, and that is
     /// proved.
     #[test]
     fn a_fold_of_the_end_met_before_the_sheet_at_the_vertex_is_no_first_exit() {
@@ -1010,10 +975,8 @@ mod tests {
             let net = (&sheet, over, 0.0);
             found(&s, [0.0, 1.0], (at(&s, 0.0), 1e-5), net)
         };
-        assert_eq!(on([-0.5, 2.5]), Exit::Unsettled);
-        let Exit::First(cut) = on([-0.5, 0.5]) else {
-            panic!("the end cut off below its folds");
-        };
+        assert_eq!(on([-0.5, 2.5]), None);
+        let cut = on([-0.5, 0.5]).unwrap();
         assert!((cut.at() - 5.0 / 6.0).abs() < 1e-12, "{cut:?}");
     }
 
@@ -1039,7 +1002,7 @@ mod tests {
     fn a_crossing_lost_in_rounding_along_a_shallow_rail_is_none() {
         let up = Vec3::new(0.0, 0.0, 4_194_304.0);
         let sheet = bowed(|_, _, _| 0.0, [-8.0, 16.0], up);
-        let fall = 2.0_f64.powi(-15);
+        let fall = 1.0 / 32_768.0;
         let to = |by: Vec3, fall: f64| {
             let s = rail([0.0, fall], [8.0, -fall], by);
             exit(&s, [0.0, 1.0], 1e-5, (&sheet, [-8.0, 16.0], 4.0))
@@ -1059,8 +1022,8 @@ mod tests {
             let edge = Point3::new(0.5, 0.5, z);
             found(&s, [0.0, 1.0], (edge, 1e-5), (&sheet, [-5.0, 5.0], 0.0))
         };
-        assert!(matches!(from(0.5), Exit::First(_)));
-        assert_eq!(from(-0.5), Exit::None);
-        assert_eq!(from(0.0), Exit::None);
+        assert!(from(0.5).is_some());
+        assert_eq!(from(-0.5), None);
+        assert_eq!(from(0.0), None);
     }
 }
