@@ -150106,14 +150106,13 @@ each):
   passes the face's end by up to 0.016 rad: a half round square to the pull at its ends read as
   leaning back. The range is tighter for the other callers too (scx-prismatic `hole` and
   `extrude_to_next`).
+- By definition, not proof: a surface within 1e-6 of along the pull is a wall and no floor (the
+  pin's `SQUARE`), and a floor within coincidence of the parting plane or of the face is on it.
 
 On the 134 bodies (894 faces) of SolidCraft's own Parting Draft tests, against solidcore: no
 catch, plane group or full round differs, none is `Undecided`, and no normal range is wider. 47
 faces are `NotRead` where solidcore says `Free`. Eleven tangencies of a torus are missing on
 three opened designs, where a rim's round comes in as its net; one scx makes is a torus.
-
-- By definition, not proof: a surface within 1e-6 of along the pull is a wall and no floor (the
-  pin's `SQUARE`), and a floor within coincidence of the parting plane or of the face is on it.
 
 - sampled: none. retries: none. slow-downs: none.
 - Tests: scx-surface `normal_angle_tests`, `normal_past_tests`; scx-bodyq `pull_side_tests`;
