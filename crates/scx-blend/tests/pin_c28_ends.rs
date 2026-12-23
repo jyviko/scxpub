@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! Blend ends and corners the pin changed between 6fc7c8262c and 0711cd35e3 (row `PF7217`): its
 //! tests of #36807 (chord and G2 rounds over a pin or a hole), #30275 (two windows chamfered in
-//! one call) and #32980 (rounds beside holes), each held to its closed form. Those of #34329,
-//! #34776, #35872 and #36355 come with rows `PF7421` to `PF7424`.
+//! one call) and #32980 (rounds beside holes). Volumes are held to closed forms or an integral of
+//! the overlap; G2 over the tall boss and #32980 compare the orders of the operations. Those of
+//! #34329, #34776, #35872 and #36355 come with rows `PF7421` to `PF7424`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -43,7 +44,8 @@ impl Wrong {
             Err(e) => self.say(format!("{what}: refused: {e:.300}")),
             Ok(o) => {
                 let got = vol(&o) - vol(b);
-                if (got - want).abs() > by {
+                let off = (got - want).abs();
+                if !off.is_finite() || off > by {
                     self.say(format!("{what}: gained {got}, not {want}"));
                 }
                 sound(what, &o);
