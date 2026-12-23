@@ -150057,6 +150057,8 @@ generator stands in another half plane. `same_surface` and the closed forms took
 
 ## PF5712 and PF7213 as built (12-23, area-pull-side-1): a face's facts against a pull
 
+## PF5712 and PF7213 as built (12-23, area-pull-side-1 to -3): a face's facts against a pull
+
 Port of the pin's `query/pull_side.rs` and, for #36095, of `NetNormals::past`. The kernel gives
 the geometry of each face; the names (how it lies, its kind) and the thresholds are the
 caller's.
@@ -150081,6 +150083,26 @@ caller's.
 Instructions of one call on a block of 506 faces (50 pockets from each side), release, one
 thread: 18.4 M, pin 6fc7c8262c 1577 M; about 1.5 ms against 155 ms. All faces free on both.
 Finding the tangent pairs reads every two faces once in closed form, as the pin does.
+
+What `Free` and `Nowhere` rest on (12-23, area-pull-side-3, after a review found a false one of
+each):
+
+- A net's piece is cut at its true middle, which need not be a float, with the parameter ends
+  kept as intervals: the trim is asked about the box outside the piece and a witness lies
+  strictly inside it. A piece with no float inside stays open and the answer is `Unknown`. The
+  polynomials of a span are taken when it is read, charged and not off the trim.
+- The two directions across the pull are square to it to rounding, and a floor's ranges are
+  widened by what is left times the height between the faces. Heights are the faces' own ranges,
+  never those of a plane's point. Regions are read from `uv_enclosure`, not `uv_extent`.
+- A pair of cells is dropped when proved apart, off a trim or not between the planes. One that
+  overlaps by the body's coincidence or less is kept as a strip; `Free` needs the strips of a
+  face, over all its floors, to hold no square wider than the coincidence together.
+- A witness is met along the pull on both planes, with a square of the coincidence about it on
+  both trims (a curved floor: its point inside the trim).
+- The ruling of a boss is read at every turn that comes within the face, and `Free` needs the
+  strip about each proved off the face but for lengths within coincidence.
+- By definition, not proof: a surface within 1e-6 of along the pull is a wall and no floor (the
+  pin's `SQUARE`), and a floor within coincidence of the parting plane or of the face is on it.
 
 - sampled: none. retries: none. slow-downs: none.
 - Tests: scx-surface `normal_angle_tests`, `normal_past_tests`; scx-bodyq `pull_side_tests`;
