@@ -151397,11 +151397,15 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
   there. The strip ends on the rulings where the wall is 1e-5 from the side's plane; the wall's normal leans there, so the strip is nearer to
   the wall by `Z^2 / R`, 4e-12. That is under the coordinates' rounding 1000 mm out, so no place is formed in them: each edge's stored origin
   (a straight NURBS edge's control points) is taken from a point of the axis first, and every step from there on is an outward interval.
-  The wall's section is a circle within its frame's `AXIS_TOLERANCE`, which is added. With coordinates 1000 to 2000 mm out, a strip that ends
+  The wall's section is a circle only as nearly as its frame's axes are unit and square, and y, the rounded cross product of the two stored, can be longer than `AXIS_TOLERANCE`
+  allows either of them (8.53 ulps for t2's frame, 1231P). `guard::section_off_round` bounds it from the Gram matrix of x and y across z, in outward intervals: 2 to 3.4 ulps of the
+  radius on the four frames tried. With coordinates 1000 to 2000 mm out, a strip that ends
   so is proved at radius 100 and not at 150 (refused as before), at any distance along an axis parallel to a coordinate axis (8000 tried).
   Along a leaning axis radius 25 is proved 2000 out and not 4000.
 - Control: a triangle whose tip is 0.00158 past a wall of radius 0.125, 2000 mm out, is over the zone by 2.9e-16 by its edges' numbers and under
   it once the tip is rounded in world coordinates. It is not proved under (`guard::tests::a_tip_far_out_is_read_from_its_edges_numbers`).
+- Control: a frame whose x and z are each as long as a frame takes them; by exact arithmetic `AXIS_TOLERANCE` is short of its y, the section's bound and a strip's square to y are not
+  (`guard::tests::a_wall_whose_y_is_longer_than_its_stored_axes_is_bounded_from_above`).
 - The dropped strip is named (`FeatureRemoved`, opened) and recorded: its area, and that times the zone, which bounds its thickness. The volume is
   the exact cut's to 1e-3 at 16 tilts, 0 and 1e-6 to 1e-5 among them, which built before.
 - PF3189's `a_hole_tilted_a_hair_at_a_blocks_side_is_refused_as_the_touch_is` held the refusal for the same body at seven tilts and pivots, by the rule of
