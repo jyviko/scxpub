@@ -150736,7 +150736,7 @@ one group filled. Two such groups apart cost three starts, each kept on the stac
   is above and below the plane together, so it holds for a body that later loses part of the wall. Rise 0, to rounding, is the exact plane.
   `Mass::removed` sums these bounds, so the volume states it; the volume itself stays off by the formula above.
 - Also recorded: a revolved tip within the resolution of the axis, put on it (`flat_side::onto_axis`). 3e-6 off it gained 1.5e-6 mm3 unsaid.
-- **Why the plane, not the cone.** Measured at widths 42 and 402, rises 1e-9 to 9e-6. The cone is refused (`NeedsFit`) at 402 from 1e-6 down and
+- **Why the plane, not the cone.** Measured at outer radius 42 and 402, rises 1e-9 to 9e-6. The cone is refused (`NeedsFit`) at 402 from 1e-6 down and
   at 42 from 1e-8 down: a cone carries its half-angle, whose rounding beside a right angle moves the rim. Rounding a pocket's mouth on one did
   not finish in 120 s. The line's own revolution (tried in sweep) is exact at every rise, but most such rounds are refused (`NotPlanar`), and
   about half the flush unions. On the plane they all build. The cone's rounds fail the same way at rises of 1.1e-5 to 1e-3, where it is the wall.

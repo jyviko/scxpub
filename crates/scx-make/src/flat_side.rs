@@ -82,6 +82,8 @@ pub(crate) fn onto_axis(given: [f64; 2], put: [f64; 2], high: f64, theta: f64) -
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     const AXIS: (Point3, Vec3) = (Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
@@ -100,7 +102,7 @@ mod tests {
             .unwrap();
             let (l, m) = (far - near, 0.5 * (near + far));
             let whole = 2.0 * rise * l * l / 12.0;
-            let half = 2.0 * rise / l * (l.powi(3) / 24.0 + m * l * l / 8.0);
+            let half = 2.0 * rise / l * (l * l * l / 24.0 + m * l * l / 8.0);
             assert!(whole <= r.bound && half <= r.bound, "{whole} {half} {r:?}");
             assert!(r.bound <= 4.0 * half, "{half} {r:?}");
         }

@@ -10170,7 +10170,7 @@ fn a_nearly_square_side_swept_round_a_bend_records_the_volume_it_moves() {
                     bend_between_legs(&region(&[polygon(&seen)]), way * radius, theta, [10.0; 2])
                         .unwrap();
                 let truth = mitred_volume(area, near, 0.0, theta, 20.0);
-                let moved = -theta * rise * (far + 1.0).powi(2) / 12.0;
+                let moved = -theta * rise * (far + 1.0) * (far + 1.0) / 12.0;
                 if let Some(f) = nearly_square_fault(&made.body, truth, rise, moved) {
                     faults.push(format!("{far} {rise:e} {way}: {f}"));
                 }
@@ -10211,7 +10211,7 @@ fn a_nearly_square_side_revolved_records_the_volume_it_moves() {
                         &mut PlainCx::new().cx(&doc()),
                     )
                     .unwrap();
-                    let moved = -theta * rise * (far - 1.0).powi(2) / 12.0;
+                    let moved = -theta * rise * (far - 1.0) * (far - 1.0) / 12.0;
                     if let Some(f) = nearly_square_fault(&made.body, theta * moment, rise, moved) {
                         faults.push(format!("{far} {rise:e} {way} {full}: {f}"));
                     }

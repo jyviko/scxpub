@@ -48,7 +48,7 @@ fn a_pocket_in_a_nearly_square_turned_side_is_cut_and_rounded() {
     let (far, r) = (42.0, 0.25_f64);
     let (s, c) = fmath::sin_cos(0.5);
     let (x, y) = (0.5 * far * c, 0.5 * far * s);
-    let opened = 8.0 * (1.0 - PI / 4.0) * r * r + PI * r.powi(3) * (5.0 / 3.0 - PI / 2.0);
+    let opened = 8.0 * (1.0 - PI / 4.0) * r * r + PI * r * r * r * (5.0 / 3.0 - PI / 2.0);
     for rise in [1e-6, 9e-6] {
         let p = [[1.0, 0.0], [far, -rise], [far, 3.0], [2.0, 3.0]];
         let sides = || p.iter().zip(p.iter().cycle().skip(1));
