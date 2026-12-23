@@ -151891,3 +151891,52 @@ six sets of the corner's edges, radii 2 and 4: 96 trials, 8 of which build, 88 n
   ball on the pole; two balls touching at the pole and two halves of one ball, one or both asked, the uses kept its own, none or the other's; an open
   loop of another draft whose face has the ball's id).
 - sampled: none. retries: none. slow-downs: none (read only on a failure).
+## PF7346 as built (2026-12-23): needles go out of a mesh before its faces are made
+
+A 10 mm mesh block whose top held a triangle 3e-7 mm high converted to a body one of whose faces ran along half of the block's side and
+back beside itself. The full check has refused that since PF6521 (`EdgesOverlap`), and a hole in the block with it; the body was wrong before too.
+- `scx-mesh/src/needles.rs`: a triangle whose third corner lies within the resolution of its longest side goes by turning that side to join
+  the corner to the triangle across. `reconstruct` and `faceted` do it before anything else. The pin drops such a triangle in its weld,
+  splits the triangle on its long side, and puts back needles without which the mesh would not close (#18259); a turn is both steps at once and never opens the mesh.
+- The length is the document's resolution, which the body is stamped with and the check and the Booleans read, and not a share of the triangle's
+  long side nor the pin's 1e-7 of the mesh's size: a needle does harm because those tests take its long side and the other two for one place, and only its height in mm decides that.
+- The body records it (`Removed`, `Collapsed`: the needles' area, and the most the volume moved, the sum of the tetrahedra turned over) with one
+  `FeatureRemoved` warning, also from `mesh_boolean`. A triangle whose corners lie exactly on one line goes unsaid. The proof is widened by how far the surface moved, so it answers for the mesh given.
+- What is stated is read from the exact cross product and determinant of the needle's corners and rounded up, and so are the sums and the longest path of
+  heights. Before, each was dropped under 2^-48 of the mesh's largest coordinate: 1e8 mm out, or beside a part of the mesh that far away, the 3e-7 needle's
+  1.5e-6 mm2 and 5e-6 mm3 went unsaid, with the gap of its corner. A needle goes only where its height rounded up is within the resolution: on a side of 10 m
+  the rounded product read 1.0000000012e-5 as 9.99999999e-6. One step of the last place off the side is a width, and is said.
+- The long side is the longest by the exact lengths. Two sides can round to one length with the third corner past the end of the shorter: on a side of 2^38 mm a corner
+  1.5e-5 past the end and 4.8e-7 off the line read as a needle on it, and the turn moved the surface 1.1e-5 where 4.8e-7 was stated. On the exactly longest side the
+  corner's foot lies on the side itself, which is what makes the height the most the surface moves.
+- `OnlyNeedles` is for a closed mesh whose every triangle is still a needle once none can be turned, and which is no thicker than the resolution in the mean
+  (twice its volume over its area, all shells together). It says nothing of one shell among others, nor of the thickest place.
+- `FaceSource::triangles` after a needle: its number and that of the triangle across its long side name the two halves the turn leaves, each over a part of
+  both, in a plane that need be neither's. The numbers say which region a face covers, not the plane an input triangle had.
+- Changed: a triangle of no area was `FlatTriangle`, and now goes. A mesh with nothing under the resolution takes the way it took.
+- Left as it was: two corners nearer than the resolution are not made one. A side that short between two faces is refused as before (`ShortEdge`), and a
+  needle whose third corner is a few resolutions from an end of its long side can leave a needle again, which stays.
+- Tests: `needles::tests` (chains, fans and any other cut of up to 40 needles on one side: all go, the mesh closed, no triangle turned over, the volume
+  within what is stated; the height decides on cubes of 0.1 to 10 000 mm), `needle_block` (SolidCraft's block, level and tilted, takes its hole).
+- A turned triangle leans by the needle's height over its own size, so faces grow from every other triangle first and from the turned ones last, the
+  largest first. Grown in the triangles' order, the block's front took the plane of half of it and leaned a whole resolution at its far end: 95 times the needle's height in mm3.
+- A faceted body's uses record their gap from the face wherever it is past the rounding of that distance, inside the resolution too (before: only past it).
+  That rounding is 2^-48 of the sum of the distance's own products. On a plane square to an axis every gap is recorded, however far the end lies along the plane. On a
+  slanted plane a gap of up to 2^-47 of the sum of the end's coordinates from the plane's origin (7e-14 mm on 10 mm) can go unrecorded: an exact corner reads that much. `Use::bound` says `None` is exact
+  up to rounding, and the volume is read closed only over the gaps the uses record. The needle of 3e-7 leaves its corner that far off the front, and the block read 949.999992
+  where the mesh holds 950.000001 and the body states 5e-6. Vertices and edges still record past the resolution only.
+  What the readers of a use's bound do with one so small: the check, the healing, the blends and the offsets take the larger of it and the resolution, or ask whether it is past
+  the resolution, so nothing changes; the volume closes the gap; the stitch at a finer resolution keeps the true gap where it wrote the coarser resolution before; `scx-cadir`
+  leaves such a use's pcurve out, as for any that is not exact.
+- Cost of `faceted` on a ball (M instructions, release, the op alone; before is main without the pass; the needles are 3e-7 high, one to each quad):
+
+  | ball | before | after | |
+  |---|---|---|---|
+  | 10 800 facets, no needle | 4 080.4 | 4 087.4 | +0.17 % |
+  | 43 200 facets, no needle | 17 090.7 | 17 117.0 | +0.15 % |
+  | 21 600 facets, 5 400 needles | 5 506.2 | 6 295.7 | +14 %, 0.15 a needle |
+  | 86 400 facets, 21 600 needles | 23 223.7 | 26 286.5 | +13 %, 0.14 a needle |
+
+  Not measured on the pin. The faces are put back in the mesh's order after the turned seeds are grown: in the seeds' order, by size, the proof looked for each face's nearest
+  triangle from the far side of the ball, and the last two rows cost 10 996 and 89 607.
+- sampled: none. retries: none. splits: none. slow-downs: the pass above.
