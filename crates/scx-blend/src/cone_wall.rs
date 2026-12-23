@@ -1044,7 +1044,7 @@ fn asked_distances(size: &Size, faces: [FaceId; 2]) -> Option<[f64; 2]> {
 fn keeps_distances(p: &Pieces<'_>, edge_off: f64, asked: [f64; 2]) -> bool {
     let (line, over) = (&p.along.0, p.along.1);
     let run = line.point(over.max()) - line.point(over.min());
-    let Some(u) = run.normalize() else {
+    let Some(u) = run.normalized().map(scx_num::vector3d::UnitVec3::as_vec) else {
         return false;
     };
     p.supports
@@ -1056,7 +1056,11 @@ fn keeps_distances(p: &Pieces<'_>, edge_off: f64, asked: [f64; 2]) -> bool {
             let (Some(n), Some(off)) = (flat_normal(s), off) else {
                 return false;
             };
-            let Some(m) = n.cross(u).normalize() else {
+            let Some(m) = n
+                .cross(u)
+                .normalized()
+                .map(scx_num::vector3d::UnitVec3::as_vec)
+            else {
                 return false;
             };
             // from the edge's own start, so the products round at the size of the part's reach
