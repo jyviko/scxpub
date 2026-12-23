@@ -547,3 +547,60 @@ fn an_exact_pipe_with_its_seam_in_the_bends_plane_is_built_at_every_size() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// A run past a cut corner is framed square to its path though the profile leans (the review's
+/// 1233B): the disc of 40, leaning 8e-9 at the start, comes round past the corner at the origin
+/// to a free end whose rim stands 5.7e-8 past the corner's mitre plane, inside the cutter's
+/// padding. The corner keeps every swept point and says so, whichever way the profile leans;
+/// with the end 2e-7 the other side of the plane the corner is mitred. One and the other are the
+/// cutter's decision whole: its hulls, the section and what the sweep makes of them.
+#[test]
+fn a_corner_is_not_mitred_through_the_rim_a_later_run_ends_on() {
+    let half = 21.0 * core::f64::consts::FRAC_1_SQRT_2;
+    let (a, b) = (p3(half, 21.0 - half, 0.0), p3(1.0 + half, 22.0 - half, 0.0));
+    let arc = |centre, start, eighths: f64| Piece::Arc {
+        centre,
+        axis: UnitVec3::Z,
+        start,
+        angle: eighths * core::f64::consts::FRAC_PI_4,
+    };
+    let start = p3(0.0, -100.0, 0.0);
+    let mut wrong = Vec::new();
+    for lean in [8e-9, -8e-9] {
+        for (end, unmitred) in [(-23.000_000_08, &[0][..]), (-22.999_999_8, &[][..])] {
+            let path = [
+                line(start, Point3::ORIGIN),
+                arc(p3(0.0, 21.0, 0.0), Point3::ORIGIN, 1.0),
+                line(a, b),
+                arc(p3(1.0, 22.0, 0.0), b, 3.0),
+                line(p3(1.0, 43.0, 0.0), p3(end, 43.0, 0.0)),
+            ];
+            let doc = Document::default();
+            let path = Path::new(&path, doc.resolution()).unwrap();
+            let x = Vec3::new(cos(lean), sin(lean), 0.0);
+            let plane = Frame::new(start, x.cross(-Vec3::Z), x).unwrap();
+            let disc = Region::new(
+                vec![Segment::circle(Point2::new(0.0, 0.0), 20.0, Sense::Forward)],
+                vec![],
+                doc.resolution(),
+            )
+            .unwrap();
+            let made = run(|cx| sweep(&disc, &plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx));
+            let got = made.map(|m| {
+                let named = |k| match k {
+                    WarningKind::CornerNotMitred { corner } => Some(corner),
+                    _ => None,
+                };
+                m.faces
+                    .warnings
+                    .iter()
+                    .filter_map(|w| named(w.kind))
+                    .collect::<Vec<_>>()
+            });
+            if !matches!(&got, Ok(v) if v == unmitred) {
+                wrong.push(format!("{lean} {end}: {got:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

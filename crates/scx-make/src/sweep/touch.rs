@@ -232,6 +232,18 @@ impl Axes {
         Some(Self { x, y, off })
     }
 
+    /// This section set square to the unit tangent `t` on the path, as a run past a cut corner
+    /// is framed: `x` made square to it, `y` across the two.
+    fn squared(&self, t: &V) -> Option<Self> {
+        let x = self.x.sub(&t.times(&self.x.dot(t))).unit()?;
+        let y = t.cross(&x);
+        Some(Self {
+            x,
+            y,
+            off: V::of(Vec3::ZERO),
+        })
+    }
+
     fn each(&self, f: impl Fn(&V) -> V) -> Self {
         Self {
             x: f(&self.x),
@@ -501,29 +513,56 @@ impl Route<'_> {
             .or_else(|| self.closed.then_some(0))
     }
 
-    /// The section at the start of piece `i`, carried along the path as its frames are
-    /// ([`crate::frames`]): turned with each arc, and about each corner's own axis.
-    fn carried(&self, i: usize) -> Option<Axes> {
-        let (origin, x, y) = self.plane;
-        let first = self.piece(0)?;
-        let mut axes = Axes::of(V::between(start_of(first), origin), x, y)?;
-        let mut arrived: Option<V> = None;
-        for (j, (p, corner)) in self.pieces.iter().enumerate().take(i + 1) {
-            let [t0, t1] = tangents(p)?;
-            if let Some(t) = arrived.filter(|_| *corner) {
-                axes = axes.round_corner(&t, &t0)?;
-            }
-            if let (Piece::Arc { axis, angle, .. }, true) = (p, j < i) {
+    /// The section `axes` at the start of piece `from`, carried `steps` pieces on along the path
+    /// (round a closed one), as its frames are ([`crate::frames`]): turned with each arc, and
+    /// about each corner's own axis.
+    fn carried(&self, mut axes: Axes, from: usize, steps: usize) -> Option<Axes> {
+        let mut at = from;
+        for _ in 0..steps {
+            let p = self.piece(at)?;
+            if let Piece::Arc { axis, angle, .. } = p {
                 let k = V::of(axis.as_vec()).unit()?;
                 let turn = sine_and_versine(*angle);
                 axes = axes.each(|v| v.turned(&k, &turn));
             }
-            arrived = Some(t1);
+            let next = self.after(at)?;
+            let (q, corner) = self.pieces.get(next)?;
+            if *corner {
+                axes = axes.round_corner(&tangents(p)?[1], &tangents(q)?[0])?;
+            }
+            at = next;
         }
         Some(axes)
     }
 
-    fn swept(&self, i: usize) -> Option<Swept> {
+    /// The section the profile's plane carries to the start of piece `i`.
+    fn drawn(&self, i: usize) -> Option<Axes> {
+        let (origin, x, y) = self.plane;
+        let first = self.piece(0)?;
+        self.carried(Axes::of(V::between(start_of(first), origin), x, y)?, 0, i)
+    }
+
+    /// Every section piece `i` may be swept with: a run past a cut corner is framed square to
+    /// its first tangent, its lean gone, and a run no corner is cut before, or a chain set
+    /// tilted, keeps the drawn one. Which corners are cut is settled only after this is asked
+    /// (the runs may be planned again), so each corner the piece's run may start at counts, and
+    /// the drawn section with them. Before an open path's first corner it is the drawn one alone.
+    fn sections(&self, i: usize) -> Option<Vec<Axes>> {
+        let n = self.pieces.len();
+        let mut out = vec![self.drawn(i)?];
+        for (j, (p, corner)) in self.pieces.iter().enumerate() {
+            if !*corner || (j > i && !self.closed) {
+                continue;
+            }
+            let framed = self.drawn(j)?.squared(&tangents(p)?[0])?;
+            let steps = if j <= i { i - j } else { i + n - j };
+            out.push(self.carried(framed, j, steps)?);
+        }
+        Some(out)
+    }
+
+    /// Piece `i` swept with each of its [`Route::sections`].
+    fn swept(&self, i: usize) -> Option<Vec<Swept>> {
         let piece = *self.piece(i)?;
         let [t0, t1] = tangents(&piece)?;
         let start = match self.before(i) {
@@ -534,11 +573,12 @@ impl Route<'_> {
             Some(j) => Some(halving(&t1, &tangents(self.piece(j)?)?[0])?),
             None => None,
         };
-        Some(Swept {
+        let with = |axes| Swept {
             piece,
-            axes: self.carried(i)?,
-            ends: [start, end],
-        })
+            axes,
+            ends: [start.clone(), end.clone()],
+        };
+        Some(self.sections(i)?.into_iter().map(with).collect())
     }
 
     /// Whether piece `i`'s sweep goes past the mitre plane of the joint before piece `joint`
@@ -557,7 +597,8 @@ impl Route<'_> {
             let last = tangents(self.piece(self.before(joint)?)?)?;
             let n = halving(&last[1], &tangents(next)?[0])?;
             let n = if ahead { n } else { n.times(&Fine::of(-1.0)) };
-            Some(self.swept(i)?.reaches(self.outer, start_of(next), &n))
+            let at = start_of(next);
+            Some(self.swept(i)?.iter().any(|s| s.reaches(self.outer, at, &n)))
         };
         !self.pieces.iter().all(stored) || asked().unwrap_or(true)
     }
@@ -936,6 +977,70 @@ mod tests {
         }
     }
 
+    /// A run past a cut corner is framed square to its first tangent, so its section stands
+    /// otherwise than the drawn one carried there (the review's 1233B). The disc of 20 leans
+    /// 8e-9 at the first line's start; past the corner at the origin the path comes round to a
+    /// free end whose rim is `past` short of the corner's plane `x + y = 0`. Carried, the rim
+    /// moves by 1.6e-7 toward the plane or off it by the lean's sign; framed square it does not.
+    #[test]
+    fn a_run_past_a_corner_is_asked_as_it_is_framed() {
+        for lean in [8e-9, -8e-9] {
+            let (sin, cos) = fmath::sin_cos(lean);
+            // the rim over the plane by 8e-8 as framed; short of it by 2e-7 however it stands
+            for (end, reaches) in [(-23.000_000_08, true), (-22.999_999_8, false)] {
+                let pieces = round_to(end);
+                let outer = disc(20.0);
+                let route = Route {
+                    pieces: pieces
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| (*p, i == 1))
+                        .collect(),
+                    closed: false,
+                    outer: &outer,
+                    plane: (start_of(&pieces[0]), Vec3::new(cos, sin, 0.0), -Vec3::Z),
+                };
+                assert_eq!(route.reaches(4, 1, false), reaches, "{lean} {end}");
+                // the first run keeps its lean alone, the last has both
+                assert_eq!(route.sections(0).unwrap().len(), 1);
+                let [drawn, framed] = &route.sections(4).unwrap()[..] else {
+                    panic!("two sections");
+                };
+                let along = |a: &Axes| a.x.dot(&unit(-1.0, 0.0, 0.0)).get();
+                assert!((along(drawn).abs() - 8e-9).abs() < 1e-15, "{lean}");
+                assert!(along(framed).abs() < 1e-15, "{lean}");
+            }
+        }
+    }
+
+    /// Up y to a square corner at the origin, along x and round by two bends of radius 21, and
+    /// back along x at `y = 43` to `end`.
+    fn round_to(end: f64) -> [Piece; 5] {
+        use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
+        let at = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let half = 21.0 * FRAC_1_SQRT_2;
+        let (a, b) = (at(half, 21.0 - half), at(1.0 + half, 22.0 - half));
+        let arc = |centre, start, angle| Piece::Arc {
+            centre,
+            axis: UnitVec3::Z,
+            start,
+            angle,
+        };
+        [
+            Piece::Line {
+                from: at(0.0, -100.0),
+                to: Point3::ORIGIN,
+            },
+            arc(at(0.0, 21.0), Point3::ORIGIN, FRAC_PI_4),
+            Piece::Line { from: a, to: b },
+            arc(at(1.0, 22.0), b, 3.0 * FRAC_PI_4),
+            Piece::Line {
+                from: at(1.0, 43.0),
+                to: at(end, 43.0),
+            },
+        ]
+    }
+
     /// The section carried round a path is the one the sweep's own frames place there.
     #[test]
     fn the_section_is_carried_as_the_path_s_frames_carry_it() {
@@ -972,7 +1077,7 @@ mod tests {
         };
         for (i, (_, f, _)) in path.joints().enumerate() {
             let st = frames(&path, &[Stop::At(f)]).unwrap()[0];
-            let got = route.carried(i).unwrap();
+            let got = route.drawn(i).unwrap();
             for (v, from) in [(&got.x, Vec3::Y), (&got.y, Vec3::Z)] {
                 let off = v.sub(&V::of(st.turn.apply(from))).length().get();
                 assert!(off < 1e-14, "piece {i}: {off}");
