@@ -13,8 +13,7 @@ point rounded
   expect match
 
 point rounded_nurbs
-  note NURBS twin of rounded: The block's top-left edge rounded 10, the hole through; no second blend. With geometry promotion disabled (PF6194) scx refuses blend_unrolled. Before PF6194, with promotion on, scx was observed to fail with a defect, blend_crease (the face-flattening route); that route does not run on the twin now.
-  row PF6026
+  note NURBS twin of rounded: The block's top-left edge rounded 10, the hole through; no second blend. The round is as wide as the left face is tall; its band runs on past the end faces, nets here, and is cut by them (row PF6026).
   mode sample
   param R 10.0
   param d 8.0
@@ -22,10 +21,7 @@ point rounded_nurbs
   param nurbs on
   param second none
   pin {"area":6887.863879185537,"edges":18,"faces":7,"outcome":"valid","rank":4,"vertices":12,"volume":23154.281738245292}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":7,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF6026 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect match
 
 point rim_chamfer_small
   note The hole's whole rim chamfered 0.5: the arcs on the top and on the round, one chain (the round's face carries the origins of the faces it joins). scx at the D59 truth 23150.293600 (PF5986); the pin 0.0296 above (docs/12 chamfer-held-at-feet-short-on-a-round).
