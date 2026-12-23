@@ -12150,8 +12150,7 @@ fn passes(
 /// corners filled, and the blend starts again from `body`: the one second try here
 /// ([`Owed::ScxRetry`]). Every such group of a pass is found before that start (row `PF7456`),
 /// so groups apart cost one, and a start after it comes only for a pass the last one did not
-/// reach. Each start fills a group more, so there are at most as many as groups; each drops
-/// the last one's bodies and spends the same `budget`.
+/// reach ([`starts`]).
 fn mixed_passes(
     body: &Brep,
     plan: &Plan,
@@ -12161,23 +12160,39 @@ fn mixed_passes(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Blended, InsertError> {
+    starts(cx, |forced, cx| {
+        ordered_passes(body, plan, routes, asks, opts, cx, budget, forced)
+    })
+}
+
+/// `start` with the corners filled so far, until it builds. The plan, its routes and its groups
+/// stay as they are, and each [`Started::Filling`] forces at least one group not forced before,
+/// so with `G` such groups there are at most `G` restarts, `G + 1` starts with the first. Each
+/// start drops the last one's bodies. However many restarts, the result owes one
+/// [`Owed::ScxRetry`], settled from the mark taken at the first.
+fn starts(
+    cx: &mut Cx<'_>,
+    mut start: impl FnMut(&[VertexId], &mut Cx<'_>) -> Result<Started, InsertError>,
+) -> Result<Blended, InsertError> {
     let mut forced: Vec<VertexId> = Vec::new();
-    let mut mark = None;
+    let mut first = None;
     loop {
-        match ordered_passes(body, plan, routes, asks, opts, cx, budget, &forced)? {
+        match start(&forced, cx)? {
             Started::Built(b) => {
-                return Ok(match mark {
+                return Ok(match first {
                     Some(mark) => settled(*b, cx, mark),
                     None => *b,
                 });
             }
             Started::Filling(more) => {
                 forced.extend(more);
-                // Owed::ScxRetry (row PT67f, no pin twin): the seam is read on the first pass's
-                // body, so its group is built again in one call after that pass was drawn. To
-                // go, the seam's plane must be decided from the asked body
-                mark = Some(cx.scratch.owed_mark());
-                cx.scratch.owe(Owed::ScxRetry, None);
+                if first.is_none() {
+                    // Owed::ScxRetry (row PT67f, no pin twin): the seam is read on the first
+                    // pass's body, so its group is built again in one call after that pass was
+                    // drawn. To go, the seam's plane must be decided from the asked body
+                    first = Some(cx.scratch.owed_mark());
+                    cx.scratch.owe(Owed::ScxRetry, None);
+                }
             }
         }
     }
@@ -32819,5 +32834,60 @@ mod input_entities_tests {
         };
         assert!(e.loci().contains(&Locus::Entity(Entity::Face(f))));
         assert_eq!(e.input_entities(), vec![Entity::Edge(edge)]);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod starts_tests {
+    use super::{Blended, Changes, Started, reported, starts};
+    use scx_brep::op::{Done, PlainCx, WarningKind};
+    use scx_brep::{Document, VertexId};
+    use scx_num::cert::Owed;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    /// Two starts that each ask for a group more, then one that builds (row `PF7456`): each start
+    /// has every corner asked for so far, and the result owes one `ScxRetry`, with none left
+    /// pending in the scratch.
+    #[test]
+    fn two_restarts_leave_one_retry_on_the_result_and_none_pending() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let mm = Length::from_mm;
+        let size = [mm(1.0), mm(1.0), mm(1.0)];
+        let body = scx_make::block(&Frame::WORLD, size, &mut cx).unwrap().body;
+        let corners: Vec<VertexId> = body.vertices().map(scx_brep::Vertex::id).take(2).collect();
+        let before = cx.scratch.owed_mark();
+        let mut seen: Vec<Vec<VertexId>> = Vec::new();
+        let done = starts(&mut cx, |forced, _| {
+            let next = corners.get(seen.len()).copied();
+            seen.push(forced.to_vec());
+            Ok(match next {
+                Some(v) => Started::Filling(vec![v]),
+                None => Started::Built(Box::new(Blended::new(
+                    Done::new(body.clone(), Changes::default(), reported(&body, 0)),
+                    Vec::new(),
+                    Vec::new(),
+                ))),
+            })
+        })
+        .unwrap()
+        .done;
+        let asked = [&corners[..0], &corners[..1], &corners[..2]];
+        assert_eq!(seen, asked);
+        assert!(cx.scratch.take_owed(before).is_empty());
+        let retries = (done.report.warnings.iter())
+            .filter(|w| {
+                matches!(
+                    w.kind,
+                    WarningKind::Sampled {
+                        owed: Owed::ScxRetry
+                    }
+                )
+            })
+            .count();
+        assert_eq!(retries, 1);
     }
 }
