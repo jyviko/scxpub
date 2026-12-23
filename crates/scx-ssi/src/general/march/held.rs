@@ -7,7 +7,7 @@
 //! enclosed, not looked at. From the node to its first regular section the arc is one graph over
 //! its direction ([`March::cone`]). From there it is taken in pieces between two sections, planes
 //! across its direction. On each its crossing is proved in a box ([`March::root`]); its
-//! parameters' rates are enclosed over a box it is shown not to leave ([`March::rates_along`]),
+//! parameters' rates are enclosed over a tube it is shown not to leave ([`March::rates_along`]),
 //! which carries the first crossing to the second section, and only one crossing there is in
 //! reach ([`March::carried`]). So each section's crossing is the same arc's.
 //!
@@ -48,6 +48,27 @@ struct Piece {
     /// The arc's parameters at `from`, and their rates along the direction from there on.
     start: Boxes,
     rates: Boxes,
+}
+
+/// The uv places about the line from an arc's point along its rates `v`, over `way` of it and
+/// `aside` from it.
+struct Tube {
+    v: [[f64; 2]; 2],
+    way: Ivl,
+    aside: Boxes,
+}
+
+impl Tube {
+    /// The boxes it lies in, from the point at `uv`.
+    fn boxes(&self, uv: &[Point2; 2]) -> Boxes {
+        let mut b = self.aside;
+        for (k, (b, v)) in b.iter_mut().zip(&self.v).enumerate() {
+            for (axis, (b, v)) in b.iter_mut().zip(v).enumerate() {
+                *b = *b + iv(coord(uv, k, axis)) + self.way * iv(*v);
+            }
+        }
+        b
+    }
 }
 
 /// How far along its direction an arc from a node is shown to stay within the extents.
@@ -471,25 +492,38 @@ impl March<'_, '_> {
         }
         let w = toward(&q)?;
         let q = self.root(np, d, x, q)?;
-        let mut bx = p.at;
-        for (k, b) in bx.iter_mut().enumerate() {
-            for (axis, i) in b.iter_mut().enumerate() {
-                let (a, b) = (*i, coord(&q.st.uv, k, axis));
+        let way = Ivl::new(0.0, up(dx));
+        let mut tube = Tube {
+            v: [[0.0; 2]; 2],
+            way,
+            aside: [[Ivl::whole(); 2]; 2],
+        };
+        for k in 0..2 {
+            for axis in 0..2 {
                 let of = |v: &[Vec2; 2]| v.get(k).map(|v| if axis == 0 { v.x } else { v.y });
-                let turn = (of(&w)? - of(&v)?).abs() * dx;
-                // Room for the first crossing's box over again, and aside for an eighth of the
-                // piece: the arms of a node may be close, so it shrinks with the piece.
-                let aside =
-                    (a.hi - a.lo) + 0.125 * dx * self.coincidence(&p.st, k, axis) / self.tol;
-                let r = 0.25 * ((b - a.mid()).abs() + turn) + aside;
-                *i = Ivl::new(a.lo.min(b) - r, a.hi.max(b) + r);
+                let (v, w, at) = (of(&v)?, of(&w)?, *p.at.get(k)?.get(axis)?);
+                // Room for the first crossing's box over again, for the turn, and aside for an
+                // eighth of the piece: the arms of a node may be close, so it shrinks with it.
+                let r = 2.0 * (at.hi - at.lo)
+                    + 0.75 * (w - v).abs() * dx
+                    + 0.125 * dx * self.coincidence(&p.st, k, axis) / self.tol;
+                *tube.v.get_mut(k)?.get_mut(axis)? = v;
+                *tube.aside.get_mut(k)?.get_mut(axis)? = Ivl::new(-r, r);
             }
         }
-        let rates = self.rates_along(bx, &p.st, d)?;
-        let on = Self::along(&p.at, &rates, Ivl::new(0.0, up(dx)));
-        let mut pairs = on.iter().flatten().zip(bx.iter().flatten());
-        if !pairs.all(|(o, b)| o.lo > b.lo && o.hi < b.hi) {
-            return None;
+        let rates = self.rates_along(&tube, &p.st, d)?;
+        let on = Self::along(&p.at, &rates, way);
+        // The arc does not leave the tube: from its line it goes no further aside than its rates
+        // part from the line's.
+        for k in 0..2 {
+            for axis in 0..2 {
+                let (r, v) = (*rates.get(k)?.get(axis)?, *tube.v.get(k)?.get(axis)?);
+                let from = *p.at.get(k)?.get(axis)? - iv(coord(&p.st.uv, k, axis));
+                let (off, room) = (from + (r - iv(v)) * way, *tube.aside.get(k)?.get(axis)?);
+                if !(off.lo > room.lo && off.hi < room.hi) {
+                    return None;
+                }
+            }
         }
         let end = Self::along(&p.at, &rates, iv(x) - iv(x0));
         self.carried(np, d, x, end, &q).then(|| {
@@ -522,17 +556,18 @@ impl March<'_, '_> {
         Some([0, 1].map(|k| [hull(k, 0), hull(k, 1)]))
     }
 
-    /// The uv rates over the box `bx` of the intersection's curves, per length along the unit
-    /// `d`: `None` where one may run square to it. A curve that starts in the box goes on in it,
+    /// The uv rates over the tube `on` about `p` of the intersection's curves, per length along the unit
+    /// `d`: `None` where one may run square to it. A curve that starts in the tube goes on in it,
     /// and forward along `d`, as long as these rates do not take it out.
     ///
     /// The tangent is `N_A x N_B`, scaled to go 1 along `d`: `T = d + a e + b f` with `e` and
     /// `f` square to `d`, so only what the curve goes aside is enclosed by a quotient. On each
     /// surface `u' = (T x S_v) . N / |N|^2` and `v' = (S_u x T) . N / |N|^2`.
-    fn rates_along(&self, bx: [[Ivl; 2]; 2], p: &State, d: Vec3) -> Option<[[Ivl; 2]; 2]> {
+    fn rates_along(&self, on: &Tube, p: &State, d: Vec3) -> Option<Boxes> {
+        let bx = on.boxes(&p.uv);
         let first = |k: usize| certify::firsts(self.side(k).n.as_deref()?, *bx.get(k)?);
         let (sa, sb) = (first(0)?, first(1)?);
-        let t = match self.tangent_about(bx, p) {
+        let t = match self.tangent_about(on, p) {
             Some(t) => t,
             None => sa[0].cross(sa[1]).cross(sb[0].cross(sb[1])),
         };
@@ -567,8 +602,11 @@ impl March<'_, '_> {
     /// by the mean value theorem, `T(p) + T_a da + T_b db`, and `db` goes with `da`, as the two
     /// points are one: `B db = g + A da`, `A` and `B` the first partials over the box and `g` the
     /// gap at `p`. With any left inverse `P` of `B`, `db = P (g + A da) + (1 - P B) db`; then
-    /// `T_a + T_b P A` holds the difference of the two bends.
-    fn tangent_about(&self, bx: [[Ivl; 2]; 2], p: &State) -> Option<Vec3<Ivl>> {
+    /// `T_a + T_b P A` holds the difference of the two bends. A displacement in the tube is the way
+    /// along its line, the same for all four parameters, and what is aside: over a skew chart the
+    /// line's parts cancel, as boxes they would not.
+    fn tangent_about(&self, on: &Tube, p: &State) -> Option<Vec3<Ivl>> {
+        let bx = on.boxes(&p.uv);
         let [na, nb] = [self.side(0).n.as_deref()?, self.side(1).n.as_deref()?];
         let ([ba, bb], [ua, ub]) = (bx, p.uv);
         let at = |n, uv: Point2| certify::tangents(n, [iv(uv.x), iv(uv.y)]);
@@ -595,17 +633,18 @@ impl March<'_, '_> {
             (mv * e - mu * f) * (1.0 / det),
         ];
         let inv = inv.map(|v| v.map(iv));
-        let step = |b: [Ivl; 2], at: Point2| [b[0] - iv(at.x), b[1] - iv(at.y)];
-        let (da, db) = (step(ba, ua), step(bb, ub));
         // `T_b P`, of a displacement.
         let by = |w: Vec3<Ivl>| tb[0] * inv[0].dot(w) + tb[1] * inv[1].dot(w);
         let mut t = au0.cross(av0).cross(bu0.cross(bv0)) + by(gap);
-        for ((ta, a), d) in ta.into_iter().zip([au, av]).zip(da) {
-            t = t + (ta + by(a)) * d;
+        let [a0, a1] = [(ta[0], au), (ta[1], av)].map(|(t, a)| t + by(a));
+        let [b0, b1] = [(tb[0], bu), (tb[1], bv)].map(|(t, b)| t - by(b));
+        let ([[v0, v1], [v2, v3]], [[r0, r1], [r2, r3]]) = (on.v, on.aside);
+        let mut line = Vec3::splat(iv(0.0));
+        for (c, v, r) in [(a0, v0, r0), (a1, v1, r1), (b0, v2, r2), (b1, v3, r3)] {
+            line = line + c * iv(v);
+            t = t + c * r;
         }
-        for ((tb, b), d) in tb.into_iter().zip([bu, bv]).zip(db) {
-            t = t + (tb - by(b)) * d;
-        }
+        t = t + line * on.way;
         t.to_array().iter().all(|x| x.is_finite()).then_some(t)
     }
 
