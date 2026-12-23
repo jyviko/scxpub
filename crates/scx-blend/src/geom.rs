@@ -1917,6 +1917,15 @@ impl From<Exhausted> for GeomError {
     }
 }
 
+impl From<scx_surface::one_to_one::Halted> for GeomError {
+    fn from(e: scx_surface::one_to_one::Halted) -> Self {
+        match e {
+            scx_surface::one_to_one::Halted::Exhausted(x) => Self::Exhausted(x),
+            scx_surface::one_to_one::Halted::Stopped => Self::Stopped,
+        }
+    }
+}
+
 impl From<Stopped> for GeomError {
     fn from(_: Stopped) -> Self {
         Self::Stopped

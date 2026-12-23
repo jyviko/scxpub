@@ -378,6 +378,15 @@ impl From<SurfaceError> for LocalError {
     }
 }
 
+impl From<scx_surface::one_to_one::Halted> for LocalError {
+    fn from(e: scx_surface::one_to_one::Halted) -> Self {
+        match e {
+            scx_surface::one_to_one::Halted::Exhausted(x) => SurfaceError::Exhausted(x).into(),
+            scx_surface::one_to_one::Halted::Stopped => Self::Stopped,
+        }
+    }
+}
+
 impl From<TableFull> for LocalError {
     fn from(e: TableFull) -> Self {
         Self::Defect(LocalDefect::Full(e))
@@ -950,6 +959,9 @@ impl fmt::Display for ExtendRefusal {
             Self::Flips(_) => "an edge's moved ends meet or cross",
             Self::Crosses(_) => "a face's grown loops cross or touch",
             Self::Laps(_) => "a grown face would run the whole way round its surface, onto itself",
+            Self::RunsBack(_) => {
+                "the extension would run back through the face it extends: extend it a shorter distance, or by another continuation"
+            }
             Self::Folds(_) => {
                 "the edge's offset along its face folds over itself: the distance is past the edge's radius of curvature on the surface"
             }
@@ -998,6 +1010,7 @@ impl fmt::Display for ExtendUnsupported {
             Self::Continuation(_) => "a NURBS face continues other than naturally only past the end of its net",
             Self::NotSide(_) => "the picked edge is not all of one side of the NURBS face's whole box",
             Self::FlatRunOff(_) => "the surface bends across the picked edge, so a flat run-off is not on it: build the strip from the edge",
+            Self::RunBackUndecided(_) => "whether the extension runs back through the face it extends is not proved either way",
             Self::NotExact(_) => "the length across the NURBS face's side is not measured to the stop",
             Self::Offset(_) => "a curved edge on a plane has no offset proved within a tenth of the tolerance",
             Self::Unchecked(_) => "a planar face has an edge other than a line, an arc, an ellipse arc or a polynomial cubic, so its loops are not checked",

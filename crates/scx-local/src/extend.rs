@@ -181,6 +181,7 @@ use crate::turns::{before, grown_range, holds_step, past, trimmed, whole_turn};
 mod curved;
 mod each_other;
 mod mate_net;
+mod own_face;
 
 use each_other::{STRAIGHT, crosses_nothing_now};
 
@@ -282,6 +283,11 @@ pub enum ExtendRefusal {
     },
     /// The face's grown loops cross or touch.
     Crosses(FaceId),
+    /// The extension would run back through the face it continues, or through itself: a curve on
+    /// which the grown face's surface crosses itself is proved to lie in it, off the face as it was
+    /// ([`own_face`]; the pin's "the extension would run back through the face it extends"). A
+    /// shorter distance, or another continuation, may build.
+    RunsBack(FaceId),
     /// The grown face would run a whole turn or more round its surface's axis or its tube, onto
     /// itself.
     Laps(FaceId),
@@ -338,6 +344,10 @@ pub enum ExtendUnsupported {
     /// torus's or sphere's meridian, a closed edge): the flat strip is built from the edge
     /// instead (the pin's `FLAT_RUN_OFF_OF_A_TRIMMED_EDGE`).
     FlatRunOff(EdgeId),
+    /// Whether the extension runs back through the face it continues is not decided
+    /// ([`own_face`]): refused under [`Proofs::Prove`] only, any other mode builds the sheet and
+    /// it owes [`Owed::RunsBack`](scx_num::cert::Owed::RunsBack).
+    RunBackUndecided(FaceId),
     /// The picked edge of a one-face NURBS sheet is not all of one side of its surface's box,
     /// or a side of the box is not on the face's edges (the face is not its surface's whole
     /// box), or a side beside the grown one is collapsed to a point.
@@ -436,6 +446,39 @@ pub fn extend_sheet(
     measure: Measure,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Extended>, LocalError> {
+    grow_sheet(sheet, edges, by, how, measure, true, cx)
+}
+
+/// [`extend_sheet`] for a sheet the caller cuts back afterwards, as an extension up to a target
+/// does: `by` is only a reach, so what runs back through the sheet out there may be cut off, and
+/// whether it does ([`ExtendRefusal::RunsBack`]) is not asked. The body returned may cross itself:
+/// it is not a result. The pin asks it of a distance alone too, and of nothing it cuts back.
+///
+/// # Errors
+///
+/// [`extend_sheet`]'s, less [`ExtendRefusal::RunsBack`] and
+/// [`ExtendUnsupported::RunBackUndecided`].
+pub fn extend_sheet_to_cut(
+    sheet: &Brep,
+    edges: &[EdgeId],
+    by: Length,
+    how: Continuation,
+    measure: Measure,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Extended>, LocalError> {
+    grow_sheet(sheet, edges, by, how, measure, false, cx)
+}
+
+/// [`extend_sheet`]; `whole`: the sheet is the result, so no grown face may cross itself.
+fn grow_sheet(
+    sheet: &Brep,
+    edges: &[EdgeId],
+    by: Length,
+    how: Continuation,
+    measure: Measure,
+    whole: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Extended>, LocalError> {
     let res = cx.doc.resolution();
     if sheet.resolution() != res {
         return Err(LocalRefusal::OtherDocument.into());
@@ -494,7 +537,7 @@ pub fn extend_sheet(
             x.work.budget,
             stop,
         )?;
-    let (mut made, changes) = if along {
+    let (mut made, changes, grew) = if along {
         x.all_along(&picked, proofs, how, cx)?
     } else {
         let plan = if let Some(pieces) = pieces {
@@ -525,9 +568,14 @@ pub fn extend_sheet(
             // longer face's at a step (D108).
             crosses_nothing_now(&made, &free, cx)?;
         }
-        (made, changes)
+        (made, changes, plan.faces)
     };
     let calls = x.work.calls;
+    if whole {
+        // perf: nothing for a face still on an analytic surface; else the enclosures that prove
+        // its surface one to one, and the intersector only where two parts of it come near.
+        own_face::runs_back(sheet, &made, &grew, proofs, cx)?;
+    }
     for o in core::mem::take(&mut x.owed) {
         cx.scratch.owe(o.owed, o.at);
     }
@@ -2915,13 +2963,13 @@ impl Grow<'_, '_> {
         proofs: Proofs,
         how: Continuation,
         cx: &mut Cx<'_>,
-    ) -> Result<(Brep, scx_brep::Changes), LocalError> {
+    ) -> Result<(Brep, scx_brep::Changes, BTreeSet<FaceId>), LocalError> {
         let sheet = self.work.body;
         let plan = self.curved_trim(picked, proofs, how)?;
         let (made, changes, _) = build(sheet, &plan, cx)?;
         check_loops(&made, &plan.faces)?;
         curved::laps(sheet, &made, &plan.faces)?;
-        Ok((made, changes))
+        Ok((made, changes, plan.faces))
     }
 
     /// The sheet grown by the route its kind takes, as one face alone is (the pin's ops
@@ -4537,6 +4585,7 @@ impl scx_brep::Located for ExtendRefusal {
             Self::WallsDisagree(c0) => c0.loci(),
             Self::Crosses(c0)
             | Self::Laps(c0)
+            | Self::RunsBack(c0)
             | Self::CrossesFace(c0)
             | Self::SeveralUneven(c0)
             | Self::UnevenInSheet(c0) => c0.loci(),
@@ -4550,6 +4599,7 @@ impl scx_brep::Located for ExtendUnsupported {
         match self {
             Self::Surface(c0)
             | Self::Continuation(c0)
+            | Self::RunBackUndecided(c0)
             | Self::Unchecked(c0)
             | Self::CornerSecondPick(c0)
             | Self::CornerShallow(c0)

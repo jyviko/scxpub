@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A sheet's edge run off flat ([`Continuation::Ruled`], SolidCraft's Tangent since #31971).
+//! A sheet's edge run off flat ([`Continuation::Ruled`], SolidCraft's Tangent since #31971) and the
+//! refusal of an extension that runs back through the face it extends (SolidCraft #34464, #34307).
 //! Every expected value is a closed form or an integral worked out here.
 #![allow(
     clippy::unwrap_used,
@@ -13,15 +14,16 @@ use crate::common;
 use core::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use common::{class, doc, edge_through, mm, plain, rel, total_area, with_cx};
-use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, EdgeId};
 use scx_check::Class;
 use scx_local::{
-    Continuation, ExtendUnsupported, Extended, LocalCause, LocalError, Measure, extend_sheet,
+    Continuation, ExtendRefusal, ExtendUnsupported, Extended, LocalCause, LocalError, LocalRefusal,
+    Measure, extend_sheet, extend_sheet_to_cut,
 };
 use scx_make::{Span, extrude_sheet, nurbs_sheet};
 use scx_num::budget::Stop;
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -29,6 +31,13 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Polycurve, Segment};
 use scx_surface::{Plane, Surface};
+
+const HOWS: [Continuation; 4] = [
+    Continuation::Natural,
+    Continuation::Ruled,
+    Continuation::Tangent,
+    Continuation::Curvature,
+];
 
 fn p2(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -107,6 +116,21 @@ fn built(b: &Brep, at: [f64; 3], d: f64, how: Continuation) -> Brep {
     p
 }
 
+/// `b` past the edge through `at` is refused, in both modes, as running back through itself.
+fn runs_back(b: &Brep, at: [f64; 3], d: f64, how: Continuation) {
+    let e = edge_through(b, at);
+    let f = b.faces().next().unwrap().id();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        match grown(b, &[e], d, how, proofs) {
+            Err(LocalError::Refused(LocalRefusal::Extend(r))) => {
+                assert_eq!(r, ExtendRefusal::RunsBack(f), "{how:?} {d} {proofs:?}");
+            }
+            Err(x) => panic!("{how:?} {d} {proofs:?}: {x}"),
+            Ok(done) => panic!("{how:?} {d} {proofs:?}: built, {:?}", done.report.warnings),
+        }
+    }
+}
+
 /// The box of the vertices, `[x0, y0, z0, x1, y1, z1]`.
 fn vbox(b: &Brep) -> [f64; 6] {
     let mut out = [
@@ -127,21 +151,48 @@ fn vbox(b: &Brep) -> [f64; 6] {
     out
 }
 
-/// The polynomial cubic with controls `c` in x, z, or in x, y where `up`, swept `w` along the third
+/// The length of the cubic with controls `c`, by Simpson's rule on 4096 steps.
+fn length(c: [[f64; 2]; 4]) -> f64 {
+    let speed = |t: f64| {
+        let s = 1.0 - t;
+        let d = |k: usize| {
+            3.0 * (s * s * (c[1][k] - c[0][k])
+                + 2.0 * s * t * (c[2][k] - c[1][k])
+                + t * t * (c[3][k] - c[2][k]))
+        };
+        (d(0) * d(0) + d(1) * d(1)).sqrt()
+    };
+    let n = 4096_u32;
+    let at = |k: u32| speed(f64::from(k) / f64::from(n));
+    let sum: f64 = (1..n)
+        .map(|k| if k % 2 == 1 { 4.0 * at(k) } else { 2.0 * at(k) })
+        .sum();
+    (at(0) + sum + at(n)) / (3.0 * f64::from(n))
+}
+
+/// SolidCraft's hook: one cubic from (0, 0) to (4, 6), leaving it straight down.
+const HOOK: [[f64; 2]; 4] = [[0.0, 0.0], [15.0, 0.0], [4.0, 12.0], [4.0, 6.0]];
+
+/// The polynomial curve of one span with controls `c` in x, z, or in x, y where `up`, swept `w` along the third
 /// axis, one B-spline face.
-fn cubic_sheet(c: [[f64; 2]; 4], w: f64, up: bool) -> Brep {
+fn curve_sheet<const N: usize>(c: [[f64; 2]; N], w: f64, up: bool) -> Brep {
     let at = |p: [f64; 2], t: f64| if up { [p[0], p[1], t] } else { [p[0], t, p[1]] };
     let net = c.iter().flat_map(|&p| [at(p, 0.0), at(p, w)]).collect();
     let s = NurbsSurface::new(
-        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(N - 1, [[0.0; N], [1.0; N]].concat()).unwrap(),
         KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-        Net::new(4, 2, net).unwrap(),
+        Net::new(N, 2, net).unwrap(),
         None,
     )
     .unwrap();
     nurbs_sheet(s, None, &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body
+}
+
+/// [`HOOK`] `k` times as large, 20 `k` tall.
+fn hook(k: f64) -> Brep {
+    curve_sheet(HOOK.map(|p| p.map(|x| x * k)), 20.0 * k, true)
 }
 
 /// The plane through `at` with normal `n`.
@@ -185,6 +236,39 @@ fn the_strips_side_runs_off_flat_at_every_length() {
                 );
                 assert_eq!(class(&out), Class::Sheet);
             }
+        }
+    }
+}
+
+/// The same strip in each continuation, 10 to 40 mm, `20 (5 pi + d)` where it is built. On the
+/// cylinder each goes on round it and none runs back. On its B-spline the mirror
+/// ([`Continuation::Tangent`]) is the length asked but curls in: from 26 on it comes back
+/// through the face, and is refused; short of that, and by the others, it is clear, and nothing
+/// is said. Past the lengths here the others are refused for their reach, as before.
+#[test]
+fn the_strip_goes_on_clear_or_is_refused_in_every_continuation() {
+    let side = [0.0, 10.0, 10.0];
+    let clear = |b: &Brep, d: f64, how| {
+        let out = built(b, side, d, how);
+        let want = 20.0 * (5.0 * PI + d);
+        assert!(rel(total_area(&out), want) < 1e-7, "{how:?} {d}");
+    };
+    let round = strip(10.0, 20.0);
+    for how in HOWS {
+        for d in [10.0, 15.0, 20.0, 26.0, 30.0, 40.0] {
+            clear(&round, d, how);
+        }
+    }
+    let round = rational_strip(10.0, 20.0);
+    for d in [10.0, 15.0, 20.0, 25.0] {
+        clear(&round, d, Continuation::Tangent);
+    }
+    for d in [26.0, 30.0, 40.0] {
+        runs_back(&round, side, d, Continuation::Tangent);
+    }
+    for how in [Continuation::Natural, Continuation::Curvature] {
+        for d in [10.0, 15.0] {
+            clear(&round, d, how);
         }
     }
 }
@@ -275,7 +359,7 @@ fn a_surface_flat_at_the_edge_that_bends_past_it_is_not_its_run_off() {
         [10.0 / 3.0, 0.0],
         [10.0, 5.0],
     ];
-    let b = cubic_sheet(c, 10.0, false);
+    let b = curve_sheet(c, 10.0, false);
     let on = |x: f64, y: f64| {
         let s = x / 20.0;
         [x, y, 5.0 * (2.0 * s * s * s + 1.5 * s)]
@@ -321,4 +405,82 @@ fn faces_curved_across_their_edges_run_off_to_one_corner() {
     assert!(out.vertices().any(|v| v.point().distance(corner) < 1e-9));
     assert_eq!(out.edges().filter(|e| e.fins().len() == 2).count(), 1);
     assert_eq!(class(&out), Class::Sheet);
+}
+
+/// SolidCraft's `a_hooked_sheet_run_back_through_itself_is_never_passed_in_silence`: the hook's
+/// flat run-off goes straight down x = 4 from y = 6 and meets the hook again at y = 0.38. 3 on, it
+/// stops short of it and builds, `20 (L + 3)`, `L` the cubic's length; 10 on and more it passes
+/// through, and is refused. Every other continuation turns back too by 15. The same
+/// 2000 times as large.
+#[test]
+fn a_hook_run_back_through_itself_is_refused() {
+    for k in [1.0, 2000.0] {
+        let b = hook(k);
+        let end = [4.0 * k, 6.0 * k, 10.0 * k];
+        let out = built(&b, end, 3.0 * k, Continuation::Ruled);
+        let want = 20.0 * (length(HOOK) + 3.0) * k * k;
+        assert!(
+            rel(total_area(&out), want) < 1e-9,
+            "{} {want}",
+            total_area(&out)
+        );
+        assert_eq!(out.faces().count(), 1);
+        // the length across the other two is not measured at 2000
+        let hows = if k == 1.0 { 4 } else { 2 };
+        for &how in HOWS.iter().take(hows) {
+            for d in [15.0, 20.0] {
+                runs_back(&b, end, d * k, how);
+            }
+        }
+    }
+}
+
+/// A sheet that comes back to touch itself: x = 4 + 500 (t - 1)^2 (t - 1/4)^2, y = 8 - 32 (t -
+/// 3/4)^2, ends at (4, 6) going straight down x = 4, which it touches from one side at t = 1/4,
+/// (4, 0). Run on flat 5, it stops short and builds. 10 on it lies along itself there and does not
+/// cross: Prove refuses by name; Sample builds it, owing the proof, and says so.
+#[test]
+fn an_extension_that_touches_its_own_face_is_refused_or_owed() {
+    let c = [
+        [35.25, -10.0],
+        [-42.875, 2.0],
+        [50.875, 26.0 / 3.0],
+        [4.0, 10.0],
+        [4.0, 6.0],
+    ];
+    let b = curve_sheet(c, 20.0, true);
+    let end = [4.0, 6.0, 10.0];
+    built(&b, end, 5.0, Continuation::Ruled);
+    let e = edge_through(&b, end);
+    let f = b.faces().next().unwrap().id();
+    let err = grown(&b, &[e], 10.0, Continuation::Ruled, Proofs::Prove).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::RunBackUndecided(x))) if *x == f
+        ),
+        "{err:?}"
+    );
+    let done = grown(&b, &[e], 10.0, Continuation::Ruled, Proofs::Sample).unwrap();
+    let more = total_area(&done.body) - total_area(&b);
+    assert!((more - 200.0).abs() < 1e-6, "{more}");
+    let said = &done.report.warnings;
+    assert!(
+        matches!(
+            said.as_slice(),
+            [w] if matches!(w.kind, WarningKind::Sampled { owed: Owed::RunsBack })
+        ),
+        "{said:?}"
+    );
+}
+
+/// A sheet only a reach, for the caller to cut back, is not asked: the hook 10 on is given.
+#[test]
+fn a_reach_to_be_cut_back_is_not_asked_whether_it_runs_back() {
+    let b = hook(1.0);
+    let e = edge_through(&b, [4.0, 6.0, 10.0]);
+    let (how, at) = (Continuation::Ruled, Measure::AtMiddle);
+    let out = with_cx(|cx| extend_sheet_to_cut(&b, &[e], mm(10.0), how, at, cx)).unwrap();
+    let want = 20.0 * (length(HOOK) + 10.0);
+    assert!(rel(total_area(&out.body), want) < 1e-9);
 }
