@@ -507,3 +507,29 @@ fn a_pipe_with_its_seam_in_the_bends_plane_is_mitred_the_same() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// By diameter, the mitred volume with exact bends, integrated without the kernel.
+const SEAM_SIZES: [(f64, f64); 10] = [
+    (31.5, 262_671.455_0),
+    (33.8, 302_424.879_0),
+    (36.1, 344_976.535_5),
+    (38.4, 390_325.729_0),
+    (43.0, 489_413.229_0),
+    (45.3, 543_149.343_6),
+    (47.6, 599_678.537_2),
+    (49.9, 658_999.085_0),
+    (52.2, 721_108.897_2),
+    (59.1, 924_145.140_4),
+];
+
+/// PF7391: with its seam in the first bend's plane an exact pipe of these sizes was refused
+/// (`CornerJoin`, `Nurbs`), while the same pipe with its seam to the side was built.
+#[test]
+fn an_exact_pipe_with_its_seam_in_the_bends_plane_is_built_at_every_size() {
+    let mut failed = Vec::new();
+    for (d, want) in SEAM_SIZES {
+        let got = pipe(d, &pieces(Bend::Exact, false), Seam::Bottom, Scope::Import);
+        failed.extend(expect(&format!("d = {d}"), got, (want, 1e-8), &[]));
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
