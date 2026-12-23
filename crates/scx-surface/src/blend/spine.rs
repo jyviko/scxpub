@@ -137,6 +137,10 @@ pub struct Spine {
     after: Vec<Piece>,
 }
 
+/// The least length [`Spine::unit`] runs, in mm: the smallest share stepped by, `2^-20`, is then
+/// 1e-8 mm, in which the rounding of coordinates of 100 mm turns a difference by 1e-6 rad.
+const LEAST_UNIT: f64 = 0.01;
+
 impl From<Curve> for Spine {
     fn from(own: Curve) -> Self {
         Self {
@@ -173,6 +177,34 @@ impl Spine {
     #[must_use]
     pub const fn own(&self) -> &Curve {
         &self.own
+    }
+
+    /// The unit of the spine's parameter (row `PF7499`), what a step along it is a share of: 1,
+    /// but on a NURBS curve, whose knots may be of any length for the same curve, no more than its
+    /// whole knot length and no less than the parameter that runs [`LEAST_UNIT`] mm of it.
+    #[must_use]
+    pub fn unit(&self) -> f64 {
+        let Curve::Nurbs(n) = &self.own else {
+            return 1.0;
+        };
+        let whole = n.domain().length();
+        let unit = whole.min(1.0);
+        // perf: a polygon this long is above the floor, so an ordinary curve stops at its first leg
+        let enough = LEAST_UNIT * whole / unit;
+        let mut length = 0.0;
+        for leg in n.points().windows(2) {
+            if let [a, b] = *leg {
+                length += Point3::from_array(a).distance(Point3::from_array(b));
+            }
+            if length >= enough {
+                return unit;
+            }
+        }
+        if length > 0.0 {
+            LEAST_UNIT * whole / length
+        } else {
+            unit
+        }
     }
 
     /// Whether the spine is its own curve alone.
@@ -1664,5 +1696,29 @@ mod tests {
         let (s, _) = ellipse_then_line();
         assert_eq!(s.clone().tangent_at_last_joint(true), (s.clone(), 0.0));
         assert_eq!(s.clone().tangent_at_last_joint(false), (s, 0.0));
+    }
+
+    /// Row `PF7499`: the unit of a line 20 long is 1 at ordinary speeds, the whole line where its
+    /// knots are shorter than 1, and a hundredth of a millimetre of it where they are very long;
+    /// 1 for a curve that is not a NURBS curve.
+    #[test]
+    fn the_unit_is_neither_longer_than_the_curve_nor_lost_in_rounding() {
+        for (to, unit) in [
+            (1e-9, 1e-9),
+            (1e-4, 1e-4),
+            (1.0, 1.0),
+            (20.0, 1.0),
+            (2000.0, 1.0),
+            (2e4, 10.0),
+            (2e9, 1e6),
+        ] {
+            let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, to, to]).unwrap();
+            let ends = vec![[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]];
+            let n = scx_nurbs::NurbsCurve::new(knots, ends, None).unwrap();
+            let got = Spine::from(Curve::Nurbs(Arc::new(n))).unit();
+            assert!((got - unit).abs() <= 1e-12 * unit, "{to:e}: {got}");
+        }
+        let line = Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        assert_eq!(Spine::from(Curve::Line(line)).unit(), 1.0);
     }
 }

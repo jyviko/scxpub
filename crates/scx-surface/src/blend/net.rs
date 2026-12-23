@@ -2146,7 +2146,9 @@ fn sampled_knot(
     how: How,
 ) -> Result<Knot, NetError> {
     let q = section_controls(blend, layout, s, memo)?;
-    let step = 1.0e-5 * t.abs().max(1.0);
+    // a share of the spine's unit (row PF7499): 1e-5 of the parameter itself was 23 mm of an edge
+    // read at 2e6 mm to a unit, and the net's knot at its end stood 0.18 rad off
+    let step = 1.0e-5 * t.abs().max(blend.spine().unit());
     let mut side = |dt: f64| -> Option<Vec<Hom<f64>>> {
         let s = station_from_as(blend, t + dt, x, how).ok()?;
         section_controls(blend, layout, &s, memo).ok()
@@ -4215,7 +4217,7 @@ fn cuts(spine: &Spine, along: Extent1d) -> Vec<f64> {
     out
 }
 
-/// The shortest span, per unit of `1 + |t|` of the spine parameter, a station may leave
+/// The shortest span, per unit of the spine parameter ([`Spine::unit`]) and `|t|`, a station may leave
 /// beside a cut ([`stationed`]): the cube root of the unit roundoff, where the rounding of a
 /// span's coordinates, carried into its second derivative over the span's width squared,
 /// balances the truncation of the station's own solve (as a central difference's step).
@@ -4224,7 +4226,7 @@ const SHORT_SPAN: f64 = 6.055_454_452_393_343e-6;
 /// Whether a net's rows at the spine parameters `a` and `b` are one row (see [`stationed`]).
 fn one_station(spine: &Spine, a: f64, b: f64, tolerance: f64) -> bool {
     a == b
-        || (b - a).abs() <= SHORT_SPAN * (1.0 + b.abs().max(a.abs()))
+        || (b - a).abs() <= SHORT_SPAN * (spine.unit() + b.abs().max(a.abs()))
         || (spine.point(a) - spine.point(b)).length() <= tolerance
 }
 

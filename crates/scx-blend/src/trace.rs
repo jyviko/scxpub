@@ -8737,7 +8737,7 @@ pub(crate) fn rails_cross(
             return Ok(Some([ta, tb]));
         }
         let slope = |run: &Run, i: usize, t: f64| -> Option<Vec3> {
-            let h = DIFF_STEP * (1.0 + t.abs());
+            let h = DIFF_STEP * (run.blend().spine().unit() + t.abs());
             let (lo, hi) = (foot(run, i, t - h)?, foot(run, i, t + h)?);
             Some((hi - lo) * (0.5 / h))
         };
@@ -8765,7 +8765,7 @@ pub(crate) fn rails_cross(
 /// sixteen units in the last place of each coordinate, the solve's own residual.
 const ROUNDING_FEET: f64 = 16.0 * f64::EPSILON;
 
-/// The central difference step of [`rails_cross`]'s slopes, per unit of `1 + |t|`: the cube
+/// The central difference step of [`rails_cross`]'s slopes, per unit of the spine's parameter and `|t|`: the cube
 /// root of the unit roundoff, which balances its truncation and rounding errors.
 const DIFF_STEP: f64 = 6.055_454_452_393_343e-6;
 
