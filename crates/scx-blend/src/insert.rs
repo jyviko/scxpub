@@ -2766,6 +2766,9 @@ fn fit_named_if_built(
 /// ([`NamedSize::of`]), as the asks to build (row `PF7080`): every ask in the ratio of that size
 /// to the one its edge is asked at (two chamfers' bands that meet), then its edge's ask alone at
 /// it, the others held (a chamfer too wide for the others at its corner, [`corner::too_large`]).
+/// Where the size is another ask's own, the second is every larger ask of that kind brought down
+/// to it: unequal rounds joined on a smooth chain, which build on one radius
+/// ([`unequal_join_fit`]), and two larger ones beside one smaller do not with one of them alone.
 /// `None` where `refused` is another refusal, names no size, or the asks are of one size; empty
 /// where there is nothing to build: an edge of none of the asks, a size not under the one asked
 /// (which is refused itself). A reading with a law to scale is left out.
@@ -2791,6 +2794,22 @@ fn of_several_sizes(asks: &[BlendAsk], refused: &InsertError) -> Option<Vec<Vec<
     if k >= 1.0 {
         return Some(Vec::new());
     }
+    // the smaller ask's own size, not one scaled to it: a rounding apart is unequal again
+    let of_edge = &asks.get(named)?.size;
+    let alike = |s: &crate::Size| core::mem::discriminant(s) == core::mem::discriminant(of_edge);
+    let own = asks
+        .iter()
+        .map(|a| &a.size)
+        .find(|s| one(s) && alike(s) && s.scale().mm() == fits);
+    let down = |to: &crate::Size| -> Vec<BlendAsk> {
+        let larger = |a: &BlendAsk| one(&a.size) && alike(&a.size) && a.size.scale().mm() > fits;
+        asks.iter()
+            .map(|a| BlendAsk {
+                size: if larger(a) { to } else { &a.size }.clone(),
+                ..a.clone()
+            })
+            .collect()
+    };
     let scaled = |alone: bool| -> Option<Vec<BlendAsk>> {
         asks.iter()
             .enumerate()
@@ -2806,7 +2825,7 @@ fn of_several_sizes(asks: &[BlendAsk], refused: &InsertError) -> Option<Vec<Vec<
             .collect()
     };
     Some(
-        [scaled(false), scaled(true)]
+        [scaled(false), own.map(down).or_else(|| scaled(true))]
             .into_iter()
             .flatten()
             .collect(),
