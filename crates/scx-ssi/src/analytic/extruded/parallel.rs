@@ -132,8 +132,21 @@ pub(super) fn parallel(
             &stop,
         )
         .ok()?;
-    if zeros.is_empty() {
-        return apart(sweep, n, p0, tol + w + sweep.off).then_some(Intersection::Empty);
+    let at = Heights {
+        sweep,
+        curve: &curve,
+        plane,
+        pe,
+        tol,
+        room,
+        drift: w + sweep.off,
+        loose: loose(sweep.generator),
+        lean: lean(sweep, n),
+        climb: climb(sweep, n),
+        fine: None,
+    };
+    if zeros.is_empty() && apart(sweep, n, p0, tol + w + sweep.off) {
+        return Some(Intersection::Empty);
     }
 
     // The ranges in the plane, and the points where the generator meets it.
@@ -172,19 +185,6 @@ pub(super) fn parallel(
             }
         }
     }
-    let at = Heights {
-        sweep,
-        curve: &curve,
-        plane,
-        pe,
-        tol,
-        room,
-        drift: w + sweep.off,
-        loose: loose(sweep.generator),
-        lean: lean(sweep, n),
-        climb: climb(sweep, n),
-        fine: None,
-    };
     let told = at.told((roots, touches), slopes, &ranges, |e| {
         at.turns(e, normal, &mut budget)
     });
@@ -192,6 +192,16 @@ pub(super) fn parallel(
         None => Ok(sols),
         Some(m) if m.open => Err(Left::Sign),
         Some(_) => Err(Left::Unread),
+    });
+    // The search answers where the generator may be on the plane, not every place it passes within the
+    // tolerance of: those are where its height is least.
+    // perf: the generator's turns once more, for each wall not proved apart from the plane.
+    let told = told.and_then(|sols| {
+        if !ranges.is_empty() {
+            return Ok(sols);
+        }
+        let near = at.least(&at.turns(range, normal, &mut budget)?)?;
+        Ok(at.merged(sols, near))
     });
     let mut sols = match told {
         Ok(sols) => sols,
@@ -682,17 +692,7 @@ impl Heights<'_> {
         };
         let turns = at.turns(e, normal, budget)?;
         let (crossings, mut contacts) = at.met(&turns)?;
-        for (end, beside) in [
-            (turns.first(), turns.get(1)),
-            (turns.last(), turns.iter().nth_back(1)),
-        ] {
-            let (Some(end), Some(beside)) = (end, beside) else {
-                return Err(Left::Unread);
-            };
-            if end.side().is_some() && !end.above(beside) && at.near(end) {
-                contacts.push(at.contact(end, end.at)?);
-            }
-        }
+        contacts.extend(at.least_ends(&turns)?);
         let sols = crossings
             .into_iter()
             .map(|Found { t, over }| {
@@ -1079,6 +1079,21 @@ impl Heights<'_> {
         }
         let over = whole(&row, last.map(|(q, _)| q), None);
         contacts.extend(contact(&row, over)?);
+        contacts.extend(self.least_inside(turns)?);
+        Ok((crossings, contacts))
+    }
+
+    /// The contacts where the generator is within the tolerance of the plane without reaching it: where
+    /// its height, over all of its range from one of `turns` to the next, is least beside or at an end.
+    fn least(&self, turns: &[Place]) -> Result<Vec<Met>, Left> {
+        let mut contacts = self.least_inside(turns)?;
+        contacts.extend(self.least_ends(turns)?);
+        Ok(contacts)
+    }
+
+    /// [`Self::least`]'s contacts between two places on their own side, neither proved the nearer.
+    fn least_inside(&self, turns: &[Place]) -> Result<Vec<Met>, Left> {
+        let mut contacts = Vec::new();
         for w in turns.windows(3) {
             if let [a, p, b] = w
                 && let Some(above) = p.side()
@@ -1087,15 +1102,40 @@ impl Heights<'_> {
                 && !p.above(a)
                 && !p.above(b)
             {
-                if self.near(p) {
-                    contacts.push(self.contact(p, p.at)?);
-                } else if !self.even() && p.height.mig() <= self.tol {
-                    // near the plane over a part of its length
-                    return Err(Left::Unread);
-                }
+                contacts.extend(self.nearest(p)?);
             }
         }
-        Ok((crossings, contacts))
+        Ok(contacts)
+    }
+
+    /// [`Self::least`]'s contacts at the ends of the range.
+    fn least_ends(&self, turns: &[Place]) -> Result<Vec<Met>, Left> {
+        let mut contacts = Vec::new();
+        for (end, beside) in [
+            (turns.first(), turns.get(1)),
+            (turns.last(), turns.iter().nth_back(1)),
+        ] {
+            let (Some(end), Some(beside)) = (end, beside) else {
+                return Err(Left::Unread);
+            };
+            // toward a place across the plane, or at it, the height falls to a crossing or a contact
+            if end.side().is_some() && end.side() == beside.side() && !end.above(beside) {
+                contacts.extend(self.nearest(end)?);
+            }
+        }
+        Ok(contacts)
+    }
+
+    /// The contact at `p`, where the height is least, if that is within the tolerance.
+    fn nearest(&self, p: &Place) -> Result<Option<Met>, Left> {
+        if self.near(p) {
+            return self.contact(p, p.at).map(Some);
+        }
+        if !self.even() && p.height.mig() <= self.tol {
+            // near the plane over a part of its length
+            return Err(Left::Unread);
+        }
+        Ok(None)
     }
 
     /// The root of the height between `a`, on the side `above`, and `b`, on the other, by

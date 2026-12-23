@@ -1487,6 +1487,46 @@ fn a_net_wall_near_a_plane_is_decided() {
     }
 }
 
+/// A net's wall that crosses a plane and passes half the tolerance over it elsewhere touches it there
+/// too: a zigzag whose first valley is 1 under the plane and whose second is `gap` over it meets it at
+/// x = -1.5 and -0.5, and at the second valley, x = 1, where `gap` is within the tolerance.
+#[test]
+fn a_wall_that_crosses_a_plane_touches_it_where_it_passes_near() {
+    let tol = 1e-5;
+    let a = Accuracy::new(Length::from_mm(tol)).unwrap();
+    let res = Resolution::new(Length::from_mm(tol)).unwrap();
+    let p = plane(Point3::ORIGIN, Vec3::Y, Vec3::X);
+    let pe = rect(-5.0, -5.0, 5.0, 5.0);
+    for (gap, want) in [
+        (0.5 * tol, &[-1.5, -0.5, 1.0][..]),
+        (2.0 * tol, &[-1.5, -0.5][..]),
+    ] {
+        let points = vec![
+            [-2.0, 1.0, 0.0],
+            [-1.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, gap, 0.0],
+            [2.0, 1.0, 0.0],
+        ];
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let c = NurbsCurve::new(knots, points, None).unwrap();
+        let (s, se) = swept(c, Vec3::Z, [-1.0, 1.0]);
+        let net = Surface::Nurbs(Arc::new(s.to_nurbs(&se).unwrap()));
+        for got in entered([&net, &p], [&se, &pe], [a, a], res) {
+            let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+                panic!("{gap}: {got:?}");
+            };
+            let mut x: Vec<f64> = curves.iter().map(|c| ends(c)[0].x).collect();
+            x.sort_by(f64::total_cmp);
+            assert!(points.is_empty() && x.len() == want.len(), "{gap}: {x:?}");
+            assert!(
+                x.iter().zip(want).all(|(x, w)| (x - w).abs() <= 1e-9),
+                "{gap}: {x:?}"
+            );
+        }
+    }
+}
+
 /// A touch whose ruling a side leaning 1e-10 cuts: where on it the touch lies is known to 1e-12, and
 /// the side cuts the rulings that far apart 1e-2 differently. No line is proved, and the entry
 /// point says so for the wall as a sweep and as a net alike, never that nothing is there.
