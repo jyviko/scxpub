@@ -150613,3 +150613,28 @@ under Prove and on the NURBS twin) and cut 10 at 1.5 (`trace_station`). Tried an
 both of its edge's own faces further along, started again there. It built cut 15 up to 1.5, and broke four `notch` tests and
 one of `chain_beside_a_window`: there the neighbour's start is the right one, and a rail started on the edge's own faces
 leaves over an edge the run-out does not take (`Unrolled`).
+
+## PF7483 and PF7484 as built (2026-12-23): rounds whose bands overlap on several flats, and a corner over a small cut
+
+- **PF7483.** The uprights of a pentagon 7.7 from its centre rounded 6.3, past the inner circle (6.229), were refused `TooLarge`, so a fit reduced them:
+  731.488 for 728.867013 once the top had moved out 1. No flat is left at 6.3, and each round is trimmed by the next where they cross. The size was
+  no limit. Pin: `run_out::plan_past_swallowed_edges` (`swallowed_strips`, `beyond_corner`) cuts every round's prism from the body together.
+- `flat_corner::Run` walks the flats in a row on which the bands of picked edges overlap. The run is one corner (PF3962, one round tangent to the two
+  faces past it) only where those faces make a convex corner whose ball lies behind every flat with its feet on them. Else every round stands
+  alone, `A ∩ B` (`flat_corner::each_alone`): `crossing_bands` lets the first go first and carries all the others (PF3326's carry), so a run that
+  closes on itself needs no order. `past_ties` names no size for such a meeting. Decided from closed forms before anything is built.
+- Kept: a pair between parallel faces (rule B), a square's four uprights and a triangle's (refused, naming the inner circle, as the pin), and one
+  corner where main built one (three of an octagon's uprights at 9.3).
+- **PF7484.** A 20 mm cube, an upright cut back 0.2, the cut's two uprights and the three top edges rounded 1: refused `Unrolled`, reduced to
+  7999.224 for 7987.291294. `flat_corner::find` declined a flat whose end edge was asked. It is taken now where that edge, and the end face's
+  edges either side of it, are asked at the rounds' radius (`end_rolls`). The rounds there only take more away, so the sliver stays inside
+  what is taken. The end pick's own round would take nothing the corner's leaves, so the pick is answered by the corner. Pin: `blend::consume`,
+  built after its refusal and kept by a volume test; here from the geometry, up front.
+- **Nets.** Everything that reads overlapping bands reads planes. Where bands overlap on nets proved planes, `flat_corner::nets` has those faces put on
+  their planes first (`flat::flatten`); with promotion off, or where the planes do not fit, the picks are read on the nets as before.
+- Truths: closed forms, checked against a radial integral (prisms) and a sliced one (the cube). The pin gives the same volumes to 1e-9 mm3.
+- Tests: `flat_run.rs` (scx-blend), `offset_run_rounds.rs` (scx-offset: the top moved at eleven heights).
+- sampled: none new. retries: none. slow-downs: a round past the inner circle costs one blend and one Boolean for each round after the first, where it
+  was refused; on nets, one recognition of the faces beside parallel picks that share a face.
+- Not taken: chamfers with the flat's end edge asked (the pin builds them, setting back from the uncut corner; PF4028's reading sets back from the
+  flat's own edges), and only the cut's own end edge asked beside its uprights.
