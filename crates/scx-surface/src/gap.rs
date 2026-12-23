@@ -1542,8 +1542,7 @@ impl Kind {
     fn dist(self, l: &Loc) -> Dist {
         match self {
             Self::Plane => Dist::Exact(l.z),
-            Self::Sphere { r } => Dist::Exact(l.rr.sqrt() - Jet2::lift(r)),
-            Self::Cylinder { r } => Dist::Exact(l.rr.sqrt() - Jet2::lift(r)),
+            Self::Sphere { r } | Self::Cylinder { r } => Dist::Exact(l.rr.sqrt() - Jet2::lift(r)),
             Self::Torus { major, minor } => {
                 let rho = l.rr.sqrt();
                 let tube = l.q - rho.scale(2.0 * major) + Jet2::lift(major * major);
