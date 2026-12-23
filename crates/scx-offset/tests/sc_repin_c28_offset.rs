@@ -2,9 +2,8 @@
 //! The pin's offset, shell and draft changes between 6fc7c8262c and 0711cd35e3 (row PF7214):
 //! SolidCraft #34154 (shells open at a dome split into several faces), #35912 (a thin
 //! cavity in a cylinder away from the origin), #35270 (a draft of walls whose corner or ledge
-//! was drawn in the profile), #36928 (the end of a prism whose rounds meet at a blunt edge),
-//! #34118 (a ball-trimmed block moved in past its corners) and #36806 (a plate's top beside two
-//! close bosses). Each on the pin's own cases, against its closed forms.
+//! was drawn in the profile), #36928 (the end of a prism whose rounds meet at a blunt edge) and
+//! #36806 (a plate's top beside two close bosses); #34118 is in `ball_strip.rs`. Each on the pin's own cases, against its closed forms.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,6 +13,7 @@
 )]
 
 use core::f64::consts::PI;
+use std::collections::BTreeSet;
 
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
@@ -22,7 +22,7 @@ use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{acos, asin, cos, sin, tan};
+use scx_num::fmath::{acos, asin, cos, hypot, sin, tan};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -466,73 +466,36 @@ fn a_prism_whose_large_rounds_meet_is_offset_at_every_height() {
     table.done();
 }
 
-// ---- #34118: a ball-trimmed block moved in --------------------------------------------------
-
-/// The block 2 a x 2 b x 2 c about the ball of radius `r` at its middle, their common part: by
-/// Simpson's rule over an octant's heights, a section past the corner losing the region between
-/// the corner and the circle.
-fn trimmed_volume([a, b, c]: [f64; 3], r: f64) -> f64 {
-    let z0 = (r * r - a * a - b * b).max(0.0).sqrt();
-    if z0 >= c {
-        return 8.0 * a * b * c;
-    }
-    let lost = |z: f64| {
-        let rho2 = r * r - z * z;
-        let rho = rho2.sqrt();
-        let (y1, x1) = (
-            (rho2 - a * a).max(0.0).sqrt(),
-            (rho2 - b * b).max(0.0).sqrt(),
-        );
-        a * b - 0.5 * (a * y1 + b * x1 + rho2 * (asin(a / rho) - asin(x1 / rho)))
-    };
-    let (n, h) = (2000, (c - z0) / 2000.0);
-    let mut s = lost(z0) + lost(c);
-    for i in 1..n {
-        s += if i % 2 == 1 { 4.0 } else { 2.0 } * lost(z0 + f64::from(i) * h);
-    }
-    8.0 * (a * b * c - s * h / 3.0)
-}
-
-/// The pin's `issue_34026_deep_inward_offset_of_ball_trimmed_block`: 60 x 40 x 25 about a ball
-/// r 35.75. Every face moved in by `t`: past t = 3.89888 the inset block's corners lie within
-/// the inset ball, and the plain box is left; before, the ball still cuts them. Shelled closed
-/// short of that, the same body is the cavity.
-#[test]
-fn a_ball_trimmed_block_moves_in_past_its_corners_to_the_plain_box() {
-    let mut table = Table::default();
-    let inset = |t: f64| trimmed_volume([30.0 - t, 20.0 - t, 12.5 - t], 35.75 - t);
-    assert!((inset(4.0) - 28288.0).abs() < 1e-9 && (inset(3.0) - 34882.1241).abs() < 1e-3);
-    for seam in SEAMS {
-        let b = op(
-            &block([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]),
-            &sphere(&about([0.0, 0.0, 12.5], seam), 35.75),
-            BooleanOp::Intersect,
-        );
-        let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
-        for t in [1.0, 3.0, 3.8, 3.95, 4.0, 6.0, 12.0] {
-            let faces = (t > 3.9).then_some(6);
-            let what = format!("in {t}, seam {seam}");
-            table.case(&what, &moved(&b, &all, -t), inset(t), faces);
-            // past the corners the closed shell is refused by name
-            if faces.is_none() {
-                table.case(
-                    &format!("hollow {what}"),
-                    &shelled(&b, &[], t),
-                    inset(0.0) - inset(t),
-                    None,
-                );
-            }
-        }
-    }
-    table.done();
-}
-
 // ---- #36806: a plate's top beside two close bosses ----------------------------------------
+
+/// Whether `b` is `a` moved along z: a plane facing the same way, or a cylinder or torus of the
+/// same radii about the same upright axis.
+fn same_part(a: &scx_brep::Face<'_>, b: &scx_brep::Face<'_>) -> bool {
+    let over = |a: &Frame, b: &Frame| {
+        let off = a.origin() - b.origin();
+        hypot(off.x, off.y) < 1e-9
+    };
+    let near = |a: Length, b: Length| (a.mm() - b.mm()).abs() < 1e-9;
+    match (a.surface(), b.surface()) {
+        (Surface::Plane(a), Surface::Plane(b)) => {
+            let turn = a.frame().z().as_vec().cross(b.frame().z().as_vec());
+            turn.length() < 1e-9
+        }
+        (Surface::Cylinder(a), Surface::Cylinder(b)) => {
+            over(a.frame(), b.frame()) && near(a.radius(), b.radius())
+        }
+        (Surface::Torus(a), Surface::Torus(b)) => {
+            over(a.frame(), b.frame()) && near(a.major(), b.major()) && near(a.minor(), b.minor())
+        }
+        _ => false,
+    }
+}
 
 /// SolidCraft's `a_plates_top_beside_two_close_bosses_moves_with_both_rounds`: an 80 x 80 x 20
 /// plate, a boss r 8 and a boss r 3 six away, both 10 high, their feet rounded 0.9; the plate's
-/// top moved with the rounds following gains the top's area outside both bosses times `d`, and
-/// keeps its faces, each under its own id.
+/// top moved with the rounds following gains the top's area outside both bosses times `d`. Every
+/// face goes to one face of the result and no two to the same (`Changes::kept`, on which names
+/// follow): each round, made again under a new id, to the round of its own boss.
 #[test]
 fn a_plates_top_beside_two_close_bosses_moves_with_both_rounds() {
     let (a, b, apart) = (8.0_f64, 3.0_f64, 6.0_f64);
@@ -564,19 +527,22 @@ fn a_plates_top_beside_two_close_bosses_moves_with_both_rounds() {
             assert_eq!(top.len(), 1);
             for d in [0.5, -0.5, 2.0] {
                 let what = format!("{at:?} by {d}, seam {seam}");
-                let made = moved(&body, &top, d);
-                table.case(&what, &made, before + d * (6400.0 - discs), Some(faces));
-                // names hang on the faces' ids
-                if let Ok(made) = &made {
-                    let lost: Vec<FaceId> = body
-                        .faces()
-                        .map(scx_brep::Face::id)
-                        .filter(|&f| made.face(f).is_none())
-                        .collect();
-                    if !lost.is_empty() {
-                        table.0.push(format!("{what}: {lost:?} lost"));
+                let asks = [(top[0], mm(d))];
+                let done = with_cx(|cx| offset_faces(&body, &asks, Join::Extend, cx));
+                if let Ok(done) = &done {
+                    let mut taken = BTreeSet::new();
+                    for f in body.faces() {
+                        let to = done.changes.faces.kept(f.id());
+                        let own = to.len() == 1
+                            && taken.insert(to[0])
+                            && done.body.face(to[0]).is_some_and(|g| same_part(&f, &g));
+                        if !own {
+                            table.0.push(format!("{what}: {:?} went to {to:?}", f.id()));
+                        }
                     }
                 }
+                let made = done.map(|d| d.body);
+                table.case(&what, &made, before + d * (6400.0 - discs), Some(faces));
             }
         }
     }

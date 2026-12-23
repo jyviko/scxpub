@@ -296,3 +296,34 @@ fn closed(
             }),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// The pin's `spherical_strip_retains_when_large_coordinates_straddle_tolerance`: a corner
+    /// half the tolerance outside the smaller ball is held within it about the origin, and not
+    /// at 5e8, where a coordinate's own rounding is wider than the tolerance.
+    #[test]
+    fn a_corner_within_the_tolerance_is_not_certified_at_large_coordinates() {
+        let (tol, radius, d) = (1e-7, 35.75, 4.0);
+        let c = (radius - d + 0.5 * tol) / 3f64.sqrt() + d;
+        let shrunk = (Ivl::from(radius) - Ivl::from(d) + Ivl::from(tol)).square();
+        let within = |s: f64| {
+            let side = |out: Box3, at: Box3| Side {
+                out,
+                at: dot(out, sub(at, of(s, s, s))),
+            };
+            let sides = [
+                side(of(1.0, 0.0, 0.0), of(s + c, s, s)),
+                side(of(0.0, 1.0, 0.0), of(s, s + c, s)),
+                side(of(0.0, 0.0, 1.0), of(s, s, s + c)),
+            ];
+            length_squared(corner(sides, d, 1e-6).unwrap()).hi <= shrunk.lo
+        };
+        assert!(within(0.0));
+        assert!(!within(5e8));
+    }
+}

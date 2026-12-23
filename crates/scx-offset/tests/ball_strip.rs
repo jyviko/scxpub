@@ -186,3 +186,51 @@ fn a_ball_trimmed_block_moves_in_past_its_corners_to_the_plain_box() {
     }
     table.done();
 }
+
+/// The pin's `spherical_large_component_is_not_eliminated_when_small_strip_is`: the ball r 35.75
+/// cut by x = 30, y = 20, z = 0 and z = 25 leaves two faces between the same four planes, the
+/// strip at the corner and all the rest. Moved in by 4 the strip goes, the planes meet along an
+/// edge at (26, 16), and the rest stays a ball of 31.75: a section at `h` from its middle is the
+/// disc of radius `rho` less its segments past 26 and past 16.
+#[test]
+fn only_the_strip_at_the_corner_goes_where_the_same_planes_cut_the_rest_of_the_ball() {
+    let segment = |rho: f64, x: f64| {
+        let y = (rho * rho - x * x).max(0.0).sqrt();
+        rho * rho * asin(y / rho) - x * y
+    };
+    let section = |h: f64| {
+        let rho = (31.75_f64 * 31.75 - h * h).sqrt();
+        core::f64::consts::PI * rho * rho - segment(rho, 26.0) - segment(rho, 16.0)
+    };
+    // Simpson's rule over the heights 0 to 8.5, twice
+    let (n, step) = (400, 8.5 / 400.0);
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let w = match i {
+                0 => 1.0,
+                i if i == n => 1.0,
+                i if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            w * section(f64::from(i) * step)
+        })
+        .sum();
+    let want = 2.0 * sum * step / 3.0;
+    let mut table = Table::default();
+    for seam in SEAMS {
+        let b = op(
+            &block([-50.0, -50.0, 0.0], [80.0, 70.0, 25.0]),
+            &sphere(&about([0.0, 0.0, 12.5], seam), 35.75),
+            BooleanOp::Intersect,
+        );
+        let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+        assert_eq!(all.len(), 6);
+        table.case(
+            &format!("seam {seam}"),
+            &moved(&b, &all, -4.0),
+            want,
+            Some(5),
+        );
+    }
+    table.done();
+}

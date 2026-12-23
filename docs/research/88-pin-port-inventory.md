@@ -150489,14 +150489,18 @@ three opened designs, where a rim's round comes in as its net; one scx makes is 
 
 ## PF7214 slice 1 as built (2026-12-23): the offset, shell and draft changes of repin c28 that scx already meets
 
-Tests only (`scx-offset` `sc_repin_c28_offset`, `scx-surface` `an_inset_past_both_principal_radii_folds`); no kernel code changes.
+## PF7214 as built (2026-12-23): the offset, shell and draft changes of repin c28
+
+Tests: `scx-offset` `sc_repin_c28_offset` and `ball_strip`, `scx-surface` `an_inset_past_both_principal_radii_folds`. Only #34118 needed kernel code.
 
 - #33190 (inset past both principal radii), #35912 (a cavity 2e-5 high in a cylinder), #35270 (a corner and a ledge drawn in the profile, drafted) and
-  #36806 (a plate's top beside two close bosses, each face under its own id) are right on the pin's own cases.
+  #36806 (a plate's top beside two close bosses; the two rounds come back under new ids, and `Changes::kept` leads each to its own successor) are right on the pin's own cases.
 - #36928: the end of a prism bounded by five arcs that meet at about 1 degree moves at all eleven heights. The same prism made by rounding a pentagon's
   uprights 6.3 is refused by the blend (`TooLarge`, 6.2294 fits): row PF7355.
 - #34154: a capsule open at a dome split across, twice, on both sides of the crossing, aslant or into halves, and one with the pole beside its rim, gives the
   whole dome's 124 pi. The other splits and the block open at its round are row PF7356.
-- #34118: the ball-trimmed block moves in to the plain box at every depth. **Left:** shelled closed past its corners (from 3.95) it is refused.
+- #34118: what a ball leaves of a corner of planes is eliminated once the corner's inset ridge is in the inset ball (`strip/ball.rs`, the pin's
+  `spherical_strip_rails`): the ball-trimmed block shelled closed past its corners (from 3.95) was refused and builds. Proved in rounded intervals; the far
+  face of the same ball between the same planes stays.
 
 sampled: none. retries: none.
