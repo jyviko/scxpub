@@ -27,6 +27,8 @@
 //! perf: PF7378: a result of one skin (two shells) is counted and no more. One of several has its
 //! skins joined and their boxes read; where one is met by the changed box, each blended skin is
 //! copied once as a body and one point of each skin met is classified against it.
+//! Instructions of one round, before and after, Sample: a plain box 3.02M and 3.02M; 64 cavities
+//! out of reach 10.85M and 11.39M; one near cavity missed 2.89M and 3.22M, eight 4.76M and 5.57M.
 
 use std::collections::BTreeSet;
 

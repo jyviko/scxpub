@@ -150067,3 +150067,6 @@ generator stands in another half plane. `same_surface` and the closed forms took
 - Not proved: that the pieces do not cross, which is the room check's.
 - Tests: `swallowed_shells.rs`. sampled: none. retries: none. slow-downs: on a body of more than one piece, joining them and reading their
   boxes, and a point classified for each piece met (`// perf:`).
+- Cost, instructions of the round alone in M, main then this (Prove; Sample), and the pin's: plain box R7 3.88, 3.91; 3.02, 3.02; pin 32.4.
+  One cavity missed R5 4.05, 4.38; 2.89, 3.22; pin 124.4. Eight missed R5 7.89, 8.69; 4.76, 5.57; pin 353.6. 64 cavities out of reach R1
+  29.53, 30.09; 10.85, 11.39; pin 3459.1.
