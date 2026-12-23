@@ -148973,5 +148973,5 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   continuation (PF5863) stays.
 - A revolution scx made itself (procedural, not a net) still goes by `meet_surface`'s certified fit in every mode.
 - `carried_end_images` (scx-offset `smooth.rs`): the image PF7043 carries ends where the shorter of its two nets does, and an edge's
-  end past that was read off its last span run on. Such an end now has no image and the ordinary meet places it. One past it by a
-  rounding (16 ulps of the parameter) is read at the image's own end.
+  end past that was read off its last span run on. Such an end now has no image and the ordinary meet places it, also where it is
+  past the image by a rounding only: a step of the parameter bounds no distance in space.
