@@ -96,8 +96,10 @@ pub fn refit(
 /// root of that bar away: on a loft's flat wall and a cone off its round end, from uv `1.6e-6`
 /// apart on the two, it stopped `3.1e-6` from the node on one body and `3.0e-4` on another
 /// whose cone's axis stands `5.5e-12` beside the loft's (row PF7191). Where the node is on both
-/// surfaces within the bar a solved end is held to and they touch at the end's own feet
-/// ([`feet`], [`touches`]), it is a solution as it stands and the end is the node, its direction
+/// surfaces within `tol` and they touch at the end's own feet ([`feet`], [`touches`]), the end is
+/// the node: on the shared side it is a solution as it stands, and where the two sides are apart
+/// within the coincidence (a cone's circle `3e-6` beside a loft's, the node `5.7e-7` off each,
+/// row PF7392) it is where the other curves end, its distance from the two recorded. Its direction is
 /// the branch's own; else it is solved as any other end. That direction is sampled, not proved,
 /// and the answer says so in [`Taken`]: it owes `Owed::TangentContact`. What the edge then
 /// records depends on why the boolean's `Found::traced` asked for the refit. A branch re-traced
@@ -602,7 +604,7 @@ fn ends_at(
 /// end lies inside spans the branch's certificate proved against the walls) the end is in
 /// the strip whatever its reach (PF3776, ruling 12-13). With `node` (an end of a crossing
 /// branch at a node on a side both surfaces share, [`refit_keeping`]) the point is the
-/// branch's own, not solved, where it lies on both surfaces within the bar and they touch there.
+/// branch's own, not solved, where it lies on both surfaces within `tol` and they touch there.
 #[allow(clippy::too_many_arguments)]
 fn onto(
     e: Ends3,
@@ -667,8 +669,11 @@ fn onto(
     // at the end's own feet, not at the node's stored uv: the walls may read parallel at that and
     // cross at a small angle here, where the solve is regular (`rod_into_thread`'s rods moved
     // three microns down: the sine of their normals 7.5e-6; at a loft's node 3.5e-9).
+    // Held to `tol`, as the pin holds its junction (`shared_boundary_end`), not to the bar of a
+    // solved end: the side is shared within the coincidence, so the node stands off the surfaces
+    // by what the two sides are apart (row PF7392), and that distance is the end's residual.
     if node
-        && let Some((at, residual)) = feet(x0, uv, surfaces).filter(|f| f.1 <= tol / 16.0)
+        && let Some((at, residual)) = feet(x0, uv, surfaces).filter(|f| f.1 <= tol)
         && touches(at, surfaces) == Some(true)
     {
         let d1 = [
@@ -2759,6 +2764,19 @@ mod tests {
         let off = Point3::new(x, y, z).distance(Point3::new(3.0, 0.0, 0.0));
         assert!(off < 1e-12, "{off:e}");
         assert!(taken.dev <= 5e-6, "{:e}", taken.dev);
+        assert_eq!(taken.owed, Owed::TangentContact);
+    }
+
+    /// Row PF7392: with the rod `1e-6` thinner the node stands that far off it, past the bar of a
+    /// solved end (`tol / 16`, 3.1e-7) and within `tol`. The end is still the node, and the
+    /// answer's deviation counts the distance.
+    #[test]
+    fn an_end_at_a_node_the_sides_stand_apart_at_is_the_node() {
+        let (curve, _, taken) = refit_from_the_touch(1e-6).unwrap();
+        let [x, y, z] = curve.point(curve.domain().min(), Approach::Above).unwrap();
+        let off = Point3::new(x, y, z).distance(Point3::new(3.0, 0.0, 0.0));
+        assert!(off < 1e-12, "{off:e}");
+        assert!((1e-6..=5e-6).contains(&taken.dev), "{:e}", taken.dev);
         assert_eq!(taken.owed, Owed::TangentContact);
     }
 

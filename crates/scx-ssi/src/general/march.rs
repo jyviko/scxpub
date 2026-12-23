@@ -178,7 +178,7 @@ use scx_surface::Surface;
 
 use super::loops::{Critical, Seed, Side as RimSide};
 use super::net::up;
-use super::rim_curves::{on_branch, stands_for, strip_foot};
+use super::rim_curves::{band, on_branch, stands_for, strip_foot};
 use super::rims;
 use super::sampled;
 use super::touch_end::{self, Arm, Clear, Corner, Hairpin, TouchEnd};
@@ -1653,6 +1653,18 @@ fn null_directions(st: &State) -> Option<([Vec3; 4], f64)> {
     Some(([d1, -d1, d2, -d2], b.least))
 }
 
+/// The null direction nearest `d` at the touch `st`, the one a section arriving along `d` crosses
+/// there by; `d` where the touch has none.
+fn across_touch(st: &State, d: Vec3) -> Vec3 {
+    null_directions(st)
+        .and_then(|(dirs, _)| {
+            dirs.into_iter()
+                .filter(|w| w.dot(d) > 0.0)
+                .max_by(|x, y| x.dot(d).total_cmp(&y.dot(d)))
+        })
+        .unwrap_or(d)
+}
+
 /// The branches through a node: the null directions of the difference of the surfaces' second
 /// fundamental forms (both along `n_A`) in the common tangent plane; `None` where it has none
 /// (it is not indefinite as computed; [`Branches::noise`] says how far that is known).
@@ -2621,8 +2633,17 @@ impl March<'_, '_> {
     /// distance to the intersection is its distance to the curve, or the coincidence. At the
     /// point where the surfaces touch the vertex's tangent is the curve's, oriented by `d`
     /// (the section's limit tangent there), or on a crossing stretch the touch's null
-    /// direction nearest `d` (PF4519); elsewhere it is `d`.
-    fn along_end(&mut self, e: &State, d: Vec3, h: f64) -> Result<Option<(Vert, usize)>, SsiError> {
+    /// direction nearest `d` (PF4519); elsewhere it is `d`. At a touch `d` is read as the way from
+    /// the arc's last vertex `from`: the walls' normals agree there, so their cross product
+    /// changes sign through it and the exit's own tangent may point back along the arc (row
+    /// PF7392: an exit `6e-8` off a loft's touch, its arc then turned round at the node).
+    fn along_end(
+        &mut self,
+        e: &State,
+        from: Option<Point3>,
+        d: Vec3,
+        h: f64,
+    ) -> Result<Option<(Vert, usize)>, SsiError> {
         let Some(AlongNode {
             node: n,
             off,
@@ -2639,6 +2660,10 @@ impl March<'_, '_> {
         // normals agree and then part) the section crosses it there (PF4519): it arrives
         // along the null direction nearest `d`, as at a touch end ([`Self::touch_vert`]), or
         // along `d` where the touch has none.
+        let d = match from.and_then(|q| (at.p - q).normalized()) {
+            Some(way) if along.is_some() => Vec3::from(way),
+            _ => d,
+        };
         let d = match along {
             Some(Arrival::Along(tau)) => {
                 if tau.dot(d) < 0.0 {
@@ -2647,13 +2672,7 @@ impl March<'_, '_> {
                     tau
                 }
             }
-            Some(Arrival::Across) => null_directions(&at)
-                .and_then(|(dirs, _)| {
-                    dirs.into_iter()
-                        .filter(|w| w.dot(d) > 0.0)
-                        .max_by(|x, y| x.dot(d).total_cmp(&y.dot(d)))
-                })
-                .unwrap_or(d),
+            Some(Arrival::Across) => across_touch(&at, d),
             None => d,
         };
         let e = &at;
@@ -2672,6 +2691,21 @@ impl March<'_, '_> {
             limited: None,
         };
         Ok(Some((v, n)))
+    }
+
+    /// The last vertex and node of the arc `verts` whose exit `e` lands on a curve of
+    /// [`Self::along`] ([`Self::along_end`]) or in the strip of one ([`Self::strip_end`]).
+    fn curve_end(
+        &mut self,
+        verts: &[Vert],
+        e: &State,
+        d: Vec3,
+        h: f64,
+    ) -> Result<Option<(Vert, usize)>, SsiError> {
+        match self.along_end(e, verts.last().map(|v| v.p), d, h)? {
+            Some(end) => Ok(Some(end)),
+            None => self.strip_end(e, d, h),
+        }
     }
 
     /// The surface (0 or 1) whose side carries the first crossing curve of [`Self::along`]
@@ -2757,6 +2791,90 @@ impl March<'_, '_> {
             limited: None,
         };
         Ok(Some((v, n)))
+    }
+
+    /// The touch an arc `verts` that leaves by the rim at `e` turned aside at, inside the
+    /// coincidence strip of a crossing curve of [`Self::along`] ([`strip_foot`],
+    /// [`stands_for`]), as its last vertex, with its node and how many of `verts` come before
+    /// it. Inside the strip the curve stands for the section, and two curves of the
+    /// intersection meet only where the surfaces touch, so the arc ends at the touch nearest
+    /// where it came into the strip: one it ran past since, or one within the crossing's own
+    /// band ([`band`]) of its first vertex there, which cannot be told from that vertex. Where
+    /// the two walls' sides stand apart within the coincidence the section does not reach the
+    /// touch: it comes down beside it and turns along the curve (row PF7392: a cone's circle
+    /// `3e-6` beside the loft's, the arc `0.034` from the touch as it came into the strip, its
+    /// feet all on one side of it, and left by the rim 38 on). It arrives across the curve, as
+    /// at any touch of a crossing stretch ([`across_touch`]). `None` where the arc never came
+    /// into the strip from outside (it left a node of the curve), where there is no such touch,
+    /// and where the touch is within the last step `h` of the exit, which
+    /// [`Self::along_end`] and [`Self::strip_end`] take. Sampled at the vertices, as the strip
+    /// is (`Owed::RimStripWidth`).
+    fn passed_touch(
+        &mut self,
+        verts: &[Vert],
+        e: &State,
+        h: f64,
+    ) -> Result<Option<(usize, Vert, usize)>, SsiError> {
+        for a in self.along {
+            let Some((own, side)) = a.strip else { continue };
+            let surfaces = [self.side(0).s, self.side(1).s];
+            let foot = |uv: [Point2; 2]| {
+                let at = *uv.get(own)?;
+                strip_foot(surfaces, self.tol, own, side, &a.over, a.pcurves, at)
+                    .filter(|&(_, off)| stands_for(surfaces, self.tol, uv, off))
+                    .map(|(t, _)| t)
+            };
+            let Some(to) = foot(e.uv) else { continue };
+            let inside = verts.iter().rev().take_while(|v| foot(v.uv).is_some());
+            let kept = verts.len() - inside.count();
+            let Some(first) = verts.get(kept).filter(|_| kept > 0) else {
+                continue;
+            };
+            let Some(from) = foot(first.uv) else { continue };
+            let reach = band(surfaces, self.tol, first.uv);
+            let speed = a.curve.jet::<1>(from, Approach::Above).d[0].length();
+            let Some((touch, s)) = self.stretch_touch(a, from, (to - from).abs() * speed)? else {
+                continue;
+            };
+            // The section passes the touch at `c` with the walls parting there as fast as it
+            // takes to close the gap `g`, `2 g / c`, so its own band there, `tol c / (2 g)`,
+            // reaches the touch where `2 g <= tol`. Wider apart it is a crossing of its own
+            // that goes by the touch (`rod_into_thread`'s rods moved back 2.5e-6 and on).
+            let [ja, jb] = &touch.j;
+            let round = up(gamma(64) * ja.p.max_dimension().max(jb.p.max_dimension()));
+            if 2.0 * up(touch.gap + round) > self.tol {
+                continue;
+            }
+            let past = from.min(to) < s && s < from.max(to);
+            let beside = reach.is_some_and(|r| touch.p.distance(first.p) <= r);
+            if !(past || beside) || (s - to).abs() * speed <= h {
+                continue;
+            }
+            let Some(d) = verts
+                .get(kept - 1)
+                .and_then(|v| (touch.p - v.p).normalized())
+            else {
+                continue;
+            };
+            let d = across_touch(&touch, Vec3::from(d));
+            let [ja, jb] = &touch.j;
+            let (Some(va), Some(vb)) = (ja.velocity(d), jb.velocity(d)) else {
+                continue;
+            };
+            let v = Vert {
+                p: touch.p,
+                uv: touch.uv,
+                t: d,
+                vel: [va, vb],
+                node: Some(self.tol.max(touch.gap)),
+                arrive: None,
+                sided: false,
+                limited: None,
+            };
+            let n = self.made_node(&touch, NodeKind::Stretch);
+            return Ok(Some((kept, v, n)));
+        }
+        Ok(None)
     }
 
     /// The node where the exit `e` lands on a curve of [`Self::along`] (see
@@ -3578,10 +3696,7 @@ impl March<'_, '_> {
                 // A curve that runs into a stretch meets it where the normals agree (two curves
                 // of the intersection meet): no tangent there, and the arc ends at the node.
                 if exit.is_some()
-                    && let Some((v, n)) = match self.along_end(&next, fr.t * sign, h)? {
-                        Some(e) => Some(e),
-                        None => self.strip_end(&next, fr.t * sign, h)?,
-                    }
+                    && let Some((v, n)) = self.curve_end(&verts, &next, fr.t * sign, h)?
                 {
                     verts.push(v);
                     runs.push(Run {
@@ -3696,10 +3811,13 @@ impl March<'_, '_> {
                     let (next, nfr, i) = if let Some(i) = self.seed_at(&next) {
                         (next, nfr, i)
                     } else {
-                        let ended = match self.along_end(&next, nfr.t * sign, h)? {
-                            Some(e) => Some(e),
-                            None => self.strip_end(&next, nfr.t * sign, h)?,
-                        };
+                        let ended =
+                            if let Some((kept, v, n)) = self.passed_touch(&verts, &next, h)? {
+                                verts.truncate(kept);
+                                Some((v, n))
+                            } else {
+                                self.curve_end(&verts, &next, nfr.t * sign, h)?
+                            };
                         if let Some((v, n)) = ended {
                             verts.push(v);
                             runs.push(Run {
