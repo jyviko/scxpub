@@ -151633,7 +151633,7 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   fixed offsets read at the edge's middle, whose feet land short of the distances where a face bends across the edge or the wedge turns along
   it. The feet built are read, not the offsets: the edge and the rail, enclosed over their whole lengths, stand the distance asked apart within
   the tolerance. How much longer than that gap the wall's section can be is bounded by the most the wall's normal leans, over the whole
-  net and its continuation (its two derivatives enclosed on every knot rectangle), and by the edge's own turn. Control points in a thin slab
+  net as the body holds it and as it is continued (its two derivatives enclosed on every knot rectangle), and by the edge's own turn. Control points in a thin slab
   do not bound it: 128 ramps `2^-20` high and `1e-5` wide add 5.8e-6 to the section inside the rounding of coordinates at `2^27`. The rail is enclosed along the wall's normal too, from its own curve: its recorded allowance is the whole tolerance and says
   nothing of where it stands. Anything else is refused. On a wall of radius 20 the offsets took 46 mm3 too little (rows `PF5465`, `PF7463`).
 - A lone edge that comes into `cone_wall` by a cone wall, or by its own curve that a rail left, is not held to it: it keeps the answer it
@@ -151644,8 +151644,8 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - Tests: scx-blend `net_slit_chamfer.rs`, both proof modes, Full clean, against closed forms: both rims, either rim, a hollow end face, a rim
   with another edge at another size, two unequal distances, a rail that leaves past a flat end face; refused: a boss in a region's way,
   regions that meet, a wall that bends, a ruled wall that twists 11 degrees, a net rim asked by an angle. A wall that bulges
-  `1e-6` is built, at home and 10 m off; 1 km off it is refused, as the bound on the rounding of a cubic net carried past its face
-  (`extended_ruled_bounded`) is past the tolerance there, whatever the wall's shape. An edge asked by an angle
+  `1e-6` is built, at home and 100 m off; 1 km off it is refused, as the bound on the rounding of a cubic net carried past its face
+  (`extended_ruled_bounded`) is 1.04e-5 there, past the tolerance, whatever the wall's shape. An edge asked by an angle
   beside a net rim keeps its angle, in either order.
 - slow-downs: the slit on nets, op only, release, instructions:u best of 3 on one core: 968 M Sample, 996 M Prove, against the pin's
   503 M (1.9x), before the lean's bound and the rebase; main refused it after 95 M and 126 M. On `cone_wall.rs`'s wedge at 0.4, chamfer 1.5 and round 1.5 cost main's to 1 M.

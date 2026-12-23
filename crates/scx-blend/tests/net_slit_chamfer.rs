@@ -564,9 +564,10 @@ fn a_chamfer_whose_net_wall_twists_along_the_rim_is_refused() {
 }
 
 /// A wall bulging `3 h s (1 - s)`, `h = 1e-6`, over its 20 across: `10 h` more section than flat,
-/// and 3 along it square to the edge to `1e-13`. Its chamfer 3 is built at home and 10 m off (a
-/// kilometre off, the rounding of the wall carried past its face is past the tolerance), and takes the triangle of its legs less what stands past the wall behind, 29/7 of the section, to
-/// a few `h`.
+/// and 3 along it square to the edge to `1e-13`. Its chamfer 3 is built at home and 100 m off (a
+/// kilometre off, the bound on the rounding of a cubic wall carried past its face is `1e-5`, past
+/// the tolerance), and takes the triangle of its legs less what stands past the wall behind, 29/7
+/// of the section, to a few `h`.
 #[test]
 fn a_chamfer_on_a_near_plane_net_wall_is_built_at_home_and_moved_off() {
     const H: f64 = 1e-6;
@@ -583,7 +584,7 @@ fn a_chamfer_on_a_near_plane_net_wall_is_built_at_home_and_moved_off() {
         Segment::line(p(18.0, 20.0), p(10.0, 0.0)),
     ];
     let region = Region::new(outline, vec![], Document::default().resolution()).unwrap();
-    for x0 in [0.0, 1e4] {
+    for x0 in [0.0, 1e5] {
         let at = Frame::new(Point3::new(x0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
         let body = within(Proofs::Prove, |cx| {
             extrude(&region, &at, Span::new(mm(0.0), mm(LONG)), cx)

@@ -437,7 +437,7 @@ fn tool(
         };
         continued.push(c);
     }
-    let supports = continued;
+    let (stored, supports) = (supports, continued);
     // each rail's distance from its support as `W` writes it: the continuation rounds a net's
     // points anew, so the bound the trace gave is not of this surface
     let sampling = face.sampled().is_some() && !matches!(cx.settings.proofs, Proofs::Prove);
@@ -462,6 +462,7 @@ fn tool(
         along: &along,
         stations,
         frames: [f0, f1],
+        stored: &stored,
         supports: &supports,
         round: face.surface(),
         rails: face.rails(),
@@ -724,6 +725,8 @@ struct Pieces<'a> {
     stations: [f64; 2],
     /// The caps' planes: the end faces'.
     frames: [Frame; 2],
+    /// The body's own surfaces the supports continue.
+    stored: &'a [Surface],
     /// The supports' surfaces, support `j` rail `j`'s.
     supports: &'a [Surface],
     round: &'a Surface,
@@ -1042,11 +1045,14 @@ fn keeps_distances(p: &Pieces<'_>, edge_off: f64, asked: [f64; 2]) -> bool {
         Curve::Line(_) => Extent1d::new(s0.min(s1), s0.max(s1)).map(|over| (p.spine, over)),
         _ => Some((&p.along.0, p.along.1)),
     };
-    let walls = p.supports.iter().zip(p.rails).zip(p.off);
+    let walls = p.stored.iter().zip(p.supports).zip(p.rails).zip(p.off);
     edge.is_some_and(|edge| {
-        walls.zip(asked).all(|(((s, r), on), d)| {
+        walls.zip(asked).all(|((((own, s), r), on), d)| {
             let rail = (r.curve(), r.over(), on);
-            keeps_distance(s, edge, rail, edge_off, d, p.tol) == Some(true)
+            let kept = |w| keeps_distance(w, edge, rail, edge_off, d, p.tol) == Some(true);
+            // a net is rounded anew where it is continued, which its heights bound and its lean
+            // does not: read as the body holds it too
+            kept(s) && (!matches!(own, Surface::Nurbs(_)) || kept(own))
         })
     })
 }
