@@ -8765,7 +8765,7 @@ fn centre_on(
             if own {
                 continue;
             }
-            let edge = edge_contact(s.surface(), at, s.side().sign(), |e| {
+            let edge = edge_contact(s.surface(), at, x, s.side().sign(), |e| {
                 offset_foot_holds(e.f, e.held_in, x, e.m, ok, e.beyond, floor, aim)
             });
             let Some(e) = edge else {
@@ -8841,12 +8841,14 @@ struct EdgeFoot {
     beyond: [Option<Vec3>; 2],
 }
 
-/// The contact on an end of `surface`'s domain that a foot `at` may stand for, the first
-/// that `held` accepts: for each end the foot's parameter is within rounding of (four units
-/// in the last place of the domain's larger end: the foot search stops at the edge, and
-/// Newton's last step may leave it 2.8e-17 inside on `[0, 1]`, as on `swept_turn`'s D-boss
-/// spline wall), the parameter is set on that end and the contact read there, from inside
-/// the domain: its point, its normal (times `sign`, toward the ball), the box of its exact
+/// The contact on an end of `surface`'s domain that a foot `at` of `x` may stand for, the
+/// first that `held` accepts. The foot search has two stops short of an end, and each says
+/// which ends to read: its last step was within its parameters' rounding (four units in the
+/// last place of the domain's larger end: Newton may stop 2.8e-17 inside on `[0, 1]`, as on
+/// `swept_turn`'s D-boss spline wall), or the end read no nearer to `x` than the foot,
+/// though it is ([`as_near`], row PF7562: a wall 141 long, `x` 0.062 past its end and 14.1
+/// from it, where the 1.4e-13 left is 1.8e-14 of a squared distance of 200). There
+/// the parameter is set on that end and the contact read, from inside the domain: its point, its normal (times `sign`, toward the ball), the box of its exact
 /// point, and the direction in its tangent plane across the edge and away from the domain,
 /// `m x S_v` at a `u` end and `m x S_u` at a `v` end, oriented by the one-sided partial
 /// across it (a held foot is stationary along the edge, so the centre's gap is square to
@@ -8867,13 +8869,18 @@ struct EdgeFoot {
 fn edge_contact(
     surface: &Surface,
     at: Point2,
+    x: Point3,
     sign: f64,
     held: impl Fn(&EdgeFoot) -> bool,
 ) -> Option<EdgeFoot> {
     // the ends `t` may stand on: the end, +1 at the upper and -1 at the lower, the side
     // the domain lies on
-    let on = |t: f64, end: f64, wide: f64| (t - end).abs() <= 4.0 * f64::EPSILON * wide;
-    let ends = |d: ParamDomain, t: f64| -> [Option<(f64, f64, Approach)>; 2] {
+    let read = squared_distance(surface, at, x);
+    let ends = |d: ParamDomain, t: f64, set: &dyn Fn(f64) -> Point2| {
+        let on = |t: f64, end: f64, wide: f64| {
+            (t - end).abs() <= 4.0 * f64::EPSILON * wide
+                || as_near(read, squared_distance(surface, set(end), x))
+        };
         match d {
             ParamDomain::Bounded(e) if e.min() < e.max() => {
                 let wide = e.min().abs().max(e.max().abs());
@@ -8905,8 +8912,10 @@ fn edge_contact(
     let choices =
         |e: [Option<(f64, f64, Approach)>; 2]| e.into_iter().flatten().map(Some).chain([None]);
     let side = [inside(u, at.x), inside(v, at.y)];
-    for bu in choices(ends(u, at.x)) {
-        for bv in choices(ends(v, at.y)) {
+    let on_u = ends(u, at.x, &|end| Point2::new(end, at.y));
+    let on_v = ends(v, at.y, &|end| Point2::new(at.x, end));
+    for bu in choices(on_u) {
+        for bv in choices(on_v) {
             if bu.is_none() && bv.is_none() {
                 continue;
             }
@@ -8921,6 +8930,31 @@ fn edge_contact(
         }
     }
     None
+}
+
+/// The squared distance of `x` from the surface's point at `uv`: an interval that holds both
+/// the exact one (from the box the support's formula holds the exact point in) and the one
+/// a foot search reads (from the point's floats, which need not lie in that box). None where
+/// the surface has no such box.
+fn squared_distance(surface: &Surface, uv: Point2, x: Point3) -> Option<Ivl> {
+    let b = surface.box_over(Extent2d::from_point(uv)?)?;
+    let read = (surface.point(uv) - x).length_squared();
+    let exact = (b.min().to_array().into_iter().zip(b.max().to_array()))
+        .zip(x.to_array())
+        .fold(Ivl::from(0.0), |s, ((lo, hi), xi)| {
+            s.add_ulp(Ivl::new(lo, hi).sub_ulp(Ivl::from(xi)).square())
+        });
+    let all = exact.hull(Ivl::from(read));
+    all.is_finite().then_some(all)
+}
+
+/// Whether two squared distances ([`squared_distance`]) cannot be told apart. A foot search
+/// moves only to a point it reads nearer. Where the two are apart and the end's is the
+/// less, the end reads nearer and the search would not have stopped short of it; where the
+/// end's is the more, the end is farther and the foot does not stand for it. So a foot stopped by
+/// rounding alone has the two overlap, and no width is chosen: it is the points' own.
+fn as_near(foot: Option<Ivl>, end: Option<Ivl>) -> bool {
+    matches!((foot, end), (Some(a), Some(b)) if a.lo <= b.hi && b.lo <= a.hi)
 }
 
 /// The contact of [`edge_contact`] at `end`, for the foot `at`, read from the sides `side`,
@@ -17151,8 +17185,9 @@ mod tests {
             .normal(Point2::new(b + 0.5, 0.5), ABOVE)
             .unwrap()
             .as_vec();
+        let (seed, start) = (Point2::new(b + 0.5, 0.5), Point3::new(0.001, 0.0, 1.0));
         for end in [b, b + 1.0] {
-            let contact = edge_contact(&patch, Point2::new(b + 0.5, 0.5), 1.0, |e| e.at.x == end);
+            let contact = edge_contact(&patch, seed, start, 1.0, |e| e.at.x == end);
             let e = contact.unwrap_or_else(|| panic!("the end {end} read"));
             let x = if end == b { -0.5 } else { 0.5 };
             assert!(
@@ -17162,8 +17197,7 @@ mod tests {
             );
             assert!(e.m.dot(m) < 0.95, "{:?}: the end's own normal", e.m);
         }
-        let start = Point3::new(0.001, 0.0, 1.0);
-        centre_beside_a_bowl(patch, Point2::new(b + 0.5, 0.5), start, -0.999, None);
+        centre_beside_a_bowl(patch, seed, start, -0.999, None);
     }
 
     /// Row PF5615 (review 1218zzBK): nor by a far span appended to the patch. [`bowl`]'s
@@ -17293,7 +17327,8 @@ mod tests {
         let m = s.normal(at, ABOVE).unwrap().as_vec() * Side::Front.sign();
         let held_in = s.box_over(Extent2d::from_point(at).unwrap()).unwrap();
         let sign = Side::Front.sign();
-        let e = edge_contact(&s, at, sign, |_| true).expect("the edge u = 1");
+        let past = f + m + Vec3::new(0.156, 0.0, 0.0);
+        let e = edge_contact(&s, at, past, sign, |_| true).expect("the edge u = 1");
         assert_eq!((e.at, e.f), (at, f));
         let w = e.beyond[0].unwrap();
         assert!(e.beyond[1].is_none(), "{:?}", e.beyond);
@@ -17311,12 +17346,62 @@ mod tests {
         assert!(!holds(up + Vec3::new(0.156, 0.0, 0.0), [None, None]));
         assert!(!holds(up - Vec3::new(0.156, 0.0, 0.0), e.beyond));
         assert!(!holds(up + Vec3::new(0.0, 0.156, 0.0), e.beyond));
-        assert!(edge_contact(&s, Point2::new(0.5, 0.5), sign, |_| true).is_none());
+        assert!(edge_contact(&s, Point2::new(0.5, 0.5), past, sign, |_| true).is_none());
         let near = Point2::new(2.784_871_806_353_477e-17, 0.5);
-        let e = edge_contact(&s, near, sign, |_| true).expect("the edge u = 0");
+        let past = s.point(Point2::new(0.0, 0.5)) + m - Vec3::new(0.156, 0.0, 0.0);
+        let e = edge_contact(&s, near, past, sign, |_| true).expect("the edge u = 0");
         assert_eq!(e.at, Point2::new(0.0, 0.5));
         assert!(e.beyond[0].is_some_and(|w| w.x < 0.0) && e.beyond[1].is_none());
-        assert!(edge_contact(&s, Point2::new(1e-12, 0.5), sign, |_| true).is_none());
+        assert!(edge_contact(&s, Point2::new(1e-12, 0.5), past, sign, |_| true).is_none());
+    }
+
+    /// Row PF7562: a wall `100 sqrt 2` long, a net from (0, 0) to (100, 100), and a ball of
+    /// radius 14.13 against it with its centre 0.062 past the wall's end. A foot 1.4e-13
+    /// short of the end is as near as the end to the last digit the squared distance (200)
+    /// has, so the search may stop on it: it is read on the end, whose contact holds the
+    /// centre, while the foot itself does not (0.062 off its normal). A foot 1e-9 short
+    /// is farther than the end by 1.2e-10, which the distances do show: no search
+    /// stops there, and it stays short.
+    #[test]
+    fn a_foot_its_distance_cannot_tell_from_the_walls_end_stands_on_it() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let long = 100.0 * 2f64.sqrt();
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 100.0],
+            [100.0, 100.0, 0.0],
+            [100.0, 100.0, 100.0],
+        ];
+        let net = Net::new(2, 2, points).unwrap();
+        let u = KnotVector::new(1, vec![0.0, 0.0, long, long]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 100.0, 100.0]).unwrap();
+        let wall = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()));
+        let (r, past, z) = (14.132_192_192_261_973, 0.062, 85.867_807_807_738);
+        let m = wall.normal(Point2::new(50.0, z), ABOVE).unwrap().as_vec();
+        let along = Vec3::new(1.0, 1.0, 0.0) * 0.5f64.sqrt();
+        let x = Point3::new(100.0, 100.0, z) + m * r + along * past;
+        let floor = 4.0 * f64::EPSILON * (x - Point3::ORIGIN).length();
+        let holds =
+            |e: &EdgeFoot| offset_foot_holds(e.f, e.held_in, x, e.m, r, e.beyond, floor, 5e-6);
+        let short = Point2::new(long - 1.4e-13, z);
+        assert!(long - short.x > 4.0 * f64::EPSILON * long);
+        let e = edge_contact(&wall, short, x, 1.0, holds).expect("the wall's end");
+        assert_eq!(e.at, Point2::new(long, z));
+        let own = wall.box_over(Extent2d::from_point(short).unwrap()).unwrap();
+        let f = wall.point(short);
+        assert!(!offset_foot_holds(
+            f,
+            own,
+            x,
+            m,
+            r,
+            [None, None],
+            floor,
+            5e-6
+        ));
+        let far = Point2::new(long - 1e-9, z);
+        assert!(edge_contact(&wall, far, x, 1.0, |_| true).is_none());
     }
 
     /// Row `PF5799`: the search past a concave corner's open end is WR-609's reach where the
