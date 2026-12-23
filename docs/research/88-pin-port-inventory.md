@@ -149827,13 +149827,17 @@ on the wall ends at two corners on the flat. Chamfer 4.5 at h 25, t 0.3 (the lab
 - **The old ends.** Left on the rim they gave a link beside the wall's seam that the rail does not meet the seam on: `blend_trim` at seam 181 to
   200 and 350 to 359 degrees at chamfer 4.5. The two pieces of the ellipse differ by rounding and record no accuracy, so the join was refused
   until the joined edge records that distance (`Unproven`).
-- **Largest size.** The cut's face used up (h 25: chamfer 6.388) or the centre's path closed to a point (round 15.93). Refused `TooLarge`, naming it.
+- **Largest size.** The cut's face used up (h 25: chamfer 6.388) or the centre's path closed to a point (round 15.93). Refused `TooLarge`; the
+  size is named only where the blend builds it (h 27: round 7.65), not for the chamfer at h 25, where PF7256 refuses the sizes just under it.
 - **Not built:** round 12 and chamfer 6 at h 25, the trace's planes square to the edge no longer cutting the band one to one (PF7256; refused as
   that, no size named); h 22 round 0.95 to 1.05, h 23 round 2.3 to 4, two bands crossing on the border of both (PF7255); a cylinder with its seam
   exactly at the crease's end, h 40 t 0.3 round 2.27 to 3 (PF7317); NURBS twins (PF7257).
+  Also h 27 t 0.3, chamfer 2.307 to its limit 2.481, `blend_mitre` from the corners' own path (the flat's rim is still there): 2.4 has a body of
+  19165.9571 by the integral; the pin refuses it. Built at h 26.9 and 27.1.
 - **The wall's edge alone** (PF7193). Within 10 degrees of the flat's rim (`AtSmooth`, h 22.38 and under at t 0.3) the band still ends square at every
-  size, as the pin's does; past it, the ring. At h 22 round 8 scx is 0.00021 mm3 under the integral of 17590.967234, about a tenth of what
-  the fit's 5e-6 mm allows over that band.
+  size, as the pin's does; past it, the ring, at the sizes the arc's own plan accepts. On a shaft with a steep flat (`open_shaft_flat`, 8 degrees) a size past
+  the plan's largest stays refused, as the pin refuses it, though the whole band's cut is a body there.
+  At h 22 round 8 scx is 0.00021 mm3 under the integral of 17590.967234, about a tenth of what the fit's 5e-6 mm allows over that band.
 
 Volumes against integrals apart from either kernel: within 0.0022 mm3 over h 22 to 27, t 0.1 to 0.8, the cylinder, both picks; at h 25 the same at 19 seams.
 Tests: `slanted_cut_flat_top`. Lab: `slanted_cut`, points `flat_left_*`. Pin route: none, the pin refuses every one of these points.

@@ -21,24 +21,29 @@
 //! whole enclosure lies below `F` by more than that tolerance. A straddling enclosure, the exact
 //! tangency among them, keeps the corners' own path.
 //!
-//! **The ball** is the one the given body's plan rolls along the picked arc. An equal chamfer's
-//! size is read at a station of the arc; read again on the whole ellipse it gives another ball.
+//! **The ball** is a round's radius, and for an equal chamfer the one the given body's plan rolls
+//! along the picked arc ([`planned_ball`]). A chamfer's size is read at a station of the arc; read
+//! again on the whole ellipse it gives another ball.
 //!
 //! **Built** ([`ring`]): the wall and `S` run on over `F` until they close (a cap joined on, its
 //! seam where the wall's is), the crease's old ends taken off the rim ([`one_rim`]: beside the
-//! wall's seam they left a link the rail does not meet the seam on), the whole rim blended, and what lies above `F`'s plane taken away;
-//! where the crease is picked, then the sliver past its own band.
+//! wall's seam they left a link the rail does not meet the seam on), the whole rim blended, and
+//! what lies above `F`'s plane taken away; where the crease is picked, then the sliver past its
+//! own band.
 //!
 //! **The largest size.** The band's foot on `S` is the centre's ellipse moved along `S`'s
 //! normal. `S` is used up where that ellipse no longer reaches past the crease (past the
 //! crease's own foot on `S` where it is picked), or where it closes to a point (`A = 0`),
-//! whichever comes first ([`WholeRim::largest`]). A larger size is refused, naming that one. A
-//! trace or a Boolean that refuses below it keeps its own cause, but a trace that reads the ball as
-//! too large there is refused as [`KeepError::Planes`], with no size.
+//! whichever comes first ([`WholeRim::largest`]). A larger size is refused, naming that one less
+//! the fit margin, or no size where the blend does not build it. A trace or a Boolean that refuses
+//! below it keeps its own cause, but a trace that reads the ball as too large there is refused as
+//! [`KeepError::Planes`], with no size.
 //!
 //! **Left to the other paths:** an end where `F`'s rim continues the picked edge within the
 //! pin's fillet tangency and the crease is not picked (the square end of
-//! [`crate::EndKind::AtSmooth`]), at every size; a wall that is not a cylinder or cone about
+//! [`crate::EndKind::AtSmooth`]), at every size; the wall's edge alone at a size the arc's own
+//! plan refuses (a steep flat on a shaft, `tests/open_shaft_flat.rs`: the pin refuses those sizes
+//! too, though the whole band's cut is a body there); a wall that is not a cylinder or cone about
 //! `F`'s normal; any other face of the body reaching into the prism.
 
 // `!(x < bound)` is the test that refutes a NaN too.
@@ -53,6 +58,7 @@ use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Operand, Origin, VertexId,
 };
 use scx_make::{Span, extrude};
+use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
@@ -76,6 +82,9 @@ use crate::{Planned, Size, Trace};
 
 /// How far the prism reaches past what it takes, as a share of that part's own extent.
 const PAST: f64 = 0.5;
+
+/// The largest size a chamfer's ball is read at, as a share of the wall's radius at `F`.
+const READ: f64 = 0.05;
 
 /// A plane face's point and outward normal.
 #[derive(Debug, Clone, Copy)]
@@ -225,7 +234,7 @@ pub(crate) fn ahead(
     cx: &mut Cx<'_>,
 ) -> Result<Option<WholeRim>, InsertError> {
     // perf: PF7156: topology and the faces' kinds only on any other blend; where the shape is
-    // this one, the picked edges' plan once more (its trace), for the ball
+    // this one, a chamfer's picked edges planned once more (their trace), for the ball
     let Some(size) = size_of(asks) else {
         return Ok(None);
     };
@@ -243,31 +252,11 @@ pub(crate) fn ahead(
             _ => return Ok(None),
         }
     }
-    let proofs = cx.settings.proofs;
-    let plan = match crate::plan::plan_under(body, asks, tolerance, &mut budget, cx.stop, proofs) {
-        Ok(p) => p,
-        Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-        Err(PlanError::Stopped) => return Err(InsertError::Stopped),
-        // a plan that does not read: the blend answers, as before
-        Err(_) => return Ok(None),
+    let ball = match size {
+        Size::Radius(r) if found.asks.1.is_some() => Some(Ivl::from(r.mm())),
+        _ => planned_ball(body, asks, size, &found, &mut budget, cx)?,
     };
     cx.scratch.note_charged(budget.used());
-    // every run along the rim rolls one ball
-    let mut ball: Option<Ivl> = None;
-    for run in plan
-        .chains()
-        .iter()
-        .filter_map(Planned::trace)
-        .flat_map(Trace::runs)
-        .filter(|r| found.rim.contains(&r.edge()))
-    {
-        let b = match run.blend().size() {
-            DefSize::Constant(r) => Ivl::from(r.mm()),
-            DefSize::Offsets([r, s]) => Ivl::from(r.mm()).hull(Ivl::from(s.mm())),
-            _ => return Ok(None),
-        };
-        ball = Some(ball.map_or(b, |x| x.hull(b)));
-    }
     let Some(ball) = ball.filter(|b| b.hi - b.lo <= tol) else {
         return Ok(None);
     };
@@ -283,6 +272,8 @@ pub(crate) fn ahead(
         let Some((fits, at)) = found.largest(size) else {
             return Ok(None);
         };
+        // the size named leaves a strip of `S`
+        let fits = (fits - crate::plan::FIT_MARGIN * tol).max(0.0);
         let site = Some(FitSite {
             face: found.slant,
             at: Some(at),
@@ -668,6 +659,65 @@ impl WholeRim {
     }
 }
 
+/// The ball `size` rolls along the picked arc, from the arc's own plan. An equal chamfer's is in
+/// proportion to its size (the distance over the tangent of half the angle at the station), so
+/// with the crease picked it is read at a size small against the wall ([`READ`]) and scaled: read
+/// near the largest, the plan's trace refuses, and nothing would say why. With the wall's edge
+/// alone it is read at the size asked, and `None` where that plan does not read: the sizes the
+/// blend refuses there for the band's end past the flat's edge, naming the largest that ends on
+/// it, stay refused so (a shaft's steep flat, `tests/open_shaft_flat.rs`). `None` too where the
+/// arc's runs do not roll one ball.
+fn planned_ball(
+    body: &Brep,
+    asks: &[BlendAsk],
+    size: &Size,
+    found: &WholeRim,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Ivl>, InsertError> {
+    let asked = size.scale().mm();
+    let read = if found.asks.1.is_some() {
+        asked.min(READ * found.form.radius.mid())
+    } else {
+        asked
+    };
+    let small: Vec<BlendAsk> = asks
+        .iter()
+        .map(|a| BlendAsk {
+            edges: a.edges.clone(),
+            size: match size {
+                Size::Radius(_) => Size::Radius(Length::from_mm(read)),
+                _ => Size::Chamfer(Chamfer::Equal(Length::from_mm(read))),
+            },
+            section: a.section,
+        })
+        .collect();
+    let (tolerance, proofs) = (cx.doc.resolution().approx(), cx.settings.proofs);
+    let plan = match crate::plan::plan_under(body, &small, tolerance, budget, cx.stop, proofs) {
+        Ok(p) => p,
+        Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+        // a plan that does not read: the blend answers, as before
+        Err(_) => return Ok(None),
+    };
+    let mut ball: Option<Ivl> = None;
+    for run in plan
+        .chains()
+        .iter()
+        .filter_map(Planned::trace)
+        .flat_map(Trace::runs)
+        .filter(|r| found.rim.contains(&r.lead()))
+    {
+        let b = match run.blend().size() {
+            DefSize::Constant(r) => Ivl::from(r.mm()),
+            DefSize::Offsets([r, s]) => Ivl::from(r.mm()).hull(Ivl::from(s.mm())),
+            _ => return Ok(None),
+        };
+        ball = Some(ball.map_or(b, |x| x.hull(b)));
+    }
+    Ok(ball.map(|b| b * Ivl::from(asked) / Ivl::from(read)))
+}
+
 /// The blend of `body` with the whole rim's band (module docs).
 ///
 /// # Errors
@@ -803,11 +853,11 @@ fn one_rim(body: &Brep, parted: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Chang
     };
     let none = BTreeSet::new();
     for &v in parted {
-        let pair: Vec<EdgeId> = body.vertex(v)?.edges().map(|e| e.id()).collect();
+        let pair: Vec<EdgeId> = body.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
         if pair.len() != 2 || draft.join_edges_at(v, &none).is_ok() {
             continue;
         }
-        let ends: Vec<EdgeId> = draft.vertex(v)?.edges().map(|e| e.id()).collect();
+        let ends: Vec<EdgeId> = draft.vertex(v)?.edges().map(scx_brep::Edge::id).collect();
         let mut bare = Vec::with_capacity(2);
         for &e in &ends {
             let g = draft.edge_mut(e)?;

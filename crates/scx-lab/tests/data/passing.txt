@@ -293,6 +293,14 @@ scx six_edge_vertex concave_nurbs
 scx six_edge_vertex convex
 scx six_edge_vertex convex_nurbs
 scx six_edge_vertex tower_9_wing_10_in
+scx slanted_cut flat_left_chamfer_1_6
+scx slanted_cut flat_left_chamfer_2
+scx slanted_cut flat_left_chamfer_4_5
+scx slanted_cut flat_left_chamfer_4_5_seam_181
+scx slanted_cut flat_left_low_round_2
+scx slanted_cut flat_left_rim_round_4_5
+scx slanted_cut flat_left_round_3_5
+scx slanted_cut flat_left_round_8
 scx slit_in_block blind_end_knife
 scx slit_in_block blind_run_off
 scx slit_in_block blind_run_off_prove
