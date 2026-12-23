@@ -151623,19 +151623,22 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   themselves, was open to rounds only and took one edge.
 - The pin: `FilletSession::bound_open_fillet_ends` bounds each edge's sheet at the end faces, `trim_at_creases` cuts all of them at the body's
   creases in one pass. It reads the walls with `plane_of`.
-- Now: a chamfer of one open straight edge beside a net or procedural wall, by distances, goes to `cone_wall` (`crease::lone_chamfer`). Not a
+- Now: a chamfer of one open straight edge beside a net wall, by distances, goes to `cone_wall` (`crease::lone_chamfer`). Not a
   leave past a flat end face, which runs out there, and not a fill.
 - `cone_wall` makes one region `W` an edge (`tool`), all on the body as it stands, and takes them away one Boolean each (`take`), their
   changes composed. More than one is taken only where their boxes are proved more than the zone apart; otherwise the refusal stands.
 - Each cut is held to the crease trim's checks: something left, in no more pieces, no other air opened (`room::opened`).
-- The distances are proved kept (`keeps_distances`): the trace takes fixed offsets read at the edge's middle, whose feet land short of the
-  distances where a face bends across the edge. The faces' normals are enclosed over the strip from edge to rail; where the bound passes the
-  tolerance the refusal stands. On a wall of radius 20 the offsets took 46 mm3 too little (row `PF5465` has the law).
+- The distances are proved kept (`keeps_distances`), on every chamfer that comes this way, an edge asked beside the net rim too: the trace takes
+  fixed offsets read at the edge's middle, whose feet land short of the distances where a face bends across the edge or the wedge turns along
+  it. The feet built are read, not the offsets: each wall is a plane or a net whose control points lie in one plane to rounding, so its section
+  square to the edge is straight, and the edge and the rail, enclosed over their whole lengths, stand the distance asked apart within the
+  tolerance. Anything else is refused. On a wall of radius 20 the offsets took 46 mm3 too little (rows `PF5465`, `PF7463`).
+- The other two ways into `cone_wall` (a cone wall, a curved edge a rail left) are not held to it: they keep main's answers.
 - `continued_net` grows each parameter by its own size. By the larger of the two, an arc 0.2 long beside a 60 mm edge was run on by 60, where
   its weights vanish.
 - Mapping: `bound_open_fillet_ends`, `trim_at_creases` -> `scx_blend::cone_wall` (partial: regions proved apart, one Boolean each).
 - Tests: scx-blend `net_slit_chamfer.rs`, both proof modes, Full clean, against closed forms: both rims, either rim, a hollow end face, a rim
-  with another edge at another size, a rail that leaves past a flat end face; refused: a boss in a region's way, regions that meet, a wall
-  that bends.
+  with another edge at another size, two unequal distances, a rail that leaves past a flat end face; refused: a boss in a region's way,
+  regions that meet, a wall that bends, a ruled wall that twists, an angle asked beside a net rim in either order.
 - sampled: none new. retries: none. Not built, still refused on nets: `hole_rim_over_round` `through_9_nurbs`, `hole_tangent_wall`
   `three_walls_gaps_round_nurbs` and `slit_in_block` `blind_knife_edge_nurbs`. The `wedge_dimple_notch` nets are row `PF7438`.
