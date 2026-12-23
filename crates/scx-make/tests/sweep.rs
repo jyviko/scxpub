@@ -10030,8 +10030,10 @@ fn a_tip_turned_in_place_far_along_its_axis_records_its_move() {
             assert!(cone || bound == 0.0, "{f:?} {k}: {bound:e} on a plane");
         }
         assert_eq!(rims, 4, "toward {toward}");
-        let said = b.vertices().filter_map(|v| v.accuracy());
-        let said: Vec<f64> = said.map(|a| a.acc.length().mm()).collect();
+        let said: Vec<f64> = b
+            .vertices()
+            .filter_map(|v| v.accuracy().map(|a| a.acc.length().mm()))
+            .collect();
         assert!(said.len() == 1 && said[0] >= step, "{said:?}");
     }
 }
