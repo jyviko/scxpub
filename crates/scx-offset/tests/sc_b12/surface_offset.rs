@@ -297,25 +297,65 @@ fn turned_spline(first: (f64, f64), angle: f64) -> scx_brep::Brep {
     })
 }
 
-/// `offset_a_spline_revolved_from_a_smooth_pole` and `.._past_a_quarter_turn` (#28775, #28776).
+/// `offset_a_spline_revolved_from_a_smooth_pole` and `offset_a_spline_revolved_past_a_quarter_turn`
+/// (#28776, #28775). The profile leaves its first end and reaches its last square to the axis, a
+/// half turn between, so it is held in halves: they still turn into one face. Its offsets by
+/// `d` and `-d`:
+///
+/// - the ends' normals run along the axis, so the face's ends move by `d` along it, away from
+///   each other or together, and a pole stays a point of the axis;
+/// - the widest point moves by `d` across the axis;
+/// - the areas are `A + 2 M d + K d^2` and `A - 2 M d + K d^2`, `K` the face's total curvature,
+///   the area its normals cover: a whole sphere's part, `2 angle`. So they add to `2 A + 4 angle
+///   d^2` whatever the profile.
 #[test]
 fn a_turned_spline_leaving_and_ending_square_to_its_axis_is_offset() {
+    let d = 0.5;
     for (y0, angles) in [(0.0, [PI / 2.0, PI, TAU]), (2.0, [2.0 * PI / 3.0, PI, TAU])] {
         for angle in angles {
+            let case = format!("from {y0} turned {angle}");
             let b = turned_spline((-10.0, y0), angle);
-            eprintln!("turned {y0} {angle}: {:?}", counts(&b));
-            assert_eq!(b.faces().len(), 1);
-            for d in [0.5, -0.5] {
-                let out = with_cx(|cx| offset_sheets(&b, &[(all_faces(&b)[0], mm(d))], 0.01, cx));
-                match out {
-                    Ok(o) => eprintln!(
-                        "  {d}: {:?} {:?}",
-                        counts(&o.done.body),
-                        reach_box(&o.done.body)
-                    ),
-                    Err(e) => eprintln!("  {d}: {e}"),
-                }
+            assert_eq!(b.faces().len(), 1, "{case}");
+            // the reach across the axis, over a quarter turn at least, and along it
+            let reach = |b: &scx_brep::Brep| {
+                let (lo, hi) = reach_box(b);
+                let across = lo[0].abs().max(hi[0]).max(lo[2].abs()).max(hi[2]);
+                (across, [lo[1], hi[1]])
+            };
+            let (wide, along) = reach(&b);
+            for (got, want) in along.into_iter().zip([-10.0, 10.0]) {
+                assert!((got - want).abs() < 1e-6, "{case}: {along:?}");
             }
+            let mut areas = 0.0;
+            let mut moves = Vec::new();
+            for s in [d, -d] {
+                let out = offset_copy_ids(&b, &all_faces(&b), s);
+                assert_eq!(counts(&out), counts(&b), "{case} moved {s}");
+                let (w, [lo, hi]) = reach(&out);
+                let m = w - wide;
+                moves.push(m);
+                assert!(
+                    (m.abs() - d).abs() < 1e-4,
+                    "{case} moved {s}: widest by {m}"
+                );
+                assert!(
+                    (lo + 10.0 + m).abs() < 1e-4 && (hi - 10.0 - m).abs() < 1e-4,
+                    "{case} moved {s}: {lo} to {hi}"
+                );
+                if y0 == 0.0 {
+                    let pole = |v: scx_brep::Vertex<'_>| {
+                        let p = v.point();
+                        fmath::hypot(p.x, p.z) < 1e-6 && (p.y - lo).abs() < 1e-4
+                    };
+                    assert!(out.vertices().any(pole), "{case} moved {s}: no pole");
+                }
+                areas += area(&out);
+                let report =
+                    with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
+                assert!(report.is_clean(), "{case} moved {s}: {report:?}");
+            }
+            assert!(moves[0] * moves[1] < 0.0, "{case}: {moves:?}");
+            near(&case, areas, 2.0 * area(&b) + 4.0 * angle * d * d, 1e-5);
         }
     }
 }
