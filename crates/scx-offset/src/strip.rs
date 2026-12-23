@@ -54,9 +54,13 @@
 //! pin's do, and no face of the cavity moves to close the hair (row `PF5724`, #32419's chamfered
 //! cylinder at the wall that leaves its inner chamfer 5e-6 wide). Two bands found beside each
 //! other are left to the offset, as the pin leaves them.
+//!
+//! **Strips of a ball** (the pin's #34118, solidcraft#34026; row `PF7214`): what a ball leaves of
+//! a corner of planes, eliminated once the corner's inset ridge is in the inset ball ([`ball`]).
 
 use std::collections::BTreeSet;
 
+use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_local::TANGENT_ANGLE;
 use scx_num::units::Length;
@@ -67,6 +71,7 @@ use scx_surface::Surface;
 use crate::closes::Meridian;
 use crate::extinct::{Halfspace, one_sided, plane_of};
 
+mod ball;
 mod curved;
 
 use curved::{MeridianCurve, closed_curved_section};
@@ -84,7 +89,9 @@ fn gamma_64() -> f64 {
 pub(crate) fn eliminated(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    cx: &Cx<'_>,
 ) -> (BTreeSet<FaceId>, BTreeSet<FaceId>) {
+    let mut budget = cx.budget();
     // the pin's `b.tolerance()`, its zone
     let tol = body.resolution().zone().mm();
     let asked: BTreeSet<FaceId> = asks.iter().map(|&(f, _)| f).collect();
@@ -101,7 +108,9 @@ pub(crate) fn eliminated(
                 cylinders.insert(c);
             }
             None => {
-                if let Some(beside) = band(body, f, -along.mm(), tol, &asked) {
+                if ball::eliminated(body, f, -along.mm(), tol, &asked, (&mut budget, cx.stop)) {
+                    faces.insert(f);
+                } else if let Some(beside) = band(body, f, -along.mm(), tol, &asked) {
                     bands.push((f, beside));
                 }
             }
