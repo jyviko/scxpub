@@ -31738,27 +31738,31 @@ mod tests {
         use core::f64::consts::FRAC_PI_2;
 
         use super::{Between, between_sections, seen_within, stands_apart};
-        use scx_curve::{Circle, Curve, Curve2, Line2};
+        use scx_curve::{Circle, Curve, Curve2};
         use scx_num::extent1d::Extent1d;
         use scx_num::frame::{Frame, Sense};
         use scx_num::units::{Length, Resolution};
-        use scx_num::vector2d::{Point2, Vec2};
         use scx_num::vector3d::{Point3, Vec3};
-        use scx_surface::{Cylinder, Surface};
+        use scx_surface::{Cylinder, Surface, pcurve_of};
 
-        let zone = Resolution::default().zone();
-        let within = zone * crate::insert::TOL_FACTOR;
+        let res = Resolution::default();
+        let (zone, within) = (res.zone(), res.zone() * crate::insert::TOL_FACTOR);
         let over = Extent1d::new(0.0, FRAC_PI_2).unwrap();
-        let about = |x: f64, y: f64| Frame::new(Point3::new(x, y, 0.0), Vec3::Z, Vec3::X).unwrap();
-        let edge = Curve::Circle(
-            Circle::new(about(0.0, 0.0), Length::from_mm(1.5), Sense::Forward).unwrap(),
-        );
-        // the iso z = 0 of a round about (x, y), from angle `u` on at `rate`
-        let section = |[x, y]: [f64; 2], r: f64, u: f64, rate: f64| {
-            let on = Line2::new(Point2::new(u, 0.0), Vec2::new(rate, 0.0)).unwrap();
-            let round = Cylinder::new(about(x, y), Length::from_mm(r), Sense::Forward).unwrap();
-            (Surface::Cylinder(round), Curve2::Line(on))
+        let about = |p: f64, z: Vec3, x: Vec3| Frame::new(Point3::new(p, p, 0.0), z, x).unwrap();
+        // the quarter turn from `x` about `z` of radius `r`, centred at (p, p)
+        let arc = |p: f64, r: f64, z: Vec3, x: Vec3| {
+            let r = Length::from_mm(r);
+            Curve::Circle(Circle::new(about(p, z, x), r, Sense::Forward).unwrap())
         };
+        // a round of radius `r` along z there, and that arc on it
+        let section = |p: f64, r: f64, z: Vec3, x: Vec3| {
+            let round = about(p, Vec3::Z, Vec3::X);
+            let round = Cylinder::new(round, Length::from_mm(r), Sense::Forward).unwrap();
+            let round = Surface::Cylinder(round);
+            let on = pcurve_of(&arc(p, r, z, x), &round, over, res).unwrap();
+            (round, on)
+        };
+        let edge = arc(0.0, 1.5, Vec3::Z, Vec3::X);
         let read = |(s, pc): &(Surface, Curve2)| {
             (
                 between_sections(s, pc, &edge, over, zone, within),
@@ -31766,7 +31770,7 @@ mod tests {
             )
         };
         // one radius and the same two ends, bent the other way
-        let other = section([1.5; 2], 1.5, -FRAC_PI_2, -1.0);
+        let other = section(1.5, 1.5, -Vec3::Z, -Vec3::Y);
         for (t, end) in [(0.0, [1.5, 0.0]), (FRAC_PI_2, [0.0, 1.5])] {
             let at = other.0.point(other.1.point(t)) - Point3::new(end[0], end[1], 0.0);
             assert!(at.length() < 1e-15, "{at:?}");
@@ -31777,7 +31781,7 @@ mod tests {
             read(&other)
         );
         // the same arc, wider by a part of the tolerance and by more than it
-        let near = section([0.0; 2], 1.5 + 0.5 * within.mm(), 0.0, 1.0);
+        let near = section(0.0, 1.5 + 0.5 * within.mm(), Vec3::Z, Vec3::X);
         let (Between::Within(gap), true) = read(&near) else {
             panic!("{:?}", read(&near));
         };
@@ -31785,14 +31789,14 @@ mod tests {
             (0.5 * within.mm()..=within.mm()).contains(&gap.mm()),
             "{gap:?}"
         );
-        let far = section([0.0; 2], 1.5 + 1.5 * within.mm(), 0.0, 1.0);
+        let far = section(0.0, 1.5 + 1.5 * within.mm(), Vec3::Z, Vec3::X);
         assert!(
             matches!(read(&far), (Between::Off(_), false)),
             "{:?}",
             read(&far)
         );
         // a gap at the tolerance itself, which no search settles: seen within it, so it is owed
-        let at = section([0.0; 2], 1.5 + within.mm() * (1.0 - 1e-9), 0.0, 1.0);
+        let at = section(0.0, 1.5 + within.mm() * (1.0 - 1e-9), Vec3::Z, Vec3::X);
         assert!(
             matches!(read(&at), (Between::Undecided, true)),
             "{:?}",
@@ -31800,7 +31804,7 @@ mod tests {
         );
         // one narrower than an exact use's fine width shows at no sample a plain Join reads, and
         // is stated all the same
-        let thin = section([0.0; 2], 1.5 + zone.mm() / 4096.0, 0.0, 1.0);
+        let thin = section(0.0, 1.5 + zone.mm() / 4096.0, Vec3::Z, Vec3::X);
         assert!(!stands_apart(&thin.0, &thin.1, &edge, over, zone));
         let (Between::Exact(gap), true) = read(&thin) else {
             panic!("{:?}", read(&thin));
