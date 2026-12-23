@@ -151403,3 +151403,26 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
   By the numbers alone: `a_rise_under_the_places_rounding_is_recorded_by_a_revolve` and `_by_a_sweep`,
   `a_tip_under_the_places_rounding_is_recorded_by_a_revolve`, `a_side_drawn_square_to_a_bends_axis_records_nothing_in_any_frame`.
 - sampled: none. retries: none. splits: none added. solidcore bugs: the one above.
+
+## PF7510, PF7514 as built (2026-12-23): a vertex states how far each edge a Boolean makes ends from it
+
+- **Was.** Stage 5's `Build::reach` recorded an end only where it stood off its vertex past what finish allows, the edge's reach and the vertex's
+  together, each at least the resolution. Under that nothing was said: an end 1.252e-5 off a vertex with no record (pin tests
+  `pt-d759922ea1cfd510`, `pt-e734f14c221903ea`), and in a join ends up to 4.6e-6 off vertices whose record and the edge's come to 2.1e-6
+  (`two_rotated_boxes`, `join_typed_angle_nurbs`; `011-crossing-pleated-loft-skins-joined`).
+- **Now.** The vertex takes the distance as its `Measured` record wherever an end stands off it past what the vertex itself states (the resolution
+  where it states nothing), so its ball covers every edge end the merge moves (docs/09 section 3). The edge keeps its record, a debt on the vertex stays.
+  The removed disc and its warning (PF3406) are as before, only for an end past what finish allows.
+- **One record judges every end.** The ends at a vertex are all read against the record it came with, then it takes the farthest; if any is past what finish
+  allows, one disc is recorded, at the farthest. Judged one edge at a time, a vertex the first edge had widened (to 1.5 resolutions, no warning)
+  hid that the second (2.25) removes a region, and the reverse order warned.
+- **Rounding.** An end's distance is enclosed about the vertex (`Curve::point_about`) and counts where the whole enclosure is past the record: an excess
+  no wider than the enclosure is left unsaid. For a line, circle or ellipse that width comes from each coordinate's own terms: none on z for an edge that runs in
+  a plane z = c. For a NURBS curve, parabola or hyperbola it is roundings of the coordinates: at 2^31 mm, some 1e-6. Before, `gamma(64)` of the coordinates was
+  asked past the record, 1.5e-5 there, more than the resolution. Every end is enclosed: a point rounded at 2^31 can read 9.81e-6 off its vertex where
+  the end stands 1.0037e-5 off.
+- **Finish keeps the sum.** An edge end and a vertex each within their own accuracy of the true place may stand the two apart; the pin's
+  `EdgeEndOffVertex` is the same sum, with 1e-5 on each by default. The sum bounds a valid body and states nothing: the record is the writer's.
+- Tests: `imprint::ends_off` (1.5 and 2.25 resolutions in both orders, two ends under what finish allows, a closed edge, and at 2^31 an excess along z and one the rounded point hides) and `near_records::a_vertex_two_edges_nearly_cross_at_states_how_far_each_edge_ends_from_it`, two cubes on NURBS faces whose edges miss each other
+  by 4.8e-6 and 8.0e-6, both modes, the volume against its closed form.
+- sampled: none. retries: none. slow-downs: an enclosure of each made edge's two ends beside the two curve points, not measured. pin-shape: none.
