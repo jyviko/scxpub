@@ -188,7 +188,7 @@ fn merges_globally(
         .chain()
         .links()
         .iter()
-        .map(crate::chain::Link::edge)
+        .map(crate::chain::Link::sole)
         .collect();
     for &e in &edges {
         let Some(edge) = body.edge(e) else {
@@ -1305,7 +1305,7 @@ fn run_end(
         .get(chain)
         .and_then(crate::Planned::trace)
         .and_then(|t| t.runs().get(run))?;
-    let edge = body.edge(r.edge())?;
+    let edge = body.edge(r.sole())?;
     let EdgeShape::Curve { interval, .. } = edge.shape() else {
         return None;
     };
@@ -1314,7 +1314,7 @@ fn run_end(
     } else {
         edge.end().id()
     };
-    Some((v, r.edge(), *interval))
+    Some((v, r.sole(), *interval))
 }
 
 /// The plan's overflows built across, in plan order (rows `BL16`, research 80): each
@@ -1382,7 +1382,7 @@ pub fn plan_overflow(
         let Some(chain) = plan
             .chains()
             .iter()
-            .position(|c| c.chain().links().iter().any(|l| l.edge() == r.edge))
+            .position(|c| c.chain().links().iter().any(|l| l.covers(r.edge)))
         else {
             continue;
         };
@@ -1864,7 +1864,7 @@ impl At<'_> {
                 continue;
             }
             for link in other.chain().links() {
-                let x = link.edge();
+                let x = link.sole();
                 let fs = self.faces_of(x);
                 let ends = self.ends(x).unwrap_or([v0, v0]);
                 let touches = fs
@@ -2249,7 +2249,7 @@ impl At<'_> {
             closed: Some((
                 blend,
                 BlendFace {
-                    edge: e,
+                    edges: e.into(),
                     surface,
                     exact: Some(round),
                     ball,
@@ -2323,7 +2323,7 @@ impl At<'_> {
                 continue;
             }
             for link in other.chain().links() {
-                let fs = self.faces_of(link.edge());
+                let fs = self.faces_of(link.sole());
                 if fs
                     .iter()
                     .any(|f| *f == off || *f == onto || Some(*f) == on_face)
@@ -2576,7 +2576,7 @@ impl At<'_> {
             closed: Some((
                 blend,
                 BlendFace {
-                    edge: e,
+                    edges: e.into(),
                     surface,
                     exact: Some(round),
                     ball,

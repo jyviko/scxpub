@@ -589,7 +589,7 @@ impl Planned {
             .filter_map(|s| {
                 let run = runs.get(s.run)?;
                 Some(Back {
-                    edge: run.edge(),
+                    edge: run.sole(),
                     boundary: s.boundary,
                     off: *run.faces().get(s.at.rail)?,
                     onto: s.at.onto,
@@ -624,12 +624,12 @@ impl Planned {
             if s.next.is_none()
                 && s.at.vertex == v
                 && let Some(r) = s.traced.and_then(|i| self.rolled.get(i))
-                && r.edge() == e
+                && r.covers(e)
             {
                 return Some((r, Some(s.boundary)));
             }
         }
-        let run = self.trace()?.runs().iter().find(|r| r.edge() == e)?;
+        let run = self.trace()?.runs().iter().find(|r| r.covers(e))?;
         Some((run, None))
     }
 
@@ -641,7 +641,7 @@ impl Planned {
             .filter(|s| s.next.is_none() && s.at.vertex == v && s.at.to == Toward::End)
             .find_map(|s| {
                 let i = s.traced?;
-                let run = self.rolled.get(i).filter(|r| r.edge() == e)?;
+                let run = self.rolled.get(i).filter(|r| r.covers(e))?;
                 Some((run, self.rolled_leaves(i)))
             })
     }
@@ -677,7 +677,7 @@ impl Planned {
         let runs = self.trace()?.runs();
         self.split_crosses
             .iter()
-            .find(|c| c.rail == rail && runs.get(c.run).is_some_and(|r| r.edge() == edge))
+            .find(|c| c.rail == rail && runs.get(c.run).is_some_and(|r| r.covers(edge)))
     }
 
     /// The leaves of roll-on piece `i` of [`Self::rolled`] (row `PF953`), none where it does
@@ -705,7 +705,7 @@ fn unasked_run_on(
     };
     for e in v.edges() {
         let n = e.id();
-        if n == edge || runs.iter().any(|r| r.edge() == n) {
+        if n == edge || runs.iter().any(|r| r.covers(n)) {
             continue;
         }
         if runs_on(body, edge, n, vertex)? && !crate::chain::smooth_seam(body, n, budget, stop)? {
@@ -747,7 +747,7 @@ fn roll_on(
     let edge = t
         .runs()
         .get(k)
-        .map(Run::edge)
+        .map(Run::sole)
         .ok_or(TraceError::EmptyChain)?;
     let ends = body.edge(edge).ok_or(TraceError::NoEdge { edge })?.ends();
     let vertex = *ends.get(l.end()).ok_or_else(|| refused(edge))?;
@@ -897,7 +897,7 @@ fn across_both(body: &Brep, runs: &[Run], k: usize, next: usize, at: Crossing) -
     };
     let shares = nx.faces().iter().any(|f| run.faces().contains(f));
     let on_onto = body
-        .edge(nx.edge())
+        .edge(nx.sole())
         .is_some_and(|x| x.fins().any(|fin| fin.face == at.onto));
     !shares && on_onto
 }
@@ -937,7 +937,7 @@ fn crease_on_closed(
     let [a, b] = r.n;
     let turn = fmath::atan2(a.cross(b).length(), a.dot(b));
     Ok(TraceError::CreaseOnClosed {
-        edge: run.edge(),
+        edge: run.lead(),
         boundary: l.edge(),
         face: l.onto(),
         gap: size * turn,
@@ -1012,8 +1012,8 @@ fn split_turn(
     }
     asks.iter().flat_map(|a| a.edges.iter()).any(|&e| {
         let f = faces(e);
-        e != run.edge()
-            && !runs.iter().any(|r| r.edge() == e)
+        !run.covers(e)
+            && !runs.iter().any(|r| r.covers(e))
             && f.contains(&onto)
             && !f.contains(&from)
             && body.edge(e).is_some_and(|x| x.ends().contains(&v))
@@ -1068,8 +1068,8 @@ fn split_cross(
         return Ok(None);
     };
     let edge = body
-        .edge(run.edge())
-        .ok_or_else(|| TraceError::NoEdge { edge: run.edge() })?;
+        .edge(run.sole())
+        .ok_or_else(|| TraceError::NoEdge { edge: run.lead() })?;
     let vertex = if l.end() == 0 {
         edge.start().id()
     } else {
@@ -1116,13 +1116,13 @@ fn onto_ends(
     let Some(run) = t.runs().get(k) else {
         return Ok(Retried::clean(Vec::new()));
     };
-    let vertices = ends(body, run.edge())?;
+    let vertices = ends(body, run.sole())?;
     for (v, open) in vertices.into_iter().zip(open) {
         if !open {
             continue;
         }
         for (j, other) in t.runs().iter().enumerate() {
-            if j != k && ends(body, other.edge())?.contains(&v) {
+            if j != k && ends(body, other.sole())?.contains(&v) {
                 return Ok(Retried::clean(Vec::new()));
             }
         }
@@ -1137,7 +1137,7 @@ fn onto_ends(
         if !o || bridged.get(end).copied().unwrap_or(false) {
             continue;
         }
-        let at_smooth = rims.rolls_to_end(run.edge(), v);
+        let at_smooth = rims.rolls_to_end(run.sole(), v);
         let at_free = free_end_at(body, run, v, scale, bend_of, budget, stop)?.owing(&mut retried);
         if let (Some(s), Some(f)) = (smooth.get_mut(end), free.get_mut(end)) {
             (*s, *f) = (at_smooth, at_free);
@@ -1207,7 +1207,7 @@ fn onto_ends(
                 || (rolls(l.end(), &free) && splits(body, run, v, &l))
                 || (rolls(l.end(), &mid)
                     && mid_link(body, run, v, &l)
-                    && holds_ball(body, &l, scale, bend_of.get(&run.edge()), budget, stop)))
+                    && holds_ball(body, &l, scale, bend_of.get(&run.sole()), budget, stop)))
         {
             more.push(l);
         }
@@ -1258,7 +1258,7 @@ fn onto_ends(
         // the gate above holds: the ball rolls on over the seam, and a piece the march does
         // not build is refused by name, as a join's is
         let refused = TraceError::RollOn {
-            edge: run.edge(),
+            edge: run.lead(),
             boundary: l.edge(),
             face: l.onto(),
         };
@@ -1295,7 +1295,7 @@ fn read_onto_ends(
     let Some(run) = t.runs().get(k) else {
         return Ok(Vec::new());
     };
-    let vertices = ends(body, run.edge())?;
+    let vertices = ends(body, run.sole())?;
     let mut out = Vec::new();
     for l in ls.iter().filter(|l| l.smooth()) {
         let Some(&vertex) = vertices.get(l.end()) else {
@@ -1303,11 +1303,11 @@ fn read_onto_ends(
         };
         let mut met = false;
         for (j, other) in t.runs().iter().enumerate() {
-            met |= j != k && ends(body, other.edge())?.contains(&vertex);
+            met |= j != k && ends(body, other.sole())?.contains(&vertex);
         }
         if met
             || !mid_link(body, run, vertex, l)
-            || !holds_ball(body, l, scale, bend_of.get(&run.edge()), budget, stop)
+            || !holds_ball(body, l, scale, bend_of.get(&run.sole()), budget, stop)
         {
             continue;
         }
@@ -1349,7 +1349,7 @@ fn free_end_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<bool>, PlanError> {
-    let e = run.edge();
+    let e = run.sole();
     let Some(&mine) = bend_of.get(&e) else {
         return Ok(Retried::clean(false));
     };
@@ -1478,10 +1478,10 @@ fn end_planes(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<Vec<(Poi
 /// smooth vertex, whose cap ends both rails on its own plane, and at a closed edge's vertex.
 fn end_cut(body: &Brep, run: &Run, v: VertexId, rims: &crate::closed::Rims<'_>) -> Option<FaceId> {
     // a closed edge has no end of its own at `v`
-    if rims.rolls_to_end(run.edge(), v) || crate::runout::end_at(body, run.edge(), v).is_none() {
+    if rims.rolls_to_end(run.sole(), v) || crate::runout::end_at(body, run.sole(), v).is_none() {
         return None;
     }
-    crate::runout::runs_out_onto(body, v, run.edge(), &run.faces())
+    crate::runout::runs_out_onto(body, v, run.sole(), &run.faces())
 }
 
 /// Row `PF4949`: whether `piece`, rolled on over seam `s` toward an end that end face `f` cuts
@@ -1517,7 +1517,7 @@ fn cut_short(
         return Ok(());
     }
     let refused = |boundary, face| TraceError::RollOn {
-        edge: piece.edge(),
+        edge: piece.lead(),
         boundary,
         face,
     };
@@ -1750,7 +1750,7 @@ fn stall_named_too_large(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
-    match crate::insert::ends_past_side_before_trace(body, asks, ask, run.edge(), budget, stop) {
+    match crate::insert::ends_past_side_before_trace(body, asks, ask, run.sole(), budget, stop) {
         Ok(named) => Ok(named.is_some()),
         Err(crate::InsertError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
         Err(crate::InsertError::Stopped) => Err(PlanError::Stopped),
@@ -1784,11 +1784,11 @@ fn capped_at_end(
         return Ok(false);
     }
     for other in runs {
-        if other.edge() != run.edge() && ends(body, other.edge())?.contains(&v) {
+        if !run.covers(other.lead()) && ends(body, other.sole())?.contains(&v) {
             return Ok(false);
         }
     }
-    let e = run.edge();
+    let e = run.sole();
     for o in others_at(body, v, &[e])? {
         if continues_at(body, e, o, v)
             && run_on_leaves(body, v, e, o, Reach::of_run(run), budget, stop)?
@@ -1824,7 +1824,7 @@ fn cut_by_end_faces(
         return Ok(false);
     }
     for other in runs {
-        if other.edge() != run.edge() && ends(body, other.edge())?.contains(&v) {
+        if !run.covers(other.lead()) && ends(body, other.sole())?.contains(&v) {
             return Ok(false);
         }
     }
@@ -1832,11 +1832,11 @@ fn cut_by_end_faces(
         TraceError::Exhausted(x) => PlanError::Exhausted(x),
         TraceError::Stopped => PlanError::Stopped,
         cause => PlanError::Read {
-            edge: run.edge(),
+            edge: run.lead(),
             cause,
         },
     };
-    if unasked_run_on(body, runs, run.edge(), v, budget, stop)
+    if unasked_run_on(body, runs, run.sole(), v, budget, stop)
         .map_err(trace)?
         .is_some()
     {
@@ -1844,7 +1844,7 @@ fn cut_by_end_faces(
     }
     own_beyond_continues(
         body,
-        run.edge(),
+        run.sole(),
         run.faces(),
         l.rail(),
         l.onto(),
@@ -1899,7 +1899,7 @@ fn ends_on_end_faces(
     if !crate::end_tight::rolls_a_ball(run) {
         return Ok(Retried::clean(false));
     }
-    let e = run.edge();
+    let e = run.sole();
     let others = others_at(body, v, &[e])?;
     let Some((round, _)) = crate::corner::faces_round(body, &others, run.faces()) else {
         return Ok(Retried::clean(false));
@@ -1923,7 +1923,7 @@ fn ends_on_end_faces(
         return Ok(Retried::clean(false));
     }
     for other in runs {
-        if other.edge() != e && ends(body, other.edge())?.contains(&v) {
+        if !other.covers(e) && ends(body, other.sole())?.contains(&v) {
             return Ok(Retried::clean(false));
         }
     }
@@ -2042,7 +2042,7 @@ fn section_end(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<bool>, PlanError> {
-    let e = run.edge();
+    let e = run.sole();
     if !rims.rolls_to_end(e, v) || !(at_cap(body, run, v, l) || past_end_plane(body, run, v, l)) {
         return Ok(Retried::clean(false));
     }
@@ -2155,7 +2155,7 @@ fn within_cap(ahead: f64, held: Option<f64>, tol: f64) -> bool {
 fn ahead_of_cap(body: &Brep, run: &Run, v: VertexId, l: &Leave) -> Option<f64> {
     let vertex = body.vertex(v)?;
     // the edge leaving `v` points back along the run
-    let into = crate::runout::leaving(body, run.edge(), v)?;
+    let into = crate::runout::leaving(body, run.sole(), v)?;
     Some((l.point() - vertex.point()).dot(into))
 }
 
@@ -2220,7 +2220,7 @@ fn round_unmet(t: &Trace, seams: &[Seam], rolled: &[Run]) -> Option<TraceError> 
     }
     let s = a.or(b)?;
     Some(TraceError::RollOn {
-        edge: run.edge(),
+        edge: run.lead(),
         boundary: s.boundary,
         face: s.at.onto,
     })
@@ -2243,7 +2243,7 @@ fn unmet_pieces(seams: &[Seam], rolled: &[Run], tol: f64) -> Option<TraceError> 
         });
         if !met {
             return Some(TraceError::RollOn {
-                edge: piece(s).map_or(s.boundary, Run::edge),
+                edge: piece(s).map_or(s.boundary, Run::sole),
                 boundary: s.boundary,
                 face: s.at.onto,
             });
@@ -2324,7 +2324,7 @@ fn back_on(
     let Some(run) = t.runs().get(k) else {
         return Ok(Backed::Not);
     };
-    let Some(vertices) = body.edge(run.edge()).map(scx_brep::Edge::ends) else {
+    let Some(vertices) = body.edge(run.sole()).map(scx_brep::Edge::ends) else {
         return Ok(Backed::Not);
     };
     let ls = match crate::leave::leaves_in(body, run, true, bridged, budget, stop) {
@@ -2421,7 +2421,7 @@ fn onto_links(
     let Some(run) = t.runs().get(k) else {
         return Ok(None);
     };
-    let vertices = ends(body, run.edge())?;
+    let vertices = ends(body, run.sole())?;
     // an end with no link at its vertex has none to roll on to: nothing is read again
     for (v, open) in vertices.into_iter().zip(open) {
         if !open {
@@ -2429,7 +2429,7 @@ fn onto_links(
         }
         let mut link = false;
         for (j, other) in t.runs().iter().enumerate() {
-            link |= j != k && ends(body, other.edge())?.contains(&v);
+            link |= j != k && ends(body, other.sole())?.contains(&v);
         }
         if !link {
             return Ok(None);
@@ -2480,7 +2480,7 @@ fn joins_read(
     let Some(run) = t.runs().get(k) else {
         return Ok(Vec::new());
     };
-    let vertices = ends(body, run.edge())?;
+    let vertices = ends(body, run.sole())?;
     let mut linked = [false; 2];
     for (end, (v, open)) in vertices.into_iter().zip(open).enumerate() {
         if !open {
@@ -2488,7 +2488,7 @@ fn joins_read(
         }
         let mut link = false;
         for (j, other) in t.runs().iter().enumerate() {
-            link |= j != k && ends(body, other.edge())?.contains(&v);
+            link |= j != k && ends(body, other.sole())?.contains(&v);
         }
         if let Some(l) = linked.get_mut(end) {
             *l = link;
@@ -2975,7 +2975,7 @@ fn along_the_chain(body: &Brep, chain: &Chain, face: FaceId) -> FaceId {
     if along(face) {
         return face;
     }
-    let first = chain.links().first().and_then(|l| body.edge(l.edge()));
+    let first = chain.links().first().and_then(|l| body.edge(l.sole()));
     first
         .and_then(|e| e.fins().map(|f| f.face).find(|&f| along(f)))
         .unwrap_or(face)
@@ -3424,7 +3424,7 @@ fn plan_body(
             let mut walls: Vec<FaceId> = chain
                 .links()
                 .iter()
-                .filter_map(|l| body.edge(l.edge()))
+                .filter_map(|l| body.edge(l.sole()))
                 .flat_map(|e| e.fins().map(|f| f.face))
                 .filter(|f| *f != base)
                 .collect();
@@ -3546,7 +3546,7 @@ fn plan_body(
                 && plane(face)
                 && match chain.links() {
                     [l] => body
-                        .edge(l.edge())
+                        .edge(l.sole())
                         .is_some_and(|x| x.fins().any(|fin| fin.face != face && !plane(fin.face))),
                     _ => false,
                 }
@@ -3578,7 +3578,7 @@ fn plan_body(
                 if chain.is_closed() {
                     for l in chain.links() {
                         for f in body
-                            .edge(l.edge())
+                            .edge(l.sole())
                             .into_iter()
                             .flat_map(scx_brep::Edge::fins)
                         {
@@ -3604,7 +3604,7 @@ fn plan_body(
                 let mut ran_out = Vec::new();
                 let mut ends_to: Vec<(usize, Leave, Run)> = Vec::new();
                 for (k, run) in t.runs().iter().enumerate() {
-                    let ev = ends(body, run.edge())?;
+                    let ev = ends(body, run.sole())?;
                     // an open end's rails stop at its section, no crossing read (the free
                     // edge has no face across)
                     let bridged = ev.map(|v| {
@@ -3741,7 +3741,7 @@ fn plan_body(
                             .as_ref()
                             .is_some_and(|on| on.iter().any(|l| l.end() == end && l.smooth()));
                         let turn_end = match ev.get(end) {
-                            Some(&v) => turn_of_two(body, v, run.edge(), &order, &links)?,
+                            Some(&v) => turn_of_two(body, v, run.sole(), &order, &links)?,
                             None => false,
                         };
                         let capped = match ev.get(end) {
@@ -4208,7 +4208,7 @@ fn plan_body(
     let mut corners = Vec::new();
     for planned in &chains {
         for link in planned.chain.links() {
-            let [s, t] = ends(body, link.edge())?;
+            let [s, t] = ends(body, link.sole())?;
             let (entry, exit) = if link.is_forward() { (s, t) } else { (t, s) };
             for v in [entry, exit] {
                 if !seen.insert(v) {
@@ -4298,7 +4298,7 @@ fn rolled_onto_neighbours(body: &Brep, planned: &Planned) -> Vec<crate::tangent_
         if planned.seams().iter().any(|s| s.run == i || s.piece == i) {
             continue;
         }
-        let Some(edge) = body.edge(run.edge()) else {
+        let Some(edge) = body.edge(run.sole()) else {
             continue;
         };
         let own: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
@@ -4319,7 +4319,7 @@ fn rolled_onto_neighbours(body: &Brep, planned: &Planned) -> Vec<crate::tangent_
             .collect();
         if let [far] = seams[..] {
             out.push(crate::tangent_roll::RolledOver {
-                edge: run.edge(),
+                edge: run.sole(),
                 off,
                 onto,
                 far,
@@ -4910,7 +4910,7 @@ fn vanishes_at(v: VertexId, blended: &[EdgeId], ctx: &Ctx<'_>) -> bool {
         .iter()
         .filter_map(|p| p.trace.as_ref())
         .flat_map(Trace::runs)
-        .filter(|r| blended.contains(&r.edge()))
+        .filter(|r| blended.contains(&r.sole()))
         .collect();
     let at_v = |r: &Run| {
         r.ends().iter().all(|rail| {
@@ -4987,7 +4987,7 @@ fn end_at(
         .filter(|p| p.past_end.is_none_or(|at| at.link != e))
         .filter_map(|p| p.trace.as_ref())
         .flat_map(Trace::runs)
-        .find(|r| r.edge() == e)
+        .find(|r| r.covers(e))
         .is_some_and(|r| {
             r.ends()
                 .iter()
@@ -5466,8 +5466,8 @@ fn one_closed_chain(ctx: &Ctx<'_>, a: EdgeId, b: EdgeId) -> bool {
         && ctx.chains.iter().any(|p| {
             let links = p.chain().links();
             p.chain().is_closed()
-                && links.iter().any(|l| l.edge() == a)
-                && links.iter().any(|l| l.edge() == b)
+                && links.iter().any(|l| l.covers(a))
+                && links.iter().any(|l| l.covers(b))
         })
 }
 
@@ -5530,7 +5530,7 @@ fn rails_cross_once(
                 continue;
             };
             for (run, ls) in trace.runs().iter().zip(planned.leaves()) {
-                if run.edge() != e {
+                if !run.covers(e) {
                     continue;
                 }
                 let ev = ends(body, e)?;
@@ -5631,7 +5631,7 @@ fn ends_past_bend(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<bool>, PlanError> {
-    let e = run.edge();
+    let e = run.sole();
     let other_runs_out = run.ends().iter().enumerate().any(|(j, rail)| {
         j != seam.rail() && matches!(rail.get(seam.end()), Some(TraceEnd::RunsOut { .. }))
     });
@@ -6226,7 +6226,7 @@ fn past_end_face(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Option<Past>>, PlanError> {
-    let Some(edge) = body.edge(run.edge()) else {
+    let Some(edge) = body.edge(run.sole()) else {
         return Ok(Retried::clean(None));
     };
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -6247,11 +6247,11 @@ fn past_end_face(
     let others: Vec<EdgeId> = vertex
         .edges()
         .map(scx_brep::Edge::id)
-        .filter(|&x| x != run.edge())
+        .filter(|&x| !run.covers(x))
         .collect();
     let supports = run.faces();
     // a face the round rolled off stands for the support beyond (row PF1186)
-    let support = |x| crate::tangent_roll::support_of(rolled, run.edge(), &supports, x);
+    let support = |x| crate::tangent_roll::support_of(rolled, run.sole(), &supports, x);
     let off = |x: EdgeId| -> Option<(FaceId, FaceId)> {
         let fs: Vec<FaceId> = body.edge(x)?.fins().map(|f| f.face).collect();
         match fs.as_slice() {
@@ -6488,7 +6488,7 @@ fn beyond_end_section(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Leave>, PlanError> {
-    let (Some(edge), Some(vertex)) = (body.edge(run.edge()), body.vertex(v)) else {
+    let (Some(edge), Some(vertex)) = (body.edge(run.sole()), body.vertex(v)) else {
         return Ok(None);
     };
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -6529,7 +6529,7 @@ fn beyond_end_section(
         return Ok(None);
     };
     let side = vertex.edges().find_map(|x| {
-        if x.id() == run.edge() || !x.fins().any(|f| f.face == face) {
+        if run.covers(x.id()) || !x.fins().any(|f| f.face == face) {
             return None;
         }
         let onto = x.fins().map(|f| f.face).find(|&f| f != face)?;
@@ -6698,7 +6698,7 @@ fn past_end_faces(
     let others: Vec<EdgeId> = vertex
         .edges()
         .map(scx_brep::Edge::id)
-        .filter(|&x| x != run.edge())
+        .filter(|&x| !run.covers(x))
         .collect();
     let mut onto = [l.onto(); 2];
     if let Some(slot) = onto.get_mut(other.rail()) {
@@ -6763,7 +6763,7 @@ fn rolled_back(
     let Some(onto) = run.faces().get(k).copied() else {
         return Ok(false);
     };
-    let Some(rb) = crate::turned_back::rolled_turns_back(body, rolled, run.edge(), onto, v) else {
+    let Some(rb) = crate::turned_back::rolled_turns_back(body, rolled, run.sole(), onto, v) else {
         return Ok(false);
     };
     let Some(&[lo, hi]) = run.rails().get(k) else {
@@ -6801,7 +6801,7 @@ fn joins_rolled_link(
         return Ok(false);
     };
     for (j, other) in t.runs().iter().enumerate() {
-        if j == k || !ends(body, other.edge())?.contains(&v) {
+        if j == k || !ends(body, other.sole())?.contains(&v) {
             continue;
         }
         // row PF2363: or, this rail rolled over too, off the other piece of the surface this
@@ -6810,7 +6810,7 @@ fn joins_rolled_link(
         let off_split = |off: FaceId| {
             rolled
                 .iter()
-                .filter(|r| r.edge == run.edge() && r.onto == from)
+                .filter(|r| run.covers(r.edge) && r.onto == from)
                 .any(|own| {
                     crate::split_support::splits_at(body, v).any(|e| {
                         let mut fins = e.fins().map(|f| f.face);
@@ -6820,7 +6820,7 @@ fn joins_rolled_link(
                 })
         };
         if rolled.iter().any(|r| {
-            r.edge == other.edge() && (r.off == from || off_split(r.off)) && r.onto == l.onto()
+            other.covers(r.edge) && (r.off == from || off_split(r.off)) && r.onto == l.onto()
         }) {
             return Ok(true);
         }
@@ -6861,7 +6861,7 @@ fn side_crossing(
     join: VertexId,
     end: VertexId,
 ) -> bool {
-    if v != join || run.edge() == link || l.edge() == link {
+    if v != join || run.covers(link) || l.edge() == link {
         return false;
     }
     let Some(support) = run.faces().get(l.rail()).copied() else {
@@ -6896,19 +6896,19 @@ fn beyond_the_end(
         return Ok(None);
     }
     let (first, last) = (links.first(), links.last());
-    let k = if first.is_some_and(|l| l.edge() == link) {
+    let k = if first.is_some_and(|l| l.covers(link)) {
         1
-    } else if last.is_some_and(|l| l.edge() == link) {
+    } else if last.is_some_and(|l| l.covers(link)) {
         links.len() - 2
     } else {
         return Ok(None);
     };
-    let Some(&before) = links.get(k) else {
+    let Some(before) = links.get(k) else {
         return Ok(None);
     };
     // the end link's vertices: the join with the link before, and the chain's end
     let [s, t] = ends(body, link)?;
-    let join = if ends(body, before.edge())?.contains(&s) {
+    let join = if ends(body, before.sole())?.contains(&s) {
         s
     } else {
         t
@@ -6918,7 +6918,7 @@ fn beyond_the_end(
     // ([`side_crossing`], asked of the traced run below): a support with no edge there but the
     // end link has none to cross, and the chain is not traced for it (row PF5493: a notch's
     // second pass, whose end arc leaves the rib's side behind)
-    let Some(run) = body.edge(before.edge()) else {
+    let Some(run) = body.edge(before.sole()) else {
         return Ok(None);
     };
     let has_side = |support: FaceId| {
@@ -6955,11 +6955,11 @@ fn beyond_the_end(
     {
         return Ok(None);
     }
-    let Some(run) = trace.runs().iter().find(|r| r.edge() == before.edge()) else {
+    let Some(run) = trace.runs().iter().find(|r| before.covers(r.lead())) else {
         return Ok(None);
     };
     // the end of the run before at the join
-    let end_at = usize::from(ends(body, run.edge())?[1] == join);
+    let end_at = usize::from(ends(body, run.sole())?[1] == join);
     let ls = match crate::leave::leaves(body, run, budget, stop) {
         Ok(ls) => ls,
         Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
@@ -7002,7 +7002,7 @@ pub(crate) fn end_face_corner(body: &Brep, run: &Run, l: &Leave, v: VertexId) ->
     let (Some(w), Some(&face)) = (l.vertex(), run.faces().get(l.rail())) else {
         return None;
     };
-    let Some(EdgeShape::Curve { interval, .. }) = body.edge(run.edge()).map(scx_brep::Edge::shape)
+    let Some(EdgeShape::Curve { interval, .. }) = body.edge(run.sole()).map(scx_brep::Edge::shape)
     else {
         return None;
     };
@@ -7019,7 +7019,7 @@ pub(crate) fn end_face_corner(body: &Brep, run: &Run, l: &Leave, v: VertexId) ->
     let at = body.vertex(v)?;
     let x = at.edges().find(|x| {
         let ends = [x.start().id(), x.end().id()];
-        x.id() != run.edge() && ends.contains(&w) && x.fins().any(|f| f.face == face)
+        !run.covers(x.id()) && ends.contains(&w) && x.fins().any(|f| f.face == face)
     })?;
     let mut across = x.fins().map(|f| f.face).filter(|&f| f != face);
     let beyond = across.next()?;
@@ -7029,7 +7029,7 @@ pub(crate) fn end_face_corner(body: &Brep, run: &Run, l: &Leave, v: VertexId) ->
     // row PF2359: at the station itself the end face ends the rail there only where its
     // plane holds the end's whole section
     if at_station
-        && !(exits_at_corner(body, run.edge(), face, x.id(), w, v)
+        && !(exits_at_corner(body, run.sole(), face, x.id(), w, v)
             && holds_section(body, run, beyond, station, crate::chain::accuracy(body, x)))
     {
         return None;
@@ -7133,7 +7133,7 @@ fn lone_on_end_faces(
     let [run] = t.runs() else {
         return Ok(false);
     };
-    let Some(edge) = body.edge(run.edge()) else {
+    let Some(edge) = body.edge(run.sole()) else {
         return Ok(false);
     };
     let ev = [edge.start().id(), edge.end().id()];
@@ -7181,13 +7181,13 @@ fn at_end_corner_side(body: &Brep, chain: &Chain, run: &Run, l: &Leave) -> bool 
         return false;
     }
     let end_of = |link: &crate::chain::Link, start: bool| {
-        body.edge(link.edge()).map(|e| {
+        body.edge(link.sole()).map(|e| {
             let v = if start == link.is_forward() {
                 e.start().id()
             } else {
                 e.end().id()
             };
-            (link.edge(), v, e.fins().any(|f| f.face == face))
+            (link.sole(), v, e.fins().any(|f| f.face == face))
         })
     };
     [end_of(first, true), end_of(last, false)]
@@ -7315,7 +7315,7 @@ fn irregular_link(
         return Ok(None);
     }
     for link in chain.links() {
-        let e = link.edge();
+        let e = link.sole();
         if e == off {
             continue;
         }

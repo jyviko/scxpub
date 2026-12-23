@@ -57,9 +57,9 @@ impl Groove {
             Some(if a < b { [a, b] } else { [b, a] })
         };
         let links = chain.chain().links();
-        let faces = faces_at(links.first()?.edge())?;
-        let at = body.edge(links.first()?.edge())?.start().point();
-        if !links.iter().all(|l| faces_at(l.edge()) == Some(faces)) {
+        let faces = faces_at(links.first()?.sole())?;
+        let at = body.edge(links.first()?.sole())?.start().point();
+        if !links.iter().all(|l| faces_at(l.sole()) == Some(faces)) {
             return None;
         }
         let read = |f: &FaceId| Some((*f, plan.surface_of(*f, body.face(*f)?.surface())));

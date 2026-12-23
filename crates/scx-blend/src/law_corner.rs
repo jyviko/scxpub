@@ -415,7 +415,7 @@ fn side(
             let (frame, sense, slope) = match &f.surface {
                 Surface::Cone(c) => (*c.frame(), c.sense(), c.slope()),
                 Surface::Cylinder(c) => (*c.frame(), c.sense(), 0.0),
-                _ => return Err(CornerError::NotCylinder { edge: f.edge }),
+                _ => return Err(CornerError::NotCylinder { edge: f.lead() }),
             };
             let z = frame.z().as_vec() * sense.sign();
             let o = frame.origin();
@@ -437,8 +437,8 @@ fn side(
             (centre, z, rho, ball)
         }
         _ => {
-            let t =
-                touch(body, plan, f.edge, v).ok_or(CornerError::NotCylinder { edge: f.edge })?;
+            let t = touch(body, plan, f.sole(), v)
+                .ok_or_else(|| CornerError::NotCylinder { edge: f.lead() })?;
             // the face's rails end on the run's feet there
             let off = [p, q]
                 .iter()
@@ -666,7 +666,7 @@ fn net_crossing(
 ) -> Result<Crossing, CornerError> {
     use crate::turn::{beyond, net_of, widen};
     let read = |f: &BlendFace, k: f64| -> Result<(Surface, Extent2d), CornerError> {
-        let not = CornerError::NotNet { edge: f.edge };
+        let not = CornerError::NotNet { edge: f.lead() };
         if matches!(f.surface, Surface::Procedural(_)) {
             let (s, d) = net_of(f)?;
             let d = beyond(&d, k).ok_or(not)?;

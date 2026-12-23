@@ -120,7 +120,7 @@ pub(crate) fn extend(
             .holds(region, budget)?;
             if !shown {
                 return Err(GeomError::HandOff {
-                    edge: run.edge(),
+                    edge: run.lead(),
                     face: g,
                 });
             }

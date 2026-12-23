@@ -674,7 +674,7 @@ fn groups(body: &Brep, plan: &Plan, bend: Bend) -> Vec<Vec<EdgeId>> {
         .chains()
         .iter()
         .filter(|c| c.bend() == bend)
-        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::edge));
+        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::sole));
     for e in edges {
         let mut ends: Vec<VertexId> = body.edge(e).map_or_else(Vec::new, |x| x.ends().to_vec());
         let mut group = vec![e];
@@ -723,7 +723,7 @@ fn pair_run(
     let chain_of = |e: EdgeId| {
         plan.chains()
             .iter()
-            .position(|c| c.chain().links().iter().any(|l| l.edge() == e))
+            .position(|c| c.chain().links().iter().any(|l| l.covers(e)))
     };
     let mut run = vec![first];
     let (mut from, mut cur) = (v, first);
@@ -786,7 +786,7 @@ pub(crate) fn saddle(
     let asked = |e: EdgeId| {
         plan.chains()
             .iter()
-            .any(|c| c.chain().links().iter().any(|l| l.edge() == e))
+            .any(|c| c.chain().links().iter().any(|l| l.covers(e)))
     };
     let mut candidates: Vec<Candidate> = Vec::new();
     for c in plan.corners() {
@@ -873,7 +873,7 @@ pub(crate) fn saddle(
     if !plan
         .chains()
         .iter()
-        .any(|c| c.chain().links().iter().any(|l| !first.contains(&l.edge())))
+        .any(|c| c.chain().links().iter().any(|l| !first.contains(&l.sole())))
     {
         return Ok(None);
     }

@@ -303,7 +303,7 @@ mod tests {
     /// The run of `plan` along `edge`.
     fn run_of(plan: &crate::Plan, edge: EdgeId) -> &Run {
         let runs = plan.chains()[0].trace().unwrap().runs();
-        runs.iter().find(|r| r.edge() == edge).unwrap()
+        runs.iter().find(|r| r.covers(edge)).unwrap()
     }
 
     /// The top edge's curve moved to height `z`, and its interval. At `HIGH - SIZE` it is where

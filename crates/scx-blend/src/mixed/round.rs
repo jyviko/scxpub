@@ -621,7 +621,7 @@ fn concave_centre(body: &Brep, plan: &Plan, m: &MixedVertices) -> Result<Point3,
     let bend = |e: EdgeId| {
         plan.chains()
             .iter()
-            .find(|c| c.chain().links().iter().any(|l| l.edge() == e))
+            .find(|c| c.chain().links().iter().any(|l| l.covers(e)))
             .map(crate::plan::Planned::bend)
     };
     let concave = m

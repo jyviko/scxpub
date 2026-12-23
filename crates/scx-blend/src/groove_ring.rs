@@ -338,7 +338,7 @@ pub(crate) fn merging(
         let (Some(r), Some(g)) = (round(c), Groove::of(body, plan, c, tol)) else {
             continue;
         };
-        let Some(first) = c.chain().links().first().map(crate::chain::Link::edge) else {
+        let Some(first) = c.chain().links().first().map(crate::chain::Link::sole) else {
             continue;
         };
         let flats = flats(body, &g, tol, budget, cx)?;
@@ -356,7 +356,7 @@ pub(crate) fn merging(
                 .chain()
                 .links()
                 .iter()
-                .filter_map(|x| body.edge(x.edge()))
+                .filter_map(|x| body.edge(x.sole()))
             {
                 let on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
                 if !on.contains(&g.face) || !g.beside(e.start().point()) {
@@ -429,7 +429,7 @@ pub(crate) fn meets(
         let Some(crate::size::Size::Radius(r)) = size.map(|a| &a.size) else {
             continue;
         };
-        let round = middle(body, first.edge()).and_then(|p| Meridian::of(&g, r.mm(), p));
+        let round = middle(body, first.sole()).and_then(|p| Meridian::of(&g, r.mm(), p));
         let Some(m) = round else { continue };
         let flats = flats(body, &g, tol, budget, cx)?;
         if flats.values().any(|f| f.reach(m.wall[0], one) == Some(0.0)) {
@@ -538,7 +538,7 @@ fn write_chains(
             .chain()
             .links()
             .iter()
-            .map(crate::chain::Link::edge)
+            .map(crate::chain::Link::sole)
             .collect();
         let first = *edges.first().ok_or_else(|| bad.clone())?;
         let ask = asks.get(c.ask()).ok_or_else(|| bad.clone())?;

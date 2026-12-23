@@ -799,7 +799,7 @@ pub(crate) fn walled_fill(
         || !plan.chains().iter().any(|p| {
             // the walls are read past circles only: a plan of lines reads no section
             p.chain().links().iter().any(|l| {
-                body.edge(l.edge()).is_some_and(|e| {
+                body.edge(l.sole()).is_some_and(|e| {
                     matches!(
                         e.shape(),
                         EdgeShape::Curve {
@@ -846,7 +846,7 @@ fn walled_off(
         };
         for link in planned.chain().links() {
             budget.charge(1)?;
-            let edge = link.edge();
+            let edge = link.sole();
             let section = section(
                 body,
                 chain,
@@ -917,7 +917,7 @@ fn met_ends(body: &Brep, plan: &Plan, tol: f64, gap: f64) -> Option<Overflow> {
         let Some(chain) = plan
             .chains()
             .iter()
-            .position(|p| p.chain().links().iter().any(|l| l.edge() == *e))
+            .position(|p| p.chain().links().iter().any(|l| l.covers(*e)))
         else {
             continue;
         };
@@ -978,7 +978,7 @@ pub(crate) fn crease_shaped(body: &Brep, plan: &Plan, tol: f64) -> bool {
     };
     plan.chains()
         .iter()
-        .all(|p| p.chain().links().iter().all(|l| shaped(l.edge())))
+        .all(|p| p.chain().links().iter().all(|l| shaped(l.sole())))
 }
 
 /// A run-out end's section on its end face's plane ([`end_section`]): the triangle of the
@@ -1027,7 +1027,7 @@ fn end_section(
         .trace()?
         .runs()
         .iter()
-        .find(|r| r.edge() == e)?;
+        .find(|r| r.covers(e))?;
     let [s0, s1] = run.blend().supports();
     let rails = [s0, s1].map(|s| s.surface().point(s.rail().point(t)));
     let on = |q: Point3| q - d * ((q - p).dot(n) / d.dot(n));
@@ -1368,7 +1368,7 @@ pub(crate) fn past_sides(
             .chains()
             .iter()
             .enumerate()
-            .find(|(_, p)| p.chain().links().iter().any(|l| l.edge() == *e))
+            .find(|(_, p)| p.chain().links().iter().any(|l| l.covers(*e)))
         else {
             continue;
         };
@@ -2040,7 +2040,7 @@ fn cut_rounds(
             .get(chain)
             .and_then(crate::Planned::trace)
             .and_then(|t| t.runs().get(run))
-            .map(|r| (chain, r.edge())),
+            .map(|r| (chain, r.sole())),
         _ => None,
     };
     let mut rounds = Vec::new();
@@ -2079,7 +2079,7 @@ fn cut_rounds(
                 chain,
                 planned.ask(),
                 ask,
-                link.edge(),
+                link.sole(),
                 off,
                 &mut flats,
                 budget,
@@ -2095,7 +2095,7 @@ fn cut_rounds(
             // frame is stored about (t2 1221zzPH: the same wall in another frame answers the
             // same), and of the round that leaves alone (t2 1221zzQF: another round's sphere
             // wall does not change that leave's route)
-            if leaving == Some((chain, link.edge()))
+            if leaving == Some((chain, link.sole()))
                 && let Some(face) = sphere_wall(body, &r)
             {
                 return Err(refuse(RollWhy::NotPlane { face }));
@@ -2194,7 +2194,7 @@ fn cut_rounds(
                 .chain()
                 .links()
                 .iter()
-                .any(|l| l.edge() != *edge && bounds.contains(&l.edge()))
+                .any(|l| !l.covers(*edge) && bounds.contains(&l.sole()))
             {
                 near = near.or(Some(c));
             }
@@ -3157,7 +3157,7 @@ fn made_faces(
                 .chains()
                 .get(chain)
                 .and_then(crate::Planned::trace)
-                .and_then(|t| t.runs().iter().find(|run| run.edge() == edge))
+                .and_then(|t| t.runs().iter().find(|run| run.covers(edge)))
                 .map(|run| run.blend().clone())
                 .or_else(|| r.blend.clone());
             if let Some(blend) = blend {
@@ -3241,7 +3241,7 @@ pub(crate) fn tangent_ring(
         0,
         planned.ask(),
         ask,
-        link.edge(),
+        link.sole(),
         false,
         &mut flats,
         budget,
@@ -7017,7 +7017,7 @@ fn off_face(body: &Brep, plan: &Plan, r: &Round, k: usize) -> bool {
     let Some(links) = plan.chains().get(r.chain).map(|c| c.chain().links()) else {
         return off.contains(&face);
     };
-    let link_edges: Vec<EdgeId> = links.iter().map(crate::Link::edge).collect();
+    let link_edges: Vec<EdgeId> = links.iter().map(crate::Link::sole).collect();
     let plain = |v: VertexId| {
         plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::Join(crate::JoinKind::Plain))
     };
@@ -7141,7 +7141,7 @@ fn leaves_past(
             let blended = plan
                 .chains()
                 .iter()
-                .any(|c| c.chain().links().iter().any(|l| l.edge() == leave.edge));
+                .any(|c| c.chain().links().iter().any(|l| l.covers(leave.edge)));
             let (a, off) = past(leave.point);
             !blended && off <= tol + leave.bound && a > 0.0 && a < to_q
         }
@@ -8820,7 +8820,7 @@ fn ends_run_out(
     let blended = |e: EdgeId| {
         plan.chains()
             .iter()
-            .any(|p| p.chain().links().iter().any(|l| l.edge() == e))
+            .any(|p| p.chain().links().iter().any(|l| l.covers(e)))
     };
     let mut read = true;
     let uses = body.face(f).into_iter().flat_map(scx_brep::Face::uses);
@@ -9134,7 +9134,7 @@ pub(crate) fn floor_gone(
         }
         budget.charge(1)?;
         // an edge that is no line, or beside no floor one cylinder closes: nothing to read
-        let Some(e) = body.edge(link.edge()) else {
+        let Some(e) = body.edge(link.sole()) else {
             return Ok(None);
         };
         let straight = matches!(
@@ -9147,7 +9147,7 @@ pub(crate) fn floor_gone(
         if !straight
             || !e
                 .fins()
-                .any(|x| closed_floor(body, x.face, link.edge()).is_some())
+                .any(|x| closed_floor(body, x.face, link.sole()).is_some())
         {
             return Ok(None);
         }
@@ -9157,7 +9157,7 @@ pub(crate) fn floor_gone(
             chain,
             planned.ask(),
             ask,
-            link.edge(),
+            link.sole(),
             off,
             &mut flats,
             budget,

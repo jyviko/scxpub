@@ -184,7 +184,7 @@ fn led_by_radial(
 /// Whether `run`'s spine leaves its edge's curve at either end of the edge's interval (by
 /// more than `tol`): the run is on its centre curve, not its edge.
 fn off_edge(body: &Brep, run: &Run, tol: f64) -> bool {
-    let Ok((curve, ends)) = crate::chain::curve_of(body, run.edge()) else {
+    let Ok((curve, ends)) = crate::chain::curve_of(body, run.sole()) else {
         return false;
     };
     let spine = run.blend().spine();
@@ -370,7 +370,7 @@ fn paths(body: &Brep, items: &[Item<'_>], admit: impl Fn(usize) -> bool) -> Vec<
         let (Some(ia), Some(ib)) = (items.get(a), items.get(b)) else {
             continue;
         };
-        if a == b || ia.run.edge() == ib.run.edge() {
+        if a == b || ia.run.covers(ib.run.lead()) {
             continue;
         }
         // perf: SD310: a group across a seam's vertex is traced on as one run, which costs
@@ -746,7 +746,7 @@ fn group(
     let links: Vec<_> = path
         .iter()
         .skip(1)
-        .filter_map(|m| items.get(m.item).map(|it| it.run.edge()))
+        .filter_map(|m| items.get(m.item).map(|it| it.run.sole()))
         .collect();
     let k = path.len() - 1;
     // the march runs to the last member's far end, its own span's
@@ -891,7 +891,7 @@ fn group(
             ..on
         };
         let mut face = mine.on_shared(&net, wide, along, overs, ends, Some(group), budget)?;
-        face.edge = it.run.edge();
+        face.edges = it.run.pieces().clone();
         face.turned = turned;
         face.against = swapped;
         for (slots, owed) in face.ends_owed.iter_mut().zip(owed) {

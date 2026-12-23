@@ -655,7 +655,7 @@ fn across_seams_the_groove_s_link_starts_from_its_join_on_the_round_s_run() {
         .unwrap_or_else(|e| panic!("{edges:?}: {e:?}"));
         let runs = t.runs();
         assert_eq!(runs.len(), 3, "{edges:?}");
-        let run = |e: EdgeId| runs.iter().find(|r| r.edge() == e).unwrap();
+        let run = |e: EdgeId| runs.iter().find(|r| r.covers(e)).unwrap();
         let joined_at_q = |e: EdgeId| {
             run(e)
                 .ends()
@@ -669,7 +669,7 @@ fn across_seams_the_groove_s_link_starts_from_its_join_on_the_round_s_run() {
         assert_eq!(sorted(run(groove).faces()), faces_of(groove), "{edges:?}");
         assert!(joined_at_q(groove), "{edges:?}");
         for r in runs {
-            assert!(r.bound() <= tol.mm(), "{:?}: {}", r.edge(), r.bound());
+            assert!(r.bound() <= tol.mm(), "{:?}: {}", r.lead(), r.bound());
         }
     }
 }

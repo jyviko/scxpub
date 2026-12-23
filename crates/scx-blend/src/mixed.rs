@@ -673,7 +673,7 @@ fn chain_into(body: &Brep, plan: &Plan, m: &MixedVertices) -> Result<Vec3, Mixed
     let bend = |e: EdgeId| {
         plan.chains()
             .iter()
-            .find(|c| c.chain().links().iter().any(|l| l.edge() == e))
+            .find(|c| c.chain().links().iter().any(|l| l.covers(e)))
             .map(crate::plan::Planned::bend)
     };
     let convex = match (bend(m.blends[0]), bend(m.blends[1])) {
@@ -771,7 +771,7 @@ fn finish(
     let at = ends_at(all, v);
     let mut ends = [None, None];
     for &x in &at {
-        let edge = face_at(all, x)?.edge;
+        let edge = face_at(all, x)?.sole();
         if let Some(k) = m.blends.iter().position(|&b| b == edge)
             && let Some(slot) = ends.get_mut(k)
         {
@@ -787,7 +787,7 @@ fn finish(
     // each blend's rails trimmed: on T to X, on its wall to A (B1) or B (B2)
     for (x, wall, end) in [(x1, m.walls[0], m.a), (x2, m.walls[1], m.b)] {
         let f = face_at(all, x)?;
-        let (surface, edge) = (f.surface.clone(), f.edge);
+        let (surface, edge) = (f.surface.clone(), f.sole());
         for rail in &mut f.rails {
             let to = if rail.face == m.top {
                 m.x

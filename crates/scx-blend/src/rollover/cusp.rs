@@ -345,7 +345,7 @@ fn renamed(mut b: Blended, plan: &Plan) -> Blended {
             .chains()
             .iter()
             .enumerate()
-            .find(|(_, c)| c.chain().links().iter().any(|l| l.edge() == m.edge))
+            .find(|(_, c)| c.chain().links().iter().any(|l| l.covers(m.edge)))
         {
             m.chain = chain;
             m.ask = c.ask();

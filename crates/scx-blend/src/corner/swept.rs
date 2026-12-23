@@ -609,7 +609,7 @@ fn section(
         // the ball at the section through the vertex: the vertex's foot on the axis
         return Ok((o + u * u.dot(vertex - o), u, c.radius().mm(), None));
     };
-    let bad = CornerError::NotCylinder { edge: f.edge };
+    let bad = CornerError::NotCylinder { edge: f.lead() };
     let (o, z) = (t.frame().origin(), t.frame().z().as_vec());
     let w = vertex - o;
     let out = (w - z * z.dot(w)).normalized().ok_or(bad)?.as_vec();
@@ -756,12 +756,12 @@ fn net_section(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Point3, Vec3, f64, [Point3; 2]), CornerError> {
-    let bad = CornerError::NotNet { edge: f.edge };
+    let bad = CornerError::NotNet { edge: f.lead() };
     let r = crate::turn::circle_radius(f).ok_or(bad)?;
     // each rail's support's normal out of the material at the vertex, from the rounded edge
     let mut normals = [Vec3::new(0.0, 0.0, 0.0); 2];
     for (n, rail) in normals.iter_mut().zip(&f.rails) {
-        *n = outward_at(body, f.edge, rail.face, v).ok_or(bad)?;
+        *n = outward_at(body, f.sole(), rail.face, v).ok_or(bad)?;
     }
     // the side of each support's normal the ball lies on: the other rail's foot of the vertex
     let mut toward = [Vec3::new(0.0, 0.0, 0.0); 2];
@@ -833,7 +833,7 @@ pub(crate) fn swept_turn(
             // a net round beside an extruded wall: its ball's contacts in closed form, each
             // rail at its own foot of its contact
             let (centre, u, radius, contacts) = net_section(body, f, x.2, v, vertex, budget, stop)?;
-            let edge = f.edge;
+            let edge = f.sole();
             let mut ended = [Point3::ORIGIN; 2];
             for ((rail, slot), want) in f.rails.iter_mut().zip(&mut ended).zip(contacts) {
                 crate::turn::trim_net_to(body, rail, x.2, want, reach, res, edge, budget, stop)?;
@@ -846,7 +846,7 @@ pub(crate) fn swept_turn(
             continue;
         }
         let (centre, u, radius, about) = section(f, x.2, vertex)?;
-        let (surface, edge) = (f.surface.clone(), f.edge);
+        let (surface, edge) = (f.surface.clone(), f.sole());
         let [r0, r1] = &mut f.rails;
         let mut ended = [Point3::ORIGIN; 2];
         for (rail, slot) in [r0, r1].into_iter().zip(&mut ended) {

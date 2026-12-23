@@ -78,13 +78,13 @@ pub(crate) fn measured(
         let k = along
             .links()
             .iter()
-            .position(|l| l.edge() == link.edge())
-            .ok_or_else(|| TraceError::NoEdge { edge: link.edge() })?;
+            .position(|l| link.covers(l.lead()))
+            .ok_or_else(|| TraceError::NoEdge { edge: link.lead() })?;
         own.push(
             value
                 .get(k)
                 .copied()
-                .ok_or_else(|| TraceError::NoEdge { edge: link.edge() })?,
+                .ok_or_else(|| TraceError::NoEdge { edge: link.lead() })?,
         );
     }
     Ok(Retried {
@@ -184,7 +184,7 @@ pub(crate) fn unfold(
                         return None;
                     };
                     let at = asked
-                        .at_wedge(link.edge(), reading.faces, w, section)
+                        .at_wedge(link.sole(), reading.faces, w, section)
                         .ok()?;
                     Some(first_offset(asked, reading.faces, at.offsets))
                 })
@@ -201,7 +201,7 @@ pub(crate) fn unfold(
     }
     let tolerance = links
         .iter()
-        .filter_map(|l| body.edge(l.edge()))
+        .filter_map(|l| body.edge(l.sole()))
         .map(|e| accuracy(body, e))
         .fold(zone, f64::max);
     let margin = FOLD_MARGIN * tolerance;
@@ -220,7 +220,7 @@ pub(crate) fn unfold(
         let Some(asked) = sizes.get(k) else {
             continue;
         };
-        let Ok(at) = asked.at_wedge(link.edge(), reading.faces, wedge, section) else {
+        let Ok(at) = asked.at_wedge(link.sole(), reading.faces, wedge, section) else {
             continue;
         };
         let moved = if at.setbacks[0] == at.setbacks[1] {
@@ -243,7 +243,7 @@ pub(crate) fn unfold(
                 let mut w = wedge;
                 for (j, l) in links.iter().enumerate() {
                     if measured.get(j).is_some_and(|o| o.wedge.is_some()) {
-                        w = w.max(widest_wedge(body, l.edge(), gap, &clear, budget)?);
+                        w = w.max(widest_wedge(body, l.sole(), gap, &clear, budget)?);
                     }
                 }
                 opens = Some(w);
@@ -284,7 +284,7 @@ fn planar_anchor(
             continue;
         };
         let at = asked
-            .at_wedge(link.edge(), reading.faces, w, section)
+            .at_wedge(link.sole(), reading.faces, w, section)
             .ok()?;
         planes.push((w, at.offsets));
     }
@@ -362,11 +362,11 @@ fn narrowest(
         let [b0, b1] = reading.into;
         let middle = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
         let own = match body
-            .edge(link.edge())
+            .edge(link.sole())
             .map(|e| accuracy(body, e) / (2.0 * reach))
         {
             Some(gap) if gap.is_finite() && gap > 0.0 => {
-                match narrowest_station(body, link.edge(), gap, budget) {
+                match narrowest_station(body, link.sole(), gap, budget) {
                     // the search's gap or the rounding of an angle from two unit vectors:
                     // an edge whose wedge is constant to within either keeps its middle's
                     Ok(w) if w < middle - gap.max(64.0 * f64::EPSILON) / fmath::sin(middle) => w,
@@ -434,7 +434,7 @@ fn positive_at(
                 return true;
             };
             asked
-                .at_wedge(link.edge(), reading.faces, w, section)
+                .at_wedge(link.sole(), reading.faces, w, section)
                 .is_ok_and(|at| at.offsets.iter().all(|r| *r > 0.0))
         })
 }

@@ -81,7 +81,7 @@ pub(crate) fn cone_wall(
     let [link] = planned.chain().links() else {
         return Ok(None);
     };
-    let edge = link.edge();
+    let edge = link.sole();
     let Some(e) = body.edge(edge) else {
         return Ok(None);
     };

@@ -443,7 +443,7 @@ pub(crate) fn rolled_turned_back(
     let Some(onto) = run.faces().get(k).copied() else {
         return Ok(None);
     };
-    let Some(rb) = rolled_turns_back(body, rolled, run.edge(), onto, v) else {
+    let Some(rb) = rolled_turns_back(body, rolled, run.sole(), onto, v) else {
         return Ok(None);
     };
     let Some(t) =

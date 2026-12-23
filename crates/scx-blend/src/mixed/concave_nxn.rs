@@ -283,7 +283,7 @@ pub(crate) fn corner(
     let at = ends_at(all, v);
     let mut found: [Option<At>; 3] = [None; 3];
     for &x in &at {
-        let edge = face_at(all, x)?.edge;
+        let edge = face_at(all, x)?.sole();
         if let Some(k) = edges.iter().position(|&e| e == edge)
             && let Some(slot) = found.get_mut(k)
         {
@@ -311,7 +311,7 @@ pub(crate) fn corner(
     let bend = |e: EdgeId| {
         plan.chains()
             .iter()
-            .find(|c| c.chain().links().iter().any(|l| l.edge() == e))
+            .find(|c| c.chain().links().iter().any(|l| l.covers(e)))
             .map(crate::plan::Planned::bend)
     };
     let bends = edges.map(bend);
@@ -716,7 +716,7 @@ pub(crate) fn corner(
     {
         let x = *xs.get(i).ok_or(CornerError::Faces)?;
         let f = face_at(all, x)?;
-        let (s, edge, net) = (f.surface.clone(), f.edge, f.exact.is_none());
+        let (s, edge, net) = (f.surface.clone(), f.sole(), f.exact.is_none());
         for r in &mut f.rails {
             let p = ends(i)
                 .into_iter()
@@ -3239,7 +3239,7 @@ mod tests {
             vertex: VertexId::from_raw(0),
         };
         BlendFace {
-            edge: EdgeId::from_raw(0),
+            edges: EdgeId::from_raw(0).into(),
             surface,
             exact: None,
             ball: None,

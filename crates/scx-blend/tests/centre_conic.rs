@@ -321,7 +321,7 @@ fn traced(body: &Brep, edges: &[EdgeId], r: f64) -> Result<Trace, TraceError> {
 /// Whether each run of an elliptic edge lies on that edge's own curve.
 fn on_their_edges(body: &Brep, trace: &Trace) -> Vec<bool> {
     let runs = trace.runs().iter().filter_map(|run| {
-        let EdgeShape::Curve { curve, interval } = body.edge(run.edge()).unwrap().shape() else {
+        let EdgeShape::Curve { curve, interval } = body.edge(run.lead()).unwrap().shape() else {
             return None;
         };
         let t = interval.mid();

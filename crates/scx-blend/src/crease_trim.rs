@@ -152,14 +152,14 @@ pub(crate) fn crease_trim(
         })
     };
     let (Some(v0), Some(v1)) = (
-        end_of(first.edge(), true, first.is_forward()),
-        end_of(last.edge(), false, last.is_forward()),
+        end_of(first.sole(), true, first.is_forward()),
+        end_of(last.sole(), false, last.is_forward()),
     ) else {
         return Ok(None);
     };
     let mut chain_faces: Vec<FaceId> = Vec::new();
     for l in links {
-        if let Some(x) = body.edge(l.edge()) {
+        if let Some(x) = body.edge(l.sole()) {
             chain_faces.extend(x.fins().map(|f| f.face));
         }
     }
@@ -177,7 +177,7 @@ pub(crate) fn crease_trim(
     {
         return match other {
             Some(other) => Err(InsertError::BandsCross {
-                edges: [first.edge(), other],
+                edges: [first.sole(), other],
                 face,
                 at,
                 past_ends: Vec::new(),
@@ -232,7 +232,7 @@ pub(crate) fn crease_trim(
     let Ok(done) = boolean(body, &w, BooleanOp::Subtract, cx) else {
         return Ok(None);
     };
-    let (changes, rounds) = own(done.changes, &[(round, first.edge())]);
+    let (changes, rounds) = own(done.changes, &[(round, first.sole())]);
     let made_faces: Vec<FaceId> = changes
         .faces
         .created
@@ -288,7 +288,7 @@ pub(crate) fn crease_trim(
     let blend = trace
         .runs()
         .iter()
-        .find(|r| r.edge() == first.edge())
+        .find(|r| first.covers(r.lead()))
         .map(|r| r.blend().clone());
     let Some(blend) = blend else {
         return Ok(None);
@@ -297,7 +297,7 @@ pub(crate) fn crease_trim(
         .into_iter()
         .map(|face| MadeFace {
             face,
-            edge: first.edge(),
+            edge: first.sole(),
             chain: 0,
             ask: planned.ask(),
             blend: crate::MadeBlend::Rolled(blend.clone()),
@@ -334,7 +334,7 @@ fn started<'a>(
 ) -> Result<Option<(Vec<Taken<'a>>, Vec<Vec<(f64, Chord)>>, Vec<Vec<f64>>)>, InsertError> {
     let mut runs: Vec<Taken<'a>> = Vec::new();
     for link in chain.links() {
-        let Some(run) = trace.runs().iter().find(|r| r.edge() == link.edge()) else {
+        let Some(run) = trace.runs().iter().find(|r| link.covers(r.lead())) else {
             return Ok(None);
         };
         runs.push((run, link.is_forward()));

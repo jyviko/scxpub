@@ -369,7 +369,7 @@ fn kept_leaves_at_end_side(
 ) -> Result<bool, TraceError> {
     let kept = *pick(&run.faces(), keep);
     let Some(w) = body
-        .edge(next.edge())
+        .edge(next.sole())
         .and_then(|x| x.ends().into_iter().find(|v| *v != at.vertex))
     else {
         return Ok(false);
@@ -383,8 +383,8 @@ fn kept_leaves_at_end_side(
     Ok(ls.iter().any(|l| {
         l.rail() == keep
             && l.end() == at.end
-            && l.edge() != run.edge()
-            && l.edge() != next.edge()
+            && !run.covers(l.edge())
+            && !next.covers(l.edge())
             && body
                 .edge(l.edge())
                 .is_some_and(|x| x.ends().contains(&w) && x.fins().any(|f| f.face == kept))
@@ -423,7 +423,7 @@ fn joins_across_kept_seam(
         return Ok(false);
     }
     let Some(j) = body
-        .edge(next.edge())
+        .edge(next.sole())
         .and_then(|x| x.ends().iter().position(|v| *v == at.vertex))
     else {
         return Ok(false);
@@ -455,7 +455,7 @@ fn joins_across_kept_seam(
 /// Whether `next` runs on `face` though its edge is not on it: it rolled over whole onto that
 /// face ([`crate::tangent_roll`], row `PF1495`).
 fn rolled_onto(body: &Brep, next: &Run, face: FaceId) -> bool {
-    body.edge(next.edge())
+    body.edge(next.sole())
         .is_some_and(|x| !x.fins().any(|fin| fin.face == face))
 }
 
@@ -556,7 +556,7 @@ pub(crate) struct Marched {
 /// `r`'s at its end there, face by face within `tol`: the link may hold the two faces in the
 /// other slots. False where `r`'s edge does not end at `vertex`.
 fn feet_meet(body: &Brep, piece: &Run, end: usize, r: &Run, vertex: VertexId, tol: f64) -> bool {
-    let (Some(edge), Some(p)) = (body.edge(r.edge()), piece.feet_at(end)) else {
+    let (Some(edge), Some(p)) = (body.edge(r.sole()), piece.feet_at(end)) else {
         return false;
     };
     edge.ends()
@@ -614,7 +614,7 @@ fn march_piece(
     stop: &Stop,
 ) -> Result<Option<Marched>, TraceError> {
     let kept_may_leave = leave != KeptLeave::Stays;
-    let e = run.edge();
+    let e = run.sole();
     let keep = 1 - swap;
     let kept = *pick(&run.faces(), keep);
     if kept == at.onto {
@@ -1180,7 +1180,7 @@ fn march_piece(
     let exact = blend.exact();
     Ok(Some(Marched {
         run: Run {
-            edge: e,
+            pieces: e.into(),
             faces,
             blend,
             spans,
@@ -1276,7 +1276,7 @@ pub(crate) fn chained(
         let Some(side) = side_across(body, boundary, from, at.onto, own, budget, stop)? else {
             return Ok(None);
         };
-        let section = join_link_section(body, runs, k, first.edge(), cur, swap, at);
+        let section = join_link_section(body, runs, k, first.sole(), cur, swap, at);
         let Some(m) = march_piece(
             body,
             cur,
@@ -1308,14 +1308,14 @@ pub(crate) fn chained(
                 // order is the link's, as the plan reads it (`plan`'s `meets` compares the
                 // faces in order)
                 i != k
-                    && r.edge() != first.edge()
+                    && !first.covers(r.lead())
                     && if across {
                         (r.faces() == faces || r.faces() == [f1, f0])
                             && feet_meet(body, &m.run, at.end, r, at.vertex, tol)
                     } else {
                         r.faces() == faces
                             && body
-                                .edge(r.edge())
+                                .edge(r.sole())
                                 .is_some_and(|x| x.ends().contains(&at.vertex))
                     }
             });
@@ -1329,7 +1329,7 @@ pub(crate) fn chained(
                     let mut found = None;
                     for (i, r) in runs.iter().enumerate() {
                         if i != k
-                            && r.edge() != first.edge()
+                            && !first.covers(r.lead())
                             && joins_across_kept_seam(
                                 body,
                                 &m.run,
@@ -1354,7 +1354,7 @@ pub(crate) fn chained(
                 // run's other end meeting it there
                 None if round_closed
                     && body
-                        .edge(first.edge())
+                        .edge(first.sole())
                         .is_some_and(|x| x.ends().contains(&at.vertex)) =>
                 {
                     Some(k)
@@ -1363,7 +1363,7 @@ pub(crate) fn chained(
                 // same round, its kept rail running on to the join: the two pieces meet there
                 // ([`meets_at`]), as the pin's one fillet geometry per tangent chain runs on
                 // from one link to the next across the join (`create_smooth_edge_sequence`)
-                None if !round_closed => meets_at(body, runs, k, first.edge(), &m.run, at),
+                None if !round_closed => meets_at(body, runs, k, first.sole(), &m.run, at),
                 None => None,
             };
             pieces.push((at, boundary, m.run));
@@ -1446,10 +1446,10 @@ fn join_link_section(
     for (i, r) in runs.iter().enumerate() {
         let [f0, f1] = r.faces();
         if i == k
-            || r.edge() == first
+            || r.covers(first)
             || !(faces == [f0, f1] || faces == [f1, f0])
             || !body
-                .edge(r.edge())
+                .edge(r.sole())
                 .is_some_and(|x| x.ends().contains(&at.vertex))
         {
             continue;
@@ -1486,7 +1486,7 @@ fn meets_at(
     let kept = *pick(&piece.faces(), 1 - swap);
     runs.iter().enumerate().position(|(i, r)| {
         i != k
-            && r.edge() != edge
+            && !r.covers(edge)
             && !r.faces().contains(&at.onto)
             && leaves_before_join(body, r, kept, at.vertex)
     })
@@ -1499,7 +1499,7 @@ fn leaves_before_join(body: &Brep, run: &Run, kept: FaceId, vertex: VertexId) ->
         return false;
     };
     let Some(e) = body
-        .edge(run.edge())
+        .edge(run.sole())
         .and_then(|x| x.ends().iter().position(|v| *v == vertex))
     else {
         return false;
@@ -1607,10 +1607,10 @@ pub(crate) fn next_on(
     let run = runs.get(k)?;
     runs.iter().enumerate().position(|(i, r)| {
         i != k
-            && r.edge() != run.edge()
+            && !run.covers(r.lead())
             && r.faces().contains(&onto)
             && body
-                .edge(r.edge())
+                .edge(r.sole())
                 .is_some_and(|x| x.ends().contains(&vertex))
     })
 }
@@ -1685,7 +1685,7 @@ fn kept_to_end_plane(
     let point = body.vertex(v)?.point();
     let out = match crate::corner::held_out(body, run, v)? {
         Some(n) => n,
-        None => -crate::runout::leaving(body, run.edge(), v)?,
+        None => -crate::runout::leaving(body, run.sole(), v)?,
     };
     let s = run.blend().supports().get(keep)?;
     first_exit(

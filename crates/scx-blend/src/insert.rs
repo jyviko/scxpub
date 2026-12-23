@@ -4959,9 +4959,9 @@ fn crossing_meetings(
     let edge = |(chain, face): (usize, usize)| {
         all.get(chain)
             .and_then(|got| got.get(face))
-            .map(BlendFace::edge)
+            .map(BlendFace::sole)
     };
-    let blended: Vec<EdgeId> = all.iter().flatten().map(BlendFace::edge).collect();
+    let blended: Vec<EdgeId> = all.iter().flatten().map(BlendFace::sole).collect();
     let past_ends = |x: &crate::touch::Cross| match x.faces.map(edge) {
         [Some(a), Some(b)] => {
             a != b
@@ -5001,12 +5001,12 @@ fn bands_cross(
     let edge = |(chain, face): (usize, usize)| {
         all.get(chain)
             .and_then(|got| got.get(face))
-            .map(BlendFace::edge)
+            .map(BlendFace::sole)
     };
     let [Some(a), Some(b)] = x.faces.map(edge) else {
         return InsertError::Full;
     };
-    let blended: Vec<EdgeId> = all.iter().flatten().map(BlendFace::edge).collect();
+    let blended: Vec<EdgeId> = all.iter().flatten().map(BlendFace::sole).collect();
     let near = a != b
         && [a, b].into_iter().all(|e| {
             past_free_end(body, e, &blended, x.point, reach)
@@ -7641,7 +7641,7 @@ fn tied_chamfers(
         .carried
         .iter()
         .filter_map(|&k| plan.chains().get(k))
-        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::edge))
+        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::sole))
         .collect();
     if carried.is_empty() {
         return None;
@@ -8093,7 +8093,7 @@ fn leaves_closed_not_line(body: &Brep, plan: &Plan, e: &InsertError) -> bool {
 /// Whether `face` is a face of one of `chain`'s links.
 fn face_of_a_link(body: &Brep, chain: &crate::Chain, face: FaceId) -> bool {
     chain.links().iter().any(|l| {
-        body.edge(l.edge())
+        body.edge(l.sole())
             .is_some_and(|x| x.fins().any(|f| f.face == face))
     })
 }
@@ -8131,7 +8131,7 @@ fn left_face(body: &Brep, plan: &Plan) -> Option<(FaceId, Option<Point3>, Option
 /// trace's whole span budget).
 pub(crate) fn along_every_link(body: &Brep, chain: &crate::Chain, face: FaceId) -> bool {
     chain.links().iter().all(|l| {
-        body.edge(l.edge())
+        body.edge(l.sole())
             .is_some_and(|x| x.fins().any(|f| f.face == face))
     })
 }
@@ -8202,7 +8202,7 @@ fn others_then_trimmed(
         .chain()
         .links()
         .iter()
-        .map(crate::chain::Link::edge)
+        .map(crate::chain::Link::sole)
         .collect();
     let (mut others, mut places) = (Vec::new(), Vec::new());
     for (i, a) in asks.iter().enumerate() {
@@ -8211,7 +8211,7 @@ fn others_then_trimmed(
             .iter()
             .enumerate()
             .filter(|&(c, x)| c != off && x.ask() == i)
-            .flat_map(|(_, x)| x.chain().links().iter().map(crate::chain::Link::edge))
+            .flat_map(|(_, x)| x.chain().links().iter().map(crate::chain::Link::sole))
             .collect();
         if !rest.is_empty() {
             others.push(BlendAsk {
@@ -8289,7 +8289,7 @@ fn others_then_trimmed(
             .chains()
             .iter()
             .enumerate()
-            .find(|(_, c)| c.chain().links().iter().any(|l| l.edge() == m.edge))
+            .find(|(_, c)| c.chain().links().iter().any(|l| l.covers(m.edge)))
         {
             m.chain = chain;
             m.ask = c.ask();
@@ -8323,7 +8323,7 @@ fn rims_give_way(
 ) -> Result<Blended, InsertError> {
     let links = |c: &crate::Planned| -> Vec<EdgeId> {
         let links = c.chain().links().iter();
-        links.map(crate::chain::Link::edge).collect()
+        links.map(crate::chain::Link::sole).collect()
     };
     let mut others = Vec::new();
     for (i, a) in asks.iter().enumerate() {
@@ -8639,7 +8639,7 @@ fn swept_short(
             continue;
         };
         let Some(v) = body
-            .edge(r.edge())
+            .edge(r.sole())
             .and_then(|x| x.ends().get(leave.end()).copied())
         else {
             continue;
@@ -8647,10 +8647,10 @@ fn swept_short(
         let Some(c) = plan.corner(v) else {
             continue;
         };
-        if !past_the_section(body, r.edge(), v, leave.point()) {
+        if !past_the_section(body, r.sole(), v, leave.point()) {
             continue;
         }
-        let Some(radius) = corner::size_of(&plan, asks, r.edge()) else {
+        let Some(radius) = corner::size_of(&plan, asks, r.sole()) else {
             continue;
         };
         let cut = match classify(body, &plan, asks, c, opts) {
@@ -8704,13 +8704,13 @@ fn past_mitre(
     let &[a, b] = c.blended() else {
         return Ok(false);
     };
-    let f = if a == r.edge() { b } else { a };
+    let f = if r.covers(a) { b } else { a };
     let Some(other) = plan
         .chains()
         .iter()
         .filter_map(crate::Planned::trace)
         .flat_map(|t| t.runs().iter())
-        .find(|x| x.edge() == f)
+        .find(|x| x.covers(f))
     else {
         return Ok(false);
     };
@@ -8749,13 +8749,13 @@ fn past_mitre(
             run,
             leave: l,
         } => {
-            l.edge() == r.edge()
+            r.covers(l.edge())
                 && plan
                     .chains()
                     .get(chain)
                     .and_then(|x| x.trace())
                     .and_then(|t| t.runs().get(run))
-                    .is_some_and(|x| x.edge() == leave.edge())
+                    .is_some_and(|x| x.covers(leave.edge()))
         }
         _ => false,
     });
@@ -9038,7 +9038,7 @@ fn overflow_first(
         c.chain()
             .links()
             .iter()
-            .filter_map(|l| body.edge(l.edge()))
+            .filter_map(|l| body.edge(l.sole()))
             .flat_map(|e| e.ends().to_vec())
             .collect()
     };
@@ -9065,7 +9065,7 @@ fn overflow_first(
                 c.chain()
                     .links()
                     .iter()
-                    .any(|l| a.edges.contains(&l.edge()))
+                    .any(|l| a.edges.contains(&l.sole()))
             })
     };
     // row PF3281 (rule B, 12-12): of two rounds whose parallel bands cross on a plane face
@@ -9101,7 +9101,7 @@ fn overflow_first(
     let carried: Vec<EdgeId> = tied
         .iter()
         .filter_map(|&k| plan.chains().get(k))
-        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::edge))
+        .flat_map(|c| c.chain().links().iter().map(crate::chain::Link::sole))
         .collect();
     // an ask goes first when a lead chain that is not carried holds one of its edges
     let lead_of = |i: usize| {
@@ -9821,7 +9821,7 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
                     };
                     let frame = cyl.frame();
                     (
-                        run.edge(),
+                        run.sole(),
                         run.faces(),
                         Vec3::from(frame.z()),
                         [frame.origin(); 2],
@@ -9835,7 +9835,7 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
                     let [link] = c.chain().links() else {
                         return None;
                     };
-                    let e = body.edge(link.edge())?;
+                    let e = body.edge(link.sole())?;
                     let mut fins = e.fins().map(|f| f.face);
                     let faces = [fins.next()?, fins.next()?];
                     // faces that are not both planes have no such closed-form cylinder: the
@@ -9862,7 +9862,7 @@ fn crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], rounds: bool, tol
                         };
                         [into(n, m)?, into(m, n)?]
                     };
-                    (link.edge(), faces, d, foot)
+                    (link.sole(), faces, d, foot)
                 }
                 _ => return None,
             };
@@ -10793,7 +10793,7 @@ fn saddle_passes(
     let chain_of = |edge: EdgeId| {
         plan.chains()
             .iter()
-            .position(|c| c.chain().links().iter().any(|l| l.edge() == edge))
+            .position(|c| c.chain().links().iter().any(|l| l.covers(edge)))
             .ok_or(InsertError::Full)
     };
     let named = |mut m: MadeFace, places: &[usize]| {
@@ -11526,7 +11526,7 @@ fn passes(
             .chains()
             .iter()
             .enumerate()
-            .find(|(_, c)| c.chain().links().iter().any(|l| l.edge() == edge))
+            .find(|(_, c)| c.chain().links().iter().any(|l| l.covers(edge)))
         {
             m.chain = chain;
             m.ask = c.ask();
@@ -11556,7 +11556,7 @@ fn on_first_round(
     let asked = |e: EdgeId| {
         plan.chains()
             .iter()
-            .any(|c| c.chain().links().iter().any(|l| l.edge() == e))
+            .any(|c| c.chain().links().iter().any(|l| l.covers(e)))
     };
     let (this, first) = match edges.map(asked) {
         [true, false] => (edges[0], edges[1]),
@@ -11827,7 +11827,7 @@ fn split_by_bend(plan: &Plan, asks: &[BlendAsk]) -> (Vec<BlendAsk>, Vec<BlendAsk
             } else {
                 &mut cx
             };
-            to.extend(c.chain().links().iter().map(crate::chain::Link::edge));
+            to.extend(c.chain().links().iter().map(crate::chain::Link::sole));
         }
         for (edges, to) in [(cc, &mut concave), (cx, &mut convex)] {
             if !edges.is_empty() {
@@ -11889,14 +11889,14 @@ fn into_material(
         };
         // only a rail that leaves between the edge's ends (the pin's `fit`): one that leaves
         // at or past an end is the end's (a run-out, a cap, the end face's cut)
-        let between = match body.edge(r.edge()).map(scx_brep::Edge::shape) {
+        let between = match body.edge(r.sole()).map(scx_brep::Edge::shape) {
             Some(EdgeShape::Curve { interval, .. }) => {
                 let [a, b] = leave.t();
                 a.min(b) > interval.min() && a.max(b) < interval.max()
             }
             _ => false,
         };
-        if !between || leave.edge() == r.edge() {
+        if !between || r.covers(leave.edge()) {
             continue;
         }
         // the face the rail leaves: a leave is made from its run's own rail faces
@@ -11914,7 +11914,7 @@ fn into_material(
                     InsertError::Exhausted(Exhausted { limit })
                 }
                 cause => InsertError::Joint {
-                    edge: r.edge(),
+                    edge: r.lead(),
                     across: leave.edge(),
                     cause,
                 },
@@ -11925,7 +11925,7 @@ fn into_material(
         // t2's 1218zzAE (2): the contact judged by the geometry alone)
         if joint == scx_bodyq::Convexity::Concave {
             return Err(InsertError::IntoMaterial {
-                edge: r.edge(),
+                edge: r.lead(),
                 across: leave.edge(),
                 face,
             });
@@ -13032,7 +13032,7 @@ fn off_curved(body: &Brep, plan: &Plan, asks: &[BlendAsk], overflow: &Overflow) 
         EdgeShape::Curve {
             curve: c @ Curve::Nurbs(_),
             ..
-        } if link.edge() == edge && radius && c.as_line().is_none() => Some(edge),
+        } if link.covers(edge) && radius && c.as_line().is_none() => Some(edge),
         _ => None,
     }
 }
@@ -13287,7 +13287,7 @@ fn once_routed(
                 // over the rails as built (row TB16): a run-out's rail trimmed short of its
                 // trace leaves out the spans past its end
                 let mut over: Option<[[f64; 2]; 2]> = None;
-                for f in faces.iter().filter(|f| f.edge() == run.edge()) {
+                for f in faces.iter().filter(|f| run.covers(f.lead())) {
                     let [a, b] = f
                         .rails()
                         .each_ref()
@@ -13984,8 +13984,8 @@ fn short_end(
     }
     let supports = blend.rails().each_ref().map(FaceRail::face);
     let (_, fg) = corner::two_end_faces(body, c.others(), supports)?;
-    let end = usize::from(body.edge(blend.edge())?.end().id() == vertex);
-    let (_, leaves) = crate::runout::run_of(plan, blend.edge())?;
+    let end = usize::from(body.edge(blend.sole())?.end().id() == vertex);
+    let (_, leaves) = crate::runout::run_of(plan, blend.sole())?;
     let own = |j: usize, f: FaceId| {
         leaves
             .iter()
@@ -14056,7 +14056,7 @@ fn open_run_outs(
                 .iter()
                 .enumerate()
                 .flat_map(|(chain, got)| got.iter().enumerate().map(move |(i, g)| (chain, i, g)))
-                .filter(|(_, _, g)| g.edge() == *e)
+                .filter(|(_, _, g)| g.covers(*e))
                 .filter_map(|(chain, i, g)| Some(([chain, i, k], g.rails().get(k)?)))
                 .filter(|(_, r)| !r.is_pole())
                 .collect();
@@ -14327,7 +14327,7 @@ fn refuse_ends(
                         == Some(CornerKind::Join(JoinKind::Cliff));
                     let crowd = crowded.iter().any(|c| c.vertex == *vertex);
                     // a support's own seam in a run-out end re-ends on its rail (#2843)
-                    let seam = crate::runout::seam_in_end(body, plan, *vertex, f.edge());
+                    let seam = crate::runout::seam_in_end(body, plan, *vertex, f.sole());
                     let others = plan
                         .end_others(*vertex)
                         .map_or(0, |c| c.iter().filter(|&&x| Some(x) != seam).count());
@@ -14775,7 +14775,7 @@ fn touch_join(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, InsertError> {
-    let blended: Vec<EdgeId> = all.iter().flatten().map(BlendFace::edge).collect();
+    let blended: Vec<EdgeId> = all.iter().flatten().map(BlendFace::sole).collect();
     Ok(solver_tol(body, &blended, budget, stop)?.max(reach))
 }
 
@@ -15206,7 +15206,7 @@ impl Insert<'_> {
         for (chain, got) in all.iter().enumerate() {
             let mut olds = Vec::with_capacity(got.len());
             for f in got {
-                let e = f.edge();
+                let e = f.sole();
                 let ends =
                     self.draft
                         .edge(e)
@@ -15347,7 +15347,7 @@ impl Insert<'_> {
                         FaceEnd::Capped { vertex, rib, wall } => {
                             let id = self.rib(*vertex, rib.curve(), rib.over())?;
                             self.sampled(id, rib);
-                            capped.push((*vertex, f.edge(), id, rib.over(), *wall));
+                            capped.push((*vertex, f.sole(), id, rib.over(), *wall));
                             id
                         }
                         // an open end's section (#24959): a free edge of the round, the
@@ -15520,7 +15520,7 @@ impl Insert<'_> {
                             let sec = if let Some(sec) = made {
                                 // the pin compares both points within the End's corner
                                 // tolerance (`approx_tol_3d`, [`crate::turn::corner_tol`])
-                                let tol = crate::turn::corner_tol(self.body, [f.edge(); 2]);
+                                let tol = crate::turn::corner_tol(self.body, [f.sole(); 2]);
                                 let at = |me: &Self, v: VertexId| {
                                     me.draft.vertex(v).map(scx_brep::Vertex::point)
                                 };
@@ -16032,7 +16032,7 @@ impl Insert<'_> {
                 });
                 made.push(MadeFace {
                     face,
-                    edge: f.edge(),
+                    edge: f.sole(),
                     chain,
                     ask: planned.ask(),
                     blend: MadeBlend::Rolled(blend.clone()),
@@ -16062,7 +16062,7 @@ impl Insert<'_> {
                     .zip(blends)
                     .find(|(f, _)| {
                         // the near piece's, or the one piece a cap leaves (row PF5338 s4e3b)
-                        f.edge() == edge
+                        f.covers(edge)
                             && (valley::valley_end(f, 1).is_some()
                                 || valley::valley_cap(f, 0).is_some())
                     })
@@ -16367,7 +16367,7 @@ impl Insert<'_> {
         }
         self.owe_between(&new_edges)?;
         for f in all.iter().flatten() {
-            self.draft.remove_edge(f.edge());
+            self.draft.remove_edge(f.sole());
         }
         for l in &lenses {
             self.draft.remove_edge(l.lens.edge);
@@ -16509,7 +16509,7 @@ impl Insert<'_> {
                 },
                 [start, end],
             ))?;
-            let origin = vertex.map_or(Origin::Edge(f.edge()), Origin::Vertex);
+            let origin = vertex.map_or(Origin::Edge(f.sole()), Origin::Vertex);
             self.draft.derive(id, origin)?;
             self.sampled(id, rib);
             new_edges.push(id);
@@ -16882,7 +16882,7 @@ impl Insert<'_> {
                         (None, None) => use_bound(b),
                     }
                     .map_err(|Uncertified| InsertError::Unbounded {
-                        edge: f.edge(),
+                        edge: f.lead(),
                         face: r.face(),
                     })
                 };
@@ -16953,8 +16953,8 @@ impl Insert<'_> {
                 let split = if is_piece {
                     None
                 } else {
-                    corner::planned_of(self.plan, f.edge())
-                        .and_then(|p| p.split_cross(f.edge(), j))
+                    corner::planned_of(self.plan, f.sole())
+                        .and_then(|p| p.split_cross(f.sole(), j))
                         .copied()
                         .filter(|c| over.min() < c.t && c.t < over.max())
                 };
@@ -17038,7 +17038,7 @@ impl Insert<'_> {
                     Ok(continued) => continued.unwrap_or_else(|| r.curve().clone()),
                     Err(_) => {
                         return Err(InsertError::Trim {
-                            edge: f.edge(),
+                            edge: f.lead(),
                             vertex: ends[0],
                         });
                     }
@@ -17049,7 +17049,7 @@ impl Insert<'_> {
                 for w in knots.windows(2) {
                     let &[(a, v0), (b, v1)] = w else { continue };
                     let piece = Extent1d::new(a, b).ok_or_else(|| InsertError::Trim {
-                        edge: f.edge(),
+                        edge: f.lead(),
                         vertex: ends[0],
                     })?;
                     let mut geom = EdgeGeom::new(
@@ -17072,7 +17072,7 @@ impl Insert<'_> {
                     let (curve, piece_bound) = match crate::unroll::home(&home_surface, at) {
                         (_, Some((m, periods))) => {
                             let at_seam = || InsertError::AtSeam {
-                                seam: seam_of(self.draft, r.face()).unwrap_or_else(|| f.edge()),
+                                seam: seam_of(self.draft, r.face()).unwrap_or_else(|| f.sole()),
                                 face: r.face(),
                             };
                             let curve = scx_brep::pcurve::shifted(r.on_support(), m, periods)
@@ -17111,7 +17111,7 @@ impl Insert<'_> {
                     new.bound = piece_bound;
                     news.push(new);
                     if !is_piece {
-                        self.railed.push((id, chain, f.edge(), j));
+                        self.railed.push((id, chain, f.sole(), j));
                     }
                     slot.push((id, [v0, v1], piece));
                 }
@@ -17146,7 +17146,7 @@ impl Insert<'_> {
                         self.splits
                             .push((r.face(), news.iter().map(|u| u.edge).collect()));
                     }
-                    let (old, against) = self.rolls.replaced(r.face(), f.edge(), &self.cleared);
+                    let (old, against) = self.rolls.replaced(r.face(), f.sole(), &self.cleared);
                     let against = against != f.against;
                     self.replace_use(r.face(), old, &news, against)?;
                     continue;
@@ -17170,10 +17170,10 @@ impl Insert<'_> {
                 // share has taken it on that one already)
                 // (not a closed round's pieces, row PF2075: written together below)
                 if is_piece
-                    && self.uses(r.face(), f.edge())
-                    && self.creased_closed().is_none_or(|(e, _)| e != f.edge())
+                    && self.uses(r.face(), f.sole())
+                    && self.creased_closed().is_none_or(|(e, _)| !f.covers(e))
                 {
-                    let (old, against) = self.rolls.replaced(r.face(), f.edge(), &self.cleared);
+                    let (old, against) = self.rolls.replaced(r.face(), f.sole(), &self.cleared);
                     let against = against != f.against;
                     self.replace_use(r.face(), old, &news, against)?;
                     continue;
@@ -17191,20 +17191,20 @@ impl Insert<'_> {
                     let chained_on = f.ends().iter().all(|e| matches!(e, FaceEnd::Seam { .. }));
                     // a closed round rolled over slight creases (row PF2075): its pieces are
                     // written together ([`Self::creased_ring`])
-                    let creased = self.creased_closed().is_some_and(|(e, _)| e == f.edge());
+                    let creased = self.creased_closed().is_some_and(|(e, _)| f.covers(e));
                     // the last piece of a chained roll-on (row PF2489): on the face it shares
                     // with the link's piece before it, its rail runs on from that piece's
                     // (the two fill one gap, end to end, as above); its other end joins the
                     // next link's run, on an open edge
                     let open = self
                         .draft
-                        .edge(f.edge())
+                        .edge(f.sole())
                         .is_some_and(|x| x.ends()[0] != x.ends()[1]);
                     let after_chained = !chained_on
                         && open
                         && f.ends().iter().any(|e| matches!(e, FaceEnd::Join { .. }))
                         && got.iter().any(|g| {
-                            g.edge() == f.edge()
+                            f.covers(g.lead())
                                 && g.ends().iter().all(|e| matches!(e, FaceEnd::Seam { .. }))
                                 && g.rails().iter().any(|x| x.face() == r.face())
                         });
@@ -17213,7 +17213,7 @@ impl Insert<'_> {
                     let back = self
                         .backs()
                         .iter()
-                        .any(|b| b.edge == f.edge() && (b.off == r.face() || b.onto == r.face()));
+                        .any(|b| f.covers(b.edge) && (b.off == r.face() || b.onto == r.face()));
                     if f.ends().iter().any(free)
                         || back
                         || self.rolls.sliver_onto(r.face())
@@ -17230,7 +17230,7 @@ impl Insert<'_> {
                     // now ends where the rails cross it, the part past them taken
                     // (the end the piece runs to: its end that is not the seam's)
                     // (a face read against its edge, row PF2489, has its ends the other way)
-                    let own = self.draft.edge(f.edge()).map(|x| {
+                    let own = self.draft.edge(f.sole()).map(|x| {
                         let [a, b] = x.ends();
                         if f.against { [b, a] } else { [a, b] }
                     });
@@ -17242,7 +17242,7 @@ impl Insert<'_> {
                             .map(|(_, v)| v)
                     });
                     if let Some(v) = to
-                        && let Some(seam) = self.end_seam(f.edge(), v)
+                        && let Some(seam) = self.end_seam(f.sole(), v)
                         && self.draft.edge(seam).is_some_and(|x| x.ends().contains(&v))
                     {
                         self.reend(seam, v, v, budget)?;
@@ -17257,15 +17257,15 @@ impl Insert<'_> {
                 // onto it toward its join (a roll-on piece meeting the next link's there):
                 // the face it lies on holds no edge it takes the place of, so its rail is
                 // spliced where the seam it rolls back over is re-ended ([`Self::back_over`])
-                if self.rolls.sliver_rail(r.face(), f.edge())
-                    || (self.rolls.sliver_off(r.face()) && !self.uses(r.face(), f.edge()))
-                    || self.rolls_back_from(r.face(), f.edge())
+                if self.rolls.sliver_rail(r.face(), f.sole())
+                    || (self.rolls.sliver_off(r.face()) && !self.uses(r.face(), f.sole()))
+                    || self.rolls_back_from(r.face(), f.sole())
                 {
                     self.free_pieces
                         .push((r.face(), news, [first, last], ends[0]));
                     continue;
                 }
-                let (old, against) = self.rolls.replaced(r.face(), f.edge(), &self.cleared);
+                let (old, against) = self.rolls.replaced(r.face(), f.sole(), &self.cleared);
                 let against = against != f.against;
                 // row PF5338 s4d: a piece of a round split at a valley puts its rail in its
                 // support with the other pieces', and the lune's feet between them
@@ -17376,7 +17376,7 @@ impl Insert<'_> {
             .enumerate()
             .flat_map(|(c, got)| got.iter().enumerate().map(move |(i, f)| (c, i, f)))
             .collect();
-        let blended: Vec<EdgeId> = faces.iter().map(|x| x.2.edge()).collect();
+        let blended: Vec<EdgeId> = faces.iter().map(|x| x.2.sole()).collect();
         let tol = solver_tol(body, &blended, budget, self.stop)?;
         let apart = 10.0 * tol;
         let margin = 100.0 * tol + apart;
@@ -17412,12 +17412,12 @@ impl Insert<'_> {
             faces.iter().map(|_| Default::default()).collect();
         for (&(ca, fa, a), a_bounds) in faces.iter().zip(&bounds) {
             for (&(cb, _, b), b_bounds) in faces.iter().zip(&bounds) {
-                let (Some((_, ends_a)), Some((_, ends_b))) = (edge_of(a.edge()), edge_of(b.edge()))
+                let (Some((_, ends_a)), Some((_, ends_b))) = (edge_of(a.sole()), edge_of(b.sole()))
                 else {
                     continue;
                 };
                 // one chain's faces are one blend's (a law's spans, a chain's edges)
-                if ca == cb || a.edge() == b.edge() || ends_a.iter().any(|v| ends_b.contains(v)) {
+                if ca == cb || b.covers(a.lead()) || ends_a.iter().any(|v| ends_b.contains(v)) {
                     continue;
                 }
                 if !a
@@ -17433,9 +17433,9 @@ impl Insert<'_> {
                     .get(cb)
                     .into_iter()
                     .flatten()
-                    .map(BlendFace::edge)
+                    .map(BlendFace::sole)
                     .filter(|&e| {
-                        e == b.edge()
+                        b.covers(e)
                             || edge_of(e)
                                 .is_some_and(|(_, ends)| ends.iter().any(|v| ends_b.contains(v)))
                     })
@@ -17458,7 +17458,7 @@ impl Insert<'_> {
                     });
                 }
                 // band `b`'s own edge's two ends; a closed edge has none to run on past
-                let own = edge_of(b.edge()).and_then(|((curve, over), _)| {
+                let own = edge_of(b.sole()).and_then(|((curve, over), _)| {
                     let ends = [over.min(), over.max()].map(|t| curve.point(t));
                     ((ends[0] - ends[1]).length() > tol).then_some(ends)
                 });
@@ -17496,7 +17496,7 @@ impl Insert<'_> {
                                 | TouchError::PastEnds(_)
                                 | TouchError::Stopped => InsertError::Stopped,
                             })?;
-                        let edges = [a.edge(), b.edge()];
+                        let edges = [a.sole(), b.sole()];
                         // whether a sample inside the band lies on rail `a`'s face
                         let mut counted = false;
                         for x in &inside {
@@ -17515,7 +17515,7 @@ impl Insert<'_> {
                             if let Some(end) = x.past_end {
                                 match self.past_end_band(
                                     &faces,
-                                    b.edge(),
+                                    b.sole(),
                                     ra.face(),
                                     end,
                                     x.point,
@@ -17533,7 +17533,7 @@ impl Insert<'_> {
                                     }
                                     PastEndBand::FreeEnd => {
                                         // (#22798) past a free end of edge `a` too: noted
-                                        if !past_free_end(body, a.edge(), &blended, x.point, tol) {
+                                        if !past_free_end(body, a.sole(), &blended, x.point, tol) {
                                             return Err(InsertError::BandsCross {
                                                 edges,
                                                 face: ra.face(),
@@ -17557,7 +17557,7 @@ impl Insert<'_> {
                                     && (x.foot - q).length() <= reach
                                     && (x.foot - other).length() > reach
                             });
-                            if !(near_b && near_free_end(body, a.edge(), &blended, x.point, tol)) {
+                            if !(near_b && near_free_end(body, a.sole(), &blended, x.point, tol)) {
                                 return Err(InsertError::BandsCross {
                                     edges,
                                     face: ra.face(),
@@ -17650,7 +17650,7 @@ impl Insert<'_> {
         let others: Vec<EdgeId> = at.map_or_else(Vec::new, |v| {
             let mut o: Vec<EdgeId> = faces
                 .iter()
-                .map(|x| x.2.edge())
+                .map(|x| x.2.sole())
                 .filter(|&e| {
                     e != b
                         && body
@@ -17676,7 +17676,7 @@ impl Insert<'_> {
         };
         let rails: Vec<&FaceRail> = faces
             .iter()
-            .filter(|x| others.contains(&x.2.edge()) && open(x.2.edge()))
+            .filter(|x| others.contains(&x.2.sole()) && open(x.2.sole()))
             .flat_map(|x| x.2.rails())
             .filter(|r| r.face() == face)
             .collect();
@@ -17705,11 +17705,11 @@ impl Insert<'_> {
         let edge = |(chain, face): (usize, usize)| {
             all.get(chain)
                 .and_then(|got| got.get(face))
-                .map(BlendFace::edge)
+                .map(BlendFace::sole)
         };
         // (#22798) a crossing past free ends of both edges, which the rounds built in turns
         // mitre ([`crossing_in_turns`])
-        let blended: Vec<EdgeId> = all.iter().flatten().map(BlendFace::edge).collect();
+        let blended: Vec<EdgeId> = all.iter().flatten().map(BlendFace::sole).collect();
         let (body, reach) = (self.body, self.reach);
         let past_ends = |x: &crate::touch::Cross| match x.faces.map(edge) {
             [Some(a), Some(b)] => {
@@ -17786,7 +17786,7 @@ impl Insert<'_> {
                     let (f, r) = rail(at)?;
                     let ends = self
                         .draft
-                        .edge(f.edge())
+                        .edge(f.sole())
                         .map(scx_brep::Edge::ends)
                         .ok_or(InsertError::Full)?;
                     let old = seam_keys(f, ends);
@@ -18193,7 +18193,7 @@ impl Insert<'_> {
                 .chains()
                 .get(chain)
                 .and_then(crate::Planned::trace)
-                .and_then(|tr| tr.runs().iter().find(|run| run.edge() == f.edge()))
+                .and_then(|tr| tr.runs().iter().find(|run| f.covers(run.lead())))
                 .and_then(|run| {
                     let held = run.bound_held(t)?;
                     let solved = run.bound_solved(j, t, r.curve().point(t));
@@ -18275,7 +18275,7 @@ impl Insert<'_> {
             .iter()
             .filter_map(crate::Planned::trace)
             .flat_map(crate::trace::Trace::runs)
-            .find(|run| run.edge() == f.edge())?;
+            .find(|run| f.covers(run.lead()))?;
         let (feet, first) = run.joined_feet(*vertex)?;
         Some((run, feet, first))
     }
@@ -18283,7 +18283,7 @@ impl Insert<'_> {
     /// Whether `f` is a roll-on's piece past a seam (row `BL47b`): its seam end is at the
     /// join, not at its edge's own vertex there (the run before the seam ends at its own).
     fn is_piece(&self, f: &BlendFace) -> bool {
-        let Some(ends) = self.draft.edge(f.edge()).map(scx_brep::Edge::ends) else {
+        let Some(ends) = self.draft.edge(f.sole()).map(scx_brep::Edge::ends) else {
             return false;
         };
         // a face read against its edge (row PF2489) has its ends the other way (row PF4479)
@@ -18310,7 +18310,7 @@ impl Insert<'_> {
                 // row PF4478: or a chained roll-on's piece meeting the next link's there
                 (s.next.is_none() || s.meets)
                     && s.at.vertex == v
-                    && runs.get(s.run).is_some_and(|r| r.edge() == e)
+                    && runs.get(s.run).is_some_and(|r| r.covers(e))
             })
             .map(|s| s.boundary)
     }
@@ -18347,7 +18347,7 @@ impl Insert<'_> {
             .iter()
             .filter(|s| (s.next.is_none() || s.meets) && s.at.vertex == v)
             .filter_map(|s| runs.get(s.run))
-            .filter(|r| r.edge() == e)
+            .filter(|r| r.covers(e))
             .all(|r| own.iter().all(|f| r.faces().contains(f)))
     }
 
@@ -18355,7 +18355,7 @@ impl Insert<'_> {
     /// meets the next link's piece ([`crate::plan::Seam::meets`]): the two pieces' rails on
     /// each support fill one gap end to end, so they are spliced together (`joined_on`).
     fn meets_piece(&self, f: &BlendFace) -> bool {
-        let Some(planned) = corner::planned_of(self.plan, f.edge()) else {
+        let Some(planned) = corner::planned_of(self.plan, f.sole()) else {
             return false;
         };
         let Some(runs) = planned.trace().map(crate::trace::Trace::runs) else {
@@ -18363,7 +18363,7 @@ impl Insert<'_> {
         };
         planned.seams().iter().any(|s| {
             s.meets
-                && runs.get(s.run).is_some_and(|r| r.edge() == f.edge())
+                && runs.get(s.run).is_some_and(|r| f.covers(r.lead()))
                 && f.ends()
                     .iter()
                     .any(|e| matches!(e, FaceEnd::Join { vertex, .. } if *vertex == s.at.vertex))
@@ -18510,13 +18510,13 @@ impl Insert<'_> {
             if creases.is_empty() {
                 continue;
             }
-            let [a, b] = self.body.edge(link.edge())?.ends();
+            let [a, b] = self.body.edge(link.sole())?.ends();
             if a != b {
                 continue;
             }
             creases.sort_unstable();
             creases.dedup();
-            return Some((link.edge(), creases));
+            return Some((link.sole(), creases));
         }
         None
     }
@@ -19029,7 +19029,7 @@ impl Insert<'_> {
             .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?;
         // the pole rail lies on its support (row PF1702)
         self.draft.derive(id, Origin::Face(r.face()))?;
-        let (old, against) = self.rolls.replaced(r.face(), f.edge(), &self.cleared);
+        let (old, against) = self.rolls.replaced(r.face(), f.sole(), &self.cleared);
         let against = against != f.against;
         self.replace_use(r.face(), old, &[], against)?;
         let face = r.face();
@@ -19800,7 +19800,7 @@ impl Insert<'_> {
             self.add_pole(&mut uses, v)?;
         }
         turn_outer(&mut uses, surface, like_id)?;
-        let side = InsertError::Side { edge: like.edge() };
+        let side = InsertError::Side { edge: like.lead() };
         // the sides: the neighbour's, where the normals agree at the middle of the edge
         // between them (the blend face's rib, or the first contact's support)
         let (rec, here, there) = match cf.sides {
@@ -21842,7 +21842,7 @@ impl Insert<'_> {
                         .plan
                         .chains()
                         .get(first.chain)
-                        .and_then(|c| c.chain().links().first().map(crate::chain::Link::edge))
+                        .and_then(|c| c.chain().links().first().map(crate::chain::Link::sole))
                         .ok_or(InsertError::Loop { face: *face })?,
                     face: *face,
                 },
@@ -24567,7 +24567,7 @@ impl Insert<'_> {
         tol: f64,
         budget: &mut Budget,
     ) -> Result<FaceId, InsertError> {
-        let e = f.edge();
+        let e = f.sole();
         let ends = |pieces: &[Piece]| match (pieces.first(), pieces.last()) {
             (Some(a), Some(b)) => Some([a.1[0], b.1[1]]),
             _ => None,
@@ -25950,7 +25950,7 @@ impl Insert<'_> {
         };
         if let Some(&(_, chain, edge, rail)) = self.railed.iter().find(|x| x.0 == e) {
             let trace = self.plan.chains().get(chain)?.trace()?;
-            let run = trace.runs().iter().find(|run| run.edge() == edge)?;
+            let run = trace.runs().iter().find(|run| run.covers(edge))?;
             return Some(Beside::rail(curve, *interval, run, rail));
         }
         let mut old = e;
@@ -26734,7 +26734,7 @@ fn against_rib(
         }
         got => got,
     };
-    let side = InsertError::Side { edge: f.edge() };
+    let side = InsertError::Side { edge: f.lead() };
     Some(match (pc, f.surface()) {
         (Ok(pc), _) => Ok((
             UseGeom::Pcurve {
@@ -26845,7 +26845,7 @@ fn with_rib(
         // no lifted trim is proved: the pin keeps the rib's own slipped line, which the gap's
         // own check then judges ([`Insert::owe_between`])
         None if own => None,
-        None => Some(Err(InsertError::Side { edge: f.edge() })),
+        None => Some(Err(InsertError::Side { edge: f.lead() })),
         placed => placed,
     }
 }
@@ -30307,11 +30307,11 @@ fn refuse_lunes(chain: usize, got: &[BlendFace], res: f64) -> Result<(), InsertE
     let Some(edge) = got
         .iter()
         .find(|f| !lunes(f).is_empty())
-        .map(BlendFace::edge)
+        .map(BlendFace::sole)
     else {
         return Ok(());
     };
-    let ts = got.iter().filter(|f| f.edge() == edge).flat_map(lunes);
+    let ts = got.iter().filter(|f| f.covers(edge)).flat_map(lunes);
     match crate::geom::valley_refusal(edge, ts) {
         Some(cause) => Err(InsertError::Geom { chain, cause }),
         None => Ok(()),

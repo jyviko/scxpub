@@ -79,7 +79,7 @@ pub(super) fn root(
         return Ok(None);
     }
     let undecided = TraceError::Undecided {
-        edge: lv.run.edge(),
+        edge: lv.run.lead(),
         boundary: c.edge,
     };
     let [t_in, t_out] = bracket;

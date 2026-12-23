@@ -372,7 +372,7 @@ fn e134s_end_cap_cuts_two_lunes_and_shares_the_second_ones_foot() {
                     }) = f.ends().get(1)
                         && cap.next().is_some()
                     {
-                        found = Some((f.edge(), *t, cap.clone()));
+                        found = Some((f.lead(), *t, cap.clone()));
                     }
                 }
             }
