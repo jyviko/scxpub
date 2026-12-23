@@ -383,6 +383,15 @@
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
 //! the edge's ends (their rounding).
 //!
+//! **Windows longer than a period** (row `PF7435`). A face of a closed surface whose two ends
+//! lean, one past the other, has a uv box longer than a period (a torus cut by a slit turned off
+//! its symmetry: 1.02 turns), and it is asked over one period of it (`super::inner`). What a band
+//! takes past that window's end is the same strip of surface at the window's other end, a period
+//! over, so the band is taken out there too, and its part asked with the rest of it
+//! ([`Strip::laps`]). Before, that end was asked with the joint still in it, along which the
+//! intersector refuses the pair. The proof is of the band's points, which are those of its copy:
+//! only the boxes the proof kept are moved, and only by moves that do not round.
+//!
 //! **Narrow bands on a closed edge** (row `PF2986`). A band's reach (`APART` allowances over
 //! `sin theta`) does not shrink with the count: every piece of either side is that wide in
 //! space, so the pairs whose boxes meet span the same arc of the edge at every count, and
@@ -510,6 +519,7 @@ use scx_brep::{Brep, CellSides, Edge, EdgeId, EdgeShape, Face, FaceId, UseGeom, 
 use scx_curve::plane_of::{PlaneOf, plane_of};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::eft;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -687,16 +697,17 @@ const WIDEST: f64 = 0.25;
 /// sixteenth both prove (at 128 and 64 pieces), the full reach at no count.
 const RING_NARROW: f64 = 0.25;
 
-/// `bx` less one face's bands `strips`: the side bands' strips, then the tubes' boxes in one
-/// sweep, so that two edges' tubes cut at one place but for a rounding leave no box that wide
+/// `bx` less one face's bands `strips`, each with its copies a period over ([`Strip::laps`]): the
+/// side bands' strips, then the tubes' boxes and the copies in one sweep, so that two edges' tubes cut at one place but for a rounding leave no box that wide
 /// between them (`corner::less_all`, row `PF7012`).
 pub(super) fn beyond_all<'s>(
-    strips: impl Iterator<Item = &'s Strip>,
+    strips: impl Iterator<Item = (&'s Strip, &'s [Extent2d])>,
     bx: Extent2d,
 ) -> Vec<Extent2d> {
     let mut tubes = Vec::new();
     let mut rest = vec![bx];
-    for strip in strips {
+    for (strip, laps) in strips {
+        tubes.extend_from_slice(laps);
         match strip {
             Strip::Side(b, _) => rest = rest.into_iter().flat_map(|x| b.beyond(x)).collect(),
             Strip::Tube(t, _, _) => tubes.extend_from_slice(t),
@@ -1027,6 +1038,73 @@ impl Strip {
                 .filter(|x| x.x_min() < x.x_max() && x.y_min() < x.y_max())
                 .collect(),
         }
+    }
+}
+
+impl Strip {
+    /// The band's copies whole periods over that lie in `asked`, the part asked of a face whose uv
+    /// box is `window` (module doc, "Windows longer than a period"), less the band itself. Empty
+    /// where the window is no longer than a period on either axis.
+    pub(super) fn laps(
+        &self,
+        window: Extent2d,
+        asked: Extent2d,
+        periods: [Option<f64>; 2],
+    ) -> Vec<Extent2d> {
+        let own = self.within(window);
+        laps(&own, window, asked, periods)
+            .into_iter()
+            .flat_map(|x| super::corner::less_all(x, &own))
+            .collect()
+    }
+}
+
+/// The copies of `boxes`, uv boxes of a face's surface, whole periods over (`periods`, `u` then
+/// `v`) along each axis on which the face's box `window` is longer than a period, cut to `asked`.
+/// The surface repeats over the period, so a copy's points are its box's. A copy whose sides
+/// are not moved exactly is left out: rounded, it would hold points its box does not.
+pub(super) fn laps(
+    boxes: &[Extent2d],
+    window: Extent2d,
+    asked: Extent2d,
+    periods: [Option<f64>; 2],
+) -> Vec<Extent2d> {
+    let mut all = boxes.to_vec();
+    let spans = [window.x_length(), window.y_length()];
+    for (k, (p, span)) in periods.into_iter().zip(spans).enumerate() {
+        // The box of a face of one whole turn is longer by its rounding alone.
+        let Some(p) = p.filter(|p| span > p * (1.0 + 1e-9)) else {
+            continue;
+        };
+        let turns = (span / p).ceil();
+        let own = all.len();
+        let mut n = 1.0;
+        while n <= turns {
+            for by in [-n * p, n * p] {
+                for i in 0..own {
+                    all.extend(all.get(i).and_then(|b| moved_exactly(*b, k, by)));
+                }
+            }
+            n += 1.0;
+        }
+    }
+    all.iter()
+        .skip(boxes.len())
+        .filter_map(|x| x.intersect(asked))
+        .filter(|x| x.x_min() < x.x_max() && x.y_min() < x.y_max())
+        .collect()
+}
+
+/// `b` moved by `by` along axis `k` (0 for `u`); `None` where a side's move rounds.
+fn moved_exactly(b: Extent2d, k: usize, by: f64) -> Option<Extent2d> {
+    let at = |x: f64| {
+        let (s, e) = eft::two_sum(x, by);
+        (e == 0.0).then_some(s)
+    };
+    if k == 0 {
+        Extent2d::from_bounds(at(b.x_min())?, b.y_min(), at(b.x_max())?, b.y_max())
+    } else {
+        Extent2d::from_bounds(b.x_min(), at(b.y_min())?, b.x_max(), at(b.y_max())?)
     }
 }
 
@@ -5107,6 +5185,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Row PF7435: on a window of 1.25 turns asked over its first turn, a band past that turn's end
+    /// comes back a turn over, and one within it does not; nor does any on a window of one turn.
+    /// A band whose copy would round is left out.
+    #[test]
+    fn a_band_past_the_turn_asked_is_taken_a_turn_over() {
+        let b = |x0, y0, x1, y1| {
+            Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+        };
+        let tube = |x| Strip::Tube(vec![x], [0.0; 2], [None; 2]);
+        let (window, asked) = (b(0.5, 0.0, 1.75, 1.0), b(0.5, 0.0, 1.5, 1.0));
+        let turn = [Some(1.0), Some(1.0)];
+        let past = tube(b(1.375, 0.25, 1.625, 0.5));
+        assert_eq!(past.laps(window, asked, turn), [b(0.5, 0.25, 0.625, 0.5)]);
+        assert!(past.laps(window, asked, [None, Some(1.0)]).is_empty());
+        assert!(past.laps(asked, asked, turn).is_empty());
+        let within = tube(b(0.875, 0.25, 1.125, 0.5));
+        assert!(within.laps(window, asked, turn).is_empty());
+        // 1.1 - 1 is exact; 0.1 + 1 is not
+        let low = tube(b(0.1, 0.0, 0.15, 1.0));
+        assert!(
+            low.laps(b(0.05, 0.0, 1.2, 1.0), b(0.2, 0.0, 1.2, 1.0), turn)
+                .is_empty()
+        );
     }
 
     /// A band cut to the edge's stretch (row PF1503): the band, the rest past its far side and
