@@ -116,7 +116,7 @@ fn off(b: &Brep, [big, small, turn]: [f64; 3], base: f64, pocket: bool) -> Optio
             })
     })?;
     let mut most = [0.0_f64; 2];
-    for p in points(own, 24)? {
+    for p in points(&own, 24)? {
         let d = off_ball(big, small, turn, p);
         most = [most[0].min(d), most[1].max(d)];
     }
