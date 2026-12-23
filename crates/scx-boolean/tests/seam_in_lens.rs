@@ -1596,3 +1596,54 @@ fn a_rod_that_ends_where_the_lens_closes_joins_clean() {
     }
     assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
 }
+
+/// The chamfer's own edge crosses the other wall on that wall's seam: both seams in the plane of the
+/// axes, or both the same way off it. The wall runs on 20 past the rim, or ends where the lens closes, there
+/// or at thrice that height (research 88, PF7021, says which ends between are open, PF7400). Every
+/// operation in both orders is right in volume, and the check finds nothing against any body. Off the
+/// axes' plane, where the wall ends past the closing, the strip between the two seams is under the
+/// resolution, and is taken out and named.
+#[test]
+fn a_chamfer_s_seam_on_the_other_wall_s_seam_changes_nothing() {
+    let doc = Document::default();
+    let mut bad = Vec::new();
+    for ([top, rise], depth) in [
+        ([4.0, 1.0], 1.2e-5),
+        ([4.0, 1.0], 2e-5),
+        ([4.0, 1.0], 1e-3),
+        ([4.5, 2.0], 1.2e-5),
+    ] {
+        let closes = depth * rise / (5.0 - top);
+        for turn in [0.0, 5e-4] {
+            for past in [20.0, closes, 3.0 * closes] {
+                let turns = [turn, -turn];
+                let (p, q) = rods(depth, [5.0; 2], turns, [-30.0; 2], [60.0, 60.0 + past]);
+                let (a, va) = topped(p, top, rise);
+                let b = q.body(doc);
+                let slope = (top - 5.0) / rise;
+                let lens = shared_area(p, q) * 60.0 + past_the_rim(depth, slope, past.min(closes));
+                let (a, b) = ((&a, va), (&b, q.volume()));
+                for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+                    for (order, two) in [("ab", [a, b]), ("ba", [b, a])] {
+                        let allowed = Allowed {
+                            sliver: turn > 0.0 && past > closes,
+                            unions: true,
+                            open: None,
+                        };
+                        // the plain rod less the chamfered one: right, stated with an error past the
+                        // tolerance
+                        let coarse = op == BooleanOp::Subtract && order == "ba" && depth < 1e-4;
+                        if let Some(why) = judged(1, two, lens, op, &allowed)
+                            .filter(|why| !(coarse && why.starts_with(UNRESOLVED)))
+                        {
+                            bad.push(format!(
+                                "cone to {top} {depth:e} {turn:e} {past:e} {op:?} {order}: {why}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
+}
