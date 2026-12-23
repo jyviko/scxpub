@@ -371,7 +371,7 @@ fn the_convex_crossings_holes_on_the_nurbs_twin_are_the_planes() {
 }
 
 /// Rows `PF6266`, `PF6111`: the inside or the outside edges of the join's NURBS twin rounded,
-/// promotion on and off, are the join's own rounded: a sound solid of as many faces and the
+/// promotion on and off, are the join's own rounded: a solid as sound, of as many faces and the
 /// same volume, to the resolution over the body's area.
 fn twin_as_analytic(off: f64, r: f64, convex: bool, proofs: Proofs, promote: bool) {
     let label = format!("off {off:e} r {r} convex {convex} {proofs:?} promote {promote}");
@@ -397,11 +397,23 @@ fn twin_as_analytic(off: f64, r: f64, convex: bool, proofs: Proofs, promote: boo
         report.list,
         report.undecided.len()
     );
-    assert!(
-        report.list.is_empty() && report.class == scx_check::Class::Solid,
-        "{label}: {:?}",
-        report.list
-    );
+    // The outside rounds are not sound, on planes as on the twin: the patches of their corners, 0.7
+    // by 1.4 across, turn back over themselves on 12 to 21 per cent of their parameters, and the
+    // check proves a fold in eight of the sixteen (row PF7027). Nothing else may be found, and on
+    // both the same.
+    let folds = |r: &scx_check::Findings| -> Vec<_> {
+        let fold = |f: &scx_check::Finding| match f {
+            scx_check::Finding::FaceFolds { face, .. } if convex => *face,
+            f => panic!("{label}: {f:?}"),
+        };
+        r.list.iter().map(fold).collect()
+    };
+    let folded = folds(&report);
+    if !folded.is_empty() {
+        let planes = crate::sc::with_cx(|cx| scx_check::check(&want, cx, Scope::Full).unwrap());
+        assert_eq!(folded, folds(&planes), "{label}");
+    }
+    assert!(report.class == scx_check::Class::Solid, "{label}");
     assert_eq!(got.faces().count(), want.faces().count(), "{label}: faces");
     let within = area(&want) * Document::default().resolution().approx().mm();
     assert!((vol(&got) - vol(&want)).abs() <= within, "{label}");
