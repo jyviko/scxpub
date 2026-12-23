@@ -1999,7 +1999,7 @@ mod tests {
         for e in [0.0, 1e-12, 1e-8, 1e-6, 1e-3, 0.5] {
             let least = 0.5 * (hypot(2.0, e) - e);
             for turn in [0.0_f64, 0.3, 2.0] {
-                let (c, s) = (scx_num::fmath::cos(turn), scx_num::fmath::sin(turn));
+                let (c, s) = (cos(turn), sin(turn));
                 let columns = [[1.0, 0.0], [e, 1.0]].map(|[x, y]| [c * x - s * y, s * x + c * y]);
                 let flat = columns.map(|[x, y]| Vec3::new(x, y, 0.0));
                 let stood = columns.map(|[x, y]| Vec3::new(x, 0.0, y));
