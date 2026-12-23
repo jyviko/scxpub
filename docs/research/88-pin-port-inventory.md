@@ -144642,6 +144642,8 @@ A spline wall read twice (a sheet folded, a notch fitted to it) is two nets a fi
   when other sides seed a region: `is_shared` leaves no pair on the piece out of the search, and an answer with no curve through the piece is
   refused at the side's middle (`Region::unmet`). A stretch with such a piece and no region known is refused there too, not answered as a
   curve alone. A crossing outside the pieces beside the sides' middles is the walk's (row PF7184).
+  A piece is drawn in to the patch's own knots where it runs past one by no more than the resolution (`off_slivers`): over a sliver
+  nanometres wide rounding hides that the normals are parallel, and a ball's socket was refused for it.
 - **A touch on a film** is the film's only where it is proved within the resolution of it (`rims::is_within`, the bracket's upper end) and
   its own pair of parameters is proved on the film's sheet, whether the sides or the search gave it (`Region::is_on_film`). One of another
   sheet that comes back to the same place stays, and so does one not proved. `on_stretch`, which takes a straddling bracket too, only

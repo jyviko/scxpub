@@ -966,6 +966,52 @@ fn a_crossing_beside_an_ordinary_stretch_is_found_or_refused() {
     }
 }
 
+/// PF4990: a flat square, `0.3` of the resolution off a larger one, has a knot a hair
+/// (`1.6e-10` of its length) inside the lattice step beside the middle of two of its sides. The
+/// sliver past the knot is too narrow for its normals to be proved against the rounding of
+/// coordinates of `1e5`, and is no part of the piece asked: all four sides seed the region.
+#[test]
+fn a_knot_a_hair_inside_a_lattice_step_does_not_hide_a_region() {
+    let far = 1e5;
+    let flat = |knots: Vec<f64>, x: &[f64], y: [f64; 2], z: f64| {
+        let points = x
+            .iter()
+            .flat_map(|&x| y.map(|y| [far + 8.0 * x, far + y, far + z]))
+            .collect();
+        let n = NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![y[0], y[0], y[1], y[1]]).unwrap(),
+            Net::new(x.len(), 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let e = Extent2d::from_bounds(x[0], y[0], x[x.len() - 1], y[1]).unwrap();
+        (Surface::Nurbs(Arc::new(n)), e)
+    };
+    let k = 0.625 - 1.6e-10;
+    let a = flat(vec![0.0, 0.0, k, 1.0, 1.0], &[0.0, k, 1.0], [0.0, 1.0], 0.0);
+    let b = flat(
+        vec![-1.0, -1.0, 2.0, 2.0],
+        &[-1.0, 2.0],
+        [-1.0, 2.0],
+        0.3 * TOL,
+    );
+    let (res, stop) = (Resolution::new(mm(TOL)).unwrap(), Stop::new());
+    let budget = &mut Budget::unlimited();
+    for [p, q] in [[&a, &b], [&b, &a]] {
+        let (s, e) = ([&p.0, &q.0], [&p.1, &q.1]);
+        let found = rims(s, e, res, mm(TOL), Proofs::Prove, budget, &stop);
+        let found = found.unwrap().unwrap();
+        assert_eq!(found.stretches.len(), 4);
+        let region = Region::of(s, e, &found, res, true, budget, &stop);
+        assert_eq!(region.ok().flatten().unwrap().at.len(), 4);
+    }
+    for (proofs, got) in both_modes(&[a, b]) {
+        let t = got.unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        assert!(t.branches.is_empty() && t.coincident.len() == 1, "{t:?}");
+    }
+}
+
 /// PF4990: a touch is a film's only where its distance is proved within the tolerance. At the
 /// tolerance itself the bracket holds both answers: `on_stretch`, which only vetoes a branch,
 /// takes it for the film's, and the touch stays one of its own.

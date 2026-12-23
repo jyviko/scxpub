@@ -269,7 +269,8 @@ impl<'s> Region<'s> {
             let start = ordered(k, uv);
             for &pair in &self.at {
                 let known = ordered(k, pair);
-                let between = piece_between(this, this_e, known, start[0], &feet, budget, stop)?;
+                let between =
+                    piece_between(this, this_e, known, start[0], self.tol, &feet, budget, stop)?;
                 let Some((piece, near)) = between else {
                     continue;
                 };
@@ -529,7 +530,17 @@ fn shared_at(
     let same = if own {
         // Row PF4990, scx's own design: one certified decision, chosen from the kinds as
         // given, over the piece beside the stretch that lies on both patches.
-        let Some(piece) = beside_stretch(this, this_e, side, here, there, &feet, budget, stop)?
+        let Some(piece) = beside_stretch(
+            this,
+            this_e,
+            side,
+            here,
+            there,
+            res.zone().mm(),
+            &feet,
+            budget,
+            stop,
+        )?
         else {
             return Ok(Beside::Apart);
         };
@@ -657,6 +668,12 @@ fn film_at(
         let Some(piece) = piece else {
             return Ok(Beside::Apart);
         };
+        // The strip runs the whole film: only its inner side may be drawn in.
+        let whole = match side {
+            Side::ULow | Side::UHigh => [Point2::new(here.x, lo), Point2::new(here.x, hi)],
+            Side::VLow | Side::VHigh => [Point2::new(lo, here.y), Point2::new(hi, here.y)],
+        };
+        let piece = off_slivers(this, piece, whole, here, zone);
         if narrow {
             return Ok(if one_side() {
                 open(piece)
@@ -734,6 +751,7 @@ fn beside_stretch(
     side: Side,
     here: Point2,
     there: Point2,
+    zone: f64,
     feet: &dyn Fn(Point2, Point2) -> Option<Point2>,
     budget: &mut Budget,
     stop: &Stop,
@@ -772,7 +790,7 @@ fn beside_stretch(
             }
         }
         if inside {
-            return Ok(Some(piece));
+            return Ok(Some(off_slivers(this, piece, [here, here], here, zone)));
         }
         let half = |x: f64, to: f64| to + 0.5 * (x - to);
         let Some(next) = Extent2d::from_bounds(
@@ -788,6 +806,39 @@ fn beside_stretch(
     Ok(None)
 }
 
+/// `piece` of `s` drawn in to `s`'s own knots where a bound runs past one by no more than `zone`
+/// (lengths read by the partials at `at`), never past the points `keep`. The proof cuts its cells
+/// at the knots: over a sliver nanometres wide the rounding of the difference's partials is as
+/// large as the patch's own, and normals that are parallel are not proved so (row PF4990: a ball's
+/// socket whose lattice stood `1.6e-10` of its parameter off its knots). What is drawn off is left
+/// to the walk, as all past the piece is.
+fn off_slivers(s: &Surface, piece: Extent2d, keep: [Point2; 2], at: Point2, zone: f64) -> Extent2d {
+    let jet = s.jet::<1>(at, [Approach::Above; 2]);
+    let (Surface::Nurbs(n), Some(du), Some(dv)) = (s, jet.get(1, 0), jet.get(0, 1)) else {
+        return piece;
+    };
+    let drawn = |[lo, hi]: [f64; 2], [a, b]: [f64; 2], axis, speed: f64| {
+        let knots = n.knots(axis);
+        let near = |x: f64, k: f64| (x - k).abs() * speed <= zone;
+        let inner = |from: f64, k: f64| if near(from, k) { k } else { from };
+        let up = knots.iter().filter(|&&k| k > lo && k <= a.min(b));
+        let down = knots.iter().filter(|&&k| k < hi && k >= a.max(b));
+        [
+            up.fold(lo, |x, &k| x.max(inner(lo, k))),
+            down.fold(hi, |x, &k| x.min(inner(hi, k))),
+        ]
+    };
+    let [p, q] = keep;
+    let x = [piece.x_min(), piece.x_max()];
+    let y = [piece.y_min(), piece.y_max()];
+    let [x0, x1] = drawn(x, [p.x, q.x], ParamAxis::U, du.length());
+    let [y0, y1] = drawn(y, [p.y, q.y], ParamAxis::V, dv.length());
+    match Extent2d::from_bounds(x0, y0, x1, y1) {
+        Some(e) if e.x_length() > 0.0 && e.y_length() > 0.0 => e,
+        _ => piece,
+    }
+}
+
 /// The piece of `this` that holds the known point `here` (`there` its foot on the other patch)
 /// and `to`, with the foot of its least corner: the box of the two, a direction it is thinner
 /// in than a step of the lattice ([`Lattice`]) widened by up to that inside `e`, by halves
@@ -797,11 +848,13 @@ fn beside_stretch(
 /// # Errors
 ///
 /// [`Cut::End`] when `budget` runs out or `stop` is set.
+#[allow(clippy::too_many_arguments)] // the patch, the two points and the limits
 fn piece_between(
     this: &Surface,
     e: &Extent2d,
     [here, there]: [Point2; 2],
     to: Point2,
+    zone: f64,
     feet: &dyn Fn(Point2, Point2) -> Option<Point2>,
     budget: &mut Budget,
     stop: &Stop,
@@ -812,6 +865,7 @@ fn piece_between(
     let [m, n] = grid.n;
     #[allow(clippy::cast_precision_loss)] // a few hundred steps
     let step = [e.x_length() / m as f64, e.y_length() / n as f64];
+    let ends = [here, to];
     let (lo, hi) = (
         Point2::new(here.x.min(to.x), here.y.min(to.y)),
         Point2::new(here.x.max(to.x), here.y.max(to.y)),
@@ -829,6 +883,7 @@ fn piece_between(
         let Some(piece) = piece else {
             return Ok(None);
         };
+        let piece = off_slivers(this, piece, ends, here, zone);
         // Each corner's foot is walked to from the known point, in even steps.
         let mut walk = |c: Point2| -> Result<Option<Point2>, Cut> {
             let mut near = there;
