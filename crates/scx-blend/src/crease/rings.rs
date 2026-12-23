@@ -217,6 +217,11 @@ fn meeting(
     if met.is_empty() {
         return Ok(None);
     }
+    // and those beside it that no pick rounds
+    let picked: BTreeSet<FaceId> = circles.iter().map(|c| c.plane).collect();
+    for (c, r) in circles.iter().zip(&mut reached) {
+        r.extend(run_over(body, c, &picked, zone, budget)?);
+    }
     for c in &circles {
         if !alike(body, asks, c, budget, cx)? {
             return Ok(None);
@@ -937,6 +942,60 @@ fn crossing(body: &Brep, a: &Circle1, b: &Circle1, zone: f64, tol: f64) -> Optio
         face: x.ball,
         at: o + at * r,
     })
+}
+
+/// The plane faces cut off `c`'s ball, none of `picked`, whose rims `c`'s round reaches over the
+/// ball (row `PF7338`): it cuts them back as it does the ball, wherever round the circle the
+/// plan began to read its foot.
+fn run_over(
+    body: &Brep,
+    c: &Circle1,
+    picked: &BTreeSet<FaceId>,
+    zone: f64,
+    budget: &mut Budget,
+) -> Result<Vec<FaceId>, InsertError> {
+    let mut out = Vec::new();
+    for x in &c.arcs {
+        let Some(face) = body.face(x.ball) else {
+            continue;
+        };
+        let Surface::Sphere(ball) = face.surface() else {
+            continue;
+        };
+        let (o, band) = (ball.frame().origin(), zone / ball.radius().mm());
+        let Some(own) = seen(c, o) else {
+            continue;
+        };
+        for u in face.uses() {
+            budget.charge(1)?;
+            let Some(e) = body.edge(u.record().edge) else {
+                continue;
+            };
+            let EdgeShape::Curve {
+                curve: Curve::Circle(rim),
+                ..
+            } = e.shape()
+            else {
+                continue;
+            };
+            for f in e.fins().filter_map(|f| body.face(f.face)) {
+                let Surface::Plane(p) = f.surface() else {
+                    continue;
+                };
+                if picked.contains(&f.id()) || out.contains(&f.id()) {
+                    continue;
+                }
+                let n: Vec3 = p.frame().z().into();
+                let solid = f.shell(scx_brep::FaceSide::Front).region().is_solid();
+                let axis = if solid { -n } else { n };
+                let far = fmath::atan2(rim.radius().mm(), (rim.frame().origin() - o).dot(axis));
+                if between(own.axis, axis) - own.foot - far <= band {
+                    out.push(f.id());
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// What lies between arc `last` of the circle on `plane` and the arc that follows it in the
