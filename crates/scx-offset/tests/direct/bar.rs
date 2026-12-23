@@ -898,3 +898,53 @@ fn a_cap_passes_every_event_of_a_tapering_rim() {
         }
     });
 }
+
+#[test]
+fn a_flat_loses_the_same_chords_far_from_the_origin() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let s = scx_num::fmath::sin(0.05);
+    let (bar, id) = bar(s, cx);
+    let limit = 11. * (1. - s * s).sqrt() - 10.5;
+    let first = limit - 8.5 * s;
+    let last = limit + 8.5 * s;
+    let mut draft = bar.edit();
+    let shift = Vec3::new(1e6, -3.5e5, 1.1e6);
+    draft.transform(&Affine::translation(shift), &doc).unwrap();
+    let b = draft.finish(&doc).unwrap().0;
+    for d in [first, last - 0.01, last, last + 0.01] {
+        let made = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx).unwrap();
+        assert_eq!(made.changes.faces.kept(id).is_empty(), d >= last);
+        assert!((valid(&made.body, cx) - volume(s, d)).abs() < 1e-6);
+        no_tool(&made.changes);
+    }
+}
+
+#[test]
+fn the_other_flat_can_move_after_the_first_chord_shrinks_to_a_point() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for s in [0.04_f64, -0.04] {
+        let (b, id) = bar(s, cx);
+        let first = 11. * (1. - s * s).sqrt() - 10.5 - 8.5 * s.abs();
+        let cut = direct::move_faces(&b, &[id], Motion::Offset(mm(first)), cx)
+            .unwrap()
+            .body
+            .compact()
+            .0;
+        let side = cut
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().y.abs() > 0.99))
+            .unwrap()
+            .id();
+        for d in [-0.125, 0.125] {
+            let moved = direct::move_faces(&cut, &[side], Motion::Offset(mm(d)), cx).unwrap();
+            let want = volume(s, first) + volume(0., d) - volume(0., 0.);
+            assert!((valid(&moved.body, cx) - want).abs() < 1e-6);
+            assert_eq!(moved.changes.faces.kept(side).len(), 1);
+            no_tool(&moved.changes);
+        }
+    }
+}
