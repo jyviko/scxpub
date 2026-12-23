@@ -290,8 +290,8 @@ pub use reads::{
 };
 pub use recognize::{
     Bore, Equivalence, Layer, Lone, NotPrism, Options as StackOptions, Piece, PrismSection,
-    Recognition, Slot, Stack, Stacks, Why, bores, hole_stacks, prism_equivalent, prism_section,
-    prism_section_charged, stack_bores,
+    Recognition, RoundFeature, Slot, Stack, Stacks, Why, bores, hole_stacks, like_features,
+    prism_equivalent, prism_section, prism_section_charged, stack_bores,
 };
 pub use rise::{Rise, face_rise, material_reentry};
 pub use round_face::{

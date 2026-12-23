@@ -250,6 +250,32 @@ pub(crate) fn hull_breaks(curve: &Curve, a: f64, b: f64) -> Option<Vec<f64>> {
     Some(cuts)
 }
 
+/// [`hull_breaks`], one unit charged for each cut there may be, and the stop polled, before any
+/// is listed.
+pub(crate) fn charged_breaks(
+    curve: &Curve,
+    a: f64,
+    b: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<f64>>, CurveError> {
+    let inside = match curve {
+        Curve::Nurbs(n) => {
+            let ks = n.knots();
+            ks.partition_point(|&u| u < b)
+                .saturating_sub(ks.partition_point(|&u| u <= a))
+        }
+        // At most [`MAX_PIECES`] are listed; a range not finite lists none.
+        Curve::Circle(_) | Curve::Ellipse(_) => {
+            ((b - a) / FRAC_PI_2).clamp(0.0, MAX_PIECES as f64) as usize + 1
+        }
+        _ => 0,
+    };
+    budget.charge(inside as u64 + 2)?;
+    stop.check()?;
+    Ok(hull_breaks(curve, a, b))
+}
+
 /// Append the middles of the control boxes of one piece inside a break, and
 /// return the largest rounding along any coordinate. Keep a single list even
 /// across breaks, with both copies of each shared end.

@@ -37,6 +37,7 @@ mod interiors;
 mod iso_line;
 mod join;
 mod joint;
+mod like_features;
 mod measure;
 mod mid_joint;
 mod mid_move_limits;

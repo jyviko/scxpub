@@ -66,6 +66,7 @@ mod join;
 mod join_slit;
 mod lens_near_pole;
 mod lens_widths;
+mod like_features;
 mod line_join;
 mod loop_join_slit;
 mod lumps;

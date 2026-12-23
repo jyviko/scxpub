@@ -735,7 +735,7 @@ fn a_bitten_or_lone_wall_is_not_a_bore() {
 /// A plate with a hole revolved about its z axis through `profile` (radius, height) points
 /// from the top down, each pair a wall (cylinder or cone), closed by a disc when the last point
 /// is on the axis. Built face by face; a through hole's last point is the bottom face.
-fn revolved_hole_plate(top: f64, profile: &[(f64, f64)]) -> Brep {
+pub(crate) fn revolved_hole_plate(top: f64, profile: &[(f64, f64)]) -> Brep {
     use scx_curve::{Curve, Line};
     let _ = (Line::through, Curve::Line);
     let mut b = common::Builder::new();
