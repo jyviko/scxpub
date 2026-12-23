@@ -152868,9 +152868,13 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
 - A whole ellipse turned about its own axis covers its ellipsoid twice, with opposite normals, so a face on it is on one half or the other. `Reading::ellipsoid_half` proves which, by either of two
   statements. Two rims or more that go round no axis and run the same way round have the face outside them all, so they run clockwise about its normal. Or the shell's other faces are each on a plane, a cylinder or a cone (inside
   the hull of their edges and tip) or on the same surface: where every edge is inside the ellipsoid, which is convex, so is the solid, and the face's outward normal is the ellipsoid's own.
-- The second asks no rim which way it runs, so it also covers the single flat cut beside the axis of PF7477.
+- The second asks no rim which way it runs, so it also covers the single flat cut beside the axis of PF7477, and a round hole down the axis.
+- Both take each edge to be on the faces it bounds, so that is proved first, to the allowance (`build/ellipsoid.rs`): along a Bezier piece a point's squared share of the surface's size is a ratio of two polynomials, between the least and
+  the greatest ratio of their Bernstein coefficients. A rim 1.2e-5 off the ellipsoid or off its cap at an allowance of 1e-5 is refused as before (PF5745's tests).
+- Two of PF5745's tests change an answer, each from a refusal to the closed form. `a_cut_ellipsoid_on_a_tilted_cap_is_decided_alike_from_either_arc`, the cap 5e-6 along the axis: each edge is within the allowance of both its faces, and
+  only a level circle that no edge is on reached 1.2e-5 from the cap. `a_cut_ellipsoid_is_decided_alike_however_far_along_its_axis_...`, a rim 1.0005e-5 outside along its radius: 7.2e-6 from the ellipsoid, which leans there.
 - Not the pin's rule: `revolution_of` takes the half the ellipse's parameter starts on, and reads these same solids as the piece cut away where the file starts the ellipse on the other side
   (bug:step-squashed-ball-half-by-where-its-ellipse-starts).
 - Still refused (`EitherHalf`): one rim, in a shell that reaches past the ellipsoid (a dimple in a block, which the file does not tell from a knob) or has a face on another kind of surface (a rounded rim).
-- Tests, in `sc_b17_step.rs`: the hole (against its integral) and the cut at four angles (closed form), with the ellipse started on either side; a bowl with a flat floor, in the four ways to write its start and sense.
+- Tests, in `sc_b17_step.rs`: the hole (against its integral) and the cut at four angles (closed form), and a hole down the axis (closed form), with the ellipse started on either side; a bowl with a flat floor, in the four ways to write its start and sense.
 - sampled: none. retries: none.

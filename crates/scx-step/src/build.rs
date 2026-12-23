@@ -22,7 +22,6 @@ use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
-use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -50,9 +49,11 @@ use crate::{
 };
 
 mod curveless;
+mod ellipsoid;
 mod slivers;
 mod voids;
 
+use ellipsoid::{Ellipsoid, Ruled};
 use voids::Voids;
 
 type Result<T> = core::result::Result<T, BuildError>;
@@ -2101,6 +2102,10 @@ impl Reading<'_> {
     ///   region is then on the ellipsoid's inner side of this face, whose outward normal is so
     ///   the ellipsoid's own.
     ///
+    /// Both take the file at its word that each edge is on the faces it bounds, so that is shown
+    /// first, to the allowance: a rim off the ellipsoid, or off the plane of its cut, proves
+    /// nothing.
+    ///
     /// `None` where neither holds (a block with one dimple: its rim bounds a dimple or a knob,
     /// and the file does not say which), or where the halves' normals do not tell them apart.
     ///
@@ -2115,9 +2120,14 @@ impl Reading<'_> {
         shell: &ShellPlan,
         rec: &mut geom::Recognize<'_>,
     ) -> Result<Option<f64>> {
-        let Some(ball) = Ellipsoid::of(e, self.asm.allowance()) else {
+        let Some(ball) = Ellipsoid::of(&e.conic, e.axis, self.asm.allowance()) else {
             return Ok(None);
         };
+        // Both statements are about rims on the ellipsoid.
+        let mine = part.loops.iter().flat_map(|l| &l.uses);
+        if !mine.clone().all(|&(x, _)| ball.has_on_it(&self.asm, x)) {
+            return Ok(None);
+        }
         let rims = || {
             let [first, _, ..] = part.loops.as_slice() else {
                 return None;
@@ -2138,7 +2148,7 @@ impl Reading<'_> {
         let Some(leaves) = rims().or_else(region) else {
             return Ok(None);
         };
-        let Some(at) = part.loops.iter().flat_map(|l| &l.uses).find_map(|&(x, _)| {
+        let Some(at) = mine.clone().find_map(|&(x, _)| {
             let (curve, over) = self.asm.edge_run(x)?;
             Some(curve.point(over.min() + 0.5 * over.length()))
         }) else {
@@ -2184,23 +2194,22 @@ impl Reading<'_> {
             .flat_map(|l| l.uses.iter().map(|&(x, _)| x))
             .collect();
         faces.iter().filter(|f| f.entity != part.id).all(|f| {
-            let tip = match f.lies {
-                Lies::Ruled(tip) => tip,
+            let mut edges = f.loops.iter().flatten().map(|&(x, _)| x);
+            match f.lies {
+                // `part`'s own edges are on the ellipsoid already.
+                Lies::Ruled(on) => {
+                    on.tip.is_none_or(|p| ball.holds(p))
+                        && edges.all(|x| {
+                            on.has_on_it(&self.asm, x)
+                                && (own.contains(&x) || ball.holds_edge(&self.asm, x))
+                        })
+                }
                 // On the same surface, written once.
-                Lies::Halves(surface) if surface == part.surface => return true,
-                Lies::Halves(_) | Lies::Other => return false,
-            };
-            tip.is_none_or(|p| ball.holds(p))
-                // This face's own edges are on its surface.
-                && f.loops
-                    .iter()
-                    .flatten()
-                    .filter(|(x, _)| !own.contains(x))
-                    .all(|&(x, _)| {
-                        self.asm
-                            .edge_run(x)
-                            .is_some_and(|(curve, over)| ball.holds_edge(curve, over))
-                    })
+                Lies::Halves(surface) => {
+                    surface == part.surface && edges.all(|x| ball.has_on_it(&self.asm, x))
+                }
+                Lies::Other => false,
+            }
         })
     }
 
@@ -2290,93 +2299,12 @@ struct Seen {
 /// Where a face lies, for its reach ([`Reading::shell_inside`]).
 #[derive(Clone, Copy)]
 enum Lies {
-    /// On a plane, a cylinder or a cone (its tip given), inside the hull of its edges and tip.
-    Ruled(Option<Point3>),
+    /// On a surface of straight lines, inside the hull of its edges (and a cone's tip).
+    Ruled(Ruled),
     /// On either half of the revolved conic of this surface entity.
     Halves(u64),
     /// On another surface.
     Other,
-}
-
-/// The ellipsoid a whole revolved circle or ellipse sweeps.
-struct Ellipsoid {
-    centre: Point3,
-    axis: Vec3,
-    /// Its reach along the axis and off it.
-    reach: [f64; 2],
-    /// How far a point off it still counts as on it.
-    within: f64,
-}
-
-/// The equal parts an edge is read in, whose control points lie close to it.
-const EDGE_PARTS: u32 = 16;
-
-impl Ellipsoid {
-    /// The surface of the face `e` where its conic is centred on the axis with one of its own
-    /// axes along it, both within `within` at its reach; else it is no ellipsoid.
-    fn of(e: &Either, within: f64) -> Option<Self> {
-        let (centre, off, axis) = e.axis;
-        let (frame, [a, b]) = match &e.conic {
-            Curve::Circle(k) => (*k.frame(), [k.radius().mm(); 2]),
-            Curve::Ellipse(k) => (*k.frame(), [k.semi_x().mm(), k.semi_y().mm()]),
-            _ => return None,
-        };
-        let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
-        // Its plane holds the axis, and unless it is a circle so does one of its own axes.
-        let [along, across] = if x.dot(axis).abs() >= y.dot(axis).abs() {
-            [a, b]
-        } else {
-            [b, a]
-        };
-        let lean = if a == b {
-            frame.z().as_vec().dot(axis).abs()
-        } else {
-            x.cross(axis).length().min(y.cross(axis).length())
-        };
-        (off.length() <= within && lean * a.max(b) <= within && along > 0.0 && across > 0.0)
-            .then_some(Self {
-                centre,
-                axis,
-                reach: [along, across],
-                within,
-            })
-    }
-
-    /// Whether `p` is inside it, or outside by no more than its `within`: past it by less than
-    /// the way in along the line to its centre.
-    fn holds(&self, p: Point3) -> bool {
-        let w = p - self.centre;
-        let h = w.dot(self.axis);
-        let r = (w - self.axis * h).length();
-        let share = fmath::hypot(h / self.reach[0], r / self.reach[1]);
-        share <= 1.0 || w.length() * (1.0 - 1.0 / share) <= self.within
-    }
-
-    /// Whether it holds the piece `over` of `curve`: every control point of its Bezier form,
-    /// read in [`EDGE_PARTS`] parts, whose hull holds the curve.
-    fn holds_edge(&self, curve: &Curve, over: Extent1d) -> bool {
-        let at = |k: u32| {
-            if k == EDGE_PARTS {
-                over.max()
-            } else {
-                over.min() + over.length() * f64::from(k) / f64::from(EDGE_PARTS)
-            }
-        };
-        (0..EDGE_PARTS).all(|k| {
-            Extent1d::new(at(k), at(k + 1))
-                .and_then(|part| curve.nurbs_form(part).ok())
-                .is_some_and(|form| {
-                    form.curve
-                        .weights()
-                        .is_none_or(|w| w.iter().all(|&w| w > 0.0))
-                        && form
-                            .curve
-                            .points()
-                            .iter()
-                            .all(|&p| self.holds(Point3::from_array(p)))
-                })
-        })
-    }
 }
 
 impl Seen {
@@ -2391,9 +2319,8 @@ impl Seen {
             },
             natural,
             lies: match surface {
-                Some(Surface::Plane(_) | Surface::Cylinder(_)) => Lies::Ruled(None),
-                Some(Surface::Cone(c)) => Lies::Ruled(Some(c.pole().point)),
-                _ => Lies::Other,
+                Some(s) => Ruled::of(s).map_or(Lies::Other, Lies::Ruled),
+                None => Lies::Other,
             },
         }
     }

@@ -1681,6 +1681,47 @@ fn a_squashed_ball_with_a_round_hole_in_its_side_imports_whole() {
     }
 }
 
+/// A blind round hole down the axis of a squashed ball, of radius 1 to a floor at z = 1: its
+/// rim is a circle round the axis with a round wall beside it, not a disk. The hole takes
+/// `2 pi` times the integral of `r (3 sqrt(1 - r^2 / 25) - 1)` to 1, `50 pi (1 - 0.96^1.5) - pi`,
+/// from the ball's `100 pi`.
+#[test]
+fn a_squashed_ball_with_a_hole_down_its_axis_imports_whole() {
+    for far in [false, true] {
+        let mut w = E::default();
+        let ball = squashed_ball(&mut w, far);
+        let ring = |w: &mut E, z: f64| {
+            let a = w.axis([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let c = w.add(format!("CIRCLE('',#{a},1.)"));
+            let v = w.vertex([1.0, 0.0, z]);
+            (w.add(format!("EDGE_CURVE('',#{v},#{v},#{c},.T.)")), a)
+        };
+        let (rim, _) = ring(&mut w, 3.0 * 0.96_f64.sqrt());
+        let (foot, a) = ring(&mut w, 1.0);
+        let wall = w.add(format!("CYLINDRICAL_SURFACE('',#{a},1.)"));
+        let plane = w.add(format!("PLANE('',#{a})"));
+        let hole = w.bound(&[(rim, false)], false, true);
+        let (upper, lower) = (
+            w.bound(&[(rim, true)], false, true),
+            w.bound(&[(foot, false)], false, true),
+        );
+        let floor = w.bound(&[(foot, true)], false, true);
+        let faces = [
+            w.face(&[hole], ball, true),
+            w.face(&[upper, lower], wall, false),
+            w.face(&[floor], plane, true),
+        ];
+        let volume = PI * (101.0 - 50.0 * (1.0 - 0.96 * 0.96_f64.sqrt()));
+        let b = whole_solid(&w.solid(&faces, 1e-7)).unwrap_or_else(|e| panic!("far {far}: {e}"));
+        assert_eq!(b.faces().len(), 3);
+        assert!(
+            rel(vol(&b), volume) < 1e-6,
+            "far {far}: {} of {volume}",
+            vol(&b)
+        );
+    }
+}
+
 /// A squashed ball cut by a plane through (0, 0, 1) that leans on its axis (row PF7601), on the
 /// side the plane's normal points from. Stretched back to the ball of radius 5, the plane is at
 /// some h from its centre, so what is left is 3/5 of the ball less the cap past h,

@@ -367,7 +367,7 @@ type Span = ([f64; 2], Vec<[f64; 4]>);
 
 /// The Bezier pieces of a clamped form, one a knot span: each span's parameters and its
 /// homogeneous control points, cut out exactly by knot insertion ([`NurbsCurve::split`]).
-fn bezier_spans(form: &NurbsCurve<3>) -> Option<Vec<Span>> {
+pub(super) fn bezier_spans(form: &NurbsCurve<3>) -> Option<Vec<Span>> {
     let homogeneous = |c: &NurbsCurve<3>| -> Vec<[f64; 4]> {
         match (c.weighted_points(), c.weights()) {
             (Some(wp), Some(w)) => wp
