@@ -1725,11 +1725,17 @@ fn trace_links(
     // row PF101: links whose start at a join waits for the link across it ([`Begun::Waits`]),
     // with their refusal at the middle; the first such refusal is the trace's where none starts
     let mut waiting: Vec<(usize, LinkAsk<'_, '_>, [f64; 2], TraceError)> = Vec::new();
+    // row PF7176: the links whose run is the trace before's, its joints with each other settled
+    // there
+    let mut kept = vec![false; n];
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
         let same = |first| before.and_then(|b| b.same_across_seams(link.sole(), centred, first));
         let (joins, beside) = link_context(body, chain, k, link)?;
         if let Some(r) = same(None) {
             *off |= off_own(body, r);
+            if let Some(k) = kept.get_mut(k) {
+                *k = true;
+            }
             if let Some(slot) = slots.get_mut(k) {
                 *slot = Some((r.clone(), (m, None, joins, beside, [None; 2], [false; 2])));
             }
@@ -1796,6 +1802,9 @@ fn trace_links(
         }
         if n == 1 {
             lone_off = middle_off.map(|f| (link.sole(), f));
+        }
+        if let Some(k) = kept.get_mut(k) {
+            *k = ran_on;
         }
         // the trace before ran a restarted link on already
         let most_on = if ran_on { 0 } else { crate::runout::RUN_ON };
@@ -1864,6 +1873,11 @@ fn trace_links(
     // section both reach (the pin's Join). The next link moves where its spine has that
     // section, else the one before
     let pairs = n - usize::from(!chain.is_closed());
+    // row PF7176: a joint of two links the trace before ran is as that trace left it: moved
+    // again from runs that end at it already, one link would be marched without the crossing
+    // it was moved onto
+    let settled =
+        |k: usize, next: usize| kept.get(k) == Some(&true) && kept.get(next) == Some(&true);
     // row PF2362: whether link `k`'s end `end` takes a radial section
     let on_radial = |k: usize, end: usize| {
         sections
@@ -1890,7 +1904,7 @@ fn trace_links(
         } else {
             edge.start().id()
         };
-        if still(a) || still(b) || !chain.turns_at(v) {
+        if settled(k, next) || still(a) || still(b) || !chain.turns_at(v) {
             continue;
         }
         let (ea, eb) = (usize::from(la.is_forward()), usize::from(!lb.is_forward()));
@@ -1956,7 +1970,7 @@ fn trace_links(
         // (below), as the pin's one spine of the smooth sequence; one joined across a sharp
         // side edge is not (row `PF2333`)
         let turned = chain.turns_at(v);
-        if still(a) || still(b) || chain.across_at(v) {
+        if settled(k, next) || still(a) || still(b) || chain.across_at(v) {
             continue;
         }
         let (ea, eb) = (usize::from(la.is_forward()), usize::from(!lb.is_forward()));

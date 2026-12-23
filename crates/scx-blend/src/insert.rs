@@ -12192,9 +12192,26 @@ fn mixed_passes(
         if part.is_empty() {
             continue;
         }
-        let mut p =
-            crate::plan::plan_under(&at, &part, tolerance, budget, cx.stop, cx.settings.proofs)
-                .map_err(InsertError::Plan)?;
+        // the faces the pass before made, other rounds of this same blend
+        let laid: Vec<FaceId> = passes
+            .iter()
+            .flat_map(
+                |(_, made, fills): &(Changes, Vec<MadeFace>, Vec<MadeFill>)| {
+                    let filled = fills.iter().flat_map(|f| f.faces.iter().copied());
+                    made.iter().map(MadeFace::face).chain(filled)
+                },
+            )
+            .collect();
+        let mut p = crate::plan::plan_beside(
+            &at,
+            &part,
+            &laid,
+            tolerance,
+            budget,
+            cx.stop,
+            cx.settings.proofs,
+        )
+        .map_err(InsertError::Plan)?;
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
         let found = wraps(body, &p, &part);
         if !found.is_empty() {
@@ -12223,8 +12240,16 @@ fn mixed_passes(
                 }
                 bridged.push((arc, asked));
             }
-            p = crate::plan::plan_under(&at, &part, tolerance, budget, cx.stop, cx.settings.proofs)
-                .map_err(InsertError::Plan)?;
+            p = crate::plan::plan_beside(
+                &at,
+                &part,
+                &laid,
+                tolerance,
+                budget,
+                cx.stop,
+                cx.settings.proofs,
+            )
+            .map_err(InsertError::Plan)?;
         }
         // row PF2005: a 3x2 corner of the asked plan whose two rounds this split puts in
         // different passes: built by the second pass on the first pass's round where
@@ -18116,6 +18141,9 @@ impl Insert<'_> {
                     }
                     continue;
                 }
+                if let Some(cause) = self.rolled_back_unjoined(r.face(), old, f.sole()) {
+                    return Err(cause);
+                }
                 self.replace_use(r.face(), old, &news, against)?;
             }
             let [a, b] = pair;
@@ -19203,6 +19231,33 @@ impl Insert<'_> {
                 .iter()
                 .any(|&v| self.end_seam(e, v).is_some() && !self.end_run_on_own(e, v))
         })
+    }
+
+    /// Row `PF7374`: the refusal of `e`'s run on `face`, a smooth neighbour of its own faces,
+    /// that rolls back over a seam onto its own face and joins the next link's run past it by a
+    /// piece the two runs do not share ([`Self::rolls_back_from`] takes the others): `face`
+    /// has no use of `old` for the run's rail to take the place of, and the rail's own place
+    /// there, from the seam to the run's other end, is not built. [`crate::TraceError::RollOn`]
+    /// at that seam and the face rolled back onto; `None` where `face` holds `old`, or the run
+    /// does not roll on.
+    fn rolled_back_unjoined(&self, face: FaceId, old: EdgeId, e: EdgeId) -> Option<InsertError> {
+        if self.uses(face, old) {
+            return None;
+        }
+        let planned = corner::planned_of(self.plan, e)?;
+        let runs = planned.trace()?.runs();
+        let seam = planned
+            .seams()
+            .iter()
+            .find(|s| runs.get(s.run).is_some_and(|r| r.covers(e)))?;
+        Some(InsertError::Plan(PlanError::trace(
+            planned.ask(),
+            crate::TraceError::RollOn {
+                edge: e,
+                boundary: seam.boundary,
+                face: seam.at.onto,
+            },
+        )))
     }
 
     /// Row `PF2489`: the other end `a` of a link `e` at `v` whose run on a smooth neighbour
