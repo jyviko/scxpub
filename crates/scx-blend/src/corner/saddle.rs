@@ -396,7 +396,7 @@ fn rolled_corner(
         return Ok(Read::Other);
     }
     let size = |e: EdgeId| size_of(plan, asks, e).map(Length::mm);
-    let (Some(big_r), Some(r), Some(r_b)) = (size(odd), size(a), size(b)) else {
+    let (Some(_), Some(r), Some(r_b)) = (size(odd), size(a), size(b)) else {
         return Ok(Read::Other);
     };
     // one radius along the pair, so the second pass rolls one ball along the arc
@@ -516,6 +516,18 @@ fn foretold(
     }
     let end = crate::runout::end_at(body, c.odd, c.vertex);
     let leaves = crate::runout::run_at(plan, c.odd, c.vertex).map_or(&[][..], |(_, l)| l);
+    Ok(Some(run_ends(body, leaves, end, c.runs)))
+}
+
+/// Where the rails of an odd round whose crossings are `leaves` leave the pair `runs` at its end
+/// `end` ([`foretold`]). It reads the crossings alone, so nothing the trace holds between the
+/// round's ends can change it, and every uncertainty is taken off.
+fn run_ends(
+    body: &Brep,
+    leaves: &[crate::Leave],
+    end: Option<usize>,
+    runs: [&[EdgeId]; 2],
+) -> Result<[RunEnd; 2], RollRefusedWhy> {
     // the one rail that leaves over the run; a contact is no crossing
     let over = |run: &[EdgeId]| -> Option<(usize, RunEnd)> {
         let mut on = leaves
@@ -535,15 +547,15 @@ fn foretold(
             },
         ))
     };
-    let [Some((i, a)), Some((j, b))] = c.runs.map(over) else {
-        return Ok(Some(Err(RollRefusedWhy::NoArc)));
+    let [Some((i, a)), Some((j, b))] = runs.map(over) else {
+        return Err(RollRefusedWhy::NoArc);
     };
     let apart = (a.point - b.point).length() - a.within - b.within;
-    Ok(Some(if i != j && apart > ROOM * tol {
+    if i != j && apart > ROOM * body.resolution().approx().mm() {
         Ok([a, b])
     } else {
         Err(RollRefusedWhy::NoArc)
-    }))
+    }
 }
 
 /// A length pair run `j` of the corner `c` is established to keep between where `c`'s odd
@@ -1681,5 +1693,225 @@ mod tests {
                 .map(|v| (slab.vertex(v).unwrap().point() - far).length());
             assert!(gap[0].min(gap[1]) < 1e-9, "d {d}: {gap:?}");
         }
+    }
+
+    /// The edge of `body` between the points `a` and `b`.
+    fn between(body: &Brep, a: [f64; 3], b: [f64; 3]) -> EdgeId {
+        let is = |v: VertexId, p: [f64; 3]| {
+            (body.vertex(v).unwrap().point() - Point3::new(p[0], p[1], p[2])).length() < 1e-9
+        };
+        body.edges()
+            .find(|e| {
+                let [s, t] = e.ends();
+                (is(s, a) && is(t, b)) || (is(s, b) && is(t, a))
+            })
+            .unwrap()
+            .id()
+    }
+
+    /// A rail's crossing of the straight edge `e`, `d` from its end at `v`, known to `bound`.
+    fn crossing(
+        body: &Brep,
+        rail: usize,
+        e: EdgeId,
+        v: VertexId,
+        d: f64,
+        bound: f64,
+    ) -> crate::Leave {
+        let edge = body.edge(e).unwrap();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            panic!("an edge with a curve");
+        };
+        let long = (curve.point(interval.max()) - curve.point(interval.min())).length();
+        let share = if edge.start().id() == v {
+            d / long
+        } else {
+            1.0 - d / long
+        };
+        let at = interval.evaluate(share);
+        crate::Leave {
+            rail,
+            end: 0,
+            t: [0.0; 2],
+            point: curve.point(at),
+            bound,
+            edge: e,
+            at,
+            on_edge: curve.point(at),
+            gap: 0.0,
+            onto: edge.fins().next().unwrap().face,
+            vertex: None,
+            smooth: false,
+            slight: false,
+            owed: None,
+            contact: None,
+        }
+    }
+
+    /// A corner at `vertex` whose odd round leaves `runs` at `ends`.
+    fn rolled_at(
+        vertex: VertexId,
+        odd: EdgeId,
+        runs: [Vec<EdgeId>; 2],
+        ends: [RunEnd; 2],
+    ) -> RolledCorner {
+        RolledCorner {
+            corner: SaddleCorner {
+                vertex,
+                odd,
+                pair: [runs[0][0], runs[1][0]],
+                runs,
+                radius: 1.0,
+                along: Along::Arc,
+            },
+            needs: true,
+            ends: Some(Ok(ends)),
+        }
+    }
+
+    /// Row `PF7282`: the test on the odd round's two crossings takes every uncertainty off, so a
+    /// worse bound never admits a corner; it asks for a crossing of each pair run by a rail of
+    /// its own, at whatever stations the two stand; and one on another trim, at the round's
+    /// other end or that is a contact alone is no crossing of the run.
+    #[test]
+    fn a_worse_bound_never_admits_a_corner() {
+        let b = block(10.0, 8.0, 5.0);
+        let o = [0.0; 3];
+        let [x, y] = [[10.0, 0.0, 0.0], [0.0, 8.0, 0.0]].map(|p| between(&b, o, p));
+        let far = between(&b, [10.0, 0.0, 0.0], [10.0, 8.0, 0.0]);
+        let v = b
+            .edge(x)
+            .unwrap()
+            .ends()
+            .into_iter()
+            .find(|v| b.edge(y).unwrap().ends().contains(v))
+            .unwrap();
+        let read =
+            |l: [crate::Leave; 2]| run_ends(&b, &l, Some(0), [&[x], &[y]]).map(|e| e.map(|e| e.at));
+        let two = |d: [f64; 2], bound: f64| {
+            [
+                crossing(&b, 0, x, v, d[0], bound),
+                crossing(&b, 1, y, v, d[1], bound),
+            ]
+        };
+        // the arc between them just over ten tolerances and just under
+        let room = ROOM * b.resolution().approx().mm();
+        // each crossing may stand off by its edge's own accuracy too
+        let own = [x, y].map(|e| crate::chain::accuracy(&b, b.edge(e).unwrap()));
+        let leg = (room + own[0] + own[1]) / core::f64::consts::SQRT_2;
+        assert!(read(two([1.01 * leg; 2], 0.0)).is_ok());
+        assert_eq!(read(two([0.99 * leg; 2], 0.0)), Err(RollRefusedWhy::NoArc));
+        // under it, no bound admits; over it, one that reaches the cut refuses
+        for bound in [1e-9, 1e-6, 1e-4, 1e-2, 1.0] {
+            assert_eq!(
+                read(two([0.99 * leg; 2], bound)),
+                Err(RollRefusedWhy::NoArc),
+                "{bound}"
+            );
+        }
+        assert_eq!(
+            read(two([1.01 * leg; 2], 0.01 * room)),
+            Err(RollRefusedWhy::NoArc)
+        );
+        // unlike setbacks at unlike stations
+        let mut apart = two([1.0, 2.5], 1e-9);
+        apart[1].t = [0.3; 2];
+        let ats = read(apart).unwrap();
+        assert!((ats[0] - apart[0].at).abs() < 1e-12 && (ats[1] - apart[1].at).abs() < 1e-12);
+        // another trim, one rail twice, the other end, a contact
+        let mut bad = [two([1.0; 2], 1e-9); 4];
+        bad[0][1] = crossing(&b, 1, far, b.edge(far).unwrap().ends()[0], 1.0, 1e-9);
+        bad[1][1].rail = 0;
+        bad[2][1].end = 1;
+        bad[3][1].contact = Some([0.0; 2]);
+        for l in bad {
+            assert_eq!(read(l), Err(RollRefusedWhy::NoArc), "{l:?}");
+        }
+    }
+
+    /// Row `PF7282`: the room on a run is its own length between the crossings, bounds off: on
+    /// a short run where the smaller of two setbacks alone fits, where another corner's round
+    /// takes the other end, and on a run that comes back beside the corner, whose far end
+    /// stands 0.2 from the odd edge's line with 20 of run between.
+    #[test]
+    fn a_run_s_room_is_its_own_length() {
+        let b = block(10.0, 0.2, 5.0);
+        let at = [
+            [0.0; 3],
+            [10.0, 0.0, 0.0],
+            [10.0, 0.2, 0.0],
+            [0.0, 0.2, 0.0],
+        ];
+        let [e0, e1, e2, e3] = [0, 1, 2, 3].map(|i| between(&b, at[i], at[(i + 1) % 4]));
+        let shared = |a: EdgeId, c: EdgeId| {
+            let ends = b.edge(c).unwrap().ends();
+            b.edge(a)
+                .unwrap()
+                .ends()
+                .into_iter()
+                .find(|v| ends.contains(v))
+                .unwrap()
+        };
+        let (v, w) = (shared(e0, e3), shared(e2, e3));
+        let odd = between(&b, at[0], [0.0, 0.0, 5.0]);
+        let end = |e: EdgeId, from: VertexId, d: f64, within: f64| {
+            let l = crossing(&b, 0, e, from, d, within);
+            RunEnd {
+                edge: e,
+                at: l.at,
+                point: l.point,
+                within,
+            }
+        };
+        let zone = 2.0 * crate::chain::accuracy(&b, b.edge(e0).unwrap());
+        // round the block and back: 9 + 0.2 + 10, and the short side
+        let one = |d: [f64; 2], within: f64| {
+            rolled_at(
+                v,
+                odd,
+                [vec![e0, e1, e2], vec![e3]],
+                [end(e0, v, d[0], within), end(e3, v, d[1], within)],
+            )
+        };
+        let c = one([1.0, 0.15], 0.0);
+        let left = |found: &[RolledCorner], j: usize| run_left(&b, found, &found[0], j);
+        let found = [c];
+        assert!((left(&found, 0) - (19.2 - 3.0 * zone)).abs() < 1e-9);
+        assert!((left(&found, 1) - (0.05 - zone)).abs() < 1e-9);
+        // the larger setback takes the short run whole
+        assert_eq!(left(&[one([1.0, 0.25], 0.0)], 1), 0.0);
+        // a worse bound leaves less, never more
+        assert!(left(&[one([1.0, 0.15], 0.01)], 1) < 0.05 - 0.009);
+        assert_eq!(left(&[one([1.0, 0.15], 0.1)], 1), 0.0);
+        // another corner's round takes the far end: both off, and nothing where they cross
+        let other = |d: [f64; 2]| {
+            rolled_at(
+                w,
+                odd,
+                [vec![e2, e1, e0], vec![e3]],
+                [end(e2, w, d[0], 0.0), end(e3, w, d[1], 0.0)],
+            )
+        };
+        let both = [one([1.0, 0.05], 0.0), other([2.0, 0.1])];
+        assert!((left(&both, 0) - (17.2 - 3.0 * zone)).abs() < 1e-9);
+        assert!((left(&both, 1) - (0.05 - zone)).abs() < 1e-9);
+        let crossed = [one([1.0, 0.15], 0.0), other([2.0, 0.1])];
+        assert_eq!(left(&crossed, 1), 0.0);
+        // past each other on another edge of the run
+        let past = [
+            rolled_at(
+                v,
+                odd,
+                [vec![e0, e1, e2], vec![e3]],
+                [end(e2, w, 3.0, 0.0), end(e3, v, 0.05, 0.0)],
+            ),
+            rolled_at(
+                w,
+                odd,
+                [vec![e2, e1, e0], vec![e3]],
+                [end(e0, v, 3.0, 0.0), end(e3, w, 0.05, 0.0)],
+            ),
+        ];
+        assert_eq!(left(&past, 0), 0.0);
     }
 }
