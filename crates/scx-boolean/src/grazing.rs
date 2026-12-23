@@ -54,9 +54,9 @@ use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::{Along, AlongForm, Surface};
 
-use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
+use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{Side, edge_foot, face_foot, surface_foot};
 use crate::split_faces::{Cut, Sectioned};
 use crate::trim::Joined;
@@ -67,6 +67,14 @@ const BOXES: usize = 4096;
 
 /// The most doublings of a step across a cut: from the coincidence past any body's size.
 const STEPS: usize = 40;
+
+/// The most steps to a foot on a net: a near one is come to in two or three, and one not come
+/// to only leaves a part unproved.
+const FOOT_STEPS: usize = 8;
+
+/// The most uv boxes of a net tried for one part's feet, each grown by what the last was short:
+/// what the last one is still short of widens the reading.
+const COVER_TRIES: usize = 4;
 
 /// The even steps a walk is read again at, where its doubled ones passed over a cut.
 const ACROSS: u32 = 24;
@@ -404,146 +412,320 @@ fn heights_over(t: &Surface, s: &Surface, uv: Extent2d) -> Option<Ivl> {
 }
 
 /// Where a surface no closed form gives distances from (a NURBS or procedural one) is read
-/// beside a box: the foot of the box's middle on it, and the frame there.
+/// beside a box: a point of it near the foot of the box's middle, and the frame there. The
+/// point is a guess, and only sizes what [`Beside::heights`] proves.
 struct Beside<'a> {
     on: &'a Surface,
     foot: Point2,
-    at: Point3,
-    /// Two vectors whose products with the partials at the foot are 1 and 0: a step from the
-    /// foot has the uv parts its products with them are, to first order.
+    /// Two vectors whose products with the partials at the foot are 1 and 0, to rounding: a
+    /// step from the foot has the uv parts its products with them are, to first order.
     dual: [Vec3; 2],
-    /// The unit normal, and the partials.
+    /// The unit normal.
     normal: Vec3,
-    along: [Vec3; 2],
-    /// The signed distance of the box's middle, where its foot is square to the surface;
+    /// The signed distance of the box's middle, where the foot is square to the surface;
     /// `None` where the surface ends short of it.
     height: Option<f64>,
     /// How far from the foot's normal the box's middle stands.
     aside: f64,
 }
 
+/// What [`Beside::heights`] proves of a box.
+struct Read {
+    /// The signed distances of its points from the sheet over `on`.
+    heights: Ivl,
+    /// A uv box of the surface that holds the point of the sheet each is read from.
+    on: Extent2d,
+}
+
 impl<'a> Beside<'a> {
-    /// The frame at the foot of `p` on the surface of `of`; `None` where the surface has no tangent plane.
-    fn new(
-        (of, side): (Face<'a>, Side),
-        p: Point3,
-        near: Option<Point2>,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<Self>, BooleanError> {
-        budget.charge(1)?;
-        let on = of.surface();
-        let foot = on
-            .invert(p, near, None, budget, stop)
-            .map_err(|e| {
-                BooleanError::of_surface(e, side.operand(), of.id(), NurbsSite::SurfaceFoot)
-            })?
-            .into_foot();
-        let jet = on.jet::<1>(foot.at, [Approach::Above; 2]);
-        let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
-            return Ok(None);
+    /// The frame near the foot of `p` on `on`, stepped to from `near`; `None` where the surface
+    /// has no tangent plane.
+    fn new(on: &'a Surface, p: Point3, near: Point2) -> Option<Self> {
+        let domain = on.domain();
+        let held = |x: f64, dom: ParamDomain| match dom {
+            ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
+            ParamDomain::AtLeast { from, .. } => x.max(from),
+            ParamDomain::AtMost { to, .. } => x.min(to),
+            _ => x,
         };
-        let Some(n) = on.normal(foot.at, [Approach::Above; 2]) else {
-            return Ok(None);
+        let mut foot = near;
+        let mut left = FOOT_STEPS;
+        let dual = loop {
+            let jet = on.jet::<1>(foot, [Approach::Above; 2]);
+            let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);
+            let c = su.cross(sv);
+            let area = c.length_squared();
+            (area.is_finite() && area > 0.0).then_some(())?;
+            let dual = [sv.cross(c) * (1.0 / area), c.cross(su) * (1.0 / area)];
+            let w = p - on.point(foot);
+            let next = Point2::new(
+                held(foot.x + dual[0].dot(w), domain.u),
+                held(foot.y + dual[1].dot(w), domain.v),
+            );
+            let still = |a: f64, b: f64| (a - b).abs() <= 1e-12 * (1.0 + a.abs());
+            left -= 1;
+            if left == 0 || still(next.x, foot.x) && still(next.y, foot.y) {
+                break dual;
+            }
+            foot = next;
         };
-        let normal = n.as_vec();
-        let c = su.cross(sv);
-        let area = c.length_squared();
-        if !(area.is_finite() && area > 0.0) {
-            return Ok(None);
-        }
-        let dual = [sv.cross(c) * (1.0 / area), c.cross(su) * (1.0 / area)];
-        let w = p - foot.point;
+        let normal = on.normal(foot, [Approach::Above; 2])?.as_vec();
+        let w = p - on.point(foot);
         let up = normal.dot(w);
         let aside = (w - normal * up).length();
         // The foot's own rounding, and its search's gap.
         let square = aside <= 1e-6 * w.length() + 1e-9;
-        Ok(Some(Self {
+        Some(Self {
             on,
-            foot: foot.at,
-            at: foot.point,
+            foot,
             dual,
             normal,
-            along: [su, sv],
-            height: square.then_some(foot.distance.copysign(up)),
+            height: square.then_some(up),
             aside,
-        }))
+        })
     }
 
-    /// The signed distance from the surface of every point of `s` over `uv`, enclosed
-    /// (positive on its normal's side), `uv` holding the box's middle; `None` where it is not
-    /// proved.
+    /// The signed distance of every point of `s`, a part of a surface, from the sheet of this one
+    /// beside it, enclosed (positive on its normal's side); `None` where it is not proved.
     ///
     /// Read along one direction `c`, the cross product of the two `dual`: a box `W` of the
-    /// surface's uv is found such that for every point `p` of the box some `w` in `W` has
+    /// surface's uv is found such that for every point `p` of the part some `w` in `W` has
     /// `S(w) - p` square to both, so `p` stands off `S(w)` along `c` alone. That is Miranda's
     /// theorem: over `W`'s side at its least `u` the product of `S` with `dual[0]` is no more
-    /// than the box's least, over the side at its greatest no less than its greatest, and the
-    /// same for `v`. The distance is then at most the difference of the two along `c`, and its
-    /// side is told while the surface's normal over `W` stays within a quarter turn of `c`.
+    /// than the part's least, over the side at its greatest no less than its greatest, and the
+    /// same for `v`. The distance is then at most the difference of the two along `c`.
     ///
-    /// Where `W` is cut short by the surface's own end, what the products lack there is a step
-    /// square to `c`, and widens the reading by its length.
-    fn heights(&self, s: &Surface, uv: Extent2d) -> Option<Ivl> {
-        let from = |d: Vec3, r: Ivl| r - dot(d, self.at);
+    /// **One sheet.** The partials' products with `dual`, enclosed over `W`, make only matrices
+    /// with a positive diagonal and determinant ([`one_graph`]). So the two products take no pair
+    /// of values twice over `W`: the surface there is one graph over the plane across `c`, its
+    /// normal within a quarter turn of `c`, and `p` has one height and one side. With `linked`, a
+    /// uv box of the surface where a neighbouring part was read, that is proved over the box
+    /// holding both, so this part is read from the sheet the neighbour was, never from another
+    /// that comes near.
+    ///
+    /// Where `W` is cut short by the surface's own end, the theorem gives a `w` whose products are
+    /// off by no more than they lack there: a step square to `c`, which widens the reading by its
+    /// length.
+    fn heights(&self, s: &AlongForm<'_>, linked: Option<Extent2d>) -> Option<Read> {
         let [d0, d1] = self.dual;
-        let w0 = from(d0, s.range_along(d0, uv)?);
-        let w1 = from(d1, s.range_along(d1, uv)?);
-        let domain = self.on.domain();
-        // The box's image to first order, grown for the surface's bend: an eighth on each
-        // side, and in a direction it has no size in, by its size in the other.
-        let [l0, l1] = self.along.map(Vec3::length);
-        let span = |w: Ivl, at: f64, dom: ParamDomain, length: f64, across: f64| {
-            let pad = 0.125 * (w.hi - w.lo).max(0.25 * across / length) + 1e-9 * (1.0 + at.abs());
-            let (lo, hi) = (at + w.lo - pad, at + w.hi + pad);
-            Some(match dom {
-                ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
-                ParamDomain::AtLeast { from, .. } => (lo.max(from), hi),
-                ParamDomain::AtMost { to, .. } => (lo, hi.min(to)),
-                _ => (lo, hi),
-            })
-            .filter(|(lo, hi)| lo < hi)
-        };
-        let (u0, u1) = span(w0, self.foot.x, domain.u, l0, (w1.hi - w1.lo) * l1)?;
-        let (v0, v1) = span(w1, self.foot.y, domain.v, l1, (w0.hi - w0.lo) * l0)?;
-        let whole = Extent2d::from_bounds(u0, v0, u1, v1)?;
-        // How far short of the box's products the surface's stay at the sides.
-        let short = |d: Vec3, w: Ivl, low: Extent2d, high: Extent2d| {
-            let low = from(d, self.on.range_along(d, low)?).hi;
-            let high = from(d, self.on.range_along(d, high)?).lo;
-            let e = (low - w.lo).max(w.hi - high).max(0.0);
-            (low <= high && e.is_finite()).then_some(e)
-        };
-        let e0 = short(
-            d0,
-            w0,
-            Extent2d::from_bounds(u0, v0, u0, v1)?,
-            Extent2d::from_bounds(u1, v0, u1, v1)?,
-        )?;
-        let e1 = short(
-            d1,
-            w1,
-            Extent2d::from_bounds(u0, v0, u1, v0)?,
-            Extent2d::from_bounds(u0, v1, u1, v1)?,
-        )?;
-        let (axis, half) = self.on.normal_cone_over(whole)?;
-        let c = d0.cross(d1);
-        let c = if c.dot(self.normal) < 0.0 {
-            c * -1.0
-        } else {
-            c
-        };
-        let c = unit(c)?;
-        if unit(axis)?.dot(c) <= scx_num::fmath::sin(half) + 1e-12 {
-            return None;
+        let (on, over, short) = self.cover(s)?;
+        if let Some(l) = linked {
+            let both = on.union(l);
+            if both != on {
+                let both = self.on.along_form(both)?;
+                one_graph(&both.along(d0)?, &both.along(d1)?).then_some(())?;
+            }
         }
-        let k = s.range_along(c, uv)? - self.on.range_along(c, whole)?;
-        // A step `e0`, `e1` in the products is one of `e0 along[0] + e1 along[1]`, the pair
-        // dual to `dual`; `c` is square to `dual` and to unit length to rounding.
-        let aside = e0 * self.along[0].length() + e1 * self.along[1].length();
-        let slack =
-            (aside + 32.0 * f64::EPSILON * (k.mag() + self.at.to_vec().length())) * (1.0 + 1e-12);
-        let out = Ivl::new(k.lo - slack, k.hi + slack);
+        let square = Square::new([d0, d1], self.normal)?;
+        let k = s.range_along(square.along)? - over.range_along(square.along)?;
+        let heights = square.read(k, short.map(Ivl::from))?;
+        Some(Read { heights, on })
+    }
+
+    /// [`Beside::heights`]'s box `W` for `s`, the surface's terms over it, and the most each of
+    /// the two products is short of the part's at `W`'s sides.
+    fn cover(&self, s: &AlongForm<'_>) -> Option<(Extent2d, AlongForm<'a>, [f64; 2])> {
+        let [d0, d1] = self.dual;
+        let at = self.on.along_form(Extent2d::from_point(self.foot)?)?;
+        let domain = self.on.domain();
+        let way = |d, foot, dom| Way::new(s, &at, d, foot, dom);
+        let mut u = way(d0, self.foot.x, domain.u)?;
+        let mut v = way(d1, self.foot.y, domain.v)?;
+        let mut tries = COVER_TRIES;
+        loop {
+            let ((u0, u1), (v0, v1)) = (u.held()?, v.held()?);
+            let on = Extent2d::from_bounds(u0, v0, u1, v1)?;
+            let over = self.on.along_form(on)?;
+            let (g0, g1) = (over.along(d0)?, over.along(d1)?);
+            one_graph(&g0, &g1).then_some(())?;
+            u.read(g0.du, g0.dv * v.steps((v0, v1)));
+            v.read(g1.dv, g1.du * u.steps((u0, u1)));
+            tries -= 1;
+            // Both grow where they can; the box read last is the one answered.
+            if tries > 0 && [u.grow(g0.du.lo), v.grow(g1.dv.lo)].contains(&true) {
+                continue;
+            }
+            let side = |d, e: Option<Extent2d>| self.on.range_along(d, e?);
+            let e0 = u.lack(|t| side(d0, Extent2d::from_bounds(t, v0, t, v1)))?;
+            let e1 = v.lack(|t| side(d1, Extent2d::from_bounds(u0, t, u1, t)))?;
+            return Some((on, over, [e0, e1]));
+        }
+    }
+}
+
+/// One parameter of [`Beside::cover`]'s box: the product that goes with it, and how far the
+/// box goes.
+struct Way {
+    /// The product of the surface at the foot, and that of the part less it.
+    own: Ivl,
+    want: Ivl,
+    foot: f64,
+    /// The surface's own ends.
+    ends: (f64, f64),
+    lo: f64,
+    hi: f64,
+    /// What the product is short of the part's least at the low side, and of its greatest at the
+    /// high one.
+    short: [f64; 2],
+}
+
+impl Way {
+    /// The part's image to first order, an eighth of it more on each side.
+    fn new(
+        s: &AlongForm<'_>,
+        at: &AlongForm<'_>,
+        d: Vec3,
+        foot: f64,
+        dom: ParamDomain,
+    ) -> Option<Self> {
+        let own = at.range_along(d)?;
+        let want = s.range_along(d)? - own;
+        let pad = 0.125 * (want.hi - want.lo) + 1e-9 * (1.0 + foot.abs());
+        Some(Self {
+            own,
+            want,
+            foot,
+            ends: match dom {
+                ParamDomain::Bounded(e) => (e.min(), e.max()),
+                ParamDomain::AtLeast { from, .. } => (from, f64::INFINITY),
+                ParamDomain::AtMost { to, .. } => (f64::NEG_INFINITY, to),
+                _ => (f64::NEG_INFINITY, f64::INFINITY),
+            },
+            lo: (foot + want.lo - pad).min(foot),
+            hi: (foot + want.hi + pad).max(foot),
+            short: [0.0; 2],
+        })
+    }
+
+    /// The box's bounds, within the surface's ends.
+    fn held(&self) -> Option<(f64, f64)> {
+        let (lo, hi) = (self.lo.max(self.ends.0), self.hi.min(self.ends.1));
+        (lo < hi).then_some((lo, hi))
+    }
+
+    /// The steps from the foot over the box.
+    fn steps(&self, (lo, hi): (f64, f64)) -> Ivl {
+        let foot = Ivl::from(self.foot);
+        Ivl::new((Ivl::from(lo) - foot).lo, (Ivl::from(hi) - foot).hi)
+    }
+
+    /// What is short by the mean value from the foot, which is in the box: `slope` the product's
+    /// partial over it, `cross` what the other parameter adds.
+    fn read(&mut self, slope: Ivl, cross: Ivl) {
+        let (lo, hi) = (self.lo.max(self.ends.0), self.hi.min(self.ends.1));
+        let foot = Ivl::from(self.foot);
+        self.short = [
+            self.below(slope * (Ivl::from(lo) - foot) + cross),
+            self.above(slope * (Ivl::from(hi) - foot) + cross),
+        ];
+    }
+
+    fn below(&self, side: Ivl) -> f64 {
+        (Ivl::from(side.hi) - Ivl::from(self.want.lo)).hi.max(0.0)
+    }
+
+    fn above(&self, side: Ivl) -> f64 {
+        (Ivl::from(self.want.hi) - Ivl::from(side.lo)).hi.max(0.0)
+    }
+
+    /// Moves the sides the surface goes on past out by what is short there and half more;
+    /// whether any.
+    fn grow(&mut self, slope: f64) -> bool {
+        let [low, high] = self.short;
+        let (low, high) = (
+            if self.lo > self.ends.0 { low } else { 0.0 },
+            if self.hi < self.ends.1 { high } else { 0.0 },
+        );
+        self.lo -= 1.5 * low / slope;
+        self.hi += 1.5 * high / slope;
+        low > 0.0 || high > 0.0
+    }
+
+    /// The most that is short, a side at the surface's end read by its own product `along`: the
+    /// partial over the whole box blurs it (a rational net's holds its weight's change times
+    /// the box's length).
+    fn lack(&self, along: impl Fn(f64) -> Option<Ivl>) -> Option<f64> {
+        let [mut low, mut high] = self.short;
+        if low > 0.0 && self.lo <= self.ends.0 {
+            low = low.min(self.below(along(self.ends.0)? - self.own));
+        }
+        if high > 0.0 && self.hi >= self.ends.1 {
+            high = high.min(self.above(along(self.ends.1)? - self.own));
+        }
+        let most = low.max(high);
+        most.is_finite().then_some(most)
+    }
+}
+
+/// Whether two products with a surface, their partials enclosed over a box of its uv, take no
+/// pair of values twice there: every matrix the enclosures hold has a positive diagonal and
+/// determinant, and by the mean value along the segment between two places (the box holds it)
+/// the products differ by one of those matrices times the step.
+fn one_graph(a: &Along, b: &Along) -> bool {
+    a.du.lo > 0.0 && b.dv.lo > 0.0 && (a.du * b.dv - a.dv * b.du).lo > 0.0
+}
+
+/// The direction square to two vectors as they are stored, with what its rounding and theirs
+/// can do to a reading along it, however skew the two are.
+struct Square {
+    /// The stored direction, of unit length to rounding.
+    along: Vec3,
+    /// How far it stands from the exact one.
+    lean: Ivl,
+    /// The lengths of the pair dual to the two in their plane.
+    dual: [Ivl; 2],
+}
+
+impl Square {
+    /// The direction square to `d`, on the side of `up`; `None` where rounding leaves none.
+    fn new(d: [Vec3; 2], up: Vec3) -> Option<Self> {
+        let [a, b] = d;
+        let along = unit(a.cross(b))?;
+        let along = if along.dot(up) < 0.0 {
+            along * -1.0
+        } else {
+            along
+        };
+        let minor = |p: f64, q: f64, r: f64, s: f64| {
+            Ivl::from(p) * Ivl::from(q) - Ivl::from(r) * Ivl::from(s)
+        };
+        let cross = [
+            minor(a.y, b.z, a.z, b.y),
+            minor(a.z, b.x, a.x, b.z),
+            minor(a.x, b.y, a.y, b.x),
+        ];
+        let length = |v: [Ivl; 3]| (v[0].square() + v[1].square() + v[2].square()).sqrt();
+        let whole = length(cross);
+        (whole.lo > 0.0).then_some(())?;
+        let lean = |turn: f64| {
+            let [x, y, z] = cross.map(|c| c * Ivl::from(turn) / whole);
+            let off = [
+                Ivl::from(along.x) - x,
+                Ivl::from(along.y) - y,
+                Ivl::from(along.z) - z,
+            ];
+            length(off).hi
+        };
+        let lean = lean(1.0).min(lean(-1.0));
+        let size = |v: Vec3| length([Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)]);
+        let dual = [size(b) / whole, size(a) / whole];
+        (lean < 0.5 && dual.iter().all(|l| l.is_finite())).then_some(Self {
+            along,
+            lean: Ivl::new(-lean, lean),
+            dual,
+        })
+    }
+
+    /// The signed distance of a point from another it is told by: `k` the reading of the step
+    /// between them along the stored direction, `e` the most its products with the two vectors
+    /// come to. The step is `h` along the exact direction and a part of length at most
+    /// `e0 |dual0| + e1 |dual1|` in the plane of the two, so `k` is `h` times 1 within the lean,
+    /// and that part times the lean.
+    fn read(&self, k: Ivl, [e0, e1]: [Ivl; 2]) -> Option<Ivl> {
+        let aside = (e0 * self.dual[0] + e1 * self.dual[1]).hi;
+        let aside = Ivl::new(-aside, aside);
+        let h = (k + self.lean * aside) / (Ivl::from(1.0) + self.lean);
+        let out = h + aside;
         out.is_finite().then_some(out)
     }
 }
@@ -598,8 +780,8 @@ fn halves(b: Extent2d, along_u: bool) -> Option<[Extent2d; 2]> {
 enum Bound {
     /// Nowhere past the reach.
     Holds,
-    /// This point is past it.
-    Past(Point3),
+    /// This point is past it, read from this uv of a net's sheet at the cut.
+    Past(Point3, Option<Point2>),
     /// Neither.
     Unproved,
 }
@@ -634,14 +816,13 @@ fn off_face(
     Ok(true)
 }
 
-/// Whether no point of `face` within `band` stands past `reach` from the surface of `from`'s
-/// face on the side its
-/// [`heights`] ([`Beside::heights`] for a net) have the sign `past`: its uv box halved until each part's do, a part past the
+/// Whether no point of `face` within `band` stands past `reach` from `t` on the side its
+/// [`heights`] have the sign `past`: its uv box halved until each part's do, a part past the
 /// reach is seen at a point of the face, or the part is off the face or the band. A part is
 /// halved the way its heights vary more.
 fn bound(
     face: Face<'_>,
-    from: (Face<'_>, Side),
+    t: &Surface,
     past: f64,
     reach: f64,
     band: &Extent3d,
@@ -652,11 +833,6 @@ fn bound(
         return Ok(Bound::Unproved);
     };
     let s = face.surface();
-    let t = from.0.surface();
-    let closed = !matches!(t, Surface::Nurbs(_) | Surface::Procedural(_));
-    // perf: past a net, one certified foot on it for each box (row PF6666: a flat net resting on
-    // a tube's, refused in 2.1 G where the refusal unproved took 0.4 G)
-    let mut near = None;
     let mut open = vec![whole];
     let mut seen = 0_usize;
     while let Some(b) = open.pop() {
@@ -666,81 +842,51 @@ fn bound(
         if seen > BOXES {
             return Ok(Bound::Unproved);
         }
-        let (lo, hi) = (b.min(), b.max());
-        let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
-        let (mx, my) = (mid.x, mid.y);
-        if s.box_over(b)
-            .is_some_and(|x| x.min_distance_squared(band) > 0.0)
-        {
-            continue;
-        }
-        let beside = if closed {
-            None
-        } else {
-            let Some(x) = Beside::new(from, s.point(mid), near, budget, stop)? else {
-                return Ok(Bound::Unproved);
-            };
-            near = Some(x.foot);
-            Some(x)
-        };
-        let read = |e: Extent2d| match &beside {
-            None => heights(t, s, e),
-            Some(x) => x.heights(s, e),
-        };
-        if read(b).is_some_and(|h| {
+        let holds = |h: Ivl| {
             if past > 0.0 {
                 h.hi <= reach
             } else {
                 h.lo >= -reach
             }
-        }) {
+        };
+        if heights(t, s, b).is_some_and(holds)
+            || s.box_over(b)
+                .is_some_and(|x| x.min_distance_squared(band) > 0.0)
+        {
             continue;
         }
+        let (lo, hi) = (b.min(), b.max());
+        let (mx, my) = (0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
         let over =
             |x0, y0, x1, y1| Extent2d::from_bounds(x0, y0, x1, y1).and_then(|e| heights(t, s, e));
-        let at_mid = match &beside {
-            None => over(mx, my, mx, my),
-            Some(x) => x.height.map(Ivl::from),
-        };
-        let beyond = at_mid.is_some_and(|h| {
+        let beyond = |h: Ivl| {
             if past > 0.0 {
                 h.lo > reach
             } else {
                 h.hi < -reach
             }
-        });
-        // Past `t`'s own end by more than the reach: no part holding this point is ever proved.
-        let ended = beside
-            .as_ref()
-            .is_some_and(|x| x.height.is_none() && x.aside > reach);
-        if (beyond || ended) && face.contains_uv(mid) == Some(UvSide::Inside) {
+        };
+        let mid = Point2::new(mx, my);
+        if over(mx, my, mx, my).is_some_and(beyond) && face.contains_uv(mid) == Some(UvSide::Inside)
+        {
             let p = s.point(mid);
             if band.min_distance_to_point(p) <= 0.0 {
-                return Ok(if beyond {
-                    Bound::Past(p)
-                } else {
-                    Bound::Unproved
-                });
+                return Ok(Bound::Past(p, None));
             }
         }
         if off_face(face, b, budget, stop)? {
             continue;
         }
         let width = |h: Option<Ivl>| h.map_or(f64::INFINITY, |h| h.hi - h.lo);
-        let line = |x0, y0, x1, y1| Extent2d::from_bounds(x0, y0, x1, y1).and_then(&read);
         let (wu, wv) = (
-            width(line(lo.x, my, hi.x, my)),
-            width(line(mx, lo.y, mx, hi.y)),
+            width(over(lo.x, my, hi.x, my)),
+            width(over(mx, lo.y, mx, hi.y)),
         );
-        // Neither read: the longer way in uv, of a net's own the longer across it.
+        // Neither read: the longer way in uv.
         let along_u = if wu.is_finite() || wv.is_finite() {
             wu >= wv
-        } else if closed {
-            hi.x - lo.x >= hi.y - lo.y
         } else {
-            let across = |a: Point2, b: Point2| s.point(a).distance(s.point(b));
-            across(Point2::new(lo.x, my), Point2::new(hi.x, my))
-                >= across(Point2::new(mx, lo.y), Point2::new(mx, hi.y))
+            hi.x - lo.x >= hi.y - lo.y
         };
         let Some(parts) = halves(b, along_u).or_else(|| halves(b, !along_u)) else {
             return Ok(Bound::Unproved);
@@ -748,6 +894,144 @@ fn bound(
         open.extend(parts);
     }
     Ok(Bound::Holds)
+}
+
+/// [`bound`] past a net or a procedural surface, by [`Beside::heights`]: the surface may come near
+/// again on another sheet (a return outside its face's trim), so each part is read from the
+/// sheet at the cut. `cut` gives a place both faces are at there, by its uv on `face` and on `t`.
+/// The first part read holds it; each one after touches a part already read and is proved to be
+/// read from the same sheet as that one, so the point its reading comes from moves
+/// without a break from the cut. A part of the face no such chain comes to is unproved.
+///
+/// perf: a refused dip of 0.9 of the coincidence between a flat net and a tube's takes 0.53 G
+/// where the refusal unproved took 0.44 (row PF6666).
+fn bound_beside(
+    face: Face<'_>,
+    t: &Surface,
+    (past, reach): (f64, f64),
+    band: &Extent3d,
+    cut: impl FnOnce(&mut Budget) -> Result<Option<[Point2; 2]>, BooleanError>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Bound, BooleanError> {
+    let Some(whole) = face.uv_box() else {
+        return Ok(Bound::Unproved);
+    };
+    let s = face.surface();
+    let mut cut = Some(cut);
+    // Each part read, by its box on the face's surface and the one on `t` it is read from.
+    let mut read: Vec<[Extent2d; 2]> = Vec::new();
+    let mut open = vec![whole];
+    // Parts that touch none of those yet.
+    let mut apart: Vec<Extent2d> = Vec::new();
+    let mut seen = 0_usize;
+    loop {
+        let linked = !open.is_empty();
+        let Some(b) = open.pop().or_else(|| apart.pop()) else {
+            return Ok(Bound::Holds);
+        };
+        stop.check()?;
+        budget.charge(1)?;
+        seen += 1;
+        if seen > BOXES {
+            return Ok(Bound::Unproved);
+        }
+        if s.box_over(b)
+            .is_some_and(|x| x.min_distance_squared(band) > 0.0)
+        {
+            continue;
+        }
+        if let Some(cut) = cut.take() {
+            let Some(at) = cut(budget)? else {
+                return Ok(Bound::Unproved);
+            };
+            let [Some(on), Some(of)] = at.map(Extent2d::from_point) else {
+                return Ok(Bound::Unproved);
+            };
+            read.push([on, of]);
+        }
+        let near: Vec<Extent2d> = read
+            .iter()
+            .filter(|[r, _]| !r.are_disjoint(&b, 0.0))
+            .map(|&[_, on]| on)
+            .collect();
+        if linked && near.is_empty() {
+            apart.push(b);
+            continue;
+        }
+        let (lo, hi, mid) = (b.min(), b.max(), b.mid());
+        let p = s.point(mid);
+        let inside = || {
+            face.contains_uv(mid) == Some(UvSide::Inside) && band.min_distance_to_point(p) <= 0.0
+        };
+        // The latest part read is the likeliest to be of this one's size.
+        let beside = near.last().and_then(|on| Beside::new(t, p, on.mid()));
+        if let Some(x) = &beside {
+            let form = s.along_form(b);
+            let holds = |r: &Read| {
+                if past > 0.0 {
+                    r.heights.hi <= reach
+                } else {
+                    r.heights.lo >= -reach
+                }
+            };
+            if let Some(got) = near
+                .iter()
+                .rev()
+                .find_map(|&on| x.heights(form.as_ref()?, Some(on)))
+                .filter(holds)
+            {
+                read.push([b, got.on]);
+                let (now, still) = apart.into_iter().partition(|a| !a.are_disjoint(&b, 0.0));
+                apart = still;
+                open.extend::<Vec<_>>(now);
+                continue;
+            }
+            // A point past the reach, read as the parts are; or past `t`'s own end by more than
+            // it, where no part holding the point is ever proved.
+            if x.height.is_some_and(|h| h * past.signum() > reach)
+                && inside()
+                && let Some(point) = Extent2d::from_point(mid).and_then(|m| s.along_form(m))
+                && let Some(got) = near
+                    .iter()
+                    .rev()
+                    .find_map(|&on| x.heights(&point, Some(on)))
+                && got.heights.mig() > reach
+            {
+                return Ok(Bound::Past(p, Some(x.foot)));
+            }
+            if x.height.is_none() && x.aside > reach && inside() {
+                return Ok(Bound::Unproved);
+            }
+        } else if inside() {
+            // No chain comes to this point of the face, or `t` has no frame near it.
+            return Ok(Bound::Unproved);
+        }
+        if off_face(face, b, budget, stop)? {
+            continue;
+        }
+        // Halved the way its heights vary more; where neither way is read, the longer across it.
+        let width = |x0, y0, x1, y1| {
+            let form = s.along_form(Extent2d::from_bounds(x0, y0, x1, y1)?)?;
+            let h = beside.as_ref()?.heights(&form, None)?.heights;
+            Some(h.hi - h.lo)
+        };
+        let along_u = match (
+            width(lo.x, mid.y, hi.x, mid.y),
+            width(mid.x, lo.y, mid.x, hi.y),
+        ) {
+            (None, None) => {
+                let across = |a: Point2, b: Point2| s.point(a).distance(s.point(b));
+                across(Point2::new(lo.x, mid.y), Point2::new(hi.x, mid.y))
+                    >= across(Point2::new(mid.x, lo.y), Point2::new(mid.x, hi.y))
+            }
+            (u, v) => u.unwrap_or(f64::INFINITY) >= v.unwrap_or(f64::INFINITY),
+        };
+        let Some(parts) = halves(b, along_u).or_else(|| halves(b, !along_u)) else {
+            return Ok(Bound::Unproved);
+        };
+        if linked { &mut open } else { &mut apart }.extend(parts);
+    }
 }
 
 /// A cut in the target it is imprinted on.
@@ -1074,6 +1358,41 @@ struct Met<'a, 'b> {
     on: &'b Parted<'a>,
     tool: &'b Sheet<'a>,
     reach: f64,
+}
+
+impl Met<'_, '_> {
+    /// A place where the target's face and the tool's are cut by each other, by its uv on each:
+    /// on `l` where it is of both, else on the first cut that is; `None` without one, or where the
+    /// place has no foot within the reach on the faces themselves.
+    fn meets(
+        &self,
+        l: &Line<'_>,
+        [face, by]: [FaceId; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<[Point2; 2]>, BooleanError> {
+        let of = |l: &&Line<'_>| {
+            l.sides.is_some_and(|s| s.contains(&face))
+                && Parted::is_of(l, &Patch(BTreeSet::from([by])))
+        };
+        let Some(l) = std::iter::once(l).chain(&self.on.lines).find(of) else {
+            return Ok(None);
+        };
+        let EdgeShape::Curve { curve, interval } = l.edge.shape() else {
+            return Ok(None);
+        };
+        let [t, ..] = FROM;
+        let p = curve.point(interval.min() + t * (interval.max() - interval.min()));
+        let mut at = [Point2::new(0.0, 0.0); 2];
+        for (at, (sheet, f)) in at.iter_mut().zip([(&self.on.sheet, face), (self.tool, by)]) {
+            let foot = face_foot(sheet.face(f)?, sheet.side, p, budget, stop)?;
+            if foot.side == Some(UvSide::Outside) || foot.distance > self.reach {
+                return Ok(None);
+            }
+            *at = foot.uv;
+        }
+        Ok(Some(at))
+    }
 }
 
 /// The point `t` of the way along `edge`, its direction there, and that to its left on `f`.
@@ -1447,6 +1766,7 @@ enum Depth {
 /// surfaces of `from`'s `by`, on the side away from `side`: each face against each surface, so
 /// a fold is within only where nothing is past either of its faces' surfaces.
 fn within(
+    (met, l): (&Met<'_, '_>, &Line<'_>),
     (of, faces): (&Sheet<'_>, &BTreeSet<FaceId>),
     (from, by): (&Sheet<'_>, &BTreeSet<FaceId>),
     side: f64,
@@ -1461,7 +1781,18 @@ fn within(
         };
         let past = -side * out * from.turn(g);
         for &f in faces {
-            let got = bound(of.face(f)?, (t, from.side), past, reach, band, budget, stop)?;
+            let (face, on) = (of.face(f)?, t.surface());
+            let got = if matches!(on, Surface::Nurbs(_) | Surface::Procedural(_)) {
+                let cut = |budget: &mut Budget| {
+                    Ok(match from.side {
+                        Side::A => met.meets(l, [g, f], budget, stop)?.map(|[a, b]| [b, a]),
+                        Side::B => met.meets(l, [f, g], budget, stop)?,
+                    })
+                };
+                bound_beside(face, on, (past, reach), band, cut, budget, stop)?
+            } else {
+                bound(face, on, past, reach, band, budget, stop)?
+            };
             if got != Bound::Holds {
                 return Ok(got);
             }
@@ -1530,11 +1861,27 @@ fn no_deeper(
         .filter(|s| seen.iter().all(|x| x == s));
     let near = (met.reach, &band);
     if let Some(s) = tool_side
-        && within((tool, &patch.0), (sheet, &all.0), s, near, budget, stop)? == Bound::Holds
+        && within(
+            (met, l),
+            (tool, &patch.0),
+            (sheet, &all.0),
+            s,
+            near,
+            budget,
+            stop,
+        )? == Bound::Holds
     {
         return Ok(Depth::Within);
     }
-    match within((sheet, &all.0), (tool, &patch.0), side, near, budget, stop)? {
+    match within(
+        (met, l),
+        (sheet, &all.0),
+        (tool, &patch.0),
+        side,
+        near,
+        budget,
+        stop,
+    )? {
         // The two depths are one where the tool is one surface; a fold's tip stands deeper in
         // the target than the target is past either face.
         Bound::Holds => {
@@ -1547,10 +1894,17 @@ fn no_deeper(
             })
         }
         // A point of a piece beside the cut, past the patch itself on the other side.
-        Bound::Past(p) => {
-            let past = tool
-                .height(patch, p, budget, stop)?
-                .is_some_and(|(h, _)| h.abs() > met.reach && h.signum() != side);
+        Bound::Past(p, foot) => {
+            let past = match (foot, patch.0.first()) {
+                // The tool is one face, and its sheet at the cut is read inside it: its foot
+                // on the whole net may be on another sheet, past the face.
+                (Some(uv), Some(&f)) if patch.0.len() == 1 => {
+                    tool.face(f)?.contains_uv(uv) == Some(UvSide::Inside)
+                }
+                _ => tool
+                    .height(patch, p, budget, stop)?
+                    .is_some_and(|(h, _)| h.abs() > met.reach && h.signum() != side),
+            };
             let mut beside = false;
             for &f in &all.0 {
                 let r = by.of(met.on.region(f)?);
@@ -1687,5 +2041,77 @@ mod tests {
         let beside = Extent2d::from_bounds(5.0, -0.1, 5.2, 0.1).unwrap();
         assert!(heights(&cone, &flat(0.0), beside).is_some());
         assert!(heights(&cone, &flat(-30.0), beside).is_none());
+    }
+
+    /// Two sheets of one net 1.8e-5 apart, folded over at x = 2 (row PF6666): a flat box 1.5e-5
+    /// past the first is read 1.5e-5 from it, though the second is nearer. Read beside the
+    /// second it is 3e-6 off, which stands alone and is refused as a neighbour of the first.
+    #[test]
+    fn a_net_is_read_from_the_sheet_a_box_is_linked_to() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let sheet = |xz: &[[f64; 2]]| {
+            let n = xz.len();
+            let last = f64::from(u32::try_from(n - 1).unwrap());
+            let mut knots = vec![0.0];
+            knots.extend((0..n).map(|k| f64::from(u32::try_from(k).unwrap())));
+            knots.push(last);
+            let points = xz
+                .iter()
+                .flat_map(|&[x, z]| [[x, -1.0, z], [x, 1.0, z]])
+                .collect();
+            Surface::Nurbs(std::sync::Arc::new(
+                NurbsSurface::new(
+                    KnotVector::new(1, knots).unwrap(),
+                    KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                    Net::new(n, 2, points).unwrap(),
+                    None,
+                )
+                .unwrap(),
+            ))
+        };
+        let on = sheet(&[[-2.0, 0.0], [2.0, 0.0], [2.0, -1.8e-5], [-2.0, -1.8e-5]]);
+        let s = sheet(&[[-0.2, -1.5e-5], [0.2, -1.5e-5]]);
+        let form = s
+            .along_form(Extent2d::from_bounds(0.4, 0.4, 0.6, 0.6).unwrap())
+            .unwrap();
+        let p = Point3::new(0.0, 0.0, -1.5e-5);
+        let at = |u: f64| Extent2d::from_point(Point2::new(u, 0.5));
+        for (u, depth) in [(0.5, 1.5e-5), (2.5, 3e-6)] {
+            let x = Beside::new(&on, p, Point2::new(u, 0.5)).unwrap();
+            assert!((x.foot.x - u).abs() < 1e-9, "{:?}", x.foot);
+            for linked in [None, at(u)] {
+                let h = x.heights(&form, linked).unwrap().heights;
+                assert!(
+                    h.lo <= -depth && -depth <= h.hi && h.hi - h.lo < 1e-12,
+                    "{u}: {h:?}"
+                );
+            }
+            assert!(x.heights(&form, at(3.0 - u)).is_none(), "{u}");
+        }
+    }
+
+    /// Two vectors a millionth of a turn apart: what is told of a step by its products with them
+    /// holds the step, however far the pair dual to them reaches.
+    #[test]
+    fn a_step_is_held_by_its_products_with_two_nearly_parallel_vectors() {
+        let e = 1.0 / f64::from(1_u32 << 20);
+        let d = [Vec3::new(1.0, 2.0, 3.0), Vec3::new(1.0 + e, 2.0, 3.0)];
+        let square = Square::new(d, Vec3::Z).unwrap();
+        // The exact direction is (0, -3, 2) to a length; steps along x lie in the plane.
+        let up = unit(Vec3::new(0.0, -3.0, 2.0)).unwrap();
+        for (h, x) in [(1e-5, 0.0), (1e-5, 1e-3), (-2.0, 1e-3), (0.0, -7.0)] {
+            let step = up * h + Vec3::X * x;
+            let most = d.map(|d| Ivl::from((d.dot(Vec3::X) * x).abs()));
+            let got = square
+                .read(Ivl::from(square.along.dot(step)), most)
+                .unwrap();
+            let far = x.abs() - 1e-14;
+            assert!(got.lo <= h - far && got.hi >= h + far, "{h} {x}: {got:?}");
+            if x == 0.0 {
+                assert!(got.hi - got.lo < 1e-13, "{got:?}");
+            }
+        }
+        assert!(Square::new([d[0], d[0]], Vec3::Z).is_none());
     }
 }

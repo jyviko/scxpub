@@ -1809,6 +1809,93 @@ fn two_nets_touch_and_dip_as_the_kinds_they_are_the_images_of() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The flat over x in +-11 and `z`, at y = `y[0]` where z starts and `y[1]` where it ends, one
+/// sheet of a net over +-12. With `back`, the net turns at x = 12 and comes back over the same x
+/// that much higher, outside the face.
+fn flat_that_turns_back(y: [f64; 2], back: Option<f64>, z: [f64; 2]) -> Brep {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let mut knots = vec![-12.0, -12.0, 12.0];
+    let mut rows = vec![[-12.0, 0.0], [12.0, 0.0]];
+    match back {
+        None => knots.push(12.0),
+        Some(b) => {
+            knots.extend([13.0, 37.0, 37.0]);
+            rows.extend([[12.0, b], [-12.0, b]]);
+        }
+    }
+    let points = rows
+        .iter()
+        .flat_map(|&[x, up]| [0, 1].map(|k| [x, y[k] + up, z[k]]))
+        .collect();
+    let net = NurbsSurface::new(
+        scx_nurbs::KnotVector::new(1, knots).unwrap(),
+        scx_nurbs::KnotVector::new(1, vec![z[0], z[0], z[1], z[1]]).unwrap(),
+        Net::new(rows.len(), 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let face = Extent2d::from_bounds(-11.0, z[0], 11.0, z[1]).unwrap();
+    scx_brep::iso_face::iso_sheet(
+        &Surface::Nurbs(std::sync::Arc::new(net.clone())),
+        &net,
+        scx_brep::iso_face::box_loops(&face).unwrap(),
+        true,
+        &mut Budget::unlimited(),
+        Document::default(),
+    )
+    .unwrap()
+    .0
+}
+
+/// How deep a tube dips past a flat is read from the flat's face, not from a part of its net past
+/// the trim that comes back 1.8e-5 beyond it (row PF6666). The dip deepens along the line, from a
+/// sixth, so near the middle, where the cut is read first, it is within the coincidence (1e-5):
+/// 0.9 of that at its deepest only touches and 1.5 of it cuts in three, with that part as
+/// without it, and either one cut by the other.
+#[test]
+fn a_dip_is_read_from_the_face_not_from_its_nets_hidden_return() {
+    let doc = Document::default();
+    let settings = Settings::new().with_geometry_promotion_disabled(true);
+    let (r, len) = (10.0, 8.0);
+    let mut wrong = Vec::new();
+    for d in [0.9e-5, 1.5e-5] {
+        for back in [None, Some(1.8e-5)] {
+            for flat_cut in [true, false] {
+                let name = format!("dip {d:e}, back {back:?}, flat cut {flat_cut}");
+                let flat = flat_that_turns_back([r - d / 6.0, r - d], back, [0.0, len]);
+                let tube = tube_net(r, [0.0, len]);
+                let (target, tool) = if flat_cut {
+                    (&flat, &tube)
+                } else {
+                    (&tube, &flat)
+                };
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = split_sheet(target, tool, &mut cx);
+                // 2 sqrt(2 r d) wide, d linear along the length: of the tube's too, to 1e-6 of it
+                let whole = |d: f64| 2.0 * (2.0 * r * d).sqrt() * d * 2.0 / 3.0;
+                let want = len * (whole(d) - whole(d / 6.0)) / (d - d / 6.0);
+                match got {
+                    Err(BooleanError::Refused(BooleanRefusal::Trim(TrimRefusal::OnlyTouches)))
+                        if d <= 1e-5 => {}
+                    Ok(g) if d > 1e-5 && g.len() == 3 => {
+                        let least = g
+                            .iter()
+                            .map(|p| area(&p.body))
+                            .fold(f64::INFINITY, f64::min);
+                        // the cut's place along the dip is the root of its 1e-8 rounding
+                        if (least - want).abs() > 1e-2 * want {
+                            wrong.push(format!("{name}: the middle {least}, want {want}"));
+                        }
+                    }
+                    got => wrong.push(format!("{name}: {:?}", got.map(|g| g.len()))),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Where the depth is not proved the refusal says that, and never that the tool only touches (row
 /// PF6666): the flat ends `end` past the line a half tube rests on, so the tube beside the line has
 /// no foot on it past there.
