@@ -427,8 +427,8 @@ fn a_surface_lies_along_across_or_cut_through_its_axis() {
 }
 
 /// A cone with its axis square to the pull within 1e-6 is placed by its apex, whichever circle
-/// it is stored at, whichever way its frame looks along the axis (the taper's sign turns with
-/// it) and on either side of its apex. With a slope of 0.001 and the axis 5e-7 off square, the
+/// it is stored at, whichever way its frame looks along the axis and whichever its sense (the
+/// taper's sign turns with each) and on either side of its apex. With a slope of 0.001 and the axis 5e-7 off square, the
 /// circles of radius 3 and 6 are 0.0015 and 0.003 higher or lower than the apex, so at an
 /// `on_plane` of 0.001 the apex is in the plane with the frame's origin off it, and the other
 /// way round.
@@ -467,10 +467,13 @@ fn a_cone_lies_by_its_apex_whichever_circle_it_is_stored_at() {
                             let o = apex + axis * (nappe * r / 0.001);
                             let z = axis * turn;
                             let f = Frame::new(o, z, p).unwrap();
-                            let taper = half * nappe * turn;
-                            let c = Cone::new(f, mm(r), taper, Sense::Forward).unwrap();
-                            let case = (off, height, r, nappe, turn);
-                            assert_eq!(lie(&Surface::Cone(c), &pull), want, "{case:?}");
+                            for sense in [Sense::Forward, Sense::Reversed] {
+                                let taper = half * nappe * turn * sense.sign();
+                                let c = Cone::new(f, mm(r), taper, sense).unwrap();
+                                assert!((c.pole().point - apex).length() < 1e-9);
+                                let case = (off, height, r, nappe, turn, sense);
+                                assert_eq!(lie(&Surface::Cone(c), &pull), want, "{case:?}");
+                            }
                             let origin_in = pull.height(o).abs() <= within;
                             apex_only += usize::from(in_plane && !origin_in);
                             origin_only += usize::from(!in_plane && origin_in);
@@ -533,5 +536,36 @@ fn a_cone_s_apex_at_the_bound_is_in_the_plane_and_a_bit_past_it_is_not() {
             let near = half.abs() == widest;
             assert_eq!(of(frame([4.0, 1.0, 0.0], axis), 3.0, half), near, "{half}");
         }
+    }
+}
+
+/// A mirrored cone's axis runs against its frame's z, so its apex is on the other side of the
+/// frame's origin from the forward one's. With the frame's z 2^-21 off square and the apex 1024
+/// along the axis from the origin, an origin 2^-11 above the plane has the forward apex in the
+/// plane and the reversed one 2^-10 above it; 2^-11 below, the other way round. Reversing the
+/// sense and the taper together on one frame is the same cone.
+#[test]
+fn a_mirrored_cone_lies_by_the_apex_on_its_own_axis() {
+    let pull = Given {
+        origin: at([0.0; 3]),
+        p: Vec3::Z,
+        on_plane: two_to(-12),
+    };
+    let lean = two_to(-21);
+    let axis = [(1.0 - lean * lean).sqrt(), 0.0, lean];
+    let half = 0.2;
+    let r = 1024.0 * fmath::tan(half);
+    for (z, forward, reversed) in [
+        (two_to(-11), Lie::CutThroughAxis, Lie::Other),
+        (-two_to(-11), Lie::Other, Lie::CutThroughAxis),
+    ] {
+        let of = |half, sense| {
+            let c = Cone::new(frame([0.0, 0.0, z], axis), mm(r), half, sense).unwrap();
+            lie(&Surface::Cone(c), &pull)
+        };
+        assert_eq!(of(half, Sense::Forward), forward, "{z}");
+        assert_eq!(of(half, Sense::Reversed), reversed, "{z}");
+        assert_eq!(of(-half, Sense::Reversed), forward, "{z}");
+        assert_eq!(of(-half, Sense::Forward), reversed, "{z}");
     }
 }

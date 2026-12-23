@@ -96,8 +96,8 @@ pub struct Pull {
 /// surface and says nothing of the trimmed face: not that the face reaches the plane, nor that
 /// it pulls free ([`PullFacts::normals`] and [`PullFacts::catch`] are the face's own).
 ///
-/// - **Angles.** Along and square to the pull are to 1e-6, the sine of the angle off it, of a
-///   plane's normal or a round's axis, either way round.
+/// - **Angles.** A plane's normal or a round's axis, either way round, is along the pull or
+///   square to it where the sine of the angle it is off by is strictly below 1e-6.
 /// - **Places.** A round is in the plane where one point of it is within [`Pull::on_plane`] of
 ///   the plane, the bound included: a cone's apex, wherever its frame is along its axis; a
 ///   sphere's or a torus's centre; for a cylinder, which has no such point, its frame's origin.
@@ -108,8 +108,10 @@ pub enum Lie {
     Along,
     /// A plane square to the pull.
     Across,
-    /// A cylinder, cone or torus with its axis square to the pull, or a sphere, in the plane the
-    /// pull starts from: the plane runs through the surface's axis or centre.
+    /// A cylinder, cone or torus with its axis square to the pull, or a sphere, whose one point
+    /// above (apex, centre or frame's origin) is within [`Pull::on_plane`] of the plane the pull
+    /// starts from. That is said of the point alone: an axis a little off square leaves the
+    /// plane away from it.
     CutThroughAxis,
     /// A cylinder whose axis is square to the pull, off that plane.
     RoundAcross,
@@ -309,8 +311,9 @@ fn across(a: Vec3, p: Vec3) -> bool {
 /// Whether the apex of `c` is within `pull.on_plane` of the plane, the bound included.
 ///
 /// The radius is `r + k v` at the height `v` along the axis `a` from the frame's origin `o`, with
-/// `k` the tangent of the signed half-angle (above zero where the cone opens along `a`), so the
-/// apex is `o - (r / k) a`. A small taper puts it far off, so it is not built: its height times
+/// `a` the frame's z turned by the cone's [`Sense`](scx_num::frame::Sense) and `k` the tangent of
+/// the signed half-angle (above zero where the cone opens along `a`), so the apex is
+/// `o - (r / k) a`. A small taper puts it far off, so it is not built: its height times
 /// `k`, `k height(o) - r (a . p)`, is compared with `|k| on_plane`. The two terms can be large
 /// and cancel, and `k` can be as small as a double goes, so both sides are exact
 /// ([`Expansion`]) on the numbers as stored.
@@ -318,7 +321,7 @@ fn apex_in_plane(c: &Cone, pull: &Given) -> bool {
     let (o, q, a, p) = (
         c.frame().origin(),
         pull.origin,
-        c.frame().z().as_vec(),
+        c.frame().z().as_vec() * c.sense().sign(),
         pull.p,
     );
     let of = Expansion::of;
