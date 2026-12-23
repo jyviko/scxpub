@@ -19,8 +19,8 @@
 //! any other:
 //! - each wall's edge has rulings across from it over its whole length, with nothing of the face's
 //!   boundary between, and the two ways add up to the round there. What an edge covers is the
-//!   stretch between its line's own ends, never an enclosure of its pcurve, which can reach well
-//!   past them; enclosures only say where the boundary may stand between;
+//!   stretch between the heights its use ends at, each checked against its line's own end and
+//!   the gap taken off, never an enclosure of its pcurve, which can reach well past them; enclosures only say where the boundary may stand between;
 //! - each of those, where its wall moves, is such an edge itself, so both walls end square or
 //!   neither does;
 //! - a wall across that moves otherwise than a tangent plane moved in (a curved one, a plane that
@@ -70,7 +70,8 @@ struct Ruling {
     way: Way,
 }
 
-/// Where a ruling runs along the axis: between its line's ends, each known within `slop`.
+/// Where a ruling runs along the axis: between the heights its use ends at, each within `slop` of
+/// its line's own end (the gap measured between them, and the edge's stated accuracy).
 #[derive(Debug, Clone, Copy)]
 struct Stretch {
     ends: [f64; 2],

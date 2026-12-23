@@ -94,7 +94,8 @@ use scx_boolean::{
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
-    FaceSide, Fin, LoopRecord, Origin, Origins, RegionId, ShellId, ShellRecord, UseGeom, VertexId,
+    FaceSide, Fin, LoopRecord, Origin, Origins, RegionId, ShellId, ShellRecord, UseGeom, UvSide,
+    VertexId,
 };
 use scx_curve::Curve;
 use scx_local::{LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported};
@@ -402,8 +403,9 @@ enum Left {
 /// the cavity's wall is a copy.
 ///
 /// perf: one surface comparison per open face and face of the result; where they are the same
-/// surface (a rim is left), one point is placed against the result's faces, and only where it is
-/// on one are the edges read.
+/// surface (a rim is left), one point is placed against the result's faces (up to 18 more where
+/// that one is told neither on them nor off them), and only where it is not off them all are the
+/// edges read.
 fn unopened(
     body: &Brep,
     open: &[FaceId],
@@ -429,7 +431,9 @@ fn unopened(
 /// bounds them runs along the edges of the body's faces of that surface where nothing was opened.
 /// With no other edge of theirs inside `asked`, it lies all on them or all off them, and one
 /// point inside it says which: a face gone along its own edges leaves its neighbours' edges just
-/// where they would be had it stayed.
+/// where they would be had it stayed. The point is read against the faces' trims ([`on_faces`]),
+/// not within coincidence of their edges: every point of an opening narrower than two of those is
+/// that near its rim.
 fn left_of(body: &Brep, asked: scx_brep::Face<'_>, made: &Brep, cx: &Cx<'_>) -> Option<Left> {
     let over = body.bounding_box()?;
     let res = body.resolution();
@@ -441,13 +445,8 @@ fn left_of(body: &Brep, asked: scx_brep::Face<'_>, made: &Brep, cx: &Cx<'_>) -> 
         return None;
     }
     let mut budget = cx.budget();
-    let on = asked.inner_uv().and_then(|uv| {
-        let p = asked.surface().point(uv);
-        left.iter().try_fold(false, |on, f| {
-            let here =
-                on || scx_bodyq::face_contains(made, f.id(), p, &mut budget, cx.stop).ok()?;
-            Some(here)
-        })
+    let on = settled(asked, |uv| {
+        on_faces(made, &left, asked.surface().point(uv), &mut budget, cx)
     });
     if on == Some(false) {
         return None;
@@ -474,6 +473,59 @@ fn left_of(body: &Brep, asked: scx_brep::Face<'_>, made: &Brep, cx: &Cx<'_>) -> 
         }
     }
     Some(if known { Left::Whole } else { Left::Unknown })
+}
+
+/// What `read` says at a point inside `face`: its answer at [`Face::inner_uv`](scx_brep::Face::inner_uv),
+/// and where that is none, at the first of the face's other inner points that has one (an edge
+/// between two pieces may run through the first).
+fn settled(face: scx_brep::Face<'_>, mut read: impl FnMut(Point2) -> Option<bool>) -> Option<bool> {
+    let first = face.inner_uv()?;
+    // `inner_uvs` gives the first point again, at its head.
+    read(first).or_else(|| face.record().inner_uvs().into_iter().skip(1).find_map(read))
+}
+
+/// Whether `p`, a point of the surface the faces `on` of `made` share, lies on one of them:
+/// `Some(true)` inside the trim of one, `Some(false)` outside the trims of all, `None` where
+/// neither is proved. On an edge, or as near one as that edge's own stated accuracy, it is on
+/// neither side.
+fn on_faces(
+    made: &Brep,
+    on: &[scx_brep::Face<'_>],
+    p: Point3,
+    budget: &mut scx_num::budget::Budget,
+    cx: &Cx<'_>,
+) -> Option<bool> {
+    let mut side = |f: &scx_brep::Face<'_>| {
+        let foot = scx_bodyq::face_uv(made, f.id(), p, budget, cx.stop).ok()?;
+        let stated = f.accuracy().map_or(0.0, |a| a.length().mm());
+        if foot.gap.mm() > made.resolution().zone().mm() + stated {
+            return None;
+        }
+        let inside = match foot.side? {
+            UvSide::Inside => true,
+            UvSide::Outside => false,
+            UvSide::Near => return None,
+        };
+        // The trim stands for the edge no closer than the edge's stated accuracy.
+        for e in f.uses().map(scx_brep::Use::edge) {
+            let Some(stated) = e.accuracy().map(|r| r.acc.length()) else {
+                continue;
+            };
+            if scx_bodyq::edge_distance(made, e.id(), p, budget, cx.stop).ok()? <= stated {
+                return None;
+            }
+        }
+        Some(inside)
+    };
+    let mut off = true;
+    for f in on {
+        match side(f) {
+            Some(true) => return Some(true),
+            Some(false) => {}
+            None => off = false,
+        }
+    }
+    off.then_some(false)
 }
 
 /// Whether the edge `e` comes inside `face`, off its boundary: `Some(true)` with a point of it
@@ -581,7 +633,7 @@ enum Behind {
 /// for a plane, cylinder, cone, sphere or torus; a net's offset is fitted afresh by each call,
 /// so none is known again. A wall there may be another's where a face of the body lies there.
 /// Where the offset of one that was to have a wall does, it is this face's if it stands behind a
-/// point inside it.
+/// point inside it, by its trim ([`on_faces`]): a neighbour's wall that ends there does not.
 fn behind(body: &Brep, open: &[FaceId], face: FaceId, t: f64, made: &Brep, cx: &Cx<'_>) -> Behind {
     let Some(over) = body.bounding_box() else {
         return Behind::Unknown;
@@ -622,14 +674,14 @@ fn behind(body: &Brep, open: &[FaceId], face: FaceId, t: f64, made: &Brep, cx: &
     }
     // Another face was to have a wall there too (the other half of a flat): whether one stands
     // behind this face is read at a point inside it.
+    let walls: Vec<_> = made.faces().filter(|w| there(w.surface())).collect();
     let within = body.face(face).and_then(|f| {
-        let uv = f.inner_uv()?;
-        let n = f.surface().normal(uv, [Approach::Above; 2])?;
-        let at = f.surface().point(uv) + *n * (t * crate::margin::outward_sign(f));
         let mut budget = cx.budget();
-        Some(made.faces().filter(|w| there(w.surface())).any(|w| {
-            scx_bodyq::face_contains(made, w.id(), at, &mut budget, cx.stop).unwrap_or(false)
-        }))
+        settled(f, |uv| {
+            let n = f.surface().normal(uv, [Approach::Above; 2])?;
+            let at = f.surface().point(uv) + *n * (t * crate::margin::outward_sign(f));
+            on_faces(made, &walls, at, &mut budget, cx)
+        })
     });
     if within == Some(true) {
         Behind::Wall
@@ -3436,72 +3488,184 @@ mod tests {
         ));
     }
 
+    /// The box from `low` to `high`.
+    fn boxed(low: [f64; 3], high: [f64; 3], cx: &mut Cx<'_>) -> Brep {
+        let at = Frame::new(
+            Point3::new(low[0], low[1], low[2]),
+            scx_num::vector3d::Vec3::Z,
+            scx_num::vector3d::Vec3::X,
+        )
+        .unwrap();
+        let size = [0, 1, 2].map(|i| Length::from_mm(high[i] - low[i]));
+        scx_make::block(&at, size, cx).unwrap().body
+    }
+
+    /// `body`, a block with its top at 10, with that split along each `x = a` and each `y = b`.
+    fn tiled(body: &Brep, x: &[f64], y: &[f64], cx: &mut Cx<'_>) -> Brep {
+        use scx_num::vector3d::Vec3;
+        let cuts = x
+            .iter()
+            .map(|&a| (Point3::new(a, 0.0, 0.0), Vec3::X, Vec3::Y))
+            .chain(
+                y.iter()
+                    .map(|&b| (Point3::new(0.0, b, 0.0), Vec3::Y, Vec3::X)),
+            );
+        let mut tiles = body.clone();
+        for (o, z, along) in cuts {
+            let plane = Surface::Plane(scx_surface::Plane::new(Frame::new(o, z, along).unwrap()));
+            let tool = [scx_boolean::Tool::Surface(&plane)];
+            tiles = scx_boolean::split_faces(&tiles, &top(&tiles), &tool, cx)
+                .unwrap()
+                .body;
+        }
+        tiles
+    }
+
+    /// The faces of a block 10 high at its top.
+    fn top(b: &Brep) -> Vec<FaceId> {
+        b.faces()
+            .filter(|f| f.bounding_box().unwrap().min().z > 9.5)
+            .map(scx_brep::Face::id)
+            .collect()
+    }
+
     /// A block of 30 x 30 x 10 with its top in nine tiles, one asked open. Where the result holds
     /// the top as one face, that tile was left whole, the middle one too, which has no edge of
     /// its own there. Where the tile is gone with every other one in place, or a rim is left in
-    /// it, it was opened.
+    /// it, it was opened. The same with the middle tiles one and a half zones wide, every point of
+    /// which is within a zone of their long edges.
     #[test]
     fn a_tile_left_whole_among_others_not_asked_open_is_seen() {
         let doc = Document::default();
         let mut plain = PlainCx::new();
         let cx = &mut plain.cx(&doc);
         let mm = Length::from_mm;
-        let v = |a: [f64; 3]| scx_num::vector3d::Vec3::new(a[0], a[1], a[2]);
-        let frame = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| {
-            Frame::new(Point3::new(o[0], o[1], o[2]), v(z), v(x)).unwrap()
-        };
-        let block = |o: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
-            let at = frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-            scx_make::block(&at, size.map(mm), cx).unwrap().body
-        };
-        let body = block([0.0; 3], [30.0, 30.0, 10.0], cx);
-        let top = |b: &Brep| -> Vec<FaceId> {
-            b.faces()
-                .filter(|f| f.bounding_box().unwrap().min().z > 9.0)
-                .map(scx_brep::Face::id)
-                .collect()
-        };
-        let mut tiles = body.clone();
-        for (o, z, x) in [
-            ([10.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-            ([20.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-            ([0.0, 10.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
-            ([0.0, 20.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
-        ] {
-            let plane = Surface::Plane(scx_surface::Plane::new(frame(o, z, x)));
-            let tool = [scx_boolean::Tool::Surface(&plane)];
-            tiles = scx_boolean::split_faces(&tiles, &top(&tiles), &tool, cx)
-                .unwrap()
-                .body;
-        }
-        let all = top(&tiles);
-        assert_eq!(all.len(), 9);
-        for &tile in &all {
-            let closed = shell(&body, &[], mm(-1.0), Join::Extend, cx).unwrap();
-            assert_eq!(
-                unopened(&tiles, &[tile], &closed, cx),
-                [(tile, Left::Whole)]
-            );
-            lost(&tiles, tile, &body, cx);
-            // Opened by a cut the tile's own size, which leaves no edge but the tiles', and by a
-            // smaller one, which leaves a rim in it.
-            // The box is padded: the tile's corner is the multiple of 10 nearest its own.
-            let low = tiles.face(tile).unwrap().bounding_box().unwrap().min();
-            let [x, y] = [low.x, low.y].map(|a| 10.0 * (0.1 * a).round());
-            for inset in [0.0, 2.0] {
-                let pocket = block(
-                    [x + inset, y + inset, 5.0],
-                    [10.0 - 2.0 * inset, 10.0 - 2.0 * inset, 5.0],
-                    cx,
+        let body = boxed([0.0; 3], [30.0, 30.0, 10.0], cx);
+        let wide = 1.5 * body.resolution().zone().mm();
+        for x in [[10.0, 20.0], [10.0, 10.0 + wide]] {
+            let y = [10.0, 20.0];
+            let tiles = tiled(&body, &x, &y, cx);
+            let all = top(&tiles);
+            assert_eq!(all.len(), 9);
+            for &tile in &all {
+                let closed = shell(&body, &[], mm(-1.0), Join::Extend, cx).unwrap();
+                assert_eq!(
+                    unopened(&tiles, &[tile], &closed, cx),
+                    [(tile, Left::Whole)]
                 );
-                let cut = boolean(&body, &pocket, BooleanOp::Subtract, cx)
-                    .unwrap()
-                    .body;
-                let mut opened = shell(&body, &[], mm(-1.0), Join::Extend, cx).unwrap();
-                opened.body = cut;
-                assert_eq!(unopened(&tiles, &[tile], &opened, cx), []);
+                lost(&tiles, tile, &body, cx);
+                // Opened by a cut the tile's own size, which leaves no edge but the tiles', and
+                // by a smaller one, which leaves a rim in it.
+                let mid = tiles.face(tile).unwrap().inner_point().unwrap();
+                let sides = |cuts: [f64; 2], at: f64| {
+                    let all = [0.0, cuts[0], cuts[1], 30.0];
+                    let i = all.iter().rposition(|&a| a < at).unwrap();
+                    [all[i], all[i + 1]]
+                };
+                let ([x0, x1], [y0, y1]) = (sides(x, mid.x), sides(y, mid.y));
+                for inset in [0.0, 2.0] {
+                    if x1 - x0 < 5.0 && inset > 0.0 {
+                        continue;
+                    }
+                    let pocket = boxed(
+                        [x0 + inset, y0 + inset, 5.0],
+                        [x1 - inset, y1 - inset, 10.0],
+                        cx,
+                    );
+                    let cut = boolean(&body, &pocket, BooleanOp::Subtract, cx)
+                        .unwrap()
+                        .body;
+                    let mut opened = shell(&body, &[], mm(-1.0), Join::Extend, cx).unwrap();
+                    opened.body = cut;
+                    assert_eq!(
+                        unopened(&tiles, &[tile], &opened, cx),
+                        [],
+                        "{x0}..{x1}, {y0}..{y1}, inset {inset}"
+                    );
+                }
             }
         }
+    }
+
+    /// A tile left whole in pieces is left whole, though the line between two of them runs through
+    /// the point first tried; where every point tried is on such a line, it is not known.
+    #[test]
+    fn a_tile_left_whole_in_pieces_is_seen_at_another_point() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let body = boxed([0.0; 3], [30.0, 30.0, 10.0], cx);
+        let tiles = tiled(&body, &[10.0, 20.0], &[10.0, 20.0], cx);
+        let on = |b: &Brep, p: Point3| {
+            let faces: Vec<_> = top(b).iter().map(|&f| b.face(f).unwrap()).collect();
+            on_faces(
+                b,
+                &faces,
+                p,
+                &mut scx_num::budget::Budget::unlimited(),
+                &PlainCx::new().cx(&doc),
+            )
+        };
+        let tile = top(&tiles)
+            .into_iter()
+            .find(|&f| {
+                let p = tiles.face(f).unwrap().inner_point().unwrap();
+                (10.0..20.0).contains(&p.x) && (10.0..20.0).contains(&p.y)
+            })
+            .unwrap();
+        let first = tiles.face(tile).unwrap().inner_point().unwrap();
+        let mut closed = shell(&body, &[], Length::from_mm(-1.0), Join::Extend, cx).unwrap();
+        for (x, y, left) in [
+            (&[first.x][..], &[][..], Left::Whole),
+            (&[][..], &[first.y][..], Left::Whole),
+            (&[15.0][..], &[15.0][..], Left::Unknown),
+        ] {
+            let pieces = tiled(&body, x, y, cx);
+            if left == Left::Whole {
+                assert_eq!(on(&pieces, first), None);
+            }
+            closed.body = pieces;
+            assert_eq!(unopened(&tiles, &[tile], &closed, cx), [(tile, left)]);
+        }
+        // Off the block, on its top, and on its top's edge.
+        assert_eq!(on(&body, Point3::new(-1.0, 5.0, 10.0)), Some(false));
+        assert_eq!(on(&body, Point3::new(5e-6, 5.0, 10.0)), Some(true));
+        assert_eq!(on(&body, Point3::new(-5e-6, 5.0, 10.0)), Some(false));
+        assert_eq!(on(&body, Point3::new(0.0, 5.0, 10.0)), None);
+    }
+
+    /// Behind a tile one and a half zones wide, the wall its neighbours were to have there too
+    /// is this tile's where it stands behind it, and not where it stops at the tile's own sides.
+    #[test]
+    fn a_neighbours_wall_that_ends_at_a_narrow_tile_is_not_that_tile_s() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let body = boxed([0.0; 3], [30.0, 30.0, 10.0], cx);
+        let x = [10.0, 10.0 + 1.5 * body.resolution().zone().mm()];
+        let tiles = tiled(&body, &x, &[10.0, 20.0], cx);
+        let tile = top(&tiles)
+            .into_iter()
+            .find(|&f| {
+                let p = tiles.face(f).unwrap().inner_point().unwrap();
+                (x[0]..x[1]).contains(&p.x) && (10.0..20.0).contains(&p.y)
+            })
+            .unwrap();
+        let closed = shell(&body, &[], Length::from_mm(-1.0), Join::Extend, cx)
+            .unwrap()
+            .body;
+        let slot = boxed([x[0], 10.0, 8.5], [x[1], 20.0, 9.5], cx);
+        let slotted = boolean(&closed, &slot, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        assert!(matches!(
+            behind(&tiles, &[tile], tile, -1.0, &closed, cx),
+            Behind::Wall
+        ));
+        assert!(matches!(
+            behind(&tiles, &[tile], tile, -1.0, &slotted, cx),
+            Behind::Unknown
+        ));
     }
 
     /// The same where the face asked open is in two pieces and the result holds it as one, on
