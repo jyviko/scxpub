@@ -152818,10 +152818,22 @@ pin-shape: none.
   the basis over every span the end knots reach. On a curve of uneven speed that moves points far
   from the end: degree 2, knots 0 0 0 1 2 3 3 3, controls at x 0, 0.5, 1.5, 8000, 8000, cut at 1
   for an end at 1 - 5e-8, the point at 2.5 moves 2.5e-5 (found by review, evaluated directly).
-- **The error.** The piece is on the edge's parameter and is its curve up to the knot. Past it, it
-  is taken only where `scx_nurbs::deviation::distance` proves the two one to the rounding of
-  reading a point, at every parameter; so a chamfer held from the edge (PF5145) measures from the
-  edge's own points. A corner beside the end fails that, and its knot is kept.
+- **When the knot may go.** The piece is on the edge's parameter and is its curve up to the knot.
+  Past it all three must hold, else the knot is kept, as before the row:
+  - *each coordinate to its own rounding* (`scx_nurbs::deviation::rounding_apart`): on every span
+    the control points of the piece and of the edge's curve agree, coordinate by coordinate, to the
+    rounding of that coordinate among the control points they are read from. The first form gave all
+    three the rounding of the largest: with `x` at 2^31 a corner 2^-21 before the end, its far side
+    1.5e-5 off in `z`, passed for rounding (t2 1227L);
+  - *no further than the edge has left*: the same function's bound of the distance, all rounding in it, is within two zones
+    (the pin's intersection tolerance, which a joint of links is held to) less the edge's accuracy. One
+    zone for an edge with nothing recorded, nothing for one that has recorded two;
+  - *one direction* (`chain::one_direction`): the curve either side of the knot within 1e-9, the
+    rounding of each direction counted against it. On the slit torus the two sides agree to 2.5e-16, with
+    2e-10 of rounding at x 2000. The piece and the curve are also parallel at the end, as the two edges of a
+    straight joint are (`chain::runs_straight`): 1e-9 and the rounding of both, 1e-9 more at x 2000, where
+    they are 1e-12 apart as read. The curve's own bend between knot and end, 1.2e-9, is no part of either.
+  So a chamfer held from the edge (PF5145) measures from the edge's own points.
 - **Result.** 5 faces, no finding, in both places and both modes. Prove: 69059.89578154705 at
   x 2000, 69059.8957815472 at the origin (truth 69059.895782). Sample's bodies are unchanged there.
 - **Cost** (instructions:u, release, the whole case with its volume and Full check, one core, three
@@ -152830,7 +152842,8 @@ pin-shape: none.
   ordinary rim of three links (the case lab's `hole_rim_over_round`, chamfer 8) is as before, 15.3 G
   and 14.4 G, and so is one closed edge (`two_cylinders`, lean 35), 84.2 G and 21.5 G.
 - **Tests.** `trace::tests::a_links_piece_is_its_edges_curve_with_no_knot_an_inner_pole_from_its_end`,
-  `a_corner_an_inner_pole_from_a_links_end_is_kept`, `a_spine_run_on_along_a_link_reads_the_links_own_points`,
+  `a_corner_an_inner_pole_from_a_links_end_is_kept`, `a_corner_is_kept_however_far_out_its_curve_lies`,
+  `an_edge_with_no_room_left_keeps_its_knot`, `a_spine_run_on_along_a_link_reads_the_links_own_points`,
   `a_bend_a_few_roundings_of_the_parameter_long_stays_in_the_spine`,
   `a_knot_a_few_roundings_inside_an_edges_end_is_no_break_of_its_piece`,
   `toilet_rim_chamfer::the_toilet_rim_chamfer_is_the_same_with_knots_beside_its_edges_ends`,

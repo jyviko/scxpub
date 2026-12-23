@@ -194,6 +194,41 @@ fn the_bound_follows_the_curves_size_not_their_place() {
     assert!(distance(&c, &higher).unwrap() < 1e-5);
 }
 
+/// Row PF7288: a coordinate far out has the rounding of its size and lends the others none.
+#[test]
+fn each_coordinate_is_the_same_to_its_own_rounding_alone() {
+    let far = f64::from(1_u32 << 31);
+    let moved = |by: [f64; 3], w: Option<Vec<f64>>| {
+        let mut points = WAVE.map(|[x, y, z]| [far + x, y, z]);
+        for (x, d) in points[3].iter_mut().zip(by) {
+            *x += d;
+        }
+        let k = KnotVector::new(2, clamped_uniform(6, 2)).unwrap();
+        NurbsCurve::new(k, points.to_vec(), w).unwrap()
+    };
+    let weights = vec![1.0, 1.5, 0.75, 1.25, 2.0, 1.0];
+    for w in [None, Some(weights)] {
+        let c = moved([0.0; 3], w.clone());
+        let same = |d: &Curve| rounding_apart(&c, d).unwrap().is_some();
+        assert!(same(&c));
+        assert!(same(&moved([1e-6, 0.0, 0.0], w.clone())));
+        assert!(!same(&moved([1e-3, 0.0, 0.0], w.clone())));
+        // the bound holds the move, and the place's rounding with it
+        let off = rounding_apart(&c, &moved([1e-6, 0.0, 0.0], w.clone()));
+        assert!(
+            matches!(off, Ok(Some(d)) if (1e-6..1e-3).contains(&d)),
+            "{off:?}"
+        );
+        assert!(!same(&moved([0.0, 1e-6, 0.0], w.clone())));
+        assert!(!same(&moved([0.0, 0.0, 1e-12], w.clone())));
+    }
+    // a weight is a coordinate; another degree is not compared
+    let c = moved([0.0; 3], None);
+    let weighed = moved([0.0; 3], Some(vec![1.0, 1.0, 1.0, 1.0 + 1e-12, 1.0, 1.0]));
+    assert_eq!(rounding_apart(&c, &weighed), Ok(None));
+    assert_eq!(rounding_apart(&c, &spline(&WAVE, 3)), Ok(None));
+}
+
 #[test]
 fn other_domains_are_refused_and_rational_ones_are_not() {
     let c = spline(&WAVE, 3);

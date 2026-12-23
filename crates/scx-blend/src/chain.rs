@@ -454,6 +454,28 @@ impl Tangent {
     }
 }
 
+/// Whether two curves run in one direction where they are read, each at its parameter from its
+/// side: proved within [`ROUNDING`] of each other, the rounding each direction is read with
+/// counted against it and not for it (row `PF7288`). A direction that is not read is none.
+pub(crate) fn one_direction(
+    (a, ta, from): (&Curve, f64, Approach),
+    (b, tb, side): (&Curve, f64, Approach),
+) -> bool {
+    let (a, b) = (tangent_at(a, ta, from, true), tangent_at(b, tb, side, true));
+    let turn = a.unit.cross(b.unit).length() + a.rounding + b.rounding;
+    a.unit.dot(b.unit) > 0.0 && turn <= ROUNDING
+}
+
+/// Whether two curves run on as one where they are read, to rounding: what [`Turns::joint`]
+/// asks of a joint's two edges before it is a straight one.
+pub(crate) fn runs_straight(
+    (a, ta, from): (&Curve, f64, Approach),
+    (b, tb, side): (&Curve, f64, Approach),
+) -> bool {
+    let (a, b) = (tangent_at(a, ta, from, true), tangent_at(b, tb, side, true));
+    a.unit.dot(b.unit) > 0.0 && a.parallel(b)
+}
+
 /// The unit tangent of `link`'s edge at its end at the join, along the chain.
 fn chain_tangent(body: &Brep, link: &Link, at_exit: bool) -> Result<Tangent, TraceError> {
     let (curve, [a, b]) = curve_of(body, link.sole())?;

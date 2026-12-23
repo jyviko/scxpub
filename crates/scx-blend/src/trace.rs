@@ -2022,8 +2022,7 @@ fn trace_links(
             // (a run on its edge's own curve only: a centre conic's spine is not on the
             // edge's parameter); a joint smooth to rounding reads the link's own spine
             let (cv, over) = curve_of(body, to.sole())?;
-            let own =
-                own_piece(cv, over, body.resolution().zone().mm()).unwrap_or_else(|| cv.clone());
+            let own = edge_piece(body, to.sole(), cv, over).unwrap_or_else(|| cv.clone());
             // row PF4306: at a smooth joint the section holding the crossing's ball may lie just
             // past the link's end (hell.sc's rim on the body before the hole's other features:
             // 0.15 past the wall link's start at a 5 mm chamfer); it is read on the spine run on
@@ -4593,7 +4592,7 @@ pub(crate) fn join_link(
     // perf: PF7288: links whose joined march stopped beside such a knot now make one group, whose
     // one net can cost more to prove than theirs did (the slit torus at the origin under Prove, 9
     // faces -> 5; figures in docs/research/88, `PF7288 as built`)
-    let own_part = own_piece(theirs, [na, nb], body.resolution().zone().mm());
+    let own_part = edge_piece(body, next, theirs, [na, nb]);
     let Some(theirs) = own_part.or_else(|| theirs.restrict(over).ok()) else {
         return Ok(None);
     };
@@ -4677,11 +4676,13 @@ pub(crate) fn join_link(
 /// its rails failed the Full check (`InnerPoles`). The pin then stretches the trimmed curve onto
 /// the edge's interval; here the span on the edge's side of the knot is lengthened to the end by
 /// its own polynomial ([`scx_nurbs::NurbsCurve::lengthened`]), so the piece is on the curve's
-/// own parameter and is the curve itself up to the knot. Past the knot it is taken only where it
-/// is proved to be the curve, parameter by parameter, to the rounding of reading either
-/// ([`same_to_rounding`]): the sections and a held chamfer's feet (row `PF5145`) are measured
-/// from the edge's own points. Any other knot is kept.
-fn own_piece(curve: &Curve, [ta, tb]: [f64; 2], zone: f64) -> Option<Curve> {
+/// own parameter and is the curve itself up to the knot. The sections and a held chamfer's feet
+/// (row `PF5145`) are measured from the edge's own points, so past the knot it is taken only where
+/// it is proved to be the curve, parameter by parameter: each coordinate to its own rounding, and
+/// no further off than the edge has left to spend ([`same_to_rounding`]); and where the curve runs
+/// in one direction either side of the knot ([`crate::chain::one_direction`]), and the piece at
+/// the end as the curve does, to rounding ([`crate::chain::runs_straight`]). Any other knot is kept, a corner however short its far side among them.
+fn own_piece(curve: &Curve, [ta, tb]: [f64; 2], room: Room) -> Option<Curve> {
     let Curve::Nurbs(n) = curve else {
         return None;
     };
@@ -4702,7 +4703,7 @@ fn own_piece(curve: &Curve, [ta, tb]: [f64; 2], zone: f64) -> Option<Curve> {
     let (ja, jb) = (joint(ta), joint(tb));
     // a knot inside the interval an inner pole from its end `t`, which is at no joint
     let beside = |t: f64, at: Option<f64>| {
-        let k = n.pole_free_cut(t, zone, false).ok()?;
+        let k = n.pole_free_cut(t, room.zone, false).ok()?;
         (at.is_none() && k > ta && k < tb).then_some(k)
     };
     let near = [beside(ta, ja), beside(tb, jb)];
@@ -4712,42 +4713,66 @@ fn own_piece(curve: &Curve, [ta, tb]: [f64; 2], zone: f64) -> Option<Curve> {
     }
     let over = Extent1d::new(ja.unwrap_or(ta), jb.unwrap_or(tb))?;
     let whole = n.trimmed(over).ok()?;
-    let mut piece: Option<scx_nurbs::NurbsCurve<3>> = None;
+    let mut piece: Option<Curve> = None;
     for (end, k) in near.into_iter().enumerate() {
         let Some(k) = k else { continue };
-        let inside = if end == 0 {
-            Extent1d::new(k, over.max())
+        // the side of the knot the piece is kept on, and the one the end is on
+        let (inside, t, kept, past) = if end == 0 {
+            let r = Extent1d::new(k, over.max());
+            (r, ta, Approach::Above, Approach::Below)
         } else {
-            Extent1d::new(over.min(), k)
+            let r = Extent1d::new(over.min(), k);
+            (r, tb, Approach::Below, Approach::Above)
+        };
+        let from = match &piece {
+            Some(Curve::Nurbs(p)) => p,
+            _ => &whole,
         };
         let run_on = inside
-            .and_then(|r| piece.as_ref().unwrap_or(&whole).trimmed(r).ok())
+            .and_then(|r| from.trimmed(r).ok())
             .and_then(|p| p.lengthened(over).ok())
-            .filter(|p| same_to_rounding(&whole, p));
+            .filter(|p| same_to_rounding(&whole, p, room.spare))
+            .map(|p| Curve::Nurbs(Arc::new(p)))
+            .filter(|p| {
+                use crate::chain::{one_direction, runs_straight};
+                one_direction((curve, k, kept), (curve, k, past))
+                    && runs_straight((curve, t, kept), (p, t, kept))
+            });
         piece = run_on.or(piece);
     }
-    piece
-        .or_else(|| at_joint.then_some(whole))
-        .map(|p| Curve::Nurbs(Arc::new(p)))
+    piece.or_else(|| at_joint.then(|| Curve::Nurbs(Arc::new(whole))))
 }
 
-/// Whether two curves on one domain are proved one at every parameter, to the rounding of
-/// reading a point: their certified distance ([`scx_nurbs::deviation::distance`]) is no more
-/// than it is for the first and itself, plus the rounding of evaluating a point at the first's
-/// coordinates (`gamma(12 p)` of twice their size, `scx_nurbs::deviation`'s count, by the box's
-/// diagonal). The distance is counted in the curves' own frame, so it does not hold the last.
-fn same_to_rounding(a: &scx_nurbs::NurbsCurve<3>, b: &scx_nurbs::NurbsCurve<3>) -> bool {
-    use scx_nurbs::deviation::distance;
-    let size = a
-        .points()
-        .iter()
-        .flatten()
-        .fold(0.0_f64, |m, x| m.max(x.abs()));
-    let read = 2.0 * scx_num::certified::gamma(12 * a.degree()) * 2.0 * size;
-    match (distance(a, b), distance(a, a)) {
-        (Ok(apart), Ok(own)) => apart <= own + read,
-        _ => false,
-    }
+/// What [`own_piece`] measures by, both in mm.
+#[derive(Debug, Clone, Copy)]
+struct Room {
+    /// The body's zone.
+    zone: f64,
+    /// How far the piece may stand from the edge's curve: what the edge leaves of the
+    /// intersection tolerance (two zones, the pin's `xsect_tol`) that a joint of two links is
+    /// held to. An edge with nothing recorded is within a zone, so it leaves one; one that has
+    /// recorded both leaves nothing.
+    spare: f64,
+}
+
+/// [`own_piece`] of edge `e` of `body`, whose curve and interval ([`curve_of`]) these are.
+fn edge_piece(body: &Brep, e: EdgeId, curve: &Curve, over: [f64; 2]) -> Option<Curve> {
+    let zone = body.resolution().zone().mm();
+    let spare = 2.0 * zone - accuracy(body, body.edge(e)?);
+    own_piece(curve, over, Room { zone, spare })
+}
+
+/// Whether two curves on one domain are proved one at every parameter: they differ by rounding
+/// alone, each coordinate by its own, and are no more than `spare` apart, that rounding counted
+/// ([`scx_nurbs::deviation::rounding_apart`]). The first alone would let a curve far out hide more
+/// than a zone in its rounding; the second alone would take a real move for none.
+fn same_to_rounding(
+    a: &scx_nurbs::NurbsCurve<3>,
+    b: &scx_nurbs::NurbsCurve<3>,
+    spare: f64,
+) -> bool {
+    let apart = scx_nurbs::deviation::rounding_apart(a, b);
+    matches!(apart, Ok(Some(d)) if d <= spare)
 }
 
 /// The middle `tm` of an edge's interval, or the knot of `spine` it is to the rounding of a
@@ -5214,7 +5239,7 @@ fn run<R: Reach>(
     let own_past = past;
     let (curve, [ta, tb]) = curve_of(body, e)?;
     // the edge's own piece where its interval ends at a joint of the curve (row PF1703)
-    let own = own_piece(curve, [ta, tb], body.resolution().zone().mm());
+    let own = edge_piece(body, e, curve, [ta, tb]);
     let curve = own.as_ref().unwrap_or(curve);
     // a straight edge stored as a NURBS curve is the line it is, by the same parameter: its
     // round can be the closed form ([`closed`])
@@ -13837,6 +13862,12 @@ mod tests {
 
     use super::*;
 
+    /// The room of an edge with nothing recorded on a body of the default resolution.
+    const ROOM: Room = Room {
+        zone: 1e-5,
+        spare: 1e-5,
+    };
+
     /// A multi-span curve of very unequal speed (1 at its start, 16000 at 2), `(t, 0)` up to its
     /// knot at `t = 1`, where it bends on with no turn.
     fn far_flung(weights: Option<Vec<f64>>) -> scx_nurbs::NurbsCurve<3> {
@@ -13888,7 +13919,7 @@ mod tests {
     #[test]
     fn a_links_piece_is_its_edges_curve_with_no_knot_an_inner_pole_from_its_end() {
         for (what, curve, over) in flung_edges() {
-            let Some(Curve::Nurbs(p)) = own_piece(&curve, over, 1e-5) else {
+            let Some(Curve::Nurbs(p)) = own_piece(&curve, over, ROOM) else {
                 panic!("{what}: the curve as it is");
             };
             assert_eq!([p.domain().min(), p.domain().max()], over, "{what}");
@@ -13904,8 +13935,8 @@ mod tests {
         }
         // a knot further in, and an edge that is its whole curve: read as they are
         let curve = Curve::Nurbs(Arc::new(far_flung(None)));
-        assert!(own_piece(&curve, [1.0 - 1e-3, 3.0], 1e-5).is_none());
-        assert!(own_piece(&curve, [0.0, 3.0], 1e-5).is_none());
+        assert!(own_piece(&curve, [1.0 - 1e-3, 3.0], ROOM).is_none());
+        assert!(own_piece(&curve, [0.0, 3.0], ROOM).is_none());
     }
 
     /// Row `PF7288`: a corner an inner pole inside the end is not run past: the side before it
@@ -13917,11 +13948,76 @@ mod tests {
         let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
         let n = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
         let curve = Curve::Nurbs(Arc::new(n));
-        assert!(own_piece(&curve, [0.0, 1.0 + 5e-8], 1e-5).is_none());
-        let Some(Curve::Nurbs(p)) = own_piece(&curve, [0.0, 1.0 + f64::EPSILON], 1e-5) else {
+        assert!(own_piece(&curve, [0.0, 1.0 + 5e-8], ROOM).is_none());
+        let Some(Curve::Nurbs(p)) = own_piece(&curve, [0.0, 1.0 + f64::EPSILON], ROOM) else {
             panic!("the curve as it is");
         };
         assert_eq!([p.domain().min(), p.domain().max()], [0.0, 1.0]);
+    }
+
+    /// Row `PF7288` (t2 1227L): a corner `h` before a link's end, its far side run back past it
+    /// `32 h` off in `z`. With `x` at `2^31` the rounding of `x` is more than that for either `h`,
+    /// but `y` and `z` are no worse read for it: the two are not one curve. With all three
+    /// coordinates that far out rounding does hide it, but it leaves the zone no room, and the turn
+    /// at the knot is a quarter. The knot stays every way, forward and reversed.
+    #[test]
+    fn a_corner_is_kept_however_far_out_its_curve_lies() {
+        use scx_nurbs::deviation::{distance, rounding_apart};
+        let far = f64::from(1_u32 << 31);
+        for (at, hidden) in [
+            ([far, 0.0, 0.0], false),
+            ([0.0; 3], false),
+            ([far; 3], true),
+        ] {
+            for h in [21, 23].map(|k| 1.0 / f64::from(1_u32 << k)) {
+                let what = format!("{at:?}, {h}");
+                let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+                let points = [
+                    (-1.0, 0.0),
+                    (-0.5, 0.0),
+                    (0.0, 0.0),
+                    (0.0, 16.0),
+                    (0.0, 32.0),
+                ]
+                .map(|(y, z)| [at[0], at[1] + y, at[2] + z])
+                .to_vec();
+                let knots = scx_nurbs::KnotVector::new(2, knots).unwrap();
+                let n = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+                let near = 1.0 - h;
+                assert_eq!(n.pole_free_cut(near, 1e-5, false), Ok(1.0), "{what}");
+                let over = Extent1d::new(near, 2.0).unwrap();
+                let whole = n.trimmed(over).unwrap();
+                let run_on = n
+                    .trimmed(Extent1d::new(1.0, 2.0).unwrap())
+                    .and_then(|p| p.lengthened(over))
+                    .unwrap();
+                let turns = !crate::chain::one_direction(
+                    (&Curve::Nurbs(Arc::new(n.clone())), 1.0, Approach::Above),
+                    (&Curve::Nurbs(Arc::new(n.clone())), 1.0, Approach::Below),
+                );
+                assert!(turns, "{what}");
+                let same = rounding_apart(&whole, &run_on).unwrap();
+                assert_eq!(same.is_some(), hidden, "{what}");
+                let off = distance(&whole, &run_on).unwrap();
+                assert_eq!(off > ROOM.spare, h > 2e-7, "{what}: {off}");
+                let back = Curve::Nurbs(Arc::new(n.reversed()));
+                let curve = Curve::Nurbs(Arc::new(n));
+                assert!(own_piece(&curve, [near, 2.0], ROOM).is_none(), "{what}");
+                assert!(own_piece(&back, [-2.0, -near], ROOM).is_none(), "{what}");
+            }
+        }
+    }
+
+    /// Row `PF7288`: an edge whose record leaves less than the piece is proved within keeps its
+    /// knot, one that leaves nothing too.
+    #[test]
+    fn an_edge_with_no_room_left_keeps_its_knot() {
+        for (what, curve, over) in flung_edges() {
+            for spare in [1e-12, 0.0, -1e-5] {
+                let room = Room { spare, ..ROOM };
+                assert!(own_piece(&curve, over, room).is_none(), "{what}, {spare}");
+            }
+        }
     }
 
     /// A curve and the parameter interval an edge runs over on it.
@@ -14016,7 +14112,7 @@ mod tests {
                 .trimmed(Extent1d::new(k - h, k).unwrap())
                 .and_then(|p| p.lengthened(whole))
                 .unwrap();
-            assert!(!same_to_rounding(&n, &run_on), "{k}");
+            assert!(!same_to_rounding(&n, &run_on, ROOM.spare), "{k}");
             let back = n.reversed();
             // the bend's middle, and the end beside it
             for (n, k, end) in [(n, k, 1), (back, -k, 0)] {
@@ -14025,7 +14121,7 @@ mod tests {
                 let mid = if end == 1 { k + 0.5 * h } else { k - 0.5 * h };
                 let curve = Curve::Nurbs(Arc::new(n));
                 assert!((curve.point(mid).y - 0.375).abs() < 1e-12, "{what}");
-                assert!(own_piece(&curve, over, 1e-5).is_none(), "{what}");
+                assert!(own_piece(&curve, over, ROOM).is_none(), "{what}");
                 let line = straight_into(&curve, over[end], end);
                 let bent = (curve.clone(), over);
                 // the spine starts on the bent edge
@@ -14062,7 +14158,7 @@ mod tests {
         let back = n.reversed();
         for (n, over) in [(n, [0.0, t]), (back, [-t, 0.0])] {
             let curve = Curve::Nurbs(Arc::new(n));
-            let Some(Curve::Nurbs(p)) = own_piece(&curve, over, 1e-5) else {
+            let Some(Curve::Nurbs(p)) = own_piece(&curve, over, ROOM) else {
                 panic!("{over:?}: the curve as it is");
             };
             let breaks: Vec<f64> = p.knot_vector().breakpoints().map(|(k, _)| k).collect();

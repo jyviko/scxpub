@@ -13,6 +13,7 @@
 //! | `interpolation_bound` | [`interpolation_bound`] |
 //! | `certified_hausdorff` | not here: FT1's row names the same-parameter distance; the Hausdorff bound has no row yet |
 //! | `norm_up` | [`norm_up`], for any dimension (the surfaces' distance in `scx-nurbs-surface` uses it too) |
+//! | none | [`rounding_apart`]: how far apart curves are that differ by rounding alone, each coordinate by its own |
 //! | `InvalidInput` for a rational or 2D curve, a number not finite, knots not clamped | rational curves are bounded (below), any dimension `D`, no clamped-knot requirement (a built [`NurbsCurve`] is finite), [`DeviationError`] for the rest |
 //! | `QueryFailure::BoundOverflows` | [`DeviationError::BoundOverflows`] |
 //!
@@ -321,6 +322,76 @@ pub fn distance_within<const D: usize>(
         .ok_or(DeviationError::Empty)
 }
 
+/// How far apart two curves on one domain are where they differ by rounding alone, each stored
+/// coordinate by its own (row `PF7288`): on every common span the Bezier control points of the two
+/// pieces agree, in each coordinate, within `gamma_(12 p)` of twice the largest size *that
+/// coordinate* has among the control points the two pieces are read from, once for each piece. A
+/// curve far out along `x` lends its `y` and `z` nothing. `None` where some coordinate differs by
+/// more. The coordinates are the stored ones, not moved to a frame: homogeneous, with the weight,
+/// where either curve is rational, so equal ones are one curve. Rational curves that differ by a
+/// common factor of their homogeneous points are not found the same, nor are curves of two degrees.
+///
+/// With it `d`, `|a(t) - b(t)| <= d` at every parameter, every rounding included: in each
+/// coordinate the largest difference and both pieces' errors, `(dA + |b| dW) / W` of the
+/// homogeneous ones for a rational curve (`a - b = (A - B - b (Wa - Wb)) / Wa`). It has the size of
+/// the curves' place in it, which [`distance`]'s frame takes out; it has no product of two sizes,
+/// as that of rational curves has.
+///
+/// # Errors
+///
+/// [`DeviationError::Domains`] for curves on different domains; [`DeviationError::WeightsLost`]
+/// (rational); [`DeviationError::BoundOverflows`].
+pub fn rounding_apart<const D: usize>(a: &NurbsCurve<D>, b: &NurbsCurve<D>) -> Result<Option<f64>> {
+    let (da, db) = (domain(a), domain(b));
+    if da != db {
+        return Err(DeviationError::Domains { a: da, b: db });
+    }
+    if a.degree() != b.degree() {
+        return Ok(None);
+    }
+    let rational = a.is_rational() || b.is_rational();
+    let (na, nb) = (Net::stored(a, rational), Net::stored(b, rational));
+    let read = 2.0 * level_error(a.degree(), 1.0);
+    let grow = 1.0 + gamma(4 * FORM_UNITS);
+    let mut most = 0.0_f64;
+    for (from, to, ka, kb) in common_spans(a, b, da, da)? {
+        let (pa, pb) = (na.piece(ka, from, to)?, nb.piece(kb, from, to)?);
+        let (ra, rb) = (na.span_rows(ka)?.1, nb.span_rows(kb)?.1);
+        // each coordinate's largest difference with the errors of both, and its largest size
+        let mut off = Vec::with_capacity(na.dim);
+        for i in 0..na.dim {
+            let of = |rows: &[f64]| -> Vec<f64> {
+                rows.iter().skip(i).step_by(na.dim).copied().collect()
+            };
+            let size = [of(ra), of(rb)]
+                .concat()
+                .into_iter()
+                .fold(0.0_f64, |m, x| m.max(x.abs()));
+            let gap = of(&pa)
+                .into_iter()
+                .zip(of(&pb))
+                .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()));
+            let rounding = gap <= read * size;
+            if !rounding {
+                return Ok(None);
+            }
+            off.push(((gap + read * size) * grow, size));
+        }
+        let mut apart: Vec<f64> = off.iter().take(D).map(|o| o.0).collect();
+        if let Some(&(dw, w)) = off.get(D) {
+            let least = least_weight(&pa, na.dim)?.min(least_weight(&pb, nb.dim)?) - read * w;
+            if least.is_nan() || least <= 0.0 {
+                return Err(DeviationError::WeightsLost);
+            }
+            for (d, &(_, size)) in apart.iter_mut().zip(&off) {
+                *d = (*d + size * (1.0 + read) / least * dw) / least * grow;
+            }
+        }
+        most = most.max(norm_up(&apart).ok_or(DeviationError::BoundOverflows)?);
+    }
+    finite(most).map(Some)
+}
+
 /// A number that no bound of [`distance`] for `a` and another (polynomial) curve, and no
 /// span's bound of [`distance_by_span`], is below, `a` being the first of the two: the
 /// rounding the bounds count on `a`'s own size. A caller refining a curve towards a tolerance
@@ -448,6 +519,28 @@ impl<'a> Net<'a> {
             Self::homogeneous(c, origin)
         } else {
             Ok(Self::polynomial(c, origin))
+        }
+    }
+
+    /// The stored coordinates of `c` as they are: its points, or its homogeneous points with
+    /// their weights where `homogeneous`. For [`rounding_apart`], which reads no size here.
+    fn stored<const D: usize>(c: &'a NurbsCurve<D>, homogeneous: bool) -> Self {
+        let rows = c.weighted_points().unwrap_or_else(|| c.points());
+        let mut coords = Vec::with_capacity(rows.len() * (D + 1));
+        for (i, row) in rows.iter().enumerate() {
+            coords.extend_from_slice(row);
+            if homogeneous {
+                coords.push(c.weights().and_then(|w| w.get(i)).copied().unwrap_or(1.0));
+            }
+        }
+        Self {
+            knots: c.knots(),
+            degree: c.degree(),
+            coords,
+            dim: D + usize::from(homogeneous),
+            size: 0.0,
+            reach: 0.0,
+            moved: 0.0,
         }
     }
 
