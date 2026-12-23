@@ -960,16 +960,59 @@ fn name_the_limit(open: &mut Undecided, lost: Option<Why>, allowed: f64) {
 /// Each face's surface as asked ([`as_asked`]) and its pad, made once for all its pairs.
 type AskedNets<'b> = BTreeMap<FaceId, OnceCell<(Cow<'b, Surface>, f64)>>;
 
-/// The surface `f` is asked as, and its pad ([`as_asked`]): the one kept in `asked` for all
+/// The surface `f` is asked as, and its pad ([`asked_within`]): the one kept in `asked` for all
 /// its pairs, borrowed, so the intersector keeps its cells; made for this pair alone where
 /// `asked` has no place for the face.
-fn kept_net<'n, 'b: 'n>(asked: &'n AskedNets<'b>, f: Face<'b>) -> (Cow<'n, Surface>, f64) {
-    if let Some(kept) = asked.get(&f.id()) {
-        let (net, pad) = kept.get_or_init(|| as_asked(f.surface()));
-        (Cow::Borrowed(&**net), *pad)
+///
+/// # Errors
+///
+/// As [`asked_within`].
+fn kept_net<'n, 'b: 'n>(
+    asked: &'n AskedNets<'b>,
+    f: Face<'b>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Cow<'n, Surface>, f64), Halt> {
+    let Some(kept) = asked.get(&f.id()) else {
+        let (net, pad) = asked_within(f.surface(), budget, stop)?;
+        return Ok((Cow::Owned(net.into_owned()), pad));
+    };
+    let (net, pad) = if let Some(made) = kept.get() {
+        made
     } else {
-        let (net, pad) = as_asked(f.surface());
-        (Cow::Owned(net.into_owned()), pad)
+        let made = asked_within(f.surface(), budget, stop)?;
+        kept.get_or_init(|| made)
+    };
+    Ok((Cow::Borrowed(&**net), *pad))
+}
+
+/// [`as_asked`] with a pad that is a bound: where the net states an estimate its gap is proved
+/// ([`scx_surface::Procedural::proved_gap`], row PF7071), and a net with no bound is not asked
+/// for the face, which stands as it is. A check proves whatever the mode its body was made in.
+///
+/// # Errors
+///
+/// The budget's and the stop's, from that proof.
+fn asked_within<'s>(
+    s: &'s Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Cow<'s, Surface>, f64), Halt> {
+    let (net, pad) = as_asked(s);
+    match s {
+        Surface::Procedural(p) if p.pad_is_estimate() => {
+            let gap = p.proved_gap(budget, stop).map_err(|e| match e {
+                SurfaceError::Exhausted(_) => Halt::Exhausted,
+                SurfaceError::Stopped => Halt::Cancelled,
+                _ => Halt::Enclosure,
+            })?;
+            Ok(if gap.is_finite() {
+                (net, gap)
+            } else {
+                (Cow::Borrowed(s), 0.0)
+            })
+        }
+        _ => Ok((net, pad)),
     }
 }
 
@@ -2052,25 +2095,29 @@ fn pair<'n, 'b: 'n>(
         Ok(false) => {}
         Err(reason) => return halt(reason, open, out),
     }
+    // A procedural face against a plane is read as its net, a pad from it (`side` module doc,
+    // "A procedural face's net"; row PF4833).
+    let mut read_as_net = |f: Face<'b>, other: Face<'b>| {
+        if matches!(
+            (other.surface(), f.surface()),
+            (Surface::Plane(_), Surface::Procedural(_))
+        ) {
+            kept_net(asked, f, budget, stop)
+        } else {
+            Ok((Cow::Borrowed(f.surface()), 0.0))
+        }
+    };
+    let [(side_a, side_pad_a), (side_b, side_pad_b)] = match (read_as_net(a, b), read_as_net(b, a))
+    {
+        (Ok(x), Ok(y)) => [x, y],
+        (Err(h), _) | (_, Err(h)) => return halt(h, open, out),
+    };
     let fits = |k: usize, strip, room| {
         let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k)) else {
             return false;
         };
         side::boundary_within(face, strip, acc, zone, room, budget)
     };
-    // A procedural face against a plane is read as its net, a pad from it (`side` module doc,
-    // "A procedural face's net"; row PF4833).
-    let read_as_net = |f: Face<'b>, other: Face<'b>| {
-        if matches!(
-            (other.surface(), f.surface()),
-            (Surface::Plane(_), Surface::Procedural(_))
-        ) {
-            kept_net(asked, f)
-        } else {
-            (Cow::Borrowed(f.surface()), 0.0)
-        }
-    };
-    let [(side_a, side_pad_a), (side_b, side_pad_b)] = [read_as_net(a, b), read_as_net(b, a)];
     // A crossing confined to a rim can still be contact between
     // separate shells. Leave those pairs to the touch classifier.
     if !check_contact
@@ -2211,7 +2258,14 @@ fn pair<'n, 'b: 'n>(
         // Each face's surface as the general intersector is asked it: a blend as its exact
         // net (module doc, "Blend faces"), whose speeds and partials the strips and bands
         // read too, so all three are of the same points.
-        let [(net_a, pad_a), (net_b, pad_b)] = [kept_net(asked, a), kept_net(asked, b)];
+        let kept = (
+            kept_net(asked, a, budget, stop),
+            kept_net(asked, b, budget, stop),
+        );
+        let [(net_a, pad_a), (net_b, pad_b)] = match kept {
+            (Ok(x), Ok(y)) => [x, y],
+            (Err(h), _) | (_, Err(h)) => return halt(h, open, out),
+        };
         let nets = [net_a, net_b];
         let pads = [pad_a, pad_b];
         // A procedural face's net is within its bound of the face's surface (module doc,
@@ -3587,7 +3641,8 @@ fn shares_unbanded_joint(
 /// The surface the general intersector is asked about for a face on `s`: a procedural
 /// surface that is exactly its net (a blend, [`Procedural::exact_net`]) as that net, whose
 /// points it is at the same parameters, so the answer is the face's own; every other
-/// surface as it is (PF1501).
+/// surface as it is (PF1501). The pad of a net fitted without proof is its estimate: a reader
+/// that widens by it asks [`asked_within`].
 ///
 /// [`Procedural::exact_net`]: scx_surface::Procedural::exact_net
 fn as_asked(s: &Surface) -> (Cow<'_, Surface>, f64) {

@@ -267,7 +267,7 @@ pub use procedural::{
     revolution_axis, revolution_twin, same_revolution, screw_line,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
-pub use read::{one_period, read_as};
+pub use read::{one_period, read_as, read_stated};
 pub use recognize::{
     Candidate, NormalSide, RecognizeKinds, Recognized, RevolvedShape, RuledShape, Rulings,
     SurfaceShape, Written, candidates, normals_oppose, recognize, recognize_kinds,

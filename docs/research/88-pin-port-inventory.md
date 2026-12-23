@@ -148035,8 +148035,7 @@ alone, and a round end meets the notch's walls tangent.
   | 12 x 12 spans, block beside it | 20.0M / 20.0M | 20.0M / 20.0M |
 
   A face on a certified offset costs the same as before, within 0.2%.
-- Not mended here: a Boolean still reads such a face through its net (`read_as`), so a block over the bump alone leaves the
-  sheet whole, under Prove too (PF7071).
+- A Boolean's own read of such a face through its net (`read_as`) is PF7071's.
 - sampled: none added. retries: none. slow-downs: the table, up to 16%.
 ## PF6493 as built (12-22): a sheet's edge extended the distance all along it
 
@@ -150862,3 +150861,67 @@ A closed surface is a face between two void regions: nothing inside is solid. Th
 - **Which way a closed skin faces** where it is no region's whole shell (`inside`): a square bipyramid whose equator lies on a cube's walls parts the hollow in two, and the cube's ten faces share only the region outside, so they were written inward (-64 for 64). A region is outside the skin where a way leads there from the body's outside through none of its faces; each face has exactly one such side, or the body is refused (`NoOuterShell`). It holds in a larger hollow too. The tests read the written senses, since a reader turns a shell that is inside out.
 - What is promised is every face and every closed skin, not the same regions again. Two cells sharing a wall are two closed shells, each with the wall, in one model. A skin whose cells share walls among themselves, none of them a whole shell, is an open shell where three walls meet at an edge.
 - sampled: none added. retries: none.
+## PF7071 as built (2026-12-23): a net that states an estimate is proved before it stands for its face
+
+- An offset fitted without its proof states twice the largest distance seen at its samples. `read_as` gave that net and that
+  number to every reader as if they were a bound, under Prove too: a block over a bump between the samples left the sheet
+  whole, with nothing said.
+- `Procedural::proved_gap` bounds the whole net's distance from the definition, cell by cell, by the certificates the fit uses
+  under Prove (`approximate::net_gap_by_pieces`). The gap is kept on the face's surface; every ask charges the same work, so
+  no answer or budget depends on who asked first. It is part of neither equality nor what is saved.
+- `read_as` takes the mode. Prove: the net is read only where its proved gap is within the zone, else the surface itself,
+  which the callers refuse by name where they cannot read it. Defer and Sample: the net on its estimate
+  (`Procedural::stated_estimate`, an acceptance point of `OffsetFit`). A drawing owes the same.
+- A Boolean's result owes `Owed::OffsetFit` for each operand face on such a net, whether or not the face was in a pair or
+  anything of it is left (a ray through it classes the other pieces): on an edge of a piece that owes nothing, else by
+  `Brep::owe`'s own order, else in a `WarningKind::Deferred` warning. No debt recorded before is replaced. Under Sample it also owes
+  the decision `SampledRoots`, taken for such a face too. A split, a thin wall and every caller of `classify_point_under` note it
+  in the operation (`Cx::rest_on_nets`). The debt is that operation's own result's, as every deferral is:
+  an operation that ran it inside takes over Sampled and Decided notes, not deferrals, and where it replaces the inner
+  result and its report the debt is not carried on (a row of its own).
+- A net whose weights are one number is bounded as its polynomial net plus the distance between the two
+  (`NurbsSurface::as_polynomial`): the surface is made of the rounded products `w P`, which the common weight does not undo. The
+  same on the writing side (`Offset::from_written`).
+- `Surface::collapse` on a procedural surface: no collapse where two points of the definition on the line, both enclosed (the
+  normal, a pole's too, and the placement in the enclosure), are proved more than the reach apart; a collapse where the net shows
+  one with twice its proved bound to spare; else undecided. `f64` only picks which point to enclose: a placement that carries a pole
+  onto the origin leaves the rounding of the base's coordinates there, which the placed point's size does not show (a pole row at
+  x = 0.1 placed onto the origin read as a line at reach 0). A sampled net's estimate proves neither.
+  `Surface::may_collapse` counts undecided as collapsed (combs, curvature, the slab under an emboss).
+- `classify_point_under` carries the mode to a point's class. `classify_point` itself always proves.
+- Always proved, whatever the mode, since they promise a bound or have no mode: picks, `face_line_hits`, the rise, a face's
+  straying (`face_straying`), and the check.
+- Hulls, patches and distance floors (`hull.rs`) take no net that states an estimate.
+- Not changed: `scx-tess` owes `Owed::DisplayNet` already; `trace.rs` `defined_past` reads sweeps only, which are never deferred.
+- Cost, instructions of a Subtract alone (release, best of 3, main 2844af449a / with it), the sheet's face on an offset fitted
+  under Sample. The pin was not measured:
+
+  | sheet, block | Sample | Prove |
+  |---|---|---|
+  | trough, slab across | 27.8M / 27.9M | 27.8M / 54.4M |
+  | trough, block at a side | 55.6M / 55.7M | 68.5M / 94.9M |
+  | trough, block beside it | 1.16M / 1.16M | 1.16M / 1.16M |
+  | 12 x 12 spans, slab across | 570.5M / 570.6M | 918.9M / 6225M |
+  | 12 x 12 spans, block at a side | 363.9M / 363.9M | 507.5M / 5812M |
+  | 12 x 12 spans, block beside it | 20.0M / 20.0M | 20.0M / 20.0M |
+
+  Taken on the branch's first form (13d657f101). Again on its last, on another machine: the slab across, two of its planes crossing
+  the one sheet, the same Boolean asked again on the same sheet in one process:
+
+  | sheet, mode | first | each repeat |
+  |---|---|---|
+  | trough, Sample | 28.3M | 17.7M |
+  | trough, Prove | 54.9M | 17.1M |
+  | 12 x 12 spans, Sample | 573M | 368M |
+  | 12 x 12 spans, Prove | 6230M | 563M |
+  | 12 x 12 spans, Prove, a budget of half the proof's work | 2538M, refused | 2021M, refused |
+
+  The pairs share one proof. A repeat is charged the same work (24696 of 78382 on the 12 x 12) though the proof is not run again. A
+  budget that runs out inside the proof keeps nothing, so every repeat pays up to where it ran out.
+
+  The proof itself: 26.7M and 5308M, once a face; gaps proved 2.9e-7 and 5.1e-7 for estimates of 4.6e-7 and 9.8e-7. Only a face
+  fitted under Sample or Defer and then read under Prove pays it: a net fitted under Prove is certified already. Not
+  measured: what the fit under Prove costs on the same sheets.
+- sampled: none added; `Owed::OffsetFit` is stated, after every other debt (each would absorb it), in more places. retries: `gap_by` bounds a cell by the error forms and,
+  where they leave it past the aim, by the interval measure; the lesser certified bound stands. slow-downs: the table, Prove only, up to
+  11.5 times.

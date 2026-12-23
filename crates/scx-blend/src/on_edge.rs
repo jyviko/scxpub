@@ -81,7 +81,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_bodyq::{Lies, curve_lies_on_face};
-use scx_bodyq::{PointClass, classify_point};
+use scx_bodyq::{PointClass, classify_point_under};
 use scx_boolean::{BooleanError, BooleanOp, Tool, analytic_reading, boolean, split};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
@@ -2252,7 +2252,14 @@ fn cut_ends<'c>(
             [] => return Ok(None),
             [one] => *one,
             _ => {
-                let lump = match classify_point(&body, inside, budget, cx.stop) {
+                cx.rest_on_nets(&body);
+                let lump = match classify_point_under(
+                    &body,
+                    inside,
+                    cx.settings.proofs,
+                    budget,
+                    cx.stop,
+                ) {
                     Ok(PointClass::In(lump)) => lump,
                     Ok(_) => return Ok(None),
                     Err(e) => return refused(e.kind(), cx),

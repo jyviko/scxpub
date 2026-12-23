@@ -1904,13 +1904,27 @@ fn runs_past_part(
                 }
                 let p = w.start + (w.end - w.start) * t + into * back;
                 let mut budget = cx.budget();
-                let column = scx_bodyq::classify_point(above, p, &mut budget, cx.stop);
+                cx.rest_on_nets(above);
+                let column = scx_bodyq::classify_point_under(
+                    above,
+                    p,
+                    cx.settings.proofs,
+                    &mut budget,
+                    cx.stop,
+                );
                 cx.scratch.note_charged(budget.used());
                 if !matches!(column, Ok(PointClass::On(_))) {
                     continue;
                 }
                 let mut budget = cx.budget();
-                let part = scx_bodyq::classify_point(without, p, &mut budget, cx.stop);
+                cx.rest_on_nets(without);
+                let part = scx_bodyq::classify_point_under(
+                    without,
+                    p,
+                    cx.settings.proofs,
+                    &mut budget,
+                    cx.stop,
+                );
                 cx.scratch.note_charged(budget.used());
                 match part {
                     Ok(PointClass::In(r)) if r == RegionId::OUTSIDE => return Ok(true),
