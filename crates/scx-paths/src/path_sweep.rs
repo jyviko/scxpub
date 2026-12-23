@@ -2948,6 +2948,8 @@ impl<'a> Walk<'a> {
             self.lay(plane, laws, at, carried, loops, (read, folds))
         };
         let mut laid = lay(&at, &read)?;
+        let mut ends: Vec<f64> = Vec::new();
+        let bare = at.clone();
         if !laid.corners.is_empty() || !(plain || laid.ramps.is_empty()) {
             // perf: laid again with a station at each corner of a guide rail, and where a ramp
             // onto a mitre ends: the sections stop sliding along the path there, a jump along
@@ -2958,6 +2960,7 @@ impl<'a> Walk<'a> {
                 laid.ramps.clone()
             };
             met.retain(|&u| !near_joint(u));
+            ends.clone_from(&met);
             for &(q, over) in &laid.corners {
                 let u = self.abreast(q, over)?;
                 if !near_joint(u) && u * self.total > zone && (1.0 - u) * self.total > zone {
@@ -2981,10 +2984,38 @@ impl<'a> Walk<'a> {
             let outline = Outline::of(loops, open);
             let Creased {
                 mut cut,
-                across,
+                mut across,
                 mut untold,
             } = self.creased(&laid, &read, outline.as_ref())?;
             let had = at.clone();
+            // a ramp's end where the walls run on (a law that moves them within themselves, as a
+            // disc turned about the path) is no break: its station goes again
+            let idle = |u: f64| {
+                ends.contains(&u) && !cut.contains(&u) && {
+                    let cell = cell_about(&bare, u) * self.total;
+                    across
+                        .iter()
+                        .find(|k| k.u == u)
+                        .is_none_or(|k| k.step * cell <= KINK_SHARE * zone)
+                }
+            };
+            let gone: Vec<f64> = read.iter().copied().filter(|&u| idle(u)).collect();
+            if !gone.is_empty() {
+                read.retain(|u| !gone.contains(u));
+                across.retain(|k| !gone.contains(&k.u));
+                at.retain(|u| !gone.contains(u));
+                // and the station it stood for comes back
+                at.extend(
+                    bare.iter()
+                        .copied()
+                        .filter(|&x| {
+                            gone.iter().any(|&u| (x - u).abs() * self.total <= zone)
+                                && at.iter().all(|&u| (x - u).abs() * self.total > zone)
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                at.sort_by(f64::total_cmp);
+            }
             untold += self.held(&mut at, &mut cut, (&run_cuts, &across), zone)?;
             if at != had {
                 // perf: laid again with the stations beside a joint the skin runs across, or
@@ -3624,6 +3655,14 @@ impl<'a> Walk<'a> {
         }
         Ok(ramp)
     }
+}
+
+/// The length of the cell of the stations `at`, increasing, that holds `u`.
+fn cell_about(at: &[f64], u: f64) -> f64 {
+    let k = at.partition_point(|&x| x <= u);
+    let before = k.checked_sub(1).and_then(|i| at.get(i));
+    let after = at.get(k).or(at.last());
+    before.zip(after).map_or(f64::INFINITY, |(a, b)| b - a)
 }
 
 /// The fractions of the path the kinks `which` of `across` stand at.
