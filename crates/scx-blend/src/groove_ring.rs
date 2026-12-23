@@ -3075,7 +3075,9 @@ fn read_as(
     }
     match analytic_reading(own, cx.doc.resolution(), budget, cx.stop) {
         // a flat face's net has no pole, so its side is proved whole
-        Ok(r) => Ok(r.filter(|r| r.side_reaches_ends()).map(|r| r.surface)),
+        Ok(r) => Ok(r
+            .filter(scx_surface::Recognized::side_reaches_ends)
+            .map(|r| r.surface)),
         Err(BooleanError::Exhausted { limit }) => Err(Exhausted { limit }.into()),
         Err(BooleanError::Cancelled) => Err(InsertError::Stopped),
         Err(_) => Ok(None),

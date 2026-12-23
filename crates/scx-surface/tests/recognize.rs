@@ -2087,6 +2087,45 @@ fn a_missing_side_is_owed_however_near_a_point_its_row_is() {
     }
 }
 
+/// Row `PF6664` (t2's control): a row that is one control point, its stored products each rounded once,
+/// is no proof of a side. `0.1` times the weight `2.5` rounds to `0.25`, `2^-56` past the product, so the
+/// flat patch's row runs that far backwards and it faces the other way beside it. The side stays
+/// owed; a face that reaches the row is not on the proved side, one clear of it is. With `0.125` for
+/// `0.1` the product is exact, the row is one point as numbers and the side is proved to it.
+#[test]
+fn a_row_of_one_point_with_rounded_products_still_owes_its_side() {
+    for (p, exact) in [(0.1, false), (0.125, true)] {
+        let w = 2.5;
+        let (s, whole) = homogeneous(
+            &[
+                vec![[p, 0.0, 0.0, 1.0], [p, 1.0, 0.0, 1.0]],
+                vec![[p * w, 0.0, 0.0, w], [w, w, 0.0, w]],
+            ],
+            (1, vec![0.0, 0.0, 1.0, 1.0]),
+            (1, vec![0.0, 0.0, 1.0, 1.0]),
+        );
+        let Surface::Nurbs(n) = &s else {
+            panic!("{s:?}")
+        };
+        assert_eq!(n.points().get(0, 0), n.points().get(1, 0));
+        assert_eq!(n.one_point_exactly(ParamAxis::U, 0.0), exact, "{p}");
+        let r = rec(&s, &whole, 1e-6).unwrap();
+        assert!(matches!(r.surface, Surface::Plane(_)), "{r:?}");
+        assert_eq!(r.owed.is_empty(), exact, "{r:?}");
+        assert_eq!(r.side_reaches_ends(), exact);
+        let trim = |from: f64| Extent2d::from_bounds(0.25, from, 0.75, 1.0);
+        assert_eq!(r.side_holds(whole, || trim(0.0)), exact);
+        assert_eq!(r.side_holds(whole, || None), exact);
+        // a trim run past the net's other end by its rounding is read inside the net
+        assert!(r.side_holds(whole, || Extent2d::from_bounds(
+            0.25,
+            1e-3,
+            0.75,
+            1.0 + 1e-12
+        )));
+    }
+}
+
 /// Row `PF6664`: a cone's form to its apex is still found, its sides short of no more than the apex.
 #[test]
 fn a_cone_with_a_rounded_apex_is_still_found() {
