@@ -128027,7 +128027,7 @@ pin's is its edge tolerance, 1000 x 1e-6 on the STEP read.
 - forgone: a run off between the ends judged into the material at its leave point (the pin's
   `inside_material` at `d_leave`); a closed edge's partial runs; the pin's `wraps` class.
 - Ledger: `rails_fit_their_faces_with_crossings_with_ops` and `inside_material` notes.
-- Test: `scx-blend` `overflow_no_room::a_boss_rim_round_taller_than_the_boss_is_too_large_under_sample`.
+- Test: `scx-blend` `overflow_no_room::a_boss_rim_round_taller_than_the_boss_is_too_large`.
 - Ruled (12-15): Sample refuses `RoundIntoMaterial` only where the analytic roll is not built;
   the roll's build stays (docs/12 `cliff-overflow-round-into-wall-refused` is an scx fix, not
   reverted). That the boss's answer turns on a hole off its axis (the roll's `NotLine`) is row
