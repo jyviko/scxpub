@@ -1727,8 +1727,9 @@ fn a_touch_leaves_nothing_on_the_crossing_it_ends_at() {
 fn tube_net(r: f64, z: [f64; 2]) -> Brep {
     let f = frame([0.0; 3], [0.0, 0.0, 1.0]);
     let c = Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+    // a cylinder's u is a length along its arc
     on_net(
-        &c.to_nurbs(&Extent2d::from_bounds(0.0, z[0], PI, z[1]).unwrap())
+        &c.to_nurbs(&Extent2d::from_bounds(0.0, z[0], PI * r, z[1]).unwrap())
             .unwrap(),
     )
 }
