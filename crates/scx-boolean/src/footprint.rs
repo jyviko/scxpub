@@ -14,6 +14,15 @@
 //! that wide has an area of at most `A + L drift + pi drift^2` for each convex piece of area
 //! `A` and perimeter `L` (Steiner). A wall whose angle has no such bound adds instead the area
 //! it can lie over within the film. The volume is the sections' integral over the heights.
+//!
+//! Corners. Where two walls meet, the walls' own drift does not hold the corner: in a wedge of
+//! angle `t` with both sides moved out by `drift` it moves by `drift / sin(t / 2)`. A point of `Q`
+//! outside `P` and farther than `drift` from it lies on the inner side of both walls and outside
+//! where one of them stood, so within `drift` of the way the corner went, which is no longer than
+//! the corner's `reach`: two strips of `reach` by `drift` hold all such points. Two flat walls meet
+//! along a line, whose lean to the faces gives the reach. A rod that lies along the film and a flat
+//! end square to it meet on that end, where the corner goes as far as the rod's side does. Any
+//! other two are taken to reach as far as the shorter wall is long.
 
 use core::f64::consts::PI;
 
@@ -163,6 +172,7 @@ fn grown(ops: Operands<'_>, pair: [Face<'_>; 2], shared: &Shared, band: f64) -> 
         .and_then(|uv| a.surface().box_over(uv))
         .or_else(|| a.bounding_box());
     let (mut drift, mut over) = (0.0_f64, 0.0_f64);
+    let mut walls: Vec<(Face<'_>, Option<Extent3d>, f64)> = Vec::new();
     for (body, face) in [(ops.a, a), (ops.b, b)] {
         for wall in beside(body, face) {
             let wall_box = wall.bounding_box();
@@ -172,18 +182,87 @@ fn grown(ops: Operands<'_>, pair: [Face<'_>; 2], shared: &Shared, band: f64) -> 
                 continue;
             }
             let size = wall_box.map_or(f64::INFINITY, |x| x.size().length());
-            match aside(a.surface(), wall.surface(), band, size) {
+            match aside(a.surface(), wall.surface(), band, wall_box.as_ref()) {
                 Some(d) if d <= size => drift = drift.max(d),
                 _ => over += lying(a.surface(), wall, wall_box.as_ref(), band),
             }
+            walls.push((wall, wall_box, size));
         }
     }
-    let ring = shared.rim * drift + shared.pieces * PI * drift * drift;
+    let reach = if drift > 0.0 {
+        corners_reach(a.surface(), &walls, band, drift)
+    } else {
+        0.0
+    };
+    let ring = shared.rim * drift + shared.pieces * PI * drift * drift + 2.0 * reach * drift;
     Grown {
         area: (ring + over) * (1.0 + gamma(12)),
         drift,
         outward,
     }
+}
+
+/// The most the corners between the `walls` move aside across a height of `band`, summed: of
+/// every two that come together there (module docs, "Corners").
+///
+/// perf: one box test for each two of the walls near the film.
+fn corners_reach(
+    on: &Surface,
+    walls: &[(Face<'_>, Option<Extent3d>, f64)],
+    band: f64,
+    drift: f64,
+) -> f64 {
+    let mut sum = 0.0;
+    for (i, (f, f_box, f_size)) in walls.iter().enumerate() {
+        for (g, g_box, g_size) in walls.iter().skip(i + 1) {
+            if let (Some(x), Some(y)) = (f_box, g_box)
+                && x.are_disjoint(y, 2.0 * (band + drift))
+            {
+                continue;
+            }
+            let shorter = f_size.min(*g_size);
+            let reach = match (on, f.surface(), g.surface()) {
+                (Surface::Plane(p), Surface::Plane(f), Surface::Plane(g)) => corner_reach(
+                    p.frame().z().as_vec(),
+                    [f.frame().z().as_vec(), g.frame().z().as_vec()],
+                    band,
+                ),
+                (on, Surface::Cylinder(rod), Surface::Plane(end))
+                | (on, Surface::Plane(end), Surface::Cylinder(rod))
+                    if square_end(on, rod, end) =>
+                {
+                    2.0 * drift
+                }
+                _ => f64::INFINITY,
+            };
+            sum += reach.min(shorter);
+        }
+    }
+    sum * (1.0 + gamma(walls.len() * walls.len() + 1))
+}
+
+/// Whether `rod` lies along `on` and the plane `end` stands square to it, both to a tenth: the
+/// corner between them stays on `end`, so it moves by the rod's own drift and a tenth of it
+/// for each of the two tilts, under twice the drift.
+fn square_end(on: &Surface, rod: &scx_surface::Cylinder, end: &scx_surface::Plane) -> bool {
+    let z = rod.frame().z().as_vec();
+    let along = match on {
+        Surface::Plane(p) => p.frame().z().as_vec().dot(z).abs() < 0.1,
+        Surface::Cylinder(c) => c.frame().z().as_vec().cross(z).length() < 0.1,
+        _ => false,
+    };
+    along && end.frame().z().as_vec().cross(z).length() < 0.1
+}
+
+/// How far the line two planes of normals `walls` share moves aside across a height of `band`
+/// along `n`, at most; infinite where it may run square to `n`.
+fn corner_reach(n: Vec3, walls: [Vec3; 2], band: f64) -> f64 {
+    let e = walls[0].cross(walls[1]);
+    let up = e.dot(n).abs() - gamma(12);
+    if up <= 0.0 {
+        return f64::INFINITY;
+    }
+    band * (e.cross(n).length() + gamma(12)) / up * (1.0 + gamma(8))
 }
 
 /// The faces of `body` across `face`'s edges, each once.
@@ -200,8 +279,9 @@ fn beside<'b>(body: &'b Brep, face: Face<'b>) -> Vec<Face<'b>> {
 }
 
 /// How far aside `wall` moves along `on` across a height of `band`, at most, rounded up; `None`
-/// where its angle to `on` has no bound here. `size` bounds the wall's own length.
-fn aside(on: &Surface, wall: &Surface, band: f64, size: f64) -> Option<f64> {
+/// where its angle to `on` has no bound here. `over`: the box of the wall as it is trimmed.
+fn aside(on: &Surface, wall: &Surface, band: f64, over: Option<&Extent3d>) -> Option<f64> {
+    let size = over.map_or(f64::INFINITY, |x| x.size().length());
     // The most the unit normals' product can be, over all of a wall of one lean.
     let cos = match (on, wall) {
         (Surface::Plane(p), Surface::Plane(w)) => {
@@ -210,10 +290,15 @@ fn aside(on: &Surface, wall: &Surface, band: f64, size: f64) -> Option<f64> {
         (Surface::Plane(p), Surface::Cylinder(w)) => {
             let (n, z) = (p.frame().z().as_vec(), w.frame().z().as_vec());
             let along = n.dot(z).abs();
-            if along * size <= band {
-                // The rod lies along the plane: its section is a circle all the way.
-                let high = (w.frame().origin() - p.frame().origin()).dot(n).abs();
-                return Some(round(w.radius().mm(), high, band + along * high + band));
+            // The rod lies along the plane: square to its axis its section is a circle, whose
+            // heights along the plane's normal are `up` of those in its own plane.
+            let up = n.cross(z).length();
+            if let Some(over) = over
+                && along * size <= band
+                && up > 0.5
+            {
+                let high = axis_height(w, over, p.frame().origin(), n);
+                return Some(round(w.radius().mm(), high / up, band / up));
             }
             n.cross(z).length()
         }
@@ -233,7 +318,7 @@ fn aside(on: &Surface, wall: &Surface, band: f64, size: f64) -> Option<f64> {
             .as_vec()
             .cross(w.frame().z().as_vec())
             .length(),
-        (Surface::Cylinder(c), Surface::Cylinder(w)) => return rods(c, w, band, size),
+        (Surface::Cylinder(c), Surface::Cylinder(w)) => return rods(c, w, band, over?),
         (Surface::Sphere(s), Surface::Plane(w)) => {
             let n = w.frame().z().as_vec();
             let high = (s.frame().origin() - w.frame().origin()).dot(n).abs();
@@ -245,6 +330,34 @@ fn aside(on: &Surface, wall: &Surface, band: f64, size: f64) -> Option<f64> {
     let cos = if cos <= gamma(8) { 0.0 } else { cos + gamma(8) };
     let sin = (1.0 - cos * cos).max(0.0).sqrt();
     (sin > 0.0).then(|| band * cos / sin * (1.0 + gamma(8)))
+}
+
+/// The stretch of the axis of `rod` beside the box `over`, from its frame's origin, which may lie
+/// anywhere along it.
+fn stretch(rod: &scx_surface::Cylinder, over: &Extent3d) -> [f64; 2] {
+    let (o, z) = (rod.frame().origin(), rod.frame().z().as_vec());
+    let [lo, hi] = over.span_along(o, z);
+    // The corners' offsets from the origin are rounded, and multiplied out.
+    let slack =
+        gamma(8) * (Vec3::new(o.x, o.y, o.z).length() + lo.abs() + hi.abs() + size_of(over));
+    [lo - slack, hi + slack]
+}
+
+fn size_of(b: &Extent3d) -> f64 {
+    let (lo, hi) = (b.min(), b.max());
+    Vec3::new(lo.x, lo.y, lo.z).length() + Vec3::new(hi.x, hi.y, hi.z).length()
+}
+
+/// The most the axis of `rod` stands off the plane through `at` square to `n`, beside the box
+/// `over`: linear along the axis, so at an end of the [`stretch`]. Its rounding is on it.
+fn axis_height(rod: &scx_surface::Cylinder, over: &Extent3d, at: Point3, n: Vec3) -> f64 {
+    let (o, z) = (rod.frame().origin(), rod.frame().z().as_vec());
+    let i = |x: f64| Ivl::new(x, x);
+    let base =
+        (i(o.x) - i(at.x)) * i(n.x) + (i(o.y) - i(at.y)) * i(n.y) + (i(o.z) - i(at.z)) * i(n.z);
+    let rise = i(z.x) * i(n.x) + i(z.y) * i(n.y) + i(z.z) * i(n.z);
+    let [lo, hi] = stretch(rod, over);
+    (base + Ivl::new(lo, hi) * rise).mag()
 }
 
 /// [`aside`] for the rod `wall` beside the rod `on`; `None` unless their axes are parallel to
@@ -259,17 +372,23 @@ fn rods(
     on: &scx_surface::Cylinder,
     wall: &scx_surface::Cylinder,
     band: f64,
-    size: f64,
+    over: &Extent3d,
 ) -> Option<f64> {
+    let size = over.size().length();
     let (z, w) = (on.frame().z().as_vec(), wall.frame().z().as_vec());
     let turn = z.cross(w).length();
     if turn * size > band {
         return None;
     }
     let (ra, r) = (on.radius().mm(), wall.radius().mm());
-    let d = (wall.frame().origin() - on.frame().origin())
-        .cross(z)
-        .length();
+    // The axes' distance beside the wall, not where the frames' origins lie: from one point there
+    // it changes by no more than the axes turn apart over the wall.
+    let mid = {
+        let [lo, hi] = stretch(wall, over);
+        wall.frame().origin() + w * (0.5 * (lo + hi))
+    };
+    let far = mid - on.frame().origin();
+    let d = far.cross(z).length() - turn * size - gamma(12) * (far.length() + size_of(over));
     // The band either side of `on`, and the axes' turn over the wall.
     let h = 4.0 * band;
     (d > band).then(|| PI * (h * 2.0 * (ra + h) * r / (d - band)).sqrt() * (1.0 + gamma(12)))
@@ -346,3 +465,6 @@ fn shown(surface: &Surface, cell: Extent2d, o: Point3, n: Vec3, band: f64) -> Op
     let (w, h) = (cell.x_interval().length(), cell.y_interval().length());
     Some(up.mag() * w * h * (1.0 + gamma(4)))
 }
+
+#[cfg(test)]
+mod tests;

@@ -284,6 +284,57 @@ fn a_film_between_leaning_walls_is_bounded_over_its_whole_footprint() {
     }
 }
 
+/// PF7541: a leaning wall that meets an upright one at a tenth of a radian moves the corner ten
+/// times as far as itself. The pocket is a triangle, its tip at y 25 on the floor and
+/// `lean d / tan` before that `d` under it, its base on y 30.
+#[test]
+fn a_film_that_ends_in_an_acute_corner_is_bounded_over_its_whole_footprint() {
+    let plate = boxed([0.0; 3], [60.0, 50.0, 20.0]);
+    let side = Frame::new(
+        Point3::new(0.0, 30.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::X,
+    )
+    .unwrap();
+    let (turn, lean) = (0.1_f64, 0.25);
+    let along = Vec3::new(turn.sin(), turn.cos(), 0.0);
+    let corner = Frame::new(
+        Point3::new(10.0, 25.0, -50.0) - along * 50.0,
+        Vec3::Z,
+        along,
+    )
+    .unwrap();
+    let half = block(
+        &corner,
+        [100.0; 3].map(Length::from_mm),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    for g in thin() {
+        let up = 20.0 - g;
+        let wall = [[10.0, g], [50.0, g], [50.0, 20.0], [10.0 + lean * up, 20.0]];
+        let tool = run(
+            &prism(&wall, &side, [0.0, 10.0]),
+            &half,
+            BooleanOp::Intersect,
+        );
+        let done = run(&plate, &tool.body, BooleanOp::Subtract);
+        // The sections' integral: tan / 2 (5 + lean d / tan)^2 over the depth d.
+        let tan = turn.tan();
+        let gone = tan / 2.0 * 25.0 * g + 2.5 * lean * g * g;
+        let zone = thin()[2];
+        covers(
+            &done,
+            Removal::Opened,
+            gone * (1.0 - 1e-9),
+            // The triangle's area is read as its box's, twice its own.
+            2.0 * (zone / g).max(1.0) * (1.0 + 1e-4),
+            &format!("wedge {g}"),
+        );
+    }
+}
+
 /// PF7541: the same for a gap closed under a post, and for walls that are round: a cone's, and
 /// a ball's, which leans less the farther it goes.
 #[test]

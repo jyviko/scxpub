@@ -155537,6 +155537,10 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - sampled: none. retries: none. slow-downs: a box test and a closed form per wall beside a film left out; 256 boxes and normals for a wall that is a
   net or a torus near it (`// perf:`).
 
+A rod's height over the film's plane, and its distance from a rod it lies beside, are read over the wall's own trim: the
+frame's origin may lie anywhere along the axis. Two walls that meet at an angle `t` move their corner by `drift / sin(t / 2)`;
+each such corner adds two strips as wide as the drift and as long as the corner's reach.
+
 ## PF7269 as built (12-23): a hollow or a loose lump a moved face passes whole
 
 A hole's wall grown or moved over a hollow in the material left the hollow's shell standing in the hole's air: a void inside a void, its volume
