@@ -22,7 +22,8 @@
 //! planes and cylinders carry their NURB's, made over the body's face): there the face's
 //! own box in that parameter stands for it. A periodic direction's natural range is its whole
 //! turn, grown a tenth of a turn past each end (the pin's trace stops where it comes back onto
-//! itself, `extension_stops_on_closure`). The along-edge reach at an oblique end is ported
+//! itself, `extension_stops_on_closure`); here the face's own part of the turn stands for it,
+//! grown alike both ways and to half a turn from its middle at most ([`turned_past`]). The along-edge reach at an oblique end is ported
 //! ([`along_reach`], the pin's `oblique_end_reach` / `trace_reach_along`). With no closing
 //! extension the run's spine limit is a bound the grown domains always meet first
 //! ([`Room::caps`]), never a reach.
@@ -47,6 +48,10 @@ pub(crate) const SURFACE_EXTENSION: f64 = 0.5;
 /// The pin's `periodic_extension_factor` (`setup_offset_extension`, `fillet_solver/p1.rs`):
 /// a periodic direction is extended by a fifth of the extension.
 const PERIODIC_EXTENSION: f64 = 0.2;
+
+/// The hard stop of a run round a support that closes on itself, in turns from the middle of
+/// the face it leaves ([`turned_past`]).
+const HALF_TURN: f64 = 0.5;
 
 /// Each support's grown domain, `[u, v]` each `[lo, hi]` (infinite where unclipped).
 pub(crate) type Domains = [[[f64; 2]; 2]; 2];
@@ -542,15 +547,14 @@ fn grown_one(
         }
     }
     // the extension (the pin's `domain_extension`): half the size, at least the reaches
-    // converted to the parameter; a fifth of it on a periodic axis (`setup_offset_extension`'s
-    // `periodic_extension_factor`), whose run past one turn stops where it closes (the pin's
-    // `extension_stops_on_closure`: its turn grown a tenth past each end); a
-    // collapsed side not grown through
+    // converted to the parameter; round a periodic axis [`turned_past`]; a collapsed side not
+    // grown through
     let grow = |p: ParamDomain,
                 a: Option<[f64; 2]>,
                 (across, along): (bool, bool),
                 d3d: f64,
-                sides: [bool; 2]| {
+                sides: [bool; 2],
+                on_face: Option<[f64; 2]>| {
         let Some([lo, hi]) = a else {
             return [f64::NEG_INFINITY, f64::INFINITY];
         };
@@ -562,11 +566,11 @@ fn grown_one(
         if along && along_reach > 0.0 && d3d > EFF_ZERO_SQRT {
             by = by.max(along_reach * size / d3d);
         }
-        // a periodic axis's natural range is its whole turn: its ends meet in 3D, so no reach
-        // term is read (`d3d` vanishes, as the pin's closed direction) and it is extended by a
-        // fifth of half the turn each way, the pin's tenth of a turn past its seam
-        if let ParamDomain::Periodic { .. } = p {
-            by *= PERIODIC_EXTENSION;
+        // round a periodic axis the run is measured from the face, not from where its box
+        // starts in the turn: that let a run go nearly a whole turn one way and a tenth the
+        // other, so a mirrored rib built and the rib did not
+        if let ParamDomain::Periodic { period, .. } = p {
+            return turned_past(on_face.unwrap_or([lo, hi]), period);
         }
         let [c_lo, c_hi] = sides;
         [
@@ -581,6 +585,7 @@ fn grown_one(
             (across.0, along_dirs.0),
             du,
             [s.collapsed_side(UMin), s.collapsed_side(UMax)],
+            axis(0),
         ),
         grow(
             d.v,
@@ -588,8 +593,22 @@ fn grown_one(
             (across.1, along_dirs.1),
             dv,
             [s.collapsed_side(VMin), s.collapsed_side(VMax)],
+            axis(1),
         ),
     ]
+}
+
+/// How far round its support, of `period`, a run goes on past a face that holds `on_face` of the
+/// turn: past either side by half of what the face holds, as over a support that does not close,
+/// and by a tenth of a turn at least (the pin's, past its seam); but no farther than
+/// [`HALF_TURN`] from the face's middle, where the way on and the way back meet, unless the
+/// tenth itself is.
+fn turned_past([lo, hi]: [f64; 2], period: f64) -> [f64; 2] {
+    let size = (hi - lo).min(period);
+    let least = SURFACE_EXTENSION * PERIODIC_EXTENSION * period;
+    let left = HALF_TURN * period - 0.5 * size;
+    let by = (SURFACE_EXTENSION * size).min(left).max(least);
+    [lo - by, lo + size + by]
 }
 
 /// The edge `e`'s pcurve tangent on face `f` at its middle, where it has one.

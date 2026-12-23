@@ -8,6 +8,10 @@
 //! support, so it is an edge between two of its faces, as a law's corner is
 //! ([`crate::law_split`]); left inside one face it was a kink in both of that face's rails.
 //!
+//! Only the direction breaks there, not the width: the whole distance is itself the widest chord
+//! at the station where the two meet. Where neither rail turns by more than the angle two faces
+//! are told smooth by, there is no crease and the face stays one.
+//!
 //! Where it starts is the trace's own reading of the edge alone
 //! ([`scx_surface::blend::Blend::narrows_from`]), sampled as the chamfer is. An edge that does
 //! not trace alone is not cut: the blend answers as it would have.
@@ -16,8 +20,11 @@ use std::collections::BTreeMap;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, SplitError};
+use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::fmath;
 use scx_num::vector3d::Point3;
-use scx_surface::blend::Piece;
+use scx_nurbs::Approach;
+use scx_surface::blend::{Blend, Piece};
 
 use crate::chain::Chain;
 use crate::error::TraceError;
@@ -154,9 +161,30 @@ fn starts(
             let spine = r.blend().spine();
             let own = |p: &&Piece| p.at == p.joint && p.scale == 1.0 && p.curve == *spine.own();
             let pieces = spine.before().iter().chain(spine.after());
-            pieces.filter(own).map(|p| p.joint)
+            pieces
+                .filter(own)
+                .map(|p| p.joint)
+                .filter(|&t| creased(r.blend(), t))
+                .collect::<Vec<_>>()
         })
         .filter(|&t| t > ta.min(tb) && t < ta.max(tb) && clear(t))
         .collect();
     Ok((!breaks.is_empty()).then_some(breaks))
+}
+
+/// Whether a rail of `blend` turns at `t` by more than [`PARALLEL_ANGLE_RAD`]: its direction in
+/// space just before against just after.
+fn creased(blend: &Blend, t: f64) -> bool {
+    blend.supports().iter().any(|s| {
+        let along = |side: Approach| {
+            let at = s.rail().jet::<1>(t, side);
+            let on = s.surface().jet::<1>(at.point, [side; 2]);
+            let [d] = at.d;
+            Some(on.get(1, 0)? * d.x + on.get(0, 1)? * d.y)
+        };
+        let (Some(a), Some(b)) = (along(Approach::Below), along(Approach::Above)) else {
+            return false;
+        };
+        fmath::atan2(a.cross(b).length(), a.dot(b)) > PARALLEL_ANGLE_RAD
+    })
 }
