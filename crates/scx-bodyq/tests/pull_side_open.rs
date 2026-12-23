@@ -7,12 +7,13 @@
 use crate::along_common;
 
 use along_common::{
-    between, plane_beside_a_tilt_in_the_middle, plane_into_bezier, plane_into_bezier_in, tangency,
+    Leaf, between, leaves_on_a_line, plane_beside_a_tilt_in_the_middle, plane_into_bezier,
+    plane_into_bezier_in, tangency,
 };
 use scx_bodyq::{
     Pull, PullFacts, Tangency, Unresolved, UnresolvedFace, nurbs_twin_of, pull_side_facts,
 };
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -124,5 +125,81 @@ fn a_net_beside_a_cone_is_not_read() {
             .collect();
         assert!(!want.is_empty());
         assert_eq!(of(&all, f), (vec![], &want[..]));
+    }
+}
+
+/// The six orders of three.
+const ORDERS: [[usize; 3]; 6] = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+];
+
+/// A tee: leaf 0 stands on the line and leaves 1 and 2 run level into one another across it.
+/// `net` says which are nets, `whole` whether the standing one runs along all of the line. The
+/// leaves are written in `order`; returns the shared edges and the faces of leaves 0, 1 and 2.
+fn tee(order: [usize; 3], net: [bool; 3], whole: bool) -> (Brep, [EdgeId; 2], [FaceId; 3]) {
+    let leaf = |k: usize| Leaf {
+        way: [[0.0, 1.0], [-1.0, 0.0], [1.0, 0.0]][k],
+        net: net[k],
+        whole: whole || k != 0,
+    };
+    let (b, line, faces) = leaves_on_a_line(&order.map(leaf));
+    let at = |k: usize| faces[order.iter().position(|&o| o == k).unwrap()];
+    (b, line, [at(0), at(1), at(2)])
+}
+
+/// On an edge of three faces every pair with a net in it is open, at both faces and once: also
+/// the pair that has not the first net the search comes to. Every order the faces are written
+/// in, every choice of nets.
+#[test]
+fn every_pair_with_a_net_on_an_edge_of_three_faces_is_open() {
+    let why = Unresolved::NotRead;
+    for order in ORDERS {
+        for nets in 1..8 {
+            let net = [0, 1, 2].map(|k| (nets >> k) & 1 == 1);
+            let (b, line, at) = tee(order, net, true);
+            assert!(line.iter().all(|&e| b.edge(e).unwrap().fins().len() == 3));
+            let all = facts(&b);
+            for k in 0..3 {
+                let mut want: Vec<UnresolvedFace> = (0..3)
+                    .filter(|&j| j != k && (net[j] || net[k]))
+                    .flat_map(|j| line.map(|edge| (at[j], edge)))
+                    .map(|(face, edge)| UnresolvedFace { face, edge, why })
+                    .collect();
+                want.sort_by_key(|o| (o.face, o.edge));
+                let got = of(&all, at[k]);
+                assert_eq!(got, (vec![], &want[..]), "{order:?} {net:?} {k}");
+            }
+        }
+    }
+}
+
+/// The same with the standing leaf on half of the line: the level two share the other half
+/// alone, are proved smooth along it, and are no longer open on the edge of three.
+#[test]
+fn a_pair_on_an_edge_of_three_faces_is_tangent_by_another_edge() {
+    let why = Unresolved::NotRead;
+    for order in ORDERS {
+        for net in [[true, true, false], [true, false, true], [true; 3]] {
+            let (b, [edge, own], at) = tee(order, net, false);
+            assert_eq!(b.edge(own).unwrap().fins().len(), 2);
+            let all = facts(&b);
+            for (k, with) in [(1, 2), (2, 1)] {
+                let open = [UnresolvedFace {
+                    face: at[0],
+                    edge,
+                    why,
+                }];
+                let got = of(&all, at[k]);
+                assert_eq!(got, (vec![at[with]], &open[..]), "{order:?} {net:?} {k}");
+            }
+            let mut open = [at[1], at[2]].map(|face| UnresolvedFace { face, edge, why });
+            open.sort_by_key(|o| o.face);
+            assert_eq!(of(&all, at[0]), (vec![], &open[..]), "{order:?} {net:?}");
+        }
     }
 }

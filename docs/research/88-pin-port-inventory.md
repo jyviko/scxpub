@@ -150453,7 +150453,8 @@ caller's.
   not listed, along which no angle over the bound was proved either. `Undecided` is an angle too
   near the bound or a point with no normal; `Ceiling` an edge whose proof passed its 1024 units
   (1025 are charged); `NotRead` a neighbour of another kind (a cone, a sphere), an edge of more
-  than two faces or one with no pcurve. A face that shares an edge with a net and is in neither
+  than two faces or one with no pcurve. On an edge of more than two faces every pair with a net in
+  it is `NotRead`, unless another edge the two share whole proves them smooth. A face that shares an edge with a net and is in neither
   list meets it at a proved angle. Two faces with closed forms are not covered: what those forms
   do not read, a cone or a tube run into its bend, is not marked.
 - **A coordinate a pcurve holds** (`net_use`, PF7575): a rational pcurve is evaluated from its

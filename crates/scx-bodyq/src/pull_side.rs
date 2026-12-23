@@ -203,8 +203,8 @@ pub enum Unresolved {
     /// budget may still tell.
     Ceiling,
     /// The two are not read across that edge: the other is a cone, a sphere or another surface
-    /// with neither a closed form read here nor a net, the edge has more than two faces, or it
-    /// has no curve or no pcurve on the net.
+    /// with neither a closed form read here nor a net, the edge has more than two faces (then
+    /// every pair of them with a net in it), or it has no curve or no pcurve on the net.
     NotRead,
 }
 
@@ -635,38 +635,27 @@ impl Nets {
                 let Some(edge) = body.edge(id).filter(|_| seen.insert(id)) else {
                     continue;
                 };
-                let others: BTreeSet<FaceId> = edge
+                let at: Vec<Face<'_>> = edge
                     .fins()
                     .map(|fin| fin.face)
-                    .filter(|g| *g != f.id())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .filter_map(|g| body.face(g))
                     .collect();
-                let one = others.len() == 1;
-                for g in others {
-                    if out.are_smooth(f.id(), g) {
-                        continue;
-                    }
-                    let read = |g: Face<'_>| has_form(g.surface()) || is_net(g.surface());
-                    let why = if one && body.face(g).is_some_and(read) {
-                        across_edge(body, id, budget, stop)?
-                    } else {
-                        Across::Open(Unresolved::NotRead)
-                    };
-                    match why {
-                        Across::Smooth => {
-                            out.smooth.entry(f.id()).or_default().insert(g);
-                            out.smooth.entry(g).or_default().insert(f.id());
+                let read = |g: &Face<'_>| has_form(g.surface()) || is_net(g.surface());
+                // the edge comes up once, so every pair on it does, those without `f` too
+                for (i, a) in at.iter().enumerate() {
+                    for b in at.iter().skip(i + 1) {
+                        let net = is_net(a.surface()) || is_net(b.surface());
+                        if !net || out.are_smooth(a.id(), b.id()) {
+                            continue;
                         }
-                        Across::AtAnAngle => {}
-                        Across::Open(why) => {
-                            for (of, face) in [(f.id(), g), (g, f.id())] {
-                                let open = UnresolvedFace {
-                                    face,
-                                    edge: id,
-                                    why,
-                                };
-                                out.open.entry(of).or_default().push(open);
-                            }
-                        }
+                        let found = if at.len() == 2 && read(a) && read(b) {
+                            across_edge(body, id, budget, stop)?
+                        } else {
+                            Across::Open(Unresolved::NotRead)
+                        };
+                        out.record([a.id(), b.id()], id, found);
                     }
                 }
             }
@@ -682,12 +671,29 @@ impl Nets {
         Ok(out)
     }
 
+    /// Writes what `edge` tells of a pair at both its faces.
+    fn record(&mut self, [a, b]: [FaceId; 2], edge: EdgeId, found: Across) {
+        for (of, face) in [(a, b), (b, a)] {
+            match found {
+                Across::Smooth => {
+                    self.smooth.entry(of).or_default().insert(face);
+                }
+                Across::AtAnAngle => {}
+                Across::Open(why) => {
+                    let open = UnresolvedFace { face, edge, why };
+                    self.open.entry(of).or_default().push(open);
+                }
+            }
+        }
+    }
+
     fn are_smooth(&self, f: FaceId, g: FaceId) -> bool {
         self.smooth.get(&f).is_some_and(|with| with.contains(&g))
     }
 }
 
 /// How the two faces of an edge meet along it.
+#[derive(Clone, Copy)]
 enum Across {
     /// Proved within [`SMOOTH`] at every point.
     Smooth,

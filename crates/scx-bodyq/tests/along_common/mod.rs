@@ -206,7 +206,12 @@ impl Sheet {
 
     /// A face of `surface` with one loop of `uses`, each with its pcurve; `turn` writes the
     /// loop the other way round.
-    fn face_with(&mut self, surface: Surface, uses: Vec<(EdgeId, Sense, Curve2)>, turn: bool) {
+    fn face_with(
+        &mut self,
+        surface: Surface,
+        uses: Vec<(EdgeId, Sense, Curve2)>,
+        turn: bool,
+    ) -> FaceId {
         let mut uses: Vec<EdgeUse> = uses
             .into_iter()
             .map(|(e, s, c)| {
@@ -224,7 +229,7 @@ impl Sheet {
                 [self.outside, self.outside],
                 vec![LoopRecord::new(uses)],
             ))
-            .unwrap();
+            .unwrap()
     }
 
     /// As [`Sheet::face_with`], each pcurve the closed form `pcurve_of` gives.
@@ -818,4 +823,66 @@ pub fn net_that_turns_back_beside_a_flat() -> (Brep, Brep) {
         ],
     );
     (turned, flat)
+}
+
+/// A flat sheet from the line along x at the origin, 2 wide.
+#[derive(Clone, Copy)]
+pub struct Leaf {
+    /// The direction square to x it leaves the line in.
+    pub way: [f64; 2],
+    /// Whether it is written as a net, else a plane.
+    pub net: bool,
+    /// Whether it runs along all of the line, `x` from 0 to 4, else to 2 only.
+    pub whole: bool,
+}
+
+/// `leaves` on one line, written in the order given: they all share its edge `x` from 0 to 2,
+/// and the whole ones the edge from 2 to 4 too. Returns the sheet, the two edges and the leaves'
+/// faces.
+pub fn leaves_on_a_line(leaves: &[Leaf]) -> (Brep, [EdgeId; 2], Vec<FaceId>) {
+    let mut s = Sheet::new();
+    let [a, m, b] = [0.0, 2.0, 4.0].map(|x| s.vertex(pt([x, 0.0, 0.0])));
+    let line = [s.line(a, m), s.line(m, b)];
+    let mut faces = Vec::new();
+    for leaf in leaves {
+        let [y, z] = leaf.way;
+        let long = if leaf.whole { 4.0 } else { 2.0 };
+        let far = |x: f64| [x, 2.0 * y, 2.0 * z];
+        let (surface, size) = if leaf.net {
+            let one = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let rows = vec![[0.0; 3], far(0.0), [long, 0.0, 0.0], far(long)];
+            let net = Net::new(2, 2, rows).unwrap();
+            let net = NurbsSurface::<3>::new(one(), one(), net, None).unwrap();
+            (Surface::Nurbs(Arc::new(net)), [long, 2.0])
+        } else {
+            let up = Vec3::X.cross(Vec3::new(0.0, y, z));
+            let frame = Frame::new(Point3::ORIGIN, up, Vec3::X).unwrap();
+            (Surface::Plane(Plane::new(frame)), [1.0, 1.0])
+        };
+        // the image of the straight way between two places, `x` and how far out
+        let image = |p: [f64; 2], q: [f64; 2]| {
+            let [p, q] = [p, q].map(|p| Point2::new(p[0] / size[0], p[1] / size[1]));
+            Curve2::Line(Line2::new(p, q - p).unwrap())
+        };
+        let mut uses = vec![(line[0], Sense::Forward, image([0.0, 0.0], [2.0, 0.0]))];
+        if leaf.whole {
+            uses.push((line[1], Sense::Forward, image([2.0, 0.0], [4.0, 0.0])));
+        }
+        let last = if leaf.whole { b } else { m };
+        let [p, q] = [long, 0.0].map(|x| s.vertex(pt(far(x))));
+        for (ends, from, to) in [
+            ([last, p], [long, 0.0], [long, 2.0]),
+            ([p, q], [long, 2.0], [0.0, 2.0]),
+            ([q, a], [0.0, 2.0], [0.0, 0.0]),
+        ] {
+            uses.push((s.line(ends[0], ends[1]), Sense::Forward, image(from, to)));
+        }
+        faces.push(s.face_with(surface, uses, false));
+    }
+    let zone = doc().resolution().zone().mm();
+    for e in line {
+        s.d.order_fins(e, zone).unwrap();
+    }
+    let (body, _) = s.d.finish(&doc()).unwrap();
+    (body, line, faces)
 }
