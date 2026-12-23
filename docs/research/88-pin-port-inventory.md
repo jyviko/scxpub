@@ -147720,6 +147720,23 @@ as the analytic body does (PF6346), in Sample and Prove.
   row stays open for the union, to be replaced by the pin's sectioning and sewing.
 - Tests: `cells.rs` three (two halves, a wall closed inside, a body with a cavity).
 
+## PF7112 as built (12-23): a placed copy's mass is its source's, moved
+
+- `scx-mass` `Mass::moved(&Motion)` gives the mass of the source's exact image under a rigid move: volume and area kept, the
+  reference and the moments moved, the errors widened by the arithmetic's rounding. A mirror, a scale or a shear gives `None`.
+- A stored copy is not that image: its frames and control points are rounded. `Placement::between(source, copy, map)` compares the
+  two bodies' records, once, with nothing integrated, and bounds what the difference can add to volume, area and moments: per face
+  the swept volume and the change of the area vector, a rational net from its homogeneous points on each knot cell, the closure's
+  strips, fans, tubes and balls, and the walls of every patch. It relies on nothing the transform promises.
+- `Mass::placed` adds that bound to the errors, or gives `None` where it is over the accuracy asked or could turn what the shells'
+  guard read (`Mass::guard`, new). `Mass::placed_for_inertia` holds the moments to the tensor's own size as well.
+- A chain is the sum of its steps' bounds over the one composed move (`Placement::then`).
+- `None`, and the caller integrates the copy: a procedural face, a net with a weight not above zero, other pieces or strips, and a
+  turn whose rounding the transform put into a radius or a uv (PF7245).
+- The input integral stays an estimate; only what the move adds is bounded.
+- Tests: `tests/placed.rs` (every made body by five moves against the copy's own integration, copies off by 1e-7, a chain of twelve,
+  what does not correspond, a cavity's guard), `tests/moved.rs`, and two in `placed.rs` (the analytic speeds, unequal weights).
+
 ## PF5723 as built (12-22): a slot's moved floor landing on the face below it
 
 SolidCraft's `issue_32553` and `issue_32555` (`shell_barrel.rs`): a plate with rounded uprights and a rounded bottom
