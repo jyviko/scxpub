@@ -150356,7 +150356,10 @@ sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured
     leaning cope close, and do not without it;
   - witnesses that gain nothing are passed over (`Turns`): coped T 82.9G to 8.6G, rod in a coaxial bore 4.6G to 3.4G;
   - an edge whose box is farther than a point already found is not asked for its foot (`onto`): coped T 52,255 units to 42,839;
-- `band` is widened by the edge's recorded distance from the face: it was too narrow by that before (soundness; no cost measured).
+- `band` is widened by the edge's distance from the face where the use's record proves one (`proved_gap`), and a face with no such proof gives
+  its edge no band: a mark that states no distance was read as 0, and an estimate is no bound. A plane cell's reach is its trims', so the
+  same distance is added to its edges', and it is not narrowed where one is not proved (review 1228J; soundness).
+- `NurbsCurve::piece_coefficients` encloses a rational curve's stored numerators beside its control points, which are their rounded quotients.
 - Dropped from area-near-pairs-2, as they closed no measured pair and made ordinary ones dearer: a first witness where two surfaces face
   each other (ball on block 12.3M to 13.0M), a plane cap in the ball that holds it (parallel rods 19.6M to 23.9M; with the first it
   had a rod along a plate at 15.2M, now 23.9M).
@@ -150368,4 +150371,5 @@ sampled: no new site (`Owed::PathSkin`). retries: none. slow-downs: not measured
   out of 2M units at 85.9G | 8.57G, [1.99999986, 1.99999994]; leaning cope out at 369G | 47.1G, [1.99949999, 1.99950003].
 - Not cured: two rods of radius 5000 at 2e7 from the origin, 1e-5 to 0.5 apart, still run out of work (row PF7349). Reading round parts from where
   they are to each other did not close them on its own, and no other pair needed it, so it was dropped.
-- Tests: scx-make `near_pairs`. sampled: none added. retries: none. slow-downs: blocks and parallel rods 0.1%, Prove.
+- Tests: scx-make `near_pairs`; scx-bodyq `contact::tests` (an edge off its cylinder, a disc past its edge); scx-nurbs `radial::tests`.
+  sampled: none added. retries: none. slow-downs: blocks and parallel rods 0.1%, Prove.

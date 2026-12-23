@@ -72,11 +72,11 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BinaryHeap};
 
 use scx_brep::{
-    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceNode, Region, UseGeom, UvSide,
+    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceNode, Region, Use, UseGeom, UvSide,
 };
 use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::{Decision, DecisionSite, MarkSampled, Proofs, Site};
+use scx_num::cert::{Claim, Decision, DecisionSite, MarkSampled, Proofs, Site};
 use scx_num::certified::boxes_apart;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -764,7 +764,7 @@ fn rims<'a>(body: &'a Brep, list: Option<&[FaceId]>) -> Option<Vec<Part<'a>>> {
         Some(list) => list
             .iter()
             .filter_map(|&id| body.face(id))
-            .flat_map(|f| f.uses().map(scx_brep::Use::edge))
+            .flat_map(|f| f.uses().map(Use::edge))
             .collect(),
         None => body.edges().collect(),
     };
@@ -1288,7 +1288,8 @@ fn band_gap(r: &Part<'_>, x: &Part<'_>) -> Option<f64> {
 /// about a post), for a piece of a NURBS edge by its curve's certified range of distances
 /// ([`cylinder::curve_radii`]: tight on a rim cut by a cylinder about this axis, which no
 /// box of it is, PF6170), and for a plane cell by its face's edges (the distance from a line is
-/// convex, so over a plane face it is greatest on the face's boundary).
+/// convex, so over a plane face it is greatest on the face's boundary: its trims, each within
+/// its use's [`proved_gap`] of the edge; not narrowed where a use has none).
 fn part_reach(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f64)> {
     let (mut m0, mut m1) = axis_reach(xb, o, d)?;
     if let Some((ox, dx, s0, s1)) = band(x) {
@@ -1307,14 +1308,7 @@ fn part_reach(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f
     {
         let mut rim = 0.0_f64;
         for u in c.face.uses() {
-            let edge = u.edge();
-            let span = match edge.shape() {
-                EdgeShape::Curve { curve, interval } => {
-                    Some((curve, interval.min(), interval.max()))
-                }
-                EdgeShape::Collapsed => None,
-            };
-            let Some(e) = piece(Of::Edge(edge), span) else {
+            let (Some(off), Some(e)) = (proved_gap(u), whole_edge(u.edge())) else {
                 return Some((m0, m1));
             };
             let e = Part::Piece(e);
@@ -1323,7 +1317,7 @@ fn part_reach(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f
             if let Some((ox, dx, _, s1)) = band(&e) {
                 hi = hi.min(s1 + axis_spread(&eb, ox, dx, o, d));
             }
-            rim = rim.max(hi);
+            rim = rim.max(hi + off);
         }
         m1 = m1.min(rim);
     }
@@ -1346,7 +1340,8 @@ fn axis_spread(b: &Extent3d, oa: Point3, da: Vec3, ob: Point3, db: Vec3) -> f64 
 /// The axis (a point, a unit direction) and the band of distances from it that every point
 /// of `part` keeps: a cell's of its face ([`face_band`]), an edge piece's the narrowest of
 /// its faces' over their whole uv boxes, each widened by how far the edge
-/// may lie off it. `None` for a node, a probe, or a part on no such face.
+/// may lie off it ([`proved_gap`]; a face it is not proved near is passed over). `None` for a
+/// node, a probe, or a part on no such face.
 fn band(part: &Part<'_>) -> Option<(Point3, Vec3, f64, f64)> {
     match part {
         Part::Cell(c) => face_band(c.face, c.uv),
@@ -1364,13 +1359,24 @@ fn band(part: &Part<'_>) -> Option<(Point3, Vec3, f64, f64)> {
             .filter_map(|u| {
                 let f = u.face();
                 let (o, d, r0, r1) = face_band(f, f.uv_box()?)?;
-                // the edge's curve is off the face by up to the use's recorded bound
-                let off = u.bound().map_or(0.0, |b| b.acc.length().mm());
+                let off = proved_gap(u)?;
                 Some((o, d, (r0 - off).max(0.0), r1 + off))
             })
             .min_by(|a, b| (a.3 - a.2).total_cmp(&(b.3 - b.2))),
         _ => None,
     }
+}
+
+/// The most the edge of `u` stands off its image on the face, where that is proved: nothing for
+/// a use with no record, which is exact to rounding ([`Use::bound`]). `None` where the record is
+/// an estimate, or a mark that states no distance
+/// ([`Recorded::stated`](scx_num::cert::Recorded::stated)): neither may narrow a lower bound.
+fn proved_gap(u: Use<'_>) -> Option<f64> {
+    let Some(b) = u.bound() else {
+        return Some(0.0);
+    };
+    let cert = b.basis.proof()?;
+    (cert.claim == Claim::PcurveOnSurface).then(|| b.acc.length().mm().max(cert.bound.mm()))
 }
 
 /// The axis and the band of distances from it of the points of `face` over `uv`: a
@@ -2838,17 +2844,22 @@ impl<R: scx_brep::Located> scx_brep::Located for ContactError<R> {
 mod tests {
     //! [`arc_box`] against points of the arc (row PF4304).
 
-    use super::{Of, Part, Piece, Sides, arc_box, rims, search, split, tops};
-    use scx_brep::Document;
-    use scx_curve::{Circle, Curve, Line};
+    use super::{
+        Of, Part, Piece, Sides, arc_box, band_gap, part_reach, rims, search, split, tops,
+        whole_edge,
+    };
+    use scx_brep::{Brep, Document, EdgeShape, Face, UseGeom};
+    use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
     use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
     use scx_num::extent1d::Extent1d;
     use scx_num::extent3d::Extent3d;
     use scx_num::frame::{Frame, Sense};
-    use scx_num::units::Length;
+    use scx_num::units::{Accuracy, Length};
     use scx_num::vector3d::{Point3, Vec3};
-    use scx_surface::Aim;
-    use scx_testkit::bodies::made::block;
+    use scx_surface::{Aim, Surface};
+    use scx_testkit::bodies::made::{block, cylinder};
+    use std::sync::Arc;
 
     /// A circle of radius 10 in a frame turned 35 degrees about z and tipped, run either
     /// way: over whole turns and over arcs, its box holds every sampled point, and its
@@ -2941,6 +2952,155 @@ mod tests {
             });
             let kids = split(&whole, None, &mut Budget::new(10), &mut Sides::default()).unwrap();
             assert_eq!(kids.map(|k| k.len()), parts, "{end}");
+        }
+    }
+
+    /// How far the records below stand their edges off: under the resolution, so a use may carry
+    /// the mark of a debt alone.
+    const OFF: f64 = 5.5e-7;
+
+    /// A record that states no distance, one that estimates `OFF`, and one that proves it.
+    fn records() -> [(&'static str, Recorded); 3] {
+        let off = Accuracy::new(Length::from_mm(OFF)).unwrap();
+        let owed = Owed::PointClass;
+        let cert = Cert {
+            claim: Claim::PcurveOnSurface,
+            bound: Length::from_mm(OFF),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        };
+        [
+            (
+                "mark",
+                Recorded {
+                    acc: Accuracy::ZERO,
+                    basis: Basis::Sampled { owed },
+                },
+            ),
+            (
+                "estimate",
+                Recorded {
+                    acc: off,
+                    basis: Basis::Sampled { owed },
+                },
+            ),
+            (
+                "proof",
+                Recorded {
+                    acc: off,
+                    basis: Basis::Certified(cert),
+                },
+            ),
+        ]
+    }
+
+    fn post(radius: f64) -> Brep {
+        let r = Length::from_mm(radius);
+        let h = Length::from_mm(10.0);
+        cylinder(&Frame::WORLD, r, h, &Document::default())
+            .unwrap()
+            .body
+    }
+
+    /// The first cell of the face of `body` that `is` picks, over its whole uv box.
+    fn cell_of(body: &Brep, is: fn(&Surface) -> bool) -> Part<'_> {
+        let face = body.faces().find(|f| is(f.surface())).unwrap().id();
+        tops(body, Some(&[face])).unwrap().remove(0)
+    }
+
+    /// A line 5.5e-7 outside the cylinder of radius 20 its images lie on, within a wall of
+    /// radius 22 about the same axis: 1.99999945 apart. The bound of the two, either way about,
+    /// is no more than that, whatever the uses' records say; a mark read as a distance of 0 made
+    /// it 2.
+    #[test]
+    fn an_edge_off_its_cylinder_is_no_nearer_the_axis_than_is_proved() {
+        let outer = post(22.0);
+        let wall = cell_of(&outer, |s| matches!(s, Surface::Cylinder(_)));
+        for (name, record) in records() {
+            let inner = post(20.0);
+            let seam = inner
+                .edges()
+                .find(|e| {
+                    matches!(
+                        e.shape(),
+                        EdgeShape::Curve {
+                            curve: Curve::Line(_),
+                            ..
+                        }
+                    )
+                })
+                .unwrap()
+                .id();
+            let face = inner
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                .unwrap()
+                .id();
+            let mut d = inner.edit();
+            let EdgeShape::Curve { curve, .. } = &mut d.edge_mut(seam).unwrap().shape else {
+                panic!("the seam is a line");
+            };
+            let Curve::Line(l) = &*curve else {
+                panic!("the seam is a line");
+            };
+            let o = l.origin();
+            let out = Vec3::new(o.x, o.y, 0.0).normalized().unwrap().as_vec();
+            *curve = Curve::Line(Line::new(o + out * OFF, l.direction()).unwrap());
+            let uses = d.face_mut(face).unwrap().loops.iter_mut();
+            for u in uses.flat_map(|l| &mut l.uses).filter(|u| u.edge == seam) {
+                u.bound = Some(Arc::new(record));
+            }
+            let (inner, _) = d.finish(&Document::default()).unwrap();
+            let line = Part::Piece(whole_edge(inner.edge(seam).unwrap()).unwrap());
+            for (r, x) in [(&line, &wall), (&wall, &line)] {
+                if let Some(low) = band_gap(r, x) {
+                    assert!(low <= 2.0 - OFF, "{name}: {low}");
+                    assert!(low > 2.0 - 3.0 * OFF, "{name}: {low}");
+                }
+            }
+            assert!(band_gap(&wall, &line).is_some(), "{name}");
+            assert_eq!(band_gap(&line, &wall).is_some(), name == "proof", "{name}");
+        }
+    }
+
+    /// A disc trimmed at radius 20 + 5.5e-7 whose stored edge is the circle of radius 20: the
+    /// disc reaches the trim's radius, not the edge's, and is 1.99999945 from a wall of radius 22.
+    #[test]
+    fn a_disc_reaches_its_trim_and_not_its_edge() {
+        let outer = post(22.0);
+        let wall = cell_of(&outer, |s| matches!(s, Surface::Cylinder(_)));
+        for (name, record) in records() {
+            let inner = post(20.0);
+            let caps: Vec<_> = inner
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+                .map(Face::id)
+                .collect();
+            let mut d = inner.edit();
+            for &id in &caps {
+                let uses = d.face_mut(id).unwrap().loops.iter_mut();
+                for u in uses.flat_map(|l| &mut l.uses) {
+                    u.bound = Some(Arc::new(record));
+                    let UseGeom::Pcurve {
+                        curve: Curve2::Circle(k),
+                        ..
+                    } = &mut u.geom
+                    else {
+                        panic!("a cap's trim is a circle");
+                    };
+                    let r = Length::from_mm(k.radius().mm() + OFF);
+                    *k = Circle2::new(*k.frame(), r, k.sense()).unwrap();
+                }
+            }
+            let (inner, _) = d.finish(&Document::default()).unwrap();
+            let cap = cell_of(&inner, |s| matches!(s, Surface::Plane(_)));
+            let (_, most) = part_reach(&cap, &cap.bx(), Point3::ORIGIN, Vec3::Z).unwrap();
+            assert!(most >= 20.0 + OFF, "{name}: {most}");
+            let low = band_gap(&wall, &cap).unwrap();
+            assert!(low <= 2.0 - OFF, "{name}: {low}");
+            if name == "proof" {
+                assert!(low > 2.0 - 1.5 * OFF, "{name}: {low}");
+            }
         }
     }
 }
