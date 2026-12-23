@@ -4600,6 +4600,15 @@ fn on_face(
                 if clear {
                     near = Near::Clear;
                 }
+                // PF7021: a chamfer's edge that crosses the other wall elsewhere passes the rim at
+                // that wall's end beside it.
+                if let Near::Edges(list) = &mut near {
+                    list.retain(|x| {
+                        let rim = ops.of(fside).edge(x.0);
+                        let walls = rim.iter().flat_map(|r| r.fins()).map(|fin| fin.face);
+                        !touched.apart().passes_the_end(side, e, point, x.3, walls)
+                    });
+                }
                 let mut own_ball = false;
                 if let Near::Edges(list) = &mut near {
                     list.retain(|x| !pierces_apart(ops, side, &walls, point, x.0, reach));
@@ -4644,7 +4653,10 @@ fn on_face(
                 // is no meeting with the pole.
                 // perf: per crossing, whether an end is a sphere's pole; the feet only for a pole
                 // within the reach of the crossing.
-                let mut off_end = false;
+                // PF7021: so is a chamfer's edge crossing the other wall at that wall's end, near its
+                // own corner.
+                let mut off_end =
+                    end.is_none() && touched.apart().off_its_corner(side, e, point, reach);
                 if end.is_none() {
                     for v in ed.ends() {
                         off_end |= pole_of(ops.of(side), v)

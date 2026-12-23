@@ -23,8 +23,8 @@
 //! Only a pair whose answer is two lines over the whole height both walls share is decided:
 //! axes parallel to rounding, each wall's faces whole rectangles of its chart, and the section
 //! builder's own closed form giving two transversal lines and nothing else. A touch, a
-//! band (PF670), a coincident or leaning pair, a wall whose chamfer or round starts between the
-//! other's ends or at the other's chamfer, a line a trim cuts short, or a pair with a seam
+//! band (PF670), a coincident or leaning pair, a wall whose chamfer or round starts at the level the
+//! other's does, a line a trim cuts short, or a pair with a seam
 //! within the reach of one of its lines, is read as before.
 //!
 //! A chamfer past a wall's end is nearer the other wall's rim than the wall is (PF6645): a point
@@ -33,11 +33,17 @@
 //! chamfer's level, the chamfer is all on the other side of that level, and meets the wall only
 //! where the two rims meet: on the lines. The rim and the chamfer are apart, and so are the
 //! chamfer's own edges and corners and the wall, as a seam is.
+//!
+//! Where the other wall runs on past the rim (PF7021), the lens closes on the chamfer and that wall,
+//! in one curve from the one line to the other. The chamfer's corner on the rim is apart from the
+//! wall, off the lines as it is; the chamfer's own edges cross the wall where that curve does. At a
+//! depth of exactly the resolution the two are as near as a touch all over the lens, and are told to
+//! cross ([`OwnCrossings::close_the_lens`]).
 
 use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Vertex, VertexId};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -47,7 +53,7 @@ use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{Contact, Intersection, Rims};
-use scx_surface::{Closed, Cylinder, Surface};
+use scx_surface::{Closed, Contact as HitContact, CurveSurfaceHit, Cylinder, Surface};
 
 use crate::contact::size_of;
 use crate::error::BooleanError;
@@ -70,6 +76,26 @@ pub(crate) struct OwnCrossings {
     tips: BTreeMap<(Side, VertexId), Vec<FaceId>>,
     /// A whole end of `a`'s wall and one of `b`'s ([`whole_ends`]), of a pair in `crossed`.
     ends: BTreeSet<(FaceId, FaceId)>,
+    /// A face past a wall's rim, and each face of the other wall where that runs on past the rim:
+    /// the two are to be intersected, whether or not the lens closes on them.
+    closing: BTreeSet<(FaceId, FaceId)>,
+    /// Where each edge that leaves such a rim crosses the other wall ([`Leaving`]).
+    leaving: BTreeMap<(Side, EdgeId), Vec<Leaving>>,
+}
+
+/// Where an edge of a chamfer past a wall's rim crosses the other wall, which runs on past that rim.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Leaving {
+    /// The face of the other wall it crosses.
+    wall: FaceId,
+    /// The one place of the crossing: its own point, or the corner the edge starts at.
+    at: Point3,
+    /// Whether it is a place of its own though within reach of that corner: it is within reach of the
+    /// other wall's end too, and the corner is not.
+    own: bool,
+    /// Whether the other wall's end is within reach of `at`: elsewhere the edge passes that end's rim
+    /// off the wall, however near.
+    end: bool,
 }
 
 /// Two walls that cross in two lines.
@@ -156,6 +182,10 @@ struct Beyond {
     corners: BTreeSet<(Side, VertexId)>,
     /// A corner on a rim in `rims`, off the lines, and the face that rim is apart from.
     tips: Vec<(Side, VertexId, FaceId)>,
+    /// A face of `side` past a rim, and the face of the other operand the lens closes on with it.
+    closing: Vec<(Side, FaceId, FaceId)>,
+    /// An edge that leaves such a rim, and where it crosses the other wall.
+    leaving: Vec<(Side, EdgeId, Leaving)>,
 }
 
 impl OwnCrossings {
@@ -213,7 +243,7 @@ impl OwnCrossings {
             let Some(seams) = met.seams(ops, &lines, walls) else {
                 continue;
             };
-            let Some(beyond) = met.beyond(ops, &lines) else {
+            let Some(beyond) = met.beyond(ops, &lines, budget, stop)? else {
                 continue;
             };
             let [wa, wb] = walls;
@@ -229,6 +259,15 @@ impl OwnCrossings {
                 at_rim: ops.coincidence(None, None),
             };
             out.crossed.insert(i, crossed);
+            for (side, f, g) in beyond.closing {
+                out.closing.insert(match side {
+                    Side::A => (f, g),
+                    Side::B => (g, f),
+                });
+            }
+            for (side, e, x) in beyond.leaving {
+                out.leaving.entry((side, e)).or_default().push(x);
+            }
             for (side, e, f) in beyond.rims {
                 out.rims.entry((side, e)).or_default().push(f);
             }
@@ -309,6 +348,42 @@ impl OwnCrossings {
     /// `e` against that wall answers there.
     pub(crate) fn past_rim(&self, side: Side, e: EdgeId, f: FaceId) -> bool {
         self.rims.get(&(side, e)).is_some_and(|x| x.contains(&f))
+    }
+
+    /// Whether the lens two walls cross in closes past a rim on `f` of `a` and `g` of `b`: they meet in
+    /// one curve over its width, from the one line of the walls to the other. At the rim the lens is as
+    /// deep as the walls', no thinner than the resolution, so the two cross, however near they stand
+    /// inside the curve, and are never a touch.
+    pub(crate) fn close_the_lens(&self, f: FaceId, g: FaceId) -> bool {
+        self.closing.contains(&(f, g))
+    }
+
+    /// Whether the edge `e` of `side`, at `p`, is off the rim that bounds `faces` of the other side: it
+    /// leaves a rim of its own wall into a chamfer, crosses the wall that rim is the end of at a place
+    /// `reach` or more from here, and passes the rim beside it. The two are near each other here and
+    /// meet nowhere: a point made of them would hold the lens's end shut at one place.
+    pub(crate) fn passes_the_end(
+        &self,
+        side: Side,
+        e: EdgeId,
+        p: Point3,
+        reach: f64,
+        faces: impl IntoIterator<Item = FaceId>,
+    ) -> bool {
+        self.leaving.get(&(side, e)).is_some_and(|x| {
+            faces.into_iter().any(|f| {
+                x.iter()
+                    .any(|x| x.wall == f && !(x.end && x.at.distance(p) <= reach))
+            })
+        })
+    }
+
+    /// Whether the edge `e` of `side` crosses the other wall at a place of its own at `p`, though within
+    /// reach of the corner it starts at ([`Leaving::own`]).
+    pub(crate) fn off_its_corner(&self, side: Side, e: EdgeId, p: Point3, reach: f64) -> bool {
+        self.leaving
+            .get(&(side, e))
+            .is_some_and(|x| x.iter().any(|x| x.own && x.at.distance(p) <= reach))
     }
 
     /// Whether nothing is apart: no seam or chamfer's edge from a wall, no corner, and no rim from
@@ -756,9 +831,19 @@ impl<'a> Walls<'a> {
     }
 
     /// What the chamfers and rounds past either wall's rims keep apart from the other wall (module
-    /// docs); `None` where one starts between the other wall's ends or at the other's own
-    /// chamfer, turns back over its wall, or has a corner within the reach of one of `lines`.
-    fn beyond(&self, ops: Operands<'_>, lines: &[Line; 2]) -> Option<Beyond> {
+    /// docs); `None` where one starts within the reach of the other wall's end but not at it, or at the
+    /// other's own chamfer, turns back over its wall, or has a corner within the reach of one of `lines`.
+    ///
+    /// # Errors
+    ///
+    /// The budget spent or a stop asked.
+    fn beyond(
+        &self,
+        ops: Operands<'_>,
+        lines: &[Line; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Beyond>, BooleanError> {
         let frame = self.cylinders[0].frame();
         let (o, z) = (frame.origin(), frame.z().as_vec());
         let level = |p: f64, q: f64| (p - q).abs() <= self.slack;
@@ -766,30 +851,42 @@ impl<'a> Walls<'a> {
         let [pa, pb] = &self.past;
         let mut out = Beyond::default();
         let [ca, cb] = self.cylinders;
-        for (side, axis, [own, theirs], other, wall) in [
-            (Side::A, ca, [pa, pb], hb, &self.faces[1]),
-            (Side::B, cb, [pb, pa], ha, &self.faces[0]),
+        for (side, axis, [own, theirs], ends, other, wall) in [
+            (Side::A, ca, [pa, pb], ha, hb, &self.faces[1]),
+            (Side::B, cb, [pb, pa], hb, ha, &self.faces[0]),
         ] {
             let body = ops.of(side);
             for p in own {
                 if p.level < other[0] - self.reach || p.level > other[1] + self.reach {
                     continue;
                 }
-                let up = level(p.level, other[1]);
-                if !(up || level(p.level, other[0]))
-                    || theirs.iter().any(|q| level(q.level, p.level))
-                {
-                    return None;
+                let up = level(p.level, ends[1]);
+                // the other wall ends here too, or runs on past this rim
+                let [low, high] = other;
+                let flush = level(p.level, if up { high } else { low });
+                let between = low + self.reach < p.level && p.level < high - self.reach;
+                // two that start at one level close the lens on each other: read as before (PF7022)
+                if !(flush || between) || theirs.iter().any(|q| level(q.level, p.level)) {
+                    return Ok(None);
                 }
                 for g in &p.faces {
                     let from = (o + z * p.level, if up { z } else { -z });
-                    let uv = g.uv_box()?;
+                    let Some(uv) = g.uv_box() else {
+                        return Ok(None);
+                    };
                     let v = [uv.min().y, uv.max().y];
                     if !leaves_level(g.surface(), v, axis, from, self.reach, self.slack) {
-                        return None;
+                        return Ok(None);
                     }
                 }
-                // the other wall's rim at this level
+                // where the other wall runs on, the lens closes on it
+                if between {
+                    for g in &p.faces {
+                        let on = wall.iter().map(|h| (side, g.id(), h.id()));
+                        out.closing.extend(on);
+                    }
+                }
+                // the other wall's rim at this level: none where it runs on
                 for e in wall.iter().flat_map(|f| f.uses()).map(scx_brep::Use::edge) {
                     if let EdgeShape::Curve {
                         curve: Curve::Circle(c),
@@ -812,20 +909,102 @@ impl<'a> Walls<'a> {
                     }
                 }
                 for v in p.rim.ends() {
-                    let at = body.vertex(v)?;
+                    let Some(at) = body.vertex(v) else {
+                        return Ok(None);
+                    };
                     if self.at_a_line(lines, at.point()) {
-                        return None;
+                        return Ok(None);
                     }
                     out.corners.insert((side, v));
-                    out.edges.extend(
-                        at.edges()
-                            .filter(|e| leaves(*e, own))
-                            .map(|e| (side, e.id())),
-                    );
+                    // where the other wall runs on, it crosses the chamfer's edges past the rim
+                    if flush {
+                        out.edges.extend(
+                            at.edges()
+                                .filter(|e| leaves(*e, own))
+                                .map(|e| (side, e.id())),
+                        );
+                    } else {
+                        let end = if up { high } else { low };
+                        for e in at.edges().filter(|e| leaves(*e, own)) {
+                            for h in wall {
+                                let x = self.leaving(ops, e, at, (*h, end), budget, stop)?;
+                                out.leaving.extend(x.map(|x| (side, e.id(), x)));
+                            }
+                        }
+                    }
                 }
             }
         }
-        Some(out)
+        Ok(Some(out))
+    }
+
+    /// Where the edge `e`, which leaves a rim at `corner`, crosses the face `wall` of the other wall,
+    /// whose end is at the height `end`; `None` where it crosses it nowhere or more than once.
+    fn leaving(
+        &self,
+        ops: Operands<'_>,
+        e: Edge<'_>,
+        corner: Vertex<'_>,
+        (wall, end): (Face<'_>, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Leaving>, BooleanError> {
+        let (EdgeShape::Curve { curve, interval }, Surface::Cylinder(c), Some(uv)) =
+            (e.shape(), wall.surface(), wall.uv_box())
+        else {
+            return Ok(None);
+        };
+        budget.charge(1)?;
+        let res = ops.a.resolution();
+        // the corner is apart from the wall, however near
+        let apart = e.ends().map(|v| v == corner.id());
+        let hits = scx_surface::intersect_curve_apart(
+            curve,
+            interval,
+            wall.surface(),
+            &uv,
+            res,
+            apart,
+            budget,
+            stop,
+        );
+        let corner = corner.point();
+        let Ok(
+            [
+                CurveSurfaceHit::Point {
+                    point: p,
+                    contact: HitContact::Crossing,
+                    ..
+                },
+            ],
+        ) = hits.as_deref()
+        else {
+            return Ok(None);
+        };
+        let frame = self.cylinders[0].frame();
+        let (o, z) = (frame.origin(), frame.z().as_vec());
+        // past the other wall's end the edge leaves through what is there, near the rim or not
+        let height = |p: Point3| (p - o).dot(z);
+        if (height(*p) - end) * (end - height(corner)) > 0.0 {
+            return Ok(None);
+        }
+        // how far a point is from the rim at the other wall's end
+        let rim = |p: Point3| {
+            let out = off(c, c.frame().origin(), p) - c.radius().mm();
+            fmath::hypot(out, height(p) - end)
+        };
+        let (back, on) = (p.distance(corner), rim(*p));
+        // Within reach of both, two places apart: at the end. From here to where the curve the two faces
+        // meet in reaches that rim, the wall between is thinner than the resolution: joined to the
+        // corner, all of that strip would stay in the body.
+        let own = back > self.reach || (on <= self.reach && rim(corner) > self.reach);
+        let at = if own { *p } else { corner };
+        Ok(Some(Leaving {
+            wall: wall.id(),
+            at,
+            own: own && back <= self.reach,
+            end: rim(at) <= self.reach,
+        }))
     }
 
     /// The two lines the walls cross in, where that is their whole answer and each runs over

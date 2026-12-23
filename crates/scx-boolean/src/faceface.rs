@@ -7042,7 +7042,11 @@ fn pairs<'o>(
         // A union keeps a lens under the tolerance between leaning cylinders as their
         // crossing, as main builds it; the other selections read it as one touch and leave
         // it out, named (PF4035; the 12-14 ruling on sub-resolution lenses by operation).
-        let lens = if found.pinch.is_some_and(crate::mouth::Pinch::unites) {
+        // The lens of two walls that cross closes past their rims on this pair (PF7021):
+        // the one decision of the walls' crossing holds here too.
+        let lens = if ix.crossings.close_the_lens(fa, fb) {
+            analytic::ThinLens::Closing
+        } else if found.pinch.is_some_and(crate::mouth::Pinch::unites) {
             analytic::ThinLens::Cross
         } else {
             analytic::ThinLens::Touch
