@@ -152807,16 +152807,20 @@ pin-shape: none.
   the angle of tangent `|d| |d . (V x V')| / (N . N')`, `N = d x V`. These are polynomials on each rational span of the
   outline, bounded by Bernstein coefficients with their rounding charged (module `crease`). It replaces PF6371's bound, which
   took each term by size: the disc of PF6371 is now cut from a lean of 1.159 degrees, the wall's own half degree, not 0.81.
-- Read at the path's joints, at the start of a path that closes smoothly, and at a guide rail's own corners, where a station
-  is added. A turn that is not told from the limit is cut; that proves no crease.
+- Read at the path's joints, at the start of a path that closes smoothly, and at every knot of a guide rail but those it runs
+  across as one curve by how it is made (a knot under its degree's multiplicity, one arc). No knot is passed over for how little
+  the rail turns there: a rail 1e-4 from the path that turns by 9e-9 turns the top of a square of half width 200 by 1.03 degrees.
+  The rail's tangents are read at the knot, where a station is added; where the walls are found to run on it goes again.
+  A turn that is not told from the limit is cut; that proves no crease.
 - The rounding of the rates themselves (the path's curvature, a rail's crossing and heading, the quotients they go through) is
   carried into the bound, each allowance derived where it is taken: a turn hidden in it is cut. How many cuts were not told is on the result (`PathSwept::untold`).
 - A ramp's end that is no joint is read, under a law or a rail, and keeps a station where the walls step there or their turn is not
   told. A run of its two mitres alone has none: it is one ruled wall. Cuts are read again after stations are added.
-- A joint across which the section moves on as it came, to a few roundings, is not cut (PF6369), also where it turns back.
+- A joint across which the section moves on at the very rate it came by is not cut (PF6369), also where it turns back. Any
+  difference is read on the outline.
 - A joint turned by less than half a degree is run across by one skin. How far that skin then runs from the wall is computed on
   the stations with the skin's own fitter (module `kink`), and stations are added, each spacing at most 1.5 times the one
-  nearer the joint, until it is within half the zone; where none hold it the skin is cut there. The spacing grows through the
+  nearer the joint, until it is within half the zone (an estimate, no bound of the finished loft; charged to the budget); where none hold it the skin is cut there. The spacing grows through the
   stations there are, and one that crowds the joint gives way: stopped at such a one, a whole cell stood beside a tiny one, the
   miss grew with every halving (6e-4 to 0.2 mm) and four joints of a fitted helix were cut in Prove. The rule before, a fixed eighth
   of the nearest spacing with doubling ones, was sampled on a spline with its knots at the stations; the skin's are averaged,
@@ -152834,4 +152838,6 @@ pin-shape: none.
   the proved curvatures is read first (`Walk::upright_clear`), by rails along one straight line the rails' own control points
   (`RailGuide::crosses_one_way`: sized both ways, the slope times the drawn reach times the rails' speed apart over their least
   distance stays under 1); where they hold there is no tag. A station whose rates are not told is owed too.
+- A rail's end within the resolution of a plane and not on it is taken for a crossing, off the exact one by up to the resolution:
+  how far the section's rate is off for that, the rail's bend over it included, is in its rounding, and the tag stays.
 - Pin: builds the folded body, clean by its own check (docs/12 `leaning-sweep-folds-unread`).

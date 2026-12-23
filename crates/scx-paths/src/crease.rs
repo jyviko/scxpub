@@ -37,13 +37,11 @@ pub(crate) struct Rate {
 }
 
 impl Rate {
-    /// Whether the section moves on as it came, to a few roundings of its own velocity: narrower
-    /// than [`unsure`](Self::unsure), which a jump may hide in.
+    /// Whether the section moves on by the very rate it came by. Any difference is [`wall_turn`]'s
+    /// to read, on the outline: at a point drawn far off, or where the wall hardly leaves its
+    /// section, a small one turns the wall by much.
     pub(crate) fn runs_on(&self, after: &Self) -> bool {
-        let near = |a: Vec3, b: Vec3| {
-            (b - a).length() <= gamma(256) * (self.origin.length() + a.length().max(b.length()))
-        };
-        near(self.origin, after.origin) && near(self.x, after.x) && near(self.y, after.y)
+        self.origin == after.origin && self.x == after.x && self.y == after.y
     }
 
     /// How far the velocity may be off at `|p_x| + |p_y| = far`.
@@ -341,6 +339,30 @@ mod tests {
                 fmath::atan2(a.cross(b).length(), a.dot(b))
             })
             .fold(0.0, f64::max)
+    }
+
+    /// PF6801 (t2 1222zD): rates that differ by 1e-14 are not one on an outline drawn 1e12 away:
+    /// there the wall's velocity steps by 0.01 of the path's, a turn of 0.57 degrees.
+    #[test]
+    fn a_hair_between_two_rates_turns_a_wall_drawn_far_off() {
+        let far = 1e12;
+        let wall = [Segment::line(Point2::new(far, 0.0), Point2::new(far, 1.0))];
+        let outline = Outline::of(&[&wall], false).unwrap();
+        let rate = |x: f64| Rate {
+            origin: Vec3::X,
+            x: Vec3::Z * x,
+            y: Vec3::ZERO,
+            unsure: [0.0; 2],
+        };
+        let (before, after) = (rate(0.0), rate(1e-14));
+        assert!(before.runs_on(&before) && !before.runs_on(&after));
+        let turn = wall_turn(
+            &outline,
+            (Vec3::Z, Vec3::Y),
+            [&before, &after],
+            fmath::tan(HALF_DEGREE),
+        );
+        assert_eq!(turn, JointTurn::Creased);
     }
 
     /// PF6801: the bound holds the turn read point by point, is less than twice it, and is

@@ -210,7 +210,7 @@ use scx_surface::frames::{CurveStation, frame_rotation, reflect, spread_closing}
 
 use crate::crease::{JointTurn, Outline, Rate, wall_turn};
 use crate::error::Caused;
-use crate::kink::{self, Kink};
+use crate::kink::{self, Held, Kink, Meter};
 use crate::point_path::{PathCause, PointPath};
 use crate::space_path::{ArcTable, Bend, PathSeg};
 
@@ -1037,15 +1037,18 @@ fn swept(
     };
     let held = leaning.then_some(&extent as &Extent<'_>);
     let open = matches!(profile, Carried::Chain(_));
-    let stations =
-        |pin_rule| walk.stations(plane, &laws, (zone, pin_rule), reach, &loops, (held, open));
+    let stations = |pin_rule, meter: &mut Meter<'_>| {
+        let folds = (held, open);
+        walk.stations(plane, &laws, (zone, pin_rule), reach, &loops, folds, meter)
+    };
+    let stop = cx.stop;
     let decided = cx.fork_decision_when(
         DecisionSite::PathStations,
-        (),
+        Meter { budget, stop },
         // the decision is the body's only where the pin's rule really places the stations
-        |_, ()| Ok(walk.pins_stations(&laws)),
-        |_, ()| stations(false),
-        |_, lic, ()| sampled::pin_stations(lic, stations),
+        |_, _| Ok(walk.pins_stations(&laws)),
+        |_, mut meter| stations(false, &mut meter),
+        |_, lic, mut meter| sampled::pin_stations(lic, |rule| stations(rule, &mut meter)),
     )?;
     let Stations {
         mut runs,
@@ -2104,7 +2107,9 @@ impl<'a> Walk<'a> {
             }),
             PathSeg::Arc { .. } | PathSeg::Helix { .. } => false,
         });
+        let last = self.segs.last()?.end();
         (straight && least > 0.0).then(|| scx_make::NearLine {
+            end: (last - from).dot(*t),
             off,
             lean: 2.0 * off / least,
             bend: off * (4.0 + 2.0 * most / least) / (least * least),
@@ -2599,11 +2604,13 @@ impl<'a> Walk<'a> {
         laid: &Laid,
         joints: &[f64],
         outline: Option<&Outline>,
+        meter: &mut Meter<'_>,
     ) -> Result<Creased, PathSweepCause> {
         let smooth = fmath::tan(PARALLEL_ANGLE_RAD);
         let (mut cut, mut across, mut untold) = (Vec::new(), Vec::new(), 0);
         let read = |u: f64| laid.rates.iter().find(|r| r.u == u);
         for &u in joints {
+            meter.spend(1)?;
             let here = read(u).ok_or(PathSweepCause::Station)?;
             let before = if u == 0.0 {
                 read(1.0).and_then(|end| end.carried_onto(&here.section))
@@ -2611,8 +2618,8 @@ impl<'a> Walk<'a> {
                 here.sides[0]
             };
             let rates = before.zip(here.sides[1]);
-            // no jump but rounding: nothing creases, also where a section turns back (PF6369), whose
-            // walls run along the outline somewhere and tell no turn there
+            // no jump: nothing creases, also where a section turns back (PF6369), whose walls run
+            // along the outline somewhere and tell no turn there
             if rates.is_some_and(|(before, after)| before.runs_on(&after)) {
                 continue;
             }
@@ -2666,6 +2673,7 @@ impl<'a> Walk<'a> {
         cut: &mut Vec<f64>,
         (run_cuts, across): (&[f64], &[Kink]),
         zone: f64,
+        meter: &mut Meter<'_>,
     ) -> Result<usize, PathSweepCause> {
         let joints = self.joints();
         let near_joint = |u: f64| joints.iter().any(|&j| (u - j).abs() * self.total <= zone);
@@ -2729,8 +2737,8 @@ impl<'a> Walk<'a> {
                 .chain(placed.iter().filter(|u| !at.contains(u)))
                 .map(|u| u * self.total)
                 .collect();
-            match kink::held(line, &fixed, &across, KINK_SHARE * zone, zone) {
-                Ok(change) => {
+            match kink::held(line, &fixed, &across, KINK_SHARE * zone, zone, meter)? {
+                Held::By(change) => {
                     let mut i = 0;
                     placed.retain(|_| {
                         i += 1;
@@ -2742,7 +2750,7 @@ impl<'a> Walk<'a> {
                     *at = placed;
                     return Ok(lost);
                 }
-                Err(which) => {
+                Held::Not(which) => {
                     if which.is_empty() {
                         return Err(PathSweepCause::Station);
                     }
@@ -2767,6 +2775,7 @@ impl<'a> Walk<'a> {
         cut: &[f64],
         (run_cuts, across): (&[f64], &[Kink]),
         zone: f64,
+        meter: &mut Meter<'_>,
     ) -> Result<Vec<f64>, PathSweepCause> {
         let (lengths, cuts, round) = self.pieces(at, cut, run_cuts);
         let line = kink::Line {
@@ -2774,7 +2783,7 @@ impl<'a> Walk<'a> {
             cuts: &cuts,
             round: round.then_some(self.total),
         };
-        let missed = kink::missed(line, across).ok_or(PathSweepCause::Station)?;
+        let missed = kink::missed(line, across, meter)?.ok_or(PathSweepCause::Station)?;
         let which: Vec<usize> = (0..across.len())
             .filter(|&i| missed.get(i).is_none_or(|&m| m.is_nan() || m > zone))
             .collect();
@@ -2832,6 +2841,7 @@ impl<'a> Walk<'a> {
         reach: f64,
         loops: &[&[Segment]],
         (folds, open): (Option<&Extent<'_>>, bool),
+        meter: &mut Meter<'_>,
     ) -> Result<Stations, PathSweepCause> {
         let (p0, t0v) = self.at(0.0)?;
         let t0 = t0v.normalized().ok_or(PathCause::Interval)?;
@@ -2957,15 +2967,18 @@ impl<'a> Walk<'a> {
                     .map(|(_, &u)| u),
             );
         }
-        let lay = |at: &[f64], read: &[f64]| {
+        let lay = |at: &[f64], read: &[f64], meter: &mut Meter<'_>| {
+            meter.spend(at.len())?;
             let carried = (oblique || lawful_tilt, zone, reach);
             self.lay(plane, laws, at, carried, loops, (read, folds))
         };
-        let mut laid = lay(&at, &read)?;
+        let mut laid = lay(&at, &read, meter)?;
+        // the ramps' ends and the rails' knots, each with a station while it is read
         let mut ends: Vec<f64> = Vec::new();
         let bare = at.clone();
         if !laid.corners.is_empty() || !(plain || laid.ramps.is_empty()) {
-            // perf: laid again with a station at each corner of a guide rail, and where a ramp
+            // perf: laid again with a station at each knot of a guide rail that is not one curve
+            // across it, and where a ramp
             // onto a mitre ends: the sections stop sliding along the path there, a jump along
             // the walls' own velocity but where a law or a rail moves them off the path
             let mut met: Vec<f64> = if plain {
@@ -2974,7 +2987,7 @@ impl<'a> Walk<'a> {
                 laid.ramps.clone()
             };
             met.retain(|&u| !near_joint(u));
-            ends.clone_from(&met);
+            meter.spend(laid.corners.len())?;
             for &(q, over) in &laid.corners {
                 let u = self.abreast(q, over)?;
                 if !near_joint(u) && u * self.total > zone && (1.0 - u) * self.total > zone {
@@ -2983,6 +2996,7 @@ impl<'a> Walk<'a> {
             }
             met.sort_by(f64::total_cmp);
             met.dedup_by(|b, a| (*b - *a) * self.total <= zone);
+            ends.clone_from(&met);
             at.retain(|&x| {
                 joints.contains(&x) || met.iter().all(|&u| (x - u).abs() * self.total > zone)
             });
@@ -2990,7 +3004,7 @@ impl<'a> Walk<'a> {
             at.sort_by(f64::total_cmp);
             read.extend(&met);
             read.sort_by(f64::total_cmp);
-            laid = lay(&at, &read)?;
+            laid = lay(&at, &read, meter)?;
         }
         let (creased, untold) = if read.is_empty() {
             (Vec::new(), 0)
@@ -3000,10 +3014,10 @@ impl<'a> Walk<'a> {
                 mut cut,
                 mut across,
                 mut untold,
-            } = self.creased(&laid, &read, outline.as_ref())?;
+            } = self.creased(&laid, &read, outline.as_ref(), meter)?;
             let had = at.clone();
-            // a ramp's end where the walls run on (a law that moves them within themselves, as a
-            // disc turned about the path) is no break: its station goes again
+            // a ramp's end or a rail's knot where the walls run on (a law that moves them within
+            // themselves, as a disc turned about the path) is no break: its station goes again
             let idle = |u: f64| {
                 ends.contains(&u) && !cut.contains(&u) && {
                     let cell = cell_about(&bare, u) * self.total;
@@ -3030,20 +3044,20 @@ impl<'a> Walk<'a> {
                 );
                 at.sort_by(f64::total_cmp);
             }
-            untold += self.held(&mut at, &mut cut, (&run_cuts, &across), zone)?;
+            untold += self.held(&mut at, &mut cut, (&run_cuts, &across), zone, meter)?;
             if at != had {
                 // perf: laid again with the stations beside a joint the skin runs across, or
                 // in a piece between two cuts; the cuts stay as read
-                laid = lay(&at, &read)?;
+                laid = lay(&at, &read, meter)?;
                 // read again on the sections the skin is lofted through: the frame and the
                 // rails' crossings are walked through the stations
-                let again = self.creased(&laid, &read, outline.as_ref())?;
+                let again = self.creased(&laid, &read, outline.as_ref(), meter)?;
                 cut.extend(again.cut);
                 cut.sort_by(f64::total_cmp);
                 cut.dedup();
                 untold = untold.max(again.untold);
                 // what those stations do not hold of the steps as read now is cut: no other lay
-                cut.extend(self.unheld(&at, &cut, (&run_cuts, &again.across), zone)?);
+                cut.extend(self.unheld(&at, &cut, (&run_cuts, &again.across), zone, meter)?);
                 cut.sort_by(f64::total_cmp);
                 cut.dedup();
             }
@@ -3270,7 +3284,7 @@ impl<'a> Walk<'a> {
                     let over = (before.param, c.param);
                     corners.extend(
                         guide
-                            .corners_between(from, at, [before.tangent, c.tangent])
+                            .corners_between(from, at)
                             .into_iter()
                             .map(|q| (q, over)),
                     );

@@ -232,6 +232,102 @@ fn walls_are_cut_at_a_corner_of_one_rail_or_two_sized_or_stretched() {
     }
 }
 
+/// PF6801 (t2 1222zD): how little a rail turns does not say how little the walls do. A rail ten
+/// zones off a straight path of 8 turns half way by `9e-9`, and sizes the section by 1 up to
+/// there and to 1.00036 at the end: the top of a square of half width 200 rises by 0.072 mm over
+/// the last 4, a turn by the angle of tangent 0.018, 1.0312 degrees. It has its edge there, and
+/// a pick along the bar takes both its parts; at half width 50 the turn is 0.258 degrees and the
+/// bar has the four walls it was drawn with. By one rail or two opposite, sized or stretched.
+#[test]
+fn a_rail_that_turns_by_a_hair_near_the_path_creases_a_wide_bar() {
+    let end = 1.00036;
+    let rail = |z: f64| {
+        let at = [p3(0.0, 0.0, z), p3(4.0, 0.0, z), p3(8.0, 0.0, z * end)];
+        nurbs(1, vec![0.0, 0.0, 1.0, 2.0, 2.0], &at)
+    };
+    for (h, parts) in [(200.0, 2), (50.0, 1)] {
+        for two in [false, true] {
+            for (fit, integral) in [
+                (RailFit::Scale, 4.0 + 4.0 * (1.0 + end + end * end) / 3.0),
+                (RailFit::Stretch, 4.0 + 2.0 * (1.0 + end)),
+            ] {
+                for proofs in BOTH {
+                    let what = format!("{h}, two {two}, {fit:?}, {proofs:?}");
+                    let rails = if two {
+                        Rails::Two(rail(1e-4), rail(-1e-4))
+                    } else {
+                        Rails::One(rail(1e-4))
+                    };
+                    let (bar, made, _) = sweep(
+                        &square(h),
+                        &leaning(0.0),
+                        &straight(8.0),
+                        &railed(rails, fit),
+                        proofs,
+                    )
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_eq!(
+                        (bar.faces().count(), made.untold),
+                        (4 * parts + 2, 0),
+                        "{what}"
+                    );
+                    full(&bar, &what);
+                    near(vol(&bar), 4.0 * h * h * integral, 1e-7, &what);
+                    let across = bar.edges().filter(|e| {
+                        let EdgeShape::Curve { curve, interval } = e.shape() else {
+                            return false;
+                        };
+                        [interval.min(), interval.max()]
+                            .iter()
+                            .all(|&t| (curve.point(t).x - 4.0).abs() < 1e-4)
+                    });
+                    assert_eq!(across.count(), 4 * (parts - 1), "{what}");
+                    let pick = |at: Point3| {
+                        tangent_edge_chain(
+                            &bar,
+                            &[edge_at(&bar, at)],
+                            &[],
+                            ChainAngles::one(5.0_f64.to_radians()),
+                            &mut Budget::unlimited(),
+                            &Stop::new(),
+                        )
+                        .unwrap()
+                        .edges
+                        .len()
+                    };
+                    assert_eq!(pick(p3(2.0, h, h)), parts, "{what}");
+                    if parts == 2 {
+                        assert_eq!(pick(p3(4.0, 0.0, h)), 1, "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// PF6917: a rail that starts a hair before the path's first plane, within the resolution, is
+/// taken to start on it: that section is no exact crossing, so what lies between the stations is
+/// owed, and is not where the rail starts on the plane.
+#[test]
+fn a_rail_whose_end_is_taken_to_reach_the_plane_owes_what_lies_between() {
+    for (start, owes) in [(0.0, false), (-5e-6, true)] {
+        let rail = Rail::Line {
+            from: p3(start, 0.0, 3.0),
+            to: p3(2.0, 0.0, 3.1),
+        };
+        let frame = railed(Rails::One(rail), RailFit::Scale);
+        let (_, _, owed) = sweep(
+            &square(1.2),
+            &leaning(10.0),
+            &straight(2.0),
+            &frame,
+            Proofs::Prove,
+        )
+        .unwrap();
+        assert_eq!(owed.contains(&Owed::LeanFold), owes, "{start}: {owed:?}");
+    }
+}
+
 /// PF6801: rails that run beside the path all along leave the section as it is, so a disc leaning
 /// 70 degrees creases where the line meets the quarter and is `pi r^2 L cos 70`, by two rails and
 /// by one or two stretched.

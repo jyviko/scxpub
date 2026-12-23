@@ -6,4 +6,6 @@ plane nearly along it). The pin (`nurbs::srf_adv::create_sweep_scale`) reads not
 builds the folded body. Owed: that the least part of the walls' velocity along the section's
 normal stays positive all along. Not owed where a bound shows it: an upright profile's with the
 path's proved greatest curvature (`Walk::upright_clear`), and by rails along one straight line
-the rails' own control points (`scx_make::RailGuide::crosses_one_way`).
+the rails' own control points (`scx_make::RailGuide::crosses_one_way`). Those are of exact
+crossings: a rail that ends within the resolution of the path's first or last plane, and not on
+it, is owed.

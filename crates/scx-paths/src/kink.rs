@@ -11,9 +11,12 @@
 //! spacing where that is a fiftieth of the ordinary one, 2.1 at a five hundredth; 0.085 on even
 //! stations).
 //!
-//! Sampled: read at [`READS`] places a cell, by the path's length for the skin's own parameter;
-//! part of what [`Owed::PathSkin`](scx_num::cert::Owed::PathSkin) owes.
+//! An estimate, and no bound of the finished loft: read at [`READS`] places a cell over
+//! [`WINDOW`] stations, by the path's length for the skin's own parameter; part of what [`Owed::PathSkin`](scx_num::cert::Owed::PathSkin) owes.
 
+use scx_make::MakeError;
+use scx_make::loft::LoftError;
+use scx_num::budget::{Budget, Stop};
 use scx_nurbs::Approach;
 use scx_nurbs::fit::{End, interpolate};
 
@@ -68,9 +71,36 @@ impl Line<'_> {
     }
 }
 
-/// How far the skin misses the wall beside each of `kinks`, all of them added up: the most over
-/// the places where that one's own share is the greatest. `None` where a fit is refused.
-pub(crate) fn missed(line: Line<'_>, kinks: &[Kink]) -> Option<Vec<f64>> {
+/// What the stations of a path may cost, and the caller's stop.
+#[derive(Debug)]
+pub(crate) struct Meter<'a> {
+    pub(crate) budget: &'a mut Budget,
+    pub(crate) stop: &'a Stop,
+}
+
+impl Meter<'_> {
+    /// Charges `stations` placed or read, unless the caller stopped.
+    pub(crate) fn spend(&mut self, stations: usize) -> Result<(), MakeError> {
+        self.stop.check()?;
+        self.budget
+            .charge(stations as u64)
+            .map_err(|e| MakeError::Loft(LoftError::Exhausted(e)))
+    }
+}
+
+/// How far the skin is found to miss the wall beside each of `kinks`, all of them added up: the
+/// most over the places where that one's own share is the greatest. `None` where a fit is refused.
+pub(crate) fn missed(
+    line: Line<'_>,
+    kinks: &[Kink],
+    meter: &mut Meter<'_>,
+) -> Result<Option<Vec<f64>>, MakeError> {
+    // each kink's fit is over its window
+    meter.spend(line.at.len() + kinks.len() * (2 * WINDOW).min(line.at.len()))?;
+    Ok(misses(line, kinks))
+}
+
+fn misses(line: Line<'_>, kinks: &[Kink]) -> Option<Vec<f64>> {
     let (at, cuts) = line.unrolled();
     let period = if line.round.is_some() {
         (at.len() - 1) / 3
@@ -121,12 +151,16 @@ pub(crate) fn missed(line: Line<'_>, kinks: &[Kink]) -> Option<Vec<f64>> {
     Some(out)
 }
 
-/// The index of the station of `at` nearest `u`; round a path, of its middle turn.
+/// The index of the station of `at`, increasing, nearest `u`; round a path, of its middle turn.
 fn nearest(at: &[f64], u: f64) -> Option<usize> {
-    at.iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| (**a - u).abs().total_cmp(&(**b - u).abs()))
-        .map(|(i, _)| i)
+    let next = at.partition_point(|&x| x < u);
+    let off = |i: usize| at.get(i).map(|x| (x - u).abs());
+    let before = next.checked_sub(1);
+    match (before.and_then(off), off(next)) {
+        (Some(a), Some(b)) if b < a => Some(next),
+        (Some(_), _) => before,
+        (None, b) => b.map(|_| next),
+    }
 }
 
 /// How the stations of a [`Line`] change: those added, by the path's length, and the places in it
@@ -135,6 +169,15 @@ fn nearest(at: &[f64], u: f64) -> Option<usize> {
 pub(crate) struct Change {
     pub(crate) added: Vec<f64>,
     pub(crate) dropped: Vec<usize>,
+}
+
+/// What [`held`] finds.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Held {
+    /// Every kink is, by the stations so changed.
+    By(Change),
+    /// The kinks no station holds, by index, to cut the skin at.
+    Not(Vec<usize>),
 }
 
 /// A joint the stations are graded away from: where it is, the spacing beside it, and the cuts
@@ -164,10 +207,11 @@ impl Graded {
 
 /// The stations inside the cell from `a` to `b`, no further apart than each of `graded` lets
 /// them be: the steps walked from `a`, then all shrunk by one share so the last ends at `b`.
-fn split(a: f64, b: f64, graded: &[Graded]) -> Vec<f64> {
+fn split(a: f64, b: f64, graded: &[Graded], meter: &mut Meter<'_>) -> Result<Vec<f64>, MakeError> {
     let mut out = Vec::new();
     let mut d = 0.0;
     loop {
+        meter.spend(1)?;
         let step = graded
             .iter()
             .map(|g| g.step_from(a + d))
@@ -179,38 +223,40 @@ fn split(a: f64, b: f64, graded: &[Graded]) -> Vec<f64> {
             } else {
                 1.0
             };
-            return out.into_iter().map(|d: f64| a + d * share).collect();
+            return Ok(out.into_iter().map(|d: f64| a + d * share).collect());
         }
         d += step;
         out.push(d);
     }
 }
 
-/// How the stations of `line` change for a skin that runs within `limit` of the wall beside
-/// `kinks` ([`missed`]). Beside a kink that is not held they are graded: the nearest close enough,
+/// How the stations of `line` change for a skin found to run within `limit` of the wall beside
+/// `kinks` ([`missed`], an estimate). Beside a kink that is not held they are graded: the nearest close enough,
 /// each spacing at most [`GROWS`] times the one nearer the kink, through every station there is on
 /// the way (PF6801: a ladder that stopped at the next station left a whole cell beside a tiny one
 /// where that station stood close to the joint, and there the miss grows whatever stands between).
 /// A station crowding a kink, and not one of `fixed`, gives way to the graded ones. Where all that
-/// takes stations closer than twice `floor`, the kinks no station holds (by index), to cut the
-/// skin at.
+/// takes stations closer than twice `floor`, the kinks no station holds ([`Held::Not`]).
 pub(crate) fn held(
     line: Line<'_>,
     fixed: &[f64],
     kinks: &[Kink],
     limit: f64,
     floor: f64,
-) -> Result<Change, Vec<usize>> {
-    let all = || (0..kinks.len()).collect::<Vec<_>>();
+    meter: &mut Meter<'_>,
+) -> Result<Held, MakeError> {
+    let all = || Held::Not((0..kinks.len()).collect());
     let short = |m: f64| m.is_nan() || m > limit;
-    let first = missed(line, kinks).ok_or_else(all)?;
+    let Some(first) = missed(line, kinks, meter)? else {
+        return Ok(all());
+    };
     let mut near: Vec<Option<f64>> = kinks
         .iter()
         .zip(&first)
         .map(|(k, &m)| short(m).then(|| (limit / (FIRST * k.step)).max(2.0 * floor)))
         .collect();
     if near.iter().all(Option::is_none) {
-        return Ok(Change::default());
+        return Ok(Held::By(Change::default()));
     }
     let (around, cuts) = line.unrolled();
     // the gaps either side of a kink in the stations `at`
@@ -256,13 +302,15 @@ pub(crate) fn held(
         }
         // the stations crowding a kink
         let last = line.at.len().saturating_sub(1);
+        let reach: Vec<(f64, f64)> = graded
+            .iter()
+            .map(|g| (g.at, 0.5 * g.near.min(widest(kinks_place(g.at, line)))))
+            .collect();
         let crowds = |i: usize, u: f64| {
             i > 0
                 && i < last
+                && reach.iter().any(|&(at, by)| (u - at).abs() < by)
                 && !fixed.contains(&u)
-                && graded
-                    .iter()
-                    .any(|g| (u - g.at).abs() < 0.5 * g.near.min(widest(kinks_place(g.at, line))))
         };
         let crowded: Vec<bool> = line
             .at
@@ -296,7 +344,7 @@ pub(crate) fn held(
                 .enumerate()
                 .filter(|&(_, u)| u > a && u < b)
                 .collect();
-            let new = split(a, b, &graded);
+            let new = split(a, b, &graded, meter)?;
             if new.len() >= inside.len() {
                 change.added.extend(new);
                 change.dropped.extend(inside.iter().map(|&(i, _)| i));
@@ -308,7 +356,7 @@ pub(crate) fn held(
                     .collect();
                 for w in ends.windows(2) {
                     if let [a, b] = *w {
-                        change.added.extend(split(a, b, &graded));
+                        change.added.extend(split(a, b, &graded, meter)?);
                     }
                 }
             }
@@ -317,14 +365,16 @@ pub(crate) fn held(
             .at
             .iter()
             .enumerate()
-            .filter(|(i, _)| !change.dropped.contains(i))
+            .filter(|(i, _)| change.dropped.binary_search(i).is_err())
             .map(|(_, u)| *u)
             .chain(change.added.iter().copied())
             .collect();
         at.sort_by(f64::total_cmp);
-        let missed = missed(Line { at: &at, ..line }, kinks).ok_or_else(all)?;
+        let Some(missed) = missed(Line { at: &at, ..line }, kinks, meter)? else {
+            return Ok(all());
+        };
         if !missed.iter().any(|&m| short(m)) {
-            return Ok(change);
+            return Ok(Held::By(change));
         }
         let mut lost = Vec::new();
         for (j, ((&m, near), kink)) in missed.iter().zip(&mut near).zip(kinks).enumerate() {
@@ -341,7 +391,7 @@ pub(crate) fn held(
             *near = Some(next);
         }
         if !lost.is_empty() {
-            return Err(lost);
+            return Ok(Held::Not(lost));
         }
     }
 }
@@ -357,9 +407,21 @@ fn kinks_place(u: f64, line: Line<'_>) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{held as held_by, missed as missed_by, *};
 
     const ZONE: f64 = 1e-5;
+
+    fn missed(line: Line<'_>, kinks: &[Kink]) -> Vec<f64> {
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        missed_by(line, kinks, &mut Meter { budget, stop })
+            .unwrap()
+            .unwrap()
+    }
+
+    fn held(line: Line<'_>, fixed: &[f64], kinks: &[Kink], limit: f64) -> Held {
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        held_by(line, fixed, kinks, limit, ZONE, &mut Meter { budget, stop }).unwrap()
+    }
 
     /// PF6801: a bar of 8 whose walls step by 0.0087 (0.499 degrees) half way, on 16 even
     /// spacings: stations doubling away from the joint, the nearest where even ones would hold
@@ -386,7 +448,7 @@ mod tests {
             d *= 2.0;
         }
         doubled.sort_by(f64::total_cmp);
-        let m = missed(line(&doubled), &[kink]).unwrap();
+        let m = missed(line(&doubled), &[kink]);
         assert!(m[0] > 3.0 * ZONE && m[0] < 6.0 * ZONE, "{m:?}");
 
         let uneven = [0.0, 0.5, 1.0, 1.5, 2.7, 3.75, 4.0, 4.4, 4.9, 6.0, 7.0, 8.0];
@@ -417,7 +479,7 @@ mod tests {
             };
             let all = changed(line, kinks);
             assert!(all.len() < at.len() + 80, "{}", all.len());
-            let m = missed(Line { at: &all, ..line }, kinks).unwrap();
+            let m = missed(Line { at: &all, ..line }, kinks);
             assert!(m.iter().all(|&m| m <= ZONE), "{m:?}");
         }
         // a step no stations as far apart as the floor hold is given up, to be cut
@@ -426,13 +488,15 @@ mod tests {
             at: 4.0,
             step: 40.0,
         };
-        assert_eq!(held(line(&even), &[], &[steep], ZONE, ZONE), Err(vec![0]));
+        assert_eq!(held(line(&even), &[], &[steep], ZONE), Held::Not(vec![0]));
     }
 
     /// The stations of `line` once changed.
     fn changed(line: Line<'_>, kinks: &[Kink]) -> Vec<f64> {
         let fixed: Vec<f64> = kinks.iter().map(|k| k.at).collect();
-        let change = held(line, &fixed, kinks, ZONE, ZONE).unwrap();
+        let Held::By(change) = held(line, &fixed, kinks, ZONE) else {
+            panic!()
+        };
         let mut all = line.at.to_vec();
         for &i in change.dropped.iter().rev() {
             all.remove(i);
@@ -461,7 +525,9 @@ mod tests {
                     cuts: &[],
                     round: None,
                 };
-                let change = held(line, fixed, &[kink], 0.5 * ZONE, ZONE).unwrap();
+                let Held::By(change) = held(line, fixed, &[kink], 0.5 * ZONE) else {
+                    panic!()
+                };
                 let mut all: Vec<f64> = (0..at.len())
                     .filter(|i| !change.dropped.contains(i))
                     .map(|i| at[i])
@@ -469,7 +535,7 @@ mod tests {
                     .collect();
                 all.sort_by(f64::total_cmp);
                 assert!(fixed.iter().all(|u| all.contains(u)), "{gap}: {all:?}");
-                let m = missed(Line { at: &all, ..line }, &[kink]).unwrap();
+                let m = missed(Line { at: &all, ..line }, &[kink]);
                 assert!(m[0] <= 0.5 * ZONE, "{gap}: {m:?}");
                 assert!(all.len() < 80, "{gap}: {}", all.len());
                 assert!(all.windows(2).all(|w| w[1] - w[0] > ZONE), "{gap}: {all:?}");
@@ -491,6 +557,37 @@ mod tests {
             cuts: &[],
             round: None,
         };
-        assert_eq!(held(line, &[], &[kink], ZONE, ZONE), Ok(Change::default()));
+        assert_eq!(held(line, &[], &[kink], ZONE), Held::By(Change::default()));
+    }
+
+    /// The search is charged as it goes, and ends where the budget does or the caller stops.
+    #[test]
+    fn the_search_for_stations_ends_with_the_budget_and_on_a_stop() {
+        let at: Vec<f64> = (0..=16).map(|i| 0.5 * f64::from(i)).collect();
+        let kink = Kink {
+            u: 0.5,
+            at: 4.0,
+            step: 0.0087,
+        };
+        let line = Line {
+            at: &at,
+            cuts: &[],
+            round: None,
+        };
+        let go = |budget: &mut Budget, stop: &Stop| {
+            held_by(line, &[], &[kink], ZONE, ZONE, &mut Meter { budget, stop })
+        };
+        let mut all = Budget::unlimited();
+        assert!(go(&mut all, &Stop::new()).is_ok());
+        for limit in [0, all.used() / 2, all.used() - 1] {
+            let e = go(&mut Budget::new(limit), &Stop::new()).unwrap_err();
+            assert!(
+                matches!(e, MakeError::Loft(LoftError::Exhausted(_))),
+                "{limit}: {e:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert!(go(&mut Budget::unlimited(), &stop).is_err());
     }
 }
