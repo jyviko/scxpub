@@ -59,12 +59,16 @@
 //! then written by editing the input: the sides keep their ids with their new planes and
 //! loops, the floor is untouched, each vertical edge becomes the skeleton arc from its floor
 //! corner, and the top with its edges and vertices is removed.
+//!
+//! **What is said** (row `PF7500`, Brett's D128). The top is always lost here, so there is
+//! always one warning ([`lost_top`]): [`WarningKind::EndedShort`] where the highest ridge or
+//! apex is under the top by more than the zone, else [`WarningKind::FaceUsedUp`].
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeGeom, EdgeId, EdgeShape, FaceId, Origin, VertexId, VertexRecord};
+use scx_brep::op::{Cx, Done, Ended, Mm, Report, Warning, WarningKind};
+use scx_brep::{Brep, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, Origin, VertexId, VertexRecord};
 use scx_curve::{Curve, Line};
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
@@ -1279,12 +1283,73 @@ pub(crate) fn roof_draft(
     for v in top_vertices {
         d.remove_vertex(v).ok_or_else(defect)?;
     }
+    let warning = lost_top((&sk, n, &vid), (top.id(), big_h), |q| fl.world(q));
     let (made, changes) = d.finish(cx.doc).map_err(|u| LocalDefect::Finish(u.cause))?;
-    Ok(Roof::Built(Box::new(Done::new(
-        made,
-        changes,
-        Report::empty(sk.work),
-    ))))
+    let mut report = Report::empty(sk.work);
+    report.warnings.extend(warning);
+    Ok(Roof::Built(Box::new(Done::new(made, changes, report))))
+}
+
+/// What is said of the top the roof closes under, once however many peaks there are: at the
+/// middle of the highest ridge or at the highest apex, the first by id of several as high. The
+/// peaks are the nodes past the first `n`, the floor's corners; `vid` holds the nodes' vertices.
+/// `top` stood `asked` over the floor.
+fn lost_top(
+    (sk, n, vid): (&Skel, usize, &[VertexId]),
+    (top, asked): (FaceId, f64),
+    world: impl Fn([f64; 3]) -> Point3,
+) -> Option<Warning> {
+    let made = || sk.nodes.iter().zip(vid).enumerate().skip(n);
+    let (start, (peak, &first)) =
+        made().max_by(|(_, a), (_, b)| a.0[2].total_cmp(&b.0[2]).then(b.1.cmp(a.1)))?;
+    let reached = peak[2];
+    // The ridge that peak is on, and no other as high: two equal arms have one each, and the
+    // middle of both is on neither.
+    let mut ridge = BTreeSet::from([start]);
+    let mut open = vec![start];
+    while let Some(k) = open.pop() {
+        for &(a, b) in sk.pieces.values().flatten() {
+            let next = match k {
+                k if k == a => b,
+                k if k == b => a,
+                _ => continue,
+            };
+            let level = sk.nodes.get(next).is_some_and(|q| reached - q[2] <= sk.tol);
+            if next >= n && level && ridge.insert(next) {
+                open.push(next);
+            }
+        }
+    }
+    let (mut sum, mut count) = ([0.0; 2], 0.0);
+    for (_, (q, _)) in made().filter(|(k, _)| ridge.contains(k)) {
+        sum[0] += q[0];
+        sum[1] += q[1];
+        count += 1.0;
+    }
+    let p = world([sum[0] / count, sum[1] / count, reached]);
+    let at = [Mm::new(p.x), Mm::new(p.y), Mm::new(p.z)];
+    Some(if asked - reached > sk.tol {
+        Warning {
+            entity: Entity::Vertex(first),
+            kind: WarningKind::EndedShort {
+                at,
+                reached: Some(Mm::new(reached)),
+                asked: Mm::new(asked),
+                lost: Some(top),
+                what: Ended::Part,
+            },
+        }
+    } else {
+        Warning {
+            entity: Entity::Face(top),
+            kind: WarningKind::FaceUsedUp {
+                at,
+                after: Some(Mm::new(reached)),
+                clear: Some(Mm::new((asked - reached).max(0.0))),
+                others: 0,
+            },
+        }
+    })
 }
 
 #[cfg(test)]

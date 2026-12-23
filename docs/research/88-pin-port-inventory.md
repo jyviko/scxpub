@@ -152144,6 +152144,20 @@ A pipe's corner is refused no more where its end circle touches the next bend be
 where it is (Brett's D108 read for direct moves of a solid: 13500 on the 30 x 20 x 20 block with half cut to 10, raised 15; 15000 before). solidcore refuses that
 move (`EdgeVanishes`, docs/12 `tread-raised-past-the-upper-top-refused`). A support pulled back into the stock is unchanged here.
 
+## PF7500 slice 1 as built (2026-12-23)
+
+Brett's D128 (`warn`): where a face is used up by an operation, or an end asked for is not reached, the body is built and one located warning per event says so.
+Kinds: `WarningKind::EndedShort` (where, reached, asked, the lost face, and what ends: `Ended::Part`, `Arm`, `Opening`) and `WarningKind::FaceUsedUp` (where, after
+what distance, how far the body stands back). The operation states the closure; nothing is guessed from a missing id. An unknown distance is `None`.
+
+- Draft (`scx-local` `roof.rs`): the roof always loses the top. Once, at the highest ridge or apex, whatever lower peaks there are. On the top within the zone it is
+  `FaceUsedUp`, under it `EndedShort`.
+- Tapered extrusion (`scx-taper` `extrude/ended.rs`), read off the planned stages. No cap at the span's end: one `Part`, at the highest place. A cap there: an `Arm`
+  (inward) or `Opening` (outward) for each place that ends. A place is a stretch of a wall's top no wall above goes on from, or a loop none of whose walls does; one
+  whose loose ends all stand on walls that go on is a neck, whose end splits in two caps, and is not named. `TaperFaces` and `FootedFaces` hold the warnings.
+
+Not yet: face move, face offset, direct moves; the refused rows of D128.
+
 sampled: none. retries: none.
 
 
