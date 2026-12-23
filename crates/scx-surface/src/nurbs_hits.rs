@@ -2214,7 +2214,14 @@ impl<'a> Search<'a> {
     /// direction (`tol / |S_v|`, row PF2739), and could then prove nothing. `None` where
     /// neither is proved.
     fn feet_in(&self, job: &Job, y: [Ivl; 2], ts: Ivl, uv: [Ivl; 2]) -> Option<Found> {
-        if let Some(k) = self.foot_tight(job, y, ts) {
+        let path = if self.at_side(uv) {
+            self.path_outside(job, y, uv, ts)
+        } else {
+            None
+        };
+        if path.is_none()
+            && let Some(k) = self.foot_tight(job, y, ts)
+        {
             return Some(Found::Feet(y, k));
         }
         let [yu, yv] = y;
@@ -2224,19 +2231,19 @@ impl<'a> Search<'a> {
         if !finite(&k) || meets(&k, &on) {
             return None;
         }
-        self.strips(job, uv, ts)
+        self.strips(job, uv, ts, path)
     }
 
     /// What the feet of `ts` are in the strips past the extent's sides that `c` reaches, out to
     /// where ([`Self::near_clip`]) a point of `c` within `tol` may have its foot: none within
-    /// `tol`, or the one proved in the box about the feet's path ([`Self::path_past`]); `None`
-    /// where neither is proved. The strips run as far along the side as across it: a foot past
+    /// `tol`, or the one proved in `path`, the box about the feet's path where that leaves the
+    /// search's own ([`Self::path_outside`]); `None` where neither is proved. The strips run as far along the side as across it: a foot past
     /// the side beside the next box is no point of the extent, and that box may be dropped as
     /// farther than `tol` from the curve though `c` is not (row PF2812: a line up a ridge, its
     /// feet 1.8e-4 past the side and 1e-6 beside the box).
     // perf: per box at a side of the extent whose image misses it, one foot's proof and up to
     // `STRIP_BOXES` parts a side, each two enclosures and at most one image.
-    fn strips(&self, job: &Job, c: [Ivl; 2], ts: Ivl) -> Option<Found> {
+    fn strips(&self, job: &Job, c: [Ivl; 2], ts: Ivl, path: Option<[Ivl; 2]>) -> Option<Found> {
         let near = self.near_clip(job, c);
         if near == c {
             return Some(Found::Empty);
@@ -2246,9 +2253,7 @@ impl<'a> Search<'a> {
         let [ru, rv] = self.reach_beside(job, c);
         let along = |c: Ivl, r: f64| Ivl::new(c.lo - r, c.hi + r);
         let (lu, lv) = (along(cu, ru), along(cv, rv));
-        let foot = self
-            .path_past(job, c, ts)
-            .and_then(|y| self.foot_tight(job, y, ts).map(|k| (y, k)));
+        let foot = path.and_then(|y| self.foot_tight(job, y, ts).map(|k| (y, k)));
         let mut met = false;
         for (axis, strip, below) in [
             (ParamAxis::U, [Ivl::new(nu.lo, cu.lo), lv], true),
@@ -2273,13 +2278,19 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// The box about the path of the feet of `ts` near `c`: [`Self::foot_path`]'s, not hulled
-    /// with `c`, which the path past a side may lie clear of.
-    fn path_past(&self, job: &Job, c: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
+    /// The box about the path of the feet of `ts` near `c`, where Newton's feet of its ends and
+    /// middle do not all lie in `y`: no proof over `y` holds them then, for it needs every foot
+    /// strictly inside, so the box to prove is told by where they lie, before any proof. It is
+    /// [`Self::foot_path`]'s, not hulled with `c`, which the path past a side may lie clear of.
+    // perf: three feet by Newton per foot box of a search box at a side of the extent.
+    fn path_outside(&self, job: &Job, y: [Ivl; 2], c: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
         let hint = c.map(Ivl::mid);
         let [a, b, z] = [ts.lo, ts.mid(), ts.hi].map(|at| self.newton_foot(job, at, hint));
-        let ([au, av], [bu, bv], [zu, zv]) = (a?, b?, z?);
-        let [cu, cv] = c;
+        let feet = [a?, b?, z?];
+        if feet.iter().all(|f| within(&f.map(Ivl::from), &y)) {
+            return None;
+        }
+        let ([[au, av], [bu, bv], [zu, zv]], [cu, cv]) = (feet, c);
         let about = |a: f64, b: f64, z: f64, c: Ivl| {
             let (lo, hi) = (a.min(b).min(z), a.max(b).max(z));
             // the path half as wide again each way, and room where it stands still
