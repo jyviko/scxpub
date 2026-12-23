@@ -238,7 +238,7 @@ use super::zeros::{
     ArcOut, Band, Cell, CellOut, Chain, Claim, Critical, Halt, Join, LinkHalt, Near, NodeProof,
     Open, ProvedNode, Remade, RimSpan, Rules, Screen, Square, StallAt, StallWhy, Trace, beside_rim,
     box_groups, casteljau_err, cell_bounds, chord_net, diagonal, lerp, link_at_nodes, off_pole,
-    off_rim, range, rim, strict_sign, zero_edge, zero_off_rim,
+    off_rim, range, rim, strict_sign, strip_off, zero_edge, zero_off_rim,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
@@ -5744,6 +5744,140 @@ fn rim_runs(
     out
 }
 
+/// Adds to `spans` the stretch of a side between a rim run's end and the next traced arc's
+/// end on that side, where the stretch is proved a span of its own (row PF7189): the arc is
+/// then the run's continuation ([`join_rim_runs`]), not a second curve beside it.
+///
+/// A square whose rim edge the field crosses strictly monotone is no span, the zero set
+/// crossing the edge at one point there; where the run before it ends a hair short of that
+/// point the two ends lie apart on the side. (A bevel's rail on a torus: the run ends at the
+/// rail's knot, within 1.7e-9 of the torus, and the crossing leaves the rail 5.5e-6 further
+/// on.) The proof is [`Cell::rim_span`]'s with its bar, on the field over the stretch and the
+/// coincidence across it: every zero that near the stretch lies within an eighth of the
+/// coincidence of it. A stretch where it does not hold, one over a knot line among them, is
+/// left open.
+fn close_rim_gaps(
+    ns: &Surface,
+    form: &Implicit,
+    ne: &Extent2d,
+    chains: &[Chain],
+    spans: &mut Vec<(Extent2d, RimSpan, f64)>,
+    tol: f64,
+) {
+    // A span as its side, the side's fixed parameter and its ends along the side.
+    let on_side = |uv: &Extent2d, r: &RimSpan| {
+        let (fixed, lo, hi) = match r.edge {
+            0 => (uv.x_min(), uv.y_min(), uv.y_max()),
+            1 => (uv.x_max(), uv.y_min(), uv.y_max()),
+            2 => (uv.y_min(), uv.x_min(), uv.x_max()),
+            _ => (uv.y_max(), uv.x_min(), uv.x_max()),
+        };
+        (r.edge, fixed, r.along.map(|x| lerp(lo, hi, x)))
+    };
+    let sides: Vec<(usize, f64, [f64; 2])> =
+        spans.iter().map(|(uv, r, _)| on_side(uv, r)).collect();
+    // The arcs' ends on the rim, by the side each may lie on.
+    let ends: Vec<Point2> = chains
+        .iter()
+        .filter_map(|c| Some((c, c.ends?)))
+        .flat_map(|(c, e)| {
+            [(e[0], c.verts.first()), (e[1], c.verts.last())]
+                .into_iter()
+                .filter(|(o, _)| *o == Open::Rim)
+                .filter_map(|(_, v)| v.map(|v| v.0))
+        })
+        .collect();
+    let mut added = Vec::new();
+    for (&(edge, fixed, along), &(_, _, d2)) in sides.iter().zip(spans.iter()) {
+        for (from, up_the_side) in [(along[0], false), (along[1], true)] {
+            let past = |x: f64| if up_the_side { x > from } else { x < from };
+            // The side goes on as a span from here.
+            let abuts = sides.iter().any(|&(e, f, [a, b])| {
+                e == edge
+                    && f.to_bits() == fixed.to_bits()
+                    && if up_the_side { a == from } else { b == from }
+            });
+            if abuts {
+                continue;
+            }
+            let next = ends
+                .iter()
+                .filter_map(|p| {
+                    let (at, x) = if edge < 2 { (p.x, p.y) } else { (p.y, p.x) };
+                    (at.to_bits() == fixed.to_bits() && past(x)).then_some(x)
+                })
+                .min_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()));
+            let Some(to) = next else { continue };
+            // Another span starts before that end: the end is not this run's.
+            let between = sides.iter().any(|&(e, f, [a, b])| {
+                e == edge
+                    && f.to_bits() == fixed.to_bits()
+                    && [a, b]
+                        .iter()
+                        .any(|&x| past(x) && (x - from).abs() < (to - from).abs())
+            });
+            if between {
+                continue;
+            }
+            if let Some((uv, strip, sign)) = stretch_strip(
+                ns,
+                form,
+                ne,
+                (edge, fixed),
+                [from.min(to), from.max(to)],
+                tol,
+            ) {
+                let span = RimSpan {
+                    edge,
+                    along: [0.0, 1.0],
+                    strip,
+                    sign,
+                };
+                added.push((uv, span, d2));
+            }
+        }
+    }
+    spans.extend(added);
+}
+
+/// The strip of the rim stretch `along` of the side `edge` (at `fixed`), with its sign and
+/// the net side's box it was proved over, where it is within [`Cell::rim_span`]'s bar
+/// ([`close_rim_gaps`]).
+fn stretch_strip(
+    ns: &Surface,
+    form: &Implicit,
+    ne: &Extent2d,
+    (edge, fixed): (usize, f64),
+    [a, b]: [f64; 2],
+    tol: f64,
+) -> Option<(Extent2d, f64, i8)> {
+    let over = |depth: f64| match edge {
+        0 => Extent2d::from_bounds(fixed, a, (fixed + depth).min(ne.x_max()), b),
+        1 => Extent2d::from_bounds((fixed - depth).max(ne.x_min()), a, fixed, b),
+        2 => Extent2d::from_bounds(a, fixed, b, (fixed + depth).min(ne.y_max())),
+        _ => Extent2d::from_bounds(a, (fixed - depth).max(ne.y_min()), b, fixed),
+    };
+    // The coincidence across the side, by the net side's partial at the stretch's middle.
+    let mid = side_point(edge, fixed, 0.5 * (a + b));
+    let jet = ns.jet::<1>(mid, [Approach::Above; 2]);
+    let across = if edge < 2 {
+        jet.get(1, 0)?
+    } else {
+        jet.get(0, 1)?
+    }
+    .length();
+    let uv = over(tol / across)?;
+    let g = form.field(&Net::of(ns, &uv)?)?;
+    let (_, j, _) = cell_bounds(ns, &uv)?;
+    let (len, jac) = if edge < 2 {
+        (uv.x_length(), *j.first()?)
+    } else {
+        (uv.y_length(), *j.get(1)?)
+    };
+    let (strip, sign) = strip_off(&g, edge, Ivl::from(len) * Ivl::from(jac))?;
+    (strip <= 0.125 * tol).then_some((uv, strip, sign))
+}
+
 /// The loose ends of `chains`, in the net side's uv.
 fn loose_ends(chains: &[Chain]) -> Vec<Point2> {
     let mut out = Vec::new();
@@ -6979,6 +7113,7 @@ pub(super) fn traced(
     // The rim runs' loose ends, before any traced chain continues them (row PF2765).
     let mut run_ends: Vec<Point2> = Vec::new();
     if !spans.is_empty() {
+        close_rim_gaps(ns, &form, ne, &chains, &mut spans, tol);
         let runs = rim_runs(ns, ne, &spans, tol, bar);
         run_ends = loose_ends(&runs);
         join_rim_runs(&mut chains, runs);
