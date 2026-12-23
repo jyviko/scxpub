@@ -2102,7 +2102,7 @@ fn edges_hold_above(
         }
         cx.stop.check().map_err(|_| InsertError::Stopped)?;
         budget.charge(1)?;
-        let Some(seen) = crate::edge_reach::Framed::new(body, e, frame) else {
+        let Some(seen) = Framed::new(body, e, frame) else {
             return Ok(Above::Untold);
         };
         // a point of it below the floor, or a stretch not told from one
