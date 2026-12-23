@@ -3685,12 +3685,21 @@ fn on_rails(
             return Ok(OnRails::Ordinary);
         };
         let reach = ops.coincidence(recorded(ee.accuracy()), recorded(re.accuracy()));
-        // looked for in pieces of the reach: two places nearer than that are one. Where the two
+        // looked for in pieces of a quarter of the reach, so that a few of them left undecided
+        // side by side are still one place for the reach. Where the two
         // run nearly along each other the crossings are read off the gap between them, each
         // proved however near the next, and a touch is one short place (row `PF7469`: searched
         // for at the rounding, a touch took millions of pieces, some `2 sqrt(2 r tol)` over
         // `tol`)
-        let zeros = match ec.pair_crossings(*ei, rc, *ri, view, reach, budget, stop) {
+        let zeros = match ec.pair_crossings(
+            *ei,
+            rc,
+            *ri,
+            view,
+            [0.25 * reach, rounding_of_copies(ops.size()).mm()],
+            budget,
+            stop,
+        ) {
             Ok(zeros) => zeros,
             Err(PropertyError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
             Err(PropertyError::Stopped) => return Err(BooleanError::Cancelled),

@@ -558,6 +558,10 @@ impl Curve {
     /// it, found in a few steps. A place left wider than that is one where the gap is not known
     /// to bend one way: any number of crossings may lie in it.
     ///
+    /// Two curves within `tol` of each other over a length are first looked at in at most
+    /// [`LOOKS`] smaller pieces for crossings of their own, unless they are within `exact`, the
+    /// rounding, there; past those pieces they are one stretch.
+    ///
     /// # Errors
     ///
     /// As [`Curve::pair_zeros`].
@@ -568,18 +572,18 @@ impl Curve {
         other: &Self,
         other_over: Extent1d,
         view: Vec3,
-        tol: f64,
+        [tol, exact]: [f64; 2],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<PairZero>> {
-        let tol = tolerance(tol)?;
+        let (tol, exact) = (tolerance(tol)?, tolerance(exact)?);
         let sys = Sys::new([self, other], PairEquations::Crossing { view })?;
         zero_search(
             &sys,
             [over, other_over],
             tol,
             &|_| true,
-            Some(view),
+            Some(Folds { view, exact }),
             budget,
             stop,
         )
@@ -618,14 +622,28 @@ impl Curve {
     }
 }
 
+/// How many pieces of a run within the tolerance, but not within the rounding, are halved for
+/// crossings of their own ([`Curve::pair_crossings`]): a bend that turns once is told apart in
+/// some tens; a run that weaves all along is a stretch after these.
+const LOOKS: usize = 256;
+
+/// How crossings are read off the gap of two curves running along each other ([`fold`]).
+#[derive(Clone, Copy)]
+struct Folds {
+    /// The view they are seen along.
+    view: Vec3,
+    /// The gap within which a run is a stretch at once.
+    exact: f64,
+}
+
 /// The search of [`Curve::pair_zeros`], skipping the pairs of ranges `keep` refuses. For
-/// crossings seen along `folds`, an undecided pair is first read as two graphs ([`fold`]).
+/// crossings read by `folds`, an undecided pair is first read as two graphs ([`fold`]).
 fn zero_search(
     sys: &Sys<'_>,
     overs: [Extent1d; 2],
     tol: f64,
     keep: &dyn Fn([[f64; 2]; 2]) -> bool,
-    folds: Option<Vec3>,
+    folds: Option<Folds>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<PairZero>> {
@@ -648,6 +666,16 @@ fn zero_search(
     let mut proved: Vec<PairZero> = Vec::new();
     let mut near: Vec<[[f64; 2]; 2]> = Vec::new();
     let mut pieces = Vec::new();
+    let mut looks = folds.map_or(0, |_| LOOKS);
+    // whether the two run together within the rounding there
+    let runs = |ranges, limits| {
+        folds.is_some_and(|f| {
+            matches!(
+                stretch::stretch(sys, ranges, limits, f.exact),
+                Stretch::Line(_)
+            )
+        })
+    };
     // each pair carries whether its answers are already proved isolated (no stretch in it,
     // nor in its parts), so the stretch test is not run again on its parts
     while let Some((ranges, limits, isolated)) = stack.pop() {
@@ -657,7 +685,7 @@ fn zero_search(
         let test = normal_test(sys, ranges, limits, tol);
         // widened as a small pair is, so that a crossing on the pair's edge is inside; what
         // lies in the widening alone is its neighbour's to find
-        if let (Some(view), Normal::Small | Normal::Split(_)) = (folds, &test)
+        if let (Some(Folds { view, .. }), Normal::Small | Normal::Split(_)) = (folds, &test)
             && let Some(found) = fold::crossings(sys.curves, view, widened(ranges, limits))
         {
             charge(budget, stop)?;
@@ -700,12 +728,17 @@ fn zero_search(
             }
             Normal::Small if isolated => near.push(ranges),
             Normal::Small => match stretch::stretch(sys, ranges, limits, tol) {
+                Stretch::Line(_) if looks > 0 && !runs(ranges, limits) => near.push(ranges),
                 Stretch::Line(piece) => pieces.push(piece),
                 Stretch::Isolated | Stretch::Open => near.push(ranges),
             },
             Normal::Split(spread) => {
                 let isolated = isolated
                     || match stretch::stretch(sys, ranges, limits, tol) {
+                        Stretch::Line(_) if looks > 0 && !runs(ranges, limits) => {
+                            looks -= 1;
+                            false
+                        }
                         Stretch::Line(piece) => {
                             pieces.push(piece);
                             continue;

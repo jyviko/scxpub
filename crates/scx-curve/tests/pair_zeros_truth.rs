@@ -696,7 +696,7 @@ fn read_crossings(
                 b,
                 ob,
                 Vec3::new(0.0, 0.0, 1.0),
-                tol,
+                [tol, 1e-13],
                 &mut Budget::new(4000),
                 &Stop::new(),
             )
@@ -765,7 +765,9 @@ fn a_touch_is_one_short_place_in_a_few_steps() {
                     let [(_, false, long)] = found[..] else {
                         panic!("{r} {turn} {tol}: {found:?}")
                     };
-                    assert!(long < 2e-7 * r, "{r} {turn} {tol}: {found:?}");
+                    // the gap grows as `x² / 2r` out of some tens of ulps
+                    let most = 2.0 * (2.0 * r * 64.0 * f64::EPSILON * r).sqrt();
+                    assert!(long < most, "{r} {turn} {tol}: {found:?}");
                 }
                 let past = segment(
                     at(-2.0 * r, r * (1.0 + 1e-12)),
@@ -780,7 +782,8 @@ fn a_touch_is_one_short_place_in_a_few_steps() {
 
 /// `y = x³ − e²x` crosses the axis at `−e`, `0` and `e`: the gap bends both ways about the
 /// middle, and all three are still proved. With `e = 0` the gap has no bend at the crossing, so
-/// how many lie there stays open.
+/// how many lie there stays open, in a place a few pieces of the tolerance long. In both the two
+/// stay within the tolerance of each other for longer than that.
 #[test]
 fn a_gap_that_bends_both_ways_is_not_read_as_one_touch() {
     let axis = segment(p(-1.0, 0.0, 0.0), p(1.0, 0.0, 0.0));
@@ -805,6 +808,9 @@ fn a_gap_that_bends_both_ways_is_not_read_as_one_touch() {
         );
     }
     for found in read_crossings(&wave(0.0), ext(0.0, 1.0), &axis, ext(0.0, 1.0), 1e-5) {
-        assert!(matches!(found[..], [(_, false, _)]), "{found:?}");
+        assert!(
+            matches!(found[..], [(_, false, long)] if long < 6e-5),
+            "{found:?}"
+        );
     }
 }
