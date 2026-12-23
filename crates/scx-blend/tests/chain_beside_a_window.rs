@@ -43,6 +43,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -754,6 +755,102 @@ fn across_seams_the_chain_is_planned_whole() {
     }
 }
 
+/// The groove's circle of radius 3, the round's of radius 1 and the slope in the section square to
+/// all three, by arc length `along` from the joint of the first two: the point, as `[x, off]` with
+/// `off` out of the slope, and the direction there. The slope starts at [`round_length`].
+fn profile(along: f64) -> ([f64; 2], [f64; 2]) {
+    let x = (16.0_f64 - 3.5 * 3.5).sqrt();
+    if along <= 0.0 {
+        let (sin, cos) = fmath::sin_cos(fmath::atan2(-3.5, x) + along / 3.0);
+        ([3.0 * cos, 2.5 + 3.0 * sin], [-sin, cos])
+    } else if along <= round_length() {
+        let (sin, cos) = fmath::sin_cos(fmath::atan2(3.5, -x) - along);
+        ([x + cos, -1.0 + sin], [sin, -cos])
+    } else {
+        ([x + along - round_length(), 0.0], [1.0, 0.0])
+    }
+}
+
+/// The arc length of the round between the groove and the slope.
+fn round_length() -> f64 {
+    fmath::atan2(3.5, -(16.0_f64 - 3.5 * 3.5).sqrt()) - std::f64::consts::FRAC_PI_2
+}
+
+/// How far the chain's chamfer `d` opens at its two joints, groove to round and round to slope:
+/// the most its normal turns from one side of the joint to the other, over the width there, times
+/// that width. The edge's bend jumps at a joint, and with it how fast the section square to the
+/// edge turns, so the foot on the curved faces sets off in another direction. Each foot is walked
+/// (Runge-Kutta, 200 steps) the distance along the faces in the section's plane.
+fn turns(d: f64) -> [f64; 2] {
+    let h = 0.5_f64.sqrt();
+    // a direction of the profile's plane, and the direction the three faces run in
+    let flat = |t: [f64; 2]| Vec3::new(t[0], -h * t[1], h * t[1]);
+    let run = Vec3::new(0.0, h, h);
+    let (a, _) = wall();
+    let normal = Vec3::new(a[1], -a[0], 0.0);
+    let start = Vec3::new(BACK[0], BACK[1], 0.0);
+    let feet = |along: f64| -> [Vec3; 2] {
+        let (c, t) = profile(along);
+        let q = flat(c) + Vec3::new(0.0, -10.0, 5.0);
+        let p = q - run * (normal.dot(q - start) / normal.dot(run));
+        let slope = flat(t);
+        let edge = slope - run * (normal.dot(slope) / normal.dot(run));
+        let edge = edge * (1.0 / edge.length());
+        // toward the groove, square to the edge: the rate of `along`, and the step in space
+        let rate = |at: f64| {
+            let q = flat(profile(at).1);
+            let v = q * run.dot(edge) - run * q.dot(edge);
+            let k = 1.0 / v.length();
+            (run.dot(edge) * k, v * k)
+        };
+        let (mut at, mut foot) = (along, p);
+        let step = d / 200.0;
+        for _ in 0..200 {
+            let (k1, v1) = rate(at);
+            let (k2, v2) = rate(at + 0.5 * step * k1);
+            let (k3, v3) = rate(at + 0.5 * step * k2);
+            let (k4, v4) = rate(at + step * k3);
+            at += step / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            foot += (v1 + v2 * 2.0 + v3 * 2.0 + v4) * (step / 6.0);
+        }
+        [foot, p - normal.cross(edge) * d]
+    };
+    [0.0, round_length()].map(|joint| {
+        let at = feet(joint);
+        let speeds = |h: f64| {
+            let (a, b) = (feet(joint + h), feet(joint + 2.0 * h));
+            [0, 1].map(|k| ((a[k] - at[k]) * 4.0 - (b[k] - at[k])) * (0.5 / h))
+        };
+        let (below, above) = (speeds(-3e-4), speeds(3e-4));
+        let across = at[1] - at[0];
+        let turn = (0..=20)
+            .map(|k| {
+                let v = f64::from(k) / 20.0;
+                let [m, n] = [below, above].map(|s| across.cross(s[0] * (1.0 - v) + s[1] * v));
+                m.cross(n).length() / (m.length() * n.length())
+            })
+            .fold(0.0, f64::max);
+        turn * across.length()
+    })
+}
+
+/// The chamfer turns at both joints by more than the 5e-6 mm it is built to at every size: real
+/// edges of the body, not seams. The figures are the same calculation's in another program, by
+/// another integrator.
+#[test]
+fn the_chain_s_chamfer_turns_at_both_its_joints() {
+    for (d, want) in [
+        (0.2274, [1.183e-5, 3.608e-5]),
+        (0.25, [1.588e-5, 4.710e-5]),
+        (0.3, [2.805e-5, 7.86e-5]),
+        (0.4, [6.977e-5, 1.764e-4]),
+    ] {
+        let got = turns(d);
+        let near = |k: usize| (got[k] - want[k]).abs() <= 2e-2 * want[k];
+        assert!(near(0) && near(1), "{d}: {got:?}");
+    }
+}
+
 /// Row `PF4438` (sc-calls body `715ef369`, the 1.85 part's slot wall at the top 5.1): the
 /// chain and the window's top edge chamfered 0.2274 to 0.25 in one call, given either way. The
 /// round's link's wall rail leaves the wall across the corner line to the back face before its
@@ -767,6 +864,8 @@ fn across_seams_the_chain_is_planned_whole() {
 /// joined spine). At 0.3 the round's and the slope's links both leave their faces before
 /// their join, each rolling over onto the round, and their two pieces meet at the join's
 /// section (row `PF4478`; scx refused it, the pin builds it as one geometry for the chain).
+/// The held chamfer turns at the chain's two joints ([`turns`]), and each is an edge between two
+/// of its faces (row `PF6113`; row `PF7141` is to fit it smooth where the turn is small).
 /// The removed volumes are the distances' ([`REMOVED`], row `PF1992`), not the pin's.
 #[test]
 fn the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_builds() {
@@ -776,8 +875,10 @@ fn the_chain_whose_wall_rail_ends_at_the_end_corner_s_side_edge_before_the_join_
         for order in [[0, 1, 2, 3], [3, 2, 1, 0]] {
             let out = chamfered_in(&b, s, top, d, order).unwrap_or_else(|e| panic!("{d}: {e:?}"));
             takes_off(&b, &out, d, &format!("{d} {order:?}"));
-            // the pin's 26 faces
-            assert_eq!(out.faces().count(), 26, "{d} {order:?}");
+            // the pin's 26 faces, and one more at each joint of the chain the chamfer turns at
+            let most = Document::default().resolution().approx().mm();
+            let turned = turns(d).iter().filter(|&&t| t > most).count();
+            assert_eq!(out.faces().count(), 26 + turned, "{d} {order:?}");
         }
     }
 }
