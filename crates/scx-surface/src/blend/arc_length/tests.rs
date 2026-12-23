@@ -288,6 +288,17 @@ fn a_rational_line_of_weights_one_and_three_is_half_way_at_a_quarter() {
     assert!(map.map(0.0).abs() < 1e-15 && (map.map(1.0) - 1.0).abs() < 1e-14);
 }
 
+/// An edge that stands still at its start (its first two control points one) has no speed to
+/// invert there: no map, and named so.
+#[test]
+fn a_curve_that_stands_still_takes_no_map() {
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = vec![[0.0; 3], [0.0; 3], [10.0, 0.0, 0.0]];
+    let still = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let made = ArcLengthMap::for_edge(&still, [0.0, 1.0], 0.0);
+    assert_eq!(made, Err(Unmapped::NoSpeed));
+}
+
 /// A line and a circle run with their length: no map ([`Unmapped::ConstantSpeed`]), so a
 /// law on them reads the edge's parameter as before.
 #[test]

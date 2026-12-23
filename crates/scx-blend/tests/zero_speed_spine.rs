@@ -13,8 +13,8 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_blend::{BlendAsk, Chamfer, EdgeLaw, Size, blend};
+use scx_brep::op::{Cx, LawUnmapped, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_curve::Curve;
@@ -25,7 +25,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_surface::blend::Section;
+use scx_surface::blend::{LawRound, Measure, Section};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 /// The cube's side.
@@ -177,6 +177,61 @@ fn an_edge_with_no_speed_at_an_end_blends_as_its_line() {
             &format!("round {still:?}"),
         );
     }
+}
+
+/// `body` with its edge `g` rounded by cross sections, the radius running 1 to 2 from `from`:
+/// what the blend warns of a law read in the parameter, and the volume.
+fn one_to_two(body: &Brep, g: EdgeId, from: Point3) -> (Vec<LawUnmapped>, f64) {
+    let from = (body.vertices())
+        .find(|v| (v.point() - from).length() < 1e-9)
+        .unwrap()
+        .id();
+    let radii = [mm(1.0), mm(2.0)];
+    let law = EdgeLaw::new(Measure::Radius, LawRound::CrossSection, &radii, from).unwrap();
+    let ask = BlendAsk {
+        edges: vec![g],
+        size: Size::law(law),
+        section: Section::Circle,
+    };
+    let done = with(|cx| blend(body, &[ask], cx)).unwrap().done;
+    let whys = done.report.warnings.iter().filter_map(|w| match w.kind {
+        WarningKind::LawByParameter { why } => Some(why),
+        _ => None,
+    });
+    (whys.collect(), vol(&done.body))
+}
+
+/// A radius running 1 to 2 along the same edge standing still at an end runs evenly along its
+/// length (row PF5833): the edge is known as its line first, so nothing is warned of. The round
+/// takes off `(1 - pi / 4)` times the integral of the radius squared, 70 / 3; by the edge's own
+/// parameter, `x = 10 t^2`, it would be 85 / 3.
+#[test]
+fn a_changing_round_of_an_edge_with_no_speed_at_an_end_runs_as_on_its_line() {
+    let plain = cube();
+    let ends = [Point3::new(0.0, 0.0, 0.0), Point3::new(SIDE, 0.0, 0.0)];
+    let g = edge_at(&plain, ends[0], ends[1]);
+    for still in [Still::Start, Still::End] {
+        let b = cusped(&plain, g, still);
+        let (warned, v) = one_to_two(&b, edge_at(&b, ends[0], ends[1]), ends[0]);
+        assert_eq!(warned, [], "{still:?}");
+        let want = SIDE * SIDE * SIDE - (1.0 - std::f64::consts::FRAC_PI_4) * 70.0 / 3.0;
+        assert!((v - want).abs() < 1e-9 * want, "{still:?}: {v} for {want}");
+    }
+}
+
+/// The pie's top arc edge standing still at its start has no map of its length (row PF5833):
+/// a changing radius reads its law in the edge's parameter there, as before, and the blend
+/// says so. The plain arc, whose parameter runs with its length, is warned of nothing.
+#[test]
+fn a_law_read_in_the_parameter_is_warned_of() {
+    let plain = pie();
+    let ends = [Point3::new(ARC, 0.0, SIDE), Point3::new(0.0, ARC, SIDE)];
+    let g = edge_at(&plain, ends[0], ends[1]);
+    let (warned, even) = one_to_two(&plain, g, ends[0]);
+    assert_eq!(warned, []);
+    let b = still_arc(&plain, g, Still::Start);
+    let (warned, v) = one_to_two(&b, edge_at(&b, ends[0], ends[1]), ends[0]);
+    assert_eq!(warned, [LawUnmapped::NoSpeed], "{v} beside {even}");
 }
 
 /// The radius of [`pie`]'s arc.

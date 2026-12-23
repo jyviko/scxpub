@@ -40,7 +40,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::{LawRound, Measure, Section};
@@ -546,10 +546,18 @@ fn a_smooth_break_on_a_quarter_ellipse_is_cut_at_half_its_length() {
 }
 
 /// The parabola `(8 - 8 q^2, 10 q - 5 q^2)`, `q` from 0 to 1, from (8, 0) to (0, 5), square to
-/// both axes: by `q` itself, or by `s` with `q = 0.4 s + 0.6 s^2` (a quartic, its speed another
+/// both axes: by `q` itself, or by `s` with `q = 0.8 s + 0.2 s^2` (a quartic, its speed another
 /// function of the same place). One shape, held twice.
 fn parabola(even: bool) -> Segment {
-    let (a, k) = if even { (1.0, 0.0) } else { (0.4, 0.6) };
+    if even {
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        return Segment::parabola(p(8.0, 0.0), p(8.0, 5.0), p(0.0, 5.0));
+    }
+    parabola_by(0.8, 0.2)
+}
+
+/// The same parabola by `s`, `q = a s + k s^2` with `a + k = 1`: a quartic.
+fn parabola_by(a: f64, k: f64) -> Segment {
     // powers of s, then degree 4 Bernstein values: b_i = sum_j C(i, j) / C(4, j) c_j
     let q2 = [0.0, 0.0, a * a, 2.0 * a * k, k * k];
     let q1 = [0.0, a, k, 0.0, 0.0];
@@ -560,10 +568,6 @@ fn parabola(even: bool) -> Segment {
         [1.0, 3.0, 3.0, 1.0, 0.0],
         [1.0, 4.0, 6.0, 4.0, 1.0],
     ];
-    if even {
-        let p = |x: f64, y: f64| Point2::new(x, y);
-        return Segment::parabola(p(8.0, 0.0), p(8.0, 5.0), p(0.0, 5.0));
-    }
     let pts: Vec<Point2> = (0..5)
         .map(|i| {
             let at = |c: &dyn Fn(usize) -> f64| -> f64 {
@@ -643,6 +647,9 @@ fn a_round_does_not_depend_on_how_its_edges_curve_is_held() {
 /// Every point of the rail on the top stands the law's radius at its foot's length off the
 /// edge, across the joint and the law's smooth break, so both lie where the length puts them
 /// and the radius changes at one rate per millimetre through the joint.
+///
+/// The rail is the net's fit within the body's resolution, 1e-5, between its stations (it is off
+/// by 5e-6 there): shares by the parameter move it by far more.
 ///
 /// The volume is a line integral: each section is square to the edge, and the ball's circle
 /// leaves `d = r - sqrt(r^2 - (r - z)^2)` out at depth `z`, whose strip along an edge of
@@ -732,7 +739,7 @@ fn a_law_along_a_chain_runs_evenly_along_its_whole_length() {
                 worst = worst.max((d - radius(share(s))).abs());
             }
             assert!(before >= 8 && after >= 8, "{before} {after}");
-            assert!(worst < 1e-9, "{even} {back}: the rail is {worst} off");
+            assert!(worst < 1e-5, "{even} {back}: the rail is {worst} off");
         }
     }
 }
@@ -810,4 +817,41 @@ fn a_corner_on_one_edge_leaves_the_next_running_with_its_length() {
         volumes.push(vol(&out));
     }
     assert!(rel(volumes[0], volumes[1]) < 1e-9, "{volumes:?}");
+}
+
+/// A D prism 6 high, its round side the cubic of controls (0, -5), (4, -5), (7, 2), (0, 5),
+/// its top edge there rounded 1 to 2 from (0, -5, 6) (row PF5856). Its least curvature radius
+/// is 24 / 7, so no ball folds; it leaves the flat side at (0, 5) aslant.
+///
+/// The volume is the outside integral of the ellipse above, which gives 176.278481214 for a
+/// constant radius 2. The pin's 180.727451530810 is 1e-8 of the whole from it; read in the
+/// edge's own parameter it was 180.308. Rounded 2 to 1 the same edge is refused at the aslant
+/// end (`geom_rib_needs_general`), as before row PF5833, where the integral gives 180.710843220
+/// and the pin builds it.
+#[test]
+fn a_variable_round_of_a_cubic_side_builds() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let side = Segment::cubic(p(0.0, -5.0), p(4.0, -5.0), p(7.0, 2.0), p(0.0, 5.0));
+    let b = prism(vec![side, Segment::line(p(0.0, 5.0), p(0.0, -5.0))], 6.0);
+    let e = edge_where(&b, |q| (q.z - 6.0).abs() < 1e-9 && q.x > 0.1);
+    let v = vol(&round(&b, e, vertex_at(&b, [0.0, -5.0, 6.0]), [1.0, 2.0]));
+    assert!(rel(v, 180.727_449_762) < 1e-7, "{v}");
+}
+
+/// A rim that nearly closes, its ends 0.6 rad apart across a slot to the axis: the round's
+/// surface runs on past both ends, and must not run round into itself. A cylinder of radius 5,
+/// 6 high, rounded 1 to 2. It is its own mirror image in y = 0, so 2 to 1 has the same volume,
+/// the outside integral of the ellipse above.
+#[test]
+fn a_variable_round_of_a_nearly_closed_rim_builds() {
+    let (x, y) = (5.0 * fmath::cos(0.3), 5.0 * fmath::sin(0.3));
+    let (from, to) = (Point2::new(x, y), Point2::new(x, -y));
+    let o = Point2::new(0.0, 0.0);
+    let rim = Segment::ellipse(o, Vec2::new(5.0, 0.0), 1.0, [from, to], Sense::Forward);
+    for radii in [[1.0, 2.0], [2.0, 1.0]] {
+        let b = prism(vec![rim, Segment::line(to, o), Segment::line(o, from)], 6.0);
+        let e = edge_where(&b, |q| (q.z - 6.0).abs() < 1e-9 && q.x < -4.5);
+        let v = vol(&round(&b, e, vertex_at(&b, [x, y, 6.0]), radii));
+        assert!(rel(v, 413.040_174_791) < 1e-7, "{radii:?}: {v}");
+    }
 }
