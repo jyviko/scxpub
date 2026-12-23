@@ -870,7 +870,8 @@ fn a_drilled_hole_beside_an_undercut_one_in_a_concave_round_s_band_both_keep_the
     ] {
         let (v, faces) = step_rounded_with(&both, BooleanOp::Subtract).unwrap();
         assert_near_closed_form(v, want);
-        assert_eq!(faces, 16);
+        // the round's 9, the drill's side and point, the undercut's two sides, ledge and floor
+        assert_eq!(faces, 15);
     }
 }
 
