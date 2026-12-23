@@ -242,7 +242,8 @@ impl Readings {
         let (mut shared, mut touch) = (None, None);
         let met = match met {
             // An exact nodal pair's lobes are fitted curves, a little off both surfaces, and do
-            // not say how far. A curve that does (two crossing cylinders', PF7179) is taken at that
+            // not say how far. A curve that does (two crossing cylinders', PF7179; a torus's by a plane
+            // off its inner equator by a rounding, PF7509) is taken at that
             // and the faces' gaps (`Found::read`).
             Intersection::Pieces { ref curves, .. }
                 if curves
