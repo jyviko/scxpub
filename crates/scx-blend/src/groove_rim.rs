@@ -20,11 +20,12 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::AXIS_TOLERANCE;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -244,8 +245,53 @@ impl Groove {
         (q - self.centre).dot(self.axis) * self.up > 0.0
     }
 
+    /// The edge between two outer faces that the wall's own seam cut one face into, by the
+    /// vertex `v` where the seam ends on the rim, with the two faces: they are smooth across it
+    /// (a rim's chamfer, cut there; row `PF7079`). `None` where `v` is no such point.
+    pub(crate) fn joint(
+        &self,
+        v: scx_brep::Vertex<'_>,
+        flats: &BTreeMap<FaceId, Flat>,
+    ) -> Option<(EdgeId, [FaceId; 2])> {
+        let on_wall = |f: FaceId| f == self.face;
+        let seam =
+            |e: &scx_brep::Edge<'_>| e.fins().count() == 2 && e.fins().all(|f| on_wall(f.face));
+        if !v.edges().any(|e| seam(&e)) {
+            return None;
+        }
+        let mut between = v.edges().filter(|e| !e.fins().any(|f| on_wall(f.face)));
+        let (joint, None) = (between.next()?, between.next()) else {
+            return None;
+        };
+        let uses: Vec<scx_brep::Use<'_>> = joint.uses().collect();
+        let [a, b] = uses.as_slice() else {
+            return None;
+        };
+        let faces = [a, b].map(|u| u.face().id());
+        if faces[0] == faces[1] || faces.iter().any(|f| flats.contains_key(f)) {
+            return None;
+        }
+        let starts = joint.start().id() == v.id();
+        let normal = |u: &scx_brep::Use<'_>| {
+            let UseGeom::Pcurve { curve, interval } = &u.record().geom else {
+                return None;
+            };
+            let at = if starts {
+                interval.min()
+            } else {
+                interval.max()
+            };
+            let surface = u.face().surface();
+            Some(Vec3::from(
+                surface.normal(curve.point(at), [Approach::Above; 2])?,
+            ))
+        };
+        let smooth = normal(a)?.cross(normal(b)?).length() <= crate::touching_faces::TANGENT;
+        smooth.then_some((joint.id(), faces))
+    }
+
     /// Whether two or more faces other than the wall meet at `v`, the rounds of one flat
-    /// face's rim taken as one.
+    /// face's rim taken as one, and the two pieces of a face the wall's seam cuts ([`Self::joint`]).
     fn corner(&self, v: scx_brep::Vertex<'_>, flats: &BTreeMap<FaceId, Flat>) -> bool {
         let mut others: Vec<FaceId> = v
             .edges()
@@ -255,7 +301,7 @@ impl Groove {
             .collect();
         others.sort_unstable();
         others.dedup();
-        others.len() > 1
+        others.len() > 1 && self.joint(v, flats).is_none()
     }
 }
 

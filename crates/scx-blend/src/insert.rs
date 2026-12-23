@@ -1205,7 +1205,7 @@ pub enum InsertError {
     /// mitre point of their planes lies outside the corner, so neither the facet nor the
     /// mitre closes it, row `BL43`), or a blend whose faces overlap or leave the part (rows
     /// `BL42`). `fits` is the largest size of `edge`'s ask ([`Size::scale`]) that builds, the
-    /// asks held in their ratios. Where rounds' bands meet or a rail leaves its faces it is
+    /// asks held in their ratios, or for a corner the other asks held. Where rounds' bands meet or a rail leaves its faces it is
     /// the pin's fit of that cause, read at stations ([`FIT_BASIS`](crate::FIT_BASIS));
     /// otherwise the blend was built at it to find it. Made by [`InsertError::too_large`].
     TooLarge {
@@ -2688,8 +2688,10 @@ enum FitIn {
 /// alone, at that fit (the same options): once, but for the case below. Where it builds, `refused`
 /// stands; where it is refused for any cause (a ball standing still at the fit included,
 /// row `PF3315`), `refused` names no size ([`unnamed`]), keeping its edge, face and site.
-/// Any other refusal is `refused` as it is. A stop or an exhausted budget of the build is
-/// the answer.
+/// A refusal as too large of asks of several sizes, or of a size of two numbers, is built the
+/// same way in the two readings such a size has ([`of_several_sizes`], row `PF7080`), and names
+/// it where either builds: a fit read on two of the edges says nothing of the others. Any other
+/// refusal is `refused` as it is. A stop or an exhausted budget of the build is the answer.
 ///
 /// Not a retry: the answer is always the refusal; the build only decides whether the size
 /// it names is shown to build (the pin's own build, "one blend more for a refusal, never a
@@ -2712,7 +2714,8 @@ enum FitIn {
 // reaching here as itself (PF3394: the bridged block's round 1e-5 under its bound 46.8M ->
 // 85.6M instructions, the pin 376.9M), measured in its 88 section. A ball folding round rounds
 // of its own ask (PF7081): two to seven blends on the torus's corner, all but the last stopping
-// at the folding.
+// at the folding. Asks of several sizes (PF7080): one blend more, or two where the first reading
+// does not build; not measured.
 fn fit_named_if_built(
     body: &Brep,
     asks: &[BlendAsk],
@@ -2721,7 +2724,17 @@ fn fit_named_if_built(
     cx: &mut Cx<'_>,
 ) -> InsertError {
     let Some(mut at) = NamedSize::of(asks, &refused) else {
-        return refused;
+        let Some(readings) = of_several_sizes(asks, &refused) else {
+            return refused;
+        };
+        for each in readings {
+            match blend_given(body, &each, opts, cx) {
+                Ok(_) => return refused,
+                Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return e,
+                Err(_) => {}
+            }
+        }
+        return unnamed(refused);
     };
     let began = Began::now(cx);
     let mut size = at.fits;
@@ -2746,6 +2759,57 @@ fn fit_named_if_built(
         size = met;
     }
     unnamed(refused)
+}
+
+/// The two readings of the size [`InsertError::TooLarge`] names for asks of no one size
+/// ([`NamedSize::of`]), as the asks to build (row `PF7080`): every ask in the ratio of that size
+/// to the one its edge is asked at (two chamfers' bands that meet), then its edge's ask alone at
+/// it, the others held (a chamfer too wide for the others at its corner, [`corner::too_large`]).
+/// `None` where `refused` is another refusal, names no size, or the asks are of one size; empty
+/// where there is nothing to build: an edge of none of the asks, a size not under the one asked
+/// (which is refused itself). A reading with a law to scale is left out.
+fn of_several_sizes(asks: &[BlendAsk], refused: &InsertError) -> Option<Vec<Vec<BlendAsk>>> {
+    let InsertError::TooLarge { edge, fits, .. } = *refused else {
+        return None;
+    };
+    let one = |s: &crate::Size| {
+        use crate::{Chamfer, Size};
+        matches!(
+            s,
+            Size::Radius(_) | Size::ChordWidth(_) | Size::Chamfer(Chamfer::Equal(_))
+        )
+    };
+    let first = &asks.first()?.size;
+    if fits <= 0.0 || (one(first) && asks.iter().all(|a| a.size == *first)) {
+        return None;
+    }
+    let Some(named) = asks.iter().position(|a| a.edges.contains(&edge)) else {
+        return Some(Vec::new());
+    };
+    let k = asks.get(named).map(|a| fits / a.size.scale().mm())?;
+    if k >= 1.0 {
+        return Some(Vec::new());
+    }
+    let scaled = |alone: bool| -> Option<Vec<BlendAsk>> {
+        asks.iter()
+            .enumerate()
+            .map(|(i, a)| {
+                if alone && i != named {
+                    return Some(a.clone());
+                }
+                Some(BlendAsk {
+                    size: corner::scaled_size(&a.size, k)?,
+                    ..a.clone()
+                })
+            })
+            .collect()
+    };
+    Some(
+        [scaled(false), scaled(true)]
+            .into_iter()
+            .flatten()
+            .collect(),
+    )
 }
 
 /// The most sizes [`fit_named_if_built`] builds for one refusal: on the torus's corner two to
@@ -8234,7 +8298,53 @@ fn bands_meetings(
     found.extend(chamfer_bands_meet(
         body, asks, &chamfers, every, budget, cx.stop,
     )?);
+    past_rims(body, asks, &mut found, budget, cx)?;
     Ok(found)
+}
+
+/// Drops of `found` the meetings of a groove's junction round with the round of the groove's
+/// own rim: the rim's round gives way to the junction's there ([`crate::groove_ring::merging`],
+/// row `PF6364`), so both build past it and it bounds neither size. Named, it hid what does
+/// refuse the blend (row `PF7080`: the top edges' rounds crossing, refused as 0.6687 of the
+/// groove's, at which they still cross).
+// perf: plans the blend once more, only on a refusal where two bands meet on a torus or a NURBS
+// face
+fn past_rims(
+    body: &Brep,
+    asks: &[BlendAsk],
+    found: &mut Vec<Meeting>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
+    let curved = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Torus(_) | Surface::Nurbs(_)))
+    };
+    if !found.iter().any(|m| curved(m.site.face)) {
+        return Ok(());
+    }
+    let planned = crate::plan::plan_after(
+        body,
+        asks,
+        Earlier::default(),
+        cx.doc.resolution().approx(),
+        budget,
+        cx.stop,
+        cx.settings.proofs,
+    );
+    let plan = match planned {
+        Ok(plan) => plan,
+        Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+        // no plan, so no round gives way: every meeting bounds
+        Err(_) => return Ok(()),
+    };
+    match crate::groove_ring::merging(body, &plan, asks, budget, cx) {
+        Ok(Some(with)) => found.retain(|m| !with.gives_way(&plan, m.edges)),
+        Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+        Ok(None) | Err(_) => {}
+    }
+    Ok(())
 }
 
 /// Row `PF4209`: the least meeting of `found` past the bands rule B builds. Equal bands that

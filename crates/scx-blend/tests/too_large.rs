@@ -462,3 +462,24 @@ fn a_round_running_into_a_boss_is_cut_off_by_its_wall() {
     let got = vol(&built);
     assert!((got - want).abs() <= 1e-7 * want, "{got} {want}");
 }
+
+/// Asks of several sizes hold their ratios at the size named (row `PF7080`). The wall's two top
+/// edges chamfered 1.5 and 1.2 meet where the smaller is `2 * 1.2 / 2.7`, 0.889, which is named
+/// less the fit's margin, and every ask in that ratio builds. With the two bottom edges
+/// chamfered 5 and 4.9 as well, that ratio leaves them 3.7 and 3.6 on a face 2 wide: refused at
+/// it, so no size is named.
+#[test]
+fn a_size_named_for_asks_of_several_sizes_builds_in_their_ratio() {
+    let (b, es) = wall();
+    let run = |asks: &[BlendAsk]| run(&b, asks, &BlendOptions::default());
+    let two = |k: f64| [chamfer(&es[..1], 1.5 * k), chamfer(&es[1..], 1.2 * k)];
+    let (edge, fits) = too_large(&run(&two(1.0)).unwrap_err());
+    assert_eq!(edge, es[1]);
+    assert!(fits < 2.0 * 1.2 / 2.7 && fits > 0.88, "{fits}");
+    run(&two(fits / 1.2)).unwrap();
+    let foot = [edge_at(&b, [15.0, 0.0, 0.0]), edge_at(&b, [15.0, 2.0, 0.0])];
+    let mut four = two(1.0).to_vec();
+    four.extend([chamfer(&foot[..1], 5.0), chamfer(&foot[1..], 4.9)]);
+    let (_, fits) = too_large(&run(&four).unwrap_err());
+    assert_eq!(fits.to_bits(), 0.0_f64.to_bits(), "{fits}");
+}

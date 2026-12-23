@@ -65,8 +65,8 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, Section, Side, Support};
 use scx_surface::{
     Cone, Contact as Meets, CurveSurfaceHit, Cylinder, Definition, PcurveAim, PcurveFit,
-    PcurveFitError, Plane, Surface, SurfaceError, Torus, extend_by_margin, fit_pcurve,
-    intersect_curve,
+    PcurveFitError, Plane, SideMargins, Surface, SurfaceError, Torus, extend_by_margin,
+    extend_by_side_margins, fit_pcurve, intersect_curve,
 };
 
 use crate::crease_trim::Creased;
@@ -442,6 +442,20 @@ pub(crate) enum PastWall {
 pub(crate) struct Merging {
     /// The junctions' chains.
     pub(crate) junctions: Vec<usize>,
+    /// The rims' edges whose rounds the junctions' reach.
+    pub(crate) rims: Vec<EdgeId>,
+}
+
+impl Merging {
+    /// Whether `a` and `b` are an edge of a junction of `plan` and a rim's edge whose round
+    /// gives way to it: their bands' meeting is no bound of either size.
+    pub(crate) fn gives_way(&self, plan: &Plan, [a, b]: [EdgeId; 2]) -> bool {
+        let junction = |e: EdgeId| {
+            let chains = self.junctions.iter().filter_map(|&k| plan.chains().get(k));
+            chains.flat_map(|c| c.chain().links()).any(|l| l.covers(e))
+        };
+        (junction(a) && self.rims.contains(&b)) || (junction(b) && self.rims.contains(&a))
+    }
 }
 
 /// The junctions of `plan` whose round reaches the round of the groove's own rim, asked in the
@@ -470,7 +484,7 @@ pub(crate) fn merging(
         }) => Some(r.mm()),
         _ => None,
     };
-    let mut junctions = Vec::new();
+    let (mut junctions, mut rims) = (Vec::new(), Vec::new());
     for (chain, c) in plan.chains().iter().enumerate() {
         if c.bend() != crate::Bend::Concave {
             continue;
@@ -485,7 +499,7 @@ pub(crate) fn merging(
         let Some(m) = middle(body, first).and_then(|p| Meridian::of(&g, r, p)) else {
             continue;
         };
-        let mut meets = false;
+        let met = rims.len();
         for rim in plan
             .chains()
             .iter()
@@ -506,13 +520,15 @@ pub(crate) fn merging(
                     .iter()
                     .find_map(|f| flats.get(f))
                     .filter(|f| f.lead <= 0.0);
-                meets |= flat.is_some_and(|f| {
+                if flat.is_some_and(|f| {
                     let off = f.off - l;
                     off > 0.0 && Flat { off, lead: l, ..*f }.reach(m.wall[0], one).is_some()
-                });
+                }) {
+                    rims.push(e.id());
+                }
             }
         }
-        if !meets {
+        if rims.len() == met {
             continue;
         }
         if let Some((limit, at)) = g.reaches_rim(&flats) {
@@ -527,7 +543,7 @@ pub(crate) fn merging(
         }
         junctions.push(chain);
     }
-    Ok((!junctions.is_empty()).then_some(Merging { junctions }))
+    Ok((!junctions.is_empty()).then_some(Merging { junctions, rims }))
 }
 
 /// How near two points of a round's rails are one, here as where a round is written into its
@@ -616,6 +632,9 @@ struct Work<'a, 'c, 'd> {
     budget: &'a mut Budget,
     cx: &'a mut Cx<'c>,
     bad: &'d InsertError,
+    /// Where the wall's seam cuts an outer face in two on the rim: by the vertex there, the
+    /// edge between the pieces and the pieces ([`Groove::joint`]).
+    joints: BTreeMap<VertexId, (EdgeId, [FaceId; 2])>,
 }
 
 /// The rounds of every chain of `plan`, each a groove's ([`crate::groove_rim::takes`], which
@@ -707,7 +726,9 @@ fn write_chains(
         // point's width the round ends on the rim or past it; else some wall stands
         let mut used_up = None;
         if r > named && past != PastWall::RimGivesWay {
+            // reads the rim, writes nothing over a seam
             let mut w = Work {
+                joints: BTreeMap::new(),
                 draft: &mut draft,
                 tol,
                 one,
@@ -769,7 +790,16 @@ fn write_chains(
             )?
             .ok_or_else(|| bad.clone())?
         };
+        let joints = body
+            .face(groove.face)
+            .into_iter()
+            .flat_map(scx_brep::Face::uses)
+            .flat_map(|u| [u.edge().start(), u.edge().end()])
+            .filter(|v| groove.beside(v.point()))
+            .filter_map(|v| Some((v.id(), groove.joint(v, &flats)?)))
+            .collect();
         let mut w = Work {
+            joints,
             draft: &mut draft,
             tol,
             one,
@@ -870,6 +900,22 @@ fn write_chains(
     Ok((done, changes, made, Vec::new()))
 }
 
+/// An edge between the two pieces of an outer face the wall's seam cuts, run on past the wall
+/// into the groove ([`Work::meet_seams`]).
+struct RunOn {
+    /// Where the round meets it.
+    end: VertexId,
+    /// Its use on each piece's surface carried on, from the wall to there.
+    uses: [(FaceId, EdgeUse); 2],
+}
+
+impl RunOn {
+    /// Its use on the piece `f`.
+    fn on(&self, f: FaceId) -> Option<&EdgeUse> {
+        self.uses.iter().find(|(x, _)| *x == f).map(|(_, u)| u)
+    }
+}
+
 impl Work<'_, '_, '_> {
     /// Writes one groove's round; its face.
     fn round(
@@ -902,20 +948,214 @@ impl Work<'_, '_, '_> {
         let wall = self.clip(g.face, edges, &wall_at, flats, &mut [], first)?;
         let ball = self.clip(ball_face, edges, &ball_at, flats, &mut [], first)?;
         let vs = Extent1d::new(v_wall.min(v_ball), v_wall.max(v_ball)).ok_or_else(bad)?;
-        let creases = self.creases(
-            body,
-            &wall,
-            (&torus, m.reach()),
-            m.band(&torus, vs).ok_or_else(bad)?,
-            g,
-            first,
-        )?;
+        let over = m.band(&torus, vs).ok_or_else(bad)?;
+        let round = (&torus, m.reach());
+        let (cut, on) = self.meet_seams(&wall.dropped, round, over)?;
+        let creases = self.creases(body, &wall, (&cut, &on), round, over, g, first)?;
         let a = wall.arcs.first().ok_or_else(bad)?;
         let sides = self.sides(&torus, &sides_from, a, first)?;
         let own = (m.wall, sides);
         let id = self.ring(g, m, x, [&wall, &ball], &creases, own, first)?;
-        self.clear(edges.iter().chain(&wall.dropped).chain(&ball.dropped))?;
+        let gone = wall.dropped.iter().chain(&ball.dropped).chain(&cut);
+        self.clear(edges.iter().chain(gone))?;
+        for v in on.keys() {
+            crate::insert::cover_ends(self.draft, self.cx.doc.resolution().zone().mm(), *v);
+        }
         Ok(id)
+    }
+
+    /// Brings each edge between the two pieces of an outer face the wall's seam cuts
+    /// ([`Groove::joint`]) to where the round meets it, both the rim's edges at its vertex being
+    /// `dropped`: the round's section with the face is then one edge in each piece, the two
+    /// ending there. Where the round crosses the edge, it is cut, and the piece from there to
+    /// the wall goes with the rim's (the first answer). Where it meets the edge past the wall,
+    /// the section dipping from the rim into the groove, the edge runs on to it (the second).
+    fn meet_seams(
+        &mut self,
+        dropped: &[EdgeId],
+        (torus, reach): (&Surface, f64),
+        band: Extent2d,
+    ) -> Result<(Vec<EdgeId>, BTreeMap<VertexId, RunOn>), InsertError> {
+        let refused = self.bad;
+        let bad = || refused.clone();
+        let (mut gone, mut on) = (Vec::new(), BTreeMap::new());
+        for (v, (joint, faces)) in self.joints.clone() {
+            let past = |f: &FaceId| {
+                dropped.iter().any(|e| {
+                    self.draft
+                        .edge(*e)
+                        .is_some_and(|e| e.ends().contains(&v) && e.fins().any(|x| x.face == *f))
+                })
+            };
+            if !faces.iter().all(past) {
+                continue;
+            }
+            let e = self.draft.edge(joint).ok_or_else(bad)?;
+            let at_start = e.ends()[0] == v;
+            let EdgeShape::Curve { curve, interval } = e.geometry().shape.clone() else {
+                return Err(bad());
+            };
+            match self.on_band(&curve, interval, torus, band)?.as_slice() {
+                [] => {
+                    on.insert(v, self.run_on(v, joint, faces, (torus, reach), band)?);
+                }
+                [t] => {
+                    let (_, tail) = self.draft.split_edge(joint, *t).map_err(|_| bad())?;
+                    gone.push(if at_start { joint } else { tail });
+                }
+                _ => return Err(bad()),
+            }
+        }
+        Ok((gone, on))
+    }
+
+    /// `fbox`, the outer face `f`'s box `own` carried on past it, held to the side the wall's
+    /// seam cuts the face at ([`Groove::joint`]): past the edge there it is the other piece that
+    /// the round meets, so this one's section ends on that edge. A NURBS face is carried on
+    /// every way, a blend's across its section alone.
+    fn up_to_joint(
+        &self,
+        body: &Brep,
+        f: FaceId,
+        own: Extent2d,
+        fbox: Extent2d,
+    ) -> Option<Extent2d> {
+        let Some((joint, _)) = self.joints.values().find(|(_, on)| on.contains(&f)) else {
+            return Some(fbox);
+        };
+        let of = body.face(f)?;
+        let at = of.uses().find(|u| u.record().edge == *joint)?;
+        let UseGeom::Pcurve { curve, interval } = &at.record().geom else {
+            return None;
+        };
+        let u = curve.point(interval.mid()).x;
+        let (mut lo, mut hi) = (fbox.x_min(), fbox.x_max());
+        if u > own.mid().x {
+            hi = u;
+        } else {
+            lo = u;
+        }
+        Extent2d::from_bounds(lo, fbox.y_min(), hi, fbox.y_max())
+    }
+
+    /// Where `curve` over `interval` crosses the round's `band`, ascending; refused where it
+    /// touches it or runs along it.
+    fn on_band(
+        &mut self,
+        curve: &Curve,
+        interval: Extent1d,
+        torus: &Surface,
+        band: Extent2d,
+    ) -> Result<Vec<f64>, InsertError> {
+        let refused = self.bad;
+        let bad = || refused.clone();
+        let hits = intersect_curve(
+            curve,
+            &interval,
+            torus,
+            &band,
+            self.cx.doc.resolution(),
+            self.budget,
+            self.cx.stop,
+        )
+        .map_err(|e| match e {
+            SurfaceError::Exhausted(x) => InsertError::Exhausted(x),
+            SurfaceError::Stopped => InsertError::Stopped,
+            _ => bad(),
+        })?;
+        hits.into_iter()
+            .map(|h| match h {
+                CurveSurfaceHit::Point {
+                    t,
+                    contact: Meets::Crossing,
+                    ..
+                } => Ok(t),
+                _ => Err(bad()),
+            })
+            .collect()
+    }
+
+    /// The edge `joint` between the two pieces `faces` of one outer face, run on from its vertex
+    /// `v` on the rim to where the round first meets it: along the first piece's surface, carried
+    /// on past the rim ([`past_the_rim`]), on the line across it the edge ends on. Refused where
+    /// the edge does not run along such a line, or where the second piece's surface carried on
+    /// is not on the new edge.
+    fn run_on(
+        &mut self,
+        v: VertexId,
+        joint: EdgeId,
+        faces: [FaceId; 2],
+        (torus, reach): (&Surface, f64),
+        band: Extent2d,
+    ) -> Result<RunOn, InsertError> {
+        /// The share of the edge's pcurve's speed that may run across the line.
+        const ACROSS: f64 = 1e-6;
+        let refused = self.bad;
+        let bad = || refused.clone();
+        let carried = |f: FaceId| -> Option<(Surface, Extent2d)> {
+            let face = self.draft.face(f)?;
+            Some(past_the_rim(&face.record().surface, face.uv_box()?, reach))
+        };
+        let [(surface, over), (other, _)] = [
+            carried(faces[0]).ok_or_else(bad)?,
+            carried(faces[1]).ok_or_else(bad)?,
+        ];
+        let net = match &surface {
+            Surface::Nurbs(n) => Arc::clone(n),
+            Surface::Procedural(p) => p
+                .exact_net()
+                .map(|_| Arc::clone(p.shared_net()))
+                .ok_or_else(bad)?,
+            _ => return Err(bad()),
+        };
+        // the edge's end on the first piece, and its way there
+        let edge = self.draft.edge(joint).ok_or_else(bad)?;
+        let at_start = edge.ends()[0] == v;
+        let (at, way) = self
+            .draft
+            .face(faces[0])
+            .ok_or_else(bad)?
+            .record()
+            .loops
+            .iter()
+            .flat_map(|l| &l.uses)
+            .find(|u| u.edge == joint)
+            .and_then(|u| {
+                let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                    return None;
+                };
+                let (t, side, sign) = if at_start {
+                    (interval.min(), scx_nurbs::Approach::Above, -1.0)
+                } else {
+                    (interval.max(), scx_nurbs::Approach::Below, 1.0)
+                };
+                let jet = curve.jet::<1>(t, side);
+                let [d] = jet.d;
+                Some((jet.point, Vec2::new(d.x * sign, d.y * sign)))
+            })
+            .ok_or_else(bad)?;
+        if !(way.x.abs() <= ACROSS * way.y.abs() && way.y != 0.0) {
+            return Err(bad());
+        }
+        let line = net
+            .iso(scx_nurbs_surface::ParamAxis::U, at.x)
+            .map_err(|_| bad())?;
+        let line = Curve::Nurbs(Arc::new(line));
+        let up = way.y > 0.0;
+        let far = if up { over.max().y } else { over.min().y };
+        let beyond = Extent1d::new(at.y.min(far), at.y.max(far)).ok_or_else(bad)?;
+        let met = self.on_band(&line, beyond, torus, band)?;
+        let t = *if up { met.first() } else { met.last() }.ok_or_else(bad)?;
+        let end = self.draft.add_vertex(VertexRecord::new(line.point(t)))?;
+        let ends = if up { [v, end] } else { [end, v] };
+        let between = Extent1d::new(at.y.min(t), at.y.max(t)).ok_or_else(bad)?;
+        let arc = self.edge(&line, between, ends, Origin::Edge(joint))?;
+        let away = if up { Sense::Forward } else { Sense::Reversed };
+        let uses = [
+            (faces[0], self.on(&surface, &arc, away)?),
+            (faces[1], self.on(&other, &arc, away)?),
+        ];
+        Ok(RunOn { end, uses })
     }
 
     /// The round's face, one band of its torus (a chamfer's, of its cone) all the way round the
@@ -1518,7 +1758,7 @@ impl Work<'_, '_, '_> {
         let refused = self.bad;
         let bad = || refused.clone();
         let mut pieces: Vec<(Flat, RimPiece)> = Vec::new();
-        let mut stored: BTreeMap<FaceId, Vec<EdgeId>> = BTreeMap::new();
+        let mut stored: BTreeMap<FaceId, Vec<(EdgeId, FaceId)>> = BTreeMap::new();
         for e in &wall.dropped {
             let edge = self.draft.edge(*e).ok_or_else(bad)?;
             // the wall's own seam is on no other face
@@ -1526,7 +1766,10 @@ impl Work<'_, '_, '_> {
                 continue;
             };
             let Some(flat) = flats.get(&face).copied() else {
-                stored.entry(face).or_default().push(*e);
+                // the pieces the wall's seam cut one face into are one run, by the first
+                let cut = self.joints.values().find(|(_, on)| on.contains(&face));
+                let by = cut.map_or(face, |(_, [a, b])| *a.min(b));
+                stored.entry(by).or_default().push((*e, face));
                 continue;
             };
             let [a, b] = edge.ends();
@@ -1581,20 +1824,28 @@ impl Work<'_, '_, '_> {
         Ok(out)
     }
 
-    /// The runs of the rim's dropped `edges` at the outer face `face`, each by its edges' stored
+    /// The runs of the rim's dropped edges `left` at the outer face `face`, each edge with the
+    /// piece of it there (the wall's seam may cut it, [`Groove::joint`]), by their stored
     /// curves one after another, scaled to run on at one speed. Refused as [`RollWhy::Concave`]
     /// where the ball is not between the wall's normal and the face's.
     fn stored_runs(
         &self,
         g: &Groove,
         face: FaceId,
-        mut left: Vec<EdgeId>,
+        mut left: Vec<(EdgeId, FaceId)>,
         r: f64,
         out: &mut Vec<Run>,
     ) -> Result<(), InsertError> {
         let refused = self.bad;
         let bad = || refused.clone();
-        let normals = self.outward(g, face, &left)?;
+        let mut normals: Option<Vec3<Ivl>> = None;
+        for (e, on) in &left {
+            let n = self.outward(g, *on, &[*e])?;
+            normals = Some(normals.map_or(n, |m| {
+                Vec3::new(m.x.hull(n.x), m.y.hull(n.y), m.z.hull(n.z))
+            }));
+        }
+        let normals = normals.ok_or_else(bad)?;
         // the edge's ends and speeds there by ascending azimuth, whether that is its own sense
         let ends = |e: EdgeId| -> Option<([VertexId; 2], [f64; 2], bool)> {
             let edge = self.draft.edge(e)?;
@@ -1614,7 +1865,7 @@ impl Work<'_, '_, '_> {
         while !left.is_empty() {
             let all: Vec<_> = left
                 .iter()
-                .map(|e| ends(*e))
+                .map(|(e, _)| ends(*e))
                 .collect::<Option<_>>()
                 .ok_or_else(bad)?;
             // the edge no other one runs into
@@ -1626,7 +1877,7 @@ impl Work<'_, '_, '_> {
             let (mut spans, mut rim): (Vec<RimSpan>, Vec<RimPiece>) = (Vec::new(), Vec::new());
             let mut next = Some(k);
             while let Some(k) = next {
-                let e = left.swap_remove(k);
+                let (e, face) = left.swap_remove(k);
                 let (v, [s0, s1], forward) = ends(e).ok_or_else(bad)?;
                 if let Some(last) = speed {
                     rate *= s0 / last;
@@ -1652,7 +1903,7 @@ impl Work<'_, '_, '_> {
                 at = to;
                 next = left
                     .iter()
-                    .position(|x| ends(*x).is_some_and(|(w, ..)| w[0] == v[1]));
+                    .position(|(x, _)| ends(*x).is_some_and(|(w, ..)| w[0] == v[1]));
             }
             let ends = [
                 rim.first().ok_or_else(bad)?.ends[0],
@@ -2528,11 +2779,16 @@ impl Work<'_, '_, '_> {
     ///
     /// A face smooth to the wall where the round leaves it is refused ([`RollWhy::Concave`]): the
     /// ball rolls on over it and does not cut it. The section dips from the wall's rim into the
-    /// groove, off the face, where the face has no other edge to run out over.
+    /// groove, off the face, where the face has no other edge to run out over. `cut` are the
+    /// pieces of the edges between two pieces of one face that go too, and `on` those edges run
+    /// on past the wall, by their vertex on the rim ([`Self::meet_seams`]): a run ending at
+    /// either ends inside the face, not on the wall.
+    #[allow(clippy::too_many_arguments)]
     fn creases(
         &mut self,
         body: &Brep,
         wall: &Clipped,
+        (cut, on): (&[EdgeId], &BTreeMap<VertexId, RunOn>),
         (torus, reach): (&Surface, f64),
         band: Extent2d,
         g: &Groove,
@@ -2551,12 +2807,13 @@ impl Work<'_, '_, '_> {
             let (surface, fbox, mut loops) = {
                 let face = self.draft.face(f).ok_or_else(bad)?;
                 let rec = face.record();
-                let fbox = face.uv_box().ok_or_else(bad)?;
-                let (surface, fbox) = past_the_rim(&rec.surface, fbox, reach);
+                let own = face.uv_box().ok_or_else(bad)?;
+                let (surface, fbox) = past_the_rim(&rec.surface, own, reach);
+                let fbox = self.up_to_joint(body, f, own, fbox).ok_or_else(bad)?;
                 (surface, fbox, rec.loops.clone())
             };
             for l in &mut loops {
-                let gone = |u: &EdgeUse| wall.dropped.contains(&u.edge);
+                let gone = |u: &EdgeUse| wall.dropped.contains(&u.edge) || cut.contains(&u.edge);
                 if !l.uses.iter().any(gone) {
                     continue;
                 }
@@ -2580,9 +2837,19 @@ impl Work<'_, '_, '_> {
                         });
                         continue;
                     }
-                    if let Some((ends, [start, end])) = run.take() {
-                        self.sharp_at(g, &surface, start, true)?;
-                        self.sharp_at(g, &surface, end, false)?;
+                    if let Some((mut ends, [start, end])) = run.take() {
+                        let ons = ends.map(|v| on.get(&v));
+                        for (u, at_start, on) in [(start, true, ons[0]), (end, false, ons[1])] {
+                            if on.is_none() && !cut.contains(&u.edge) {
+                                self.sharp_at(g, &surface, u, at_start)?;
+                            }
+                        }
+                        // out along an edge run on, and back along one
+                        let [out_on, back_on] = ons.map(|x| x.and_then(|x| x.on(f)));
+                        for (v, on) in ends.iter_mut().zip(ons) {
+                            *v = on.map_or(*v, |x| x.end);
+                        }
+                        put.extend(out_on.cloned());
                         let (arc, on_round, on_face) = self.crease(
                             body,
                             [torus, &surface],
@@ -2593,6 +2860,11 @@ impl Work<'_, '_, '_> {
                         )?;
                         out.push((arc, on_round));
                         put.push(on_face);
+                        put.extend(back_on.map(|u| {
+                            let mut u = u.clone();
+                            u.sense = u.sense.reversed();
+                            u
+                        }));
                     }
                     put.extend(u.cloned());
                 }
@@ -2647,10 +2919,16 @@ impl Work<'_, '_, '_> {
             .face(f)
             .and_then(scx_brep::Face::accuracy)
             .unwrap_or(floor);
+        // a blend's face is its net, on the same parameters
+        let net = match surface {
+            Surface::Procedural(p) => p.exact_net().map(|_| Arc::clone(p.shared_net())),
+            _ => None,
+        };
+        let net = net.map(Surface::Nurbs);
         let traced = scx_ssi::general::intersect(
             torus,
             &band,
-            surface,
+            net.as_ref().unwrap_or(surface),
             &fbox,
             [floor, acc],
             res,
@@ -3047,7 +3325,8 @@ fn concave(bad: &InsertError) -> InsertError {
 /// An outer face's surface over its box `fbox` and what lies past the box: the round's section
 /// with the face dips past the rim's piece, by less than `d`, the section's own size. A plane is cut
 /// on past its face as it is; a NURBS face is continued as the same surface on its own
-/// parameters ([`extend_by_margin`]), so its other uses stand.
+/// parameters ([`extend_by_margin`]), so its other uses stand, and so is a blend's (a rim's
+/// chamfer, row `PF7078`) across its section, the side the round is on.
 fn past_the_rim(surface: &Surface, fbox: Extent2d, d: f64) -> (Surface, Extent2d) {
     match surface {
         Surface::Plane(_) => {
@@ -3060,6 +3339,15 @@ fn past_the_rim(surface: &Surface, fbox: Extent2d, d: f64) -> (Surface, Extent2d
             (surface.clone(), wide.unwrap_or(fbox))
         }
         Surface::Nurbs(_) => extend_by_margin(surface, fbox, d),
+        Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_)) => {
+            let across = SideMargins {
+                u_min: 0.0,
+                u_max: 0.0,
+                v_min: d,
+                v_max: d,
+            };
+            extend_by_side_margins(surface, fbox, across)
+        }
         _ => (surface.clone(), fbox),
     }
 }

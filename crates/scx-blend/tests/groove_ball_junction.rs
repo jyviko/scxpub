@@ -1365,20 +1365,25 @@ fn a_part_all_of_nurbs_faces_is_rounded_the_same() {
 /// gives the sharp rim's 11.742318 at 1.1 and 24.179879 at 1.5 with the cube's face in the
 /// chamfer's place), and of the flux through the exact ball's strips. The chamfer keeps its
 /// edges away from the groove. The sides as made, and every face a NURBS one with promotion
-/// disabled; rolled past the chamfer as made is refused, its face not run on past itself.
+/// disabled.
 ///
-/// The groove's own seam is turned off the cube faces' middles, where it would cut a chamfer's
-/// face in two ([`a_chamfer_cut_at_the_grooves_seam_bounds_the_round`]).
+/// The groove's own seam changes no shape: turned to 45 degrees it is off the chamfers the
+/// round reaches; at 0 it is at a cube face's middle, where it cuts the chamfer in two and the
+/// round goes over the cut (row PF7079).
 #[test]
 fn a_round_goes_past_or_rolls_on_a_chamfered_rim() {
-    let b = body_turned(Point3::ORIGIN, 0.0, 45.0);
+    let turned = [45.0, 0.0].map(|seam| body_turned(Point3::ORIGIN, 0.0, seam));
     let (keep, past) = (EdgeOverflow::KeepEdges, EdgeOverflow::RollPast);
-    for (chamfer, r, how, added) in [
+    let cases = [
         (0.3, 0.9, keep, 7.484_496_642),
         (0.2, 1.2, keep, 13.985_282_080),
         (0.2, 1.2, past, 14.295_369_042),
-    ] {
-        let rim = chamfered(&b, chamfer);
+    ];
+    let each = turned
+        .iter()
+        .flat_map(|b| cases.iter().map(move |c| (b, *c)));
+    for (b, (chamfer, r, how, added)) in each {
+        let rim = chamfered(b, chamfer);
         let edges = upper(&rim, true);
         let far = away_from_the_groove(&rim);
         let twin = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
@@ -1387,10 +1392,6 @@ fn a_round_goes_past_or_rolls_on_a_chamfered_rim() {
             for proofs in [Proofs::Sample, Proofs::Prove] {
                 let at = format!("{chamfer} {r} {how:?} {proofs:?} nurbs {nurbs}");
                 let got = as_stored(part, &edges, r, how, proofs, nurbs);
-                if how == past && !nurbs {
-                    not_exact(&got.unwrap_err());
-                    continue;
-                }
                 let got = got.unwrap_or_else(|e| panic!("{at}: {e:?}"));
                 full_clean(&got);
                 assert_stand(&rim, &far, &got);
@@ -1402,7 +1403,7 @@ fn a_round_goes_past_or_rolls_on_a_chamfered_rim() {
     // sections with the chamfer run on that are not one arc between the run's two ends: at 0.3
     // it meets the round again by the sphere, at 0.5 it would cut it through
     for (chamfer, r) in [(0.3, 0.9), (0.5, 1.2)] {
-        let rim = chamfered(&b, chamfer);
+        let rim = chamfered(&turned[0], chamfer);
         let edges = upper(&rim, true);
         let twin = scx_bodyq::nurbs_twin(&rim, &[]).unwrap().body;
         for (part, nurbs) in [(&rim, false), (&twin, true)] {
@@ -1424,26 +1425,13 @@ fn not_exact(e: &InsertError) {
     assert!(named, "{e:?}");
 }
 
-/// The groove's seam at the middle of a cube face cuts the rim's chamfer there in two: a corner
-/// of the rim, which the round may not pass under either option. It names the size that reaches
-/// it, in closed form for the chord of a ball 0.2 (module docs' `r` at the chamfer's foot on the
-/// wall, `rho = 9.8 + 0.2 * 2.2 / 5.2`).
-#[test]
-fn a_chamfer_cut_at_the_grooves_seam_bounds_the_round() {
-    let rim = chamfered(&body(), 0.2);
-    let limit = 0.918_604_651;
-    for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
-        let e = round_with(&rim, upper(&rim, true), 1.2, how, Proofs::Sample).unwrap_err();
-        let InsertError::TooLarge { fits, .. } = e else {
-            panic!("{how:?}: {e:?}");
-        };
-        assert!(fits < limit && limit - fits < 0.0101, "{how:?}: {fits}");
-    }
-}
-
 /// A third pick in the blend of the rim's round and the junction's: the junction adds what it
-/// adds without it (9.862565, the two rounds' quadrature), or, where the third pick meets the
-/// rim's round, the blend is refused.
+/// adds without it (9.862565, the two rounds' quadrature), also where the top edges' own rounds
+/// cross past those edges' ends (from `10 - 11 / sqrt 2` = 2.2 on). Where the third pick meets
+/// the rim's round (the rim's contact on the cube's face rises to 5.2 at its middle and higher
+/// beside it, the tops' comes down to `10 - r`) the blend is refused for that, and the junction
+/// changes nothing in the answer: its meeting with the rim's round, 0.6687, is a size neither is
+/// bound by (row PF7080).
 #[test]
 fn a_third_round_beside_the_rims_and_the_junctions() {
     let b = body();
@@ -1467,7 +1455,12 @@ fn a_third_round_beside_the_rims_and_the_junctions() {
             && (along(p.x, q.x) || along(p.y, q.y))
     });
     assert_eq!((uprights.len(), tops.len()), (8, 4));
-    for (name, third, r) in [("uprights", &uprights, 1.0), ("tops", &tops, 2.0)] {
+    for (name, third, r) in [
+        ("uprights", &uprights, 1.0),
+        ("tops", &tops, 2.0),
+        ("tops", &tops, 3.0),
+        ("tops", &tops, 4.0),
+    ] {
         let two = [(rim.clone(), 1.0), (third.clone(), r)];
         let all = [two[0].clone(), two[1].clone(), (junction.clone(), 1.0)];
         let without = asked(&b, &two, how, Proofs::Sample).unwrap();
@@ -1475,13 +1468,19 @@ fn a_third_round_beside_the_rims_and_the_junctions() {
         full_clean(&got);
         let v = volume(&got) - volume(&without);
         let added = 9.465_827_44 + 0.396_737_61;
-        assert!((v - added).abs() < 5e-5, "{name}: adds {v}");
+        assert!((v - added).abs() < 5e-5, "{name} {r}: adds {v}");
     }
-    // the tops' rounds at 5 and the rim's meet on the cube's faces, junction or not
-    let two = [(rim, 1.0), (tops, 5.0)];
-    let all = [two[0].clone(), two[1].clone(), (junction, 1.0)];
-    assert!(asked(&b, &two, how, Proofs::Sample).is_err());
-    assert!(asked(&b, &all, how, Proofs::Sample).is_err());
+    for r in [4.7, 5.0] {
+        let two = [(rim.clone(), 1.0), (tops.clone(), r)];
+        let all = [two[0].clone(), two[1].clone(), (junction.clone(), 1.0)];
+        let without = asked(&b, &two, how, Proofs::Sample).unwrap_err();
+        let got = asked(&b, &all, how, Proofs::Sample).unwrap_err();
+        assert!(
+            matches!(got, InsertError::BandsCross { .. }),
+            "{r}: {got:?}"
+        );
+        assert_eq!(format!("{got:?}"), format!("{without:?}"), "{r}");
+    }
 }
 
 /// The edges above z = 0 on neither the groove nor the ball.
