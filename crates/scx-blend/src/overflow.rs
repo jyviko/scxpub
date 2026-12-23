@@ -395,6 +395,13 @@ pub enum RollWhy {
     },
     /// The ball's arc between its feet does not cross the face across the strip once.
     NoCrossing,
+    /// The blend's contact on a wall comes level with the flat face `face` the wall ends at,
+    /// neither shown past it nor short of it by the part's tolerance: whether the blend runs
+    /// past the face is not decided (row `PF7084`).
+    Level {
+        /// The flat face.
+        face: FaceId,
+    },
     /// The new boundary on `face` would cross another of its edges, or a new end falls off
     /// the edge it trims (as where both rails leave their faces).
     Blocked {
@@ -657,6 +664,11 @@ impl fmt::Display for RollWhy {
                     "the face the round is off runs on smoothly across the edge"
                 )
             }
+            Self::Level { .. } => write!(
+                f,
+                "the blend comes level with a flat face its walls end at, and whether it runs past \
+                 the face is not decided"
+            ),
             Self::Loose { .. } => {
                 write!(f, "the part cut off leaves a piece of the body loose")
             }
@@ -3043,6 +3055,7 @@ impl scx_brep::Located for RollWhy {
             | Self::TracedWall { face }
             | Self::NotStrip { face }
             | Self::Blocked { face }
+            | Self::Level { face }
             | Self::Folds { face }
             | Self::OffFace { face } => face.loci(),
             Self::ConeWall { face, cause } => [face.loci(), cause.loci()].concat(),

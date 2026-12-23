@@ -122,6 +122,8 @@ doubt two_cylinders seam_beside_corner_15_nurbs
 doubt two_cylinders seam_beside_corner_16_nurbs
 pin cone_flat_rim unblended_inside_nurbs
 pin cone_flat_rim unblended_touch_nurbs
+pin crossed_bores rb5_5_lean63_5_round1_nurbs
+pin crossed_bores rb5_9_lean63_5_round0_5_nurbs
 pin cylinder_out_of_nowhere f1_5_f2_30_nurbs
 pin cylinder_out_of_nowhere none_f2_30_nurbs
 pin hole_rim_over_round rounded_nurbs
@@ -200,6 +202,10 @@ scx cone_flat_rim touch_round_5
 scx cone_flat_rim touch_round_5_prove
 scx crossed_bores equal_round0_5
 scx crossed_bores equal_round1
+scx crossed_bores lean63_5_chamfer1_5
+scx crossed_bores lean63_5_round1_5
+scx crossed_bores lean67_5_round1_5
+scx crossed_bores rb5_9_lean63_5_round1_5
 scx cylinder_out_of_nowhere arc_f2_3
 scx cylinder_out_of_nowhere arc_f2_3_nurbs
 scx cylinder_out_of_nowhere arc_f2_9

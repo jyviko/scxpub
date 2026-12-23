@@ -93,6 +93,7 @@ mod creased_island;
 mod creased_side_edges;
 mod crossed_bores;
 mod crossed_bores_hole;
+mod crossed_bores_lean;
 mod crossing_fill;
 mod crossing_passes;
 mod crowded_ball;

@@ -8312,6 +8312,7 @@ fn others_then_trimmed(
 /// change but the rims' rounds, so which is written first changes no face: it is the junction
 /// that keeps its torus whole. One route, decided from the plan; either step's refusal is the
 /// answer.
+#[allow(clippy::too_many_arguments)] // the blend's own, and the two accounts
 fn rims_give_way(
     body: &Brep,
     plan: &Plan,
@@ -8320,6 +8321,7 @@ fn rims_give_way(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
+    in_scratch: &mut u64,
 ) -> Result<Blended, InsertError> {
     let links = |c: &crate::Planned| -> Vec<EdgeId> {
         let links = c.chain().links().iter();
@@ -8336,7 +8338,7 @@ fn rims_give_way(
             others.push(BlendAsk { edges, ..a.clone() });
         }
     }
-    let first = blend_metered(body, &others, opts, &[], cx, budget)?;
+    let first = blend_metered(body, &others, opts, &[], cx, budget, in_scratch)?;
     let (out, changes, new, fills) =
         crate::groove_ring::merged(&first.done.body, plan, asks, with, &first.made, budget, cx)?;
     crate::room::room(&out, &changes, &new, &fills, budget, cx)?;
@@ -8810,8 +8812,10 @@ fn blend_after(
     // the warnings a refused blend noted go with it: its result is not kept, and a caller that
     // builds another route names only what that one built (row PF4830)
     let noted = cx.scratch.owed_mark();
-    let done = blend_metered(body, asks, opts, earlier, cx, &mut budget);
-    cx.scratch.note_charged(budget.used());
+    let mut in_scratch = 0;
+    let done = blend_metered(body, asks, opts, earlier, cx, &mut budget, &mut in_scratch);
+    cx.scratch
+        .note_charged(budget.used().saturating_sub(in_scratch));
     if done.is_err() {
         drop(cx.scratch.take_warnings(noted));
     }
@@ -8865,7 +8869,9 @@ fn checked_plan(
     Ok(plan)
 }
 
-/// [`blend_once`] on `budget`.
+/// [`blend_once`] on `budget`; `in_scratch` is what of it a step has noted in the scratch
+/// itself (row `PF7084`), not to be noted again.
+#[allow(clippy::too_many_arguments)] // the blend's own, and the two accounts
 fn blend_metered(
     body: &Brep,
     asks: &[BlendAsk],
@@ -8873,6 +8879,7 @@ fn blend_metered(
     earlier: &[FaceId],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
+    in_scratch: &mut u64,
 ) -> Result<Blended, InsertError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(InsertError::OtherDocument);
@@ -8895,7 +8902,7 @@ fn blend_metered(
     // the round of a ball in a groove meeting the round of the groove's own rim (row PF6364):
     // the junction first, the rim's round rolling on it, decided from the plan
     if let Some(with) = crate::groove_ring::merging(body, &plan, asks, budget, cx)? {
-        return rims_give_way(body, &plan, asks, &with, opts, cx, budget);
+        return rims_give_way(body, &plan, asks, &with, opts, cx, budget, in_scratch);
     }
     // corners of three plane rounds with one odd round (row PF2160, the pin's
     // `mixed_saddle_passes`): the odd rounds first, then the others with the arcs they left,
@@ -8903,6 +8910,17 @@ fn blend_metered(
     // the pin's `blend_on_body_inner` takes it before the session that reads those (row
     // PF5591: the plate corner whose top rounds overflow its sides)
     if let Some(done) = saddle_first(body, &plan, asks, opts, cx, budget)? {
+        return Ok(done);
+    }
+    // a convex blend between two curved walls whose rails pass a flat face the walls end at
+    // and the edge does not reach (row PF7084): the walls carried on past the face, the blend
+    // there, the face cut again; decided from the contacts' places
+    // perf: PF7084: on a plan with overflows only, its walls' kinds; where both are curved, the
+    // stations along the edge; where the route applies, the columns' Booleans and a second plan
+    let noted = cx.scratch.charged();
+    let carried = crate::past_opening::past_face::carried(body, &plan, asks, opts, cx, budget);
+    *in_scratch = cx.scratch.charged().saturating_sub(noted);
+    if let Some(done) = carried? {
         return Ok(done);
     }
     // a convex blend that would take all of the part between its rails somewhere along its
