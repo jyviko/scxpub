@@ -431,7 +431,8 @@ fn a_rim_point_is_on_the_face_that_was_asked() {
 /// two walls that meet there, and its own curve passes the point by the fit's error. V's cope leans
 /// toward no plane of symmetry, so its low place is at no point the fit was made to pass. The least
 /// gap is read off the exact rim, V's outer wall on the leaning cylinder, a hundred thousand
-/// points round it. Seeded away from it the rounds stop short; the walk finds it.
+/// points round it, and the image may slide along V's wall by the bound its use records. Seeded
+/// at the end's high side the rounds stay there; the walk finds the low one.
 #[test]
 fn a_rim_s_witness_is_on_the_face_it_names() {
     use scx_num::fmath::{hypot, sin_cos};
@@ -458,17 +459,30 @@ fn a_rim_s_witness_is_on_the_face_it_names() {
                 hypot(y, z) - 20.0
             })
             .fold(f64::INFINITY, f64::min);
-        let all = seeds(&v, &h);
-        // the seed nearest the high side, across V from the low one
-        let height = |s: &NearSeed| {
-            let p = s.a.1;
-            (p.x - 200.0) * (p.y * d[1] + p.z * d[2])
+        // V's outer wall and H's, and the point of V's rim highest over H with the one below it
+        let wall = |b: &Brep, along: usize| {
+            let f = b.faces().find(|f| match f.surface() {
+                Surface::Cylinder(c) => {
+                    let z = c.frame().z().as_vec();
+                    (c.radius().mm() - 20.0).abs() < 1e-12 && [z.x, z.y][along].abs() > 0.5
+                }
+                _ => false,
+            });
+            f.unwrap().id()
         };
-        let high = *all
-            .iter()
-            .max_by(|s, t| height(s).total_cmp(&height(t)))
+        let (outer, under) = (wall(&v, 1), wall(&h, 0));
+        let over = |p: Point3| hypot(p.y, p.z);
+        let high = corners(&v)
+            .into_iter()
+            .filter(|(f, p)| *f == outer && over(*p) < 22.1)
+            .map(|(_, p)| p)
+            .max_by(|p, q| over(*p).total_cmp(&over(*q)))
             .unwrap();
-        let pairs = [high];
+        let below = 20.0 / over(high);
+        let pairs = [NearSeed {
+            a: (outer, high),
+            b: (under, Point3::new(high.x, high.y * below, high.z * below)),
+        }];
         let seeds = Seeds {
             pairs: &pairs,
             chord: [CHORD, CHORD],
@@ -499,7 +513,17 @@ fn a_rim_s_witness_is_on_the_face_it_names() {
         );
         let w = found.unwrap().settle_with(|_| {}).witness.unwrap();
         let (p, dist) = (w.a.point, w.a.point.distance(w.b.point));
-        assert!((dist - want).abs() < 1e-9, "{turn}: {dist}, exactly {want}");
+        let slides = v
+            .face(outer)
+            .unwrap()
+            .uses()
+            .filter_map(|u| u.bound().map(|b| b.acc.length().mm()))
+            .fold(1e-9, f64::max);
+        assert!(slides < 1e-5, "{turn}: {slides}");
+        assert!(
+            (dist - want).abs() < slides,
+            "{turn}: {dist}, exactly {want}, to {slides}"
+        );
         assert!(far > want + 1e-5, "{turn}: the rounds alone {far}");
         let Entity::Face(on) = w.a.entity else {
             panic!("{turn}: {w:?}");
