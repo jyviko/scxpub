@@ -13957,6 +13957,21 @@ impl<'a> Tracer<'a> {
                     leg.out = !here.approach(&cur, dir, &mut leg, budget, stop)?;
                     break;
                 }
+                // row PF7374: a step cut until it no longer moves the parameter is the stall
+                // above by another reading (the ball of a link started on its own faces, past
+                // its rail's exit, runs into a place with none), and ends the leg as there
+                Err(TraceError::Rail {
+                    cause: RailError::Order { .. },
+                    ..
+                }) if (here.settles
+                    || here.runs_out.get(usize::from(dir > 0.0)) == Some(&true))
+                    && leg.exits.iter().any(Option::is_some)
+                    && here.vanishes(dir).is_none() =>
+                {
+                    leg.stall = Some([cur.t(), t1 - cur.t()]);
+                    leg.out = true;
+                    break;
+                }
                 Err(err) => {
                     return self.close(&cur, dir, leg, back.as_ref(), err, budget, stop);
                 }

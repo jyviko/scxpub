@@ -4348,6 +4348,9 @@ fn plan_body(
                             && !rolls_on
                             && !turn_end
                             && !capped
+                            // row PF7374: a plan on the faces alone whose crossing there is
+                            // not settled overflows below, for the plan across seams
+                            && (neighbours || unsettled.is_none())
                         {
                             return Err(PlanError::trace(ask, stalled));
                         }
