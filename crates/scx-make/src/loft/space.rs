@@ -463,7 +463,12 @@ fn held(
             held.extend(reach.meet(rail, section, hit.foot.distance)?);
             per.push(Anchor {
                 t: hit.t,
-                u: hit.foot.at,
+                // A foot on the seam is read at either end of the curve: at its start.
+                u: if closed && (hit.foot.at < ON_SEAM || 1.0 - hit.foot.at < ON_SEAM) {
+                    0.0
+                } else {
+                    hit.foot.at
+                },
                 on: hit.foot.point,
                 nudge: hit.foot.point - hit.point,
             });
@@ -847,8 +852,12 @@ fn caps(
     Ok([cap(0, dom.y_min(), false)?, cap(last, dom.y_max(), true)?])
 }
 
-/// Where a tube's seam goes so that no rail crosses it: `None` where `u = 0` is already
-/// clear of every rail's run, else a `u` inside the widest stretch of the loop no run
+/// How near its ends, `0` and `1`, a closed section's parameter is read on the seam: the rounding
+/// of a foot's parameter there.
+const ON_SEAM: f64 = 16.0 * f64::EPSILON;
+
+/// Where a tube's seam goes so that no rail crosses it: `None` where no rail's run meets
+/// `u = 0`, or only runs that stand on it, else a `u` inside the widest stretch of the loop no run
 /// covers, the breakpoint of `knots` of full multiplicity (a corner of every section)
 /// nearest that stretch's middle if one lies in it, else the middle.
 ///
@@ -880,7 +889,10 @@ fn clear_seam(anchors: &[Vec<Anchor>], knots: &KnotVector) -> Result<Option<f64>
             }
         }
     }
-    if !runs.iter().any(|&(lo, hi)| lo <= 0.0 || hi >= 1.0) {
+    // A run that stands on the seam ([`ON_SEAM`]) does not cross it: the rail is held along the
+    // seam's edge, as a rail on any other corner is along its wall's (PF7610).
+    let crosses = |&(lo, hi): &(f64, f64)| (lo <= 0.0 || hi >= 1.0) && (lo, hi) != (0.0, 0.0);
+    if !runs.iter().any(crosses) {
         return Ok(None);
     }
     runs.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1198,6 +1210,9 @@ mod tests {
     #[test]
     fn a_seam_no_rail_crosses_stays() {
         assert_eq!(clear_seam(&[rail(&[0.3, 0.4])], &square()).unwrap(), None);
+        // A rail that stands on it crosses it nowhere.
+        let on = [rail(&[0.0, 0.0]), rail(&[0.5, 0.5])];
+        assert_eq!(clear_seam(&on, &square()).unwrap(), None);
     }
 
     #[test]
