@@ -594,7 +594,9 @@ answer and what scx must do there: `match` the pin, be `ahead` of it (the pin re
 invalid), build a derived `truth` the pin misses (`expect truth V tol T bug SLUG`: the volume from
 a derivation written in the point's note, the pin's miss in docs/12; the pin's distance is
 reported, never failed, and its reaching V is reported so the entry is reviewed (one volume does not retire an entry
-that names other cases); PF6093), or a
+that names other cases); PF6093), build a `free` corner (`expect free tol T`: a corner whose shape has no one right volume,
+D104, held to the tangency gate its script states, `smooth`, without which it fails: each round asked for, their joins and the patch
+between them; and, as a coarse comparison that certifies nothing, to within T of the pin's volume. It claims nothing of the pin's corner; PF7097), or a
 `known` point owned by an open row: a measured failure (scx refuses, its body fails the check, or is off a derived volume), or
 an open truth question (scx builds a valid body, and no derivation says yet whether it is right); its note is to say
 which, and it holds only while scx's volume is the recorded one (PF7099). CI's lab job checks them all; `scx-lab points adopt` records a

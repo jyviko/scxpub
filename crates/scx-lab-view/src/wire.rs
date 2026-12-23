@@ -193,6 +193,9 @@ pub fn report_text(seq: u64, scope: Scope, r: &ModeReport) -> String {
             _ = writeln!(s, "{tag}\t{}", esc(x));
         }
     }
+    if let Some(held) = r.smooth {
+        _ = writeln!(s, "smooth\t{held}");
+    }
     // the NURBS switch's conversion (PF5895): its node and error, then each input and its
     // faces not converted exactly
     if let Some(c) = &r.nurbs {
@@ -244,6 +247,7 @@ pub fn report_of(text: &str) -> Option<(u64, Scope, ModeReport)> {
         owed: Vec::new(),
         warnings: Vec::new(),
         unmet: Vec::new(),
+        smooth: None,
         work: 0,
         nurbs: None,
     };
@@ -278,6 +282,7 @@ pub fn report_of(text: &str) -> Option<(u64, Scope, ModeReport)> {
             ["owed", x] => r.owed.push(unesc(x)),
             ["warning", x] => r.warnings.push(unesc(x)),
             ["unmet", x] => r.unmet.push(unesc(x)),
+            ["smooth", held] => r.smooth = Some(held.parse().ok()?),
             ["nurbs", node, error] => {
                 r.nurbs = Some(Conversion {
                     node: node.parse().ok()?,
@@ -945,6 +950,7 @@ mod tests {
             owed: vec!["cross_pairs".into()],
             warnings: Vec::new(),
             unmet: vec!["3: 5 faces, expected 6".into()],
+            smooth: Some(false),
             work: 7066,
             nurbs: Some(Conversion {
                 node: 3,

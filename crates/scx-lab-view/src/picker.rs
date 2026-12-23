@@ -175,7 +175,8 @@ impl Card {
                 scx_lab::points::Expect::Ahead
                 | scx_lab::points::Expect::Truth(_)
                 | scx_lab::points::Expect::Refused(_) => ahead += 1,
-                scx_lab::points::Expect::Match => {}
+                // a free corner says nothing of the pin's (PF7097)
+                scx_lab::points::Expect::Match | scx_lab::points::Expect::Free(_) => {}
             }
         }
         Self {
@@ -407,6 +408,7 @@ pub fn status_word(p: &scx_lab::points::TestPoint) -> (String, bool) {
         Expect::Match => ("match".to_string(), false),
         Expect::Ahead => ("ahead".to_string(), false),
         Expect::Truth(_) => ("truth".to_string(), false),
+        Expect::Free(_) => ("free".to_string(), false),
         Expect::Refused(_) => ("refused".to_string(), false),
         Expect::Known(_) => (
             format!(

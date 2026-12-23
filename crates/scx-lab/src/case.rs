@@ -593,6 +593,21 @@ pub fn same_plane(origin: [f64; 3], n: [f64; 3], point: [f64; 3], normal: [f64; 
 /// script, last, as a choice of `off` (the default) and `on`.
 pub const NURBS: &str = "nurbs";
 
+/// A corner's tangency gate (PF7097), for a corner whose shape is free (the six-sided patch of
+/// D104), stated of a round's shape: every edge with any point near the corner joins its two
+/// faces smoothly, whatever surfaces those are; each round asked for that comes near is there,
+/// of its radius and smooth along both its rails and into the corner; and so is the patch
+/// between them. A corner rounded on all its edges has no other edge there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SmoothNear {
+    /// The corner.
+    pub near: [f64; 3],
+    /// How far from it the nearest point of an edge may lie for the edge to be held (mm).
+    pub within: f64,
+    /// The angle the two faces' normals are to stay within all along the edge (degrees).
+    pub angle: f64,
+}
+
 /// What a script expects of one shape.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Expect {
@@ -608,6 +623,8 @@ pub struct Expect {
     pub vertices: Option<usize>,
     /// A variable round's rails gate ([`crate::law`], PF6354): the shape is a round with a law.
     pub rails: Option<crate::law::Rails>,
+    /// A corner's tangency gate (PF7097).
+    pub smooth: Option<SmoothNear>,
     /// Why the shape is held to less than its case's full gate (PF6354): shown with the
     /// report, never a failure.
     pub reduced: Option<String>,

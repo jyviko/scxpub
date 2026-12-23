@@ -34,6 +34,8 @@
 //! No clock: a run reports the work its context charged, the same on every machine; the
 //! command line times a run around it.
 
+mod smooth;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{
@@ -159,6 +161,9 @@ pub struct ModeReport {
     pub warnings: Vec<String>,
     /// The expectations not met, each as `node: what`.
     pub unmet: Vec<String>,
+    /// Whether the shown shape's tangency gate ([`crate::case::SmoothNear`], PF7097) held;
+    /// `None` where the script states none for it.
+    pub smooth: Option<bool>,
     /// The work the operations and checks charged.
     pub work: u64,
     /// What the NURBS switch converted before the final operation (PF5895): `None` with the
@@ -291,6 +296,9 @@ fn mode_json(m: &ModeReport) -> Json {
         .with("volume_error", m.volume.map(|v| v.1))
         .with("area", m.area.map(|a| a.0))
         .with("area_error", m.area.map(|a| a.1));
+    if let Some(held) = m.smooth {
+        j = j.with("smooth", held);
+    }
     if let Some(c) = &m.nurbs {
         j = j.with("nurbs", c.json());
     }
@@ -1798,6 +1806,7 @@ fn report_on(
             .into_iter()
             .collect(),
         unmet: Vec::new(),
+        smooth: None,
         work: 0,
         nurbs: None,
     };
@@ -1873,6 +1882,19 @@ fn report_on(
             && let Some(why) = rails_unmet(&m.body, &m.rounds, law, rails)
         {
             report.unmet.push(format!("{n}: {why}"));
+        }
+        if let Some(s) = &e.smooth {
+            let input = match case.nodes.get(n) {
+                Some(Node::Blend { body, .. }) => made(*body),
+                _ => None,
+            };
+            let unmet = smooth::unmet(case, n, input, m, s, stop);
+            if case.shown() == Some(n) {
+                report.smooth = Some(unmet.is_empty() && report.smooth != Some(false));
+            }
+            report
+                .unmet
+                .extend(unmet.into_iter().map(|w| format!("{n}: {w}")));
         }
     }
     let t3 = clock();
@@ -1995,6 +2017,7 @@ mod tests {
             owed: owed.iter().map(|s| (*s).to_string()).collect(),
             warnings: warnings.iter().map(|s| (*s).to_string()).collect(),
             unmet: Vec::new(),
+            smooth: None,
             work: 0,
             nurbs: None,
         }

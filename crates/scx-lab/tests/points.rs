@@ -10,9 +10,9 @@ use scx_lab::Point;
 use scx_lab::case::Value;
 use scx_lab::points::Dim;
 use scx_lab::points::{
-    Agreement, Answer, Checked, Equivalence, Expect, Judged, Kernel, Missed, Passing, PinWrong,
-    PointFile, Refused, Right, Status, TestPoint, Truth, TwinKnown, adopt, check, missed, passing,
-    passing_text, report_line, set_pin, twin_base,
+    Agreement, Answer, Checked, Equivalence, Expect, Free, Judged, Kernel, Missed, Passing,
+    PinWrong, PointFile, Refused, Right, Status, TestPoint, Truth, TwinKnown, adopt, check, missed,
+    passing, passing_text, report_line, set_pin, twin_base,
 };
 use scx_lab::run::Mode;
 
@@ -214,6 +214,7 @@ fn cube_pin(s: f64) -> Answer {
         volume: Some(s * s * s),
         area: Some(6.0 * s * s),
         counts: Some([6, 12, 8]),
+        smooth: false,
     }
 }
 
@@ -342,6 +343,7 @@ fn a_known_failure_holds_until_it_matches_the_pin_and_then_fails_until_adopted()
         volume: None,
         area: None,
         counts: None,
+        smooth: false,
     };
     let f = file(vec![cube(
         "was_refused",
@@ -383,6 +385,7 @@ fn a_point_ahead_of_the_pin_holds_and_a_stale_point_is_named() {
         volume: None,
         area: None,
         counts: None,
+        smooth: false,
     };
     // scx is ahead of a pin that refuses: an `ahead` point holds, a `match` point regresses
     let f = file(vec![
@@ -699,6 +702,7 @@ fn answer(rank: u8, outcome: &str, volume: Option<f64>) -> Answer {
         volume,
         area: volume.map(|_| 24.0),
         counts: None,
+        smooth: false,
     }
 }
 
@@ -770,6 +774,19 @@ fn a_kernel_passes_where_it_builds_a_valid_body_not_known_to_be_wrong() {
         passing(&known(made(8.0), answer(0, "lab_no_edge", None))),
         Passing::Undecided
     );
+}
+
+/// A free corner's point (PF7097) claims nothing of the pin's corner: nobody passes alone there,
+/// unless a line of the point's own judges a body.
+#[test]
+fn a_free_corner_is_no_pass_of_scx_alone() {
+    let mut p = cube("p", 2.0, made(8.5), Expect::Free(Free { tol: 2.0 }));
+    assert_eq!(passing(&p), Passing::Undecided);
+    assert_eq!(missed(&p), None);
+    p.judged = [(Kernel::Pin, Judged::Wrong)].into();
+    assert_eq!(passing(&p), Passing::Scx);
+    p.judged = [(Kernel::Scx, Judged::Undecided)].into();
+    assert_eq!(passing(&p), Passing::Undecided);
 }
 
 #[test]

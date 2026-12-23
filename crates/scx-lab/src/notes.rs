@@ -1320,6 +1320,7 @@ fn expect_words(e: &str) -> &str {
         "ahead" => "build where the pin does not",
         "known" => "fail (a known failure)",
         "truth" => "build the derived truth (the pin misses it, docs/12)",
+        "free" => "build a tangent corner (its shape is free)",
         e => e,
     }
 }
