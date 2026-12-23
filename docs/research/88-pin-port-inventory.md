@@ -150081,7 +150081,7 @@ caller's.
   sphere across the angle is `Somewhere` (the pin proves neither).
 
 Instructions of one call on a block of 506 faces (50 pockets from each side), release, one
-thread: 18.4 M, pin 6fc7c8262c 1577 M; about 1.5 ms against 155 ms. All faces free on both.
+thread: 19.8 M, pin 6fc7c8262c 1577 M; about 1.4 ms against 155 ms. All faces free on both.
 Finding the tangent pairs reads every two faces once in closed form, as the pin does.
 
 What `Free` and `Nowhere` rest on (12-23, area-pull-side-3, after a review found a false one of
@@ -150101,6 +150101,17 @@ each):
   both trims (a curved floor: its point inside the trim).
 - The ruling of a boss is read at every turn that comes within the face, and `Free` needs the
   strip about each proved off the face but for lengths within coincidence.
+- A face's normals (`face_normal_angle`, `normals_past`) are read over `uv_enclosure`, and over
+  `uv_box` where it has none. A circle's image on a cylinder is no line in `u`, and its enclosure
+  passes the face's end by up to 0.016 rad: a half round square to the pull at its ends read as
+  leaning back. The range is tighter for the other callers too (scx-prismatic `hole` and
+  `extrude_to_next`).
+
+On the 134 bodies (894 faces) of SolidCraft's own Parting Draft tests, against solidcore: no
+catch, plane group or full round differs, none is `Undecided`, and no normal range is wider. 47
+faces are `NotRead` where solidcore says `Free`. Eleven tangencies of a torus are missing on
+three opened designs, where a rim's round comes in as its net; one scx makes is a torus.
+
 - By definition, not proof: a surface within 1e-6 of along the pull is a wall and no floor (the
   pin's `SQUARE`), and a floor within coincidence of the parting plane or of the face is on it.
 

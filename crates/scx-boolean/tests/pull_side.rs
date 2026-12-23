@@ -506,3 +506,33 @@ fn a_split_round_is_full_and_an_unrelated_plane_makes_none() {
         assert!(!far.shares_edge && !e.full_round, "{e:?}");
     }
 }
+
+/// The upper half of a rod whose seam is turned, so that its ends lie between the quarter turns:
+/// its normals run from the pull to square to it and no further, and none is past a quarter turn
+/// and 0.01 degrees. Read over its pcurves' enclosures the range passed a quarter turn by 0.0158.
+#[test]
+fn a_half_rod_s_normals_end_square_to_the_pull() {
+    let seam = Vec3::new(-0.8, 0.0, 0.6);
+    let axis = Frame::new(Point3::new(0.0, -15.0, 0.0), Vec3::Y, seam).unwrap();
+    let mm = Length::from_mm;
+    let rod = made::cylinder(&axis, mm(20.0), mm(30.0), &Document::default())
+        .unwrap()
+        .body;
+    let up = block([-30.0, -20.0, 0.0], [60.0, 40.0, 30.0]);
+    let b = run(&rod, &up, BooleanOp::Intersect);
+    let round = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+    let rounds: Vec<FaceId> = b.faces().filter(round).map(scx_brep::Face::id).collect();
+    let f = facts(&b, &pull(Z));
+    assert!(!rounds.is_empty());
+    let mut least = f64::INFINITY;
+    for id in &rounds {
+        let [lo, hi] = of(&f, *id).normals.unwrap();
+        least = least.min(lo);
+        assert!((FRAC_PI_2..FRAC_PI_2 + 1e-9).contains(&hi), "{hi}");
+    }
+    assert!(least < 1e-9, "{least}");
+    let angle = FRAC_PI_2 + 0.01_f64.to_radians();
+    let mut budget = Budget::unlimited();
+    let past = scx_bodyq::normals_past(&b, &rounds, Z, angle, &mut budget, &Stop::new()).unwrap();
+    assert!(past.iter().all(|p| *p == NormalsPast::Nowhere), "{past:?}");
+}
