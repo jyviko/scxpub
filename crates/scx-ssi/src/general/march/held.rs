@@ -228,6 +228,12 @@ impl March<'_, '_> {
     /// The crossing of the surfaces beside the solved `st`, on the section `x` along `d` from
     /// `np`: shown to be there, and the only one near.
     fn root(&self, np: Point3, d: Vec3, x: f64, st: Box<State>) -> Option<Root> {
+        // The corrector stops at a share of the coincidence, which beside the node is not short of
+        // the section's distance: one step more from there, to rounding.
+        let point = Self::about(&st, [iv(0.0); 4]);
+        let [a, b, c, e] = self.newton(np, d, x, &st, &point)?.map(Ivl::mid);
+        let [ua, ub] = st.uv;
+        let st = Box::new(self.state([ua + Vec2::new(a, b), ub + Vec2::new(c, e)])?);
         let point = Self::about(&st, [iv(0.0); 4]);
         let first = self.newton(np, d, x, &st, &point)?;
         let size = st
@@ -636,53 +642,57 @@ impl March<'_, '_> {
         })
     }
 
-    /// Whether the crossing `q` is past an edge by more than the coincidence: no point of the
-    /// extent beside it on that surface is that near, whatever its other parameter.
+    /// Whether the crossing `q` is past an edge by more than the coincidence: every point of the
+    /// extent beside it on that surface, at any value of the other parameter, is further.
     fn past_coincidence(&self, q: &Root) -> bool {
         (0..2).any(|k| {
             let sd = self.side(k);
-            let (Some(b), Some(j), Some(uv)) = (q.at.get(k), q.st.j.get(k), q.st.uv.get(k)) else {
+            let (Some(&b), Some(j), Some(uv)) = (q.at.get(k), q.st.j.get(k), q.st.uv.get(k)) else {
                 return false;
             };
             let area = j.su.cross(j.sv).length();
+            // Beside it: as far as two coincidences take each parameter.
+            let reach = [j.sv, j.su].map(|s| 2.0 * self.tol * s.length() / area);
             (0..2).any(|axis| {
                 if sd.seam.get(axis).copied().unwrap_or(false) {
                     return false;
                 }
-                let i = if axis == 0 { b[0] } else { b[1] };
-                let past = (iv(sd.lo(axis)) - iv(i.hi))
-                    .lo
-                    .max((iv(i.lo) - iv(sd.hi(axis))).lo);
+                let (i, r, across) = if axis == 0 {
+                    (b[0], reach[0], reach[1])
+                } else {
+                    (b[1], reach[1], reach[0])
+                };
+                let low = (iv(sd.lo(axis)) - iv(i.hi)).lo;
+                let high = (iv(i.lo) - iv(sd.hi(axis))).lo;
+                let past = low.max(high);
                 if past <= 0.0 {
                     return false;
                 }
-                // Square to the other parameter's lines, only this one moves a point.
-                let (own, other) = if axis == 0 {
-                    (j.su, j.sv)
+                let own = if low > high {
+                    Ivl::new(past, past.max(r))
                 } else {
-                    (j.sv, j.su)
+                    Ivl::new(-past.max(r), -past)
                 };
-                let Some(other) = other.normalized().map(Vec3::from) else {
-                    return false;
-                };
-                let across = own - other * own.dot(other);
-                let Some(across) = across.normalized().map(Vec3::from) else {
-                    return false;
-                };
-                let Some(n) = sd.n.as_deref() else {
-                    return past * own.dot(across).abs() > self.tol;
-                };
-                // Beside it: as far as four coincidences take each parameter.
-                let r = [j.sv, j.su].map(|s| 4.0 * self.tol * s.length() / area);
-                let near = |x: f64, r: f64| Ivl::new(x - r, x + r);
-                let over = [near(uv.x, r[0]).hull(b[0]), near(uv.y, r[1]).hull(b[1])];
-                let Some([su, sv]) = certify::firsts(n, over) else {
-                    return false;
-                };
-                let (own, other) = if axis == 0 { (su, sv) } else { (sv, su) };
-                let c = across.map(iv);
-                let reach = if axis == 0 { r[1] } else { r[0] };
-                past * own.dot(c).mig() > up(self.tol + 1.01 * reach * other.dot(c).mag())
+                // The other parameter in eighths: across it the lines may bend.
+                (0..8).all(|m| {
+                    let at = |m: i32| across * (0.25 * f64::from(m) - 1.0);
+                    let other = Ivl::new(at(m), at(m + 1));
+                    let off = if axis == 0 {
+                        [own, other]
+                    } else {
+                        [other, own]
+                    };
+                    let Some(n) = sd.n.as_deref() else {
+                        let v = j.su.map(iv) * off[0] + j.sv.map(iv) * off[1];
+                        return v.norm().lo > self.tol;
+                    };
+                    let over = [
+                        b[0].hull(iv(uv.x) + off[0]).hull(b[0] + off[0]),
+                        b[1].hull(iv(uv.y) + off[1]).hull(b[1] + off[1]),
+                    ];
+                    certify::firsts(n, over)
+                        .is_some_and(|[su, sv]| (su * off[0] + sv * off[1]).norm().lo > self.tol)
+                })
             })
         })
     }
