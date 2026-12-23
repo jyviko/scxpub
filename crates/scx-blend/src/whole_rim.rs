@@ -24,15 +24,17 @@
 //! **The ball** is the one the given body's plan rolls along the picked arc. An equal chamfer's
 //! size is read at a station of the arc; read again on the whole ellipse it gives another ball.
 //!
-//! **Built** ([`ring`]): `F` deleted (the wall and `S` run on until they close), the whole rim
-//! blended, and one prism along the crease taken away: what lies above `F`'s plane, and past
-//! the crease's band where the crease is picked.
+//! **Built** ([`ring`]): the wall and `S` run on over `F` until they close (a cap joined on, its
+//! seam where the wall's is), the crease's old ends taken off the rim ([`one_rim`]: beside the
+//! wall's seam they left a link the rail does not meet the seam on), the whole rim blended, and what lies above `F`'s plane taken away;
+//! where the crease is picked, then the sliver past its own band.
 //!
 //! **The largest size.** The band's foot on `S` is the centre's ellipse moved along `S`'s
 //! normal. `S` is used up where that ellipse no longer reaches past the crease (past the
 //! crease's own foot on `S` where it is picked), or where it closes to a point (`A = 0`),
 //! whichever comes first ([`WholeRim::largest`]). A larger size is refused, naming that one. A
-//! trace or a Boolean that refuses below it keeps its own cause.
+//! trace or a Boolean that refuses below it keeps its own cause, but a trace that reads the ball as
+//! too large there is refused as [`KeepError::Planes`], with no size.
 //!
 //! **Left to the other paths:** an end where `F`'s rim continues the picked edge within the
 //! pin's fillet tangency and the crease is not picked (the square end of
@@ -43,15 +45,19 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Operand, Origin, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Operand, Origin, VertexId,
+};
 use scx_make::{Span, extrude};
+use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
@@ -64,6 +70,7 @@ use crate::keep_features::{KeepError, carry_made, operand_origins};
 use crate::plan::{Bend, Character, character, continues_at};
 use crate::{
     BlendAsk, BlendOptions, Blended, Chamfer, InsertError, MadeBlend, MadeFace, PlanError,
+    TraceError,
 };
 use crate::{Planned, Size, Trace};
 
@@ -94,6 +101,8 @@ pub(crate) struct WholeRim {
     at: Point3,
     /// `y` on `F` toward `S`, square to the crease, and `z` out of `F`.
     axes: [Vec3; 2],
+    /// The axis at `F`, and the way to the wall's seam.
+    wall: (Point3, Vec3),
     form: Form,
     /// The ball along the rim.
     ball: Ivl,
@@ -330,7 +339,7 @@ fn shape(body: &Brep, asks: &[BlendAsk], tol: f64) -> Option<WholeRim> {
         return None;
     };
     let (on, along) = line_of(curve, *interval, tol)?;
-    let (centre, radius, k) = wall_of(body, &walls, f, tol)?;
+    let (centre, radius, k, seam) = wall_of(body, &walls, f, tol)?;
     let y = Vec3::from(along.cross(f.out).normalized()?);
     let y = y * y.dot(s.out).signum();
     let (fall, rise) = (s.out.dot(y), s.out.dot(f.out));
@@ -350,6 +359,7 @@ fn shape(body: &Brep, asks: &[BlendAsk], tol: f64) -> Option<WholeRim> {
         crease,
         at,
         axes: [y, f.out],
+        wall: (centre, seam),
         form: Form {
             radius: about(radius, tol),
             k: about(k, turn * (1.0 + k * k)),
@@ -362,35 +372,42 @@ fn shape(body: &Brep, asks: &[BlendAsk], tol: f64) -> Option<WholeRim> {
 }
 
 /// The one cylinder or cone about `f`'s normal the wall faces lie on: its axis at `f`, its radius
-/// there and how much it narrows per mm out of `f`.
-fn wall_of(body: &Brep, walls: &BTreeSet<FaceId>, f: Flat, tol: f64) -> Option<(Point3, f64, f64)> {
-    let mut wall: Option<(Point3, f64, f64)> = None;
+/// there, how much it narrows per mm out of `f`, and the way to its seam.
+fn wall_of(
+    body: &Brep,
+    walls: &BTreeSet<FaceId>,
+    f: Flat,
+    tol: f64,
+) -> Option<(Point3, f64, f64, Vec3)> {
+    let mut wall: Option<(Point3, f64, f64, Vec3)> = None;
     for &w in walls {
-        let (origin, axis, radius, slope) = match body.face(w)?.surface() {
+        let (origin, axis, radius, slope, seam) = match body.face(w)?.surface() {
             Surface::Cylinder(c) => (
                 c.frame().origin(),
                 Vec3::from(c.frame().z()),
                 c.radius().mm(),
                 0.0,
+                Vec3::from(c.frame().x()),
             ),
             Surface::Cone(c) => (
                 c.frame().origin(),
                 Vec3::from(c.frame().z()) * c.sense().sign(),
                 c.radius().mm(),
                 c.slope(),
+                Vec3::from(c.frame().x()),
             ),
             _ => return None,
         };
         let k = -slope * axis.dot(f.out).signum();
         let rise = (f.at - origin).dot(f.out);
-        let here = (origin + f.out * rise, radius - k * rise, k);
+        let here = (origin + f.out * rise, radius - k * rise, k, seam);
         // square to F within the tolerance over the wall's radius
         if !(here.1 > tol && axis.cross(f.out).length() * here.1 <= tol) {
             return None;
         }
         match wall {
             None => wall = Some(here),
-            Some((o, r, k)) => {
+            Some((o, r, k, _)) => {
                 let same = (o - here.0).length() <= tol
                     && (r - here.1).abs() <= tol
                     && (k - here.2).abs() * r <= tol;
@@ -424,6 +441,8 @@ struct Reach {
     setback: f64,
     far: f64,
     near: Point2,
+    /// The wall's radius where it and `S` close.
+    closes: f64,
     top: f64,
     half: f64,
 }
@@ -480,11 +499,12 @@ impl WholeRim {
         let (wide, high) = (r.max(back), h + t * back);
         let pad = PAST * (wide + high.abs() + setback);
         let q = (1.0 + t * t).sqrt();
-        let near = (setback + pad) / q;
+        let near = (r + axis).max(setback / q) + pad;
         Reach {
             setback,
             far: (wide - axis).max(setback) + pad,
             near: Point2::new(near, -t * near),
+            closes: back,
             top: high.max(0.0) + pad,
             half: wide + pad,
         }
@@ -512,35 +532,46 @@ impl WholeRim {
                 };
                 apart(x, -reach.half, reach.half)
                     || apart(y, -reach.far, reach.near.x)
-                    || apart(z, reach.near.y, reach.top)
+                    || apart(z, -reach.setback, reach.top)
             })
         })
     }
 
-    /// The prism along the crease: above `F`'s plane, and past the crease's band.
-    fn prism(&self, ask: &BlendAsk, cx: &mut Cx<'_>) -> Result<Prism, InsertError> {
-        let refuse = |cause: KeepError| InsertError::WholeRim {
+    fn refuse(&self, cause: KeepError) -> InsertError {
+        InsertError::WholeRim {
             face: self.end,
             cause,
-        };
-        let reach = self.reach(&ask.size);
+        }
+    }
+
+    /// `e` of the whole rim's blend, a trace's reading of a ball too large named for what it is.
+    /// The size is below [`Self::largest`], so `A > 0`: the wall's radius of curvature at the
+    /// foot at `u`, `b + a A / (1 - t k u)`, is wider than the ball all the way round, and `S` is
+    /// plane. No face is too tight for it. What fails is the trace's planes, square to the edge.
+    fn off_planes(&self, e: InsertError) -> InsertError {
+        match e {
+            InsertError::Plan(PlanError::Trace {
+                cause:
+                    TraceError::TooTight { .. }
+                    | TraceError::BallFolds { .. }
+                    | TraceError::Folds { .. },
+                ..
+            }) if let Some(&edge) = self.rim.first() => self.refuse(KeepError::Planes { edge }),
+            e => e,
+        }
+    }
+
+    /// The prism on `turns`, in `y` and `z` from the crease, joined by lines, its last side
+    /// `closing` where given.
+    fn extruded(
+        &self,
+        turns: &[Point2],
+        closing: Option<Segment>,
+        half: f64,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Brep, Vec<FaceId>), InsertError> {
         let [y, z] = self.axes;
         let frame = Frame::new(self.at, y.cross(z), y).ok_or(InsertError::Full)?;
-        let span = Span::new(Length::from_mm(-reach.half), Length::from_mm(reach.half));
-        let t = self.form.t.mid();
-        let q = (1.0 + t * t).sqrt();
-        let s = reach.setback;
-        // the band's feet on F and on S: both on the crease where it is not picked
-        let (on_flat, on_slant) = (Point2::new(-s, 0.0), Point2::new(s / q, -s * t / q));
-        let (far, top) = (-reach.far, reach.top);
-        let turns = [
-            on_slant,
-            reach.near,
-            Point2::new(reach.near.x, top),
-            Point2::new(far, top),
-            Point2::new(far, 0.0),
-            on_flat,
-        ];
         let mut sides: Vec<Segment> = turns
             .windows(2)
             .filter_map(|w| match *w {
@@ -548,72 +579,93 @@ impl WholeRim {
                 _ => None,
             })
             .collect();
-        let resolution = cx.doc.resolution();
-        let region = |sides: Vec<Segment>| {
-            Region::new(sides, Vec::new(), resolution)
-                .map_err(|e| refuse(KeepError::Make(e.into())))
-        };
-        let mut work = 0;
-        let mut blend = None;
-        if self.asks.1.is_some() {
-            sides.push(match ask.size {
-                Size::Radius(r) => {
-                    Segment::arc(Point2::new(-s, -r.mm()), on_flat, on_slant, Sense::Reversed)
-                }
-                _ => Segment::line(on_flat, on_slant),
-            });
-            // the band's definition: the crease alone, between the same two planes
-            let deep = 4.0 * ask.size.scale().mm().max(s);
-            let low = -2.0 * deep * (1.0 + t);
-            let wedge = [
-                Point2::new(0.0, 0.0),
-                Point2::new(-deep, 0.0),
-                Point2::new(-deep, low),
-                Point2::new(deep, low),
-                Point2::new(deep, -t * deep),
-            ];
-            let sides = (0..wedge.len())
-                .filter_map(|i| {
-                    let (a, b) = (wedge.get(i)?, wedge.get((i + 1) % wedge.len())?);
-                    Some(Segment::line(*a, *b))
-                })
-                .collect();
-            let made = extrude(&region(sides)?, &frame, span, cx)
-                .map_err(|e| refuse(KeepError::Make(e)))?;
-            let walls = made.faces.walls.first().ok_or(InsertError::Full)?;
-            let (Some(&f), Some(&g)) = (walls.first(), walls.last()) else {
-                return Err(InsertError::Full);
-            };
-            let edge = crate::corner::shared_edge(&made.body, f, g).ok_or(InsertError::Full)?;
-            let alone = BlendAsk {
-                edges: vec![edge],
-                size: ask.size.clone(),
-                section: ask.section,
-            };
-            let done = blend_with(&made.body, &[alone], &BlendOptions::default(), cx)?;
-            work += done.done.report.work;
-            blend = done.made.first().map(|m| m.blend.clone());
-        }
+        sides.extend(closing.or_else(|| Some(Segment::line(*turns.last()?, *turns.first()?))));
+        let region = Region::new(sides, Vec::new(), cx.doc.resolution())
+            .map_err(|e| self.refuse(KeepError::Make(e.into())))?;
+        let span = Span::new(Length::from_mm(-half), Length::from_mm(half));
         let made =
-            extrude(&region(sides)?, &frame, span, cx).map_err(|e| refuse(KeepError::Make(e)))?;
-        let walls = made.faces.walls.first().ok_or(InsertError::Full)?;
-        Ok(Prism {
-            flat: *walls.get(4).ok_or(InsertError::Full)?,
-            band: walls.get(5).copied().zip(blend),
-            body: made.body,
-            work,
-        })
+            extrude(&region, &frame, span, cx).map_err(|e| self.refuse(KeepError::Make(e)))?;
+        let walls = made.faces.walls.into_iter().next();
+        Ok((made.body, walls.ok_or(InsertError::Full)?))
     }
-}
 
-/// The prism taken from the ring's body.
-struct Prism {
-    body: Brep,
-    /// Its face on `F`'s plane.
-    flat: FaceId,
-    /// Its face on the crease's band, with the band's definition.
-    band: Option<(FaceId, MadeBlend)>,
-    work: u64,
+    /// What the wall and `S` hold run on over `F`.
+    fn cap(&self, reach: &Reach, cx: &mut Cx<'_>) -> Result<Brep, InsertError> {
+        let (r, k, t) = (self.form.radius.mid(), self.form.k.mid(), self.form.t.mid());
+        let (centre, seam) = self.wall;
+        let up = Frame::new(centre, self.axes[1], seam).ok_or(InsertError::Full)?;
+        // past where they close, short of a cone's apex
+        let make = |e| self.refuse(KeepError::Make(e));
+        let post = if k == 0.0 {
+            scx_make::cylinder(&up, Length::from_mm(r), Length::from_mm(reach.top), cx)
+                .map_err(make)?
+                .body
+        } else {
+            let height = if k > 0.0 {
+                reach.top.min((r - 0.5 * reach.closes) / k)
+            } else {
+                reach.top
+            };
+            let radii = [r, r - k * height].map(Length::from_mm);
+            scx_make::cone(&up, radii, Length::from_mm(height), cx)
+                .map_err(make)?
+                .body
+        };
+        let high = 2.0 * reach.top + t * reach.far;
+        let above = [
+            Point2::new(-reach.far, t * reach.far),
+            reach.near,
+            Point2::new(reach.near.x, high),
+            Point2::new(-reach.far, high),
+        ];
+        let (above, _) = self.extruded(&above, None, reach.half, cx)?;
+        boolean(&post, &above, BooleanOp::Subtract, cx)
+            .map(|d| d.body)
+            .map_err(|e| self.refuse(KeepError::Boolean(e)))
+    }
+
+    /// The sliver the crease's band takes, its face on the band and the band's definition: the
+    /// blend of the crease alone, between the same two planes.
+    fn sliver(
+        &self,
+        ask: &BlendAsk,
+        reach: &Reach,
+        cx: &mut Cx<'_>,
+    ) -> Result<(Brep, FaceId, Option<MadeBlend>), InsertError> {
+        let t = self.form.t.mid();
+        let q = (1.0 + t * t).sqrt();
+        let s = reach.setback;
+        let (on_flat, on_slant) = (Point2::new(-s, 0.0), Point2::new(s / q, -s * t / q));
+        let band = match ask.size {
+            Size::Radius(r) => {
+                Segment::arc(Point2::new(-s, -r.mm()), on_flat, on_slant, Sense::Reversed)
+            }
+            _ => Segment::line(on_flat, on_slant),
+        };
+        let turns = [on_slant, Point2::new(0.0, 0.0), on_flat];
+        let (body, walls) = self.extruded(&turns, Some(band), reach.half, cx)?;
+        let face = *walls.last().ok_or(InsertError::Full)?;
+        let deep = 4.0 * ask.size.scale().mm().max(s);
+        let low = -2.0 * deep * (1.0 + t);
+        let wedge = [
+            Point2::new(0.0, 0.0),
+            Point2::new(-deep, 0.0),
+            Point2::new(-deep, low),
+            Point2::new(deep, low),
+            Point2::new(deep, -t * deep),
+        ];
+        let (wedge, sides) = self.extruded(&wedge, None, reach.half, cx)?;
+        let (Some(&f), Some(&g)) = (sides.first(), sides.last()) else {
+            return Err(InsertError::Full);
+        };
+        let alone = BlendAsk {
+            edges: vec![crate::corner::shared_edge(&wedge, f, g).ok_or(InsertError::Full)?],
+            size: ask.size.clone(),
+            section: ask.section,
+        };
+        let made = blend_with(&wedge, &[alone], &BlendOptions::default(), cx)?.made;
+        Ok((body, face, made.first().map(|m| m.blend.clone())))
+    }
 }
 
 /// The blend of `body` with the whole rim's band (module docs).
@@ -621,7 +673,7 @@ struct Prism {
 /// # Errors
 ///
 /// [`InsertError::WholeRim`] where a step does not finish, and [`blend_with`]'s errors of the
-/// body without the flat end face.
+/// body run on over the flat end face.
 pub(crate) fn ring(
     body: &Brep,
     asks: &[BlendAsk],
@@ -629,25 +681,41 @@ pub(crate) fn ring(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let refuse = |cause: KeepError| InsertError::WholeRim {
-        face: found.end,
-        cause,
-    };
+    let failed = |e| found.refuse(KeepError::Boolean(e));
     let (rim_ask, crease_ask) = found.asks;
     let ask = asks.get(rim_ask).ok_or(InsertError::Full)?;
-    let open = scx_local::delete_faces(body, &[found.end], cx)
-        .map_err(|e| refuse(KeepError::Delete(e)))?;
+    let reach = found.reach(&ask.size);
+    let free = |c| operand_origins(c, |_| vec![Origin::Free]);
+    // perf: PF7156: a cap and its union, the ring's blend and one cut, where the corners refused
+    // before; where the crease is picked, its band alone on a wedge and a second cut too
+    let cap = found.cap(&reach, cx)?;
+    let open = boolean(body, &cap, BooleanOp::Union, cx).map_err(failed)?;
+    let mut work = open.report.work;
+    let opened = free(open.changes);
+    let slant = descends(&open.body, &opened, found.slant).ok_or(InsertError::Full)?;
+    // the crease's old ends part the whole ellipse: beside the wall's seam they leave a link
+    // shorter than the rail's own step round the wall, and the rail meets the seam two links on
+    let mut parted: Vec<VertexId> = loop_edges(&open.body, slant)
+        .ok_or(InsertError::Full)?
+        .iter()
+        .filter_map(|&e| open.body.edge(e))
+        .flat_map(|e| [e.start().id(), e.end().id()])
+        .collect();
+    parted.sort_unstable();
+    parted.dedup();
+    let (whole_body, joined) = one_rim(&open.body, &parted, cx).ok_or(InsertError::Full)?;
+    let opened = opened.then(joined, &whole_body, |o| o);
     // the arc's own ball, not the size read again on the whole ellipse
     let size = match ask.size {
         Size::Radius(r) => Size::Radius(r),
         _ => Size::Chamfer(Chamfer::Offsets {
             first: Length::from_mm(found.ball.mid()),
             second: Length::from_mm(found.ball.mid()),
-            along: found.slant,
+            along: slant,
         }),
     };
     let whole = BlendAsk {
-        edges: loop_edges(&open.body, found.slant).ok_or(InsertError::Full)?,
+        edges: loop_edges(&whole_body, slant).ok_or(InsertError::Full)?,
         size,
         section: ask.section,
     };
@@ -655,54 +723,126 @@ pub(crate) fn ring(
         done,
         mut made,
         mut fills,
-    } = blend_with(&open.body, &[whole], opts, cx)?;
+    } = blend_with(&whole_body, &[whole], opts, cx).map_err(|e| found.off_planes(e))?;
+    work += done.report.work;
     for m in &mut made {
         m.ask = rim_ask;
         if !found.rim.contains(&m.edge) {
             m.edge = found.rim.first().copied().unwrap_or(m.edge);
         }
     }
-    // perf: PF7156: the end face's delete, the ring's blend, a prism and one Boolean, where the
-    // corners refused before; where the crease is picked, its band alone on a wedge too
-    let tool = found.prism(ask, cx)?;
-    let cut = boolean(&done.body, &tool.body, BooleanOp::Subtract, cx)
-        .map_err(|e| refuse(KeepError::Boolean(e)))?;
-    let work = open.report.work + done.report.work + tool.work + cut.report.work;
-    // the crease's band, read off the prism's face before its names go
-    let band: Vec<MadeFace> = crease_ask
-        .zip(tool.band)
-        .map(|(ask, (face, blend))| {
-            let from = Origin::Operand(Operand::from_raw(1), Entity::Face(face));
-            let chain = made.iter().map(|m| m.chain + 1).max().unwrap_or(0);
-            cut.changes
-                .faces
-                .created
-                .iter()
-                .filter(|(p, os)| cut.body.face(*p).is_some() && os.contains(from))
-                .map(|(p, _)| MadeFace {
-                    face: *p,
-                    edge: found.crease,
-                    chain,
-                    ask,
-                    blend: blend.clone(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let over = [
+        Point2::new(reach.near.x, 0.0),
+        Point2::new(reach.near.x, reach.top),
+        Point2::new(-reach.far, reach.top),
+        Point2::new(-reach.far, 0.0),
+    ];
+    let (over, sides) = found.extruded(&over, None, reach.half, cx)?;
+    let flat = *sides.last().ok_or(InsertError::Full)?;
+    let cut = boolean(&done.body, &over, BooleanOp::Subtract, cx).map_err(failed)?;
+    work += cut.report.work;
+    // what is left of the flat stands for the flat
     let mapped = operand_origins(cut.changes, |e| match e {
-        Entity::Face(f) if f == tool.flat => vec![Origin::Face(found.end)],
+        Entity::Face(f) if f == flat => vec![Origin::Face(found.end)],
         _ => vec![Origin::Free],
     });
     carry_made(&mut made, &mut fills, &mapped, &cut.body);
-    made.extend(band);
-    let changes = open
-        .changes
+    let mut changes = opened
         .then(done.changes, &done.body, |o| o)
         .then(mapped, &cut.body, |o| o);
-    let report = reported(&cut.body, work);
-    Ok(Blended::new(
-        Done::new(cut.body, changes, report),
-        made,
-        fills,
-    ))
+    let mut at = cut.body;
+    if let Some(crease_ask) = crease_ask {
+        let (sliver, face, blend) = found.sliver(ask, &reach, cx)?;
+        let cut = boolean(&at, &sliver, BooleanOp::Subtract, cx).map_err(failed)?;
+        work += cut.report.work;
+        let from = Origin::Operand(Operand::from_raw(1), Entity::Face(face));
+        let chain = made.iter().map(|m| m.chain + 1).max().unwrap_or(0);
+        let band: Vec<FaceId> = cut
+            .changes
+            .faces
+            .created
+            .iter()
+            .filter(|(p, os)| cut.body.face(*p).is_some() && os.contains(from))
+            .map(|(p, _)| *p)
+            .collect();
+        let mapped = free(cut.changes);
+        carry_made(&mut made, &mut fills, &mapped, &cut.body);
+        for (face, blend) in band.into_iter().filter_map(|f| Some((f, blend.clone()?))) {
+            made.push(MadeFace {
+                face,
+                edge: found.crease,
+                chain,
+                ask: crease_ask,
+                blend,
+            });
+        }
+        changes = changes.then(mapped, &cut.body, |o| o);
+        at = cut.body;
+    }
+    let report = reported(&at, work);
+    Ok(Blended::new(Done::new(at, changes, report), made, fills))
+}
+
+/// `body` with each vertex of `parted` that ends two edges only taken out, the two joined into
+/// one. The body's own piece of the ellipse and the cap's come from two readings of the same wall
+/// and plane, apart by rounding, and neither records an accuracy: the joined edge records how far
+/// the kept curve lies from the other piece, a bound with no certificate. A vertex whose join is
+/// refused stays.
+fn one_rim(body: &Brep, parted: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
+    let mut draft = body.edit();
+    let record = |acc: Accuracy| {
+        Arc::new(Recorded {
+            acc,
+            basis: Basis::Unproven(Cert {
+                claim: Claim::CurveOnSurfaces,
+                bound: acc.length(),
+                method: Method::Interval,
+                reads: Reads::NONE,
+            }),
+        })
+    };
+    let none = BTreeSet::new();
+    for &v in parted {
+        let pair: Vec<EdgeId> = body.vertex(v)?.edges().map(|e| e.id()).collect();
+        if pair.len() != 2 || draft.join_edges_at(v, &none).is_ok() {
+            continue;
+        }
+        let ends: Vec<EdgeId> = draft.vertex(v)?.edges().map(|e| e.id()).collect();
+        let mut bare = Vec::with_capacity(2);
+        for &e in &ends {
+            let g = draft.edge_mut(e)?;
+            if g.accuracy.is_none() {
+                g.accuracy = Some(record(Accuracy::new(Length::from_mm(0.0))?));
+                bare.push(e);
+            }
+        }
+        match draft.join_curves_at(v, cx.doc) {
+            Ok(j) if bare.len() == ends.len() => {
+                let g = draft.edge_mut(j.survivor)?;
+                let acc = g.accuracy.as_ref()?.acc;
+                g.accuracy = Some(record(acc));
+            }
+            Ok(_) => {}
+            Err(_) => {
+                for e in bare {
+                    draft.edge_mut(e)?.accuracy = None;
+                }
+            }
+        }
+    }
+    draft.finish(cx.doc).ok()
+}
+
+/// The one face of `body` that `face` became.
+fn descends(body: &Brep, changes: &Changes, face: FaceId) -> Option<FaceId> {
+    if body.face(face).is_some() {
+        return Some(face);
+    }
+    let mut made = changes
+        .faces
+        .created
+        .iter()
+        .filter(|(p, os)| body.face(*p).is_some() && os.contains(Origin::Face(face)))
+        .map(|(p, _)| *p);
+    made.next().filter(|_| made.next().is_none())
 }

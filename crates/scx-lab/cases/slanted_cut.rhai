@@ -68,3 +68,13 @@ gate(#{ h: 3.0 });
 gate(#{ h: 3.0, r: 1.0 });
 gate(#{ h: 3.0, blend: "chamfer" });
 gate(#{ kind: "cylinder" });
+sweep("flat", #{ h: [22.0, 23.0, 25.0, 27.0], edges: ["both", "rim"], blend: ["round", "chamfer"], r: [1.0, 2.0, 4.5] });
+// row PF7156: the lab report's setting and its neighbours, either side of the rim's end
+gate(#{ h: 25.0, blend: "chamfer", r: 1.6 });
+gate(#{ h: 25.0, blend: "chamfer", r: 2.0 });
+gate(#{ h: 25.0, blend: "chamfer", r: 4.5 });
+gate(#{ h: 25.0, blend: "chamfer", r: 4.5, seam: 181.0 });
+gate(#{ h: 25.0, r: 3.5 });
+gate(#{ h: 25.0, r: 8.0 });
+gate(#{ h: 22.0, r: 2.0 });
+gate(#{ h: 25.0, r: 4.5, edges: "rim" });

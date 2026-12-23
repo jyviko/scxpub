@@ -210,6 +210,13 @@ pub enum KeepError {
         /// The boss's faces at its foot.
         sides: Vec<FaceId>,
     },
+    /// The trace's planes, square to the picked edge, no longer cut the band one to one at the
+    /// edge's tight ends (row PF7256): the shape goes on, the trace does not. It names no size:
+    /// the one a trace reads there is a station's, not the shape's.
+    Planes {
+        /// The first picked edge of the rim.
+        edge: scx_brep::EdgeId,
+    },
 }
 
 impl KeepError {
@@ -221,7 +228,9 @@ impl KeepError {
             Self::SidesDoNotClose { why: Some(e), .. } => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
-            Self::OtherRound { .. } | Self::SidesNotTold { .. } => ErrorKind::Unsupported,
+            Self::OtherRound { .. } | Self::SidesNotTold { .. } | Self::Planes { .. } => {
+                ErrorKind::Unsupported
+            }
             Self::SealedCut { .. } | Self::SidesDoNotClose { why: None, .. } => ErrorKind::Refused,
             Self::Unbounded { why: Some(e), .. } => e.kind(),
             Self::Unbounded { why: None, .. } => ErrorKind::Defect,
@@ -244,6 +253,11 @@ impl core::fmt::Display for KeepError {
                 f,
                 "a cut of {} faces lies under the fill of a concave round, which would seal it",
                 cut.len()
+            ),
+            Self::Planes { .. } => write!(
+                f,
+                "the band is traced on planes square to the edge, which do not cut it one to one \
+                 at the edge's tight ends (row PF7256)"
             ),
             Self::Unbounded { why: Some(e), .. } => {
                 write!(f, "a through cut's prism has no proved end: {e}")
@@ -3180,6 +3194,7 @@ impl scx_brep::Located for KeepError {
             Self::OtherRound { face } => face.loci(),
             Self::SealedCut { edge, cut } => [edge.loci(), cut.loci()].concat(),
             Self::Unbounded { support, .. } => support.loci(),
+            Self::Planes { edge } => edge.loci(),
             Self::SidesDoNotClose { support, sides, .. }
             | Self::SidesNotTold { support, sides } => [support.loci(), sides.loci()].concat(),
         }
