@@ -271,6 +271,9 @@ struct Wall {
     across: [[f64; 2]; 2],
     /// The whole rim's edges' curves, each in pieces' boxes: centres and half sizes.
     pieces: Vec<(Point3, Vec3)>,
+    /// How far the host runs out across the wall's plane for each length it goes into the air:
+    /// the steepest along the whole rim.
+    lean: f64,
     /// A point of the groove's rim and how near it is good to.
     on_rim: (Point3, f64),
 }
@@ -336,8 +339,14 @@ impl Wall {
             frame,
             across: [[0.0; 2]; 2],
             pieces,
+            lean: 0.0,
             on_rim,
         };
+        for (c, _) in &wall.pieces {
+            let g = off_host(host, *c).ok_or(GrooveTipError::RimLoop(None))?;
+            let up = g.dot(-axis);
+            wall.lean = wall.lean.max(up.abs() / (g + axis * up).length());
+        }
         let range = |d: Vec3| wall.extent(at, d).ok_or(GrooveTipError::RimLoop(None));
         wall.across = [range(frame.x().into())?, range(frame.y().into())?];
         Ok(wall)
@@ -363,12 +372,14 @@ impl Wall {
     }
 
     /// `body` less this wall's slab, `deep` into the groove's air, and the wall's whole rim on
-    /// it. The slab runs past the rim's box by [`super::MARGIN`] of its size.
+    /// it. The slab runs past the rim's box as far as the host leans out over its depth, and by
+    /// [`super::MARGIN`] of both.
     ///
     /// # Errors
     ///
     /// The block's, the Boolean's, [`rim_loop`]'s, and [`GrooveTipError::SlabSide`] where the
-    /// part runs out through the slab's sides.
+    /// part runs out through the slab's sides, or the slab cuts the host a second time (its far
+    /// side, which the other wall's slab could take too).
     fn cut(
         &self,
         body: &Brep,
@@ -381,7 +392,8 @@ impl Wall {
         let f = &self.frame;
         let (x, y, z) = (Vec3::from(f.x()), Vec3::from(f.y()), Vec3::from(f.z()));
         let [[x0, x1], [y0, y1]] = self.across;
-        let (mx, my) = (super::MARGIN * (x1 - x0), super::MARGIN * (y1 - y0));
+        let out = self.lean * deep * (1.0 + super::MARGIN);
+        let [mx, my] = [x1 - x0, y1 - y0].map(|w| super::MARGIN * w + out);
         let corner = f.origin() + x * (x0 - mx) + y * (y0 - my);
         let frame = Frame::new(corner, z, x).ok_or_else(defect)?;
         let size = [(x1 - x0) + 2.0 * mx, (y1 - y0) + 2.0 * my, deep].map(Length::from_mm);
@@ -405,6 +417,14 @@ impl Wall {
         let zone = body.resolution().zone().mm();
         let loops = wall_loops(&done.body, f.origin(), z, zone);
         let rim = rim_loop(&done.body, &loops, host, self.on_rim, budget, cx.stop)?;
+        let on_host = |e: &EdgeId| {
+            faces_of(&done.body, *e)
+                .iter()
+                .any(|&f| done.body.face(f).is_some_and(|f| f.surface() == host))
+        };
+        if loops.iter().filter(|l| l.iter().any(on_host)).count() != 1 {
+            return Err(GrooveTipError::SlabSide);
+        }
         // the slab is no operand of the blend's: what came of it is new
         done.changes = own(done.changes, &[]);
         Ok(Cut { done, rim })
@@ -422,6 +442,24 @@ impl Wall {
             || (n.dot(axis).abs() <= SAME_AXIS
                 && (t.frame().origin() - self.frame.origin()).dot(n).abs() <= zone)
     }
+}
+
+/// The direction square to the torus or cylinder `host` at its point nearest `p`; `None` for
+/// another kind, or where `p` is on its axis.
+fn off_host(host: &Surface, p: Point3) -> Option<Vec3> {
+    let across = |f: &Frame| {
+        let (q, z) = (p - f.origin(), Vec3::from(f.z()));
+        q - z * q.dot(z)
+    };
+    let g = match host {
+        Surface::Torus(t) => {
+            let ring = across(t.frame()).normalized()?.as_vec() * t.major().mm();
+            (p - t.frame().origin()) - ring
+        }
+        Surface::Cylinder(c) => across(c.frame()),
+        _ => return None,
+    };
+    g.normalized().map(scx_num::vector3d::UnitVec3::as_vec)
 }
 
 /// Whether `made`'s distances are held at every station along its edge.
