@@ -20,7 +20,10 @@
 //!   pcurve exact ([`scx_surface::pcurve_of`]: a line on the plane, a conic through the cone's chart),
 //!   the rail's the trace's own on its support;
 //! - the two caps on those planes, each between the edge's end point, the rib and the rails'
-//!   ends, bounded by the planes' sections of the supports (a line, a conic).
+//!   ends, bounded by the planes' sections of the supports (a line, a conic). An end face that
+//!   is no plane (a net) leaves the cap square to the edge past it ([`past_end`], row
+//!   `PF6026`), and the Boolean cuts the round at the face: only where the body is proved to
+//!   have nothing in `W` past the end ([`nothing_past`]).
 //!
 //! `W` then lies between the end faces' planes as written, and is taken from the body (row
 //! SD8: the caps once stood square to the edge past its ends and `W` was cut by the slab
@@ -40,16 +43,21 @@ use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Closed, Plane, Surface};
 
-use crate::crease_trim::{Creased, end_plane};
+use crate::carry_on::{stopped, stops};
+use crate::crease_trim::{Creased, Cut, end_plane};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, closed_region};
-use crate::{BlendAsk, FaceEnd, FaceRail, GeomError, InsertError, MadeFace, Plan, PlanError, Rib};
+use crate::{
+    Bend, BlendAsk, FaceEnd, FaceRail, GeomError, InsertError, MadeFace, Plan, PlanError, Rib,
+};
 
 /// Where centres fold back past an end, how far the march runs on past that end, as a share
 /// of the way to the fold (the trace ends short of the fold, where the band ends).
@@ -58,7 +66,7 @@ const MARCH_TO: f64 = 0.75;
 /// The body less the round of `plan`'s one edge on a plane and a cone wall (the module docs),
 /// whose centres fold back at the edge parameter `fold` where given; `None` where the round
 /// is not built here (the crease's refusal then stands): more than one edge, a fold on the
-/// edge, an end face that is not a plane, no trace across both end faces' planes, or a piece
+/// edge, an end past which `W` is not proved to meet nothing ([`nothing_past`]), no trace across both end faces' planes, or a piece
 /// that does not build (a Boolean stage that does not read the region yet among them). Nothing is tried
 /// again: each `None` is the one answer.
 ///
@@ -156,21 +164,50 @@ pub(crate) fn cone_wall(
     }
     // the caps on the edge's end faces' planes, at its ends (row SD8), each normal along
     // the edge: the start's toward the edge, the end's away from it
-    let stations = [ts, te];
     let mut chain_faces: Vec<FaceId> = fins.clone();
     chain_faces.extend(run.faces());
     let keep = curve.point(0.5 * (ts + te));
-    let (Some(p0), Some(p1)) = (
-        end_plane(body, v0, &chain_faces, keep),
-        end_plane(body, v1, &chain_faces, keep),
-    ) else {
+    // at an end face that is not a plane, square to the edge past it ([`past_end`])
+    let mut caps = Vec::with_capacity(2);
+    let mut run_on = Vec::new();
+    for (v, t, way) in [(v0, ts, -1.0), (v1, te, 1.0)] {
+        let cap = match end_plane(body, v, &chain_faces, keep) {
+            Some(c) => Some((t, c)),
+            None if planned.bend() == Bend::Convex
+                && crate::crease_trim::end_face(body, v, &chain_faces).is_some() =>
+            {
+                let feet = run
+                    .blend()
+                    .supports()
+                    .each_ref()
+                    .map(|s| s.surface().point(s.rail().point(t)));
+                run_on.push((t, way));
+                past_end(
+                    &spine,
+                    &End {
+                        t,
+                        way,
+                        feet,
+                        within: [lo, hi],
+                    },
+                )
+            }
+            None => None,
+        };
+        let Some(cap) = cap else {
+            return Ok(None);
+        };
+        caps.push(cap);
+    }
+    let &[(t0, p0), (t1, p1)] = caps.as_slice() else {
         return Ok(None);
     };
+    let stations = [t0, t1];
     // each cap's plane and each rail's crossing of it
     let mut frames = Vec::with_capacity(2);
     // per station, each rail's crossing
     let mut crossings: Vec<f64> = Vec::with_capacity(4);
-    for (t, dir) in [(ts, p0.normal), (te, -p1.normal)] {
+    for (t, dir) in [(t0, p0.normal), (t1, -p1.normal)] {
         let at = spine.point(t);
         // the reference axis least along the plane's normal, chosen up front
         let up = if dir.z.abs() < dir.x.abs().max(dir.y.abs()) {
@@ -273,6 +310,24 @@ pub(crate) fn cone_wall(
         return Ok(None);
     };
     let Written { body: w, round } = written;
+    // past an end face that is no plane `W` runs on: what it meets there is proved first
+    let [r0, r1] = face.rails();
+    for (t, way) in run_on {
+        let (Some(out), Some(held)) = (spine.tangent_dir(t, Approach::Above), w.bounding_box())
+        else {
+            return Ok(None);
+        };
+        let cap = if way < 0.0 { t0 } else { t1 };
+        // a point of `W` between the end and the cap: beside the edge, short of the round
+        let m = 0.5 * (t + cap);
+        let e = spine.point(m);
+        let chord = r0.curve().point(m) + (r1.curve().point(m) - r0.curve().point(m)) * 0.5;
+        let inside = e + (chord - e) * 0.2;
+        let end = (spine.point(t), out.as_vec() * way);
+        if !nothing_past(body, &held, end, inside, budget, cx)? {
+            return Ok(None);
+        }
+    }
     budget.charge(1)?;
     cx.stop.check()?;
     // perf: the op is 1.7-2.7x the pin's on the cone-wall rounds and chamfers (5.2x at turn
@@ -300,6 +355,111 @@ pub(crate) fn cone_wall(
         return Ok(None);
     }
     Ok(Some((done.body, changes, made, Vec::new())))
+}
+
+/// An end of the edge whose cap [`past_end`] places.
+struct End {
+    /// The edge's parameter there, and which way it leaves the edge.
+    t: f64,
+    way: f64,
+    /// The ball's feet there.
+    feet: [Point3; 2],
+    /// Where the band runs from and to.
+    within: [f64; 2],
+}
+
+/// The cap of `W` past an end face that is no plane (row `PF6026`): square to the edge, a
+/// quarter of the section past the end, so the Boolean cuts the round at the end face itself,
+/// as the pin cuts its sheet by the end face's surface (`bound_open_fillet_ends`). The station
+/// and the cut, its normal towards the edge; `None` where the band ends short of it. The cap
+/// alone proves nothing of what `W` meets past the end: [`nothing_past`] does, once `W` is
+/// written.
+fn past_end(spine: &Curve, end: &End) -> Option<(f64, Cut)> {
+    let at = spine.point(end.t);
+    let [a, b] = end.feet;
+    let size = (a - at).length().max((b - at).length());
+    let [run] = spine.jet::<1>(end.t, Approach::Above).d;
+    let t = end.t + end.way * 0.25 * size / run.length();
+    if !(end.within[0] < t && t < end.within[1]) {
+        return None;
+    }
+    let normal = spine.tangent_dir(t, Approach::Above)?.as_vec() * -end.way;
+    let at = spine.point(t);
+    Some((t, Cut { at, normal }))
+}
+
+/// The most parts [`nothing_past`] halves one face into.
+const PARTS: usize = 1024;
+
+/// Whether it is proved that `body` has no material in the part of the box `within` more than
+/// the zone past `at` along `out` (an edge's end, and the way the edge leaves the body there):
+/// no face of the body, the end face and the supports among them, comes into that part, so it
+/// is all material or all empty, and `inside`, a point of it, is outside the body.
+///
+/// Each face's uv box is halved until each part is enclosed before the end or clear of the
+/// box; a part that stays in it is no proof, also where the face's trim leaves it out.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn nothing_past(
+    body: &Brep,
+    within: &Extent3d,
+    (at, out): (Point3, Vec3),
+    inside: Point3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let zone = body.resolution().zone().mm();
+    if !((inside - at).dot(out) > zone && within.min_distance_to_point(inside) <= 0.0) {
+        return Ok(false);
+    }
+    // the end along `out`, less the rounding of the products
+    let end = at.to_vec().dot(out) + zone;
+    let end = end - 16.0 * f64::EPSILON * (at.to_vec().length() + within.size().length());
+    for f in body.faces() {
+        let (s, Some(whole)) = (f.surface(), f.uv_box()) else {
+            return Ok(false);
+        };
+        let mut open = vec![whole];
+        let mut seen = 0_usize;
+        while let Some(b) = open.pop() {
+            budget.charge(1)?;
+            cx.stop.check()?;
+            seen += 1;
+            if seen > PARTS {
+                return Ok(false);
+            }
+            if s.range_along(out, b).is_some_and(|r| r.hi <= end)
+                || s.box_over(b)
+                    .is_some_and(|x| x.min_distance_squared(within) > 0.0)
+            {
+                continue;
+            }
+            let (lo, hi) = (b.min(), b.max());
+            let m = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+            let across = |a: Point2, b: Point2| s.point(a).distance(s.point(b));
+            let along_u = across(Point2::new(lo.x, m.y), Point2::new(hi.x, m.y))
+                >= across(Point2::new(m.x, lo.y), Point2::new(m.x, hi.y));
+            let halves = if along_u {
+                [[lo.x, lo.y, m.x, hi.y], [m.x, lo.y, hi.x, hi.y]]
+            } else {
+                [[lo.x, lo.y, hi.x, m.y], [lo.x, m.y, hi.x, hi.y]]
+            };
+            for [x0, y0, x1, y1] in halves {
+                let Some(h) = Extent2d::from_bounds(x0, y0, x1, y1) else {
+                    return Ok(false);
+                };
+                open.push(h);
+            }
+        }
+    }
+    match scx_bodyq::classify_point(body, inside, budget, cx.stop) {
+        Ok(scx_bodyq::PointClass::In(r)) => Ok(body.region(r).is_some_and(|r| !r.is_solid())),
+        Ok(_) => Ok(false),
+        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
+        Err(_) => Ok(false),
+    }
 }
 
 /// What `W` is written from ([`write`]).
