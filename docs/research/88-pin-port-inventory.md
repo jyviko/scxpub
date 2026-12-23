@@ -150091,3 +150091,34 @@ After review (t2 1225Q): the wall's axis is read where it meets the flat, wherev
 normal by more than the tolerance over the height built in keeps the corners' path; the scope is checked before a size is refused; a setback, turn or
 corner style keeps the corners' path; the joined rim records the whole move of every join, common ends included, and a piece moved further than the
 approximation tolerance stays apart; the crease's band comes from the crease in the changes, and each band names the ask its edge is in.
+## PF7091 as built (12-23, area-near-pairs-3a): the sampled distance walks the rims
+
+- Case: a tube coped 2 off another, the cope's axis leaning 2.5e-5. Sample read 2.0005 for 1.9995. A round of alternating
+  projections moves by the gap times the slope, 5e-5 mm, so it stops where it started, and the gap changes by 1e-3 along the end,
+  less than the mesh's chord, so the seeds do not say which end is low. The pin's adapter stops short the same way.
+- Now (`contact/sampled/rims.rs`), in the same Sample arm (`Owed::SeededNearest`): each edge of a seeded face is walked against the
+  other face, and two edges near a seed along each other: nine points and the seed's, then golden sections where they could still end
+  nearer than the best pair. Run whatever the rounds did. A point is put on every face of the edge and the farthest is read, so a
+  fitted rim's own error is not measured.
+- Right to 1e-9 on the case from all the seeds and from each of the end's four sides alone, both orders, at 0 and x = 1800.
+- A second wrong value it cures: a rod of radius 5 leaning over a plate, its end's rim lowest, read 2.4751 for 1.0060 (the pin is right).
+- Not covered: a valley narrower than an eighth of the edge and away from the seed; two free-form faces nearest inside both (PF6726).
+- Still sampled, the bracket's lower end 0. To prove it takes the Prove arm's bound: on this pair that runs out of 2M units on main, and
+  closes at 47G instructions with PF6170.
+- Cost of a call, instructions, millions: scx a test build with the seeds given, main | now; the pin a release build, its own mesh seeds,
+  which it finds again within the call.
+
+| pair | main | now | pin |
+|---|---|---|---|
+| blocks | 1.5 | 2.5 | 11.1 |
+| ball on block | 9.4 | 9.5 | 16.3 |
+| rod in a coaxial bore | 4.8 | 6.9 | 1206 |
+| skew rod by block | 4.6 | 5.6 | 9.5 |
+| skew rod over plate | 4.3 (wrong) | 5.3 | 117 |
+| rod along a plate | 7.7 | 9.2 | 226 |
+| parallel rods | 5.3 | 6.4 | 168 |
+| coped T | 20.8 | 42.2 | 287 |
+| leaning cope | 92.5 (wrong) | 306 | 312 (5e-4 too far) |
+
+- Tests: scx-make `sc_coped_distance`. sampled: prove+sample. retries: none; the least from the other face's surface is found first, and the
+  one on the face alone where that one's foot is off it. slow-downs: Sample, 1.0 to 3.3 times, above.

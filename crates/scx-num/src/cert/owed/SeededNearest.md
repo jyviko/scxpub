@@ -9,7 +9,13 @@ nearer end), and beside that pair the points at which the two features face each
 their axes and centres (`contact/sampled/facing.rs`, the pin's #33138 `settle_from_cores` with
 `cad-geom/src/facing.rs`: closed forms against a plane and between two cylinders, at most 32
 rounds from a core otherwise), since projections between features nearly side by side hardly turn
-towards their nearest pair; a face point off its face is dropped. A pair with a free-form face or
+towards their nearest pair; a face point off its face is dropped. Each edge of either face is then
+walked against the other face, and two edges near the seed along each other: the distance read at
+nine points of the edge and beside the seed, the least closed in on by golden sections
+(`contact/sampled/rims.rs`, row PF7091; SolidCraft has none, and reads a cope that leans 2.5e-5
+some 5e-5 too far), so that where the gap changes slowly along a rim the answer is its least and
+not where the rounds stopped. A valley narrower than an eighth of the edge and away from the seed
+is missed. A pair with a free-form face or
 a cone is searched instead by moving both its points at once (`contact/sampled/joint.rs`, row
 PF6726, no pin method: the pin's rounds read too far there): half the squared distance is
 minimised over both features' parameters by damped Newton steps, at most 128 of them, from the

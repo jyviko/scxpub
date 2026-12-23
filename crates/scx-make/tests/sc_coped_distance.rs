@@ -123,13 +123,17 @@ fn a_coped_t_stands_off_its_tube_by_the_gap_under_sample() {
     let off_axis = |p: Point3| (p.y * p.y + p.z * p.z).sqrt();
     assert!((off_axis(w.a.point) - 22.0).abs() < 1e-9, "{w:?}");
     assert!((off_axis(w.b.point) - 20.0).abs() < 1e-9, "{w:?}");
-    let Entity::Face(fh) = w.b.entity else {
-        panic!("{w:?}")
+    // Every point is as near, so H's may be on its outer side's seam or rim.
+    let outer = h
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 20.0).abs() < 1e-12))
+        .unwrap();
+    let on_outer = match w.b.entity {
+        Entity::Face(f) => f == outer.id(),
+        Entity::Edge(e) => outer.uses().any(|u| u.edge().id() == e),
+        _ => false,
     };
-    assert!(
-        matches!(h.face(fh).unwrap().surface(), Surface::Cylinder(c) if (c.radius().mm() - 20.0).abs() < 1e-12),
-        "{w:?}"
-    );
+    assert!(on_outer, "{w:?}");
     assert!(budget.used() < 1 << 20, "{}", budget.used());
 }
 
@@ -208,4 +212,156 @@ fn a_rod_in_a_coaxial_bore_stands_off_by_the_clearance_under_sample() {
     let dist = w.a.point.distance(w.b.point);
     assert!((dist - 0.3).abs() < 1e-9, "{gap:?}");
     assert!(budget.used() < 1 << 20, "{}", budget.used());
+}
+
+/// The sampled arm's distance from `a` to `b` from `pairs`, with its witness points: marked as
+/// sampled, nothing proved below it, its upper end the witness's own distance.
+fn sampled(a: &Brep, b: &Brep, pairs: &[NearSeed], what: &str) -> (f64, Point3, Point3) {
+    let seeds = Seeds {
+        pairs,
+        chord: [CHORD, CHORD],
+    };
+    let mut budget = Budget::new(1 << 20);
+    let d = faces_nearest(
+        a,
+        &faces(a),
+        b,
+        &faces(b),
+        &seeds,
+        Aim::Width(1e-7),
+        Proofs::Sample,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert!(d.is_sampled(), "{what}");
+    let gap = d.settle_with(|_| {});
+    let w = gap.witness.unwrap();
+    let dist = w.a.point.distance(w.b.point);
+    assert_eq!(gap.gap.lower(), 0.0, "{what}");
+    assert!(
+        gap.gap.upper() >= dist && gap.gap.upper() - dist < 1e-11,
+        "{what}: {gap:?}"
+    );
+    (dist, w.a.point, w.b.point)
+}
+
+/// Row PF7091: V's cope leans, so its gap to H runs from 2 - 5e-4 to 2 + 5e-4 along the 40 of
+/// the end, less than the display chord: the nearest mesh points say nothing of where it is
+/// least, and a round of projections moves 5e-5. The cope's cylinder, of radius 22 about an axis
+/// of slope `lean` through H's axis at V's middle, stands `22 sqrt(1 + lean^2) - 20 lean` over
+/// H's axis at the end's low side, 20 from V's axis: the least. From all the seeds, and from any
+/// one of the end's four sides alone.
+#[test]
+fn a_leaning_cope_is_nearest_at_its_low_side_from_any_seed() {
+    let lean = 2.5e-5_f64;
+    let long = (1.0 + lean * lean).sqrt();
+    let want = 22.0 * long - 20.0 * lean - 20.0;
+    for x in [0.0, 1800.0] {
+        let h = tube([x, 0.0, 0.0], [1.0, 0.0, 0.0], 400.0);
+        let v = tube([x + 200.0, 0.0, 0.0], [0.0, 1.0, 0.0], 100.0);
+        let cutter = cyl(
+            [x + 150.0, -50.0 * lean, 0.0],
+            [1.0 / long, lean / long, 0.0],
+            22.0,
+            100.0,
+        );
+        let v = cut(&v, &cutter);
+        let all = seeds(&v, &h);
+        let nearest_to = |at: Point3| {
+            let far = |s: &NearSeed| s.a.1.distance(at);
+            *all.iter().min_by(|s, t| far(s).total_cmp(&far(t))).unwrap()
+        };
+        let sides = [(-20.0, 0.0), (20.0, 0.0), (0.0, 20.0), (0.0, -20.0)];
+        let alone = sides.map(|(dx, z)| {
+            let y = (22.0_f64 * 22.0 - z * z).sqrt();
+            vec![nearest_to(Point3::new(x + 200.0 + dx, y, z))]
+        });
+        for (k, pairs) in alone.iter().chain([&all]).enumerate() {
+            let turned: Vec<NearSeed> = pairs.iter().map(|s| NearSeed { a: s.b, b: s.a }).collect();
+            let what = format!("from {x}, seeds {k}");
+            let (d, p, _) = sampled(&v, &h, pairs, &what);
+            let (e, _, q) = sampled(&h, &v, &turned, &what);
+            for (d, p) in [(d, p), (e, q)] {
+                // to the resolution of the body's own rim: the place is where the outer wall
+                // and the cope were met, a slope of `lean` away from the distance
+                assert!((d - want).abs() < 1e-9, "{what}: {d} against {want}");
+                assert!((p.x - (x + 180.0)).abs() < 1e-3, "{what}: {p:?}");
+            }
+        }
+    }
+}
+
+/// A rod of radius 5 leaning 1e-5 over a plate, seeded at its high end: nearest at its low end,
+/// and where the plate ends first, at the plate's edge. Its axis stands 35 + `gap` over the
+/// plate's foot at its low end, so the lowest point of the end's circle is `5 cos` of the lean
+/// below that; over the plate's edge, 10 on, the axis is `10 slope` higher, and the edge's
+/// distance from the axis is that height times the lean's cosine.
+#[test]
+fn a_leaning_rod_is_nearest_a_plate_at_its_low_end_or_the_plates_edge() {
+    let (gap, slope) = (0.5, 1e-5_f64);
+    let long = (1.0 + slope * slope).sqrt();
+    let rod = cyl(
+        [15.0, 20.0, 35.0 + gap],
+        [1.0 / long, 0.0, slope / long],
+        5.0,
+        30.0,
+    );
+    let under = |b: &Brep, n: Point3| {
+        let near = |s: &(FaceId, Point3)| s.1.distance(n);
+        corners(b)
+            .into_iter()
+            .min_by(|s, t| near(s).total_cmp(&near(t)))
+            .unwrap()
+    };
+    for (from, at, want) in [
+        (0.0, 15.0, gap + 5.0 - 5.0 / long),
+        (25.0, 25.0, (5.0 + gap + 10.0 * slope) / long - 5.0),
+    ] {
+        let plate = cuboid([from, 0.0, 0.0], [60.0, 40.0, 30.0]);
+        let side = |b: &Brep, want: &dyn Fn(&Surface, Point3) -> bool, p: Point3| {
+            let face = b
+                .faces()
+                .find(|f| want(f.surface(), f.bounding_box().unwrap().mid()))
+                .unwrap();
+            (face.id(), p)
+        };
+        let round = side(
+            &rod,
+            &|s, _| matches!(s, Surface::Cylinder(_)),
+            under(&rod, Point3::new(44.0, 20.0, 30.0)).1,
+        );
+        let top = side(
+            &plate,
+            &|_, c| (c.z - 30.0).abs() < 1e-3,
+            Point3::new(44.0, 20.0, 30.0),
+        );
+        let what = format!("a plate from {from}");
+        let (d, _, p) = sampled(&rod, &plate, &[NearSeed { a: round, b: top }], &what);
+        assert!((d - want).abs() < 1e-11, "{what}: {d} against {want}");
+        assert!((p.x - at).abs() < 1e-3, "{what}: {p:?}");
+        let (d, p, _) = sampled(&plate, &rod, &[NearSeed { a: top, b: round }], &what);
+        assert!((d - want).abs() < 1e-11, "{what}: {d} against {want}");
+        assert!((p.x - at).abs() < 1e-3, "{what}: {p:?}");
+    }
+}
+
+/// A rod leaning over a plate, its low end's rim nearest the plate's top: the end's centre is
+/// 6 up, and the rim comes down by the radius times the cosine of the axis's lean. The rounds
+/// find the far end or the side; only the walk along the rim gives the low point, a place where
+/// rounding decides whether a point is inside the end's own face.
+#[test]
+fn a_rod_leaning_over_a_plate_is_nearest_at_its_ends_rim() {
+    let axis = [1.0, 0.2, 0.05_f64];
+    let long = axis.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let want = 6.0 - 5.0 * (1.0 + 0.2 * 0.2_f64).sqrt() / long;
+    let plate = cuboid([0.0; 3], [60.0, 40.0, 25.0]);
+    let rod = cyl([15.0, 20.0, 31.0], axis.map(|x| x / long), 5.0, 30.0);
+    for (a, b, what) in [
+        (&plate, &rod, "plate to rod"),
+        (&rod, &plate, "rod to plate"),
+    ] {
+        let (d, ..) = sampled(a, b, &seeds(a, b), what);
+        assert!((d - want).abs() < 1e-9, "{what}: {d} against {want}");
+    }
 }

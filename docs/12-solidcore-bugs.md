@@ -2478,6 +2478,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - Evidence: `pin_defects::ht_voxels`; `truth_tv14.rs` in `scx-algo`, `a_point_before_the_box_is_in_the_first_voxel`; research 83 §9.
 - Seen: pin 22d4cd3e4c and earlier. Fixed in the pin at #33810 (pin 0c0da31e54): a point before the grid goes to its first cell. The infinite cell ends near the limit of `f64` remain.
 
+### `distance-along-a-leaning-cope-reads-far`
+
+**The distance between a tube and another coped round it reads too far where the gap changes slowly along the end.**
+
+- Input: a tube of radii 20 and 17 along x, 400 long; the same tube along y from its middle, 100 long, its end cut by the cylinder of radius 22 about the first tube's axis turned by the slope 2.5e-5 in the plane of the two axes about their meeting point. `body_distance` (SolidCraft's adapter over solidcore) between the two.
+- Truth: 22 sqrt(1 + s^2) - 20 s - 20 = 1.999500007 for the slope s = 2.5e-5: the cut cylinder's height over the first tube's top at the end's low side, 20 from the second tube's axis.
+- solidcore (4ea5c83307): 1.999546647651, marked exact; the same at x = 1800. Its alternating projections move toward the low side by a small share of what is left each round and stop on the way.
+- scx: its Sample arm, the same method, read 2.0005, the end's high side, until PF7091: it now walks the rims to the low side. Prove runs out of work on this pair (row PF6170).
+- Evidence: `crates/scx-make/tests/sc_coped_distance.rs`, `a_leaning_cope_is_nearest_at_its_low_side_from_any_seed`.
+- Row: PF7091 (scx, done). Seen: pin 4ea5c83307.
+
 ### `distance-to-skew-box-assumes-square`
 
 **The distance from a point to a skewed box is wrong.**
