@@ -2201,18 +2201,18 @@ impl<'a> Search<'a> {
         Some(k_operator(&m, &c, &gm, &cx, &y))
     }
 
-    /// What the feet of `ts` in `y` (a box holding the search box's `U x V`, `uv`) are:
-    /// proved in a box ([`Self::foot_tight`]), or none in `uv` with its surroundings past the
-    /// extent's sides ([`Self::near_clip`]). Those are read in parts: `uv` with the coincidence
-    /// past its sides ([`Self::on_clip`]), and the strips past them, where a foot is read by its
-    /// distance like any other ([`Self::strips`]). `y` is hulled with the first, and Krawczyk's image of it holds
-    /// every foot in it: where the image misses that part no foot of `ts` lies there. A foot
-    /// the image shows elsewhere in `y` is another box's (row PF2812: a line leaving a ridge
-    /// had its foot in the next box, inside `y`, and the search was left undecided). The hull
-    /// is the box the proof needs, stated up front, not a second try: `y` alone, grown from a
-    /// search box at the floor, can be narrower than the band past a side across a slow
-    /// direction (`tol / |S_v|`, row PF2739), and could then prove nothing. `None` where
-    /// neither is proved.
+    /// What the feet of `ts` in `y` (a box holding the search box's `U x V`, `uv`) are: proved
+    /// in a box ([`Self::foot_tight`]), or none in `uv` with its surroundings past the extent's
+    /// sides ([`Self::near_clip`]). Those are read in parts: `uv` with the coincidence past its
+    /// sides ([`Self::on_clip`]), and the strips past them, where a foot is read by its
+    /// distance like any other ([`Self::strips`]). `y` is hulled with the first, and Krawczyk's
+    /// image of it holds every foot in it: where the image misses that part no foot of `ts`
+    /// lies there. A foot the image shows elsewhere in `y` is another box's (row PF2812: a line
+    /// leaving a ridge had its foot in the next box, inside `y`, and the search was left
+    /// undecided). The hull is the box the proof needs, stated up front, not a second try: `y`
+    /// alone, grown from a search box at the floor, can be narrower than the band past a side
+    /// across a slow direction (`tol / |S_v|`, row PF2739), and could then prove nothing.
+    /// `None` where neither is proved.
     fn feet_in(&self, job: &Job, y: [Ivl; 2], ts: Ivl, uv: [Ivl; 2]) -> Option<Found> {
         let path = if self.at_side(uv) {
             self.path_outside(job, y, uv, ts)
@@ -2237,10 +2237,11 @@ impl<'a> Search<'a> {
     /// What the feet of `ts` are in the strips past the extent's sides that `c` reaches, out to
     /// where ([`Self::near_clip`]) a point of `c` within `tol` may have its foot: none within
     /// `tol`, or the one proved in `path`, the box about the feet's path where that leaves the
-    /// search's own ([`Self::path_outside`]); `None` where neither is proved. The strips run as far along the side as across it: a foot past
-    /// the side beside the next box is no point of the extent, and that box may be dropped as
-    /// farther than `tol` from the curve though `c` is not (row PF2812: a line up a ridge, its
-    /// feet 1.8e-4 past the side and 1e-6 beside the box).
+    /// search's own ([`Self::path_outside`]); `None` where neither is proved. The strips run as
+    /// far along the side as across it: a foot past the side beside the next box is no point of
+    /// the extent, and that box may be dropped as farther than `tol` from the curve though `c`
+    /// is not (row PF2812: a line up a ridge, its feet 1.8e-4 past the side and 1e-6 beside the
+    /// box).
     // perf: per box at a side of the extent whose image misses it, one foot's proof and up to
     // `STRIP_BOXES` parts a side, each two enclosures and at most one image.
     fn strips(&self, job: &Job, c: [Ivl; 2], ts: Ivl, path: Option<[Ivl; 2]>) -> Option<Found> {
@@ -2279,8 +2280,10 @@ impl<'a> Search<'a> {
     }
 
     /// The box about the path of the feet of `ts` near `c`, where Newton's feet of its ends and
-    /// middle do not all lie in `y`: no proof over `y` holds them then, for it needs every foot
-    /// strictly inside, so the box to prove is told by where they lie, before any proof. It is
+    /// middle do not all lie in `y`. A proof over `y` needs the feet strictly inside it, so where
+    /// they lie tells the box to prove before any proof, and one of the two is tried. Newton may
+    /// reach another sheet's foot and pass over a `y` that would have proved: the search box is
+    /// then cut, or left undecided at the floor, never answered by the wrong foot. The box is
     /// [`Self::foot_path`]'s, not hulled with `c`, which the path past a side may lie clear of.
     // perf: three feet by Newton per foot box of a search box at a side of the extent.
     fn path_outside(&self, job: &Job, y: [Ivl; 2], c: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {

@@ -152829,19 +152829,21 @@ space); scx keeps its certified search and now reads the same distance.
   once, as on main. It is no distance from the face, so it no longer follows `read`. `faceface::pieces` drops a scrap only where
   the curve is proved to stay within it of the cut (`Curve::stays_within`), for sections too: by the ends' distance alone a whole
   turn open by 1.3e-5 was dropped once the length passed that.
-- Probe against closed forms, a quarter wall of radius 1 (`tol` 1e-6), wrong or undecided answers, main / this branch:
-
-  | part | none within `tol` | hit past `tol` | undecided |
-  |---|---|---|---|
-  | along the side | 30 / 0 | 0 / 0 | 0 / 0 |
-  | across the corner | 22 / 2 | 4 / 0 | 0 / 0 |
-  | along and across the rim | 33 / 4 | 0 / 6 | 22 / 3 |
-  | up the wall and off the rim | 0 / 0 | 30 / 0 | 16 / 0 |
-
-  The six hits past `tol` along the rim are 1.0025 to 1.0108 `tol` off, inside the 64th.
-- Not fixed, and the same on main: a curve that crosses the surface continued past a side, not touching it, with its nearest
-  point 0.95 `tol` from the corner or rim is none (`Test::None` in `search_range`: Krawczyk's test proves there is no crossing
-  in the box, which does not prove the curve is `tol` away). Row PF7063.
+- `Search::strips`: past the coincidence of a side the rest of that reach is read in parts, each farther than `tol` from the curve,
+  or without a foot, or holding the one foot proved there, which is then read by its distance like any other. The box that foot is
+  proved in is told before any proof (`path_outside`): where Newton's feet of the piece's ends and middle all lie in the search's own
+  foot box it is that box, else the box about their path; one of the two is tried, never both. A line up a ridge (the cut of
+  a grooved ring sector by a screwed disc) had its foot 1.8e-4 past the side and 1e-6 beside the box, and the Boolean refused.
+- `Search::off_tangent`: a box is also clear of the curve by its distance across it, and a meeting at a pole is held only where the
+  curve passes the pole within `tol`. A line 1.27 `tol` past an octant's pole was undecided.
+- PF7063, `Search::search_range`: in a box at a side of the extent, no crossing on the face does not show the curve is `tol` away, as
+  it may cross the surface continued past the side. Such a box is now read by its feet too.
+- PF7063, `Search::edge`: past a corner whose sides lean, the nearest point may be the corner though the feet lie past one side
+  alone. The distance is then read along the step from the corner to the foot, along which the face's points rise to the corner. A
+  corner on a seam is none, as the surface goes on there. Without it 32 lines past an acute corner that main answers rightly were
+  undecided. Main had no proof there: it dropped feet past the uv coincidence unread, the rule that also gave its misses.
+@@TABLE@@
+- Not fixed, the same on main: along a side of a leaning patch a search box at the floor whose feet's box proves nothing is undecided.
 - Tests: `nurbs_hits::` past a corner, past a side, a sheared patch, a round wall's side and corner and off its rim (radius 0.05,
   1, 50), a line past a side the patch slows down past (0.5 to 3 `tol`, both directions), a line touching an edge at its corner (five roundings, both ends, both ways), a line along a side to a corner.
   `a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises`: its upper bound was wrong. The curve rises as
