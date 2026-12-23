@@ -213,6 +213,76 @@ fn a_slanted_cylinders_rim_holds_its_distance_at_its_sharp_middle_and_wide_stati
     }
 }
 
+/// Two leaning walls whose level rim is chamfered 1 (row `PF7481`): a bar of radius 8 leaning 25
+/// degrees, cut level at z = 0 and 20, and a plate 40 x 40 x 10 with a bore of radius 5 leaning 30
+/// degrees. What is removed is the integral round the rim (an ellipse) of the sections' area, 1
+/// along the plane and 1 of arc along the wall in the plane square to the rim, less its moment
+/// times the rim's curvature: 24.304844276 and 16.751347649 mm3, the same at 200 and 400 steps an
+/// arc; the same integral gives the slanted top's 14.961742347 above. One offset round the whole
+/// rim removes 11.934 and 5.374.
+#[test]
+fn a_leaning_bars_and_a_leaning_bores_level_rim_hold_their_distance() {
+    let block = |at: [f64; 3], size: [f64; 3]| {
+        let at = Point3::new(at[0], at[1], at[2]);
+        let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        with_cx(|cx| scx_make::block(&f, size.map(mm), cx).unwrap().body)
+    };
+    // a cylinder about the axis through the origin leaning `lean` degrees from z towards x
+    let leaning = |r: f64, lean: f64| {
+        let (sn, cs) = fmath::sin_cos(lean.to_radians());
+        let axis = Vec3::new(sn, 0.0, cs);
+        let from = Point3::ORIGIN - axis * 40.0;
+        let f = Frame::new(from, axis, Vec3::Y).unwrap();
+        with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(100.0), cx).unwrap().body)
+    };
+    let op = |a: &Brep, b: &Brep, o| with_cx(|cx| boolean(a, b, o, cx).unwrap().body);
+    let bar = op(
+        &leaning(8.0, 25.0),
+        &block([-60.0, -60.0, 0.0], [120.0, 120.0, 20.0]),
+        BooleanOp::Intersect,
+    );
+    let plate = op(
+        &block([-20.0, -20.0, -10.0], [40.0, 40.0, 10.0]),
+        &leaning(5.0, 30.0),
+        BooleanOp::Subtract,
+    );
+    for (what, body, z, full, removed) in [
+        ("bar", bar, 20.0, 4436.945_874_3, 24.304_844_276),
+        ("plate", plate, 0.0, 15_093.100_317_5, 16.751_347_649),
+    ] {
+        let before = vol(&body);
+        assert!((before - full).abs() < 1e-6, "{what}: {before}");
+        let level = |f: FaceId| match body.face(f).unwrap().surface() {
+            Surface::Plane(p) => {
+                p.frame().z().as_vec().z.abs() > 0.5 && (p.frame().origin().z - z).abs() < 1e-9
+            }
+            _ => false,
+        };
+        let wall = |f: FaceId| matches!(body.face(f).unwrap().surface(), Surface::Cylinder(_));
+        let rim: Vec<EdgeId> = body
+            .edges()
+            .filter(|e| e.fins().any(|f| level(f.face)) && e.fins().any(|f| wall(f.face)))
+            .map(|e| e.id())
+            .collect();
+        assert!(!rim.is_empty(), "{what}");
+        let ask = BlendAsk {
+            edges: rim,
+            size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+            section: Section::Chord,
+        };
+        let out =
+            with_cx(|cx| blend(&body, &[ask], cx).unwrap_or_else(|e| panic!("{what}: {e:?}")));
+        full_clean(&out.done.body, what);
+        let got = before - vol(&out.done.body);
+        println!("{what}: removed {got}, off {:+e}", got - removed);
+        assert!(
+            (got - removed).abs() < TOL,
+            "{what}: {got} ({:+e})",
+            got - removed
+        );
+    }
+}
+
 /// A plain cylinder of radius 5, its flat top's rim chamfered 1 on the top and 0.8 on the wall:
 /// a plane square to the circle's axis beside a coaxial cylinder, both sections straight at one
 /// wedge, so constant offsets at its own wedge are the held chamfer (the perf shortcut) and the
