@@ -813,7 +813,7 @@ fn build(
             let (record, _) = m.to_record().map_err(|e| pin_error(i, &e))?;
             let opened = open(record).map_err(|_| lab_refusal(i, "lab_side_unread"))?;
             let doc = scx_brep::Document::default();
-            let mut plain = scx_brep::op::PlainCx::new();
+            let mut plain = PlainCx::new();
             let o = scx_lab::extruded::outline(&opened.body, r, &mut plain.cx(&doc))
                 .map_err(|name| lab_refusal(i, name))?;
             primitive(i, &IDENTITY, Names::None, || {
