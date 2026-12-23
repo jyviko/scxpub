@@ -469,13 +469,12 @@ pub(crate) fn ring(
         },
     };
     // the round traced whole round the edge, both supports continued past their faces
-    // from the start, as the pin's trace runs on them (`plan_continuing`)
+    // from the start, as the pin's trace runs on them (`plan_whole_round`)
     // perf: the chain is planned a second time, on the continued supports
-    let past = crate::plan::plan_continuing(
+    let past = crate::plan::plan_whole_round(
         body,
         asks,
         t.faces,
-        [None, None],
         doc.resolution().approx(),
         budget,
         cx.stop,

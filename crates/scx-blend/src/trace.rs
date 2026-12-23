@@ -1713,7 +1713,7 @@ fn trace_links(
             .iter()
             .map(|l| size_of(l.sole()).scale().mm())
             .collect(),
-        past: !past.is_empty() || past_link.is_some(),
+        past: !(past.is_empty() || rims.is_whole_round()) || past_link.is_some(),
         stop,
         answer: std::cell::OnceCell::new(),
     };
@@ -2978,7 +2978,8 @@ struct ChainSamples<'a> {
     /// The chain's tolerance, and per link its size's scale, in mm.
     tol: f64,
     scales: Vec<f64>,
-    /// Whether the chain runs on past an open end ([`trace_past`]).
+    /// Whether the chain runs on past an open end ([`trace_past`]); not a closed edge's round
+    /// traced whole past its faces ([`closed::Rims::whole_round`]), which has none.
     past: bool,
     stop: &'a Stop,
     answer: std::cell::OnceCell<bool>,
@@ -6205,9 +6206,11 @@ fn run<R: Reach>(
             // tangent end (`c3_trace_start`), as only this one does
             // ([`Tracer::start_at_tangent_end`]); marched toward that end it ran out short of
             // it, and the corner there read as a turn
+            // a closed edge's round traced whole past its faces has no open end to run past
+            let at_home = t.past == [false; 2] || rims.is_whole_round();
             let eligible = t.sampled.is_none()
                 || (t.sampled == Some(Owed::TraceAtSeam) && t.vanish != [None, None]);
-            let Some(whole) = whole.filter(|_| eligible && t.past == [false; 2]) else {
+            let Some(whole) = whole.filter(|_| eligible && at_home) else {
                 return Ok(false);
             };
             let asked = whole.allows(budget).and_then(|all| {
