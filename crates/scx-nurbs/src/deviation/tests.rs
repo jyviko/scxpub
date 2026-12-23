@@ -209,7 +209,7 @@ fn other_domains_are_refused_and_rational_ones_are_not() {
         Some(vec![1.0; 6]),
     )
     .unwrap();
-    // the rational bound counts the products of the numerators: a size-squared term
+    // the rational bound counts the products of the numerators: a term of the size times the weight
     assert!(distance(&c, &unit).unwrap() < 1e-10);
     assert_eq!(distance_floor(&unit), Err(DeviationError::RationalFloor));
 }
@@ -627,4 +627,49 @@ fn a_frame_past_the_floating_range_is_refused() {
     let far = segment(1.5e308, 0.0, None);
     let heavy = segment(0.0, 0.0, Some([1.9; 2]));
     assert_eq!(distance(&far, &heavy), Err(DeviationError::BoundOverflows));
+}
+
+/// A weight is a number of its own size, not of the curve's: the bound of a large rational curve
+/// with itself is rounding of its size, not of its size squared (a quarter circle of radius 20000,
+/// 1.6e-4 before, past the 5e-6 its pcurve on its own surface is held to).
+#[test]
+fn a_large_rational_curves_bound_is_of_its_size() {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let arc = |r: f64| {
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        NurbsCurve::new(k, vec![[r, 0.0], [r, r], [0.0, r]], Some(vec![1.0, w, 1.0])).unwrap()
+    };
+    let same = |r: f64| distance(&arc(r), &arc(r)).unwrap();
+    assert!(same(2e4) < 1e-8, "{}", same(2e4));
+    assert!(same(2e4) < 1.01 * 2e4 * same(1.0), "{}", same(1.0));
+    // and it still holds the gap of two arcs a known way apart
+    let d = distance(&arc(2e4), &arc(2e4 + 1.0)).unwrap();
+    assert!((1.0..2.1).contains(&d), "{d}");
+}
+
+/// Two knots further apart than the floating range give no mixing factor: the difference is
+/// infinite and the factor, 1/2 here, comes out 0. The two curves are 12000 apart (every point is
+/// the middle of controls 1 and 2, weights 1 and 1.5), and the bound was 3.2e-9.
+#[test]
+fn knots_further_apart_than_the_floating_range_are_refused() {
+    let curve = |l: f64, x: f64| {
+        let k = KnotVector::new(3, vec![-l, -l, -l, 0.0, 1.0, l, l, l]).unwrap();
+        let points = vec![[0.0; 3], [0.0, 1.0, 0.0], [x, 2.0, 0.0], [0.0, 3.0, 0.0]];
+        NurbsCurve::new(k, points, Some(vec![1.0, 1.0, 1.5, 1.0])).unwrap()
+    };
+    let far = [curve(1e308, 2e4), curve(1e308, 0.0)];
+    let near = [curve(8e307, 2e4), curve(8e307, 0.0)];
+    for (i, j) in [(0, 1), (1, 0)] {
+        assert_eq!(
+            distance(&far[i], &far[j]),
+            Err(DeviationError::BoundOverflows)
+        );
+        assert_eq!(
+            distance_within(&far[i], &far[j], [0.0, 1.0]),
+            Err(DeviationError::BoundOverflows)
+        );
+        // the length just inside the range: the bound holds the gap
+        let d = distance(&near[i], &near[j]).unwrap();
+        assert!((11_999.999..6e4).contains(&d), "{d}");
+    }
 }
