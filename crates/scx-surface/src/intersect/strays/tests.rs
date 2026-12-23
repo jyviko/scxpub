@@ -663,6 +663,43 @@ fn a_circle_that_reaches_the_tolerance_at_its_farthest_place_is_decided_however_
     }
 }
 
+/// The seam of a ball set into a cone, a little past the wall: the touch is reported where the seam is
+/// farthest past it, square to the wall, not at the turn of the equation, 2e-6 beside.
+#[test]
+fn a_seam_past_a_wall_touches_where_it_is_farthest() {
+    let mm = Length::from_mm;
+    let q = 1e-5;
+    let cone = Cone::new(Frame::WORLD, mm(2.0), FRAC_PI_4, Sense::Forward).unwrap();
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let at = Frame::new(Point3::new(0.0, 0.0, 5.0), y, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let seam = Circle::new(at, mm(7.0 / SQRT_2 + 0.9 * q), Sense::Forward).unwrap();
+    let hits = intersect_curve(
+        &Curve::Circle(seam),
+        &Extent1d::new(0.3, 0.3 + TAU).unwrap(),
+        &Surface::Cone(cone),
+        &whole(),
+        Resolution::new(mm(q)).unwrap(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let ts: Vec<f64> = hits
+        .iter()
+        .map(|h| match h {
+            CurveSurfaceHit::Point {
+                t,
+                contact: Contact::Tangent,
+                ..
+            } => *t,
+            h => panic!("{h:?}"),
+        })
+        .collect();
+    assert_eq!(ts.len(), 2, "{ts:?}");
+    for (t, want) in ts.iter().zip([FRAC_PI_4, 3.0 * FRAC_PI_4]) {
+        assert!((t - want).abs() < 1e-14, "{t}");
+    }
+}
+
 /// What is proved near is near at every place looked at, on every shape whose equation is no
 /// function of the distance, by lines and circles through each; and a short piece is proved
 /// for a tolerance half as large again as its farthest place.

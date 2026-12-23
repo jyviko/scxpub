@@ -27,10 +27,11 @@
 //! Circles that run at `tol` by construction are told another way, as no such bound can tell a
 //! tie. One about the axis is at one distance all round, so it is as its first event is. One
 //! square to the axis ([`Square`]) is farthest at its events, and those at its farthest and
-//! nearest places from the axis are near by one comparison of its centre with a bound. Any
-//! other circle is held to a parallel by its centre ([`Kept`]).
+//! nearest places from the axis are near by one comparison of its centre with a bound. One in a
+//! plane through the axis has its turns moved to where the distance turns, and told so too
+//! ([`stand_at_extremes`]). Any other circle is held to a parallel by its centre ([`Kept`]).
 
-use core::f64::consts::{FRAC_PI_2, PI};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_curve::Curve;
@@ -40,8 +41,9 @@ use scx_num::eft::{two_prod, two_sum};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::vector3d::Vec3;
 
-use super::{Event, Kind, Map, Path, Shape, Target};
+use super::{Event, Kind, Map, Path, Shape, Target, cone_foot};
 use crate::common::Axes;
 use crate::error::SurfaceError;
 use crate::nurbs_invert::up;
@@ -129,6 +131,7 @@ pub(super) fn part_strays(
         let rounding = pace.map_or(0.0, |p| p.rounding);
         square.own(c, target, events, tol, rounding);
     }
+    stand_at_extremes(c, target, events, period, tol);
     let n = events.len();
     let mut far = Vec::new();
     let mut passed = Vec::new();
@@ -413,6 +416,232 @@ impl Square {
     }
 }
 
+/// Moves the turns of a circle in a plane through the axis of a cone or torus to where its
+/// distance from the surface turns. `F` is the distance times a factor that changes along the
+/// circle, so its turn stands a little beside: on the seam of a ball `1e-6 tol` past the tolerance
+/// off a wall, `2e-6` of a turn away, at `1e-8 tol` under it, and nothing told that turn from the
+/// tolerance (Undecided). In that plane the wall is a line, or the tube a circle, on each side of
+/// the axis, so the distance turns where the radius stands square to it; and whether it is
+/// within `tol` there is told by the centre, by the comparison [`Kept`] makes.
+///
+/// A far extreme that no turn stands for is a far event of its own.
+fn stand_at_extremes(
+    c: &Curve,
+    target: &Target,
+    events: &mut Vec<Event>,
+    period: Option<f64>,
+    tol: f64,
+) {
+    let extremes = extremes(c, target, tol);
+    let Some(first) = events.first().map(|e| e.t) else {
+        return;
+    };
+    let last = period.map_or_else(|| events.last().map_or(first, |e| e.t), |p| first + p);
+    let apart = |a: f64, b: f64| {
+        let d = (a - b).rem_euclid(TAU);
+        d.min(TAU - d)
+    };
+    let mut moved = false;
+    for x in &extremes {
+        let t = first + (x.t - first).rem_euclid(TAU);
+        if t > last {
+            continue;
+        }
+        let n = events.len();
+        let after = events.partition_point(|e| e.t < t);
+        let beside = match period {
+            Some(_) => [Some((after + n - 1) % n), Some(after % n)],
+            None => [after.checked_sub(1), Some(after)],
+        };
+        // The turn that stands for this place: next to it, on its side of the axis, and nearer it
+        // than the others.
+        let own = |k: &usize| {
+            events.get(*k).is_some_and(|e| {
+                e.kind == Kind::Turn
+                    && x.side.dot(c.point(e.t) - target.axes.o) > 0.0
+                    && extremes.iter().all(|o| apart(e.t, x.t) <= apart(e.t, o.t))
+            })
+        };
+        let off = |k: &usize| events.get(*k).map_or(f64::INFINITY, |e| apart(e.t, x.t));
+        let turn = beside
+            .into_iter()
+            .flatten()
+            .filter(own)
+            .min_by(|a, b| off(a).total_cmp(&off(b)));
+        let mut e = Event::new(c, target, t, Kind::Turn, tol);
+        e.near = x.near;
+        if let Some(turn) = turn.and_then(|k| events.get_mut(k)) {
+            *turn = e;
+        } else if !x.near {
+            e.kind = Kind::Probe;
+            events.push(e);
+        } else {
+            continue;
+        }
+        moved = true;
+        events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
+    }
+    if moved {
+        events.dedup_by(|b, a| a.kind == b.kind && a.t == b.t);
+    }
+}
+
+/// A place where a circle's distance from a surface turns.
+struct Extreme {
+    t: f64,
+    /// Out from the axis, on the place's side.
+    side: Vec3,
+    near: bool,
+}
+
+/// Where the distance of `c`, a circle in a plane through the axis, from a cone or torus turns;
+/// none for any other curve.
+fn extremes(c: &Curve, target: &Target, tol: f64) -> Vec<Extreme> {
+    /// As [`Square::of`]'s.
+    const TILT: f64 = 8.0 * f64::EPSILON;
+    let Curve::Circle(circle) = c else {
+        return Vec::new();
+    };
+    if !matches!(target.shape, Shape::Cone { .. } | Shape::Torus { .. }) {
+        return Vec::new();
+    }
+    let ([nx, ny, nz], _) = target.axes.along(*circle.frame().z());
+    let ([x, y, z], [ex, ey, ez]) = target.axes.local_within(circle.frame().origin());
+    let radius = circle.radius().mm();
+    let level = fmath::hypot(nx, ny);
+    let skew = (nx * x + ny * y).abs();
+    if nz.abs() > TILT || skew > ex + ey + TILT * (x.abs() + y.abs() + radius) {
+        return Vec::new();
+    }
+    let (ux, uy) = (-ny / level, nx / level);
+    let ([ax, ay, az], _) = target.axes.along(*circle.frame().x());
+    let ([bx, by, bz], _) = target.axes.along(*circle.frame().y());
+    let sign = circle.sense().sign();
+    let mut out = Vec::with_capacity(4);
+    for way in [1.0, -1.0] {
+        let (ux, uy) = (way * ux, way * uy);
+        // The centre, `s` out on this side.
+        let s = x * ux + y * uy;
+        let parting = Parting::of([s, z], [ex + ey + skew, ez], radius, target, tol);
+        let Some(Parting {
+            out: [ds, dz],
+            near,
+        }) = parting
+        else {
+            continue;
+        };
+        for (sign_of, near) in [(1.0, near[0]), (-1.0, near[1])] {
+            let (ds, dz) = (sign_of * ds, sign_of * dz);
+            let (ps, pz) = (s + radius * ds, z + radius * dz);
+            let on_wall = match target.shape {
+                Shape::Cone { r, k, .. } => r + k * cone_foot(ps, pz, r, k) > 0.0,
+                _ => true,
+            };
+            if ps <= 0.0 || !on_wall {
+                continue;
+            }
+            let (px, py) = (ds * ux, ds * uy);
+            let t = fmath::atan2(
+                sign * (px * bx + py * by + dz * bz),
+                px * ax + py * ay + dz * az,
+            );
+            let side = target.axes.x * ux + target.axes.y * uy;
+            out.push(Extreme { t, side, near });
+        }
+    }
+    out
+}
+
+/// How a circle stands to the wall's line of a cone, or the tube's circle of a torus, in a plane
+/// through the axis.
+struct Parting {
+    /// The direction, `(rho, z)`, in which the wall is left soonest.
+    out: [f64; 2],
+    /// Whether the circle's place farthest that way is within `tol` of the wall, and the
+    /// opposite place. As [`Kept`]: near unless proved past it.
+    near: [bool; 2],
+}
+
+impl Parting {
+    fn of(
+        [m, z]: [f64; 2],
+        [em, ez]: [f64; 2],
+        radius: f64,
+        target: &Target,
+        tol: f64,
+    ) -> Option<Self> {
+        let Offset {
+            off,
+            by,
+            reach,
+            err,
+        } = Offset::of([m, z], [em, ez], radius, target, tol)?;
+        let within = |x: f64| x.abs() <= by + err;
+        match target.shape {
+            Shape::Cone { k, .. } => {
+                let lean = (1.0 + k * k).sqrt();
+                Some(Self {
+                    out: [1.0 / lean, -k / lean],
+                    near: [within(off + reach), within(off - reach)],
+                })
+            }
+            Shape::Torus { big, small } => (off > 0.0).then(|| Self {
+                out: [(m - big) / off, z / off],
+                near: [
+                    within(off + reach - small),
+                    within((off - reach).abs() - small),
+                ],
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// A circle's centre against a cone's wall line or a torus's tube circle, in units where the
+/// circle reaches `reach` from it and the tolerance is `by`.
+struct Offset {
+    /// How far out from the wall's line the centre is (in `rho`), or how far from the tube's circle.
+    off: f64,
+    by: f64,
+    reach: f64,
+    /// A bound of the roundings of comparing them: the centre's in the axes, and eight of the
+    /// sizes compared.
+    err: f64,
+}
+
+impl Offset {
+    fn of(
+        [m, z]: [f64; 2],
+        [em, ez]: [f64; 2],
+        radius: f64,
+        target: &Target,
+        tol: f64,
+    ) -> Option<Self> {
+        let steps = 8.0 * f64::EPSILON;
+        match target.shape {
+            // In `rho`: the wall's line is off by the distance times `lean`.
+            Shape::Cone { r, k, .. } => {
+                let lean = (1.0 + k * k).sqrt();
+                let (reach, by) = (radius * lean, tol * lean);
+                let sizes = m.abs() + r.abs() + (k * z).abs() + reach + by;
+                Some(Self {
+                    off: m - (r + k * z),
+                    by,
+                    reach,
+                    err: up(em + k.abs() * ez + steps * sizes),
+                })
+            }
+            Shape::Torus { big, small } => Some(Self {
+                off: fmath::hypot(m - big, z),
+                by: tol,
+                reach: radius,
+                err: up(em + ez + steps * (m.abs() + big + z.abs() + radius + small + tol)),
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// The distance from the axis of the curve's point at `t`.
 fn rho_at(c: &Curve, target: &Target, t: f64) -> f64 {
     let (x, y, _) = target.axes.local(c.point(t));
@@ -434,8 +663,7 @@ impl Kept {
     /// the polynomials of a cell cannot tell a tie there.
     ///
     /// Not proved past the bound is within it, as [`Square::touches`] has it: so all of the
-    /// circle is within `tol`, but for `2 err`, `err` a bound of the roundings of the comparison
-    /// itself (the centre's in the axes, and eight of the sizes compared).
+    /// circle is within `tol`, but for `2 err` ([`Offset`]).
     fn of(c: &Curve, target: &Target, tol: f64) -> Self {
         let Curve::Circle(circle) = c else {
             return Self::default();
@@ -443,29 +671,24 @@ impl Kept {
         let radius = circle.radius().mm();
         let ([x, y, z], [ex, ey, ez]) = target.axes.local_within(circle.frame().origin());
         let m = fmath::hypot(x, y);
-        let steps = 8.0 * f64::EPSILON;
+        let Some(Offset {
+            off,
+            by,
+            reach,
+            err,
+        }) = Offset::of([m, z], [ex + ey, ez], radius, target, tol)
+        else {
+            return Self::default();
+        };
         match target.shape {
-            // In `rho`: the wall's line is off by the distance times `lean`.
-            Shape::Cone { r, k, .. } => {
-                let lean = (1.0 + k * k).sqrt();
-                let out = m - (r + k * z);
-                let (reach, by) = (radius * lean, tol * lean);
-                let sizes = m + r.abs() + (k * z).abs() + reach + by;
-                let err = up(ex + ey + k.abs() * ez + steps * sizes);
-                Self {
-                    outer: out + reach <= by + err,
-                    inner: out - reach >= -by - err,
-                }
-            }
-            Shape::Torus { big, small } => {
-                let off = fmath::hypot(m - big, z);
-                let err = up(ex + ey + ez + steps * (m + big + z.abs() + radius + small + tol));
-                Self {
-                    outer: off + radius <= small + tol + err,
-                    inner: (off - radius).abs() >= small - tol - err,
-                }
-            }
-            _ => Self::default(),
+            Shape::Torus { small, .. } => Self {
+                outer: off + reach <= small + by + err,
+                inner: (off - reach).abs() >= small - by - err,
+            },
+            _ => Self {
+                outer: off + reach <= by + err,
+                inner: off - reach >= -by - err,
+            },
         }
     }
 }
