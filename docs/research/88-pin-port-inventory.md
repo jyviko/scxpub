@@ -151715,3 +151715,47 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
 - slow-downs: a few more cuts a rail near the seam; a copy of the draft for each stretch left out.
 - Tests: `seam::read`'s own; scx-blend `tests/split_seam.rs`, volumes integrated from the walls' equations; the lab case
   `post_cross_cut_seam`, option `opening`.
+## PF7027 as built (2026-12-23): a curved face that folds over itself
+
+- Fault: `scx_check::fold` asked planar nets only. A curved top that turns back over itself, its two sheets within the zone, read clean.
+- `NurbsSurface::curved_fold` (scx-nurbs-surface `fold/curved.rs`, `fold/steps.rs`), no pin counterpart, asked by the Full check where
+  `planar_fold` says the net is not planar. What counts is as in PF6936: one disc wider than the zone covered by two sheets of opposite
+  orientation joined inside the trims, the sheets in a slab thinner than the zone. A tight bend with room under it is no fold.
+- `Folds` is a proof. **`NotFound` is none**: the search of the cells it made ended with nothing open. Work past 100,000 units **plus** 15 looks at
+  each span the net's own steps leave (a look costs by the degrees and the weights) is `Undecided::FaceFolds`;
+  where the check's own budget ends first, the check ends as out of work. Sheets that cross each other are not looked for (PF7188), nor a fold across the ends of a closed surface.
+- A part is left where its normals lie in a cone of 57.4 degrees, where the partials prove more than the zone of room, where it is thinner
+  than the zone, or outside the trims. The net's own steps are read first, with no patch formed: pipe walls end there.
+- Corners where the normal vanishes: a side drawn to a point, a corner in the middle of a straight side, two sides that leave a corner
+  along one line, one of which may stand still there (the walls of a hull of two circles). The coefficients of the normal that vanish are left out, the control points moved by 5e-5 zones at most and that counted.
+- Waves over a plane: the room is read along the direction the net is thinnest along as well, and across a knot of full multiplicity by how
+  far the partials jump there. Height 4 over a half wave of 6 is clear in 6,508 units; height 16 over the same, sound too, ends undecided.
+- A turn outside the trims, as the tip of a wall that narrows past its end, is cut off by a halving across it.
+- Bodies that read clean and do not now: the outside rounds of two joined turned cubes, r = 1 (eight of sixteen corner patches proved to
+  fold, on planes as on the NURBS twin, row PF7557; by the nets the patches face inwards on 12 to 21% of their parameters); a loft whose wall is drawn
+  to a point twice (`HOLLOW_B`, the pin's volume; that wall undecided). Of PF7188's 17 lofts one is a fold and 16 are undecided, by their walls' nets.
+- The room (review 1230F): the least stretch seen along the frame is read from the difference of the columns' squared lengths and twice their dot
+  product, as in space. By the square of the sum less four times the area's, columns (1, 0) and (1e-8, 1) read 1, over their 1 - 5e-9.
+- What an undecided fold does: the body is not `is_clean` in `Full` and in `Feature`, Prove and Sample alike. No operation refuses for it. The one that
+  asks the check, a net edit of a solid, keeps the body and owes `EditPairs`; it refuses a proved fold.
+- Against main, in both scopes and both modes, complete sheets and the same net as a box's top: of the sound ones main calls clean, four end
+  undecided: lean 5e-3 s 2, lean 0.02 s 2, lean 0.02 s 3 (sheet and solid) and the wave of height 16 (sheet). Main also calls nine proved folds clean, and
+  `bent` c 0.5 s 1.6, a fold left undecided. Roofs of height 9 and more, creased and so not clean on main, are undecided too.
+- The Full check of every stored body (7,452), 12-23, before the last three changes to the search: none has a fold or an undecided one.
+- Census: the two searches on every stored body (4,875 files, 7,452 bodies): 7,822 curved and 523 planar NURBS faces, none a fold, none undecided.
+- Found: nine of the ten folds of the tests' family. `bent`, c 0.5, s 1.6 ends undecided at the limit, and so do three sound sheets of
+  that family (lean 5e-3 s 2, 0.02 s 2 and 3) whose two sides lie within half a zone of each other beside the turn.
+- Cost, instructions, release, one core, Sample, the search off and on. The replayed SolidCraft calls: 1,739,674 M and 1,740,884 M (+0.07%), 263 faces
+  asked, all clear, the same outcomes (12-23, an earlier state of the search); main 36d592fede against this search, 12-23: 1,806,797 M and 1,808,179 M
+  (+0.08%), the same statuses in both scopes and both modes. The Full check alone: a pipe wall of 10,179 points 3,877 and 4,085 M (+5%), of 972 points 115 and 135 M
+  (+17%), of 1,296 points 159 and 185 M (+16%); a box top raised by 0.02 that leans as it turns back 7 and 137 M, the dearest for its size;
+  a fold 1e-4 deep 8 and 24 M. The planar search costs what it did (s = 1.51: 292 M).
+- Long nets: the skin of 1,320 spans takes 2,421 M, about 6,000 M at its limit, where it cost nothing. `near_fold_oblique_skins_are_decided`, five
+  such sweeps built and checked, 12,990 and 21,524 M (+66%); `an_oblique_skin_within_thousandths_of_the_fold_limit_is_built` 262,374 and
+  268,086 M (+2.2%).
+- Why that top is dear: beside its turn the two sheets lie close and lean apart, and one cell is settled only once it is as small as the
+  turn is tight. 569 cells are judged, 344 of them in the last four of 17 halvings, along the turn (raised by 0.005: 2,111 cells, 468 M; by
+  1e-4, a fold: found by the look at the turn after 16). No cheap early exit is seen: before those cells the sound top and the fold
+  look alike, and the look at the turn that tells them apart proves a fold only. The limit bounds the search.
+- pin-shape: none. sampled: none (a search that ends with none is said to be no proof). retries: none; a turn seen in a tight bend is looked
+  at at once and again in its order (`Search::probed`, `// perf:`), 32 places a surface at most.
