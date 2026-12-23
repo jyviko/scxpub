@@ -156,7 +156,7 @@ fn taken(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Taken> {
     };
     // a run the plan traced sampled because the caller samples (row PF3742,
     // `Owed::SampledTrace`) is taken: the route traces the round again, certified
-    if run.sampled().is_some_and(|o| o.site().is_none()) || !link.covers(run.lead()) {
+    if run.sampled().is_some_and(|o| o.site().is_none()) || !link.pieces().same(run.pieces()) {
         return None;
     }
     let walls: Vec<_> = run

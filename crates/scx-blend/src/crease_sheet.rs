@@ -1319,7 +1319,7 @@ pub(crate) fn sheet_of(
     // each run's pieces, in chain order
     let mut placed: Vec<Placed> = Vec::new();
     for link in planned.chain().links() {
-        let Some(run) = trace.runs().iter().find(|r| link.covers(r.lead())) else {
+        let Some(run) = trace.runs().iter().find(|r| link.pieces().same(r.pieces())) else {
             return Ok(None);
         };
         let [lo, hi] = crate::trace::station_span(run);

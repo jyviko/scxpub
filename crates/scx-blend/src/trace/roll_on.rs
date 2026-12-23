@@ -1308,7 +1308,7 @@ pub(crate) fn chained(
                 // order is the link's, as the plan reads it (`plan`'s `meets` compares the
                 // faces in order)
                 i != k
-                    && !first.covers(r.lead())
+                    && !first.pieces().meets(r.pieces())
                     && if across {
                         (r.faces() == faces || r.faces() == [f1, f0])
                             && feet_meet(body, &m.run, at.end, r, at.vertex, tol)
@@ -1329,7 +1329,7 @@ pub(crate) fn chained(
                     let mut found = None;
                     for (i, r) in runs.iter().enumerate() {
                         if i != k
-                            && !first.covers(r.lead())
+                            && !first.pieces().meets(r.pieces())
                             && joins_across_kept_seam(
                                 body,
                                 &m.run,
@@ -1607,7 +1607,7 @@ pub(crate) fn next_on(
     let run = runs.get(k)?;
     runs.iter().enumerate().position(|(i, r)| {
         i != k
-            && !run.covers(r.lead())
+            && !run.pieces().meets(r.pieces())
             && r.faces().contains(&onto)
             && body
                 .edge(r.sole())

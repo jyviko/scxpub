@@ -288,7 +288,7 @@ pub(crate) fn crease_trim(
     let blend = trace
         .runs()
         .iter()
-        .find(|r| first.covers(r.lead()))
+        .find(|r| first.pieces().same(r.pieces()))
         .map(|r| r.blend().clone());
     let Some(blend) = blend else {
         return Ok(None);
@@ -334,7 +334,7 @@ fn started<'a>(
 ) -> Result<Option<(Vec<Taken<'a>>, Vec<Vec<(f64, Chord)>>, Vec<Vec<f64>>)>, InsertError> {
     let mut runs: Vec<Taken<'a>> = Vec::new();
     for link in chain.links() {
-        let Some(run) = trace.runs().iter().find(|r| link.covers(r.lead())) else {
+        let Some(run) = trace.runs().iter().find(|r| link.pieces().same(r.pieces())) else {
             return Ok(None);
         };
         runs.push((run, link.is_forward()));

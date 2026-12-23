@@ -1250,7 +1250,9 @@ fn write(
             .flat_map(|f| f.ends().iter().map(move |e| (f, e)))
         {
             let (v, ..) = some(ribs(end))?;
-            if foot.uprights.contains_key(&v) && (first.covers(f.lead()) || last.covers(f.lead())) {
+            if foot.uprights.contains_key(&v)
+                && (first.pieces().same(f.edges()) || last.pieces().same(f.edges()))
+            {
                 sides.push(fitted(d, *some(lower.get(&v))?, &surface)?);
                 // the longer round's wall runs on up to its own rail
                 if ribs(end).is_some_and(|(.., cut)| cut.is_some()) {

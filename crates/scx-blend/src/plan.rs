@@ -1784,7 +1784,7 @@ fn capped_at_end(
         return Ok(false);
     }
     for other in runs {
-        if !run.covers(other.lead()) && ends(body, other.sole())?.contains(&v) {
+        if !run.pieces().meets(other.pieces()) && ends(body, other.sole())?.contains(&v) {
             return Ok(false);
         }
     }
@@ -1824,7 +1824,7 @@ fn cut_by_end_faces(
         return Ok(false);
     }
     for other in runs {
-        if !run.covers(other.lead()) && ends(body, other.sole())?.contains(&v) {
+        if !run.pieces().meets(other.pieces()) && ends(body, other.sole())?.contains(&v) {
             return Ok(false);
         }
     }
@@ -6972,7 +6972,11 @@ fn beyond_the_end(
     {
         return Ok(None);
     }
-    let Some(run) = trace.runs().iter().find(|r| before.covers(r.lead())) else {
+    let Some(run) = trace
+        .runs()
+        .iter()
+        .find(|r| before.pieces().same(r.pieces()))
+    else {
         return Ok(None);
     };
     // the end of the run before at the join

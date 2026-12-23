@@ -13703,7 +13703,7 @@ fn once_routed(
                 // over the rails as built (row TB16): a run-out's rail trimmed short of its
                 // trace leaves out the spans past its end
                 let mut over: Option<[[f64; 2]; 2]> = None;
-                for f in faces.iter().filter(|f| run.covers(f.lead())) {
+                for f in faces.iter().filter(|f| run.pieces().same(f.edges())) {
                     let [a, b] = f
                         .rails()
                         .each_ref()
@@ -17678,7 +17678,7 @@ impl Insert<'_> {
                         && open
                         && f.ends().iter().any(|e| matches!(e, FaceEnd::Join { .. }))
                         && got.iter().any(|g| {
-                            f.covers(g.lead())
+                            f.edges().same(g.edges())
                                 && g.ends().iter().all(|e| matches!(e, FaceEnd::Seam { .. }))
                                 && g.rails().iter().any(|x| x.face() == r.face())
                         });
@@ -17891,7 +17891,10 @@ impl Insert<'_> {
                     continue;
                 };
                 // one chain's faces are one blend's (a law's spans, a chain's edges)
-                if ca == cb || b.covers(a.lead()) || ends_a.iter().any(|v| ends_b.contains(v)) {
+                if ca == cb
+                    || b.edges().meets(a.edges())
+                    || ends_a.iter().any(|v| ends_b.contains(v))
+                {
                     continue;
                 }
                 if !a
@@ -18671,7 +18674,7 @@ impl Insert<'_> {
                 .chains()
                 .get(chain)
                 .and_then(crate::Planned::trace)
-                .and_then(|tr| tr.runs().iter().find(|run| f.covers(run.lead())))
+                .and_then(|tr| tr.runs().iter().find(|run| f.edges().same(run.pieces())))
                 .and_then(|run| {
                     let held = run.bound_held(t)?;
                     let solved = run.bound_solved(j, t, r.curve().point(t));
@@ -18753,7 +18756,7 @@ impl Insert<'_> {
             .iter()
             .filter_map(crate::Planned::trace)
             .flat_map(crate::trace::Trace::runs)
-            .find(|run| f.covers(run.lead()))?;
+            .find(|run| f.edges().same(run.pieces()))?;
         let (feet, first) = run.joined_feet(*vertex)?;
         Some((run, feet, first))
     }
@@ -18841,7 +18844,7 @@ impl Insert<'_> {
         };
         planned.seams().iter().any(|s| {
             s.meets
-                && runs.get(s.run).is_some_and(|r| f.covers(r.lead()))
+                && runs.get(s.run).is_some_and(|r| f.edges().same(r.pieces()))
                 && f.ends()
                     .iter()
                     .any(|e| matches!(e, FaceEnd::Join { vertex, .. } if *vertex == s.at.vertex))
