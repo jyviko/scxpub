@@ -569,10 +569,18 @@ pub(crate) type CarriedEdges<'a> = (
     &'a BTreeSet<EdgeId>,
 );
 
+/// The point of `curve` at `t` where its domain holds `t` exactly, `None` past either end by however
+/// little. A net's row cut to what two nets share ([`moved_meridian`]) may end short of the edge.
+/// How far short in the parameter says nothing of how far in space, so an end missed by the
+/// rounding of the knots' map ([`on_knots`]) is missed like any other.
+fn held_point(curve: &Curve, t: f64) -> Option<Point3> {
+    curve.domain().holds(t).then(|| curve.point(t))
+}
+
 /// The images of the ends of the carried edges that [`vertex_images`] does not give: the
 /// near-tangent ones recorded (row `PF2212`, [`carried_near_tangent`]) and the lines and
 /// circles [`moved_edges`] carries (`moved`, gap 0). Each end of a carried edge
-/// goes to that edge's moved end, where every carried edge there agrees on it to the zone and
+/// that its moved curve's domain holds ([`held_point`]) goes to that edge's moved end, where every carried edge there agrees on it to the zone and
 /// it lies on every face's new surface there (`new`, else the face's own) to the zone or the
 /// carried edges' recorded gap. Such an end is where a quadric meets a net nearly tangent: an
 /// edge of the quadric's crossing the net's offset there meets it at next to no angle, and
@@ -613,7 +621,11 @@ pub(crate) fn carried_end_images(
             if images.contains_key(&v) {
                 continue;
             }
-            let p = curve.point(t);
+            // an end the image does not hold goes to no image: the ordinary meet places it
+            let Some(p) = held_point(curve, t) else {
+                split.push(v);
+                continue;
+            };
             match ends.get_mut(&v) {
                 None => {
                     ends.insert(v, (p, gap));
@@ -1308,6 +1320,162 @@ mod tests {
             assert!(image([&new, &new], &p, owed, Proofs::Prove).is_none());
             let (_, record) = image([&new, &new], &p, owed, Proofs::Sample).unwrap();
             assert_eq!(record.basis, basis);
+        }
+    }
+
+    /// An edge's end past what its image holds is placed by no image: the shared range of two nets
+    /// ends short of it, the edge running either way along the meridian and at any rate. An end the
+    /// image holds keeps its image.
+    #[test]
+    fn an_end_the_image_does_not_hold_has_no_image() {
+        let (whole, short) = (tube(2.5, ALL, 0.0), tube(2.5, [-0.5, 2.75], 0.0));
+        for (from, rate) in [
+            (0.0, 1.0),
+            (0.0, 1.5),
+            (3.0, -1.0),
+            (3.0, -2.0),
+            (3.0, -0.7),
+        ] {
+            let p = along(from, rate, 0.0);
+            for nets in [[&whole, &short], [&short, &whole]] {
+                let (got, _) = image(nets, &p, [None; 2], Proofs::Prove).unwrap();
+                // the edge's parameter at the height `v`
+                let at = |v: f64| (v - from) / rate;
+                assert!(held_point(&got, at(3.0)).is_none(), "{from} {rate}");
+                assert!(held_point(&got, at(2.8)).is_none(), "{from} {rate}");
+                for v in [0.0, 2.75] {
+                    let q = held_point(&got, at(v)).unwrap();
+                    let want = whole.point(Point2::new(0.3, v));
+                    assert!(q.distance(want) < 1e-12, "{from} {rate} at {v}");
+                }
+            }
+        }
+    }
+
+    /// A straight image that ends 2^-13 short of the edge gives no point there, wherever the
+    /// parameter's origin lies and whichever end is short. At 2^36 that is 8 steps of the parameter
+    /// and still 1.2e-4 mm of the row. Every number here is exact.
+    #[test]
+    fn a_short_image_is_short_at_any_origin() {
+        let cut = 1.0 / 8192.0;
+        for a in [0.0, 68_719_476_736.0] {
+            let row = |t0: f64, z0: f64, t1: f64, z1: f64| {
+                let knots = KnotVector::new(1, vec![t0, t0, t1, t1]).unwrap();
+                let points = vec![[0.0, 0.0, z0], [0.0, 0.0, z1]];
+                Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+            };
+            // the edge runs over `[a, a + 1]`, up the row and then down it
+            let up = row(a, 0.0, a + 1.0 - cut, 1.0 - cut);
+            let down = row(a + cut, 1.0 - cut, a + 1.0, 0.0);
+            let z = |c: &Curve, t: f64| held_point(c, t).map(|p| p.z);
+            assert_eq!([z(&up, a), z(&up, a + 1.0)], [Some(0.0), None], "{a}");
+            assert_eq!([z(&down, a), z(&down, a + 1.0)], [None, Some(0.0)], "{a}");
+            assert_eq!(z(&up, a + 1.0 - cut), Some(1.0 - cut), "{a}");
+            assert_eq!(z(&down, a + cut), Some(1.0 - cut), "{a}");
+            // one step past the end is past it
+            assert_eq!(z(&up, (a + 1.0 - cut).next_up()), None, "{a}");
+            assert_eq!(z(&down, (a + cut).next_down()), None, "{a}");
+        }
+    }
+
+    /// A vertex where one carried edge's image falls short is placed by no other carried edge's
+    /// image either, whichever of the two is read first.
+    #[test]
+    fn a_short_image_keeps_other_images_off_its_vertex() {
+        use scx_brep::op::PlainCx;
+        let doc = scx_brep::Document::default();
+        let one = Length::from_mm(1.0);
+        let f = Frame::from_axes(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+        let body = scx_make::block(&f, [one; 3], &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let v = body.vertices().next().unwrap();
+        let pair: Vec<EdgeId> = v.edges().map(scx_brep::Edge::id).take(2).collect();
+        assert_eq!(pair.len(), 2);
+        let cut = 1.0 / 8192.0;
+        // the edge's own row, `short` of it cut off at `v`
+        let row = |e: EdgeId, short: f64| {
+            let edge = body.edge(e).unwrap();
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                panic!()
+            };
+            let (mut a, mut b) = (interval.min(), interval.max());
+            if edge.ends()[0] == v.id() {
+                a += short;
+            } else {
+                b -= short;
+            }
+            let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+            let points = [a, b].map(|t| curve.point(t)).map(|p| [p.x, p.y, p.z]);
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+            ))
+        };
+        for (shorts, held) in [
+            ([0.0, 0.0], true),
+            ([cut, 0.0], false),
+            ([0.0, cut], false),
+            ([cut, cut], false),
+        ] {
+            let given: BTreeMap<_, _> = pair
+                .iter()
+                .zip(shorts)
+                .map(|(&e, s)| (e, row(e, s)))
+                .collect();
+            let (records, moved) = (BTreeMap::new(), pair.iter().copied().collect());
+            let mut images = BTreeMap::new();
+            carried_end_images(
+                &body,
+                (&given, &records, &moved),
+                &BTreeMap::new(),
+                &mut images,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            assert_eq!(images.contains_key(&v.id()), held, "{shorts:?}");
+            // the far ends keep their images
+            assert_eq!(images.len(), 2 + usize::from(held), "{shorts:?}");
+        }
+    }
+
+    /// The same on a body: a block's edge whose given image is cut short of one end, or of the
+    /// other, or runs the whole way.
+    #[test]
+    fn a_short_image_places_only_the_end_it_holds() {
+        use scx_brep::op::PlainCx;
+        let doc = scx_brep::Document::default();
+        let one = Length::from_mm(1.0);
+        let f = Frame::from_axes(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+        let body = scx_make::block(&f, [one; 3], &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let edge = body.edges().next().unwrap();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            panic!()
+        };
+        let ends = edge.ends();
+        let (lo, hi) = (interval.min(), interval.max());
+        let cut = 0.1 * (hi - lo);
+        for (a, b, held) in [
+            (lo, hi, [true, true]),
+            (lo + cut, hi, [false, true]),
+            (lo, hi - cut, [true, false]),
+        ] {
+            let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+            let points = [a, b].map(|t| curve.point(t)).map(|p| [p.x, p.y, p.z]);
+            let row = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+            let given = BTreeMap::from([(edge.id(), Curve::Nurbs(Arc::new(row)))]);
+            let (records, moved) = (BTreeMap::new(), BTreeSet::from([edge.id()]));
+            let mut images = BTreeMap::new();
+            carried_end_images(
+                &body,
+                (&given, &records, &moved),
+                &BTreeMap::new(),
+                &mut images,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            assert_eq!(ends.map(|v| images.contains_key(&v)), held, "{a} {b}");
         }
     }
 }

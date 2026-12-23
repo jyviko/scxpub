@@ -149239,3 +149239,21 @@ sampled: no new site (`MarchCert`'s arm). retries: none new. pin-shape: none.
   every joint tried, and 25 G on the sphere patch.
 - Tests: `faces_cross_curved_joint.rs` (clear, crossing, a hair off, hooks, trims, budgets, a wall under its edge whatever its records say),
   `both.rs` (units, limits, shallow joints, a fold, a ring, cells past the edge's ends). Sampled: none. Retries: none.
+
+## PF6906 as built (12-23): a sampled local move fits a revolution's meridian by samples
+
+- Moving one revolved wall written as a net took twice as long since PF5863, in Sample as in Prove. The join fits every net of faces
+  offset with the rest kept under Prove whatever the caller asked (row PF3762, measured on thread flanks' nets), and a revolution's
+  offset meridian went with them, so its sampled arm (`BoundSite::FitWithin`, PF2826) never ran there. The pin fits that meridian
+  by samples in every mode (`offset_curve_approximation`).
+- `MeetFits` (scx-offset `meets.rs`): a revolution's meridian is fitted under the caller's proofs, a screw's profile and every other net as
+  before. The moved face owes `Owed::FitWithin`; the edges two such faces share say so in their records (PF7043).
+- The wall of `a_revolved_arcs_wall_turning_along_v_moves_the_same`, moved 0.25 in or out, whole operation, test build, one CI
+  machine, three runs each: 0.69 s under Prove, 0.23 s under Sample, which ran Prove's fit before. The net has 35 rows either way.
+  The pin was not timed on it.
+- sampled: the meridian's fit, `Owed::FitWithin`, both arms at the one fork. retries: none. slow-downs: Prove's fit over the
+  continuation (PF5863) stays.
+- A revolution scx made itself (procedural, not a net) still goes by `meet_surface`'s certified fit in every mode.
+- `carried_end_images` (scx-offset `smooth.rs`): the image PF7043 carries ends where the shorter of its two nets does, and an edge's
+  end past that was read off its last span run on. Such an end now has no image and the ordinary meet places it, also where it is
+  past the image by a rounding only: a step of the parameter bounds no distance in space.
