@@ -152821,8 +152821,11 @@ space); scx keeps its certified search and now reads the same distance.
 - `Search::monotone`: a stretch's ends are placed by `delta`, each moved in until `delta` there is proved within a 64th past the limit.
   Before an overlap is given, an end no `delta` holds (another kind of piece's, a crease's, or one the enclosures left open) is measured:
   a point of the face proved that near it, by the enclosures or in exact arithmetic (`Search::near_from`). One that is not is moved in to the
-  first place of the run that is, and back out by halving to within a 64th of `tol` along the curve (`Search::end_placed`), never past a
-  crossing in the run. The call is undecided only where no place of the run is proved near. The kinds of end this moves: a turning piece
+  first place of the run that is, and back out by halving until the curve between it and a place not proved lies in a box a 64th of `tol`
+  across (`Search::end_placed`). That says the point given is near the face, not that the overlap is as long as it could be. A whole turn's
+  two ends are measured like any other. The end goes back out to a crossing of the run it passed where the face is proved near the curve at
+  the very `t` given (a turn on only in a run read across the turn's start); a crossing the final overlap does not hold is a hit of its own.
+  The call is undecided where no place of the run is proved near, or the two ends found are out of order. The kinds of end this moves: a turning piece
   whose feet cross a side is one stretch to its far end, 604 `tol` off the face on a cusp swept onto a cylinder, 1.4 to 17 `tol` on two turned
   spindles and a turned block, and a curve along a closed net's side over its seam was read on past the face, 5.5 mm off it
   (`booleans/1140`, `sweeps/1140`). Main took all of these for overlaps; leaving them undecided refused bodies main and the pin build.

@@ -1423,6 +1423,15 @@ fn end_reach(tol: f64) -> f64 {
     (Ivl::from(tol) * Ivl::from(1.0 + 1.0 / EDGE_PARTS)).lo
 }
 
+/// Where the crossing at `t` lies in a run over `(lo, hi)`: `t`, or, only in a run read across
+/// the start of a closed curve's turn (`wraps`), `t` a turn on. `None` where it is not of the run.
+fn place_in((lo, hi): (f64, f64), wraps: bool, t: f64) -> Option<f64> {
+    [Some(t), wraps.then_some(t + TAU)]
+        .into_iter()
+        .flatten()
+        .find(|x| (lo..=hi).contains(x))
+}
+
 /// The most parts [`Search::strip`] reads of a strip past a side: a few times `tol` deep
 /// and long, all but the part next to the curve clear at once.
 const STRIP_BOXES: usize = 64;
@@ -4444,6 +4453,12 @@ impl<'a> Search<'a> {
             let lo = run.iter().map(|s| s.lo).fold(f64::INFINITY, f64::min);
             let hi = run.iter().map(|s| s.hi).fold(f64::NEG_INFINITY, f64::max);
             let wraps = wrapped && i == 0;
+            // the crossings of this run, each at its `t` in the run, with its place in `roots`
+            let of_run: Vec<(usize, f64, Point2)> = roots
+                .iter()
+                .enumerate()
+                .filter_map(|(j, r)| Some((j, place_in((lo, hi), wraps, r.t)?, r.uv)))
+                .collect();
             // How the run ends on one side: at the curve's end or the extent's edge, at a
             // crease (the surface turning away: the overlap ends at the crossing found there,
             // else at the crease's stretch), or neither.
@@ -4468,11 +4483,10 @@ impl<'a> Search<'a> {
                 if !last().any(|s| s.crease) {
                     return None;
                 }
-                let at_crease = roots
+                let at_crease = of_run
                     .iter()
-                    .filter(|r| (lo..=hi).contains(&r.t))
-                    .filter(|r| self.at_crease([Ivl::from(r.uv.x), Ivl::from(r.uv.y)]))
-                    .map(|r| r.t);
+                    .filter(|(_, _, uv)| self.at_crease([Ivl::from(uv.x), Ivl::from(uv.y)]))
+                    .map(|&(_, t, _)| t);
                 let from_stretch = run
                     .iter()
                     .filter(|s| s.crease && s.turning)
@@ -4481,10 +4495,7 @@ impl<'a> Search<'a> {
                 Some(at_crease.reduce(pick).or_else(|| from_stretch.reduce(pick)))
             };
             let whole = self.closed && !wraps && reaches(run, true) && reaches(run, false);
-            let inside = |t: f64| {
-                let t2 = t + TAU;
-                (lo..=hi).contains(&t) || (wraps && (lo..=hi).contains(&t2))
-            };
+            let inside = |t: f64| place_in((lo, hi), wraps, t).is_some();
             // A run with a possible turning point whose end stretches have feet on a side line
             // of the extent within its coincidence, and that reaches neither the curve's end,
             // nor past the side, nor a crease at either end, may be a touch along the edge
@@ -4542,42 +4553,48 @@ impl<'a> Search<'a> {
             if whole
                 || (s_lo.is_some() && s_hi.is_some() && !self.only_a_crossing(run, &roots, inside))
             {
-                for (r, a) in roots.iter().zip(absorbed.iter_mut()) {
-                    *a |= inside(r.t);
-                }
                 let (a, b) = if whole {
                     (lo_end, hi_end)
                 } else {
                     let (lo, hi) = (s_lo.flatten().unwrap_or(lo), s_hi.flatten().unwrap_or(hi));
                     (lo.max(lo_end), if wraps { hi } else { hi.min(hi_end) })
                 };
-                let (a, b) = if whole {
-                    (a, b)
-                } else {
-                    // a crossing in the run is on the surface: no end is moved in past one
-                    let reach = end_reach(self.tol);
-                    let met: Vec<f64> = roots
-                        .iter()
-                        .filter(|r| {
-                            let uv = [r.uv.x, r.uv.y].map(Ivl::from);
-                            self.foot_within(uv, r.t, reach).is_some()
-                        })
-                        .map(|r| r.t)
-                        .map(|t| if (lo..=hi).contains(&t) { t } else { t + TAU })
-                        .filter(|t| (a..=b).contains(t))
-                        .collect();
-                    let placed = |t: f64, at_lo: bool| {
-                        self.end_placed(run, t, at_lo).ok_or(Halt::Undecided(t))
-                    };
-                    let (low, high) = (placed(a, true)?, placed(b, false)?);
-                    (
-                        met.iter().copied().fold(low, f64::min),
-                        met.iter().copied().fold(high, f64::max),
-                    )
-                };
-                if let Some(t) = Extent1d::new(a, b) {
-                    hits.push(CurveSurfaceHit::Overlap { t });
+                // A whole turn's two ends are measured like any other: the run reaches them to
+                // the rounding of `t` alone, and a seam point not proved near is no end.
+                let placed =
+                    |t: f64, at_lo: bool| self.end_placed(run, t, at_lo).ok_or(Halt::Undecided(t));
+                let (low, high) = (placed(a, true)?, placed(b, false)?);
+                if low > high {
+                    // two places proved near, and nothing said of what lies between them
+                    return Err(Halt::Undecided(0.5 * (low + high)));
                 }
+                // An end moved in goes back out to a crossing of the run it passed, where the
+                // face is proved near the curve at the very `t` the answer then carries.
+                let reach = end_reach(self.tol);
+                let met = || {
+                    of_run
+                        .iter()
+                        .filter(|&&(_, t, uv)| {
+                            (a..=b).contains(&t)
+                                && !(low..=high).contains(&t)
+                                && self
+                                    .foot_within([uv.x, uv.y].map(Ivl::from), t, reach)
+                                    .is_some()
+                        })
+                        .map(|&(_, t, _)| t)
+                };
+                let (low, high) = (met().fold(low, f64::min), met().fold(high, f64::max));
+                let t = Extent1d::new(low, high).ok_or(Halt::Undecided(low))?;
+                // Only the crossings the overlap holds are part of it: one past its ends stays
+                // a hit of its own.
+                for &(j, at, _) in &of_run {
+                    if (low..=high).contains(&at)
+                        && let Some(a) = absorbed.get_mut(j)
+                    {
+                        *a = true;
+                    }
+                }
+                hits.push(CurveSurfaceHit::Overlap { t });
                 continue;
             }
             let turning = run
@@ -4734,8 +4751,10 @@ impl<'a> Search<'a> {
     /// by a point of the face that near it ([`Self::near_from`]). That is `t` itself where it is
     /// proved there. Else the run's last stretch may be within `tol` only over a part of it (its
     /// feet cross a side of the extent, or it was cut no finer): the end is moved in to the
-    /// first place along the run that is proved, and back out by halving to within a 64th of
-    /// `tol` along the curve of where it is not. `None` where no place of the run is proved.
+    /// first place along the run that is proved, and back out by halving until the curve between
+    /// it and a place that was not proved lies in a box a 64th of `tol` across. Only the point
+    /// given is proved near: a place not proved is not proved far, so this is no claim that the
+    /// overlap is as long as it could be. `None` where no place of the run is proved.
     // perf: one float foot and one distance for an end no `delta` holds; for one that is moved,
     // as many for each stretch passed, and up to `BISECTIONS` more.
     fn end_placed(&self, run: &[Stretch], t: f64, at_lo: bool) -> Option<f64> {
@@ -4782,10 +4801,16 @@ impl<'a> Search<'a> {
             (near, foot) = (far, uv);
             far = t;
         }
+        // The box of the curve between the two, not their distance: on a closed curve they may
+        // stand side by side with most of a turn between them.
         let fine = self.tol / EDGE_PARTS;
+        let close = |a: f64, b: f64| {
+            let b = self.c.enclose_over(a.min(b), a.max(b));
+            distance_squared([b.x, b.y, b.z], [b.x, b.y, b.z]).hi <= fine * fine
+        };
         for _ in 0..BISECTIONS {
             let m = 0.5 * (near + far);
-            if m == near || m == far || self.c.point(near).distance(self.c.point(far)) <= fine {
+            if m == near || m == far || close(near, far) {
                 break;
             }
             match self.near_from(m, foot).or_else(|| at(m)) {
@@ -5667,6 +5692,157 @@ mod tests {
         // on the patch at its far side alone, at least 1.1 tolerances over it on the stretch
         let far = answer(2.2 * tol, -2.2 * tol, (0.25, 0.5));
         assert!(matches!(far, Err(Halt::Undecided(_))), "{far:?}");
+    }
+
+    /// The flat patch `z = 0` over `[lo, hi]` squared, its parameters `0` to `1`.
+    fn flat(lo: f64, hi: f64) -> NurbsSurface<3> {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = [[lo, lo], [lo, hi], [hi, lo], [hi, hi]].map(|[x, y]| [x, y, 0.0]);
+        NurbsSurface::new(k(), k(), Net::new(2, 2, net.to_vec()).unwrap(), None).unwrap()
+    }
+
+    /// The answer for `c` over `ce` on `n`, a flat patch, from stretches and crossings given by
+    /// hand: the overlaps' `t`, then the points' `t`.
+    fn read_by_hand(
+        c: &Curve,
+        ce: Extent1d,
+        n: &NurbsSurface<3>,
+        stretches: &[(f64, f64)],
+        roots: &[(f64, [f64; 2])],
+    ) -> (Vec<Extent1d>, Vec<f64>) {
+        let hulls = Hulls::of_net(n, 0.0).unwrap();
+        let clip = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let (tol, stop) = (Resolution::default().zone().mm(), Stop::new());
+        let mut s = Search::new(c, &ce, n, &hulls, clip, tol, &stop).unwrap();
+        for &(lo, hi) in stretches {
+            s.stretches.push(Stretch {
+                lo,
+                hi,
+                turning: true,
+                near: 0.0,
+                at: 0.5 * (lo + hi),
+                uv: Point2::new(0.5, 0.5),
+                feet: Feet::Past,
+                crease: false,
+                foot: None,
+                ends: None,
+                held: [false; 2],
+            });
+        }
+        for &(t, [u, v]) in roots {
+            let uv = Point2::new(u, v);
+            s.roots.push(Root { t, uv });
+        }
+        let hits = s.answer(&mut Budget::unlimited()).unwrap();
+        let (mut overlaps, mut points) = (Vec::new(), Vec::new());
+        for h in hits {
+            match h {
+                CurveSurfaceHit::Overlap { t } => overlaps.push(t),
+                CurveSurfaceHit::Point { t, .. } => points.push(t),
+            }
+        }
+        (overlaps, points)
+    }
+
+    /// A crossing takes part in an overlap only where it is one of its run's and the overlap
+    /// holds it (review of row PF2812): the curve `(t / 8, 0, tol t (7 - t))` with a stretch
+    /// `[6, 7]` given by hand ends where it is proved near the patch, and stays there with the
+    /// crossing at `t = 0`, which is a hit of its own. A crossing between the stretch's own end
+    /// and the one moved in, with no foot near the curve, moves nothing and is a hit too.
+    /// Before, the one at `t = 0` was read at `2 pi`, 4.5 tolerances off the patch, and the
+    /// overlap began there.
+    #[test]
+    fn a_crossing_an_overlap_does_not_hold_is_a_hit_of_its_own() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let tol = Resolution::default().zone().mm();
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 7.0, 7.0, 7.0]).unwrap();
+        let poles = vec![[0.0; 3], [0.4375, 0.0, 24.5 * tol], [0.875, 0.0, 0.0]];
+        let c = Curve::Nurbs(NurbsCurve::new(k, poles, None).unwrap().into());
+        let ce = Extent1d::new(0.0, 7.0).unwrap();
+        let n = flat(0.0, 1.0);
+        let read = |roots: &[(f64, [f64; 2])]| read_by_hand(&c, ce, &n, &[(6.0, 7.0)], roots);
+        let (alone, none) = read(&[]);
+        let [t] = alone[..] else {
+            panic!("{alone:?}");
+        };
+        assert!(none.is_empty());
+        assert_eq!(t.max(), 7.0);
+        let off = c.point(t.min()).z / tol;
+        assert!(off > 1.0 && off <= 1.0 + 1.0 / 64.0, "{off} off");
+        for (at, uv) in [(0.0, [0.0, 0.0]), (6.25, [0.0, 0.0])] {
+            assert_eq!(read(&[(at, uv)]), (vec![t], vec![at]), "crossing at {at}");
+        }
+        // one the overlap holds is part of it
+        assert_eq!(read(&[(7.0, [0.875, 0.0])]), (vec![t], vec![]));
+    }
+
+    /// A run round the whole of a circle, and one read across the start of its turn, end where
+    /// the circle is proved within a 64th past the tolerance at the very `t` given (review of
+    /// row PF2812), at radius `1` and `1e6`. In the patch the whole turn stays whole. Leaning, so
+    /// that it lies on the patch half a turn from its start and is `1.2` tolerances over it there,
+    /// it ends on both sides of the start, not at it. A run over the start is read a turn on, its
+    /// crossings with it; a crossing elsewhere on the circle is a hit of its own.
+    #[test]
+    fn a_turn_s_overlap_ends_where_the_circle_is_near() {
+        use scx_curve::Circle;
+        use scx_num::frame::Frame;
+        use scx_num::units::{Length, Sense};
+        let tol = Resolution::default().zone().mm();
+        let ce = Extent1d::new(0.0, TAU).unwrap();
+        for r in [1.0, 1e6] {
+            let n = flat(-2.0 * r, 2.0 * r);
+            // its height over the patch, in tolerances: `up + x cos t + y sin t`
+            let circle = |up: f64, x: f64, y: f64| -> Curve {
+                let [a, b] = [x, y].map(|h| h * tol / r);
+                let (o, z) = (Point3::new(0.0, 0.0, up * tol), Vec3::new(-a, -b, 1.0));
+                let f = Frame::new(o, z, Vec3::new(1.0, 0.0, a)).unwrap();
+                Circle::new(f, Length::from_mm(r), Sense::Forward)
+                    .unwrap()
+                    .into()
+            };
+            let off = |c: &Curve, t: f64| c.point(t).z.abs() / tol;
+            let is_edge = |x: f64| x > 0.99 && x <= 1.0 + 1.0 / 64.0 + 1e-6;
+            let half = 0.5 * TAU;
+
+            // the stretches stop a rounding short of the start, as the search may leave them
+            let turn = [(4e-14, half), (half, TAU - 4e-14)];
+            for (top, stays) in [(0.0, true), (1.015, true), (1.2, false)] {
+                let c = circle(0.5 * top, 0.5 * top, 0.0);
+                let (overlaps, points) = read_by_hand(&c, ce, &n, &turn, &[(half, [0.25, 0.5])]);
+                let [t] = overlaps[..] else {
+                    panic!("r {r}, {top}: {overlaps:?}");
+                };
+                assert!(points.is_empty(), "r {r}, {top}: {points:?}");
+                if stays {
+                    assert_eq!((t.min(), t.max()), (0.0, TAU), "r {r}, {top}");
+                } else {
+                    assert!(t.min() < 1.0 && t.max() > TAU - 1.0, "r {r}: {t:?}");
+                    let ends = [t.min(), t.max()].map(|t| off(&c, t));
+                    assert!(ends.into_iter().all(is_edge), "r {r}: {ends:?}");
+                }
+            }
+
+            let across = [(0.0, 0.5), (6.0, TAU)];
+            let foot = |t: f64| [0.5 + 0.25 * fmath::cos(t), 0.5 + 0.25 * fmath::sin(t)];
+            let roots = [0.0, 3.0].map(|t| (t, foot(t)));
+            for (lean, stays) in [(0.0, true), (6.0, false)] {
+                let c = circle(0.0, 0.0, lean);
+                let (overlaps, points) = read_by_hand(&c, ce, &n, &across, &roots);
+                let [t] = overlaps[..] else {
+                    panic!("r {r}, lean {lean}: {overlaps:?}");
+                };
+                assert_eq!(points, [3.0], "r {r}, lean {lean}");
+                if stays {
+                    assert_eq!((t.min(), t.max()), (6.0, 0.5 + TAU), "r {r}");
+                } else {
+                    assert!(t.contains_value(TAU, 0.0), "r {r}: {t:?}");
+                    let ends = [t.min(), t.max()].map(|t| off(&c, t));
+                    assert!(ends.into_iter().all(is_edge), "r {r}: {ends:?}");
+                }
+            }
+        }
     }
 
     /// An end is hit where it is proved within the tolerance of the surface at the hit's own

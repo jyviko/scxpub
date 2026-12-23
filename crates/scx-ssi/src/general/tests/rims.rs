@@ -359,6 +359,50 @@ fn a_range_of_under_a_hundredth_is_a_point() {
     }
 }
 
+/// A wall whose foot runs along the floor's side and rises from it, `z = k x^2` over a side 1
+/// long, lies on the floor to where it is the tolerance over it. That end may be read up to a
+/// 64th of the tolerance past it, so the range by up to 1/128 of itself: one of just over 1/100
+/// of the side at the tolerance is a stretch, and one still under 1/100 a 64th past it is a
+/// point (row PF2812).
+#[test]
+fn a_rising_range_of_about_a_hundredth_is_read_by_where_it_leaves() {
+    for (width, stretches) in [(0.01002, 1), (0.0099, 0)] {
+        let k = TOL / (width * width);
+        each(
+            |f| {
+                [
+                    patch(f, [0.0, 1.0], [0.0, 1.0], |i, j| {
+                        [
+                            line([0.0, 1.0], i),
+                            0.0,
+                            [0.0, 0.0, k][i] + line([0.0, 2.0], j),
+                        ]
+                    }),
+                    floor(f, [-1.0, 2.0], [0.0, 5.0], 0.0),
+                ]
+            },
+            |f, _, first, r| {
+                let rising = (first, Side::VLow);
+                let found: Vec<_> = r.stretches.iter().filter(|s| s.on == rising).collect();
+                assert_eq!(found.len(), stretches, "{width}: {r:?}");
+                for s in found {
+                    let past = (s.ends[1].point - place(f, [width, 0.0, TOL])).length();
+                    assert!(past <= width / 128.0 + 2.0 * TOL, "{width}: {past}");
+                }
+                let points: Vec<_> = r.points.iter().filter(|p| p.on == rising).collect();
+                assert_eq!(points.is_empty(), stretches == 1, "{width}: {r:?}");
+                for p in points {
+                    assert!(p.gap.mm() <= TOL * (1.0 + 1.0 / 64.0), "{p:?}");
+                    assert!(
+                        (p.point - place(f, [0.0; 3])).length() <= 1.01 * width,
+                        "{p:?}"
+                    );
+                }
+            },
+        );
+    }
+}
+
 /// A wall through a floor meets it at two points of its upright sides, and a floor through a
 /// wall at the points of its own; nothing is a stretch.
 #[test]
