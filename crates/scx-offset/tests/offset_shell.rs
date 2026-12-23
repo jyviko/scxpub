@@ -99,7 +99,7 @@ fn owes_retry(b: &Brep) -> bool {
     scx_brep::op::sampled_warnings(b).iter().any(|w| {
         matches!(
             w.kind,
-            scx_brep::op::WarningKind::Sampled {
+            WarningKind::Sampled {
                 owed: scx_num::cert::Owed::ScxRetry
             }
         )
@@ -857,8 +857,8 @@ fn walls_that_just_meet_leave_the_body() {
         done.report.warnings,
         [scx_brep::op::Warning {
             entity: Entity::Face(m.faces.top),
-            kind: scx_brep::op::WarningKind::PickNotHonoured {
-                why: scx_brep::op::NotHonoured::ShellWallsMeet,
+            kind: WarningKind::PickNotHonoured {
+                why: NotHonoured::ShellWallsMeet,
             },
         }]
     );

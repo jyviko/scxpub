@@ -3194,7 +3194,7 @@ mod tests {
         let cx = &mut plain.cx(&doc);
         let mm = Length::from_mm;
         let frame = Frame::new(
-            scx_num::vector3d::Point3::ORIGIN,
+            Point3::ORIGIN,
             scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
             scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
         )
