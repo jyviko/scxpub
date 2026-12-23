@@ -268,8 +268,9 @@
 //! the run's reach needs.
 //! Then, at a smooth joint, the ball that holds each run so left is asked for, where it reaches
 //! past the widest (row `PF6275`: up to four times the run, where the joint crosses the chart
-//! askew); at an end where it is not proved the run is cut a level finer, until each is: the
-//! fewest levels whose balls are proved, or the band above where none are.
+//! askew). At an end where no ball that wide is proved the run is cut a level finer, and the
+//! first cut whose runs are all sized so is taken ([`first_held`]); where none is, or the
+//! edge's share runs out, the band above stands.
 //! The graded band is taken where it brings every such run within its ball; otherwise the
 //! band first proved is, as where the ball cannot be read at all. Sizing chosen from the
 //! geometry before anything is asked, not after a refusal.
@@ -592,6 +593,19 @@ impl Cut {
         Self {
             n,
             graded: [(0, 0); 2],
+        }
+    }
+
+    /// `n` equal pieces with `graded`'s blocks cut finer. An end with no level to add keeps its
+    /// equal pieces: a block of six or more would lose points even at level zero ([`graded_at`]).
+    fn of(n: usize, graded: &Graded) -> Self {
+        let block = |g: Option<(usize, u32, f64)>| match g {
+            Some((k, m, _)) if m > 0 => (k, m),
+            _ => (0, 0),
+        };
+        Self {
+            n,
+            graded: graded.map(block),
         }
     }
 
@@ -1274,8 +1288,8 @@ pub(super) struct Banded {
     pub(super) short: bool,
 }
 
-/// What an edge's optional finer proofs may still spend (module doc, "Runs the corner
-/// covers"), and whether one ran out of it.
+/// What an edge's optional finer proofs and their sizing may still spend (module doc, "Runs
+/// the corner covers", "Runs within the ball"), and whether one ran out of it.
 struct Finer {
     left: u64,
     short: bool,
@@ -1954,7 +1968,7 @@ fn band_of(
                 grade(reach[0], ka[0].max(kb[0]), edge.start().id()),
                 grade(reach[1], ka[1].max(kb[1]), edge.end().id()),
             ];
-            let found = |(tubes, stretches): ([Tubed; 2], [Option<(f64, f64)>; 2])| {
+            let found = |(tubes, stretches): Bands| {
                 let [ta, tb] = tubes;
                 let [sa, sb] = stretches;
                 [strip(&sides[0], ta, sa), strip(&sides[1], tb, sb)]
@@ -1985,10 +1999,7 @@ fn band_of(
                 any.then_some(n)
             };
             let mut graded_proof = |graded: &Graded, budget: &mut Budget| -> Option<Verdict> {
-                let cut = Cut {
-                    n,
-                    graded: graded.map(|g| g.map_or((0, 0), |(k, m, _)| (k, m))),
-                };
+                let cut = Cut::of(n, graded);
                 let mut prove = |sides: &[Side<'_>; 2], budget: &mut Budget| {
                     proved(
                         curve,
@@ -2050,12 +2061,20 @@ fn band_of(
                 return Some(found(band));
             }
             // At a smooth joint the corner's ball must hold the run a cut leaves: along the joint
-            // beside it the asks do not resolve (module doc, "Runs within the ball"). Whether the
-            // ball the corner will ask for there (`corner::reach_toward`, `corner::local`) is read
-            // within the widest, or proved with this edge's trims alone. Sizing only: the corner
-            // proves its own ball.
-            let held = |tubes: &[Tubed; 2], end: usize, v: VertexId, budget: &mut Budget| {
-                let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
+            // beside it the asks do not resolve (module doc, "Runs within the ball"). The ball
+            // the corner will ask for there (`corner::reach_toward`, `corner::local`) lies within
+            // the widest, or one at least so wide is proved with this edge's trims alone: `local`
+            // cuts a ball short at a near edge, and one cut short need not hold the run. An end
+            // whose ball cannot be sized is not cut on. Sizing only: the corner proves its own.
+            // perf: row PF6275: an image hull a dropped run at a smooth joint; where it reaches
+            // past the widest ball, a corner's ball; and where that is not proved, one more proof
+            // of the band a level, up to [`most_levels`].
+            let ends = [edge.start().id(), edge.end().id()];
+            let held = |(tubes, _): &Bands, end: usize, budget: &mut Budget| {
+                let Some((&v, at)) = ends
+                    .get(end)
+                    .and_then(|v| Some((v, body.vertex(*v)?.point())))
+                else {
                     return true;
                 };
                 let want = (faces.into_iter().zip(surfaces).zip(tubes))
@@ -2072,46 +2091,19 @@ fn band_of(
                 let ball = super::corner::local(
                     body, faces, surfaces, bounds, v, 0.0, allowed, 0.0, want, &trims, budget, stop,
                 );
-                matches!(ball, super::corner::Local::Ball { .. })
+                matches!(ball, super::corner::Local::Ball { r, .. } if r >= want)
             };
-            // Where it is not, that end is cut a level finer, until each run left has its ball:
-            // the fewest levels that do, as a smaller ball leaves more of the ground beside a
-            // tangent node to the asks (row `PF5402`: 0.152 reads, 0.076 is too little). The run
-            // is read off each cut, not foreseen: it holds the kept tube's first box, which does
-            // not shrink with the pieces. Where no cut does, the band above stands. A search over
-            // a stated sizing, before anything is asked, charged to the edge's share.
-            // perf: row PF6275: an image hull a dropped run at a smooth joint; where it reaches
-            // past the widest ball, a corner's ball; and where that is not proved, one more proof
-            // of the band a level, up to [`most_levels`].
-            let ends = [edge.start().id(), edge.end().id()];
-            let (mut graded, mut best) = (graded, None);
-            loop {
-                let now = best.as_ref().map_or(&band.0, |b: &([Tubed; 2], _)| &b.0);
-                let mut open = false;
-                for (end, ((g, v), d)) in graded.iter_mut().zip(ends).zip(reach).enumerate() {
-                    let Some((k, m, w)) = g else { continue };
-                    if held(now, end, v, budget) {
-                        continue;
-                    }
-                    let more = super::corner::widest(body, faces, surfaces, bounds, v, allowed, d)
-                        .map_or(0, more_levels);
-                    if *m >= most_levels(n, *k, more) {
-                        return Some(found(band));
-                    }
-                    *g = Some((*k, *m + 1, *w));
-                    open = true;
-                }
-                if !open {
-                    return Some(found(best.unwrap_or(band)));
-                }
-                let next = finer
-                    .prove(budget, |b| graded_proof(&graded, b))
-                    .and_then(|v| taken(&graded, v));
-                match next {
-                    Some(t) => best = Some(t),
-                    None => return Some(found(band)),
-                }
-            }
+            let most = |end: usize, k: usize| {
+                let widest = ends.get(end).zip(reach.get(end)).and_then(|(&v, &d)| {
+                    super::corner::widest(body, faces, surfaces, bounds, v, allowed, d)
+                });
+                most_levels(n, k, widest.map_or(0, more_levels))
+            };
+            let cut = |graded: &Graded, budget: &mut Budget| {
+                graded_proof(graded, budget).and_then(|v| taken(graded, v))
+            };
+            let finer = first_held(&band, graded, finer, budget, held, most, cut);
+            Some(found(finer.unwrap_or(band)))
         };
     // The edge's plane, read once where no count proves the band without it (module doc,
     // "Planar edges"): the counts are searched again with it, so no band proved before
@@ -2200,6 +2192,52 @@ fn levels(d: f64, w: f64, n: usize, k: usize, more: u32) -> Option<u32> {
         m += 1;
     }
     Some(m)
+}
+
+/// The first graded cut, a level finer at a time from `graded` at each end whose run `held`
+/// refuses, whose runs `held` takes at both ends: `cut` gives the band at a cut, `most` the
+/// levels an end's block of so many pieces may have. `None` where the `band` at `graded` stands:
+/// its own runs are held, an end has no level left, a cut gives no band, or the edge's share
+/// `finer` runs out (which it notes), so that the pair's other edges and asks keep theirs.
+///
+/// The first, not the finest: a smaller ball leaves more of the ground beside a tangent node to
+/// the asks (row `PF5402`: 0.152 reads, 0.076 is too little). The run is read off each cut, not
+/// foreseen: it holds the kept tube's first box, which does not shrink with the pieces. A search
+/// over a stated sizing, before anything is asked. `held` sizes, and proves nothing of the pair.
+fn first_held<B>(
+    band: &B,
+    mut graded: Graded,
+    finer: &mut Finer,
+    budget: &mut Budget,
+    held: impl Fn(&B, usize, &mut Budget) -> bool,
+    most: impl Fn(usize, usize) -> u32,
+    mut cut: impl FnMut(&Graded, &mut Budget) -> Option<B>,
+) -> Option<B> {
+    let mut best = None;
+    loop {
+        let now = best.as_ref().unwrap_or(band);
+        let mut open = false;
+        for (end, g) in graded.iter_mut().enumerate() {
+            let Some((k, m, _)) = g else { continue };
+            // An answer read past the share is none.
+            let holds = finer.prove(budget, |b| {
+                let holds = held(now, end, b);
+                b.charge(0).ok().map(|()| holds)
+            })?;
+            if holds {
+                continue;
+            }
+            if *m >= most(end, *k) {
+                return None;
+            }
+            *m += 1;
+            open = true;
+        }
+        if !open {
+            return best;
+        }
+        best = Some(finer.prove(budget, |b| cut(&graded, b))?);
+    }
 }
 
 /// The most [`levels`] a block of `k` of `n` equal pieces is cut finer: its finest piece no
@@ -2758,6 +2796,9 @@ type Tubed = (Vec<Extent2d>, [f64; 2], [usize; 2], [Option<Extent2d>; 2]);
 /// A graded cut's ends: the pieces a run holds, the levels they are cut finer and the ball the
 /// run is brought within; `None` at an end with no run to grade.
 type Graded = [Option<(usize, u32, f64)>; 2];
+
+/// Both sides' bands at one cut, and the stretch each covers.
+type Bands = ([Tubed; 2], [Option<(f64, f64)>; 2]);
 
 /// The bands' verdict at one cut.
 enum Verdict {
@@ -4421,6 +4462,62 @@ mod tests {
         assert!(graded_at(1).is_empty());
         assert_eq!(cut.run_ends(span, 1), (3.0, 9.0));
         assert_eq!(cut.both_ends().graded, [(2, 4), (2, 4)]);
+    }
+
+    /// An end asked no level finer keeps the even cut's points beside a graded one (row
+    /// `PF6275`): a block of six pieces at level zero left out its fifth point.
+    #[test]
+    fn an_end_at_level_zero_keeps_the_even_points() {
+        let span = (0.0, 64.0);
+        let even = Cut::even(64).points(span);
+        let at = |a: u32, b: u32| Cut::of(64, &[Some((6, a, 1.0)), Some((6, b, 1.0))]).points(span);
+        assert_eq!(at(0, 0), even);
+        let (last, first) = (at(0, 2), at(2, 0));
+        assert_eq!(last[..=58], even[..=58]);
+        assert!(
+            last.len() > even.len() - 5 && last.contains(&63.75),
+            "{last:?}"
+        );
+        assert_eq!(first[first.len() - 59..], even[6..]);
+        assert!(first.contains(&0.25), "{first:?}");
+    }
+
+    /// The search for a cut whose runs are held (row `PF6275`), each cut's band its levels at
+    /// the two ends, the sizing 10 units and a cut 20. It stops at the first cut held at both
+    /// ends, and spends the edge's share only: where that runs out in the sizing or in a cut, the
+    /// band it began from stands, the shortage is told and the pair keeps the rest.
+    #[test]
+    fn the_first_held_cut_is_taken_on_the_edges_share() {
+        let go = |share: u64, want: [u32; 2]| {
+            let (mut finer, mut budget) = (Finer::of(share), Budget::new(1_000));
+            let got = first_held(
+                &[0, 1],
+                [Some((6, 0, 1.0)), Some((6, 1, 1.0))],
+                &mut finer,
+                &mut budget,
+                |band: &[u32; 2], end, b| {
+                    let _ = b.charge(10);
+                    band[end] >= want[end]
+                },
+                |_, _| 4,
+                |g, b| {
+                    b.charge(20).ok()?;
+                    Some(g.map(|g| g.map_or(0, |(_, m, _)| m)))
+                },
+            );
+            (got, finer.short, budget.used())
+        };
+        // Held as it is, one end two finer, both, and past the most levels.
+        assert_eq!(go(500, [0, 1]), (None, false, 20));
+        assert_eq!(go(500, [2, 1]), (Some([2, 1]), false, 100));
+        assert_eq!(go(500, [1, 2]), (Some([1, 2]), false, 60));
+        assert_eq!(go(500, [5, 1]), (None, false, 170));
+        // The share spent in the first sizing, in the second end's, in the first cut and in the
+        // sizing after it; at just what the search asks for, it is enough.
+        for share in [0, 5, 15, 35, 45] {
+            assert_eq!(go(share, [1, 2]), (None, true, share), "{share}");
+        }
+        assert_eq!(go(60, [1, 2]), (Some([1, 2]), false, 60));
     }
 
     #[test]
