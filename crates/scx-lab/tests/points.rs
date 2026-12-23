@@ -869,6 +869,15 @@ fn a_nurbs_twin_is_judged_by_its_own_bodies() {
         });
         passing(&p)
     };
+    // the same solid with a patch in two faces (row PF6495) is a right body, whoever is right
+    // about the faces
+    for right in [Right::Undecided, Right::Analytic] {
+        assert_eq!(
+            twin(Kernel::Scx, Dim::Faces([6, 7]), right),
+            Passing::Scx,
+            "{right:?}"
+        );
+    }
     // scx's twin has another volume and the analytic one is right: a wrong body
     assert_eq!(
         twin(Kernel::Scx, Dim::Volume, Right::Analytic),

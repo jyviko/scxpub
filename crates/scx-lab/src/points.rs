@@ -1824,7 +1824,8 @@ fn standing(p: &TestPoint, kernel: Kernel, made: bool) -> Standing {
         None => {}
     }
     let apart = |d: &Dim| matches!(d, Dim::Verdict | Dim::Volume | Dim::Shape);
-    let patches = |d: &Dim| matches!(d, Dim::Patches | Dim::UndecidedPatches);
+    // the same patches, or those in another number of faces: no evidence against the solid
+    let patches = |d: &Dim| matches!(d, Dim::Patches | Dim::UndecidedPatches | Dim::Faces(_));
     let twin = p.twin_known.iter().find(|t| t.kernel == kernel);
     match twin.map(|t| (t.right, &t.dims)) {
         Some((Right::Analytic, dims)) if dims.iter().any(apart) => Standing::Fails,
