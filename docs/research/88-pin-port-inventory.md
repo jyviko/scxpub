@@ -150613,3 +150613,41 @@ under Prove and on the NURBS twin) and cut 10 at 1.5 (`trace_station`). Tried an
 both of its edge's own faces further along, started again there. It built cut 15 up to 1.5, and broke four `notch` tests and
 one of `chain_beside_a_window`: there the neighbour's start is the right one, and a rail started on the edge's own faces
 leaves over an edge the run-out does not take (`Unrolled`).
+
+## PF7049 as built (12-22, area-lab-side-end-2): a round past a short arc ends on the plane beyond it
+
+- Case: a wing whose underside is an arc and then a plane, on a block whose wall runs on 8 below, its upright edge rounded
+  at 3. The rail on the wing runs past the arc and ends on the plane. The crease trim kept the round's region inside the arc's
+  cylinder continued, so it stopped 0.0003 to 0.0097 mm^3 short of the plane (arc 2 long, planes at 5 to -30 degrees).
+- `crease::creased` (in `slab_cap`, the same end where the plane is tangent, row PF5188) finds the crease the rail's side of the end
+  leads to: the edges between the rail's face and the arc's from the vertex on end at it, and the plane's edge with the rail's face
+  starts there and holds the rail's end. `end_walls` splits the region at the crease; the cylinder cuts the near side, the plane the
+  far one, and the two are joined. A first version joined the plane's part to the whole cylinder's, which is right only where the
+  plane falls below the arc continued. It never built a wrong body in the family run (arc 2 to 3.1 long, planes at -8.7 to 15
+  degrees): from 6 degrees at an arc 2 long it refused (`TooLarge`), where the split at the crease builds.
+- Refused by the trim: a plane that stops short of the rail, two rails past two creases, a crease not square to the edge.
+- Whether a rail is past the crease is read about its foot (`tip::past`): the vertex less the crease's corner first, then the foot in
+  outward intervals off the stored planes, edge and radius (`tip::foot`). The doubt left is the foot's own rounding, which grows with
+  the foot: under 3e-14 for a foot 3 long between faces at a right angle, 4e-4 for one `2^36` long. The foot is the radius times
+  (1 + |cos|) / |sin| of the faces' angle or its reciprocal, by the side of a right angle the section is on, so faces near one plane lose
+  nothing. An overrun whose interval holds zero is none only where that whole interval and the vertex's distance from the rail's line
+  as built, bounded in outward intervals, are within 1/1024 of the resolution (`tip::stand`; it says nothing of where along the line
+  the rail ends); in a wider one it is untold, and the trim refuses. A plain exact sum of the stored numbers does not do:
+  the foot is a rounded number, and in 33 of 48 turned copies of a rail ending at a step it lies past it by that rounding. Before, 1e-9 was: main ends a rail 5e-10 past a crease with a plane at 89.9999 degrees 0.00029 mm off that plane, clean under Full.
+- A tip past the crease thinner than the resolution (`thin_past`; up to 0.0077 mm long at radius 3) no Boolean cuts. It is left on the
+  cylinder only where the plane is within the resolution of it all over the tip (`tip::Sides::parted`), the plane face's own edge read
+  too (`rail_miss`). Elsewhere it is refused: main ends such a rail up to 0.0055 mm off the plane. `parted` reads both surfaces as the body
+  stores them, in outward intervals over 16 pieces of the tip: their distance at each piece's middle and their slopes over the piece, so a
+  plane or an axis stored off the crease is paid for, over the plane's rise.
+- Past the crease a step along the edge, or a plane turning back under, ends no rail: refused where the rail is past it. A rail
+  put at the step's own vertex by `tip::stand` ends there, on the cylinder, as on main; at `2^22` one double past it is refused.
+- What a tip left out is recorded (`tip::noted`): the vertex the rail ends at carries how far it moved (its accuracy, basis Measured),
+  a `WarningKind::RailEndMoved` warning on it gives the plane's own end and the bound, and `Brep::removed` lists the part's area and
+  volume (`Removal::Collapsed`). The edges there lie on the cylinder with their parameter curves, so they carry nothing.
+- A rail that stops 1e-5 short of the crease (an arc to 3.00001) is not past it. Split, its end and the crease's vertex are 1.0114e-5 apart
+  and the Boolean makes them one, recorded on the vertex (Certified 1.0114e-5), on main alike: right, and kept.
+- Truth: the underside's height integrated over the round's section, each piece by its own integral, to 1e-6 mm^3; both rails'
+  ends; Full check with no finding. Both ways round, both modes. The pin refuses the four asked (-30, -15, -5, 5; `TooLarge`).
+- Not built: the same body with its outline split at the vertex, refused as on main.
+- sampled: none. retries: none. slow-downs: three half-space cuts and a union more at such an end only; one more finish where a tip is
+  left out.

@@ -1220,6 +1220,18 @@ pub enum WarningKind {
         /// Where the rail closes, x, y and z.
         at: [Mm; 3],
     },
+    /// The entity, the vertex a round's rail ends at, is up to `by` from where the face the
+    /// rail runs onto would end it: the rail runs past a crease between two end faces, and the
+    /// round past it is thinner than the resolution everywhere, so it is left on the face before
+    /// the crease (row `PF7049`). The two faces are within the resolution of each other all over
+    /// the part left out: `by` bounds that, and how far the vertex itself is from `on`. The
+    /// vertex's record is no less, and [`Brep::removed`] lists the part.
+    RailEndMoved {
+        /// Where the face past the crease would end the rail, x, y and z.
+        on: [Mm; 3],
+        /// How far the end moved, at most.
+        by: Mm,
+    },
     /// The entity's accuracy was raised (see the matching [`Raise`]).
     AccuracyRaised,
     /// The entity was identified with one of the other operand within coincidence.
@@ -1641,7 +1653,9 @@ pub enum Removal {
     /// [`WarningKind::StripDropped`], which name it). Also the neck a union's two solids would
     /// be joined through, thinner than the resolution where their walls overlap: its edges are
     /// made one point or line, and the solids meet there without being joined (PF3435,
-    /// PF6251).
+    /// PF6251). Also the part of a round past a crease between two end faces, thinner than the
+    /// resolution, that is left on the face before the crease
+    /// ([`WarningKind::RailEndMoved`], PF7049).
     Collapsed,
     /// A narrow flat between two picked edges that are one corner, taken whole by the one
     /// round asked across that corner (a blend's rows `PF3962`, `PF4027`, `PF4029`), or by

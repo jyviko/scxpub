@@ -331,6 +331,7 @@ pub(crate) fn rings(
         tol,
         fill: false,
         walls_of: Vec::new(),
+        tips: Vec::new(),
     };
     // where circles touch, the Boolean's refusal is named for the touch: the body is the rounds
     // cut where they meet, and it is their crossing there that is not made (row PF6453: small
