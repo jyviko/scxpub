@@ -815,3 +815,79 @@ fn the_fold_checks_quantities_are_the_closed_forms() {
         }
     }
 }
+
+/// PF7701: the partials enclosed over a box of one piece hold the wall's own at points of the
+/// box, on an ellipse's quarters, a rational arc and a cubic with an inner knot, placed or not;
+/// they are tight at a point, exactly zero past the first order in `v`, and at a break each
+/// side's piece holds its own side's.
+#[test]
+fn a_piece_encloses_the_walls_partials() {
+    use scx_num::interval::Ivl;
+    use scx_num::jet::SurfaceJet;
+
+    let bent = {
+        let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![
+            [0.0, 0.0, 0.0],
+            [2.0, -1.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [5.0, 2.0, 0.0],
+            [5.0, 5.0, 0.0],
+        ];
+        Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+    };
+    let turned =
+        Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 1.0, 0.0), 0.7).unwrap();
+    let holds = |s: &Procedural, piece: (f64, f64), u: (f64, f64), v: (f64, f64)| {
+        let j: SurfaceJet<[Ivl; 3], 6> = draft(s)
+            .partials_over_piece(piece, Ivl::new(u.0, u.1), Ivl::new(v.0, v.1))
+            .unwrap();
+        for i in 0..=4 {
+            let x = u.0 + (u.1 - u.0) * f64::from(i) / 4.0;
+            let y = v.0 + (v.1 - v.0) * f64::from(i) / 4.0;
+            let side = if x < piece.1 {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            let at = s.jet::<4>(Point2::new(x, y), [side, Approach::Above]);
+            for (a, b) in (0..=4).flat_map(|a| (0..=4 - a).map(move |b| (a, b))) {
+                let (got, want) = (j.get(a, b).unwrap(), at.get(a, b).unwrap().to_array());
+                for (g, w) in got.into_iter().zip(want) {
+                    let slack = 1e-10 * w.abs().max(1.0);
+                    assert!(
+                        g.lo - slack <= w && w <= g.hi + slack,
+                        "({a}, {b}) at {x}: {g:?}, {w}"
+                    );
+                    assert!(
+                        u.0 < u.1 || g.hi - g.lo <= 1e-9 * w.abs().max(1.0),
+                        "({a}, {b}): {g:?}"
+                    );
+                    assert!(b < 2 || (g.lo == 0.0 && g.hi == 0.0), "({a}, {b}): {g:?}");
+                }
+            }
+        }
+    };
+    for (g, range) in [
+        (ellipse(4.0, 2.0, Sense::Forward), ext(0.0, TAU)),
+        (nurbs_quarter(3.0), ext(0.0, 1.0)),
+        (bent, ext(0.0, 1.0)),
+    ] {
+        let plain = wall(&g, range, 0.2, 2.0).unwrap();
+        let (placed, _) = plain.transformed(&turned).unwrap();
+        for s in [plain, placed] {
+            let w = draft(&s);
+            let mut ends = vec![w.range().min()];
+            ends.extend(w.breaks());
+            ends.push(w.range().max());
+            for p in ends.windows(2) {
+                let (lo, hi) = (p[0], p[1]);
+                let at = |t: f64| lo + (hi - lo) * t;
+                holds(&s, (lo, hi), (at(0.3), at(0.35)), (0.5, 0.7));
+                holds(&s, (lo, hi), (at(0.6), at(0.6)), (1.0, 1.0));
+                holds(&s, (lo, hi), (lo, lo), (2.0, 2.0));
+                holds(&s, (lo, hi), (hi, hi), (0.0, 0.0));
+            }
+        }
+    }
+}

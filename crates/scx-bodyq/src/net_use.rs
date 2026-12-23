@@ -4,6 +4,9 @@
 //! `query::tangent_edge::Use`). It is what [`tangent_all_along`](crate::tangent_all_along)
 //! reads where a face has no closed-form normal field ([`crate::along`]): a NURBS face, or a
 //! blend, whose surface is its placed net exactly ([`scx_surface::Procedural::exact_net`]).
+//! A drafted wall has no such net, and is read the same way on its own definition
+//! ([`crate::form`]); what is said of a net and its knot lines below holds of the wall and its
+//! generator's breaks.
 //!
 //! **The normal.** The face's natural normal at the pcurve's point is `S_u x S_v`; the face's
 //! orientation across the edge turns it as it turns an analytic face's field. Nothing is
@@ -48,10 +51,10 @@ use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
-use scx_surface::Surface;
+use scx_nurbs_surface::ParamAxis;
 
 use crate::along::{Ask, N, Num, Span, Tm};
+use crate::form::Form;
 use crate::section_rates;
 
 /// The total order of the partials a piece's model reads for the point alone: its Taylor
@@ -87,9 +90,9 @@ impl<T: Copy> Reading<T> {
     }
 }
 
-/// One use of the edge on a face read through its NURBS form.
+/// One use of the edge on a face read through its [`Form`].
 pub(crate) struct NetUse<'a> {
-    net: &'a NurbsSurface<3>,
+    net: Form<'a>,
     pcurve: &'a Curve2,
     /// `1` where the face's oriented normal across the edge is its natural one, `-1` where
     /// it is turned.
@@ -103,16 +106,6 @@ pub(crate) struct NetUse<'a> {
 }
 
 impl<'a> NetUse<'a> {
-    /// The NURBS form a face's normal is read on: a NURBS surface, or a blend's placed net
-    /// (its points are the net's); `None` for any other surface.
-    pub(crate) fn net_of(surface: &Surface) -> Option<&NurbsSurface<3>> {
-        match surface {
-            Surface::Nurbs(n) => Some(n),
-            Surface::Procedural(p) => p.exact_net(),
-            _ => None,
-        }
-    }
-
     /// The use of a face on `net` with its pcurve over `interval`, run in `sense` along its
     /// loop, its natural normal times `sign`.
     ///
@@ -121,7 +114,7 @@ impl<'a> NetUse<'a> {
     /// turned by `sense`. Along a knot line that is the side whose span the net is read on:
     /// past a line where the net is only continuous, the other span is not the face's.
     pub(crate) fn new(
-        net: &'a NurbsSurface<3>,
+        net: Form<'a>,
         pcurve: &'a Curve2,
         interval: Extent1d,
         sense: Sense,
@@ -184,15 +177,7 @@ impl<'a> NetUse<'a> {
             if held.is_some() {
                 continue;
             }
-            let kv = self.net.knot_vector(axis);
-            let d = kv.domain();
-            let mut lines: Vec<f64> = kv
-                .knots()
-                .iter()
-                .copied()
-                .filter(|&x| x > d.min() && x < d.max())
-                .collect();
-            lines.dedup();
+            let lines = self.net.lines(axis);
             let coord = |t: f64| coords(t).get(k).copied().unwrap_or(f64::NAN);
             for &(lo, hi) in pieces {
                 let (a, b) = (coord(lo), coord(hi));
@@ -253,10 +238,9 @@ impl<'a> NetUse<'a> {
     /// polynomial where it lies in one ([`NetUse::cell`]), else over its cells and their hull.
     fn over_box<const K: usize>(&self, uv: [Ivl; 2]) -> Option<SurfaceJet<[Ivl; 3], K>> {
         match self.cell(uv) {
-            Some(cell) => self.net.partials_over_piece::<K>(cell, uv, About::Middle),
-            None => self.net.partials_over_continued::<K>(uv, 0, About::Middle),
+            Some(cell) => self.net.over_piece::<K>(cell, uv),
+            None => self.net.over_pieces::<K>(uv),
         }
-        .ok()
     }
 
     /// The net's point and partials along the piece `[lo, hi]` and the pcurve's derivative,
@@ -453,7 +437,7 @@ impl<'a> NetUse<'a> {
         let p = self.pcurve.point(t);
         let [iu, iv] = self.iso;
         let uv = [iu.unwrap_or(p.x), iv.unwrap_or(p.y)];
-        let jet = self.net.jet::<4>(uv, self.side).ok()?;
+        let jet = self.net.jet(uv, self.side)?;
         let [su, sv] = [jet.get(1, 0)?, jet.get(0, 1)?].map(Vec3::from_array);
         let n = unit_f64(su.cross(sv))? * self.sign;
         let w = unit_f64(n.cross(tangent))?;
@@ -465,16 +449,10 @@ impl<'a> NetUse<'a> {
     /// knot line takes the face's side of it. `None` where the box meets one.
     fn cell(&self, uv: [Ivl; 2]) -> Option<[usize; 2]> {
         let span = |axis: ParamAxis, r: Ivl, side: Approach| -> Option<usize> {
-            let kv = self.net.knot_vector(axis);
-            let d = kv.domain();
-            let crossed = kv
-                .knots()
-                .iter()
-                .any(|&k| k > d.min() && k < d.max() && k > r.lo && k < r.hi);
-            if crossed {
+            if self.net.crossed(axis, r) {
                 return None;
             }
-            kv.span(0.5 * (r.lo + r.hi), side).ok()
+            self.net.span(axis, 0.5 * (r.lo + r.hi), side)
         };
         let [su, sv] = self.side;
         Some([
@@ -499,20 +477,8 @@ impl<'a> NetUse<'a> {
     ) -> Option<([usize; 2], Vec<([Ivl; 2], [Option<Approach>; 2])>)> {
         // the span of the range's middle, and its ends where they are interior knot lines
         let bounds = |axis: ParamAxis, r: Ivl, side: Approach| -> Option<(usize, f64, f64)> {
-            let kv = self.net.knot_vector(axis);
-            let d = kv.domain();
-            let span = kv.span(0.5 * (r.lo + r.hi), side).ok()?;
-            let knots = kv.knots();
-            let lo = knots
-                .get(span)
-                .copied()
-                .filter(|&k| k > d.min())
-                .unwrap_or(f64::NEG_INFINITY);
-            let hi = knots
-                .get(span + 1)
-                .copied()
-                .filter(|&k| k < d.max())
-                .unwrap_or(f64::INFINITY);
+            let span = self.net.span(axis, 0.5 * (r.lo + r.hi), side)?;
+            let (lo, hi) = self.net.between(axis, span);
             Some((span, lo, hi))
         };
         let [ur, vr] = uv;
@@ -548,20 +514,14 @@ impl<'a> NetUse<'a> {
     /// meets another interior knot line.
     fn part_cell(&self, part: [Ivl; 2], beyond: [Option<Approach>; 2]) -> Option<[usize; 2]> {
         let span = |axis: ParamAxis, r: Ivl, side: Approach, past: Option<Approach>| {
-            let kv = self.net.knot_vector(axis);
-            let d = kv.domain();
-            let crossed = kv
-                .knots()
-                .iter()
-                .any(|&k| k > d.min() && k < d.max() && k > r.lo && k < r.hi);
-            if crossed {
+            if self.net.crossed(axis, r) {
                 return None;
             }
             match past {
                 // the part's far end, on the far side of the line it starts from
-                Some(Approach::Above) => kv.span(r.lo, Approach::Above).ok(),
-                Some(Approach::Below) => kv.span(r.hi, Approach::Below).ok(),
-                None => kv.span(0.5 * (r.lo + r.hi), side).ok(),
+                Some(Approach::Above) => self.net.span(axis, r.lo, Approach::Above),
+                Some(Approach::Below) => self.net.span(axis, r.hi, Approach::Below),
+                None => self.net.span(axis, 0.5 * (r.lo + r.hi), side),
             }
         };
         let [su, sv] = self.side;
@@ -580,10 +540,7 @@ impl<'a> NetUse<'a> {
         let mut pairs = Vec::with_capacity(past.len());
         for &part in past {
             let net = self.over_box::<2>(part)?;
-            let poly = self
-                .net
-                .partials_over_piece::<2>(cell, part, About::Middle)
-                .ok()?;
+            let poly = self.net.over_piece::<2>(cell, part)?;
             pairs.push((net, poly));
         }
         let mut finite = true;
@@ -620,12 +577,8 @@ impl<'a> NetUse<'a> {
         let c = [0.5 * (ur.lo + ur.hi), 0.5 * (vr.lo + vr.hi)];
         let mid = self
             .net
-            .partials_over_piece::<K>(cell, [Ivl::from(c[0]), Ivl::from(c[1])], About::Middle)
-            .ok()?;
-        let wide = self
-            .net
-            .partials_over_piece::<K>(cell, uv, About::Middle)
-            .ok()?;
+            .over_piece::<K>(cell, [Ivl::from(c[0]), Ivl::from(c[1])])?;
+        let wide = self.net.over_piece::<K>(cell, uv)?;
         let du = u - Tm::num(c[0]);
         let dv = v - Tm::num(c[1]);
         let powers = |d: Tm| -> Vec<Tm> {
