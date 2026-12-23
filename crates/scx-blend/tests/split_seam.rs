@@ -762,11 +762,8 @@ fn a_seam_crossed_twice_ends_at_the_first_crossing() {
         let out = crossed(&RING, 90.5, r).unwrap();
         let (v, far) = (vol(&out), vol(&crossed(&RING, 180.0, r).unwrap()));
         assert!((v - pin).abs() <= 2e-3, "{r}: {v}, the pin {pin}");
-        // The blend still turns this seam before it rounds (row PF7121), so where along the rail it ends
-        // is read from the body: below the cut's axis, and nothing above it.
-        let end = heights_of(&out).last().map_or(0.0, |h| h[1]);
-        assert!(end < 15.0, "{r}: {end}");
-        let heights = [[0.0, 0.4], [1.0, end]];
+        // The seam keeps its place (rows PF7121, PF7144): it ends at the rail there.
+        let heights = [[0.0, 0.4], [1.0, 15.0 - rail_over(90.5, r)]];
         assert_cut(&out, far, (18, 39, 26), &heights);
     }
 }
