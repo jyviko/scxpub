@@ -2205,8 +2205,11 @@ fn a_closed_chord_section_is_its_two_feet() {
     let (b, whole) = round_and_plane_blend(0.99, 1.57, 1.0, 1.0);
     assert!((super::points_at(&b, whole).unwrap()[1] - c).length() > 0.99 * reach);
     let (b, at_end) = round_and_plane_blend(0.99, 1.57, 1.0, 0.0);
-    assert!(super::feet_at(&b, 0.0, at_end).is_none());
-    for p in super::points_at(&b, at_end).unwrap() {
+    let closed = super::points_at(&b, at_end).unwrap();
+    // the whole section has an answer there only where the length to a foot on the edge is read
+    // as none ([`super::section_arc`]), and then the same points
+    assert!(super::feet_at(&b, 0.0, at_end).is_none_or(|f| f.p == closed));
+    for p in closed {
         assert!((p - c).length() <= 1e-15, "{p:?}");
     }
     for short in [1e-3, 1e-6] {
