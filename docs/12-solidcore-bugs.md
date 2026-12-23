@@ -21,6 +21,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`pin-torus-box-corner-folded-round`](#pin-torus-box-corner-folded-round): every edge of a torus cut by a box rounded past the size where the ball folds at the corner gives corner rounds that cross themselves, passed as sound.
 - [`parallel-cylinders-zone-overlap-two-lumps`](#parallel-cylinders-zone-overlap-two-lumps): two parallel cylinders overlapping by the resolution, united, give two lumps whose volumes sum past the union's (the lens counted twice).
+- [`pin-ring-less-plate-a-hair-in-refused`](#pin-ring-less-plate-a-hair-in-refused): a ring torus sunk a hair into a plate, less the plate, is refused `NotSolid`; the plate less the ring builds.
 - [`groove-two-zones-deep-lost`](#groove-two-zones-deep-lost): a groove twice the resolution deep cut across a block's face is lost: the block comes back whole.
 - [`rod-sliver-over-top-dropped`](#rod-sliver-over-top-dropped): a rod rising through a block's top at a small slope, ending a hair over it, is dropped from the union: the result is the block.
 - [`ball-on-torus-sliver-subtract-empty`](#ball-on-torus-sliver-subtract-empty): a ball standing a hair out of a torus's tube, less the torus, gives no body, though the ball's protrusion is a sliver thicker than the resolution.
@@ -430,6 +431,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Rods with staggered ends, a chamfer, or a wall parted into two faces (pin 4ea5c83307, every upstream fix on, 720 operations against the closed form): 0 of 180 right at 1e-5, 76 at 1.2e-5, 153 at 2e-5, 180 at 1e-4.
 - scx since PF6253: plain rods build the closed form at every one of those turns, in both orders. Evidence: `crates/scx-boolean/tests/seam_in_lens.rs`; research 88, "PF6253 as built, slice 1".
 - Row: PF6232, PF6251, PF6253, PF6645 (scx). Seen: pins 201c9b5c48, 784a872481 and 4ea5c83307.
+
+### `pin-ring-less-plate-a-hair-in-refused`
+
+**A ring torus sunk less than the resolution into a plate's top, less the plate, is refused `NotSolid`. The same two solids the other way round, and a deeper ring, build.**
+
+- Input: the plate 40 x 20 x 5 at the origin; the torus of radii 4 and 1 about z, centred at (30, 10, 6 - h); torus less plate.
+- Truth (closed form): the torus, `8 pi^2` = 78.9568352087, less a groove of `2 pi 4 (2/3) c h`, `c = 2 sqrt(h (2 - h))` its width: 5.3e-7 at h = 5e-6, under the resolution, so the ring whole.
+- solidcore (784a872481, fixes on, release probe of `solidcore_ops::boolean`): h 1e-6 and 5e-6: `NotSolid`. h 1e-4 and 1e-2: builds, 78.956787819 and 78.909515607, `check(All)` valid. Plate less torus builds at every h.
+- scx: the ring whole, 78.956835208715, at both; the groove cut from h 1e-4 on. Test: `crates/scx-boolean/tests/ring_lenses.rs` `a_torus_sunk_a_hair_into_a_plate_is_bounded_round_its_ring`.
+- Row: none (scx right). Seen: pin 784a872481.
 
 ### `groove-two-zones-deep-lost`
 

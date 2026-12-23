@@ -151426,3 +151426,42 @@ Three saved designs of the pin's 0.69.0 were refused by the reader. Two causes.
 - Tests: `imprint::ends_off` (1.5 and 2.25 resolutions in both orders, two ends under what finish allows, a closed edge, and at 2^31 an excess along z and one the rounded point hides) and `near_records::a_vertex_two_edges_nearly_cross_at_states_how_far_each_edge_ends_from_it`, two cubes on NURBS faces whose edges miss each other
   by 4.8e-6 and 8.0e-6, both modes, the volume against its closed form.
 - sampled: none. retries: none. slow-downs: an enclosure of each made edge's two ends beside the two curve points, not measured. pin-shape: none.
+
+## PF6507 as built (2026-12-23): thin lenses round a ring and along a cone
+
+- Cases: a ring torus, a ring in its bore, a cone lying along its generator and a ball in its bore, each `h` = 1e-6 or
+  5e-6 past a wall (the resolution is 1e-5). Main left the ring's lens out unrecorded and gave the cone's an area of
+  up to 1e23 mm2.
+- Bounds: `removed::line_bound` picks `ring_bound` (two surfaces of revolution about the touch circle's axis, a plane lens
+  turned about it) or `cone_strip_bound` (a cone on a plane, its chords stacked along the generator), else PF6251's
+  `strip_bound`, else none: the lens is named and claims no figure. The proofs are in their doc comments. Against 40-digit
+  quadrature (up to 300 shapes a family, depths 1e-9 to 1e-4) the least area bound over the true smaller side is
+  1.0000014 and the least volume bound over the true volume 1.50. Axes slightly off each other rest on the proof only.
+- Cone's figure: `faceface::touch_lens` read each end rim's dip as a lens `depth / rise` long, the rise only rounding on a
+  generator along the plate. A wall whose far end still passes the plane now runs on past the rim.
+- Guard: `circle_spread` reads a plane square to the axis, and a torus's equator seam lying on a coaxial wall. A pinch with
+  no kept piece adds no second record only where each contact its wall was read at (`guard::Seat`) is one of the pair's own opened
+  lenses', each with a proved figure: the contact a lens was read on, the other pieces of that line (the bound holds the lens all
+  along it), and a crescent's pieces within its stretch. A lens that only owes its figure leaves the wall its own record. The older
+  exit, a pair whose kept pieces are all named already, asks none of this. The lenses and contacts of a pair were counted before, which one contact's two
+  lenses could pay for another's wall with.
+- Subtraction: a ring's or a cone's unmade groove is recorded `Closed` with its warning, as a rod's is (PF6251). One warning
+  for each kept face piece. The pin fills the same groove and has no such record.
+- A ball in its bore crosses in two circles and keeps its ring (PF3112): nothing to record.
+- A crescent beside a cone and a cylinder's shared generator (PF3410) was given its chord for a width; its side on the
+  cylinder is the arc, wider by about `chord² / 24 r²` of itself, more than the bound's allowance on a rod longer than about
+  `48 r² / chord`. Now the arc. A test asks the formula on 100 m of a 1 mm rod; no test builds one.
+- A ring just inside its bore: the difference of the two curvatures is taken from the radii, the inner rounded up and the outer down
+  (`inside_bend`), as `strip_section` does. The rounded reciprocals' difference was too large by up to `R / (R - r)` roundings.
+- Tests: `scx-boolean/tests/ring_lenses.rs` (9): also two equal necks of which a later solid covers one, a touch parted by a
+  slot, a ring off its bore's axis, and a cone whose far rim meets or dips under the plate.
+- So not every thin lens of a ring or a cone is recorded. Still open, on main too: a tilted cone whose far rim stands 1e-7 clear of the plate is left out of a subtraction with no record,
+  and one order of its intersection is refused `ThinnerThanResolution` (a rod's is recorded); a ring over a slot, united, is refused
+  `NonManifold`, at an exact touch too; a touch parted into stretches gives one record a stretch, each with the whole lens's bound.
+- Cost (measured 12-22 on the branch before its rebase; million instructions, op only, release; PF6251's tip, this, the pin): ordinary Booleans unchanged within 0.1% in both
+  modes (Sample: drill 2.961, 2.961, 20.7; half-sunk ring 8.989, 8.997, 533.0; two crossing rods 297.9, 297.9, 278.7).
+- sampled: none new. retries: none added; the cone less the plate now carries `ScxRetry`, as the rod less the plate does on
+  main.
+- slow-downs: only where a lens is found, 1e-6 deep, Sample (Prove): ring in a plate 5.712 to 6.211, 1.09x (1.09x), pin
+  158.0; ring in its bore 7.246 to 7.865, 1.09x (1.07x), pin 36.9; cone 1.245 to 1.964, 1.58x (1.39x), pin 15.2.
+- An exact touch, or a gap, leaves no record. A lens 1e-12 deep is recorded, for a rod (PF6251) as for a ring or a cone.
