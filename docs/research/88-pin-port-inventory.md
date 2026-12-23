@@ -150933,3 +150933,26 @@ A closed surface is a face between two void regions: nothing inside is solid. Th
 - The pin's `OffsetCause` `FaceCloses`, `EdgeVanishes` and `LoopsCross` map to these and to `LoopsCross`, `LoopCrossesItself`, `ClosesBand`, `EndsPassed` and `ConePastApex`, which already named theirs. `NoCurve`, `NoPoint` and `OffSurface` are what the pin calls `LoopGap`.
 - Nothing is decided by the cause: what builds and what refuses is as before.
 - sampled: none. retries: none.
+
+
+## PF7386 as built (2026-12-23): a net round's trim region leans back from its rails
+
+- **Case.** A ledge about as deep as its front edge's G2 or G3 round, with a wall behind one half and a drop at the end of the
+  other. The round is off its face at the drop (`Overflow::Off`), so the crease trim takes it, for the whole edge. The
+  body came back with a notch along the foot of the wall: 0.156 mm3 along 10 mm at a round of 5, 15 faces for 12, and
+  nothing found at check, as the notched body is sound. Every wall nearer the rail than 0.177 was cut, not only one
+  within the resolution of it. A circular round was right.
+- **Cause.** `crease_net::net_region` closed the region with sides from each rail to a line a twentieth of the round's size
+  off the supports, square to the corner's bisector: 45 degrees out over the ledge past its rail at a square edge. That
+  is air beside a convex edge alone; the wall stands in it.
+- **Rule.** Each side goes from its rail out of the support and back toward the edge, a twentieth of the foot each way, so
+  no part of the region is past a rail. It is the rail of that moved foot by the round's own law, an exact polynomial as
+  before. In a touch circle's leaning end plane it ends at its own parameter, solved on the law's polynomial (`meets`).
+- **Tried and dropped.** The supports' own planes as the sides, as the circular round's region has them: right volumes, but it
+  refused G2 and G3 rounds that main builds where the drop is less than 0.1 from the rail (`the imprint's walk lost its
+  way`): there the round comes out less than the resolution under a side that lies in the ledge.
+- **Measured.** The wall at 1e-5, 0.01, 0.1 and 4 past the rail by the drop at ten depths from 0.5 to 0.001 before it, G2
+  and G3, both modes: 160 of 160 build with nothing found, the volume that of main where main cut no wall (4 past).
+- **The pin** (6fc7c8262c) builds the tapering ledge right: 11 faces, 6e-12 mm3 off.
+- **Open.** A wall nearer than the rail still loses what the side sweeps, the round's own zone aside, as before; no case.
+- **Tests.** `trim_under_wall.rs`. sampled: none. retries: none. slow-downs: a few steps of Newton's rule an end; not measured.
