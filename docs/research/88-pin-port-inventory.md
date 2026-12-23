@@ -152137,6 +152137,10 @@ The branches do not cross there: they pass `2 sqrt(|G| / s)` apart, 0.08 mm at a
   crosses the gate and is refused on both sides of it, at 1.99e-5 by the closed form too: the trace is not its cause. Not found.
   The band, leans 7e-6 to 1.4e-5, both modes, x 0 and 2000: it moves with the lean (1e-5: 1.95e-5 to 2.8e-5; 1.1e-5: 2.4e-5 to 3e-5;
   1.4e-5: from 3.3e-5; 9e-6: up to 2.4e-5; 7e-6: up to 2.05e-5) and is the same before and after this row. solidcore refuses all of it.
+  Its cause is where a rod's seam lies: every refusal has the crescent one rod leaves outside the other less than the tolerance deep (0 to 1e-5) along a
+  seam, at the end it opens to. Each rod's seam turned by 0.6 to 1.6, the crescents deeper there or absent, all twelve pairs tried build. Not fixed: the crossing of the seam is to be handled.
+- **Equal rods at leans 1.2e-6 and 1.5e-6** (20 long; 9e-6 and 1.1e-5 apart at the ends) are refused, and at 1.5e-6 and x 2000 a union did not end
+  within ten minutes; the same with a node's circle and lines as before.
 - **Open: one rod in the other, touching at one side** (`d = r_b - r_a`): left with the equal pair's answer, two nodes where there is one, its ellipses
   bounded by nothing and saying nothing. The section's proof has no rate at a node.
   Refused on nearly one axis, as before (1e-7 apart at a lean of 1e-3).
