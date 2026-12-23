@@ -21,7 +21,11 @@
 //!   less than the zone apart, so less than `zone / A` in the parameters, and the partials there
 //!   differ by less than `B zone / A`. If that is below `A` one tangent plane is brought to the
 //!   other with no singular one between, by less than a right angle: no fold. So a sheet that
-//!   leans as it turns is settled at cells of `A / B`, far above the zone. Not across a `C0` line.
+//!   leans as it turns is settled at cells of `A / B`, far above the zone. Across a knot of full
+//!   multiplicity the partials differ by their jump there too ([`NurbsSurface::steps_apart`]).
+//!   `A` is read two ways: from the mean of the partials and how far one is from it, and the same
+//!   seen along the direction the whole net is thinnest along. So waves over a plane, whose
+//!   partials seen along its normal hardly change, are settled in large cells.
 //! - *The width.* A part whose image is thinner than the zone across some line covers no such disc
 //!   seen from anywhere.
 //!
@@ -67,7 +71,7 @@ use super::overlap::{Ask, Overlap, overlap};
 use super::planar::{Piece, TrimSide, Turn, charge, form_work};
 use super::regular::{MAX_REGULARITY_PATCHES, reduced_normal};
 use super::steps::{ALIKE, NOTHING, Ways};
-use crate::{NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
+use crate::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
 
 /// The answer of [`NurbsSurface::curved_fold`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -388,7 +392,7 @@ fn normals(cell: &Cell, zone: f64) -> Option<Cone> {
     };
     let side = pole.map(|(side, _)| side);
     let of = |p: &Bounded3, zeros: &[Zeros]| {
-        let n = reduced_normal(p, cell.w.as_ref())?;
+        let n = reduced_normal(p, told_weight(cell, zone))?;
         let (c, err) = coefficients(&n);
         let (du, dv) = n.x.f.degrees();
         let on = |k: &usize| {
@@ -411,6 +415,19 @@ fn normals(cell: &Cell, zone: f64) -> Option<Cone> {
         c.err = (c.err + off) * (1.0 + gamma(2));
     }
     narrower(all, of(&less, &zeros))
+}
+
+/// The weight of a cell, `None` where it is one number but for so little that the surface with it
+/// constant is nowhere [`NOTHING`] zones from the one asked ([`super::steps`], steps of no
+/// length): the normal of the net alone has a much lower degree, and a narrower cone.
+fn told_weight(cell: &Cell, zone: f64) -> Option<&Bounded> {
+    let w = cell.w.as_ref()?;
+    let least = cell.least_weight();
+    let spread = w.f.max_coefficient() - w.f.min_coefficient() + 2.0 * w.err;
+    let (points, err) = coefficients(&cell.p);
+    let size = points.iter().map(|p| p.length()).fold(0.0, f64::max) + err;
+    let alike = least > 0.0 && spread / least * (size / least) < NOTHING * zone;
+    (!alike).then_some(w)
 }
 
 /// A side of a cell: across which parameter, and whether at its high end.
@@ -645,8 +662,8 @@ impl Values {
     }
 }
 
-/// The partials over a cell, in the surface's own parameters, and bounds of the second ones:
-/// along u twice, along both, along v twice.
+/// The partials over a cell, in the surface's own parameters, along the axes of the search's frame,
+/// and bounds of the second ones: along u twice, along both, along v twice.
 #[derive(Clone, Copy)]
 struct Bends {
     partials: [Values; 2],
@@ -654,8 +671,12 @@ struct Bends {
 }
 
 impl Bends {
-    fn of(cell: &Cell) -> Option<Self> {
+    fn of(cell: &Cell, frame: &[Vec3; 3]) -> Option<Self> {
         let [du, dv] = cell.extent();
+        let [x, y, z] = *frame;
+        // the frame is square to its rounding
+        let seen = |c: Vec3| Vec3::new(c.dot(x), c.dot(y), c.dot(z));
+        let turned = |c: &[Vec3]| gamma(16) * c.iter().map(|c| c.length()).fold(0.0, f64::max);
         let (pu, pv) = (cell.p.deriv_u(), cell.p.deriv_v());
         let longest = |f: &Bounded3| {
             let (c, err) = coefficients(f);
@@ -665,7 +686,8 @@ impl Bends {
         let Some(w) = &cell.w else {
             let partials = [(pu, du), (pv, dv)].map(|(f, d)| {
                 let (c, err) = coefficients(&f);
-                Values::of(c.into_iter().map(|c| c / d), err / d)
+                let err = err + turned(&c);
+                Values::of(c.into_iter().map(|c| seen(c) / d), err / d)
             });
             let second = [puu / (du * du), puv / (du * dv), pvv / (dv * dv)];
             return Some(Self { partials, second });
@@ -683,9 +705,9 @@ impl Bends {
                 return None;
             }
             // of forms of one degree, the quotient is a mean of the coefficients' own
-            let err = (err + most * square.err / low) / low;
+            let err = (err + turned(&c) + most * square.err / low) / low;
             Some(Values::of(
-                c.iter().zip(over).map(|(&c, w)| c / (*w * d)),
+                c.iter().zip(over).map(|(&c, w)| seen(c) / (*w * d)),
                 err / d,
             ))
         };
@@ -717,7 +739,8 @@ enum Room {
     Not,
 }
 
-fn room(bends: &[Option<Bends>], zone: f64) -> Room {
+/// `jumps` bound how far each partial jumps across the lines between the cells.
+fn room(bends: &[Option<Bends>], jumps: [f64; 2], zone: f64) -> Room {
     let all = bends.iter().copied().reduce(|a, b| {
         let (a, b) = (a?, b?);
         let [(u, x), (v, y)] = [
@@ -747,10 +770,20 @@ fn room(bends: &[Option<Bends>], zone: f64) -> Room {
     let greater =
         (0.5 * (aa + bb + ((aa - bb) * (aa - bb) + 4.0 * a.dot(b) * a.dot(b)).sqrt())).sqrt();
     let middle = cross / greater;
-    let least = middle - off - 1e-12;
+    // and seen along the frame's last axis, from where a mean is stretched no more
+    let flat = |v: Values| hypot(v.hi.x - v.lo.x, v.hi.y - v.lo.y) * 0.5;
+    let ([ax, ay], [bx, by]) = ([a.x, a.y], [b.x, b.y]);
+    let sum = ax * ax + ay * ay + bx * bx + by * by;
+    let det = (ax * by - ay * bx).abs();
+    // the greater singular value of the 2 x 2, and the lesser by the product of both
+    let greater = (0.5 * (sum + (sum * sum - 4.0 * det * det).max(0.0).sqrt())).sqrt();
+    let below = if greater > 0.0 { det / greater } else { 0.0 };
+    let least = (middle - off).max(below - hypot(flat(u) / ku, flat(v) / kv)) - 1e-12;
     let (uu, uv, vv) = (uu / (ku * ku), uv / (ku * kv), vv / (kv * kv));
     let bent = (uu * uu + 2.0 * uv * uv + vv * vv).sqrt() * zone * (1.0 + 1e-9);
-    if least > 0.0 && bent < least * least {
+    let [ju, jv] = jumps;
+    let jump = hypot(ju / ku, jv / kv) * (1.0 + 1e-9);
+    if least > 0.0 && bent + jump * least < least * least {
         return Room::There;
     }
     Room::Not
@@ -780,8 +813,8 @@ impl Made {
         *self.normals.get_or_init(|| normals(&self.cell, zone))
     }
 
-    fn bends(&self) -> Option<Bends> {
-        *self.bends.get_or_init(|| Bends::of(&self.cell))
+    fn bends(&self, frame: &[Vec3; 3]) -> Option<Bends> {
+        *self.bends.get_or_init(|| Bends::of(&self.cell, frame))
     }
 
     fn bearing(&self) -> Option<Bearing> {
@@ -816,7 +849,7 @@ fn holds_none(
     }
     let mut cones = Vec::with_capacity(cells.len());
     for c in cells {
-        if c.normals.get().is_none() {
+        if c.normals.get().is_none() && told_weight(&c.cell, zone).is_some() {
             charge(budget, products)?;
         }
         cones.push(c.normals(zone));
@@ -1159,8 +1192,11 @@ struct Search<'a> {
     spans: [usize; 2],
     zone: f64,
     stop: &'a Stop,
-    /// The spans that start on a crease, along each parameter.
-    creases: [Vec<usize>; 2],
+    /// The spans that start at a knot of full multiplicity, along each parameter, and how far the
+    /// partial along it jumps there at most.
+    creases: [Vec<(usize, f64)>; 2],
+    /// Three directions square to one another, the last the one the net is thinnest along.
+    frame: [Vec3; 3],
     made: BTreeMap<Key, Option<Rc<Made>>>,
     sides: BTreeMap<Key, TrimSide>,
     /// The turns looked at on their own.
@@ -1215,12 +1251,14 @@ impl Search<'_> {
             .collect()
     }
 
-    /// Whether the surface may have a crease between the cells of a block round the vertex at the
-    /// lines `at`: at the end of a span whose partials are not continuous there.
-    fn creased(&self, [lu, lv]: [u32; 2], [u, v]: [usize; 2]) -> bool {
-        [(lu, u, &self.creases[0]), (lv, v, &self.creases[1])]
-            .into_iter()
-            .any(|(l, line, creases)| line % (1 << l) == 0 && creases.contains(&(line >> l)))
+    /// How far the partials jump at most between the cells of a block round the vertex at the
+    /// lines `at`: at the end of a span whose partials need not be continuous there.
+    fn jumps(&self, [lu, lv]: [u32; 2], [u, v]: [usize; 2]) -> [f64; 2] {
+        let [us, vs] = &self.creases;
+        [(lu, u, us), (lv, v, vs)].map(|(l, line, creases)| {
+            let on = |&&(span, _): &&(usize, f64)| line % (1 << l) == 0 && span == line >> l;
+            creases.iter().find(on).map_or(0.0, |&(_, jump)| jump)
+        })
     }
 
     /// Whether the cell is proved outside the trims, or inside.
@@ -1567,13 +1605,12 @@ impl Search<'_> {
                 continue;
             }
             blocks.retain(|&b| {
-                if self.creased([lu, lv], b) {
-                    return true;
-                }
                 let held = of(b, &round);
-                let bends: Vec<Option<Bends>> =
-                    cells(&held, &round).iter().map(|c| c.bends()).collect();
-                !matches!(room(&bends, zone), Room::There)
+                let bends: Vec<Option<Bends>> = cells(&held, &round)
+                    .iter()
+                    .map(|c| c.bends(&self.frame))
+                    .collect();
+                !matches!(room(&bends, self.jumps([lu, lv], b), zone), Room::There)
             });
             if blocks.is_empty() {
                 continue;
@@ -1681,6 +1718,76 @@ impl Search<'_> {
 const DEEPEST: u32 = 40;
 
 impl NurbsSurface<3> {
+    /// Three directions square to one another, the last the one the control points are thinnest
+    /// along (computed: any would do).
+    fn frame(&self) -> [Vec3; 3] {
+        let points = self.points().points();
+        let at = |p: &[f64; 3]| Vec3::from_array(*p);
+        let from = points.first().map_or(Vec3::ZERO, at);
+        let cloud = Cloud {
+            points: points.iter().map(|p| at(p) - from).collect(),
+            err: 0.0,
+        };
+        let square = cloud.axes().and_then(|[n, x, _]| {
+            let y = n.cross(x).normalized()?.as_vec();
+            Some([y.cross(n).normalized()?.as_vec(), y, n])
+        });
+        square.unwrap_or([Vec3::X, Vec3::Y, Vec3::Z])
+    }
+
+    /// How far the partial along `axis` jumps at most across the knot numbered `at`, the last of
+    /// `p` equal ones: by the steps of the net on its two sides, rounding counted. Infinite where
+    /// that is not read, as for a surface in two parts there.
+    fn jump(&self, axis: ParamAxis, at: usize) -> f64 {
+        self.steps_apart(axis, at).unwrap_or(f64::INFINITY)
+    }
+
+    fn steps_apart(&self, axis: ParamAxis, at: usize) -> Option<f64> {
+        let (p, k) = (self.degree(axis), self.knots(axis));
+        let on = at.checked_sub(p)?;
+        let (before, after) = (on.checked_sub(1)?, on + 1);
+        let knot = |i: usize| k.get(i).copied();
+        // the lengths of the spans on the two sides
+        let (l, r) = (knot(at)? - knot(on)?, knot(at + 1)? - knot(at)?);
+        if l.is_nan() || r.is_nan() || l <= 0.0 || r <= 0.0 {
+            return None;
+        }
+        let (rows, cols) = (self.points().nrows(), self.points().ncols());
+        let stored = self.weighted_points().unwrap_or_else(|| self.points());
+        let weights = self.weights().map(Net::points);
+        let base = Vec3::from_array(*self.points().points().first()?);
+        let (mut size, mut least, mut most) = (0.0_f64, f64::INFINITY, 0.0_f64);
+        for (i, q) in self.points().points().iter().enumerate() {
+            size = size.max((Vec3::from_array(*q) - base).length());
+            let w = weights.map_or(Some(1.0), |w| w.get(i).copied())?;
+            (least, most) = (least.min(w), most.max(w));
+        }
+        let read = |i: usize, j: usize| -> Option<(Vec3, f64)> {
+            let k = match axis {
+                ParamAxis::U => i * cols + j,
+                ParamAxis::V => j * cols + i,
+            };
+            let w = weights.map_or(Some(1.0), |w| w.get(k).copied())?;
+            Some((Vec3::from_array(*stored.points().get(k)?) - base * w, w))
+        };
+        let across = match axis {
+            ParamAxis::U => cols,
+            ParamAxis::V => rows,
+        };
+        #[allow(clippy::cast_precision_loss)] // a degree
+        let (l, r) = (p as f64 / l, p as f64 / r);
+        let (mut steps, mut weight) = (0.0_f64, 0.0_f64);
+        for j in 0..across {
+            let ((a, u), (b, v), (c, w)) = (read(before, j)?, read(on, j)?, read(after, j)?);
+            steps = steps.max(((c - b) * r - (b - a) * l).length());
+            weight = weight.max(((w - v) * r - (v - u) * l).abs());
+        }
+        let lost = gamma(16) * most * (base.length() + size) * (l + r);
+        let lost_weight = gamma(16) * most * (l + r);
+        // of `S - base = Q / w`, whose steps over the other parameter's functions are means
+        Some((steps + lost + size * (weight + lost_weight)) / least * (1.0 + gamma(8)))
+    }
+
     /// Whether the surface folds over itself inside a trim, two sheets of it within `zone` over a
     /// disc wider than it (module docs). `side` answers where a box of the domain lies against the
     /// trim; for the whole surface, `Inside` for each. `budget` is charged as the search goes,
@@ -1730,7 +1837,8 @@ impl NurbsSurface<3> {
                     .and_then(|k| knots.get(k));
                 i > 0 && same == knots.get(at)
             };
-            starts.iter().filter(|s| crease(s)).map(|s| s.0).collect()
+            let starts = starts.iter().filter(|s| crease(s));
+            starts.map(|&(i, at)| (i, self.jump(axis, at))).collect()
         });
         let Some(&[(u, _), (v, _)]) = places.last() else {
             return Ok(CurvedFold::NotAsked);
@@ -1744,6 +1852,7 @@ impl NurbsSurface<3> {
             creases,
             made: BTreeMap::new(),
             sides: BTreeMap::new(),
+            frame: self.frame(),
             probed: Vec::new(),
         };
         let mut own = Budget::new(MOST_WORK.min(budget.remaining()));
@@ -1766,7 +1875,6 @@ mod tests {
     use scx_nurbs::KnotVector;
 
     use super::*;
-    use crate::Net;
 
     const ZONE: f64 = 1e-5;
 
@@ -1878,6 +1986,41 @@ mod tests {
         let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         let points = Net::new(3, 3, at.concat()).unwrap();
         NurbsSurface::new(k(), k(), points, None).unwrap()
+    }
+
+    /// Steep waves over a plane, in Bezier pieces joined at knots of full multiplicity, are cleared
+    /// in few and large cells: `z = 4 cos(pi x / 6) cos(pi y / 6)` in outline, the points of each
+    /// piece by its ends' heights. And a crease there is no fold, whatever its angle.
+    #[test]
+    fn waves_over_a_plane_do_not_fold() {
+        let pieces = 8_u32;
+        let knots = || {
+            let inner = (0..=pieces).flat_map(|i| {
+                let ends = i == 0 || i == pieces;
+                core::iter::repeat_n(f64::from(i), if ends { 4 } else { 3 })
+            });
+            KnotVector::new(3, inner.collect()).unwrap()
+        };
+        let n = 3 * pieces + 1;
+        let sheet = |high: fn(u32) -> f64| {
+            let points = (0..n).flat_map(|i| (0..n).map(move |j| (i, j)));
+            let points =
+                points.map(|(i, j)| [2.0 * f64::from(i), 2.0 * f64::from(j), high(i) * high(j)]);
+            let net = Net::new(n as usize, n as usize, points.collect()).unwrap();
+            NurbsSurface::new(knots(), knots(), net, None).unwrap()
+        };
+        // level at each join, up and down by turns
+        let wave = |i: u32| if (i + 1) / 3 % 2 == 0 { 4.0 } else { -4.0 };
+        assert_eq!(asked(&sheet(wave)), CurvedFold::NotFound);
+        let roofs = |i: u32| {
+            let t = f64::from(i % 6) / 3.0;
+            4.0 * if t > 1.0 { 2.0 - t } else { t }
+        };
+        assert_eq!(asked(&sheet(roofs)), CurvedFold::NotFound);
+        let s = sheet(wave);
+        let mut few = Budget::new(20_000);
+        let got = s.curved_fold(ZONE, &mut |_| TrimSide::Inside, &Stop::new(), &mut few);
+        assert_eq!(got.unwrap(), CurvedFold::NotFound);
     }
 
     /// Sound corners where the normal vanishes, by the forms they are made of.
