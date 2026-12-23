@@ -37,13 +37,12 @@ fn published() -> Vec<String> {
 /// The published cases whose points are owed their NURBS twins (PF5997): cases and points
 /// published after the twins were first recorded. Every other case's points each have theirs;
 /// remove a case from here once `scx-lab-pin points twins` has added them.
-const TWINS_OWED: [&str; 6] = [
+const TWINS_OWED: [&str; 5] = [
     "disc_rim_overflow",
     "flat_disc_corner",
     "tapered_stadium",
     "torus_box_corner",
     "torus_groove_rim",
-    "wedge_dimple_notch",
 ];
 
 /// PF7275: a point whose solidcore body is marked wrong names a docs/12 entry that holds both

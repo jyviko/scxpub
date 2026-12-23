@@ -6856,9 +6856,10 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Input (case-lab `wedge_dimple_notch`, points `chamfer_1`, `wide_chamfer_1_5` and `wide_chamfer_2`, Sample, with `nurbs on`): the wedge less its dimple and notch, every face its exact NURBS form, all the dimple's and notch's break curves chamfered 1 (dimple radius 10), 1.5 and 2 (dimple radius 9.2).
 - Truth (each foot along its face's arc, ruling D59): chamfer 1 by integration of the removed sections, two quadrature levels agreeing: 2815.788591268 unblended, 2802.733343973 chamfered, or 2802.727689328 with the pin's own straight-line feet. The two wide ones are the case lab's recorded truths, 2879.667013 and 2857.499337 to 0.003, from 2906.582345293 unblended (their notes give the method).
 - solidcore (pin 0711cd35e3, Sample): valid, with the same face and edge counts as on the plain faces, but 2804.585664106, 2885.307219545 and 2870.192895629. On the plain faces it has 2802.727689328, 2879.636550086 and 2857.404669165, its straight-line feet ([`chamfer-section-chord-setback`](#chamfer-section-chord-setback)); that law moves chamfer 1 by 0.006, not by 1.85. The case lab's comparison of the pin's two bodies finds places proved 0.13 mm apart at 1.5 and 0.24 mm at 2. Where in the pin the feet go wrong was not traced. Its rounds on the same NURBS faces have the right volume.
-- scx: on the plain faces 2802.733343973, 2879.666639900 and 2857.498621172. On the NURBS faces it refuses (`blend_unrolled`, row PF6003).
-- Not measured: the three break curves alone (`curves_chamfer`) on the NURBS faces, where the pin gives no volume and its area is 0.38 mm² above its own on the plain faces.
-- Row: none for the pin's answer; PF6003 for scx's refusal. Seen: pin 0711cd35e3.
+- Its rounds there are right, by the same integration (two quadrature levels agreeing to 1e-7): 2803.706215234 at round 1, 2880.108427503 and 2863.735053023 at rounds 1.5 and 2 on the dimple of 9.2; solidcore has 2803.706215, 2880.108428 and 2863.735053.
+- scx: on the plain faces 2802.733343973, 2879.666639900 and 2857.498621172. On the NURBS faces it refuses (`blend_unrolled`, row PF6008).
+- Not judged: the three break curves alone (`curves_chamfer`, chamfer 1; truth 2807.935693, D59). On the NURBS faces the pin gives no volume. Its area there, 1869.160204, is 0.38 mm² over its own plain body's 1868.782183, but no area was worked out apart from the two kernels, so which is off is open.
+- Row: none for the pin's answer; PF6008 for scx's refusal. Seen: pin 0711cd35e3.
 
 ### `pin-edge-between-two-rounds-past-its-resolution`
 

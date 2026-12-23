@@ -50,6 +50,7 @@
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
@@ -2613,7 +2614,8 @@ pub struct Plan {
     overflows: Vec<Overflow>,
     /// Row `BL23`: the leaves (chain, run, leave) past their planar end face
     /// ([`past_end_face`]), overflows here, run out in [`plan_run_out`]'s plan.
-    beyond: Vec<(usize, usize, Leave)>,
+    /// each with whether that face is a plane as written or a net (row `PF7438`).
+    beyond: Vec<(usize, usize, Leave, bool)>,
     /// Row `BL16u`: whether a run lies off its edge's own faces (on a smooth neighbour) or a
     /// roll-on rolls on again, which the insert does not take yet.
     neighbours: bool,
@@ -2806,7 +2808,17 @@ impl Plan {
     /// Row `BL23`: whether `leave` of run `run` of chain `chain` is past its planar end face,
     /// so [`plan_run_out`] runs it out there.
     pub(crate) fn beyond(&self, chain: usize, run: usize, leave: &Leave) -> bool {
-        self.beyond.contains(&(chain, run, *leave))
+        self.beyond
+            .iter()
+            .any(|&(c, r, l, _)| (c, r, l) == (chain, run, *leave))
+    }
+
+    /// Row `PF7438`: whether `leave` is past an end face that is a plane as written
+    /// ([`Plan::beyond`] holds for a net's too). Only such a leave is refused its run-on by the
+    /// crease trim (`crease::cut_rounds`): one past a net keeps the trim's route where the trim
+    /// builds it, and runs out only where the trim refuses it (`insert.rs` `runs_out_first`).
+    pub(crate) fn beyond_plane(&self, chain: usize, run: usize, leave: &Leave) -> bool {
+        self.beyond.contains(&(chain, run, *leave, true))
     }
 
     /// Row `PF6638`: this plan, kept over the plan across seams that `held` held back.
@@ -4022,10 +4034,12 @@ fn plan_body(
                         let Some(past) = pasts.next().flatten() else {
                             return true;
                         };
-                        if past == Past::Plane {
-                            beyond.push((index, k, *l));
-                        }
-                        if past == Past::Plane {
+                        let (at_face, exit) = match past {
+                            Past::EndFace(exit) => (true, exit),
+                            Past::Seam => (false, None),
+                        };
+                        if at_face {
+                            beyond.push((index, k, *l, exit.is_none()));
                             let leave = Overflow::Leaves {
                                 chain: index,
                                 run: k,
@@ -4043,7 +4057,7 @@ fn plan_body(
                         // the last parameter on the face: the bracket's end nearer the edge
                         let [lo, hi] = l.t();
                         let inside = if l.end() == 0 { hi } else { lo };
-                        ran_out.push((k, l.rail(), l.end(), inside));
+                        ran_out.push((k, l.rail(), l.end(), inside, exit));
                         false
                     });
                     let size = a.size.scale().mm();
@@ -4204,8 +4218,8 @@ fn plan_body(
                     }
                     left.push(ls);
                 }
-                for (k, rail, end, inside) in ran_out {
-                    t.run_out(k, rail, end, inside);
+                for (k, rail, end, inside, exit) in ran_out {
+                    t.run_out(k, rail, end, inside, exit);
                 }
                 let scale = a.size.scale().mm();
                 // row PF1929: at each end of a run its crossings in the order the run meets
@@ -6376,7 +6390,9 @@ fn cut_at_seam(
 /// face `F` that is no support, the same for both. `F` is a plane: the leave's point is past it
 /// (on the side away from the edge's middle) by more than its bound and `tol`, and the edge's
 /// middle is off it by more than `tol`, so the rail, on its face from the vertex to the leave,
-/// crosses the plane first. Closed form; no solve. Else, row `PF1160`, where it lies past
+/// crosses the plane first. Closed form; no solve. Row `PF7438`: or `F` is a net, the
+/// rail's first crossing of it between the two proved on the net ([`crate::runout::exit_net`]).
+/// Else, row `PF1160`, where it lies past
 /// the continuation of a tangent seam between its support and `F` ([`past_tangent_seam`]).
 /// `None` where neither.
 ///
@@ -6453,7 +6469,28 @@ fn past_end_face(
         _ => false,
     };
     if plane_first {
-        return Ok(Retried::clean(Some(Past::Plane)));
+        return Ok(Retried::clean(Some(Past::EndFace(None))));
+    }
+    // row PF7438: a net end face, the first crossing proved on the net itself. A ball's round only:
+    // the feet of a chamfer on nets are not held to its size yet (row PF6008), so a chamfer
+    // stays refused by name rather than built off
+    if matches!(run.blend().section(), Section::Circle)
+        && let Some(s) = run.blend().supports().get(l.rail())
+    {
+        // from the edge's middle to the last parameter on the face, the rail known everywhere
+        // between to its run's bound
+        let on = if l.end() == 0 { hi } else { lo };
+        let clear = run.bound().max(l.bound()) + tol;
+        let end = ([vertex.point(), curve.point(interval.mid())], tol);
+        let ts = [interval.mid(), on];
+        match crate::runout::exit_net(body, f, end, s, (ts, clear), budget, stop) {
+            Ok(Some(exit)) => {
+                return Ok(Retried::clean(Some(Past::EndFace(Some(Arc::new(exit))))));
+            }
+            Ok(None) => {}
+            Err(crate::runout::Missed::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(_) => return Err(PlanError::Stopped),
+        }
     }
     let sides = [(sa, *a), (sb, *b)];
     let seam = past_tangent_seam(body, run, l, (v, interval.mid()), sides, tol, budget, stop)?;
@@ -6464,10 +6501,11 @@ fn past_end_face(
 }
 
 /// How a leave lies past its end face ([`past_end_face`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Past {
-    /// Past the end face's plane (row `BL23`).
-    Plane,
+    /// Past the end face's surface (row `BL23`): a plane as written, or a net, with the rail's
+    /// proved first crossing of it (row `PF7438`, [`crate::runout::exit_net`]).
+    EndFace(Option<Arc<crate::end_sheet::SheetExit>>),
     /// Past a tangent seam's continuation on its support ([`past_tangent_seam`], row `PF1160`).
     Seam,
 }

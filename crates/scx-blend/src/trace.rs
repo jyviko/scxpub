@@ -37,6 +37,7 @@ use crate::TraceError;
 use crate::chain::{Chain, ROUNDING, accuracy, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
 use crate::cone_join::{Conic, conic_between};
+use crate::end_sheet::SheetExit;
 use crate::flat::{Flatness, Halt};
 use crate::pieces::EdgePieces;
 use crate::retried::Retried;
@@ -271,6 +272,9 @@ pub struct Run {
     /// Row `PF5771`: a roll-on piece's spine parameter at its first station where the piece
     /// chose it off the run's crossing parameter ([`Run::seam_station`]).
     seam_station: Option<f64>,
+    /// Per rail and end, where the rail is proved to pass out through its end face's net first
+    /// (row `PF7438`, [`Run::sheet_exit`]).
+    sheet_exits: [[Option<Arc<SheetExit>>; 2]; 2],
 }
 
 /// Row PF5338: a valley's change-over a march passed, its step over the tolerance on the far
@@ -299,6 +303,23 @@ impl Run {
     #[must_use]
     pub(crate) fn valleys(&self) -> &[Valley] {
         &self.valleys
+    }
+
+    /// Row `PF7438`: where rail `rail` was run out at end `end` through an end face's net
+    /// ([`Trace::run_out`]), the crossing the plan proved to be its first: the one the cut
+    /// there takes.
+    #[must_use]
+    pub(crate) fn sheet_exit(&self, rail: usize, end: usize) -> Option<&SheetExit> {
+        self.sheet_exits.get(rail)?.get(end)?.as_deref()
+    }
+
+    /// Row `PF7438`: the end face's net the plan ran a rail out through at end `end`, as
+    /// written, for what else is read on that face there: the other rail's crossing.
+    #[must_use]
+    pub(crate) fn end_sheet(&self, end: usize) -> Option<&Surface> {
+        (0..2)
+            .find_map(|rail| self.sheet_exit(rail, end))
+            .map(SheetExit::sheet)
     }
 
     /// Where end `end` is a seam ball (row `PF2076`, [`seam_ball`]): the rail's proved
@@ -1104,12 +1125,24 @@ impl Trace {
     /// Row `BL23`: rail `rail` of run `run`, which left its face at end `end` only past the
     /// end face's plane ([`crate::plan`]), runs out there instead, at `t`, the last
     /// parameter it was on its face; its leave there is dropped from a closed-form run's.
-    pub(crate) fn run_out(&mut self, run: usize, rail: usize, end: usize, t: f64) {
+    /// Row `PF7438`: `exit` is its crossing of the end face where that is a net
+    /// ([`Run::sheet_exit`]).
+    pub(crate) fn run_out(
+        &mut self,
+        run: usize,
+        rail: usize,
+        end: usize,
+        t: f64,
+        exit: Option<Arc<SheetExit>>,
+    ) {
         let Some(r) = self.runs.get_mut(run) else {
             return;
         };
         if let Some(slot) = r.ends.get_mut(rail).and_then(|e| e.get_mut(end)) {
             *slot = TraceEnd::RunsOut { t };
+        }
+        if let Some(slot) = r.sheet_exits.get_mut(rail).and_then(|e| e.get_mut(end)) {
+            *slot = exit;
         }
         if let Some(slot) = r.rails.get_mut(rail).and_then(|e| e.get_mut(end)) {
             *slot = t;
@@ -5919,6 +5952,7 @@ fn run<R: Reach>(
                 seam_crosses: [None; 2],
                 valleys: Vec::new(),
                 seam_station: None,
+                sheet_exits: [[None, None], [None, None]],
             }));
         }
         // a ball as wide as a face by its definition that the closed form did not build
@@ -8240,6 +8274,7 @@ fn march_run<R: Reach>(
         contacts: Vec::new(),
         folds: None,
         seam_crosses: [None; 2],
+        sheet_exits: [[None, None], [None, None]],
         valleys: bwd
             .valleys
             .iter()
