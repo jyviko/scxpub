@@ -103,12 +103,13 @@ impl FlatConic {
         })
     }
 
-    /// The two ends of the piece over `[x, y]`, at most a quarter turn, and between them the
-    /// corner where its tangents meet: its hull (`proximity`'s module docs).
+    /// The two ends of the piece over `[x, y]`, between two of the curve's breaks and so at most
+    /// 1.75 long, and between them the corner where its tangents meet: its hull (`proximity`'s
+    /// module docs), which it is of any piece under half a turn.
     fn hull(&self, x: f64, y: f64) -> [Seen; 3] {
         let (c, [a0, a1], [b0, b1]) = (self.centre, self.a, self.b);
         // The middle parameter rounds by an ulp of the ends', which moves a point by that much of
-        // the semi-axes; the corner is out from the centre by at most `sqrt 2` more.
+        // the semi-axes; the corner is out from the centre by at most 1.6 times.
         let size = a0.abs() + a1.abs() + b0.abs() + b1.abs();
         let off = 2.0 * (c.off + gamma(16) * (1.0 + x.abs() + y.abs()) * (size + c.far));
         let at = |t: f64, out: f64| {
@@ -222,7 +223,8 @@ fn swept(
 /// between two of them is crossed straight.
 ///
 /// `None` where the number is not proved: a curve that meets the line or passes it too closely,
-/// a range or a coordinate that is not finite, a weight not above zero.
+/// a range or a coordinate that is not finite, a range on a circle or an ellipse too far from zero
+/// for its quarter turns to be told apart, a weight not above zero.
 ///
 /// Every piece read is charged what an enclosure costs at the curve's degree, and every break in
 /// range one unit before the breaks are listed; each polls the stop.

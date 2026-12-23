@@ -110,6 +110,12 @@ pub const CROSSING_WINDOWS: usize = 8;
 /// The most pieces tried for one bound.
 pub const MAX_PIECES: usize = 4096;
 
+/// The furthest quarter turn from parameter zero that [`hull_breaks`] cuts a conic at. Up to it a
+/// quarter's number and the next one's are exact, and a parameter is known to a sixteenth of a
+/// radian, so that the cuts rise and no piece between two is longer than 1.75. Past `2^53` a
+/// number and the next one are the same `f64`.
+const MAX_QUARTER: f64 = (1_u64 << 48) as f64;
+
 /// A piece enclosed by a segment: the piece lies within `rho` of the segment from `a` to
 /// `b`, and the segment lies within `rho` of the piece (module docs).
 #[derive(Clone, Copy, Debug)]
@@ -205,8 +211,9 @@ pub(crate) fn mid_and_rounding(b: Point3<Ivl>) -> Option<(Point3, f64)> {
 }
 
 /// The points between which `curve` over `[a, b]` is cut so that each piece has one hull
-/// (module docs). Returns `None` when the interval is not finite or not ordered, or when
-/// it would need more than [`MAX_PIECES`] cuts.
+/// (module docs), each past the one before it. Returns `None` when the interval is not finite or
+/// not ordered, when it would need more than [`MAX_PIECES`] cuts, or when it is on a circle or an
+/// ellipse further than [`MAX_QUARTER`] quarter turns from zero.
 pub(crate) fn hull_breaks(curve: &Curve, a: f64, b: f64) -> Option<Vec<f64>> {
     if !(a.is_finite() && b.is_finite() && a <= b) {
         return None;
@@ -217,16 +224,16 @@ pub(crate) fn hull_breaks(curve: &Curve, a: f64, b: f64) -> Option<Vec<f64>> {
         Curve::Circle(_) | Curve::Ellipse(_) => {
             let first = (a / FRAC_PI_2).floor() + 1.0;
             let last = (b / FRAC_PI_2).ceil() - 1.0;
-            if last - first > MAX_PIECES as f64 {
+            if first.abs().max(last.abs()) > MAX_QUARTER || last - first > MAX_PIECES as f64 {
                 return None;
             }
-            let mut k = first;
-            while k <= last {
+            // Counted, not stepped to `last`: at most `MAX_PIECES + 1` of them, all exact.
+            let quarters = (0..=MAX_PIECES).map(|i| first + i as f64);
+            for k in quarters.take_while(|&k| k <= last) {
                 let t = k * FRAC_PI_2;
                 if a < t && t < b {
                     cuts.push(t);
                 }
-                k += 1.0;
             }
         }
         Curve::Nurbs(n) => {
@@ -1600,7 +1607,8 @@ impl Curve {
 
     /// The parameters that cut `[a, b]` so that each piece has one hull: a NURBS curve's
     /// knots, a circle or ellipse every quarter turn. Returns `None` for an interval not
-    /// finite or reversed.
+    /// finite or reversed, and on a circle or ellipse for one of thousands of quarter turns or
+    /// so far from zero (`2^48` of them) that its quarters are not told apart.
     #[must_use]
     pub fn hull_breaks(&self, a: f64, b: f64) -> Option<Vec<f64>> {
         hull_breaks(self, a, b)

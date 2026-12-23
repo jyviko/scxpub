@@ -149730,6 +149730,7 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
   end asked no level finer keeps the even cut's points (`an_end_at_level_zero_keeps_the_even_points`).
 - A search over a stated sizing before anything is asked. The sizing and the cuts are both charged to the edge's share (`// perf:` at the site).
 - sampled: none. retries: none after a refusal. pin-shape: none. splits: none. solidcore bugs: none.
+
 ## PF5362 as built (2026-12-23): round holes and bosses grouped by size (with PF4936)
 
 - Pin (#28583): `solidcore::query::like_features` holds the rules and `solidcore_ops::like_features` reads a record for
@@ -149744,16 +149745,18 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
     or their larger record). The pin takes the body's one tolerance; taken as the largest record of an scx body, a loose
     face anywhere would make two hole sizes one.
   - A rim is judged whole. Every edge of the set is used once (free) or twice, once each way as its material lies; any other use is no
-    feature. The free edges, followed the way they run, must make two closed rings that touch nowhere. Each ring goes round the axis once,
+    feature. The free edges, followed the way they run, must make two closed rings that pass each vertex once. Each ring goes round the axis once,
     the two opposite ways (`scx_curve::turns_round`: the angles of enclosed pieces, added up with their bounds), and its heights along the
-    axis agree within that coincidence, where the two rings' do not. So the set covers the band between the rims once and nothing else
-    (`like.rs` module docs). It is the pin's test of a circle; it also reads a rim written as a rational curve.
+    axis agree within that coincidence, where the two rings' do not. Then the set is the band between the rims, once over, within the agreed accuracy and given
+    regular walls facing one way and valid joins (`like.rs` module docs; not a proof point by point). It is the pin's test of a circle; it also reads a rim written as a rational curve.
   - A ring's lowest and highest heights are each enclosed (`Curve::heights_over`, rounding included), its height is the middle between them, and
     whether a rim is level, the two rims apart and two lengths alike is decided on the enclosures, read finer (to 2^-20 and 2^-30 of
-    the coincidence) where they straddle it. The answer does not depend on where a rim is cut.
+    the coincidence) where they straddle it. A comparison that is decided is decided the same wherever a rim is cut.
   - Conservative exclusions: a rim or a length still not decided at the finest reading (within rounding of the coincidence itself), or where a
     spline's 2^14 halvings run out, does not agree: the feature is left out, or is not like the other. So is a rim whose turn is not proved.
-    A size can be missed, never made up.
+    The features can only be fewer for it; the groups can be more, a size not proved like being its own.
+  - `proximity::hull_breaks`, which the turns are cut by, lists a conic's quarter turns by a bounded count and refuses a range further than
+    2^48 of them from zero. It used to step a float by one, for ever past 2^53 (`[2^54, 2^54 + 4]`). A rim there has no proved turn.
   - Like does not chain, and a feature joins the first group whose first feature it is like (the pin's rule). Of lengths `L`, `L + 0.9e-5`,
     `L + 1.8e-5` the groups depend on the order of the faces.
   - Every two walls of a feature are one cylinder: their radii agree, and each axis stays on the other as far as either wall reaches

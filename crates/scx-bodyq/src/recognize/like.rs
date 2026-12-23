@@ -25,16 +25,25 @@
 //! the direction it runs with the material on one side. An edge the set uses once is free; a seam,
 //! or an edge between two of the walls, is used twice, once each way. A set that uses an edge in
 //! any other way is no feature. The free edges, followed the way they run from vertex to vertex,
-//! must make two closed rings that nowhere touch themselves or each other. Each ring lies at one
+//! must make two closed rings that between them pass each vertex once. Each ring lies at one
 //! height along the axis, the two at different heights, and each goes round the axis once, the
-//! two opposite ways ([`turns_round`]).
-//!
-//! That is enough for the walls to be the whole band between the rims, once over, though each of
-//! them is its own approximation of the one cylinder. Each wall maps onto it without folding,
-//! facing the way it faces, and uses that cancel join them the same way up. So the set covers a
-//! point of the cylinder as many times as its boundary goes round the axis below that point: once
-//! between the rims, and nowhere else. A slot's ends, a hole cut by a slanted face and a wall
+//! two opposite ways ([`turns_round`]). A slot's ends, a hole cut by a slanted face and a wall
 //! with a window are not round features.
+//!
+//! Why two such rings are enough: take the walls to be regular, all facing one way, and joined
+//! where the body says they are. Seen from the axis they then map onto the common cylinder the
+//! same way up, and the two uses of an edge inside the set cancel, so the free edges are all the
+//! boundary there is. Go up a line of the cylinder from below both rims and count the boundary
+//! crossed, with its sign: between the two rims' bands of heights the count is how often the
+//! lower rim goes round, once, and above both it is none. As every wall is the same way up, that
+//! counts the walls there. Within a rim's own band of heights the walls end at the rim as it
+//! runs, not at its middle height.
+//!
+//! That holds to the accuracy agreed on, not point by point. Each wall is its own approximation
+//! of the one cylinder; an edge's two uses cancel because they are one edge, though their trims
+//! may be fitted a little apart; and the turns are those of the edges' curves in space, the gaps
+//! between them crossed straight. Nor do vertices passed once show that a ring's curves nowhere
+//! cross: that is taken from the body, as valid joins are.
 //!
 //! Each diameter is its own feature: a counterbored hole is two, and a countersink's cone is
 //! none and does not lengthen the hole under it. Only the length of the wall counts, so a blind
@@ -56,9 +65,10 @@
 //! are enclosed ([`Curve::heights_over`](scx_curve::Curve::heights_over)): its height is the
 //! middle between them, and a length is the distance between two such middles. Every comparison
 //! of them takes the whole enclosure and is read finer where that straddles the coincidence, so
-//! it does not depend on where the rim is cut. What still straddles it at the finest reading, or
-//! where a spline's halvings run out, is not taken to agree: such a rim is none, its feature is
-//! left out, and two such features are not like. Either way likeness is missed, never made up.
+//! a comparison that is decided is decided the same wherever the rim is cut. What still straddles
+//! it at the finest reading, or where a spline's halvings run out, is not taken to agree: such a
+//! rim is none and its feature is left out, and two such features are not like. The features can
+//! only be fewer for it, but the groups can be more, a size not proved like being its own.
 //! Only a rim or a length within rounding of the coincidence itself, or a rim written with
 //! thousands of spans that each lean near it, comes to that.
 //! The length given is good to about a 1024th of the coincidence.

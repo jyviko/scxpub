@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use super::turns_round;
-use crate::conic::Circle;
+use crate::conic::{Circle, Ellipse};
 use crate::curve::Curve;
 use crate::error::CurveError;
 use crate::line::Line;
@@ -145,4 +146,69 @@ fn a_ring_is_charged_and_stopped() {
         read(&mut Budget::unlimited(), &stop),
         Err(CurveError::Stopped)
     );
+}
+
+/// `[2^54, 2^54 + 4]` holds quarter turns whose numbers are past `2^53`, where a number and the
+/// next one are the same `f64`: a count stepped by one never got to the last. It has no number of
+/// turns, run either way or mirrored, on a circle or an ellipse, alone or in a ring that has one.
+/// A ring a million turns out, where the quarters are told apart, keeps its number.
+#[test]
+fn a_range_too_far_out_for_its_quarter_turns_has_no_number() {
+    let c = round(0.0);
+    let Curve::Circle(circle) = &c else {
+        unreachable!()
+    };
+    let e = Curve::Ellipse(
+        Ellipse::new(
+            *circle.frame(),
+            Length::from_mm(3.0),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let far = fmath::powi(2.0, 54);
+    for curve in [&c, &e] {
+        for over in [ivl(far, far + 4.0), ivl(-far - 4.0, -far)] {
+            assert_eq!(curve.hull_breaks(over.min(), over.max()), None);
+            for sense in [Sense::Forward, Sense::Reversed] {
+                assert_eq!(turns(&vec![(curve, over, sense)]), None);
+                let whole = (curve, ivl(0.0, TAU), Sense::Forward);
+                assert_eq!(turns(&vec![whole, (curve, over, sense)]), None);
+            }
+        }
+        for from in [TAU * 1e6, -TAU * 1e6] {
+            let ring = vec![(curve, ivl(from, from + TAU), Sense::Forward)];
+            assert_eq!(turns(&ring), Some(1));
+            assert_eq!(turns(&back(&ring)), Some(-1));
+        }
+    }
+}
+
+/// The breaks of a circle rise, the ends first and last, with no piece longer than 1.75 (so each
+/// has a corner), wherever its range lies; and past the furthest quarter there are none.
+#[test]
+fn a_circles_breaks_rise_and_leave_no_long_piece() {
+    let c = round(0.0);
+    let quarter = 0.25 * TAU;
+    for power in 0..1024 {
+        // A quarter turn's own parameter, and its neighbours either side, as the range's start.
+        let at = fmath::powi(2.0, power) * quarter;
+        for a in [at.next_down(), at, at.next_up()] {
+            for (a, b) in [(a, a + 7.0), (-a - 7.0, -a)] {
+                if a >= b {
+                    // Seven is below half an ulp there.
+                    continue;
+                }
+                let cuts = c.hull_breaks(a, b);
+                if power >= 48 {
+                    assert_eq!(cuts, None, "2^{power}");
+                    continue;
+                }
+                let cuts = cuts.unwrap();
+                assert_eq!((cuts[0], *cuts.last().unwrap()), (a, b));
+                assert!(cuts.array_windows().all(|[x, y]| x < y && y - x <= 1.75));
+            }
+        }
+    }
 }
