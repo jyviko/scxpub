@@ -10623,18 +10623,13 @@ fn across_seams(
         }
         Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
         // row PF6638: a plan across seams that is made and not taken says what held it back:
-        // the chain's bend where only row PF5771's guard above did, else an overflow the first
-        // plan has not, else one of its own that it has too
+        // an overflow the first plan has not, else one of its own that it has too
         Ok(p) => {
             let own =
                 |o: &&Overflow| matches!(o, Overflow::Off { .. } | Overflow::Unsettled { .. });
-            let held = if !p.on_neighbours() && !unsettled(&p) && off(&plan) && !off(&p) {
-                Some(SeamsHeld::Concave)
-            } else {
-                held_by(&p, &plan)
-                    .or_else(|| p.overflows().iter().find(own))
-                    .map(SeamsHeld::by)
-            };
+            let held = held_by(&p, &plan)
+                .or_else(|| p.overflows().iter().find(own))
+                .map(SeamsHeld::by);
             Ok(plan.kept_over(held))
         }
         // it does not trace, so there is no such plan: the plan before stands

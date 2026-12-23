@@ -3443,13 +3443,20 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     let own_first = n > 1 && ask.neighbours && ask.past.is_empty();
     let middle = ask.run_with::<R>(None, false, [None; 2], ask.neighbours && !own_first, budget);
     let middle = match middle {
+        // a middle with no ball on the link's own two faces says no more than one off them, in
+        // the plain trace too, which else refuses the plan whole. perf: up to 14 stations tried
+        // before that refusal
         Err(outside @ (TraceError::StartsOutside { .. } | TraceError::Station { .. }))
-            if own_first =>
+            if own_first
+                || (n > 1
+                    && ask.past.is_empty()
+                    && matches!(outside, TraceError::Station { .. })) =>
         {
             match started_on_its_own::<R, _>(ask, &outside, tv, &same, budget)? {
                 Some(s) => return Ok(Begun::Started(s)),
                 // perf: the middle's station is solved again, for the swap
-                None => ask.run::<R>(None, [None; 2], budget),
+                None if ask.neighbours => ask.run::<R>(None, [None; 2], budget),
+                None => Err(outside),
             }
         }
         r => r,
@@ -3543,10 +3550,11 @@ fn started_on_its_own<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     same: S,
     budget: &mut Budget,
 ) -> Result<Option<Started<R::Out>>, TraceError> {
-    let TraceError::StartsOutside { face, .. } = *outside else {
-        return Ok(None);
+    let off = match *outside {
+        TraceError::StartsOutside { face, .. } => Some(face),
+        _ => None,
     };
-    if split_at_join(ask.body, face, ask.joins) {
+    if off.is_some_and(|f| split_at_join(ask.body, f, ask.joins)) {
         return Ok(None);
     }
     own_face_start(
@@ -3573,7 +3581,7 @@ fn started_on_its_own<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
             first: Some(t),
             out,
             before,
-            off: Some(face),
+            off,
         })
     })
 }
