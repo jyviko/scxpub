@@ -34,7 +34,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 
 use super::joint::Through;
-use super::law::{Direction, Law, Work};
+use super::law::{Direction, Law, Work, down_by};
 use super::{Off, PathPlaneError, Place, Reading, Run, undecided};
 use crate::error::SurfaceError;
 use crate::nurbs_invert::up;
@@ -638,13 +638,12 @@ fn pick(
     sure: bool,
     work: &mut Work<'_>,
 ) -> Result<Leg, SurfaceError> {
+    let add = |a: [f64; 2], b: [f64; 2]| [down_by(a[0], b[0]), up(a[1] + b[1])];
     // A stretch's length is summed over the stretch alone: a long way before it takes nothing from it.
     let sum = |from: usize, to: usize| {
         let part = along.get(from - start..to - start).unwrap_or(&[]);
-        part.iter()
-            .fold([0.0, 0.0], |s, l| [s[0] + l[0], up(s[1] + l[1])])
+        part.iter().fold([0.0, 0.0], |s, l| add(s, *l))
     };
-    let add = |a: [f64; 2], b: [f64; 2]| [a[0] + b[0], up(a[1] + b[1])];
     // From each break to the next, and across each.
     let gaps: Vec<[f64; 2]> = breaks
         .iter()

@@ -281,7 +281,7 @@ impl Law<'_> {
                     }
                     if sure {
                         sure = false;
-                        least = behind[0] + length(&part(a, c), work)?[0];
+                        least = down_by(behind[0], length(&part(a, c), work)?[0]);
                     }
                     if here.last().is_some_and(|p| beyond(p, tol)) {
                         out = Some(d);
@@ -293,7 +293,7 @@ impl Law<'_> {
                 return Ok([least, up(behind[1] + length(&part(a, d), work)?[1])]);
             }
             let more = length(&all, work)?;
-            behind = [behind[0] + more[0], up(behind[1] + more[1])];
+            behind = [down_by(behind[0], more[0]), up(behind[1] + more[1])];
             if sure {
                 least = behind[0];
             }
@@ -571,7 +571,7 @@ fn misses(
             let part = restrict(net, from + way * c, from + way * d);
             let apart = tube(&part, p).is_some_and(|off| off > error.length());
             if apart || beside(&part, p.z, error.z) {
-                behind += polygon(&part)[0];
+                behind = down_by(behind, polygon(&part)[0]);
                 if behind >= most {
                     return Ok(true);
                 }
@@ -783,6 +783,17 @@ fn within(&([_, _, z, h], [_, _, ez, eh]): &Hb, tol: f64) -> bool {
     h > eh && z.abs() + ez <= tol * (h - eh)
 }
 
+/// A length known from below with one more such length after it, still from below however many are
+/// added: the sum is rounded down, but where either is zero it is the other.
+pub(super) fn down_by(behind: f64, more: f64) -> f64 {
+    let sum = behind + more;
+    if behind == 0.0 || more == 0.0 {
+        sum
+    } else {
+        sum.next_down()
+    }
+}
+
 /// Whether the point is out of the zone whatever its error.
 fn beyond(&([_, _, z, h], [_, _, ez, eh]): &Hb, tol: f64) -> bool {
     h > eh && z.abs() - ez > tol * (h + eh)
@@ -834,3 +845,6 @@ fn length(net: &[Hb], work: &mut Work<'_>) -> Result<[f64; 2], SurfaceError> {
     }
     Ok([sum[0] * (1.0 - 1e-12), sum[1]])
 }
+
+#[cfg(test)]
+mod tests;

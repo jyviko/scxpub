@@ -151517,7 +151517,8 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
   wrong from 1e-70 to 1e70 (steps of 1e10, two cubics).
 - A span whose largest weight is not within `2^64` of 1 is read with its weights, and its stored numerators, times one power of two:
   `certificate::level` for the hits, `weights_near_one` for the length. Each span by its own, before any product, so a far heavy tail does not
-  move a light span out of range; where two spans share a knot, its point is brought onto the scale of each. Others are read as they are, to the bit.
+  move a light span out of range; where two spans share a knot, its point is brought onto the scale of the later one:
+  the same geometric point within the carried errors (the larger of the two and their difference, in each coordinate and the weight), not the same bits. Others are read as they are, to the bit.
 - A scaling that does not give every number back to the bit is not made. Refused (`Undecided`): such a span, one whose weights lie more than
   `2^200` apart or under `2^-200` where its largest is near 1, and a curve with a weight under `2^-900`, whose stored numerators may have lost figures.
 - Not checked: curve-curve hulls, trims, STEP. Nothing wrong from 1e-250 to 1e250: a tangent cone, a point's and a plane's gap of one cubic,
@@ -151583,4 +151584,7 @@ chamfer and a wall that share the curve they cross in, that named a crossing on 
   10.69 M and 21.36 M, linear. `intersect_curve` itself, before and with this change: a straight cut 7108 and 7227, a V of splines 24685 and 25085, a
   rational circle 75417 and 76497.
   One route, no Prove or Sample arm.
-- Tests: `crates/scx-surface/tests/path_plane.rs`.
+- **A length from below** is summed downwards wherever it runs on (`law.rs` `down_by`, zero stays zero), as each chord's own margin bounds no number of additions.
+- **Counted**, the loops of the case lab's plane faces against their body's other planes, two counts that are not one: 4757 questions on 124 bodies,
+  0 `Undecided`; and, apart from it, 704 questions on all 11 points of `wedge_dimple_notch/curves_round`, which had two before, 0 `Undecided`. The difftest corpus and users' sketches were not counted.
+- Tests: `crates/scx-surface/tests/path_plane.rs`, `path_plane/law/tests.rs`.

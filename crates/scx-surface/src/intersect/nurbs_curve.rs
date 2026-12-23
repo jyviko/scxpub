@@ -448,8 +448,10 @@ pub(super) fn clip_whole(
 }
 
 /// The spans of `n` over `ce` in the target's axes, each cut to its part of `ce` (the
-/// extent may run past the domain, where the end spans continue). Neighbouring spans share
-/// their knot's point to the bit: the larger error of the two, plus their difference.
+/// extent may run past the domain, where the end spans continue). Neighbouring spans
+/// tell of one geometric point at their knot, within the errors they carry: the later span takes the
+/// earlier one's, with the larger error of the two plus their difference. The numbers need not be
+/// the same bits, as each span stands on a scale of its own ([`on_scale_of`]).
 fn spans_over(n: &NurbsCurve<3>, ce: &Extent1d, target: &Target) -> Vec<Span> {
     let ax = &target.axes;
     cut_to(curve_spans(n, ax.o, [ax.x, ax.y, ax.z]), ce)
@@ -501,7 +503,8 @@ fn cut_to(mut all: Vec<(f64, f64, Vec<Hb>)>, ce: &Extent1d) -> Vec<Span> {
 /// The homogeneous point `p`, the same as `q` but for rounding and the power of two each one's span
 /// was scaled by, on the scale of `q`.
 fn on_scale_of(p: Hb, q: &Hb) -> Hb {
-    // The nearest power of two: the ratio is one to rounding.
+    // The ratio is a power of two but for rounding, both scales being one: the exponent of half as
+    // much again is that power's. Not the nearest power of any ratio.
     let ratio = 1.5 * (q.0[3] / p.0[3]);
     let by = f64::from_bits(ratio.to_bits() & (0x7ff << 52));
     if by == 1.0 || !(ratio.is_normal() && ratio > 0.0) {
