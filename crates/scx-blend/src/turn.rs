@@ -1822,7 +1822,7 @@ pub(crate) fn net_side_turn(
         [a0, b0],
         [fa, fb],
         x,
-        gap,
+        [gap, res.zone().mm()],
         budget,
         stop,
     )?;
@@ -2068,10 +2068,12 @@ pub(crate) fn net_side_turn(
 /// (`calc_nx2_vert_fillet_x_fillet`, `fillet_geom/p4.rs`, its `srf_srf_intersection`) and
 /// takes the intersection's end nearer the large side rail's end on the sharp edge; between
 /// two chamfers on a concave support corner (row `PF5799`) the shared rails cross near the
-/// small net's end. Each net's shared rail is run on toward the turn by ten times the gap
-/// between the side rails' ends, as the pin continues the side face
-/// (`adjust_concave_corner_topology`'s `extended_sides(.., 10.0 * gap_dist)`), only to find
-/// their crossing from the side point `x` ([`crossing`]). A net keeps its box (already taken
+/// small net's end. The crossing is looked for from the side point `x` ([`crossing`]) on the
+/// rails as traced, and where they do not come within the zone of each other there, on the rails
+/// run on toward the turn by ten times the gap between the side rails' ends, as the pin continues
+/// the side face (`adjust_concave_corner_topology`'s `extended_sides(.., 10.0 * gap_dist)`). A
+/// rail run on that far turns back on itself, and can cross the other a second time nearer `x`
+/// than where the two really do (row `PF7431`). A net keeps its box (already taken
 /// past its end by [`toward_end`]'s search margin, which only locates the mitre) and its
 /// rail; an analytic face keeps its box and takes the run-on rail.
 ///
@@ -2089,24 +2091,30 @@ fn nets_past_crossing(
     shared: [&FaceRail; 2],
     faces: [&BlendFace; 2],
     x: Point3,
-    gap: f64,
+    [gap, zone]: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<([Surface; 2], [Extent2d; 2], [FaceRail; 2]), CornerError> {
-    let mut runs = Vec::with_capacity(2);
-    for ((_, _, at), (r, f)) in nets.iter().zip(shared.into_iter().zip(faces)) {
-        let mut on = r.clone();
-        if f.exact.is_none() {
-            let (curve, over) = run_on_side(r, at.2, 10.0 * gap)?;
-            on.curve = curve;
-            on.over = over;
-        }
-        runs.push(on);
-    }
-    let [ra, rb]: [FaceRail; 2] = runs.try_into().map_err(|_| CornerError::Faces)?;
     // the crossing only checks the nets' boxes below; the mitre's own crossing, feet and gaps
     // are read from these nets after (`Nets`), and decide
-    let (c, _gap) = crossing(&ra, &rb, x, budget, stop)?;
+    let traced = crossing(shared[0], shared[1], x, budget, stop)?;
+    let (c, [ra, rb]) = if traced.1 <= zone {
+        (traced.0, shared.map(FaceRail::clone))
+    } else {
+        // perf: PF7431: rails traced short of their crossing are asked twice
+        let mut runs = Vec::with_capacity(2);
+        for ((_, _, at), (r, f)) in nets.iter().zip(shared.into_iter().zip(faces)) {
+            let mut on = r.clone();
+            if f.exact.is_none() {
+                let (curve, over) = run_on_side(r, at.2, 10.0 * gap)?;
+                on.curve = curve;
+                on.over = over;
+            }
+            runs.push(on);
+        }
+        let runs: [FaceRail; 2] = runs.try_into().map_err(|_| CornerError::Faces)?;
+        (crossing(&runs[0], &runs[1], x, budget, stop)?.0, runs)
+    };
     let untraced = || CornerError::Trace(SsiError::Untraced { at: c });
     let mut out_s = Vec::with_capacity(2);
     let mut out_d = Vec::with_capacity(2);
