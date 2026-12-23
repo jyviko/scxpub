@@ -227,7 +227,10 @@ pub(crate) fn named(body: &Brep, asks: &[BlendAsk], refused: InsertError) -> Ins
     let near = match &refused {
         InsertError::Finish(_, Some(seen)) => {
             let ball = Ball::of(&seen.ball);
-            let owners = owners(body, ball, &seen.rim);
+            // an edge of the witness's that is another curve in `body` speaks against it
+            let Some(owners) = owners(body, ball, &seen.rim) else {
+                return refused;
+            };
             if let Some(PoleFault { pole, link }) = seen.fault {
                 return at_pole(asked_end(body, asks, (ball, pole), &owners), link);
             }
@@ -298,9 +301,21 @@ impl Ball {
 /// its curve or, where the edge parts two faces, any piece of it (the blend trims the edges
 /// beside it). A face's own seam trimmed is no such use: it is the chart's, and another body's
 /// face on the same surface may have it. The faces on both sides of an edge may use it the same
-/// way (a cut keeps its tool's faces turned): the witness's is then the one on its `ball`. None
-/// where the witness kept no use of `body`'s.
-fn owners(body: &Brep, ball: Ball, rim: &[(EdgeId, Sense, EdgeShape)]) -> Vec<FaceId> {
+/// way (a cut keeps its tool's faces turned): the witness's is then the one on its `ball`. Empty
+/// where the witness kept no use of `body`'s; `None` where an edge both have runs along another
+/// curve in each: the draft is no draft of `body`, and what its other ids say is chance.
+fn owners(body: &Brep, ball: Ball, rim: &[(EdgeId, Sense, EdgeShape)]) -> Option<Vec<FaceId>> {
+    let along = |shape: &EdgeShape| match shape {
+        EdgeShape::Curve { curve, .. } => Some(curve.clone()),
+        _ => None,
+    };
+    let strange = |(edge, _, shape): &(EdgeId, Sense, EdgeShape)| {
+        body.edge(*edge)
+            .is_some_and(|e| along(e.shape()) != along(shape))
+    };
+    if rim.iter().any(strange) {
+        return None;
+    }
     let mut of: Vec<FaceId> = rim
         .iter()
         .filter_map(|(edge, sense, shape)| {
@@ -333,7 +348,7 @@ fn owners(body: &Brep, ball: Ball, rim: &[(EdgeId, Sense, EdgeShape)]) -> Vec<Fa
         .collect();
     of.sort_unstable();
     of.dedup();
-    of
+    Some(of)
 }
 
 /// The vertex of `body` a witness on `ball` was seen at, on its `pole`, and its face there.
