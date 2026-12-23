@@ -7105,3 +7105,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0711cd35e3, source and the volume its test asserts): takes 2.364055644120479 and leaves two solids, the peg loose. That is 0.007677669529664 more than the strip less the column: the round's tool closes 0.1 past the side wall and cuts that much out of the peg.
 - scx (Prove and Sample): takes 2.299439336649, one solid, the peg joined, Full clean.
 - Evidence: crates/scx-blend/tests/pin_c28_low_step.rs. Row: none (scx right; PF7423). Seen: pin 0711cd35e3.
+
+### `offset-cap-past-a-taper-s-chord-oversized`
+
+**The end of a tapered bar, moved out past the last of a side wall's chord, comes back too large, as a clean body with extra faces.**
+
+- Input: a bar of radius 11, 17 long, with a chamfer of 1 round its top and a wall cut at y = 8; its top moved out by 3. At 19 the cone is down to radius 8, so the wall ends there and the top at 20 is a whole circle.
+- Truth: the disk of the cone less the wall's segment, integrated along the bar: 6582.409104, five faces (seven as solidcore splits its round ones).
+- solidcore (`offset_faces`): nine faces and a volume 16 too large; moved out by 4, 37 too large. By 2, just where the chord goes, it refuses. The same with two walls that meet (chord lost at 0.08, wrong from there on), and with two walls opposite each other. Its validity check finds nothing.
+- scx: 6582.409104 and five faces (scx-offset `direct/bar.rs::a_cap_passes_every_event_of_a_tapering_rim` covers the walls that meet).
+- Row: none (scx right, PF7683). Seen: pin bce254529d.

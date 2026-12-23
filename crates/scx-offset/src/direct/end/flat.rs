@@ -245,7 +245,8 @@ fn inward(
 /// clipped by fixed axial planes. The radius is affine until the
 /// cylinder is reached. A wall can enter at tangency or at a vertex
 /// shared with another wall. Going out, a chord disappears when
-/// the disk no longer reaches the closest point of that segment.
+/// the disk no longer reaches the closest point of that segment, and
+/// two chords part when it no longer reaches their common end.
 fn rim(
     b: &Brep,
     id: FaceId,
@@ -271,14 +272,28 @@ fn rim(
     if !r.is_finite() || !target.is_finite() || r <= zone || target <= zone {
         return None;
     }
-    let noise = (EPS * r).min(zone * 1e-6);
+    // As for a flat, an event within the resolution counts: the section
+    // reads the requested plane or the same cone on either side of it.
+    let far = p.to_vec().length().max(o.to_vec().length());
+    let round = EPS * (r + far);
+    let near = 0.5 * zone + round;
     let mut hit = false;
     let mut base = false;
     let mut barrel = false;
     for f in b.faces() {
         tick()?;
         let sense = match f.surface() {
-            Surface::Cone(_) if f.id() == rim.id() => c.sense().sign(),
+            // Walls can part the taper. The section leaves every piece its
+            // face; going out, one lifted piece would not reunite the rest.
+            Surface::Cone(s)
+                if f.id() == rim.id()
+                    || d < 0.
+                        && s.frame() == c.frame()
+                        && s.radius() == c.radius()
+                        && s.slope() == c.slope() =>
+            {
+                s.sense().sign()
+            }
             Surface::Cylinder(s)
                 if s.frame().z().as_vec().cross(n).length() <= EPS
                     && (s.frame().origin() - o).cross(n).length() <= zone
@@ -297,7 +312,7 @@ fn rim(
                     if h <= zone {
                         return None;
                     }
-                    hit |= d < 0. && h >= r - noise && h <= target + noise;
+                    hit |= d < 0. && h >= r - near && h <= target + near;
                 } else if !base
                     && m.cross(n).length() <= EPS
                     && m.dot(n) < 0.
@@ -326,8 +341,13 @@ fn rim(
         for v in b.vertices() {
             tick()?;
             let h = (v.point() - p).dot(n);
-            hit |= h < -zone && h - d >= -noise;
-            hit |= h.abs() <= noise && v.edges().take(4).count() == 4;
+            hit |= h < -zone && h - d >= -near;
+            hit |= h.abs() <= near && v.edges().take(4).count() == 4;
+            // Exactly one resolution off a vertex the section joins it to
+            // an edge at the full allowance, which no check can decide.
+            if h < -zone && ((h - d).abs() - zone).abs() <= round {
+                return None;
+            }
         }
     } else {
         for u in b.face(id)?.uses() {
@@ -343,14 +363,13 @@ fn rim(
             let (_, m) = outward_plane(wall)?;
             let a = e.start().point() - o;
             let z = e.end().point() - o;
-            let nearest = if (z - a).dot(a) > 0. {
-                a.length()
-            } else if (a - z).dot(z) > 0. {
-                z.length()
-            } else {
-                a.dot(m).abs()
-            };
-            hit |= nearest >= target - noise;
+            // Its closest point is an end or the foot of the axis. An end
+            // on the rim is at r already, and stays on it.
+            hit |= (a - z).dot(a) > 0. && (z - a).dot(z) > 0. && a.dot(m).abs() >= target - near;
+            for (v, x) in [(e.start(), a), (e.end(), z)] {
+                let rides = v.edges().any(|e| e.fins().any(|f| f.face == rim.id()));
+                hit |= !rides && x.length() >= target - near;
+            }
         }
     }
     if !hit {

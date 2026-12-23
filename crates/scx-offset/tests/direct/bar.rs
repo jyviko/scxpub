@@ -788,3 +788,113 @@ fn the_side_flat_limits_the_last_point_of_an_oblique_end() {
         }
     }
 }
+
+/// A bar of radius 11 and length 17 with a chamfer of 0.2 round its top, clipped at `x = 7` and
+/// `y = 8`.
+fn tapered(cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let bar = scx_make::cylinder(&frame(0., 0., 0.), mm(11.), mm(17.), cx)
+        .unwrap()
+        .body;
+    let edges = bar
+        .edges()
+        .filter(|e| e.start().point().z > 16. && e.end().point().z > 16.)
+        .map(scx_brep::Edge::id)
+        .collect();
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.2))),
+        section: Section::Chord,
+    };
+    let bar = scx_blend::blend(&bar, &[ask], cx).unwrap().done.body;
+    let tool = scx_make::block(&frame(-33., -32., -10.), [mm(40.); 3], cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&bar, &tool, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    let id = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z > 0.99))
+        .unwrap()
+        .id();
+    (b, id)
+}
+
+/// The volume of [`tapered`] with its top at `17 + d`: each section is the disk less a segment
+/// for each clip, plus the corner both segments hold.
+fn tapered_volume(d: f64) -> f64 {
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let area = |r: f64| {
+        let turn = |x: f64| scx_num::fmath::asin((x / r).min(1.));
+        let half = |x: f64| (r * r - x * x).max(0.).sqrt();
+        let segment = |x: f64| r * r * (quarter - turn(x)) - x * half(x);
+        let corner = if r * r > 113. {
+            (r * r * (quarter - turn(7.) - turn(8.)) - 7. * half(7.) - 8. * half(8.)) / 2. + 56.
+        } else {
+            0.
+        };
+        2. * r * r * quarter - segment(7.) - segment(8.) + corner
+    };
+    // The taper has radius 11 at height 16.8 and loses as much as it climbs.
+    let (low, tip) = (16.8, 27.8);
+    let top = 17. + d;
+    let mut sum = area(11.) * top.min(low);
+    let mut from = low;
+    for to in [tip - 113_f64.sqrt(), tip - 8., tip - 7., top] {
+        let to = to.min(top);
+        if to <= from {
+            continue;
+        }
+        // The section changes by a root at each end of the stretch.
+        // Heights that ease in and out there leave it smooth.
+        let at = |t: f64| {
+            let z = from + (to - from) * t * t * (3. - 2. * t);
+            area(tip - z) * (to - from) * 6. * t * (1. - t)
+        };
+        let w = 1. / 400.;
+        for i in 0..400 {
+            let a = f64::from(i) * w;
+            sum += w / 6. * (at(a) + 4. * at(a + w / 2.) + at(a + w));
+        }
+        from = to;
+    }
+    sum
+}
+
+/// PF7683. The top of a bar with a tapering rim and two walls that share an edge passes the end
+/// of the taper, the walls' common edge and the last of either chord, and comes back, at each of
+/// them and within the resolution of it. No face but the taper is ever lost.
+#[test]
+fn a_cap_passes_every_event_of_a_tapering_rim() {
+    in_both(|cx| {
+        let (b, id) = tapered(cx);
+        let start = valid(&b, cx);
+        assert!((start - tapered_volume(0.)).abs() < 1e-8);
+        let near = [-1e-3, -2e-5, -5e-6, -1e-9, 0., 1e-9, 5e-6, 2e-5, 1e-3];
+        let mut moves = vec![-3., -0.1, 0.1, 1., 3., 5.];
+        for event in [-0.2, 10.8 - 113_f64.sqrt(), 2.8, 3.8] {
+            moves.extend(near.map(|x| event + x));
+        }
+        for d in moves {
+            let out = direct::move_faces(&b, &[id], Motion::Offset(mm(d)), cx)
+                .unwrap_or_else(|e| panic!("{d}: {e:?}"));
+            no_tool(&out.changes);
+            let off = valid(&out.body, cx) - tapered_volume(d);
+            assert!(off.abs() < 1e-6, "{d}: {off:e}");
+            let tapers = d > -0.2 + 1e-5;
+            for f in b.faces() {
+                let kept = !out.changes.faces.kept(f.id()).is_empty();
+                let taper = matches!(f.surface(), Surface::Cone(_));
+                assert!(kept == (tapers || !taper), "{d}: {f:?}");
+            }
+            let cap = out.changes.faces.kept(id);
+            assert_eq!(cap.len(), 1, "{d}");
+            if tapers {
+                let back = direct::move_faces(&out.body, &[cap[0]], Motion::Offset(mm(-d)), cx)
+                    .unwrap_or_else(|e| panic!("{d} and back: {e:?}"));
+                let off = valid(&back.body, cx) - start;
+                assert!(off.abs() < 1e-6, "{d} and back: {off:e}");
+            }
+        }
+    });
+}
