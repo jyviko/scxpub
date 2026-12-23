@@ -9604,8 +9604,8 @@ fn about_line(p: &[[f64; 2]], at: f64) -> [f64; 3] {
 /// Row `PF5371`: a side that rises along the axis by `rise` over a length of 1 and passes the axis
 /// by 2e-6, its cut end one vertex with the profile's corner past it (turned on a leg by the
 /// resolution or less). Rising by no more than the resolution it turns as a plane, at its middle
-/// height, which every edge of the face records its distance from; above it, as its own cone. The
-/// flattening moves the volume by at most half the rise over the sector the side turns. So too a
+/// height, which every edge of the face records its distance from; above it, as its own cone. What
+/// the flattening moves the volume by the body records (`PF7446`). So too a
 /// side that passes the axis by 1, far away, where the part of it that turns rises by less than the
 /// path's own coordinates round by.
 #[test]
@@ -9634,7 +9634,12 @@ fn a_nearly_square_side_cut_at_a_mitred_bends_axis_records_its_plane() {
         let volume = measure_to(&m.body, 1e-13).unwrap().volume;
         let flat = rise <= 1e-5;
         // (the body's points round by `x * EPSILON`, over at most 1000 of area)
-        let allowed = 1e-9 + if flat { 0.25 * rise * theta } else { 0.0 } + 1e3 * x * f64::EPSILON;
+        let removed: f64 = m.body.removed().iter().map(|r| r.bound).sum();
+        let rounding = 1e-9 + 1e3 * x * f64::EPSILON;
+        let allowed = rounding + if flat { removed } else { 0.0 };
+        if removed > rounding + 0.5 * rise * theta {
+            faults.push(format!("{rise:e} at {x:e}: records {removed:e}"));
+        }
         let full = scx_check::check(
             &m.body,
             &mut PlainCx::new().cx(&doc()),
@@ -10117,5 +10122,176 @@ fn a_tip_on_a_bends_axis_records_nothing() {
             );
         }
         assert!(b.vertices().all(|v| v.accuracy().is_none()), "{legs:?}");
+    }
+}
+
+/// What is wrong with `body`, a side of whose profile rises along the axis by `rise`, if anything
+/// (row `PF7446`): Full and testkit clean, its volume `truth` within what it records leaving out.
+/// Laid on the plane at its middle height (a rise over 0 and within the resolution) its volume is
+/// `moved` off, and the record holds that and is no more than 4 times it; at rise 0, and past the
+/// resolution, it is exact and records nothing.
+fn nearly_square_fault(body: &Brep, truth: f64, rise: f64, moved: f64) -> Option<String> {
+    let off = measure_to(body, 1e-13).unwrap().volume - truth;
+    let bound: f64 = body.removed().iter().map(|r| r.bound).sum();
+    let rounding = 1e-9 + 1e-11 * truth;
+    let full =
+        scx_check::check(body, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
+    let bad = violations(&body.edit(), Tolerance::default());
+    let clean = full.list.is_empty() && full.undecided.is_empty() && bad.is_empty();
+    let held = if rise > 0.0 && rise <= 1e-5 {
+        (off - moved).abs() <= rounding + 1e-3 * moved.abs()
+            && off.abs() <= bound + rounding
+            && bound <= 4.0 * moved.abs() + rounding
+    } else {
+        off.abs() <= rounding && body.removed().is_empty()
+    };
+    (!clean || !held)
+        .then(|| format!("off {off:e} of {moved:e}, records {bound:e}, clean {clean} {bad:?}"))
+}
+
+/// Row `PF7446`: the polygon's lowest side rises by `rise` over a width of 41 or 401, round a bend
+/// whose axis is 1 past its near end. Laid on the plane at its middle height the bend's volume is
+/// off by `theta rise width^2 / 12`; the body said nothing of it.
+#[test]
+fn a_nearly_square_side_swept_round_a_bend_records_the_volume_it_moves() {
+    let (radius, theta) = (2.0, 1.0);
+    let mut faults = Vec::new();
+    for far in [40.0, 400.0] {
+        for rise in [0.0, 1e-6, 9e-6, 1.1e-5] {
+            for way in [1.0, -1.0] {
+                let points = [[-far, -rise], [1.0, 0.0], [0.0, 3.0], [-far, 3.0]];
+                let [area, near, _] = about_line(&points, radius);
+                let mut seen = points.map(|p| [way * p[0], p[1]]);
+                if way < 0.0 {
+                    seen.reverse();
+                }
+                let made =
+                    bend_between_legs(&region(&[polygon(&seen)]), way * radius, theta, [10.0; 2])
+                        .unwrap();
+                let truth = mitred_volume(area, near, 0.0, theta, 20.0);
+                let moved = -theta * rise * (far + 1.0).powi(2) / 12.0;
+                if let Some(f) = nearly_square_fault(&made.body, truth, rise, moved) {
+                    faults.push(format!("{far} {rise:e} {way}: {f}"));
+                }
+                let warned = scx_brep::op::Outcome::warnings(&made)
+                    .iter()
+                    .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }));
+                assert_eq!(warned, rise > 0.0 && rise <= 1e-5, "{far} {rise:e} {way}");
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// [`a_nearly_square_side_swept_round_a_bend_records_the_volume_it_moves`] by
+/// `scx_make::revolve`, through part of a turn and all of it, on either side of the axis.
+#[test]
+fn a_nearly_square_side_revolved_records_the_volume_it_moves() {
+    let mut faults = Vec::new();
+    for far in [42.0, 402.0] {
+        for rise in [0.0, 1e-6, 9e-6, 1.1e-5] {
+            for way in [1.0, -1.0] {
+                for full in [false, true] {
+                    let points = [[1.0, 0.0], [far, -rise], [far, 3.0], [2.0, 3.0]];
+                    let [_, _, moment] = about_line(&points, 0.0);
+                    let mut seen = points.map(|p| [way * p[0], p[1]]);
+                    if way < 0.0 {
+                        seen.reverse();
+                    }
+                    let (turn, theta) = if full {
+                        (scx_make::Turn::Full, TAU)
+                    } else {
+                        (scx_make::Turn::Partial { from: 0.0, to: 1.0 }, 1.0)
+                    };
+                    let made = scx_make::revolve(
+                        &region(&[polygon(&seen)]),
+                        &plain(),
+                        turn,
+                        &mut PlainCx::new().cx(&doc()),
+                    )
+                    .unwrap();
+                    let moved = -theta * rise * (far - 1.0).powi(2) / 12.0;
+                    if let Some(f) = nearly_square_fault(&made.body, theta * moment, rise, moved) {
+                        faults.push(format!("{far} {rise:e} {way} {full}: {f}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Row `PF7446`, a section leaning 0.4 out of the circle's square plane: the side turns a skew
+/// line's hyperboloid, laid on its middle plane within the resolution. At `s` along the section its
+/// points stand `s + R cos(0.4)` across the turn, so the ring's volume is `TAU` times that moment.
+#[test]
+fn a_nearly_square_side_of_a_leaning_section_records_the_volume_it_moves() {
+    let (radius, lean) = (500.0_f64, 0.4);
+    let (sin, cos) = fmath::sin_cos(lean);
+    let round = [Piece::Arc {
+        centre: Point3::ORIGIN,
+        axis: unit(0.0, 0.0, 1.0),
+        start: p3(radius, 0.0, 0.0),
+        angle: TAU,
+    }];
+    let mut faults = Vec::new();
+    for width in [42.0, 402.0] {
+        for rise in [0.0, 1e-6, 9e-6, 1.1e-5] {
+            let points = [[-width, -rise], [0.0, 0.0], [0.0, 3.0], [-width, 3.0]];
+            let start = Frame::new(
+                p3(radius, 0.0, 0.0),
+                Vec3::new(sin, -cos, 0.0),
+                Vec3::new(cos, sin, 0.0),
+            )
+            .unwrap();
+            let made = sweep(
+                &region(&[polygon(&points)]),
+                &start,
+                &path(&round),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
+            let [_, moment, _] = about_line(&points, 0.0);
+            let truth = TAU * (radius * cos * width * (3.0 + 0.5 * rise) - moment);
+            // the rise's own first moment about the middle, over the width
+            let moved = TAU * rise * width * width / 12.0;
+            let off = measure_to(&made.body, 1e-13).unwrap().volume - truth;
+            let bound: f64 = made.body.removed().iter().map(|r| r.bound).sum();
+            let flat = rise > 0.0 && rise <= 1e-5;
+            let held = if flat {
+                off.abs() <= bound + 1e-11 * truth && off.abs() <= 1.01 * moved + 1e-11 * truth
+            } else {
+                off.abs() <= 1e-11 * truth && bound == 0.0
+            };
+            if !held || flat != (bound > 0.0) {
+                faults.push(format!(
+                    "{width} {rise:e}: off {off:e} of {moved:e}, records {bound:e}"
+                ));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Row `PF7446`: a revolved profile's tip 3e-6 from the axis is put on it; the body gains what
+/// lies between the two sides there and them, which it records.
+#[test]
+fn a_revolved_tip_put_on_the_axis_records_the_volume_it_gains() {
+    for tip in [0.0, 3e-6] {
+        let points = [[tip, 0.0], [5.0, -2.0], [5.0, 3.0]];
+        let [_, _, moment] = about_line(&points, 0.0);
+        let made = scx_make::revolve(
+            &region(&[polygon(&points)]),
+            &plain(),
+            scx_make::Turn::Partial { from: 0.0, to: 1.0 },
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        let off = measure_to(&made.body, 1e-13).unwrap().volume - moment;
+        let bound: f64 = made.body.removed().iter().map(|r| r.bound).sum();
+        assert!(off.abs() <= bound + 1e-10, "{tip:e}: {off:e} of {bound:e}");
+        assert_eq!(tip > 0.0, bound > 0.0);
+        assert!(tip == 0.0 || off.abs() > 1e-6, "{off:e}");
     }
 }
