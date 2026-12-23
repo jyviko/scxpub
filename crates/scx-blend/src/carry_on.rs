@@ -35,7 +35,8 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::{
-    PointClass, classify_point, face_contains, face_straying, face_uv, outward_normal, tight_box,
+    PointClass, classify_point_under, face_contains, face_straying, face_uv, outward_normal,
+    tight_box,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Report, settle};
@@ -1069,7 +1070,8 @@ impl RunOut {
 /// draft less the other pieces is this step's own: not finished, a defect.
 fn piece_holding(within: &Brep, p: Point3, edge: EdgeId, cx: &mut Cx<'_>) -> Step {
     let mut budget = cx.budget();
-    let held = match classify_point(within, p, &mut budget, cx.stop) {
+    cx.rest_on_nets(within);
+    let held = match classify_point_under(within, p, cx.settings.proofs, &mut budget, cx.stop) {
         Ok(PointClass::In(r)) => r,
         Ok(_) => return Ok(None),
         Err(e) => {

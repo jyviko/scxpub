@@ -259,6 +259,25 @@ impl<'a> Cx<'a> {
         self.scratch.place_mark(m, at);
     }
 
+    /// Notes that the operation reads `body` in a way that may go through the net of a
+    /// procedural face on the estimate it states (row PF7071: a point's class, whose rays meet
+    /// every face): where the mode takes such an estimate
+    /// ([`scx_surface::Procedural::stated_estimate`]), the result owes the net's proof, on an
+    /// entity that owes none or in a warning, whatever becomes of `body`. Noted once however
+    /// often it is asked; nothing under [`Proofs::Prove`].
+    pub fn rest_on_nets(&mut self, body: &Brep) {
+        let proofs = self.settings.proofs;
+        let owed = body.faces().find_map(|f| match f.surface() {
+            scx_surface::Surface::Procedural(p) => p.stated_estimate(proofs)?.deferred(),
+            _ => None,
+        });
+        if let Some(owed) = owed
+            && !(self.scratch.owed.iter()).any(|n| n.owed == owed && n.at.is_none())
+        {
+            self.scratch.rest_on(owed);
+        }
+    }
+
     /// The decision's value where its entity is made only after the value is used (an edge
     /// built from a sampled branch): the mark stays (or is written) at body level, and
     /// [`Cx::place`] moves it onto each entity made. A pending never placed stays on the body
@@ -924,6 +943,15 @@ impl Scratch {
                 self.note_on_run(site);
             }
             None => self.owe(owed, None),
+        }
+    }
+
+    /// [`Scratch::rest_on`] for evidence about `at`, an entity of the result, whose record takes
+    /// the note as [`settle`] places one there.
+    pub fn rest_on_at(&mut self, owed: Owed, at: Option<Entity>) {
+        match owed.site() {
+            Some(site) => self.place_note(site, None, at),
+            None => self.owe(owed, at),
         }
     }
 

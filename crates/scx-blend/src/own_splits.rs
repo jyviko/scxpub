@@ -409,13 +409,17 @@ pub(crate) fn side_alike(
 /// approximation tolerance of it and has the same side out. A NURBS face is read over its
 /// `uv` box; a procedural one (a blend's net, row `PF5146`) by its net there, the gap of
 /// its points from the net's ([`scx_surface::Procedural::net_pad`], 0 for a blend's placed
-/// net) added to the bound. Any other kind: `None`.
+/// net) added to the bound. Any other kind, and a net that states an estimate: `None`.
 pub(crate) fn lies_on(f: Face<'_>, to: &Surface, cx: &Cx<'_>) -> Option<Length> {
     let kind = Analytic::of(to)?;
     let region = f.uv_box()?;
     let (whole, pad) = match f.surface() {
         Surface::Nurbs(_) => (f.surface().clone(), 0.0),
         Surface::Procedural(p) => {
+            // an estimate bounds nothing, in any mode (row PF7071): no caller asks of an offset
+            if p.pad_is_estimate() {
+                return None;
+            }
             let (net, pad) = p.net_over(&region)?;
             (Surface::Nurbs(Arc::clone(net)), pad)
         }
