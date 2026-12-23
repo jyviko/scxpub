@@ -150738,12 +150738,13 @@ piece of length `h` the jump `J` adds up to `h J / 4`, and the bound could be to
   so the second step shows nothing there (t2's controls: a square ending on another it stands across, flat, bowed or leaning; a wall that goes on
   1.1 or 2.5 `Z` past the square's side; a side that lies on the other patch for half its length). Each side is cut into parts, in order,
   and each part is proved off (more than `Z` from the whole other patch), on a rim (within `Z` of the other patch's rim, between the feet of the part's ends:
-  `Curve::coincident_within`), on a slope (the height over the other patch grows, or falls: the enclosed normal times the
-  enclosed tangent), clear (more than `Z / 2` off), or nothing. Parts neither off nor on a rim are let go only where they are at most `Z / 2` long next to a part
-  that is off, or where they leave a rim on a slope from a height not on the far side of nought and go off; the last
-  of that way may be clear parts. Everything else is undecided, and the pair's refusal stands. No
-  use is made of a patch that may go on from the side, and no strip or count of ends decides anything.
-  The slope takes the other patch to bend no tighter than `Z` and to have no second sheet within `Z` facing the same way.
+  `Curve::coincident_within`), on a slope, or nothing. On a slope the side, standing over the other patch at one end of the part, is proved
+  nowhere on it from there on: the cross product of the patch's partials times the side's tangent has one sign, all three enclosed over one
+  rectangle of the patch's parameters that holds every piece near the part and the feet of its ends. The side whose height it needs is read at each end, to the
+  rounding of the two points. Parts neither off nor on a rim are let go only where they are at most `Z / 2` long next to a part
+  that is off, or where they leave a rim on slopes that all go one way, each from nought or over it, and go off (or the same read back).
+  Everything else is undecided, and the pair's refusal stands. No use is made of a patch that may go on from the side, and no strip or
+  count of ends decides anything.
   A pole is passed over. Second, inside both patches: the surviving pairs are cut until both pieces are flat and taken by region,
   pairs beside each other (their boxes meet on both surfaces) joined. Each pair of a region has a direction, the normal of its piece of the
   one surface, turned one way over the whole region (within a right angle of those beside it). Along it the one surface is shown never to
