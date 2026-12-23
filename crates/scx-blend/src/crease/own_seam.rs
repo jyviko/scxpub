@@ -102,7 +102,7 @@ fn turn(draft: &Draft, face: FaceId) -> Option<(VertexId, VertexId)> {
         let at: Vec<EdgeId> = draft
             .vertex(v)
             .into_iter()
-            .flat_map(|x| x.edges().map(|e| e.id()).collect::<Vec<_>>())
+            .flat_map(|x| x.edges().map(scx_brep::Edge::id).collect::<Vec<_>>())
             .collect();
         at.into_iter()
             .filter_map(|e| {
