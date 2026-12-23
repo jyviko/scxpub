@@ -176,6 +176,7 @@ mod split_faces;
 mod split_nurbs;
 mod stepped_boss_and_stops;
 mod stitched_back;
+mod straight_tip;
 mod strip_cubes;
 mod strip_plane_cylinder;
 mod tangent_block;

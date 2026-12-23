@@ -3,7 +3,7 @@
 //! largest height, from a cylinder or sphere its radial range's larger gap to the radius.
 //! The bound must hold (never below the truth) and stay tight (within rounding of it).
 //! [`turned_box_far`] likewise for a cylinder or cone against a plane, by its angles.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -13,7 +13,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
-use super::{Turned, far_from, piece_reach, plane_far, strip_gap, turned_box_far};
+use super::{Turned, ball_gap, far_from, piece_reach, plane_far, strip_gap, turned_box_far};
 
 fn corners(lo: [f64; 3], hi: [f64; 3]) -> [Point3; 8] {
     core::array::from_fn(|i| {
@@ -503,6 +503,42 @@ fn merged_vertices_match_the_point_list_in_any_order() {
         let met = super::Met::new(&points);
         for id in (0..35).chain([u32::MAX - 2, u32::MAX - 1]) {
             assert_eq!(met.merged(VertexId::from_raw(id)), ids.contains(&id));
+        }
+    }
+}
+
+/// PF7302: a ball of radius 2 cut by the plane `1e-3` under its top. The flat and the cap over it are at
+/// most that far apart, over the ball's centre; the flat and the rest of the ball have the same edge
+/// and are no strip, however thin the cap.
+#[test]
+fn a_flat_and_a_ball_s_piece_are_as_far_apart_as_the_cap_is_deep_on_its_own_side_only() {
+    use crate::{BooleanOp, boolean};
+    let (r, depth) = (2.0, 1e-3);
+    let doc = scx_brep::Document::default();
+    let mm = Length::from_mm;
+    let ball = scx_testkit::bodies::made::sphere(&world(), mm(r), &doc).unwrap();
+    let at = Frame::new(Point3::new(-3.0, -3.0, r - depth), Vec3::Z, Vec3::X).unwrap();
+    let over = scx_testkit::bodies::made::block(&at, [mm(6.0); 3], &doc).unwrap();
+    for (op, strip) in [(BooleanOp::Intersect, true), (BooleanOp::Subtract, false)] {
+        let (set, stop) = (scx_brep::op::Settings::new(), scx_num::budget::Stop::new());
+        let mut scratch = scx_brep::op::Scratch::new();
+        let mut cx = scx_brep::op::Cx::new(&doc, &set, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let cut = boolean(&ball.body, &over.body, op, &mut cx).unwrap().body;
+        let draft = cut.edit();
+        let of = |flat: bool| {
+            cut.faces()
+                .find(|f| matches!(f.surface(), Surface::Plane(_)) == flat)
+                .unwrap()
+        };
+        let (flat, cap) = (of(true), of(false));
+        let (Surface::Plane(p), Surface::Sphere(k)) = (flat.surface(), cap.surface()) else {
+            panic!("a plane and a ball");
+        };
+        let got = ball_gap(&draft, [flat.id(), cap.id()], p, k);
+        assert_eq!(got.is_some(), strip, "{got:?}");
+        if let Some((gap, with)) = got {
+            assert!((gap - depth).abs() < 1e-12, "{gap}");
+            assert_eq!(with, p.frame().z().as_vec().z > 0.0);
         }
     }
 }

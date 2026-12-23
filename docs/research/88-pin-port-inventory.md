@@ -152451,3 +152451,23 @@ sampled: none new. retries: none. splits: none.
 - sampled: none new. retries: none. slow-downs: the disc at `2e-5` up to 1.28 times, the wedge and the grazing
   drill's union in Sample 1.04 times main's, the second read of
   the arc and `passed_by`'s searches.
+
+## PF7302 as built (12-23): a straight edge leaving a corner beside a curved face is cut where it crosses the face
+
+- **Case.** A slab with straight edges, its corner `2e-5` or `5e-5` past the line where its top crosses a rod or a ball (radius 10 or
+  40, leaning 0.05 or 0.1 there), the right edge rising (one crossing) or falling (a wedge's tip, two). Of 320 operations 32 intersections
+  were built with two faces crossing, and all 80 with the ball at `5e-5` were refused (`Defect(Trace)`).
+- **The pin** (6fc7c8262c, fixes on) builds all 192 it was asked (three operations, both orders), its check valid, at the volume
+  worked out by integration, with a vertex at each crossing.
+- **One cause of both.** `intersect::classify` keeps a near run's root only for a line against a plane; a straight edge's crossing of a
+  curved face was read as its end at the corner. `contact::ef` now adds it as PF7023 does for a bent edge, where a wall passes the face.
+- **What that uncovered.** The slab's top and the ball between the crossing and the tip are one place, and `classify::strips` read
+  a cylinder or a plane against a plane so, not a ball. The two were kept with an edge of four faces between them, which no radial order
+  fits, and 16 unions were refused (`Defect(Build)`), 8 of them built before. `ball_gap` reads the pair: the plane's piece bounded by its
+  lines and circles, the ball's proved to be on the plane's side of its middle. The rod's twin was already read so.
+- scx's union has 9 faces to the pin's 10 for the rod and the ball both: the pin keeps the tip's piece of the slab's top, scx joins the
+  strip. The volumes are the same.
+- Tests: `straight_tip` (rod and ball, both tips, both slopes, six operations, Prove and Sample: Full clean, volume by integration,
+  a vertex at each crossing); `classify::tests` for `ball_gap` on a cap and on the rest of its ball.
+- Not covered: a strip between a ball and a cylinder or another ball, or on a cone or a torus, is still read as two places.
+- sampled: none new. retries: none. pin-shape: none.
