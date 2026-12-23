@@ -226,6 +226,11 @@ fn volume(b: &Brep) -> f64 {
 /// `0.5 cos phi`, 1.666436).
 const TAPERED_HALF: f64 = 3.313_311_6;
 
+/// What the outer half's chamfer 0.5 takes off, each foot 0.5 along its tube's section square to
+/// the joint up to the tangent points, and ended there in the plane square to the joint: the same
+/// quadrature (3.352260954, its error below 1e-9).
+const CUT_HALF: f64 = 3.352_260_954;
+
 /// The added volume's slack: the held chamfer's run is sampled (`Owed::ChamferAlong`) and its
 /// nets fitted, 2e-5 of it (`chamfer_angle`'s crossed pipes, the same half, 1.1e-5 under).
 const TAPER_SLACK: f64 = 2e-5 * TAPERED_HALF;
@@ -233,7 +238,7 @@ const TAPER_SLACK: f64 = 2e-5 * TAPERED_HALF;
 /// The same halves chamfered (the pin's test chamfers at half the round's size): one face a
 /// half, checked Full-clean, the volume on the right side of the elbow's (a chamfer cuts a
 /// convex edge's lens off and fills a concave edge's), the inner half's what the tapered held
-/// chamfer adds ([`TAPERED_HALF`]).
+/// chamfer adds ([`TAPERED_HALF`]), the outer half's what the held one cuts ([`CUT_HALF`]).
 fn chamfers_as_one_face(layout: usize) {
     let (name, tubes) = LAYOUTS[layout];
     let b = cut_elbow(tubes);
@@ -247,16 +252,13 @@ fn chamfers_as_one_face(layout: usize) {
             Section::Chord,
             &what,
         );
-        let v = volume(&done);
-        match which {
-            [true, false] => assert!(v < elbow, "{what}: volume {v}"),
-            [false, true] => assert!(
-                (v - elbow - TAPERED_HALF).abs() < TAPER_SLACK,
-                "{what}: added {} against {TAPERED_HALF}",
-                v - elbow
-            ),
-            _ => assert!(v.is_finite(), "{what}: volume {v}"),
-        }
+        let adds = volume(&done) - elbow;
+        let want =
+            if which[1] { TAPERED_HALF } else { 0.0 } - if which[0] { CUT_HALF } else { 0.0 };
+        assert!(
+            (adds - want).abs() < TAPER_SLACK * if which == [true, true] { 2.0 } else { 1.0 },
+            "{what}: added {adds} against {want}"
+        );
     }
 }
 
