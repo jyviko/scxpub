@@ -1580,25 +1580,16 @@ mod tests {
 
     /// PF3990: a piece that runs on from the crescent is not cut from it: the slender cone's rod
     /// past both its ends (their curvatures across the ruling are one inside the cone's height)
-    /// is one touch while the walls part by less than the tolerance along all of it, however
-    /// wide, and past that is traced whole; so is a far crossing with no crescent beside the
-    /// ruling (the cone of radius 840 to 360 and a rod of radius 400 on its inner side).
+    /// is traced whole, and so is a far crossing with no crescent beside the ruling (the cone of
+    /// radius 840 to 360 and a rod of radius 400 on its inner side). The slender walls are no one
+    /// touch: unturned, the rod's section with the plane of the cone's base is an ellipse of
+    /// semi-axes 0.5 and `0.5 sqrt(1.0025)` through the ruling's foot, which meets the base's
+    /// circle again a quarter turn round, a chord of 0.707, and parts from it by 1.6e-4 between.
     #[test]
     fn a_far_piece_not_apart_from_a_near_one_is_traced_whole() {
-        let slender = |w: f64, wide: [f64; 2]| {
-            let [(c, ce), (b, be)] =
-                rod_past_both_ends([0.5, -0.05, 9.0, 0.5], [-0.9, 9.9], w, [0.0; 2]);
-            let got = super::super::crescent_generator((&c, &ce), (&b, &be), Length::from_mm(1e-5))
-                .unwrap_or_else(|| panic!("{w:e}"));
-            assert!(
-                (wide[0]..=wide[1]).contains(&got.wide.mm()),
-                "{w:e}: {got:?}"
-            );
-        };
-        // The widest by an independent search in planes square to the ruling: 0.0543, 0.196.
-        slender(3e-6, [0.054, 0.06]);
-        slender(-3e-5, [0.195, 0.21]);
         for (pair, at, w) in [
+            ([0.5, -0.05, 9.0, 0.5], [-0.9, 9.9], 3e-6),
+            ([0.5, -0.05, 9.0, 0.5], [-0.9, 9.9], -3e-5),
             ([0.5, -0.05, 9.0, 0.5], [-0.9, 9.9], 3e-4),
             ([0.5, -0.05, 9.0, 0.5], [-0.9, 9.9], -3e-4),
             ([840.0, -0.2, 2400.0, 400.0], [200.0, 2300.0], 5e-5),

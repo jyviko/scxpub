@@ -149031,3 +149031,19 @@ Row PF6940 (tier P). With the rod not turned at all about the ruling (w 0) the c
 Now, where the ruling's own contact is `Tangent` (the turn moves the rod by less than the slack) and every piece of the rest stands apart from the ruling, by the same distance as beside a near piece, the answer is the ruling's touch and each far piece's cubic. There is no crescent, so `crescent_generator` answers `None`, as for a rest that misses both extents. The far tests ask w 0 with the other turns, at both seam placements, moved and unmoved, and moved with the seams the other way about (2 and 1 off the ruling): every operation builds and Full decides it.
 
 The list of PF6786 once more, on the final closed form with this row (both boxes, the same bodies): 41 pairs go from undecided to clean, 31 by the ruling's touch and the far crossing, 10 by a touch at one point and the far crossing, none by `Empty`; 44 pairs clean before are `Empty`. None goes the other way. Two pairs stay undecided, the slender cone at turns of 1e-4 either way, the rod past both ends.
+
+## PF3990, thickness slice as built (2026-12-23): a crescent between walls that bend one way
+
+- A cone and a rod that share a ruling, turned about it by `w`, meet again beside it. The crescent between was called thin where the sum of the
+  two walls' sagittas over its chord was within the tolerance. Where both walls bend to one side of the chord (the rod inside the cone) they part by the
+  difference, and a slender cone with a rod of nearly its radius was traced, and its operations refused, over a crescent far under the resolution.
+- `Generator::slim` reads the difference there (`crescent`, `bends`: the cone's section square to the ruling bends by `cos alpha / rho` at the foot and less off
+  it), over the span or over the pieces it is halved into, at most 64. A piece whose middle plane alone parts by more ends it: a far crossing is told at its first middle.
+- The bound is held against a search of the crescent over five cones, the rod inside and outside, turns of 1e-6 to 1e-4 either way
+  (`the_crescents_bound_is_never_under_a_search_of_it`).
+- Two expectations, both by the walls' gap found apart from the code. `a_crescent_cut_off_by_a_side_is_read_whole`: at a turn of 4.9e-3 the walls
+  part by 9.811e-6 at most, so it is a touch now; at 5e-3 by 1.0216e-5, traced. The slender cone's rod past both its ends stays traced: they part by
+  1.56e-4 at the cone's base.
+- Tests: scx-boolean `a_slender_cone_and_a_rod_turned_further_about_their_ruling_build_every_operation` (2e-4 to 1.2e-3 either way; refused before),
+  and the slender cone in `a_rod_turned_about_a_cone_ruling_its_seam_lies_on_builds_as_with_any_seam` at every turn there.
+- sampled: none. retries: none. slow-downs: a few dozen operations a piece, at most 64 pieces a span past the slack; not measured. pin-shape: none, an own bound.
