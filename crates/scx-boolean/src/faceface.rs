@@ -8077,8 +8077,10 @@ fn proved_placed(
         }
         let m = t.mid();
         let long = curve.point(t.min()).distance(curve.point(t.max())) > 0.25 * gap;
+        // Between two parameters next to each other there is no middle.
+        let halves = long && t.min() < m && m < t.max();
         match (Extent1d::new(t.min(), m), Extent1d::new(m, t.max())) {
-            (Some(first), Some(second)) if long => work.extend([second, first]),
+            (Some(first), Some(second)) if halves => work.extend([second, first]),
             _ => return Ok(false),
         }
     }
