@@ -318,8 +318,11 @@ pub(crate) fn dropped(
 /// circle and has a dropped round outside its chain as a support (the pin's
 /// `collapsed_round_rim`, #35793: the rounds of a box's top over its rounded uprights). The
 /// ball of such a chain rolled on a body whose uprights were rounded already, so the chain
-/// comes off first. A chain with a round that is not dropped, or two chains each riding on the
-/// other, give no order, and none of them is named.
+/// comes off first. A chain with a round that is not dropped gives no order.
+///
+/// Only one step of order is made. Where a chain named also carries another one (two chains each
+/// riding on the other, or a third riding on one that rides), none is named and all are deleted
+/// at once, as rounds with no order are: a longer line of chains would need a step for each.
 ///
 /// # Errors
 ///
