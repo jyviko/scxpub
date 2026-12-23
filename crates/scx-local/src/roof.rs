@@ -1291,7 +1291,8 @@ pub(crate) fn roof_draft(
 }
 
 /// What is said of the top the roof closes under, once however many peaks there are: at the
-/// middle of the highest ridge or at the highest apex, the first by id of several as high. The
+/// highest apex, or the middle of a level stretch of ridge from the highest vertex, the first
+/// by id of several as high. The
 /// peaks are the nodes past the first `n`, the floor's corners; `vid` holds the nodes' vertices.
 /// `top` stood `asked` over the floor.
 fn lost_top(
@@ -1303,30 +1304,29 @@ fn lost_top(
     let (start, (peak, &first)) =
         made().max_by(|(_, a), (_, b)| a.0[2].total_cmp(&b.0[2]).then(b.1.cmp(a.1)))?;
     let reached = peak[2];
-    // The ridge that peak is on, and no other as high: two equal arms have one each, and the
-    // middle of both is on neither.
-    let mut ridge = BTreeSet::from([start]);
-    let mut open = vec![start];
-    while let Some(k) = open.pop() {
-        for &(a, b) in sk.pieces.values().flatten() {
-            let next = match k {
-                k if k == a => b,
-                k if k == b => a,
-                _ => continue,
-            };
-            let level = sk.nodes.get(next).is_some_and(|q| reached - q[2] <= sk.tol);
-            if next >= n && level && ridge.insert(next) {
-                open.push(next);
-            }
-        }
-    }
-    let (mut sum, mut count) = ([0.0; 2], 0.0);
-    for (_, (q, _)) in made().filter(|(k, _)| ridge.contains(k)) {
-        sum[0] += q[0];
-        sum[1] += q[1];
-        count += 1.0;
-    }
-    let p = world([sum[0] / count, sum[1] / count, reached]);
+    // The middle of the longest level piece from that peak, the first of several, else the peak:
+    // the middle of all the peaks, or of a ridge that turns, may stand off the roof.
+    let node = |k: usize| sk.nodes.get(k).map(|q| (k, *q));
+    let level = sk
+        .pieces
+        .values()
+        .flatten()
+        .filter_map(|&(a, b)| match start {
+            k if k == a => node(b),
+            k if k == b => node(a),
+            _ => None,
+        })
+        .filter(|&(k, q)| k >= n && reached - q[2] <= sk.tol)
+        .map(|(_, q)| (fmath::hypot(q[0] - peak[0], q[1] - peak[1]), q))
+        .reduce(|a, b| if b.0 > a.0 + sk.tol { b } else { a });
+    let half = |a: f64, b: f64| 0.5 * (a + b);
+    let p = world(level.map_or(*peak, |(_, q)| {
+        [
+            half(peak[0], q[0]),
+            half(peak[1], q[1]),
+            half(peak[2], q[2]),
+        ]
+    }));
     let at = [Mm::new(p.x), Mm::new(p.y), Mm::new(p.z)];
     Some(if asked - reached > sk.tol {
         Warning {

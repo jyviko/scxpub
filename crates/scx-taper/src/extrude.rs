@@ -944,15 +944,6 @@ impl Build<'_> {
         Ok(v)
     }
 
-    /// The vertex already at `p` of the event the stage `ev` tops, if any.
-    fn event_vertex(&self, ev: usize, p: Point2) -> Option<VertexId> {
-        self.events
-            .get(&ev)?
-            .iter()
-            .find(|(q, _)| fmath::hypot(q.x - p.x, q.y - p.y) <= self.tol)
-            .map(|&(_, v)| v)
-    }
-
     /// A loop's rims at height 0 of a stage at the span's end, on the vertices of the event
     /// `below`, along the loop.
     fn loop_rims(
