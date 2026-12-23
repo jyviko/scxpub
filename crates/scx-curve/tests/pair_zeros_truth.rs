@@ -901,7 +901,8 @@ fn a_run_with_more_crossings_than_halvings_is_not_proved_and_keeps_those_found()
     let mut truth: Vec<f64> = (0..N)
         .flat_map(|i| [0.25, 0.5, 0.75].map(|s| i as f64 + s))
         .collect();
-    truth.push(long - 0.5);
+    // the last wave ends `1.4e-9` below the line, which the next piece leaves upwards
+    truth.extend([N as f64, long - 0.5]);
     let unit = ext(0.0, 1.0);
     for (i, found) in [
         railed(&wave, over, &axis, unit),

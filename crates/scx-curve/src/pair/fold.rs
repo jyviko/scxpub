@@ -23,7 +23,6 @@
 //! ([`Graphs::inverse`]) and is off by no more than the gap along `τ` left there, which the
 //! ranges of an answer are widened by.
 
-use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
 use scx_num::vector3d::Vec3;
