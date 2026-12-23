@@ -6,6 +6,7 @@
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
@@ -24,7 +25,8 @@ fn sheet(v: f64, corners: [[f64; 3]; 4]) -> Surface {
 
 /// The unit square about `(100.5, 100.5, up)` turned `degrees` about the x direction.
 fn turned(degrees: f64, up: f64) -> Surface {
-    let (s, c) = degrees.to_radians().sin_cos();
+    let angle = degrees.to_radians();
+    let (s, c) = (fmath::sin(angle), fmath::cos(angle));
     let at = |u: f64, v: f64| [100.0 + u, 100.5 + (v - 0.5) * c, up + (v - 0.5) * s];
     sheet(
         0.0,
@@ -109,7 +111,7 @@ fn a_strip_that_reaches_the_coincidence_at_an_angle_is_a_crossing() {
     let mut wrong = Vec::new();
     for degrees in [1.0_f64, 10.0, 45.0, 88.0, 90.0] {
         for high in [1.5e-6, 3.5e-6, 1.5e-5] {
-            let half = high / degrees.to_radians().sin();
+            let half = high / fmath::sin(degrees.to_radians());
             let e = window(0.4, 0.5 - half, 0.6, 0.5 + half);
             let (flat, lean) = (turned(0.0, 0.0), turned(degrees, 0.0));
             for swapped in [false, true] {
@@ -161,7 +163,7 @@ fn sheets_that_pass_at_an_angle_in_a_small_window_are_no_coincident_piece() {
     for degrees in [1.0_f64, 10.0, 45.0, 88.0, 90.0] {
         let h = 1e-6;
         let e = window(0.5 - h, 0.5 - h, 0.5 + h, 0.5 + h);
-        let up = 4.0 * h * degrees.to_radians().sin();
+        let up = 4.0 * h * fmath::sin(degrees.to_radians());
         let (flat, lean) = (turned(0.0, 0.0), turned(degrees, up));
         for swapped in [false, true] {
             let (a, b) = if swapped {
