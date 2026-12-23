@@ -136,7 +136,7 @@ use scx_boolean::{BooleanError, BooleanOp, boolean_all, boolean_with, trim};
 use scx_brep::op::MergeFaces;
 use scx_brep::op::{Cx, Warning, WarningKind};
 use scx_brep::{Absent, Brep, Changes, Entity, FaceId, Operand, Origin, VertexId};
-use scx_num::budget::Stopped;
+use scx_num::budget::{self, Stopped};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
@@ -346,15 +346,29 @@ struct SweptPiece<'a> {
 /// stops it: a linear function of the point, so its greatest value is the section's reach
 /// ([`Section::reach`]). Round an arc each point's height over the plane is a sinusoid of the
 /// turn, of amplitude no more than the section's greatest distance `far` from the axis, so over
-/// a turn of `w` it exceeds the larger of its two ends' by at most `far w^2 / 8`. The turn is
-/// halved until that bound is under the zone or a height is over it; a stretch whose bound can
-/// add no more than a thousandth of the zone counts as touching. An arc's straight way on
+/// a turn of `w` it exceeds the larger of its two ends' by at most `far w^2 / 8`, and `far` counts
+/// only by the part of `n` square to the axis: along the axis a turn moves no height
+/// ([`turn_exceeds`]). An arc's straight way on
 /// to a corner's plane is taken as a line's end; what that plane takes off the arc's inner side
 /// is not taken off here, so there the answer may be `true` for a sweep just short of the plane.
-/// A helix, whose sweep no bound here holds, is taken to reach.
-fn sweep_crosses(p: &SweptPiece<'_>, at: Point3, n: Vec3) -> bool {
+/// A helix, whose sweep no bound here holds, is taken to reach, and so is a sweep whose height
+/// is not told from the zone: the corner then keeps every swept point and is named.
+///
+/// # Errors
+///
+/// [`Stopped`] when the caller stops the operation.
+fn sweep_crosses(
+    p: &SweptPiece<'_>,
+    at: Point3,
+    n: Vec3,
+    stop: &budget::Stop,
+) -> Result<bool, Stopped> {
     let sec = &p.section;
-    let zone = sec.zone;
+    // the zone, less the rounding of a height's sums
+    let limit = |from: Point3, far: f64| {
+        let size = |q: Point3| q.x.abs() + q.y.abs() + q.z.abs();
+        sec.zone - 64.0 * f64::EPSILON * (size(at) + size(from) + size(sec.origin) + far)
+    };
     // the section at `e`, going on along `d` to the plane of normal `k` through `e`: the
     // direction whose reach is the height gained
     let stopped = |d: Vec3, k: Vec3| {
@@ -364,14 +378,16 @@ fn sweep_crosses(p: &SweptPiece<'_>, at: Point3, n: Vec3) -> bool {
     match p.piece {
         Piece::Line { from, to } => {
             let Some(d) = (to - from).normalized() else {
-                return true;
+                return Ok(true);
             };
-            [(from, p.ends[0]), (to, p.ends[1])]
+            Ok([(from, p.ends[0]), (to, p.ends[1])]
                 .into_iter()
                 .any(|(e, k)| {
-                    stopped(d.as_vec(), k)
-                        .is_none_or(|w| (e - at).dot(n) + sec.reach(from, w) > zone)
-                })
+                    stopped(d.as_vec(), k).is_none_or(|w| {
+                        let up = sec.reach(from, w);
+                        (e - at).dot(n) + up > limit(e, up.abs())
+                    })
+                }))
         }
         Piece::Arc {
             centre,
@@ -387,43 +403,80 @@ fn sweep_crosses(p: &SweptPiece<'_>, at: Point3, n: Vec3) -> bool {
             let height = |phi: f64| (centre - at).dot(n) + sec.reach(centre, back(n, phi));
             // on past each end to its plane
             let Some((t0, t1)) = p.piece.tangents() else {
-                return true;
+                return Ok(true);
             };
             let past = |e: Point3, t: UnitVec3, end: Vec3, phi: f64| {
-                stopped(t.as_vec(), end)
-                    .is_none_or(|w| (e - at).dot(n) + sec.reach(start, back(w, phi)) > zone)
+                stopped(t.as_vec(), end).is_none_or(|w| {
+                    let up = sec.reach(start, back(w, phi));
+                    (e - at).dot(n) + up > limit(e, up.abs())
+                })
             };
             if past(start, t0, p.ends[0], 0.0) || past(ends(&p.piece).1, t1, p.ends[1], angle) {
-                return true;
+                return Ok(true);
             }
             let Some(e1) = (start - centre).normalized() else {
-                return true;
+                return Ok(true);
             };
             let e2 = k.cross(e1.as_vec());
             let wide = |e: Vec3| sec.reach(centre, e).max(sec.reach(centre, -e));
             let far = fmath::hypot(wide(e1.as_vec()), wide(e2));
-            if !far.is_finite() || !angle.is_finite() {
-                return true;
-            }
-            let mut left = vec![(0.0, height(0.0), angle, height(angle))];
-            while let Some((a, fa, b, fb)) = left.pop() {
-                let top = fa.max(fb);
-                if top > zone {
-                    return true;
-                }
-                let over = far * (b - a) * (b - a) / 8.0;
-                if top + over <= zone || over <= 1e-3 * zone {
-                    continue;
-                }
-                let mid = f64::midpoint(a, b);
-                let fm = height(mid);
-                left.push((a, fa, mid, fm));
-                left.push((mid, fm, b, fb));
-            }
-            false
+            let leans = k.cross(n).length() + 8.0 * f64::EPSILON;
+            // the section along the axis is in no `far`, but its rounding counts
+            let along = sec.reach(centre, k).abs().max(sec.reach(centre, -k).abs());
+            turn_exceeds(
+                &height,
+                angle,
+                far * leans,
+                limit(centre, far + along),
+                stop,
+            )
         }
-        Piece::Helix { .. } => true,
+        Piece::Helix { .. } => Ok(true),
     }
+}
+
+/// The heights [`turn_exceeds`] reads at most: a bend's plane that only touches takes some tens.
+const TURN_HEIGHTS: usize = 1 << 16;
+
+/// Whether `height`, over the turn from 0 to `angle` the greatest of sinusoids of the turn of
+/// amplitude `far` or less, exceeds `limit` anywhere: over a stretch `w` long it is at most
+/// `far w^2 / 8` over the larger of its two ends'. A stretch is clear where that total is within
+/// the limit, and is halved otherwise. `true` also where the answer is not told: a stretch that
+/// cannot be halved, or [`TURN_HEIGHTS`] read (a height the same all round, a hair under the
+/// limit, with points far out that never rise so high).
+///
+/// # Errors
+///
+/// [`Stopped`] when the caller stops the operation.
+fn turn_exceeds(
+    height: &dyn Fn(f64) -> f64,
+    angle: f64,
+    far: f64,
+    limit: f64,
+    stop: &budget::Stop,
+) -> Result<bool, Stopped> {
+    if !(far.is_finite() && angle.is_finite() && limit.is_finite()) {
+        return Ok(true);
+    }
+    let mut left = vec![(0.0, height(0.0), angle, height(angle))];
+    let mut read = 2;
+    while let Some((a, fa, b, fb)) = left.pop() {
+        stop.check()?;
+        let top = fa.max(fb);
+        let over = far * (b - a) * (b - a) / 8.0 * (1.0 + 8.0 * f64::EPSILON);
+        if top + over <= limit {
+            continue;
+        }
+        let mid = f64::midpoint(a, b);
+        if top.is_nan() || top > limit || mid == a || mid == b || read >= TURN_HEIGHTS {
+            return Ok(true);
+        }
+        let fm = height(mid);
+        read += 1;
+        left.push((a, fa, mid, fm));
+        left.push((mid, fm, b, fb));
+    }
+    Ok(false)
 }
 
 /// How a piece of a run cut by its mitres ends on one side ([`behind_walls`]).
@@ -2691,6 +2744,7 @@ fn swept(
             })
         };
     // a given piece as it is swept, for [`sweep_crosses`]
+    let stop = cx.stop;
     let round = path.is_closed(res);
     let before = |i: usize| i.checked_sub(1).or_else(|| round.then(|| n - 1));
     let after = |i: usize| (i + 1 < n).then_some(i + 1).or_else(|| round.then_some(0));
@@ -2825,8 +2879,9 @@ fn swept(
                     // cutter only rules a piece out, the section against the mitre plane
                     // itself decides (PF6845: the box's padding is no part of the shape)
                     let past = if exit { m.frame()?.0 } else { -m.frame()?.0 };
-                    let crosses =
-                        |i: usize| swept_piece(i).is_none_or(|q| sweep_crosses(&q, m.at, past));
+                    let crosses = |i: usize| {
+                        swept_piece(i).map_or(Ok(true), |q| sweep_crosses(&q, m.at, past, stop))
+                    };
                     let reached = |i: usize, part: &[Point2]| -> Result<bool, MakeError> {
                         let Some((q, _)) = pieces.get(i) else {
                             return Ok(false);
@@ -2851,7 +2906,7 @@ fn swept(
                         Ok(hulls
                             .into_iter()
                             .any(|h| !prisms_apart(cut.clone(), h, -zone))
-                            && crosses(i))
+                            && crosses(i)?)
                     };
                     // the piece the run's own piece meets at its other end, in this run or past
                     // the cut corner there (PF6806: a kink of 2.3e-5 rad where a line meets a
@@ -4276,6 +4331,96 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_num::frame::Sense;
+
+    /// A disc of radius `r` at (100, 0, 0), square to a quarter turn about z to (0, 100, 0),
+    /// swept round it, asked of the plane through `at` with the normal `n`.
+    fn bend_reaches(r: f64, at: Point3, n: Vec3, stop: &budget::Stop) -> Result<bool, Stopped> {
+        let disc = [Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)];
+        let start = Point3::new(100.0, 0.0, 0.0);
+        let bend = SweptPiece {
+            piece: Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: UnitVec3::Z,
+                start,
+                angle: core::f64::consts::FRAC_PI_2,
+            },
+            section: Section {
+                outer: &disc,
+                origin: start,
+                x: Vec3::X,
+                y: Vec3::Z,
+                zone: 1e-5,
+            },
+            ends: [Vec3::Y, -Vec3::X],
+        };
+        sweep_crosses(&bend, at, n, stop)
+    }
+
+    /// The review's 1222xL (PF6845): the greatest height lies between two heights read, each
+    /// under the zone. The disc's farthest point goes round at 100 + r, so a plane square to
+    /// the turn's radius at `phi` is passed by `100 + r` less its distance, whatever `phi`. A
+    /// pass over the zone by a ten-thousandth of it is one, and a pass as far under it is not.
+    #[test]
+    fn a_bend_over_the_zone_between_two_heights_reaches_the_plane() {
+        let stop = budget::Stop::new();
+        for i in 1..200 {
+            let phi = f64::from(i) * core::f64::consts::FRAC_PI_2 / 200.0;
+            let (sin, cos) = fmath::sin_cos(phi);
+            let n = Vec3::new(cos, sin, 0.0);
+            for (share, reaches) in [(1.0 + 1e-4, true), (1.0 - 1e-4, false), (0.0, false)] {
+                let at = Point3::ORIGIN + n * (120.0 - 1e-5 * share);
+                assert_eq!(
+                    bend_reaches(20.0, at, n, &stop),
+                    Ok(reaches),
+                    "{phi} {share}"
+                );
+            }
+        }
+    }
+
+    /// The plane square to the bend's axis: one height all round, told at once however near the
+    /// zone it is.
+    #[test]
+    fn a_bend_along_the_plane_is_told_from_its_one_height() {
+        let stop = budget::Stop::new();
+        for (share, reaches) in [(1.0 + 1e-6, true), (1.0 - 1e-6, false), (0.0, false)] {
+            let at = Point3::new(0.0, 0.0, 20.0 - 1e-5 * share);
+            assert_eq!(
+                bend_reaches(20.0, at, Vec3::Z, &stop),
+                Ok(reaches),
+                "{share}"
+            );
+        }
+        // and it stops when told to
+        let told = budget::Stop::new();
+        told.set();
+        let at = Point3::new(0.0, 0.0, 20.0);
+        assert!(bend_reaches(20.0, at, Vec3::Z, &told).is_err());
+    }
+
+    /// Heights that the bound cannot tell from the limit are taken to pass it, after a bounded
+    /// number of them: one height all round under points far out, and a turn with no midpoint.
+    #[test]
+    fn a_height_not_told_from_the_limit_is_taken_to_pass_it() {
+        let stop = budget::Stop::new();
+        let read = core::cell::Cell::new(0_usize);
+        let flat = |_: f64| {
+            read.set(read.get() + 1);
+            1.0
+        };
+        let limit = 1.0_f64.next_up();
+        assert_eq!(turn_exceeds(&flat, 6.0, 1e6, limit, &stop), Ok(true));
+        assert!(read.get() <= TURN_HEIGHTS, "{}", read.get());
+        // the same with room for it is clear, in the halvings its room needs
+        read.set(0);
+        assert_eq!(turn_exceeds(&flat, 6.0, 1e6, 2.0, &stop), Ok(false));
+        assert!(read.get() < 1 << 13, "{}", read.get());
+        // a stretch down to neighbouring numbers, no midpoint between them
+        read.set(0);
+        assert_eq!(turn_exceeds(&flat, 6.0, 1e200, 2.0, &stop), Ok(true));
+        assert!(read.get() < 100, "{}", read.get());
+    }
 
     fn boxed(at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Made<crate::BlockFaces> {
         let frame = Frame::new(

@@ -481,6 +481,8 @@ fn a_post_past_the_equator_claims_no_curve_where_there_is_none() {
         (0.01, 10.99 + 5e-12),
         (0.5, 10.5 + 5e-12),
         (0.01, 10.99 - 5e-12),
+        // the review's 1222xL: the section under the ideal curve by more than half `e / H`
+        (0.125, 10.875 + f64::EPSILON * 64.0),
         // the inner side: the nearest line past the torus's inner equator
         (0.5, 9.5 + 5e-12),
         (0.5, 9.5 - 5e-12),

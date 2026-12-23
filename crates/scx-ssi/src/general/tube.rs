@@ -102,8 +102,11 @@
 //! this factored form (its root keeps its relative accuracy where `Q` falls to zero, where
 //! `sqrt(Q)` loses half the digits), and a span's chord leaves this ideal curve by at most
 //! `(r_k + |w''|) dt^2 / 8`, `|w''|` enclosed over the span in intervals (`jet_beside`). The
-//! true curve stands from the ideal one by at most `sqrt(|g| G)`, or `|g| G / (2 |w|)` off
-//! the node: a few tenths of a micron here, which the node's reach adds too.
+//! true curve, at the height `h` with `h^2 = w^2 + g G`, stands from the ideal one by
+//! `|g| G / (|w| + h)`: at most `sqrt(|g| G)`, and off the node `|g| G / (2 |w|)` where the gap is
+//! above zero (`h >= |w|`) but `|g| G / (|w| + sqrt(w^2 - |g| G))` where it may be below, up to
+//! twice as much ([`height_apart`]): a few tenths of a micron here, which the node's reach adds
+//! too.
 //!
 //! **The vertices beside a node are the ideal curve's**, as the node is (PF6806). The true
 //! curve parts there into two that turn aside from the node, within that height of it. Vertices
@@ -438,6 +441,30 @@ impl Proved {
             dd: over(&d, big * n2.enclosure().mig()),
         }
     }
+}
+
+/// The most the section's height can stand from the ideal curve's beside a node whose gap is
+/// `gap` to `err`: with `g` the most of `G` and `least` the least of the ideal height `H`, the
+/// section's `h` has `h^2 = H^2 + gap G`, so the two part by `e / (H + h)`, `e = |gap| G`
+/// (module docs, "Beside a node"). That falls as `H` grows, and is at most `sqrt(e)`.
+/// - A gap proved not negative has `h >= H`: `e / (2 least)`.
+/// - Any other may have `h = sqrt(H^2 - e)`, under `H`: `e / (least + sqrt(least^2 - e))`, the
+///   root none where `e` is the greater. (Where `H^2 < e` the section has no point at the angle;
+///   that is [`Pair::missed_over`]'s.)
+fn height_apart((gap, err): (f64, f64), g: f64, least: f64) -> f64 {
+    let e = up((gap.abs() + err) * g);
+    let height = up(e.sqrt());
+    if least.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return height;
+    }
+    // both rounded down
+    let under = 1.0 - 8.0 * f64::EPSILON;
+    let low = if gap >= err {
+        least
+    } else {
+        (least * least * under - e).max(0.0).sqrt()
+    };
+    height.min(up(e / ((least + low) * under)))
 }
 
 /// [`Pair::jet_beside`]'s enclosures over a span.
@@ -846,14 +873,7 @@ impl<'s> Pair<'s> {
     /// that is `j` (module docs, "Beside a node"); what it misses past the level is
     /// [`Pair::missed_over`]'s.
     fn parted(&self, j: &Beside, top: bool) -> f64 {
-        let (gap, err) = self.gap(top);
-        let e = up((gap.abs() + err) * j.g);
-        let height = up(e.sqrt());
-        if j.least > 0.0 {
-            height.min(up(e / (2.0 * j.least)))
-        } else {
-            height
-        }
+        height_apart(self.gap(top), j.g, j.least)
     }
 
     /// [`Pair::parted`] at the vertex `a`: none where it is not beside a touched node.
@@ -1766,4 +1786,110 @@ pub(super) fn tangent(a: &Surface, b: &Surface, tol: f64, bar: f64) -> Option<bo
     }
     let (_, nodes, touches) = walks(&p, gap, |top| p.is_node(top, tol, bar)).ok()?;
     Some(!nodes.is_empty() || !touches.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    //! The bound on what parts the section from the ideal curve beside a node, itself
+    //! ([`Pair::parted`]).
+
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+
+    /// The review's 1222xL: a torus of 10 and 1 and a post of radius 10.875 on an axis 0.125
+    /// from its own, the post's farthest line 2^-46 past the torus's equator, or as far short.
+    /// At the angle `4 s` from the node (`s = sqrt(|g| / 2B)`, the section starting near `2 s`)
+    /// the ideal height is `2 sqrt(e)` and the section's `sqrt(3 e)` past the equator and
+    /// `sqrt(5 e)` short of it: 4.517e-8 apart past it, where `e / 2H` says 4.215e-8. Heights
+    /// from the factored form, `H^2 = 2B sin^2(th / 2) G` and `h^2 = H^2 + g G`.
+    #[test]
+    fn a_section_under_the_ideal_curve_is_within_what_parts_them() {
+        let (big, small, d) = (10.0, 1.0, 0.125);
+        let torus = Torus::new(
+            Frame::WORLD,
+            Length::from_mm(big),
+            Length::from_mm(small),
+            Sense::Forward,
+        )
+        .unwrap();
+        for past in [1.0, -1.0] {
+            let rk = 10.875 + past * fmath::powi(2.0, -46);
+            let frame = Frame::new(
+                Point3::new(d, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let post = Cylinder::new(frame, Length::from_mm(rk), Sense::Forward).unwrap();
+            let (a, b) = (Surface::Torus(torus), Surface::Cylinder(post));
+            let pair = Pair::of(&a, &b, 0.0).unwrap();
+            // the exact gap, `(R + r)^2 - (d + rk)^2` with the sum's excess `2^-46`
+            let excess = past * fmath::powi(2.0, -46);
+            let gap = -excess * (22.0 + excess);
+            assert!((pair.gap(true).0 - gap).abs() <= 1e-12 * gap.abs());
+            // `(H - h, H)` at `th`
+            let truth = |th: f64| {
+                let (half, _) = fmath::sin_cos(0.5 * th);
+                let fall = 2.0 * pair.b2 * half * half;
+                let (outer, inner) = (big + small, big - small);
+                let rho = ((d + rk) * (d + rk) - fall).sqrt();
+                let g = (rho * rho - inner * inner) / ((outer + rho) * (rho + inner));
+                let (ideal, e) = ((fall * g).sqrt(), gap * g);
+                let section = (fall * g + e).max(0.0).sqrt();
+                (e.abs() / (ideal + section), ideal)
+            };
+            let s = (gap.abs() / (2.0 * pair.b2)).sqrt();
+            let at = 4.0 * s;
+            let bound = |lo: f64, hi: f64| {
+                pair.parted(&pair.jet_beside(Ivl::new(lo, hi), true).unwrap(), true)
+            };
+            let (off, ideal) = truth(at);
+            let e = off * (ideal + (ideal - past * off));
+            assert!((at - 9.59e-7).abs() < 1e-9 && (ideal / e.sqrt() - 2.0).abs() < 1e-3);
+            if past > 0.0 {
+                assert!((off - 4.517e-8).abs() < 1e-11, "{off}");
+                assert!((e / (2.0 * ideal) - 4.215e-8).abs() < 1e-11);
+            }
+            let said = bound(at, at);
+            assert!(off <= said && said <= 1.001 * off, "{past}: {off}, {said}");
+            // short spans on either side of it, and from it out to where the gap is nothing
+            for (lo, hi) in [
+                (3.0 * s, at),
+                (at, 5.0 * s),
+                (0.99 * at, at),
+                (at, 1.01 * at),
+                (2.01 * s, 2.2 * s),
+                (at, 1e3 * s),
+            ] {
+                let said = bound(lo, hi);
+                for i in 0..=64 {
+                    let th = lo + (hi - lo) * f64::from(i) / 64.0;
+                    let (off, _) = truth(th);
+                    assert!(off <= said, "{past}: {lo} to {hi} at {th}: {off}, {said}");
+                }
+                // the bound is the near end's: no looser than that
+                assert!(said <= 1.001 * truth(lo).0, "{past}: {lo} to {hi}: {said}");
+            }
+            // through the node and over it: the root of `e` alone
+            assert!(bound(0.0, at) >= e.sqrt() * (1.0 - 1e-12));
+        }
+    }
+
+    /// The denominator doubles only for a gap proved not negative.
+    #[test]
+    fn twice_the_least_height_needs_a_gap_proved_not_negative() {
+        let near = |x: f64, y: f64| (x - y).abs() <= 1e-12 * y;
+        // e = 3, least = 2: 3 / 4 above zero; 3 / (2 + 1) below it
+        assert!(near(height_apart((3.0, 0.0), 1.0, 2.0), 0.75));
+        assert!(near(height_apart((-3.0, 0.0), 1.0, 2.0), 1.0));
+        // within its error of zero it may be either: e = 1 + 2
+        assert!(near(height_apart((1.0, 2.0), 1.0, 2.0), 1.0));
+        // no least height, or one under the root: the root
+        for least in [0.0, 1.0] {
+            assert!(near(height_apart((-4.0, 0.0), 1.0, least), 2.0));
+        }
+    }
 }
