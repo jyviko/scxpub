@@ -796,30 +796,43 @@ fn a_lone_vertex_known_too_loosely_to_be_outside_leaves_the_space_unfilled() {
     }
 }
 
-/// A wire in the space, one with both ends outside that crosses it, by two walls or in at the
-/// top and out again, and one that ends on a wall leave it unfilled. Beside it, along a wall,
-/// over the top and past a corner, where its box meets the space's, it fills.
+/// A wire in the space, straight or an arc, leaves it unfilled; so does one that ends on a wall.
 #[test]
-fn a_wire_in_or_across_the_closed_space_leaves_it_unfilled() {
+fn a_wire_in_the_closed_space_leaves_it_unfilled() {
     for at in At::all() {
-        for (a, b, clear) in [
-            ([4.0, 4.0, 12.0], [6.0, 5.0, 13.0], false),
-            ([-5.0, 4.0, 12.0], [15.0, 6.0, 13.0], false),
-            ([4.0, 4.0, 12.0], [15.0, 4.0, 12.0], false),
-            ([10.0, 4.0, 12.0], [15.0, 4.0, 12.0], false),
-            ([-5.0, -0.01, 12.0], [15.0, -0.01, 12.0], true),
-            ([-5.0, 4.0, 15.01], [15.0, 6.0, 15.01], true),
-            ([9.0, -2.0, 12.0], [12.0, 1.5, 12.0], true),
-            ([20.0, 4.0, 12.0], [22.0, 4.0, 12.0], true),
-        ] {
-            loose_beside_the_cap(&at, &at.with_wire(a, b), clear);
-        }
-        // Over the space, and in it.
-        loose_beside_the_cap(&at, &at.with_arc([5.0, 5.0, 17.0], 3.0), true);
+        let inside = at.with_wire([4.0, 4.0, 12.0], [6.0, 5.0, 13.0]);
+        loose_beside_the_cap(&at, &inside, false);
         loose_beside_the_cap(&at, &at.with_arc([5.0, 5.0, 11.0], 3.0), false);
-        // Its feet stand outside the walls, its middle runs through the space.
+        let on = at.with_wire([10.0, 4.0, 12.0], [15.0, 4.0, 12.0]);
+        loose_beside_the_cap(&at, &on, false);
+    }
+}
+
+/// A wire with both ends outside runs through the space, by two walls: its ends prove nothing
+/// of its middle. Straight, and an arc whose feet stand beside the walls.
+#[test]
+fn a_wire_across_the_closed_space_leaves_it_unfilled() {
+    for at in At::all() {
+        let line = at.with_wire([-5.0, 4.0, 12.0], [15.0, 6.0, 13.0]);
+        loose_beside_the_cap(&at, &line, false);
         loose_beside_the_cap(&at, &at.with_arc([5.0, 5.0, 8.5], 5.5), false);
-        // The same, round the space and over its top corners.
+    }
+}
+
+/// Wires beside the space: 0.01 along a wall and over the top, past a corner where the boxes
+/// meet, far off, and arcs over it, one round both its top corners. It fills.
+#[test]
+fn a_wire_clear_of_the_closed_space_lets_it_fill() {
+    for at in At::all() {
+        for (a, b) in [
+            ([-5.0, -0.01, 12.0], [15.0, -0.01, 12.0]),
+            ([-5.0, 4.0, 15.01], [15.0, 6.0, 15.01]),
+            ([9.0, -2.0, 12.0], [12.0, 1.5, 12.0]),
+            ([20.0, 4.0, 12.0], [22.0, 4.0, 12.0]),
+        ] {
+            loose_beside_the_cap(&at, &at.with_wire(a, b), true);
+        }
+        loose_beside_the_cap(&at, &at.with_arc([5.0, 5.0, 17.0], 3.0), true);
         loose_beside_the_cap(&at, &at.with_arc([5.0, 5.0, 10.5], 7.0), true);
     }
 }
