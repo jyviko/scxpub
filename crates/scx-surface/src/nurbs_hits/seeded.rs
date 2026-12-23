@@ -1307,6 +1307,39 @@ mod tests {
         }
     }
 
+    /// Row PF7383, the step cutting alone: a curve through a flat sheet at the middle of an S,
+    /// `z = 3.3 t - t^3` over `t` in [-1, 1], 31 degrees steep at its ends. From near either end
+    /// a whole Newton step passes the other, and from there one passes the first: clamped steps
+    /// go to and fro for good. Neither end is near the sheet's tangent plane, so no closest
+    /// pair or saddle seed comes in.
+    #[test]
+    fn a_solve_whose_whole_steps_go_from_end_to_end_is_cut_to_the_root() {
+        let s = sheet(0.0);
+        let Surface::Nurbs(n) = &s else { panic!() };
+        let (c, _) = over(3, &[-2.3, -2.1, 2.1, 2.3], 0.0, 1.0, 0.5);
+        let local = Local {
+            n,
+            c: &c,
+            tol: 1e-6,
+        };
+        let cell = Cell {
+            u: Ivl::new(0.0, 8.0),
+            v: Ivl::new(0.0, 8.0),
+            t: Ivl::new(-1.0, 1.0),
+        };
+        // Not from the ends themselves: there the two gaps are one number, and no step is cut.
+        for t in [-0.9, 0.9] {
+            let start = local
+                .foot_at(&cell, Point2::new(4.0, 4.0), t, &mut || Ok(()))
+                .unwrap();
+            let r = local
+                .local_solve(&cell, start, t, &mut || Ok(()))
+                .unwrap()
+                .unwrap_or_else(|| panic!("no root from {t}"));
+            assert!(r.gap < 1e-10 && r.t.abs() < 1e-10, "{r:?}");
+        }
+    }
+
     /// Row PF4589 (the pin's `local_curve_intersect_escapes_shallow_penetration_saddle`): a
     /// circle of 9 in the plane `x = -8` dips 0.002 past the crest of a cylinder of radius 7
     /// at `x = -7.998`, square to it. A solve started at the dip's middle, where the circle
