@@ -5977,11 +5977,32 @@ fn same_place(a: Point2, b: Point2) -> bool {
     (a.x - b.x).abs() + (a.y - b.y).abs() <= 1e-12 * (1.0 + a.x.abs() + a.y.abs())
 }
 
+/// Whether the traced chain `c` has no length and lies on the rim run `run`, off its ends: a
+/// crossing of the rim taken at the corner of two squares (a rail on the other surface at a
+/// knot, row PF7189). Over a run the field leaves the rim at a signed rate, so its zeros by
+/// the rim are one graph over it, the curve the run stands for: the chain is a point of that
+/// curve, and written beside it would be a touch where there is none.
+fn point_of_run(c: &Chain, run: &Chain) -> bool {
+    let (Some(&(p, _)), Some(&(a, _)), Some(&(b, _))) =
+        (c.verts.first(), run.verts.first(), run.verts.last())
+    else {
+        return false;
+    };
+    let on = |x: f64, a: f64, b: f64| a.min(b) <= x && x <= a.max(b);
+    c.ends.is_some()
+        && c.verts.iter().all(|v| same_place(v.0, p))
+        && !same_place(p, a)
+        && !same_place(p, b)
+        && on(p.x, a.x, b.x)
+        && on(p.y, a.y, b.y)
+}
+
 /// Joins each rim run's loose end to the traced chain whose end on the rim lies at the
 /// same place (the curve leaves the rim into the extent there), then adds the runs to
 /// `chains`. An end no chain continues stays [`Open::Loose`], refused by [`runs`] unless
 /// it lies outside the field side's extent or [`leave_rim`] proves it on the rim.
 fn join_rim_runs(chains: &mut Vec<Chain>, runs: Vec<Chain>) {
+    chains.retain(|c| !runs.iter().any(|r| point_of_run(c, r)));
     for mut run in runs {
         for end in 0..2 {
             let Some(ends) = run.ends else { break };
