@@ -151308,3 +151308,22 @@ it, and the fault itself as its control) and `net_seam_rail.rs`.
   `a_chamfers_record_is_the_stored_lift_and_not_the_distance_to_its_plane`, `a_strip_wider_than_the_zone_is_kept_however_near_the_bevel_is`,
   `an_arc_is_read_as_far_as_the_rail_it_ends_on`, `a_strip_with_no_proved_lift_is_refused_before_anything_is_cut`; `rail_rests_on_edge`
   `a_strip_not_told_from_the_zone_keeps_its_width`.
+## PF7027 as built (2026-12-23): a curved face that folds over itself
+
+- Fault: `scx_check::fold` asked planar nets only. A curved top that turns back over itself, its two sheets within the zone, read clean.
+- `NurbsSurface::curved_fold` (scx-nurbs-surface `fold/curved.rs`, `fold/steps.rs`), no pin counterpart, asked by the Full check where
+  `planar_fold` says the net is not planar. What counts is as in PF6936: one disc wider than the zone covered by two sheets of opposite
+  orientation joined inside the trims, the sheets in a slab thinner than the zone. A tight bend with room under it is no fold.
+- `Folds` is a proof. **`NotFound` is none**: the search of the cells it made ended with nothing open. Work past 100,000 units is
+  `Undecided::FaceFolds`. Sheets that cross each other are not looked for (PF7188), nor a fold across the ends of a closed surface.
+- A part is left where its normals lie in a cone of 57.4 degrees, where the partials prove more than the zone of room, where it is thinner
+  than the zone, or outside the trims. The net's own steps are read first, with no patch formed: pipe walls end there.
+- Corners where the normal vanishes: a side drawn to a point, a corner in the middle of a straight side, two sides that leave a corner
+  along one line. The coefficients of the normal that vanish are left out, the control points moved by 5e-5 zones at most and that counted.
+- Waves over a plane: the room is read along the direction the net is thinnest along as well, and across a knot of full multiplicity by how
+  far the partials jump there.
+- Census: the two searches on every stored body (4,875 files, 7,452 bodies): 7,822 curved and 523 planar NURBS faces, none a fold, none undecided.
+- Found: nine of the ten folds of the tests' family. `bent`, c 0.5, s 1.6 ends undecided at the limit, and so do three sound sheets of
+  that family (lean 5e-3 s 2, 0.02 s 2 and 3) whose two sides lie within half a zone of each other beside the turn.
+- pin-shape: none. sampled: none (a search that ends with none is said to be no proof). retries: none; a turn seen in a tight bend is looked
+  at at once and again in its order (`Search::probed`, `// perf:`), 32 places a surface at most.
