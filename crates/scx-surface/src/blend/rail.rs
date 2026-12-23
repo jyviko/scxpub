@@ -2680,7 +2680,7 @@ impl Blend {
 
     /// Where a held chamfer that narrows into the end `to` of its spine ([`Blend::narrowing_to`])
     /// starts to, on the way there from its station at `from` (Newton from `seed`): the first
-    /// change of the system its stations solve ([`station::Held`]). Before it the feet stand at
+    /// station whose distances the wedge limits ([`station::Held::Tapered`]). Before it the feet stand at
     /// their distances and past it at the ends of the widest chord clear of the faces, so the
     /// rails turn a corner there and no one span of theirs runs across it (row `PF1992`: a rail
     /// that narrows runs along the wall's own ruling, which it left by 4e-5 where a cubic was
@@ -2692,28 +2692,36 @@ impl Blend {
     pub fn narrows_from(&self, from: f64, to: f64, seed: [Point2; 2], tol: f64) -> Option<f64> {
         let station = |t: f64, seed: [Point2; 2]| {
             let feet = self.feet_from(t, seed).ok()?;
-            let held = station::held_picked(self, t, feet_x(&feet));
-            (held != station::Held::Read).then_some((feet.uv, held))
+            // which foot's face the chord touches is no change: between two walls alike it touches
+            // both, and rounding names one
+            let full = match station::held_picked(self, t, feet_x(&feet)) {
+                station::Held::Chords => true,
+                station::Held::Tapered(_) => false,
+                station::Held::Read => return None,
+            };
+            Some((feet.uv, full))
         };
         let wide = |uv: [Point2; 2]| {
             let [p, q] = self.supports();
             (p.surface().point(uv[0]) - q.surface().point(uv[1])).length() > tol
         };
-        let (mut at, (mut uv, first)) = (from, station(from, seed)?);
+        let (mut at, (mut uv, true)) = (from, station(from, seed)?) else {
+            return None;
+        };
         for k in 1..=NARROWING_STEP.1 {
             let t = to + (from - to) * NARROWING_STEP.0.powi(k);
-            let (next, held) = station(t, uv)?;
+            let (next, full) = station(t, uv)?;
             if !wide(next) {
                 return None;
             }
-            if held == first {
+            if full {
                 (at, uv) = (t, next);
                 continue;
             }
             // read again past it: near the end, where the chord and the faces part by rounding,
             // a station may read either way
             let past = to + (t - to) * NARROWING_STEP.0;
-            if station(past, next)?.1 != held {
+            if station(past, next)?.1 {
                 return None;
             }
             let (mut lo, mut hi) = (at, t);
@@ -2722,8 +2730,8 @@ impl Blend {
                 if mid == lo || mid == hi {
                     break;
                 }
-                let (feet, picked) = station(mid, uv)?;
-                if picked == first {
+                let (feet, full) = station(mid, uv)?;
+                if full {
                     (lo, uv) = (mid, feet);
                 } else {
                     hi = mid;
