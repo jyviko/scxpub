@@ -511,3 +511,41 @@ fn a_chamfer_whose_net_wall_twists_along_the_rim_is_refused() {
         );
     }
 }
+
+/// The near rim chamfered 3 and the bottom edge under the far side rounded 2, in either order: each
+/// is cut by its own region, the round off `r^2 (1 - pi / 4)` of the section.
+#[test]
+fn a_net_rim_is_chamfered_with_another_edge_rounded_in_either_order() {
+    let body = all_nets(&slit());
+    let far = body
+        .edges()
+        .find(|e| {
+            [e.start(), e.end()]
+                .iter()
+                .all(|v| (v.point().y - 20.0).abs() < 1e-9 && v.point().z.abs() < 1e-9)
+        })
+        .map(scx_brep::Edge::id)
+        .unwrap();
+    let near = BlendAsk {
+        edges: vec![rim(&body, RIMS[0])],
+        size: Size::Chamfer(Chamfer::Equal(mm(3.0))),
+        section: Section::Chord,
+    };
+    let round = BlendAsk {
+        edges: vec![far],
+        size: Size::Radius(mm(2.0)),
+        section: Section::Circle,
+    };
+    let want = 11_040.0 - LONG * 4.0 * (1.0 - core::f64::consts::FRAC_PI_4);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (name, asks) in [
+            ("chamfer first", [near.clone(), round.clone()]),
+            ("round first", [round.clone(), near.clone()]),
+        ] {
+            let name = format!("{proofs:?} {name}");
+            let got = within(proofs, |cx| blend(&body, &asks, cx));
+            let got = got.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            holds(&got.done.body, 11, want, proofs, &name);
+        }
+    }
+}
