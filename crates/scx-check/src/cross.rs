@@ -614,8 +614,9 @@
 //! (row PF2470) and the remaining intersection is scored against the vertex reach, except
 //! that two flat faces (planes, or nets proved flat) at an angle are asked whole, as their
 //! planes ([`crossing_planes`], row `PF6386`): the strips would take a contact along a rim
-//! from that vertex with them. On any other traced pair the rims are asked besides, by their
-//! distance from the other face (module `rims`, row `PF6988`).
+//! from that vertex with them. On any other traced pair the rims are asked first, by their
+//! distance from the other face (module `rims`, row `PF6988`): where they are clear a branch
+//! beside one is on its way out from the vertex, and no contact (row `PF7315`).
 //!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
 //! scored costs one unit and the foot and edge searches inside it charge their own.
@@ -3257,17 +3258,46 @@ fn pair<'n, 'b: 'n>(
     let Some(touch) = touch else {
         return Ok(());
     };
+    let touch_open = |why| Undecided::ShellsTouch {
+        a: ia,
+        b: ib,
+        allowed: Length::from_mm(allowed),
+        why,
+    };
     // What the strips cut off before the pair was traced is asked by the rims (module doc); a
     // closed form was asked whole.
-    let rims = |pair: &Pair<'_>, budget: &mut Budget, out: &mut Found| {
-        if closed.is_some() {
+    let edges = pair.bounds.clone();
+    let asked = if closed.is_some() {
+        None
+    } else {
+        let (rims, at) = (edges.each_ref().map(|b| &***b), [allowed, size]);
+        match rims::ask(body, [a, b], rims, corners_of(), at, budget, stop) {
+            Ok(r) => Some(r),
+            Err(h) => return halt(h, touch_open, out),
+        }
+    };
+    match &asked {
+        Some(rims::Rims::Touch(witness)) => {
+            out.list.push(Finding::ShellsTouch {
+                a: ia,
+                b: ib,
+                witness: *witness,
+                allowed: Length::from_mm(allowed),
+            });
             return Ok(());
         }
-        let (rims, at) = (pair.bounds.each_ref().map(|b| &***b), [allowed, size]);
-        rims_touch(body, [a, b], rims, corners_of(), at, budget, stop, out)
+        // No crossing item holds a contact but a shared vertex's (module `rims`, row PF7315).
+        Some(rims::Rims::Clear) => items.clear(),
+        Some(rims::Rims::Open(..)) | None => {}
+    }
+    let left_open = |out: &mut Found| {
+        if let Some(rims::Rims::Open(why, _)) = &asked {
+            out.undecided.push(touch_open(*why));
+        }
+        Ok(())
     };
     if items.is_empty() && touch.curves.is_empty() && touch.points.is_empty() {
-        return rims(&pair, budget, out);
+        return left_open(out);
     }
     // The faces do not cross: whether their shells touch (module doc). Every item scored for
     // the crossing, and the contacts besides.
@@ -3285,7 +3315,15 @@ fn pair<'n, 'b: 'n>(
     let touched = pair.touch(&items, &touch.points, budget, stop)?;
     let reach = Length::from_mm(allowed);
     match touched {
-        Outcome::Clean => return rims(&pair, budget, out),
+        Outcome::Clean => return left_open(out),
+        Outcome::Over { witness, .. }
+            if asked.as_ref().is_some_and(|r| {
+                let (rims, at) = (pair.bounds.each_ref().map(|b| &***b), [allowed, pair.width]);
+                r.vertex_owns(witness, rims, at, budget, stop)
+            }) =>
+        {
+            return left_open(out);
+        }
         Outcome::Over { witness, .. } => out.list.push(Finding::ShellsTouch {
             a: ia,
             b: ib,
@@ -3519,7 +3557,7 @@ fn rims_touch(
             witness,
             allowed: reach,
         }),
-        Ok(rims::Rims::Open(why)) => out.undecided.push(open(why)),
+        Ok(rims::Rims::Open(why, _)) => out.undecided.push(open(why)),
         Err(h) => return halt(h, open, out),
     }
     Ok(())

@@ -1995,7 +1995,7 @@ const NEAR_HALVINGS: u32 = 4;
 /// halving.
 // perf: up to four image enclosures per cell the ball's sphere crosses, per halving (row
 // PF2380).
-fn near_part(s: &Surface, bx: Extent2d, c: Point3, reach: f64) -> Option<Extent2d> {
+pub(super) fn near_part(s: &Surface, bx: Extent2d, c: Point3, reach: f64) -> Option<Extent2d> {
     let mut kept: Option<Extent2d> = None;
     let mut cells = vec![(bx, 0_u32)];
     while let Some((cell, depth)) = cells.pop() {

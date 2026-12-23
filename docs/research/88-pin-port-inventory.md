@@ -152806,16 +152806,25 @@ was missed: the strip cut beside each rim before the pair is traced took the edg
   (`cross/rims.rs`, `scx_bodyq::curve_contact`, bracketed both ways): within the allowance it is a touch, past twice the allowance clean.
   Between the two the pair is undecided: a point the strip took is within the allowance of the edge, so it can be within the allowance of
   the other face while the edge is up to twice that away.
-- An edge from the shared vertex is the vertex's own as far as it holds. From there it is cut into stretches that double, each one's least
-  distance proved past the one's before, until one is past twice the allowance: `log2(1 / theta)` searches for a departure at `theta`. A
-  straight edge that leaves a plane is read from two heights instead.
+- An edge from the shared vertex is the vertex's own as far as it holds. From there its distance from the other face has to be proved to
+  grow wherever it is within twice the allowance, so that what lies near is one stretch from the vertex and nothing comes back: at the
+  nearest points inside the face by the side the edge is on and the face's normals, at an edge of the face from the same vertex by the
+  angle between the two, and every other edge is farther. Where the edge runs on the face's own surface past the face's end, the part of the
+  surface under it is proved outside the face. That the least distance of each stretch grows does not show it: a return can lie
+  inside a stretch. An edge past twice the allowance has left, and the rest of it is asked as any edge, so a return is a touch.
+- An edge not proved to leave is undecided, but where it is proved to come nearer again at a point clear of the vertex.
 - The pairs with no shared vertex keep the faces' distance (PF6524), flat pairs their planes (PF6386), closed forms their own answer.
 
-Not covered (PF7315): on a curved net a void that leaves the skin slowly is still reported as a touch beside the corner, where its other
-face's branch is traced: PF6758's hold takes lines, and that branch is a NURBS curve.
+PF7315: where every edge is proved to leave, no point of a traced branch beside one is a contact but the vertex's, however long a shallow
+departure keeps the branch within the allowance. The rims are asked first and the branches scored only where an edge is not so proved;
+there a point beside none of the unproved edges is no proof of a touch. Before, a void that leaves the skin slowly on a curved net was
+reported as a touch up to 0.5 from the corner: PF6758's hold takes lines, and that branch is a NURBS curve.
+
+Not covered: an edge that runs along a curved face for a body's length and leaves it by a hundred-thousandth of a turn is left undecided,
+whether it comes back or not.
 
 Tests: `shells_touch.rs` (bowed faces: the edge on the skin, half, one and a half, three and more allowances under it, and through the skin beside
-the corner), and the slid sphere belt in `sweep_selected.rs`, whose rims are tangent to the other face at the vertex. Sampled: none.
-Retries: none. perf: one or two distance searches an edge near the other face, some ten for one that leaves slowly; a check of the
-ten-faced void with one bowed face goes from 3078 to 11788 units of work and from 10.3 to 13.1 ms, the belt from 218 to 567 thousand units.
-A body with no such pair pays nothing.
+the corner), `cross/rims.rs` (an edge that comes back to the face, both ways along and in one piece or three), and the slid sphere belt in `sweep_selected.rs`, whose rims are tangent to the other face at the vertex. Sampled: none.
+Retries: none. perf: interval tests on an edge that leaves, a distance search or two where one does not. A check of the ten-faced void with
+one bowed face goes from 3090 to 2164 units of work, with two from 53419 to 11806: branches that lie beside departing edges are no longer
+scored. The belt, whose rims are tangent to the other face, goes from 218 to 337 thousand. A body with no such pair pays nothing.
