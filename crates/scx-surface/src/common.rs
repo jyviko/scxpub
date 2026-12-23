@@ -41,14 +41,20 @@ impl Axes {
         (d.dot(self.x), d.dot(self.y), d.dot(self.z))
     }
 
-    /// `v`'s parts along `X`, `Y` and `Z`, each with a bound of its error.
+    /// `v`'s parts along `X`, `Y` and `Z`, each with a bound of its error: none along an axis that
+    /// is one of the world's, where the part is a coordinate of `v`.
     pub(crate) fn along(&self, v: Vec3) -> ([f64; 3], [f64; 3]) {
-        let size = |a: Vec3| (v.x * a.x).abs() + (v.y * a.y).abs() + (v.z * a.z).abs();
+        let error = |a: Vec3| {
+            let parts = [(v.x, a.x), (v.y, a.y), (v.z, a.z)];
+            if parts.iter().all(|(_, a)| *a == 0.0 || a.abs() == 1.0)
+                && parts.iter().filter(|(_, a)| *a != 0.0).count() == 1
+            {
+                return 0.0;
+            }
+            4.0 * f64::EPSILON * parts.iter().map(|(v, a)| (v * a).abs()).sum::<f64>()
+        };
         let axes = [self.x, self.y, self.z];
-        (
-            axes.map(|a| v.dot(a)),
-            axes.map(|a| 4.0 * f64::EPSILON * size(a)),
-        )
+        (axes.map(|a| v.dot(a)), axes.map(error))
     }
 
     /// [`Self::local`], each coordinate with a bound of its error: roundings of the distance

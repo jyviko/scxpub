@@ -517,10 +517,10 @@ fn a_circle_past_a_rim_by_the_tolerance_touches_up_to_one_threshold() {
     let (big, small, r, q) = (1.8, 0.6, 0.07, 1e-5);
     let torus = Torus::new(Frame::WORLD, mm(big), mm(small), Sense::Forward).unwrap();
     let torus = Surface::Torus(torus);
-    let last = super::rounded([big, small, -r, q]);
+    let last = super::rounded([big, small, 0.0, -r, q]);
     // The stored number a boss set the tolerance past the rim has, 1.2e-16 past it exactly.
     assert_eq!(last, 2.33 + q);
-    let first = super::rounded([big, -small, r, -q]);
+    let first = super::rounded([big, -small, 0.0, r, -q]);
     let places = [
         (last, true),
         (last.next_down(), true),
@@ -582,6 +582,85 @@ fn a_circle_about_the_axis_is_near_all_round_or_nowhere() {
                 let (hits, on) = round(&rim, &s, q);
                 assert!(hits.is_empty(), "{o:?} {r}: {hits:?}");
                 assert!(lies.is_none_or(|lies| lies == on), "{o:?} {r}");
+            }
+        }
+    }
+}
+
+/// A circle's centre, normal and radius, by how far past the surface it goes.
+type Ring<'a> = dyn Fn(f64) -> (Point3, Vec3, f64) + 'a;
+
+/// A circle's centre, normal and radius, by how far past the surface it goes.
+type Ring<'a> = dyn Fn(f64) -> (Point3, Vec3, f64) + 'a;
+
+/// The seam of a ball on a cone's axis, `off` larger than the ball inscribed: it goes `off` past
+/// the wall at its farthest place on either side. A touch on each up to the tolerance, two
+/// crossings past it, and one of the two at it, to the last bits, and never undecided. So too a
+/// rod's circle past a torus's rim. Wherever the two stand and however they are turned.
+#[test]
+fn a_circle_that_reaches_the_tolerance_at_its_farthest_place_is_decided_however_it_stands() {
+    let mm = Length::from_mm;
+    let q = 1e-5_f64;
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    for (o, z, x) in [
+        ([0.0; 3], Vec3::new(0.0, 0.0, 1.0), x),
+        ([3.0, -2.0, 0.7], Vec3::new(0.3, -0.5, 0.8), x),
+        ([FAR_UP, 5.0, -FAR_UP], Vec3::new(0.0, 1.0, 0.0), x),
+        (
+            [0.1, 0.2, 0.3],
+            Vec3::new(-0.6, 0.1, 0.2),
+            Vec3::new(0.2, 1.0, 0.4),
+        ),
+    ] {
+        let [ox, oy, oz] = o;
+        let frame = Frame::new(Point3::new(ox, oy, oz), z, x).unwrap();
+        let (fx, fy, fz) = (*frame.x(), *frame.y(), *frame.z());
+        let cone = Cone::new(frame, mm(2.0), FRAC_PI_4, Sense::Forward).unwrap();
+        let torus = Torus::new(frame, mm(1.8), mm(0.6), Sense::Forward).unwrap();
+        // The ball's seam in the plane of `x` and the axis, and the rod's rim square to it.
+        let seam = |off: f64| (frame.origin() + fz * 5.0, fy, 7.0 / SQRT_2 + off);
+        let rim = |off: f64| {
+            (
+                frame.origin() + (fx * 0.6 + fy * 0.8) * (2.33 + off),
+                fz,
+                0.07,
+            )
+        };
+        // The rim of a boss square to the cone's axis.
+        let foot = |off: f64| {
+            (
+                frame.origin() + (fx * 0.8 - fy * 0.6) * (1.93 + SQRT_2 * off),
+                fz,
+                0.07,
+            )
+        };
+        let ways: [(Surface, &Ring<'_>, usize); 3] = [
+            (Surface::Cone(cone), &seam, 2),
+            (Surface::Cone(cone), &foot, 1),
+            (Surface::Torus(torus), &rim, 1),
+        ];
+        for (s, of, sides) in ways {
+            // `2^26` out a stored centre is up to 1.5e-8 off.
+            let hair = if o[0] == FAR_UP { 1e-2 * q } else { 1e-6 * q };
+            for (off, touch) in [
+                (q - hair, Some(true)),
+                (q.next_down(), None),
+                (q, None),
+                (q.next_up(), None),
+                (q + hair, Some(false)),
+            ] {
+                let (at, normal, r) = of(off);
+                let place = Frame::new(at, normal, fx).unwrap();
+                let c = Curve::Circle(Circle::new(place, mm(r), Sense::Forward).unwrap());
+                let (hits, _) = round(&c, &s, q);
+                let touches = vec![Contact::Tangent; sides];
+                let crossings = vec![Contact::Crossing; 2 * sides];
+                match touch {
+                    Some(true) => assert_eq!(hits, touches, "{o:?} {off:e}"),
+                    Some(false) => assert_eq!(hits, crossings, "{o:?} {off:e}"),
+                    // Each side by itself.
+                    None => assert!((sides..=2 * sides).contains(&hits.len()), "{hits:?}"),
+                }
             }
         }
     }

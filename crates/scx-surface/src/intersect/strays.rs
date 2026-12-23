@@ -24,10 +24,11 @@
 //!
 //! What is proved is a distance of no more than `tol` itself: every error is in the polynomials'
 //! own bounds, each a rounding of a coordinate in the surface's axes, and none is added to `tol`.
-//! Two families that run at `tol` by construction are told another way, as no such bound can
-//! tell them: a circle about the axis is at one distance all round, so it is as its first event is
-//! ([`at_one_distance`]); and a circle in a torus's equator plane is told by one comparison of its
-//! centre with a bound, a tie being contact ([`Kept`]).
+//! Circles that run at `tol` by construction are told another way, as no such bound can tell a
+//! tie. One about the axis is at one distance all round, so it is as its first event is. One
+//! square to the axis ([`Square`]) is farthest at its events, and those at its farthest and
+//! nearest places from the axis are near by one comparison of its centre with a bound. Any
+//! other circle is held to a parallel by its centre ([`Kept`]).
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
@@ -35,7 +36,7 @@ use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
-use scx_num::eft::two_sum;
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -115,13 +116,18 @@ pub(super) fn part_strays(
     ) {
         return Ok(());
     }
-    if at_one_distance(c, target) {
-        // One number for all of it, so it is near wherever its first event reads it so.
-        let near = events.first().is_some_and(|e| e.near);
-        for e in events {
-            e.near = near;
+    let square = Square::of(c, target);
+    if let Some(square) = square {
+        if square.about_axis() {
+            // One number for all of it, so it is near wherever its first event reads it so.
+            let near = events.first().is_some_and(|e| e.near);
+            for e in events {
+                e.near = near;
+            }
+            return Ok(());
         }
-        return Ok(());
+        let rounding = pace.map_or(0.0, |p| p.rounding);
+        square.own(c, target, events, tol, rounding);
     }
     let n = events.len();
     let mut far = Vec::new();
@@ -139,7 +145,12 @@ pub(super) fn part_strays(
             (true, Some(p)) => b.t + p,
             (true, None) => continue,
         };
+        // (Beside a far end nothing is read, so an approach within `tol` that has no event of its
+        // own is not reported: PF7294, open.)
         if !(a.near && b.near && a.t < to) {
+            continue;
+        }
+        if square.is_some_and(|q| q.farthest_at_ends(c, target, [a.t, b.t], tol)) {
             continue;
         }
         // (The other two are read by their gradient, to first order: no such bound.)
@@ -244,37 +255,147 @@ fn stray(
     Ok(None)
 }
 
-/// The circle `c`, its plane exactly square to the target's axis: its centre in the axes and its
-/// radius. (Exactly: no product of the frames' coordinates that should be nothing is anything.)
-fn square_on(c: &Curve, target: &Target) -> Option<([f64; 3], f64)> {
-    let Curve::Circle(k) = c else {
-        return None;
-    };
-    let ([nx, ny, _], [ex, ey, _]) = target.axes.along(*k.frame().z());
-    if [nx, ny, ex, ey] != [0.0; 4] {
-        return None;
-    }
-    let ([x, y, z], [ex, ey, ez]) = target.axes.local_within(k.frame().origin());
-    // A coordinate counts as nothing only where it is exactly that.
-    let known = |x: f64, off: f64| if x == 0.0 && off != 0.0 { f64::NAN } else { x };
-    let known = [known(x, ex), known(y, ey), known(z, ez)];
-    Some((known, k.radius().mm()))
+/// A circle square to the axis of a surface of revolution: every place of it at one height, so
+/// its distance from the surface is a function of its distance `rho` from the axis alone, and
+/// so is `F`. `rho` runs from `|m - radius|` to `m + radius` and back, and turns only there.
+#[derive(Clone, Copy, Debug)]
+struct Square {
+    /// Its centre's distance from the axis.
+    m: f64,
+    /// Its centre's height.
+    z: f64,
+    radius: f64,
+    /// A bound of `m`'s error: the centre's roundings in the axes, nothing where the axes are the
+    /// world's. (Not the rounding of the root, where the centre is off both `X` and `Y`.)
+    off: f64,
+    /// A bound of how far any place's height is from `z`: the centre's roundings, and those of
+    /// the two frames' directions over the radius.
+    lean: f64,
 }
 
-/// Whether every place of `c` is at one distance from the surface: a circle about its axis, on a
-/// surface of revolution.
-fn at_one_distance(c: &Curve, target: &Target) -> bool {
-    let turned = match target.shape {
-        Shape::Cone { .. } | Shape::Torus { .. } | Shape::Hyperboloid { .. } => true,
-        Shape::Plane | Shape::Cylinder { .. } | Shape::Sphere { .. } | Shape::Oblique { .. } => {
-            false
+impl Square {
+    fn of(c: &Curve, target: &Target) -> Option<Self> {
+        /// A stored direction's coordinates are a few roundings of one off: two that should be
+        /// square to each other are, to this.
+        const TILT: f64 = 8.0 * f64::EPSILON;
+        if !matches!(
+            target.shape,
+            Shape::Cone { .. } | Shape::Torus { .. } | Shape::Hyperboloid { .. }
+        ) {
+            return None;
         }
-    };
-    turned && square_on(c, target).is_some_and(|([x, y, _], _)| x == 0.0 && y == 0.0)
+        let Curve::Circle(k) = c else {
+            return None;
+        };
+        let ([nx, ny, _], [ex, ey, _]) = target.axes.along(*k.frame().z());
+        let tilt = nx.abs() + ny.abs() + ex + ey;
+        if tilt > TILT {
+            return None;
+        }
+        let radius = k.radius().mm();
+        let ([x, y, z], [ex, ey, ez]) = target.axes.local_within(k.frame().origin());
+        Some(Self {
+            m: fmath::hypot(x, y),
+            z,
+            radius,
+            off: up(ex + ey),
+            lean: up(ez + radius * tilt),
+        })
+    }
+
+    /// Whether it is about the axis itself: at one distance all round.
+    fn about_axis(&self) -> bool {
+        self.m <= self.off
+    }
+
+    /// Whether the place farthest from the axis (`out`), or the nearest, is within `tol` of the
+    /// surface; `None` where that is not one comparison (past a cone's apex, or off a torus's
+    /// equator plane).
+    ///
+    /// Contact is defined here: the centre's distance `m` against a bound rounded once
+    /// ([`rounded`]), and contact unless `m` is past it by more than its own error. A rod set
+    /// `tol` past a rim is at the tolerance only at its farthest place, and its stored centre
+    /// is as a rule a rounding off (2.33 + 1e-5, with a radius of 0.07 in a rim of 1.8 + 0.6,
+    /// stands 1.2e-16 past). So what is contact is within `tol`, but for `off` (and `k lean` on
+    /// a cone), half a rounding of the bound and one of the root in `m`.
+    fn touches(&self, out: bool, target: &Target, tol: f64) -> Option<bool> {
+        // Whether `rho` there is within `by` of the sum of `wall`, for an error `err` of `m`.
+        let within = |[a, b, c]: [f64; 3], by: f64, err: f64| {
+            let radius = if out { -self.radius } else { self.radius };
+            let (least, most) = if out || self.m >= self.radius {
+                // `rho = m +- radius`.
+                (
+                    rounded([a, b, c, radius, -by]),
+                    rounded([a, b, c, radius, by]),
+                )
+            } else {
+                // `rho = radius - m`.
+                (
+                    rounded([-a, -b, -c, radius, -by]),
+                    rounded([-a, -b, -c, radius, by]),
+                )
+            };
+            self.m >= least - err && self.m <= most + err
+        };
+        match target.shape {
+            Shape::Cone { r, k, .. } => {
+                let (kz, low) = two_prod(k, self.z);
+                (r + kz >= 0.0).then(|| {
+                    let by = tol * (1.0 + k * k).sqrt();
+                    within([r, kz, low], by, up(self.off + k.abs() * self.lean))
+                })
+            }
+            Shape::Torus { big, small } => (self.z.abs() <= self.lean).then(|| {
+                let err = up(self.off + self.lean);
+                within([big, small, 0.0], tol, err) || within([big, -small, 0.0], tol, err)
+            }),
+            _ => None,
+        }
+    }
+
+    /// Reads each event at the farthest or nearest place from the axis by [`Square::touches`].
+    /// `rounding` is no less than that of an event's place.
+    fn own(&self, c: &Curve, target: &Target, events: &mut [Event], tol: f64, rounding: f64) {
+        let ends = [
+            (true, self.m + self.radius),
+            (false, (self.m - self.radius).abs()),
+        ];
+        for e in events {
+            let rho = rho_at(c, target, e.t);
+            for (out, end) in ends {
+                let slack = rounding + 16.0 * f64::EPSILON * (self.m + self.radius);
+                if (rho - end).abs() <= slack
+                    && let Some(near) = self.touches(out, target, tol)
+                {
+                    e.near = near;
+                }
+            }
+        }
+    }
+
+    /// Whether the circle is no farther from the surface anywhere between two neighbouring events
+    /// than at the farther of them. `F` is monotone between them, so `rho` is, and the distance
+    /// falls to the surface and rises from it as `rho` grows. (On a cone `|rho - W|` at one
+    /// height; on the revolved skew line `|F|` over its gradient, both functions of `rho`.)
+    /// Inside a torus's tube it is largest over the tube's middle, `rho = big`: there it is
+    /// `small - |z|`.
+    fn farthest_at_ends(&self, c: &Curve, target: &Target, ends: [f64; 2], tol: f64) -> bool {
+        let Shape::Torus { big, small } = target.shape else {
+            return true;
+        };
+        let [a, b] = ends.map(|t| rho_at(c, target, t) - big);
+        a * b > 0.0 || small - self.z.abs() <= tol
+    }
 }
 
-/// What the whole of a curve is known to keep to of the two parallels of a torus: within the outer
-/// one, outside the inner one.
+/// The distance from the axis of the curve's point at `t`.
+fn rho_at(c: &Curve, target: &Target, t: f64) -> f64 {
+    let (x, y, _) = target.axes.local(c.point(t));
+    fmath::hypot(x, y)
+}
+
+/// What the whole of a curve is known to keep to of the two parallels of a cone or torus: within
+/// the outer one, outside the inner one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Kept {
     outer: bool,
@@ -282,48 +403,59 @@ struct Kept {
 }
 
 impl Kept {
-    /// A circle in a torus's equator plane, `radius` about a centre `m` from the axis, runs from
-    /// `|m - radius|` to `m + radius` from it, and nowhere farther in or out; and there the torus
-    /// is the two circles `big +- small`. So all of it is within a parallel where its farthest or
-    /// nearest place is: no turn has to be found.
+    /// A circle's, by its centre: a place `radius` from the centre is no more than `radius`
+    /// farther out from a cone's wall line, or from a torus's tube circle, than the centre is. A
+    /// ball set `tol` past a wall is at the tolerance only at the farthest place of its seam, and
+    /// the polynomials of a cell cannot tell a tie there.
     ///
-    /// Each is one comparison, of `m` with the bound on it rounded once ([`rounded`]), and a tie
-    /// is a touch: a rod set `tol` past a rim is at the tolerance only at its farthest place, and
-    /// its stored centre is as a rule a rounding off (2.33 + 1e-5, with a radius of 0.07 in a rim
-    /// of 1.8 + 0.6, stands 1.2e-16 past). This defines contact, by half a rounding of `m` at the
-    /// most (and of its square root, where the centre is off both axes). It bounds no distance.
+    /// Not proved past the bound is within it, as [`Square::touches`] has it: so all of the
+    /// circle is within `tol`, but for `2 err`, `err` a bound of the roundings of the comparison
+    /// itself (the centre's in the axes, and eight of the sizes compared).
     fn of(c: &Curve, target: &Target, tol: f64) -> Self {
-        let Shape::Torus { big, small } = target.shape else {
+        let Curve::Circle(circle) = c else {
             return Self::default();
         };
-        let Some(([x, y, z], radius)) = square_on(c, target) else {
-            return Self::default();
-        };
-        if z != 0.0 {
-            return Self::default();
-        }
+        let radius = circle.radius().mm();
+        let ([x, y, z], [ex, ey, ez]) = target.axes.local_within(circle.frame().origin());
         let m = fmath::hypot(x, y);
-        let least = |bound: [f64; 4]| m >= rounded(bound);
-        let most = |bound: [f64; 4]| m <= rounded(bound);
-        // `m + radius <= big + small + tol`, and `|m - radius| >= big - small - tol`.
-        let outer = most([big, small, -radius, tol])
-            && (least([big, -small, radius, -tol])
-                || most([radius, -big, small, tol])
-                || rounded([big, -small, -tol, 0.0]) <= 0.0);
-        // `|m - radius| >= big + small - tol`, or `m + radius <= big - small + tol`.
-        let inner = least([big, small, radius, -tol])
-            || most([radius, -big, -small, tol])
-            || most([big, -small, -radius, tol]);
-        Self { outer, inner }
+        let steps = 8.0 * f64::EPSILON;
+        match target.shape {
+            // In `rho`: the wall's line is off by the distance times `lean`.
+            Shape::Cone { r, k, .. } => {
+                let lean = (1.0 + k * k).sqrt();
+                let out = m - (r + k * z);
+                let (reach, by) = (radius * lean, tol * lean);
+                let sizes = m + r.abs() + (k * z).abs() + reach + by;
+                let err = up(ex + ey + k.abs() * ez + steps * sizes);
+                Self {
+                    outer: out + reach <= by + err,
+                    inner: out - reach >= -by - err,
+                }
+            }
+            Shape::Torus { big, small } => {
+                let off = fmath::hypot(m - big, z);
+                let err = up(ex + ey + ez + steps * (m + big + z.abs() + radius + small + tol));
+                Self {
+                    outer: off + radius <= small + tol + err,
+                    inner: (off - radius).abs() >= small - tol - err,
+                }
+            }
+            _ => Self::default(),
+        }
     }
 }
 
-/// The sum of four numbers, rounded once: the running sum with what each step left out.
-fn rounded([a, b, c, d]: [f64; 4]) -> f64 {
-    let (s, e) = two_sum(a, b);
-    let (s, f) = two_sum(s, c);
-    let (s, g) = two_sum(s, d);
-    s + (e + f + g)
+/// The sum of five numbers, rounded once: the running sum with what each step
+/// left out.
+fn rounded([a, b, c, d, e]: [f64; 5]) -> f64 {
+    let mut left = 0.0;
+    let mut sum = a;
+    for x in [b, c, d, e] {
+        let (s, low) = two_sum(sum, x);
+        sum = s;
+        left += low;
+    }
+    sum + left
 }
 
 /// The parts of `strips` (in order along the curve) that cover `[a, b]`, in order: each with what to add to its `t` (whole
@@ -506,7 +638,7 @@ impl Strip {
         };
         match target.shape {
             Shape::Plane | Shape::Cylinder { .. } | Shape::Sphere { .. } => Ok(false),
-            Shape::Cone { r, k, .. } => cell.near_cone(r, k),
+            Shape::Cone { r, k, .. } => cell.near_cone(r, k, kept),
             Shape::Torus { big, small } => cell.near_torus(big, small, kept),
             Shape::Hyperboloid { r, c, .. } => {
                 let c2 = Ivl::from(c).square();
@@ -535,20 +667,28 @@ impl Cell {
     /// Within `d` of the cone `rho = W`, `W = r + k z`. Where the foot is on the nappe
     /// (`W + k^2 rho >= 0`) the distance is `|rho - W|` by the cosine, so with `e = d / cos`
     /// it is `W - e <= rho <= W + e`; past the apex it is the distance from the apex. Each is a
-    /// sign of a polynomial of `rho^2` and `W`, and one case must hold over the whole cell.
-    fn near_cone(&self, r: f64, k: f64) -> Result<bool, SurfaceError> {
+    /// sign of a polynomial of `rho^2` and `W`, and one case must hold over the whole cell. Either
+    /// of the first two is `kept` where the whole curve is known to be so.
+    fn near_cone(&self, r: f64, k: f64, kept: Kept) -> Result<bool, SurfaceError> {
         let one = Ivl::from;
         let wall = defect(self.h.scale(r).add_scaled(&self.z, k))?;
         let lean = (one(1.0) + one(k).square()).sqrt();
         let e = times(&self.h, one(self.tol) * lean);
         let outer = defect(wall.add(&e))?;
         let wall2 = square(&wall)?;
-        if holds(&outer) && holds(&defect(square(&outer)?.sub(&self.rad2))?) {
+        let below = |outer: &Bounded| {
+            let room = defect(square(outer)?.sub(&self.rad2))?;
+            Ok::<_, SurfaceError>(holds(&room))
+        };
+        if holds(&outer) && (kept.outer || below(&outer)?) {
             // `rho <= W + e` from here. A ruling that ends at the apex has `W = 0` there, to its
             // rounding, so `W` may be `-s` too: a foot off the nappe has `rho <= s / k^2`, and is
             // `s / |k|` or less along the axis from the apex, so within `d` of it for this `s`.
             let s = (one(self.tol) * one(k).square() / lean).lo.max(0.0);
             let from_apex = holds(&defect(wall.add(&times(&self.h, one(s))))?);
+            if from_apex && kept.inner {
+                return Ok(true);
+            }
             if from_apex {
                 // perf: `rho^2 >= W^2 - W e / 2 - e^2 / 2`, which gives `rho >= W - e` for
                 // every `W >= 0` (past `W = e` the right side is `(W - e)^2` or more), so a
