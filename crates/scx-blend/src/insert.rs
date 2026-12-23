@@ -12785,8 +12785,13 @@ fn once(
         if rolls.is_none() {
             // a round off its face the roll does not take, refused by the pin's class before
             // the crease trim where the pin judges a rail off its face between the edge's ends
-            // (the pin's `choose_cliff_overflow`, row PF4488)
-            if let Some(refused) = off_no_room(body, plan, asks, (&overflow, true), budget, cx)? {
+            // (the pin's `choose_cliff_overflow`, row PF4488); not a ball's in a groove, which
+            // its own route sizes: kept on the rim it needs no ball between the two faces (row
+            // PF7062)
+            let groove = crate::groove_rim::takes(body, plan, cx.doc.resolution().approx().mm());
+            if !groove
+                && let Some(refused) = off_no_room(body, plan, asks, (&overflow, true), budget, cx)?
+            {
                 return Err(refused);
             }
             // a closed concave round at a cylinder boss's foot whose rail leaves the other
@@ -12800,7 +12805,7 @@ fn once(
             // a ball in a groove, the round's contact past the groove's rim (row PF6362): the
             // rim kept (the default) or rolled past, written into the faces it crosses
             // ([`crate::groove_ring`])
-            if crate::groove_rim::takes(body, plan, cx.doc.resolution().approx().mm()) {
+            if groove {
                 let keep = opts.edge_overflow != crate::EdgeOverflow::RollPast;
                 let made = crate::groove_ring::write(body, plan, asks, keep, budget, cx)?;
                 crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
@@ -26953,7 +26958,7 @@ fn uv_ends(u: &EdgeUse) -> Option<[Point2; 2]> {
 /// Fits the loop round from the use after `at` (a pole's, row `BL31b`), then makes the
 /// pole's use the segment along the pole line from where the loop arrives to where it
 /// leaves, over `[0, 1]`; `false` where the two meet (no width) or a use cannot be moved.
-fn pole_loop(uses: &mut [EdgeUse], at: usize, domain: &UvDomain) -> bool {
+pub(crate) fn pole_loop(uses: &mut [EdgeUse], at: usize, domain: &UvDomain) -> bool {
     let n = uses.len();
     if at >= n {
         return false;

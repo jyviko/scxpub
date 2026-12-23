@@ -710,25 +710,198 @@ fn a_remote_pick_keeps_the_rims_policy() {
     );
 }
 
-/// The contact reaches the rim's corners, `q = (11, sqrt 24)` in `(rho, z)`, `|q|^2 = 145`,
-/// `n = (1, -sqrt 24) / 5`, `q.n = -13/5`: `r = 45 / 25.2 = 25 / 14`. Past it no wall is left
-/// at the corners: refused naming that size.
-#[test]
-fn past_the_rims_corners_names_25_14() {
-    let b = body();
-    for how in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
-        let e = round_with(&b, upper(&b, true), 1.8, how, Proofs::Sample).unwrap_err();
-        let InsertError::TooLarge { fits, .. } = e else {
-            panic!("{how:?}: {e:?}");
-        };
-        let limit = 25.0 / 14.0;
-        assert!(
-            fits < limit && limit - fits < 0.0101,
-            "{how:?}: {fits}, not {limit}"
+/// What the round past the rim's corners adds, `(r, kept, rolled past)`: quadrature of the exact
+/// region (the kept one by the flux through its faces, the other over the radius and the turn),
+/// both methods giving the values of the tests above at 1.1 and 1.5. Where the turn runs
+/// backwards past the line it turns about its flux counts against the rest.
+const PAST_CORNERS: [(f64, f64, f64); 5] = [
+    (25.0 / 14.0, 32.977_429, 36.739_233),
+    (1.8, 33.516_285, 37.457_053),
+    (1.85, 35.349_703, 40.039_123),
+    (2.0, 40.421_649, 48.412_129),
+    (3.0, 64.677_472, 127.366_860),
+];
+
+fn past_corners(b: &Brep, how: EdgeOverflow, proofs: Proofs) {
+    let base = volume(b);
+    for (r, kept, rolled) in PAST_CORNERS {
+        let got = round_with(b, upper(b, true), r, how, proofs)
+            .unwrap_or_else(|e| panic!("{r} {how:?}: {e:?}"));
+        full_clean(&got);
+        let (v, added) = (
+            volume(&got) - base,
+            if how == EdgeOverflow::KeepEdges {
+                kept
+            } else {
+                rolled
+            },
         );
-        let again = round_with(&b, upper(&b, true), fits, how, Proofs::Sample);
-        full_clean(&again.unwrap_or_else(|e| panic!("{how:?} at {fits}: {e:?}")));
+        // the quadrature's own error and the nets' distance from the round are under a millionth
+        assert!(
+            (v - added).abs() < 5e-6,
+            "{r} {how:?}: adds {v}, not {added}"
+        );
+        if how == EdgeOverflow::KeepEdges {
+            assert_rim_stands(b, &got);
+        }
     }
+}
+
+/// Row PF7062. The contact reaches the rim's corners, `q = (11, sqrt 24)` in `(rho, z)`,
+/// `|q|^2 = 145`, `n = (1, -sqrt 24) / 5`, `q.n = -13/5`: `r = 45 / 25.2 = 25 / 14`. From there
+/// on no wall is left and the ball rolls on the rim all the way round, turning about its corners.
+#[test]
+fn past_the_rims_corners_the_ball_rolls_on_the_whole_rim() {
+    past_corners(&body(), EdgeOverflow::KeepEdges, Proofs::Sample);
+    past_corners(&body(), EdgeOverflow::KeepEdges, Proofs::Prove);
+}
+
+/// At a corner `V` the balls on both sides of it pass through `V` and through the point `L`
+/// nearer the sphere's centre on the line to it, `L = 0.415227` at 2 (from the ball's centre in
+/// closed form). The two faces run into each other between the two and end in a crease there, one
+/// at each of the eight corners; at 3 the ball meets that line first at `V`, and there is none.
+#[test]
+fn the_faces_beside_a_corner_end_in_a_crease() {
+    let b = body();
+    for (r, count) in [(2.0, 8), (3.0, 0)] {
+        let got = round(&b, upper(&b, true), r, Proofs::Sample).unwrap();
+        let on_corner =
+            |p: Point3| (scx_num::fmath::hypot(p.x, p.y) - 11.0).abs() < 1e-6 && p.z > 0.0;
+        let creases = got
+            .edges()
+            .filter(|e| {
+                let (p, q) = (e.start().point(), e.end().point());
+                (on_corner(p) != on_corner(q)) && ((p - q).length() - 0.415_227).abs() < 2e-6
+            })
+            .count();
+        assert_eq!(creases, count, "at {r}");
+    }
+}
+
+/// The junction below, and both in one blend: each adds what the one above does.
+#[test]
+fn past_the_rims_corners_below_and_on_both_sides() {
+    let b = body();
+    let base = volume(&b);
+    let turned = |down: bool| -> Vec<EdgeId> {
+        let on = |f: scx_brep::FaceId, ball: bool| {
+            b.face(f).is_some_and(|f| match f.surface() {
+                Surface::Sphere(_) => ball,
+                Surface::Torus(_) => !ball,
+                _ => false,
+            })
+        };
+        b.edges()
+            .filter(|e| e.fins().any(|f| on(f.face, true)) && e.fins().any(|f| on(f.face, false)))
+            .filter(|e| !down || e.start().point().z < 0.0)
+            .map(scx_brep::Edge::id)
+            .collect()
+    };
+    for (how, added) in [
+        (EdgeOverflow::KeepEdges, 35.349_703),
+        (EdgeOverflow::RollPast, 40.039_123),
+    ] {
+        for (edges, times) in [(turned(true), 1.0), (turned(false), 2.0)] {
+            let got = round_with(&b, edges, 1.85, how, Proofs::Sample)
+                .unwrap_or_else(|e| panic!("{how:?} x{times}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - base;
+            assert!(
+                (v - times * added).abs() < times * 5e-5,
+                "{how:?} x{times}: adds {v}"
+            );
+        }
+    }
+}
+
+/// The same sizes rolled past: the cube's sides and the cylinder cut the round.
+#[test]
+fn rolled_past_the_rims_corners_the_sides_cut_the_round() {
+    past_corners(&body(), EdgeOverflow::RollPast, Proofs::Sample);
+    past_corners(&body(), EdgeOverflow::RollPast, Proofs::Prove);
+}
+
+/// The ball's seam turned, the junction in two edges; and the part 2 m off.
+#[test]
+fn past_the_rims_corners_with_the_seam_turned_and_moved() {
+    for b in [
+        body_seamed(80.0),
+        body_at(Point3::new(2000.0, 0.0, 0.0), 0.0),
+    ] {
+        for (how, added) in [
+            (EdgeOverflow::KeepEdges, 35.349_703),
+            (EdgeOverflow::RollPast, 40.039_123),
+        ] {
+            let got = round_with(&b, upper(&b, true), 1.85, how, Proofs::Sample)
+                .unwrap_or_else(|e| panic!("{how:?}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - volume(&b);
+            assert!((v - added).abs() < 2e-4, "{how:?}: adds {v}, not {added}");
+        }
+    }
+}
+
+/// Just short of `25/14` a strip of wall is left at the corners, just past it the ball turns
+/// about them by a hair: both build, the volumes on one line through the limit's.
+#[test]
+fn either_side_of_the_rims_corners_is_one_law() {
+    let b = body();
+    let base = volume(&b);
+    let limit = 25.0 / 14.0;
+    for (how, at, slope) in [
+        (EdgeOverflow::KeepEdges, 32.977_429, 37.7),
+        (EdgeOverflow::RollPast, 36.739_233, 50.0),
+    ] {
+        for d in [-5e-3, -1e-4, -1e-6, 1e-6, 1e-4, 5e-3] {
+            let got = round_with(&b, upper(&b, true), limit + d, how, Proofs::Sample)
+                .unwrap_or_else(|e| panic!("{how:?} at 25/14 + {d}: {e:?}"));
+            full_clean(&got);
+            let v = volume(&got) - base;
+            let want = at + slope * d;
+            assert!(
+                (v - want).abs() < 5e-5 + 2.0 * d.abs(),
+                "{how:?} at {d}: {v}, not {want}"
+            );
+        }
+    }
+}
+
+/// Kept on the rim the ball needs no room between the sphere and the wall: past `7/2`, where none
+/// is left, it still rolls on the rim. What it adds, by the flux through its faces.
+#[test]
+fn a_kept_rim_takes_a_ball_wider_than_the_groove() {
+    let b = body();
+    let base = volume(&b);
+    for (r, added) in [
+        (2.2, 46.388_325),
+        (2.3, 49.101_286),
+        (3.45, 72.563_708),
+        (3.6, 74.934_356),
+        (4.9, 91.744_521),
+        (6.0, 102.447_723),
+    ] {
+        let got =
+            round(&b, upper(&b, true), r, Proofs::Sample).unwrap_or_else(|e| panic!("{r}: {e:?}"));
+        full_clean(&got);
+        assert_rim_stands(&b, &got);
+        let v = volume(&got) - base;
+        assert!((v - added).abs() < 5e-5, "{r}: adds {v}, not {added}");
+    }
+}
+
+/// Rolled past, the ball between the sphere and the tube is widest at `(12 + 5 - 10) / 2 = 7/2`:
+/// refused past it, naming a size that builds.
+#[test]
+fn rolled_past_the_widest_round_names_its_size() {
+    let b = body();
+    let how = EdgeOverflow::RollPast;
+    let e = round_with(&b, upper(&b, true), 3.6, how, Proofs::Sample).unwrap_err();
+    let InsertError::TooLarge { fits, .. } = e else {
+        panic!("{e:?}");
+    };
+    assert!(fits < 3.5 && 3.5 - fits < 0.0101, "{fits}, not 7/2");
+    let got = round_with(&b, upper(&b, true), fits, how, Proofs::Sample).unwrap();
+    full_clean(&got);
 }
 
 /// A groove's round asked with the round of a plate's edge, wider than the plate is thick, whose
