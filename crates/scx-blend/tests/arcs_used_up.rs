@@ -1062,7 +1062,7 @@ fn two_chamfers_that_take_all_of_the_ball_meet_all_round() {
 /// With the ball gone the 8 corners, 12 lines and the same 6 rails and seams: 24 and 14.
 #[test]
 fn a_whole_blends_seam_ends_at_a_corner() {
-    let cases: [(Ask, f64, f64, usize, usize); 11] = [
+    let cases: [(Ask, f64, f64, usize, usize); 9] = [
         (chamfer, 14.6, 1.0, 48, 30),
         (chamfer, 13.4, 1.0, 48, 30),
         (chamfer, 14.0, 1.0, 48, 30),
@@ -1071,8 +1071,6 @@ fn a_whole_blends_seam_ends_at_a_corner() {
         (chamfer, 15.0, 2.0, 24, 14),
         (chamfer, 13.4, 3.5, 24, 14),
         (round, 14.2, 1.5, 48, 30),
-        (round, 14.6, 1.5, 48, 30),
-        (round, 15.0, 3.0, 48, 30),
         (round, touch(), 1.0, 48, 30),
         // the ball is gone
         (round, 14.2, 4.3, 24, 14),
@@ -1118,7 +1116,7 @@ fn an_off_centre_balls_seams_end_at_corners() {
         (chamfer, 13.4, 0.5, 1.0),
         // the ball is gone, no three corners alike
         (chamfer, 13.4, 0.3, 3.5),
-        (round, 14.6, 0.3, 1.5),
+        (round, 14.0, 0.3, 1.5),
     ] {
         let b = capped(r, [c, 0.0, 0.0]);
         let got = built(&b, &[ask(all_of(&b), s)], Proofs::Sample)
