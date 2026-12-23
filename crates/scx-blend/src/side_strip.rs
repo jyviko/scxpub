@@ -32,6 +32,12 @@ use scx_surface::Surface;
 use crate::edge_reach::PIECES;
 use crate::insert::InsertError;
 
+/// The most pieces of a side's run down [`Side::advances`] reads.
+const RUNS: usize = 32;
+
+/// The most pieces of a line across [`Side::reaches`] reads.
+const SPANS: usize = 512;
+
 /// A side seen with the parameter that runs down it told from the other.
 struct Side<'a> {
     surface: &'a Surface,
@@ -43,7 +49,7 @@ struct Side<'a> {
 }
 
 /// A rectangle of a [`Side`]: its span across, and down.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Patch {
     s: [f64; 2],
     v: [f64; 2],
@@ -80,32 +86,33 @@ impl Side<'_> {
     }
 
     /// Whether the sections over the spans `parts` across, which run on into each other, are
-    /// proved not to meet themselves (module docs).
+    /// proved not to meet themselves (module docs). Each reading covers all of the side's run
+    /// down over its span, in pieces: one enclosure over a side that narrows on the way down mixes
+    /// the lengths of its normals, and holds no cone.
     fn advances(&self, parts: &[[f64; 2]]) -> bool {
         let up: Vec3 = self.frame.z().into();
+        let mut left: Vec<Patch> = parts.iter().map(|&s| Patch { s, v: self.down }).collect();
         let mut cones = Vec::new();
         let mut falls = None;
-        for &s in parts {
-            let Some(r) = self.rect(s, self.down) else {
-                return false;
-            };
-            let (Some(cone), Some(h)) =
-                (self.surface.normal_cone_over(r), self.surface.along(up, r))
-            else {
-                return false;
-            };
-            let d = if self.down_u { h.du } else { h.dv };
-            let sense = if d.lo > 0.0 {
-                true
-            } else if d.hi < 0.0 {
-                false
-            } else {
-                return false;
-            };
-            if *falls.get_or_insert(sense) != sense {
-                return false;
+        let mut read = 0;
+        while let Some(p) = left.pop() {
+            read += 1;
+            let seen = self.rect(p.s, p.v).and_then(|r| {
+                let h = self.surface.along(up, r)?;
+                let d = if self.down_u { h.du } else { h.dv };
+                let sense = (d.lo > 0.0 || d.hi < 0.0).then_some(d.lo > 0.0)?;
+                Some((self.surface.normal_cone_over(r)?, sense))
+            });
+            match seen {
+                Some((cone, sense)) => {
+                    if *falls.get_or_insert(sense) != sense {
+                        return false;
+                    }
+                    cones.push(cone);
+                }
+                None if read + left.len() < RUNS => left.extend(p.halves(false)),
+                None => return false,
             }
-            cones.push(cone);
         }
         let mean = cones
             .iter()
@@ -116,6 +123,33 @@ impl Side<'_> {
             && cones.iter().all(|&(n, half)| {
                 fmath::atan2(n.cross(level).length(), n.dot(level)) + half < FRAC_PI_2 - 1e-9
             })
+    }
+
+    /// Whether the line across at `v` is proved to lie at or above the foot (`foot`), or at or
+    /// below `depth` under it, each to twice `zone`: read in pieces, a net's hull over the whole
+    /// width being far wider than the line.
+    fn reaches(&self, s: [f64; 2], v: f64, foot: bool, depth: f64, zone: f64) -> bool {
+        let up: Vec3 = self.frame.z().into();
+        let mut left = vec![Patch { s, v: [v, v] }];
+        let mut read = 0;
+        while let Some(p) = left.pop() {
+            read += 1;
+            let there = self.span(p, up).is_some_and(|h| {
+                if foot {
+                    h[0] >= -2.0 * zone
+                } else {
+                    h[1] <= 2.0 * zone - depth
+                }
+            });
+            if there {
+                continue;
+            }
+            if read >= SPANS {
+                return false;
+            }
+            left.extend(p.halves(true));
+        }
+        true
     }
 }
 
@@ -190,15 +224,7 @@ pub(crate) fn clear_of_itself(
     }
     side.down = [top, end];
     // each column of the box must run from the foot to the depth, so that a section is one curve
-    let reaches = |v: f64, from: bool| {
-        side.span(Patch { s, v: [v, v] }, up).is_some_and(|h| {
-            if from {
-                h[0] >= -2.0 * zone
-            } else {
-                h[1] <= 2.0 * zone - depth
-            }
-        })
-    };
+    let reaches = |v: f64, foot: bool| side.reaches(s, v, foot, depth, zone);
     if !(reaches(top, true) && reaches(end, false) || reaches(end, true) && reaches(top, false)) {
         return Ok(false);
     }
