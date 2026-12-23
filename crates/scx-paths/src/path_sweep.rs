@@ -2801,18 +2801,46 @@ impl<'a> Walk<'a> {
 
     /// Where the path between the fractions `a < b` has `q` in the plane square to it, `q`
     /// ahead of the plane at `a` and behind it at `b` (a guide rail's corner between two
-    /// stations): halved to the last place.
+    /// stations), to a rounding of the fraction.
     fn abreast(&self, q: Point3, (mut a, mut b): (f64, f64)) -> Result<f64, PathSweepCause> {
+        let ahead = |u: f64| -> Result<f64, PathSweepCause> {
+            let (x, t) = self.at(u)?;
+            Ok((q - x).dot(t))
+        };
+        let (mut fa, mut fb) = (ahead(a)?, ahead(b)?);
+        if fa <= 0.0 {
+            return Ok(a);
+        }
+        if fb >= 0.0 {
+            return Ok(b);
+        }
+        // the chord's zero, each third step the middle, until a step moves by a rounding
+        let mut last = f64::INFINITY;
+        let mut step = 0_usize;
         loop {
+            step += 1;
             let mid = 0.5 * (a + b);
             if mid <= a || mid >= b {
                 return Ok(mid);
             }
-            let (x, t) = self.at(mid)?;
-            if (q - x).dot(t) > 0.0 {
-                a = mid;
+            let chord = a + (b - a) * (fa / (fa - fb));
+            let u = if step.is_multiple_of(3) || chord.is_nan() {
+                mid
+            } else if chord <= a || chord >= b {
+                // the zero is within a rounding of that end
+                return Ok(chord.clamp(a, b));
             } else {
-                b = mid;
+                chord
+            };
+            let f = ahead(u)?;
+            if f == 0.0 || (u - last).abs() <= 2.0 * f64::EPSILON {
+                return Ok(u);
+            }
+            last = u;
+            if f > 0.0 {
+                (a, fa) = (u, f);
+            } else {
+                (b, fb) = (u, f);
             }
         }
     }

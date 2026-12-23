@@ -685,7 +685,7 @@ fn heading_at(hom: &[[f64; 4]], s: f64) -> Option<Runs> {
         .iter()
         .map(|&[x, y, z, w]| Vec3::new(x / w, y / w, z / w).length())
         .fold(0.0, f64::max);
-    let mut work = hom.to_vec();
+    let mut work = hom.clone();
     while work.len() > 2 {
         work = work
             .windows(2)
