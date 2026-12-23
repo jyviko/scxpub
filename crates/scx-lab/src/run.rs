@@ -52,7 +52,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::{LawRound, Measure, Section};
+use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
 
 use crate::case::{
     Bend, BlendKind, Case, Edges, FaceName, Foot, Node, Op, Origin, Overflow, Pick, Place, Value,
@@ -804,6 +804,17 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             let f = frame(&t.at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
             crate::taper::build(t, i, &f, cx).map(|b| Made::new(b, i, &[]))
         }
+        Some(Node::Extruded(x)) => {
+            let o = x
+                .outline()
+                .ok_or_else(|| lab_refusal(i, "lab_profile_degenerate"))?;
+            crate::extruded::build(&o, x.height, i, cx).map(|b| Made::new(b, i, &[]))
+        }
+        Some(Node::Raised(r)) => {
+            let o = crate::extruded::outline(&get(r.body)?.body, r, cx)
+                .map_err(|name| lab_refusal(i, name))?;
+            crate::extruded::build(&o, r.height, i, cx).map(|b| Made::new(b, i, &[]))
+        }
         Some(Node::Loft(l)) => crate::loft::build(l, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Swept(s)) => crate::swept::build(s, i, cx).map(|b| Made::new(b, i, &[])),
         Some(Node::Revolved(r)) => crate::revolved::build(r, i, cx).map(|b| Made::new(b, i, &[])),
@@ -912,6 +923,19 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 (BlendKind::Round, None) => {
                     (Size::Radius(mm(*size)), Section::Circle, edges.clone())
                 }
+                (BlendKind::Chord, _) => (
+                    Size::ChordWidth(mm(*size)),
+                    Section::Circle,
+                    edges.clone(),
+                ),
+                (BlendKind::Curvature, _) => (
+                    Size::Radius(mm(*size)),
+                    Section::Smooth {
+                        order: SmoothOrder::G2,
+                        fullness: Fullness::EqualArea,
+                    },
+                    edges.clone(),
+                ),
                 (BlendKind::Chamfer, _) => (
                     Size::Chamfer(Chamfer::Equal(mm(*size))),
                     Section::Chord,
@@ -1363,6 +1387,7 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             }
             Some(Node::Blend { body, .. }) => todo.push(*body),
             Some(Node::Turned(t)) => todo.push(t.body),
+            Some(Node::Raised(r)) => todo.push(r.body),
             _ => {}
         }
     }

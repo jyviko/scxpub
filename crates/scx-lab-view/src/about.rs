@@ -286,6 +286,11 @@ fn profile_about(p: &Profile) -> String {
             corners.len(),
             through.len()
         ),
+        Profile::SplineSides { corners, through } => format!(
+            "polygon of {} corners, {} sides splines",
+            corners.len(),
+            through.iter().filter(|t| !t.is_empty()).count()
+        ),
         Profile::Arcs {
             corners,
             split,
@@ -365,6 +370,12 @@ pub fn node_label(case: &Case, i: usize) -> String {
                 num(t.height),
                 num(t.draft)
             )
+        }
+        Some(Node::Extruded(x)) => {
+            format!("extruded {}, h {}", profile_about(&x.profile), num(x.height))
+        }
+        Some(Node::Raised(r)) => {
+            format!("outline of node {} raised, h {}", r.body, num(r.height))
         }
         Some(Node::Loft(l)) => {
             let [a, b] = &l.profiles;

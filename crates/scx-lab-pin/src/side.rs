@@ -14,6 +14,8 @@
 //! | `loft(frame_a, profile_a, frame_b, profile_b, #{ leave, strength })` | `crate::loft::make`: the sections matched by `sweep::match_loft_section_runs`, lofted by `sweep::loft_leaving` (or `sweep::loft` with both ends free), degree 1, capped |
 //! | `union` / `subtract` / `intersect` | `boolean::boolean` (an empty result is not made, `Empty`) |
 //! | `revolved(frame, profile)` | `crate::revolved::make`: `sweep::join_profile_arcs`, then `sweep::revolve` by a full turn |
+//! | `extruded(frame, profile, height)` / `raised(shape, point, normal, height)` | `crate::extruded::make`: each spline's spans one curve by `sweep::join_profile_pieces`, `sweep::extrude`, capped |
+//! | `chord_round` / `curvature_round` | `blend_ordered` with `Blend::Chord` / `Blend::Curvature` |
 //! | `turned(shape, point, axis, deg)` | `Body::transform` of a copy by the turn, the matrix scx takes |
 //! | `sheet(frame, path, width)` | `crate::sheet::make`: `sweep::extrude` of the path's curve, no caps |
 //! | `trim(sheet, tool, points)` | `trim::trim_sheet` |
@@ -797,6 +799,27 @@ fn build(
         Some(Node::Revolved(r)) => {
             primitive(i, &IDENTITY, Names::None, || crate::revolved::make(r))
         }
+        Some(Node::Extruded(x)) => {
+            let o = x
+                .outline()
+                .ok_or_else(|| lab_refusal(i, "lab_profile_degenerate"))?;
+            primitive(i, &IDENTITY, Names::None, || {
+                crate::extruded::make(&o, x.height)
+            })
+        }
+        Some(Node::Raised(r)) => {
+            // the pin's body opened into scx, so both kernels read an outline by one code
+            let m = get(r.body)?;
+            let (record, _) = m.to_record().map_err(|e| pin_error(i, &e))?;
+            let opened = open(record).map_err(|_| lab_refusal(i, "lab_side_unread"))?;
+            let doc = scx_brep::Document::default();
+            let mut plain = scx_brep::op::PlainCx::new();
+            let o = scx_lab::extruded::outline(&opened.body, r, &mut plain.cx(&doc))
+                .map_err(|name| lab_refusal(i, name))?;
+            primitive(i, &IDENTITY, Names::None, || {
+                crate::extruded::make(&o, r.height)
+            })
+        }
         Some(Node::Turned(t)) => {
             let body = get(t.body)?;
             let m =
@@ -868,6 +891,8 @@ fn build(
             let kind = match kind {
                 BlendKind::Round => Blend::Round,
                 BlendKind::Chamfer => Blend::Chamfer,
+                BlendKind::Chord => Blend::Chord,
+                BlendKind::Curvature => Blend::Curvature,
             };
             let pairs = blended_pairs(&m, &record, &order, &edges).map_err(|e| pin_error(i, &e))?;
             if let Some(law) = law {
@@ -1077,6 +1102,7 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             }
             Some(Node::Blend { body, .. }) => todo.push(*body),
             Some(Node::Turned(t)) => todo.push(t.body),
+            Some(Node::Raised(r)) => todo.push(r.body),
             _ => {}
         }
     }
