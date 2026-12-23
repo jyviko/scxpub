@@ -149782,4 +149782,8 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
   a half split in two; a wing that outvotes the first half; a floor over two ribs in all orders; a box with a flange; a
   one-sided band through one ribbed joint and through two; a curved half at 0, 0.3, 1 and -1 degrees; two sheets to one side; a tee in two steps and as
   one body; a closed rim; faces turned at edges of three and four fins.
-- sampled: none. retries: none.
+- sampled: none. retries: none. slow-downs: each edge of three or more has every two of its faces read for tangency (`// perf:` in
+  `runs_on.rs`); nothing where there is no such edge. The stitch call alone, instructions at release, one P-core, `N` lines of
+  three sheets, main and here: flat, 1 line 0.43M and 0.56M, 100 lines 54.4M and 68.9M, 400 lines 238M and 313M (+28% to +31%);
+  NURBS, 1.15M and 2.98M, 128M and 314M, 532M and 1,296M (2.4 to 2.6 times). The pin on flat sheets (784a872481, PF6623's
+  table): 4.80M, 474M and 2,054M; it was not run on NURBS ones.
