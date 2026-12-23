@@ -229,11 +229,12 @@ pub use health::{
 };
 pub use hull::{BezierPatch, Hull, Hulls};
 pub use intersect::{
-    ClosedCrossing, Contact, CurveSurfaceHit, OnSurface, closed_crossing, curve_on_surface,
-    curve_within_nurbs, intersect_curve, intersect_curve_apart, intersect_curve_ranged,
-    intersect_curve_ranged_sampled, intersect_curve_ranged_seeded,
-    intersect_curve_ranged_seeded_under, intersect_curve_ranged_under, intersect_curve_seeded,
-    intersect_line_sampled, reads_exactly, reads_exactly_along, screw_outruns_lean,
+    ClosedCrossing, Contact, CurveSurfaceHit, MeetBy, OnSurface, PathPlaneError, PathPlaneMeet,
+    PathPoint, closed_crossing, curve_on_surface, curve_within_nurbs, intersect_curve,
+    intersect_curve_apart, intersect_curve_ranged, intersect_curve_ranged_sampled,
+    intersect_curve_ranged_seeded, intersect_curve_ranged_seeded_under,
+    intersect_curve_ranged_under, intersect_curve_seeded, intersect_line_sampled, path_plane_meets,
+    reads_exactly, reads_exactly_along, screw_outruns_lean,
 };
 pub use invert::{Closest, Foot, Inversion};
 pub use iso::IsoCurve;

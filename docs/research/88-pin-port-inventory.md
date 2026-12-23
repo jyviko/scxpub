@@ -151994,3 +151994,85 @@ A pipe's corner is refused no more where its end circle touches the next bend be
 - Tests: scx-boolean `touch`; scx-make `pipe_rim_touch`: the corner alone at seven sizes, its seam two ways, and the whole path at 52.2 and
   55.9, each against an integral made without the kernel and a clean check.
 - sampled: none. retries: none. slow-downs: two enclosures, and four points, only for a tangent hit whose angle is not proved smaller at the vertex; not measured.
+
+
+
+## PF7427, PF7428 as built (12-23): a factor that all weights of a curve share
+
+- One factor of all weights is no part of a rational curve. Products of the weights left the range of a number: `intersect_curve` lost a
+  root of a cylinder and a sphere, or gave the whole curve as an overlap, from factors of 1e-110 and 1e110 on, and gave an overlap with a plane from
+  1e-160 and 1e160 on; `length_bracket` gave an upper bound below the length from 1e-80 down and none after 65536 pieces from 1e80 up. Nothing was
+  wrong from 1e-70 to 1e70 (steps of 1e10, two cubics).
+- A span whose largest weight is not within `2^64` of 1 is read with its weights, and its stored numerators, times one power of two:
+  `certificate::level` for the hits, `weights_near_one` for the length. Each span by its own, before any product, so a far heavy tail does not
+  move a light span out of range; where two spans share a knot, its point is brought onto the scale of the later one:
+  the same geometric point within the carried errors (the larger of the two and their difference, in each coordinate and the weight), not the same bits. Others are read as they are, to the bit.
+- A scaling that does not give every number back to the bit is not made. Refused (`Undecided`): such a span, one whose weights lie more than
+  `2^200` apart or under `2^-200` where its largest is near 1, and a curve with a weight under `2^-900`, whose stored numerators may have lost figures.
+- Not checked: curve-curve hulls, trims, STEP. Nothing wrong from 1e-250 to 1e250: a tangent cone, a point's and a plane's gap of one cubic,
+  `nurbs_health` of two small nets.
+- Tests: scx-surface `a_factor_of_all_weights_changes_no_hit`, `a_far_heavy_tail_changes_no_hit_of_a_light_segment`,
+  `weights_at_the_ends_of_the_range_are_read_or_refused`; scx-nurbs `a_factor_of_all_weights_changes_no_length`,
+  `a_far_heavy_tail_changes_no_length_of_a_light_segment`.
+
+## PF6342 as built (12-22): a path against a plane
+
+- **The case.** A path (a chain of curves) that crosses a plane at or beside a joint. Read curve by curve, `intersect_curve` gives the
+  end of one curve, within the tolerance, beside the root of the next: one crossing told twice. The points alone cannot be paired, as two
+  real roots either side of a corner may lie as close.
+- **Pin route.** `solidcore_ops::curve::piece_plane_crossings` owns the joint in the kernel: it solves each curve and drops a hit
+  within the zone of any earlier one. That loses real second roots (docs/12 `close-plane-crossings-of-a-path-merged`), so its
+  rule is not ported; its place is.
+- **scx.** `scx_surface::path_plane_meets` lays the solver's own events (roots, turning points, knots, ends) along the path, a
+  joint's two ends as one place, and reads each run within the zone whole. Each stretch on the plane to rounding and each change of the
+  height's sign is a zero. Two zeros in a row are two meetings, unless the path between them is one smooth curve: then its turn is
+  one touch, as on one curve. A smooth turn just short of the plane is a touch, else the nearest place is. Between two events of a
+  curve the height is monotone, so nothing is sampled. No distance between hits and no parity is used.
+- **Rounding.** Each place carries the rounding of its own height: `64 eps` of the coordinates that give it there, each by its share in the
+  plane's normal; on a spline the ends of its span's chord, each by its share, and how far the poles stand off the chord, so a line says the
+  same at any degree. Places of one law (below) share the largest rounding of it, as a short piece cut from a curve does not show how
+  rounded it is. Past a corner or on another law nothing is shared. Where a corner's side of the plane is within its rounding
+  and two crossing roots stand farther apart than the zone about it, the answer is `Undecided`: they are not joined.
+- **Corners** (`path_plane/joint.rs`). At a joint, and at a spline's own knot, the one-sided directions are compared to the rounding of the
+  points that gave them, spread over the length they were given by (a line, a control leg, a radius); so is the slope towards the plane alone,
+  by the rounding of the heights. Each side is told by the longest stretch of its law, so a short cut beside a corner does not hide it. No angle is chosen. A jump past either is a corner, 1e-8 rad between two long lines too.
+- **A smooth turn is proved.** Two zeros with no corner between them are one touch where taking away every jump the joints between them may hide
+  (the one computed and its rounding, times the path's length to the nearer zero, bounded from above) leaves the largest height above the
+  plane. Else the answer is `Undecided`, and from half that height on already: the half refuses, it never proves.
+- **Laws** (`path_plane/law.rs`). A law is one analytic curve: a line, a conic, one spline span's polynomial. Two neighbours follow one law
+  where the longer, continued over the whole of the shorter, gives its points to rounding, all along, whatever their degrees and weights. Such
+  a joint is a cut, not a break, and the longest stretch tells for the whole law. Each net is first weighted so that both its end weights are 1:
+  the weights `w_i r^i` give the same curve for every `r`, and of these nets that is one, so no size read from it is the weighting's. Lengths and
+  directions come from points of the figure, never from the derivative, which is as long as the weights make it. The answer is one law, two, or
+  open. Two is a corner past the rounding of both, or a proof that the longer law keeps off a point of the shorter, by distance or by height, for
+  longer than the shorter is up to that point. A conic is continued as one quadratic made at the place, wherever on its turn that is; it reaches
+  over a third of the turn's length, so a point at a quarter of the shorter is tried too. A search that stalls or a fit that fails proves neither.
+- **Legs** (`path_plane/leg.rs`). A break is a corner, an open end, or a joint or knot where the law changes. By length `s` along the path, the law
+  before a break, gone on, would have left the zone at `f`, and the law after it, run back, would have entered at `b`: the first exit within the
+  run's length. The stretch from break i to break j without a corner inside is an `Overlap` where `f(i) < s(j)` and `b(j) > s(i)`. A corner and an open
+  end hold their side by themselves; a law that never leaves within the run's length does not hold it. `f`, `b` and the lengths are brackets, with
+  the nets' errors and weights bounded below. The legs are picked with every open question answered both ways and with a stretch that fits both
+  neighbours' laws given to each: picks that differ, an end by more than the zone, are `Undecided`. Where a corner is slight enough for points
+  moved by `Z / 4096` to have made it, they are picked once more with such corners as none and laws that agree to such points as one; this reading can only refuse. `Z / 4096` is chosen, not derived.
+- **A place or a length** (`path_plane/size.rs`). Legs in the zone in a row are a place where their diameter together is within it, else they lie
+  in the plane. Boxes bound the diameter from above and points of the path from below, halved until decided: no dependence on the axes
+  or the cuts.
+- **A joint with a gap** whose one end is out of the zone is told as the other end: curve, parameter, point and reaches.
+- **Evidence.** `PathPoint::by` (root, turn, joint, end) and `reaches` (which ends of its curve the run reaches) stand on the path's result.
+  `CurveSurfaceHit` is unchanged: the joint needs the events, not the hits, and a path may be one curve.
+- **`Crossing`** is the net crossing of a stretch the path goes through smoothly. A curve that wavers through the plane there with three roots
+  crosses once, and the other two roots are not told. Who must cut the curve at each root has to solve for them.
+- **Limits.** Noise at a joint is a corner: one between the two roots of a rim that dips under the zone reads as two crossings, not one touch. A leg shorter than its neighbours' own stay in the zone is no overlap: a side of 0.005 between two rounds of 5 is a touch.
+  `intersect_curve` puts a curved run's root at the curve's end where the run holds one, and calls three roots with two turns between them a touch;
+  the path puts a root at the root and calls the three a crossing.
+- sampled: none. retries: none. slow-downs, instructions a call (release), path | `intersect_curve` on each curve | the pin, the last two measured with
+  the first form: straight cut 14528 | 7227 | 32653; a V 16154 | 9104 | 32438; a V of splines 56198 | 25085 | not run; a touching rim in halves 45607 |
+  27386 | 1681065; a rim 2e-5 past 64653 | 50905 | 1723803; a rim with a piece in the zone 109800 | 28403 | not run; a side between two rounds
+  188628 | 30845 | not run; one spline with 1000 knots in the zone 158.2 M | 4.87 M | not run. 500, 1000 and 2000 small legs in one run: 5.36 M,
+  10.69 M and 21.36 M, linear. `intersect_curve` itself, before and with this change: a straight cut 7108 and 7227, a V of splines 24685 and 25085, a
+  rational circle 75417 and 76497.
+  One route, no Prove or Sample arm.
+- **A length from below** is summed downwards wherever it runs on (`law.rs` `down_by`, zero stays zero), as each chord's own margin bounds no number of additions.
+- **Counted**, the loops of the case lab's plane faces against their body's other planes, two counts that are not one: 4757 questions on 124 bodies,
+  0 `Undecided`; and, apart from it, 704 questions on all 11 points of `wedge_dimple_notch/curves_round`, which had two before, 0 `Undecided`. The difftest corpus and users' sketches were not counted.
+- Tests: `crates/scx-surface/tests/path_plane.rs`, `path_plane/law/tests.rs`.
