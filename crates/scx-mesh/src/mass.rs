@@ -345,6 +345,10 @@ impl Sums {
                 area: error(z.twice_area, 0.5, square),
                 area_first: z.area_first.map(|size| error(size, 1.0 / 6.0, cube)),
             },
+            // The sums keep no farthest corner.
+            reach: f64::INFINITY,
+            // No shell's reading to keep: a mesh's copy is summed itself.
+            guard: 0.0,
             removed: 0.0,
             removed_owed: None,
             owed: None,

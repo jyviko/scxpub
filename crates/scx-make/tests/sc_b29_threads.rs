@@ -32,10 +32,12 @@ use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 use scx_tess::{Mesh, MeshTolerance, spec_for, tessellate};
 
 fn mm(v: f64) -> Length {
@@ -465,4 +467,55 @@ fn a_thread_root_band_running_out_through_an_end_face_lies_on_its_surface() {
             );
         }
     }
+}
+
+/// A long thread's copy reads its source's mass (PF7112): the shaft's land runs four turns round
+/// its cylinder and the groove's walls, here on their fitted nets, as many. Each place is covered once,
+/// and the count that proves nothing worse charges at most a visit a turn, far within 1e-9.
+#[test]
+fn a_grooved_shaft_s_copy_reads_its_source_s_mass() {
+    let shaft = bar(0.0, 1.5, 4.0);
+    let g = groove(
+        &[(1.2, -0.06), (1.6, -0.06), (1.6, 0.06), (1.2, 0.06)],
+        -0.5,
+        0.5,
+        5.0,
+    );
+    let cut = run(&shaft, &g, BooleanOp::Subtract);
+    // The walls on the nets fitted to them, 3.2e-6 off, inside the zone.
+    let nets: Vec<_> = cut
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Procedural(p) => Some((f.id(), p.net().clone())),
+            _ => None,
+        })
+        .collect();
+    assert!(!nets.is_empty());
+    let doc = Document::default();
+    let finish = |d: scx_brep::Draft| d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let mut d = cut.into_draft();
+    for (id, net) in nets {
+        d.face_mut(id).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+    }
+    let source = finish(d);
+    let by = Affine::translation(Vec3::new(70.0, 50.0, 30.0));
+    let mut d = source.edit();
+    d.transform(&by, &doc).unwrap();
+    let copy = finish(d);
+    let measure = |b: &Brep, about: Option<Point3>| {
+        let mut spec = scx_mass::MassSpec::new(RelAccuracy::new(1e-9).unwrap());
+        if let Some(p) = about {
+            spec = spec.with_about(p);
+        }
+        let mut budget = Budget::unlimited();
+        scx_mass::mass(b, &spec, &mut Scratch::new(), &mut budget, &Stop::new()).unwrap()
+    };
+    let own = measure(&source, None);
+    let at = scx_mass::Placement::between(&source, &copy, &by).unwrap();
+    let read = own.placed(&at, RelAccuracy::new(1e-9).unwrap()).unwrap();
+    let direct = measure(&copy, Some(read.about));
+    let off = (read.volume - direct.volume).abs();
+    assert!(off <= read.error.volume + direct.error.volume, "{off:e}");
+    let off = (read.area - direct.area).abs();
+    assert!(off <= read.error.area + direct.error.area, "{off:e}");
 }

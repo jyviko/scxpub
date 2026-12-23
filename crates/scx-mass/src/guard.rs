@@ -82,6 +82,31 @@ impl Shells {
         None
     }
 
+    /// The most every shell's volume may change by without the guard's reading of a body it
+    /// passed changing ([`Self::contradicted`]): a cavity too small beside that would be lost
+    /// in a large outer volume.
+    pub(crate) fn margin(&self, body: &Brep) -> f64 {
+        let sum = |s: ShellId| self.sums.get(&s).map(|(v, e)| (v.value(), e + v.bound()));
+        let mut least = f64::INFINITY;
+        for region in body.regions() {
+            let sums = region
+                .shells()
+                .map(scx_brep::Shell::id)
+                .filter(|s| !self.partial.contains(s))
+                .filter_map(sum);
+            if region.is_outside() {
+                least = sums.fold(least, |m, (v, e)| m.min(e - v));
+            } else {
+                // One shell that stands is enough: the region is refused when none does.
+                let most = sums.fold(f64::NEG_INFINITY, |m, (v, e)| m.max(v + e));
+                if most > f64::NEG_INFINITY {
+                    least = least.min(most);
+                }
+            }
+        }
+        least.max(0.0)
+    }
+
     /// Passes a body whose estimate agrees with its regions; otherwise certifies: the
     /// certificate's refusal ([`MassRefusal::NotOutward`](crate::MassRefusal::NotOutward)),
     /// or [`MassDefect::EstimateMissed`] when the body is outward after all.

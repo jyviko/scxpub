@@ -147720,6 +147720,36 @@ as the analytic body does (PF6346), in Sample and Prove.
   row stays open for the union, to be replaced by the pin's sectioning and sewing.
 - Tests: `cells.rs` three (two halves, a wall closed inside, a body with a cavity).
 
+## PF7112 as built (12-23): a placed copy's mass is its source's, moved
+
+- `scx-mass` `Mass::moved(&Motion)` gives the mass of the source's exact image under a rigid move: volume and area kept, the
+  reference and the moments moved, the errors widened by the arithmetic's rounding. A mirror, a scale or a shear gives `None`.
+- A stored copy is not that image: its frames and control points are rounded. `Placement::between(source, copy, map)` compares the
+  two bodies' records, once, with nothing integrated, and bounds what the difference can add to volume, area and moments: per face
+  the swept volume and the change of the area vector, a rational net from its homogeneous points on each knot cell, the closure's
+  strips, fans, tubes and balls, and the walls of every patch. It relies on nothing the transform promises. A trim that runs a
+  rounding past a net's end is read on the end piece run on, with the weight proved above zero there, else `None`; a corner's
+  points are boxes that hold them; an edge run past its knots gives `None`.
+- How often a place is covered is counted, not assumed (the check allows a lap within the zone, and windings can cancel). On a line
+  of constant `u`, read in one period, the boundary's crossings cancel in sum, so a place is counted at most half as often as the
+  line is crossed: over a stretch of `u` all visits together are at most half the length the pieces run along `u` there, in
+  whatever lift, times the height of their range of `v`. Areas and swept volumes are charged by that, a net's per knot span;
+  the largest values are not. A rectangle pays its own area, a thread a visit a turn; over the accuracy the copy measures itself.
+  A pcurve traced over many turns is halved, eight times at most, until its enclosure is close: a thread's edges had no finite one.
+- `Mass::placed` adds that bound to the errors, or gives `None` where what is added, by the records and by the move itself (a map a
+  little off rigid, a chain's error, the reference's rounding), is over the accuracy asked in volume, area or a moment against the
+  reach, or could turn what the shells' guard read (`Mass::guard`, new). `Mass::placed_for_inertia` holds the tensor's entries to
+  its trace as well; it promises nothing of a needle's least principal moment.
+- A chain is the sum of its steps' bounds over the one composed move (`Placement::then`).
+- `None`, and the caller integrates the copy: a procedural face, a net with a weight not above zero, other pieces or strips, and a
+  turn whose rounding the transform put into a radius or a uv (PF7245).
+- The input integral stays an estimate; only what the move adds is bounded.
+- Tests: `tests/placed.rs` (every made body by five moves against the copy's own integration, copies off by 1e-7, a chain of twelve,
+  what does not correspond, a cavity's guard, a stretch of `1 + 2^-22` with the records exact), `tests/moved.rs`, and in
+  `placed.rs` the analytic speeds, unequal weights, a trim past an end with weights 1 and 1e9, the move's own error, the inertia,
+  a lap of 8e-5 of a turn, windings that cancel, a loop over itself on a plane, a thread's band; a grooved shaft
+  (`scx-make` `sc_b29_threads`) still shares, a coil wire trimmed 1.2e-6 past its net does not.
+
 ## PF5723 as built (12-22): a slot's moved floor landing on the face below it
 
 SolidCraft's `issue_32553` and `issue_32555` (`shell_barrel.rs`): a plate with rounded uprights and a rounded bottom

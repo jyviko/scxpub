@@ -133,6 +133,13 @@ pub struct Mass {
     pub area_first: Vec3,
     /// The error estimate of each.
     pub error: MassErrors,
+    /// No point of the body stands farther than this from [`Mass::about`] (its box's farthest
+    /// corner); infinite where that is not known.
+    pub reach: f64,
+    /// The most volume a shell may gain or lose and still agree with its region as this
+    /// measurement's guard read it, the least over the shells; infinite where the guard read
+    /// none. A copy whose shells may stand off by more is read by its own guard.
+    pub guard: f64,
     /// The most, in mm³, that [`Mass::volume`] may stand from the exact body's volume
     /// because operations left out features thinner than the resolution: the sum of
     /// `Removed::bound` over `Brep::removed` (12-10 sub-resolution ruling (d), PF2791).
