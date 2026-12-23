@@ -149058,3 +149058,42 @@ the end, station or side of the edge `covers` found (`insert`'s test of two roun
   `a_rim_through_a_pole_moved_by_a_rounding_is_chamfered_at_its_sections_volume_or_refused`, `a_poles_read_is_charged_by_its_spans_and_polls_the_stop`,
   `a_form_is_read_above_zero_past_its_rounding`.
 - sampled: none new (`Owed::ChamferAlong`). retries: none.
+
+## PF6984 and PF7069 as built (12-22, torus-slit-1 and -2): a pcurve held to a domain is judged as held
+
+**The case.** Both rims of the slit round a torus's tube (half 5 degrees, zA 6.15) chamfered at 1.413, just past `s* = 1.412942`, in Sample: the body came back with a pcurve 1.35e-5 off its edge where 1e-5 is allowed.
+
+**The cause: a bound stated before the pcurve was changed.**
+- The edge is the bisector's cut of a bevel, in the Boolean that keeps the bevel's ring on its own side. The march's sampled arm (`MarchCert`) takes it, `refit_keeping` re-traces it as Hermite spans (PF4809) and measures 4.8e-6.
+- `within_domains` (PF3594) then clamped the pcurve's control points into the bevel's domain, and the 4.8e-6 was recorded unread. The cut grazes the bevel's rail, the side `v = 0`: the curve stays inside, about 1e-4 mm from it at the nearest, but a control point of the span beside it stood outside. The clamp moved the image to 1.67e-5 from the curve.
+
+**Now, at each of the clamp's three uses:**
+- A re-traced span's control points are held to the domain before the span is tested (`held`), so what is tested is what is kept; a span the clamp moves too far is halved. The pin clamps each point before it tests it (`test_span_accuracy`).
+- A strip span proved against the walls is kept as traced only where the clamp would not move it. Its bound is of the pcurve as traced, so any other is re-traced, held, decided from its control points before any re-trace (`kept_spans`).
+- A branch kept as traced at a touch (`held_as_traced`) has each span the clamp moved read again, both images against the curve and against each other, at its ends and five inner points with the sag between them. An image may stand off by the zone or by what its certificate stated of it, whichever is larger; past that the branch is refused, located at its start. The readings are taken in a frame at the branch (`Local::about`) with nothing allowed for rounding, so a branch far from the origin is judged as one beside it. The sag is waived only for a debt past the zone that is stated and is there: every point read within what was stated, one of them past the zone as traced, none farther off than it was (`Channel::judged`). A distance that is not finite refuses. The curve's own debt to the tangent contact stays as stated and does not excuse an image. A clamped pcurve that cannot be built is refused too, where the unclamped one was kept unsaid.
+- The move into that frame keeps the stored numerators (`NurbsSurface::less`, `NurbsCurve::less`: `w P - c w` by `less_product`), and each reading is known to what it rounds, `e`. Every comparison is made at the worst of that, outward: a record adds `e` to its largest reading and `4 e` to its second differences (`record_within`), and the sag is waived only where a traced reading is past the zone by more than `e`, every held one is within what was stated by `e` and under the traced one by `2 e`, or reads the same points of the surfaces. Uncertain, the branch is refused. With `e` zero a tie stays a tie and the record its bits. Moved by its points, a square of weights 3 at the height `2^36 + 2^-16` lost the 5.09e-6 it stands over that height by the rounding of `3 B`, and an image 1.028e-5 off read 8.9e-6. The intersector's own frame is the same move, so it keeps them too; its certificates do not add what is rounded there, at the size of the moved numbers.
+- Prove takes none of these arms and is unchanged.
+
+**Results** (truth from `wrap_truth.py`, taken off the slit torus; slit cut under Prove, chamfer under Sample / all Prove / the pin): 1.413 69018.915292 / 69018.915353 / 69051.022056, truth 69018.915360; 1.42 69018.243130 / 69018.243192 / 69050.848452, truth 69018.243199; 1.44 69016.290866 / 69016.290930 / 69050.354347, truth 69016.290937. The pin's are docs/12 `pin-groove-rim-chamfer-short-of-option-f`. Nineteen sizes from 1.410 to 1.5: no failure and nothing undecided with the slit cut either way in Sample. No volume moved.
+
+**Open, there before this and not of these causes.**
+- 2 m from the origin in Sample, 1.435 to 1.45: the two bevels against each other are undecided (`Stalled` beside the vertex where the bisector's cut meets the bevel's own seam).
+- The all-NURBS twin is refused at every size asked from 1.2 to 1.5 in Sample and 1.41 to 1.5 in Prove (the mitre of two nets at the root's end is not traced).
+- PF7070: a refit's record is the largest of five samples a span, without the sag between them that the march's own record adds (PF3824): on this edge 4.78e-6 is stated and 5.09e-6 read, inside the zone. It is a reading of the samples, not a bound of the image.
+
+**Cost** (instructions:u, release, best of 3; the chamfer with the wedge and the cut before it; main b617a2ae55 / torus-slit-1's 09ec878df3 on one host, the pin best of 1 on another; not measured again after the strip and touch arms changed):
+
+| s | all Sample | all Prove | pin |
+|---|---|---|---|
+| 1.2 | 25.71 / 25.65 G | 35.57 / 35.58 G | 29.57 G |
+| 1.413 | 27.02 / 26.98 G | 42.81 / 42.81 G | 33.10 G |
+| 1.42 | 25.48 / 25.43 G | 42.32 / 42.33 G | 31.13 G |
+| 1.5 | 25.41 / 25.35 G | 42.14 / 42.15 G | 33.00 G |
+
+Measured again on the code as landed (12-23, all Sample, release, best of 3; main 0a83946829 / PF6984, one host): 1.2 26.05 / 26.00 G, 1.413 27.31 / 27.27 G, 1.42 25.80 / 25.74 G. The nineteen sizes were run once more on it, the slit cut either way: no failure, nothing undecided.
+
+No whole operation of the suites reaches the re-traced strip span or a kept touch whose image the clamp moves (12-23: with both made to stop the test, the full CI run, replays, rig and case lab included, failed the four hand-built tests alone; a replay counts a stopped case as one that differs, and the counts held). So neither has a measured cost: a strip span re-traced where it was kept would cost its Hermite spans, a kept touch 14 readings of both images for each span.
+
+Tests: `sampled_span::a_refit_held_to_the_domain_keeps_its_image_in_the_zone` (a circle grazing a flat patch's side), `sampled_span::a_strip_span_the_domain_moves_is_retraced`, `sampled_span::a_touch_kept_as_traced_refuses_an_image_the_domain_moves`, `sampled_span::a_touch_far_from_the_origin_is_judged_as_one_beside_it`, `sampled_span::a_touch_is_judged_by_the_numerators_its_net_is_stored_by`, `sampled_span::a_touch_keeps_no_debt_past_what_is_stated`, `sampled_span::a_debt_read_with_rounding_stays_only_where_its_image_did_not_move`, `sampled::tests::a_record_of_uncertain_readings_covers_their_second_differences`, `sampled::tests::a_debt_is_waived_its_sag_only_where_it_is_certain`, `edit::a_move_keeps_the_stored_numerators`, `faceface::kept_at_touch_tests` (the whole path of a kept touch), `groove_on_host::a_slit_torus_grazing_its_rail_keeps_its_pcurves_on_the_edge`.
+
+sampled: no new site (`MarchCert`'s arm). retries: none new. pin-shape: none.

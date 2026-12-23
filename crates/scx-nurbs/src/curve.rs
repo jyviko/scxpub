@@ -31,7 +31,9 @@ use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use scx_num::consts::ELEVATION_ERROR;
+use scx_num::eft::{less_product, two_sum};
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::{norm3_upper, round_up};
 
 use crate::basis::{FULL, SMALL, check_order, derivs_into, values_into};
 use crate::bezier::{elevate_into, elevation_matrix};
@@ -66,6 +68,61 @@ pub struct NurbsCurve<const D: usize> {
     span_tree: OnceLock<Arc<SpanTree<D>>>,
     /// The run tree, made on first use ([`NurbsCurve::run_tree`]); a clone shares it.
     run_tree: OnceLock<Arc<RunTree<D>>>,
+}
+
+/// The stored control point `h` (`P`, or `w P` of a rational curve or surface with weight `w`)
+/// less `c` (`c w`), and how far the point it stands for lies from its exact place, rounded up.
+///
+/// The numerator is moved, not `P`: `(P - c) w` is another point than `w P - c w` by the rounding
+/// of the stored `w P`, which far from the origin is all of a small distance.
+#[must_use]
+pub fn less_point(h: [f64; 3], w: Option<f64>, c: [f64; 3]) -> ([f64; 3], f64) {
+    let (mut to, mut off) = ([0.0; 3], [0.0; 3]);
+    for (((to, off), h), c) in to.iter_mut().zip(&mut off).zip(h).zip(c) {
+        (*to, *off) = match w {
+            // no move along this axis: nothing is rounded
+            _ if c == 0.0 => (h, 0.0),
+            None => two_sum(h, -c),
+            Some(w) => less_product(h, c, w),
+        };
+    }
+    let off = norm3_upper(off);
+    (
+        to,
+        w.map_or(off, |w| if off == 0.0 { 0.0 } else { round_up(off / w) }),
+    )
+}
+
+impl NurbsCurve<3> {
+    /// The curve moved by `-c`, its stored numerators kept ([`less_point`]), and how far at most
+    /// a point of it lies from its exact place: a point is a mean of the control points, so the
+    /// most any of them is off.
+    ///
+    /// # Errors
+    ///
+    /// The curve's own cause where a moved point is not finite.
+    pub fn less(&self, c: [f64; 3]) -> Result<(Self, f64)> {
+        let mut off = 0.0_f64;
+        let mut less = |h: [f64; 3], w: Option<f64>| {
+            let (to, by) = less_point(h, w, c);
+            off = off.max(by);
+            to
+        };
+        let knots = self.knots.clone();
+        let moved = match &self.rational {
+            None => Self::new(
+                knots,
+                self.points.iter().map(|&p| less(p, None)).collect(),
+                None,
+            )?,
+            Some(r) => {
+                let to = r.weighted.iter().zip(&r.weights);
+                let weighted = to.map(|(&h, &w)| less(h, Some(w))).collect();
+                Self::from_homogeneous(knots, weighted, r.weights.clone())?
+            }
+        };
+        Ok((moved, off))
+    }
 }
 
 impl<const D: usize> PartialEq for NurbsCurve<D> {

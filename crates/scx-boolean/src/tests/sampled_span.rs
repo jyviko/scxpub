@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{cos, sin};
+use scx_num::fmath::{cos, powi, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -15,12 +15,16 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Cylinder, Plane, Surface};
 
 use scx_num::cert::Owed;
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::Contact;
-use scx_ssi::general::{Taken, refit, sampled_deviation};
+use scx_ssi::general::{Taken, held_as_traced, refit, refit_keeping, sampled_deviation};
 
 /// The bar the tests judge by: the boolean's half zone.
 const TOL: f64 = 5e-6;
+
+/// The boolean's zone.
+const ZONE: f64 = 1e-5;
 
 /// `z = 0` (uv the world's x and y) and `y = 0` (u along x, v along -z): they meet on the x
 /// axis, where both pcurves are `(10 t, 0)`.
@@ -411,4 +415,351 @@ fn a_chord_off_a_grazed_knot_line_is_refitted_onto_both_surfaces_or_refused() {
             );
         }
     }
+}
+
+/// PF6984 (the bevel of a torus slit chamfered just past the size its rail clears the bisector
+/// at, cut by that bisector): a branch that grazes a side of a bounded surface. The circle of
+/// radius 1 on a flat patch whose side `u = 1 + clear` lies just outside it, touched nearest at
+/// the angle 1, inside a span. A span's cubic stays in the patch and its inner control points do
+/// not. Held to the domain only after the refit was measured, the pcurve's image stood up to
+/// 4.6e-4 from the curve on a stated deviation under the bar. Held before each span is tested,
+/// the image lies within the zone at every one of 64 points a span, and the control points
+/// inside the domain. The stated deviation is the largest of five samples a span, not a bound of
+/// the image, so the zone is what is asked here.
+#[test]
+fn a_refit_held_to_the_domain_keeps_its_image_in_the_zone() {
+    let (sn, c) = (sin(1.0), cos(1.0));
+    let cylinder = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+    let (guide, [_, on_wall]) = closed_branch(&cylinder, 1.0);
+    let wall = Surface::from(cylinder);
+    for clear in [0.0, 1e-6, 1e-4] {
+        let top = 1.0 + clear;
+        // uv is the plane's point in the axes turned by the angle 1
+        let at = |u: f64, v: f64| [u * c - v * sn, u * sn + v * c, 0.0];
+        let kv = |lo: f64, hi: f64| KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap();
+        let net = vec![at(-2.0, -2.0), at(-2.0, 2.0), at(top, -2.0), at(top, 2.0)];
+        let patch = Surface::from(
+            NurbsSurface::new(
+                kv(-2.0, top),
+                kv(-2.0, 2.0),
+                Net::new(2, 2, net).unwrap(),
+                None,
+            )
+            .unwrap(),
+        );
+        let on_patch = polyline(
+            guide
+                .points()
+                .iter()
+                .map(|p| [p[0] * c + p[1] * sn, p[1] * c - p[0] * sn])
+                .collect(),
+        );
+        let (curve, [held, _], Taken { dev, .. }) = refit_keeping(
+            &guide,
+            &[Curve2::Nurbs(Arc::new(on_patch)), on_wall.clone()],
+            Contact::Transversal,
+            &[],
+            [&patch, &wall],
+            TOL,
+            None,
+            true,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(dev <= TOL, "clear {clear}: {dev}");
+        let Curve2::Nurbs(n) = &held else {
+            panic!("clear {clear}: {held:?}");
+        };
+        assert!(n.points().iter().all(|q| q[0] <= top), "clear {clear}");
+        let breaks: Vec<f64> = curve.knot_vector().breakpoints().map(|(k, _)| k).collect();
+        for w in breaks.windows(2) {
+            for i in 0..=64 {
+                let t = w[0] + (w[1] - w[0]) * f64::from(i) / 64.0;
+                let [x, y, z] = curve.point(t, Approach::Above).unwrap();
+                let off = patch.point(held.point(t)).distance(Point3::new(x, y, z));
+                assert!(off <= ZONE, "clear {clear}, t {t}: {off}");
+            }
+        }
+    }
+}
+
+/// The patch over the unit square with rows of points `rows` along `v`, each a Bezier in `u`.
+fn unit_patch(rows: &[Vec<[f64; 3]>; 2]) -> Surface {
+    let n = rows[0].len();
+    let bezier = |n: usize| {
+        let knots = [vec![0.0; n], vec![1.0; n]].concat();
+        KnotVector::new(n - 1, knots).unwrap()
+    };
+    let points = (0..n)
+        .flat_map(|i| [rows[0][i], rows[1][i]])
+        .collect::<Vec<_>>();
+    let net = Net::new(n, 2, points).unwrap();
+    Surface::from(NurbsSurface::new(bezier(n), bezier(2), net, None).unwrap())
+}
+
+/// The flat unit square at height `z`.
+fn square(z: f64) -> Surface {
+    unit_patch(&[
+        vec![[0.0, 0.0, z], [1.0, 0.0, z]],
+        vec![[0.0, 1.0, z], [1.0, 1.0, z]],
+    ])
+}
+
+/// One Bezier cubic over `[0, 1]`.
+fn cubic<const D: usize>(points: [[f64; D]; 4]) -> NurbsCurve<D> {
+    let knots = [[0.0; 4], [1.0; 4]].concat();
+    NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points.to_vec(), None).unwrap()
+}
+
+/// `y = g(x) = 0.001 (x - 1/2)^2` as a cubic's controls: the curve touches the side `y = 0` of
+/// the unit square at its middle, and its two inner controls lie `1e-3 / 12` past it. Clamped to
+/// the side they move the middle by `6.25e-5` mm, over six zones.
+const GRAZE: [f64; 4] = [1e-3 / 4.0, -1e-3 / 12.0, -1e-3 / 12.0, 1e-3 / 4.0];
+
+/// What a stated debt stands over the distance it bounds, as a certificate's does: a reading of
+/// that distance may round a last place up, and what reads past the statement is refused.
+const ABOVE: f64 = 1e-12;
+
+/// `[x, y]` at the four controls of a cubic with `x` its parameter.
+fn over(y: [f64; 4]) -> [[f64; 2]; 4] {
+    let [a, b, c, d] = y;
+    [[0.0, a], [1.0 / 3.0, b], [2.0 / 3.0, c], [1.0, d]]
+}
+
+/// PF6984, PF7069 (t2's strip): a span proved against the walls as traced (`1e-12`) grazes a
+/// side of the flat square, its controls past the side. The bound is of the pcurve as traced, so
+/// the span may not be kept with its controls clamped: it was, `6.25e-5` off, recorded so. It is
+/// re-traced, and both held images stand within the zone of the curve and of each other.
+#[test]
+fn a_strip_span_the_domain_moves_is_retraced() {
+    let flat = square(0.0);
+    let space = over(GRAZE).map(|[x, y]| [x, y, 0.0]);
+    // (u, g(u) + v, 1e-4 v)
+    let leaning = unit_patch(&[
+        space.to_vec(),
+        space.map(|[x, y, _]| [x, y + 1.0, 1e-4]).to_vec(),
+    ]);
+    let guide = cubic(space);
+    let pcurves = [over(GRAZE), over([0.0; 4])].map(|p| Curve2::Nurbs(Arc::new(cubic(p))));
+    let ends = [space[0], space[3]].map(|[x, y, z]| Point3::new(x, y, z));
+    let ask = |held: bool| {
+        refit_keeping(
+            &guide,
+            &pcurves,
+            Contact::Transversal,
+            &[(ends, 1e-12)],
+            [&flat, &leaning],
+            TOL,
+            None,
+            held,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    // not held, the span is kept as traced on its proved bound
+    let (kept, traced, taken) = ask(false);
+    assert_eq!(kept.points(), guide.points());
+    assert_eq!(traced, pcurves);
+    assert!(taken.dev <= 1e-12, "{taken:?}");
+
+    let (curve, held, taken) = ask(true);
+    assert!(taken.dev <= TOL, "{taken:?}");
+    for p in &held {
+        let Curve2::Nurbs(n) = p else { panic!("{p:?}") };
+        assert!(n.points().iter().flatten().all(|x| (0.0..=1.0).contains(x)));
+    }
+    let breaks: Vec<f64> = curve.knot_vector().breakpoints().map(|(k, _)| k).collect();
+    for w in breaks.windows(2) {
+        for i in 0..=64 {
+            let t = w[0] + (w[1] - w[0]) * f64::from(i) / 64.0;
+            let [x, y, z] = curve.point(t, Approach::Above).unwrap();
+            let p = Point3::new(x, y, z);
+            let [a, b] = [
+                flat.point(held[0].point(t)),
+                leaning.point(held[1].point(t)),
+            ];
+            let off = a.distance(p).max(b.distance(p)).max(a.distance(b));
+            assert!(off <= ZONE, "t {t}: {off}");
+        }
+    }
+}
+
+/// PF6984, PF7069: a branch kept as traced at a touch, its pcurves held to the domain. Two flat
+/// squares `apart` one above the other, the curve on the lower one.
+/// - Controls past the side by rounding move nothing that counts: kept, reading what stood
+///   there before, also where that is past the zone and the certificate states it.
+/// - The grazing controls move both images `6.25e-5`: refused, whatever the certificate
+///   states of the other side.
+/// - Two images each within the zone and off to opposite sides are read against each other too.
+#[test]
+fn a_touch_kept_as_traced_refuses_an_image_the_domain_moves() {
+    let hold = |y: [f64; 4], curve: [f64; 4], on: [f64; 2], apart: f64| {
+        let (low, high) = (square(0.0), square(apart));
+        let guide = cubic(over(curve).map(|[x, y]| [x, y, 0.0]));
+        let p = Curve2::Nurbs(Arc::new(cubic(over(y))));
+        held_as_traced(&guide, &[p.clone(), p], on, [&low, &high], ZONE)
+    };
+    // inside: nothing moves
+    let (_, read) = hold([0.5; 4], [0.5; 4], [0.0; 2], 0.0).unwrap();
+    assert!(read == 0.0, "{read}");
+    // past the side by rounding, the upper image 2e-5 off as stated
+    let y = [0.0, -1e-17, -1e-17, 0.0];
+    let (held, read) = hold(y, [0.0; 4], [0.0, 2e-5 + ABOVE], 2e-5).unwrap();
+    assert!((read - 2e-5).abs() < 1e-15, "{read}");
+    let Curve2::Nurbs(n) = &held[0] else {
+        panic!("{held:?}")
+    };
+    assert!(n.points().iter().all(|p| p[1] == 0.0));
+    // the same not stated: an image past the zone nothing answers for
+    assert!(hold(y, [0.0; 4], [0.0; 2], 2e-5).is_none());
+    // moved six zones off, also where the other side's bound is as large as that
+    assert!(hold(GRAZE, GRAZE, [0.0; 2], 0.0).is_none());
+    assert!(hold(GRAZE, GRAZE, [0.0, 1e-3], 0.0).is_none());
+    // a ninth of it is 6.94e-6 off: within the zone, and read at its middle, a sample
+    let ninth = GRAZE.map(|y| y / 9.0);
+    let (_, read) = hold(ninth, ninth, [0.0; 2], 0.0).unwrap();
+    assert!((6.25e-5 / 9.0..ZONE).contains(&read), "{read}");
+}
+
+/// PF6984 (t2): the same far from the origin. The pair and the curve stand at the height `2^35`
+/// (or `2^32`), where a coordinate rounds at `7.6e-6`, and the clamp moves the images along `y`
+/// alone: the height is one number throughout, and nothing is allowed for its rounding.
+#[test]
+fn a_touch_far_from_the_origin_is_judged_as_one_beside_it() {
+    let hold = |y: [f64; 4], on: [f64; 2], up: f64, apart: f64| {
+        let (low, high) = (square(up), square(up + apart));
+        let guide = cubic(over(y).map(|[x, y]| [x, y, up]));
+        let p = Curve2::Nurbs(Arc::new(cubic(over(y))));
+        held_as_traced(&guide, &[p.clone(), p], on, [&low, &high], ZONE).map(|(_, read)| read)
+    };
+    let (far, less) = (powi(2.0, 35), powi(2.0, 32));
+    // 6.25e-5 off, and a fifth of it, 1.25e-5: past the zone
+    assert_eq!(hold(GRAZE, [0.0; 2], far, 0.0), None);
+    assert_eq!(hold(GRAZE.map(|y| y / 5.0), [0.0; 2], less, 0.0), None);
+    // a ninth of it: within, and read as beside the origin, to the bit
+    let ninth = GRAZE.map(|y| y / 9.0);
+    let read = hold(ninth, [0.0; 2], far, 0.0).unwrap();
+    assert!((6.25e-5 / 9.0..ZONE).contains(&read), "{read}");
+    assert_eq!(Some(read), hold(ninth, [0.0; 2], 0.0, 0.0));
+    // the upper square 2.3e-5 above (three last places of the height): kept where stated, the
+    // controls past the side by rounding, refused where not or where the clamp adds to it
+    let apart = 3.0 / powi(2.0, 17);
+    let y = [0.0, -1e-17, -1e-17, 0.0];
+    let read = hold(y, [0.0, apart + ABOVE], far, apart).unwrap();
+    assert!((read - apart).abs() < 1e-15, "{read}");
+    assert_eq!(hold(y, [0.0; 2], far, apart), None);
+    assert_eq!(hold(ninth, [0.0, apart + ABOVE], far, apart), None);
+}
+
+/// PF6984 (t2): the squares and the curve far off with weights 3, whose stored numerators round
+/// `3 B` up: a square so stored stands `1 / 196608 = 5.09e-6` over `B = 2^36 + 2^-16`. That and
+/// the `8.93e-6` the clamp moves are each within the zone and `1.028e-5` together at the middle,
+/// a sample. The frame at the branch keeps the numerators, so the height counts there too:
+/// refused with the squares weighted and with the curve weighted, taken with both or neither
+/// (the height is then one number), and taken where the clamp moves less.
+#[test]
+fn a_touch_is_judged_by_the_numerators_its_net_is_stored_by() {
+    let up = powi(2.0, 36) + powi(2.0, -16);
+    let weighed = |s: &Surface| {
+        let Surface::Nurbs(n) = s else {
+            panic!("{s:?}")
+        };
+        let w = Net::new(2, 2, vec![3.0; 4]).unwrap();
+        let knots = |axis| n.knot_vector(axis).clone();
+        let (u, v) = (knots(ParamAxis::U), knots(ParamAxis::V));
+        Surface::from(NurbsSurface::new(u, v, n.points().clone(), Some(w)).unwrap())
+    };
+    let hold = |part: f64, net: bool, curve: bool| {
+        let y = GRAZE.map(|y| y / part);
+        let flat = square(up);
+        let flat = if net { weighed(&flat) } else { flat };
+        let guide = cubic(over(y).map(|[x, y]| [x, y, up]));
+        let guide = if curve {
+            let (knots, points) = (guide.knot_vector().clone(), guide.points().to_vec());
+            NurbsCurve::new(knots, points, Some(vec![3.0; 4])).unwrap()
+        } else {
+            guide
+        };
+        let p = Curve2::Nurbs(Arc::new(cubic(over(y))));
+        held_as_traced(&guide, &[p.clone(), p], [0.0; 2], [&flat, &flat], ZONE).map(|(_, r)| r)
+    };
+    assert_eq!(hold(7.0, true, false), None);
+    assert_eq!(hold(7.0, false, true), None);
+    let plain = hold(7.0, false, false).unwrap();
+    assert!((6.25e-5 / 7.0..ZONE).contains(&plain), "{plain}");
+    let both = hold(7.0, true, true).unwrap();
+    assert!((both - plain).abs() < 1e-12, "{both} {plain}");
+    // 3.13e-6 moved, 5.97e-6 with the height
+    let apart: f64 = 1.0 / 196_608.0;
+    let least = (apart * apart + (6.25e-5 / 20.0) * (6.25e-5 / 20.0)).sqrt();
+    for (net, curve) in [(true, false), (false, true)] {
+        let read = hold(20.0, net, curve).unwrap();
+        assert!((least - 1e-12..ZONE).contains(&read), "{read} {least}");
+    }
+}
+
+/// PF6984 (t2): a debt past the zone stays only where it is within what was stated of it. The
+/// upper square 2e-5 above and 1.5e-5 stated: the clamp adds nothing, and it is refused. So is a
+/// distance that is not finite, whatever is stated.
+#[test]
+fn a_touch_keeps_no_debt_past_what_is_stated() {
+    let hold = |heights: [f64; 2], on: f64| {
+        let [low, high] = heights.map(square);
+        let guide = cubic(over([0.0; 4]).map(|[x, y]| [x, y, 0.0]));
+        let p = Curve2::Nurbs(Arc::new(cubic(over([0.0, -1e-17, -1e-17, 0.0]))));
+        held_as_traced(&guide, &[p.clone(), p], [on; 2], [&low, &high], ZONE).map(|(_, r)| r)
+    };
+    assert_eq!(hold([0.0, 2e-5], 1.5e-5 / 2.0), None);
+    assert_eq!(hold([0.0, 2e-5], 1.5e-5), None);
+    assert!(hold([0.0, 2e-5], 2e-5 + ABOVE).is_some());
+    assert_eq!(hold([-f64::MAX, f64::MAX], f64::INFINITY), None);
+}
+
+/// PF6984 (t2): a move into the branch's frame that rounds. The squares run from `x = near` to
+/// `2001 - near` and the branch lies at 1000 to 1001; `0.1 - 1000` rounds by up to `2.3e-13`, and
+/// nothing rounds for `near = 0`. The upper one is bowed, `2e-5` over the branch's middle and
+/// `1e-5` at its ends, so its readings state a sag past the `2e-5` stated, waived only where the
+/// clamp surely moved that image no farther.
+/// - The clamp moves the lower image alone: the upper is where it was. Kept.
+/// - It moves the upper one too, by rounding: equal readings, kept where they are exact and
+///   refused where they may hide a growth.
+#[test]
+fn a_debt_read_with_rounding_stays_only_where_its_image_did_not_move() {
+    let hold = |near: f64, upper: f64| {
+        let long = 2001.0 - 2.0 * near;
+        let bow = 4e-5 * long * long / 4.0;
+        let row = |y: f64, z: [f64; 3]| {
+            let xs = [near, 1000.5, 2001.0 - near];
+            (0..3).map(|i| [xs[i], y, z[i]]).collect::<Vec<_>>()
+        };
+        let sheet = |z: [f64; 3]| unit_patch(&[row(0.0, z), row(1.0, z)]);
+        let low = sheet([0.0; 3]);
+        let high = sheet([2e-5 - bow, 2e-5 + bow, 2e-5 - bow]);
+        let xs = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0].map(|x| 1000.0 + x);
+        let image = |y: f64| {
+            let y = [0.0, y, y, 0.0];
+            let at = core::array::from_fn(|i| [(xs[i] - near) / long, y[i]]);
+            Curve2::Nurbs(Arc::new(cubic(at)))
+        };
+        let on = [1e-6, 2e-5 + ABOVE];
+        let guide = cubic(xs.map(|x| [x, 0.0, 0.0]));
+        held_as_traced(
+            &guide,
+            &[image(-1e-30), image(upper)],
+            on,
+            [&low, &high],
+            ZONE,
+        )
+        .map(|(_, read)| read)
+    };
+    for near in [0.0, 0.1] {
+        let read = hold(near, 0.0).unwrap();
+        assert!((2.02e-5..2.04e-5).contains(&read), "{near}: {read}");
+    }
+    assert!(hold(0.0, -1e-30).is_some());
+    assert_eq!(hold(0.1, -1e-30), None);
 }
