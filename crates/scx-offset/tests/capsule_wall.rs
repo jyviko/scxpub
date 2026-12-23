@@ -176,3 +176,29 @@ fn a_cut_dome_in_two_faces_opens_as_one() {
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
+
+/// A cut dome at each end of one wall: both ends run up to their flats.
+#[test]
+fn a_wall_between_two_cut_domes_runs_up_to_both() {
+    let mm = Length::from_mm;
+    let b = capsule((0.0, 0.0), 12.0);
+    let b = with_cx(|cx| {
+        let ball = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let ball = scx_make::sphere(&ball, mm(5.0), cx).unwrap();
+        let whole = boolean(&b, &ball.body, BooleanOp::Union, cx).unwrap();
+        let under = frame([-20.0, -20.0, -22.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let under = scx_make::block(&under, [40.0, 40.0, 20.0].map(mm), cx).unwrap();
+        boolean(&whole.body, &under.body, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let open: Vec<FaceId> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Sphere(_) | Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(open.len(), 4);
+    // the wall's ring 10 long, and at each end the ball's slab 2 high less the inside's cylinder
+    let want = PI * (9.0 * 10.0 + 2.0 * (9.0 * 2.0 - 8.0 / 3.0));
+    assert_eq!(wrong(&b, &open, 1.0, want, 6), None);
+}

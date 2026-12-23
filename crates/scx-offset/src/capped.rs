@@ -26,6 +26,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, FaceId, FaceSide};
 use scx_surface::Surface;
 
+use crate::error::OffsetError;
 use crate::extinct::one_sided;
 
 /// A body with its open domes run on over the open flats that cut them off.
@@ -42,7 +43,16 @@ pub(crate) struct RunOn {
 
 /// `body` with each dome of `opened` run on over the plane faces of `opened` that cut it off, where
 /// what is then left of the dome's rims is one circle; `None` where there is none.
-pub(crate) fn run_on(body: &Brep, opened: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Option<RunOn> {
+///
+/// # Errors
+///
+/// [`OffsetError::Local`] naming the dome, where one so taken could not be written whole: the
+/// wall under it would else stop short of the outside of the body without a word.
+pub(crate) fn run_on(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    cx: &Cx<'_>,
+) -> Result<Option<RunOn>, OffsetError> {
     let mut domes: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
     for &f in opened {
         if let Some(dome) = dome_of(body, f, opened) {
@@ -52,7 +62,8 @@ pub(crate) fn run_on(body: &Brep, opened: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Opt
     let mut out: Option<RunOn> = None;
     for (dome, flats) in domes {
         let now = out.as_ref().map_or(body, |o| &o.body);
-        let Some((made, changes)) = scx_local::cap_run_on(now, dome, &flats, cx) else {
+        let ran = scx_local::cap_run_on(now, dome, &flats, cx).map_err(OffsetError::Local)?;
+        let Some((made, changes)) = ran else {
             continue;
         };
         out = Some(match out {
@@ -74,7 +85,7 @@ pub(crate) fn run_on(body: &Brep, opened: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Opt
             }
         });
     }
-    out
+    Ok(out)
 }
 
 /// The dome that the plane face `flat` cuts off: the one face of `opened` beside every edge of
@@ -98,4 +109,119 @@ fn dome_of(body: &Brep, flat: FaceId, opened: &BTreeSet<FaceId>) -> Option<FaceI
     // the sphere's natural normal points away from its centre: the material behind it
     let holds = ball.shell(FaceSide::Back).region().is_solid();
     (matches!(ball.surface(), Surface::Sphere(_)) && holds).then_some(dome)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::collections::BTreeSet;
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::record::{EdgeGeom, EdgeShape, VertexRecord};
+    use scx_brep::{Brep, Document, FaceId, FaceSide, Located, Locus};
+    use scx_curve::{Curve, Line};
+    use scx_local::{LocalDefect, LocalError};
+    use scx_num::budget::Stop;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::Surface;
+
+    use crate::error::OffsetError;
+    use crate::join::Join;
+
+    fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    }
+
+    /// A cylinder of radius 5 from z = 0 to 10, a ball of radius 5 on each end, cut off flat at
+    /// z = -2 and 12.
+    fn two_domes() -> Brep {
+        let mm = Length::from_mm;
+        let up = |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X);
+        with_cx(|cx| {
+            let mut body = scx_make::cylinder(&up(0.0, 0.0, 0.0).unwrap(), mm(5.0), mm(10.0), cx)
+                .unwrap()
+                .body;
+            for z in [0.0, 10.0] {
+                let ball = scx_make::sphere(&up(0.0, 0.0, z).unwrap(), mm(5.0), cx).unwrap();
+                body = boolean(&body, &ball.body, BooleanOp::Union, cx)
+                    .unwrap()
+                    .body;
+            }
+            for z in [-22.0, 12.0] {
+                let past = up(-20.0, -20.0, z).unwrap();
+                let past = scx_make::block(&past, [40.0, 40.0, 20.0].map(mm), cx).unwrap();
+                body = boolean(&body, &past.body, BooleanOp::Subtract, cx)
+                    .unwrap()
+                    .body;
+            }
+            body
+        })
+    }
+
+    /// `body` with a wire standing 1 off the flat `flat`, out from a vertex of its rim.
+    fn with_wire(body: &Brep, flat: FaceId) -> Brep {
+        let face = body.face(flat).unwrap();
+        let side = [FaceSide::Front, FaceSide::Back]
+            .into_iter()
+            .find(|&s| !face.shell(s).region().is_solid())
+            .unwrap();
+        let shell = face.shell(side).id();
+        let foot = face.uses().next().unwrap().edge().start();
+        let (from, at) = (foot.id(), foot.point());
+        let out = if at.z > 0.0 { Vec3::Z } else { -Vec3::Z };
+        let mut draft = body.edit();
+        let to = draft.add_vertex(VertexRecord::new(at + out)).unwrap();
+        let wire = EdgeShape::Curve {
+            curve: Curve::Line(Line::new(at, out).unwrap()),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let wire = draft.add_edge(EdgeGeom::new(wire, [from, to])).unwrap();
+        draft.shell_mut(shell).unwrap().wires.push(wire);
+        draft.finish(&Document::default()).unwrap().0
+    }
+
+    /// Two domes, each cut off by its own flat: both are run on. With a wire on the rim of the
+    /// second's flat its cap is taken by the same tests, but the rim's vertex cannot go: the
+    /// error names that dome, after the first was written, and the shell gives the error too.
+    #[test]
+    fn a_second_dome_that_cannot_be_run_on_is_named() {
+        let body = two_domes();
+        let open: BTreeSet<FaceId> = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Sphere(_) | Surface::Plane(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(open.len(), 4);
+        let on = with_cx(|cx| super::run_on(&body, &open, cx))
+            .unwrap()
+            .unwrap();
+        assert_eq!((on.domes.len(), on.flats.len()), (2, 2));
+
+        let second = *on.domes.last().unwrap();
+        let flat = on
+            .flats
+            .iter()
+            .copied()
+            .find(|&f| super::dome_of(&body, f, &open) == Some(second))
+            .unwrap();
+        let held = with_wire(&body, flat);
+        let names = |e: &OffsetError| {
+            matches!(e, OffsetError::Local(LocalError::Defect(LocalDefect::Cap { face, cause }))
+                if *face == second && matches!(**cause, LocalDefect::Finish(_)))
+        };
+        let e = with_cx(|cx| super::run_on(&held, &open, cx)).unwrap_err();
+        assert!(names(&e), "{e:?}");
+        assert_eq!(e.loci()[0], Locus::Entity(second.into()));
+        let asked: Vec<FaceId> = open.iter().copied().collect();
+        let wall = Length::from_mm(-1.0);
+        let e = with_cx(|cx| crate::shell(&held, &asked, wall, Join::Extend, cx)).unwrap_err();
+        assert!(names(&e), "{e:?}");
+    }
 }

@@ -98,7 +98,9 @@ use scx_brep::{
     VertexId,
 };
 use scx_curve::Curve;
-use scx_local::{LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported};
+use scx_local::{
+    LocalCause, LocalDefect, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported,
+};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -803,6 +805,11 @@ fn hollowed_once_or_twice(
     if matches!(refusal.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) {
         return Err(refusal);
     }
+    // A dome taken to be run on that could not be (`crate::capped`) is the answer: no other
+    // placing of the body's spheres may stand in for it.
+    if let OffsetError::Local(LocalError::Defect(LocalDefect::Cap { .. })) = refusal {
+        return Err(refusal);
+    }
     // The pin's last retry, from the input body again: each sphere whose rims run round
     // another axis placed about it (`shell_with_rim_clearance`, `Clearance::SpherePoles`,
     // solidcraft#31454; RD102, PF4928): what it builds owes `Owed::PinRetry`. The pin keeps
@@ -1015,7 +1022,7 @@ pub(crate) fn hollow_choosing(
             .extend(crate::sharpen::hair_rounds(body, &opened, -t, cx)?);
         // An open flat that cuts an open dome off is no wall's end: the cavity is that of the
         // dome run on over it (Brett, D126, `crate::capped`).
-        dropped.run_on = crate::capped::run_on(body, &opened, cx);
+        dropped.run_on = crate::capped::run_on(body, &opened, cx)?;
         if !dropped.is_empty() {
             return hollow_dropped(body, &opened, pair.region, &dropped, thickness, choose, cx);
         }
