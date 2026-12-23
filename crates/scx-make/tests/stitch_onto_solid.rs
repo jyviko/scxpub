@@ -16,7 +16,8 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeShape, Entity, RegionId, ShellRecord, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeShape, Entity, RegionId, ShellRecord, VertexId,
+    VertexRecord,
 };
 use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve, Line};
@@ -993,5 +994,94 @@ fn a_corner_known_too_loosely_is_no_witness_for_its_sheet() {
         let b = sewn(&sheets, Want::Solid).unwrap().done.body;
         assert!((vol(&b) - 973.0).abs() < 1e-7);
         assert_eq!(solids(&b), 1);
+    }
+}
+
+/// The block from `lo` of `size` as a sheet closed on itself, no material in it, with a lone
+/// vertex at `p` on a shell of its own in that void.
+fn void_box(at: &At, lo: [f64; 3], size: [f64; 3], p: [f64; 3]) -> Brep {
+    let b = at.block(lo, size);
+    let within = b.regions().find(|r| r.is_solid()).unwrap().id();
+    let mut d = b.edit();
+    d.region_mut(within).unwrap().solid = false;
+    let v = d.add_vertex(VertexRecord::new(at.point(p))).unwrap();
+    let mut shell = ShellRecord::new(within);
+    shell.lone_vertices.push(v);
+    d.add_shell(shell).unwrap();
+    d.finish(&doc()).unwrap().0
+}
+
+/// The region of the one lone vertex of `b`, the vertex, and how many faces have that region on
+/// one side and the outside on the other.
+fn lone_owner(b: &Brep) -> (RegionId, VertexId, usize) {
+    let lone: Vec<_> = b
+        .shells()
+        .map(scx_brep::Shell::record)
+        .flat_map(|r| r.lone_vertices.iter().map(|&v| (r.region, v)))
+        .collect();
+    let [(region, v)] = lone[..] else {
+        panic!("{lone:?}")
+    };
+    let walls = b.faces().filter(|f| {
+        let mut sides = f
+            .record()
+            .sides
+            .map(|s| b.shell(s).unwrap().record().region);
+        sides.sort_unstable();
+        sides == [RegionId::OUTSIDE, region]
+    });
+    (region, v, walls.count())
+}
+
+/// A closed box sheet, a lone vertex on a shell of its own in its void, beside or about the cube
+/// and its cap (t2's body). The box is joined to nothing, so whatever the space does the box
+/// parts its void from the outside and the vertex is the void's. Beside the cube, or about it
+/// with the vertex clear of the space, the space fills; with the vertex in the space or on its
+/// wall it does not, though the vertex's region is not the outside.
+#[test]
+fn a_vertex_in_another_void_keeps_its_region_and_the_space_from_filling_over_it() {
+    let about = ([-20.0; 3], [50.0; 3]);
+    for at in At::all() {
+        for ((lo, size), p, clear) in [
+            (([100.0; 3], [10.0; 3]), [104.0, 104.0, 104.0], true),
+            (about, [4.0, 4.0, 12.0], false),
+            (about, [10.0, 4.0, 12.0], false),
+            (about, [10.01, 4.0, 12.0], true),
+            (about, [4.0, 4.0, 20.0], true),
+        ] {
+            let free = void_box(&at, lo, size, p);
+            assert_eq!(lone_owner(&free).2, 6);
+            let (cube, cap) = (at.cube(), at.cap(10.0));
+            let mut sheets = refs(&cube, &cap);
+            sheets.push(&free);
+            for _ in 0..2 {
+                sheets.reverse();
+                let s = sewn(&sheets, Want::Closed).unwrap();
+                let b = &s.done.body;
+                assert_eq!(s.report.inside.len(), usize::from(clear), "{p:?}");
+                let want = if clear { 1500.0 } else { 1000.0 };
+                assert!((vol(b) - want).abs() < 1e-9 * want, "{} vs {want}", vol(b));
+                let (region, v, walls) = lone_owner(b);
+                assert_ne!(region, RegionId::OUTSIDE);
+                assert!(!b.region(region).unwrap().is_solid());
+                assert_eq!(walls, 6);
+                assert_eq!(b.regions().count(), 3);
+                let off = b.vertex(v).unwrap().point() - at.point(p);
+                assert!(off.length() < 1e-9);
+            }
+        }
+    }
+}
+
+/// Faces that look into no part of the outside are looked for too: the wall of a hollow block's
+/// cavity about the cube, through the space or clear of it.
+#[test]
+fn a_cavitys_wall_through_the_closed_space_leaves_it_unfilled() {
+    for at in At::all() {
+        let outer = at.block([-20.0; 3], [50.0; 3]);
+        for (top, clear) in [(12.0, false), (15.01, true)] {
+            let free = cut(&outer, &at.block([-5.0; 3], [20.0, 20.0, top + 5.0]));
+            free_beside_the_cap(&at, &free, true, clear);
+        }
     }
 }
