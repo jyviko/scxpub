@@ -71,6 +71,11 @@
 //! rails; the pin's `refuse_blends_breaking_through`, which notes the size its
 //! `creation_band_breaks_through` finds less `fit_margin`, row PF4725).
 //!
+//! **Loose solids** (row `PF7422`). A round run on past its edge's end into a bore grows the
+//! bore's wall into the strip it fills, and a solid lying loose there crosses that wall and not
+//! the round. So where the part has several solids, the faces across a round's edges are asked
+//! against the other solids' faces too ([`loose_pairs`]); a crossing is the round's.
+//!
 //! **Pairs across a partner round** (row `NP1`): a new face and a face it shares no vertex
 //! with, where a face of the same pass shares an edge with each (a turn's round, the other
 //! round of the turn, and that round's side face). They are built to meet within a round's
@@ -85,7 +90,7 @@
 //! row PF7378).
 
 use core::fmt;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{
@@ -703,6 +708,8 @@ pub(crate) fn breaks(
             pairs.insert((id.min(o), id.max(o)));
         }
     }
+    let grown = loose_pairs(out, &new, &made_ids);
+    pairs.extend(grown.keys());
     if pairs.is_empty() {
         return Ok(());
     }
@@ -779,6 +786,7 @@ pub(crate) fn breaks(
         breaker(a)
             .map(|by| (a, by, at, depth))
             .or_else(|| breaker(b).map(|by| (b, by, at, depth)))
+            .or_else(|| grown.get(&(a, b)).map(|&by| (a, by, at, depth)))
     }) else {
         return Ok(());
     };
@@ -876,6 +884,54 @@ pub(crate) fn swallows(
         if nearer { this } else { best }
     });
     refusal(out, new, at, 0.0, opens)
+}
+
+/// The solid region the face `f` bounds; `None` where it bounds none or two.
+fn solid_of(f: Face<'_>) -> Option<RegionId> {
+    let on = |side| {
+        let region = f.shell(side).region();
+        region.is_solid().then(|| region.id())
+    };
+    match (on(FaceSide::Front), on(FaceSide::Back)) {
+        (Some(r), None) | (None, Some(r)) => Some(r),
+        _ => None,
+    }
+}
+
+/// The pairs of a face across an edge of a round of `new` and a face of another solid in its
+/// box that shares no vertex with it (module docs, **Loose solids**), lower face first, each
+/// with the round.
+fn loose_pairs(
+    out: &Brep,
+    new: &[(FaceId, Breaker)],
+    made: &BTreeSet<FaceId>,
+) -> BTreeMap<(FaceId, FaceId), Breaker> {
+    let mut pairs = BTreeMap::new();
+    // perf: PF7422: a part of one solid, the usual, stops here
+    if out.regions().filter(|r| r.is_solid()).nth(1).is_none() {
+        return pairs;
+    }
+    for &(id, by) in new {
+        let Some(face) = out.face(id).filter(|_| matches!(by, Breaker::Round { .. })) else {
+            continue;
+        };
+        for beside in across(face).into_iter().filter(|f| !made.contains(f)) {
+            let Some(beside) = out.face(beside) else {
+                continue;
+            };
+            let (Some(own), Some(bx)) = (solid_of(beside), beside.bounding_box()) else {
+                continue;
+            };
+            let near = vertices(beside);
+            for other in out.faces_meeting(bx) {
+                if solid_of(other).is_some_and(|s| s != own) && vertices(other).is_disjoint(&near) {
+                    let (a, b) = (beside.id(), other.id());
+                    pairs.entry((a.min(b), a.max(b))).or_insert(by);
+                }
+            }
+        }
+    }
+    pairs
 }
 
 /// The crossings of the far pairs `far` (from the pass's whole budget) and the partner pairs

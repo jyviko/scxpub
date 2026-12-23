@@ -190,7 +190,9 @@ fn a_round_picked_either_side_of_a_bore_builds_alike_in_either_order() {
             let what = format!("r {r} {picks:?}");
             if let Some(o) = wrong.built(&what, round_at(&b, &picks.map(foot), r)) {
                 wrong.hold(&what, &o, &[3.0, 15.0, 34.0].map(|y| (by_foot(y), Inside)));
-                wrong.close(&what, vol(&o) - vol(&b), filled(r, 40.0, 2.0), 1e-8);
+                // solidcore's own bar between the two orders: the joined halves' cuts of the
+                // bore are marched, 1.6e-8 off the form at 1.5
+                wrong.close(&what, vol(&o) - vol(&b), filled(r, 40.0, 2.0), 1e-6);
             }
         }
     }
@@ -295,6 +297,46 @@ fn a_round_stops_square_at_a_bore_in_the_wall_or_the_shelf() {
                         ([u, stop + 0.001, z], Outside),
                     ],
                 );
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// One span picked beside a solid loose in the bore: an arm from 17.7 lies in what the round
+/// fills up to the bore's wall, so the round stops with its pick; an arm from 18.5 does not. The
+/// part stays two solids and nothing crosses, in both proof modes.
+#[test]
+fn a_round_beside_a_loose_arm_in_the_bore_stops_short_of_it() {
+    use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+    let mut wrong = Wrong::default();
+    for (from, past) in [(17.7, Outside), (18.5, Inside)] {
+        let arm = union(
+            &block([25.0, 19.5, 12.0], [0.3, 1.0, 0.3]),
+            &block([25.15, from, 12.15], [0.1, 20.0 - from, 0.1]),
+        );
+        let b = union(&bored_step(false, &[20.0]), &arm);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("arm from {from}, {proofs:?}");
+            let ask = BlendAsk {
+                edges: vec![edge_at(&b, foot(6.0))],
+                size: Size::Radius(mm(1.5)),
+                section: scx_surface::blend::Section::Circle,
+            };
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend_with(&b, &[ask], &BlendOptions::default(), cx);
+            if let Some(o) = wrong.built(&what, made.map(|d| d.done.body)) {
+                let n = o.regions().filter(|r| r.is_solid()).count();
+                if n != 2 {
+                    wrong.say(format!("{what}: {n} solids"));
+                }
+                wrong.hold(&what, &o, &[(by_foot(6.0), Inside), (by_foot(17.65), past)]);
+                wrong.hold(&what, &o, &[(by_foot(34.0), Outside)]);
             }
         }
     }

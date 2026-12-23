@@ -16901,19 +16901,20 @@ const SEAM_RIB: Option<usize> = Some(usize::MAX);
 /// `pieces`), from one end's vertex to the other's. Each such end's vertex, `e_k`, and the
 /// other end's vertex.
 ///
-/// Two chains' ends face each other so too where they end on one section ([`one_section`], row
-/// `PF7422`): a bore across an edge splits it, both its spans are picked, and the two rounds,
-/// each run on to the bore's farthest point, meet there as one round's halves would.
-fn facing_crests(all: &[Vec<BlendFace>]) -> Vec<(VertexId, EdgeId, VertexId)> {
+/// Two chains' ends face each other so too where their edges lie on one line and they end on one
+/// section ([`one_round`], row `PF7422`): a bore across a straight edge splits it, both its
+/// spans are picked, and the two rounds, each run on to the bore's farthest point, meet there
+/// as one round's halves would.
+fn facing_crests(body: &Brep, all: &[Vec<BlendFace>]) -> Vec<(VertexId, EdgeId, VertexId)> {
     let ends: Vec<(usize, VertexId, &crate::Crest, CrestSection<'_>)> = all
         .iter()
         .enumerate()
         .flat_map(|(c, got)| {
             got.iter()
-                .flat_map(|face| face.ends().iter().map(move |end| (face.ball, end)))
-                .map(move |(ball, end)| (c, ball, end))
+                .flat_map(|face| face.ends().iter().map(move |end| (face, end)))
+                .map(move |(face, end)| (c, face, end))
         })
-        .filter_map(|(c, ball, end)| match end {
+        .filter_map(|(c, face, end)| match end {
             FaceEnd::Crest {
                 vertex,
                 crest,
@@ -16921,7 +16922,7 @@ fn facing_crests(all: &[Vec<BlendFace>]) -> Vec<(VertexId, EdgeId, VertexId)> {
                 ..
             } => {
                 let [_, section] = ribs.as_ref();
-                Some((c, *vertex, crest.as_ref(), (ball, section)))
+                Some((c, *vertex, crest.as_ref(), (face, section)))
             }
             _ => None,
         })
@@ -16934,23 +16935,34 @@ fn facing_crests(all: &[Vec<BlendFace>]) -> Vec<(VertexId, EdgeId, VertexId)> {
                         && y.far == v
                         && w != v
                         && met_key(y) == met_key(x)
-                        && (d == c || one_section(s, r, x.reach.max(y.reach)))
+                        && (d == c || one_round(body, s, r, x.reach.max(y.reach)))
                 })
                 .then_some((v, x.edge, x.far))
         })
         .collect()
 }
 
-/// A crest end's section: the ball's radius where its face is a round, and the section's rib.
-type CrestSection<'a> = (Option<f64>, &'a Rib);
+/// A crest end's face, and the rib of the section it ends on.
+type CrestSection<'a> = (&'a BlendFace, &'a Rib);
 
-/// Whether two crest ends of different chains end on one section: rounds of one radius, or
-/// flats, whose sections run between the same two points, within `reach`.
-fn one_section((r, a): CrestSection<'_>, (s, b): CrestSection<'_>, reach: f64) -> bool {
+/// Whether two crest ends of different chains are ends of one round (or one flat): along two
+/// edges on one line, of one radius, their sections between the same two points, each within
+/// `reach`. Sections that meet across a turn of the edge are a corner's, not joined here.
+fn one_round(body: &Brep, (f, a): CrestSection<'_>, (g, b): CrestSection<'_>, reach: f64) -> bool {
+    let line = |x: &BlendFace| match body.edge(x.sole())?.shape() {
+        EdgeShape::Curve { curve, interval } => crate::flat::line_of(curve, *interval, reach),
+        _ => None,
+    };
+    let (Some((p, u)), Some((q, v))) = (line(f), line(g)) else {
+        return false;
+    };
     let ends = |x: &Rib| [x.over.min(), x.over.max()].map(|t| x.curve.point(t));
     let ([a0, a1], [b0, b1]) = (ends(a), ends(b));
     let near = |p: Point3, q: Point3| (p - q).length() <= reach;
-    r == s && ((near(a0, b0) && near(a1, b1)) || (near(a0, b1) && near(a1, b0)))
+    f.ball == g.ball
+        && (q - p).cross(u).length() <= reach
+        && u.cross(v).length() <= scx_num::consts::PARALLEL_ANGLE_RAD
+        && ((near(a0, b0) && near(a1, b1)) || (near(a0, b1) && near(a1, b0)))
 }
 
 /// The side edge two facing crest ends share, named the same from both ends
@@ -17115,7 +17127,7 @@ impl Insert<'_> {
         let knots = self.touch_knots(all, budget)?;
         // the crest ends facing each other along their supports' one edge (row PF4802, the
         // pin's #32020 `facing_end`): each end's vertex, the edge and the vertex it meets
-        let facing = facing_crests(all);
+        let facing = facing_crests(self.body, all);
         self.valley_owners = valley::owners(all);
         for (chain, got) in all.iter().enumerate() {
             let mut olds = Vec::with_capacity(got.len());
