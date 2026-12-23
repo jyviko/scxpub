@@ -141,6 +141,19 @@ fn chamfer_square_to_circle_loft() {
     for (i, (point, d)) in edges.into_iter().enumerate() {
         let made = chamfer(&body, &edges_at(&body, &[point]), d)
             .unwrap_or_else(|e| panic!("{point:?} at {d}: {e:?}"));
+        // what each kind of edge loses, its distance along each face in the plane square to the
+        // edge (D59), integrated apart from both kernels: a quarter circle's chamfer ends square
+        // at the creases; the crease's integral is steady to 5e-5
+        let (want, within) = match i {
+            0..4 => (302.342_888, 2e-5),
+            4..8 => (17.705_014, 2e-5),
+            _ => (43.503_37, 1e-4),
+        };
+        let removed = loft_volume - loft_vol(&made);
+        assert!(
+            (removed - want).abs() < within,
+            "{point:?} at {d}: removed {removed}"
+        );
         if i < 8 {
             sound(&format!("{point:?} at {d}"), &made);
         } else {
