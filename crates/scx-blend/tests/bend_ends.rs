@@ -1015,12 +1015,13 @@ fn a_line_rim_between_other_faces_is_cut_past_the_vertex() {
     }
 }
 
-/// Row `PF7176`, the negative control: [`straight`]'s part with its top bent down along a line
+/// Row `PF7176`, an End nothing caps: [`straight`]'s part with its top bent down along a line
 /// turned by `SLANT` from square to the rim. The rim still runs on, tangent, into a sharp edge of
 /// its own bend at `x = -25`, but between the round side and the bent top, neither of them the
 /// blend's: the End is on those faces, not at a smooth vertex, so nothing caps it. The rail on
 /// the top crosses the smooth line up to `3 tan(SLANT)` past the plane square to the rim there,
-/// short of where the bent top cuts the blend, so that crossing is the rail's own. What comes
+/// short of where the bent top cuts the blend, so that crossing is the rail's own. The solid is
+/// the same whether that crossing is kept or dropped, so this holds the solid, not the rule. What comes
 /// off is the rim's 40 of section and the piece past it, in columns as [`run_on`] takes them,
 /// under the turned top.
 #[test]
