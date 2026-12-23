@@ -671,10 +671,13 @@ fn write_chains(
         if rounded && past == PastWall::RollPast && reached(false) {
             return Err(concave(&bad));
         }
-        // the rim kept where its outer face is not a flat one: on its stored curve. Off the wall
+        // the rim kept where its outer face is not a flat one: on its stored curve, some wall
+        // left beside it (past every corner the rim's faces are known, [`Work::rim`]). Off the wall
         // with neither, no rim is known to be rolled on and the size that stays is looked for
         let stored = match &m {
-            Some(m) if past == PastWall::Keep && !rounded && !reached(false) => {
+            Some(m)
+                if past == PastWall::Keep && used_up.is_none() && !rounded && !reached(false) =>
+            {
                 w.leaves(&groove, &flats, m)?
             }
             _ => None,

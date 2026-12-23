@@ -27,8 +27,8 @@ use super::{
     ABOVE, Arc, Arc1, BTreeMap, BTreeSet, Brep, Circle, Clipped, Contact, Curve, EdgeGeom, EdgeId,
     EdgeShape, EdgeUse, Extent1d, FaceId, FaceRecord, Flat, Frame, Groove, InsertError, KnotVector,
     Length, Meridian, NurbsCurve, On, OnRim, Origin, Point2, Point3, Rail, RimNet, RimPiece,
-    Rolling, Run, Sense, ShellId, Surface, TAU, Torus, UseGeom, Vec2, Vec3, VertexId, VertexRecord,
-    Work, line, middle, near, past_the_rim, wrap,
+    Rolling, Run, Sense, ShellId, Surface, TAU, Torus, Turn, UseGeom, Vec2, Vec3, VertexId,
+    VertexRecord, Work, line, middle, near, past_the_rim, wrap,
 };
 use scx_curve::Line;
 use scx_num::fmath;
@@ -715,11 +715,13 @@ impl Work<'_, '_, '_> {
                             edge: *edge,
                             face: flat.face,
                             at: [at(self.point(ends[0])?), at(self.point(ends[1])?)],
+                            slip: 0.0,
+                            cut: 0.0,
                             ends: *ends,
                         });
                     }
                     let run = Run {
-                        flat,
+                        turn: Turn::Flat(flat),
                         over,
                         ends: s.ends,
                         rim: pieces,
@@ -871,7 +873,7 @@ impl Work<'_, '_, '_> {
             let (surface, on, pole) = match piece {
                 Piece::Net(run, net) => {
                     for e in &run.rim {
-                        uses.push(self.on_net(g, run, net, e.edge)?);
+                        uses.push(self.on_net(g, run, net, e)?);
                     }
                     let surface = Surface::Nurbs(Arc::clone(&net.surface));
                     if let Some(a) = to {
@@ -891,7 +893,7 @@ impl Work<'_, '_, '_> {
                     if let Some(a) = from {
                         uses.push(self.on(&surface, a, Sense::Reversed)?);
                     }
-                    (surface, run.flat.face, false)
+                    (surface, run.face(), false)
                 }
                 Piece::Ring(s, torus) => {
                     let surface = Surface::Torus(*torus);
